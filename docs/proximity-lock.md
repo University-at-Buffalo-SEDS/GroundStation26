@@ -42,7 +42,7 @@ settings: configure the primary and the RRLS.
 | `exit_margin_m` | 30 | 5–500 | Hysteresis: a device in range leaves only beyond radius + margin (see below). |
 | `blocks.arming` | true | | Postinit, operator Advance (AdvanceFlightState / phase step), LIVE PYRO confirm, and the automatic Fill → Armed publication (which waits). |
 | `blocks.fill` | true | | Fill sequences: StartFill (and the recorded Fill), ContinueFillSequence, NitrogenTest, Turbocharge. |
-| `blocks.manual_valves` | false | | A single Nitrogen, Nitrous or PILOT toggle that would open. Off by default so pad crew can work valves by hand. |
+| `blocks.manual_valves` | false | | A single Nitrogen, Nitrous or PILOT toggle that would open. Off by default so pad team can work valves by hand. |
 | `blocks.launch` | true | | Launch, GroundStationLaunch, IgniterSequence, Igniter that would turn on, Pilot that would open. Launch also needs Armed. |
 | `stale_policy` | `warn` | `warn` / `block` | What an unknown device does. |
 | `heartbeat_timeout_s` | 60 | 30–600 | A participating device silent this long is unknown. Devices report every 15 s. |
@@ -169,8 +169,8 @@ unknown.
   {"id"}`, listed by name in Settings), or 12 h pass. Safest, but one dead
   phone stops arming and filling for everyone until someone acts.
 
-Recommendation: **warn**, with a pre-operation check that every pad-crew
-phone shows "reporting" and the crew briefed that the lock is a backstop, not
+Recommendation: **warn**, with a pre-operation check that every pad-team
+phone shows "reporting" and the team briefed that the lock is a backstop, not
 a substitute for the range-safety roll call. Use **block** when the pad is
 not visible from the control point.
 
@@ -182,7 +182,7 @@ open until the devices report again (within one heartbeat, 15 s).
 `POST /api/proximity/override {"minutes": 1–30, "reason": "…", "confirm": true}`
 (administrator; the UI shows a confirm dialog). While active the lock does
 not refuse, the condition is still evaluated and shown ("PROXIMITY LOCK
-OVERRIDDEN by admin (8:30 left): pad crew filling"), and the override is in
+OVERRIDDEN by admin (8:30 left): pad team filling"), and the override is in
 the status, the banner on every view and the safety catalog.
 `POST /api/proximity/override/end` (anyone with command permission) ends it
 early; otherwise it expires by itself and the lock applies again at once.
@@ -205,7 +205,7 @@ the lock off ends it.
   ignition are unavailable anyway, so the lock has nothing more to refuse.
 - **Gap**: devices connected only to the RRLS do not block a command sent
   from the primary, because the flags are not relayed over the radio. In
-  practice the RRLS network is at the recovery site; pad crew phones should be
+  practice the RRLS network is at the recovery site; pad team phones should be
   on the primary's network. Relaying a one-byte summary over the mesh is an
   open question (radio budget).
 

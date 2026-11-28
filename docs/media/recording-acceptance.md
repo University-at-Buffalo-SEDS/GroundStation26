@@ -2,7 +2,7 @@
 
 This is a Linux developer acceptance runner: it uses `statvfs`, Unix process groups, Docker host networking and the receiver’s `/proc` file descriptors. Its paths and artifact inputs work across Linux checkouts; this is not Windows/macOS or native GUI acceptance.
 
-Run this manual developer test only with test executables from the current checkout. It uses isolated loopback services and synthetic FFmpeg cameras, never real hardware or a production backend. It checks actual growing-file download refusal, natural one-minute rollover, finalized original and processed H.264/AAC MP4 downloads, HTTP ranges, decoded camera audio/video and current permission revocation. It does not record crew voice, commentary or the composite programme.
+Run this manual developer test only with test executables from the current checkout. It uses isolated loopback services and synthetic FFmpeg cameras, never real hardware or a production backend. It checks actual growing-file download refusal, natural one-minute rollover, finalized original and processed H.264/AAC MP4 downloads, HTTP ranges, decoded camera audio/video and current permission revocation. It does not record voice chat, commentary or the composite programme.
 
 Install FFmpeg/FFprobe and Docker. Have `bluenviron/mediamtx:1.21.0` and `debian:bookworm-slim` available. The receiver image digest is checked. A read-only, network-none inspector shares only the receiver PID namespace and uses `SYS_PTRACE` to observe its open file descriptors. The receiver itself binds exactly five random loopback sockets.
 

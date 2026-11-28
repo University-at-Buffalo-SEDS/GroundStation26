@@ -1,9 +1,9 @@
-//! Recorded camera video and crew voice in replay bundles (`?video=1`,
+//! Recorded camera video and voice chat in replay bundles (`?video=1`,
 //! `?voice=1`; `docs/backend/replay-bundle.md`, "Recorded media").
 //!
 //! The station records cameras through MediaMTX as one-minute fragmented-MP4
 //! segments, `<video dir>/<stream>/<YYYY-mm-dd_HH-MM-SS-ffffff>.mp4`, and,
-//! when the deployment opts in, crew voice as one WAV per transmission
+//! when the deployment opts in, voice chat as one WAV per transmission
 //! (`voice/recorder.rs`), `<voice dir>/<stream>/<start_ms>-<speaker>.wav`.
 //! A bundle takes the whole files that overlap the recording's time range
 //! (no trimming), smallest first within each kind's budget, as
@@ -34,7 +34,7 @@ const SETTLE_MS: i64 = 5_000;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MediaDirs {
     pub video: Option<PathBuf>,
-    /// `None`: crew voice recording is off on this station.
+    /// `None`: voice chat recording is off on this station.
     pub voice: Option<PathBuf>,
 }
 
@@ -206,7 +206,7 @@ pub(crate) async fn entries(request: &Request, dirs: &MediaDirs, start_ms: Optio
         let budget = u64::from(max_mb.unwrap_or(default_mb).min(cap_mb)) << 20;
         let mut note = json!({"requested": true, "recorded": dir.is_some(), "candidates": 0, "included": 0, "bytes": 0, "budget_bytes": budget, "complete": true, "skipped": []});
         if kind == "voice" && dir.is_none() {
-            note["note"] = "Crew voice recording is off on this station (GS_VOICE_RECORDINGS_DIR is not set).".into();
+            note["note"] = "Voice chat recording is off on this station (GS_VOICE_RECORDINGS_DIR is not set).".into();
         }
         if let (Some(dir), Some(start), Some(end)) = (dir, start_ms, end_ms) {
             let found = scan(dir, kind, now_ms).await;

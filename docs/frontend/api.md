@@ -7,7 +7,7 @@ format and the on-device demo station. Its `tests/test_backend_contract_docs.py`
 fails when the UI requests an undocumented route. This page adds
 backend-side detail.
 
-## Camera archives and crew voice
+## Camera archives and voice chat
 
 Mission links to `/media#recordings-heading` for original camera recordings and
 `/radio` for browser voice. Both pages are served by the backend and sign in
@@ -23,11 +23,11 @@ message, relays bounded PCM/Opus frames from the talkers on air (at most
 and provides a participant roster and `floor` state. See [voice protocol and controls](../backend/crew-voice.md).
 
 Broadcast settings now include `comms_audio_enabled` (default false). Stream
-managers can include delayed crew audio in the audience program; viewers get only
+managers can include delayed voice chat audio in the audience program; viewers get only
 playback/mute/volume controls. `/api/media-assets/program/audio` accepts a program
 ticket and an `after` cursor and releases audio only after the server's broadcast
 delay. It cannot be used to transmit. `/api/voice/status` reports current transmit
-permission and whether the crew audio is included in the broadcast.
+permission and whether the voice chat audio is included in the broadcast.
 
 ## Stream manager
 

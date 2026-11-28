@@ -1144,7 +1144,7 @@ impl AuthManager {
         let commands = grant_watch_commands(requested, |cmd| {
             eligible(cmd) && principal.allows_command_name(cmd)
         });
-        // Crew voice only for an account that may talk on the voice channel now.
+        // Voice chat only for an account that may talk on the voice channel now.
         let voice = want_voice && principal.permissions.allows(Permission::VoiceTransmit);
         let config = self
             .load_users_file()
@@ -1285,7 +1285,7 @@ impl AuthManager {
         });
         let send_commands =
             row.get::<i64, _>("can_send_commands") != 0 && current.send_commands && !allowed.is_empty();
-        // Crew voice: granted at issue and still allowed for the account now.
+        // Voice chat: granted at issue and still allowed for the account now.
         let voice_transmit = voice_granted && current.allows(Permission::VoiceTransmit);
         let permissions = Permissions {
             view_data: row.get::<i64, _>("can_view_data") != 0 && current.view_data,
@@ -1677,13 +1677,13 @@ pub struct WatchTokenGrant {
     pub device_id: String,
     pub expires_at_ms: i64,
     pub commands: Vec<String>,
-    /// The watch may join crew voice (`/api/voice/ws`). Only for an account
+    /// The watch may join voice chat (`/api/voice/ws`). Only for an account
     /// with the voice transmit permission, rechecked on every use.
     pub voice: bool,
 }
 
 /// Stored grant: the plain command array (no voice), or
-/// `{"commands":[…],"voice":true}` when crew voice was granted.
+/// `{"commands":[…],"voice":true}` when voice chat was granted.
 fn watch_grant_json(commands: &[String], voice: bool) -> serde_json::Result<String> {
     if voice {
         serde_json::to_string(&serde_json::json!({"commands": commands, "voice": true}))
@@ -1710,7 +1710,7 @@ fn parse_watch_grant(json: &str) -> (Vec<String>, bool) {
 
 /// Groups a voice participant with the other devices of the same person:
 /// a phone session's own fingerprint, or for a watch token the fingerprint of
-/// the phone session that issued it. Crew voice never relays audio between
+/// the phone session that issued it. Voice chat never relays audio between
 /// members of one group (no echo loop between a phone and its watch).
 pub async fn voice_device_group(db: &SqlitePool, token: &str) -> String {
     if !is_watch_token(token) {

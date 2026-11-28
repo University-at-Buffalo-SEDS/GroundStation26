@@ -1,7 +1,7 @@
 # Live video and stage models
 
 Camera streams are now saved for later review; see [video recordings](video-recordings.md).
-For browser push-to-talk and open-mic calls, see [crew voice](crew-voice.md).
+For browser push-to-talk and open-mic calls, see [voice chat](crew-voice.md).
 
 For test publishers, webcams, and instructions to find an existing receiver's
 secret, see the sender project's [macOS setup](../../video_sender/SETUP_MACOS.md)

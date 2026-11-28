@@ -18,8 +18,8 @@ with a signed-in phone session returns
   that are watch-eligible (below), deduplicated, at most 64 (the watch Actions page offers every
   watch-eligible command of the mode). A viewer gets a
   read-only token.
-* `voice` (optional, default false) asks for crew voice. It is granted only
-  when the account may transmit on crew voice now (`voice_transmit`, or the
+* `voice` (optional, default false) asks for voice chat. It is granted only
+  when the account may transmit on voice chat now (`voice_transmit`, or the
   admin role), and stored with the commands
   (`allowed_commands_json` = `{"commands":[…],"voice":true}`; a plain array
   means no voice).
@@ -35,7 +35,7 @@ with a signed-in phone session returns
 
 A watch token resolves to a narrow principal: no roles (so no administrator
 authority), view data, and only the granted commands that are still
-watch-eligible and still allowed for the account; crew voice only when it
+watch-eligible and still allowed for the account; voice chat only when it
 was granted and the account still has voice permission; no calibration,
 checklist, camera, stream-management or clock permissions. The router
 additionally limits watch tokens to `GET /api/watch/status`,

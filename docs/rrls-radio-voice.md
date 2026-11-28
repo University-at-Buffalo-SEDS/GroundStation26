@@ -5,7 +5,7 @@ on both the primary GroundStation and RRLS backend, keeping their existing
 RRLS role and RFD configuration. No change is required to the MCU firmware;
 encoding and decoding run on the two Linux hosts.
 
-Open Crew Voice, connect normally, then explicitly enable **Relay push-to-talk
+Open Voice Chat, connect normally, then explicitly enable **Relay push-to-talk
 over recovery radio**. This control appears only when configured and is usable
 only with a fresh peer presence lease. Enabling it selects push-to-talk.
 Switching to open microphone or losing the peer lease disables radio sending;

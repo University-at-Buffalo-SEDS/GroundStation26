@@ -173,7 +173,7 @@ phase with no station.
 - `?video=1` adds recorded camera segments that overlap the recording;
   `video_max_mb` sets their budget: 32 MiB by default, at most 64. It needs
   stream-manager access, as the camera archive does (403 otherwise).
-- `?voice=1` adds recorded crew voice bursts that overlap the recording;
+- `?voice=1` adds recorded voice chat bursts that overlap the recording;
   `voice_max_mb` sets their budget: 8 MiB by default, at most 16. It needs
   the voice permission (403 otherwise).
 

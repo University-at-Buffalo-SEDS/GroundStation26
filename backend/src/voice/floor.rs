@@ -1,4 +1,4 @@
-//! Talk floor for crew voice: who is on air.
+//! Talk floor for voice chat: who is on air.
 //!
 //! Any number of participants (up to the channel cap) listen, but at most
 //! `max_talkers` are on air at once. Only on-air talkers are forwarded, so

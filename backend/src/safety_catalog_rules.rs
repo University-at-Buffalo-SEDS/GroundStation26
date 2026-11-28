@@ -965,7 +965,7 @@ const PROXIMITY: &[Spec] = &[
     Spec {
         id: "proximity-override",
         title: "Proximity lock override",
-        summary: "An administrator may override the lock for 1–30 minutes with a reason and a confirmation (the pad crew filling on purpose). It is logged, shown on every view while active, ends early on request, and expires by itself; then the lock applies again at once.",
+        summary: "An administrator may override the lock for 1–30 minutes with a reason and a confirmation (the pad team filling on purpose). It is logged, shown on every view while active, ends early on request, and expires by itself; then the lock applies again at once.",
         details: &[],
         modes: ALL,
         enforced_in: &["backend/src/proximity_lock.rs:start_override", "backend/src/proximity_lock.rs:end_override"],

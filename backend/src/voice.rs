@@ -1,5 +1,5 @@
-//! Bounded local WebSocket crew voice, with an opt-in RRLS Codec2 radio bridge.
-//! Camera/video recording is outside the radio voice path; crew voice is
+//! Bounded local WebSocket voice chat, with an opt-in RRLS Codec2 radio bridge.
+//! Camera/video recording is outside the radio voice path; voice chat is
 //! recorded only when the deployment opts in (`voice/recorder.rs`).
 use crate::{auth::Permission, state::AppState};
 #[path = "voice/floor.rs"]
@@ -381,7 +381,7 @@ fn rebalance(peers: &mut BTreeMap<u32, Peer>, max_talkers: usize, stamps: &Atomi
     }
 }
 
-/// Crew voice routes with the channel limits from `GS_VOICE_MAX_PARTICIPANTS`
+/// Voice chat routes with the channel limits from `GS_VOICE_MAX_PARTICIPANTS`
 /// and `GS_VOICE_MAX_TALKERS` (`floor::Limits`).
 pub fn routes(app: Arc<AppState>, hub: Arc<VoiceHub>) -> Router<Arc<AppState>> {
     routes_with_limits(app, hub, floor::Limits::from_env())
@@ -393,7 +393,7 @@ fn routes_with_limits(
     limits: floor::Limits,
 ) -> Router<Arc<AppState>> {
     log::info!(
-        "crew voice: up to {} participants, {} on air at once",
+        "voice chat: up to {} participants, {} on air at once",
         limits.max_participants,
         limits.max_talkers
     );
@@ -636,7 +636,7 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
         peers.insert(
             id,
             Peer {
-                name: principal.username.clone().unwrap_or_else(|| "Crew".into()),
+                name: principal.username.clone().unwrap_or_else(|| "Participant".into()),
                 wants_since: None,
                 on_air_since: None,
                 priority,
