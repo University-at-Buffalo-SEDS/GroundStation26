@@ -1,0 +1,9 @@
+{
+  "attribution": "Buildings: © OpenStreetMap contributors",
+  "available": false,
+  "format": "gs26.buildings",
+  "license": "Open Database License (ODbL) 1.0",
+  "reason": "no buildings are cached on this station (python3 download_map.py downloads them for the high-detail regions)",
+  "source": "OpenStreetMap (via the Overpass API)",
+  "version": 1
+}

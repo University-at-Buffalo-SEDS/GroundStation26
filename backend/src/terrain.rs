@@ -556,7 +556,7 @@ pub(crate) async fn status(dem: &TileStore, imagery: &TileStore, lat: f64, lon: 
             "dem_complete": complete(&dem_coverage),
             "imagery_complete": complete(&imagery_coverage),
         },
-        "download_hint": "python3 download_map.py downloads imagery and the DEM for the selected regions; --terrain-only refreshes just the DEM.",
+        "download_hint": "python3 download_map.py downloads imagery, the DEM and 3D buildings for the selected regions; --terrain-only / --buildings-only refresh just one.",
     })
 }
 
@@ -601,7 +601,8 @@ async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap, Quer
     let site = crate::launch_site::configured(&state).unwrap_or(crate::launch_site::COMPILED_DEFAULT);
     let lat = query.lat.filter(|v| v.is_finite() && v.abs() <= 85.0).unwrap_or(site.lat_deg);
     let lon = query.lon.filter(|v| v.is_finite() && v.abs() <= 180.0).unwrap_or(site.lon_deg);
-    let body = status(&TileStore::dem(), &TileStore::imagery(), lat, lon, query.radius_m.unwrap_or(6_000.0)).await;
+    let mut body = status(&TileStore::dem(), &TileStore::imagery(), lat, lon, query.radius_m.unwrap_or(6_000.0)).await;
+    body["buildings"] = crate::buildings::status(&crate::buildings::BuildingStore::selected()).await;
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 

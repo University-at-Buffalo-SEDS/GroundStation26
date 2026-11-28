@@ -72,6 +72,46 @@ reserve and bandwidth rules. `--no-terrain` skips it, `--terrain-only` runs
 only it, and `--test` probes one terrain tile per region as well.
 The station serves it offline (`docs/backend/terrain.md`).
 
+## 3D buildings (OpenStreetMap)
+
+After the DEM, `./download_map.py` runs `map_downloader --buildings`: OpenStreetMap
+building footprints with heights (`height`, else `building:levels` at 3 m per
+level, else 3–6 m by type; `min_height` / `building:min_level` for raised
+parts) for the selected high-detail regions **only** (`MAP_REGIONS`, the
+GroundStation defaults, or the RRLS boxes; never the North America base
+coverage). Data © OpenStreetMap contributors, ODbL 1.0; the attribution is
+stored in the bundle and served by the station (`GET /api/credits`).
+
+They come from the public Overpass API (`MAP_BUILDINGS_OVERPASS_URL` selects
+another instance) one z12 chunk at a time, 1.5 s apart, with backoff on
+429/502/503 and a split into smaller chunks when a chunk times out or its reply
+exceeds 96 MiB. They go to `buildings.sqlite3` beside `tiles.sqlite3`
+(`MAP_BUILDINGS_BUNDLE_PATH` overrides): one zlib-compressed tile per non-empty
+z15 tile (quantized, delta-encoded rings) and a record of completed chunks, so
+a stopped run resumes. The disk reserve applies; in the RRLS profile the
+bundle is capped at 2 GB, shares the dataset lock and WAL checkpoint rules and
+counts toward the 50 GB dataset cap. `--no-buildings` skips it,
+`--buildings-only` runs only it, and `--test` sends one tiny query per region.
+
+| Region | Buildings | Bundle | Overpass replies |
+| --- | --- | --- | --- |
+| URRG | ~9,900 | ~0.3 MB | ~13 MB |
+| UB | ~87,000 | ~3 MB | ~115 MB |
+| Midland | ~60,000 (estimate) | ~2 MB | ~80 MB |
+| Buffalo–Rochester corridor | ~700,000–900,000 (estimate) | ~25–30 MB | ~1 GB |
+| West Texas box | ~200,000–300,000 (estimate) | ~8–10 MB | ~350 MB |
+
+The RRLS regions take a few dozen requests. The default GroundStation regions
+take about 3,500; the public Overpass servers ask heavy automated users to run
+their own instance, so narrow `--regions` or set `MAP_BUILDINGS_OVERPASS_URL`
+for those. Details: `docs/backend/buildings.md`.
+
+```sh
+python3 download_map.py --profile rrls --buildings-only --test   # tiny read-only probe
+python3 download_map.py --profile rrls --buildings-only           # UB, URRG, Midland
+python3 download_map.py --regions urrg,ub --buildings-only        # GroundStation, chosen regions
+```
+
 ## Compact RRLS dataset
 
 ```sh

@@ -958,9 +958,13 @@ async fn three_asset(Path(file): Path<String>) -> ApiResult<Response> {
                 "T-clock module unavailable in selected frontend",
             )
         })?,
-        // The terrain module and the map tab's 3D view (optional in older frontends).
-        "terrain.js" | "map-3d.js" => {
-            let name = if file == "terrain.js" { "TERRAIN_JS" } else { "MAP_3D_JS" };
+        // The terrain and buildings modules and the map tab's 3D view (optional in older frontends).
+        "terrain.js" | "map-3d.js" | "buildings.js" => {
+            let name = match file.as_str() {
+                "terrain.js" => "TERRAIN_JS",
+                "buildings.js" => "BUILDINGS_JS",
+                _ => "MAP_3D_JS",
+            };
             gs_browser_assets::asset_bytes(name).ok_or_else(|| {
                 error(
                     StatusCode::NOT_FOUND,
@@ -1078,7 +1082,7 @@ mod tests {
     }
     #[tokio::test]
     async fn selected_frontend_terrain_and_map_assets_are_served_or_explicitly_absent() {
-        for (file, name) in [("terrain.js", "TERRAIN_JS"), ("map-3d.js", "MAP_3D_JS")] {
+        for (file, name) in [("terrain.js", "TERRAIN_JS"), ("map-3d.js", "MAP_3D_JS"), ("buildings.js", "BUILDINGS_JS")] {
             let result = three_asset(Path(file.into())).await;
             match gs_browser_assets::asset_bytes(name) {
                 Some(expected) => {

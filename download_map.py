@@ -108,19 +108,23 @@ def choose_regions(args: argparse.Namespace) -> list[str] | None:
 
 
 def downloader_runs(args: argparse.Namespace) -> list[list[str]]:
-    """The map_downloader invocations: imagery, then the terrain (DEM) for the
-    same regions. Repairs touch the imagery only."""
+    """The map_downloader invocations: imagery, then the terrain (DEM), then the
+    OpenStreetMap buildings for the same high-detail regions. Repairs touch the
+    imagery only."""
     if args.repair_tile:
         return [[arg for tile in args.repair_tile for arg in ("--repair-tile", tile)]]
     base = ["--test"] if args.test else []
-    terrain_possible = not args.no_bundle and not args.via_tiles
+    bundle_possible = (not args.no_bundle and not args.via_tiles) or args.test
+    only = args.terrain_only or args.buildings_only
+    if only and not bundle_possible:
+        raise SystemExit("Error: terrain and buildings download only into their bundles; remove --no-bundle/--via-tiles.")
     runs = []
-    if not args.terrain_only:
+    if not only:
         runs.append(base)
-    if not args.no_terrain and (terrain_possible or args.test):
+    if (args.terrain_only or (not only and not args.no_terrain)) and bundle_possible:
         runs.append(base + ["--terrain"])
-    elif args.terrain_only:
-        raise SystemExit("Error: the terrain downloads only into its bundle; remove --no-bundle/--via-tiles.")
+    if (args.buildings_only or (not only and not args.no_buildings)) and bundle_possible:
+        runs.append(base + ["--buildings"])
     return runs
 
 
@@ -195,6 +199,14 @@ def parse_args() -> argparse.Namespace:
         help="Deepest DEM zoom (MAP_TERRAIN_MAX_ZOOM, default 12, at most 15).",
     )
     parser.add_argument(
+        "--no-buildings", action="store_true",
+        help="Skip the OpenStreetMap 3D buildings download for the high-detail regions (backend/data/maps/<region>/buildings.sqlite3).",
+    )
+    parser.add_argument(
+        "--buildings-only", action="store_true",
+        help="Download only the OpenStreetMap 3D buildings for the selected high-detail regions.",
+    )
+    parser.add_argument(
         "--min-free-mib", type=int, default=None,
         help="Keep at least this much disk space free during bundle download (default: 2048 MiB).",
     )
@@ -263,6 +275,12 @@ def main() -> None:
 
     if args.no_terrain and args.terrain_only:
         print("Error: --no-terrain and --terrain-only are mutually exclusive.", file=sys.stderr)
+        sys.exit(2)
+    if args.no_buildings and args.buildings_only:
+        print("Error: --no-buildings and --buildings-only are mutually exclusive.", file=sys.stderr)
+        sys.exit(2)
+    if args.terrain_only and args.buildings_only:
+        print("Error: --terrain-only and --buildings-only are mutually exclusive.", file=sys.stderr)
         sys.exit(2)
     if args.terrain_max_zoom is not None:
         if not 0 <= args.terrain_max_zoom <= 15:
