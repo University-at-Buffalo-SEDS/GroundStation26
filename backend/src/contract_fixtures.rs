@@ -1318,6 +1318,11 @@ async fn terrain_and_phases(app: &axum::Router, out: &mut Fixtures) {
     let temp = crate::terrain::tests::temp_store("fixture", &[((10, fx as u32, fy as u32), png)]).await;
     let map = crate::terrain::build_heightmap(&temp.store, 31.758, -102.046, 2_000.0, 17).await.unwrap();
     out.add("terrain/heightmap", serde_json::to_value(map).unwrap());
+    out.add("buildings/area-unavailable", get_ok(app, "/api/buildings?lat=42.7004&lon=-77.1941&radius_m=3000", Some("viewer")).await);
+    let (bx, by) = crate::buildings::tests::site_tile(42.7004, -77.1941);
+    let bundle = crate::buildings::tests::temp_bundle("fixture", &[((bx, by), 2), ((bx + 1, by), 1)]).await;
+    out.add("buildings/area", crate::buildings::area(&bundle.store, 42.7004, -77.1941, 1_500.0, 1_000).await);
+    out.add("credits/station", get_ok(app, "/api/credits", None).await);
     let rows = nominal_10k_rows();
     let reports: Vec<(i64, u8)> = rows.iter().filter(|r| r.2 == "FLIGHT_STATE").map(|r| (T0 + r.0, r.3[0].as_u64().unwrap() as u8)).collect();
     let fc: Vec<(i64, f64, f64, f64)> = rows

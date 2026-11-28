@@ -1,4 +1,14 @@
 {
+  "buildings": {
+    "attribution": "Buildings: © OpenStreetMap contributors",
+    "available": false,
+    "buildings": 0,
+    "license": "Open Database License (ODbL) 1.0",
+    "source": "OpenStreetMap (via the Overpass API)",
+    "source_url": "https://www.openstreetmap.org/copyright",
+    "tile_zoom": 15,
+    "tiles": 0
+  },
   "check": {
     "dem": [],
     "dem_complete": false,
@@ -18,7 +28,7 @@
     "tiles": 0,
     "zooms": []
   },
-  "download_hint": "python3 download_map.py downloads imagery and the DEM for the selected regions; --terrain-only refreshes just the DEM.",
+  "download_hint": "python3 download_map.py downloads imagery, the DEM and 3D buildings for the selected regions; --terrain-only / --buildings-only refresh just one.",
   "imagery": {
     "attribution": "Imagery: Esri, Maxar, Earthstar Geographics and the GIS User Community",
     "available": false,

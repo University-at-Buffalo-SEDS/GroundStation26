@@ -385,7 +385,13 @@ Purpose:
   view's offline terrain and coverage line.
 
 Shapes, sources, attribution and fallbacks: `docs/backend/terrain.md` (and the
-UI's `docs/backend-contract.md` section 12). The recorded equivalent of the
+UI's `docs/backend-contract.md` section 12).
+
+`GET /api/buildings?lat=&lon=&radius_m=&max_buildings=` (view_data) returns the
+offline OpenStreetMap buildings around a point for the 3D view (high-detail
+regions only; `available: false` with no bundle), `GET /buildings/15/{x}/{y}.bin`
+one raw tile (204 when none), and `GET /api/credits` (no permission) the
+station's credits list for the About page: `docs/backend/buildings.md`. The recorded equivalent of the
 phases is `GET /api/recordings/{id}/replay/trajectory` (`phases`, `events`,
 per-point `phase`).
 

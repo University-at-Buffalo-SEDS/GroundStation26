@@ -16,7 +16,9 @@ back (DEM, then flat imagery at pad altitude, then the plain reference ground).
 | DEM | AWS Terrain Tiles, Terrarium PNG (`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`), keyless open data (<https://registry.opendata.aws/terrain-tiles/>) | Mapzen/Tilezen terrain sources: SRTM, USGS 3DEP (NED), GMTED2010, ETOPO1 and others. Attribution is required; see <https://github.com/tilezen/joerd/blob/master/docs/attribution.md>. |
 
 Terrarium encodes height as `metres = R * 256 + G + B / 256 - 32768`. The
-deepest native zoom is 15. The UI shows both attribution lines in the 3D view.
+deepest native zoom is 15. The attribution lines are listed in `GET
+/api/credits` (with the 3D buildings' OpenStreetMap credit, see
+[buildings.md](buildings.md)) and shown on the UI's About page, not on the map.
 
 ## Prefetching
 

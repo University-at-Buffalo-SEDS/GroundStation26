@@ -1,4 +1,5 @@
 mod budget;
+mod buildings;
 mod cache_probe;
 mod connection_test;
 mod dns;
@@ -847,6 +848,13 @@ async fn main() -> Result<()> {
         should_direct_to_bundle(),
         should_build_bundle(),
     )?;
+    if options.buildings {
+        let manifest_dir = env::var("CARGO_MANIFEST_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| env::current_dir().expect("failed to get current dir"));
+        let data_dir = manifest_dir.join("../backend/data/maps").join(&region);
+        return buildings::run(profile, &data_dir, options.test).await;
+    }
     if options.test {
         let manifest_dir = env::var("CARGO_MANIFEST_DIR")
             .map(PathBuf::from)

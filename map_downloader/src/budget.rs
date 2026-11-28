@@ -33,7 +33,12 @@ impl DatasetBudget {
     pub(crate) fn open(database: &Path) -> Result<Arc<Self>> {
         Self::open_limits(database, MAX_DATASET_BYTES, MAX_DATABASE_BYTES)
     }
-    fn open_limits(database: &Path, limit: u64, max_database: u64) -> Result<Arc<Self>> {
+    /// A second database in the same dataset (e.g. the buildings bundle) with
+    /// its own, smaller main-file cap; every file still counts toward the cap.
+    pub(crate) fn open_with_database_cap(database: &Path, max_database: u64) -> Result<Arc<Self>> {
+        Self::open_limits(database, MAX_DATASET_BYTES, max_database.min(MAX_DATABASE_BYTES))
+    }
+    pub(crate) fn open_limits(database: &Path, limit: u64, max_database: u64) -> Result<Arc<Self>> {
         let parent = database
             .parent()
             .filter(|p| !p.as_os_str().is_empty())

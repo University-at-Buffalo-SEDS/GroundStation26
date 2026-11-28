@@ -36,14 +36,20 @@ class WrapperTests(unittest.TestCase):
  def test_ordinary_download_command_unchanged(self):
   args=self.invoke([]);self.assertEqual(args.args[0],['cargo','run','--release','-p','map_downloader'])
  def test_terrain_follows_the_imagery_for_the_same_regions(self):
-  self.invoke(['--regions','midland']);self.assertEqual(self.runs,[['cargo','run','--release','-p','map_downloader'],['cargo','run','--release','-p','map_downloader','--','--terrain']])
+  self.invoke(['--regions','midland']);self.assertEqual(self.runs,[['cargo','run','--release','-p','map_downloader'],['cargo','run','--release','-p','map_downloader','--','--terrain'],['cargo','run','--release','-p','map_downloader','--','--buildings']])
   self.invoke(['--test']);self.assertEqual(self.runs[1][-2:],['--test','--terrain'])
  def test_terrain_can_be_skipped_or_run_alone(self):
-  self.invoke(['--no-terrain']);self.assertEqual(len(self.runs),1)
+  self.invoke(['--no-terrain']);self.assertEqual([r[-1] for r in self.runs],['map_downloader','--buildings'])
   args=self.invoke(['--terrain-only','--terrain-max-zoom','14']);self.assertEqual(self.runs,[['cargo','run','--release','-p','map_downloader','--','--terrain']]);self.assertEqual(args.kwargs['env']['MAP_TERRAIN_MAX_ZOOM'],'14')
   for bad in (['--terrain-only','--no-terrain'],['--terrain-max-zoom','16'],['--terrain-only','--via-tiles']):
    with self.assertRaises(SystemExit):self.invoke(bad)
  def test_repairs_and_legacy_files_do_not_start_a_terrain_run(self):
   self.invoke(['--repair-tile','1/0/0']);self.assertEqual(len(self.runs),1)
   self.invoke(['--via-tiles']);self.assertEqual(len(self.runs),1)
+ def test_buildings_follow_the_terrain_and_can_be_skipped_or_run_alone(self):
+  self.invoke(['--test']);self.assertEqual(self.runs[2][-2:],['--test','--buildings'])
+  self.invoke(['--no-buildings','--no-terrain']);self.assertEqual(self.runs,[['cargo','run','--release','-p','map_downloader']])
+  args=self.invoke(['--profile','rrls','--buildings-only']);self.assertEqual(self.runs,[['cargo','run','--release','-p','map_downloader','--','--buildings']]);self.assertEqual(args.kwargs['env']['MAP_PROFILE'],'rrls')
+  for bad in (['--buildings-only','--no-buildings'],['--buildings-only','--terrain-only'],['--buildings-only','--no-bundle']):
+   with self.assertRaises(SystemExit):self.invoke(bad)
 if __name__=='__main__':unittest.main()

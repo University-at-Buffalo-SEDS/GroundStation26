@@ -54,3 +54,12 @@ the downloader retains completed tiles.
 `--no-terrain` skips it and `--terrain-only` refreshes only it. Request
 `/terrain/12/{x}/{y}.png` or `/api/terrain/status` to check what is cached.
 Sources, licences, routes and fallbacks: [terrain.md](terrain.md).
+
+## 3D buildings
+
+It then downloads OpenStreetMap building footprints with heights for the
+high-detail regions only into `backend/data/maps/<region>/buildings.sqlite3`
+(`--no-buildings` skips, `--buildings-only` runs only it). Request
+`/api/buildings?lat=…&lon=…` or `/api/terrain/status` (`buildings`) to check
+what is cached. Source, licence (ODbL), sizes and routes:
+[buildings.md](buildings.md).
