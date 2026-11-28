@@ -78,7 +78,7 @@ pub(crate) struct Options {
     pub video: bool,
     /// Video budget in MiB (default 32, at most 64).
     pub video_max_mb: Option<u32>,
-    /// Include recorded crew voice overlapping the recording.
+    /// Include recorded voice chat overlapping the recording.
     #[serde(default, deserialize_with = "flag")]
     pub voice: bool,
     /// Voice budget in MiB (default 8, at most 16).
@@ -109,12 +109,12 @@ async fn download(
         Err(response) => return response,
     };
     // Recorded media keeps the access its own pages need: camera archives
-    // are stream-manager material, crew voice is for voice participants.
+    // are stream-manager material, voice chat is for voice participants.
     if options.video && !principal.can_manage_stream() {
         return (StatusCode::FORBIDDEN, "Camera video in a bundle requires stream-manager access").into_response();
     }
     if options.voice && !principal.permissions.allows(Permission::VoiceTransmit) {
-        return (StatusCode::FORBIDDEN, "Crew voice in a bundle requires voice permission").into_response();
+        return (StatusCode::FORBIDDEN, "Voice chat in a bundle requires voice permission").into_response();
     }
     if !crate::recording_export::valid_id(&id) {
         return StatusCode::BAD_REQUEST.into_response();
@@ -444,7 +444,7 @@ pub(crate) async fn build(
         }
     }
 
-    // Optional recorded camera video and crew voice overlapping the recording.
+    // Optional recorded camera video and voice chat overlapping the recording.
     let media_request = crate::recording_bundle_media::Request { video: options.video, video_max_mb: options.video_max_mb, voice: options.voice, voice_max_mb: options.voice_max_mb };
     let dirs = options.media_dirs.clone().unwrap_or_else(crate::recording_bundle_media::MediaDirs::station);
     let media = crate::recording_bundle_media::entries(&media_request, &dirs, replay["snapshot"]["start_ms"].as_i64(), replay["snapshot"]["end_ms"].as_i64(), now_ms).await;
@@ -659,7 +659,7 @@ mod tests {
 
     /// Bundle sizes with recorded media for a realistic ten-minute capture:
     /// two cameras at 2 Mbit/s in one-minute segments (about 15 MB each) and
-    /// 90 s of crew voice in 30 bursts. Run with `--ignored --nocapture`.
+    /// 90 s of voice chat in 30 bursts. Run with `--ignored --nocapture`.
     #[tokio::test]
     #[ignore]
     async fn realistic_media_bundle_size() {

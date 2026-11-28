@@ -1,4 +1,4 @@
-//! Echo avoidance between one person's devices on crew voice.
+//! Echo avoidance between one person's devices on voice chat.
 //!
 //! A phone session and the watch whose token that session issued form a
 //! *group* (`auth::voice_device_group`). Within a group:

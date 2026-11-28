@@ -1,6 +1,6 @@
-# Crew voice
+# Voice chat
 
-Open `/radio` on the Ground Station's HTTPS origin, or select **Crew voice** in
+Open `/radio` on the Ground Station's HTTPS origin, or select **Voice chat** in
 the navigation menu. The embedded voice session stays mounted while you use
 other dashboard pages. Sign in with an application Admin account, or an account with view access and explicit
 **voice transmit** permission, then select **Join voice** and approve microphone
@@ -10,7 +10,7 @@ They can listen through the audience program when a stream manager enables it.
 ## Grant permission to talk
 
 Application admins inherit voice permission. Other accounts require an explicit
-voice grant, including hardware operators and stream admins. In `backend/tools/users_config_gui.py`, check **Transmit Crew Voice** on
+voice grant, including hardware operators and stream admins. In `backend/tools/users_config_gui.py`, check **Transmit Voice Chat** on
 the account and save the configuration. From the Ground Station repository you
 can also change just this permission for an existing user:
 
@@ -26,14 +26,14 @@ Changing this permission does not grant hardware-control or broadcast-management
 
 ## Include comms in the audience stream
 
-In **Mission → Stream controls → Broadcast studio**, check **Include crew voice (VC)** under **Audience audio**, then select **Apply broadcast settings**. This
-requires stream-manager/admin access and is off by default. Connected crew see a
+In **Mission → Stream controls → Broadcast studio**, check **Include voice chat (VC)** under **Audience audio**, then select **Apply broadcast settings**. This
+requires stream-manager/admin access and is off by default. Connected participants see a
 notice when their audio is included in the broadcast.
 
-In the audience program (including Streamer mode), crew comms play with the camera
+In the audience program (including Streamer mode), voice chat plays with the camera
 sound through one stream mute/volume control. Sound starts automatically when the
 webview allows it; otherwise select **Unmute stream** once. There is no separate
-crew-audio join or enable control for viewers. Receive-only playback also works
+voice chat join or enable control for viewers. Receive-only playback also works
 on plain LAN HTTP; microphone transmission still requires HTTPS. The audience player never requests a microphone or opens a
 transmit socket. Normal audience view permissions, including configured guest
 viewing, apply; viewers do not need transmit permission.
@@ -47,7 +47,7 @@ conversation before enabling is not replayed. Restarting the backend also clears
 
 This adds comms to the browser audience program. It does not mux voice into raw
 camera MP4 archives or into standalone camera HLS URLs, and does not save a voice
-recording. Audio is held only in a bounded in-memory delay buffer. (Crew voice
+recording. Audio is held only in a bounded in-memory delay buffer. (Voice chat
 recording is a separate opt-in; see "Recording" below.)
 
 The default is **push to talk**: hold the button or Space while the voice page has
@@ -83,7 +83,7 @@ the Ground Station service:
 
 | Variable | Default | Range | Meaning |
 | --- | --- | --- | --- |
-| `GS_VOICE_MAX_PARTICIPANTS` | 32 | 2–128 | Joined participants (browsers, phones, watches, the broadcast studio's crew link). The next one is refused with `Voice channel is full (N participants)`; watches retry a full channel. |
+| `GS_VOICE_MAX_PARTICIPANTS` | 32 | 2–128 | Joined participants (browsers, phones, watches, the broadcast studio's voice chat link). The next one is refused with `Voice channel is full (N participants)`; watches retry a full channel. |
 | `GS_VOICE_MAX_TALKERS` | 4 | 1–8 | Talkers forwarded at once. Never more than the participant cap. |
 
 Unset or unparsable values use the defaults; out-of-range values are
@@ -138,7 +138,7 @@ The station tells each participant its own state with
 whenever it changes, and the roster marks `transmitting` (on air) and
 `waiting` for everyone. The roster is sent to everyone when anything
 changes and to each participant once a second, so a dropped `floor` message
-is repaired within a second. The crew voice page shows **Transmitting**
+is repaired within a second. The voice chat page shows **Transmitting**
 while on air and **Waiting for a free channel · 4 of 4 talking** while in
 line, sends no audio while waiting, and lists people as *On air*, *Waiting
 to talk* or *Listening*. Watches show **Waiting** on the push-to-talk
@@ -228,7 +228,7 @@ the issuing session's fingerprint). Within a group no audio is relayed. While
 the watch is joined and has not yielded (`{"type":"active","enabled":false}`),
 every other member of its group is *held*: its microphone frames are ignored,
 it receives no audio, `transmitting` is refused and it receives
-`{"type":"handoff","held":true,"by":"watch"}`; the crew voice page then shows
+`{"type":"handoff","held":true,"by":"watch"}`; the voice chat page then shows
 that the watch has voice and switches open mic to listen-only. When the watch
 leaves or yields, the held page receives `held:false` and listens again; its
 microphone needs a new press. Other groups, including other people signed in
@@ -263,7 +263,7 @@ existing revision-checked `POST /api/live_streams/control` settings.
 receive-only: it returns `enabled`, `generation`, `cursor`, and delayed `frames`
 (`id` and base64 `pcm`). The server chooses the release delay, not the viewer.
 The page polls at 100 ms while listening; base64/HTTP overhead adds to the voice
-bandwidth figures above. Audience listeners do not consume crew participant slots.
+bandwidth figures above. Audience listeners do not consume voice chat participant slots.
 
 ## Validation
 
@@ -330,10 +330,10 @@ and change roles without a graphical desktop.
 
 ## Recording
 
-Crew voice recording is off by default. Set `GS_VOICE_RECORDINGS_DIR` on the
-Ground Station service to turn it on. Tell the crew before you do.
+Voice chat recording is off by default. Set `GS_VOICE_RECORDINGS_DIR` on the
+Ground Station service to turn it on. Tell the team before you do.
 
-When it is on, `backend/src/voice/recorder.rs` writes every crew and radio
+When it is on, `backend/src/voice/recorder.rs` writes every voice chat and radio
 frame the station relays:
 
 - **Files.** One file per transmission per speaker,

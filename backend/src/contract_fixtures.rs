@@ -849,12 +849,12 @@ async fn review_windows(root: &Path, state: &Arc<AppState>, app: &axum::Router, 
     out.add("replay-bundle/review/requests", Value::Array(requests));
 }
 
-/// The same bundle with recorded camera segments and crew voice
+/// The same bundle with recorded camera segments and voice chat
 /// (`?video=1&voice=1`, `recording_bundle_media`), from synthetic files: its
 /// `media/index.json` and the whole bundle, which the UI opens to play the
 /// clips against the replay clock.
 async fn replay_bundle_media(state: &Arc<AppState>, app: &axum::Router, headers: &axum::http::HeaderMap, id: &str, out: &mut Fixtures) {
-    // A viewer cannot take camera archives or crew voice out in a bundle.
+    // A viewer cannot take camera archives or voice chat out in a bundle.
     for query in ["video=1", "voice=1"] {
         let request = Request::builder().uri(format!("/api/recordings/{id}/bundle?{query}")).header("Authorization", "Bearer viewer-token").body(Body::empty()).unwrap();
         assert_eq!(app.clone().oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN, "{query}");

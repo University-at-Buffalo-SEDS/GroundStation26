@@ -83,7 +83,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/auth/watch-token/revoke", post(revoke_tokens))
 }
 
-/// Crew voice for a watch token granted voice (`voice` in the token request).
+/// Voice chat for a watch token granted voice (`voice` in the token request).
 /// The socket authenticates in its first message; `voice.rs` refuses a watch
 /// token without the voice grant.
 pub const VOICE_WS_PATH: &str = "/api/voice/ws";
@@ -138,7 +138,7 @@ pub async fn scope_watch_tokens(request: Request, next: Next) -> Response {
     {
         return (
             StatusCode::FORBIDDEN,
-            "A watch token can only read the watch status and map tiles, join crew voice and send its page actions.",
+            "A watch token can only read the watch status and map tiles, join voice chat and send its page actions.",
         )
             .into_response();
     }
@@ -162,7 +162,7 @@ struct IssueRequest {
     device_id: String,
     #[serde(default)]
     commands: Vec<String>,
-    /// Ask for crew voice; granted only with the voice transmit permission.
+    /// Ask for voice chat; granted only with the voice transmit permission.
     #[serde(default)]
     voice: bool,
 }

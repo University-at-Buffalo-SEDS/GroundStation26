@@ -380,7 +380,7 @@ def tui_mode(path: Path) -> int:
                 view_data = prompt_bool("Allow view data", True)
                 send_commands = prompt_bool("Allow send commands", False)
                 set_system_time = prompt_bool("Allow setting GroundStation system date/time", False)
-                voice_transmit = prompt_bool("Allow crew voice transmission", False)
+                voice_transmit = prompt_bool("Allow voice chat transmission", False)
                 calibration_view = prompt_bool("Allow calibration view", False)
                 calibration_edit = prompt_bool("Allow calibration edit", False)
                 disabled = prompt_bool("Disabled", False)
@@ -414,7 +414,7 @@ def tui_mode(path: Path) -> int:
                 view_data = prompt_bool("Allow view data", perms["view_data"])
                 send_commands = prompt_bool("Allow send commands", perms["send_commands"])
                 set_system_time = prompt_bool("Allow setting GroundStation system date/time", perms["set_system_time"])
-                voice_transmit = prompt_bool("Allow crew voice transmission", perms["voice_transmit"])
+                voice_transmit = prompt_bool("Allow voice chat transmission", perms["voice_transmit"])
                 calibration_view = prompt_bool(
                     "Allow calibration view", calibration["view"]
                 )
@@ -812,7 +812,7 @@ def gui_mode(path: Path) -> int:
     account_permissions = ttk.Frame(right)
     account_permissions.grid(row=4, column=1, sticky="w", pady=(0, 10))
     ttk.Checkbutton(account_permissions, text="Set System Date/Time", variable=user_time_var).pack(anchor="w")
-    ttk.Checkbutton(account_permissions, text="Transmit Crew Voice", variable=user_voice_var).pack(anchor="w")
+    ttk.Checkbutton(account_permissions, text="Transmit Voice Chat", variable=user_voice_var).pack(anchor="w")
     ttk.Label(right, text="Allowed Commands").grid(row=5, column=0, sticky="nw")
     user_commands_listbox = tk.Listbox(
         right,
@@ -942,7 +942,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("list", help="Print current config")
-    voice = sub.add_parser("set-voice-permission", help="Change only an existing account's crew voice transmit permission")
+    voice = sub.add_parser("set-voice-permission", help="Change only an existing account's voice chat transmit permission")
     voice.add_argument("username")
     voice.add_argument("access", choices=["allow", "deny"])
 
@@ -977,7 +977,7 @@ def build_parser() -> argparse.ArgumentParser:
         cmd.add_argument("--view-data", action="store_true")
         cmd.add_argument("--send-commands", action="store_true")
         cmd.add_argument("--voice-transmit", action=argparse.BooleanOptionalAction, default=None,
-                         help="Allow crew voice transmission (default off; preserved when editing unless specified)")
+                         help="Allow voice chat transmission (default off; preserved when editing unless specified)")
         cmd.add_argument("--set-system-time", action=argparse.BooleanOptionalAction, default=None,
                          help="Allow setting the GroundStation OS clock (default off; unchanged when editing unless specified)")
         cmd.add_argument("--calibration-view", action="store_true")

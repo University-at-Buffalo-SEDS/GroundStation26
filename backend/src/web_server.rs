@@ -242,7 +242,7 @@ pub async fn serve(app: Router, config: Config, shutdown: impl Future<Output = (
     };
     let http_handle = Handle::new();
     let https_handle = Handle::new();
-    // TCP_NODELAY: crew voice sends a small frame every 20 ms per talker;
+    // TCP_NODELAY: voice chat sends a small frame every 20 ms per talker;
     // Nagle's algorithm would hold each one until the previous is ACKed
     // (up to a delayed-ACK period, 40 ms on Linux, 200 ms on Windows).
     let http_server = axum_server::from_tcp(http)?

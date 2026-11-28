@@ -1,4 +1,4 @@
-//! Opt-in crew voice recorder.
+//! Opt-in voice chat recorder.
 //!
 //! Off unless the deployment sets `GS_VOICE_RECORDINGS_DIR`. When set, every
 //! 20 ms crew or radio frame the station relays is also written, as 16 kHz
@@ -53,7 +53,7 @@ fn start() -> Option<SyncSender<Frame>> {
     let dir = directory()?;
     let (tx, rx) = sync_channel(QUEUE);
     std::thread::Builder::new().name("voice-recorder".into()).spawn(move || run(&dir, rx)).ok()?;
-    log::info!("crew voice recording on: {}", directory().unwrap_or_default().display());
+    log::info!("voice chat recording on: {}", directory().unwrap_or_default().display());
     Some(tx)
 }
 
@@ -167,7 +167,7 @@ fn run(dir: &Path, rx: Receiver<Frame>) {
         if let Err(error) = result {
             bursts.remove(&key);
             if !warned {
-                log::warn!("crew voice recording failed: {error}");
+                log::warn!("voice chat recording failed: {error}");
                 warned = true;
             }
         }
