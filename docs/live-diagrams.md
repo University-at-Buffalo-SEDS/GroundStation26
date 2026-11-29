@@ -174,7 +174,7 @@ Both are tested on the same topology, by Rust unit tests and
 - Bottles and regulator: `docs/firmware-sim.md`.
   - The regulator is set at 1000 psi; the N2O vapour pressure is about 745 psi at 20 °C. Both are drawn as assumed values.
   - The tank is 15.85 L (measured 967.45 in³). The vent passes vapour; the dump passes liquid from the bottom.
-- Valve order: `VALVE_STATE` [pilot, normally-open (vent), dump, igniter, nitrogen, nitrous, retracted] (`telemetry_task.rs` `valve_state_values`).
+- Valve order: `VALVE_STATE` [pilot, normally-open (vent), dump, igniter, nitrogen, nitrous, retracted] (`telemetry_task/outputs.rs` `valve_state_values`).
 - Pins:
   - AB `N2_SIG` PB13, `N20_SIG` PB14, `IGNITER_SIG` PB12.
   - VB pilot solenoid PB11.

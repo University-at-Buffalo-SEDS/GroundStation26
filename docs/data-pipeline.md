@@ -91,16 +91,16 @@ The DAQ, VB, AB and gateway never use the radio. The FC, PB and RF never use the
 
 | Stage | Size / period | Behaviour when full | Source |
 | --- | --- | --- | --- |
-| Router to ingress ring | 65,536 packets (`GS_RING_BUFFER_CAPACITY`, 1,024 to 1,000,000) | drops the oldest packet and counts it; warns (at once, then at most every 30 s); counts in `/api/network_diagnostics` `ingress_ring` and every `REC_NETWORK_STATE` row | `main.rs:1536`, `ring_buffer.rs` `RingBuffer::push`, `DropWarning` |
-| Ring to packet work queue | 256 packets per 1 ms tick (`GS_PACKET_ENQUEUE_BURST`); queue 8,192 (`GS_PACKET_WORK_QUEUE_SIZE`) | stops moving packets; logs "Telemetry ingest backpressured" | `telemetry_task.rs:49-50`, `:1026`, `:1820` |
-| Packet worker to DB queue | 8,192 items (`GS_DB_WORK_QUEUE_SIZE`) | telemetry rows wait (`send().await`); health rows are dropped (`try_send`) | `main.rs:1499`, `telemetry_task.rs` `queue_db_write`, `telemetry_task/recording_diagnostics.rs` `raw_health` |
-| DB batch | up to 256 rows or 8 ms (`GS_DB_BATCH_MAX`, `GS_DB_BATCH_WAIT_MS`) | n/a | `telemetry_task.rs:52-53`, `telemetry_task/recording_owner.rs` |
-| Live cache | 20 min or 250,000 rows | drops the oldest rows | `state.rs` `cache_recent_telemetry` |
-| WebSocket per client | flush every 20 ms (`GS_WS_TELEMETRY_FLUSH_MS`); at most 256 rows per flush (adaptive, starting at 192, minimum 64); pending cap 16,384 | drops the oldest rows | `web.rs:5553-5577`, `:5995-6038` |
+| Router to ingress ring | 65,536 packets (`GS_RING_BUFFER_CAPACITY`, 1,024 to 1,000,000) | drops the oldest packet and counts it; warns (at once, then at most every 30 s); counts in `/api/network_diagnostics` `ingress_ring` and every `REC_NETWORK_STATE` row | `main.rs` `main`, `ring_buffer.rs` `RingBuffer::push`, `DropWarning` |
+| Ring to packet work queue | 256 packets per 1 ms tick (`GS_PACKET_ENQUEUE_BURST`); queue 8,192 (`GS_PACKET_WORK_QUEUE_SIZE`) | stops moving packets; logs "Telemetry ingest backpressured" | `telemetry_task.rs` `PACKET_WORK_QUEUE_SIZE`/`PACKET_ENQUEUE_BURST`, `telemetry_task/main_loop.rs` `telemetry_task` |
+| Packet worker to DB queue | 8,192 items (`GS_DB_WORK_QUEUE_SIZE`) | telemetry rows wait (`send().await`); health rows are dropped (`try_send`) | `main.rs` `main`, `telemetry_task/db_batch.rs` `queue_db_write`, `telemetry_task/recording_diagnostics.rs` `raw_health` |
+| DB batch | up to 256 rows or 8 ms (`GS_DB_BATCH_MAX`, `GS_DB_BATCH_WAIT_MS`) | n/a | `telemetry_task.rs` `DB_BATCH_MAX_DEFAULT`/`DB_BATCH_WAIT_MS_DEFAULT`, `telemetry_task/recording_owner.rs` |
+| Live cache | 20 min or 250,000 rows | drops the oldest rows | `state/recording_and_caches.rs` `cache_recent_telemetry` |
+| WebSocket per client | flush every 20 ms (`GS_WS_TELEMETRY_FLUSH_MS`); at most 256 rows per flush (adaptive, starting at 192, minimum 64); pending cap 16,384 | drops the oldest rows | `web/ws.rs` `LatestWsTelemetry`, `web/ws_session.rs` `handle_ws` |
 
 Every recorded row has two timestamps:
 
-- `timestamp_ms`: the GS clock when the packet worker processed the packet (`get_current_timestamp_ms()`, `telemetry_task.rs:3130`).
+- `timestamp_ms`: the GS clock when the packet worker processed the packet (`get_current_timestamp_ms()` in `telemetry_task/packet.rs` `handle_packet_inner`).
 - `source_timestamp_ms`: the board's packet timestamp.
 
 Captures, CSV export and report windows all use `timestamp_ms` (Section 5).
@@ -122,8 +122,8 @@ Health types bypass the cap.
 
 | SEDSnet type | Payload | Rate at GS | GS decoder | Rows recorded and shown | Units |
 | --- | --- | --- | --- | --- | --- |
-| `KG1000` | f32[1]: 20 ms bin of the 3-sample median of the 1000 kg cell | 50/s, shared with `DAQ_LOADCELL_CHAMBER` | generic f32 path (`telemetry_task/derived.rs` `telemetry_rows_from_packet_values`) | `KG1000`; derived `LOADCELL_WEIGHT_KG`; `LOADCELL_FILL_PERCENT` when the fill source is KG1000 | ADC-pin V; kg; % |
-| `DAQ_LOADCELL_CHAMBER` | f32[3]: [KG1000, chamber psig, chamber connector V], both 20 ms bins of the same centre. Sent in the KG1000 slot when the chamber bin matches | 50/s, shared | `telemetry_task/derived.rs` `chamber_pressure_rows` | raw `DAQ_LOADCELL_CHAMBER`, `KG1000`, `COMBUSTION_CHAMBER_PRESSURE`, `COMBUSTION_CHAMBER_VOLTAGE`, `COMBUSTION_CHAMBER_RANGE_STATUS`, `COMBUSTION_CHAMBER_PT_INSTALLED`, plus the KG1000 derived rows | V; psig; V; 0/1 |
+| `KG1000` | f32[1]: 20 ms bin of the 3-sample median of the 1000 kg cell | 50/s, shared with `DAQ_LOADCELL_CHAMBER` | generic f32 path (`telemetry_task/derived/packet_values.rs` `telemetry_rows_from_packet_values`) | `KG1000`; derived `LOADCELL_WEIGHT_KG`; `LOADCELL_FILL_PERCENT` when the fill source is KG1000 | ADC-pin V; kg; % |
+| `DAQ_LOADCELL_CHAMBER` | f32[3]: [KG1000, chamber psig, chamber connector V], both 20 ms bins of the same centre. Sent in the KG1000 slot when the chamber bin matches | 50/s, shared | `telemetry_task/derived/packet_values.rs` `chamber_pressure_rows` | raw `DAQ_LOADCELL_CHAMBER`, `KG1000`, `COMBUSTION_CHAMBER_PRESSURE`, `COMBUSTION_CHAMBER_VOLTAGE`, `COMBUSTION_CHAMBER_RANGE_STATUS`, `COMBUSTION_CHAMBER_PT_INSTALLED`, plus the KG1000 derived rows | V; psig; V; 0/1 |
 | `KG50` | f32[1]: AMP2 (CH1), 50 ms bin of the 5-sample median | 20/s, shared with `DAQ_KG50_SELECTED` | `loadcell::selected_kg50_value` | `KG50`; derived `LOADCELL_50_WEIGHT_KG`; `LOADCELL_FILL_PERCENT` (default fill source) | V; kg; % |
 | `DAQ_KG50_SELECTED` | f32[2]: [source, value]; source 1 = P6 differential | 20/s, shared. Sent instead of `KG50` when the DAQ input is not AMP2 (`Core/Src/daq_thread.c` `daq_offer_live_report`) | `loadcell::selected_kg50_value` | recorded as `KG50` (8-byte payload); same derived rows | V |
 | `DAQ_ADC_TEMPERATURE` | f32[1] | ≈ 4/s (interleave weight 1) | generic | `DAQ_ADC_TEMPERATURE`; also read by `loadcell::recent_adc_temperature` (2 s freshness) | °C |
@@ -139,7 +139,7 @@ Health types bypass the cap.
 
 Any `KG1000`/`KG50` sample from the DAQ also feeds the tare and auto-zero
 tracker. The sample must be fresh: its source age must be between -100 and
-2,000 ms when both clocks are UTC (`telemetry_task.rs`, after `:3243`).
+2,000 ms when both clocks are UTC (`telemetry_task/packet.rs` `handle_packet_inner`).
 
 The GS sends these to the DAQ (endpoint `SD_CARD`), all from `network_variables.rs`:
 
@@ -148,7 +148,7 @@ The GS sends these to the DAQ (endpoint `SD_CARD`), all from `network_variables.
 - `DAQ_LOG_CLOCK`.
 - `DAQ_SD_RETRY`.
 
-#### Load-cell conversion (`telemetry_task/derived.rs` `prepare_derived_loadcell_rows`)
+#### Load-cell conversion (`telemetry_task/derived/loadcell_rows.rs` `prepare_derived_loadcell_rows`)
 
 The steps run in this order:
 
@@ -282,7 +282,7 @@ filters. Nothing rewrites a recording file.
 
 The GS treats the gateway's battery as the fill-system battery
 (`is_fill_system_battery_sender`): it warns at ≤13 V and re-arms the warning
-above 15 V (`telemetry_task/derived.rs:4-5`).
+above 15 V (`telemetry_task/derived.rs` `FILL_SYSTEM_LOW_VOLTAGE_*`).
 
 ### 2.6 Flight computer (AV CAN, then RF board, then radio)
 
@@ -376,7 +376,7 @@ flowchart TB
 - When over budget, the oldest closed segments are deleted first. The active segment and any segment pinned by a pending capture are never deleted (`maintain_ring`).
 - A low-disk warning repeats at most every 600 s (`DISK_WARNING_INTERVAL`).
 
-Every decoded and derived row is recorded: `should_persist_telemetry_sample` always returns true (`telemetry_task/derived.rs:47`).
+Every decoded and derived row is recorded: `should_persist_telemetry_sample` always returns true (`telemetry_task/derived.rs`).
 
 ### 3.2 Event captures
 
@@ -391,7 +391,7 @@ Every decoded and derived row is recorded: `should_persist_telemetry_sample` alw
 - `events/<kind>/<stamp>_<label>/recording.db`
 - `manifest.json`
 
-Defaults come from `EventKind::default_policy` (`recording_store.rs:127-149`):
+Defaults come from `EventKind::default_policy` (`recording_store.rs`):
 
 | Kind | Starts | Ends | Pre-roll | Post-roll | Max |
 | --- | --- | --- | --- | --- | --- |
@@ -407,7 +407,7 @@ Defaults come from `EventKind::default_policy` (`recording_store.rs:127-149`):
 | `daq_dac` | DAC sweep start | sweep result | 30 s | 30 s | 2 h |
 | `manual` | `POST /api/recordings/snapshot` | immediately | chosen (120 s) | 0 | 1 h |
 
-- An administrator can change every value. Limits: pre/post ≤ 4 h; max 60 s to 24 h (`recording_store.rs:218-220`).
+- An administrator can change every value. Limits: pre/post ≤ 4 h; max 60 s to 24 h (`recording_store.rs`).
 - Captures are never deleted automatically.
 - In test fire and IGT modes each capture also gets the GSE CSV `recording.csv`, written by `test_fire_csv::export_recording_csv` (`recording_store::run_due`).
 
@@ -791,7 +791,7 @@ FC files are `irec-…csv` and `irec_LAUNCH-…csv` at the card root (`Core/Src/
 | DAQ value to packet | load-cell bins: next 10 ms slot, every bin sent; auxiliary: up to a few hundred ms, latest value only | `daq_network_schedule.h` |
 | Fill CAN to gateway to Pico-Fi | UART at 1 Mbaud; Pico-Fi queues 128 frames each way | gateway `CMakeLists.txt:77`; [picofi-ethernet.md](picofi-ethernet.md) |
 | FC to radio | 5 Hz; radio UART 115200 baud | FlightComputer26 `telemetry_rate.h`; `comms.json` |
-| GS ring to worker | 1 ms pump tick, 256 packets per tick | `telemetry_task.rs:1026` |
+| GS ring to worker | 1 ms pump tick, 256 packets per tick | `telemetry_task/main_loop.rs` `telemetry_task` |
 | Worker to SQLite | at most 256 rows or 8 ms per batch | `DB_BATCH_*` |
 | Worker to browser | 20 ms flush | `GS_WS_TELEMETRY_FLUSH_MS` |
 | Capture written | event end + post-roll + 2 s, on a 1 s tick | `FLUSH_GRACE_MS`, `capture_task` |
@@ -826,22 +826,22 @@ Items marked **Fixed** were fixed after the audit; the rest are described, not f
    - The telemetry pump warns the operator on the first drop and then at most every 30 s, naming the packets lost since the last warning (`DropWarning`, `telemetry_task.rs`).
    - `/api/network_diagnostics` reports `ingress_ring`, and each recording's `REC_NETWORK_STATE` context carries `ingress_ring_drops_decimal`, `ingress_ring_capacity`, `ingress_ring_len` and `ingress_ring_high_water`.
    - Size: the ring empties at up to 256 packets per 1 ms tick and fills at a few hundred packets/s (§5), so 65,536 entries hold more than 2 min of traffic. It only fills when the packet worker is blocked behind the DB queue (`queue_db_write`) for that long; a larger ring would only delay the loss, so the size is unchanged.
-2. **The receive timestamp is the processing time.** `timestamp_ms` is taken when the worker handles the packet (`telemetry_task.rs:3130`), not when it arrived. A backlog shifts `received_timestamp_ms` and the capture windows built on it. The load-cell filter `dt` (`loadcell_zero.rs` `Filter::add`) also comes from this time.
-3. **KG50 packets for the unselected input are not recorded.** `telemetry_rows_from_packet_values` returns no rows for `KG50` or `DAQ_KG50_SELECTED` packets that do not match the station's `kg50_input`, and for those types from any sender other than `DAQ` (`telemetry_task/derived.rs:1264-1274`). The packet path records only the returned rows (`telemetry_task.rs:3243`), so these packets leave no trace in the recording, for example during an input switch. The same applies to a `DAQ_LOADCELL_CHAMBER` with ≠3 values or from another sender (`telemetry_task/derived.rs:1093`).
-4. **Health rows are dropped under load.** `raw_health` uses `try_send`, so `BOARD_HEALTH`, `DAQ_SD_HEALTH`, `DAQ_INPUT_HEALTH` and `DAQ_LAUNCH_LOG_STATUS` rows are discarded when the DB queue is full (`telemetry_task/recording_diagnostics.rs:137`). There is only an internal counter.
-5. **The live UI drops rows under load.** Each WebSocket flush keeps only the newest `dynamic_max_per_flush` rows (`web.rs:6006-6008`). At 20 ms that caps a client at 12,800 rows/s, and lower when congested.
-6. **CSV export does not convert legacy units.** `csv_page` exports `values_json` as recorded (`recording_export.rs:280`). Rows before `loadcell_units.first_volts_id` are on the DAQ legacy raw scale and nothing in the CSV marks them. The replay (`recording_replay.rs:165`) and `test_fire_csv.rs:138` convert them; the CSV does not.
+2. **The receive timestamp is the processing time.** `timestamp_ms` is taken when the worker handles the packet (`telemetry_task/packet.rs` `handle_packet_inner`), not when it arrived. A backlog shifts `received_timestamp_ms` and the capture windows built on it. The load-cell filter `dt` (`loadcell_zero.rs` `Filter::add`) also comes from this time.
+3. **KG50 packets for the unselected input are not recorded.** `telemetry_rows_from_packet_values` returns no rows for `KG50` or `DAQ_KG50_SELECTED` packets that do not match the station's `kg50_input`, and for those types from any sender other than `DAQ` (`telemetry_task/derived/packet_values.rs`). The packet path records only the returned rows (`telemetry_task/packet.rs` `handle_packet_inner`), so these packets leave no trace in the recording, for example during an input switch. The same applies to a `DAQ_LOADCELL_CHAMBER` with ≠3 values or from another sender (`telemetry_task/derived/packet_values.rs` `chamber_pressure_rows`).
+4. **Health rows are dropped under load.** `raw_health` uses `try_send`, so `BOARD_HEALTH`, `DAQ_SD_HEALTH`, `DAQ_INPUT_HEALTH` and `DAQ_LAUNCH_LOG_STATUS` rows are discarded when the DB queue is full (`telemetry_task/recording_diagnostics.rs` `raw_health`). There is only an internal counter.
+5. **The live UI drops rows under load.** Each WebSocket flush keeps only the newest `dynamic_max_per_flush` rows (`web/ws_session.rs` `handle_ws`). At 20 ms that caps a client at 12,800 rows/s, and lower when congested.
+6. **CSV export does not convert legacy units.** `csv_page` exports `values_json` as recorded (`recording_export.rs`). Rows before `loadcell_units.first_volts_id` are on the DAQ legacy raw scale and nothing in the CSV marks them. The replay (`recording_replay.rs` `page_from`) and `test_fire_csv.rs` `export_recording_csv` convert them; the CSV does not.
 7. **The test-fire CSV uses the current calibration, and its Thrust column is in kg.**
-   - The CSV is computed with the calibration loaded when the export runs, not the recording's `calibration_history` (`recording_store.rs:1048`, `telemetry_task.rs:2314`).
-   - `Weight` is always `0.0` and `Thrust` repeats `1000kg Calibrated` in kg (`test_fire_csv.rs:115`, `:260`).
+   - The CSV is computed with the calibration loaded when the export runs, not the recording's `calibration_history` (`recording_store/captures.rs` `capture_task`, `telemetry_task/db_batch.rs` `export_test_fire_csv_if_enabled`).
+   - `Weight` is always `0.0` and `Thrust` repeats `1000kg Calibrated` in kg (`test_fire_csv.rs` `export_recording_csv`).
 8. **SD resolver firmware pins (fixed for files with a format block).** Files with a SEDS-SD format block are selected by format and version, whatever their firmware revision (§3.5). Headerless files still need a pinned `mapping_profile` + `firmware_head`, so a headerless file from an unpinned DAQ revision is refused. `kg50_kg` maps only `kg50_v`, whose `calibrated_value` is kg; `kg50_p6_v` carries input volts, so a P6 run has no SD weight. The legacy `fc-20261101` profile still labels accelerations `g`; the FC writes m/s², and `fc` v2 labels them `m/s2`.
 9. **The DAQ launch-file fetch is fragile.**
-   - The request is an in-memory flag (`sd_download.rs` `LAUNCH_FETCH`), lost on a restart.
+   - The request is an in-memory flag (`sd_download/transfer.rs` `LAUNCH_FETCH`), lost on a restart.
    - It gives up after 1 h of unavailable downloads (`fetch_launch_files`).
-   - It is scheduled for `launch`, `hitl` and `ground_test` captures alike (`recording_store.rs` `run_due`).
+   - It is scheduled for `launch`, `hitl` and `ground_test` captures alike (`recording_store/captures.rs` `run_due`).
 
    The DAQ lead-up jobs persist. So does the FC collection (§3.4a): it has a persisted job, `.part` offsets and no deadline, and covers all three capture kinds. The DAQ launch fetch is unchanged.
-10. **Thermal correction depends on a fresh temperature.** If a thermal entry with a nonzero slope is configured, `temperature_corrected_raw` returns `None` without a `DAQ_ADC_TEMPERATURE` from the last 2 s (`loadcell.rs` `recent_adc_temperature`, `temperature_corrected_raw`). The weight then becomes unavailable.
-11. **Documentation mismatch.** [backend/rolling-recording.md](backend/rolling-recording.md) gives the HITL capture 10 min / 5 min. The code default is 300 s / 120 s (`recording_store.rs:131`).
+10. **Thermal correction depends on a fresh temperature.** If a thermal entry with a nonzero slope is configured, `temperature_corrected_raw` returns `None` without a `DAQ_ADC_TEMPERATURE` from the last 2 s (`loadcell/thermal.rs` `recent_adc_temperature`, `temperature_corrected_raw`). The weight then becomes unavailable.
+11. **Documentation mismatch.** [backend/rolling-recording.md](backend/rolling-recording.md) gives the HITL capture 10 min / 5 min. The code default is 300 s / 120 s (`recording_store.rs` `EventKind::default_policy`).
 12. **No burn report on `dev`.** No impulse, thrust or merge code exists on `dev` (§3.6). Until it lands, the merged DAQ SD data is reachable only through the SD import (§3.5) and the attached raw files.
 13. **Fixed: the BATTERY_CURRENT alarm never fired.** `safety_task.rs` read element 1 of the one-element value. It now reads element 0. The floor moved from 0 A to -1 A because the VB sense reads -0.14 to 0.55 A at rest (Nov 2026 Pi recordings; GB 0.41-1.54 A, PB 4.05-4.37 A); 0 A would have warned on VB noise. The ceiling stays 50 A. Non-finite or undecodable values do not warn.

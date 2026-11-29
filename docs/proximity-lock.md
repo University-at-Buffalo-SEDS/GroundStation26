@@ -265,8 +265,8 @@ heartbeats stop and the stale policy applies.
 
 - `backend/src/proximity_lock.rs`: settings, reports, evaluation, override,
   audit, routes; `proximity_lock/tests.rs`.
-- Admission hooks: `web.rs` (`dispatch_command_inner`, websocket commands),
+- Admission hooks: `web/commands.rs` (`dispatch_command_inner`), `web/ws_control.rs` (websocket commands),
   `command_proxy::submit_with_origins` (RRLS forward), `igt.rs`
   (`post_confirm`), `gse/operational_policy.rs` (automatic Armed),
-  `state.rs` (`action_policy_snapshot`), `gpio_panel.rs` (press notice).
+  `state/notifications_and_policy.rs` (`action_policy_snapshot`), `gpio_panel.rs` (press notice).
 - `safety_catalog_rules.rs`: section `proximity`.
