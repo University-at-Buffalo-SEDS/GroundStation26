@@ -62,6 +62,11 @@ pub(crate) fn detail_regions(z: u32) -> &'static [Bounds] {
         None => at_zoom(RRLS_BOUNDS, RRLS_DEEPEST_BOUNDS, z),
     }
 }
+/// The default high-detail regions at zoom `z`, whatever MAP_REGIONS says
+/// (the coverage pruning keeps unless the operator asks otherwise).
+pub(crate) fn default_detail_regions(z: u32) -> &'static [Bounds] {
+    at_zoom(RRLS_BOUNDS, RRLS_DEEPEST_BOUNDS, z)
+}
 /// The operator's high-detail selection, or None (unset) for each profile's
 /// default regions. Read once; main validates it before any download.
 pub(crate) fn selected_regions() -> Result<Option<&'static [Bounds]>> {
@@ -95,6 +100,13 @@ impl Profile {
         match self {
             Self::GroundStation => coverage_bounds(z),
             Self::Rrls => detail_regions(z),
+        }
+    }
+    /// The profile's default coverage at zoom `z` (MAP_REGIONS ignored).
+    pub(crate) fn default_bounds(self, z: u32) -> &'static [Bounds] {
+        match self {
+            Self::GroundStation if z <= crate::BASE_COVERAGE_MAX_ZOOM => &[crate::NA_BOUNDS],
+            _ => default_detail_regions(z),
         }
     }
     pub(crate) fn default_region(self) -> &'static str {

@@ -40,7 +40,11 @@ pub(crate) fn current() -> Layer {
 }
 
 pub(crate) fn base_url() -> &'static str {
-    match current() {
+    base_url_for(current())
+}
+
+pub(crate) fn base_url_for(layer: Layer) -> &'static str {
+    match layer {
         Layer::Imagery => crate::SATELLITE_BASE_URL,
         Layer::Terrain => TERRAIN_BASE_URL,
     }
@@ -103,6 +107,23 @@ pub(crate) fn bounds_for(layer: Layer, profile: Profile, z: u32) -> &'static [Bo
     match layer {
         Layer::Imagery => profile.bounds(z),
         Layer::Terrain => terrain_bounds(profile, z),
+    }
+}
+
+/// The layer's default coverage at zoom `z` (MAP_REGIONS ignored).
+pub(crate) fn default_bounds_for(layer: Layer, profile: Profile, z: u32) -> &'static [Bounds] {
+    match (layer, profile) {
+        (Layer::Imagery, _) | (Layer::Terrain, Profile::Rrls) => profile.default_bounds(z),
+        (Layer::Terrain, Profile::GroundStation) if z <= TERRAIN_BASE_COVERAGE_MAX_ZOOM => &[crate::NA_BOUNDS],
+        (Layer::Terrain, Profile::GroundStation) => profile.default_bounds(crate::BASE_COVERAGE_MAX_ZOOM + 1),
+    }
+}
+
+/// The default deepest zoom of a layer.
+pub(crate) fn default_max_zoom(layer: Layer) -> u32 {
+    match layer {
+        Layer::Imagery => crate::DEFAULT_MAX_ZOOM,
+        Layer::Terrain => DEFAULT_TERRAIN_MAX_ZOOM,
     }
 }
 

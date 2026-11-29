@@ -298,6 +298,26 @@ def parse_args() -> argparse.Namespace:
         help="Download only the OpenStreetMap 3D buildings for the selected high-detail regions.",
     )
     parser.add_argument(
+        "--keep-outside", action="store_true",
+        help="Keep saved tiles/buildings outside the coverage plan. By default a run that completes removes them "
+             "from that layer's database (the default regions are always kept).",
+    )
+    parser.add_argument(
+        "--prune", action="store_true",
+        help="Prune to this run's selection (--regions, zoom limits) instead of the default coverage, "
+             "e.g. --regions urrg --prune keeps only URRG detail.",
+    )
+    parser.add_argument(
+        "--refresh-older-than", type=float, default=None, metavar="DAYS",
+        help="Refetch and replace in place saved tiles and buildings chunks fetched more than DAYS ago "
+             "(tiles from older downloaders count as older).",
+    )
+    parser.add_argument(
+        "--compact", action="store_true",
+        help="Shrink older bundles (made before incremental vacuum) by rewriting them after pruning. "
+             "Stop the station first; needs free space for a copy of the live data.",
+    )
+    parser.add_argument(
         "--min-free-mib", type=int, default=None,
         help="Keep at least this much disk space free during bundle download (default: 2048 MiB).",
     )
@@ -369,6 +389,21 @@ def main() -> None:
     if args.via_tiles:
         env["MAP_DIRECT_TO_BUNDLE"] = "0"
         print("Using MAP_DIRECT_TO_BUNDLE=0")
+
+    if args.keep_outside and args.prune:
+        print("Error: --keep-outside and --prune are mutually exclusive.", file=sys.stderr)
+        sys.exit(2)
+    if args.keep_outside:
+        env["MAP_PRUNE"] = "off"
+    elif args.prune:
+        env["MAP_PRUNE"] = "selected"
+    if args.refresh_older_than is not None:
+        if args.refresh_older_than < 0:
+            print("Error: --refresh-older-than must be nonnegative.", file=sys.stderr)
+            sys.exit(2)
+        env["MAP_REFRESH_OLDER_THAN_DAYS"] = str(args.refresh_older_than)
+    if args.compact:
+        env["MAP_COMPACT"] = "1"
 
     if args.no_terrain and args.terrain_only:
         print("Error: --no-terrain and --terrain-only are mutually exclusive.", file=sys.stderr)

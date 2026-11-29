@@ -151,6 +151,19 @@ impl DatasetBudget {
         );
         Ok(())
     }
+    /// Whether a temporary copy of `bytes` (a compacted bundle) fits beside
+    /// everything already in the dataset. The copy is built with both
+    /// databases out of WAL mode (prune::compact), so no WAL accompanies it.
+    pub(crate) fn admits_copy(&self, bytes: u64) -> Result<()> {
+        let (mut other, mut total) = (0u64, 0u64);
+        self.visit(&self.root, &mut other, &mut total)?;
+        ensure!(
+            bytes <= self.max_database
+                && total.saturating_add(bytes).saturating_add(AUXILIARY_BYTES) < self.limit,
+            "RRLS dataset cap leaves no room for a compacted copy ({bytes} bytes); nothing was changed"
+        );
+        Ok(())
+    }
     pub(crate) async fn checkpoint(&self, pool: &SqlitePool) -> Result<()> {
         self.check(512)?;
         let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")

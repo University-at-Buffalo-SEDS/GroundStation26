@@ -509,7 +509,8 @@ pub(crate) async fn init_bundle(path: &Path, budget: Option<Arc<DatasetBudget>>)
     if let Some(budget) = &budget {
         budget.checkpoint(&pool).await?;
     }
-    for pragma in ["PRAGMA journal_mode = WAL;", "PRAGMA synchronous = NORMAL;", "PRAGMA temp_store = MEMORY;"] {
+    // auto_vacuum only takes on a new file; an existing bundle keeps its mode.
+    for pragma in ["PRAGMA auto_vacuum = INCREMENTAL;", "PRAGMA journal_mode = WAL;", "PRAGMA synchronous = NORMAL;", "PRAGMA temp_store = MEMORY;"] {
         sqlx::query(pragma).execute(&pool).await?;
     }
     if let Some(budget) = &budget {
@@ -522,6 +523,12 @@ pub(crate) async fn init_bundle(path: &Path, budget: Option<Arc<DatasetBudget>>)
         "CREATE TABLE IF NOT EXISTS building_chunks (z INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, buildings INTEGER NOT NULL, fetched_at INTEGER NOT NULL, PRIMARY KEY (z, x, y)) WITHOUT ROWID",
     ] {
         sqlx::query(sql).execute(&mut *tx).await?;
+    }
+    // Older bundles: record what each chunk asked Overpass for (NULL there,
+    // so those chunks are refetched once and replaced).
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('building_chunks')").fetch_all(&mut *tx).await?;
+    if !columns.iter().any(|c| c == "query") {
+        sqlx::query("ALTER TABLE building_chunks ADD COLUMN query TEXT").execute(&mut *tx).await?;
     }
     for (key, value) in [
         ("format", FORMAT.to_string()),
@@ -542,9 +549,37 @@ pub(crate) async fn init_bundle(path: &Path, budget: Option<Arc<DatasetBudget>>)
     Ok(pool)
 }
 
+/// What a chunk asks for, recorded with it: the encoding and the clipped
+/// bounds. A chunk saved under a different value (older encoding, or regions
+/// that clipped it differently) is refetched and replaced.
+pub(crate) fn chunk_query(chunk: (u32, u32, u32), regions: &[Bounds]) -> String {
+    match query_bounds(chunk, regions) {
+        Some(b) => format!("{ENCODING}:{:.7},{:.7},{:.7},{:.7}", b.0, b.1, b.2, b.3),
+        None => format!("{ENCODING}:none"),
+    }
+}
+
+/// A `building_chunks` row: z, x, y, fetched_at, query.
+type ChunkRow = (i64, i64, i64, Option<i64>, Option<String>);
+
+/// Every recorded chunk, current or not.
 pub(crate) async fn done_chunks(pool: &SqlitePool) -> Result<HashSet<(u32, u32, u32)>> {
     let rows: Vec<(i64, i64, i64)> = sqlx::query_as("SELECT z, x, y FROM building_chunks").fetch_all(pool).await?;
     Ok(rows.into_iter().map(|(z, x, y)| (z as u32, x as u32, y as u32)).collect())
+}
+
+/// The recorded chunks that are current: saved with this query and not
+/// older than `cutoff` (crate::upgrade::is_stale).
+pub(crate) async fn fresh_chunks(pool: &SqlitePool, regions: &[Bounds], cutoff: i64) -> Result<HashSet<(u32, u32, u32)>> {
+    let has_query: Option<i64> = sqlx::query_scalar("SELECT 1 FROM pragma_table_info('building_chunks') WHERE name = 'query'").fetch_optional(pool).await?;
+    let sql = if has_query.is_some() { "SELECT z, x, y, fetched_at, query FROM building_chunks" } else { "SELECT z, x, y, fetched_at, NULL FROM building_chunks" };
+    let rows: Vec<ChunkRow> = sqlx::query_as(sql).fetch_all(pool).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(z, x, y, at, query)| ((z as u32, x as u32, y as u32), at, query))
+        .filter(|(c, at, query)| query.as_deref() == Some(chunk_query(*c, regions).as_str()) && !crate::upgrade::is_stale(*at, cutoff))
+        .map(|(c, _, _)| c)
+        .collect())
 }
 
 /// A chunk is complete when marked, or when all four children are (it was split).
@@ -560,6 +595,7 @@ pub(crate) async fn save_chunk(
     budget: Option<&DatasetBudget>,
     directory: &Path,
     chunk: (u32, u32, u32),
+    query: &str,
     tiles: &BTreeMap<(u32, u32), Vec<Footprint>>,
 ) -> Result<u64> {
     let mut rows = Vec::with_capacity(tiles.len());
@@ -580,6 +616,35 @@ pub(crate) async fn save_chunk(
         budget.checkpoint(pool).await?;
     }
     let mut tx = pool.begin().await?;
+    // The chunk's new data replaces everything it held before, wholesale:
+    // its z15 tiles and the records of it, its split children and its parents.
+    let shift = TILE_ZOOM - chunk.0;
+    let (x0, y0, side) = (chunk.1 << shift, chunk.2 << shift, 1u32 << shift);
+    sqlx::query("DELETE FROM building_tiles WHERE z = ? AND x BETWEEN ? AND ? AND y BETWEEN ? AND ?")
+        .bind(i64::from(TILE_ZOOM))
+        .bind(i64::from(x0))
+        .bind(i64::from(x0 + side - 1))
+        .bind(i64::from(y0))
+        .bind(i64::from(y0 + side - 1))
+        .execute(&mut *tx)
+        .await?;
+    for z in CHUNK_ZOOM.min(chunk.0)..=MAX_SPLIT_ZOOM.max(chunk.0) {
+        let (lo_x, hi_x, lo_y, hi_y) = if z >= chunk.0 {
+            let k = z - chunk.0;
+            (chunk.1 << k, ((chunk.1 + 1) << k) - 1, chunk.2 << k, ((chunk.2 + 1) << k) - 1)
+        } else {
+            let k = chunk.0 - z;
+            (chunk.1 >> k, chunk.1 >> k, chunk.2 >> k, chunk.2 >> k)
+        };
+        sqlx::query("DELETE FROM building_chunks WHERE z = ? AND x BETWEEN ? AND ? AND y BETWEEN ? AND ?")
+            .bind(i64::from(z))
+            .bind(i64::from(lo_x))
+            .bind(i64::from(hi_x))
+            .bind(i64::from(lo_y))
+            .bind(i64::from(hi_y))
+            .execute(&mut *tx)
+            .await?;
+    }
     for (x, y, count, blob) in rows {
         sqlx::query("INSERT OR REPLACE INTO building_tiles (z, x, y, count, data) VALUES (?, ?, ?, ?, ?)")
             .bind(i64::from(TILE_ZOOM))
@@ -591,12 +656,13 @@ pub(crate) async fn save_chunk(
             .await?;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    sqlx::query("INSERT OR REPLACE INTO building_chunks (z, x, y, buildings, fetched_at) VALUES (?, ?, ?, ?, ?)")
+    sqlx::query("INSERT OR REPLACE INTO building_chunks (z, x, y, buildings, fetched_at, query) VALUES (?, ?, ?, ?, ?, ?)")
         .bind(i64::from(chunk.0))
         .bind(i64::from(chunk.1))
         .bind(i64::from(chunk.2))
         .bind(buildings as i64)
         .bind(now)
+        .bind(query)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -692,8 +758,14 @@ pub(crate) async fn download(
     regions: &[Bounds],
     client: &reqwest::Client,
     url: &str,
+    cutoff: i64,
 ) -> Result<(u64, u64)> {
-    let done = done_chunks(pool).await?;
+    let recorded = done_chunks(pool).await?;
+    let done = fresh_chunks(pool, regions, cutoff).await?;
+    let stale = recorded.difference(&done).count();
+    if stale > 0 {
+        println!("Buildings: {stale} saved chunk record(s) are from an older fetch (older parameters or past --refresh-older-than); refetching replaces each chunk wholesale.");
+    }
     let planned = chunks(regions);
     let mut stack: Vec<(u32, u32, u32)> = planned.iter().rev().copied().filter(|c| !chunk_done(&done, *c)).collect();
     let total = stack.len();
@@ -734,7 +806,7 @@ async fn download_chunks(
             continue;
         }
         let Some(bounds) = query_bounds(chunk, regions) else {
-            save_chunk(pool, budget, directory, chunk, &BTreeMap::new()).await?;
+            save_chunk(pool, budget, directory, chunk, &chunk_query(chunk, regions), &BTreeMap::new()).await?;
             progress.unit_done();
             continue;
         };
@@ -790,7 +862,7 @@ async fn download_chunks(
         match outcome {
             Some(list) => {
                 let tiles = tiles_for_chunk(chunk, regions, list);
-                let n = save_chunk(pool, budget, directory, chunk, &tiles).await?;
+                let n = save_chunk(pool, budget, directory, chunk, &chunk_query(chunk, regions), &tiles).await?;
                 fetched += 1;
                 saved += n;
                 progress.unit_done();
@@ -807,6 +879,67 @@ async fn download_chunks(
         }
     }
     Ok((fetched, saved))
+}
+
+/// Buildings tiles and chunk records outside the kept regions:
+/// (tiles, chunks, compressed bytes).
+pub(crate) async fn select_outside(pool: &SqlitePool, keep: &[Bounds]) -> Result<(Vec<(u32, u32)>, Vec<(u32, u32, u32)>, u64)> {
+    let touches = |z: u32, x: u32, y: u32| keep.iter().any(|&r| intersect(tile_bounds(z, x, y), r).is_some());
+    let tiles: Vec<(i64, i64, i64, i64)> = sqlx::query_as("SELECT z, x, y, length(data) FROM building_tiles").fetch_all(pool).await?;
+    let mut bytes = 0u64;
+    let tiles: Vec<(u32, u32)> = tiles
+        .into_iter()
+        .filter(|&(z, x, y, _)| !touches(z as u32, x as u32, y as u32))
+        .map(|(_, x, y, n)| {
+            bytes += n.max(0) as u64;
+            (x as u32, y as u32)
+        })
+        .collect();
+    let chunks: Vec<(i64, i64, i64)> = sqlx::query_as("SELECT z, x, y FROM building_chunks").fetch_all(pool).await?;
+    let chunks = chunks.into_iter().map(|(z, x, y)| (z as u32, x as u32, y as u32)).filter(|&(z, x, y)| !touches(z, x, y)).collect();
+    Ok((tiles, chunks, bytes))
+}
+
+/// Removes buildings outside `keep` (None: pruning off) in small
+/// transactions, then gives the space back (crate::prune).
+pub(crate) async fn prune(pool: &SqlitePool, budget: Option<&DatasetBudget>, directory: &Path, keep: Option<&[Bounds]>) -> Result<()> {
+    let Some(keep) = keep else {
+        println!("buildings: pruning skipped (--keep-outside); buildings outside the coverage are kept.");
+        return Ok(());
+    };
+    let reserve = crate::storage::minimum_free_bytes()?;
+    let (tiles, chunks, bytes) = select_outside(pool, keep).await?;
+    if tiles.is_empty() && chunks.is_empty() {
+        println!("buildings: every saved chunk is inside the coverage.");
+    } else {
+        println!(
+            "buildings: pruning {} tile(s) and {} chunk record(s) outside the coverage ({}) (pass --keep-outside to keep them).",
+            crate::progress::count_text(tiles.len() as u64),
+            crate::progress::count_text(chunks.len() as u64),
+            crate::progress::bytes_text(bytes)
+        );
+        for batch in tiles.chunks(2000) {
+            crate::prune::before_step(pool, budget, directory, reserve).await?;
+            let mut tx = pool.begin().await?;
+            for &(x, y) in batch {
+                sqlx::query("DELETE FROM building_tiles WHERE z = ? AND x = ? AND y = ?").bind(i64::from(TILE_ZOOM)).bind(i64::from(x)).bind(i64::from(y)).execute(&mut *tx).await?;
+            }
+            tx.commit().await?;
+            crate::prune::after_step(pool, budget).await?;
+        }
+        for batch in chunks.chunks(2000) {
+            crate::prune::before_step(pool, budget, directory, reserve).await?;
+            let mut tx = pool.begin().await?;
+            for &(z, x, y) in batch {
+                sqlx::query("DELETE FROM building_chunks WHERE z = ? AND x = ? AND y = ?").bind(i64::from(z)).bind(i64::from(x)).bind(i64::from(y)).execute(&mut *tx).await?;
+            }
+            tx.commit().await?;
+            crate::prune::after_step(pool, budget).await?;
+        }
+    }
+    let reclaimed = crate::prune::reclaim(pool, budget, directory, reserve).await?;
+    println!("buildings: {}.", crate::prune::describe_reclaim(&reclaimed));
+    Ok(())
 }
 
 /// `--test --buildings`: one tiny read-only query at each region's centre.
@@ -869,7 +1002,9 @@ pub(crate) async fn run(profile: Profile, data_dir: &Path, test: bool) -> Result
     let directory = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
     std::fs::create_dir_all(&directory)?;
     let pool = init_bundle(&path, budget.clone()).await?;
-    let result = download(&pool, budget.as_deref(), &directory, regions, &client, &url).await;
+    let prune_mode = crate::prune::Mode::configured()?;
+    let cutoff = crate::upgrade::configured_refresh_cutoff()?;
+    let result = download(&pool, budget.as_deref(), &directory, regions, &client, &url, cutoff).await;
     let finalized = match budget.as_deref() {
         Some(b) => b.checkpoint(&pool).await,
         None => sqlx::query("PRAGMA wal_checkpoint(TRUNCATE);").execute(&pool).await.map(|_| ()).map_err(Into::into),
@@ -881,8 +1016,24 @@ pub(crate) async fn run(profile: Profile, data_dir: &Path, test: bool) -> Result
     }
     let (fetched, saved) = result?;
     finalized.context("buildings bundle finalization failed; saved chunks retained")?;
+    // Every chunk is current: drop what the coverage no longer includes.
+    let keep: Option<Vec<Bounds>> = match prune_mode {
+        crate::prune::Mode::Off => None,
+        crate::prune::Mode::Selected => Some(regions.to_vec()),
+        crate::prune::Mode::Default => {
+            let mut keep = regions.to_vec();
+            keep.extend(profile.default_bounds(crate::BASE_COVERAGE_MAX_ZOOM + 1).iter().filter(|b| !regions.contains(b)));
+            Some(keep)
+        }
+    };
+    prune(&pool, budget.as_deref(), &directory, keep.as_deref()).await.context("buildings pruning failed part way; remaining buildings are intact, run again to finish")?;
+    let auto_vacuum = crate::prune::pages(&pool).await?.3;
     let (tiles, buildings): (i64, Option<i64>) = sqlx::query_as("SELECT COUNT(*), SUM(count) FROM building_tiles").fetch_one(&pool).await?;
     pool.close().await;
+    if crate::prune::compact_requested() && auto_vacuum != 2 {
+        println!("--compact: rewriting {} with incremental vacuum", path.display());
+        crate::prune::compact(&path, budget.as_deref()).await?;
+    }
     println!(
         "buildings bundle ready: {} ({tiles} tiles, {} buildings; this run fetched {fetched} chunk(s), {saved} building(s))",
         path.display(),
@@ -1054,7 +1205,7 @@ mod tests {
         let (lon, lat) = ((cell.0 + cell.2) / 2.0, (cell.1 + cell.3) / 2.0);
         let b = Footprint { ring: vec![(lon, lat), (lon + 0.0003, lat), (lon + 0.0003, lat + 0.0002)], height_m: 9.0, min_height_m: 0.0, part: false };
         let tiles = tiles_for_chunk(chunk, &[cell], vec![b]);
-        assert_eq!(save_chunk(&pool, Some(&budget), &root, chunk, &tiles).await.unwrap(), 1);
+        assert_eq!(save_chunk(&pool, Some(&budget), &root, chunk, &chunk_query(chunk, &regions), &tiles).await.unwrap(), 1);
         let done = done_chunks(&pool).await.unwrap();
         assert!(chunk_done(&done, chunk));
         let blob: Vec<u8> = sqlx::query_scalar("SELECT data FROM building_tiles").fetch_one(&pool).await.unwrap();
@@ -1066,6 +1217,117 @@ mod tests {
         // A full dataset refuses the buildings writer before it starts.
         let tight = DatasetBudget::open_limits(&path, 1024 * 1024 * 1024, MAX_DATABASE_BYTES);
         assert!(tight.is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn building_at(lon: f64, lat: f64) -> Footprint {
+        Footprint { ring: vec![(lon, lat), (lon + 0.0003, lat), (lon + 0.0003, lat + 0.0002)], height_m: 9.0, min_height_m: 0.0, part: false }
+    }
+
+    async fn tile_rows(pool: &SqlitePool) -> Vec<(i64, i64, i64)> {
+        sqlx::query_as("SELECT x, y, count FROM building_tiles ORDER BY x, y").fetch_all(pool).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_newer_fetch_replaces_the_chunk_wholesale_and_its_split_records() {
+        let root = scratch("replace");
+        let path = root.join(BUNDLE_FILE);
+        let pool = init_bundle(&path, None).await.unwrap();
+        let regions = [crate::URRG_BOUNDS];
+        let chunk = chunks(&regions)[0];
+        let cell = tile_bounds(chunk.0, chunk.1, chunk.2);
+        let q = chunk_query(chunk, &regions);
+        // An older fetch: two buildings in two different z15 tiles.
+        let a = building_at(cell.0 + 0.001, cell.3 - 0.001);
+        let b = building_at(cell.2 - 0.002, cell.1 + 0.002);
+        save_chunk(&pool, None, &root, chunk, &q, &tiles_for_chunk(chunk, &[cell], vec![a.clone(), b])).await.unwrap();
+        assert_eq!(tile_rows(&pool).await.len(), 2);
+        // A split record from a still older run inside the same chunk.
+        sqlx::query("INSERT INTO building_chunks (z, x, y, buildings, fetched_at, query) VALUES (?, ?, ?, 0, 1, NULL)")
+            .bind(i64::from(chunk.0 + 1))
+            .bind(i64::from(chunk.1 * 2))
+            .bind(i64::from(chunk.2 * 2))
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The newer fetch has only building `a`: `b`'s tile must go, not linger.
+        save_chunk(&pool, None, &root, chunk, &q, &tiles_for_chunk(chunk, &[cell], vec![a])).await.unwrap();
+        let rows = tile_rows(&pool).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].2, 1);
+        assert_eq!(done_chunks(&pool).await.unwrap(), HashSet::from([chunk]));
+        // Saving a split child replaces its parent's record and only its own tiles.
+        let child = (chunk.0 + 1, chunk.1 * 2 + 1, chunk.2 * 2 + 1);
+        save_chunk(&pool, None, &root, child, &chunk_query(child, &regions), &BTreeMap::new()).await.unwrap();
+        assert_eq!(done_chunks(&pool).await.unwrap(), HashSet::from([child]));
+        assert_eq!(tile_rows(&pool).await.len(), 1, "the parent's other tiles stay until their own chunk is refetched");
+        pool.close().await;
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn chunks_from_older_fetches_or_other_clipping_are_stale() {
+        let root = scratch("stale");
+        let path = root.join(BUNDLE_FILE);
+        let pool = init_bundle(&path, None).await.unwrap();
+        let regions = [crate::profile::MIDLAND_BOUNDS, crate::profile::MIDLAND_LAUNCH_BOUNDS];
+        let all = chunks(&regions);
+        let (current, legacy, clipped, old) = (all[0], all[1], all[2], all[3]);
+        for (c, at, q) in [
+            (current, 500, Some(chunk_query(current, &regions))),
+            (legacy, 500, None),
+            // Saved when only the city box existed: clipped differently.
+            (clipped, 500, Some(chunk_query(clipped, &[crate::profile::MIDLAND_BOUNDS]))),
+            (old, 50, Some(chunk_query(old, &regions))),
+        ] {
+            sqlx::query("INSERT INTO building_chunks (z, x, y, buildings, fetched_at, query) VALUES (?, ?, ?, 0, ?, ?)")
+                .bind(i64::from(c.0))
+                .bind(i64::from(c.1))
+                .bind(i64::from(c.2))
+                .bind(at)
+                .bind(q)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let differs = chunk_query(clipped, &regions) != chunk_query(clipped, &[crate::profile::MIDLAND_BOUNDS]);
+        let fresh = fresh_chunks(&pool, &regions, 0).await.unwrap();
+        assert!(fresh.contains(&current) && fresh.contains(&old));
+        assert!(!fresh.contains(&legacy));
+        assert_eq!(fresh.contains(&clipped), !differs);
+        // --refresh-older-than: the chunk fetched at 50 is due.
+        let fresh = fresh_chunks(&pool, &regions, 100).await.unwrap();
+        assert!(fresh.contains(&current) && !fresh.contains(&old));
+        pool.close().await;
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pruning_drops_buildings_outside_the_kept_regions_only() {
+        let root = scratch("prune");
+        let path = root.join(BUNDLE_FILE);
+        let pool = init_bundle(&path, None).await.unwrap();
+        // One chunk in URRG, one in the old Buffalo-Rochester corridor (Batavia).
+        let batavia = (-78.30, 42.95, -78.10, 43.05);
+        for region in [crate::URRG_BOUNDS, batavia] {
+            let chunk = chunks(&[region])[0];
+            let cell = tile_bounds(chunk.0, chunk.1, chunk.2);
+            let r = intersect(cell, region).unwrap();
+            let f = building_at((r.0 + r.2) / 2.0, (r.1 + r.3) / 2.0);
+            save_chunk(&pool, None, &root, chunk, &chunk_query(chunk, &[region]), &tiles_for_chunk(chunk, &[region], vec![f])).await.unwrap();
+        }
+        assert_eq!(tile_rows(&pool).await.len(), 2);
+        let keep = [crate::URRG_BOUNDS, crate::profile::UB_BOUNDS];
+        let (tiles, chunk_rows, _) = select_outside(&pool, &keep).await.unwrap();
+        assert_eq!((tiles.len(), chunk_rows.len()), (1, 1));
+        prune(&pool, None, &root, Some(&keep)).await.unwrap();
+        assert_eq!(tile_rows(&pool).await.len(), 1);
+        assert_eq!(done_chunks(&pool).await.unwrap(), HashSet::from([chunks(&[crate::URRG_BOUNDS])[0]]));
+        // Off keeps everything.
+        prune(&pool, None, &root, None).await.unwrap();
+        prune(&pool, None, &root, Some(&[])).await.unwrap();
+        assert!(tile_rows(&pool).await.is_empty());
+        pool.close().await;
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

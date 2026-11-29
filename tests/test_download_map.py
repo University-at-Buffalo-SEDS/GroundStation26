@@ -57,6 +57,19 @@ class WrapperTests(unittest.TestCase):
   args=self.invoke(['--profile','rrls','--buildings-only']);self.assertEqual(self.runs,[['cargo','run','--release','-p','map_downloader','--','--buildings']]);self.assertEqual(args.kwargs['env']['MAP_PROFILE'],'rrls')
   for bad in (['--buildings-only','--no-buildings'],['--buildings-only','--terrain-only'],['--buildings-only','--no-bundle']):
    with self.assertRaises(SystemExit):self.invoke(bad)
+class UpgradeFlagTests(unittest.TestCase):
+ def env(self,args):
+  with patch('sys.argv',['download_map.py']+args),patch.dict(module.os.environ,{},clear=True),patch.object(module,'run')as run,patch.object(module,'fetch_plan',return_value=None):
+   module.main()
+  return run.call_args_list[0].kwargs['env']
+ def test_pruning_defaults_on_and_flags_choose_keep_or_selection(self):
+  env=self.env([]);self.assertNotIn('MAP_PRUNE',env);self.assertNotIn('MAP_COMPACT',env)
+  self.assertEqual(self.env(['--keep-outside'])['MAP_PRUNE'],'off')
+  self.assertEqual(self.env(['--regions','urrg','--prune'])['MAP_PRUNE'],'selected')
+  with self.assertRaises(SystemExit):self.env(['--keep-outside','--prune'])
+ def test_refresh_and_compact_are_forwarded(self):
+  env=self.env(['--refresh-older-than','30','--compact']);self.assertEqual(env['MAP_REFRESH_OLDER_THAN_DAYS'],'30.0');self.assertEqual(env['MAP_COMPACT'],'1')
+  with self.assertRaises(SystemExit):self.env(['--refresh-older-than','-1'])
 PLAN={'imagery':{'unit':'tiles','planned':100,'pending':40},'terrain':{'unit':'tiles','planned':50,'pending':50},'buildings':{'unit':'chunks','planned':10,'pending':0}}
 class ProgressPlanTests(unittest.TestCase):
  def invoke(self,args,plan=PLAN):
