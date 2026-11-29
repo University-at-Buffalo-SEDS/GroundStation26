@@ -46,6 +46,8 @@ pub(crate) struct Job {
     pub levels: Vec<(u32, HashSet<(u32, u32)>)>,
     /// The layer's bundle, if it exists yet.
     pub bundle: Option<std::path::PathBuf>,
+    /// Saved tiles fetched before this are stale (crate::upgrade): needed again.
+    pub cutoff: i64,
 }
 
 /// One zoom's outcome: planned count and the tiles still to fetch (sorted).
@@ -92,26 +94,35 @@ pub(crate) async fn reader(path: &Path, connections: usize) -> Result<SqlitePool
 }
 
 /// The saved tiles of one chunk that count as present.
-pub(crate) async fn found_in_chunk(pool: &SqlitePool, z: u32, chunk: &[(u32, u32)], depth: Depth) -> Result<HashSet<(u32, u32)>> {
+pub(crate) async fn found_in_chunk(pool: &SqlitePool, z: u32, chunk: &[(u32, u32)], depth: Depth, cutoff: i64) -> Result<HashSet<(u32, u32)>> {
     let wanted: HashSet<(u32, u32)> = chunk.iter().copied().collect();
     let (x0, x1) = (chunk.first().map_or(0, |c| c.0), chunk.last().map_or(0, |c| c.0));
     let (y0, y1) = chunk.iter().fold((u32::MAX, 0), |(lo, hi), c| (lo.min(c.1), hi.max(c.1)));
     let mut found = HashSet::new();
     match depth {
         Depth::Keys => {
-            let rows: Vec<(i64, i64)> = sqlx::query_as("SELECT x, y FROM tiles WHERE z = ? AND x BETWEEN ? AND ? AND y BETWEEN ? AND ?")
+            if cutoff > 0 {
+                let has_fetched_at: Option<i64> = sqlx::query_scalar("SELECT 1 FROM pragma_table_info('tiles') WHERE name = 'fetched_at'").fetch_optional(pool).await?;
+                if has_fetched_at.is_none() {
+                    // An older bundle has no fetch times: every row is older than the cutoff.
+                    return Ok(found);
+                }
+            }
+            let fresh = if cutoff > 0 { " AND fetched_at >= ?" } else { "" };
+            let sql = format!("SELECT x, y FROM tiles WHERE z = ? AND x BETWEEN ? AND ? AND y BETWEEN ? AND ?{fresh}");
+            let query = sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(i64::from(z))
                 .bind(i64::from(x0))
                 .bind(i64::from(x1))
                 .bind(i64::from(y0))
-                .bind(i64::from(y1))
-                .fetch_all(pool)
-                .await?;
+                .bind(i64::from(y1));
+            let query = if cutoff > 0 { query.bind(cutoff) } else { query };
+            let rows: Vec<(i64, i64)> = query.fetch_all(pool).await?;
             found.extend(rows.into_iter().filter_map(|(x, y)| Some((u32::try_from(x).ok()?, u32::try_from(y).ok()?))).filter(|c| wanted.contains(c)));
         }
         Depth::Images => {
             let mut pending = wanted.clone();
-            crate::remove_saved_coords(pool, z, &[(x0, x1, y0, y1)], &mut pending).await?;
+            crate::remove_saved_coords(pool, z, &[(x0, x1, y0, y1)], &mut pending, cutoff).await?;
             found.extend(wanted.difference(&pending).copied());
         }
     }
@@ -158,9 +169,10 @@ pub(crate) async fn scan(jobs: Vec<Job>, depth: Depth) -> Result<Vec<Vec<Level>>
             .map(|(index, z, chunk)| {
                 let pool = pool.clone();
                 let counter = counter.clone();
+                let cutoff = job.cutoff;
                 async move {
                     let found = match &pool {
-                        Some(pool) => found_in_chunk(pool, z, &chunk, depth).await?,
+                        Some(pool) => found_in_chunk(pool, z, &chunk, depth, cutoff).await?,
                         None => HashSet::new(),
                     };
                     counter.found.fetch_add(found.len() as u64, Ordering::Relaxed);
@@ -359,7 +371,7 @@ mod tests {
         crate::upsert_tile_to_bundle(&pool, 12, 4000, 4000, &image).await.unwrap();
         pool.close().await;
         let planned: HashSet<(u32, u32)> = (0..4096).flat_map(|x| (0..10).map(move |y| (x, y))).collect();
-        let job = |bundle| Job { name: "imagery", levels: vec![(12, planned.clone())], bundle };
+        let job = |bundle| Job { name: "imagery", levels: vec![(12, planned.clone())], bundle, cutoff: 0 };
         let keys = scan(vec![job(Some(path.clone()))], Depth::Keys).await.unwrap();
         assert_eq!(keys[0][0].planned, 40_960);
         assert_eq!(keys[0][0].pending.len(), 40_960 - 4);

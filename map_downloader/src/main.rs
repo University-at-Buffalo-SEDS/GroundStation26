@@ -10,10 +10,12 @@ mod options;
 mod plan;
 mod profile;
 mod progress;
+mod prune;
 mod raster;
 mod repair;
 mod scan;
 mod storage;
+mod upgrade;
 
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
@@ -616,6 +618,11 @@ async fn init_direct_bundle_pool_with_budget(
     if let Some(budget) = &budget {
         budget.checkpoint(&pool).await?;
     }
+    // A new bundle can give pruned space back (prune::reclaim); SQLite
+    // ignores this on an existing database, which keeps its mode.
+    sqlx::query("PRAGMA auto_vacuum = INCREMENTAL;")
+        .execute(&pool)
+        .await?;
 
     sqlx::query("PRAGMA journal_mode = WAL;")
         .execute(&pool)
@@ -655,11 +662,24 @@ async fn init_direct_bundle_pool_with_budget(
             x INTEGER NOT NULL,
             y INTEGER NOT NULL,
             blob_id INTEGER NOT NULL,
+            fetched_at INTEGER,
             PRIMARY KEY (z, x, y)
         ) WITHOUT ROWID;",
     )
     .execute(&mut *schema)
     .await?;
+    // Bundles from older downloaders: add the fetch time (NULL for their tiles).
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('tiles')")
+        .fetch_all(&mut *schema)
+        .await?;
+    if !columns.iter().any(|c| c == "fetched_at") {
+        sqlx::query("ALTER TABLE tiles ADD COLUMN fetched_at INTEGER")
+            .execute(&mut *schema)
+            .await?;
+    }
+    sqlx::query("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .execute(&mut *schema)
+        .await?;
     schema.commit().await?;
     if let Some(budget) = &budget {
         budget.checkpoint(&pool).await?;
@@ -685,7 +705,8 @@ async fn finalize_direct_bundle_pool(
     Ok(())
 }
 
-/// Takes the saved tiles with a valid cached header and trailer out of
+/// Takes the saved tiles that are current (fetched at or after `cutoff`, see
+/// crate::upgrade) and have a valid cached header and trailer out of
 /// `pending`. Only rows inside `ranges` (x0, x1, y0, y1 tile ranges at `z`,
 /// see plan::ranges) are read, so saved tiles outside the plan (older, larger
 /// coverage) cost nothing. Reading a tile's trailer reads its whole image.
@@ -694,12 +715,19 @@ async fn remove_saved_coords(
     z: u32,
     ranges: &[plan::TileRange],
     pending: &mut HashSet<(u32, u32)>,
+    cutoff: i64,
 ) -> Result<()> {
     use futures::TryStreamExt;
+    let has_fetched_at: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM pragma_table_info('tiles') WHERE name = 'fetched_at'")
+            .fetch_optional(pool)
+            .await?;
+    let fetched_at = if has_fetched_at.is_some() { "t.fetched_at" } else { "NULL" };
     let mut invalid = 0u64;
+    let mut stale = 0u64;
     let mut seen = HashSet::new();
     for &(x0, x1, y0, y1) in ranges {
-    let mut rows = sqlx::query("SELECT t.x,t.y,length(b.image) AS bytes,substr(b.image,1,32) AS head,substr(b.image,-12) AS tail FROM tiles t LEFT JOIN tile_blobs b ON b.id=t.blob_id WHERE t.z=? AND t.x BETWEEN ? AND ? AND t.y BETWEEN ? AND ?")
+    let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT t.x,t.y,{fetched_at} AS fetched_at,length(b.image) AS bytes,substr(b.image,1,32) AS head,substr(b.image,-12) AS tail FROM tiles t LEFT JOIN tile_blobs b ON b.id=t.blob_id WHERE t.z=? AND t.x BETWEEN ? AND ? AND t.y BETWEEN ? AND ?")))
         .bind(i64::from(z))
         .bind(i64::from(x0))
         .bind(i64::from(x1))
@@ -721,7 +749,12 @@ async fn remove_saved_coords(
             let length: Option<i64> = row.try_get("bytes")?;
             let head: Option<Vec<u8>> = row.try_get("head")?;
             let tail: Option<Vec<u8>> = row.try_get("tail")?;
-            if length
+            let fetched: Option<i64> = row.try_get("fetched_at")?;
+            if upgrade::is_stale(fetched, cutoff) {
+                if pending.contains(&(x, y)) {
+                    stale += 1;
+                }
+            } else if length
                 .zip(head)
                 .zip(tail)
                 .is_some_and(|((length, head), tail)| {
@@ -736,9 +769,14 @@ async fn remove_saved_coords(
     }
     }
     if invalid > 0 {
-        println!(
+        progress::log_line(format!(
             "z={z}: {invalid} invalid cached tile headers queued for replacement; other saved tiles retained"
-        );
+        ));
+    }
+    if stale > 0 {
+        progress::log_line(format!(
+            "z={z}: {stale} stale saved tiles queued for refresh; each is replaced in place when its new image commits"
+        ));
     }
     Ok(())
 }
@@ -975,12 +1013,17 @@ async fn main() -> Result<()> {
             };
             let pool =
                 init_direct_bundle_pool_with_budget(&bundle_path, resume, budget.clone()).await?;
-            let levels = scan::scan(
-                vec![plan::job(layer::current(), profile, max_zoom, Some(bundle_path.clone()))],
-                scan::Depth::Images,
+            let prune_mode = prune::Mode::configured()?;
+            let cutoff = upgrade::prepare(
+                &pool,
+                budget.as_deref(),
+                layer::base_url(),
+                upgrade::configured_refresh_cutoff()?,
             )
-            .await?
-            .remove(0);
+            .await?;
+            let mut scan_job = plan::job(layer::current(), profile, max_zoom, Some(bundle_path.clone()));
+            scan_job.cutoff = cutoff;
+            let levels = scan::scan(vec![scan_job], scan::Depth::Images).await?.remove(0);
             let progress = progress::Progress::start(progress::Phase {
                 name: layer::phase_name(layer::current()),
                 unit: "tiles",
@@ -1031,6 +1074,33 @@ async fn main() -> Result<()> {
                     bundle_path.display()
                 );
             }
+            // Every planned tile is in place: drop what the plan no longer covers.
+            let layer = layer::current();
+            let keep = prune::keep(
+                prune_mode,
+                prune::coverage(|z| layer::bounds(profile, z), max_zoom),
+                || {
+                    prune::coverage(
+                        |z| layer::default_bounds_for(layer, profile, z),
+                        layer::default_max_zoom(layer),
+                    )
+                },
+            );
+            let directory = bundle_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .to_path_buf();
+            prune::prune_tiles(
+                &pool,
+                budget.as_deref(),
+                &directory,
+                keep.as_ref(),
+                layer::phase_name(layer),
+            )
+            .await
+            .context("pruning failed part way; every remaining tile is intact, run again to finish")?;
+            let auto_vacuum = prune::pages(&pool).await?.3;
             let unique_blobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tile_blobs")
                 .fetch_one(&pool)
                 .await
@@ -1040,6 +1110,14 @@ async fn main() -> Result<()> {
                 .await
                 .unwrap_or(0);
             pool.close().await;
+            if prune::compact_requested() {
+                if auto_vacuum == 2 {
+                    println!("--compact: {} already gives freed space back; nothing to do.", bundle_path.display());
+                } else {
+                    println!("--compact: rewriting {} with incremental vacuum", bundle_path.display());
+                    prune::compact(&bundle_path, budget.as_deref()).await?;
+                }
+            }
             println!(
                 "tile bundle ready: {} ({} tiles, {} unique blobs)",
                 bundle_path.display(),
@@ -1861,7 +1939,7 @@ mod map_pipeline_tests {
             .await
             .unwrap();
         sqlx::query(
-            "CREATE TABLE tiles(z INTEGER,x INTEGER,y INTEGER,blob_id INTEGER,PRIMARY KEY(z,x,y))",
+            "CREATE TABLE tiles(z INTEGER,x INTEGER,y INTEGER,blob_id INTEGER,fetched_at INTEGER,PRIMARY KEY(z,x,y))",
         )
         .execute(&pool)
         .await
@@ -1873,7 +1951,7 @@ mod map_pipeline_tests {
             .await
             .unwrap();
         let mut pending: HashSet<_> = (0..257).map(|x| (x, 0)).collect();
-        remove_saved_coords(&pool, 17, &[plan::ALL], &mut pending).await.unwrap();
+        remove_saved_coords(&pool, 17, &[plan::ALL], &mut pending, 0).await.unwrap();
         assert_eq!(pending.len(), 256);
         assert!(!pending.contains(&(0, 0)));
         let (writer, task) = storage::spawn(pool.clone(), std::env::temp_dir(), 0);
@@ -1902,7 +1980,7 @@ mod map_pipeline_tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(remove_saved_coords(&pool, 17, &[plan::ALL], &mut pending).await.is_err());
+        assert!(remove_saved_coords(&pool, 17, &[plan::ALL], &mut pending, 0).await.is_err());
         assert_eq!(
             pending,
             HashSet::from([(999, 0)]),

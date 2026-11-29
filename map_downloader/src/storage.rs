@@ -163,16 +163,18 @@ async fn write_batch(
             .saturating_add(16 * 1024 * 1024),
     )?;
     // Acquire once per batch, release on commit BEFORE waiting for more work.
+    let fetched_at = crate::upgrade::now();
     let mut tx = pool.begin().await?;
     for tile in batch {
         let hash = blake3::hash(&tile.bytes);
         let blob_id: i64 = sqlx::query_scalar("INSERT INTO tile_blobs(hash,image) VALUES(?,?) ON CONFLICT(hash) DO UPDATE SET hash=excluded.hash RETURNING id")
             .bind(hash.as_bytes().as_slice()).bind(&tile.bytes).fetch_one(&mut *tx).await?;
-        sqlx::query("INSERT OR REPLACE INTO tiles(z,x,y,blob_id) VALUES(?,?,?,?)")
+        sqlx::query("INSERT OR REPLACE INTO tiles(z,x,y,blob_id,fetched_at) VALUES(?,?,?,?,?)")
             .bind(i64::from(tile.z))
             .bind(i64::from(tile.x))
             .bind(i64::from(tile.y))
             .bind(blob_id)
+            .bind(fetched_at)
             .execute(&mut *tx)
             .await?;
     }
@@ -239,7 +241,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "CREATE TABLE tiles(z INTEGER,x INTEGER,y INTEGER,blob_id INTEGER,PRIMARY KEY(z,x,y))",
+            "CREATE TABLE tiles(z INTEGER,x INTEGER,y INTEGER,blob_id INTEGER,fetched_at INTEGER,PRIMARY KEY(z,x,y))",
         )
         .execute(&pool)
         .await

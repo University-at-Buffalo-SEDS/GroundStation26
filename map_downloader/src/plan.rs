@@ -36,6 +36,7 @@ pub(crate) fn job(layer: Layer, profile: Profile, max_zoom: u32, bundle: Option<
         name: layer::phase_name(layer),
         levels: (crate::MIN_ZOOM..=max_zoom).map(|z| (z, coords_for(layer::bounds_for(layer, profile, z), z))).collect(),
         bundle,
+        cutoff: 0,
     }
 }
 
@@ -72,7 +73,7 @@ async fn buildings_phase(profile: Profile, data_dir: &Path) -> Result<(u64, u64)
     let planned = crate::buildings::chunks(regions);
     let pool = open_existing(&crate::buildings::bundle_path(data_dir)).await;
     let done = match &pool {
-        Some(pool) => crate::buildings::done_chunks(pool).await.unwrap_or_default(),
+        Some(pool) => crate::buildings::fresh_chunks(pool, regions, crate::upgrade::configured_refresh_cutoff()?).await.unwrap_or_default(),
         None => HashSet::new(),
     };
     if let Some(pool) = pool {
@@ -88,10 +89,18 @@ async fn buildings_phase(profile: Profile, data_dir: &Path) -> Result<(u64, u64)
 /// `MAP_PLAN_JSON {...}` line on stdout with every phase's planned and
 /// pending units.
 pub(crate) async fn print(profile: Profile, imagery_max_zoom: u32, terrain_max_zoom: u32, data_dir: &Path) -> Result<()> {
-    let jobs = vec![
-        job(Layer::Imagery, profile, imagery_max_zoom, Some(layer_bundle(Layer::Imagery, data_dir))),
-        job(Layer::Terrain, profile, terrain_max_zoom, Some(layer_bundle(Layer::Terrain, data_dir))),
-    ];
+    let refresh = crate::upgrade::configured_refresh_cutoff()?;
+    let mut jobs = Vec::new();
+    for (layer, max_zoom) in [(Layer::Imagery, imagery_max_zoom), (Layer::Terrain, terrain_max_zoom)] {
+        let path = layer_bundle(layer, data_dir);
+        let mut j = job(layer, profile, max_zoom, Some(path.clone()));
+        // Stale tiles (changed source, --refresh-older-than) count as needed.
+        if let Some(pool) = open_existing(&path).await {
+            j.cutoff = crate::upgrade::read_cutoff(&pool, layer::base_url_for(layer), refresh).await.unwrap_or(refresh);
+            pool.close().await;
+        }
+        jobs.push(j);
+    }
     let scanned = crate::scan::scan(jobs, crate::scan::Depth::Keys).await?;
     let (ip, ii) = totals(&scanned[0]);
     let (tp, ti) = totals(&scanned[1]);
@@ -126,6 +135,24 @@ mod tests {
         assert_eq!(totals(&scanned[0]), (total, total - 1));
         assert_eq!(progress_level(&scanned[0][0]).label, "z0");
         assert_eq!(progress_level(&scanned[0][0]).pending, 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn scans_count_stale_rows_as_needed() {
+        let root = std::env::temp_dir().join(format!("gs-plan-stale-{}", std::process::id()));
+        let path = root.join("tiles.sqlite3");
+        let pool = crate::init_direct_bundle_pool(&path, true).await.unwrap();
+        crate::upsert_tile_to_bundle(&pool, 0, 0, 0, &crate::raster::image()).await.unwrap();
+        sqlx::query("UPDATE tiles SET fetched_at = 100").execute(&pool).await.unwrap();
+        pool.close().await;
+        for (cutoff, pending) in [(0, 0), (100, 0), (200, 1)] {
+            for depth in [crate::scan::Depth::Keys, crate::scan::Depth::Images] {
+                let mut j = job(Layer::Imagery, Profile::Rrls, 0, Some(path.clone()));
+                j.cutoff = cutoff;
+                assert_eq!(crate::scan::scan(vec![j], depth).await.unwrap()[0][0].pending.len(), pending, "{cutoff} {depth:?}");
+            }
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
