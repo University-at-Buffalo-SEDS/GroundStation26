@@ -79,6 +79,8 @@ fn coverage_bounds(z: u32) -> &'static [(f64, f64, f64, f64)] {
 /// Max concurrent HTTP fetches at a time.
 /// Tune this: higher = faster but more load on remote tile service / network.
 const DEFAULT_MAX_CONCURRENT: usize = 1024;
+/// HTTP concurrency when bound to a direct interface (MAP_MAX_CONCURRENT overrides).
+const DEFAULT_DIRECT_MAX_CONCURRENT: usize = 64;
 const DEFAULT_MAX_BANDWIDTH_MIBPS: f64 = 2.5;
 
 const MAX_RETRY_ATTEMPTS: u32 = 40;
@@ -224,11 +226,20 @@ async fn fetch_tile_with_retries(
 }
 
 fn max_concurrent() -> usize {
-    env::var("MAP_MAX_CONCURRENT")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
+    concurrency(
+        env::var("MAP_MAX_CONCURRENT").ok().as_deref(),
+        env::var_os("MAP_DIRECT_INTERFACE").is_some(),
+    )
+}
+
+/// MAP_MAX_CONCURRENT, else a modest default when downloads are bound to one
+/// interface (a single uplink saturated by 1024 requests times them out and
+/// starves whatever else uses that link), else the normal default.
+fn concurrency(value: Option<&str>, direct: bool) -> usize {
+    value
+        .and_then(|v| v.trim().parse::<usize>().ok())
         .map(|v| v.clamp(1, 16_384))
-        .unwrap_or(DEFAULT_MAX_CONCURRENT)
+        .unwrap_or(if direct { DEFAULT_DIRECT_MAX_CONCURRENT } else { DEFAULT_MAX_CONCURRENT })
 }
 
 fn max_bandwidth_mibps() -> Option<f64> {
@@ -1799,6 +1810,14 @@ mod tile_retry_tests {
 #[cfg(test)]
 mod map_pipeline_tests {
     use super::*;
+    #[test]
+    fn direct_interface_runs_default_to_modest_concurrency() {
+        assert_eq!(concurrency(None, false), DEFAULT_MAX_CONCURRENT);
+        assert_eq!(concurrency(None, true), DEFAULT_DIRECT_MAX_CONCURRENT);
+        assert_eq!(concurrency(Some("256"), true), 256);
+        assert_eq!(concurrency(Some("0"), false), 1);
+        assert_eq!(concurrency(Some("junk"), true), DEFAULT_DIRECT_MAX_CONCURRENT);
+    }
     #[test]
     fn eta_handles_stalls_invalid_rates_and_counter_limits() {
         for seconds in [None, Some(f64::MAX), Some(f64::NAN), Some(f64::INFINITY), Some(-1.0)] {

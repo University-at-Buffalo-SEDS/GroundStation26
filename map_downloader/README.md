@@ -5,22 +5,48 @@ restart; do **not** delete the database to use these fixes. Parallel HTTP downlo
 feed one bounded SQLite batch writer, while resume scans run once per zoom before
 writing starts. A failed read or commit stops the run with an error.
 
-To bind only the downloader's HTTP sockets to a physical interface:
+To send the downloader's traffic out one interface (for example a second
+Ethernet or Wi-Fi link while the station's VPN stays up for everything else):
 
 ```sh
 ./download_map.py --direct-interface        # auto-detect physical default
 ./download_map.py --direct-interface en0    # explicit macOS interface
-./download_map.py --direct-interface eth0   # explicit Linux interface
+./download_map.py --direct-interface eth1   # explicit Linux interface
 ```
 
-This disables HTTP proxies only for direct requests. A single six-second probe
-checks the route; failure uses the normal route/proxy settings. Three consecutive direct transport/body failures switch traffic temporarily to
-the normal route. After thirty seconds, one requested tile probes direct again;
-recovery restores direct downloads. A transient single failure does not disable
-direct for the remainder of a long run. No routes,
-firewall rules, Wi-Fi settings or DNS configuration are changed. DNS continues to
-follow the operating system's resolver policy. Unsupported platforms or interface
-permissions fall back normally.
+Every downloader socket (imagery, terrain and the buildings' Overpass
+requests) is bound to that interface: `SO_BINDTODEVICE` on Linux, `IP_BOUND_IF`
+on macOS, and HTTP proxies are bypassed for them. This is per socket of this
+process only: no routes, policy rules, firewall rules, interface settings,
+Wi-Fi settings or DNS configuration change, and no other traffic on the
+machine is affected. Host name lookups (a few per run, cached) still use the
+system resolver.
+
+What the interface needs:
+- Linux 5.7 or newer lets an ordinary user bind a socket to a device (the Pi 5
+  kernels are 6.x); older kernels need `CAP_NET_RAW`
+  (`sudo setcap cap_net_raw+ep target/release/map_downloader`).
+- A route to the internet through that interface in the main routing table,
+  e.g. the default route its DHCP lease installs (any metric; a VPN's higher
+  priority does not matter, because a bound socket only considers routes
+  through its own device). `ip route show dev eth1` should list a `default`.
+- If the VPN itself runs over the same physical link, the download shares that
+  link; keep `--max-concurrent`/`--max-bandwidth-mibps` modest.
+
+A startup probe (three tries) checks the interface. If it fails, the run stops
+with the reason and what to check (no such interface, no route through it,
+binding refused) instead of downloading anything another way. During a run,
+three consecutive direct failures pause direct requests for thirty seconds;
+the progress display shows `route direct via eth1: <reason>, retrying in N s`,
+tiles keep their retry allowance, and the next request tries the same
+interface again. The normal route is never used unless you pass
+`--direct-fallback` (`MAP_DIRECT_FALLBACK=1`), which restores the old
+behaviour of switching to the normal route while the interface is paused.
+
+HTTP concurrency defaults to 64 when bound to an interface (1024 otherwise):
+a single uplink given 1024 parallel requests times them out, which looked like
+an unusable interface and caused route flapping. `--max-concurrent N`
+(`MAP_MAX_CONCURRENT`) overrides either default.
 
 The default disk reserve is 2048 MiB. Override with `--min-free-mib N` or
 `MAP_MIN_FREE_MIB=N`. Low space pauses the download with a terminal error, retaining
@@ -42,7 +68,7 @@ with valid bounded dimensions and image trailers before storage; HTML error page
 and truncated images use the same quiet bounded retries as network failures.
 At most four image decoders run concurrently on blocking workers, retaining the
 original body without an extra copy. Normal HTTP requests have a ten-second
-connection deadline and sixty-second total deadline; direct requests retain their
+connection deadline and sixty-second total deadline; direct requests have
 six-second connection and thirty-second total deadlines. SQLite cache, coordinate sets, HTTP/TLS buffers and runtime
 state consume additional memory. HTTP concurrency and existing bandwidth limits
 remain configurable as before.

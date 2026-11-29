@@ -46,6 +46,14 @@ pub(crate) struct Counters {
     retries: AtomicU64,
     failed: AtomicU64,
     route: AtomicU8,
+    direct: Mutex<DirectStatus>,
+}
+
+/// The direct interface and, while its requests are paused, why and until when.
+#[derive(Default)]
+struct DirectStatus {
+    interface: Option<String>,
+    paused: Option<(String, Instant)>,
 }
 
 pub(crate) fn counters() -> &'static Counters {
@@ -77,12 +85,31 @@ impl Counters {
         };
         self.route.store(code, Ordering::Relaxed);
     }
-    fn route_label(&self) -> &'static str {
-        match self.route.load(Ordering::Relaxed) {
+    pub(crate) fn set_direct_interface(&self, interface: &str) {
+        self.direct.lock().unwrap().interface = Some(interface.to_owned());
+    }
+    /// Direct requests paused (reason, until) or running again (None).
+    pub(crate) fn set_direct_pause(&self, paused: Option<(String, Instant)>) {
+        self.direct.lock().unwrap().paused = paused;
+    }
+    fn route_label(&self) -> String {
+        let route = match self.route.load(Ordering::Relaxed) {
             1 => "normal",
             2 => "direct",
             3 => "fallback",
             _ => "-",
+        };
+        let direct = self.direct.lock().unwrap();
+        let Some(interface) = &direct.interface else {
+            return route.to_owned();
+        };
+        match &direct.paused {
+            Some((reason, until)) => format!(
+                "direct via {interface}: {reason}, retrying in {} s",
+                until.saturating_duration_since(Instant::now()).as_secs()
+            ),
+            None if route == "fallback" => format!("normal (fallback from {interface})"),
+            None => format!("direct via {interface}"),
         }
     }
 }
@@ -267,7 +294,7 @@ pub(crate) struct Snapshot {
     pub downloaded: u64,
     pub written: u64,
     pub elapsed_s: f64,
-    pub route: &'static str,
+    pub route: String,
     pub disk_free: Option<u64>,
     pub reserve: u64,
 }
@@ -725,7 +752,7 @@ mod tests {
             downloaded: 0,
             written: 0,
             elapsed_s,
-            route: "-",
+            route: "-".into(),
             disk_free: None,
             reserve: 0,
         }
@@ -832,19 +859,34 @@ mod tests {
         s.written = 3 * 1024 * 1024;
         s.disk_free = Some(5 * 1024 * 1024 * 1024);
         s.reserve = 2048 * 1024 * 1024;
-        s.route = "direct";
+        s.route = "direct via eth1".into();
         let line = s.plain_line();
         assert!(line.starts_with("progress: overall 1,204/2,400  50.2%  ETA 0h09m58s | 1/3 imagery z12 1,204/2,400 "), "{line}");
         assert!(line.contains("2.0 tiles/s"), "{line}");
         assert!(line.contains("1.50 MiB/s"), "{line}");
         assert!(line.contains("written 3.0 MiB"), "{line}");
         assert!(line.contains("skipped 1,200"), "{line}");
-        assert!(line.contains("route direct"), "{line}");
+        assert!(line.contains("route direct via eth1"), "{line}");
         assert!(line.contains("disk 5.0 GiB free (reserve 2.0 GiB)"), "{line}");
         assert_eq!(count_text(0), "0");
         assert_eq!(count_text(999), "999");
         assert_eq!(count_text(1_000), "1,000");
         assert_eq!(count_text(52_118_000), "52,118,000");
+    }
+
+    #[test]
+    fn route_shows_the_interface_and_why_direct_is_paused() {
+        let c = Counters::default();
+        c.set_route(crate::network::Route::Direct);
+        assert_eq!(c.route_label(), "direct");
+        c.set_direct_interface("eth1");
+        assert_eq!(c.route_label(), "direct via eth1");
+        c.set_direct_pause(Some(("connect timeout".into(), Instant::now() + Duration::from_secs(30))));
+        let label = c.route_label();
+        assert!(label.starts_with("direct via eth1: connect timeout, retrying in "), "{label}");
+        c.set_direct_pause(None);
+        c.set_route(crate::network::Route::NormalFallback);
+        assert_eq!(c.route_label(), "normal (fallback from eth1)");
     }
 
     #[tokio::test]

@@ -613,12 +613,13 @@ pub(crate) fn overpass_url() -> String {
     std::env::var("MAP_BUILDINGS_OVERPASS_URL").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| DEFAULT_OVERPASS_URL.to_string())
 }
 
+/// The Overpass client; with --direct-interface its sockets use that
+/// interface like the tile downloads (crate::network::configured_builder).
 pub(crate) fn client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(240))
-        .user_agent(USER_AGENT)
-        .build()?)
+    Ok(crate::network::configured_builder(
+        reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(240)).user_agent(USER_AGENT),
+    )?
+    .build()?)
 }
 
 fn form_encode(value: &str) -> String {
@@ -851,6 +852,9 @@ pub(crate) async fn run(profile: Profile, data_dir: &Path, test: bool) -> Result
     let regions = regions(profile);
     let url = overpass_url();
     let client = client()?;
+    if let Some(interface) = std::env::var_os("MAP_DIRECT_INTERFACE") {
+        println!("Buildings: Overpass requests bound to interface {}", interface.to_string_lossy());
+    }
     println!(
         "Buildings: {} high-detail region(s), {} z{CHUNK_ZOOM} chunk(s); source {url} ({ATTRIBUTION}; {LICENSE})",
         regions.len(),

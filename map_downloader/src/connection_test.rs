@@ -129,7 +129,7 @@ pub(crate) async fn run(
         && (report.direct != report.total || report.fallback != 0 || report.direct_failed != 0)
     {
         eprintln!(
-            "Requested direct interface did not pass every sample; normal downloads can still use fallback."
+            "Requested direct interface did not pass every sample; downloads use only that interface unless --direct-fallback is given."
         );
     }
     if !report.succeeds(direct_requested) {
