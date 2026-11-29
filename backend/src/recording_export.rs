@@ -100,6 +100,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route("/api/recordings", get(list))
         .route(
+            "/api/recordings/flights",
+            get(crate::recording_replay::data_source::list),
+        )
+        .route(
             "/api/recordings/{id}/replay/export",
             get(crate::recording_replay::export),
         )

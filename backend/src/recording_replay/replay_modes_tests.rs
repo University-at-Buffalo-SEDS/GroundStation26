@@ -1228,3 +1228,213 @@ fn replay_ids_name_every_source_kind_and_reject_paths() {
     );
     assert_eq!(sources::sd_row("DAQ", "# calibration,ch0,1,0"), None);
 }
+
+/// A flight capture replays from the station's recording until the FC's SD
+/// launch file arrives; then the flight list offers the capture merged with
+/// the card first, labelled, and every replay route names the source.
+#[tokio::test]
+async fn flights_prefer_the_synced_fc_sd_card_and_label_the_source() {
+    let _live = thread_mode(Mode::Normal);
+    let h = harness().await;
+    let normal = mode_row("normal", "hardware", false, false);
+    write_segment(
+        &h.root,
+        T0 - 30_000,
+        &[
+            (T0 - 30_000, "GS", "GS_STATION_MODE", None, Some(&normal)),
+            (T0 + 1_000, "FC", "FLIGHT_STATE", Some("[3]"), None),
+            (T0 + 2_000, "FC", "GPS_DATA", Some("[43,-78,300]"), None),
+        ],
+    )
+    .await;
+    let saved = materialize(
+        &h.root,
+        &capture(EventKind::Launch, "normal", "hardware", T0, T0 + 3_000),
+        T0 + 30_000,
+    )
+    .await
+    .unwrap();
+
+    let list = h.ok("/api/recordings/flights").await;
+    assert_eq!(
+        list["can_broadcast"], false,
+        "anonymous sessions never direct the stream"
+    );
+    let flight = &list["flights"][0];
+    assert_eq!(list["flights"].as_array().unwrap().len(), 1);
+    assert_eq!(flight["capture_id"], saved.id.as_str());
+    assert_eq!(flight["replay_id"], saved.id.as_str());
+    assert_eq!(flight["data_source"]["kind"], "ground_station");
+    assert_eq!(flight["data_source"]["label"], "Ground station recording");
+    assert_eq!(flight["alternatives"], json!([]));
+    // A merge with no card yet is honestly the station's recording.
+    let merged = format!("merge-sd.{}", saved.id);
+    assert_eq!(
+        h.context(&merged).await["data_source"]["kind"],
+        "ground_station"
+    );
+
+    let fc = |t: i64, v: f64| {
+        format!(
+            "{t},{},accelerometer_sample,{v},,,,network,,,1,1000000,0",
+            t - T0
+        )
+    };
+    attach_board_file(
+        &saved.folder,
+        "FC",
+        "irec_LAUNCH-1800000000-0.csv",
+        &[fc(T0 + 1_000, 1.5), fc(T0 + 1_010, 2.5)],
+        None,
+    );
+    sources::clear_cache().await;
+    let list = h.ok("/api/recordings/flights").await;
+    let flight = &list["flights"][0];
+    assert_eq!(
+        flight["replay_id"],
+        merged.as_str(),
+        "the card is preferred"
+    );
+    assert_eq!(
+        flight["data_source"],
+        json!({"kind": "board_sd_merged", "label": "FC SD card + ground station recording", "boards": ["FC"]})
+    );
+    assert_eq!(
+        flight["alternatives"],
+        json!([
+            {"replay_id": saved.id, "data_source": {"kind": "ground_station", "label": "Ground station recording", "boards": []}},
+            {"replay_id": format!("sd-only.{}", saved.id), "data_source": {"kind": "board_sd", "label": "FC SD card", "boards": ["FC"]}},
+        ])
+    );
+    let bounds = h
+        .ok(&format!("/api/recordings/{}/replay/flight", enc(&merged)))
+        .await;
+    assert_eq!(bounds["data_source"]["kind"], "board_sd_merged");
+    assert!(bounds["upper_id"].as_i64().unwrap() > 0);
+    let ctx = h.context(&merged).await;
+    assert_eq!(
+        ctx["data_source"]["label"],
+        "FC SD card + ground station recording"
+    );
+    assert_eq!(
+        h.context(&saved.id).await["data_source"]["kind"],
+        "ground_station"
+    );
+    // The card's rows replay beside the station's, under their own sender.
+    let rows = h
+        .rows(&merged, &["FC_SD_ACCELEROMETER_SAMPLE", "GPS_DATA"])
+        .await;
+    assert!(rows.iter().any(|r| r["sender_id"] == "FC_SD"));
+    assert!(rows.iter().any(|r| r["sender_id"] == "FC"));
+}
+
+/// A stream manager (data view, no hardware commands) lists and opens saved
+/// flights and replays them; commands, SD downloads and deletions stay refused.
+#[tokio::test]
+async fn stream_manager_reviews_and_replays_flights_but_cannot_command() {
+    let _live = thread_mode(Mode::Normal);
+    let root = TestDirectory::new();
+    sources::clear_cache().await;
+    let state = export_state(&root.0, false).await;
+    std::fs::write(
+        root.0.join("auth.json"),
+        json!({"anonymous": {"view_data": false}, "users": [
+            {"username": "producer", "roles": ["stream_master"], "password": {"salt_b64": "", "hash_b64": ""}, "permissions": {"view_data": true}},
+            {"username": "viewer", "roles": [], "password": {"salt_b64": "", "hash_b64": ""}, "permissions": {"view_data": true}}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    for name in ["producer", "viewer"] {
+        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,1,'[]',0,9999999999999)")
+            .bind(format!("{name}-token"))
+            .bind(name)
+            .execute(&state.auth_db)
+            .await
+            .unwrap();
+    }
+    let normal = mode_row("normal", "hardware", false, false);
+    write_segment(
+        &root.0,
+        T0 - 30_000,
+        &[
+            (T0 - 30_000, "GS", "GS_STATION_MODE", None, Some(&normal)),
+            (T0 + 2_000, "FC", "GPS_DATA", Some("[43,-78,300]"), None),
+        ],
+    )
+    .await;
+    let saved = materialize(
+        &root.0,
+        &capture(EventKind::Launch, "normal", "hardware", T0, T0 + 3_000),
+        T0 + 30_000,
+    )
+    .await
+    .unwrap();
+    let app = crate::web::router(state.clone(), String::new());
+    let call = |method: &str, uri: String, user: &str, body: Option<Value>| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Authorization", format!("Bearer {user}-token"));
+        if body.is_some() {
+            request = request.header("Content-Type", "application/json");
+        }
+        let request = request
+            .body(body.map_or_else(Body::empty, |v| Body::from(v.to_string())))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 16 << 20).await.unwrap();
+            (
+                status,
+                serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+            )
+        }
+    };
+    let (status, list) = call("GET", "/api/recordings/flights".into(), "producer", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["can_broadcast"], true);
+    assert_eq!(list["flights"][0]["replay_id"], saved.id.as_str());
+    let (_, list) = call("GET", "/api/recordings/flights".into(), "viewer", None).await;
+    assert_eq!(
+        list["can_broadcast"], false,
+        "a plain viewer reviews but never directs"
+    );
+    let id = enc(&saved.id);
+    let (_, snapshot) = call(
+        "GET",
+        format!("/api/recordings/{id}/replay"),
+        "producer",
+        None,
+    )
+    .await;
+    let upper = snapshot["upper_id"].as_i64().unwrap();
+    for uri in [
+        "/api/recordings".to_string(),
+        format!("/api/recordings/{id}/replay"),
+        format!("/api/recordings/{id}/replay/flight"),
+        format!("/api/recordings/{id}/replay/context"),
+        format!("/api/recordings/{id}/replay/trajectory?upper_id={upper}"),
+        format!("/api/recordings/{id}/manifest"),
+    ] {
+        let (status, body) = call("GET", uri.clone(), "producer", None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    }
+    for (method, uri, body) in [
+        ("POST", "/api/command".to_string(), Some(json!("Launch"))),
+        ("POST", "/api/command".to_string(), Some(json!("Abort"))),
+        ("POST", format!("/api/recordings/{id}/delete"), None),
+    ] {
+        let (status, body) = call(method, uri.clone(), "producer", body).await;
+        assert!(
+            matches!(status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED),
+            "{method} {uri}: {status} {body}"
+        );
+    }
+    assert!(
+        saved.folder.join(CAPTURE_FILE).exists(),
+        "the capture is still there"
+    );
+}

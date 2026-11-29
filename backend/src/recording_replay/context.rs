@@ -87,6 +87,9 @@ pub struct Context {
     pub manifest: Option<Value>,
     pub board_sd: Vec<Value>,
     pub burn_report: Option<Value>,
+    /// The data this replay reads (board SD files, the station's recording or
+    /// both) and its label (`data_source`).
+    pub data_source: super::data_source::DataSource,
     /// The station's mode now, for information: replay never changes it.
     pub live_station_mode: String,
 }
@@ -370,6 +373,7 @@ pub(crate) async fn context_from(
         manifest: manifest.and_then(|m| serde_json::to_value(m).ok()),
         board_sd,
         burn_report,
+        data_source: super::data_source::describe(root, source).await,
         live_station_mode: mode_id(crate::runtime_mode::current()).to_owned(),
     })
 }

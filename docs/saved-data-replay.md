@@ -7,7 +7,9 @@ logic, and never starts a capture, a burn report, a fire archive record or a
 notification. The live station mode is shown for information and never
 changed.
 
-Open it from **Data Export → Recordings**: **Replay** on any capture, attachment
+Anyone who may view data can replay, stream managers included (granting the
+stream manager role stores data viewing with it, never commands). Open it from
+**Data Export → Recordings** (Stream Manager → **Saved data** opens it too): **Replay** on any capture, attachment
 or legacy recording, **Replay with board SD** / **Replay board SD only** on a
 capture with board SD files, **Replay a time range of the rolling store**, or
 **Replay selected recording**. A fire archive entry has **Replay this fire**
@@ -39,6 +41,45 @@ Composed sources (`range`, `merge-sd`, `sd-only`, `fire`) are built into a
 private in-memory database, cached for 15 minutes (three at most). Saved files
 are opened read only.
 
+## Best data for a flight
+
+`GET /api/recordings/flights` (view data) lists the launch and HITL captures,
+newest first (32 at most), each with the best data the station has to replay
+it from, chosen by the station:
+
+- when a board's SD launch file reached the station after the flight (the FC's
+  automatic network download after landing, an RRLS relay or a manual SD
+  import; `recording_store/board_sd.rs`), `merge-sd.<capture>`: the card's
+  full-rate rows beside the station's own radio and ground rows;
+- otherwise the capture itself, the station's recording.
+
+```json
+{"can_broadcast": true, "flights": [{
+  "capture_id": "event.launch.<folder>.db", "label": "…", "event_type": "launch",
+  "station_mode": "normal", "simulated": false,
+  "window_start_ms": 0, "window_end_ms": 0,
+  "replay_id": "merge-sd.event.launch.<folder>.db",
+  "data_source": {"kind": "board_sd_merged", "label": "FC SD card + ground station recording", "boards": ["FC"]},
+  "alternatives": [
+    {"replay_id": "event.launch.<folder>.db", "data_source": {"kind": "ground_station", "label": "Ground station recording", "boards": []}},
+    {"replay_id": "sd-only.event.launch.<folder>.db", "data_source": {"kind": "board_sd", "label": "FC SD card", "boards": ["FC"]}}
+  ]}]}
+```
+
+`data_source.kind` is `board_sd_merged`, `board_sd`, `ground_station`,
+`attachment` or `fire_archive`; clients show `label` as it is. A `merge-sd`
+id whose capture has no SD file yet is labelled `ground_station` (that is
+what it reads). `can_broadcast` is the session's stream-manager access: it may
+put the replay on the audience programme (`backend/recorded-flight-programme.md`).
+The same `data_source` is in `…/replay/flight`, `…/replay/context` and the
+programme's recorded-flight scene state, so every view names the data it
+shows. Code: `backend/src/recording_replay/data_source.rs`.
+
+The audience 3D scene draws the vehicle from its configured data types (the
+radio telemetry's `GPS_DATA`, `FLIGHT_STATE`, attitude); the card's rows
+replay as their own `FC_SD_*` series beside them and are not substituted into
+the 3D vehicle.
+
 ## Endpoints
 
 - `GET …/replay`, `…/replay/window`, `…/replay/flight`, `…/replay/trajectory`,
@@ -51,7 +92,7 @@ are opened read only.
   `internal_flight_sim`), `hitl`, `hitl_replay`, `igt`, `test_fire`,
   `default_view`, `view_options`, `tabs`, the two IGT `bodies`, the recorded
   `series`, the capture manifest and board SD entries, the burn report summary,
-  compatibility notes and `live_station_mode`.
+  compatibility notes, `data_source` (above) and `live_station_mode`.
 - `GET …/replay/layout?view=<mode>`: the layout of the recorded mode (or of the
   picked view) with no actions, `replay.read_only = true` and that view's tabs.
 - `GET …/replay/overlays`: the burn report thrust curve on absolute network

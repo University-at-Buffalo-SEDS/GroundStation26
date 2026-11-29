@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
 use std::sync::Arc;
 pub(crate) mod context;
+pub(crate) mod data_source;
 #[cfg(test)]
 mod replay_modes_tests;
 pub(crate) mod sources;
@@ -832,7 +833,15 @@ pub async fn flight_snapshot(
         Err(code) => return code.into_response(),
     };
     match flight_snapshot_from(&db).await {
-        Ok(value) => json(value),
+        Ok(value) => {
+            // Which data this flight replays from (FC SD card, the station's
+            // recording, or both), as the station labels it.
+            let mut value = serde_json::to_value(value).unwrap_or_default();
+            value["data_source"] =
+                serde_json::to_value(data_source::describe_id(&state, &id).await)
+                    .unwrap_or_default();
+            json(value)
+        }
         Err(_) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             "Recording contains unreadable flight bounds",

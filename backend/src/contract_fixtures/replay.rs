@@ -591,6 +591,19 @@ pub(super) async fn review_windows(
     }
     crate::flight_review::pin_now(None);
     out.add("replay-bundle/review/requests", Value::Array(requests));
+    // Saved flights with the best data to replay each from: the flight capture
+    // (the station's recording) and the test-fire capture with its DAQ SD
+    // launch file merged in.
+    let flights = get_ok(app, "/api/recordings/flights", Some("viewer")).await;
+    assert!(
+        flights["flights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["data_source"]["kind"] == "board_sd_merged"),
+        "{flights}"
+    );
+    out.add("replay-flights/list", flights);
 }
 /// The same bundle with recorded camera segments and voice chat
 /// (`?video=1&voice=1`, `recording_bundle_media`), from synthetic files: its
