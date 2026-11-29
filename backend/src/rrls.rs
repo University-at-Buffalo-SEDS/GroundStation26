@@ -5399,7 +5399,7 @@ mod tests {
         (offered as f64 / 20.0, sent as f64 / 20.0)
     }
 
-    /// The heard-air decision comms.rs applies, driven by the real Mesh.
+    /// The heard-air decision comms/air_turn.rs applies, driven by the real Mesh.
     #[test]
     fn relaying_rrls_does_not_pay_for_the_downlink_it_relays() {
         crate::telemetry_schema::initialize().unwrap();
