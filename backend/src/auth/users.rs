@@ -90,28 +90,6 @@ pub fn create_password_hash(password: &str) -> Result<PasswordHashRecord, String
     })
 }
 #[allow(dead_code)]
-pub fn verify_password(record: &PasswordHashRecord, password: &str) -> Result<(), String> {
-    if record.algorithm != default_password_algorithm() {
-        return Err("unsupported password hash algorithm".to_string());
-    }
-    let salt = B64
-        .decode(record.salt_b64.as_bytes())
-        .map_err(|e| e.to_string())?;
-    let expected = B64
-        .decode(record.hash_b64.as_bytes())
-        .map_err(|e| e.to_string())?;
-    let iterations = NonZeroU32::new(record.iterations.max(1))
-        .ok_or_else(|| "invalid PBKDF2 iteration count".to_string())?;
-    pbkdf2::verify(
-        pbkdf2::PBKDF2_HMAC_SHA256,
-        iterations,
-        &salt,
-        password.as_bytes(),
-        &expected,
-    )
-    .map_err(|_| "password verification failed".to_string())
-}
-#[allow(dead_code)]
 pub(super) fn derive_pbkdf2(
     password: &[u8],
     salt: &[u8],
