@@ -54,9 +54,14 @@ pub struct SignalStrength {
 }
 #[derive(Clone, Serialize)]
 pub struct Snapshot {
+    /// The rocket's live GPS fix, or the administrator's manual rocket
+    /// position per the saved `rocket_mode` (`manual: true`, `source`
+    /// "Saved rocket (…)"); `age_ms` is the fix's age (0 for manual).
     pub rocket: Option<Fix>,
     pub ground_station: Option<Fix>,
     pub rrls: Option<Fix>,
+    /// The saved pad position (static), when set.
+    pub pad: Option<Fix>,
     pub rssi: Option<SignalStrength>,
     pub gpsd_configured: bool,
 }
@@ -394,12 +399,35 @@ pub fn snapshot() -> Snapshot {
     });
     drop(cache);
     let (saved_gs, saved_rrls) = positions::fallbacks();
+    let (manual_rocket, rocket_mode) = positions::rocket_manual();
     Snapshot {
-        rocket,
+        rocket: rocket_position(rocket, manual_rocket, rocket_mode),
+        pad: positions::pad_fix(),
         ground_station: station_position(ground_station, saved_gs),
         rrls: station_position(rrls, saved_rrls),
         rssi,
         gpsd_configured: std::env::var_os("GS_GPSD_ADDR").is_some(),
+    }
+}
+
+/// The served rocket position by mode: `gps` the live fix only; `manual`
+/// the manual position only; `auto` a fresh live fix first, then the manual
+/// position, then a stale fix. Display only (aiming, prediction, map,
+/// watch): the launch GPS-lock check reads the live fix directly.
+fn rocket_position(
+    live: Option<Fix>,
+    manual: Option<Fix>,
+    mode: positions::RocketMode,
+) -> Option<Fix> {
+    match mode {
+        positions::RocketMode::Gps => live,
+        positions::RocketMode::Manual => manual,
+        positions::RocketMode::Auto => live
+            .as_ref()
+            .filter(|f| !f.stale)
+            .cloned()
+            .or(manual)
+            .or(live),
     }
 }
 
@@ -643,6 +671,44 @@ mod tests {
         assert_eq!(source_fix_age_ms(Some(123), Some(now)), Some(0));
         assert_eq!(source_fix_age_ms(Some(now), None), Some(0));
         assert_eq!(source_fix_age_ms(None, Some(now)), Some(0));
+    }
+    #[test]
+    fn rocket_position_follows_the_mode_and_live_gps_wins_in_auto() {
+        use positions::RocketMode;
+        let fix = |lat: f64, stale: bool, manual: bool| Fix {
+            latitude: lat,
+            longitude: -102.0,
+            altitude_m: None,
+            altitude_reference: AltitudeReference::Unknown,
+            accuracy_m: None,
+            geoid_separation_m: None,
+            age_ms: if stale { 20_000 } else { 100 },
+            stale,
+            source: if manual {
+                "Saved rocket (manual)"
+            } else {
+                "RF GPS"
+            }
+            .into(),
+            manual,
+        };
+        let pick = |live: &Option<Fix>, manual: &Option<Fix>, mode| {
+            rocket_position(live.clone(), manual.clone(), mode).map(|f| (f.latitude, f.manual))
+        };
+        let fresh = Some(fix(1.0, false, false));
+        let stale = Some(fix(2.0, true, false));
+        let manual = Some(fix(3.0, false, true));
+        // Auto: live GPS as soon as it is fresh, the manual position without
+        // a fix or data, a stale fix only when nothing is saved.
+        assert_eq!(pick(&fresh, &manual, RocketMode::Auto), Some((1.0, false)));
+        assert_eq!(pick(&stale, &manual, RocketMode::Auto), Some((3.0, true)));
+        assert_eq!(pick(&None, &manual, RocketMode::Auto), Some((3.0, true)));
+        assert_eq!(pick(&stale, &None, RocketMode::Auto), Some((2.0, false)));
+        // Manual only, GPS only.
+        assert_eq!(pick(&fresh, &manual, RocketMode::Manual), Some((3.0, true)));
+        assert_eq!(pick(&fresh, &None, RocketMode::Manual), None);
+        assert_eq!(pick(&None, &manual, RocketMode::Gps), None);
+        assert_eq!(pick(&stale, &manual, RocketMode::Gps), Some((2.0, false)));
     }
     #[test]
     fn rocket_fix_ages_in_model_time_without_wall_acceleration_or_reset_revival() {
