@@ -32,19 +32,6 @@ pub(super) fn launch_pair_proof(
         .request_queries(launch_proof_boards(state, true));
     Err(crate::ignition_pair::PAIR_PROOF_REFUSAL.into())
 }
-/// Up-front refusals for a Launch press: what `queue_admitted_launch_packets`
-/// would refuse once the intent is saved and Launch locked. Checked before
-/// anything is saved or prepared; every one is checked again at SDK admission.
-pub(crate) fn launch_preflight(
-    state: &AppState,
-    router: &sedsnet::router::Router,
-) -> Result<(), String> {
-    simulated_launch_preflight(state)?;
-    if !crate::ignition_pair::same_router(state, router) {
-        return Err(OTHER_ROUTER_REFUSAL.into());
-    }
-    launch_network_time(router)
-}
 /// FLIGHT_STATE Launch needs network time; HITL sends none.
 pub(super) fn launch_network_time(router: &sedsnet::router::Router) -> Result<(), String> {
     if crate::runtime_mode::is_hitl() {
@@ -61,25 +48,6 @@ pub(crate) fn simulated_launch_preflight(state: &AppState) -> Result<(), String>
         return Err(COLD_FLOW_LAUNCH_REFUSAL.into());
     }
     Ok(())
-}
-/// The board-state half of `with_launch_admission`, checked under the dispatch
-/// gate immediately before a Launch intent is saved, for proofs that outlast
-/// the save. A refusal here saves nothing and leaves Launch unlocked.
-pub(super) fn admit_launch_intent(state: &AppState, ticket: LaunchAdmission) -> Result<(), String> {
-    let pair = crate::ignition_pair::proof_enforced(state);
-    let ahead = crate::ignition_pair::LAUNCH_COMMIT_ALLOWANCE;
-    state.board_abort.admit_launch_ahead(
-        state,
-        launch_proof_boards(state, pair),
-        ticket.board_abort_revision,
-        ahead,
-        || (),
-    )?;
-    if pair {
-        launch_pair_proof(state, ahead)
-    } else {
-        Ok(())
-    }
 }
 pub(super) fn with_launch_admission<T>(
     state: &AppState,
@@ -191,16 +159,6 @@ pub(super) fn admission_window_elapsed(state: &AppState, at: Instant) -> std::ti
 /// held SDK core (retrying, holding no guard in between), from its first
 /// attempt: refused if none got in, aborted if only some did.
 pub(crate) const LAUNCH_CORE_BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
-pub(crate) fn queue_prepared_launch_packets(
-    state: &AppState,
-    router: &sedsnet::router::Router,
-    ticket: LaunchAdmission,
-    packets: Vec<sedsnet::packet::Packet>,
-    prepared: Option<crate::network_variables::PreparedLaunchState>,
-) -> Result<usize, String> {
-    queue_prepared_launch_packets_counted(state, router, ticket, packets, prepared)
-        .map_err(|error| error.message)
-}
 pub(crate) fn queue_prepared_launch_packets_counted(
     state: &AppState,
     router: &sedsnet::router::Router,

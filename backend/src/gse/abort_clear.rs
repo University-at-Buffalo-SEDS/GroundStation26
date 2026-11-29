@@ -190,42 +190,6 @@ pub(super) async fn clear_ground_abort_waiting_out_core(
 ) -> Result<(), (StatusCode, String)> {
     crate::core_busy::retry(|| clear_ground_abort(state), clear_refused_busy).await
 }
-pub(super) async fn clear_abort(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
-    let admission_generation = capture_operator_origin(&state).unwrap_or(0);
-    let principal =
-        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
-            Ok(p) => p,
-            Err(error) => return error,
-        };
-    if crate::rrls::is_rrls() {
-        // RRLS has no authority of its own: ask the primary over the signed proxy.
-        return crate::command_proxy::submit(
-            &state,
-            &principal,
-            crate::web::bearer_token_from_headers(&headers),
-            crate::command_proxy::Operation::Command("ClearGseAbort".into()),
-        )
-        .await;
-    }
-    if !principal.allows_command_name("ValveSelfTest") {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(_claim) = claim_operator_dispatch(&state, admission_generation) else {
-        return (
-            StatusCode::CONFLICT,
-            crate::board_recovery::coordinator::admission_closed_message(&state, "Clear GSE abort"),
-        )
-            .into_response();
-    };
-    // A held SDK core decided nothing: check and clear again, briefly.
-    match clear_ground_abort_waiting_out_core(&state).await {
-        Ok(()) => Json(serde_json::json!({"cleared": true})).into_response(),
-        Err(error) => error.into_response(),
-    }
-}
 pub(super) async fn reset_qualification(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -312,12 +276,6 @@ pub(crate) fn set_operational_prerequisites_for_test(state: &AppState) {
         .qualification
         .complete(Milestone::SelfTest, 0)
         .unwrap();
-}
-/// All GroundStation automatic abort producers share this stage boundary.
-/// Manual Abort remains a separate operator command. Waits for no disk and no
-/// lock held across one; while a Launch is being saved the answer is no.
-pub fn automatic_abort_allowed(state: &AppState) -> bool {
-    !automatic_abort_superseded(state) && automatic_abort::abort_boundary(state) == Some(true)
 }
 /// As `automatic_abort_allowed`, except that "not decided yet" (a Launch being
 /// saved, a mode change) passes: for an intent decided again later.

@@ -568,3 +568,47 @@ mod valve_source_clock_tests;
 
 #[cfg(test)]
 mod capture_order_tests;
+
+// The safety catalog (safety_catalog_rules.rs `enforced_in`) cites the
+// functions below by this file's path, so they stay here.
+impl AppState {
+    pub fn expire_pending_umbilical_valve_states(&self, max_age: std::time::Duration) -> bool {
+        let retract_running = crate::actuator_plumbing::retract_motion_active(self);
+        let mut pending = self.pending_umbilical_valve_states.lock().unwrap();
+        let before = pending.len();
+        let mut confirmed = self.umbilical_valve_states.lock().unwrap();
+        pending.retain(|key, state| {
+            // A retraction the actuator reports running keeps its intent
+            // until the timed move completes and reports retracted.
+            let fresh = !state.expired(max_age)
+                || (retract_running && *key == RETRACT_PLUMBING_KEY && state.target);
+            if !fresh {
+                confirmed.remove(key);
+            }
+            fresh
+        });
+        pending.len() != before
+    }
+}
+
+impl AppState {
+    pub fn hitl_button_interlock_satisfied(&self) -> bool {
+        if !self.hitl_button_interlock_enabled() {
+            return true;
+        }
+        self.gpio
+            .read_input_pin(crate::gpio_panel::ALL_BUTTONS_ENABLE_PIN)
+            .unwrap_or(false)
+    }
+}
+
+impl AppState {
+    pub fn hitl_launch_interlock_satisfied(&self) -> bool {
+        if !self.hitl_launch_interlock_enabled() {
+            return true;
+        }
+        self.gpio
+            .read_input_pin(crate::gpio_panel::LAUNCH_ARM_PIN)
+            .unwrap_or(false)
+    }
+}

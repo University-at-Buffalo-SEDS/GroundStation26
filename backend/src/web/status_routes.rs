@@ -291,38 +291,6 @@ pub(super) async fn set_fill_targets(
         Err((status, err)) => (status, err).into_response(),
     }
 }
-/// Validates, persists and broadcasts new fill targets: the one path for a
-/// manual edit and an approved apogee plan. The caller holds the operator
-/// dispatch claim and has checked the permission.
-pub(crate) fn save_fill_targets(
-    state: &AppState,
-    cfg: FillTargetsConfig,
-) -> Result<FillTargetsConfig, (StatusCode, String)> {
-    let result = (|| -> Result<FillTargetsConfig, (StatusCode, String)> {
-        let mut gse = state.gse.lock().unwrap();
-        let zero = state.auto_zero.lock().unwrap();
-        let mut current = state.fill_targets.lock().unwrap();
-        let source_changed = cfg.fill_source != current.fill_source;
-        if source_changed && (gse.engine.active() || zero.pending()) {
-            return Err((
-                StatusCode::CONFLICT,
-                "Cancel the fill/zero capture before changing its loadcell source".into(),
-            ));
-        }
-        let next = fill_targets::canonical_settings(cfg);
-        fill_targets::save(&next).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-        *current = next.clone();
-        if source_changed {
-            *state.latest_fill_mass_kg.lock().unwrap() = None;
-            gse.observe_mass(None);
-        }
-        Ok(next)
-    })();
-    if result.is_ok() {
-        state.broadcast_fill_targets_snapshot();
-    }
-    result
-}
 #[derive(Serialize)]
 pub(super) struct FlightSetupApplyResponse {
     pub(super) selected_profile_id: String,
