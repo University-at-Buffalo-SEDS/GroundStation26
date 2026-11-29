@@ -73,6 +73,7 @@ async fn test_app_state_with_cmd_rx(
 
     let condition_runtime = Arc::new(crate::alert_condition_runtime::Runtime::for_test());
     let state = Arc::new(AppState {
+        resource_push: Default::default(),
         fill_recording: Default::default(),
         control_ingress: Arc::new(Default::default()),
         ring_buffer: Arc::new(crate::unpin::Mutex::new(RingBuffer::new(128))),

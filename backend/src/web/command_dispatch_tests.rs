@@ -418,6 +418,65 @@ async fn preauth_http_revocation_and_manual_stop_keep_authentication() {
     assert!(rx.try_recv().is_err());
 }
 
+/// The socket's first frame is the pushed-resource snapshot (capability
+/// and bodies), and a later change reaches the client by push alone.
+#[tokio::test]
+async fn ws_starts_with_resource_snapshot_and_pushes_changes() {
+    use futures::StreamExt;
+    use std::sync::atomic::Ordering;
+    let (_root, mut state, _commands, _headers) = preauth_fixture().await;
+    Arc::get_mut(&mut state).unwrap().resource_push = Arc::new(crate::resource_push::Hub::new(
+        crate::resource_push::tests::TEST_RESOURCES,
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = axum::Router::new()
+        .route("/ws", axum::routing::get(ws_handler))
+        .with_state(state.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/ws?token=preauth-test"))
+            .await
+            .unwrap();
+    let mut next = async || -> serde_json::Value {
+        loop {
+            let message = tokio::time::timeout(StdDuration::from_secs(5), socket.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let tokio_tungstenite::tungstenite::Message::Text(text) = message {
+                return serde_json::from_str(&text).unwrap();
+            }
+        }
+    };
+    let first = next().await;
+    assert_eq!(first["ty"], "ResourceSnapshot");
+    // The operator may send commands, so every test path is listed.
+    assert_eq!(
+        first["data"]["paths"],
+        serde_json::json!(["/test/counter", "/test/commands", "/test/whoami"])
+    );
+    assert_eq!(first["data"]["resources"][2]["body"]["user"], "operator");
+    let changed = Instant::now();
+    crate::resource_push::tests::VALUE.store(7_777, Ordering::Relaxed);
+    loop {
+        let frame = next().await;
+        if frame["ty"] == "Resource" && frame["data"]["body"]["value"] == 7_777 {
+            break;
+        }
+    }
+    // Sampled every 50 ms: end-to-end well inside the UI's former poll.
+    let latency = changed.elapsed();
+    assert!(
+        latency < StdDuration::from_millis(500),
+        "push latency {latency:?}"
+    );
+    server.abort();
+}
+
 #[tokio::test]
 async fn shutdown_ingress_idle_ws_closes_clean_and_late_frames_cannot_retain_stop() {
     let (_root, state, _commands, _headers) = preauth_fixture().await;

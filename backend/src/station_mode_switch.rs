@@ -470,6 +470,12 @@ pub(crate) fn can_change(principal: &AuthPrincipal) -> bool {
 /// work the switch would orphan (a running GSE sequence, turbocharge or cold
 /// flow) hold it. Flight state, board state, abort state and the manual-control
 /// latch never do, and the switch reopens once the launch is past T-0.
+/// The `GET /api/station-modes` body for `principal` (also pushed over `/ws`).
+pub(crate) fn status_for(state: &AppState, principal: &AuthPrincipal) -> serde_json::Value {
+    let switch = runtime::global();
+    let busy = station_busy(state, switch.config.rrls);
+    switch.snapshot(principal, busy)
+}
 pub(crate) fn station_busy(state: &AppState, _rrls: bool) -> Option<String> {
     if state.shutdown_requested.load(Ordering::SeqCst) {
         return Some("the backend is already shutting down".into());

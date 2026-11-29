@@ -277,7 +277,7 @@ pub(super) async fn status(State(state): State<Arc<AppState>>, headers: HeaderMa
 /// The `/api/gse/status` body. Every reply carries the sequence-progress
 /// envelope: the UI treats a status without one as unavailable, so an RRLS
 /// that left it out showed none of the primary's mirrored GSE state.
-pub(super) fn status_value(state: &Arc<AppState>) -> Option<serde_json::Value> {
+pub(crate) fn status_value(state: &Arc<AppState>) -> Option<serde_json::Value> {
     if crate::rrls::is_rrls() {
         return crate::primary_mirror::gse_status(state).map(|mut observation| {
             observation["sequence_progress"] = progress::envelope(state);

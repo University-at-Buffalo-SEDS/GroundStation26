@@ -10,6 +10,7 @@ mod panel_control;
 mod radio_reject_test;
 mod radio_voice;
 mod recording_replay;
+mod resource_push;
 mod sequence_access;
 #[cfg(test)]
 mod side_frame_test_support;
@@ -458,6 +459,7 @@ async fn main() -> anyhow::Result<()> {
         network_variables::restore_persisted_daq_log_clock_snapshot(restored_daq, restored_stamp)?;
     }
     let state = Arc::new(AppState {
+        resource_push: Default::default(),
         fill_recording: Default::default(),
         control_ingress: Arc::new(Default::default()),
         ring_buffer: Arc::new(crate::unpin::Mutex::new(RingBuffer::new(
