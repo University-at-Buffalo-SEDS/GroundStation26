@@ -64,10 +64,6 @@ impl<T> RingBuffer<T> {
         self.buf.pop_front()
     }
     #[allow(dead_code)]
-    pub fn pop_newest(&mut self) -> Option<T> {
-        self.buf.pop_back()
-    }
-    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.buf.len()
     }

@@ -180,12 +180,6 @@ impl AppState {
             .board_status_tx
             .send(self.board_status_snapshot(now_ms));
     }
-    /// Returns whether every known board has been observed at least once.
-    #[allow(dead_code)]
-    pub fn all_boards_seen(&self) -> bool {
-        let map = self.board_status.lock().unwrap();
-        map.values().all(|status| status.last_seen_ms.is_some())
-    }
     /// Returns whether a board should be required for startup/state gating in the current mode.
     /// In HITL only boards present on the network are required.
     pub fn board_required_for_progression(&self, board: Board) -> bool {
