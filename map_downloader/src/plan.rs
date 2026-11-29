@@ -23,22 +23,53 @@ pub(crate) fn coords_for(bounds: &[Bounds], z: u32) -> HashSet<(u32, u32)> {
     coords
 }
 
+/// A rectangle of tiles at one zoom: x0, x1, y0, y1 (inclusive).
+pub(crate) type TileRange = (u32, u32, u32, u32);
+
+/// Every tile at a zoom.
+#[cfg(test)]
+pub(crate) const ALL: TileRange = (0, u32::MAX, 0, u32::MAX);
+
+/// The tile rectangles a layer plans at zoom `z` (one per coverage box).
+pub(crate) fn ranges(layer: Layer, profile: Profile, z: u32) -> Vec<TileRange> {
+    layer::bounds_for(layer, profile, z).iter().map(|&b| crate::tile_range_for_bounds(b, z)).collect()
+}
+
 /// One zoom level of a tile phase.
 pub(crate) struct LevelPlan {
     pub z: u32,
     pub planned: u64,
-    /// Not saved yet (or saved but invalid/stale), sorted.
-    pub pending: Vec<(u32, u32)>,
+    /// Planned tiles with no saved row (saved rows are checked properly by
+    /// pending_coords when the level starts).
+    pub pending: u64,
 }
 
 impl LevelPlan {
     pub(crate) fn progress_level(&self) -> crate::progress::Level {
-        crate::progress::Level { label: format!("z{}", self.z), planned: self.planned, pending: self.pending.len() as u64 }
+        crate::progress::Level { label: format!("z{}", self.z), planned: self.planned, pending: self.pending }
     }
 }
 
-/// Every zoom of a tile phase, with the saved tiles already taken out (a
-/// read of each saved tile's header, as on resume).
+/// Saved tile keys inside the planned rectangles: primary-key range reads
+/// only, no image is touched, so this is fast on any bundle size.
+pub(crate) async fn saved_keys(pool: &SqlitePool, z: u32, ranges: &[TileRange]) -> Result<HashSet<(u32, u32)>> {
+    let mut keys = HashSet::new();
+    for &(x0, x1, y0, y1) in ranges {
+        let rows: Vec<(i64, i64)> = sqlx::query_as("SELECT x, y FROM tiles WHERE z = ? AND x BETWEEN ? AND ? AND y BETWEEN ? AND ?")
+            .bind(i64::from(z))
+            .bind(i64::from(x0))
+            .bind(i64::from(x1))
+            .bind(i64::from(y0))
+            .bind(i64::from(y1))
+            .fetch_all(pool)
+            .await?;
+        keys.extend(rows.into_iter().filter_map(|(x, y)| Some((u32::try_from(x).ok()?, u32::try_from(y).ok()?))));
+    }
+    Ok(keys)
+}
+
+/// Every zoom of a tile phase with planned and not-yet-saved counts, from
+/// keys alone (fast: the totals for the progress display and `--plan`).
 pub(crate) async fn tile_levels(
     layer: Layer,
     profile: Profile,
@@ -47,16 +78,26 @@ pub(crate) async fn tile_levels(
 ) -> Result<Vec<LevelPlan>> {
     let mut levels = Vec::new();
     for z in crate::MIN_ZOOM..=max_zoom {
-        let mut pending = coords_for(layer::bounds_for(layer, profile, z), z);
-        let planned = pending.len() as u64;
-        if let Some(pool) = pool {
-            crate::remove_saved_coords(pool, z, &mut pending).await?;
-        }
-        let mut pending: Vec<(u32, u32)> = pending.into_iter().collect();
-        pending.sort_unstable();
-        levels.push(LevelPlan { z, planned, pending });
+        let planned = coords_for(layer::bounds_for(layer, profile, z), z);
+        let saved = match pool {
+            Some(pool) => saved_keys(pool, z, &ranges(layer, profile, z)).await?.intersection(&planned).count() as u64,
+            None => 0,
+        };
+        levels.push(LevelPlan { z, planned: planned.len() as u64, pending: planned.len() as u64 - saved });
     }
     Ok(levels)
+}
+
+/// The tiles a level must fetch: planned minus saved tiles whose image header
+/// and trailer check out (as on resume), sorted. Run when the level starts.
+pub(crate) async fn pending_coords(layer: Layer, profile: Profile, z: u32, pool: Option<&SqlitePool>) -> Result<Vec<(u32, u32)>> {
+    let mut pending = coords_for(layer::bounds_for(layer, profile, z), z);
+    if let Some(pool) = pool {
+        crate::remove_saved_coords(pool, z, &ranges(layer, profile, z), &mut pending).await?;
+    }
+    let mut pending: Vec<(u32, u32)> = pending.into_iter().collect();
+    pending.sort_unstable();
+    Ok(pending)
 }
 
 fn layer_bundle(layer: Layer, data_dir: &Path) -> PathBuf {
@@ -79,18 +120,29 @@ async fn open_existing(path: &Path) -> Option<SqlitePool> {
 }
 
 async fn tile_phase(layer: Layer, profile: Profile, max_zoom: u32, data_dir: &Path) -> Result<(u64, u64)> {
-    let pool = open_existing(&layer_bundle(layer, data_dir)).await;
+    let path = layer_bundle(layer, data_dir);
+    let pool = open_existing(&path).await;
     // A bundle without the tiles table yet counts as empty.
     let usable = match &pool {
         Some(pool) => sqlx::query("SELECT 1 FROM tiles LIMIT 1").fetch_optional(pool).await.is_ok(),
         None => false,
     };
+    let started = std::time::Instant::now();
+    eprintln!("Planning {} z0-{max_zoom}: counting saved tiles in {} ...", layer::phase_name(layer), if usable { path.display().to_string() } else { "(no bundle yet)".to_owned() });
     let levels = tile_levels(layer, profile, max_zoom, pool.as_ref().filter(|_| usable)).await?;
     if let Some(pool) = pool {
         pool.close().await;
     }
-    let planned = levels.iter().map(|l| l.planned).sum();
-    let pending = levels.iter().map(|l| l.pending.len() as u64).sum();
+    let planned: u64 = levels.iter().map(|l| l.planned).sum();
+    let pending: u64 = levels.iter().map(|l| l.pending).sum();
+    eprintln!(
+        "  {}: {} planned, {} saved, {} to fetch ({:.1} s)",
+        layer::phase_name(layer),
+        crate::progress::count_text(planned),
+        crate::progress::count_text(planned - pending),
+        crate::progress::count_text(pending),
+        started.elapsed().as_secs_f64()
+    );
     Ok((planned, pending))
 }
 
@@ -106,6 +158,7 @@ async fn buildings_phase(profile: Profile, data_dir: &Path) -> Result<(u64, u64)
         pool.close().await;
     }
     let pending = planned.iter().filter(|c| !crate::buildings::chunk_done(&done, **c)).count();
+    eprintln!("  buildings: {} chunk(s) planned, {} to fetch", planned.len(), pending);
     Ok((planned.len() as u64, pending as u64))
 }
 
@@ -136,18 +189,31 @@ mod tests {
         let levels = tile_levels(Layer::Imagery, Profile::Rrls, 2, Some(&pool)).await.unwrap();
         assert_eq!(levels.len(), 3);
         assert_eq!(levels[0].planned, 1);
-        assert_eq!(levels[0].pending, vec![(0, 0)]);
+        assert_eq!(levels[0].pending, 1);
+        assert_eq!(pending_coords(Layer::Imagery, Profile::Rrls, 0, Some(&pool)).await.unwrap(), vec![(0, 0)]);
         // A saved valid tile drops out of pending but stays planned.
         let jpeg = crate::raster::image();
         crate::upsert_tile_to_bundle(&pool, 0, 0, 0, &jpeg).await.unwrap();
         let levels = tile_levels(Layer::Imagery, Profile::Rrls, 2, Some(&pool)).await.unwrap();
-        assert_eq!((levels[0].planned, levels[0].pending.len()), (1, 0));
+        assert_eq!((levels[0].planned, levels[0].pending), (1, 0));
+        assert!(pending_coords(Layer::Imagery, Profile::Rrls, 0, Some(&pool)).await.unwrap().is_empty());
+        // A saved row with a broken image counts as saved for the quick totals
+        // but is fetched again when its level starts.
+        crate::upsert_tile_to_bundle(&pool, 1, 0, 0, b"<html>error page</html>").await.unwrap();
+        let quick = tile_levels(Layer::Imagery, Profile::Rrls, 1, Some(&pool)).await.unwrap();
+        assert_eq!(quick[1].pending, quick[1].planned - 1);
+        assert!(pending_coords(Layer::Imagery, Profile::Rrls, 1, Some(&pool)).await.unwrap().contains(&(0, 0)));
+        // Saved tiles outside the plan are not counted.
+        crate::upsert_tile_to_bundle(&pool, 2, 3, 3, &jpeg).await.unwrap();
+        let levels = tile_levels(Layer::Imagery, Profile::Rrls, 2, Some(&pool)).await.unwrap();
+        assert!(!coords_for(Profile::Rrls.bounds(2), 2).contains(&(3, 3)));
+        assert_eq!(levels[2].pending, levels[2].planned);
         assert_eq!(levels[0].progress_level().label, "z0");
         let total: u64 = levels.iter().map(|l| l.planned).sum();
         assert_eq!(total, levels.iter().map(|l| coords_for(Profile::Rrls.bounds(l.z), l.z).len() as u64).sum::<u64>());
         pool.close().await;
         let (planned, pending) = tile_phase(Layer::Imagery, Profile::Rrls, 2, &root).await.unwrap();
-        assert_eq!((planned, pending), (total, total - 1));
+        assert_eq!((planned, pending), (total, total - 2));
         // No bundle yet: everything is pending, nothing is created.
         let empty = root.join("absent");
         assert_eq!(tile_phase(Layer::Terrain, Profile::Rrls, 1, &empty).await.unwrap().1, 1 + coords_for(Profile::Rrls.bounds(1), 1).len() as u64);

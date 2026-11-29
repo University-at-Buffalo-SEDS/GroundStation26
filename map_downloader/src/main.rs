@@ -684,16 +684,27 @@ async fn finalize_direct_bundle_pool(
     Ok(())
 }
 
+/// Takes the saved tiles with a valid cached header and trailer out of
+/// `pending`. Only rows inside `ranges` (x0, x1, y0, y1 tile ranges at `z`,
+/// see plan::ranges) are read, so saved tiles outside the plan (older, larger
+/// coverage) cost nothing. Reading a tile's trailer reads its whole image.
 async fn remove_saved_coords(
     pool: &SqlitePool,
     z: u32,
+    ranges: &[plan::TileRange],
     pending: &mut HashSet<(u32, u32)>,
 ) -> Result<()> {
     use futures::TryStreamExt;
-    let mut rows = sqlx::query("SELECT t.x,t.y,length(b.image) AS bytes,substr(b.image,1,32) AS head,substr(b.image,-12) AS tail FROM tiles t LEFT JOIN tile_blobs b ON b.id=t.blob_id WHERE t.z=?")
-        .bind(i64::from(z))
-        .fetch(pool);
     let mut invalid = 0u64;
+    let mut seen = HashSet::new();
+    for &(x0, x1, y0, y1) in ranges {
+    let mut rows = sqlx::query("SELECT t.x,t.y,length(b.image) AS bytes,substr(b.image,1,32) AS head,substr(b.image,-12) AS tail FROM tiles t LEFT JOIN tile_blobs b ON b.id=t.blob_id WHERE t.z=? AND t.x BETWEEN ? AND ? AND t.y BETWEEN ? AND ?")
+        .bind(i64::from(z))
+        .bind(i64::from(x0))
+        .bind(i64::from(x1))
+        .bind(i64::from(y0))
+        .bind(i64::from(y1))
+        .fetch(pool);
     while let Some(row) = rows
         .try_next()
         .await
@@ -703,6 +714,9 @@ async fn remove_saved_coords(
         let x: i64 = row.try_get("x")?;
         let y: i64 = row.try_get("y")?;
         if let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) {
+            if !seen.insert((x, y)) {
+                continue;
+            }
             let length: Option<i64> = row.try_get("bytes")?;
             let head: Option<Vec<u8>> = row.try_get("head")?;
             let tail: Option<Vec<u8>> = row.try_get("tail")?;
@@ -718,6 +732,7 @@ async fn remove_saved_coords(
                 invalid += 1;
             }
         }
+    }
     }
     if invalid > 0 {
         println!(
@@ -959,8 +974,19 @@ async fn main() -> Result<()> {
             };
             let pool =
                 init_direct_bundle_pool_with_budget(&bundle_path, resume, budget.clone()).await?;
-            println!("Planning: checking saved tiles in {}", bundle_path.display());
+            println!("Planning: counting saved tiles in {}", bundle_path.display());
+            let started = std::time::Instant::now();
             let levels = plan::tile_levels(layer::current(), profile, max_zoom, Some(&pool)).await?;
+            let planned: u64 = levels.iter().map(|l| l.planned).sum();
+            let pending: u64 = levels.iter().map(|l| l.pending).sum();
+            println!(
+                "Planned {} {} tiles z{MIN_ZOOM}-{max_zoom}: {} saved, {} to fetch (counted in {:.1} s; each level checks its saved tiles before fetching)",
+                progress::count_text(planned),
+                layer::phase_name(layer::current()),
+                progress::count_text(planned - pending),
+                progress::count_text(pending),
+                started.elapsed().as_secs_f64()
+            );
             let progress = progress::Progress::start(progress::Phase {
                 name: layer::phase_name(layer::current()),
                 unit: "tiles",
@@ -972,9 +998,24 @@ async fn main() -> Result<()> {
             for (index, level) in levels.into_iter().enumerate() {
                 progress.begin_level(index);
                 let z = level.z;
+                let saved = level.planned - level.pending;
+                if saved >= 1000 {
+                    progress.println(format!(
+                        "z={z}: checking {} saved tiles (image header and trailer)",
+                        progress::count_text(saved)
+                    ));
+                }
+                let pending = match plan::pending_coords(layer::current(), profile, z, Some(&pool)).await {
+                    Ok(pending) => pending,
+                    Err(error) => {
+                        outcome = Err(error.context(format!("map zoom {z}: resume check failed")));
+                        break;
+                    }
+                };
+                progress.set_level_pending(index, pending.len() as u64);
                 if let Err(error) = fetch_tiles_for_zoom_async_to_db(
                     z,
-                    level.pending,
+                    pending,
                     &pool,
                     &client,
                     budget.clone(),
@@ -1040,8 +1081,9 @@ async fn main() -> Result<()> {
         for (index, level) in levels.into_iter().enumerate() {
             progress.begin_level(index);
             let z = level.z;
+            let coords = plan::pending_coords(layer::current(), profile, z, None).await?;
             if let Err(error) =
-                fetch_tiles_for_zoom_async(z, level.pending, &tiles_root, &client, &progress).await
+                fetch_tiles_for_zoom_async(z, coords, &tiles_root, &client, &progress).await
             {
                 outcome = Err(if error.is::<progress::Stopped>() {
                     anyhow::Error::new(progress::Stopped)
@@ -1851,7 +1893,7 @@ mod map_pipeline_tests {
             .await
             .unwrap();
         let mut pending: HashSet<_> = (0..257).map(|x| (x, 0)).collect();
-        remove_saved_coords(&pool, 17, &mut pending).await.unwrap();
+        remove_saved_coords(&pool, 17, &[plan::ALL], &mut pending).await.unwrap();
         assert_eq!(pending.len(), 256);
         assert!(!pending.contains(&(0, 0)));
         let (writer, task) = storage::spawn(pool.clone(), std::env::temp_dir(), 0);
@@ -1880,7 +1922,7 @@ mod map_pipeline_tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(remove_saved_coords(&pool, 17, &mut pending).await.is_err());
+        assert!(remove_saved_coords(&pool, 17, &[plan::ALL], &mut pending).await.is_err());
         assert_eq!(
             pending,
             HashSet::from([(999, 0)]),

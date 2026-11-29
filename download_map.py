@@ -9,6 +9,8 @@ from pathlib import Path
 
 CARGO = ["cargo", "run", "--release", "-p", "map_downloader"]
 PLAN_MARKER = "MAP_PLAN_JSON "
+# Includes building map_downloader on a fresh checkout.
+PLAN_TIMEOUT_S = 600
 
 
 def run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
@@ -39,10 +41,17 @@ def phase_name(binary_args: list[str]) -> str:
 def fetch_plan(repo_root: Path, env: dict[str, str]) -> dict | None:
     """Every phase's planned and pending units from `map_downloader --plan`
     (no network, no writes); None if it cannot be read."""
+    print("Planning the run: counting saved tiles for the overall progress (map_downloader --plan) ...", flush=True)
     try:
+        # Progress lines go to stderr (the terminal); only the result line is read.
         result = subprocess.run(CARGO + ["--", "--plan"], cwd=repo_root, env=env, check=True,
-                                stdout=subprocess.PIPE, text=True)
+                                stdout=subprocess.PIPE, text=True, timeout=PLAN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        print(f"Planning took over {PLAN_TIMEOUT_S} s; downloading without the combined overall view "
+              "(each phase still shows its own totals).", flush=True)
+        return None
     except (OSError, subprocess.CalledProcessError):
+        print("Planning failed; downloading without the combined overall view.", flush=True)
         return None
     return parse_plan(result.stdout)
 

@@ -633,6 +633,14 @@ impl Progress {
         counters().add_failed(n);
     }
 
+    /// The checked number of tiles a level must fetch (the up-front totals
+    /// count saved rows by key; a saved row with a broken image is fetched again).
+    pub(crate) fn set_level_pending(&self, index: usize, pending: u64) {
+        if let Some(l) = self.inner.levels.lock().unwrap().get_mut(index) {
+            l.pending = pending.min(l.planned);
+        }
+    }
+
     /// More work appeared in the current level (a buildings chunk split).
     pub(crate) fn add_pending(&self, n: u64) {
         let i = self.inner.current.load(Ordering::Relaxed);
