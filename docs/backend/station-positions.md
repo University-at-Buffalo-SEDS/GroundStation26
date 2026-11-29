@@ -1,7 +1,25 @@
 # Saved station positions
 
-Administration → Station locations stores independent GroundStation and RRLS
-coordinates. Enter latitude/longitude (a decimal comma such as `43,02` is
+Administration → Station locations stores independent GroundStation, RRLS,
+pad and manual rocket coordinates, and the rocket mode.
+
+- **Pad**: the personnel proximity lock's geofence centre
+  ([../proximity-lock.md](../proximity-lock.md)). Nothing else reads it. A
+  file from before the pad existed loads with no pad (the lock then refuses
+  the gated commands and the clients warn once that it is not set); the
+  rocket position is never copied in.
+- **Rocket** and `rocket_mode`: the manual rocket position and when it is
+  served as the rocket position in `GET /api/antenna/status`: `auto`
+  (default; a fresh rocket GPS fix wins as soon as it arrives, else the
+  manual position, else the last stale fix), `manual` (the manual position
+  only) or `gps` (live GPS only, as before). A manual rocket position has
+  `manual: true`, `age_ms: 0` and source "Saved rocket (…)". It feeds what
+  the rocket position already fed (the map, antenna aiming, link prediction,
+  the watch) and nothing else: the launch GPS-lock check
+  (`antenna::rocket_launch_fix_locked`) reads the live fix only, and no
+  flight, fill or abort logic reads the served rocket position.
+
+The station rows: Enter latitude/longitude (a decimal comma such as `43,02` is
 accepted), optionally altitude, or press **Use this device’s location** under the
 relevant station. Location access runs only after that action and makes a single
 fresh request (no watch, high accuracy, no cached fix, 20 s device timeout and a
@@ -46,7 +64,9 @@ live radio GPS report. Optional saved altitude has unknown datum and does not
 claim a valid antenna elevation reference.
 
 `GET /api/station_positions` returns the saved configuration and revision;
-`POST` takes `expected_revision`, `ground_station` and `rrls`. Each coordinate
+`POST` takes `expected_revision`, `ground_station`, `rrls`, `pad`, `rocket`
+and `rocket_mode` (the whole document: an omitted row is cleared).
+`GET /api/antenna/status` also carries `pad` (the saved pad, `manual: true`). Each coordinate
 contains `latitude`, `longitude`, optional `altitude_m`/`accuracy_m`, and source
 `manual` or `device_location`.
 

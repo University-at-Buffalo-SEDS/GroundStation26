@@ -1,4 +1,10 @@
 //! Administrator-saved station positions. Static fallbacks never create a GPS lock.
+//!
+//! Besides the two stations: the pad (the proximity lock's geofence centre;
+//! nothing else reads it) and a manual rocket position with its mode, used
+//! for the displayed rocket position only (antenna aiming, link prediction,
+//! the map and watch) when there is no rocket GPS fix. Neither feeds flight
+//! logic: the launch GPS-lock check reads the live rocket fix alone.
 use super::{AltitudeReference, Fix};
 use crate::{
     auth::{Permission, StreamRole},
@@ -77,16 +83,44 @@ impl Coordinate {
         }
     }
 }
+/// Which rocket position is served: the live GPS fix, the manual position,
+/// or the GPS fix with the manual position as the fallback (the default).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RocketMode {
+    /// Live GPS while it has a fresh fix; else the manual position; else the
+    /// stale fix.
+    #[default]
+    Auto,
+    /// The manual position only (none while it is unset).
+    Manual,
+    /// The live fix only, as before manual positions existed.
+    Gps,
+}
+fn is_default_mode(mode: &RocketMode) -> bool {
+    *mode == RocketMode::Auto
+}
 /// Saved configuration only: no live GPS, local revision, clock or editor.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedPositions {
     pub ground_station: Option<Coordinate>,
     pub rrls: Option<Coordinate>,
+    /// The pad: the proximity lock's geofence centre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<Coordinate>,
+    /// The manual rocket position (see [`RocketMode`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rocket: Option<Coordinate>,
+    #[serde(default, skip_serializing_if = "is_default_mode")]
+    pub rocket_mode: RocketMode,
 }
 impl SavedPositions {
     pub fn validate(&self) -> anyhow::Result<()> {
-        for position in [&self.ground_station, &self.rrls].into_iter().flatten() {
+        for position in [&self.ground_station, &self.rrls, &self.pad, &self.rocket]
+            .into_iter()
+            .flatten()
+        {
             position.validate()?;
         }
         Ok(())
@@ -99,6 +133,16 @@ pub struct Document {
     pub revision: u64,
     pub ground_station: Option<Coordinate>,
     pub rrls: Option<Coordinate>,
+    /// The pad: the proximity lock's geofence centre. Absent in files from
+    /// before it existed (the lock then warns that no pad is set; the rocket
+    /// position is never copied in).
+    #[serde(default)]
+    pub pad: Option<Coordinate>,
+    /// The manual rocket position.
+    #[serde(default)]
+    pub rocket: Option<Coordinate>,
+    #[serde(default)]
+    pub rocket_mode: RocketMode,
     pub updated_at_ms: Option<i64>,
     pub updated_by: Option<String>,
 }
@@ -109,6 +153,9 @@ impl Default for Document {
             revision: 0,
             ground_station: None,
             rrls: None,
+            pad: None,
+            rocket: None,
+            rocket_mode: RocketMode::Auto,
             updated_at_ms: None,
             updated_by: None,
         }
@@ -117,7 +164,10 @@ impl Default for Document {
 impl Document {
     fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(self.version == 1, "Unsupported station position file");
-        for p in [&self.ground_station, &self.rrls].into_iter().flatten() {
+        for p in [&self.ground_station, &self.rrls, &self.pad, &self.rocket]
+            .into_iter()
+            .flatten()
+        {
             p.validate()?;
         }
         anyhow::ensure!(
@@ -136,6 +186,9 @@ impl Store {
         SavedPositions {
             ground_station: self.document.ground_station.clone(),
             rrls: self.document.rrls.clone(),
+            pad: self.document.pad.clone(),
+            rocket: self.document.rocket.clone(),
+            rocket_mode: self.document.rocket_mode,
         }
     }
     fn compare_and_save(
@@ -153,6 +206,9 @@ impl Store {
                 expected_revision: self.document.revision,
                 ground_station: next.ground_station,
                 rrls: next.rrls,
+                pad: next.pad,
+                rocket: next.rocket,
+                rocket_mode: next.rocket_mode,
             },
             "paired station",
         )?;
@@ -195,6 +251,9 @@ impl Store {
             revision,
             ground_station: request.ground_station,
             rrls: request.rrls,
+            pad: request.pad,
+            rocket: request.rocket,
+            rocket_mode: request.rocket_mode,
             updated_at_ms: Some(
                 (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64,
             ),
@@ -236,12 +295,20 @@ impl Store {
         Ok(self.document.clone())
     }
 }
-#[derive(Deserialize)]
+/// `POST /api/station_positions`: the whole document (every row), so an
+/// omitted row is cleared.
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Update {
     pub expected_revision: u64,
     pub ground_station: Option<Coordinate>,
     pub rrls: Option<Coordinate>,
+    #[serde(default)]
+    pub pad: Option<Coordinate>,
+    #[serde(default)]
+    pub rocket: Option<Coordinate>,
+    #[serde(default)]
+    pub rocket_mode: RocketMode,
 }
 static STORE: OnceLock<Mutex<Option<Store>>> = OnceLock::new();
 fn store() -> &'static Mutex<Option<Store>> {
@@ -277,6 +344,25 @@ pub fn compare_and_save(expected: &SavedPositions, next: SavedPositions) -> anyh
         .as_mut()
         .ok_or_else(|| anyhow::anyhow!("Cannot load saved station positions"))?
         .compare_and_save(expected, next)
+}
+/// The saved pad position, if any (the proximity lock's geofence centre).
+pub fn saved_pad() -> Option<Coordinate> {
+    store().lock().unwrap().as_ref()?.document.pad.clone()
+}
+/// The pad as a position for the map (static, `manual`).
+pub fn pad_fix() -> Option<Fix> {
+    saved_pad().map(|p| p.fix("Pad"))
+}
+/// The manual rocket position and the mode that decides when it is served.
+pub fn rocket_manual() -> (Option<Fix>, RocketMode) {
+    let store = store().lock().unwrap();
+    let Some(store) = store.as_ref() else {
+        return (None, RocketMode::Auto);
+    };
+    (
+        store.document.rocket.as_ref().map(|p| p.fix("rocket")),
+        store.document.rocket_mode,
+    )
 }
 pub fn fallbacks() -> (Option<Fix>, Option<Fix>) {
     let store = store().lock().unwrap();
@@ -362,7 +448,66 @@ mod tests {
             expected_revision: revision,
             ground_station: Some(position()),
             rrls: None,
+            ..Default::default()
         }
+    }
+    #[test]
+    fn pad_and_manual_rocket_are_stored_served_and_old_files_have_no_pad() {
+        let path = temp_path("pad");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // A file from before the pad existed: loads, with no pad and the
+        // rocket in auto mode; nothing is copied from the rocket.
+        fs::write(
+            &path,
+            r#"{"version":1,"revision":4,"ground_station":{"latitude":43.0,"longitude":-78.8,"source":"manual"},"rrls":null,"updated_at_ms":null,"updated_by":null}"#,
+        )
+        .unwrap();
+        let mut s = Store::open(path.clone()).unwrap();
+        assert_eq!(s.document.pad, None);
+        assert_eq!(s.document.rocket, None);
+        assert_eq!(s.document.rocket_mode, RocketMode::Auto);
+        let pad = Coordinate {
+            latitude: 31.05,
+            longitude: -102.02,
+            ..position()
+        };
+        let rocket = Coordinate {
+            latitude: 31.06,
+            ..pad.clone()
+        };
+        let request: Update = serde_json::from_value(serde_json::json!({
+            "expected_revision": 4,
+            "ground_station": null,
+            "rrls": null,
+            "pad": {"latitude": 31.05, "longitude": -102.02, "source": "manual"},
+            "rocket": {"latitude": 31.06, "longitude": -102.02, "source": "manual"},
+            "rocket_mode": "manual",
+        }))
+        .unwrap();
+        s.save(request, "admin").unwrap();
+        let reopened = Store::open(path.clone()).unwrap();
+        assert_eq!(reopened.document.pad.as_ref(), Some(&pad));
+        assert_eq!(reopened.document.rocket.as_ref(), Some(&rocket));
+        assert_eq!(reopened.document.rocket_mode, RocketMode::Manual);
+        let served = serde_json::to_value(&reopened.document).unwrap();
+        assert_eq!(served["pad"]["latitude"], 31.05);
+        assert_eq!(served["rocket_mode"], "manual");
+        // Paired stations carry them too.
+        let snapshot = reopened.snapshot();
+        assert_eq!(snapshot.pad, Some(pad.clone()));
+        assert_eq!(snapshot.rocket_mode, RocketMode::Manual);
+        // The pad is a static, manual position.
+        let fix = pad.fix("Pad");
+        assert!(fix.manual && !fix.stale && fix.age_ms == 0);
+        assert_eq!(fix.source, "Saved Pad (manual)");
+        // An unknown mode is refused.
+        assert!(
+            serde_json::from_str::<Update>(
+                r#"{"expected_revision":0,"ground_station":null,"rrls":null,"rocket_mode":"guess"}"#
+            )
+            .is_err()
+        );
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
     #[test]
     fn saved_coordinates_survive_restart_and_old_edits_cannot_overwrite() {
@@ -429,6 +574,7 @@ mod tests {
         let remote = SavedPositions {
             ground_station: None,
             rrls: Some(position()),
+            ..Default::default()
         };
         s.save(update(0), "local admin").unwrap();
         assert!(s.compare_and_save(&expected, remote.clone()).is_err());
@@ -477,6 +623,7 @@ mod tests {
                 expected_revision: 0,
                 ground_station: None,
                 rrls: Some(rrls.clone()),
+                ..Default::default()
             },
             "rrls admin",
         )
@@ -498,6 +645,7 @@ mod tests {
             expected_revision: 1,
             ground_station: None,
             rrls: None,
+            ..Default::default()
         };
         assert!(s.save(stale, "late").is_err());
         let reopened = Store::open(path.clone()).unwrap();
