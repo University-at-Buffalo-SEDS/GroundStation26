@@ -4,9 +4,13 @@
 
 - `backend/` is the Axum backend (`backend/src`). Runtime data lives under `backend/data`, and calibration files live
   under `backend/calibration`.
-- `frontend/` is the Dioxus UI (`frontend/src`), with assets in `frontend/assets` and `frontend/static`. Bundled output
-  goes to `frontend/dist`.
-- `shared/` contains Rust crates shared by frontend and backend.
+- The Dioxus UI lives in its own repository (Seds-Ground-Station-Frontend); `build.py` checks it out or uses
+  `GS_FRONTEND_SOURCE_DIR`, and bundled output goes to `frontend/dist` (ignored).
+- Large backend modules are directories: `foo.rs` holds the shared types and `foo/` holds focused submodules and
+  tests (for example `gse/`, `comms/`, `web/`, `telemetry_task/`, `rrls/`, `board_recovery/`). Functions cited by
+  `safety_catalog_rules.rs` stay in the file the catalog names.
+- `shared/` contains Rust crates shared by the backend and other tools.
+- No source file may exceed 1500 lines (`tests/test_source_file_size.py`); split it instead.
 - `map_downloader/` holds the Rust crate for map-related utilities; `download_map.py` fetches map data into `data/`.
 - Root tooling includes `build.py`, `run_groundstation.py`, and `docker-compose.yml` for orchestration.
 
@@ -26,7 +30,7 @@
 
 ## Coding Style & Naming Conventions
 
-- Rust uses 4-space indentation; format with `cargo fmt` (rustfmt defaults).
+- Rust uses 4-space indentation; format with `cargo fmt --all` (rustfmt defaults). CI checks `cargo fmt --all --check`.
 - Naming: `snake_case` for modules/functions, `CamelCase` for types, `SCREAMING_SNAKE_CASE` for constants.
 - Keep feature flags explicit in `Cargo.toml` and avoid platform-specific code paths outside guarded modules.
 
