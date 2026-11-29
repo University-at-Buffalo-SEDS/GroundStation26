@@ -93,6 +93,12 @@ class ProgressPlanTests(unittest.TestCase):
   self.assertIsNone(module.parse_plan('MAP_PLAN_JSON {broken'))
   self.assertIsNone(module.parse_plan(''))
   self.assertEqual(module.describe_plan(PLAN,['imagery','buildings']),'Overall plan: imagery 100 tiles (60 already saved); buildings 10 chunks (10 already saved); 70/110 done')
+ def test_slow_or_failed_planning_falls_back_without_stalling(self):
+  with patch.object(module.subprocess,'run',side_effect=module.subprocess.TimeoutExpired(['x'],1)):self.assertIsNone(module.fetch_plan(Path('.'),{}))
+  with patch.object(module.subprocess,'run',side_effect=module.subprocess.CalledProcessError(1,['x'])):self.assertIsNone(module.fetch_plan(Path('.'),{}))
+  done=unittest.mock.MagicMock(stdout='MAP_PLAN_JSON {"imagery":{"planned":1,"pending":0}}\n')
+  with patch.object(module.subprocess,'run',return_value=done)as run:self.assertEqual(module.fetch_plan(Path('.'),{}),{'imagery':{'planned':1,'pending':0}})
+  self.assertEqual(run.call_args.kwargs['timeout'],module.PLAN_TIMEOUT_S);self.assertEqual(run.call_args.kwargs['stdout'],module.subprocess.PIPE);self.assertNotIn('stderr',run.call_args.kwargs)
  def test_ctrl_c_waits_for_the_downloader_to_commit(self):
   process=unittest.mock.MagicMock();process.wait.side_effect=[KeyboardInterrupt,0]
   with patch.object(module.subprocess,'Popen',return_value=process):module.run(['x'],Path('.'))
