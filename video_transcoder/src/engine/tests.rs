@@ -53,8 +53,8 @@ fn stop_ack_requires_original_generation_and_never_clears_local_uncertainty() {
 #[tokio::test]
 #[ignore = "manual synthetic MediaMTX/backend roundtrip; loopback fixture only"]
 async fn native_worker_roundtrip() {
-    let origin = std::env::var("GS_MEDIA_TEST_ORIGIN")
-        .unwrap_or_else(|_| "http://127.0.0.1:19090".into());
+    let origin =
+        std::env::var("GS_MEDIA_TEST_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:19090".into());
     let url = Url::parse(&origin).unwrap();
     assert!(
         url.host_str()
@@ -371,16 +371,15 @@ async fn hls_proxy_authenticates_upstream_and_closes_with_job() {
     let address = listener.local_addr().unwrap();
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed = calls.clone();
-    let app = axum::Router::new().fallback(axum::routing::get(
-        move |headers: axum::http::HeaderMap| {
+    let app =
+        axum::Router::new().fallback(axum::routing::get(move |headers: axum::http::HeaderMap| {
             let calls = observed.clone();
             async move {
                 assert_eq!(headers.get("authorization").unwrap(), "Bearer secret-token");
                 calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"audio.m3u8\"\nvideo.m3u8\n"
             }
-        },
-    ));
+        }));
     let upstream = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let network = fixture_proxy().session;
     let session = Session {
