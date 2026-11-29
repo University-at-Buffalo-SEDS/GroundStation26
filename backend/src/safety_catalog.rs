@@ -185,11 +185,12 @@ fn recording_values(state: &AppState) -> Value {
 /// The proximity lock's settings and its live state, in words (names only).
 fn proximity_values(state: &AppState) -> Value {
     let status = crate::proximity_lock::status(state);
-    let s = status.settings;
+    let s = &status.settings;
     let classes: Vec<&str> = [
         (s.blocks.arming, "arming"),
         (s.blocks.fill, "fill/pressurizing"),
         (s.blocks.launch, "launch/ignition"),
+        (s.blocks.manual_valves, "manual valve opens"),
     ]
     .into_iter()
     .filter_map(|(on, name)| on.then_some(name))
@@ -214,6 +215,7 @@ fn proximity_values(state: &AppState) -> Value {
         "heartbeat_timeout_s": s.heartbeat_timeout_s,
         "heartbeat_interval_s": crate::proximity_lock::HEARTBEAT_INTERVAL_S,
         "blocked_classes": if classes.is_empty() { "none".to_owned() } else { classes.join(", ") },
+        "exempt_commands": if s.exempt_commands.is_empty() { "none".to_owned() } else { s.exempt_commands.join(", ") },
         "live": live,
     })
 }

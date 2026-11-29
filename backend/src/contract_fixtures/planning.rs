@@ -558,6 +558,7 @@ async fn contract_fixtures_match_the_backend() {
     terrain_and_phases(&app, &mut out).await;
     studio(&root.0, &state, &mut out).await;
     cameras(&root.0, &state, &mut out).await;
+    proximity(&app, &mut out).await;
     drop(_mode);
     board_abort_hitl(&mut out).await;
     self_test_confirmation(&mut out).await;

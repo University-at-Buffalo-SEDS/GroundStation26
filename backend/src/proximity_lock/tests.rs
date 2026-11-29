@@ -1,33 +1,29 @@
 use super::*;
-use crate::auth::{CalibrationAccess, CommandAccess, Permissions, StreamRole};
 use serde_json::{Value, json};
 
-fn principal(admin: bool, user: &str) -> AuthPrincipal {
-    AuthPrincipal {
-        roles: if admin {
-            vec![StreamRole::Admin]
-        } else {
-            Vec::new()
-        },
-        username: Some(user.into()),
-        permissions: Permissions {
-            view_data: true,
-            send_commands: true,
-            ..Default::default()
-        },
-        expires_at_ms: None,
-        anonymous: false,
-        session_type: Some("session".into()),
-        command_access: CommandAccess::default(),
-        calibration_access: CalibrationAccess::default(),
-    }
-}
+pub(super) use super::test_support::principal;
 
-fn admin() -> AuthPrincipal {
+pub(super) fn admin() -> AuthPrincipal {
     principal(true, "admin")
 }
 
-fn enable(state: &AppState, extra: Value) {
+/// The pad (saved pad position) the tests measure against.
+const PAD: Pad = Pad {
+    lat_deg: 31.0,
+    lon_deg: -102.0,
+};
+
+pub(super) fn pad() -> Option<Pad> {
+    Some(PAD)
+}
+
+pub(super) fn set_pad(pad: Option<Pad>) {
+    TEST_PAD.with(|cell| cell.set(pad));
+}
+
+/// Turns the lock on with a pad set (the lock refuses while none is).
+pub(super) fn enable(state: &AppState, extra: Value) {
+    set_pad(pad());
     let mut body = json!({"enabled": true});
     body.as_object_mut()
         .unwrap()
@@ -35,15 +31,15 @@ fn enable(state: &AppState, extra: Value) {
     update_settings(state, &admin(), body.to_string().as_bytes()).expect("enable");
 }
 
-fn report(id: &str, name: &str, participating: bool, in_range: Option<bool>) -> Value {
+pub(super) fn report(id: &str, name: &str, participating: bool, in_range: Option<bool>) -> Value {
     json!({
         "v": 1, "device_id": id, "device_name": name, "platform": "ios",
         "participating": participating, "in_range": in_range, "accuracy": "high",
-        "reference": "rocket", "background": true, "seq": 1, "sent_ms": 1_700_000_000_000i64,
+        "reference": "pad", "background": true, "seq": 1, "sent_ms": 1_700_000_000_000i64,
     })
 }
 
-fn send(
+pub(super) fn send(
     state: &AppState,
     user: &str,
     body: &Value,
@@ -57,13 +53,12 @@ fn send(
     )
 }
 
-fn cmd(name: &str) -> TelemetryCommand {
+pub(super) fn cmd(name: &str) -> TelemetryCommand {
     serde_json::from_value(json!(name)).unwrap()
 }
 
 /// Every client command name that the lock never refuses, whatever state.
 const SAFING: &[&str] = &[
-    "ValveSelfTest",
     "Abort",
     "Dump",
     "NormallyOpen",
@@ -112,6 +107,7 @@ fn classes_cover_arming_fill_and_launch_and_never_safing() {
         "StartFill",
         "ContinueFillSequence",
         "NitrogenTest",
+        "ValveSelfTest",
         "Turbocharge",
     ] {
         assert_eq!(classify(name, opening), Some(ActionClass::Fill), "{name}");
@@ -131,8 +127,13 @@ fn classes_cover_arming_fill_and_launch_and_never_safing() {
             "{name}"
         );
     }
-    // Valve self-test runs on the pad with crew next to the vehicle.
-    assert_eq!(classify("ValveSelfTest", opening), None);
+    // The valve self-test and nitrogen pressure test run on the pad with
+    // people next to the vehicle: classified, but exempt by default.
+    let defaults = Settings::default();
+    for name in ["ValveSelfTest", "NitrogenTest"] {
+        assert!(defaults.exempt_commands.iter().any(|e| e == name), "{name}");
+        assert_eq!(defaults.gated_class(name, opening), None, "{name}");
+    }
     // A toggle that would close (supply, PILOT) or turn off (igniter) is safing.
     for name in ["Nitrogen", "Nitrous", "Pilot", "Igniter"] {
         assert_eq!(classify(name, closing), None, "{name} closing");
@@ -204,7 +205,7 @@ async fn in_range_refuses_each_enabled_class_and_never_safing() {
     assert!(status.active);
     assert_eq!(
         status.reason.as_deref(),
-        Some("Proximity lock: 1 person within 150 m of the rocket (Alex's iPhone)")
+        Some("Proximity lock: 1 person within 150 m of the pad (Alex's iPhone)")
     );
     assert_eq!(
         status.counts,
@@ -212,13 +213,13 @@ async fn in_range_refuses_each_enabled_class_and_never_safing() {
             reporting: 1,
             in_range: 1,
             unknown: 0,
-            opted_out: 0
+            opted_out: 0,
+            ignored: 0
         }
     );
     for name in [
         "Postinit",
         "StartFill",
-        "NitrogenTest",
         "Turbocharge",
         "Launch",
         "IgniterSequence",
@@ -227,12 +228,14 @@ async fn in_range_refuses_each_enabled_class_and_never_safing() {
             refusal_at(&state, &cmd(name), now).unwrap_or_else(|| panic!("{name} admitted"));
         assert!(reason.contains("Alex's iPhone"), "{reason}");
     }
-    // By default the pad crew may run the valve self-test and work single
-    // valves by hand; only the fill and launch sequences (and arming) lock.
+    // By default the pad team may run the valve self-test and the nitrogen
+    // pressure test (exempt) and work single valves by hand; only the fill
+    // and launch sequences (and arming) lock.
     assert_eq!(
         refusal_at(&state, &TelemetryCommand::ValveSelfTest, now),
         None
     );
+    assert_eq!(refusal_at(&state, &cmd("NitrogenTest"), now), None);
     assert_eq!(refusal_at(&state, &TelemetryCommand::Nitrogen, now), None);
     // Opted into: supply toggles open from an unknown/closed position: refused.
     enable(
@@ -338,7 +341,8 @@ async fn out_of_range_and_opted_out_devices_do_not_block() {
             reporting: 1,
             in_range: 0,
             unknown: 0,
-            opted_out: 1
+            opted_out: 1,
+            ignored: 0
         }
     );
     assert_eq!(
@@ -358,7 +362,7 @@ async fn out_of_range_and_opted_out_devices_do_not_block() {
     );
     // An opted-out device is never unknown, however long it is silent.
     let later = now + Duration::from_secs(3600);
-    let status = state.proximity.status_at(later, None);
+    let status = state.proximity.status_at(later, pad());
     assert_eq!(status.counts.opted_out, 1);
     assert_eq!(status.counts.unknown, 1, "only Bo, who was participating");
     // Permission denied counts as opting out and is shown as such.
@@ -386,9 +390,9 @@ async fn stale_devices_warn_by_default_and_block_when_configured() {
     )
     .unwrap();
     let fresh = now + Duration::from_secs(59);
-    assert_eq!(state.proximity.status_at(fresh, None).counts.unknown, 0);
+    assert_eq!(state.proximity.status_at(fresh, pad()).counts.unknown, 0);
     let stale = now + Duration::from_secs(61);
-    let status = state.proximity.status_at(stale, None);
+    let status = state.proximity.status_at(stale, pad());
     assert_eq!(status.counts.unknown, 1);
     assert!(!status.active);
     assert!(
@@ -402,9 +406,9 @@ async fn stale_devices_warn_by_default_and_block_when_configured() {
     );
     // "cannot tell" (in_range null) is unknown too.
     send(&state, "cy", &report("cy-1", "Cy's phone", true, None), now).unwrap();
-    assert_eq!(state.proximity.status_at(now, None).counts.unknown, 1);
+    assert_eq!(state.proximity.status_at(now, pad()).counts.unknown, 1);
     enable(&state, json!({"stale_policy": "block"}));
-    let status = state.proximity.status_at(stale, None);
+    let status = state.proximity.status_at(stale, pad());
     assert!(status.active);
     assert!(
         status
@@ -437,7 +441,7 @@ async fn stale_devices_warn_by_default_and_block_when_configured() {
     // An administrator may remove a device that left.
     let status = state
         .proximity
-        .status_at(stale + Duration::from_secs(120), None);
+        .status_at(stale + Duration::from_secs(120), pad());
     assert!(status.active);
     for id in status
         .devices
@@ -460,7 +464,7 @@ async fn stale_devices_warn_by_default_and_block_when_configured() {
     assert!(
         !state
             .proximity
-            .status_at(stale + Duration::from_secs(120), None)
+            .status_at(stale + Duration::from_secs(120), pad())
             .active
     );
     assert!(
@@ -537,7 +541,7 @@ async fn the_override_is_admin_only_confirmed_and_expires() {
     assert!(
         state
             .proximity
-            .status_at(after - Duration::from_secs(2), None)
+            .status_at(after - Duration::from_secs(2), pad())
             .override_view
             .is_some()
     );
@@ -650,7 +654,7 @@ async fn audit_log_records_changes_with_names_and_never_places() {
     let message = admission_refusal(&state, &TelemetryCommand::StartFill, Some("op")).unwrap();
     assert_eq!(
         message,
-        "StartFill refused. Proximity lock: 1 person within 200 m of the rocket (Alex's iPhone)."
+        "StartFill refused. Proximity lock: 1 person within 200 m of the pad (Alex's iPhone)."
     );
     assert!(
         state
@@ -706,9 +710,10 @@ async fn reports_with_any_location_field_are_refused_and_nothing_is_stored() {
     )
     .unwrap();
     let value = serde_json::to_value(&status).unwrap();
-    assert!(
-        value.get("pad").is_none(),
-        "no configured launch site, no pad"
+    assert_eq!(
+        value["pad"],
+        json!({"lat_deg": PAD.lat_deg, "lon_deg": PAD.lon_deg}),
+        "the pad is the only place in the status"
     );
     let device = &value["devices"][0];
     let keys: std::collections::BTreeSet<&str> = device
@@ -926,7 +931,7 @@ async fn controls_are_disabled_with_the_reason_and_safing_stays_enabled() {
     assert!(!fill.enabled);
     assert_eq!(
         fill.disabled_reason.as_deref(),
-        Some("Proximity lock: 1 person within 150 m of the rocket (Alex's iPhone).")
+        Some("Proximity lock: 1 person within 150 m of the pad (Alex's iPhone).")
     );
     assert!(get("Nitrogen").enabled, "an open supply's toggle closes it");
     assert!(!get("Nitrous").enabled);
@@ -935,9 +940,7 @@ async fn controls_are_disabled_with_the_reason_and_safing_stays_enabled() {
     }
     assert_eq!(
         get("Launch").disabled_reason.as_deref(),
-        Some(
-            "Not Armed. Also: Proximity lock: 1 person within 150 m of the rocket (Alex's iPhone)."
-        )
+        Some("Not Armed. Also: Proximity lock: 1 person within 150 m of the pad (Alex's iPhone).")
     );
 }
 
@@ -964,7 +967,7 @@ async fn the_command_path_answers_409_with_the_names() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
         message,
-        "StartFill refused. Proximity lock: 1 person within 150 m of the rocket (Alex's iPhone)."
+        "StartFill refused. Proximity lock: 1 person within 150 m of the pad (Alex's iPhone)."
     );
     // Abort is never refused.
     let (status, _) = crate::web::dispatch_authorized_command(
@@ -1047,8 +1050,10 @@ async fn status_and_recorded_row_shapes() {
         keys,
         [
             "active",
+            "allowed_commands",
             "blocked_commands",
             "condition",
+            "gateable_commands",
             "counts",
             "devices",
             "heartbeat_interval_s",
@@ -1111,7 +1116,7 @@ async fn the_safety_catalog_shows_the_live_lock() {
     assert!(
         summary.contains("within 150 m")
             && summary.contains(
-                "Now: ACTIVE. Proximity lock: 1 person within 150 m of the rocket (Alex's iPhone)."
+                "Now: ACTIVE. Proximity lock: 1 person within 150 m of the pad (Alex's iPhone)."
             ),
         "{summary}"
     );
@@ -1169,7 +1174,7 @@ async fn unknown_devices_say_why() {
     enable(&state, json!({}));
     let now = Instant::now();
     // Field report: an iPhone kept reporting with in_range null and no
-    // accuracy or reference (no rocket fix, no launch site configured).
+    // accuracy or reference (no pad location set at the station).
     let mut no_reference = report("phone-r", "rylan's iPhone", true, None);
     no_reference["cannot_tell"] = json!("no_reference");
     no_reference["accuracy"] = Value::Null;
@@ -1185,11 +1190,11 @@ async fn unknown_devices_say_why() {
         now - Duration::from_secs(61),
     )
     .unwrap();
-    let status = state.proximity.status_at(now, None);
+    let status = state.proximity.status_at(now, pad());
     assert_eq!(status.counts.unknown, 3, "{status:?}");
     let warning = status.warning.as_deref().unwrap();
     assert!(
-        warning.contains("rylan's iPhone: cannot tell: no fresh rocket GPS fix and no launch site configured at the station"),
+        warning.contains("rylan's iPhone: cannot tell: no pad location set at the station"),
         "{warning}"
     );
     assert!(
@@ -1226,7 +1231,7 @@ async fn unknown_devices_say_why() {
     send(&state, "rylan", &definite, now).unwrap();
     let device = state
         .proximity
-        .status_at(now, None)
+        .status_at(now, pad())
         .devices
         .into_iter()
         .find(|d| d.name == "rylan's iPhone")

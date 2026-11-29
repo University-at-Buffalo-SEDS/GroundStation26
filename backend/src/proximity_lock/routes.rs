@@ -68,8 +68,8 @@ pub(crate) fn update_settings(
     let actor = principal.username.clone().unwrap_or_default();
     {
         let mut inner = state.proximity.inner.lock().unwrap();
-        let current = inner.settings;
-        let next = update.apply(current);
+        let current = inner.settings.clone();
+        let next = update.apply(current.clone());
         next.validate()
             .map_err(|e| refusal_body(StatusCode::BAD_REQUEST, e))?;
         let changes = current.diff(&next);
@@ -77,6 +77,7 @@ pub(crate) fn update_settings(
             drop(inner);
             return Ok(status(state));
         }
+        let enabled = next.enabled;
         inner.settings = next;
         if let Err(error) = save(&inner) {
             inner.settings = current;
@@ -85,9 +86,10 @@ pub(crate) fn update_settings(
                 format!("Proximity lock settings were not saved: {error}"),
             ));
         }
-        if !next.enabled {
+        if !enabled {
             inner.devices.clear();
             inner.override_ = None;
+            inner.ignored.clear();
         }
         let text = format!(
             "Proximity lock settings changed by {actor}: {}.",
@@ -148,7 +150,10 @@ pub(crate) fn spawn_tick(state: Arc<AppState>) {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         loop {
             tokio::select! {
-                _ = interval.tick() => refresh(&state),
+                _ = interval.tick() => {
+                    refresh(&state);
+                    apply_auto_pause(&state, Instant::now());
+                }
                 _ = shutdown.recv() => break,
             }
         }
@@ -166,6 +171,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/api/proximity/override", post(post_override))
         .route("/api/proximity/override/end", post(post_end_override))
         .route("/api/proximity/dismiss", post(post_dismiss))
+        .route("/api/proximity/ignore", post(post_ignore))
+        .route("/api/proximity/ignore/end", post(post_end_ignore))
 }
 pub(super) fn reply(result: Result<Status, (StatusCode, String)>) -> Response {
     match result {
@@ -219,7 +226,12 @@ pub(super) async fn post_report(
             Ok(principal) => principal,
             Err(response) => return response,
         };
-    reply(accept_report(&state, &principal, &body, Instant::now()))
+    let now = Instant::now();
+    let result = accept_report(&state, &principal, &body, now);
+    if result.is_ok() {
+        apply_auto_pause(&state, now);
+    }
+    reply(result)
 }
 pub(super) async fn post_override(
     State(state): State<Arc<AppState>>,
@@ -255,4 +267,28 @@ pub(super) async fn post_dismiss(
             Err(response) => return response,
         };
     reply(dismiss(&state, &principal, &body))
+}
+pub(super) async fn post_ignore(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(principal) => principal,
+            Err(response) => return response,
+        };
+    reply(start_ignore(&state, &principal, &body, Instant::now()))
+}
+pub(super) async fn post_end_ignore(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(principal) => principal,
+            Err(response) => return response,
+        };
+    reply(end_ignore(&state, &principal, &body))
 }

@@ -1248,9 +1248,10 @@ const PROXIMITY: &[Spec] = &[
     Spec {
         id: "proximity-lock",
         title: "Personnel proximity lock",
-        summary: "Optional, off by default; an administrator opts the station in ({proximity.enabled}). While a participating device reports that it is within {proximity.radius_m} m of the rocket, the station refuses new {proximity.blocked_classes} commands (409, with the device names) and disables those controls. Now: {proximity.live}",
+        summary: "Optional, off by default; an administrator opts the station in ({proximity.enabled}). While a participating device reports that it is within {proximity.radius_m} m of the pad (the configured launch site, never the live rocket position), the station refuses new {proximity.blocked_classes} commands (409, with the device names) and disables those controls. Exempt (never gated): {proximity.exempt_commands}. With the lock on and no pad location set, the gated commands are refused until it is set. Now: {proximity.live}",
         details: &[
-            "Arming: Postinit, operator Advance, LIVE PYRO, and the automatic Fill to Armed step, which waits. Fill/pressurizing: opening Nitrogen or Nitrous, Start fill and continue, Nitrogen test, Turbocharge, valve self-test. Launch/ignition: Launch, GroundStationLaunch, igniter on or sequence, PILOT open.",
+            "Arming: Postinit, operator Advance, LIVE PYRO, Kalman start, and the automatic Fill to Armed step, which waits. Fill/pressurizing: Start fill and continue, Turbocharge, and the nitrogen pressure test and valve self-test unless exempt. Launch/ignition: Launch, GroundStationLaunch, igniter on or sequence. Manual valve opens (off by default): opening Nitrogen, Nitrous or PILOT.",
+            "The exemptions are station settings (exempt_commands); the station serves the resulting gated list (blocked_commands) and the clients follow it.",
             "Never refused: Abort, Stop, Pause and Cancel fill, vent and dump in either direction, supply closes, PILOT close, igniter off, Rewind, Reset and Recover, and every FC evaluation and abort command.",
             "It applies at admission (HTTP, websocket, physical panel, the RRLS forward, the ground test LIVE PYRO confirm). A command already admitted and a sequence already running continue: nothing is actuated because someone enters range. Entering range while the vehicle may be pressurized raises a warning.",
             "Each station judges the devices that report to it. A command forwarded by an RRLS passes the RRLS's lock and then the primary's.",
@@ -1267,13 +1268,14 @@ const PROXIMITY: &[Spec] = &[
             "proximity.enabled",
             "proximity.radius_m",
             "proximity.blocked_classes",
+            "proximity.exempt_commands",
             "proximity.live",
         ],
     },
     Spec {
         id: "proximity-privacy",
         title: "Proximity is decided on the device",
-        summary: "The device compares its own location with the rocket's GPS fix (or the configured launch site without a fresh fix) and sends only in range / out of range / cannot tell, its accuracy class and a heartbeat every {proximity.heartbeat_interval_s} s. A report carrying any other field (a latitude, a distance) is refused; the station stores flags in memory only and logs names, never places.",
+        summary: "The device compares its own location with the pad (the station's configured launch site) and sends only in range / out of range / cannot tell, its accuracy class and a heartbeat every {proximity.heartbeat_interval_s} s. A report carrying any other field (a latitude, a distance) is refused; the station stores flags in memory only and logs names, never places.",
         details: &[
             "Hysteresis on the device: a device in range leaves only beyond the radius plus {proximity.exit_margin_m} m or its accuracy, whichever is larger. A fix whose accuracy circle reaches the radius counts as in range.",
             "A user may opt out on each device at any time; a denied location permission counts as opting out. The device then stops affecting the lock.",

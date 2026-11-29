@@ -1137,3 +1137,138 @@ async fn cold_flow_target_only_edit_does_not_change_actual_turbo_binding_bytes()
         assert!(!only_cold_target_changed(&original, &changed));
     }
 }
+
+/// The proximity lock's automatic pause during a turbocharge: the operator's
+/// Pause fill path (the turbo ends, the engine closes everything).
+#[tokio::test]
+async fn proximity_in_range_pauses_turbocharge_like_the_operator() {
+    let (state, sent, _peer) = super::super::tests::button_test_state().await;
+    let mut policy = state.action_policy_snapshot();
+    policy.key_enabled = true;
+    policy.software_buttons_enabled = true;
+    state.set_action_policy(policy);
+    let mut pressure_calibration = state.loadcell_calibration.lock().unwrap().clone();
+    pressure_calibration.iadc.m = Some(5.0);
+    pressure_calibration.iadc.b = Some(150.0);
+    pressure_calibration.iadc_fit = None;
+    pressure_calibration.iadc_zero_raw = None;
+    let recalibrated = crate::loadcell::calibrated_sensor_value(
+        &pressure_calibration,
+        crate::loadcell::RAW_PRESSURE_TRANSDUCER_DATA_TYPE,
+        370.0,
+    )
+    .unwrap();
+    assert_eq!(recalibrated, 2000.0);
+    let mut rt = state.gse.lock().unwrap();
+    rt.test_now_ms = Some(1_000);
+    rt.engine.status.phase = Phase::Turbocharge;
+    rt.turbo_inventory_pending = true;
+    let now = rt.now();
+    let context = Context {
+        reset_generation: super::super::automatic_generation(&state),
+        qualification_generation: 0,
+        configuration: [0; 32],
+    };
+    let config = Config {
+        turbocharge_max_added_mass_kg: Some(0.3),
+        pressure_ceiling_psi: Some(1000.0),
+        ..rt.engine.config.clone()
+    };
+    rt.engine.config = config.clone();
+    rt.engine.status.phase = Phase::Passed;
+    rt.engine.status.nitrogen_passed = true;
+    rt.engine.status.baseline = Some(gse_sequence::Baseline {
+        average_psi: 0.0,
+        min_psi: 0.0,
+        max_psi: 0.0,
+        noise_psi: 0.1,
+        samples: 50,
+    });
+    rt.engine.nitrous_target_psi = 745.0;
+    rt.engine
+        .request(
+            Action::StartFill,
+            Inputs {
+                now_ms: now,
+                pressure: Some(Sample {
+                    value: 0.0,
+                    at_ms: now,
+                }),
+                valves: [None; 5],
+                prelaunch: true,
+                interlock: true,
+            },
+        )
+        .unwrap();
+    rt.engine.manual_override();
+    assert!(
+        rt.engine.nitrous_session(),
+        "Turbo must start from a real nitrous-fill session"
+    );
+    rt.engine.status.phase = Phase::Turbocharge;
+    rt.observe_pressure(Some(recalibrated));
+    rt.valve_pressure = Some(Sample {
+        value: 370.0,
+        at_ms: now,
+    });
+    let input = Inputs {
+        now_ms: now,
+        pressure: Some(Sample {
+            value: 100.0,
+            at_ms: now,
+        }),
+        valves: [None; 5],
+        prelaunch: true,
+        interlock: true,
+    };
+    rt.turbocharge = Some(
+        Controller::start(
+            &config,
+            8.5,
+            745.0,
+            input,
+            Some(Sample {
+                value: 8.5,
+                at_ms: now,
+            }),
+            context,
+        )
+        .unwrap()
+        .0,
+    );
+    drop(rt);
+    super::super::report_safety(&state);
+    assert_ne!(
+        state.gse.lock().unwrap().engine.status.phase,
+        Phase::Fault,
+        "unrelated IADC spike cannot fault raw-VB Turbocharge"
+    );
+    assert_eq!(
+        command_allowed(&state, &TelemetryCommand::PauseFill),
+        Some(true)
+    );
+    let before = sent.lock().unwrap().len();
+    crate::proximity_lock::test_support::lock_with_device(&state, serde_json::json!({}), None);
+    crate::proximity_lock::apply_auto_pause(&state, std::time::Instant::now());
+    assert_eq!(
+        state.gse.lock().unwrap().engine.status.phase,
+        Phase::Turbocharge,
+        "an unknown device only warns"
+    );
+    crate::proximity_lock::test_support::lock_with_device(
+        &state,
+        serde_json::json!({}),
+        Some(true),
+    );
+    crate::proximity_lock::apply_auto_pause(&state, std::time::Instant::now());
+    let rt = state.gse.lock().unwrap();
+    assert_eq!(rt.engine.status.phase, Phase::PauseSetup);
+    assert!(rt.turbocharge.is_none());
+    drop(rt);
+    assert!(
+        sent.lock().unwrap()[before..]
+            .iter()
+            .all(|(_, bytes)| CLOSE.contains(&(bytes[0] & 0x7f))),
+        "the pause only closes"
+    );
+}

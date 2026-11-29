@@ -4,7 +4,7 @@ use super::*;
 
 /// Builds the status at `now` from the tracker's state.
 pub(super) fn status_of(inner: &Inner, now: Instant, pad: Option<Pad>) -> Status {
-    let settings = inner.settings;
+    let settings = inner.settings.clone();
     let timeout = settings.timeout();
     let mut devices: Vec<(&String, &Device)> = inner.devices.iter().collect();
     devices.sort_by(|a, b| {
@@ -16,11 +16,23 @@ pub(super) fn status_of(inner: &Inner, now: Instant, pad: Option<Pad>) -> Status
     let mut in_range = Vec::new();
     let mut unknown = Vec::new();
     let mut opted_out = Vec::new();
+    let mut ignored = Vec::new();
     let mut reporting = 0;
     let mut views = Vec::new();
     for (key, device) in &devices {
         let state = device.state(now, timeout);
+        let ignore = inner
+            .ignored
+            .get(*key)
+            .filter(|i| settings.enabled && i.until > now)
+            .map(|i| OverrideView {
+                by: i.by.clone(),
+                reason: i.reason.clone(),
+                expires_ms: i.until_ms,
+                remaining_s: i.until.saturating_duration_since(now).as_secs(),
+            });
         match state {
+            _ if ignore.is_some() => ignored.push(*device),
             DeviceState::InRange => {
                 reporting += 1;
                 in_range.push(*device);
@@ -41,6 +53,7 @@ pub(super) fn status_of(inner: &Inner, now: Instant, pad: Option<Pad>) -> Status
             opt_out: device.opt_out.filter(|_| !device.participating),
             cannot_tell: device.cannot_tell_now(now, timeout),
             unknown_reason: device.unknown_detail(now, timeout),
+            ignored: ignore,
             last_report_ms: device.last_seen_ms,
         });
     }
@@ -48,9 +61,14 @@ pub(super) fn status_of(inner: &Inner, now: Instant, pad: Option<Pad>) -> Status
     let radius = settings.radius_m;
     let mut reasons = Vec::new();
     let mut warnings = Vec::new();
+    if enabled && pad.is_none() {
+        // No geofence centre: no device can tell, so the lock refuses until
+        // the pad is set (never falls back to the live rocket position).
+        reasons.push(format!("Proximity lock: {NO_PAD}"));
+    }
     if enabled && !in_range.is_empty() {
         reasons.push(format!(
-            "Proximity lock: {} within {radius} m of the rocket ({})",
+            "Proximity lock: {} within {radius} m of the pad ({})",
             plural(in_range.len(), "person", "people"),
             names(&in_range)
         ));
@@ -103,6 +121,7 @@ pub(super) fn status_of(inner: &Inner, now: Instant, pad: Option<Pad>) -> Status
         in_range: in_range.len(),
         unknown: unknown.len(),
         opted_out: opted_out.len(),
+        ignored: ignored.len(),
     };
     let summary = if !enabled {
         "Proximity lock off".to_owned()
@@ -126,14 +145,32 @@ pub(super) fn status_of(inner: &Inner, now: Instant, pad: Option<Pad>) -> Status
             ));
         }
         text.push_str(&format!(", {} opted out", opted_out.len()));
+        if !ignored.is_empty() {
+            text.push_str(&format!(
+                ", {} ignored ({})",
+                ignored.len(),
+                names(&ignored)
+            ));
+        }
         text
     };
     let blocked_commands = if enabled {
         CLASSIFIED
             .iter()
             .copied()
-            .filter(|name| classify(name, |_| true).is_some_and(|class| settings.blocks(class)))
+            .filter(|name| settings.gated_class(name, |_| true).is_some())
             .collect()
+    } else {
+        Vec::new()
+    };
+    let allowed_commands = if enabled {
+        let mut list: Vec<String> = NEVER_GATED.iter().map(|n| (*n).to_owned()).collect();
+        for name in &settings.exempt_commands {
+            if !list.contains(name) {
+                list.push(name.clone());
+            }
+        }
+        list
     } else {
         Vec::new()
     };
@@ -150,6 +187,8 @@ pub(super) fn status_of(inner: &Inner, now: Instant, pad: Option<Pad>) -> Status
         override_view,
         pad,
         blocked_commands,
+        allowed_commands,
+        gateable_commands: CLASSIFIED,
     }
 }
 /// Two statuses that differ only in times (report times, override seconds)
@@ -159,6 +198,9 @@ pub(super) fn same_shape(a: &Status, b: &Status) -> bool {
         let mut s = s.clone();
         for d in &mut s.devices {
             d.last_report_ms = 0;
+            if let Some(i) = &mut d.ignored {
+                i.remaining_s = 0;
+            }
         }
         if let Some(o) = &mut s.override_view {
             o.remaining_s = 0;
@@ -177,16 +219,17 @@ impl Tracker {
         status_of(&self.inner.lock().unwrap(), now, pad)
     }
 
-    /// The lock refuses the blocked classes now: the reason and settings.
-    pub(super) fn blocking(&self, now: Instant) -> Option<Blocking> {
+    /// The lock refuses the gated commands now: the reason and settings.
+    /// `pad` is the configured pad ([`configured_pad`]); none refuses.
+    pub(super) fn blocking(&self, now: Instant, pad: Option<Pad>) -> Option<Blocking> {
         let inner = self.inner.lock().unwrap();
         if !inner.settings.enabled {
             return None;
         }
-        let status = status_of(&inner, now, None);
+        let status = status_of(&inner, now, pad);
         status.active.then(|| Blocking {
             reason: status.reason.unwrap_or_default(),
-            settings: inner.settings,
+            settings: inner.settings.clone(),
         })
     }
 
@@ -237,9 +280,9 @@ pub(super) fn refusal_for_name(
     opens: impl Fn(&str) -> bool,
     now: Instant,
 ) -> Option<String> {
-    let blocking = state.proximity.blocking(now)?;
-    let class = classify(name, opens)?;
-    blocking.settings.blocks(class).then_some(blocking.reason)
+    let blocking = state.proximity.blocking(now, configured_pad(state))?;
+    blocking.settings.gated_class(name, opens)?;
+    Some(blocking.reason)
 }
 pub(super) fn refuse(
     state: &AppState,
@@ -262,11 +305,30 @@ pub(super) fn refuse(
 // ---------------------------------------------------------------------------
 // Changes
 
-pub(super) fn configured_pad(state: &AppState) -> Option<Pad> {
-    crate::launch_site::configured(state).map(|site| Pad {
-        lat_deg: site.lat_deg,
-        lon_deg: site.lon_deg,
-    })
+/// Why the lock refuses while no pad is set.
+pub const NO_PAD: &str = "no pad location is set at the station (set it in Station positions); gated commands are refused until it is";
+
+#[cfg(test)]
+thread_local! {
+    /// Tests set the pad here instead of the process-wide position store.
+    pub(crate) static TEST_PAD: std::cell::Cell<Option<Pad>> = const { std::cell::Cell::new(None) };
+}
+
+/// The geofence centre: the pad station position the administrator saved
+/// (Station positions, `pad`; paired stations share it). Never the live or
+/// manual rocket position; None when no pad is saved.
+pub(crate) fn configured_pad(_state: &AppState) -> Option<Pad> {
+    #[cfg(test)]
+    {
+        TEST_PAD.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        crate::antenna::positions::saved_pad().map(|pad| Pad {
+            lat_deg: pad.latitude,
+            lon_deg: pad.longitude,
+        })
+    }
 }
 pub(crate) fn status(state: &AppState) -> Status {
     state

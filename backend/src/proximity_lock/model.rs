@@ -18,6 +18,8 @@ pub(super) struct SettingsUpdate {
     pub(super) blocks: Option<Blocks>,
     pub(super) stale_policy: Option<StalePolicy>,
     pub(super) heartbeat_timeout_s: Option<u32>,
+    pub(super) exempt_commands: Option<Vec<String>>,
+    pub(super) auto_pause_fill: Option<bool>,
 }
 impl SettingsUpdate {
     pub(super) fn apply(self, current: Settings) -> Settings {
@@ -30,6 +32,8 @@ impl SettingsUpdate {
             heartbeat_timeout_s: self
                 .heartbeat_timeout_s
                 .unwrap_or(current.heartbeat_timeout_s),
+            exempt_commands: self.exempt_commands.unwrap_or(current.exempt_commands),
+            auto_pause_fill: self.auto_pause_fill.unwrap_or(current.auto_pause_fill),
         }
     }
 }
@@ -44,7 +48,8 @@ pub enum ActionClass {
     Launch,
     ManualValves,
 }
-/// Every command name the lock can refuse (toggles in their opening direction).
+/// Every command name the lock can gate (toggles in their opening direction),
+/// before the exemptions.
 pub const CLASSIFIED: &[&str] = &[
     "Postinit",
     "AdvanceFlightState",
@@ -53,6 +58,7 @@ pub const CLASSIFIED: &[&str] = &[
     "StartFill",
     "ContinueFillSequence",
     "NitrogenTest",
+    "ValveSelfTest",
     "Turbocharge",
     "Nitrogen",
     "Nitrous",
@@ -105,12 +111,11 @@ pub enum Accuracy {
     Medium,
     Low,
 }
-/// What the device measured against: the rocket's fresh GPS fix, or the
-/// configured launch site when it has none.
+/// What the device measured against: always the pad (the station's
+/// configured launch site). The live rocket position is never the centre.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reference {
-    Rocket,
     Pad,
 }
 /// Why a device does not participate.
@@ -139,8 +144,7 @@ impl OptOut {
 pub enum CannotTell {
     /// No recent location fix on the device.
     NoFix,
-    /// Nothing to measure against: no fresh rocket fix and no launch site
-    /// configured at the station.
+    /// Nothing to measure against: the station has no pad location set.
     NoReference,
     /// The location permission prompt is not answered yet.
     AwaitingPermission,
@@ -149,9 +153,7 @@ impl CannotTell {
     pub(super) fn label(self) -> &'static str {
         match self {
             CannotTell::NoFix => "no recent location fix on the device",
-            CannotTell::NoReference => {
-                "no fresh rocket GPS fix and no launch site configured at the station"
-            }
+            CannotTell::NoReference => "no pad location set at the station",
             CannotTell::AwaitingPermission => "location permission not answered on the device",
         }
     }
@@ -275,6 +277,11 @@ pub enum AuditKind {
     Dismissed,
     Override,
     OverrideEnded,
+    /// One device is ignored for a while (stuck or crashed), or no longer.
+    Ignored,
+    IgnoreEnded,
+    /// A running fill or turbocharge was paused because someone is in range.
+    AutoPaused,
     Refused,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -295,6 +302,16 @@ pub(super) struct OverrideRequest {
 #[serde(deny_unknown_fields)]
 pub(super) struct DismissRequest {
     pub(super) id: String,
+}
+/// `POST /api/proximity/ignore`: one device stops counting for a while.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IgnoreRequest {
+    pub(super) id: String,
+    pub(super) minutes: u32,
+    pub(super) reason: String,
+    /// The operator confirmed the dialog.
+    pub(super) confirm: bool,
 }
 // ---------------------------------------------------------------------------
 // Evaluation and status
@@ -320,6 +337,10 @@ pub struct DeviceView {
     /// tell: no recent location fix on the device").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown_reason: Option<String>,
+    /// Ignored by an operator until it expires: the device does not block
+    /// or warn whatever it reports (a stuck or crashed device).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<OverrideView>,
     pub last_report_ms: i64,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -329,6 +350,8 @@ pub struct Counts {
     pub in_range: usize,
     pub unknown: usize,
     pub opted_out: usize,
+    /// Devices an operator is ignoring for now (not in the counts above).
+    pub ignored: usize,
 }
 /// `GET /api/proximity` and the websocket frame `ProximityLock`. Device
 /// names and states only: no positions.
@@ -350,12 +373,22 @@ pub struct Status {
     pub devices: Vec<DeviceView>,
     #[serde(rename = "override", skip_serializing_if = "Option::is_none")]
     pub override_view: Option<OverrideView>,
-    /// The configured launch site the devices fall back to without a fresh
-    /// rocket fix (the rocket's place, never a person's).
+    /// The pad: the saved pad station position, the geofence centre the
+    /// devices measure against (the vehicle's place, never a person's).
+    /// Absent while none is set: with the lock on, that refuses the gated
+    /// commands (`reason`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pad: Option<Pad>,
-    /// The commands refused while active.
+    /// The commands refused while active: the classified commands of the
+    /// blocked classes, minus `settings.exempt_commands`. Clients decide
+    /// which actions are gated from this list only.
     pub blocked_commands: Vec<&'static str>,
+    /// The commands that run whatever the lock says: the never-gated safing
+    /// commands and the exemptions, in that order. Empty while off.
+    pub allowed_commands: Vec<String>,
+    /// Every command the lock can gate (what `exempt_commands` may exempt),
+    /// so an administrator's client can offer them without its own list.
+    pub gateable_commands: &'static [&'static str],
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Pad {
@@ -389,6 +422,8 @@ pub(super) struct Inner {
     pub(super) data_dir: Option<PathBuf>,
     pub(super) devices: HashMap<String, Device>,
     pub(super) override_: Option<Override>,
+    /// Devices ignored until a time, by device key.
+    pub(super) ignored: HashMap<String, Override>,
     pub(super) audit: VecDeque<AuditEvent>,
     /// The automatic Armed hold was announced.
     pub(super) arming_hold_announced: bool,
