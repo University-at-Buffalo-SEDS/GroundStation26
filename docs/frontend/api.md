@@ -832,6 +832,8 @@ The backend sends tagged JSON objects:
 { "ty": "ActionPolicy", "data": { ... } }
 { "ty": "NetworkTime", "data": { ... } }
 { "ty": "StationModeChanged", "data": { ... } }
+{ "ty": "ResourceSnapshot", "data": { "version": 1, "paths": [ ... ], "resources": [ ... ] } }
+{ "ty": "Resource", "data": { "path": "/api/gse/status", "status": 200, "body": { ... } } }
 ```
 
 Notes:
@@ -880,6 +882,34 @@ Notes:
   `{"mode", "label", "policy_epoch", "layout_revision"}`: the backend switched station mode in
   process. A fresh `ActionPolicy` follows. Refetch `/api/layout` (it follows the mode in force) and
   the station mode status; keep the session and connection.
+
+### Pushed status routes (`ResourceSnapshot`, `Resource`)
+
+Status routes the UI used to poll are also pushed over `/ws`
+(`backend/src/resource_push.rs`, list in `resource_push/registry.rs`):
+`/api/gse/status`, `/api/station_mode`, `/api/station-modes`, `/api/rrls/control`,
+`/api/recovery`, `/api/radio/reject-test`, `/api/rrls/status`, `/api/igt`, `/api/proximity`,
+`/api/board-config/status`, `/api/radio/modem`, `/api/antenna/status`, `/api/flight_phases`,
+`/api/firmware-sim` and `/api/los_prediction`. The HTTP routes are unchanged.
+
+- `ResourceSnapshot` is the **first frame of every connection**. `paths` lists every route
+  this session will be pushed: it is the capability flag (an older station sends no snapshot,
+  and its UI keeps polling). `resources` holds the current reply of each, sampled at connect,
+  so a client is complete without HTTP. `version` is 1.
+- `Resource` follows whenever one of them changes: `path`, the HTTP `status` the route would
+  answer and its `body` (the route's JSON; a refusal's message text as a JSON string).
+- **Change-driven.** A publisher samples each route's own body function (GSE status every
+  200 ms, station mode and RRLS control 250 ms, the rest 0.5 to 1 s) only while a socket is
+  connected, and sends a frame only when the reply differs from the last one sent. A station
+  mode change samples every route at once. A frame is serialized once and shared by every
+  client allowed to read it.
+- **Permissions.** A route is listed and sent only to a session whose permissions pass that
+  route's own check, evaluated with the session the socket authenticated. Routes whose body
+  depends on the reader (`/api/station-modes`, `/api/radio/reject-test`) are sampled per
+  distinct reader and never shared. `/api/board-recovery/status` (its body binds the caller's
+  Authorization header) and query routes such as `/api/recovery_search?device_id=` are not
+  pushed.
+- A slow client that lags the broadcast receives the latest frame of every route it reads.
 
 ### Station mode API
 
