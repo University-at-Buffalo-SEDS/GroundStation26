@@ -56,6 +56,14 @@ pub(crate) fn tile_url(base: &str, z: u32, x: u32, y: u32) -> String {
     }
 }
 
+/// The phase name in the progress display.
+pub(crate) fn phase_name(layer: Layer) -> &'static str {
+    match layer {
+        Layer::Imagery => "imagery",
+        Layer::Terrain => "terrain",
+    }
+}
+
 pub(crate) fn label() -> &'static str {
     match current() {
         Layer::Imagery => "satellite",
@@ -64,7 +72,11 @@ pub(crate) fn label() -> &'static str {
 }
 
 pub(crate) fn bundle_file() -> &'static str {
-    match current() {
+    bundle_file_for(current())
+}
+
+pub(crate) fn bundle_file_for(layer: Layer) -> &'static str {
+    match layer {
         Layer::Imagery => "tiles.sqlite3",
         Layer::Terrain => "terrain.sqlite3",
     }
@@ -72,7 +84,11 @@ pub(crate) fn bundle_file() -> &'static str {
 
 /// The override variable for this layer's bundle path.
 pub(crate) fn bundle_path_env() -> &'static str {
-    match current() {
+    bundle_path_env_for(current())
+}
+
+pub(crate) fn bundle_path_env_for(layer: Layer) -> &'static str {
+    match layer {
         Layer::Imagery => "MAP_BUNDLE_PATH",
         Layer::Terrain => "MAP_TERRAIN_BUNDLE_PATH",
     }
@@ -80,7 +96,11 @@ pub(crate) fn bundle_path_env() -> &'static str {
 
 /// The bounds a zoom covers for this layer.
 pub(crate) fn bounds(profile: Profile, z: u32) -> &'static [Bounds] {
-    match current() {
+    bounds_for(current(), profile, z)
+}
+
+pub(crate) fn bounds_for(layer: Layer, profile: Profile, z: u32) -> &'static [Bounds] {
+    match layer {
         Layer::Imagery => profile.bounds(z),
         Layer::Terrain => terrain_bounds(profile, z),
     }

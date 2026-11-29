@@ -1,14 +1,89 @@
 #!/usr/bin/env python3
 import argparse
+import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+CARGO = ["cargo", "run", "--release", "-p", "map_downloader"]
+PLAN_MARKER = "MAP_PLAN_JSON "
 
 
 def run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
+    """Runs one downloader. Ctrl-C reaches the downloader too (same terminal
+    process group); it stops admitting tiles, commits what is in flight and
+    exits, so this waits for it instead of killing it mid-batch."""
     print(f"Running: {' '.join(cmd)} (cwd={cwd})")
-    subprocess.run(cmd, cwd=cwd, check=True, env=env)
+    process = subprocess.Popen(cmd, cwd=cwd, env=env)
+    while True:
+        try:
+            code = process.wait()
+            break
+        except KeyboardInterrupt:
+            print("\nWaiting for the downloader to commit and stop (Ctrl-C again inside it quits at once)...",
+                  file=sys.stderr)
+    if code != 0:
+        raise subprocess.CalledProcessError(code, cmd)
+
+
+def phase_name(binary_args: list[str]) -> str:
+    if "--terrain" in binary_args:
+        return "terrain"
+    if "--buildings" in binary_args:
+        return "buildings"
+    return "imagery"
+
+
+def fetch_plan(repo_root: Path, env: dict[str, str]) -> dict | None:
+    """Every phase's planned and pending units from `map_downloader --plan`
+    (no network, no writes); None if it cannot be read."""
+    try:
+        result = subprocess.run(CARGO + ["--", "--plan"], cwd=repo_root, env=env, check=True,
+                                stdout=subprocess.PIPE, text=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return parse_plan(result.stdout)
+
+
+def parse_plan(stdout: str) -> dict | None:
+    for line in stdout.splitlines():
+        if line.startswith(PLAN_MARKER):
+            try:
+                plan = json.loads(line[len(PLAN_MARKER):])
+            except json.JSONDecodeError:
+                return None
+            return plan if isinstance(plan, dict) else None
+    return None
+
+
+def progress_plan(plan: dict, names: list[str], index: int, measured: dict[str, float]) -> str:
+    """MAP_PROGRESS_PLAN for run `index`: every phase of this run with its
+    planned/pending units, plus the seconds per unit measured for phases that
+    already finished, so one overall bar and ETA covers the whole run."""
+    phases = []
+    for name in names:
+        entry = plan.get(name, {})
+        phases.append({
+            "name": name,
+            "unit": entry.get("unit", "tiles"),
+            "planned": int(entry.get("planned", 0)),
+            "pending": int(entry.get("pending", 0)),
+            "seconds_per_unit": measured.get(name),
+        })
+    return json.dumps({"index": index, "phases": phases}, separators=(",", ":"))
+
+
+def describe_plan(plan: dict, names: list[str]) -> str:
+    parts = []
+    for name in names:
+        entry = plan.get(name, {})
+        planned, pending = int(entry.get("planned", 0)), int(entry.get("pending", 0))
+        parts.append(f"{name} {planned:,} {entry.get('unit', 'tiles')} ({planned - pending:,} already saved)")
+    total = sum(int(plan.get(n, {}).get("planned", 0)) for n in names)
+    done = sum(int(plan.get(n, {}).get("planned", 0)) - int(plan.get(n, {}).get("pending", 0)) for n in names)
+    return f"Overall plan: {'; '.join(parts)}; {done:,}/{total:,} done"
 
 
 # High-detail regions the downloader can add (map_downloader/src/profile.rs
@@ -288,15 +363,34 @@ def main() -> None:
             sys.exit(2)
         env["MAP_TERRAIN_MAX_ZOOM"] = str(args.terrain_max_zoom)
 
+    runs = downloader_runs(args)
+    names = [phase_name(binary_args) for binary_args in runs]
+    plan = None
+    if len(runs) > 1 and not args.test and not args.repair_tile:
+        plan = fetch_plan(repo_root, env)
+        if plan is not None:
+            print(describe_plan(plan, names))
+    measured: dict[str, float] = {}
     try:
-        for binary_args in downloader_runs(args):
+        for index, binary_args in enumerate(runs):
+            run_env = env
+            if plan is not None:
+                run_env = dict(env)
+                run_env["MAP_PROGRESS_PLAN"] = progress_plan(plan, names, index, measured)
+            started = time.monotonic()
             run(
-                ["cargo", "run", "--release", "-p", "map_downloader"] + (["--"] + binary_args if binary_args else []),
+                CARGO + (["--"] + binary_args if binary_args else []),
                 cwd=repo_root,
-                env=env,
+                env=run_env,
             )
+            pending = int((plan or {}).get(names[index], {}).get("pending", 0))
+            if pending > 0:
+                measured[names[index]] = (time.monotonic() - started) / pending
     except subprocess.CalledProcessError as e:
-        print("Map downloader exited with error.", file=sys.stderr)
+        if e.returncode == 130:
+            print("Map download stopped; committed data is kept. Run again to resume.", file=sys.stderr)
+        else:
+            print("Map downloader exited with error.", file=sys.stderr)
         sys.exit(e.returncode)
 
     except KeyboardInterrupt:

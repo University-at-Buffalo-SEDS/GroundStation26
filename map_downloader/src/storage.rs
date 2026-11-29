@@ -183,7 +183,13 @@ async fn write_batch(
     Ok(())
 }
 
-pub(crate) fn ensure_space(directory: &Path, required: u64) -> Result<()> {
+/// Free bytes available to this user on the filesystem holding `directory`
+/// (None where it cannot be determined).
+pub(crate) fn free_bytes(directory: &Path) -> Option<u64> {
+    free_bytes_checked(directory).ok().flatten()
+}
+
+fn free_bytes_checked(directory: &Path) -> Result<Option<u64>> {
     #[cfg(unix)]
     {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
@@ -199,14 +205,21 @@ pub(crate) fn ensure_space(directory: &Path, required: u64) -> Result<()> {
         // 32-bit Raspberry Pi builds. Widen before multiplying on those targets.
         #[allow(clippy::unnecessary_cast)]
         let free = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
+        Ok(Some(free))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+        Ok(None)
+    }
+}
+
+pub(crate) fn ensure_space(directory: &Path, required: u64) -> Result<()> {
+    if let Some(free) = free_bytes_checked(directory)? {
         anyhow::ensure!(
             free >= required,
             "map download paused: insufficient disk space to preserve the configured free-space reserve; saved tiles are retained"
         );
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (directory, required);
     }
     Ok(())
 }

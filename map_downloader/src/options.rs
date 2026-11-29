@@ -9,6 +9,8 @@ pub(crate) struct Options {
     /// Download OpenStreetMap buildings (crate::buildings) for the high-detail regions.
     pub buildings: bool,
     pub repairs: BTreeSet<(u32, u32, u32)>,
+    /// Print the planned/pending counts of every phase (no network, no writes).
+    pub plan: bool,
 }
 impl Options {
     pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Self> {
@@ -19,6 +21,8 @@ impl Options {
                 out.test = true;
             } else if arg == "--terrain" {
                 out.terrain = true;
+            } else if arg == "--plan" {
+                out.plan = true;
             } else if arg == "--buildings" {
                 out.buildings = true;
             } else if arg == "--repair-tile" {
@@ -39,6 +43,10 @@ impl Options {
         ensure!(
             !(out.buildings && (out.terrain || !out.repairs.is_empty())),
             "--buildings runs on its own (not with --terrain or --repair-tile)"
+        );
+        ensure!(
+            !out.plan || !(out.test || out.terrain || out.buildings || !out.repairs.is_empty()),
+            "--plan runs on its own; it reports every phase"
         );
         ensure!(
             !out.test || out.repairs.is_empty(),

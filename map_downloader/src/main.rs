@@ -7,7 +7,9 @@ mod layer;
 mod limits;
 mod network;
 mod options;
+mod plan;
 mod profile;
+mod progress;
 mod raster;
 mod repair;
 mod storage;
@@ -19,7 +21,7 @@ use std::{env, fs};
 use anyhow::{Context, Result};
 use blake3::Hasher;
 use futures::stream::{self, StreamExt};
-use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
+use indicatif::ProgressBar;
 use network::TileClient;
 use profile::Profile;
 #[cfg(test)]
@@ -29,10 +31,9 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 use std::collections::HashSet;
-use std::io::IsTerminal;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
 };
 use tokio::fs as async_fs;
 use tokio::sync::Mutex as AsyncMutex;
@@ -78,7 +79,6 @@ fn coverage_bounds(z: u32) -> &'static [(f64, f64, f64, f64)] {
 /// Max concurrent HTTP fetches at a time.
 /// Tune this: higher = faster but more load on remote tile service / network.
 const DEFAULT_MAX_CONCURRENT: usize = 1024;
-const PROGRESS_PERCENT_STEP: u64 = 10;
 const DEFAULT_MAX_BANDWIDTH_MIBPS: f64 = 2.5;
 
 const MAX_RETRY_ATTEMPTS: u32 = 40;
@@ -99,27 +99,8 @@ enum TileOutcome {
     Unavailable,
     Exhausted,
     Permanent,
-}
-
-fn sane_eta(done: u64, total: u64, elapsed_s: f64) -> String {
-    let remaining = total.saturating_sub(done);
-    if remaining == 0 {
-        return "0s".to_owned();
-    }
-    if done == 0 || !elapsed_s.is_finite() || elapsed_s <= 0.0 {
-        return "--".to_owned();
-    }
-    let seconds = remaining as f64 * (elapsed_s / done as f64);
-    if !seconds.is_finite() || seconds < 0.0 || seconds > 366.0 * 86400.0 {
-        return "--".to_owned();
-    }
-    let seconds = seconds.ceil() as u64;
-    format!(
-        "{}h{:02}m{:02}s",
-        seconds / 3600,
-        (seconds / 60) % 60,
-        seconds % 60
-    )
+    /// The operator stopped the run (Ctrl-C) before this tile completed.
+    Cancelled,
 }
 
 fn log_progress_error(pb: Option<&ProgressBar>, msg: String) {
@@ -132,6 +113,7 @@ fn log_progress_error(pb: Option<&ProgressBar>, msg: String) {
 
 async fn fetch_valid_raster(client: &TileClient, url: &str) -> Result<network::TileResponse> {
     let mut response = client.fetch(url).await?;
+    progress::counters().set_route(response.route);
     if response.status.is_success() {
         response.bytes = raster::validate_download(response.bytes)
             .await
@@ -177,7 +159,12 @@ async fn fetch_tile_with_retries(
         attempts += 1;
         // Transient failures stay quiet. Keep the final cause for one useful
         // report only if this tile exhausts its bounded retry allowance.
-        let failure = match fetch_valid_raster(client, &url).await {
+        let fetched = tokio::select! {
+            biased;
+            () = progress::stopped() => return TileOutcome::Cancelled,
+            fetched = fetch_valid_raster(client, &url) => fetched,
+        };
+        let failure = match fetched {
             Ok(resp) => {
                 let status = resp.status;
                 if status.is_success() {
@@ -186,8 +173,12 @@ async fn fetch_tile_with_retries(
                         lim.throttle_bytes(bytes.len()).await;
                     }
                     bytes_downloaded.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                    progress::counters().add_downloaded(bytes.len());
                     match write_tile_atomic_async(&tile_path, &bytes).await {
-                        Ok(()) => return TileOutcome::Complete,
+                        Ok(()) => {
+                            progress::counters().add_written(bytes.len());
+                            return TileOutcome::Complete;
+                        }
                         Err(error) => format!("saving tile: {error:#}"),
                     }
                 } else if status.as_u16() == 404 {
@@ -223,7 +214,12 @@ async fn fetch_tile_with_retries(
             );
             return TileOutcome::Exhausted;
         }
-        sleep(Duration::from_millis(retry_backoff_ms(attempts, z, x, y))).await;
+        let _retrying = progress::counters().retrying();
+        tokio::select! {
+            biased;
+            () = progress::stopped() => return TileOutcome::Cancelled,
+            () = sleep(Duration::from_millis(retry_backoff_ms(attempts, z, x, y))) => {}
+        }
     }
 }
 
@@ -803,6 +799,22 @@ async fn main() -> Result<()> {
     }
     let region = env::var("MAP_REGION").unwrap_or_else(|_| profile.default_region().to_string());
     let options = options::Options::parse(env::args().skip(1))?;
+    if options.plan {
+        let manifest_dir = env::var("CARGO_MANIFEST_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| env::current_dir().expect("failed to get current dir"));
+        let data_dir = manifest_dir.join("../backend/data/maps").join(&region);
+        let imagery_max_zoom = env::var("MAP_MAX_ZOOM")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(DEFAULT_MAX_ZOOM)
+            .min(30);
+        let terrain_max_zoom = layer::terrain_max_zoom(env::var("MAP_TERRAIN_MAX_ZOOM").ok().as_deref())?;
+        return plan::print(profile, imagery_max_zoom, terrain_max_zoom, &data_dir).await;
+    }
+    if !options.test {
+        progress::install_ctrl_c();
+    }
     if options.terrain {
         layer::select(layer::Layer::Terrain);
     }
@@ -936,14 +948,48 @@ async fn main() -> Result<()> {
             };
             let pool =
                 init_direct_bundle_pool_with_budget(&bundle_path, resume, budget.clone()).await?;
-            for z in MIN_ZOOM..=max_zoom {
-                if z != MIN_ZOOM {
-                    println!();
-                    println!("----");
+            println!("Planning: checking saved tiles in {}", bundle_path.display());
+            let levels = plan::tile_levels(layer::current(), profile, max_zoom, Some(&pool)).await?;
+            let progress = progress::Progress::start(progress::Phase {
+                name: layer::phase_name(layer::current()),
+                unit: "tiles",
+                levels: levels.iter().map(plan::LevelPlan::progress_level).collect(),
+                disk: bundle_path.parent().map(Path::to_path_buf),
+                reserve: storage::minimum_free_bytes()?,
+            });
+            let mut outcome = Ok(());
+            for (index, level) in levels.into_iter().enumerate() {
+                progress.begin_level(index);
+                let z = level.z;
+                if let Err(error) = fetch_tiles_for_zoom_async_to_db(
+                    z,
+                    level.pending,
+                    &pool,
+                    &client,
+                    budget.clone(),
+                    &progress,
+                )
+                .await
+                {
+                    outcome = Err(if error.is::<progress::Stopped>() {
+                        anyhow::Error::new(progress::Stopped)
+                    } else {
+                        anyhow::anyhow!("map zoom {z} failed: {error}")
+                    });
+                    break;
                 }
-                fetch_tiles_for_zoom_async_to_db(z, &pool, &client, profile, budget.clone())
-                    .await
-                    .map_err(|error| anyhow::anyhow!("map zoom {z} failed: {error}"))?;
+            }
+            let last = progress.finish().await;
+            println!("{}", last.plain_line());
+            if let Err(error) = outcome {
+                // Committed batches are durable; release the WAL before leaving.
+                let _ = finalize_direct_bundle_pool(&pool, budget.as_deref()).await;
+                pool.close().await;
+                if error.is::<progress::Stopped>() {
+                    eprintln!("{error}");
+                    std::process::exit(130);
+                }
+                return Err(error);
             }
             let finalized = finalize_direct_bundle_pool(&pool, budget.as_deref()).await;
             if budget.is_some() {
@@ -971,14 +1017,37 @@ async fn main() -> Result<()> {
             );
         }
     } else {
-        for z in MIN_ZOOM..=max_zoom {
-            if z != MIN_ZOOM {
-                println!();
-                println!("----");
+        let levels = plan::tile_levels(layer::current(), profile, max_zoom, None).await?;
+        let progress = progress::Progress::start(progress::Phase {
+            name: layer::phase_name(layer::current()),
+            unit: "tiles",
+            levels: levels.iter().map(plan::LevelPlan::progress_level).collect(),
+            disk: Some(tiles_root.clone()),
+            reserve: storage::minimum_free_bytes()?,
+        });
+        let mut outcome = Ok(());
+        for (index, level) in levels.into_iter().enumerate() {
+            progress.begin_level(index);
+            let z = level.z;
+            if let Err(error) =
+                fetch_tiles_for_zoom_async(z, level.pending, &tiles_root, &client, &progress).await
+            {
+                outcome = Err(if error.is::<progress::Stopped>() {
+                    anyhow::Error::new(progress::Stopped)
+                } else {
+                    anyhow::anyhow!("map zoom {z} failed: {error}")
+                });
+                break;
             }
-            fetch_tiles_for_zoom_async(z, &tiles_root, &client, profile)
-                .await
-                .map_err(|error| anyhow::anyhow!("map zoom {z} failed: {error}"))?;
+        }
+        let last = progress.finish().await;
+        println!("{}", last.plain_line());
+        if let Err(error) = outcome {
+            if error.is::<progress::Stopped>() {
+                eprintln!("{error}");
+                std::process::exit(130);
+            }
+            return Err(error);
         }
 
         if should_build_bundle() {
@@ -1016,271 +1085,151 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Download satellite tiles at zoom level `z` with tiered coverage:
-/// - z=0..=8: full North America bounds
-/// - z=9..=MAX: the high-detail regions (UB, URRG, Midland by default)
+/// Download satellite tiles at zoom level `z` into the legacy tile directory
+/// (`--via-tiles`/`--no-bundle`); `coords` are the level's planned tiles.
 async fn fetch_tiles_for_zoom_async(
     z: u32,
+    coords: Vec<(u32, u32)>,
     tiles_root: &Path,
     client: &TileClient,
-    profile: Profile,
+    progress: &progress::Progress,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let bounds = layer::bounds(profile, z);
-
-    // Enumerate + de-duplicate all tile coordinates across selected bounds.
-    let mut coord_set = HashSet::<(u32, u32)>::new();
-    for bbox in bounds {
-        let (x_start, x_end, y_start, y_end) = tile_range_for_bounds(*bbox, z);
-        for x in x_start..=x_end {
-            for y in y_start..=y_end {
-                coord_set.insert((x, y));
-            }
-        }
+    if coords.is_empty() {
+        return Ok(());
     }
-    let mut coords: Vec<(u32, u32)> = coord_set.into_iter().collect();
-    coords.sort_unstable();
-
     let (x_start, x_end, y_start, y_end) = bounds_tile_extent(&coords);
+    progress.println(format!(
+        "z={z}: fetching satellite tiles x=[{x_start}..={x_end}], y=[{y_start}..={y_end}], total={} tiles",
+        coords.len()
+    ));
 
-    let total = coords.len() as u64;
-    println!(
-        "z={z}: fetching satellite tiles x=[{}..={}], y=[{}..={}], total={} tiles",
-        x_start, x_end, y_start, y_end, total
-    );
-    let is_tty = std::io::stdout().is_terminal();
-
-    // Create the base z directory once (sync is fine here)
+    // Create the base z directory and every x directory once (no per-tile mkdir).
     let z_dir = tiles_root.join(format!("{z}"));
     fs::create_dir_all(&z_dir)?;
-
-    // Pre-create all x directories once (avoid per-tile mkdir)
-    let mut x_dirs = HashSet::new();
-    for (x, _) in &coords {
-        x_dirs.insert(*x);
-    }
+    let x_dirs: HashSet<u32> = coords.iter().map(|(x, _)| *x).collect();
     for x in x_dirs {
         let x_dir = z_dir.join(format!("{x}"));
         if let Err(e) = fs::create_dir_all(&x_dir) {
-            eprintln!(
+            progress.println(format!(
                 "fetch_satellite_tiles_async: failed to create directory {}: {e}",
                 x_dir.display()
-            );
+            ));
         }
     }
 
-    // Progress reporting: use a live bar on TTY, plain lines otherwise.
     let start = std::time::Instant::now();
-    let done_count = Arc::new(AtomicU64::new(0));
-    let bytes_downloaded = Arc::new(AtomicU64::new(0));
-    let stop_rate_updater = Arc::new(AtomicBool::new(false));
-    let pb = if is_tty {
-        let pb = ProgressBar::new(total);
-        pb.set_style(
-            ProgressStyle::with_template(&format!(
-                "z={z} [{{bar:40.cyan/blue}}] {{percent:>3}}% {{msg}} ({{pos}}/{{len}})"
-            ))?
-            .progress_chars("=> "),
-        );
-        pb.set_draw_target(ProgressDrawTarget::stdout_with_hz(10));
-        pb.set_message("0.00 MiB/s");
-        Some(pb)
-    } else {
-        None
-    };
-    let max_concurrent = max_concurrent();
-    let max_bandwidth = max_bandwidth_mibps();
-    let bandwidth_limiter = max_bandwidth.map(BandwidthLimiter::new).map(Arc::new);
-
-    let done_for_rate = done_count.clone();
-    let bytes_for_rate = bytes_downloaded.clone();
-    let stop_for_rate = stop_rate_updater.clone();
-    let pb_for_rate = pb.clone();
-    let rate_updater = tokio::spawn(async move {
-        let mut last_bucket: i64 = -1;
-        loop {
-            if stop_for_rate.load(Ordering::Relaxed) {
-                break;
-            }
-            let done = done_for_rate.load(Ordering::Relaxed);
-            let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
-            let bytes = bytes_for_rate.load(Ordering::Relaxed) as f64;
-            let mib_per_s = (bytes / elapsed_s) / (1024.0 * 1024.0);
-            let pct = done.saturating_mul(100).checked_div(total).unwrap_or(100);
-            let bucket = (pct / PROGRESS_PERCENT_STEP) as i64;
-
-            if let Some(pb) = &pb_for_rate {
-                pb.set_position(done);
-                pb.set_message(format!(
-                    "ETA {} {mib_per_s:.2} MiB/s",
-                    sane_eta(done, total, elapsed_s)
-                ));
-            } else if bucket != last_bucket || done == total {
-                let eta = sane_eta(done, total, elapsed_s);
-                println!("z={z} {pct}% ETA {eta} {mib_per_s:.2} MiB/s ({done}/{total})");
-                last_bucket = bucket;
-            }
-
-            sleep(Duration::from_millis(400)).await;
-        }
-    });
-
-    let z_dir_arc = z_dir.clone();
-    let client_arc = client.clone(); // cheap clone
-    let done_count_clone = done_count.clone();
-    let bytes_downloaded_clone = bytes_downloaded.clone();
-    let pb_for_workers = pb.clone();
-    let limiter_for_workers = bandwidth_limiter.clone();
-    let failed_coords = Arc::new(AsyncMutex::new(Vec::<(u32, u32)>::new()));
-    let failed_coords_for_workers = failed_coords.clone();
-    let permanent_failed = Arc::new(AtomicU64::new(0));
-    let permanent_for_workers = permanent_failed.clone();
-    let unavailable = Arc::new(AtomicU64::new(0));
-    let unavailable_for_workers = unavailable.clone();
-    // Build an async stream of all coordinate tasks
-    stream::iter(coords)
-        .for_each_concurrent(max_concurrent, move |(x, y)| {
-            let z_dir = z_dir_arc.clone();
-            let client = client_arc.clone();
-            let done_count = done_count_clone.clone();
-            let bytes_downloaded = bytes_downloaded_clone.clone();
-            let pb_for_worker = pb_for_workers.clone();
-            let limiter_for_worker = limiter_for_workers.clone();
-            let failed_coords = failed_coords_for_workers.clone();
-            let permanent_failed = permanent_for_workers.clone();
-            let unavailable = unavailable_for_workers.clone();
-
-            async move {
-                let ok = fetch_tile_with_retries(
-                    z,
-                    x,
-                    y,
-                    &z_dir,
-                    &client,
-                    &bytes_downloaded,
-                    pb_for_worker.as_ref(),
-                    limiter_for_worker.as_ref(),
-                    MAX_RETRY_ATTEMPTS,
-                    layer::base_url(),
-                    false,
-                )
+    let tally = LevelTally::default();
+    let limiter = max_bandwidth_mibps().map(BandwidthLimiter::new).map(Arc::new);
+    let pass = |coords: Vec<(u32, u32)>| {
+        let (z_dir, tally, limiter) = (&z_dir, &tally, limiter.as_ref());
+        async move {
+            let failed = AsyncMutex::new(Vec::new());
+            stream::iter(coords)
+                .take_while(|_| futures::future::ready(!progress::stop_requested()))
+                .for_each_concurrent(max_concurrent(), |(x, y)| {
+                    let failed = &failed;
+                    async move {
+                        let outcome = fetch_tile_with_retries(
+                            z,
+                            x,
+                            y,
+                            z_dir,
+                            client,
+                            &tally.bytes,
+                            progress.bar(),
+                            limiter,
+                            MAX_RETRY_ATTEMPTS,
+                            layer::base_url(),
+                            false,
+                        )
+                        .await;
+                        if outcome == TileOutcome::Exhausted {
+                            failed.lock().await.push((x, y));
+                        } else {
+                            tally.record(outcome, progress);
+                        }
+                    }
+                })
                 .await;
-                match ok {
-                    TileOutcome::Complete => {
-                        done_count.fetch_add(1, Ordering::Relaxed);
-                    }
-                    TileOutcome::Unavailable => {
-                        unavailable.fetch_add(1, Ordering::Relaxed);
-                        done_count.fetch_add(1, Ordering::Relaxed);
-                    }
-                    TileOutcome::Exhausted => failed_coords.lock().await.push((x, y)),
-                    TileOutcome::Permanent => {
-                        permanent_failed.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-            }
-        })
-        .await;
-
-    let retry_coords = {
-        let mut failed = failed_coords.lock().await;
-        std::mem::take(&mut *failed)
+            failed.into_inner()
+        }
     };
+    let retry = pass(coords).await;
     let mut terminal_failed = 0;
-    if !retry_coords.is_empty() {
+    if !retry.is_empty() && !progress::stop_requested() {
         log_progress_error(
-            pb.as_ref(),
-            format!(
-                "z={z}: second-pass retry for {} tiles that failed in main pass",
-                retry_coords.len()
-            ),
+            progress.bar(),
+            format!("z={z}: second-pass retry for {} tiles that failed in main pass", retry.len()),
         );
-
-        let retry_failures = Arc::new(AsyncMutex::new(Vec::<(u32, u32)>::new()));
-        let retry_failures_workers = retry_failures.clone();
-        let done_retry = done_count.clone();
-        let permanent_retry = permanent_failed.clone();
-        let unavailable_retry = unavailable.clone();
-        let z_dir_retry = z_dir.clone();
-        let client_retry = client.clone();
-        let bytes_retry = bytes_downloaded.clone();
-        let pb_retry = pb.clone();
-        let limiter_retry = bandwidth_limiter.clone();
-        stream::iter(retry_coords)
-            .for_each_concurrent(max_concurrent, move |(x, y)| {
-                let z_dir = z_dir_retry.clone();
-                let client = client_retry.clone();
-                let bytes_downloaded = bytes_retry.clone();
-                let pb = pb_retry.clone();
-                let limiter = limiter_retry.clone();
-                let retry_failures = retry_failures_workers.clone();
-                let done_count = done_retry.clone();
-                let permanent_failed = permanent_retry.clone();
-                let unavailable = unavailable_retry.clone();
-                async move {
-                    let ok = fetch_tile_with_retries(
-                        z,
-                        x,
-                        y,
-                        &z_dir,
-                        &client,
-                        &bytes_downloaded,
-                        pb.as_ref(),
-                        limiter.as_ref(),
-                        MAX_RETRY_ATTEMPTS,
-                        layer::base_url(),
-                        false,
-                    )
-                    .await;
-                    match ok {
-                        TileOutcome::Complete => {
-                            done_count.fetch_add(1, Ordering::Relaxed);
-                        }
-                        TileOutcome::Unavailable => {
-                            unavailable.fetch_add(1, Ordering::Relaxed);
-                            done_count.fetch_add(1, Ordering::Relaxed);
-                        }
-                        TileOutcome::Exhausted => retry_failures.lock().await.push((x, y)),
-                        TileOutcome::Permanent => {
-                            permanent_failed.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                }
-            })
-            .await;
-
-        let final_failed_count = retry_failures.lock().await.len();
-        terminal_failed = final_failed_count;
-        if final_failed_count > 0 {
+        let still = pass(retry).await;
+        terminal_failed = still.len();
+        if terminal_failed > 0 {
+            progress.failed(terminal_failed as u64);
             log_progress_error(
-                pb.as_ref(),
-                format!("z={z}: {final_failed_count} tiles still failed after second-pass retry"),
+                progress.bar(),
+                format!("z={z}: {terminal_failed} tiles still failed after second-pass retry"),
             );
         }
     }
+    if progress::stop_requested() {
+        return Err(progress::Stopped.into());
+    }
+    tally.finish(z, terminal_failed, start, progress)
+}
 
-    terminal_failed += permanent_failed.load(Ordering::Relaxed) as usize;
-    stop_rate_updater.store(true, Ordering::Relaxed);
-    let _ = rate_updater.await;
-    if terminal_failed != 0 {
-        return Err(anyhow::anyhow!(
-            "{terminal_failed} tiles unresolved (permanent responses or exhausted retries); rerun to resume"
-        )
-        .into());
+/// Per-level outcome counts shared by both download modes.
+#[derive(Default)]
+struct LevelTally {
+    bytes: Arc<AtomicU64>,
+    done: AtomicU64,
+    unavailable: AtomicU64,
+    permanent: AtomicU64,
+}
+
+impl LevelTally {
+    fn record(&self, outcome: TileOutcome, progress: &progress::Progress) {
+        match outcome {
+            TileOutcome::Complete => {
+                self.done.fetch_add(1, Ordering::Relaxed);
+                progress.unit_done();
+            }
+            TileOutcome::Unavailable => {
+                self.unavailable.fetch_add(1, Ordering::Relaxed);
+                self.done.fetch_add(1, Ordering::Relaxed);
+                progress.unit_done();
+            }
+            TileOutcome::Permanent => {
+                self.permanent.fetch_add(1, Ordering::Relaxed);
+                progress.failed(1);
+            }
+            TileOutcome::Exhausted | TileOutcome::Cancelled => {}
+        }
     }
-    let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
-    let bytes = bytes_downloaded.load(Ordering::Relaxed) as f64;
-    let avg_mib_per_s = (bytes / elapsed_s) / (1024.0 * 1024.0);
-    if let Some(pb) = pb {
-        pb.finish_and_clear();
+
+    fn finish(
+        &self,
+        z: u32,
+        exhausted: usize,
+        start: std::time::Instant,
+        progress: &progress::Progress,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let terminal_failed = exhausted + self.permanent.load(Ordering::Relaxed) as usize;
+        if terminal_failed != 0 {
+            return Err(anyhow::anyhow!(
+                "{terminal_failed} tiles unresolved (permanent responses or exhausted retries); rerun to resume"
+            )
+            .into());
+        }
+        let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
+        let avg_mib_per_s = (self.bytes.load(Ordering::Relaxed) as f64 / elapsed_s) / (1024.0 * 1024.0);
+        let unavailable = self.unavailable.load(Ordering::Relaxed);
+        let available = self.done.load(Ordering::Relaxed).saturating_sub(unavailable);
+        progress.println(format!(
+            "z={z} complete: {available} fetched, {unavailable} unavailable in {elapsed_s:.1}s at {avg_mib_per_s:.2} MiB/s"
+        ));
+        progress.level_finished();
+        Ok(())
     }
-    let unavailable = unavailable.load(Ordering::Relaxed);
-    let available = done_count
-        .load(Ordering::Relaxed)
-        .saturating_sub(unavailable);
-    println!(
-        "z={z} complete: {available} available, {unavailable} unavailable in {elapsed_s:.1}s at {avg_mib_per_s:.2} MiB/s"
-    );
-    Ok(())
 }
 
 async fn write_tile_atomic_async(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1350,10 +1299,18 @@ async fn fetch_tile_with_retries_to_db(
         if writer.failed() {
             return TileOutcome::Exhausted;
         }
+        if progress::stop_requested() {
+            return TileOutcome::Cancelled;
+        }
         attempts += 1;
         // Transient failures stay quiet. Keep the final cause for one useful
         // report only if this tile exhausts its bounded retry allowance.
-        let failure = match fetch_valid_raster(client, &url).await {
+        let fetched = tokio::select! {
+            biased;
+            () = progress::stopped() => return TileOutcome::Cancelled,
+            fetched = fetch_valid_raster(client, &url) => fetched,
+        };
+        let failure = match fetched {
             Ok(resp) => {
                 let status = resp.status;
                 if status.is_success() {
@@ -1362,8 +1319,12 @@ async fn fetch_tile_with_retries_to_db(
                         lim.throttle_bytes(bytes.len()).await;
                     }
                     bytes_downloaded.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                    progress::counters().add_downloaded(bytes.len());
                     match writer.save(z, x, y, &bytes).await {
-                        Ok(()) => return TileOutcome::Complete,
+                        Ok(()) => {
+                            progress::counters().add_written(bytes.len());
+                            return TileOutcome::Complete;
+                        }
                         Err(_) => return TileOutcome::Exhausted,
                     }
                 } else if status.as_u16() == 404 {
@@ -1399,47 +1360,35 @@ async fn fetch_tile_with_retries_to_db(
             );
             return TileOutcome::Exhausted;
         }
-        sleep(Duration::from_millis(retry_backoff_ms(attempts, z, x, y))).await;
+        let _retrying = progress::counters().retrying();
+        tokio::select! {
+            biased;
+            () = progress::stopped() => return TileOutcome::Cancelled,
+            () = sleep(Duration::from_millis(retry_backoff_ms(attempts, z, x, y))) => {}
+        }
     }
 }
 
+/// Download the pending tiles of zoom `z` straight into the bundle through
+/// the one bounded writer; `coords` come from the up-front plan (saved valid
+/// tiles are already taken out).
 async fn fetch_tiles_for_zoom_async_to_db(
     z: u32,
+    coords: Vec<(u32, u32)>,
     pool: &SqlitePool,
     client: &TileClient,
-    profile: Profile,
     budget: Option<Arc<budget::DatasetBudget>>,
+    progress: &progress::Progress,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let bounds = layer::bounds(profile, z);
-
-    let mut coord_set = HashSet::<(u32, u32)>::new();
-    for bbox in bounds {
-        let (x_start, x_end, y_start, y_end) = tile_range_for_bounds(*bbox, z);
-        for x in x_start..=x_end {
-            for y in y_start..=y_end {
-                coord_set.insert((x, y));
-            }
-        }
-    }
-    let requested = coord_set.len();
-    remove_saved_coords(pool, z, &mut coord_set).await?;
-    let skipped = requested - coord_set.len();
-    println!(
-        "z={z}: resumed {skipped} saved tiles; {} remaining",
-        coord_set.len()
-    );
-    if coord_set.is_empty() {
+    if coords.is_empty() {
         return Ok(());
     }
-    let mut coords: Vec<(u32, u32)> = coord_set.into_iter().collect();
-    coords.sort_unstable();
     let (x_start, x_end, y_start, y_end) = bounds_tile_extent(&coords);
-    let total = coords.len() as u64;
-    println!(
-        "z={z}: fetching {} tiles directly to bundle x=[{}..={}], y=[{}..={}], total={} tiles",
-        layer::label(), x_start, x_end, y_start, y_end, total
-    );
-    let is_tty = std::io::stdout().is_terminal();
+    progress.println(format!(
+        "z={z}: fetching {} {} tiles directly to bundle x=[{x_start}..={x_end}], y=[{y_start}..={y_end}]",
+        coords.len(),
+        layer::label(),
+    ));
 
     let directory = pool
         .connect_options()
@@ -1451,193 +1400,61 @@ async fn fetch_tiles_for_zoom_async_to_db(
     storage::ensure_space(&directory, reserve.saturating_add(16 * 1024 * 1024))?;
 
     let start = std::time::Instant::now();
-    let done_count = Arc::new(AtomicU64::new(0));
-    let bytes_downloaded = Arc::new(AtomicU64::new(0));
-    let stop_rate_updater = Arc::new(AtomicBool::new(false));
-    let pb = if is_tty {
-        let pb = ProgressBar::new(total);
-        pb.set_style(
-            ProgressStyle::with_template(&format!(
-                "z={z} [{{bar:40.green/blue}}] {{percent:>3}}% {{msg}} ({{pos}}/{{len}})"
-            ))?
-            .progress_chars("=> "),
-        );
-        pb.set_draw_target(ProgressDrawTarget::stdout_with_hz(10));
-        pb.set_message("0.00 MiB/s");
-        Some(pb)
-    } else {
-        None
-    };
-    let max_concurrent = max_concurrent();
-    let max_bandwidth = max_bandwidth_mibps();
-    let bandwidth_limiter = max_bandwidth.map(BandwidthLimiter::new).map(Arc::new);
-
-    let done_for_rate = done_count.clone();
-    let bytes_for_rate = bytes_downloaded.clone();
-    let stop_for_rate = stop_rate_updater.clone();
-    let pb_for_rate = pb.clone();
-    let rate_updater = tokio::spawn(async move {
-        let mut last_bucket: i64 = -1;
-        loop {
-            if stop_for_rate.load(Ordering::Relaxed) {
-                break;
-            }
-            let done = done_for_rate.load(Ordering::Relaxed);
-            let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
-            let bytes = bytes_for_rate.load(Ordering::Relaxed) as f64;
-            let mib_per_s = (bytes / elapsed_s) / (1024.0 * 1024.0);
-            let pct = done.saturating_mul(100).checked_div(total).unwrap_or(100);
-            let bucket = (pct / PROGRESS_PERCENT_STEP) as i64;
-            if let Some(pb) = &pb_for_rate {
-                pb.set_position(done);
-                pb.set_message(format!(
-                    "ETA {} {mib_per_s:.2} MiB/s",
-                    sane_eta(done, total, elapsed_s)
-                ));
-            } else if bucket != last_bucket || done == total {
-                let eta = sane_eta(done, total, elapsed_s);
-                println!("z={z} {pct}% ETA {eta} {mib_per_s:.2} MiB/s ({done}/{total})");
-                last_bucket = bucket;
-            }
-            sleep(Duration::from_millis(400)).await;
-        }
-    });
-
-    let (writer, writer_task) =
-        storage::spawn_with_budget(pool.clone(), directory, reserve, budget);
-    let client_arc = client.clone();
-    let writer_arc = writer.clone();
-    let writer_for_admission = writer.clone();
-    let done_count_clone = done_count.clone();
-    let bytes_downloaded_clone = bytes_downloaded.clone();
-    let pb_for_workers = pb.clone();
-    let limiter_for_workers = bandwidth_limiter.clone();
-    let failed_coords = Arc::new(AsyncMutex::new(Vec::<(u32, u32)>::new()));
-    let failed_coords_for_workers = failed_coords.clone();
-    let permanent_failed = Arc::new(AtomicU64::new(0));
-    let permanent_for_workers = permanent_failed.clone();
-    let unavailable = Arc::new(AtomicU64::new(0));
-    let unavailable_for_workers = unavailable.clone();
-    stream::iter(coords)
-        .take_while(move |_| futures::future::ready(!writer_for_admission.failed()))
-        .for_each_concurrent(max_concurrent, move |(x, y)| {
-            let client = client_arc.clone();
-            let writer = writer_arc.clone();
-            let done_count = done_count_clone.clone();
-            let bytes_downloaded = bytes_downloaded_clone.clone();
-            let pb_for_worker = pb_for_workers.clone();
-            let limiter_for_worker = limiter_for_workers.clone();
-            let failed_coords = failed_coords_for_workers.clone();
-            let permanent_failed = permanent_for_workers.clone();
-            let unavailable = unavailable_for_workers.clone();
-            async move {
-                let ok = fetch_tile_with_retries_to_db(
-                    z,
-                    x,
-                    y,
-                    &client,
-                    &writer,
-                    &bytes_downloaded,
-                    pb_for_worker.as_ref(),
-                    limiter_for_worker.as_ref(),
-                    MAX_RETRY_ATTEMPTS,
-                    layer::base_url(),
-                )
+    let tally = LevelTally::default();
+    let limiter = max_bandwidth_mibps().map(BandwidthLimiter::new).map(Arc::new);
+    let (writer, writer_task) = storage::spawn_with_budget(pool.clone(), directory, reserve, budget);
+    let pass = |coords: Vec<(u32, u32)>| {
+        let (writer, tally, limiter) = (&writer, &tally, limiter.as_ref());
+        async move {
+            let failed = AsyncMutex::new(Vec::new());
+            stream::iter(coords)
+                .take_while(|_| futures::future::ready(!writer.failed() && !progress::stop_requested()))
+                .for_each_concurrent(max_concurrent(), |(x, y)| {
+                    let failed = &failed;
+                    async move {
+                        let outcome = fetch_tile_with_retries_to_db(
+                            z,
+                            x,
+                            y,
+                            client,
+                            writer,
+                            &tally.bytes,
+                            progress.bar(),
+                            limiter,
+                            MAX_RETRY_ATTEMPTS,
+                            layer::base_url(),
+                        )
+                        .await;
+                        if outcome == TileOutcome::Exhausted {
+                            failed.lock().await.push((x, y));
+                        } else {
+                            tally.record(outcome, progress);
+                        }
+                    }
+                })
                 .await;
-                match ok {
-                    TileOutcome::Complete => {
-                        done_count.fetch_add(1, Ordering::Relaxed);
-                    }
-                    TileOutcome::Unavailable => {
-                        unavailable.fetch_add(1, Ordering::Relaxed);
-                        done_count.fetch_add(1, Ordering::Relaxed);
-                    }
-                    TileOutcome::Exhausted => failed_coords.lock().await.push((x, y)),
-                    TileOutcome::Permanent => {
-                        permanent_failed.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-            }
-        })
-        .await;
-
-    let retry_coords = {
-        let mut failed = failed_coords.lock().await;
-        std::mem::take(&mut *failed)
+            failed.into_inner()
+        }
     };
+    let retry = pass(coords).await;
     let mut terminal_failed = 0;
-    if !retry_coords.is_empty() && !writer.failed() {
+    if !retry.is_empty() && !writer.failed() && !progress::stop_requested() {
         log_progress_error(
-            pb.as_ref(),
-            format!(
-                "z={z}: second-pass retry for {} tiles that failed in main pass",
-                retry_coords.len()
-            ),
+            progress.bar(),
+            format!("z={z}: second-pass retry for {} tiles that failed in main pass", retry.len()),
         );
-        let retry_failures = Arc::new(AsyncMutex::new(Vec::<(u32, u32)>::new()));
-        let retry_failures_workers = retry_failures.clone();
-        let done_retry = done_count.clone();
-        let permanent_retry = permanent_failed.clone();
-        let unavailable_retry = unavailable.clone();
-        let client_retry = client.clone();
-        let writer_retry = writer.clone();
-        let bytes_retry = bytes_downloaded.clone();
-        let pb_retry = pb.clone();
-        let limiter_retry = bandwidth_limiter.clone();
-        stream::iter(retry_coords)
-            .for_each_concurrent(max_concurrent, move |(x, y)| {
-                let client = client_retry.clone();
-                let writer = writer_retry.clone();
-                let bytes_downloaded = bytes_retry.clone();
-                let pb = pb_retry.clone();
-                let limiter = limiter_retry.clone();
-                let retry_failures = retry_failures_workers.clone();
-                let done_count = done_retry.clone();
-                let permanent_failed = permanent_retry.clone();
-                let unavailable = unavailable_retry.clone();
-                async move {
-                    let ok = fetch_tile_with_retries_to_db(
-                        z,
-                        x,
-                        y,
-                        &client,
-                        &writer,
-                        &bytes_downloaded,
-                        pb.as_ref(),
-                        limiter.as_ref(),
-                        MAX_RETRY_ATTEMPTS,
-                        layer::base_url(),
-                    )
-                    .await;
-                    match ok {
-                        TileOutcome::Complete => {
-                            done_count.fetch_add(1, Ordering::Relaxed);
-                        }
-                        TileOutcome::Unavailable => {
-                            unavailable.fetch_add(1, Ordering::Relaxed);
-                            done_count.fetch_add(1, Ordering::Relaxed);
-                        }
-                        TileOutcome::Exhausted => retry_failures.lock().await.push((x, y)),
-                        TileOutcome::Permanent => {
-                            permanent_failed.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                }
-            })
-            .await;
-        let final_failed_count = retry_failures.lock().await.len();
-        terminal_failed = final_failed_count;
-        if final_failed_count > 0 {
+        let still = pass(retry).await;
+        terminal_failed = still.len();
+        if terminal_failed > 0 {
+            progress.failed(terminal_failed as u64);
             log_progress_error(
-                pb.as_ref(),
-                format!("z={z}: {final_failed_count} tiles still failed after second-pass retry"),
+                progress.bar(),
+                format!("z={z}: {terminal_failed} tiles still failed after second-pass retry"),
             );
         }
     }
 
-    terminal_failed += permanent_failed.load(Ordering::Relaxed) as usize;
-    stop_rate_updater.store(true, Ordering::Relaxed);
-    let _ = rate_updater.await;
+    // Let every admitted batch commit before reporting anything.
     let writer_failure = writer.failure();
     drop(writer);
     writer_task.await?;
@@ -1646,26 +1463,10 @@ async fn fetch_tiles_for_zoom_async_to_db(
             anyhow::anyhow!("map bundle writer failed; saved tiles retained: {error}").into(),
         );
     }
-    if terminal_failed != 0 {
-        return Err(anyhow::anyhow!(
-            "{terminal_failed} tiles unresolved (permanent responses or exhausted retries); rerun to resume"
-        )
-        .into());
+    if progress::stop_requested() {
+        return Err(progress::Stopped.into());
     }
-    let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
-    let bytes = bytes_downloaded.load(Ordering::Relaxed) as f64;
-    let avg_mib_per_s = (bytes / elapsed_s) / (1024.0 * 1024.0);
-    if let Some(pb) = pb {
-        pb.finish_and_clear();
-    }
-    let unavailable = unavailable.load(Ordering::Relaxed);
-    let available = done_count
-        .load(Ordering::Relaxed)
-        .saturating_sub(unavailable);
-    println!(
-        "z={z} complete: {available} available, {unavailable} unavailable in {elapsed_s:.1}s at {avg_mib_per_s:.2} MiB/s"
-    );
-    Ok(())
+    tally.finish(z, terminal_failed, start, progress)
 }
 
 /// Convert lon/lat (deg) to XYZ tile indices for Web Mercator at zoom `z`.
@@ -2000,17 +1801,11 @@ mod map_pipeline_tests {
     use super::*;
     #[test]
     fn eta_handles_stalls_invalid_rates_and_counter_limits() {
-        for (done, total, elapsed) in [
-            (0, 100, 1.0),
-            (1, u64::MAX, f64::MAX),
-            (1, 100, f64::NAN),
-            (1, 100, f64::INFINITY),
-            (1, 100, -1.0),
-        ] {
-            assert_eq!(sane_eta(done, total, elapsed), "--");
+        for seconds in [None, Some(f64::MAX), Some(f64::NAN), Some(f64::INFINITY), Some(-1.0)] {
+            assert_eq!(progress::eta_text(seconds), "--");
         }
-        assert_eq!(sane_eta(u64::MAX, 1, 1.0), "0s");
-        assert_eq!(sane_eta(10, 100, 10.0), "0h01m30s");
+        assert_eq!(progress::eta_text(Some(0.0)), "0h00m00s");
+        assert_eq!(progress::eta_text(Some(90.0)), "0h01m30s");
     }
     #[tokio::test]
     async fn resume_scan_then_concurrent_writes_completes_with_one_pool_connection() {

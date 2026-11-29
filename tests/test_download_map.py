@@ -1,11 +1,12 @@
-import importlib.util, unittest
+import importlib.util, unittest, unittest.mock
 from unittest.mock import patch
 from pathlib import Path
 spec=importlib.util.spec_from_file_location('download_map',Path(__file__).resolve().parents[1]/'download_map.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 class WrapperTests(unittest.TestCase):
- def invoke(self,args):
-  with patch('sys.argv',['download_map.py']+args),patch.dict(module.os.environ,{},clear=True),patch.object(module,'run')as run:
+ def invoke(self,args,plan=None):
+  with patch('sys.argv',['download_map.py']+args),patch.dict(module.os.environ,{},clear=True),patch.object(module,'run')as run,patch.object(module,'fetch_plan',return_value=plan)as fetch:
    module.main()
+  self.plan_calls=fetch.call_count
   self.runs=[call.args[0] for call in run.call_args_list]
   return run.call_args_list[0]
  def test_test_flag_forwarded_to_rust_binary(self):
@@ -52,4 +53,47 @@ class WrapperTests(unittest.TestCase):
   args=self.invoke(['--profile','rrls','--buildings-only']);self.assertEqual(self.runs,[['cargo','run','--release','-p','map_downloader','--','--buildings']]);self.assertEqual(args.kwargs['env']['MAP_PROFILE'],'rrls')
   for bad in (['--buildings-only','--no-buildings'],['--buildings-only','--terrain-only'],['--buildings-only','--no-bundle']):
    with self.assertRaises(SystemExit):self.invoke(bad)
+PLAN={'imagery':{'unit':'tiles','planned':100,'pending':40},'terrain':{'unit':'tiles','planned':50,'pending':50},'buildings':{'unit':'chunks','planned':10,'pending':0}}
+class ProgressPlanTests(unittest.TestCase):
+ def invoke(self,args,plan=PLAN):
+  with patch('sys.argv',['download_map.py']+args),patch.dict(module.os.environ,{},clear=True),patch.object(module,'run')as run,patch.object(module,'fetch_plan',return_value=plan)as fetch,patch.object(module.time,'monotonic',side_effect=[0.0,8.0,10.0,15.0,20.0,21.0]):
+   module.main()
+  return fetch,run
+ def test_every_run_gets_the_whole_plan_and_its_own_index(self):
+  fetch,run=self.invoke(['--regions','ub'])
+  self.assertEqual(fetch.call_count,1)
+  plans=[module.json.loads(c.kwargs['env']['MAP_PROGRESS_PLAN'])for c in run.call_args_list]
+  self.assertEqual([p['index']for p in plans],[0,1,2])
+  self.assertEqual([ph['name']for ph in plans[0]['phases']],['imagery','terrain','buildings'])
+  self.assertEqual(plans[0]['phases'][0],{'name':'imagery','unit':'tiles','planned':100,'pending':40,'seconds_per_unit':None})
+  # The imagery run took 8 s for its 40 pending tiles: 0.2 s per tile for the later ETAs.
+  self.assertEqual(plans[1]['phases'][0]['seconds_per_unit'],0.2)
+  self.assertEqual(plans[2]['phases'][1]['seconds_per_unit'],0.1)
+  self.assertEqual(run.call_args_list[0].kwargs['env']['MAP_REGIONS'],'ub')
+ def test_skipped_phases_are_not_in_the_overall_plan(self):
+  fetch,run=self.invoke(['--no-terrain'])
+  plans=[module.json.loads(c.kwargs['env']['MAP_PROGRESS_PLAN'])for c in run.call_args_list]
+  self.assertEqual([ph['name']for ph in plans[1]['phases']],['imagery','buildings'])
+ def test_probes_repairs_and_single_runs_do_not_plan(self):
+  for args in (['--test'],['--repair-tile','1/0/0'],['--terrain-only']):
+   fetch,run=self.invoke(args)
+   self.assertEqual(fetch.call_count,0)
+   self.assertTrue(all('MAP_PROGRESS_PLAN' not in c.kwargs['env']for c in run.call_args_list))
+ def test_without_a_plan_the_runs_still_go_ahead(self):
+  fetch,run=self.invoke([],plan=None)
+  self.assertEqual(len(run.call_args_list),3)
+  self.assertTrue(all('MAP_PROGRESS_PLAN' not in c.kwargs['env']for c in run.call_args_list))
+ def test_plan_line_is_found_among_other_output(self):
+  out='Planning...\nz=3: 2 invalid cached tile headers queued\nMAP_PLAN_JSON {"imagery":{"unit":"tiles","planned":5,"pending":1}}\n'
+  self.assertEqual(module.parse_plan(out),{'imagery':{'unit':'tiles','planned':5,'pending':1}})
+  self.assertIsNone(module.parse_plan('MAP_PLAN_JSON {broken'))
+  self.assertIsNone(module.parse_plan(''))
+  self.assertEqual(module.describe_plan(PLAN,['imagery','buildings']),'Overall plan: imagery 100 tiles (60 already saved); buildings 10 chunks (10 already saved); 70/110 done')
+ def test_ctrl_c_waits_for_the_downloader_to_commit(self):
+  process=unittest.mock.MagicMock();process.wait.side_effect=[KeyboardInterrupt,0]
+  with patch.object(module.subprocess,'Popen',return_value=process):module.run(['x'],Path('.'))
+  self.assertEqual(process.wait.call_count,2);process.kill.assert_not_called()
+  process=unittest.mock.MagicMock();process.wait.return_value=130
+  with patch.object(module.subprocess,'Popen',return_value=process),self.assertRaises(module.subprocess.CalledProcessError)as error:module.run(['x'],Path('.'))
+  self.assertEqual(error.exception.returncode,130)
 if __name__=='__main__':unittest.main()

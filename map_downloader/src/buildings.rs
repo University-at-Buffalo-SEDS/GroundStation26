@@ -143,7 +143,7 @@ pub(crate) fn parse_length_m(raw: &str) -> Option<f32> {
     } else {
         s.strip_suffix('m').unwrap_or(&s).trim().parse::<f64>().ok()?
     };
-    (value.is_finite() && value >= 0.0 && value < 10_000.0).then_some(value as f32)
+    (value.is_finite() && (0.0..10_000.0).contains(&value)).then_some(value as f32)
 }
 
 fn parse_levels(raw: &str) -> Option<f32> {
@@ -542,7 +542,7 @@ pub(crate) async fn init_bundle(path: &Path, budget: Option<Arc<DatasetBudget>>)
     Ok(pool)
 }
 
-async fn done_chunks(pool: &SqlitePool) -> Result<HashSet<(u32, u32, u32)>> {
+pub(crate) async fn done_chunks(pool: &SqlitePool) -> Result<HashSet<(u32, u32, u32)>> {
     let rows: Vec<(i64, i64, i64)> = sqlx::query_as("SELECT z, x, y FROM building_chunks").fetch_all(pool).await?;
     Ok(rows.into_iter().map(|(z, x, y)| (z as u32, x as u32, y as u32)).collect())
 }
@@ -575,6 +575,7 @@ pub(crate) async fn save_chunk(
         rows.push((x, y, list.len(), blob));
     }
     crate::storage::ensure_space(directory, crate::storage::minimum_free_bytes()?.saturating_add(bytes as u64 * 2 + 16 * 1024 * 1024))?;
+    let written = bytes;
     if let Some(budget) = budget {
         budget.checkpoint(pool).await?;
     }
@@ -599,6 +600,7 @@ pub(crate) async fn save_chunk(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    crate::progress::counters().add_written(written);
     if let Some(budget) = budget {
         budget.checkpoint(pool).await?;
     }
@@ -672,6 +674,15 @@ fn backoff(attempt: u32) -> Duration {
     Duration::from_secs((15u64 << attempt.min(4)).min(300))
 }
 
+/// Sleeps unless the operator stops the run first (then returns false).
+async fn pause(wait: Duration) -> bool {
+    tokio::select! {
+        biased;
+        () = crate::progress::stopped() => false,
+        () = tokio::time::sleep(wait) => true,
+    }
+}
+
 /// Downloads every pending chunk (resumable). Returns (chunks fetched, buildings saved).
 pub(crate) async fn download(
     pool: &SqlitePool,
@@ -682,51 +693,95 @@ pub(crate) async fn download(
     url: &str,
 ) -> Result<(u64, u64)> {
     let done = done_chunks(pool).await?;
-    let mut stack: Vec<(u32, u32, u32)> = chunks(regions).into_iter().rev().filter(|c| !chunk_done(&done, *c)).collect();
+    let planned = chunks(regions);
+    let mut stack: Vec<(u32, u32, u32)> = planned.iter().rev().copied().filter(|c| !chunk_done(&done, *c)).collect();
     let total = stack.len();
-    println!("Buildings: {total} chunk(s) to fetch ({} already complete)", chunks(regions).len() - total);
+    println!("Buildings: {total} chunk(s) to fetch ({} already complete)", planned.len() - total);
+    let progress = crate::progress::Progress::start(crate::progress::Phase {
+        name: "buildings",
+        unit: "chunks",
+        levels: vec![crate::progress::Level { label: format!("z{CHUNK_ZOOM}"), planned: planned.len() as u64, pending: total as u64 }],
+        disk: Some(directory.to_path_buf()),
+        reserve: crate::storage::minimum_free_bytes()?,
+    });
+    let result = download_chunks(pool, budget, directory, regions, client, url, &done, &mut stack, &progress).await;
+    let last = progress.finish().await;
+    println!("{}", last.plain_line());
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_chunks(
+    pool: &SqlitePool,
+    budget: Option<&DatasetBudget>,
+    directory: &Path,
+    regions: &[Bounds],
+    client: &reqwest::Client,
+    url: &str,
+    done: &HashSet<(u32, u32, u32)>,
+    stack: &mut Vec<(u32, u32, u32)>,
+    progress: &crate::progress::Progress,
+) -> Result<(u64, u64)> {
+    let counters = crate::progress::counters();
     let (mut fetched, mut saved) = (0u64, 0u64);
     let mut first = true;
     while let Some(chunk) = stack.pop() {
-        if chunk_done(&done, chunk) {
+        if crate::progress::stop_requested() {
+            return Err(crate::progress::Stopped.into());
+        }
+        if chunk_done(done, chunk) {
             continue;
         }
         let Some(bounds) = query_bounds(chunk, regions) else {
             save_chunk(pool, budget, directory, chunk, &BTreeMap::new()).await?;
+            progress.unit_done();
             continue;
         };
         let mut attempt = 0u32;
         let outcome = loop {
-            if !first {
-                tokio::time::sleep(REQUEST_GAP).await;
+            if !first && !pause(REQUEST_GAP).await {
+                return Err(crate::progress::Stopped.into());
             }
             first = false;
-            let reply = match request(client, url, bounds).await {
-                Ok(Reply::Body(body)) => match parse_overpass(&body) {
-                    Ok(list) => break Some(list),
-                    Err(e) if e.is::<SplitNeeded>() => Reply::Split(e.to_string()),
-                    Err(e) => Reply::Busy(format!("{e:#}")),
-                },
+            let requested = tokio::select! {
+                biased;
+                () = crate::progress::stopped() => return Err(crate::progress::Stopped.into()),
+                requested = request(client, url, bounds) => requested,
+            };
+            let reply = match requested {
+                Ok(Reply::Body(body)) => {
+                    counters.add_downloaded(body.len());
+                    match parse_overpass(&body) {
+                        Ok(list) => break Some(list),
+                        Err(e) if e.is::<SplitNeeded>() => Reply::Split(e.to_string()),
+                        Err(e) => Reply::Busy(format!("{e:#}")),
+                    }
+                }
                 Ok(other) => other,
                 Err(e) => Reply::Busy(format!("{e:#}")),
             };
             match reply {
                 Reply::Split(reason) if chunk.0 < MAX_SPLIT_ZOOM => {
-                    println!("Buildings chunk {}/{}/{}: {reason}; splitting into four", chunk.0, chunk.1, chunk.2);
+                    progress.println(format!("Buildings chunk {}/{}/{}: {reason}; splitting into four", chunk.0, chunk.1, chunk.2));
                     break None;
                 }
                 Reply::Split(reason) | Reply::Busy(reason) => {
                     attempt += 1;
-                    ensure!(
-                        attempt < MAX_ATTEMPTS,
-                        "buildings chunk {}/{}/{} failed {MAX_ATTEMPTS} times ({reason}); saved chunks are kept, run again later to resume",
-                        chunk.0,
-                        chunk.1,
-                        chunk.2
-                    );
+                    if attempt >= MAX_ATTEMPTS {
+                        progress.failed(1);
+                        bail!(
+                            "buildings chunk {}/{}/{} failed {MAX_ATTEMPTS} times ({reason}); saved chunks are kept, run again later to resume",
+                            chunk.0,
+                            chunk.1,
+                            chunk.2
+                        );
+                    }
                     let wait = backoff(attempt);
-                    eprintln!("Buildings chunk {}/{}/{}: {reason}; retrying in {} s", chunk.0, chunk.1, chunk.2, wait.as_secs());
-                    tokio::time::sleep(wait).await;
+                    progress.println(format!("Buildings chunk {}/{}/{}: {reason}; retrying in {} s", chunk.0, chunk.1, chunk.2, wait.as_secs()));
+                    let _retrying = counters.retrying();
+                    if !pause(wait).await {
+                        return Err(crate::progress::Stopped.into());
+                    }
                 }
                 Reply::Body(_) => unreachable!(),
             }
@@ -737,9 +792,13 @@ pub(crate) async fn download(
                 let n = save_chunk(pool, budget, directory, chunk, &tiles).await?;
                 fetched += 1;
                 saved += n;
-                println!("Buildings chunk {}/{}/{}: {n} building(s) in {} tile(s); {} chunk(s) left", chunk.0, chunk.1, chunk.2, tiles.len(), stack.len());
+                progress.unit_done();
+                progress.println(format!("Buildings chunk {}/{}/{}: {n} building(s) in {} tile(s); {} chunk(s) left", chunk.0, chunk.1, chunk.2, tiles.len(), stack.len()));
             }
             None => {
+                // The parent counts as one done unit; its four children are new work.
+                progress.unit_done();
+                progress.add_pending(4);
                 for i in (0..4).rev() {
                     stack.push((chunk.0 + 1, chunk.1 * 2 + (i & 1), chunk.2 * 2 + (i >> 1)));
                 }
@@ -811,6 +870,11 @@ pub(crate) async fn run(profile: Profile, data_dir: &Path, test: bool) -> Result
         Some(b) => b.checkpoint(&pool).await,
         None => sqlx::query("PRAGMA wal_checkpoint(TRUNCATE);").execute(&pool).await.map(|_| ()).map_err(Into::into),
     };
+    if result.as_ref().is_err_and(|e| e.is::<crate::progress::Stopped>()) {
+        pool.close().await;
+        eprintln!("{}", crate::progress::Stopped);
+        std::process::exit(130);
+    }
     let (fetched, saved) = result?;
     finalized.context("buildings bundle finalization failed; saved chunks retained")?;
     let (tiles, buildings): (i64, Option<i64>) = sqlx::query_as("SELECT COUNT(*), SUM(count) FROM building_tiles").fetch_one(&pool).await?;

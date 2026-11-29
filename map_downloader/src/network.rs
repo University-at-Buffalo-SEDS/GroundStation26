@@ -100,8 +100,8 @@ impl Attempt {
     }
     fn failed(&self) {
         if self.health.lock().failure(self.ticket, self.health.now()) {
-            eprintln!(
-                "Direct map downloads temporarily unavailable; using normal network and retrying direct after 30 seconds."
+            crate::progress::log_line(
+                "Direct map downloads temporarily unavailable; using normal network and retrying direct after 30 seconds.",
             );
         }
     }
