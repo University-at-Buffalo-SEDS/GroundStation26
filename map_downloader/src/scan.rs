@@ -378,6 +378,31 @@ impl Display {
                         .iter()
                         .map(|c| c.checked.load(Ordering::Relaxed))
                         .sum();
+                    if crate::events::enabled() {
+                        if last.elapsed() >= Duration::from_millis(250) {
+                            crate::events::emit(&crate::session::protocol::Event::Scan(
+                                crate::session::protocol::ScanSnap {
+                                    checked,
+                                    total,
+                                    elapsed_s: started.elapsed().as_secs_f64(),
+                                    layers: names
+                                        .iter()
+                                        .zip(&counters)
+                                        .map(|(n, c)| {
+                                            (
+                                                (*n).to_owned(),
+                                                c.found.load(Ordering::Relaxed),
+                                                c.planned,
+                                            )
+                                        })
+                                        .collect(),
+                                },
+                            ));
+                            last = Instant::now();
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
                     let text = overall_text(checked, total, started.elapsed().as_secs_f64());
                     match &bars {
                         Some((overall, layers)) => {

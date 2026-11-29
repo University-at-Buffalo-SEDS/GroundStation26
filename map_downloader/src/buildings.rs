@@ -861,13 +861,33 @@ pub(crate) fn overpass_url() -> String {
 /// The Overpass client; with --direct-interface its sockets use that
 /// interface like the tile downloads (crate::network::configured_builder).
 pub(crate) fn client() -> Result<reqwest::Client> {
-    Ok(crate::network::configured_builder(
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(240))
-            .user_agent(USER_AGENT),
-    )?
-    .build()?)
+    Ok(crate::network::configured_builder(client_builder())?.build()?)
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(240))
+        .user_agent(USER_AGENT)
+}
+
+/// The Overpass client for the operator's route override, rebuilt when the
+/// override changes (crate::network::set_route_override).
+fn routed_client(
+    cache: &mut Option<(u64, reqwest::Client)>,
+    fallback: &reqwest::Client,
+) -> Result<reqwest::Client> {
+    let Some((generation, choice)) = crate::network::route_override() else {
+        return Ok(fallback.clone());
+    };
+    if let Some((g, client)) = cache.as_ref()
+        && *g == generation
+    {
+        return Ok(client.clone());
+    }
+    let client = crate::network::route_builder(client_builder(), &choice)?.build()?;
+    *cache = Some((generation, client.clone()));
+    Ok(client)
 }
 
 fn form_encode(value: &str) -> String {
@@ -922,8 +942,15 @@ pub(crate) async fn request(client: &reqwest::Client, url: &str, bounds: Bounds)
     Ok(Reply::Body(body))
 }
 
+/// Waits between attempts on one chunk: 30 s doubling to 4 min (base 15 s;
+/// `MAP_BUILDINGS_RETRY_BASE_S` changes the base, e.g. 0 for tests).
 fn backoff(attempt: u32) -> Duration {
-    Duration::from_secs((15u64 << attempt.min(4)).min(300))
+    let base = std::env::var("MAP_BUILDINGS_RETRY_BASE_S")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(15)
+        .min(300);
+    Duration::from_secs((base << attempt.min(4)).min(300))
 }
 
 /// Sleeps unless the operator stops the run first (then returns false).
@@ -981,7 +1008,9 @@ pub(crate) async fn download(
     )
     .await;
     let last = progress.finish().await;
-    println!("{}", last.plain_line());
+    if !crate::events::enabled() {
+        println!("{}", last.plain_line());
+    }
     result
 }
 
@@ -1000,7 +1029,21 @@ async fn download_chunks(
     let counters = crate::progress::counters();
     let (mut fetched, mut saved) = (0u64, 0u64);
     let mut first = true;
-    while let Some(chunk) = stack.pop() {
+    let mut routed = None;
+    // Budgets each requeued chunk has used up (crate::failures).
+    let mut rounds: std::collections::HashMap<(u32, u32, u32), u32> =
+        std::collections::HashMap::new();
+    let mut waiting: Vec<Waiting> = Vec::new();
+    loop {
+        settle(&mut waiting, stack, &mut rounds, progress, false).await?;
+        let Some(chunk) = stack.pop() else {
+            if waiting.is_empty() {
+                break;
+            }
+            // Nothing else to fetch: wait for the operator's decision.
+            settle(&mut waiting, stack, &mut rounds, progress, true).await?;
+            continue;
+        };
         if crate::progress::stop_requested() {
             return Err(crate::progress::Stopped.into());
         }
@@ -1026,16 +1069,17 @@ async fn download_chunks(
                 return Err(crate::progress::Stopped.into());
             }
             first = false;
+            let client = routed_client(&mut routed, client)?;
             let requested = tokio::select! {
                 biased;
                 () = crate::progress::stopped() => return Err(crate::progress::Stopped.into()),
-                requested = request(client, url, bounds) => requested,
+                requested = request(&client, url, bounds) => requested,
             };
             let reply = match requested {
                 Ok(Reply::Body(body)) => {
                     counters.add_downloaded(body.len());
                     match parse_overpass(&body) {
-                        Ok(list) => break Some(list),
+                        Ok(list) => break Outcome::Fetched(list),
                         Err(e) if e.is::<SplitNeeded>() => Reply::Split(e.to_string()),
                         Err(e) => Reply::Busy(format!("{e:#}")),
                     }
@@ -1049,18 +1093,29 @@ async fn download_chunks(
                         "Buildings chunk {}/{}/{}: {reason}; splitting into four",
                         chunk.0, chunk.1, chunk.2
                     ));
-                    break None;
+                    break Outcome::Split;
                 }
                 Reply::Split(reason) | Reply::Busy(reason) => {
                     attempt += 1;
                     if attempt >= MAX_ATTEMPTS {
-                        progress.failed(1);
-                        bail!(
-                            "buildings chunk {}/{}/{} failed {MAX_ATTEMPTS} times ({reason}); saved chunks are kept, run again later to resume",
-                            chunk.0,
-                            chunk.1,
-                            chunk.2
-                        );
+                        // The chunk waits for its decision (crate::failures)
+                        // while the other chunks go on.
+                        let item = format!("chunk {}/{}/{}", chunk.0, chunk.1, chunk.2);
+                        crate::failures::note_reason(&item, &reason);
+                        let round = *rounds.entry(chunk).or_insert(1);
+                        waiting.push((
+                            chunk,
+                            tokio::spawn(async move {
+                                crate::failures::after_exhausted(
+                                    "buildings",
+                                    &item,
+                                    MAX_ATTEMPTS,
+                                    round,
+                                )
+                                .await
+                            }),
+                        ));
+                        break Outcome::Later;
                     }
                     let wait = backoff(attempt);
                     progress.println(format!(
@@ -1079,7 +1134,8 @@ async fn download_chunks(
             }
         };
         match outcome {
-            Some(list) => {
+            Outcome::Later => {}
+            Outcome::Fetched(list) => {
                 let tiles = tiles_for_chunk(chunk, regions, list);
                 let n = save_chunk(
                     pool,
@@ -1102,7 +1158,7 @@ async fn download_chunks(
                     stack.len()
                 ));
             }
-            None => {
+            Outcome::Split => {
                 // The parent counts as one done unit; its four children are new work.
                 progress.unit_done();
                 progress.add_pending(4);
@@ -1113,6 +1169,67 @@ async fn download_chunks(
         }
     }
     Ok((fetched, saved))
+}
+
+/// A chunk that used up its attempts, waiting for its decision.
+type Waiting = (
+    (u32, u32, u32),
+    tokio::task::JoinHandle<crate::failures::After>,
+);
+
+/// Applies the decisions made for waiting chunks (all of them, or with
+/// `block` at least the oldest one).
+async fn settle(
+    waiting: &mut Vec<Waiting>,
+    stack: &mut Vec<(u32, u32, u32)>,
+    rounds: &mut std::collections::HashMap<(u32, u32, u32), u32>,
+    progress: &crate::progress::Progress,
+    block: bool,
+) -> Result<()> {
+    let mut i = 0;
+    let mut block = block;
+    while i < waiting.len() {
+        if !(waiting[i].1.is_finished() || block) {
+            i += 1;
+            continue;
+        }
+        block = false;
+        let (chunk, handle) = waiting.remove(i);
+        let after = handle.await.unwrap_or(crate::failures::After::Quit);
+        let round = rounds.entry(chunk).or_insert(1);
+        match after {
+            crate::failures::After::Retry => {
+                *round += 1;
+                stack.push(chunk);
+            }
+            crate::failures::After::Requeue => {
+                *round += 1;
+                // Popped last: after every other chunk.
+                stack.insert(0, chunk);
+            }
+            crate::failures::After::Skip => progress.failed(1),
+            crate::failures::After::Quit => return Err(crate::progress::Stopped.into()),
+            crate::failures::After::Fail => {
+                progress.failed(1);
+                bail!(
+                    "buildings chunk {}/{}/{} used up {MAX_ATTEMPTS} attempts {} times; saved chunks are kept, run again later to resume",
+                    chunk.0,
+                    chunk.1,
+                    chunk.2,
+                    round
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What happened to one chunk in download_chunks.
+enum Outcome {
+    Fetched(Vec<Footprint>),
+    Split,
+    /// Requeued or skipped (crate::failures).
+    Later,
 }
 
 /// Buildings tiles and chunk records outside the kept regions:
@@ -1167,6 +1284,21 @@ pub(crate) async fn prune(
     let (tiles, chunks, bytes) = select_outside(pool, keep).await?;
     if tiles.is_empty() && chunks.is_empty() {
         println!("buildings: every saved chunk is inside the coverage.");
+    } else if crate::events::ask(
+        "Prune buildings?",
+        &format!(
+            "buildings: {} tile(s) and {} chunk record(s) ({}) lie outside the coverage. Remove them now (the default), or keep them this time?",
+            crate::progress::count_text(tiles.len() as u64),
+            crate::progress::count_text(chunks.len() as u64),
+            crate::progress::bytes_text(bytes)
+        ),
+        &["Remove them", "Keep them this run"],
+        0,
+    )
+    .await
+        == 1
+    {
+        println!("buildings: buildings outside the coverage kept this run.");
     } else {
         println!(
             "buildings: pruning {} tile(s) and {} chunk record(s) outside the coverage ({}) (pass --keep-outside to keep them).",
@@ -1319,6 +1451,10 @@ pub(crate) async fn run(profile: Profile, data_dir: &Path, test: bool) -> Result
     }
     let (fetched, saved) = result?;
     finalized.context("buildings bundle finalization failed; saved chunks retained")?;
+    if crate::failures::skipped() > 0 {
+        pool.close().await;
+        crate::failures::exit_if_incomplete("buildings");
+    }
     // Every chunk is current: drop what the coverage no longer includes.
     let keep: Option<Vec<Bounds>> = match prune_mode {
         crate::prune::Mode::Off => None,
@@ -1362,6 +1498,63 @@ pub(crate) async fn run(profile: Profile, data_dir: &Path, test: bool) -> Result
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn decided_chunks_go_back_on_the_stack_or_out_of_the_run() {
+        use crate::failures::After;
+        let progress = crate::progress::Progress::start_with(
+            crate::progress::Phase {
+                name: "buildings",
+                unit: "chunks",
+                levels: vec![crate::progress::Level {
+                    label: "z12".into(),
+                    planned: 9,
+                    pending: 9,
+                }],
+                disk: None,
+                reserve: 0,
+            },
+            false,
+            None,
+        );
+        let decided = |after: After| tokio::spawn(async move { after });
+        let mut stack = vec![(12, 9, 9)];
+        let mut rounds = std::collections::HashMap::new();
+        let mut waiting = vec![
+            ((12, 1, 1), decided(After::Retry)),
+            ((12, 2, 2), decided(After::Requeue)),
+            ((12, 3, 3), decided(After::Skip)),
+        ];
+        // Blocking waits for the oldest; the others are applied once decided.
+        settle(&mut waiting, &mut stack, &mut rounds, &progress, true)
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        settle(&mut waiting, &mut stack, &mut rounds, &progress, false)
+            .await
+            .unwrap();
+        assert!(waiting.is_empty());
+        // Retry: next to pop; later: popped last; skipped: counted as failed.
+        assert_eq!(stack, vec![(12, 2, 2), (12, 9, 9), (12, 1, 1)]);
+        assert_eq!(rounds[&(12, 1, 1)], 2);
+        assert_eq!(progress.snapshot().failed, 1);
+        let mut waiting = vec![((12, 4, 4), decided(After::Fail))];
+        assert!(
+            settle(&mut waiting, &mut stack, &mut rounds, &progress, true)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("12/4/4")
+        );
+        let mut waiting = vec![((12, 5, 5), decided(After::Quit))];
+        assert!(
+            settle(&mut waiting, &mut stack, &mut rounds, &progress, true)
+                .await
+                .unwrap_err()
+                .is::<crate::progress::Stopped>()
+        );
+        progress.finish().await;
+    }
 
     fn tags(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
