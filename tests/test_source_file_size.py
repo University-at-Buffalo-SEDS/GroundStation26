@@ -20,10 +20,6 @@ ALLOWED = {
     # The UI's offline review keeps an exact copy of this file up to its
     # "committed model files" marker (scripts/check_review_port.py in the UI repo).
     "backend/src/apogee_planner/hybrid.rs": "copied verbatim by the UI review port",
-    # Map downloader files under active rework on dev (Nov 2026); split them
-    # once that work lands rather than conflicting with it.
-    "map_downloader/src/main.rs": "pending split after map downloader rework",
-    "map_downloader/src/buildings.rs": "pending split after map downloader rework",
 }
 
 # Third-party or generated trees that are not maintained here.
