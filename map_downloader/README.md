@@ -2,8 +2,122 @@
 
 Run `./download_map.py` normally. Existing bundle tiles are retained and skipped on
 restart; do **not** delete the database to use these fixes. Parallel HTTP downloads
-feed one bounded SQLite batch writer, while resume scans run once per zoom before
-writing starts. A failed read or commit stops the run with an error.
+feed one bounded SQLite batch writer. A failed read or commit stops the run with
+an error.
+
+## Progress display
+
+Before downloading, a "Scanning existing map data" screen checks which planned
+tiles the bundle already holds:
+
+```
+scanning        [==============>             ] 23,034/45,450  50.7%  ETA 0h00m01s
+imagery         [==============>             ] found 23,034 of 45,450 needed
+```
+
+Each zoom's planned tiles are cut into column chunks that never span the gap
+between two coverage boxes, and a pool of read-only connections (one per CPU,
+2 to 8; WAL readers, so the station keeps reading) runs one primary-key range
+query per chunk in parallel. Saved tiles outside the plan (older, wider
+coverage) are never read. `download_map.py` first runs `map_downloader --plan`,
+which scans keys only (instant) for every phase it will run (imagery, terrain,
+buildings) and draws on stderr; the run itself also checks each found image's
+header and trailer, as resume always has, then switches to the download
+display with every found tile counted as done. Off a terminal the scan prints
+the same numbers as plain lines.
+
+One live display covers the whole run:
+
+```
+overall         [=======>                    ] 12,400/52,118  23.8%  ETA 0h14m02s
+1/3 imagery z12 [=============>              ] 1,204/2,400  50.2%  ETA 0h01m10s
+  32.1 tiles/s  0.85 MiB/s  written 124.3 MiB  skipped 10,200  failed 0  retrying 3
+  route direct via eth1  disk 412.3 GiB free (reserve 2.0 GiB)
+```
+
+- **overall**: one bar for every planned unit of every zoom and every phase
+  (tiles; buildings count z12 chunks, a split adds its four children). It
+  never resets: saved tiles count as done from the start, fetched tiles add
+  as they commit.
+- the second bar is the current phase and level (zoom, or buildings chunks).
+- ETAs count only the work left to fetch, at the rate measured in this run;
+  phases not started yet use the rate of an earlier phase with the same unit
+  (buildings default to 6 s per chunk). Until something has been fetched the
+  ETA shows `--` rather than a guess.
+- `skipped` is tiles already saved, `failed` tiles that will not complete in
+  this run, `retrying` tiles waiting out a retry backoff.
+
+Off a terminal (logs, CI, `MAP_PROGRESS_PLAIN=1`) the same numbers print as one
+line every `MAP_PROGRESS_INTERVAL_S` seconds (default 15) and at the end of
+each level, overall first:
+
+```
+progress: overall 132/913  14.5%  ETA 0h01m48s | 1/1 imagery z5 66/180  36.7%  ETA 0h00m16s | 7.3 tiles/s ...
+```
+
+The display redraws in place four times a second (fine over SSH); log lines
+print above it. Ctrl-C stops admitting tiles, lets the batches in flight
+commit, clears the display and exits with status 130 (`download_map.py` waits
+for it rather than killing it); a second Ctrl-C exits at once. Committed tiles
+are always kept: each batch is its own transaction, and the next run resumes.
+
+## Upgrading existing data
+
+A run upgrades the bundles it writes instead of adding to them:
+
+- **Pruning.** After every planned tile is in place, tiles outside the coverage
+  plan are removed from that layer's database (imagery, terrain; buildings
+  tiles and chunk records). By default the kept coverage is the profile's
+  default plan (UB, URRG and Midland, North America at zooms 0-8, at the
+  default depth: imagery 17, terrain 12) plus whatever this run planned, so
+  `--regions ub` or a lower `MAP_MAX_ZOOM` never removes default coverage,
+  while data from older plans (the Buffalo-Rochester corridor, the old West
+  Texas box, Midland city at zoom 17, deeper zooms) goes. `--prune`
+  (`MAP_PRUNE=selected`) keeps only this run's selection, e.g.
+  `--regions urrg --prune`. `--keep-outside` (`MAP_PRUNE=off`) keeps everything.
+  The run prints what it removes per zoom before removing it. A run that fails
+  or is stopped prunes nothing; the database itself is never deleted.
+- **Unused images** (left by pruned or replaced tiles) are removed as well.
+- **Space.** Bundles created by this downloader use `auto_vacuum=INCREMENTAL`
+  and release freed pages in 16 MiB `incremental_vacuum` steps. Older bundles
+  keep the freed pages for later downloads to reuse (the run says how much);
+  `--compact` (`MAP_COMPACT=1`) rewrites such a bundle into a new
+  incremental-vacuum file and swaps it in. It checks free space for a copy of
+  the live data plus the reserve (and the RRLS 50 GB dataset cap), and
+  refuses, changing nothing, while anything else has the bundle open: stop the
+  station first. No full-database `VACUUM` is ever run in place.
+- **Stale tiles.** Each bundle records its tile source and each new tile its
+  fetch time. When the source differs from the downloader's, or with
+  `--refresh-older-than DAYS` (`MAP_REFRESH_OLDER_THAN_DAYS`), older tiles are
+  queued with the missing ones and replaced in place; the old image stays
+  served until its replacement commits. Tiles from older downloaders have no
+  fetch time and count as old for `--refresh-older-than` only.
+- **Buildings.** Each chunk records what it asked Overpass for (encoding and
+  clipped bounds). A chunk from an older fetch (older bundles, different
+  region clipping such as Midland's new launch box, or past
+  `--refresh-older-than`) is fetched again and replaces that chunk's tiles and
+  split records wholesale; nothing is appended beside the old data.
+- **Leftovers from older installs.** A via-tiles directory (`tiles/`,
+  `terrain/`) or half-built bundle (`*.sqlite.tmp`, `*.sqlite3.tmp`) beside a
+  bundle is reported. `--migrate-legacy` (or yes at `download_map.py`'s prompt
+  on a terminal) imports every valid tile the bundle lacks, reads each back and
+  compares it, and only then deletes the leftover; invalid files stay and are
+  counted. The result is one database per layer per region.
+
+Deletes, imports and vacuum steps are small transactions, each after the
+disk-reserve check (and, for RRLS, a WAL TRUNCATE checkpoint).
+
+## Running while the station is up
+
+The station opens the bundles read-only and SQLite WAL lets it read committed
+tiles while the downloader writes; it picks up new tiles as they commit and
+loses pruned ones once the prune commits. Every write transaction is short
+(at most 32 tiles or 2,000 deletions), so the station is never locked out for
+long. In the RRLS profile, a station read that is still open when the
+downloader needs a WAL TRUNCATE checkpoint stops the run with an error
+(committed data kept); run it again when the reads finish. `--compact` is the
+one step that needs the station stopped, and it refuses rather than swapping a
+file under an open reader.
 
 To send the downloader's traffic out one interface (for example a second
 Ethernet or Wi-Fi link while the station's VPN stays up for everything else):

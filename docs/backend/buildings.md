@@ -47,7 +47,14 @@ with a 1.5 s pause between requests and backoff (15 s doubling to 5 min, at
 most 8 attempts) on HTTP 429/502/503 and network errors. A chunk that Overpass
 cannot answer whole (HTTP 504, a "runtime error" remark, or a reply over
 96 MiB) splits into its four children, down to z14. Completed chunks are
-recorded, so a stopped run resumes; `--no-bundle-resume`, `--no-bundle` and
+recorded, so a stopped run resumes. A recorded chunk whose `query` differs
+from what the current regions would ask (older bundles, a region box that
+changed its clipping) or that is older than `--refresh-older-than DAYS` is
+fetched again, and its new data replaces the chunk's tiles and split records
+wholesale in one transaction. After a completed run, tiles and chunk records
+outside the kept regions are pruned (the default regions plus this run's;
+`--prune` keeps only this run's, `--keep-outside` keeps everything) and the
+space is given back (see `map_downloader/README.md`). `--no-bundle-resume`, `--no-bundle` and
 `--via-tiles` are refused for buildings. The User-Agent names the project
 only: `SEDS-GroundStation-map-downloader/0.1 (+https://github.com/University-at-Buffalo-SEDS/GroundStation26)`.
 
@@ -63,7 +70,8 @@ overrides):
 
 - `building_tiles(z, x, y, count, data)`: one row per non-empty z15 tile
   (about 0.9 km square at 42° N). `data` is zlib-compressed `gs26-bldg-v1`.
-- `building_chunks(z, x, y, buildings, fetched_at)`: completed fetch chunks.
+- `building_chunks(z, x, y, buildings, fetched_at, query)`: completed fetch
+  chunks; `query` records the encoding and the clipped bounds asked for.
 - `metadata(key, value)`: `format`, `version`, `encoding`, `tile_zoom`,
   `extent`, `source`, `attribution`, `license`.
 
