@@ -539,6 +539,7 @@ async fn contract_fixtures_match_the_backend() {
     drop(_mode);
     let _mode = thread_mode(Mode::Normal);
     operating_mode(&app, &mut out).await;
+    pushed_resources(&state, &mut out).await;
     board_recovery(&app, &mut out).await;
     flight_state(&app, &state, &mut out).await;
     action_policy(&app, &state, &mut out).await;
