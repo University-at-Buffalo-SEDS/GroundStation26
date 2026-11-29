@@ -57,6 +57,8 @@ Why it matters:
 
 ### `backend/src/state.rs`
 
+Layout: `state.rs` defines `AppState`; its methods are grouped by concern under `state/` (`boards.rs`, `launch_clock.rs`, `umbilical_and_flight.rs`, `notifications_and_policy.rs`, `recording_and_caches.rs`) and its tests under `state/tests/`.
+
 Role:
 
 - shared runtime state and cross-task coordination hub
@@ -79,6 +81,8 @@ Why it matters:
 
 ### `backend/src/telemetry_task.rs`
 
+Layout: `telemetry_task.rs` holds shared constants and helpers; the main loop is `telemetry_task/main_loop.rs`, packet handling `telemetry_task/packet.rs`, launch dispatch `telemetry_task/launch.rs`, network time `telemetry_task/network_time.rs`, database batches `telemetry_task/db_batch.rs`, and the radio worker threads `telemetry_task/radio_io/`.
+
 Role:
 
 - live telemetry ingest and state update engine
@@ -97,6 +101,8 @@ Why it matters:
 - this is the main bridge from device/network traffic into backend state and UI-visible outputs
 
 ### `backend/src/web.rs`
+
+Layout: `web.rs` builds the router; handlers live by area under `web/` (`auth_routes.rs`, `config_routes.rs`, `calibration_routes.rs`, `status_routes.rs`, `firmware_routes.rs`, `commands.rs`, `alerts.rs`, `tiles.rs`, `recent.rs`) and the WebSocket in `web/ws.rs`, `web/ws_session.rs` and `web/ws_control.rs`.
 
 Role:
 
