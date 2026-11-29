@@ -467,7 +467,7 @@ const LAUNCH: &[Spec] = &[
         modes: NOT_HITL,
         enforced_in: &[
             "backend/src/gse/operational_policy.rs:handle_operational_command",
-            "backend/src/actuator_plumbing/mod.rs:completion_timeout_ms",
+            "backend/src/actuator_plumbing/readiness.rs:completion_timeout_ms",
         ],
         config_keys: &["station.plumbing_completion_timeout_ms"],
     },
