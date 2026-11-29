@@ -1,99 +1,20 @@
 #!/usr/bin/env python3
+"""Thin launcher for the map downloader.
+
+Checks the options, turns them into the downloader's environment and replaces
+itself with one `map_downloader --session` process (built by cargo first).
+That process runs every phase (planning, imagery, terrain, buildings) and, on
+a terminal, draws one full-screen UI for the whole run: the region picker,
+progress, the event log, failure prompts and the settings screen. Off a
+terminal (CI, logs, pipes, --non-interactive) it prints plain lines and
+--on-failure decides what happens to tiles or chunks that use up their retries.
+"""
 import argparse
-import json
 import os
-import subprocess
 import sys
-import time
 from pathlib import Path
 
 CARGO = ["cargo", "run", "--release", "-p", "map_downloader"]
-PLAN_MARKER = "MAP_PLAN_JSON "
-# Includes building map_downloader on a fresh checkout.
-PLAN_TIMEOUT_S = 600
-
-
-def run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
-    """Runs one downloader. Ctrl-C reaches the downloader too (same terminal
-    process group); it stops admitting tiles, commits what is in flight and
-    exits, so this waits for it instead of killing it mid-batch."""
-    print(f"Running: {' '.join(cmd)} (cwd={cwd})")
-    process = subprocess.Popen(cmd, cwd=cwd, env=env)
-    while True:
-        try:
-            code = process.wait()
-            break
-        except KeyboardInterrupt:
-            print("\nWaiting for the downloader to commit and stop (Ctrl-C again inside it quits at once)...",
-                  file=sys.stderr)
-    if code != 0:
-        raise subprocess.CalledProcessError(code, cmd)
-
-
-def phase_name(binary_args: list[str]) -> str:
-    if "--terrain" in binary_args:
-        return "terrain"
-    if "--buildings" in binary_args:
-        return "buildings"
-    return "imagery"
-
-
-def fetch_plan(repo_root: Path, env: dict[str, str]) -> dict | None:
-    """Every phase's planned and pending units from `map_downloader --plan`
-    (no network, no writes); None if it cannot be read."""
-    print("Scanning existing map data for the overall progress (map_downloader --plan) ...", flush=True)
-    try:
-        # Progress lines go to stderr (the terminal); only the result line is read.
-        result = subprocess.run(CARGO + ["--", "--plan"], cwd=repo_root, env=env, check=True,
-                                stdout=subprocess.PIPE, text=True, timeout=PLAN_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        print(f"Planning took over {PLAN_TIMEOUT_S} s; downloading without the combined overall view "
-              "(each phase still shows its own totals).", flush=True)
-        return None
-    except (OSError, subprocess.CalledProcessError):
-        print("Planning failed; downloading without the combined overall view.", flush=True)
-        return None
-    return parse_plan(result.stdout)
-
-
-def parse_plan(stdout: str) -> dict | None:
-    for line in stdout.splitlines():
-        if line.startswith(PLAN_MARKER):
-            try:
-                plan = json.loads(line[len(PLAN_MARKER):])
-            except json.JSONDecodeError:
-                return None
-            return plan if isinstance(plan, dict) else None
-    return None
-
-
-def progress_plan(plan: dict, names: list[str], index: int, measured: dict[str, float]) -> str:
-    """MAP_PROGRESS_PLAN for run `index`: every phase of this run with its
-    planned/pending units, plus the seconds per unit measured for phases that
-    already finished, so one overall bar and ETA covers the whole run."""
-    phases = []
-    for name in names:
-        entry = plan.get(name, {})
-        phases.append({
-            "name": name,
-            "unit": entry.get("unit", "tiles"),
-            "planned": int(entry.get("planned", 0)),
-            "pending": int(entry.get("pending", 0)),
-            "seconds_per_unit": measured.get(name),
-        })
-    return json.dumps({"index": index, "phases": phases}, separators=(",", ":"))
-
-
-def describe_plan(plan: dict, names: list[str]) -> str:
-    parts = []
-    for name in names:
-        entry = plan.get(name, {})
-        planned, pending = int(entry.get("planned", 0)), int(entry.get("pending", 0))
-        parts.append(f"{name} {planned:,} {entry.get('unit', 'tiles')} ({planned - pending:,} already saved)")
-    total = sum(int(plan.get(n, {}).get("planned", 0)) for n in names)
-    done = sum(int(plan.get(n, {}).get("planned", 0)) - int(plan.get(n, {}).get("pending", 0)) for n in names)
-    return f"Overall plan: {'; '.join(parts)}; {done:,}/{total:,} done"
-
 
 # High-detail regions the downloader can add (map_downloader/src/profile.rs
 # SELECTABLE_REGIONS). Rough storage for zoom 9-17 satellite JPEG tiles at
@@ -103,6 +24,7 @@ REGIONS = [
     ("ub", "UB campus (Buffalo, NY)", 7_246, (180, 280)),
     ("midland", "Midland, TX (city, airport, launch site)", 12_807, (320, 510)),
 ]
+FAILURE_POLICIES = ("quit", "skip", "retry")
 
 
 def parse_regions(value: str) -> list[str]:
@@ -126,112 +48,54 @@ def describe(names: list[str]) -> str:
     return f"~{low}-{high} MB"
 
 
-def pick_regions_tui() -> list[str]:
-    """Checkbox picker: arrows/j/k move, space toggles, a toggles all, enter confirms."""
-    import curses
-
-    def run_picker(screen) -> list[str]:
-        curses.curs_set(0)
-        chosen = [False] * len(REGIONS)
-        at = 0
-        message = ""
-        while True:
-            screen.erase()
-            screen.addstr(0, 0, "High-detail map regions (zoom 9-17). Select one or more:")
-            for index, (name, label, tiles, (low, high)) in enumerate(REGIONS):
-                mark = "[x]" if chosen[index] else "[ ]"
-                line = f" {mark} {label:<34} {tiles:>6} tiles  ~{low}-{high} MB"
-                screen.addstr(2 + index, 0, line, curses.A_REVERSE if index == at else curses.A_NORMAL)
-            selected = [REGIONS[i][0] for i, on in enumerate(chosen) if on]
-            total = describe(selected) if selected else "nothing selected"
-            screen.addstr(3 + len(REGIONS), 0, f"Total: {total}")
-            screen.addstr(5 + len(REGIONS), 0, "space: toggle  a: all  enter: download  q: cancel")
-            if message:
-                screen.addstr(7 + len(REGIONS), 0, message)
-            key = screen.getch()
-            if key in (curses.KEY_UP, ord("k")):
-                at = (at - 1) % len(REGIONS)
-            elif key in (curses.KEY_DOWN, ord("j")):
-                at = (at + 1) % len(REGIONS)
-            elif key == ord(" "):
-                chosen[at] = not chosen[at]
-            elif key == ord("a"):
-                chosen = [not all(chosen)] * len(REGIONS)
-            elif key in (curses.KEY_ENTER, 10, 13):
-                if selected:
-                    return selected
-                message = "Select at least one region (space)."
-            elif key in (ord("q"), 27):
-                raise KeyboardInterrupt
-
-    return curses.wrapper(run_picker)
+def interactive(args: argparse.Namespace) -> bool:
+    """The downloader draws its terminal UI (and the region picker) only here."""
+    return (sys.stdin.isatty() and sys.stdout.isatty() and not args.non_interactive
+            and not args.test and not args.repair_tile and not os.environ.get("CI"))
 
 
-def pick_regions_text() -> list[str]:
-    print("High-detail map regions (zoom 9-17):")
-    for name, label, tiles, (low, high) in REGIONS:
-        print(f"  {name:<8} {label:<34} {tiles:>6} tiles  ~{low}-{high} MB")
-    while True:
-        try:
-            return parse_regions(input("Regions to download (comma separated, e.g. urrg,ub): "))
-        except ValueError as error:
-            print(f"  {error}")
-
-
-def choose_regions(args: argparse.Namespace) -> list[str] | None:
-    """--regions wins; otherwise ask on a terminal. None keeps the defaults."""
-    if args.regions is not None:
-        return parse_regions(args.regions)
-    if args.test or args.repair_tile or not sys.stdin.isatty():
-        return None
-    try:
-        return pick_regions_tui()
-    except Exception:
-        # No curses (or a terminal too small to draw): ask in plain text.
-        return pick_regions_text()
-
-
-def legacy_leftovers(repo_root: Path, env: dict[str, str]) -> list[Path]:
-    """Tile directories and half-built bundles older installs left beside the
-    bundles of the region this run writes."""
-    region = env.get("MAP_REGION") or ("rrls" if env.get("MAP_PROFILE") == "rrls" else "north_america")
-    base = repo_root / "backend" / "data" / "maps" / region
-    found = [base / name for name in ("tiles", "terrain") if (base / name).is_dir()]
-    found += [base / name for name in ("tiles.sqlite.tmp", "tiles.sqlite3.tmp", "terrain.sqlite.tmp", "terrain.sqlite3.tmp")
-              if (base / name).is_file()]
-    return found
-
-
-def confirm_migration(found: list[Path]) -> bool:
-    print("Older map data found beside the bundles:")
-    for path in found:
-        print(f"  {path}")
-    try:
-        answer = input("Import it into the bundles and remove the leftovers after verification? [y/N] ")
-    except EOFError:
-        return False
-    return answer.strip().lower() in ("y", "yes")
-
-
-def downloader_runs(args: argparse.Namespace) -> list[list[str]]:
-    """The map_downloader invocations: imagery, then the terrain (DEM), then the
+def phases(args: argparse.Namespace) -> list[str]:
+    """The phases of the run: imagery, then the terrain (DEM), then the
     OpenStreetMap buildings for the same high-detail regions. Repairs touch the
     imagery only."""
     if args.repair_tile:
-        return [[arg for tile in args.repair_tile for arg in ("--repair-tile", tile)]]
-    base = ["--test"] if args.test else []
+        return ["imagery"]
     bundle_possible = (not args.no_bundle and not args.via_tiles) or args.test
     only = args.terrain_only or args.buildings_only
     if only and not bundle_possible:
         raise SystemExit("Error: terrain and buildings download only into their bundles; remove --no-bundle/--via-tiles.")
-    runs = []
+    out = []
     if not only:
-        runs.append(base)
+        out.append("imagery")
     if (args.terrain_only or (not only and not args.no_terrain)) and bundle_possible:
-        runs.append(base + ["--terrain"])
+        out.append("terrain")
     if (args.buildings_only or (not only and not args.no_buildings)) and bundle_possible:
-        runs.append(base + ["--buildings"])
-    return runs
+        out.append("buildings")
+    return out
+
+
+def session_args(args: argparse.Namespace, regions_chosen: bool) -> list[str]:
+    """Arguments of `map_downloader --session`."""
+    out = ["--session", "--phases", ",".join(phases(args))]
+    if args.test:
+        out.append("--test")
+    for tile in args.repair_tile:
+        out += ["--repair-tile", tile]
+    if args.non_interactive:
+        out.append("--non-interactive")
+    if args.on_failure is not None:
+        out += ["--on-failure", args.on_failure]
+    if not regions_chosen and interactive(args):
+        out.append("--pick-regions")
+    return out
+
+
+def launch(cmd: list[str], cwd: Path, env: dict[str, str]) -> None:
+    """Replaces this process with the downloader, so it owns the terminal
+    (keys, Ctrl-C, the full-screen UI) and its exit status is the run's."""
+    print(f"Running: {' '.join(cmd)} (cwd={cwd})", flush=True)
+    os.chdir(cwd)
+    os.execvpe(cmd[0], cmd, env)
 
 
 def parse_args() -> argparse.Namespace:
@@ -240,7 +104,7 @@ def parse_args() -> argparse.Namespace:
                         help="Coverage preset: rrls downloads only UB, URRG and Midland into its own bounded dataset; default keeps normal GroundStation coverage.")
     parser.add_argument("--regions", default=None, metavar="urrg,ub,midland",
                         help="High-detail regions to download, one or more of urrg, ub, midland. "
-                             "Without it an interactive picker asks (on a terminal).")
+                             "Without it the terminal UI asks first (on a terminal).")
     parser.add_argument("--repair-tile", action="append", default=[], metavar="Z/X/Y",
                         help="Refetch only selected cached coordinates (repeat up to32); preserves each old tile until a valid replacement commits. Cannot combine with --test.")
     parser.add_argument("--test",action="store_true",help="Test a few configured map tiles without creating or writing map data; reports direct and fallback routing.")
@@ -342,11 +206,23 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--migrate-legacy", action="store_true",
         help="Import leftover tile directories (via-tiles) and half-built bundles into the bundles, removing each "
-             "leftover once its tiles are verified in the bundle. Asked interactively when found on a terminal.",
+             "leftover once its tiles are verified in the bundle. The terminal UI asks when it finds any.",
     )
     parser.add_argument(
         "--min-free-mib", type=int, default=None,
         help="Keep at least this much disk space free during bundle download (default: 2048 MiB).",
+    )
+    parser.add_argument(
+        "--non-interactive", action="store_true",
+        help="Plain output instead of the full-screen terminal UI, even on a terminal (automatic off a terminal "
+             "and when CI is set). Failures follow --on-failure.",
+    )
+    parser.add_argument(
+        "--on-failure", choices=FAILURE_POLICIES, default=None,
+        help="Without the terminal UI: what happens to a tile or buildings chunk that used up its retries. "
+             "quit (default): requeue it once at the end of its level, then stop the run; skip: requeue once, then "
+             "skip it (the run finishes without it, skips pruning and exits 3); retry: requeue it up to 5 times, "
+             "then stop. In the terminal UI you are asked instead.",
     )
     return parser.parse_args()
 
@@ -361,7 +237,7 @@ def main() -> None:
     if args.profile is not None:
         env["MAP_PROFILE"] = args.profile
     try:
-        regions = choose_regions(args)
+        regions = parse_regions(args.regions) if args.regions is not None else None
     except ValueError as error:
         print(f"Error: --regions: {error}", file=sys.stderr)
         sys.exit(2)
@@ -453,45 +329,8 @@ def main() -> None:
                   file=sys.stderr)
             sys.exit(2)
         env["MAP_MIGRATE_LEGACY"] = "1"
-    elif (sys.stdin.isatty() and not args.test and not args.repair_tile and not args.via_tiles
-          and not args.no_bundle):
-        found = legacy_leftovers(repo_root, env)
-        if found and confirm_migration(found):
-            env["MAP_MIGRATE_LEGACY"] = "1"
 
-    runs = downloader_runs(args)
-    names = [phase_name(binary_args) for binary_args in runs]
-    plan = None
-    if len(runs) > 1 and not args.test and not args.repair_tile:
-        plan = fetch_plan(repo_root, env)
-        if plan is not None:
-            print(describe_plan(plan, names))
-    measured: dict[str, float] = {}
-    try:
-        for index, binary_args in enumerate(runs):
-            run_env = env
-            if plan is not None:
-                run_env = dict(env)
-                run_env["MAP_PROGRESS_PLAN"] = progress_plan(plan, names, index, measured)
-            started = time.monotonic()
-            run(
-                CARGO + (["--"] + binary_args if binary_args else []),
-                cwd=repo_root,
-                env=run_env,
-            )
-            pending = int((plan or {}).get(names[index], {}).get("pending", 0))
-            if pending > 0:
-                measured[names[index]] = (time.monotonic() - started) / pending
-    except subprocess.CalledProcessError as e:
-        if e.returncode == 130:
-            print("Map download stopped; committed data is kept. Run again to resume.", file=sys.stderr)
-        else:
-            print("Map downloader exited with error.", file=sys.stderr)
-        sys.exit(e.returncode)
-
-    except KeyboardInterrupt:
-        print("\n\nexiting...")
-        exit(0)
+    launch(CARGO + ["--"] + session_args(args, regions is not None), cwd=repo_root, env=env)
 
 
 if __name__ == "__main__":
@@ -503,12 +342,6 @@ if __name__ == "__main__":
         print(f"  Missing: {missing}", file=sys.stderr)
         print("Hint: ensure `cargo` is installed and the `map_downloader` crate exists.", file=sys.stderr)
         sys.exit(127)
-    except subprocess.CalledProcessError as e:
-        print("\nError: map download command failed.", file=sys.stderr)
-        print(f"  Command : {' '.join(str(x) for x in e.cmd)}", file=sys.stderr)
-        print(f"  Exit    : {e.returncode}", file=sys.stderr)
-        print("Hint: rerun the command directly to inspect detailed error output.", file=sys.stderr)
-        sys.exit(e.returncode)
     except Exception as e:
         print(f"\nError: download_map failed unexpectedly: {e}", file=sys.stderr)
         sys.exit(1)
