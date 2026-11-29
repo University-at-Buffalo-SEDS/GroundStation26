@@ -7,6 +7,9 @@ pub mod qd_wait;
 pub mod qualification;
 pub mod turbocharge;
 
+mod engine_failures;
+mod engine_requests;
+
 /// Order is pilot, vent, dump, nitrogen, nitrous. Ignition/retraction are never tested.
 pub const RELIEVED: [bool; 5] = [false, true, true, false, false];
 pub const VALVE_ACK_TIMEOUT_MS: u64 = 5000;
@@ -558,292 +561,6 @@ impl Default for Engine {
     }
 }
 impl Engine {
-    /// Establish startup outputs only after the caller verifies live routes,
-    /// fresh pressure and the operating interlock. A qualified filled tank is
-    /// held closed; an empty checkout opens dump and vent.
-    pub fn prepare_startup(&mut self, now_ms: u64, hold_filled: bool) -> Effects {
-        self.resume_existing_inventory = false;
-        self.paused_from = None;
-        self.failure = None;
-        self.test_hold = None;
-        self.dump_to_zero = false;
-        self.claimed = true;
-        self.testing_valves = false;
-        self.nitrous_session = hold_filled;
-        self.configure(
-            if hold_filled {
-                Phase::PauseSetup
-            } else {
-                Phase::CancelSetup
-            },
-            if hold_filled { CLOSED } else { RELIEVED },
-            now_ms,
-            "Confirming startup valve configuration",
-        )
-    }
-    pub fn active(&self) -> bool {
-        !matches!(
-            self.status.phase,
-            Phase::Idle | Phase::Passed | Phase::Cancelled | Phase::Fault
-        )
-    }
-    fn fresh_pressure(input: Inputs) -> Option<f32> {
-        input
-            .pressure
-            .filter(|p| {
-                p.value.is_finite() && p.at_ms <= input.now_ms && input.now_ms - p.at_ms <= 2000
-            })
-            .map(|p| p.value)
-    }
-    fn fill_entry_pressure_ready(&self, pressure: f32, continuing_inventory: bool) -> bool {
-        self.status.baseline.as_ref().is_some_and(|baseline| {
-            if continuing_inventory {
-                pressure.is_finite()
-                    && pressure >= 0.0
-                    && self
-                        .config
-                        .pressure_limit(self.nitrous_target_psi, 50.0)
-                        .is_ok_and(|limit| limit > self.nitrous_target_psi && pressure < limit)
-            } else {
-                baseline.is_zero(pressure)
-            }
-        })
-    }
-    pub fn allows(&self, action: Action, input: Inputs) -> bool {
-        if action == Action::CancelFill {
-            return input.prelaunch;
-        }
-        if !input.prelaunch || !input.interlock {
-            return false;
-        }
-        if action == Action::PauseFill {
-            return matches!(
-                self.status.phase,
-                Phase::FillSetup | Phase::Filling | Phase::Paused
-            ) || test_phase(self.status.phase);
-        }
-        if self.config.validate().is_err() || Self::fresh_pressure(input).is_none() {
-            return false;
-        }
-        match action {
-            Action::SelfTest => {
-                !self.active()
-                    && !self.status.self_test_locked
-                    && self.config.dry_self_test_confirmed
-            }
-            Action::NitrogenTest => !self.active(),
-            Action::StartFill => {
-                self.config
-                    .pressure_limit(self.nitrous_target_psi, 50.0)
-                    .is_ok_and(|limit| limit > self.nitrous_target_psi)
-                    && (self.status.nitrogen_passed || self.status.nitrogen_overridden)
-                    && self.paused_from.is_none()
-                    && matches!(self.status.phase, Phase::Passed | Phase::Paused)
-                    && self.fill_entry_pressure_ready(
-                        Self::fresh_pressure(input).unwrap(),
-                        self.nitrous_session && self.status.phase == Phase::Paused,
-                    )
-            }
-            _ => false,
-        }
-    }
-    fn transition(&mut self, phase: Phase, now: u64, message: &str) {
-        if phase != Phase::FillSetup {
-            self.resume_existing_inventory = false;
-        }
-        self.status.phase = phase;
-        self.phase_since = now;
-        self.status.message = message.into();
-    }
-    fn configure(&mut self, phase: Phase, desired: [bool; 5], now: u64, message: &str) -> Effects {
-        if phase == Phase::PauseSetup && self.status.phase != Phase::PauseSetup {
-            self.pause_reference_psi = self.status.pressure_psi;
-        }
-        self.self_waiting = None;
-        self.command_since = now;
-        self.target = desired;
-        self.transition(phase, now, message);
-        if phase == Phase::Fault {
-            self.self_pending = 0;
-            return Effects {
-                valves: [3, 4, 0, 1, 2]
-                    .into_iter()
-                    .map(|i| (i, desired[i]))
-                    .collect(),
-                notification: None,
-            };
-        }
-        // Each new target gets fresh board valve confirmation, independent of the
-        // cached command. Only one operation is outstanding at a time.
-        self.self_pending = 0b11111;
-        self.self_ack_since = [now; 5];
-        self.next_self_command(now)
-    }
-    fn self_confirmation_phase(&self) -> bool {
-        self.status.phase != Phase::Fault
-    }
-    fn configure_self(
-        &mut self,
-        phase: Phase,
-        desired: [bool; 5],
-        input: Inputs,
-        message: &str,
-    ) -> Effects {
-        self.self_pending = 0;
-        self.self_waiting = None;
-        for (i, &target) in desired.iter().enumerate() {
-            let already_confirmed = input.valves[i].is_some_and(|v| {
-                v.open == target
-                    && v.at_ms <= input.now_ms
-                    && if phase == Phase::BaselineSetup {
-                        input.now_ms - v.at_ms <= VALVE_REPORT_FRESH_MS
-                    } else {
-                        self.target[i] == target && v.at_ms >= self.self_ack_since[i]
-                    }
-            });
-            if already_confirmed {
-                self.self_ack_since[i] = input.valves[i].unwrap().at_ms;
-            } else {
-                self.self_pending |= 1 << i;
-                self.self_ack_since[i] = input.now_ms;
-            }
-        }
-        self.target = desired;
-        self.transition(phase, input.now_ms, message);
-        self.next_self_command(input.now_ms)
-    }
-    fn next_self_command(&mut self, now: u64) -> Effects {
-        // Establish safe supply states first; never burst both vent/dump moves.
-        let order = [3, 4, 0, 1, 2];
-        let next = order
-            .into_iter()
-            .find(|i| self.self_pending & (1 << i) != 0 && !self.target[*i])
-            .or_else(|| {
-                order
-                    .into_iter()
-                    .find(|i| self.self_pending & (1 << i) != 0)
-            });
-        self.self_waiting = next;
-        if let Some(i) = next {
-            self.self_pending &= !(1 << i);
-            self.self_ack_since[i] = now;
-            Effects {
-                valves: vec![(i, self.target[i])],
-                notification: None,
-            }
-        } else {
-            Effects::default()
-        }
-    }
-    /// Why `action` would be refused now, in operator words; None if allowed.
-    pub fn refusal_reason(&self, action: Action, input: Inputs) -> Option<String> {
-        self.validate_request(action, input).err()
-    }
-    fn validate_request(&self, action: Action, input: Inputs) -> Result<(), String> {
-        if !self.allows(action, input) {
-            if !input.prelaunch {
-                return Err("GSE action blocked: vehicle is not in a prelaunch state".into());
-            }
-            if !input.interlock {
-                return Err("GSE action blocked: enable the key/software interlock".into());
-            }
-            if !matches!(action, Action::PauseFill | Action::CancelFill) {
-                self.config.validate()?;
-                if action == Action::StartFill {
-                    let limit = self.config.pressure_limit(self.nitrous_target_psi, 50.0)?;
-                    if limit <= self.nitrous_target_psi {
-                        return Err(
-                            "Nitrous target must be below the hardware pressure ceiling".into()
-                        );
-                    }
-                }
-                if Self::fresh_pressure(input).is_none() {
-                    return Err("GSE action blocked: a fresh tank PT sample is required".into());
-                }
-            }
-            // Name the step that is actually missing, in the order the operator
-            // works through them, instead of a list of everything that might be.
-            match action {
-                Action::SelfTest if self.active() => {
-                    return Err("Self-test blocked: another GSE sequence is running".into())
-                }
-                Action::SelfTest if self.status.self_test_locked => {
-                    return Err("Self-test blocked: self-test is locked after the fill began".into())
-                }
-                Action::SelfTest if !self.config.dry_self_test_confirmed => {
-                    return Err("Self-test blocked: tick \"Unlock dry valve self-test\" to confirm the gas supplies are isolated".into())
-                }
-                Action::NitrogenTest if self.active() => {
-                    return Err("Nitrogen test blocked: another GSE sequence is running".into())
-                }
-                Action::StartFill if !(self.status.nitrogen_passed || self.status.nitrogen_overridden) => {
-                    return Err("Fill blocked: pass the nitrogen test (or override it) before filling".into())
-                }
-                Action::StartFill if self.paused_from.is_some() => {
-                    return Err("Fill blocked: resume or cancel the paused sequence first".into())
-                }
-                Action::StartFill if !matches!(self.status.phase, Phase::Passed | Phase::Paused) => {
-                    return Err(format!(
-                        "Fill blocked: the sequence is {:?}; fill starts after the nitrogen test passes",
-                        self.status.phase
-                    ))
-                }
-                Action::StartFill if self.status.baseline.is_none() => {
-                    return Err("Fill blocked: no zero baseline; capture the tank baseline first".into())
-                }
-                Action::StartFill => {
-                    return Err(
-                        "Fill blocked: tank pressure is not at its zero baseline (vent the tank before a new fill)".into(),
-                    )
-                }
-                _ => {}
-            }
-            return Err(
-                "GSE action blocked: check limits, fresh PT, sequence state and interlocks".into(),
-            );
-        }
-        Ok(())
-    }
-
-    /// Side-effect-free admission preview, including all existing engine safety gates.
-    pub fn fill_resume_required(
-        &self,
-        input: Inputs,
-        mass: Option<Sample>,
-        target_mass_kg: f32,
-    ) -> Result<bool, String> {
-        self.validate_request(Action::StartFill, input)?;
-        // A trim pause below target is resumable once the settled mass is
-        // short by more than the fill tolerance. The 0.2 kg deadband exists so
-        // a completed fill is not topped up for small losses; applied here it
-        // left masses between target - 0.2 kg and target - tolerance paused
-        // with no way to resume ("Review and Resume" was a no-op).
-        if !self.legacy_resume_deadband && self.failure() == Some(fill_trim::SETTLED_BELOW_TARGET) {
-            let required = fill_resume::resume_required(input.now_ms, mass, target_mass_kg)?;
-            let short = mass.is_some_and(|m| {
-                m.value * target_mass_kg.signum()
-                    < target_mass_kg.abs() - self.config.fill_tolerance_kg
-            });
-            return Ok(required || short);
-        }
-        fill_resume::resume_required(input.now_ms, mass, target_mass_kg)
-    }
-
-    /// Explicit fill admission with the selected calibrated kg sample and configured target.
-    /// A no-op never claims the engine, changes phase, or produces valve effects.
-    pub fn request_fill(
-        &mut self,
-        input: Inputs,
-        mass: Option<Sample>,
-        target_mass_kg: f32,
-    ) -> Result<fill_resume::FillStart, String> {
-        if !self.fill_resume_required(input, mass, target_mass_kg)? {
-            return Ok(fill_resume::FillStart::Noop);
-        }
-        self.request(Action::StartFill, input)
-            .map(fill_resume::FillStart::Started)
-    }
-
     pub fn request(&mut self, action: Action, input: Inputs) -> Result<Effects, String> {
         self.validate_request(action, input)?;
         // An explicit operator request acknowledges an earlier failure pause.
@@ -926,50 +643,6 @@ impl Engine {
             }
         })
     }
-    /// A failed qualification is recoverable: stop filling, verify the relief
-    /// configuration, and require a new test without globally aborting the vehicle.
-    pub fn cancel_failed_test(&mut self, now: u64, message: &str) -> Effects {
-        self.paused_from = None;
-        self.status.nitrogen_passed = false;
-        self.status.nitrogen_overridden = false;
-        let mut effects = self.configure(Phase::CancelSetup, RELIEVED, now, message);
-        effects.notification = Some(format!(
-            "GSE test cancelled: {message}. Verify pressure and correct the cause before repeating the test."
-        ));
-        effects
-    }
-    /// The nitrogen test result held at pressure, if any.
-    pub fn test_hold(&self) -> Option<&TestHold> {
-        self.test_hold.as_ref()
-    }
-    /// Side-effect-free check of the Dump choice at a nitrogen-test hold.
-    pub fn dump_test_hold_check(&self, input: Inputs) -> Result<(), String> {
-        if !input.prelaunch {
-            return Err("GSE action blocked: vehicle is not in a prelaunch state".into());
-        }
-        if self.test_hold.is_none() || self.status.phase != Phase::Paused {
-            return Err("Dump is offered once the nitrogen test holds pressure".into());
-        }
-        Ok(())
-    }
-    /// The operator's Dump choice: open dump and vent (never the main valve)
-    /// and keep the same test run until the tank reaches its zero band.
-    pub fn dump_test_hold(&mut self, input: Inputs) -> Result<Effects, String> {
-        self.dump_test_hold_check(input)?;
-        self.failure = None;
-        self.dump_to_zero = true;
-        self.claimed = true;
-        Ok(self.configure(
-            Phase::Dumping,
-            RELIEVED,
-            input.now_ms,
-            "Dumping: dump and vent open; ends when the tank reaches its zero-pressure band",
-        ))
-    }
-    /// The operator's Dump choice is venting the held test pressure.
-    pub fn dumping_to_zero(&self) -> bool {
-        self.dump_to_zero && self.status.phase == Phase::Dumping
-    }
     /// End the nitrogen test at pressure: close every valve and hold. A leak
     /// verdict holds for a leak search; a pass offers Cold flow or Dump.
     /// Public for station fixtures; the engine calls it from its own verdicts.
@@ -989,19 +662,6 @@ impl Engine {
         let mut effects = self.configure(Phase::PauseSetup, CLOSED, now, &message);
         effects.notification = Some(message);
         effects
-    }
-    /// Reason the sequence is held in a failure pause, if any.
-    pub fn failure(&self) -> Option<&str> {
-        self.failure.as_deref()
-    }
-    /// The supply/pressure ceiling for the current session.
-    pub fn session_pressure_limit(&self) -> Result<f32, String> {
-        if self.nitrous_session {
-            self.config.pressure_limit(self.nitrous_target_psi, 50.0)
-        } else {
-            self.config
-                .pressure_limit(self.config.nitrogen_target_psi(), 100.0)
-        }
     }
     /// A non-safety failure never opens vent or dump. Close both supplies
     /// first, then every valve, and hold Paused (fresh board confirmation is
@@ -1043,29 +703,6 @@ impl Engine {
         }
         effects
     }
-    /// Already-closed pause: record the reason once and command nothing.
-    fn hold_paused_for_failure(&mut self, message: &str) -> Effects {
-        if self.failure.as_deref() == Some(message) {
-            return Effects::default();
-        }
-        self.failure = Some(message.into());
-        self.status.message =
-            format!("{FAILURE_PAUSE_PREFIX} {message}; holding all valves closed");
-        Effects {
-            valves: Vec::new(),
-            notification: Some(failure_pause_notice(message)),
-        }
-    }
-    fn pause_or_hold_for_failure(&mut self, input: Inputs, message: &str) -> Effects {
-        if self.status.phase != Phase::Paused {
-            return self.pause_for_failure(input.now_ms, message);
-        }
-        // Valve supervision continues while the pause holds.
-        if self.valve_ack_expired(input) {
-            return self.valve_ack_timeout(input);
-        }
-        self.hold_paused_for_failure(message)
-    }
     /// Session ceiling: an automatic sequence relieves; a nitrous overfill
     /// under manual fill control only warns (once per excursion).
     // Safety catalog (About safety): nitrous-overfill, failure-dump. Keep backend/src/safety_catalog_rules.rs in step.
@@ -1098,86 +735,6 @@ impl Engine {
             "GSE sequence failed: {message}. Supply close and dump/vent open requested; verify tank pressure."
         ));
         effects
-    }
-    pub fn manual_override(&mut self) {
-        self.resume_existing_inventory = false;
-        self.paused_from = None;
-        self.failure = None;
-        self.test_hold = None;
-        self.dump_to_zero = false;
-        self.claimed = false;
-        self.testing_valves = false;
-        self.self_pending = 0;
-        self.self_waiting = None;
-        self.hold_reference = None;
-        self.hold_samples = 0;
-        self.samples.clear();
-        if self.status.phase != Phase::Fault {
-            self.status.phase = Phase::Idle;
-            self.status.message = "Automation cancelled; manual valve control".into();
-        }
-    }
-    pub fn nitrous_session(&self) -> bool {
-        self.nitrous_session
-    }
-    /// The fill trim closed every valve and verified the settled mass. Hold
-    /// Paused with the closed configuration as the engine's own command, so a
-    /// paused tick checks the valves against what is actually commanded
-    /// instead of the fill's earlier vent/nitrous opening. Each valve's
-    /// confirming closed report counts as its acknowledgement.
-    pub fn hold_settled_fill(&mut self, input: Inputs, message: &str) {
-        self.paused_from = None;
-        self.failure = None;
-        self.test_hold = None;
-        self.dump_to_zero = false;
-        self.testing_valves = false;
-        self.self_pending = 0;
-        self.self_waiting = None;
-        self.target = CLOSED;
-        self.command_since = input.now_ms;
-        for (i, valve) in input.valves.iter().enumerate() {
-            self.self_ack_since[i] = valve
-                .filter(|v| !v.open && v.at_ms <= input.now_ms)
-                .map_or(input.now_ms, |v| v.at_ms);
-        }
-        self.transition(Phase::Paused, input.now_ms, message);
-    }
-    /// The test an operator pause is closing or holding, if any.
-    pub fn paused_test(&self) -> Option<PausedTest> {
-        (self.paused_from.is_some()
-            && matches!(self.status.phase, Phase::PauseSetup | Phase::Paused))
-        .then_some(if self.testing_valves {
-            PausedTest::ValveSelfTest
-        } else {
-            PausedTest::NitrogenTest
-        })
-    }
-    /// Side-effect-free preview of every gate `resume_test` applies.
-    pub fn resume_test_check(&self, input: Inputs) -> Result<(), String> {
-        if !input.prelaunch {
-            return Err("GSE action blocked: vehicle is not in a prelaunch state".into());
-        }
-        if !input.interlock {
-            return Err("GSE action blocked: enable the key/software interlock".into());
-        }
-        if self.status.phase != Phase::Paused || self.paused_from.is_none() {
-            return Err("Only a paused valve self-test or nitrogen test can resume".into());
-        }
-        self.config.validate()?;
-        let pressure = Self::fresh_pressure(input)
-            .ok_or("GSE action blocked: a fresh tank PT sample is required")?;
-        let limit = self
-            .config
-            .pressure_limit(self.config.nitrogen_target_psi(), 100.0)?;
-        if pressure >= limit {
-            return Err("Tank pressure is at the test pressure ceiling".into());
-        }
-        if !self.confirmed(input) {
-            return Err(
-                "All five valves must freshly report closed after the pause before resuming".into(),
-            );
-        }
-        Ok(())
     }
     /// Resume a paused test from a safe re-entry point:
     /// - pause during the empty-tank baseline repeats the baseline;
@@ -1253,82 +810,6 @@ impl Engine {
             )
         })
     }
-    fn nitrogen_step(&self) -> NitrogenStep {
-        self.nitrogen_plan
-            .get(self.nitrogen_step_index)
-            .cloned()
-            .unwrap_or(NitrogenStep {
-                target_psi: self.status.current_step_psi,
-                settle_ms: 2000,
-                hold_ms: 5000,
-            })
-    }
-    /// Reads existing engine evidence without advancing its clocks, predicates or outputs.
-    pub fn progress_observation(&self, input: Inputs) -> ProgressObservation {
-        let self_confirmation = self.self_confirmation_phase();
-        ProgressObservation {
-            phase: self.status.phase,
-            phase_since_ms: self.phase_since,
-            phase_elapsed_ms: input.now_ms.checked_sub(self.phase_since),
-            command_since_ms: self.command_since,
-            self_index: self.self_index,
-            self_pending_mask: self.self_pending,
-            self_waiting: self.self_waiting,
-            nitrogen_step_index: self.nitrogen_step_index,
-            nitrogen_step_count: self.nitrogen_plan.len(),
-            nitrogen_step: self
-                .nitrogen_plan
-                .get(self.nitrogen_step_index)
-                .map(|step| PressureStepProgressObservation {
-                    target_psi: step.target_psi,
-                    settle_ms: step.settle_ms,
-                    hold_ms: step.hold_ms,
-                }),
-            valves: std::array::from_fn(|i| {
-                let readback = input.valves[i];
-                let age = readback.and_then(|v| input.now_ms.checked_sub(v.at_ms));
-                ValveProgressObservation {
-                    target_open: self.target[i],
-                    raw_readback_open: readback.map(|v| v.open),
-                    fresh_readback_open: readback
-                        .filter(|_| age.is_some_and(|age| age <= 2000))
-                        .map(|v| v.open),
-                    readback_age_ms: age,
-                    causal_since_ms: if self_confirmation {
-                        self.self_ack_since[i]
-                    } else {
-                        self.command_since
-                    },
-                    awaiting_dispatch: self_confirmation && self.self_pending & (1 << i) != 0,
-                    awaiting_self_readback: self_confirmation && self.self_waiting == Some(i),
-                }
-            }),
-            fresh_pressure_psi: Self::fresh_pressure(input),
-            nitrogen_absolute_target_psi: if matches!(
-                self.status.phase,
-                Phase::Raising | Phase::Settling | Phase::Holding
-            ) {
-                self.status
-                    .baseline
-                    .as_ref()
-                    .map(|b| b.average_psi + self.status.current_step_psi)
-                    .filter(|v| v.is_finite())
-            } else {
-                None
-            },
-            pressure_age_ms: input
-                .pressure
-                .and_then(|v| input.now_ms.checked_sub(v.at_ms)),
-            all_valves_confirmed_by_engine: self.confirmed(input),
-            hold_samples: self.hold_samples,
-            hold_reference_psi: self.hold_reference.filter(|value| value.is_finite()),
-            test_hold_passed: self.test_hold == Some(TestHold::Passed),
-        }
-    }
-    /// The actual already validated plan, bounded by MAX_NITROGEN_STEPS.
-    pub fn progress_nitrogen_plan(&self) -> &[NitrogenStep] {
-        &self.nitrogen_plan
-    }
 
     fn confirmed(&self, input: Inputs) -> bool {
         input
@@ -1351,34 +832,6 @@ impl Engine {
             })
             && (!self.self_confirmation_phase()
                 || (self.self_pending == 0 && self.self_waiting.is_none()))
-    }
-    fn valve_ack_expired(&self, input: Inputs) -> bool {
-        input
-            .valves
-            .iter()
-            .zip(self.target)
-            .enumerate()
-            .any(|(i, (v, target))| {
-                // A queued self-test valve gets its own five seconds only after dispatch.
-                if self.self_confirmation_phase() && self.self_pending & (1 << i) != 0 {
-                    return false;
-                }
-                let since = if self.self_confirmation_phase() {
-                    self.self_ack_since[i]
-                } else {
-                    self.command_since
-                };
-                !v.is_some_and(|v| {
-                    v.open == target
-                        && if self.self_waiting == Some(i) {
-                            v.at_ms > since
-                        } else {
-                            v.at_ms >= since
-                        }
-                        && v.at_ms <= input.now_ms
-                        && input.now_ms - v.at_ms <= VALVE_REPORT_FRESH_MS
-                }) && input.now_ms.saturating_sub(since) >= VALVE_ACK_TIMEOUT_MS
-            })
     }
     // Safety catalog (About safety): stuck-supply. Keep backend/src/safety_catalog_rules.rs in step.
     fn valve_ack_timeout(&mut self, input: Inputs) -> Effects {
@@ -1453,14 +906,6 @@ impl Engine {
                 self.pause_for_failure(input.now_ms, &message)
             }
             _ => self.pause_for_failure(input.now_ms, &message),
-        }
-    }
-    fn sample_mean(&self, since: u64) -> Option<f32> {
-        let samples: Vec<_> = self.samples.iter().filter(|s| s.at_ms >= since).collect();
-        if samples.len() < 3 {
-            None
-        } else {
-            Some(samples.iter().map(|s| s.value as f64).sum::<f64>() as f32 / samples.len() as f32)
         }
     }
     pub fn tick(&mut self, input: Inputs) -> Effects {
