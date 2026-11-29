@@ -327,7 +327,7 @@ const SEQUENCES: &[Spec] = &[
         modes: ALL,
         enforced_in: &[
             "shared/gse_sequence/src/lib.rs:Engine::confirmed",
-            "backend/src/state.rs:expire_pending_umbilical_valve_states",
+            "backend/src/state/recording_and_caches.rs:expire_pending_umbilical_valve_states",
         ],
         config_keys: &[
             "station.valve_report_fresh_ms",
@@ -682,8 +682,8 @@ const INTERLOCKS: &[Spec] = &[
         ],
         modes: HITL,
         enforced_in: &[
-            "backend/src/state.rs:hitl_button_interlock_satisfied",
-            "backend/src/state.rs:hitl_launch_interlock_satisfied",
+            "backend/src/state/launch_clock.rs:hitl_button_interlock_satisfied",
+            "backend/src/state/launch_clock.rs:hitl_launch_interlock_satisfied",
         ],
         config_keys: &[
             "station.hitl_button_interlock_enabled",
