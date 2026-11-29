@@ -41,7 +41,7 @@ def phase_name(binary_args: list[str]) -> str:
 def fetch_plan(repo_root: Path, env: dict[str, str]) -> dict | None:
     """Every phase's planned and pending units from `map_downloader --plan`
     (no network, no writes); None if it cannot be read."""
-    print("Planning the run: counting saved tiles for the overall progress (map_downloader --plan) ...", flush=True)
+    print("Scanning existing map data for the overall progress (map_downloader --plan) ...", flush=True)
     try:
         # Progress lines go to stderr (the terminal); only the result line is read.
         result = subprocess.run(CARGO + ["--", "--plan"], cwd=repo_root, env=env, check=True,
