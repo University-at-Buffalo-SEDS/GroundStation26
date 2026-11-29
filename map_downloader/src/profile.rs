@@ -9,27 +9,58 @@ pub(crate) const UB_BOUNDS: Bounds = (-78.91, 42.87, -78.74, 43.04);
 // Midland city and nearby airport (FAA MAF diagram:31°57'N,102°12'W).
 // https://aeronav.faa.gov/afd/22JAN2026/SC_rear_22JAN2026.pdf
 pub(crate) const MIDLAND_BOUNDS: Bounds = (-102.30, 31.85, -101.95, 32.10);
-pub(crate) const RRLS_BOUNDS: &[Bounds] = &[UB_BOUNDS, URRG_BOUNDS, MIDLAND_BOUNDS];
+/// The West Texas launch site (31.758 N, 102.046 W) with about 10 km of
+/// recovery area around it; it adjoins the city box at 31.85 N.
+pub(crate) const MIDLAND_LAUNCH_BOUNDS: Bounds = (-102.15, 31.67, -101.94, 31.85);
+/// The city box stops one zoom short of the deepest level, so the launch and
+/// recovery area fits the RRLS worst-case plan at full detail.
+pub(crate) const MIDLAND_CITY_MAX_ZOOM: u32 = 16;
+/// The default high-detail regions for both profiles: UB, URRG and Midland
+/// (city plus launch and recovery area).
+pub(crate) const RRLS_BOUNDS: &[Bounds] = &[UB_BOUNDS, URRG_BOUNDS, MIDLAND_BOUNDS, MIDLAND_LAUNCH_BOUNDS];
+const RRLS_DEEPEST_BOUNDS: &[Bounds] = &[UB_BOUNDS, URRG_BOUNDS, MIDLAND_LAUNCH_BOUNDS];
 pub(crate) const RRLS_REGION: &str = "rrls";
 /// High-detail regions an operator may pick (download_map.py --regions or
 /// its TUI), as MAP_REGIONS=urrg,ub,midland.
-pub(crate) const SELECTABLE_REGIONS: &[(&str, Bounds)] =
-    &[("urrg", URRG_BOUNDS), ("ub", UB_BOUNDS), ("midland", MIDLAND_BOUNDS)];
+pub(crate) const SELECTABLE_REGIONS: &[(&str, &[Bounds])] = &[
+    ("urrg", &[URRG_BOUNDS]),
+    ("ub", &[UB_BOUNDS]),
+    ("midland", &[MIDLAND_BOUNDS, MIDLAND_LAUNCH_BOUNDS]),
+];
 /// Parses a MAP_REGIONS value: one or more selectable names, comma separated.
 pub(crate) fn parse_regions(value: &str) -> Result<Vec<Bounds>> {
     let mut picked = Vec::new();
     for name in value.split(',').map(str::trim).filter(|name| !name.is_empty()) {
-        let bounds = SELECTABLE_REGIONS
+        let boxes = SELECTABLE_REGIONS
             .iter()
             .find(|(known, _)| known.eq_ignore_ascii_case(name))
-            .map(|(_, bounds)| *bounds)
+            .map(|(_, boxes)| *boxes)
             .with_context(|| format!("MAP_REGIONS: unknown region {name:?} (choose from urrg, ub, midland)"))?;
-        if !picked.contains(&bounds) {
-            picked.push(bounds);
+        for bounds in boxes {
+            if !picked.contains(bounds) {
+                picked.push(*bounds);
+            }
         }
     }
     ensure!(!picked.is_empty(), "MAP_REGIONS must name at least one of urrg, ub, midland");
     Ok(picked)
+}
+/// The regions drawn at zoom `z`: the Midland city box ends at
+/// MIDLAND_CITY_MAX_ZOOM.
+fn at_zoom(regions: &'static [Bounds], deepest: &'static [Bounds], z: u32) -> &'static [Bounds] {
+    if z > MIDLAND_CITY_MAX_ZOOM { deepest } else { regions }
+}
+/// The high-detail regions at zoom `z`: the operator's MAP_REGIONS selection,
+/// else the defaults (RRLS_BOUNDS).
+pub(crate) fn detail_regions(z: u32) -> &'static [Bounds] {
+    match selected_regions().ok().flatten() {
+        Some(picked) => {
+            static DEEPEST: std::sync::OnceLock<Vec<Bounds>> = std::sync::OnceLock::new();
+            let deepest = DEEPEST.get_or_init(|| picked.iter().copied().filter(|b| *b != MIDLAND_BOUNDS).collect());
+            at_zoom(picked, deepest, z)
+        }
+        None => at_zoom(RRLS_BOUNDS, RRLS_DEEPEST_BOUNDS, z),
+    }
 }
 /// The operator's high-detail selection, or None (unset) for each profile's
 /// default regions. Read once; main validates it before any download.
@@ -63,7 +94,7 @@ impl Profile {
     pub(crate) fn bounds(self, z: u32) -> &'static [Bounds] {
         match self {
             Self::GroundStation => coverage_bounds(z),
-            Self::Rrls => selected_regions().ok().flatten().unwrap_or(RRLS_BOUNDS),
+            Self::Rrls => detail_regions(z),
         }
     }
     pub(crate) fn default_region(self) -> &'static str {
@@ -122,15 +153,21 @@ mod tests {
     #[test]
     fn map_regions_selects_one_or_more_named_regions() {
         assert_eq!(parse_regions("urrg").unwrap(), vec![URRG_BOUNDS]);
-        assert_eq!(parse_regions(" UB , midland,ub").unwrap(), vec![UB_BOUNDS, MIDLAND_BOUNDS]);
+        assert_eq!(
+            parse_regions(" UB , midland,ub").unwrap(),
+            vec![UB_BOUNDS, MIDLAND_BOUNDS, MIDLAND_LAUNCH_BOUNDS]
+        );
         assert!(parse_regions("").is_err());
         assert!(parse_regions("urrg,texas").is_err());
     }
     #[test]
     fn rrls_never_selects_bulk_regions_and_contains_all_sites() {
-        for z in 0..=17 {
+        for z in 0..=MIDLAND_CITY_MAX_ZOOM {
             assert_eq!(Profile::Rrls.bounds(z), RRLS_BOUNDS);
         }
+        // The deepest zoom keeps the launch and recovery area, not the city.
+        assert_eq!(Profile::Rrls.bounds(17), RRLS_DEEPEST_BOUNDS);
+        assert!(!Profile::Rrls.bounds(17).contains(&MIDLAND_BOUNDS));
         for (lon, lat) in [
             (-78.790, 43.001),
             (-78.818, 42.953),
@@ -138,6 +175,10 @@ mod tests {
             (-77.1941, 42.7004),
             (-102.20, 31.95),
             (-102.08, 32.0),
+            // The West Texas launch site and its recovery area.
+            (-102.046, 31.758),
+            (-102.14, 31.68),
+            (-101.95, 31.84),
         ] {
             assert!(
                 RRLS_BOUNDS

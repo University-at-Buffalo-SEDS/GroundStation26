@@ -17,7 +17,7 @@ def run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
 REGIONS = [
     ("urrg", "URRG launch field (Potter, NY)", 12_474, (300, 490)),
     ("ub", "UB campus (Buffalo, NY)", 7_246, (180, 280)),
-    ("midland", "Midland, TX (city and airport)", 18_668, (460, 730)),
+    ("midland", "Midland, TX (city, airport, launch site)", 12_807, (320, 510)),
 ]
 
 

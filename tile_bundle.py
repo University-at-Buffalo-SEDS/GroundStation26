@@ -25,8 +25,12 @@ DEFAULT_WORKERS = max(1, min(8, (os.cpu_count() - 1) or 1))
 DEFAULT_COMMIT_EVERY = 10000
 BASE_COVERAGE_MAX_ZOOM = 8
 NA_BOUNDS = (-170.0, 5.0, -50.0, 83.0)
-BUFFALO_ROCHESTER_BOUNDS = (-79.30, 42.70, -77.25, 43.40)
-TEXAS_DESERT_BOUNDS = (-106.80, 29.00, -101.00, 32.60)
+# The downloader's default high-detail regions (map_downloader/src/profile.rs).
+UB_BOUNDS = (-78.91, 42.87, -78.74, 43.04)
+URRG_BOUNDS = (-77.30, 42.60, -77.05, 42.80)
+MIDLAND_BOUNDS = (-102.30, 31.85, -101.95, 32.10)
+MIDLAND_LAUNCH_BOUNDS = (-102.15, 31.67, -101.94, 31.85)
+MIDLAND_CITY_MAX_ZOOM = 16
 
 
 def clamp_lat(lat: float) -> float:
@@ -51,7 +55,12 @@ def tile_range_for_bounds(bbox: tuple[float, float, float, float], z: int) -> tu
 
 
 def tile_in_coverage_bounds(z: int, x: int, y: int) -> bool:
-    bboxes = [NA_BOUNDS] if z <= BASE_COVERAGE_MAX_ZOOM else [BUFFALO_ROCHESTER_BOUNDS, TEXAS_DESERT_BOUNDS]
+    if z <= BASE_COVERAGE_MAX_ZOOM:
+        bboxes = [NA_BOUNDS]
+    else:
+        bboxes = [UB_BOUNDS, URRG_BOUNDS, MIDLAND_LAUNCH_BOUNDS]
+        if z <= MIDLAND_CITY_MAX_ZOOM:
+            bboxes.append(MIDLAND_BOUNDS)
     for bbox in bboxes:
         x_min, x_max, y_min, y_max = tile_range_for_bounds(bbox, z)
         if x_min <= x <= x_max and y_min <= y <= y_max:
@@ -590,7 +599,7 @@ def parse_args() -> argparse.Namespace:
     p_build.add_argument(
         "--match-downloader-bounds",
         action="store_true",
-        help="Only include tiles within downloader coverage bounds (NA low zoom; Buffalo/Rochester + West Texas high "
+        help="Only include tiles within downloader coverage bounds (NA low zoom; UB, URRG and Midland high "
              "zoom).",
     )
 
