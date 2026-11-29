@@ -22,9 +22,15 @@ const FRAME: Duration = Duration::from_millis(150);
 
 enum Msg {
     Term(TermEvent),
-    Line { stderr: bool, line: String },
+    Line {
+        stderr: bool,
+        line: String,
+    },
     Exited(Option<i32>),
+    /// SIGINT: like Ctrl-C (a second one quits at once).
     Signal,
+    /// SIGTERM, SIGHUP or a vanished terminal: stop cleanly, never escalate.
+    Hangup,
 }
 
 /// Puts the terminal back however the session ends (return, error, panic).
@@ -55,7 +61,8 @@ fn spawn_worker(
     env: &BTreeMap<String, String>,
     tx: mpsc::UnboundedSender<Msg>,
 ) -> Result<Worker> {
-    let mut child = tokio::process::Command::new(exe()?)
+    let mut command = tokio::process::Command::new(exe()?);
+    command
         .args(args)
         .env_clear()
         .envs(env)
@@ -63,8 +70,12 @@ fn spawn_worker(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
+        .kill_on_drop(true);
+    // Its own process group: a hangup or Ctrl-C from the terminal reaches
+    // only the session, which stops the phase cleanly over stdin.
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn()?;
     let stdin = child.stdin.take().expect("piped stdin");
     let mut out = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
     let mut err = BufReader::new(child.stderr.take().expect("piped stderr")).lines();
@@ -126,7 +137,11 @@ pub(crate) async fn run(args: Args) -> Result<i32> {
                                 break;
                             }
                         }
-                        Err(_) => break,
+                        Err(_) => {
+                            // The terminal is gone: stop cleanly.
+                            let _ = tx.send(Msg::Hangup);
+                            break;
+                        }
                     }
                 }
             }
@@ -136,16 +151,19 @@ pub(crate) async fn run(args: Args) -> Result<i32> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        for kind in [
-            SignalKind::terminate(),
-            SignalKind::hangup(),
-            SignalKind::interrupt(),
+        for (kind, hangup) in [
+            (SignalKind::terminate(), true),
+            (SignalKind::hangup(), true),
+            (SignalKind::interrupt(), false),
         ] {
             if let Ok(mut sig) = signal(kind) {
                 let tx = tx.clone();
                 tokio::spawn(async move {
                     while sig.recv().await.is_some() {
-                        if tx.send(Msg::Signal).is_err() {
+                        if tx
+                            .send(if hangup { Msg::Hangup } else { Msg::Signal })
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -173,6 +191,8 @@ pub(crate) async fn run(args: Args) -> Result<i32> {
     let mut worker: Option<Worker> = None;
     let mut dirty = true;
     let mut last_draw = Instant::now() - FRAME;
+    // After a signal (or a vanished terminal) nobody may be left to press q.
+    let mut exit_when_finished = false;
     let mut ticker = tokio::time::interval(FRAME);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let code = 'run: loop {
@@ -225,6 +245,9 @@ pub(crate) async fn run(args: Args) -> Result<i32> {
         if !effects.is_empty() {
             continue;
         }
+        if exit_when_finished && let Some(code) = state.finished {
+            break 'run code;
+        }
         if dirty && last_draw.elapsed() >= FRAME {
             state.clock = clock(started);
             // A vanished terminal (SSH hangup) must not end the run: ignore draw errors.
@@ -272,7 +295,16 @@ pub(crate) async fn run(args: Args) -> Result<i32> {
                 worker = None;
                 effects = state.on_exit(code);
             }
-            Msg::Signal => effects = state.interrupt(),
+            Msg::Signal => {
+                exit_when_finished = true;
+                effects = state.interrupt();
+            }
+            Msg::Hangup => {
+                exit_when_finished = true;
+                if !state.stop_requested {
+                    effects = state.interrupt();
+                }
+            }
         }
         dirty = true;
     };
