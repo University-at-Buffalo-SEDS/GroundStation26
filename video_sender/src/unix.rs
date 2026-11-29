@@ -524,6 +524,64 @@ fn ffmpeg_args(config: &Config, stream: &StreamConfig, password: &str) -> Vec<St
     args
 }
 
+/// Shown while the station has not started a stream.
+const OFF: &str = "off (start it from the Ground Station)";
+
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = (chunk[0] as u32) << 16
+            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+            | *chunk.get(2).unwrap_or(&0) as u32;
+        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            out.push(if i <= chunk.len() {
+                TABLE[(n >> shift) as usize & 63] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+fn describe_request(host: &str, port: u16, username: &str, password: &str, id: &str) -> String {
+    format!(
+        "DESCRIBE rtsp://{host}:{port}/{id} RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\nUser-Agent: gs-video-sender\r\nAuthorization: Basic {}\r\n\r\n",
+        base64(format!("{username}:{password}").as_bytes())
+    )
+}
+
+/// The station's answer to an authenticated DESCRIBE: the relay lets this
+/// account read a path only once an operator has started that camera.
+fn started_from_status(line: &str) -> Result<bool> {
+    let mut parts = line.split_whitespace();
+    ensure!(parts.next().is_some_and(|v| v.starts_with("RTSP/")), "not an RTSP receiver");
+    match parts.next().and_then(|code| code.parse::<u16>().ok()) {
+        // Started: the stream is not published yet (404) or already is (200).
+        Some(200 | 404) => Ok(true),
+        Some(401 | 403) => Ok(false),
+        Some(code) => bail!("receiver answered RTSP {code}"),
+        None => bail!("malformed RTSP status"),
+    }
+}
+
+/// Asks before opening the camera, so a stopped stream neither captures nor
+/// sends anything. The station refuses publishing anyway until started.
+async fn station_started(host: String, port: u16, username: String, password: String, id: String) -> Result<bool> {
+    tokio::time::timeout(Duration::from_secs(8), async move {
+        let mut socket = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
+        socket
+            .write_all(describe_request(&host, port, &username, &password, &id).as_bytes())
+            .await?;
+        let mut line = String::new();
+        BufReader::new(&mut socket).take(256).read_line(&mut line).await?;
+        started_from_status(&line)
+    })
+    .await
+    .context("receiver did not answer")?
+}
+
 struct Pipeline {
     automatic: bool,
     config: Config,
@@ -750,6 +808,7 @@ async fn run(path: PathBuf, socket_path: PathBuf) -> Result<()> {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut running = BTreeMap::<String, Pipeline>::new();
     let mut retry = BTreeMap::<String, Instant>::new();
+    let mut probes = BTreeMap::<String, tokio::task::JoinHandle<Result<bool>>>::new();
     let mut discovered = None;
     let mut previous_discovery_interface = None;
     eprintln!(
@@ -823,7 +882,11 @@ async fn run(path: PathBuf, socket_path: PathBuf) -> Result<()> {
                 .ok()
                 .map(|ip| std::net::SocketAddr::new(ip, pipeline.config.port));
         }
-        if automatic && running.is_empty() && config.streams.iter().any(|stream| stream.enabled) {
+        if automatic
+            && discovered.is_none()
+            && running.is_empty()
+            && config.streams.iter().any(|stream| stream.enabled)
+        {
             // A failed publish discards the old address. Resolve again rather than
             // persisting a DHCP address or endlessly retrying the obsolete peer.
             discovered = match gs_camera_discovery::targets(
@@ -852,6 +915,7 @@ async fn run(path: PathBuf, socket_path: PathBuf) -> Result<()> {
             .lock()
             .await
             .retain(|id, _| config.streams.iter().any(|s| &s.id == id));
+        probes.retain(|id, _| config.streams.iter().any(|s| &s.id == id && s.enabled));
         for stream in &config.streams {
             let mut status = daemon
                 .status
@@ -875,19 +939,66 @@ async fn run(path: PathBuf, socket_path: PathBuf) -> Result<()> {
                 .get(&stream.id)
                 .is_some_and(|time| *time > Instant::now())
             {
-                status.state = "retrying".into();
+                if status.state != OFF {
+                    status.state = "retrying".into();
+                }
             } else {
-                status.restarts += 1;
-                match Pipeline::start(&config, stream, &password, automatic).await {
-                    Ok(pipeline) => {
-                        running.insert(stream.id.clone(), pipeline);
-                        status.state = "running".into();
-                        eprintln!("stream {}: started", stream.id);
+                // Cameras are opt-in: ask the station before opening this one.
+                let started = match probes.remove(&stream.id) {
+                    None => {
+                        probes.insert(
+                            stream.id.clone(),
+                            tokio::spawn(station_started(
+                                config.host.clone(),
+                                config.port,
+                                config.username.clone(),
+                                password.clone(),
+                                stream.id.clone(),
+                            )),
+                        );
+                        None
                     }
-                    Err(err) => {
-                        eprintln!("stream {}: {err}; retrying", stream.id);
+                    Some(probe) if !probe.is_finished() => {
+                        probes.insert(stream.id.clone(), probe);
+                        None
+                    }
+                    Some(probe) => Some(probe.await.unwrap_or_else(|err| Err(err.into()))),
+                };
+                match started {
+                    None => {
+                        if status.state != OFF {
+                            status.state = "asking the Ground Station".into();
+                        }
+                    }
+                    Some(Ok(false)) => {
+                        if status.state != OFF {
+                            eprintln!("stream {}: off until started from the Ground Station", stream.id);
+                        }
+                        status.state = OFF.into();
+                        retry.insert(stream.id.clone(), Instant::now() + Duration::from_secs(3));
+                    }
+                    Some(Err(err)) => {
+                        eprintln!("stream {}: {err:#}; retrying", stream.id);
+                        if automatic {
+                            discovered = None;
+                        }
                         retry.insert(stream.id.clone(), Instant::now() + Duration::from_secs(3));
                         status.state = "retrying".into();
+                    }
+                    Some(Ok(true)) => {
+                        status.restarts += 1;
+                        match Pipeline::start(&config, stream, &password, automatic).await {
+                            Ok(pipeline) => {
+                                running.insert(stream.id.clone(), pipeline);
+                                status.state = "running".into();
+                                eprintln!("stream {}: started", stream.id);
+                            }
+                            Err(err) => {
+                                eprintln!("stream {}: {err}; retrying", stream.id);
+                                retry.insert(stream.id.clone(), Instant::now() + Duration::from_secs(3));
+                                status.state = "retrying".into();
+                            }
+                        }
                     }
                 }
             }
@@ -999,6 +1110,42 @@ mod tests {
         assert!(config.validate().is_ok());
         config.streams[1].id = "../bad".into();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn station_start_probe_reads_the_relay_answer() {
+        assert_eq!(base64(b"camera:pw"), "Y2FtZXJhOnB3");
+        assert_eq!(base64(b"a"), "YQ==");
+        assert_eq!(base64(b"ab"), "YWI=");
+        let request = describe_request("192.168.3.7", 8554, "camera", "pw", "front");
+        assert!(request.starts_with("DESCRIBE rtsp://192.168.3.7:8554/front RTSP/1.0\r\n"));
+        assert!(request.contains("Authorization: Basic Y2FtZXJhOnB3\r\n"));
+        assert!(request.ends_with("\r\n\r\n"));
+        assert!(started_from_status("RTSP/1.0 404 Not Found\r\n").unwrap());
+        assert!(started_from_status("RTSP/1.0 200 OK\r\n").unwrap());
+        assert!(!started_from_status("RTSP/1.0 401 Unauthorized\r\n").unwrap());
+        assert!(started_from_status("RTSP/1.0 500 Error").is_err());
+        assert!(started_from_status("HTTP/1.1 200 OK").is_err());
+        assert!(started_from_status("").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_stopped_stream_is_not_opened() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for answer in ["RTSP/1.0 401 Unauthorized", "RTSP/1.0 404 Not Found"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = vec![0; 512];
+                let n = socket.read(&mut request).await.unwrap();
+                assert!(String::from_utf8_lossy(&request[..n]).starts_with("DESCRIBE rtsp://127.0.0.1:"));
+                socket.write_all(format!("{answer}\r\nCSeq: 1\r\n\r\n").as_bytes()).await.unwrap();
+            }
+        });
+        let probe = || station_started("127.0.0.1".into(), port, "camera".into(), "pw".into(), "front".into());
+        assert!(!probe().await.unwrap(), "stopped at the station");
+        assert!(probe().await.unwrap(), "started at the station");
+        server.await.unwrap();
     }
 
     #[test]

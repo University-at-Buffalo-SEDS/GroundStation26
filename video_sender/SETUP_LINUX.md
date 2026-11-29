@@ -18,22 +18,15 @@ For Docker or an older external receiver, the video secret is `GS_VIDEO_PASSWORD
 supplied when the receiver was deployed.
 
 SSH into the Ground Station using your normal account, then change to its repository
-directory. For the Docker deployment, list containers and find the `video` service:
+directory. For the Docker deployment, list containers and find the `web` service:
 
 ```sh
 docker ps --format 'table {{.ID}}\t{{.Names}}\t{{.Image}}'
 ```
 
-Replace `VIDEO_CONTAINER_ID` below with that container's ID. This prints only the
-configured camera publishing password from the running receiver:
-
-```sh
-docker inspect VIDEO_CONTAINER_ID --format '{{range .Config.Env}}{{println .}}{{end}}' \
-  | sed -n 's/^MTX_AUTHINTERNALUSERS_0_PASS=//p'
-```
-
-The repository's Compose overlay sets this value from `GS_VIDEO_PASSWORD`. The
-`web` container also receives that variable; inspect it if needed:
+The repository's Compose overlay passes `GS_VIDEO_PASSWORD` to the `web`
+container, which checks every camera publish for the receiver. Replace
+`WEB_CONTAINER_ID` below with that container's ID to print it:
 
 ```sh
 docker inspect WEB_CONTAINER_ID --format '{{range .Config.Env}}{{println .}}{{end}}' \
@@ -102,6 +95,10 @@ VIDEO_PASSWORD_ENCODED=$(python3 -c 'import os, urllib.parse; print(urllib.parse
 ```
 
 ### Start with a test pattern
+
+Cameras are opt-in: the station refuses a stream until an operator starts it.
+Run the command once (it stops with `401 Unauthorized`), press **Start** on the
+camera in **Cameras & Recordings** within two minutes, then run it again.
 
 ```bash
 ffmpeg -re -f lavfi -i 'testsrc2=size=1280x720:rate=30' \

@@ -414,6 +414,7 @@ mod persistence_tests {
             hls_segments: Mutex::new(Default::default()),
             preview_sessions: Mutex::new(Vec::new()),
             publishers: Mutex::new(Vec::new()),
+            cameras: Default::default(),
             publish_offer: Mutex::new(()),
             transcoding: Mutex::default(),
             recorded_vehicle_cache: Mutex::new(Default::default()),

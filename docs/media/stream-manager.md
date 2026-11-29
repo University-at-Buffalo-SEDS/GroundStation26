@@ -18,8 +18,8 @@ is `backend/src/media/studio.rs`; the wire schema is the UI's
   (`cut`, or `fade` up to 5000 ms) and `take_seq`, which the programme page
   watches to start the transition.
 - **Sources**, listed by `GET /api/studio` with their state now: the relay's
-  cameras (`camera:<stream>`, `live`/`no_signal`, hidden flag, ticketed
-  preview), automatic cameras (`camera-auto:1..4`, the n-th visible live
+  cameras (`camera:<stream>`, `live`/`no_signal`, or `off` for a camera no
+  operator has started; hidden flag, ticketed preview), automatic cameras (`camera-auto:1..4`, the n-th visible live
   camera), the live diagrams from `backend/layout/diagrams` (`diagram:<id>`;
   `diagram:mode` follows the station mode, see `docs/live-diagrams.md`),
   telemetry views (cards, plots, T-clock, map, rocket graphic, recorded
@@ -33,6 +33,42 @@ and a main-plus-two) and nine default scenes (pad camera with lower third,
 camera grid, camera + diagram, live diagram, telemetry, rocket graphic,
 interview, recovery map, stand-by slate). Nothing changes on air until the
 first take: until then the classic `layout` keeps working.
+
+## Cameras are opt-in
+
+No camera sends video until an operator starts it: not when the station
+starts, not when a camera is discovered, not when a page or app opens, and not
+when someone watches. The code is `backend/src/media/cameras.rs`.
+
+- The relay (MediaMTX, `authMethod: http`) asks the station about every
+  publish, read and API request at `POST /api/video/relay-auth` (MediaMTX's
+  JSON body; `204` allows, `401` refuses). With the video password, the
+  `groundstation` account may read and use the API; the `camera` account may
+  publish (and its sender may probe with a read) only on a started camera's
+  path, or on `transcoded-<id>` of a started camera. A refused camera is
+  remembered for two minutes and listed as off. The relay has no always-on or
+  on-demand sources (`source: publisher`, no `runOnInit`/`runOnDemand`), so
+  viewing cannot start anything.
+- The started set lives in memory: after a restart every camera is off.
+- A phone or browser **Share camera** starts its own camera when its owner
+  presses Start sharing (that request is the start); a stream manager can
+  stop it, which ends that device's session.
+- Recording follows publishing (MediaMTX records published paths), so only
+  started cameras record. The programme, studio and instant replay use live
+  cameras only; a scene slot naming a stopped camera resolves with
+  `"off": true` and no `stream_id`, and the programme page draws "Camera off".
+  Taking a scene never starts a camera.
+- Live preview (`POST /api/video/streams/{id}/whep`) answers `409 Camera off`
+  for a stopped camera.
+
+| Route | Access | Response |
+| --- | --- | --- |
+| `GET /api/video/streams` | live preview | `[{id, name, live, running}]`, including stopped cameras that asked to send (`running: false`) and started ones still connecting (`running: true, live: false`) |
+| `POST /api/video/streams/{id}/start` | `can_manage_stream` | `{id, running: true}`; `409` for a `browser-` camera (it starts from its device) |
+| `POST /api/video/streams/{id}/stop` | `can_manage_stream` | `{id, running: false}`; refuses the camera and disconnects its publisher (and its transcoded copy) |
+
+`GET /api/live_streams` feeds carry the same `running` next to `online`. A
+`transcoded-<id>` path id is accepted and means camera `<id>`.
 
 ## Routes
 
@@ -82,5 +118,7 @@ Measured on the development workstation (Ryzen 9 7900X), 2026-11-24:
 ## Tests
 
 `media::studio` (model, validation, resolution and the routes end to end,
-including the programme state and the access checks) and the
+including the programme state and the access checks), `media::cameras`
+(nothing starts at boot, discovery or view; start/stop and their access;
+restart comes back stopped) and the
 `contract_fixtures` `studio/*` files, which the UI decodes.

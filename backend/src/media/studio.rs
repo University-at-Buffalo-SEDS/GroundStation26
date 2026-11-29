@@ -344,7 +344,8 @@ async fn catalogue(state: &Arc<MediaState>, headers: &HeaderMap, presentation: &
             kind: "camera",
             view: "camera".into(),
             label: presentation.stream_labels.get(&logical).cloned().unwrap_or_else(|| stream.name.clone()),
-            state: if stream.live { "live" } else { "no_signal" },
+            // A stopped camera sends nothing until an operator starts it.
+            state: if !stream.running { "off" } else if stream.live { "live" } else { "no_signal" },
             transparent: false,
             hidden: hidden.contains(&logical),
             preview_url: Some(format!("/api/media-assets/streams/{}?ticket={ticket}", stream.id)),
@@ -427,6 +428,7 @@ pub(super) fn resolve(
         .map(|s| {
             let source = scene.sources.get(&s.id).and_then(|id| {
                 let parsed = parse_source(id)?;
+                let mut off = false;
                 let (kind, view, label, transparent, stream) = match &parsed {
                     SourceRef::Camera(stream) => {
                         let label = presentation.stream_labels.get(stream).cloned().unwrap_or_else(|| {
@@ -437,6 +439,8 @@ pub(super) fn resolve(
                                 .unwrap_or_else(|| stream.clone())
                         });
                         let on = streams.iter().any(|i| i.live && i.id.strip_prefix("transcoded-").unwrap_or(&i.id) == stream);
+                        // Shown as off, never started by being on air.
+                        off = streams.iter().any(|i| !i.running && i.id.strip_prefix("transcoded-").unwrap_or(&i.id) == stream);
                         ("camera", "camera".to_owned(), label, false, on.then(|| stream.clone()))
                     }
                     SourceRef::AutoCamera(n) => {
@@ -459,10 +463,14 @@ pub(super) fn resolve(
                 if let Some(stream) = &stream {
                     cameras.push(stream.clone());
                 }
-                Some(serde_json::json!({
+                let mut value = serde_json::json!({
                     "id": id, "kind": kind, "view": view, "label": label,
                     "transparent": transparent, "stream_id": stream,
-                }))
+                });
+                if off {
+                    value["off"] = serde_json::json!(true);
+                }
+                Some(value)
             });
             serde_json::json!({"id": s.id, "x": s.x, "y": s.y, "width": s.width, "height": s.height, "z": s.z, "source": source})
         })
@@ -692,6 +700,7 @@ pub(super) fn test_state(app: Arc<AppState>, root: &std::path::Path) -> Arc<Medi
         hls_segments: Mutex::new(Default::default()),
         preview_sessions: Mutex::new(Vec::new()),
         publishers: Mutex::new(Vec::new()),
+        cameras: Default::default(),
         publish_offer: Mutex::new(()),
         transcoding: Mutex::default(),
         recorded_vehicle_cache: Mutex::new(Default::default()),
@@ -782,9 +791,9 @@ mod tests {
         presentation.broadcast.hidden_stream_ids = vec!["hidden".into()];
         presentation.stream_labels.insert("pad".into(), "Pad wide".into());
         let streams = vec![
-            StreamInfo { id: "hidden".into(), name: "hidden".into(), live: true },
-            StreamInfo { id: "off".into(), name: "off".into(), live: false },
-            StreamInfo { id: "transcoded-pad".into(), name: "pad".into(), live: true },
+            StreamInfo { id: "hidden".into(), name: "hidden".into(), live: true, running: true },
+            StreamInfo { id: "off".into(), name: "off".into(), live: false, running: false },
+            StreamInfo { id: "transcoded-pad".into(), name: "pad".into(), live: true, running: true },
         ];
         let scene = studio.scene("interview").unwrap();
         let layout = studio.layouts.iter().find(|l| l.id == scene.layout_id).unwrap();
@@ -800,6 +809,14 @@ mod tests {
         assert_eq!(resolved.value["slots"][0]["source"]["transparent"], true);
         assert_eq!(resolved.value["program_bar"], false);
         assert!(single_source("nope").is_none());
+        // A stopped camera on air is shown off; it is not started or listed as live.
+        let (single, layout) = single_source("camera:off").unwrap();
+        let resolved = resolve(&single, &layout, &streams, &presentation);
+        assert_eq!(resolved.value["slots"][0]["source"]["off"], true);
+        assert_eq!(resolved.value["slots"][0]["source"]["stream_id"], serde_json::Value::Null);
+        assert!(resolved.cameras.is_empty());
+        let (single, layout) = single_source("camera:pad").unwrap();
+        assert!(resolve(&single, &layout, &streams, &presentation).value["slots"][0]["source"].get("off").is_none());
     }
 
     #[test]
