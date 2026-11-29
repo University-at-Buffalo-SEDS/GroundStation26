@@ -94,13 +94,10 @@ webrtcLocalTCPAddress: ''
 webrtcAdditionalHosts: [127.0.0.1]
 srt: false
 moq: false
-authInternalUsers:
-  - user: camera
-    pass: fixture-only-media
-    permissions: [{{action: publish}}]
-  - user: groundstation
-    pass: fixture-only-media
-    permissions: [{{action: read}}, {{action: api}}]
+# The station decides each publish: cameras are off until started.
+authMethod: http
+authHTTPAddress: http://127.0.0.1:{http}/api/video/relay-auth
+authHTTPExclude: []
 pathDefaults:
   source: publisher
   overridePublisher: false
@@ -161,11 +158,11 @@ def wait_port(value):
             time.sleep(.1)
     raise AssertionError('fixture listener not ready')
 
-def request(path, user='producer', headers=None, limit=1024**2):
+def request(path, user='producer', headers=None, limit=1024**2, method=None):
     assert path.startswith('/') and not path.startswith('//')
     values = {} if user is None else {'Authorization': 'Bearer synthetic-' + user}
     values.update(headers or {})
-    req = urllib.request.Request(env['GS_MEDIA_TEST_ORIGIN'] + path, headers=values)
+    req = urllib.request.Request(env['GS_MEDIA_TEST_ORIGIN'] + path, headers=values, method=method)
     try:
         response = urllib.request.urlopen(req, timeout=10)
     except urllib.error.HTTPError as error:
@@ -299,6 +296,7 @@ try:
     for user in ('viewer', 'publisher', 'operator'):
         assert request('/api/video/recordings', user)[0] == 403
     for name, pattern, gop in [('front', 'testsrc2', 60), ('side', 'smptebars', 45)]:
+        assert request(f'/api/video/streams/{name}/start', method='POST')[0] == 200
         start(name, ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-re', '-f', 'lavfi', '-i', pattern + '=size=640x360:rate=15',
                      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-c:v', 'libx264', '-preset', 'ultrafast',
                      '-tune', 'zerolatency', '-profile:v', 'baseline', '-pix_fmt', 'yuv420p', '-g', str(gop), '-bf', '0',

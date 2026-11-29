@@ -147,21 +147,30 @@ consume viewer bandwidth, even in hero mode. The existing per-path reader cap re
 
 Use Node 22+ (global WebSocket), FFmpeg, Docker and a Chromium browser. These tests
 use synthetic media/accounts and must not be pointed at production services. Reserve
-loopback ports 18554 (RTSP), 19997 (relay API), 19998 (HLS), 19090 (fixture) and
-19101 (browser debugging). In a shell at the backend repository root:
+loopback ports 18554 (RTSP), 19997 (relay API), 19998 (HLS), 19989 (WebRTC
+signaling), 19189 (WebRTC media), 19090 (fixture) and 19101 (browser debugging). In a shell at the backend repository root:
 
 ```sh
 export GS_MEDIA_TEST_DIR=$(mktemp -d /private/tmp/gs-delay-test.XXXXXX)
-docker run --rm --name gs-delay-test \
-  -p 127.0.0.1:18554:8554 -p 127.0.0.1:19997:9997 -p 127.0.0.1:19998:8888 \
+# Host networking so the relay can ask the loopback fixture about each publish.
+docker run --rm --name gs-delay-test --network host \
   -v "$PWD/backend/config/mediamtx.yml:/mediamtx.yml:ro" \
+  -e MTX_RTSPADDRESS=127.0.0.1:18554 -e MTX_APIADDRESS=127.0.0.1:19997 \
+  -e MTX_HLSADDRESS=127.0.0.1:19998 -e MTX_WEBRTCADDRESS=127.0.0.1:19989 \
+  -e MTX_WEBRTCLOCALUDPADDRESS=127.0.0.1:19189 -e MTX_WEBRTCLOCALTCPADDRESS=127.0.0.1:19189 \
   -e MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 \
-  -e MTX_AUTHINTERNALUSERS_0_USER=camera -e MTX_AUTHINTERNALUSERS_0_PASS=test-only \
-  -e MTX_AUTHINTERNALUSERS_0_PERMISSIONS_0_ACTION=publish \
-  -e MTX_AUTHINTERNALUSERS_1_USER=groundstation -e MTX_AUTHINTERNALUSERS_1_PASS=test-only \
-  -e MTX_AUTHINTERNALUSERS_1_PERMISSIONS_0_ACTION=read \
-  -e MTX_AUTHINTERNALUSERS_1_PERMISSIONS_1_ACTION=api \
+  -e MTX_AUTHHTTPADDRESS=http://127.0.0.1:19090/api/video/relay-auth \
   bluenviron/mediamtx:1.21.0
+```
+
+Cameras are opt-in, so start the fixture (below) first and start both cameras as
+the fixture's producer before publishing:
+
+```sh
+for path in front side; do
+  curl -fsS -X POST -H 'Authorization: Bearer synthetic-producer' \
+    http://127.0.0.1:19090/api/video/streams/$path/start
+done
 ```
 
 In separate terminals, publish two synthetic cameras using the command below, once
@@ -183,7 +192,7 @@ Run the fixture in another terminal, exporting the **same** `GS_MEDIA_TEST_DIR`:
 ```sh
 GS_STAGE_MODELS_DIR="$GS_MEDIA_TEST_DIR/models" \
 GS_VIDEO_API_URL=http://127.0.0.1:19997 GS_VIDEO_HLS_URL=http://127.0.0.1:19998 \
-GS_VIDEO_PASSWORD=test-only cargo test -p groundstation_backend \
+GS_VIDEO_WEBRTC_URL=http://127.0.0.1:19989 GS_VIDEO_PASSWORD=test-only cargo test -p groundstation_backend \
   media::tests::serve_synthetic_media -- --ignored --nocapture
 ```
 

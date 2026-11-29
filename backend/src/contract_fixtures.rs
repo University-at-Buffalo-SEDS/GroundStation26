@@ -1372,6 +1372,49 @@ async fn studio(root: &Path, state: &Arc<AppState>, out: &mut Fixtures) {
     out.add("studio/program-scene", scene);
 }
 
+/// Opt-in cameras: the listing with a started camera that is sending, a
+/// started one still connecting and a stopped one that asked the relay; the
+/// same in `/api/live_streams`; and start/stop.
+async fn cameras(root: &Path, state: &Arc<AppState>, out: &mut Fixtures) {
+    let dir = root.join("camera-fixture");
+    std::fs::create_dir_all(&dir).unwrap();
+    let relay = axum::Router::new().route(
+        "/v3/paths/list",
+        axum::routing::get(|| async { axum::Json(json!({"items": [{"name": "pad-wide", "ready": true}]})) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let relay = tokio::spawn(async move { axum::serve(listener, relay).await.unwrap() });
+    let app = crate::media::camera_fixture_router(state.clone(), &dir, format!("http://{address}"));
+    let start = call(app.clone(), "POST", "/api/video/streams/pad-wide/start", Some("administrator"), None).await;
+    assert_eq!(start.0, StatusCode::OK, "{}", start.1);
+    out.add("cameras/start", start.1);
+    assert_eq!(call(app.clone(), "POST", "/api/video/streams/tower/start", Some("administrator"), None).await.0, StatusCode::OK);
+    // The relay asks on a sender's behalf: refused, and listed as off.
+    let refused = app
+        .clone()
+        .oneshot(
+            Request::post("/api/video/relay-auth")
+                .header("Content-Type", "application/json")
+                .body(Body::from(json!({"user": "camera", "password": "fixture-only", "action": "read", "path": "infield", "protocol": "rtsp"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    out.add("cameras/streams", get_ok(&app, "/api/video/streams", Some("administrator")).await);
+    let mut live = get_ok(&app, "/api/live_streams", Some("administrator")).await;
+    for feed in live["streams"].as_array_mut().unwrap() {
+        let id = feed["id"].as_str().unwrap().to_owned();
+        feed["url"] = json!(format!("/api/media-assets/streams/{id}?ticket=TICKET"));
+    }
+    out.add("cameras/live-streams", json!({"default_stream_id": live["default_stream_id"], "streams": live["streams"], "can_manage_stream": live["can_manage_stream"]}));
+    let stop = call(app.clone(), "POST", "/api/video/streams/tower/stop", Some("administrator"), None).await;
+    assert_eq!(stop.0, StatusCode::OK, "{}", stop.1);
+    out.add("cameras/stop", stop.1);
+    relay.abort();
+}
+
 #[tokio::test]
 async fn contract_fixtures_match_the_backend() {
     let _mode = thread_mode(Mode::Normal);
@@ -1401,6 +1444,7 @@ async fn contract_fixtures_match_the_backend() {
     recovery_search(&app, &mut out).await;
     terrain_and_phases(&app, &mut out).await;
     studio(&root.0, &state, &mut out).await;
+    cameras(&root.0, &state, &mut out).await;
     drop(_mode);
     board_abort_hitl(&mut out).await;
     self_test_confirmation(&mut out).await;

@@ -35,7 +35,9 @@ async fn owner(state: &MediaState, headers: &HeaderMap) -> ApiResult<String> {
         .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "Sign in to publish a camera"))
 }
 
-async fn close(state: &MediaState, publisher: &Publisher) {
+/// Ends a shared camera: the relay refuses its path from now on.
+pub(super) async fn close(state: &MediaState, publisher: &Publisher) {
+    state.cameras.lock().unwrap().stop(&publisher.id);
     let _ = state
         .client
         .delete(format!(
@@ -146,6 +148,9 @@ async fn offer(
             ));
         }
     }
+    // Pressing "Start sharing camera" is this camera's explicit start; the
+    // relay asks the station before accepting the publish.
+    state.cameras.lock().unwrap().start(&id);
     let upstream = state
         .client
         .post(format!(
@@ -157,9 +162,13 @@ async fn offer(
         .body(bytes)
         .send()
         .await
-        .map_err(upstream_error)?;
+        .map_err(|err| {
+            state.cameras.lock().unwrap().stop(&id);
+            upstream_error(err)
+        })?;
     let status = upstream.status();
     if !status.is_success() {
+        state.cameras.lock().unwrap().stop(&id);
         return Err(error(status, "Camera publishing unavailable"));
     }
     let session = upstream
@@ -167,7 +176,10 @@ async fn offer(
         .get(header::LOCATION)
         .and_then(|v| v.to_str().ok())
         .and_then(session_id)
-        .ok_or_else(|| error(StatusCode::BAD_GATEWAY, "Invalid publishing session"))?
+        .ok_or_else(|| {
+            state.cameras.lock().unwrap().stop(&id);
+            error(StatusCode::BAD_GATEWAY, "Invalid publishing session")
+        })?
         .to_string();
     let publisher = Publisher {
         owner: username,
@@ -351,6 +363,7 @@ mod tests {
             hls_segments: Mutex::new(std::collections::HashMap::new()),
             preview_sessions: Mutex::new(Vec::new()),
             publishers: Mutex::new(Vec::new()),
+            cameras: Default::default(),
             publish_offer: Mutex::new(()),
             transcoding: Mutex::default(),
             recorded_vehicle_cache: Mutex::new(Default::default()),

@@ -1,4 +1,6 @@
 //! Authenticated WebRTC signaling, camera discovery and persistent per-stage GLB assets.
+#[path = "media/cameras.rs"]
+mod cameras;
 #[path = "media/contract.rs"]
 mod contract;
 #[path = "media/publishing.rs"]
@@ -49,6 +51,8 @@ struct MediaState {
     hls_segments: Mutex<std::collections::HashMap<(String, String), u64>>,
     preview_sessions: Mutex<Vec<(String, String, String)>>,
     publishers: Mutex<Vec<publishing::Publisher>>,
+    /// Cameras an operator started; empty at boot (see `cameras`).
+    cameras: std::sync::Mutex<cameras::Cameras>,
     publish_offer: Mutex<()>,
     transcoding: Mutex<transcoding::Registry>,
     recorded_vehicle_cache: Mutex<recorded_vehicle::SceneCache>,
@@ -83,6 +87,7 @@ fn media_state(
         hls_segments: Mutex::new(std::collections::HashMap::new()),
         preview_sessions: Mutex::new(Vec::new()),
         publishers: Mutex::new(Vec::new()),
+        cameras: Default::default(),
         publish_offer: Mutex::new(()),
         transcoding: Mutex::default(),
         recorded_vehicle_cache: Mutex::new(Default::default()),
@@ -108,6 +113,7 @@ pub fn router(
         .merge(contract::routes())
         .merge(recordings::routes())
         .merge(publishing::routes())
+        .merge(cameras::routes())
         .merge(transcoding::routes())
         .merge(recorded_vehicle::routes())
         .merge(studio::routes())
@@ -143,6 +149,20 @@ pub fn router(
 #[cfg(test)]
 pub(crate) fn studio_fixture_router(app: Arc<AppState>, root: &std::path::Path) -> Router {
     contract::routes().merge(studio::routes()).with_state(studio::test_state(app, root))
+}
+
+/// Camera listing and start/stop over a media state in `root` whose relay
+/// API is `api_url` (contract fixtures).
+#[cfg(test)]
+pub(crate) fn camera_fixture_router(app: Arc<AppState>, root: &std::path::Path, api_url: String) -> Router {
+    let mut state = studio::test_state(app, root);
+    let media = Arc::get_mut(&mut state).expect("fresh fixture state");
+    media.api_url = api_url;
+    media.relay_password = "fixture-only".into();
+    contract::routes()
+        .merge(cameras::routes())
+        .route("/api/video/streams", get(list_streams))
+        .with_state(state)
 }
 
 /// `GET /api/vehicle_visualization` on its own (the replay bundle snapshots
@@ -213,6 +233,8 @@ struct StreamInfo {
     id: String,
     name: String,
     live: bool,
+    /// Started by an operator. A stopped camera sends nothing.
+    running: bool,
 }
 
 #[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
@@ -259,19 +281,29 @@ async fn fetch_streams_raw(state: &MediaState) -> ApiResult<axum::Json<Vec<Strea
         .iter()
         .map(|p| (p.id.clone(), p.label.clone()))
         .collect();
-    let streams = body["items"]
+    let cameras = state.cameras.lock().unwrap();
+    let mut streams: Vec<StreamInfo> = body["items"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|item| {
             let id = item["name"].as_str()?;
+            let running = cameras.is_running(id);
             valid_id(id).then(|| StreamInfo {
                 id: id.into(),
                 name: labels.get(id).cloned().unwrap_or_else(|| id.to_owned()),
-                live: item["ready"].as_bool().unwrap_or(false),
+                // A stopped camera is being disconnected; show it off now.
+                live: running && item["ready"].as_bool().unwrap_or(false),
+                running,
             })
         })
         .collect();
+    // Started cameras still connecting and stopped cameras that asked to send.
+    for (id, running) in cameras.idle(std::time::Instant::now()) {
+        if !streams.iter().any(|s| s.id == id) {
+            streams.push(StreamInfo { name: id.clone(), id, live: false, running });
+        }
+    }
     Ok(axum::Json(streams))
 }
 
@@ -290,6 +322,10 @@ async fn whep_offer(
 ) -> ApiResult<Response> {
     contract::authorize_preview_media(&state, &headers, &query, &format!("stream:{id}")).await?;
     check_id(&id)?;
+    // Watching never starts a camera.
+    if !state.cameras.lock().unwrap().is_running(&id) {
+        return Err(error(StatusCode::CONFLICT, "Camera off"));
+    }
     let upstream = state
         .client
         .post(format!(

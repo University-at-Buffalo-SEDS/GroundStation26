@@ -589,7 +589,7 @@ async fn live_streams(
         feeds.push(serde_json::json!({
             "id": logical, "label": presentation.stream_labels.get(logical).unwrap_or(&stream.name),
             "url": format!("/api/media-assets/streams/{}?ticket={ticket}", stream.id),
-            "kind": "webrtc", "poster_url": "", "online": stream.live,
+            "kind": "webrtc", "poster_url": "", "online": stream.live, "running": stream.running,
         }));
     }
     let default_id = if presentation.broadcast.featured_stream_id.is_empty() {

@@ -398,12 +398,14 @@ pub(super) async fn choose(state: &MediaState, streams: Vec<StreamInfo>) -> Vec<
                     id: output.id.clone(),
                     name: s.name.clone(),
                     live: true,
+                    running: s.running,
                 };
             }
             StreamInfo {
                 id: s.id.clone(),
                 name: s.name.clone(),
                 live: s.live,
+                running: s.running,
             }
         })
         .collect()
@@ -813,6 +815,7 @@ mod tests {
             hls_segments: Mutex::new(std::collections::HashMap::new()),
             program_history: Mutex::new(std::collections::VecDeque::new()),
             publishers: Mutex::new(Vec::new()),
+            cameras: Default::default(),
             publish_offer: Mutex::new(()),
             transcoding: Mutex::default(),
         });
@@ -987,11 +990,13 @@ mod tests {
                     id: "front".into(),
                     name: "Pad".into(),
                     live: true,
+                    running: true,
                 },
                 StreamInfo {
                     id: "transcoded-front".into(),
                     name: "Pad".into(),
                     live: true,
+                    running: true,
                 },
             ],
         )
