@@ -29,8 +29,23 @@ Check the service's startup log and working directory if no terrain is available
 
 Temporary request/body/write failures retry quietly. A tile that exhausts its
 retry allowance reports its final underlying error once. The default concurrency
-is unchanged (1024 requests); `--max-concurrent` remains available for explicit
-local tuning. Existing downloaded tiles are retained across restarts.
+is 1024 requests (64 with `--direct-interface`); `--max-concurrent` remains
+available for explicit local tuning. Existing downloaded tiles are retained
+across restarts.
+
+One live display shows the whole run: an overall bar across every zoom and
+phase, the current level's bar, rate, bytes written, skipped/failed/retrying
+counts, route and free disk; off a terminal the same numbers print as plain
+lines. Ctrl-C commits what is in flight and exits.
+
+A completed run upgrades the bundles in place: tiles outside the coverage plan
+(by default the default regions plus this run's selection) are pruned and the
+space given back, stale tiles (changed source, `--refresh-older-than DAYS`) are
+replaced in place, buildings chunks from older fetches are replaced wholesale,
+and `--migrate-legacy` folds old tile directories and half-built bundles into
+the bundle. `--keep-outside`, `--prune` and `--compact` adjust this; the
+station can keep running throughout (except for `--compact`). Details:
+`map_downloader/README.md` ("Upgrading existing data").
 
 The downloader reserves file descriptors for its configured concurrency before
 opening network/database work. On Unix it raises only its own soft limit to
