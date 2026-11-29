@@ -106,7 +106,7 @@ const TANK: &[Spec] = &[
         modes: ALL,
         enforced_in: &[
             "shared/gse_sequence/src/lib.rs:Engine::pressure_ceiling_reached",
-            "backend/src/gse.rs:tick_inner",
+            "backend/src/gse/tick.rs:tick_inner",
             "backend/src/gse/turbocharge.rs:guard_closed_pressure",
         ],
         config_keys: &["gse.pressure_ceiling_psi"],
@@ -147,7 +147,7 @@ const FAILURES: &[Spec] = &[
         modes: ALL,
         enforced_in: &[
             "shared/gse_sequence/src/lib.rs:Engine::pause_for_failure",
-            "backend/src/gse.rs:pause_for_failure",
+            "backend/src/gse/tick.rs:pause_for_failure",
             "backend/src/gse/operational_policy.rs:pause_or_relieve_unexpected_supply",
         ],
         config_keys: &[],
@@ -342,7 +342,7 @@ const SEQUENCES: &[Spec] = &[
         details: &[],
         modes: ALL,
         enforced_in: &[
-            "backend/src/gse.rs:command_allowed",
+            "backend/src/gse/policy.rs:command_allowed",
             "backend/src/gse/operational_policy.rs:check_report_safety",
         ],
         config_keys: &["station.supply_enforcement_enabled"],
@@ -379,7 +379,7 @@ const LAUNCH: &[Spec] = &[
             "backend/src/board_abort.rs:note_reset_completed",
             "backend/src/launch_history.rs:launch_locked",
             "backend/src/board_recovery.rs:try_release_launch_lock",
-            "backend/src/gse.rs:launch_journal_block",
+            "backend/src/gse/gates.rs:launch_journal_block",
             "backend/src/gse/launch_undo.rs:undo_unsent_launch",
         ],
         config_keys: &[],
@@ -390,7 +390,7 @@ const LAUNCH: &[Spec] = &[
         summary: "Launch, GroundStationLaunch and the igniter sequence are refused while Turbocharge runs.",
         details: &[],
         modes: ALL,
-        enforced_in: &["backend/src/gse.rs:command_allowed"],
+        enforced_in: &["backend/src/gse/policy.rs:command_allowed"],
         config_keys: &[],
     },
     Spec {
@@ -508,7 +508,7 @@ const STOP: &[Spec] = &[
         enforced_in: &[
             "backend/src/gse/automatic_abort.rs:stage_allows_automatic_abort",
             "backend/src/gse/automatic_abort.rs:admit_launch",
-            "backend/src/gse.rs:automatic_abort_allowed",
+            "backend/src/gse/abort_clear.rs:automatic_abort_allowed",
             "backend/src/mission_phase.rs:MissionPhase::automatic_aborts_allowed",
         ],
         config_keys: &[],
@@ -525,7 +525,7 @@ const STOP: &[Spec] = &[
             "The Launch state is saved after the local publication, outside the operator command gate, so a slow disk holds back no other command; an Abort's Aborted saved before it is never overwritten, and one saved after it replaces it.",
         ],
         modes: ALL,
-        enforced_in: &["backend/src/gse.rs:queue_prepared_launch_packets"],
+        enforced_in: &["backend/src/gse/launch_queue.rs:queue_prepared_launch_packets"],
         config_keys: &[],
     },
     Spec {
@@ -535,9 +535,9 @@ const STOP: &[Spec] = &[
         details: &[],
         modes: ALL,
         enforced_in: &[
-            "backend/src/gse.rs:abort_safe_control",
-            "backend/src/gse.rs:handle_command_inner",
-            "backend/src/gse.rs:clear_abort",
+            "backend/src/gse/stop_admission.rs:abort_safe_control",
+            "backend/src/gse/commands.rs:handle_command_inner",
+            "backend/src/gse/abort_clear.rs:clear_abort",
         ],
         config_keys: &[],
     },
@@ -575,7 +575,7 @@ const STOP: &[Spec] = &[
         modes: ALL,
         enforced_in: &[
             "backend/src/board_recovery/station_recover.rs:block_reason",
-            "backend/src/gse.rs:commit_station_recovery",
+            "backend/src/gse/dispatch_claims.rs:commit_station_recovery",
         ],
         config_keys: &[],
     },
@@ -612,7 +612,7 @@ const STOP: &[Spec] = &[
         enforced_in: &[
             "backend/src/board_recovery.rs:resync_target",
             "backend/src/board_recovery.rs:resync_work_block_reason",
-            "backend/src/gse.rs:overpressure_holds_abort",
+            "backend/src/gse/operator_reset.rs:overpressure_holds_abort",
             "ActuatorBoard26/Core/Src/board_recovery_wire.c",
             "ValveBoard26/Core/Src/thread_comm.c",
         ],
@@ -668,7 +668,7 @@ const INTERLOCKS: &[Spec] = &[
         summary: "Sequence actions need the arming key and software buttons (key {station.key_enabled}, buttons {station.software_buttons_enabled}).",
         details: &[],
         modes: NOT_HITL,
-        enforced_in: &["backend/src/gse.rs:interlock"],
+        enforced_in: &["backend/src/gse/policy.rs:interlock"],
         config_keys: &["station.key_enabled", "station.software_buttons_enabled"],
     },
     Spec {
@@ -704,9 +704,9 @@ const INTERLOCKS: &[Spec] = &[
         modes: ALL,
         enforced_in: &[
             "backend/src/ignition_pair.rs:proof_enforced",
-            "backend/src/gse.rs:launch_preflight",
-            "backend/src/gse.rs:admit_launch_intent",
-            "backend/src/gse.rs:queue_controller_with_launch_revision",
+            "backend/src/gse/launch_queue.rs:launch_preflight",
+            "backend/src/gse/launch_queue.rs:admit_launch_intent",
+            "backend/src/gse/stop_admission.rs:queue_controller_with_launch_revision",
         ],
         config_keys: &["station.ignition_pair_proof_enforced"],
     },
@@ -1236,7 +1236,7 @@ const IGT_RULES: &[Spec] = &[
         details: &[],
         modes: IGT,
         enforced_in: &[
-            "backend/src/gse.rs:abort_safe_control",
+            "backend/src/gse/stop_admission.rs:abort_safe_control",
             "FlightComputer26/Core/Src/ground_test.c:igt_stop",
         ],
         config_keys: &[],
