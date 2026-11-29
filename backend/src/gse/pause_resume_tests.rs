@@ -917,3 +917,118 @@ async fn nitrogen_dump_at_the_station_tick_rate_follows_the_tank_and_ends() {
     plant.step();
     assert_eq!(plant.outcome(), Some(Outcome::Passed));
 }
+
+/// The proximity lock's automatic pause: a confirmed in-range report during
+/// a fill pauses it through the operator's Pause fill (the same closures),
+/// nothing resumes by itself, and the resume stays refused while someone is
+/// in range. An unknown device only warns.
+#[tokio::test]
+async fn proximity_in_range_pauses_a_fill_like_the_operator_and_never_resumes() {
+    let mut plant = Plant::new().await;
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
+    plant.until(|rt| rt.engine.status.phase == Phase::Idle);
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::NitrogenTest
+    ));
+    plant.until(|rt| rt.engine.status.phase == Phase::Passed);
+    plant.mass = 0.0;
+    plant.step();
+    // Idle / passed test: an in-range device pauses nothing.
+    crate::proximity_lock::test_support::lock_with_device(
+        &plant.state,
+        serde_json::json!({}),
+        None,
+    );
+    crate::proximity_lock::apply_auto_pause(&plant.state, std::time::Instant::now());
+    assert_eq!(plant.phase(), Phase::Passed);
+    assert!(handle_command(&plant.state, &TelemetryCommand::StartFill));
+    plant.until(|rt| rt.engine.status.phase == Phase::Filling);
+    plant.until(|rt| rt.fresh_mass(rt.now()).is_some_and(|m| m.value >= 2.0));
+    // Unknown (cannot tell): a warning, not a pause.
+    crate::proximity_lock::apply_auto_pause(&plant.state, std::time::Instant::now());
+    assert_eq!(plant.phase(), Phase::Filling);
+    // Confirmed in range: paused at once, exactly as Pause fill.
+    plant.receive();
+    crate::proximity_lock::test_support::lock_with_device(
+        &plant.state,
+        serde_json::json!({}),
+        Some(true),
+    );
+    crate::proximity_lock::apply_auto_pause(&plant.state, std::time::Instant::now());
+    assert_eq!(plant.phase(), Phase::PauseSetup);
+    let received = plant.until(|rt| rt.engine.status.phase == Phase::Paused);
+    plant.step();
+    assert_eq!(plant.valves, gse_sequence::CLOSED);
+    assert!(received.iter().all(|(_, open)| !open), "{received:?}");
+    assert_eq!(plant.outcome(), Some(Outcome::Paused));
+    assert!(
+        plant
+            .state
+            .proximity
+            .audit()
+            .iter()
+            .any(|e| e.kind == crate::proximity_lock::AuditKind::AutoPaused
+                && e.text.contains("Alex's iPhone")),
+        "the pause is audited with the device"
+    );
+    // Never resumes by itself, and the resume is refused while in range.
+    for _ in 0..20 {
+        crate::proximity_lock::apply_auto_pause(&plant.state, std::time::Instant::now());
+        plant.step();
+    }
+    assert_eq!(plant.phase(), Phase::Paused);
+    assert!(crate::proximity_lock::refusal(&plant.state, &TelemetryCommand::StartFill).is_some());
+    for safing in [
+        TelemetryCommand::PauseFill,
+        TelemetryCommand::CancelFill,
+        TelemetryCommand::Abort,
+    ] {
+        assert_eq!(crate::proximity_lock::refusal(&plant.state, &safing), None);
+    }
+}
+
+/// With `auto_pause_fill` off, or while the lock is overridden, an in-range
+/// report does not pause the fill.
+#[tokio::test]
+async fn proximity_auto_pause_follows_its_setting_and_the_override() {
+    let mut plant = Plant::new().await;
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
+    plant.until(|rt| rt.engine.status.phase == Phase::Idle);
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::NitrogenTest
+    ));
+    plant.until(|rt| rt.engine.status.phase == Phase::Passed);
+    plant.mass = 0.0;
+    plant.step();
+    assert!(handle_command(&plant.state, &TelemetryCommand::StartFill));
+    plant.until(|rt| rt.engine.status.phase == Phase::Filling);
+    crate::proximity_lock::test_support::lock_with_device(
+        &plant.state,
+        serde_json::json!({"auto_pause_fill": false}),
+        Some(true),
+    );
+    crate::proximity_lock::apply_auto_pause(&plant.state, std::time::Instant::now());
+    assert_eq!(plant.phase(), Phase::Filling);
+    crate::proximity_lock::test_support::lock_with_device(
+        &plant.state,
+        serde_json::json!({"auto_pause_fill": true}),
+        Some(true),
+    );
+    crate::proximity_lock::start_override(
+        &plant.state,
+        &crate::proximity_lock::test_support::principal(true, "admin"),
+        br#"{"minutes":5,"reason":"pad team filling","confirm":true}"#,
+        std::time::Instant::now(),
+    )
+    .unwrap();
+    crate::proximity_lock::apply_auto_pause(&plant.state, std::time::Instant::now());
+    assert_eq!(plant.phase(), Phase::Filling);
+}

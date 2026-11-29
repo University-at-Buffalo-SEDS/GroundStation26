@@ -294,6 +294,45 @@ pub(crate) fn pause_fill_for_recoverable_fault_for_generation(
     flush_effects(state);
     progress::flush(state);
 }
+/// A nitrous fill (its setup, the fill itself or its trim controller) or a
+/// turbocharge is running. Valve self-test, nitrogen test and cold flow are
+/// not fills.
+pub(crate) fn fill_or_turbocharge_running(state: &AppState) -> bool {
+    let rt = state.gse.lock().unwrap();
+    rt.turbocharge.is_some()
+        || rt.fill_trim.is_some()
+        || matches!(
+            rt.engine.status.phase,
+            Phase::FillSetup | Phase::Filling | Phase::Turbocharge
+        )
+}
+/// The proximity lock's automatic pause (proximity_lock::apply_auto_pause):
+/// the operator's Pause fill exactly (the same command path and valve
+/// states as the sequence card's Pause), only while a fill or turbocharge
+/// runs. Never resumes anything. True when the run is now pausing/paused.
+pub(crate) fn pause_fill_for_proximity(state: &Arc<AppState>) -> bool {
+    let Some(generation) = capture_operator_origin(state) else {
+        return false;
+    };
+    let Some(_claim) = claim_operator_dispatch(state, generation) else {
+        return false;
+    };
+    let paused = {
+        let _dispatch = dispatch_gate();
+        if !fill_or_turbocharge_running(state) {
+            return false;
+        }
+        handle_command_inner(state, &TelemetryCommand::PauseFill, None, None);
+        matches!(
+            state.gse.lock().unwrap().engine.status.phase,
+            Phase::PauseSetup | Phase::Paused
+        )
+    };
+    flush_effects(state);
+    progress::flush(state);
+    crate::sequences::refresh_action_policy_projection(state);
+    paused
+}
 pub fn tick(state: &Arc<AppState>, interlock: bool) {
     let configured = state.fill_targets_snapshot().nitrous.target_pressure_psi;
     state.gse.lock().unwrap().adopt_nitrous_target(configured);

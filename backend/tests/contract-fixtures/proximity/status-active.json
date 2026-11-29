@@ -1,0 +1,105 @@
+{
+  "active": true,
+  "allowed_commands": [
+    "Abort",
+    "CancelFill",
+    "PauseFill",
+    "Dump",
+    "NormallyOpen",
+    "NitrogenClose",
+    "NitrousClose",
+    "ValveSelfTest",
+    "NitrogenTest"
+  ],
+  "blocked_commands": [
+    "Postinit",
+    "AdvanceFlightState",
+    "IgtLivePyro",
+    "KalmanStart",
+    "StartFill",
+    "ContinueFillSequence",
+    "Turbocharge",
+    "Launch",
+    "GroundStationLaunch",
+    "IgniterSequence",
+    "Igniter"
+  ],
+  "condition": true,
+  "counts": {
+    "ignored": 0,
+    "in_range": 1,
+    "opted_out": 0,
+    "reporting": 2,
+    "unknown": 0
+  },
+  "devices": [
+    {
+      "accuracy": "high",
+      "background": true,
+      "id": "2861dbd91dd1",
+      "last_report_ms": 1,
+      "name": "operator's iPhone",
+      "platform": "ios",
+      "reference": "pad",
+      "state": "in_range",
+      "user": "operator"
+    },
+    {
+      "accuracy": "high",
+      "background": true,
+      "id": "50019e6e9c29",
+      "last_report_ms": 1,
+      "name": "viewer's Pixel",
+      "platform": "ios",
+      "reference": "pad",
+      "state": "out_of_range",
+      "user": "viewer"
+    }
+  ],
+  "gateable_commands": [
+    "Postinit",
+    "AdvanceFlightState",
+    "IgtLivePyro",
+    "KalmanStart",
+    "StartFill",
+    "ContinueFillSequence",
+    "NitrogenTest",
+    "ValveSelfTest",
+    "Turbocharge",
+    "Nitrogen",
+    "Nitrous",
+    "Launch",
+    "GroundStationLaunch",
+    "IgniterSequence",
+    "Igniter",
+    "Pilot"
+  ],
+  "heartbeat_interval_s": 15,
+  "pad": {
+    "lat_deg": 31.0,
+    "lon_deg": -102.0
+  },
+  "reason": "Proximity lock: 1 person within 150 m of the pad (operator's iPhone)",
+  "settings": {
+    "auto_pause_fill": true,
+    "blocks": {
+      "arming": true,
+      "fill": true,
+      "launch": true,
+      "manual_valves": false
+    },
+    "enabled": true,
+    "exempt_commands": [
+      "Abort",
+      "CancelFill",
+      "PauseFill",
+      "ValveSelfTest",
+      "NitrogenTest"
+    ],
+    "exit_margin_m": 30,
+    "heartbeat_timeout_s": 60,
+    "radius_m": 150,
+    "stale_policy": "warn"
+  },
+  "summary": "Proximity lock: 2 devices reporting, 1 in range (operator's iPhone), 0 opted out"
+}

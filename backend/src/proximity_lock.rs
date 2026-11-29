@@ -2,7 +2,8 @@
 //!
 //! An administrator may opt the station in. Each signed-in device that
 //! participates works out on the device whether it is within the lockout
-//! radius of the rocket and reports only a flag:
+//! radius of the pad (the station's saved pad position, never the live
+//! rocket position) and reports only a flag:
 //! `{participating, in_range, accuracy class, reference kind, heartbeat}`.
 //! No latitude, longitude, distance or bearing is accepted (unknown fields
 //! are rejected), stored or logged here.
@@ -11,7 +12,12 @@
 //! in range, the station refuses NEW arming, pressurizing and launch
 //! commands (409) and disables those controls with the reason. Safing
 //! (Abort, Stop, vent/dump, supply close, pause/cancel, Reset/Recover) is
-//! never refused. Nothing is actuated automatically: someone entering range
+//! never refused, and the settings' `exempt_commands` (by default the valve
+//! self-test and the nitrogen pressure test) are never gated. With the lock
+//! on and no pad location set, the gated commands are refused until it is
+//! set. A confirmed in-range report during a fill or turbocharge pauses it
+//! automatically (`auto_pause_fill`, the operator's Pause fill); nothing
+//! else is actuated automatically: someone entering range
 //! during a fill raises a warning, the fill continues under the operator's
 //! control. A participating device that stops reporting is "unknown"; the
 //! stale policy decides whether unknown devices block or only warn. An
@@ -39,6 +45,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
+#[cfg(test)]
+mod override_tests;
 #[cfg(test)]
 mod tests;
 
@@ -86,7 +94,8 @@ pub enum StalePolicy {
 pub struct Blocks {
     /// Postinit, operator Advance (Fill to Armed), automatic Armed, LIVE PYRO.
     pub arming: bool,
-    /// Fill sequences: Start fill/continue, Nitrogen test, Turbocharge.
+    /// Fill sequences: Start fill/continue, Turbocharge (and the valve
+    /// self-test and nitrogen pressure test unless exempt).
     pub fill: bool,
     /// Launch sequences: Launch, GroundStationLaunch, igniter on/sequence.
     pub launch: bool,
@@ -108,7 +117,32 @@ impl Default for Blocks {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Safing commands the lock can never gate, whatever the settings say: the
+/// classification has no class for them ([`classify`] returns None). They
+/// are listed in the default exemptions too, so the served exemption list is
+/// complete, but removing them there changes nothing.
+pub const NEVER_GATED: &[&str] = &[
+    "Abort",
+    "CancelFill",
+    "PauseFill",
+    "Dump",
+    "NormallyOpen",
+    "NitrogenClose",
+    "NitrousClose",
+];
+
+/// The default exemptions: the safing commands (never gated anyway), and the
+/// valve self-test and nitrogen pressure test, which run on the pad with
+/// people next to the vehicle and which an administrator may gate again.
+pub const DEFAULT_EXEMPT_COMMANDS: &[&str] = &[
+    "Abort",
+    "CancelFill",
+    "PauseFill",
+    "ValveSelfTest",
+    "NitrogenTest",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
     pub enabled: bool,
@@ -120,6 +154,14 @@ pub struct Settings {
     pub stale_policy: StalePolicy,
     /// A participating device with no report for this long is unknown.
     pub heartbeat_timeout_s: u32,
+    /// Commands that may run whatever the lock says: gateable names from
+    /// [`CLASSIFIED`] (which this exempts) or [`NEVER_GATED`] names (exempt
+    /// regardless). The station serves the result as `blocked_commands` and
+    /// `allowed_commands`; clients never hardcode either.
+    pub exempt_commands: Vec<String>,
+    /// A confirmed in-range report while a fill or turbocharge runs pauses
+    /// it as the operator's Pause fill would. Never resumes.
+    pub auto_pause_fill: bool,
 }
 
 impl Default for Settings {
@@ -131,6 +173,11 @@ impl Default for Settings {
             blocks: Blocks::default(),
             stale_policy: StalePolicy::Warn,
             heartbeat_timeout_s: 60,
+            exempt_commands: DEFAULT_EXEMPT_COMMANDS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+            auto_pause_fill: true,
         }
     }
 }
@@ -166,7 +213,32 @@ impl Settings {
         {
             return Err("Choose at least one blocked action class, or turn the lock off.".into());
         }
+        for (i, name) in self.exempt_commands.iter().enumerate() {
+            if !CLASSIFIED.contains(&name.as_str()) && !NEVER_GATED.contains(&name.as_str()) {
+                return Err(format!(
+                    "{name} is not a command the lock knows: list commands it can gate ({}) or safing commands ({}).",
+                    CLASSIFIED.join(", "),
+                    NEVER_GATED.join(", ")
+                ));
+            }
+            if self.exempt_commands[..i].contains(name) {
+                return Err(format!("{name} is listed twice in the exemptions."));
+            }
+        }
         Ok(())
+    }
+
+    /// The class `name` is gated under now, or None: unclassified (safing,
+    /// Abort), exempt, or its class is not blocked.
+    pub(crate) fn gated_class(
+        &self,
+        name: &str,
+        opens: impl Fn(&str) -> bool,
+    ) -> Option<ActionClass> {
+        if self.exempt_commands.iter().any(|exempt| exempt == name) {
+            return None;
+        }
+        classify(name, opens).filter(|class| self.blocks(*class))
     }
 
     fn blocks(&self, class: ActionClass) -> bool {
@@ -224,23 +296,45 @@ impl Settings {
                 self.heartbeat_timeout_s, next.heartbeat_timeout_s
             ));
         }
+        if self.exempt_commands != next.exempt_commands {
+            let list = |names: &[String]| {
+                if names.is_empty() {
+                    "none".to_owned()
+                } else {
+                    names.join(", ")
+                }
+            };
+            out.push(format!(
+                "exempt commands {} -> {}",
+                list(&self.exempt_commands),
+                list(&next.exempt_commands)
+            ));
+        }
+        if self.auto_pause_fill != next.auto_pause_fill {
+            out.push(format!(
+                "automatic fill pause {}",
+                on_off(next.auto_pause_fill)
+            ));
+        }
         out
     }
 }
 
-/// The class of a command the lock may refuse, or None (never refused).
+/// The class of a command the lock may gate, or None (never refused).
 /// `opens(name)` says whether a toggle would open its valve / turn its
 /// output on now; a toggle that would close or turn off is safing and never
-/// refused. Valve self-test (run on the pad with crew nearby), explicit closes, vent, dump, pause, cancel, Abort, Rewind,
+/// refused. Explicit closes, vent, dump, pause, cancel, Abort, Rewind,
 /// Reset, Recover and every flight-computer evaluation/abort command are
-/// not listed and so never refused.
+/// not listed and so never refused. The valve self-test and nitrogen
+/// pressure test are classified as fill sequences but exempt by default
+/// (`Settings::exempt_commands`); [`Settings::gated_class`] applies both.
 pub fn classify(name: &str, opens: impl Fn(&str) -> bool) -> Option<ActionClass> {
     match name {
         // Kalman: start starts flight evaluation like Launch does on the FC.
         "Postinit" | "AdvanceFlightState" | "IgtLivePyro" | "KalmanStart" => {
             Some(ActionClass::Arming)
         }
-        "StartFill" | "ContinueFillSequence" | "NitrogenTest" | "Turbocharge" => {
+        "StartFill" | "ContinueFillSequence" | "NitrogenTest" | "Turbocharge" | "ValveSelfTest" => {
             Some(ActionClass::Fill)
         }
         "Nitrogen" | "Nitrous" | "Pilot" => opens(name).then_some(ActionClass::ManualValves),
@@ -303,7 +397,9 @@ pub(crate) fn rrls_forward_refusal(
     name: &str,
     actor: Option<&str>,
 ) -> Option<String> {
-    state.proximity.blocking(Instant::now())?;
+    state
+        .proximity
+        .blocking(Instant::now(), configured_pad(state))?;
     let policy = state.action_policy_snapshot();
     let opens = |cmd: &str| {
         policy
@@ -320,7 +416,10 @@ pub(crate) fn rrls_forward_refusal(
 /// The automatic Fill -> Armed publication waits while the lock is active
 /// (it asks the FC to arm). Nothing else is held or actuated.
 pub(crate) fn holds_automatic_arming(state: &AppState) -> bool {
-    let Some(blocking) = state.proximity.blocking(Instant::now()) else {
+    let Some(blocking) = state
+        .proximity
+        .blocking(Instant::now(), configured_pad(state))
+    else {
         state.proximity.inner.lock().unwrap().arming_hold_announced = false;
         return false;
     };
@@ -347,15 +446,19 @@ pub(crate) fn holds_automatic_arming(state: &AppState) -> bool {
 /// control already disabled for another reason keeps that reason, with the
 /// lock added. `opens` reads each toggle's direction from the policy itself.
 pub(crate) fn project_policy(state: &AppState, policy: &mut crate::sequences::ActionPolicyMsg) {
-    let Some(blocking) = state.proximity.blocking(Instant::now()) else {
+    let Some(blocking) = state
+        .proximity
+        .blocking(Instant::now(), configured_pad(state))
+    else {
         return;
     };
     for control in &mut policy.controls {
         let actuated = control.actuated;
-        let Some(class) = classify(&control.cmd, |_| actuated != Some(true)) else {
-            continue;
-        };
-        if !blocking.settings.blocks(class) {
+        if blocking
+            .settings
+            .gated_class(&control.cmd, |_| actuated != Some(true))
+            .is_none()
+        {
             continue;
         }
         if control.enabled {
@@ -380,7 +483,7 @@ pub(crate) fn refresh_at(state: &AppState, now: Instant) {
     let pressurized = pressurized_phase(state);
     let (status, active_changed) = {
         let mut inner = state.proximity.inner.lock().unwrap();
-        let settings = inner.settings;
+        let settings = inner.settings.clone();
         let timeout = settings.timeout();
         // Forget long-silent devices.
         let before = inner.devices.len();
@@ -400,6 +503,30 @@ pub(crate) fn refresh_at(state: &AppState, now: Instant) {
             audit_texts.push(Tracker::record(
                 &mut inner,
                 AuditKind::OverrideEnded,
+                text.clone(),
+            ));
+            notices.push((false, text));
+        }
+        // Device ignores expire by themselves; the device counts again.
+        let expired: Vec<String> = inner
+            .ignored
+            .iter()
+            .filter(|(_, i)| i.until <= now)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in expired {
+            let ignore = inner.ignored.remove(&key).unwrap();
+            let name = inner
+                .devices
+                .get(&key)
+                .map_or_else(|| "a removed device".to_owned(), |d| d.name.clone());
+            let text = format!(
+                "Proximity lock: {name} is no longer ignored (ignore by {} expired); it counts again.",
+                ignore.by
+            );
+            audit_texts.push(Tracker::record(
+                &mut inner,
+                AuditKind::IgnoreEnded,
                 text.clone(),
             ));
             notices.push((false, text));
@@ -639,22 +766,7 @@ pub(crate) fn start_override(
             "Confirm the override.",
         ));
     }
-    if !OVERRIDE_RANGE_MIN.contains(&request.minutes) {
-        return Err(refusal_body(
-            StatusCode::BAD_REQUEST,
-            "An override lasts 1–30 minutes.",
-        ));
-    }
-    let reason = request.reason.trim().to_owned();
-    if reason.chars().count() < 3
-        || reason.chars().count() > 200
-        || reason.chars().any(char::is_control)
-    {
-        return Err(refusal_body(
-            StatusCode::BAD_REQUEST,
-            "Give a reason (3–200 characters).",
-        ));
-    }
+    let reason = override_terms(request.minutes, &request.reason)?;
     let actor = principal.username.clone().unwrap_or_default();
     let text = {
         let mut inner = state.proximity.inner.lock().unwrap();
@@ -742,6 +854,7 @@ pub(crate) fn dismiss(
             return Err(refusal_body(StatusCode::NOT_FOUND, "No such device."));
         };
         let device = inner.devices.remove(&key).unwrap();
+        inner.ignored.remove(&key);
         let text = format!(
             "{} ({}) removed from the proximity lock by {actor}.",
             device.name, device.username
@@ -754,4 +867,253 @@ pub(crate) fn dismiss(
     crate::web::emit_notification_warning(state, text);
     refresh(state);
     Ok(status(state))
+}
+
+/// Validates an override-style duration and reason (1–30 min, 3–200 chars).
+fn override_terms(minutes: u32, reason: &str) -> Result<String, (StatusCode, String)> {
+    if !OVERRIDE_RANGE_MIN.contains(&minutes) {
+        return Err(refusal_body(
+            StatusCode::BAD_REQUEST,
+            "An override lasts 1–30 minutes.",
+        ));
+    }
+    let reason = reason.trim().to_owned();
+    if reason.chars().count() < 3
+        || reason.chars().count() > 200
+        || reason.chars().any(char::is_control)
+    {
+        return Err(refusal_body(
+            StatusCode::BAD_REQUEST,
+            "Give a reason (3–200 characters).",
+        ));
+    }
+    Ok(reason)
+}
+
+/// An administrator ignores one device for 1–30 minutes (a phone that is
+/// stuck in range, crashed or left behind near the pad): it stops blocking
+/// and warning whatever it reports, the rest of the lock still applies.
+/// Logged, shown on every client (the device's `ignored`, the summary),
+/// cleared early by anyone who may send commands, expires by itself.
+/// Available in every station mode.
+pub(crate) fn start_ignore(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    body: &[u8],
+    now: Instant,
+) -> Result<Status, (StatusCode, String)> {
+    if principal.anonymous || !principal.is_admin() {
+        return Err(refusal_body(
+            StatusCode::FORBIDDEN,
+            "Only an administrator may ignore a proximity device.",
+        ));
+    }
+    let request: IgnoreRequest = serde_json::from_slice(body).map_err(|_| {
+        refusal_body(
+            StatusCode::BAD_REQUEST,
+            "Expected {id, minutes: 1–30, reason: text, confirm: true}.",
+        )
+    })?;
+    if !request.confirm {
+        return Err(refusal_body(StatusCode::BAD_REQUEST, "Confirm the ignore."));
+    }
+    let reason = override_terms(request.minutes, &request.reason)?;
+    let actor = principal.username.clone().unwrap_or_default();
+    let text = {
+        let mut inner = state.proximity.inner.lock().unwrap();
+        if !inner.settings.enabled {
+            return Err(refusal_body(
+                StatusCode::CONFLICT,
+                "The proximity lock is off.",
+            ));
+        }
+        let Some(key) = inner
+            .devices
+            .keys()
+            .find(|key| public_id(key) == request.id)
+            .cloned()
+        else {
+            return Err(refusal_body(StatusCode::NOT_FOUND, "No such device."));
+        };
+        let duration = Duration::from_secs(u64::from(request.minutes) * 60);
+        let device = &inner.devices[&key];
+        let text = format!(
+            "Proximity lock: {} ({}) IGNORED by {actor} for {} min: {reason}. It does not block or warn until the ignore expires or is ended.",
+            device.name, device.username, request.minutes
+        );
+        inner.ignored.insert(
+            key,
+            Override {
+                by: actor.clone(),
+                reason,
+                until: now + duration,
+                until_ms: now_ms() + duration.as_millis() as i64,
+            },
+        );
+        Tracker::record(&mut inner, AuditKind::Ignored, text.clone());
+        text
+    };
+    log::warn!("{text}");
+    crate::web::persist_message_db_only(state, text.clone());
+    crate::web::emit_warning(state, text.clone());
+    crate::web::emit_notification_warning(state, text);
+    refresh_at(state, now);
+    Ok(state.proximity.status_at(now, configured_pad(state)))
+}
+
+/// Ends a device ignore early: the device counts again at once.
+pub(crate) fn end_ignore(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    body: &[u8],
+) -> Result<Status, (StatusCode, String)> {
+    if principal.anonymous || !principal.permissions.send_commands {
+        return Err(refusal_body(
+            StatusCode::FORBIDDEN,
+            "Command permission is required to end an ignore.",
+        ));
+    }
+    let request: DismissRequest = serde_json::from_slice(body)
+        .map_err(|_| refusal_body(StatusCode::BAD_REQUEST, "Expected {id}."))?;
+    let actor = principal.username.clone().unwrap_or_default();
+    let text = {
+        let mut inner = state.proximity.inner.lock().unwrap();
+        let Some(key) = inner
+            .ignored
+            .keys()
+            .find(|key| public_id(key) == request.id)
+            .cloned()
+        else {
+            return Err(refusal_body(
+                StatusCode::NOT_FOUND,
+                "That device is not ignored.",
+            ));
+        };
+        let ignore = inner.ignored.remove(&key).unwrap();
+        let name = inner
+            .devices
+            .get(&key)
+            .map_or_else(|| "a removed device".to_owned(), |d| d.name.clone());
+        let text = format!(
+            "Proximity lock: ignore of {name} (by {}) ended by {actor}; it counts again.",
+            ignore.by
+        );
+        Tracker::record(&mut inner, AuditKind::IgnoreEnded, text.clone());
+        text
+    };
+    log::info!("{text}");
+    crate::web::persist_message_db_only(state, text.clone());
+    crate::web::emit_notification_warning(state, text);
+    refresh(state);
+    Ok(status(state))
+}
+
+/// The automatic fill pause: while the lock is on with `auto_pause_fill`,
+/// not overridden, and a participating device that is not ignored reports a
+/// confirmed in-range (fresh, `in_range: true`), a running fill or
+/// turbocharge is paused through the operator's Pause fill
+/// ([`crate::gse::pause_fill_for_proximity`]). Unknown, stale or
+/// non-reporting devices only warn. Nothing resumes automatically, and the
+/// resume (Start fill) stays gated while someone is in range. Runs after
+/// every report and every second.
+pub(crate) fn apply_auto_pause(state: &Arc<AppState>, now: Instant) {
+    let status = state.proximity.status_at(now, configured_pad(state));
+    if !status.settings.enabled
+        || !status.settings.auto_pause_fill
+        || status.override_view.is_some()
+    {
+        return;
+    }
+    let in_range: Vec<&str> = status
+        .devices
+        .iter()
+        .filter(|d| d.state == DeviceState::InRange && d.ignored.is_none())
+        .map(|d| d.name.as_str())
+        .collect();
+    if in_range.is_empty() || !crate::gse::fill_or_turbocharge_running(state) {
+        return;
+    }
+    if !crate::gse::pause_fill_for_proximity(state) {
+        return;
+    }
+    let text = format!(
+        "Fill paused automatically by the proximity lock: {} within {} m of the pad ({}). Valves are as after Pause fill. Nothing resumes by itself: resume when the area is clear (refused while someone is in range).",
+        plural(in_range.len(), "person", "people"),
+        status.settings.radius_m,
+        in_range.join(", ")
+    );
+    {
+        let mut inner = state.proximity.inner.lock().unwrap();
+        Tracker::record(&mut inner, AuditKind::AutoPaused, text.clone());
+    }
+    log::warn!("{text}");
+    crate::web::persist_message_db_only(state, text.clone());
+    crate::web::emit_warning(state, text.clone());
+    crate::web::emit_notification_warning(state, text);
+}
+
+/// Helpers for other modules' tests: a lock that is on with a pad set and
+/// one device reporting.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use crate::auth::{CalibrationAccess, CommandAccess, Permissions, StreamRole};
+
+    pub(crate) fn principal(admin: bool, user: &str) -> AuthPrincipal {
+        AuthPrincipal {
+            roles: if admin {
+                vec![StreamRole::Admin]
+            } else {
+                Vec::new()
+            },
+            username: Some(user.into()),
+            permissions: Permissions {
+                view_data: true,
+                send_commands: true,
+                ..Default::default()
+            },
+            expires_at_ms: None,
+            anonymous: false,
+            session_type: Some("session".into()),
+            command_access: CommandAccess::default(),
+            calibration_access: CalibrationAccess::default(),
+        }
+    }
+
+    /// Turns the lock on (pad set, `extra` settings merged) and has "Alex's
+    /// iPhone" report `in_range` (None: cannot tell).
+    pub(crate) fn lock_with_device(
+        state: &AppState,
+        extra: serde_json::Value,
+        in_range: Option<bool>,
+    ) {
+        TEST_PAD.with(|cell| {
+            cell.set(Some(Pad {
+                lat_deg: 31.0,
+                lon_deg: -102.0,
+            }))
+        });
+        let mut body = json!({"enabled": true});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().cloned().unwrap_or_default());
+        update_settings(
+            state,
+            &principal(true, "admin"),
+            body.to_string().as_bytes(),
+        )
+        .expect("enable the proximity lock");
+        let report = json!({
+            "v": 1, "device_id": "phone-a", "device_name": "Alex's iPhone", "platform": "ios",
+            "participating": true, "in_range": in_range, "accuracy": "high",
+            "reference": "pad", "background": true, "seq": 1, "sent_ms": 1_700_000_000_000i64,
+        });
+        accept_report(
+            state,
+            &principal(false, "alex"),
+            report.to_string().as_bytes(),
+            Instant::now(),
+        )
+        .expect("report");
+    }
 }

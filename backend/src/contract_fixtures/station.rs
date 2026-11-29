@@ -446,3 +446,78 @@ pub(super) async fn radio_modem(app: &axum::Router, out: &mut Fixtures) {
     assert_eq!(keys(&live), keys(&value), "the route serves this type");
     out.add("radio/modem", value);
 }
+/// The proximity lock: on with a pad and someone in range (what is blocked
+/// and allowed, served by the station), one device ignored, and no pad.
+pub(super) async fn proximity(app: &axum::Router, out: &mut Fixtures) {
+    crate::proximity_lock::TEST_PAD.with(|cell| {
+        cell.set(Some(crate::proximity_lock::Pad {
+            lat_deg: 31.0,
+            lon_deg: -102.0,
+        }))
+    });
+    let (code, _) = call(
+        app.clone(),
+        "PUT",
+        "/api/proximity/settings",
+        Some("administrator"),
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let report = |device: &str, name: &str, in_range: bool| {
+        json!({"v": 1, "device_id": device, "device_name": name, "platform": "ios",
+               "participating": true, "in_range": in_range, "accuracy": "high",
+               "reference": "pad", "background": true, "seq": 1, "sent_ms": T0})
+    };
+    for (user, device, name, in_range) in [
+        ("operator", "prox-a", "operator's iPhone", true),
+        ("viewer", "prox-b", "viewer's Pixel", false),
+    ] {
+        let (code, body) = call(
+            app.clone(),
+            "POST",
+            "/api/proximity/report",
+            Some(user),
+            Some(report(device, name, in_range)),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+    }
+    let pin = |mut value: Value| {
+        pin_fields(&mut value, &["last_report_ms", "expires_ms", "remaining_s"]);
+        value
+    };
+    let active = get_ok(app, "/api/proximity", Some("viewer")).await;
+    assert_eq!(active["active"], true, "{active}");
+    let id = active["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "operator's iPhone")
+        .unwrap()["id"]
+        .clone();
+    out.add("proximity/status-active", pin(active));
+    let (code, ignored) = call(
+        app.clone(),
+        "POST",
+        "/api/proximity/ignore",
+        Some("administrator"),
+        Some(json!({"id": id, "minutes": 10, "reason": "phone left in the trailer", "confirm": true})),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{ignored}");
+    out.add("proximity/ignore", pin(ignored));
+    crate::proximity_lock::TEST_PAD.with(|cell| cell.set(None));
+    let no_pad = get_ok(app, "/api/proximity", Some("viewer")).await;
+    assert_eq!(no_pad["active"], true, "{no_pad}");
+    out.add("proximity/status-no-pad", pin(no_pad));
+    let (code, _) = call(
+        app.clone(),
+        "PUT",
+        "/api/proximity/settings",
+        Some("administrator"),
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+}

@@ -1,10 +1,15 @@
 # Personnel proximity lock
 
 An optional lock that refuses arming and pressurizing while people are near
-the rocket. Each participating phone or computer works out **on the device**
-whether it is within a set distance of the rocket, and tells the station only
-"in range" or "out of range". The station never receives or stores a
-location.
+the pad. Each participating phone or computer works out **on the device**
+whether it is within a set distance of the **pad** (the saved pad station
+position, see [backend/station-positions.md](backend/station-positions.md);
+never the live or manual rocket position), and tells the station only "in
+range" or "out of range". The station never receives or stores a location.
+
+The station is the only authority on which commands the lock gates: its
+settings hold the exemptions, it serves the resulting lists in the status,
+and it enforces them on every command path. Clients hold no command names.
 
 The frontend side (permission prompts, background reporting per platform,
 the device test checklist) is in the UI repository's `docs/proximity-lock.md`.
@@ -21,11 +26,12 @@ only while an operator runs a search, and the proximity lock does not use it.
 | Default | Off. An administrator opts the station in (Settings > Safety). |
 | Who takes part | Every signed-in device, once the station is opted in, unless its user opts out on that device. A denied location permission counts as opting out. |
 | What a device sends | `participating`, `in_range` (true / false / null = cannot tell), an accuracy class, the kind of reference, a heartbeat counter. Never a latitude, longitude, distance or bearing. |
-| What is refused | New **arming**, **fill sequence** and **launch sequence** commands (and, if an admin opts in, single manual valve opens), per class as configured. |
-| What is never refused | Valve self-test, Abort, Stop, vent and dump (either direction), supply closes, PILOT close, igniter off, Pause and Cancel fill, Rewind, Reset, Recover, and every FC evaluation/abort command. |
-| Already running | Continues. Nothing is actuated because someone enters range; a warning is raised. |
+| What is refused | New **arming**, **fill sequence** and **launch sequence** commands (and, if an admin opts in, single manual valve opens), per class as configured, minus the exemptions. Served as `blocked_commands`. |
+| What is never refused | Abort, Pause fill, Cancel fill, Dump, NormallyOpen, the supply closes (`NEVER_GATED`, no class exists for them), plus Stop, vent, PILOT close, igniter off, Rewind, Reset, Recover and every FC evaluation/abort command (unclassified). By default also the valve self-test and the nitrogen pressure test (exempt; an administrator may gate them again). Served as `allowed_commands`. |
+| No pad set | With the lock on and no pad position saved, the gated commands are refused ("no pad location is set at the station"). The override covers it. |
+| Already running | Continues, except a fill or turbocharge, which a confirmed in-range report pauses automatically (`auto_pause_fill`, see below). Nothing else is actuated. |
 | Devices that stop reporting | "Unknown" after the heartbeat timeout (default 60 s). Policy: **warn** (default) or **block**. |
-| Override | Administrator only, 1–30 min, with a reason and a confirmation; logged and shown on every view; ends early on request. |
+| Override | Administrator only, 1–30 min, with a reason and a confirmation; logged and shown to every client; ends early on request. Two scopes: the whole lock, or one device (ignore a stuck or crashed device). Available in every station mode. |
 
 ## Settings
 
@@ -38,14 +44,19 @@ settings: configure the primary and the RRLS.
 | Field | Default | Range | Meaning |
 | --- | --- | --- | --- |
 | `enabled` | false | | The lock is on. Turning it off forgets every device and ends an override. |
-| `radius_m` | 150 | 25–2000 | Lockout radius around the rocket. |
+| `radius_m` | 150 | 25–2000 | Lockout radius around the pad. |
 | `exit_margin_m` | 30 | 5–500 | Hysteresis: a device in range leaves only beyond radius + margin (see below). |
 | `blocks.arming` | true | | Postinit, operator Advance (AdvanceFlightState / phase step), LIVE PYRO confirm, and the automatic Fill → Armed publication (which waits). |
-| `blocks.fill` | true | | Fill sequences: StartFill (and the recorded Fill), ContinueFillSequence, NitrogenTest, Turbocharge. |
+| `blocks.fill` | true | | Fill sequences: StartFill (and the recorded Fill), ContinueFillSequence, Turbocharge, and NitrogenTest and ValveSelfTest unless exempt. |
 | `blocks.manual_valves` | false | | A single Nitrogen, Nitrous or PILOT toggle that would open. Off by default so pad team can work valves by hand. |
 | `blocks.launch` | true | | Launch, GroundStationLaunch, IgniterSequence, Igniter that would turn on, Pilot that would open. Launch also needs Armed. |
 | `stale_policy` | `warn` | `warn` / `block` | What an unknown device does. |
 | `heartbeat_timeout_s` | 60 | 30–600 | A participating device silent this long is unknown. Devices report every 15 s. |
+| `exempt_commands` | `["Abort", "CancelFill", "PauseFill", "ValveSelfTest", "NitrogenTest"]` | names from `gateable_commands` or the never-gated safing commands, once each | Commands that run whatever the lock says. Removing a never-gated safing command changes nothing. |
+| `auto_pause_fill` | true | | A confirmed in-range report pauses a running fill or turbocharge (below). |
+
+Exemptions in a file from before they existed default to the list above, so
+the nitrogen pressure test becomes exempt on upgrade; nothing else changes.
 
 A toggle (Nitrogen, Nitrous, Pilot, Igniter) is refused only in its opening
 direction: the station judges the direction from the requested or confirmed
@@ -68,14 +79,13 @@ is a 400 (`deny_unknown_fields`):
 ```
 
 - `accuracy` is a class (`high` ≤ 20 m, `medium` ≤ 100 m, `low`), not metres.
-- `reference`: `rocket` (the rocket's fresh GPS fix, which the device already
-  receives) or `pad` (the configured FC launch site, when there is no fresh
-  rocket fix). With neither, the device sends `in_range: null`.
+- `reference`: `pad`, the only value (the status's `pad`). Without a pad the
+  device sends `in_range: null` with `cannot_tell: "no_reference"`. A report
+  with any other reference is refused (400).
 - `opt_out` (when not participating): `user`, `permission_denied`, `unsupported`.
 - `cannot_tell` (participating with `in_range: null`, optional): why the
   device cannot tell: `no_fix` (no recent location fix on the device),
-  `no_reference` (no fresh rocket fix and no launch site configured at the
-  station), `awaiting_permission` (the location prompt is not answered).
+  `no_reference` (the station has no pad position), `awaiting_permission` (the location prompt is not answered).
   Ignored when `in_range` is set or the device does not participate.
 - Freshness is the station's receive time; `sent_ms` is informational.
 
@@ -83,8 +93,8 @@ The station keeps, in memory only, per account and device: the name, the
 platform, the flags above and the last receive time. A restart forgets every
 device. Nothing is kept while the lock is off. The status lists device names
 and states; the recording (`GS_PROXIMITY_LOCK` rows) logs only the lock state
-and the counts. The only coordinates in the status are the configured launch
-site's (`pad`), so devices can fall back to it; that is the rocket's place,
+and the counts. The only coordinates in the status are the pad's (`pad`), the
+geofence centre the devices measure against; that is the vehicle's place,
 never a person's.
 
 Tests: `proximity_lock::tests::reports_with_any_location_field_are_refused_and_nothing_is_stored`
@@ -115,7 +125,7 @@ is in range (or, under `block`, is unknown), the station refuses the blocked
 commands with **409**:
 
 ```
-StartFill refused. Proximity lock: 1 person within 150 m of the rocket (Alex's iPhone).
+StartFill refused. Proximity lock: 1 person within 150 m of the pad (Alex's iPhone).
 ```
 
 Where it applies (one decision, `proximity_lock::refusal`):
@@ -133,26 +143,36 @@ Where it applies (one decision, `proximity_lock::refusal`):
 
 The same reason is in the status (`reason`), the websocket frame
 `ProximityLock`, the About safety catalog (section "Personnel proximity
-lock", with the live state), and the banner on every view.
+lock", with the live state), and the clients' one-shot warning.
 
-### Mid-fill: warn, do not actuate
+### Mid-fill: automatic pause
 
-The lock refuses **new** arming and pressurizing commands only. A fill,
-nitrogen test, turbocharge or launch sequence already admitted continues
-under operator control, and the station does not close, vent or abort
-anything because someone entered range. Reasons:
+The lock refuses **new** gated commands. In addition, with
+`auto_pause_fill` (default on), when a participating device that is not
+ignored reports a **confirmed** in-range (`in_range: true`, fresh) while a
+nitrous fill (engine phase FillSetup or Filling, or the fill trim
+controller) or a turbocharge runs, the station pauses it: exactly the
+operator's Pause fill (`gse::pause_fill_for_proximity` runs
+`handle_command_inner(PauseFill)` under the operator dispatch claim, the same
+path as the sequence card's Pause; the turbocharge ends and the engine closes
+every valve, supplies first). It is a warning and a notification to every
+client naming the devices and the radius (the station never knows a
+distance), and an audit event (`auto_paused`).
 
-- an automatic action triggered by a phone's location is a new failure mode:
-  a GPS glitch could close valves or vent mid-fill and leave the vehicle in a
-  worse state than letting the operator decide;
-- the operator still has every safing control, none of which the lock ever
-  refuses.
+- Never resumes: the operator resumes (Start fill), which stays gated while
+  someone is in range (or needs the override or an ignore).
+- Unknown, stale or non-reporting devices never pause; they warn (and block
+  new commands under `block`).
+- Not while the lock is overridden, and not for the valve self-test, the
+  nitrogen pressure test or cold flow; nothing else (aborts, automatic
+  aborts, launch) is touched.
+- Checked after every report and every second (`proximity_lock::apply_auto_pause`).
 
 When a device enters range while the vehicle may hold pressure (PreFill,
 FillTest, NitrogenFill, NitrousFill, Armed, or Turbocharge active) the station
-raises a **warning** (alert sound and banner) and a notification naming the
-device. In other phases it is a notification. A participating device that
-becomes unknown is a notification (a warning during a fill under `block`).
+also raises a **warning** and a notification naming the device. In other
+phases it is a notification. A participating device that becomes unknown is a
+notification (a warning during a fill under `block`).
 
 ### Stale or missing flags
 
@@ -160,8 +180,8 @@ A participating device that stops reporting (app killed, phone off, no
 signal) is unknown after `heartbeat_timeout_s`. Opted-out devices are never
 unknown.
 
-- **warn** (default): unknown devices are listed prominently in the banner and
-  the Actions tab, and do not block. A dead phone or a dropped connection
+- **warn** (default): unknown devices are a one-shot warning on the clients
+  and listed in the Actions tab, and do not block. A dead phone or a dropped connection
   does not stop the operation; the trade-off is that a person whose phone
   stopped reporting near the pad is not caught.
 - **block**: unknown devices block like a device in range until they report
@@ -179,15 +199,31 @@ open until the devices report again (within one heartbeat, 15 s).
 
 ### Override
 
-`POST /api/proximity/override {"minutes": 1–30, "reason": "…", "confirm": true}`
-(administrator; the UI shows a confirm dialog). While active the lock does
-not refuse, the condition is still evaluated and shown ("PROXIMITY LOCK
-OVERRIDDEN by admin (8:30 left): pad team filling"), and the override is in
-the status, the banner on every view and the safety catalog.
+Two scopes, both available in every station mode (normal, testing,
+test_fire, hitl, integrated_ground_test), both administrator-only with a
+reason, a confirmation and an expiry, both logged and shown to every client.
+Abort is never blocked either way.
+
+**Whole lock.** `POST /api/proximity/override {"minutes": 1–30, "reason":
+"…", "confirm": true}` (the UI shows a confirm dialog). While active the lock
+does not refuse (a missing pad included) and does not auto-pause, the
+condition is still evaluated and shown ("Proximity lock overridden by admin
+(8:30 left): pad team filling"), and the override is in the status, the
+clients' one-shot warning and the safety catalog.
 `POST /api/proximity/override/end` (anyone with command permission) ends it
 early; otherwise it expires by itself and the lock applies again at once.
 Start, end and expiry are audit events and a warning/notification. Turning
 the lock off ends it.
+
+**One device.** `POST /api/proximity/ignore {"id", "minutes": 1–30,
+"reason", "confirm": true}`: a device that is stuck in range, crashed, or
+left near the pad stops blocking, warning and auto-pausing until the ignore
+expires; every other device still counts. The device carries `ignored`
+(`{by, reason, expires_ms, remaining_s}`), `counts.ignored` counts it and the
+summary names it. `POST /api/proximity/ignore/end {"id"}` (command
+permission) ends it early. Start (warning), end and expiry are audit events
+(`ignored`, `ignore_ended`). Turning the lock off or removing the device
+clears it.
 
 ## RRLS and relay setups
 
@@ -223,16 +259,21 @@ accounts only; never a place.
 
 ```json
 {"settings": {…}, "heartbeat_interval_s": 15, "active": true, "condition": true,
- "reason": "Proximity lock: 1 person within 150 m of the rocket (Alex's iPhone)",
+ "reason": "Proximity lock: 1 person within 150 m of the pad (Alex's iPhone)",
  "warning": null,
  "summary": "Proximity lock: 4 devices reporting, 1 in range (Alex's iPhone), 2 opted out",
- "counts": {"reporting": 4, "in_range": 1, "unknown": 0, "opted_out": 2},
+ "counts": {"reporting": 4, "in_range": 1, "unknown": 0, "opted_out": 2, "ignored": 0},
  "devices": [{"id": "3fa2…", "name": "Alex's iPhone", "user": "alex", "platform": "ios",
-              "state": "in_range", "accuracy": "high", "reference": "rocket",
+              "state": "in_range", "accuracy": "high", "reference": "pad",
               "background": true, "last_report_ms": 1763600000000}],
  "override": null, "pad": {"lat_deg": 42.0, "lon_deg": -78.0},
- "blocked_commands": ["Postinit", "AdvanceFlightState", …]}
+ "blocked_commands": ["Postinit", "AdvanceFlightState", …],
+ "allowed_commands": ["Abort", "CancelFill", "PauseFill", …, "ValveSelfTest", "NitrogenTest"],
+ "gateable_commands": ["Postinit", …]}
 ```
+
+Contract fixtures: `backend/tests/contract-fixtures/proximity/`
+(`status-active`, `ignore`, `status-no-pad`).
 
 A device in state `unknown` also carries `unknown_reason` (words: "no
 report for over 60 s", "cannot tell: no recent location fix on the device")
@@ -240,19 +281,18 @@ and, while it still reports, `cannot_tell` (the report's reason).
 
 The unknown warning (and the reason under `block`) names each unknown
 device with its reason, e.g. "Proximity lock: 1 participating device not
-reporting or cannot tell (rylan's iPhone: cannot tell: no fresh rocket GPS
-fix and no launch site configured at the station); unknown devices only
-warn". Set the launch site (FC launch site settings) so devices can measure
-without a rocket fix.
+reporting or cannot tell (rylan's iPhone: cannot tell: no pad location set
+at the station); unknown devices only warn". Set the pad in Station
+positions.
 
 `active` is true while the lock refuses; `condition` is true while someone is
-in range (or unknown under `block`), overridden or not.
+in range (or unknown under `block`, or no pad is set), overridden or not.
 
 ## Platform limits (summary)
 
 | Platform | Reports |
 | --- | --- |
-| iOS | In the background with "Always" (background location updates, region monitoring around the rocket, significant-change monitoring). With "While Using", while the app runs (iOS keeps updates started in the foreground going until the app is suspended or killed). |
+| iOS | In the background with "Always" (background location updates, region monitoring around the pad, significant-change monitoring; ~100 m accuracy and a 50 m filter while more than 1 km outside the fence, ~10 m and 5 m near it). With "While Using", while the app runs (iOS keeps updates started in the foreground going until the app is suspended or killed). |
 | Android | In the background through a location foreground service (a notification shows it) and a Geofencing API fence, with "Allow all the time"; with "While using the app", while the app is open. |
 | macOS, Windows, Linux | While the app is open; best effort. |
 | Web | While the page is open and visible (browser Geolocation API). |
@@ -264,7 +304,12 @@ heartbeats stop and the stale policy applies.
 ## Code
 
 - `backend/src/proximity_lock.rs`: settings, reports, evaluation, override,
-  audit, routes; `proximity_lock/tests.rs`.
+  device ignore, automatic fill pause, audit, routes; `proximity_lock/tests.rs`,
+  `gse/pause_resume_tests.rs` and `gse/turbocharge/tests.rs` (automatic pause).
+- `backend/src/gse/tick.rs`: `fill_or_turbocharge_running`,
+  `pause_fill_for_proximity`.
+- The pad: `antenna_positions.rs` (`saved_pad`), read by
+  `proximity_lock::configured_pad`.
 - Admission hooks: `web/commands.rs` (`dispatch_command_inner`), `web/ws_control.rs` (websocket commands),
   `command_proxy::submit_with_origins` (RRLS forward), `igt.rs`
   (`post_confirm`), `gse/operational_policy.rs` (automatic Armed),
