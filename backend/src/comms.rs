@@ -893,3 +893,17 @@ mod testing_recovery_tests;
 
 #[cfg(test)]
 mod radio_test_filter_tests;
+
+// The safety catalog (safety_catalog_rules.rs `enforced_in`) cites the
+// functions below by this file's path, so they stay here.
+/// Radio test mode (radio_reject_test): `framed` without the raw-UART frames
+/// the test rejects, or None when it keeps them all (or the link carries no
+/// recovery mesh: only the primary's AV-bay radio is ever filtered).
+/// Unparseable bytes are dropped too while a test runs.
+fn radio_test_wire(recovery: bool, framed: &[u8]) -> Option<Vec<u8>> {
+    let filter = crate::radio_reject_test::active_filter();
+    if !recovery || filter == crate::radio_reject_test::FILTER_OFF {
+        return None;
+    }
+    radio_test_wire_with(framed, crate::radio_reject_test::admit_tx)
+}

@@ -138,11 +138,6 @@ pub(crate) fn set_overpressure_latch_for_test(
 ) {
     state.gse.overpressure.lock().latch = latch;
 }
-pub(crate) fn overpressure_holds_abort(state: &AppState) -> bool {
-    let rt = state.gse.lock().unwrap();
-    let now = rt.now();
-    rt.overpressure.latched() || rt.overpressure.board_owns(now)
-}
 /// Never waits behind the SDK owner. Err only while another thread holds the
 /// SDK core, so nothing was decided; never a manual-command veto.
 pub(crate) fn try_operator_reset_host_idle(

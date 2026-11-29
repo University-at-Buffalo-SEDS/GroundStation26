@@ -2,123 +2,6 @@
 
 use super::*;
 
-// Safety catalog (About safety): launch-turbocharge, supply-interlock. Keep backend/src/safety_catalog_rules.rs in step.
-pub fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool> {
-    if let Some(allowed) = overpressure::command_allowed(&state.gse.lock().unwrap(), cmd) {
-        return Some(allowed);
-    }
-    if matches!(
-        crate::sequences::command_name(cmd),
-        "Launch" | "GroundStationLaunch" | "IgniterSequence"
-    ) && turbocharge_active_nowait(state)
-    {
-        return Some(false);
-    }
-    let cold_flow_active = cold_flow::active(state);
-    if cold_flow_active && !cold_flow::manual_handoff(cmd) {
-        // An owned cold-flow run excludes competing automation, not unrelated
-        // operator controls. Physical manual controls retire that run below.
-        if action(cmd).is_some()
-            || matches!(
-                cmd,
-                TelemetryCommand::Launch | TelemetryCommand::Turbocharge
-            )
-            || crate::sequences::command_name(cmd) == "GroundStationLaunch"
-            || crate::sequences::command_name(cmd) == "IgniterSequence"
-        {
-            return Some(matches!(
-                cmd,
-                TelemetryCommand::CancelFill
-                    | TelemetryCommand::PauseFill
-                    | TelemetryCommand::Abort
-            ));
-        }
-    }
-    if matches!(cmd, TelemetryCommand::PauseFill) && state.gse.lock().unwrap().turbocharge.is_some()
-    {
-        return Some(prelaunch(state) && interlock(state, &state.action_policy_snapshot()));
-    }
-
-    if matches!(cmd, TelemetryCommand::StartFill) && fill_resume_awaits_retirement(state) {
-        return Some(false);
-    }
-    if matches!(cmd, TelemetryCommand::Turbocharge) {
-        let rt = state.gse.lock().unwrap();
-        let input = rt.input(
-            prelaunch(state),
-            interlock(state, &state.action_policy_snapshot()),
-        );
-        return Some(turbocharge::allowed(state, &rt, input));
-    }
-
-    let is_prelaunch = prelaunch(state);
-    let policy = state.action_policy_snapshot();
-    let rt = state.gse.lock().unwrap();
-    if let Some(action) = action(cmd) {
-        if crate::runtime_mode::is_hitl() {
-            // Admit the request, not the actuation: handle_command still
-            // enforces every engine prerequisite before emitting effects. A
-            // refusal the button already shows (the self-test isolation
-            // confirmation) is refused here too, with its reason, instead of
-            // answering "ok" and doing nothing.
-            let input = rt.input(is_prelaunch, interlock(state, &policy));
-            return Some(sequence_button_enabled(&rt.engine, action, input));
-        }
-        return Some(
-            operational_action_allowed(&rt, action)
-                && rt
-                    .engine
-                    .allows(action, rt.input(is_prelaunch, interlock(state, &policy))),
-        );
-    }
-    if !crate::runtime_mode::is_hitl()
-        && rt.operational.saved.qualification.fault().is_some()
-        && valve_command(cmd)
-    {
-        return Some(matches!(
-            cmd,
-            TelemetryCommand::NitrogenClose | TelemetryCommand::NitrousClose
-        ));
-    }
-    // A manual handoff never grants an opening that the retained physical
-    // supply interlock forbids. Explicit/toggle closes remain available.
-    if supply_refusal(state, &rt, cmd).is_some() {
-        return Some(false);
-    }
-    if !crate::runtime_mode::is_hitl()
-        && matches!(
-            crate::sequences::command_name(cmd),
-            "Launch" | "GroundStationLaunch" | "RetractPlumbing"
-        )
-    {
-        return Some(
-            is_prelaunch
-                && interlock(state, &policy)
-                && operational_launch_allowed(state, &rt)
-                && (crate::sequences::command_name(cmd) == "RetractPlumbing"
-                    || crate::runtime_mode::is_test_fire_or_igt()
-                    || !matches!(
-                        rt.operational.qd.status(rt.now()),
-                        QdStatus::NotStarted | QdStatus::AckTimedOut
-                    )),
-        );
-    }
-    if rt.engine.active()
-        && !(cold_flow_active && cold_flow::manual_handoff(cmd))
-        && (["GroundStationLaunch", "IgniterSequence"]
-            .contains(&crate::sequences::command_name(cmd))
-            || matches!(
-                cmd,
-                TelemetryCommand::Launch
-                    | TelemetryCommand::Igniter
-                    | TelemetryCommand::Postinit
-                    | TelemetryCommand::RetractPlumbing
-            ))
-    {
-        return Some(false);
-    }
-    None
-}
 /// Why the supply interlock refuses opening Nitrogen or Nitrous (the one
 /// rule command_allowed applies), so a refusal names it.
 pub(super) fn supply_refusal(
@@ -205,14 +88,6 @@ pub fn command_refusal_reason(state: &AppState, cmd: &TelemetryCommand) -> Optio
         return Some("A GSE sequence is running.".into());
     }
     None
-}
-// Safety catalog (About safety): key-interlock. Keep backend/src/safety_catalog_rules.rs in step.
-pub(super) fn interlock(state: &AppState, policy: &ActionPolicyMsg) -> bool {
-    if crate::runtime_mode::is_hitl() {
-        state.hitl_button_interlock_satisfied()
-    } else {
-        policy.key_enabled && policy.software_buttons_enabled
-    }
 }
 pub(super) fn sequence_button_enabled(engine: &Engine, action: Action, input: Inputs) -> bool {
     if crate::runtime_mode::is_hitl() {

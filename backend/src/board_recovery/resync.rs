@@ -64,24 +64,6 @@ pub(crate) fn observe_board_state_for_test(state: &AppState, board: Board, netwo
         },
     });
 }
-/// Station phases a board may be resynced to: Startup, Idle, the fill phases
-/// and Armed. Resync to Startup or Idle brings a board back from any state,
-/// including Launch, without an Abort first: the board stops its own launch
-/// owner and drives its outputs safe (AB/VB firmware that accepts RESYNC to
-/// Startup/Idle). Test fire keeps Startup/Idle on Recover/Reset. From Launch
-/// until Landed the station never resyncs: the Flight Computer owns flight.
-/// After landing it does again: a board is matched to Landed, which moves no
-/// output (they must already read safe), like the fill phases and Armed.
-// Safety catalog (About safety): board-resync. Keep backend/src/safety_catalog_rules.rs in step.
-pub(crate) fn resync_target(state: crate::types::FlightState) -> Option<u8> {
-    use crate::types::FlightState as F;
-    // The network value: every fill sub-phase resyncs a board to Fill.
-    (matches!(
-        state,
-        F::PreFill | F::FillTest | F::NitrogenFill | F::NitrousFill | F::Armed | F::Landed
-    ) || matches!(state, F::Startup | F::Idle) && !crate::runtime_mode::is_test_fire())
-    .then_some(state.network() as u8)
-}
 pub(super) fn phase_label(state: u8) -> String {
     crate::types::NetworkFlightState::from_u8(state)
         .map_or_else(|| "Unknown".into(), |value| value.label().into())
@@ -123,23 +105,6 @@ pub(super) fn board_state_label(board: Board, state: Option<u8>) -> String {
 /// including commands still waiting on the network. Used at PREPARE.
 pub(crate) fn resync_host_block_reason(state: &AppState) -> Option<String> {
     resync_work_block_reason(state).or_else(|| crate::gse::operator_reset_block_reason(state))
-}
-/// The same window from RAM owners only. A confirmed resync rechecks this while
-/// its own recovery packets keep the router busy.
-pub(crate) fn resync_work_block_reason(state: &AppState) -> Option<String> {
-    use crate::types::FlightState as F;
-    let phase = state.local_flight_state_snapshot();
-    match phase {
-        F::Startup if crate::runtime_mode::is_test_fire() => return Some("The station is in Startup and moves to Idle on its own. In test fire, Resync matches a board to a fill phase or Armed; use Review recovery or Reset all boards to return a board to Startup or Idle.".into()),
-        F::Idle if crate::runtime_mode::is_test_fire() => return Some("The station is Idle. In test fire, use Review recovery (Recover to Idle) to return a board to Idle; Resync is for the fill phases and Armed.".into()),
-        F::Aborted => return Some("The station is Aborted, so Resync cannot clear a board's Abort. Use Review recovery or Reset all boards.".into()),
-        _ if resync_target(phase).is_none() => return Some("Resync is not available in flight (Launch until Landed): nothing aborts or acts automatically then, and the Flight Computer owns the flight states. It is available again once the station is Landed.".into()),
-        _ => {}
-    }
-    if crate::gse::overpressure_holds_abort(state) {
-        return Some("A tank overpressure is latched, so a board Abort may still be protecting the tank. Acknowledge the overpressure once pressure is below relief, then use Review recovery or Reset all boards.".into());
-    }
-    crate::gse::operator_work_block_reason(state)
 }
 /// Plain-language reason this board cannot be resynced, from its last readback.
 /// PREPARE repeats every check against a fresh dedicated query.
@@ -192,17 +157,6 @@ pub(super) fn resync_outputs_ready(board: Board, row: &Readback, target: Option<
 pub(super) fn resync_outputs_safe(board: Board, row: &Readback) -> bool {
     row.flags & (STATE_VALID | OUTPUTS_VALID | 2) == STATE_VALID | OUTPUTS_VALID | 2
         && safe_output_mask(board) == Some(row.outputs)
-}
-/// Commanded-register safe domains from the actual board owners. VB's safe
-/// state opens both servos (bits1/2) and switches its pilot solenoid off.
-/// These are commanded registers, never mechanical position verification.
-// Safety catalog (About safety): reset-all-boards. Keep backend/src/safety_catalog_rules.rs in step.
-pub(super) fn safe_output_mask(board: Board) -> Option<u32> {
-    match board {
-        Board::ActuatorBoard | Board::FlightComputer => Some(0),
-        Board::ValveBoard => Some(6),
-        _ => None,
-    }
 }
 pub(super) fn query_domain_consistent(board: Board, row: &Readback) -> bool {
     match safe_output_mask(board) {

@@ -124,32 +124,6 @@ pub(super) fn readback_healthy_idle(board: Board, observation: &Observation, now
             None => true,
         }
 }
-/// A durable pending recovery target that a later fresh verified readback has
-/// satisfied: a healthy Startup/Idle state with safe outputs and either the
-/// same boot identity with the same or a newer recovery epoch, or a new boot
-/// (a power cycle restarts the board in Startup with safe outputs, which is
-/// what the recovery was for; its epoch counter restarts with it).
-/// Commissioning (FIRST) uncertainty is never satisfied this way; it needs
-/// its explicit reconciliation.
-// Safety catalog (About safety): reset-all-boards. Keep backend/src/safety_catalog_rules.rs in step.
-pub(super) fn pending_target_satisfied(
-    board: Board,
-    target: &crate::launch_history::RecoveryTarget,
-    observation: Option<&Observation>,
-    endpoint_verified: bool,
-    now: Stamp,
-) -> bool {
-    let Some(observation) = observation else {
-        return false;
-    };
-    endpoint_verified
-        && target.board == board.sender_id()
-        && target.kind == crate::launch_history::RecoveryIntentKind::Normal
-        && target.uncertain_first.is_none()
-        && target.original_first.is_none()
-        && (observation.value.boot != target.boot || observation.value.epoch >= target.epoch)
-        && readback_healthy_idle(board, observation, now)
-}
 /// Whether the station's current mode expects this board at all. A pending
 /// target on a board the mode does not use (the AV bay in test fire) can
 /// never read back and must not hold the station closed.
@@ -249,95 +223,6 @@ pub(super) fn launch_lock_release_ready(
     healthy_after_lock: u8,
 ) -> bool {
     station_ready && required_present != 0 && required_present & !healthy_after_lock == 0
-}
-/// Release the post-attempt launch lock once every present required board has
-/// a fresh verified readback, taken after the attempt, that is not aborted, in
-/// Startup or Idle with safe outputs, while no board Abort, missed reset or
-/// unfinished recovery remains and the station itself is in Startup or Idle.
-/// Missing boards do not block (the Abort presence mask). Resetting the T-clock
-/// alone changes none of these inputs and so never unlocks Launch. Returns true
-/// when it released the lock.
-// Safety catalog (About safety): launch-lock-reset. Keep backend/src/safety_catalog_rules.rs in step.
-pub(crate) fn try_release_launch_lock(state: &Arc<AppState>) -> bool {
-    use std::sync::atomic::Ordering;
-    if crate::rrls::is_rrls() {
-        return false;
-    }
-    let locked_at = {
-        let Ok(history) = state.launch_history.try_lock() else {
-            return false;
-        };
-        if !history.launch_locked() && !history.automatic_actions_inhibited() {
-            return false;
-        }
-        if history
-            .recovery_pending()
-            .is_some_and(|pending| !pending.published)
-        {
-            return false;
-        }
-        history.launch_locked_at()
-    };
-    let station_ready = matches!(
-        state.local_flight_state_snapshot(),
-        crate::types::FlightState::Startup | crate::types::FlightState::Idle
-    ) && !state
-        .launch_sequence_command_pending
-        .load(Ordering::Acquire)
-        && state.operator_admission_barrier.load(Ordering::Acquire) == 0
-        && coordinator::readonly_query_idle(state)
-        && crate::board_abort::blocked_message(state).is_none();
-    if !station_ready {
-        return false;
-    }
-    let Some(router) = state.topology_router.get() else {
-        return false;
-    };
-    let topology = router.export_topology();
-    let required = crate::board_recovery::scope::mode_scope(crate::station_mode::local_mode())
-        & crate::board_abort::present_mask(state);
-    let now = Stamp::now();
-    // HITL locks Launch only while a board reports Abort (station_ready above).
-    // Absent, unreachable or not-yet-read-back boards do not hold it.
-    let hitl = crate::station_mode::local_mode() == crate::station_mode::Mode::Hitl;
-    let healthy = if hitl {
-        required
-    } else {
-        let inner = state.board_recovery.inner.lock().unwrap();
-        BOARDS.iter().enumerate().fold(0u8, |mask, (at, board)| {
-            let ok = inner.values[at].as_ref().is_some_and(|row| {
-                row.observed_after
-                    .wall
-                    .checked_duration_since(locked_at)
-                    .is_some_and(|after| after >= LAUNCH_LOCK_SETTLE)
-                    && readback_healthy_idle(*board, row, now)
-            }) && endpoint_verified(state, *board, &topology);
-            if ok { mask | (1 << at) } else { mask }
-        })
-    };
-    if !(hitl || launch_lock_release_ready(station_ready, required, healthy)) {
-        return false;
-    }
-    let released = {
-        let Ok(mut history) = state.launch_history.try_lock() else {
-            return false;
-        };
-        // Recheck under the owner: a new attempt moves the lock start forward.
-        if history.launch_locked_at() != locked_at {
-            return false;
-        }
-        history.release_launch_lock().unwrap_or(false)
-    };
-    if released {
-        state.set_launch_indicator_latched(false);
-        state.add_notification(
-            "Launch unlocked: every board on the network reads back healthy in Startup or Idle."
-                .to_string(),
-        );
-        crate::sequences::refresh_action_policy_now(state);
-        state.broadcast_action_policy_snapshot();
-    }
-    released
 }
 pub(super) fn recovery_requirement_reason(
     actual_abort: bool,

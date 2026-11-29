@@ -436,17 +436,6 @@ pub(super) fn unix_now_ms() -> u64 {
         Err(_) => 0,
     }
 }
-/// Radio test mode (radio_reject_test): `framed` without the raw-UART frames
-/// the test rejects, or None when it keeps them all (or the link carries no
-/// recovery mesh: only the primary's AV-bay radio is ever filtered).
-/// Unparseable bytes are dropped too while a test runs.
-pub(super) fn radio_test_wire(recovery: bool, framed: &[u8]) -> Option<Vec<u8>> {
-    let filter = crate::radio_reject_test::active_filter();
-    if !recovery || filter == crate::radio_reject_test::FILTER_OFF {
-        return None;
-    }
-    radio_test_wire_with(framed, crate::radio_reject_test::admit_tx)
-}
 pub(super) fn radio_test_wire_with(
     framed: &[u8],
     mut admit: impl FnMut(&[u8]) -> bool,

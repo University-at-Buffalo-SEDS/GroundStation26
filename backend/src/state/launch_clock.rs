@@ -343,22 +343,6 @@ impl AppState {
         });
         next
     }
-    pub fn hitl_button_interlock_satisfied(&self) -> bool {
-        if !self.hitl_button_interlock_enabled() {
-            return true;
-        }
-        self.gpio
-            .read_input_pin(crate::gpio_panel::ALL_BUTTONS_ENABLE_PIN)
-            .unwrap_or(false)
-    }
-    pub fn hitl_launch_interlock_satisfied(&self) -> bool {
-        if !self.hitl_launch_interlock_enabled() {
-            return true;
-        }
-        self.gpio
-            .read_input_pin(crate::gpio_panel::LAUNCH_ARM_PIN)
-            .unwrap_or(false)
-    }
     pub fn update_launch_clock_for_state(&self, next_state: FlightState, timestamp_ms: i64) {
         let generation = crate::gse::automatic_generation(self);
         if crate::rrls::is_rrls() {

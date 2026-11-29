@@ -229,19 +229,6 @@ pub(crate) fn set_desired_for_test(state: &AppState, mode: u8, revision: u64, so
     };
     inner.durable = true;
 }
-pub(crate) fn completion_timeout_ms(state: &AppState) -> u64 {
-    let inner = state.plumbing_drive.inner.lock().unwrap();
-    if inner.observed.is_some() {
-        // The drive's move plus 5 s for its completion report.
-        if inner.desired.mode == 0 {
-            u64::from(STEPPER_RETRACT_MOVE_MS) + 5_000
-        } else {
-            u64::from(RETRACT_MOVE_MS) + 5_000
-        }
-    } else {
-        5_000
-    }
-}
 pub(super) async fn inspect_history_fault(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

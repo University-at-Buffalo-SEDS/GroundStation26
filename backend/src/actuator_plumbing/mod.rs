@@ -317,3 +317,19 @@ pub struct MotionOrigin {
 
 #[cfg(test)]
 mod tests;
+
+// The safety catalog (safety_catalog_rules.rs `enforced_in`) cites the
+// functions below by this file's path, so they stay here.
+pub(crate) fn completion_timeout_ms(state: &AppState) -> u64 {
+    let inner = state.plumbing_drive.inner.lock().unwrap();
+    if inner.observed.is_some() {
+        // The drive's move plus 5 s for its completion report.
+        if inner.desired.mode == 0 {
+            u64::from(STEPPER_RETRACT_MOVE_MS) + 5_000
+        } else {
+            u64::from(RETRACT_MOVE_MS) + 5_000
+        }
+    } else {
+        5_000
+    }
+}

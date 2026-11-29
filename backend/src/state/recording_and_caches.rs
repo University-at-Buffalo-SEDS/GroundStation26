@@ -213,23 +213,6 @@ impl AppState {
             .get(&cmd_id)
             .map(|pending| pending.target)
     }
-    pub fn expire_pending_umbilical_valve_states(&self, max_age: std::time::Duration) -> bool {
-        let retract_running = crate::actuator_plumbing::retract_motion_active(self);
-        let mut pending = self.pending_umbilical_valve_states.lock().unwrap();
-        let before = pending.len();
-        let mut confirmed = self.umbilical_valve_states.lock().unwrap();
-        pending.retain(|key, state| {
-            // A retraction the actuator reports running keeps its intent
-            // until the timed move completes and reports retracted.
-            let fresh = !state.expired(max_age)
-                || (retract_running && *key == RETRACT_PLUMBING_KEY && state.target);
-            if !fresh {
-                confirmed.remove(key);
-            }
-            fresh
-        });
-        pending.len() != before
-    }
     pub fn reconcile_pending_umbilical_valve_state(
         &self,
         cmd_id: u8,

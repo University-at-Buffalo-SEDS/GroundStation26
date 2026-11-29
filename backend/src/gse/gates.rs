@@ -4,18 +4,6 @@ use super::*;
 
 pub(crate) const LAUNCH_LOCKED_MESSAGE: &str = "Launch is locked after the last attempt. It unlocks when every board on the network reads back healthy in Startup or Idle, or use Reset all boards.";
 pub(crate) const LAUNCH_RECOVERY_UNFINISHED_MESSAGE: &str = "Launch is unavailable until the unfinished board recovery completes. Recover the listed boards or use Reset all boards.";
-/// Why the launch journal refuses Launch: a real earlier attempt, or an
-/// unfinished recovery that still inhibits automation. None when clear.
-// Safety catalog (About safety): launch-lock-reset. Keep backend/src/safety_catalog_rules.rs in step.
-pub(crate) fn launch_journal_block(history: &crate::launch_history::Store) -> Option<&'static str> {
-    if history.launch_locked() {
-        Some(LAUNCH_LOCKED_MESSAGE)
-    } else if history.automatic_actions_inhibited() {
-        Some(LAUNCH_RECOVERY_UNFINISHED_MESSAGE)
-    } else {
-        None
-    }
-}
 pub(crate) const TURBOCHARGE_UNFINISHED_MESSAGE: &str =
     "Turbocharge must finish or be cancelled before firing.";
 /// Turbocharge is a pre-fire operation. Busy reads as unfinished so contention
