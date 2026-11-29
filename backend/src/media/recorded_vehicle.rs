@@ -282,8 +282,11 @@ async fn scene_state(
     let (plan, _) = selected(&state).await?;
     let config = contract::recorded_vehicle_config(&state, &headers, &query).await?;
     let now = contract::program_now_ms();
+    // The audience page labels the replay with the data it reads.
+    let data_source =
+        recording_replay::data_source::describe_id(&state.app, &plan.recording_id).await;
     Ok(no_store(
-        serde_json::json!({"replay_position_ms":plan.elapsed(now),"plan":plan,"config":config,"server_now_ms":now,"vehicle_geometry":crate::vehicle_geometry::current(&state.app).as_ref()}),
+        serde_json::json!({"replay_position_ms":plan.elapsed(now),"plan":plan,"config":config,"server_now_ms":now,"vehicle_geometry":crate::vehicle_geometry::current(&state.app).as_ref(),"data_source":data_source}),
     ))
 }
 fn requested_types(config: &serde_json::Value) -> Vec<String> {
@@ -912,6 +915,76 @@ mod tests {
         assert_eq!(replay.upper_id, 4);
         assert!(!replay.paused);
         assert!(!root.0.join("_presentation.upload").exists());
+    }
+    /// A stream manager without hardware commands puts a saved flight on the
+    /// programme; the audience scene state names the data it replays.
+    #[tokio::test]
+    async fn stream_manager_puts_a_saved_flight_on_the_programme_with_its_source() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::Request,
+        };
+        use tower::ServiceExt;
+        let root = crate::recording_export::tests::TestDirectory::new();
+        let mut state = media_state(&root.0, false).await;
+        let users = root.0.join("producer-users.json");
+        std::fs::write(&users,serde_json::to_vec(&serde_json::json!({"anonymous":{"view_data":false},"users":[
+            {"username":"producer","roles":["stream_master"],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true}}
+        ]})).unwrap()).unwrap();
+        let inner = Arc::get_mut(&mut state).unwrap();
+        Arc::get_mut(&mut inner.app).unwrap().auth = Arc::new(crate::auth::AuthManager::new(users));
+        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES('fixture-producer','producer','session',1,0,'[]',0,9999999999999)")
+            .execute(&state.app.auth_db).await.unwrap();
+        let id = "groundstation_recording_2.db";
+        let (db, _) = crate::telemetry_db::open_telemetry_db(&root.0.join(id))
+            .await
+            .unwrap();
+        insert(&db, 1000, "GPS_DATA", "[43,-78,300]").await;
+        insert(&db, 2000, "GPS_DATA", "[43,-78,4000]").await;
+        let mut selection = plan();
+        selection.recording_id = id.into();
+        selection.upper_id = 0;
+        selection.start_ms = 0;
+        selection.end_ms = 0;
+        selection.position_ms = 0;
+        selection.anchor_server_ms = 0;
+        let mut broadcast: serde_json::Value =
+            serde_json::to_value(contract::Broadcast::default()).unwrap();
+        broadcast["layout"] = "recorded-replay".into();
+        broadcast["recorded_replay"] = serde_json::to_value(selection).unwrap();
+        let app = contract::routes().merge(routes()).with_state(state.clone());
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/media-assets/recorded-vehicle/control")
+                    .header(header::AUTHORIZATION, "Bearer fixture-producer")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&broadcast).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/media-assets/recorded-vehicle/state")
+                    .header(header::AUTHORIZATION, "Bearer fixture-producer")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let scene: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 100000).await.unwrap()).unwrap();
+        assert_eq!(scene["plan"]["recording_id"], id);
+        assert_eq!(
+            scene["data_source"],
+            serde_json::json!({"kind":"ground_station","label":"Ground station recording","boards":[]})
+        );
     }
     #[test]
     fn recorded_clock_pause_speed_seek_and_loop_are_bounded() {

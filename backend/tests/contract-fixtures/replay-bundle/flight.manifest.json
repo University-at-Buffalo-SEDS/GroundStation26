@@ -2,11 +2,11 @@
   "created_ms": 1767225600000,
   "entries": [
     {
-      "bytes": 235649,
+      "bytes": 235736,
       "media_type": "application/json",
       "path": "replay.json",
       "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/export",
-      "sha256": "617d67fac6e2bc5b7d5adc6353fc29fe49688548209835f416a8632dce86b94d"
+      "sha256": "28a73c45831308288ea82896b737d6da50271d53b7e8bc13cb4994902e58a9dc"
     },
     {
       "bytes": 39824,
@@ -16,11 +16,11 @@
       "sha256": "64b7ea71ca96552a3df93b4a7572dd03c9764e2886c4b285608fd1352c4b8531"
     },
     {
-      "bytes": 1333,
+      "bytes": 1420,
       "media_type": "application/json",
       "path": "derived/context.json",
       "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/context",
-      "sha256": "fc6c2677935c515fa46f66cc2b75a171d490158134fe3f794b55b5280265d878"
+      "sha256": "5735ab77c5be42bd9013a1b15d6cb511e3ce3738ad517bc17cc0aa839014098f"
     },
     {
       "bytes": 98226,
@@ -79,11 +79,11 @@
       "sha256": "4a7e436583b15fa388709325c220ee9f0fa6750ed7198b5501b5cb8fe474b084"
     },
     {
-      "bytes": 87,
+      "bytes": 174,
       "media_type": "application/json",
       "path": "derived/flight_snapshot.json",
       "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/flight",
-      "sha256": "bf7a462ea984fe9a2fa9c759762605933fb65830f9f3c5b38d61e06beb3227ea"
+      "sha256": "c270f96eb0c8d6780d16b67e4dc9d7559f94de23d872fa87c68cb848ff6deb8b"
     },
     {
       "bytes": 33,

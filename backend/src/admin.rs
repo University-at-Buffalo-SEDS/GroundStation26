@@ -252,6 +252,16 @@ async fn save_user_inner(
         }) {
             account.roles.retain(|r| *r != StreamRole::StreamViewer);
         }
+        // A stream manager runs the programme and replays saved flights to it,
+        // so the role carries viewing data (as `POST /api/stream-roles` grants
+        // it). Never commands.
+        if account
+            .roles
+            .iter()
+            .any(|r| matches!(r, StreamRole::StreamMaster | StreamRole::StreamAdmin))
+        {
+            account.permissions.view_data = true;
+        }
         let existing = config
             .users
             .iter()
@@ -471,6 +481,25 @@ mod tests {
         assert!(!created.permissions.send_commands);
         assert!(!created.permissions.voice_transmit);
         assert!(!created.password.hash_b64.is_empty());
+    }
+    #[tokio::test]
+    async fn a_stream_manager_account_views_data_but_never_commands() {
+        let (_root, state, headers) = fixture("admin").await;
+        let mut account = Account::from(state.auth.load_users_file().unwrap().users.remove(1));
+        account.username = "producer".into();
+        account.roles = vec![StreamRole::StreamMaster];
+        account.permissions = auth::Permissions::default();
+        account.password = Some("producer temporary passphrase".into());
+        assert_eq!(
+            create_user(State(state.clone()), headers, Json(account))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let users = state.auth.load_users_file().unwrap().users;
+        let created = users.iter().find(|u| u.username == "producer").unwrap();
+        assert!(created.permissions.view_data, "replays saved flights");
+        assert!(!created.permissions.send_commands);
     }
     #[tokio::test]
     async fn duplicate_create_cannot_overwrite_an_account_or_revoke_its_sessions() {

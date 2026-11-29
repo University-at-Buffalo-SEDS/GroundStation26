@@ -406,6 +406,13 @@ station's credits list for the About page: `docs/backend/buildings.md`. The reco
 phases is `GET /api/recordings/{id}/replay/trajectory` (`phases`, `events`,
 per-point `phase`).
 
+`GET /api/recordings/flights` (view_data, stream managers included) lists saved
+flights with the replay id of the best data for each (the capture merged with
+the FC SD card once it was pulled, else the station's recording), its
+`data_source` label, the alternatives, and `can_broadcast` (stream-manager
+access). `…/replay/flight`, `…/replay/context` and the programme's recorded
+scene state carry the same `data_source`: `docs/saved-data-replay.md`.
+
 Failure impact:
 
 - No phase-coloured track; the 3D view falls back to flat ground with imagery,

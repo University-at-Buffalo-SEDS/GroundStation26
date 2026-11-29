@@ -7,6 +7,17 @@ speed, paused flag, loop flag and opt-in `follow_saved` flag. Broadcast revision
 writes from silently replacing newer selections. The scene and plan persist in
 `_presentation.json`. Camera clip replay remains a separate field and scene.
 
+The stream manager picks the flight from `GET /api/recordings/flights`
+(`docs/saved-data-replay.md`, "Best data for a flight"), which offers each
+flight's best data first: the capture merged with the FC SD card once its file
+has been pulled after landing, else the station's recording. The scene state
+(`/api/media-assets/recorded-vehicle/state`) carries the selection's
+`data_source`, and the audience page shows its label under
+**RECORDED FLIGHT · REPLAY**, so viewers never take it for live and know what
+data it shows. The live programme, operators' dashboards and the station's
+safety, abort and flight-state logic are untouched: the scene reads saved files
+only.
+
 The operator can use `GET /api/recordings/{id}/replay/flight` to select the latest
 saved launch/ascent through recovery, plus five seconds when available. This
 freezes the current upper row ID. A recording without flight states uses its full
