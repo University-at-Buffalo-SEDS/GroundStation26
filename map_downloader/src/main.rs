@@ -4,6 +4,7 @@ mod cache_probe;
 mod connection_test;
 mod dns;
 mod layer;
+mod legacy;
 mod limits;
 mod network;
 mod options;
@@ -1019,6 +1020,15 @@ async fn main() -> Result<()> {
                 budget.as_deref(),
                 layer::base_url(),
                 upgrade::configured_refresh_cutoff()?,
+            )
+            .await?;
+            let layer_now = layer::current();
+            legacy::handle(
+                &pool,
+                budget.as_deref(),
+                &bundle_path,
+                &data_dir.join(layer::tile_dir_for(layer_now)),
+                layer::tile_ext_for(layer_now),
             )
             .await?;
             let mut scan_job = plan::job(layer::current(), profile, max_zoom, Some(bundle_path.clone()));

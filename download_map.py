@@ -191,6 +191,28 @@ def choose_regions(args: argparse.Namespace) -> list[str] | None:
         return pick_regions_text()
 
 
+def legacy_leftovers(repo_root: Path, env: dict[str, str]) -> list[Path]:
+    """Tile directories and half-built bundles older installs left beside the
+    bundles of the region this run writes."""
+    region = env.get("MAP_REGION") or ("rrls" if env.get("MAP_PROFILE") == "rrls" else "north_america")
+    base = repo_root / "backend" / "data" / "maps" / region
+    found = [base / name for name in ("tiles", "terrain") if (base / name).is_dir()]
+    found += [base / name for name in ("tiles.sqlite.tmp", "tiles.sqlite3.tmp", "terrain.sqlite.tmp", "terrain.sqlite3.tmp")
+              if (base / name).is_file()]
+    return found
+
+
+def confirm_migration(found: list[Path]) -> bool:
+    print("Older map data found beside the bundles:")
+    for path in found:
+        print(f"  {path}")
+    try:
+        answer = input("Import it into the bundles and remove the leftovers after verification? [y/N] ")
+    except EOFError:
+        return False
+    return answer.strip().lower() in ("y", "yes")
+
+
 def downloader_runs(args: argparse.Namespace) -> list[list[str]]:
     """The map_downloader invocations: imagery, then the terrain (DEM), then the
     OpenStreetMap buildings for the same high-detail regions. Repairs touch the
@@ -318,6 +340,11 @@ def parse_args() -> argparse.Namespace:
              "Stop the station first; needs free space for a copy of the live data.",
     )
     parser.add_argument(
+        "--migrate-legacy", action="store_true",
+        help="Import leftover tile directories (via-tiles) and half-built bundles into the bundles, removing each "
+             "leftover once its tiles are verified in the bundle. Asked interactively when found on a terminal.",
+    )
+    parser.add_argument(
         "--min-free-mib", type=int, default=None,
         help="Keep at least this much disk space free during bundle download (default: 2048 MiB).",
     )
@@ -419,6 +446,18 @@ def main() -> None:
             print("Error: --terrain-max-zoom must be 0..15.", file=sys.stderr)
             sys.exit(2)
         env["MAP_TERRAIN_MAX_ZOOM"] = str(args.terrain_max_zoom)
+
+    if args.migrate_legacy:
+        if args.via_tiles or args.no_bundle:
+            print("Error: --migrate-legacy moves tile directories into the bundles; remove --via-tiles/--no-bundle.",
+                  file=sys.stderr)
+            sys.exit(2)
+        env["MAP_MIGRATE_LEGACY"] = "1"
+    elif (sys.stdin.isatty() and not args.test and not args.repair_tile and not args.via_tiles
+          and not args.no_bundle):
+        found = legacy_leftovers(repo_root, env)
+        if found and confirm_migration(found):
+            env["MAP_MIGRATE_LEGACY"] = "1"
 
     runs = downloader_runs(args)
     names = [phase_name(binary_args) for binary_args in runs]

@@ -70,6 +70,26 @@ class UpgradeFlagTests(unittest.TestCase):
  def test_refresh_and_compact_are_forwarded(self):
   env=self.env(['--refresh-older-than','30','--compact']);self.assertEqual(env['MAP_REFRESH_OLDER_THAN_DAYS'],'30.0');self.assertEqual(env['MAP_COMPACT'],'1')
   with self.assertRaises(SystemExit):self.env(['--refresh-older-than','-1'])
+class LegacyMigrationTests(unittest.TestCase):
+ def env(self,args,tty=False,answer='n',root=None):
+  with patch('sys.argv',['download_map.py']+args),patch.dict(module.os.environ,{},clear=True),patch.object(module,'run')as run,patch.object(module,'fetch_plan',return_value=None),patch.object(module.sys.stdin,'isatty',return_value=tty),patch.object(module,'pick_regions_tui',return_value=['ub']),patch('builtins.input',return_value=answer)as ask,patch.object(module,'legacy_leftovers',return_value=[Path('/x/tiles')]if root else []):
+   module.main()
+  self.asked=ask.call_count
+  return run.call_args_list[0].kwargs['env']
+ def test_flag_migrates_without_asking(self):
+  self.assertEqual(self.env(['--migrate-legacy'])['MAP_MIGRATE_LEGACY'],'1')
+  with self.assertRaises(SystemExit):self.env(['--migrate-legacy','--via-tiles'])
+ def test_terminal_asks_only_when_leftovers_exist(self):
+  self.assertEqual(self.env([],tty=True,answer='y',root=True)['MAP_MIGRATE_LEGACY'],'1');self.assertEqual(self.asked,1)
+  self.assertNotIn('MAP_MIGRATE_LEGACY',self.env([],tty=True,answer='n',root=True))
+  self.assertNotIn('MAP_MIGRATE_LEGACY',self.env([],tty=True,root=False));self.assertEqual(self.asked,0)
+  self.assertNotIn('MAP_MIGRATE_LEGACY',self.env([],tty=False,root=True));self.assertEqual(self.asked,0)
+ def test_leftovers_are_found_for_the_selected_region(self):
+  import tempfile
+  with tempfile.TemporaryDirectory()as tmp:
+   root=Path(tmp);base=root/'backend/data/maps/rrls';(base/'tiles/3').mkdir(parents=True);(base/'tiles.sqlite.tmp').write_bytes(b'')
+   self.assertEqual(module.legacy_leftovers(root,{'MAP_PROFILE':'rrls'}),[base/'tiles',base/'tiles.sqlite.tmp'])
+   self.assertEqual(module.legacy_leftovers(root,{}),[])
 PLAN={'imagery':{'unit':'tiles','planned':100,'pending':40},'terrain':{'unit':'tiles','planned':50,'pending':50},'buildings':{'unit':'chunks','planned':10,'pending':0}}
 class ProgressPlanTests(unittest.TestCase):
  def invoke(self,args,plan=PLAN):
