@@ -13,6 +13,10 @@ class WrapperTests(unittest.TestCase):
   args=self.invoke(['--test']);self.assertEqual(args.args[0],['cargo','run','--release','-p','map_downloader','--','--test'])
  def test_direct_interface_and_existing_configuration_preserved(self):
   args=self.invoke(['--test','--direct-interface','eth0','--max-concurrent','1024','--max-bandwidth-mibps','0']);self.assertEqual(args.kwargs['env']['MAP_DIRECT_INTERFACE'],'eth0');self.assertEqual(args.kwargs['env']['MAP_MAX_CONCURRENT'],'1024');self.assertEqual(args.kwargs['env']['MAP_MAX_BANDWIDTH_MIBPS'],'0.0')
+ def test_direct_interface_has_no_fallback_unless_asked(self):
+  args=self.invoke(['--test','--direct-interface','eth1']);self.assertNotIn('MAP_DIRECT_FALLBACK',args.kwargs['env'])
+  args=self.invoke(['--test','--direct-interface','eth1','--direct-fallback']);self.assertEqual(args.kwargs['env']['MAP_DIRECT_FALLBACK'],'1')
+  with self.assertRaises(SystemExit):self.invoke(['--direct-fallback'])
  def test_auto_interface_flag_and_test_compatible(self):
   args=self.invoke(['--test','--direct-interface']);self.assertEqual(args.kwargs['env']['MAP_DIRECT_INTERFACE'],'auto')
  def test_rrls_profile_is_explicit_and_preserves_other_configuration(self):

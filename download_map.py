@@ -259,7 +259,14 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--direct-interface", nargs="?", const="auto", default=None, metavar="auto|NAME",
-        help="Bind map HTTP sockets to a physical interface (auto if omitted), bypassing VPN/proxy; fall back to normal networking if unavailable. Does not change network configuration.",
+        help="Bind every downloader socket (imagery, terrain, buildings) to this interface (auto if omitted), bypassing VPN/proxy, "
+             "with no fallback to the normal network unless --direct-fallback. Concurrency defaults to 64 here. "
+             "Does not change any network configuration.",
+    )
+    parser.add_argument(
+        "--direct-fallback", action="store_true",
+        help="With --direct-interface: if that interface keeps failing, let downloads use the normal network (VPN) "
+             "temporarily. Default: only the chosen interface is used; failures pause and retry it.",
     )
     parser.add_argument(
         "--no-terrain", action="store_true",
@@ -312,9 +319,15 @@ def main() -> None:
         print("Error: --direct-to-db requires bundle generation (remove --no-bundle).", file=sys.stderr)
         sys.exit(2)
 
+    if args.direct_fallback and args.direct_interface is None:
+        print("Error: --direct-fallback needs --direct-interface.", file=sys.stderr)
+        sys.exit(2)
     if args.direct_interface is not None:
         env["MAP_DIRECT_INTERFACE"] = args.direct_interface
-        print(f"Direct map interface requested: {args.direct_interface}")
+        print(f"Direct map interface requested: {args.direct_interface}"
+              + (" (normal-network fallback allowed)" if args.direct_fallback else " (no fallback to the normal network)"))
+    if args.direct_fallback:
+        env["MAP_DIRECT_FALLBACK"] = "1"
 
     if args.min_free_mib is not None:
         if args.min_free_mib < 0:
