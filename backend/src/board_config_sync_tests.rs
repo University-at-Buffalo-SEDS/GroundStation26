@@ -17,7 +17,14 @@ fn a_default_or_known_value_is_pushed_and_counts_as_synced_only_on_readback() {
     for class in [Class::Default, Class::Known] {
         let mut sync = ItemSync::default();
         let t = Instant::now();
-        let (decision, _) = sync.step(Item::AbFillDrive, t, Some(1), mismatch(class, 0), Ok(()), None);
+        let (decision, _) = sync.step(
+            Item::AbFillDrive,
+            t,
+            Some(1),
+            mismatch(class, 0),
+            Ok(()),
+            None,
+        );
         assert_eq!(decision, Decision::Push);
         assert_eq!(sync.phase, Phase::Resyncing);
         // Within the settle time: wait for the readback, no second push.
@@ -56,7 +63,10 @@ fn a_default_or_known_value_is_pushed_and_counts_as_synced_only_on_readback() {
 fn a_push_is_deferred_with_the_reason_while_the_state_forbids_it() {
     let mut sync = ItemSync::default();
     let t = Instant::now();
-    let armed = Err("Deferred: board config is only re-applied in Startup or Idle (station is in Armed).".to_string());
+    let armed = Err(
+        "Deferred: board config is only re-applied in Startup or Idle (station is in Armed)."
+            .to_string(),
+    );
     let (decision, _) = sync.step(
         Item::DaqCalibration,
         t,
@@ -133,7 +143,10 @@ fn an_unknown_board_value_is_a_conflict_until_the_operator_chooses_to_overwrite(
 /// would multiply its sends. Both then retry once a minute.
 #[test]
 fn a_board_that_never_takes_the_value_is_out_of_sync_and_retried_slowly_and_a_reboot_restarts() {
-    for (item, quick) in [(Item::DaqCalibration, &[0u64, 12, 24][..]), (Item::AbFillDrive, &[0u64][..])] {
+    for (item, quick) in [
+        (Item::DaqCalibration, &[0u64, 12, 24][..]),
+        (Item::AbFillDrive, &[0u64][..]),
+    ] {
         let mut sync = ItemSync::default();
         let t = Instant::now();
         let mut pushes = Vec::new();
@@ -155,7 +168,10 @@ fn a_board_that_never_takes_the_value_is_out_of_sync_and_retried_slowly_and_a_re
         assert_eq!(&pushes[..quick.len()], quick, "{item:?}");
         assert!(pushes.len() <= quick.len() + 3, "{item:?} {pushes:?}");
         assert!(
-            pushes.windows(2).skip(quick.len() - 1).all(|w| w[1] - w[0] >= 60),
+            pushes
+                .windows(2)
+                .skip(quick.len() - 1)
+                .all(|w| w[1] - w[0] >= 60),
             "{item:?} {pushes:?}"
         );
         assert_eq!(gave_up, 1, "{item:?}");
@@ -167,7 +183,11 @@ fn a_board_that_never_takes_the_value_is_out_of_sync_and_retried_slowly_and_a_re
             Ok(()),
             None,
         );
-        assert_eq!(decision, Decision::Push, "a new boot gets quick attempts again");
+        assert_eq!(
+            decision,
+            Decision::Push,
+            "a new boot gets quick attempts again"
+        );
     }
 }
 
@@ -178,13 +198,26 @@ fn a_drive_change_that_gave_up_is_followed_only_by_the_slow_retry() {
     let mut sync = ItemSync::default();
     let t = Instant::now();
     let at = |second: u64| t + Duration::from_secs(second);
-    sync.step(Item::AbFillDrive, at(0), Some(1), Observed::Match, Ok(()), None);
+    sync.step(
+        Item::AbFillDrive,
+        at(0),
+        Some(1),
+        Observed::Match,
+        Ok(()),
+        None,
+    );
     sync.note_gave_up(Item::AbFillDrive, at(1));
     let mut pushes = Vec::new();
     let mut gave_up = 0;
     for second in 2..130u64 {
-        let (decision, events) =
-            sync.step(Item::AbFillDrive, at(second), Some(1), mismatch(Class::Known, 7), Ok(()), None);
+        let (decision, events) = sync.step(
+            Item::AbFillDrive,
+            at(second),
+            Some(1),
+            mismatch(Class::Known, 7),
+            Ok(()),
+            None,
+        );
         if decision == Decision::Push {
             pushes.push(second);
         }
@@ -215,7 +248,10 @@ async fn reflashed_actuator_is_restored_in_idle_and_verified_by_readback() {
     let mut fixture = Fixture::new().await;
     crate::actuator_plumbing::set_desired_for_test(&fixture.state, AUX, 1, 1_000);
     fixture.prime().await;
-    assert_eq!((fixture.mode, fixture.drive_id, fixture.outputs), (0, 0, 16));
+    assert_eq!(
+        (fixture.mode, fixture.drive_id, fixture.outputs),
+        (0, 0, 16)
+    );
     assert!(
         crate::actuator_plumbing::motion_ready(&fixture.state)
             .unwrap_err()
@@ -224,7 +260,11 @@ async fn reflashed_actuator_is_restored_in_idle_and_verified_by_readback() {
     tick(&fixture.state, Instant::now());
     let item = item_for_test(&fixture.state, Item::AbFillDrive);
     assert_eq!(item.phase, Phase::Resyncing, "{}", item.message);
-    assert!(item.message.contains("built-in default"), "{}", item.message);
+    assert!(
+        item.message.contains("built-in default"),
+        "{}",
+        item.message
+    );
     fixture.pump();
     assert_eq!(
         (fixture.mode, fixture.sets),
@@ -264,7 +304,10 @@ async fn actuator_resync_is_deferred_while_armed_and_runs_back_in_idle() {
     fixture.pump();
     assert_eq!(fixture.sets, 1);
     tick(&fixture.state, Instant::now());
-    assert_eq!(item_for_test(&fixture.state, Item::AbFillDrive).phase, Phase::Synced);
+    assert_eq!(
+        item_for_test(&fixture.state, Item::AbFillDrive).phase,
+        Phase::Synced
+    );
 }
 
 #[tokio::test]
@@ -290,7 +333,10 @@ async fn an_actuator_drive_the_station_never_saved_is_a_conflict_not_overwritten
     fixture.pump();
     assert_eq!((fixture.sets, fixture.mode), (1, 0));
     tick(&fixture.state, Instant::now());
-    assert_eq!(item_for_test(&fixture.state, Item::AbFillDrive).phase, Phase::Synced);
+    assert_eq!(
+        item_for_test(&fixture.state, Item::AbFillDrive).phase,
+        Phase::Synced
+    );
 }
 
 #[tokio::test]
@@ -302,13 +348,19 @@ async fn keeping_the_actuators_drive_adopts_it_without_a_set() {
     fixture.drive_id = 0x4000 | rand::random::<u16>() >> 2;
     fixture.prime().await;
     tick(&fixture.state, Instant::now());
-    assert_eq!(item_for_test(&fixture.state, Item::AbFillDrive).phase, Phase::Conflict);
+    assert_eq!(
+        item_for_test(&fixture.state, Item::AbFillDrive).phase,
+        Phase::Conflict
+    );
     let message = resolve_conflict(&fixture.state, Item::AbFillDrive, "board").unwrap();
     assert!(message.contains("auxiliary"), "{message}");
     tick(&fixture.state, Instant::now());
     fixture.pump();
     assert_eq!(fixture.sets, 0);
-    assert_eq!(item_for_test(&fixture.state, Item::AbFillDrive).phase, Phase::Synced);
+    assert_eq!(
+        item_for_test(&fixture.state, Item::AbFillDrive).phase,
+        Phase::Synced
+    );
     assert!(
         resolve_conflict(&fixture.state, Item::AbFillDrive, "board").is_err(),
         "nothing left to resolve"
@@ -334,13 +386,23 @@ async fn reflashed_daq_is_republished_in_idle_and_verified_by_its_health_report(
     // Shortly after boot it is still loading: not judged yet.
     observe_daq_health_for_test(state, &daq_health_words(default, 0, 5_000), t);
     tick(state, t);
-    assert_eq!(item_for_test(state, Item::DaqCalibration).phase, Phase::Resyncing);
+    assert_eq!(
+        item_for_test(state, Item::DaqCalibration).phase,
+        Phase::Resyncing
+    );
     observe_daq_health_for_test(state, &daq_health_words(default, 0, 40_000), t);
     tick(state, t);
     let item = item_for_test(state, Item::DaqCalibration);
     assert_eq!(item.phase, Phase::Resyncing, "{}", item.message);
-    assert!(item.message.contains("built-in default"), "{}", item.message);
-    assert!(daq_known(station), "the push records the station's identity");
+    assert!(
+        item.message.contains("built-in default"),
+        "{}",
+        item.message
+    );
+    assert!(
+        daq_known(station),
+        "the push records the station's identity"
+    );
     observe_daq_health_for_test(state, &daq_health_words(station, 0x1F, 45_000), t);
     tick(state, t);
     let item = item_for_test(state, Item::DaqCalibration);
@@ -383,11 +445,17 @@ async fn a_daq_calibration_from_another_writer_is_a_conflict() {
     );
     resolve_conflict(state, Item::DaqCalibration, "station").unwrap();
     tick(state, t);
-    assert_eq!(item_for_test(state, Item::DaqCalibration).phase, Phase::Resyncing);
+    assert_eq!(
+        item_for_test(state, Item::DaqCalibration).phase,
+        Phase::Resyncing
+    );
     // A DAQ reboot is seen from its uptime and restarts the resync.
     observe_daq_health_for_test(state, &daq_health_words(station, 0x1F, 1_000), t);
     tick(state, t);
-    assert_eq!(item_for_test(state, Item::DaqCalibration).phase, Phase::Synced);
+    assert_eq!(
+        item_for_test(state, Item::DaqCalibration).phase,
+        Phase::Synced
+    );
 }
 
 #[test]
@@ -404,14 +472,23 @@ fn the_daq_identity_continues_over_the_reference_float() {
         bytes.extend_from_slice(&vref.to_le_bytes());
         crc32fast::hash(&bytes)
     };
-    assert_eq!(crate::network_variables::daq_calibration_identity(&cfg).unwrap(), crc(2.4));
+    assert_eq!(
+        crate::network_variables::daq_calibration_identity(&cfg).unwrap(),
+        crc(2.4)
+    );
     cfg.mcp_vref_v = 2.2;
-    assert_eq!(crate::network_variables::daq_calibration_identity(&cfg).unwrap(), crc(2.2));
+    assert_eq!(
+        crate::network_variables::daq_calibration_identity(&cfg).unwrap(),
+        crc(2.2)
+    );
     let mut defaults = floats;
     defaults[0] = 1.0;
     let mut bytes: Vec<u8> = defaults.iter().flat_map(|v| v.to_le_bytes()).collect();
     bytes.extend_from_slice(&2.4_f32.to_le_bytes());
-    assert_eq!(crate::network_variables::daq_default_identity(), crc32fast::hash(&bytes));
+    assert_eq!(
+        crate::network_variables::daq_default_identity(),
+        crc32fast::hash(&bytes)
+    );
     // The DAQ converting the station's 2.4 V calibration to 2.2 V on board.
     let mut board = floats;
     board[0] = (1234.5_f64 / (2.2_f32 as f64 / 2.4_f32 as f64)) as f32;
@@ -426,7 +503,10 @@ fn the_daq_identity_continues_over_the_reference_float() {
 
 #[test]
 fn the_reference_flags_are_decoded() {
-    assert_eq!(daq_reference_source(0x21F), "reference from the station this boot");
+    assert_eq!(
+        daq_reference_source(0x21F),
+        "reference from the station this boot"
+    );
     assert_eq!(daq_reference_source(0x41F), "reference restored from flash");
     assert_eq!(daq_reference_source(0x1F), "built-in nominal reference");
 }
@@ -447,10 +527,20 @@ async fn a_calibration_the_daq_rescaled_is_resent_not_a_conflict() {
     let t = Instant::now();
     observe_daq_health_for_test(state, &daq_health_words(board, 0x1F, 5_000), t);
     tick(state, t);
-    assert_eq!(item_for_test(state, Item::DaqCalibration).phase, Phase::Resyncing, "loading");
+    assert_eq!(
+        item_for_test(state, Item::DaqCalibration).phase,
+        Phase::Resyncing,
+        "loading"
+    );
     observe_daq_health_for_test(state, &daq_health_words(board, 0x21F, 60_000), t);
     tick(state, t);
     let item = item_for_test(state, Item::DaqCalibration);
     assert_eq!(item.phase, Phase::Resyncing, "{}", item.message);
-    assert!(item.board_value.as_deref().unwrap_or_default().contains("reference from the station"), "{item:?}");
+    assert!(
+        item.board_value
+            .as_deref()
+            .unwrap_or_default()
+            .contains("reference from the station"),
+        "{item:?}"
+    );
 }

@@ -3,7 +3,12 @@
 #[tokio::test]
 async fn slow_launch_preparation_keeps_healthy_unchanged_routes_admissible() {
     crate::mode_suite!(Hitl);
-    if crate::operator_queue::isolated_native_case(module_path!(), "slow_launch_preparation_keeps_healthy_unchanged_routes_admissible") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "slow_launch_preparation_keeps_healthy_unchanged_routes_admissible",
+    ) {
+        return;
+    }
     let mut failures = Vec::new();
     for local in [false, true] {
         let state = crate::state::tests::test_app_state().await;
@@ -14,42 +19,86 @@ async fn slow_launch_preparation_keeps_healthy_unchanged_routes_admissible() {
             }
         }
         state.toggle_hitl_safety_interlock(3); // Explicitly enforce the route/proof lease in this stall regression.
-        let router = Arc::new(Router::new(sedsnet::router::RouterConfig::new([
-            crate::ignition_pair::fixture::handler(&state, |_| Ok(())),
-        ]).with_sender("GS")));
-        router.try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(1_793_563_200_000)).unwrap();
+        let router = Arc::new(Router::new(
+            sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(
+                &state,
+                |_| Ok(()),
+            )])
+            .with_sender("GS"),
+        ));
+        router
+            .try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(
+                1_793_563_200_000,
+            ))
+            .unwrap();
         state.topology_router.set(router.clone()).unwrap();
-        let _peers = crate::ignition_pair::fixture::Peers::warm_pair_only(&state, router.clone()).await;
+        let _peers =
+            crate::ignition_pair::fixture::Peers::warm_pair_only(&state, router.clone()).await;
         assert!(crate::ignition_pair::readiness(&state).is_ok());
         let generation = crate::gse::automatic_generation(&state);
         let revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
-        let ticket = crate::gse::inhibit_automatic_actions_for_launch_revision(&state, revision).unwrap();
-        assert_eq!(crate::gse::automatic_generation(&state), generation,
-            "saving the launch intent does not advance the reset generation");
-        let mut packets = vec![build_launch_packet(&router,"VALVE_COMMAND","VALVE_BOARD", &[ValveBoardCommands::Sequence as u8]).unwrap()];
+        let ticket =
+            crate::gse::inhibit_automatic_actions_for_launch_revision(&state, revision).unwrap();
+        assert_eq!(
+            crate::gse::automatic_generation(&state),
+            generation,
+            "saving the launch intent does not advance the reset generation"
+        );
+        let mut packets = vec![
+            build_launch_packet(
+                &router,
+                "VALVE_COMMAND",
+                "VALVE_BOARD",
+                &[ValveBoardCommands::Sequence as u8],
+            )
+            .unwrap(),
+        ];
         if !local {
-            packets.insert(0,build_launch_packet(&router,"FLIGHT_COMMAND","FLIGHT_CONTROLLER", &[FlightComputerCommands::Launch as u8]).unwrap());
+            packets.insert(
+                0,
+                build_launch_packet(
+                    &router,
+                    "FLIGHT_COMMAND",
+                    "FLIGHT_CONTROLLER",
+                    &[FlightComputerCommands::Launch as u8],
+                )
+                .unwrap(),
+            );
         }
         // Model a slow durable write or scheduler stall on the owning async
         // thread. Route topology, board boot, epochs and transport identities
         // are unchanged; no fresh observer job is fabricated during this wait.
         std::thread::sleep(Duration::from_millis(250));
         assert!(state.board_abort.ignition_pair_current());
-        let admission = crate::gse::queue_admitted_launch_packets(&state,&router,ticket,packets);
-        eprintln!("POST_PREFLIGHT_STALL local={local} admitted={admission:?} retained={} generation_unchanged={} valve_pending={}",
-            state.launch_history.lock().unwrap().automatic_actions_inhibited(),
-            crate::gse::automatic_generation(&state)==generation,
-            router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type("VALVE_COMMAND")));
+        let admission = crate::gse::queue_admitted_launch_packets(&state, &router, ticket, packets);
+        eprintln!(
+            "POST_PREFLIGHT_STALL local={local} admitted={admission:?} retained={} generation_unchanged={} valve_pending={}",
+            state
+                .launch_history
+                .lock()
+                .unwrap()
+                .automatic_actions_inhibited(),
+            crate::gse::automatic_generation(&state) == generation,
+            router
+                .has_pending_reliable_tx_type(crate::telemetry_schema::data_type("VALVE_COMMAND"))
+        );
         match admission {
             Ok(count) => {
-                assert_eq!(count, if local {1} else {2});
-                assert!(router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type("VALVE_COMMAND")));
+                assert_eq!(count, if local { 1 } else { 2 });
+                assert!(
+                    router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type(
+                        "VALVE_COMMAND"
+                    ))
+                );
             }
             Err(error) => failures.push(format!("local={local}: {error}")),
         }
         state.request_shutdown();
     }
-    assert!(failures.is_empty(), "a bounded preparation stall must not reject unchanged connected routes after retaining launch intent: {failures:?}");
+    assert!(
+        failures.is_empty(),
+        "a bounded preparation stall must not reject unchanged connected routes after retaining launch intent: {failures:?}"
+    );
 }
 
 // One actual SDK UTC authority per isolated process. Both Launch variants use

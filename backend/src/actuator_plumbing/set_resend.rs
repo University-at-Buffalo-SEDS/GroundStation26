@@ -97,7 +97,10 @@ pub(super) enum SetPhase {
     Applied,
     /// `transport`: the actuator never confirmed it (rather than a gate or a
     /// refusal stopping it).
-    Failed { reason: String, transport: bool },
+    Failed {
+        reason: String,
+        transport: bool,
+    },
 }
 
 pub(super) struct SetTrack {
@@ -136,7 +139,13 @@ impl SetTrack {
             && self.identities.contains(&value.setting_id)
     }
     fn check() -> SetPhase {
-        SetPhase::Checking { query: None, asked: None, retired: 0, checks: 0, answer: None }
+        SetPhase::Checking {
+            query: None,
+            asked: None,
+            retired: 0,
+            checks: 0,
+            answer: None,
+        }
     }
 }
 
@@ -166,7 +175,10 @@ pub(super) fn applying_message(track: &SetTrack) -> String {
         SetOrigin::Resync => "Re-applying the station's saved",
     };
     match track.sends {
-        0 | 1 => format!("{what} {} drive… waiting for the actuator's readback.", label(track.mode)),
+        0 | 1 => format!(
+            "{what} {} drive… waiting for the actuator's readback.",
+            label(track.mode)
+        ),
         sends => format!(
             "{what} {} drive… (retry {}): the actuator has not confirmed it yet.",
             label(track.mode),
@@ -178,7 +190,10 @@ fn applied(inner: &mut Inner) -> Option<Notice> {
     let track = inner.set_track.as_mut()?;
     track.phase = SetPhase::Applied;
     let message = match track.sends {
-        0 | 1 => format!("applied: the actuator's readback confirms the {} drive.", label(track.mode)),
+        0 | 1 => format!(
+            "applied: the actuator's readback confirms the {} drive.",
+            label(track.mode)
+        ),
         sends => format!(
             "applied: the actuator's readback confirms the {} drive after {} re-send{}.",
             label(track.mode),
@@ -237,7 +252,11 @@ pub(super) fn begin(
 }
 /// The SET's reply can beat its tracking (the router worker runs alongside).
 fn reply_already_in(inner: &mut Inner, nonce: u64) -> Option<Notice> {
-    let value = inner.observed.as_ref().map(|row| row.value).filter(|value| value.nonce == nonce)?;
+    let value = inner
+        .observed
+        .as_ref()
+        .map(|row| row.value)
+        .filter(|value| value.nonce == nonce)?;
     on_reply(inner, true, &value, None)
 }
 
@@ -259,7 +278,11 @@ pub(super) fn on_reply(
     if !is_set {
         // The check's own query: its reply decides between a re-send and
         // waiting (a later readback does not replace it).
-        if let SetPhase::Checking { query: Some(query), answer, .. } = &mut track.phase
+        if let SetPhase::Checking {
+            query: Some(query),
+            answer,
+            ..
+        } = &mut track.phase
             && *query == value.nonce
         {
             *answer = Some(value.mode);
@@ -280,7 +303,10 @@ pub(super) fn on_reply(
         }
         _ => {
             let reason = match refusal {
-                Some(reason) => format!("the actuator refused it ({}: {reason}).", value.result_name()),
+                Some(reason) => format!(
+                    "the actuator refused it ({}: {reason}).",
+                    value.result_name()
+                ),
                 None => format!("the actuator refused it ({}).", value.result_name()),
             };
             failed(inner, reason, false)
@@ -309,7 +335,11 @@ pub(crate) fn service(state: &AppState, now: Instant) {
             return;
         }
         if track.recovery_generation != crate::gse::automatic_generation(state) {
-            let notice = failed(&mut inner, "a station recovery reset cancelled it.".into(), false);
+            let notice = failed(
+                &mut inner,
+                "a station recovery reset cancelled it.".into(),
+                false,
+            );
             drop(inner);
             return raise(state, notice);
         }
@@ -319,7 +349,14 @@ pub(crate) fn service(state: &AppState, now: Instant) {
             }
             track.phase = SetTrack::check();
         }
-        let SetPhase::Checking { query, asked, retired: asked_retired, checks, answer } = track.phase.clone() else {
+        let SetPhase::Checking {
+            query,
+            asked,
+            retired: asked_retired,
+            checks,
+            answer,
+        } = track.phase.clone()
+        else {
             return;
         };
         if let Some(board_mode) = answer {
@@ -417,18 +454,39 @@ pub(crate) fn service(state: &AppState, now: Instant) {
 fn resend(state: &AppState, now: Instant) -> Result<(), String> {
     let (mode, release, expected) = {
         let inner = state.plumbing_drive.inner.lock().unwrap();
-        let track = inner.set_track.as_ref().filter(|track| track.active()).ok_or("superseded.")?;
+        let track = inner
+            .set_track
+            .as_ref()
+            .filter(|track| track.active())
+            .ok_or("superseded.")?;
         (track.mode, track.release, track.expected)
     };
-    send_set(state, SendKind::Resend { mode, release, expected }, now)
+    send_set(
+        state,
+        SendKind::Resend {
+            mode,
+            release,
+            expected,
+        },
+        now,
+    )
 }
 
 /// A query for the check, outside the background query's one-second budget.
 fn queue_check_query(state: &AppState, nonce: u64) -> Result<(), String> {
-    let router = state.topology_router.get().ok_or("Telemetry router unavailable")?;
+    let router = state
+        .topology_router
+        .get()
+        .ok_or("Telemetry router unavailable")?;
     let prepared = prepare_request(
         state,
-        Request { mode: None, nonce, generation: 0, epoch: 0, issuer: state.plumbing_drive.issuer },
+        Request {
+            mode: None,
+            nonce,
+            generation: 0,
+            epoch: 0,
+            issuer: state.plumbing_drive.issuer,
+        },
         crate::system_clock::control_packet_stamp(router),
     )?;
     queue_prepared(state, prepared, false, true)
@@ -438,16 +496,24 @@ pub(super) enum SendKind {
     /// The board config resync re-applies the saved drive.
     Resync,
     /// The tracked change is sent again.
-    Resend { mode: Mode, release: bool, expected: (u64, u32) },
+    Resend {
+        mode: Mode,
+        release: bool,
+        expected: (u64, u32),
+    },
 }
 
 /// Send the saved drive, keeping its revision, under a new request time
 /// (the actuator saves it as the selection's identity). The resync starts a
 /// new tracked change; a re-send continues the tracked one.
 pub(super) fn send_set(state: &AppState, kind: SendKind, now: Instant) -> Result<(), String> {
-    let generation = crate::gse::capture_operator_origin(state).ok_or("operator admission is closed.")?;
+    let generation =
+        crate::gse::capture_operator_origin(state).ok_or("operator admission is closed.")?;
     let admission = crate::gse::plumbing_admission_ticket(state);
-    let router = state.topology_router.get().ok_or("Telemetry router unavailable")?;
+    let router = state
+        .topology_router
+        .get()
+        .ok_or("Telemetry router unavailable")?;
     let origin = crate::system_clock::required_control_network_stamp(router)
         .map_err(|_| "network UTC is required before sending the drive.")?;
     let _settings = state.plumbing_drive.settings_gate.lock().unwrap();
@@ -473,15 +539,27 @@ pub(super) fn send_set(state: &AppState, kind: SendKind, now: Instant) -> Result
             .filter(|row| fresh(state, row))
             .ok_or("the actuator's drive readback expired.")?;
         let expected = (row.value.generation, row.value.epoch);
-        if let SendKind::Resend { expected: asked, .. } = kind
+        if let SendKind::Resend {
+            expected: asked, ..
+        } = kind
             && asked != expected
         {
-            return Err("the actuator restarted or its Abort state changed since the change was requested.".into());
+            return Err(
+                "the actuator restarted or its Abort state changed since the change was requested."
+                    .into(),
+            );
         }
         if origin <= inner.desired.source() || origin <= inner.last_motion() {
             return Err("its request time predates the saved selection.".into());
         }
-        (Desired { source_ms: origin.ms as u64, source_epoch: origin.epoch, ..inner.desired }, expected)
+        (
+            Desired {
+                source_ms: origin.ms as u64,
+                source_epoch: origin.epoch,
+                ..inner.desired
+            },
+            expected,
+        )
     };
     let mode = Mode::decode(desired.mode).ok_or("the saved drive selection is unsupported.")?;
     if let SendKind::Resend { mode: tracked, .. } = kind
@@ -512,7 +590,11 @@ pub(super) fn send_set(state: &AppState, kind: SendKind, now: Instant) -> Result
     let retired = retired_count(state);
     let queued = crate::gse::with_plumbing_admission(state, admission, || {
         queue_prepared(state, prepared, true, false).map(|()| {
-            state.last_command_ms.lock().unwrap().remove("dedup:RetractPlumbing");
+            state
+                .last_command_ms
+                .lock()
+                .unwrap()
+                .remove("dedup:RetractPlumbing");
         })
     })
     .map_err(str::to_owned)?;
@@ -520,7 +602,16 @@ pub(super) fn send_set(state: &AppState, kind: SendKind, now: Instant) -> Result
     let notice = match kind {
         SendKind::Resync => {
             queued?;
-            begin(state, &mut inner, SetOrigin::Resync, &request, false, origin.ms as u64, retired, now)
+            begin(
+                state,
+                &mut inner,
+                SetOrigin::Resync,
+                &request,
+                false,
+                origin.ms as u64,
+                retired,
+                now,
+            )
         }
         SendKind::Resend { .. } => {
             let Some(track) = inner.set_track.as_mut().filter(|track| track.active()) else {
@@ -557,7 +648,9 @@ pub(super) fn send_set(state: &AppState, kind: SendKind, now: Instant) -> Result
 fn gate_reason(reason: String) -> String {
     let reason = reason.trim_start_matches("Deferred: ");
     let mut chars = reason.chars();
-    chars.next().map_or_else(String::new, |first| first.to_lowercase().chain(chars).collect())
+    chars.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(chars).collect()
+    })
 }
 
 /// The reply to an earlier send of a tracked change that a newer send
@@ -567,7 +660,8 @@ fn gate_reason(reason: String) -> String {
 pub(super) fn superseded_send(inner: &Inner, value: &Status) -> bool {
     value.result != 0
         && inner.set_track.as_ref().is_some_and(|track| {
-            track.nonces.contains(&value.nonce) && (!track.active() || value.nonce != track.latest())
+            track.nonces.contains(&value.nonce)
+                && (!track.active() || value.nonce != track.latest())
         })
 }
 
@@ -610,5 +704,8 @@ pub(super) fn already_applying(inner: &Inner, mode: Mode) -> Option<String> {
     let track = inner.set_track.as_ref().filter(|track| {
         track.active() && track.mode == mode && track.revision == inner.desired.revision
     })?;
-    Some(format!("{} No new setting was saved.", applying_message(track)))
+    Some(format!(
+        "{} No new setting was saved.",
+        applying_message(track)
+    ))
 }

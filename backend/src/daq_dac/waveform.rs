@@ -407,7 +407,13 @@ pub fn plan_shape(command: &Command, shape: &[i16]) -> Option<Plan> {
     }
     let s = split(CLOCK_HZ, f64::from(command.frequency_hz) * f64::from(n))?;
     let table = fill_shape(&Params::from_command(command), shape)?;
-    Some(finish(Waveform::Arbitrary, n, Some(s), crc32(&table), table))
+    Some(finish(
+        Waveform::Arbitrary,
+        n,
+        Some(s),
+        crc32(&table),
+        table,
+    ))
 }
 
 fn finish(w: Waveform, n: u16, timing: Option<Split>, crc: u32, table: Vec<u16>) -> Plan {
@@ -492,7 +498,25 @@ mod tests {
             ("chirp10to1k", Waveform::Chirp, 0, 1.0, 1.6, 10.0, 0, 32768, 0, 0, 1000.0, 10000, 200, 1, 39999, 0x70F8_CF62),
             ("dc1p25", Waveform::Dc, 0, 0.0, 1.25, 0.0, 0, 32768, 0, 0, 0.0, 0, 1, 0, 0, 0x2F22_AB05),
         ];
-        for (name, w, flags, amp, off, f, phase, duty, steps, dwell, fstop, sweep, n, psc, arr, crc) in golden {
+        for (
+            name,
+            w,
+            flags,
+            amp,
+            off,
+            f,
+            phase,
+            duty,
+            steps,
+            dwell,
+            fstop,
+            sweep,
+            n,
+            psc,
+            arr,
+            crc,
+        ) in golden
+        {
             let mut c = command(w, amp, off, f);
             c.flags = flags;
             c.phase_q16 = phase;
@@ -502,7 +526,11 @@ mod tests {
             c.frequency_stop_hz = fstop;
             c.sweep_ms = sweep;
             let p = plan(&c).unwrap();
-            assert_eq!((p.samples, p.psc, p.arr, p.table_crc), (n, psc, arr, crc), "{name}");
+            assert_eq!(
+                (p.samples, p.psc, p.arr, p.table_crc),
+                (n, psc, arr, crc),
+                "{name}"
+            );
         }
     }
 
@@ -512,7 +540,11 @@ mod tests {
         let shape: Vec<i16> = (0..64)
             .map(|i| {
                 let x = f64::from(i) / 64.0;
-                let y = if x < 0.5 { -1.0 + 4.0 * x } else { 3.0 - 4.0 * x };
+                let y = if x < 0.5 {
+                    -1.0 + 4.0 * x
+                } else {
+                    3.0 - 4.0 * x
+                };
                 (32767.0 * y + 0.5).floor() as i16
             })
             .collect();
@@ -520,7 +552,10 @@ mod tests {
         let mut c = command(Waveform::Arbitrary, 1.0, 1.6, 100.0);
         c.phase_q16 = 16384;
         let p = plan_shape(&c, &shape).unwrap();
-        assert_eq!((p.samples, p.psc, p.arr, p.table_crc), (64, 0, 24999, 0xA7B9_3781));
+        assert_eq!(
+            (p.samples, p.psc, p.arr, p.table_crc),
+            (64, 0, 24999, 0xA7B9_3781)
+        );
         // Same shape at another frequency and amplitude: retimed and rescaled.
         let mut c2 = c;
         c2.frequency_hz = 1000.0;
@@ -530,7 +565,10 @@ mod tests {
         let q = plan_shape(&c2, &shape).unwrap();
         assert_eq!((q.frequency_hz, q.update_hz), (1000.0, 64_000.0));
         for (i, code) in q.table.iter().enumerate() {
-            assert_eq!(*code, volts_to_code(2.0 + 0.5 * (f64::from(shape[i]) / 32767.0)));
+            assert_eq!(
+                *code,
+                volts_to_code(2.0 + 0.5 * (f64::from(shape[i]) / 32767.0))
+            );
         }
         // Quarter-turn phase rotates by n/4.
         c2.phase_q16 = 16384;
@@ -547,11 +585,21 @@ mod tests {
         assert_eq!(volts_to_code(f64::from(0.2f64 as f32)), 248);
         assert_eq!(volts_to_code(0.2), CODE_LO);
         assert_eq!(volts_to_code(3.1), CODE_HI);
-        assert_eq!((volts_to_code(-1.0), volts_to_code(f64::NAN), volts_to_code(9.0)), (0, 0, 4095));
+        assert_eq!(
+            (
+                volts_to_code(-1.0),
+                volts_to_code(f64::NAN),
+                volts_to_code(9.0)
+            ),
+            (0, 0, 4095)
+        );
         assert_eq!(volts_to_code(1.65), 2048);
         assert_eq!(volts_to_code(f64::from(1.65f32)), 2047);
         // The firmware's CRC check value.
-        let bytes: Vec<u16> = vec![u16::from_le_bytes([b'1', b'2']), u16::from_le_bytes([b'3', b'4'])];
+        let bytes: Vec<u16> = vec![
+            u16::from_le_bytes([b'1', b'2']),
+            u16::from_le_bytes([b'3', b'4']),
+        ];
         assert_eq!(crc32(&bytes), 0x9BE3_E0A3);
     }
 

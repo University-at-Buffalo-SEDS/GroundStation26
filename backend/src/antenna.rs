@@ -153,16 +153,31 @@ fn receipt_utc_ms(source: crate::network_stamp::Stamp) -> Option<u64> {
 }
 
 pub(crate) fn observe_source_gps(row: &TelemetryRow, source: crate::network_stamp::Stamp) {
-    observe_at_epoch(row, u64::try_from(source.ms).ok(), source.epoch, receipt_utc_ms(source));
+    observe_at_epoch(
+        row,
+        u64::try_from(source.ms).ok(),
+        source.epoch,
+        receipt_utc_ms(source),
+    );
 }
 
 /// A positive satellite count alone never establishes a receiver lock.
 /// RF publishes zero when its satellite solution is absent or stale.
-pub(crate) fn observe_source_satellites(sender: &str, count: u8, source: crate::network_stamp::Stamp) {
+pub(crate) fn observe_source_satellites(
+    sender: &str,
+    count: u8,
+    source: crate::network_stamp::Stamp,
+) {
     let Ok(source_ms) = u64::try_from(source.ms) else {
         return;
     };
-    observe_satellites_at_epoch(sender, count, source_ms, source.epoch, receipt_utc_ms(source));
+    observe_satellites_at_epoch(
+        sender,
+        count,
+        source_ms,
+        source.epoch,
+        receipt_utc_ms(source),
+    );
 }
 #[cfg(test)]
 fn observe_satellites_at(sender: &str, count: u8, source_ms: u64, network_utc_ms: Option<u64>) {
@@ -181,7 +196,8 @@ fn observe_satellites_at_epoch(
     }
     let mut cache = cache().lock().unwrap();
     let older_than = |previous: u64, previous_epoch: u16| {
-        comparable_publications(source_ms, previous) && (epoch, source_ms) < (previous_epoch, previous)
+        comparable_publications(source_ms, previous)
+            && (epoch, source_ms) < (previous_epoch, previous)
     };
     if cache.rocket[0]
         .as_ref()
@@ -265,7 +281,9 @@ fn observe_at_epoch(
                         cache.rocket[0]
                             .as_ref()
                             .and_then(|previous| {
-                                previous.publication_ms.map(|ms| (ms, previous.publication_epoch))
+                                previous
+                                    .publication_ms
+                                    .map(|ms| (ms, previous.publication_epoch))
                             })
                             .is_some_and(|(previous, previous_epoch)| {
                                 comparable_publications(source, previous)
@@ -287,30 +305,29 @@ fn observe_at_epoch(
     } else if matches!(
         row.data_type.as_str(),
         "RSSI_DBM" | "RFD_RSSI_DBM" | "RSSI" | "RFD_RSSI"
-    )
-        && let Some(value) = row
-            .values
-            .first()
-            .copied()
-            .flatten()
-            .map(f64::from)
-            .filter(|v| v.is_finite())
-        {
-            let unit = if row.data_type.ends_with("_DBM") {
-                "dBm"
-            } else {
-                "raw"
-            };
-            cache().lock().unwrap().signal = Some((
-                SignalStrength {
-                    value,
-                    unit,
-                    source: row.sender_id.clone(),
-                    age_ms: 0,
-                },
-                Instant::now(),
-            ));
-        }
+    ) && let Some(value) = row
+        .values
+        .first()
+        .copied()
+        .flatten()
+        .map(f64::from)
+        .filter(|v| v.is_finite())
+    {
+        let unit = if row.data_type.ends_with("_DBM") {
+            "dBm"
+        } else {
+            "raw"
+        };
+        cache().lock().unwrap().signal = Some((
+            SignalStrength {
+                value,
+                unit,
+                source: row.sender_id.clone(),
+                age_ms: 0,
+            },
+            Instant::now(),
+        ));
+    }
 }
 /// What this station tells the other one where it is: its live GPS fix, or
 /// else its own administrator-saved position.
@@ -558,7 +575,8 @@ pub fn decode_position(data: &[u8]) -> Option<Fix> {
         manual: data[0] == 2,
     };
     (fix.valid() && fix.age_ms <= FIX_FRESH_MS).then_some(fix)
-}/// RF only emits GPS_DATA when gps_has_fix() is true. FC's GPS_DATA contains
+}
+/// RF only emits GPS_DATA when gps_has_fix() is true. FC's GPS_DATA contains
 /// filtered/relative coordinates and cannot prove a current receiver lock.
 pub fn rocket_launch_fix_locked() -> bool {
     cache().lock().unwrap().rocket[0]
@@ -575,7 +593,6 @@ pub(crate) fn clear_rocket_fix_for_test() {
     cache.rocket[0] = None;
     cache.rf_no_fix = None;
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -687,7 +704,9 @@ mod tests {
             timestamp_ms: now as i64,
             data_type: "GPS_DATA".into(),
             sender_id: "RF".into(),
-            values: vec![Some(43.0), Some(-78.0), Some(150.0)], over_range: 0, over_range_low: 0,
+            values: vec![Some(43.0), Some(-78.0), Some(150.0)],
+            over_range: 0,
+            over_range_low: 0,
         };
         observe_at(&row, Some(now - 15_001), Some(now));
         assert!(cache().lock().unwrap().rocket[0].is_none());
@@ -729,7 +748,9 @@ mod tests {
             timestamp_ms: now as i64,
             data_type: "GPS_DATA".into(),
             sender_id: "RF".into(),
-            values: vec![Some(43.0), Some(-78.0), Some(150.0)], over_range: 0, over_range_low: 0,
+            values: vec![Some(43.0), Some(-78.0), Some(150.0)],
+            over_range: 0,
+            over_range_low: 0,
         };
         let locked = || cache().lock().unwrap().rocket[0].is_some();
         clear_rocket_fix_for_test();
@@ -788,7 +809,10 @@ mod tests {
         observe_at_epoch(&row, Some(after), 4, Some(after));
         assert!(locked(), "post-step fix accepted");
         observe_satellites_at_epoch("RF", 0, now - 1, 3, Some(now));
-        assert!(locked(), "a pre-step no-fix is older than the post-step fix");
+        assert!(
+            locked(),
+            "a pre-step no-fix is older than the post-step fix"
+        );
         observe_satellites_at_epoch("RF", 0, after + 1, 4, Some(after + 1));
         assert!(!locked(), "a post-step no-fix revokes it");
         observe_at_epoch(&row, Some(now), 3, Some(now + 1));
@@ -873,7 +897,8 @@ mod tests {
     /// position travels as version 2 and arrives marked saved, not live.
     #[test]
     fn a_saved_position_travels_marked_saved() {
-        let mut fix = gpsd_fix(br#"{"class":"TPV","mode":3,"lat":43,"lon":-78,"altMSL":150}"#).unwrap();
+        let mut fix =
+            gpsd_fix(br#"{"class":"TPV","mode":3,"lat":43,"lon":-78,"altMSL":150}"#).unwrap();
         fix.manual = true;
         fix.age_ms = u64::MAX;
         let encoded = encode_position(&fix).expect("a saved position has no age limit");

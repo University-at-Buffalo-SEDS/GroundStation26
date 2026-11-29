@@ -116,7 +116,9 @@ impl AbortCause {
             (Self::BoardOffline(_), CauseState::Cleared) => "cleared: the board is back online",
             (Self::BoardOffline(_), CauseState::Present) => "present: the board is still offline",
             (Self::Overpressure, CauseState::Cleared) => "cleared: no overpressure is latched",
-            (Self::Overpressure, CauseState::Present) => "present: the overpressure is still latched",
+            (Self::Overpressure, CauseState::Present) => {
+                "present: the overpressure is still latched"
+            }
             (Self::Unknown(_), _) => "cannot be evaluated; treated as present",
         }
     }
@@ -133,7 +135,8 @@ impl RetireReason {
         match self {
             Self::OperatorCleared => "the operator cleared the GSE abort".into(),
             Self::DestinationsReportedNonAbort => {
-                "every board it was owed to reported a fresh non-Abort state after it was raised".into()
+                "every board it was owed to reported a fresh non-Abort state after it was raised"
+                    .into()
             }
             Self::Expired => format!(
                 "it was still undelivered after {} s and its cause has cleared",
@@ -192,21 +195,35 @@ fn abort_type() -> sedsnet::config::DataType {
 }
 
 fn recount(entries: &[Entry]) {
-    RETIRED.store(entries.iter().filter(|e| e.retired.is_some()).count(), Ordering::Release);
+    RETIRED.store(
+        entries.iter().filter(|e| e.retired.is_some()).count(),
+        Ordering::Release,
+    );
 }
 
 /// Record an automatic ABORT the router has just accepted.
-pub(crate) fn register_automatic(router: &Arc<Router>, packet_id: u64, reason: &str, cause: AbortCause) {
+pub(crate) fn register_automatic(
+    router: &Arc<Router>,
+    packet_id: u64,
+    reason: &str,
+    cause: AbortCause,
+) {
     let mut entries = entries();
     // Entries of dropped routers are dead weight; their frames can no longer
     // be offered to a writer.
     entries.retain(|e| e.router.strong_count() > 0);
-    if entries.iter().any(|e| owned_by(e, router) && e.packet_id == packet_id) {
+    if entries
+        .iter()
+        .any(|e| owned_by(e, router) && e.packet_id == packet_id)
+    {
         return;
     }
     while entries.len() >= MAX_ENTRIES {
         // Drop the oldest entry the SDK no longer holds; else the oldest.
-        let index = entries.iter().position(|e| e.gone_since.is_some()).unwrap_or(0);
+        let index = entries
+            .iter()
+            .position(|e| e.gone_since.is_some())
+            .unwrap_or(0);
         entries.remove(index);
     }
     entries.push(Entry {
@@ -227,7 +244,10 @@ pub(crate) fn register_automatic(router: &Arc<Router>, packet_id: u64, reason: &
 
 #[cfg(test)]
 pub(crate) fn origin(router: &Router, packet_id: u64) -> AbortOrigin {
-    if entries().iter().any(|e| owned_by(e, router) && e.packet_id == packet_id) {
+    if entries()
+        .iter()
+        .any(|e| owned_by(e, router) && e.packet_id == packet_id)
+    {
         AbortOrigin::Automatic
     } else {
         AbortOrigin::Manual
@@ -246,13 +266,16 @@ pub(crate) fn is_retired(router: &Router, packet_id: u64) -> bool {
 /// The radio writer's check: true for a canonical ABORT frame whose packet id
 /// was retired. Such a copy must be dropped, never written.
 pub(crate) fn suppress_write(payload: &[u8]) -> bool {
-    if RETIRED.load(Ordering::Acquire) == 0 || sedsnet::side_peek::is_side_transport_frame(payload) {
+    if RETIRED.load(Ordering::Acquire) == 0 || sedsnet::side_peek::is_side_transport_frame(payload)
+    {
         // Reliable end-to-end frames are never SDT-compacted by the SDK.
         return false;
     }
     // Cheap type peek first: this runs on every radio offer, including
     // refusal retries. Only an ABORT pays for the CRC-checked id below.
-    if !sedsnet::wire_format::peek_frame_info_unchecked(payload).is_ok_and(|info| info.envelope.ty == abort_type()) {
+    if !sedsnet::wire_format::peek_frame_info_unchecked(payload)
+        .is_ok_and(|info| info.envelope.ty == abort_type())
+    {
         return false;
     }
     let Ok(id) = sedsnet::wire_format::packet_id_from_wire(payload) else {
@@ -295,12 +318,20 @@ pub(crate) fn has_pending_reliable_tx_type(router: &Router, ty: sedsnet::config:
 /// The operator cleared the GSE abort: retire every automatic ABORT this
 /// router still holds. Returns how many were retired.
 pub(crate) fn retire_on_operator_clear(state: &AppState, router: &Router) -> usize {
-    let any_abort_pending = router.try_has_pending_reliable_tx_type(abort_type()).unwrap_or(true);
+    let any_abort_pending = router
+        .try_has_pending_reliable_tx_type(abort_type())
+        .unwrap_or(true);
     let rows = router.export_reliable_pending_stats();
     let causes = cause_states(state, router);
     let retired = {
         let mut entries = entries();
-        refresh_locked(&mut entries, router, &rows, any_abort_pending, Instant::now());
+        refresh_locked(
+            &mut entries,
+            router,
+            &rows,
+            any_abort_pending,
+            Instant::now(),
+        );
         let mut retired = Vec::new();
         for entry in entries.iter_mut().filter(|e| owned_by(e, router)) {
             if entry.retired.is_none() && entry.gone_since.is_none() {
@@ -321,7 +352,9 @@ pub(crate) fn evaluate(state: &AppState, router: &Router, now: Instant) {
     if entries().is_empty() {
         return;
     }
-    let any_abort_pending = router.try_has_pending_reliable_tx_type(abort_type()).unwrap_or(true);
+    let any_abort_pending = router
+        .try_has_pending_reliable_tx_type(abort_type())
+        .unwrap_or(true);
     let rows = router.export_reliable_pending_stats();
     let delivery_window = crate::sim_freshness::wall(crate::gse::undeliverable_after());
     let max_age = crate::sim_freshness::wall(AUTOMATIC_ABORT_MAX_AGE);
@@ -336,13 +369,25 @@ pub(crate) fn evaluate(state: &AppState, router: &Router, now: Instant) {
                 continue;
             }
             let age = now.saturating_duration_since(entry.raised_at);
-            let cleared = causes.iter().any(|(id, c)| *id == entry.packet_id && *c == CauseState::Cleared);
+            let cleared = causes
+                .iter()
+                .any(|(id, c)| *id == entry.packet_id && *c == CauseState::Cleared);
             if age >= max_age && cleared {
                 entry.retired = Some(RetireReason::Expired);
-            } else if age >= delivery_window && entry.seen_pending && entry.destinations != 0 && !entry.unnamed {
-                let proven = crate::board_abort::BOARDS.iter().enumerate()
+            } else if age >= delivery_window
+                && entry.seen_pending
+                && entry.destinations != 0
+                && !entry.unnamed
+            {
+                let proven = crate::board_abort::BOARDS
+                    .iter()
+                    .enumerate()
                     .filter(|(i, _)| entry.destinations & (1 << i) != 0)
-                    .all(|(_, board)| state.board_abort.non_abort_proven_after(*board, entry.raised_at));
+                    .all(|(_, board)| {
+                        state
+                            .board_abort
+                            .non_abort_proven_after(*board, entry.raised_at)
+                    });
                 if proven {
                     entry.retired = Some(RetireReason::DestinationsReportedNonAbort);
                 } else if !entry.queried {
@@ -372,7 +417,10 @@ fn cause_states(state: &AppState, router: &Router) -> Vec<(u64, CauseState)> {
         .filter(|e| owned_by(e, router) && e.retired.is_none())
         .map(|e| (e.packet_id, e.cause.clone()))
         .collect::<Vec<_>>();
-    causes.into_iter().map(|(id, cause)| (id, cause.state(state))).collect()
+    causes
+        .into_iter()
+        .map(|(id, cause)| (id, cause.state(state)))
+        .collect()
 }
 
 /// Update destinations and SDK presence; forget long-gone entries.
@@ -393,8 +441,10 @@ fn refresh_locked(
                     if crate::network_variables::is_forgotten_station(*owner) {
                         continue;
                     }
-                    match crate::board_recovery::coordinator::pending_destination_board(router, *owner)
-                        .and_then(|board| crate::board_abort::BOARDS.iter().position(|b| *b == board))
+                    match crate::board_recovery::coordinator::pending_destination_board(
+                        router, *owner,
+                    )
+                    .and_then(|board| crate::board_abort::BOARDS.iter().position(|b| *b == board))
                     {
                         Some(i) => mask |= 1 << i,
                         None => unnamed = true,
@@ -423,7 +473,11 @@ fn refresh_locked(
         e.router.strong_count() > 0
             && (!owned_by(e, router)
                 || e.gone_since.is_none_or(|gone| {
-                    let keep = if e.retired.is_some() { RETIRED_SUPPRESSION } else { Duration::ZERO };
+                    let keep = if e.retired.is_some() {
+                        RETIRED_SUPPRESSION
+                    } else {
+                        Duration::ZERO
+                    };
                     now.saturating_duration_since(gone) < keep
                 }))
     });
@@ -470,7 +524,11 @@ impl Retired {
 fn announce(state: &AppState, retired: Vec<Retired>) {
     for r in retired {
         let destinations = r.destinations();
-        let cause = format!("{} ({})", r.cause.describe(), r.cause.describe_state(r.cause_state));
+        let cause = format!(
+            "{} ({})",
+            r.cause.describe(),
+            r.cause.describe_state(r.cause_state)
+        );
         log::warn!(
             "automatic_abort_retired id={:#x} text={:?} cause={:?} cause_state={:?} reason={:?} age_ms={} destinations=[{}]",
             r.packet_id,
@@ -497,14 +555,16 @@ pub(crate) fn spawn(state: Arc<AppState>, router: Arc<Router>) -> tokio::task::J
             tick.tick().await;
             let (state, router) = (state.clone(), router.clone());
             // The SDK pending table takes the router's core lock.
-            let _ = tokio::task::spawn_blocking(move || evaluate(&state, &router, Instant::now())).await;
+            let _ = tokio::task::spawn_blocking(move || evaluate(&state, &router, Instant::now()))
+                .await;
         }
     })
 }
 
 #[cfg(test)]
 pub(crate) fn retired_reason(router: &Router, packet_id: u64) -> Option<RetireReason> {
-    entries().iter()
+    entries()
+        .iter()
         .find(|e| owned_by(e, router) && e.packet_id == packet_id)
         .and_then(|e| e.retired)
 }
@@ -566,7 +626,12 @@ mod router_identity_tests {
         let address = Arc::as_ptr(&first) as usize;
         // Registered but never seen pending: exactly the entry a stale lookup
         // keeps alive within the delivery window.
-        register_automatic(&first, 0x5EED, "old router", AbortCause::Unknown("old".into()));
+        register_automatic(
+            &first,
+            0x5EED,
+            "old router",
+            AbortCause::Unknown("old".into()),
+        );
         // Build the next Router's internals first, so the only allocation
         // after the drop is its Arc block, which the allocator would place
         // in the freed slot. (A registry entry pins that slot, so with the
@@ -578,7 +643,10 @@ mod router_identity_tests {
             candidates.push(Arc::new(next));
             next = make();
         }
-        let reused = candidates.iter().filter(|r| Arc::as_ptr(r) as usize == address).count();
+        let reused = candidates
+            .iter()
+            .filter(|r| Arc::as_ptr(r) as usize == address)
+            .count();
         for router in &candidates {
             assert_eq!(
                 origin(router, 0x5EED),

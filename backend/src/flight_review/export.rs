@@ -51,12 +51,17 @@ pub(crate) struct Provenance {
 fn utc(ms: i64) -> String {
     time::OffsetDateTime::from_unix_timestamp_nanos(ms as i128 * 1_000_000)
         .ok()
-        .and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok())
+        .and_then(|t| {
+            t.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
         .unwrap_or_else(|| ms.to_string())
 }
 
 fn opt(v: Option<f64>, digits: usize, unit: &str) -> String {
-    v.map_or("—".into(), |v| format!("{v:.digits$} {unit}").trim_end().to_owned())
+    v.map_or("—".into(), |v| {
+        format!("{v:.digits$} {unit}").trim_end().to_owned()
+    })
 }
 
 fn csv_cell(text: &str) -> String {
@@ -68,7 +73,9 @@ fn csv_cell(text: &str) -> String {
 }
 
 fn html_escape(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// The file-name-safe stem of a label.
@@ -83,7 +90,11 @@ pub(crate) fn file_stem(label: &str) -> String {
             }
         })
         .collect();
-    let s = s.split('_').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("_");
+    let s = s
+        .split('_')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("_");
     if s.is_empty() {
         "export".into()
     } else {
@@ -97,7 +108,10 @@ pub(crate) fn file_stem(label: &str) -> String {
 pub(crate) fn motor_lines(view: &MotorView) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     let Some(r) = &view.report else {
-        rows.push(("Burn report".into(), view.reason.clone().unwrap_or_else(|| "none".into())));
+        rows.push((
+            "Burn report".into(),
+            view.reason.clone().unwrap_or_else(|| "none".into()),
+        ));
         return rows;
     };
     let status = format!("{:?}", r.status).to_uppercase();
@@ -111,40 +125,64 @@ pub(crate) fn motor_lines(view: &MotorView) -> Vec<(String, String)> {
     ));
     rows.push((
         "Ignition reference".into(),
-        format!("{} ({})", utc(r.ignition_ms), r.ignition_source.replace('_', " ")),
+        format!(
+            "{} ({})",
+            utc(r.ignition_ms),
+            r.ignition_source.replace('_', " ")
+        ),
     ));
     rows.push((
         "Total impulse".into(),
         format!("{:.0} ± {:.0} N·s", r.total_impulse_ns, r.impulse_sigma_ns),
     ));
-    rows.push(("Burn time (5 % of peak)".into(), format!("{:.2} s", r.burn_time_s)));
+    rows.push((
+        "Burn time (5 % of peak)".into(),
+        format!("{:.2} s", r.burn_time_s),
+    ));
     rows.push((
         "Peak / average thrust".into(),
         format!("{:.0} N / {:.0} N", r.peak_thrust_n, r.average_thrust_n),
     ));
     rows.push(("Effective Isp".into(), opt(r.isp_s, 0, "s")));
-    rows.push(("Fill at ignition (KG50)".into(), opt(r.fill_at_ignition_kg, 2, "kg")));
-    rows.push(("Propellant consumed".into(), opt(r.propellant_consumed_kg, 2, "kg")));
+    rows.push((
+        "Fill at ignition (KG50)".into(),
+        opt(r.fill_at_ignition_kg, 2, "kg"),
+    ));
+    rows.push((
+        "Propellant consumed".into(),
+        opt(r.propellant_consumed_kg, 2, "kg"),
+    ));
     rows.push((
         "Oxidizer (N2O) / fuel".into(),
-        format!("{} / {}", opt(r.oxidizer_kg, 2, "kg"), opt(r.fuel_kg, 2, "kg")),
+        format!(
+            "{} / {}",
+            opt(r.oxidizer_kg, 2, "kg"),
+            opt(r.fuel_kg, 2, "kg")
+        ),
     ));
     rows.push((
         "O/F".into(),
-        r.of_ratio
-            .map_or("not derivable".into(), |v| format!("{v:.2} (all loaded N2O taken as expelled)")),
+        r.of_ratio.map_or("not derivable".into(), |v| {
+            format!("{v:.2} (all loaded N2O taken as expelled)")
+        }),
     ));
     rows.push((
         "Chamber pressure".into(),
         match &r.chamber {
-            Some(c) if c.valid => format!("peak {:.0} psi, average {:.0} psi", c.peak_psi, c.mean_psi),
+            Some(c) if c.valid => {
+                format!("peak {:.0} psi, average {:.0} psi", c.peak_psi, c.mean_psi)
+            }
             Some(_) => "not valid (no pressure rise)".into(),
             None => "no chamber PT data".into(),
         },
     ));
     rows.push((
         "Tank pressure start / end".into(),
-        format!("{} / {}", opt(r.tank_psi_at_ignition, 0, "psi"), opt(r.tank_psi_end, 0, "psi")),
+        format!(
+            "{} / {}",
+            opt(r.tank_psi_at_ignition, 0, "psi"),
+            opt(r.tank_psi_end, 0, "psi")
+        ),
     ));
     rows.push((
         "Impulse terms".into(),
@@ -195,16 +233,25 @@ pub(crate) fn flight_lines(f: &FlightSummary) -> Vec<(String, String)> {
         parts.join(", ")
     };
     if let Some(p) = &f.apogee {
-        rows.push(("Apogee".into(), format!("{:.1} m AGL ({}) at {}", p.value, p.source, since(p.t_ms))));
+        rows.push((
+            "Apogee".into(),
+            format!("{:.1} m AGL ({}) at {}", p.value, p.source, since(p.t_ms)),
+        ));
     }
     for p in &f.altitude_maxima {
-        rows.push((format!("Max {}", p.source), format!("{:.1} m at {}", p.value, since(p.t_ms))));
+        rows.push((
+            format!("Max {}", p.source),
+            format!("{:.1} m at {}", p.value, since(p.t_ms)),
+        ));
     }
     if let Some(v) = f.fc_reported_apogee_m {
         rows.push(("FC-reported apogee".into(), format!("{v:.1} m")));
     }
     if let Some(t) = f.time_to_apogee_s {
-        rows.push(("Time to apogee".into(), format!("{t:.2} s from {}", f.time_to_apogee_from)));
+        rows.push((
+            "Time to apogee".into(),
+            format!("{t:.2} s from {}", f.time_to_apogee_from),
+        ));
     }
     for (name, d) in [("Drogue", &f.drogue), ("Main / reefing", &f.main)] {
         rows.push((
@@ -215,7 +262,11 @@ pub(crate) fn flight_lines(f: &FlightSummary) -> Vec<(String, String)> {
                     opt(d.altitude_m, 1, "m"),
                     since(d.t_ms),
                     d.evidence,
-                    if d.dry_run { " (DRY-RUN, not fired)" } else { "" }
+                    if d.dry_run {
+                        " (DRY-RUN, not fired)"
+                    } else {
+                        ""
+                    }
                 ),
                 None => "not seen".into(),
             },
@@ -223,8 +274,9 @@ pub(crate) fn flight_lines(f: &FlightSummary) -> Vec<(String, String)> {
     }
     rows.push((
         "Touchdown / Landed".into(),
-        f.landed_ms
-            .map_or("not seen".into(), |t| format!("{} ({})", since(t), f.landed_source)),
+        f.landed_ms.map_or("not seen".into(), |t| {
+            format!("{} ({})", since(t), f.landed_source)
+        }),
     ));
     rows.push(("Flight time".into(), opt(f.flight_time_s, 2, "s")));
     if let Some(v) = &f.max_velocity {
@@ -253,10 +305,19 @@ pub(crate) fn flight_lines(f: &FlightSummary) -> Vec<(String, String)> {
             ),
         ));
     }
-    rows.push(("Descent rate under drogue".into(), opt(f.descent_rate_drogue_mps, 1, "m/s")));
-    rows.push(("Descent rate under main".into(), opt(f.descent_rate_main_mps, 1, "m/s")));
+    rows.push((
+        "Descent rate under drogue".into(),
+        opt(f.descent_rate_drogue_mps, 1, "m/s"),
+    ));
+    rows.push((
+        "Descent rate under main".into(),
+        opt(f.descent_rate_main_mps, 1, "m/s"),
+    ));
     if let Some(p) = &f.pad {
-        rows.push(("Pad".into(), format!("{:.6}, {:.6} ({})", p.lat, p.lon, p.source)));
+        rows.push((
+            "Pad".into(),
+            format!("{:.6}, {:.6} ({})", p.lat, p.lon, p.source),
+        ));
     }
     if let Some(l) = &f.landing {
         rows.push((
@@ -342,12 +403,16 @@ async fn raster(
             .spawn()
             .map_err(|e| format!("report Python unavailable: {e}"))?;
         let mut stdin = child.stdin.take().ok_or("no stdin")?;
-        stdin.write_all(request.to_string().as_bytes()).await.map_err(|e| e.to_string())?;
-        drop(stdin);
-        let out = tokio::time::timeout(std::time::Duration::from_secs(90), child.wait_with_output())
+        stdin
+            .write_all(request.to_string().as_bytes())
             .await
-            .map_err(|_| "PNG/PDF rendering exceeded 90 s".to_string())?
             .map_err(|e| e.to_string())?;
+        drop(stdin);
+        let out =
+            tokio::time::timeout(std::time::Duration::from_secs(90), child.wait_with_output())
+                .await
+                .map_err(|_| "PNG/PDF rendering exceeded 90 s".to_string())?
+                .map_err(|e| e.to_string())?;
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr)
                 .lines()
@@ -402,7 +467,12 @@ fn html_report(
     }
     h += "<h2>Summary</h2><table>";
     for (k, v) in lines {
-        let _ = write!(h, "<tr><th>{}</th><td>{}</td></tr>", html_escape(k), html_escape(v));
+        let _ = write!(
+            h,
+            "<tr><th>{}</th><td>{}</td></tr>",
+            html_escape(k),
+            html_escape(v)
+        );
     }
     h += "</table>";
     for (heading, body) in sections {
@@ -429,7 +499,12 @@ fn html_report(
             } else {
                 text
             };
-            let _ = write!(h, "<tr><th>{}</th><td>{}</td></tr>", html_escape(k), html_escape(&text));
+            let _ = write!(
+                h,
+                "<tr><th>{}</th><td>{}</td></tr>",
+                html_escape(k),
+                html_escape(&text)
+            );
         }
     }
     h += "</table><h2>Files</h2><ul>";
@@ -447,7 +522,11 @@ fn readme(kind: &str, prov: &Provenance, files: &[(&str, &str)]) -> String {
         prov.source_kind,
         prov.label,
         prov.mode.as_deref().unwrap_or("unknown"),
-        if prov.simulated { " — SIMULATED DATA" } else { "" },
+        if prov.simulated {
+            " — SIMULATED DATA"
+        } else {
+            ""
+        },
         prov.from_ms.map_or("start".into(), utc),
         prov.to_ms.map_or("end".into(), utc),
         utc(prov.generated_ms),
@@ -501,7 +580,12 @@ pub(crate) async fn motor_bundle(
         "the range start"
     };
     let inputs = merged(data, extra_daq);
-    prov.daq_sd_rows = inputs.channels.values().flatten().filter(|s| s.source == Source::DaqSd).count()
+    prov.daq_sd_rows = inputs
+        .channels
+        .values()
+        .flatten()
+        .filter(|s| s.source == Source::DaqSd)
+        .count()
         + data
             .rows
             .iter()
@@ -554,7 +638,11 @@ pub(crate) async fn motor_bundle(
     let mut text = format!(
         "Motor summary — {}\n{}\n\n",
         prov.label,
-        if view.simulated { "SIMULATED DATA\n" } else { "" }
+        if view.simulated {
+            "SIMULATED DATA\n"
+        } else {
+            ""
+        }
     );
     for (k, v) in &summary {
         let _ = writeln!(text, "{k:<28} {v}");
@@ -571,9 +659,15 @@ pub(crate) async fn motor_bundle(
         "format": "seds-gs-motor-export", "version": 1,
         "provenance": prov, "motor": view,
     });
-    zip.add("motor_summary.json", &serde_json::to_vec_pretty(&json).unwrap_or_default());
+    zip.add(
+        "motor_summary.json",
+        &serde_json::to_vec_pretty(&json).unwrap_or_default(),
+    );
     zip.add("motor_summary.txt", text.as_bytes());
-    listed.push(("motor_summary.json", "burn report values, prediction, window, sources (JSON)"));
+    listed.push((
+        "motor_summary.json",
+        "burn report values, prediction, window, sources (JSON)",
+    ));
     listed.push(("motor_summary.txt", "the same, readable"));
     let curve: &[[f64; 2]] = view.report.as_ref().map_or(&[], |r| r.curve.as_slice());
     let mut thrust = header("thrust = KG1000 + KG50 unloading, burn report curve");
@@ -584,15 +678,23 @@ pub(crate) async fn motor_bundle(
     zip.add("thrust_curve.csv", thrust.as_bytes());
     listed.push(("thrust_curve.csv", "thrust curve (t from ignition, N)"));
     if let Some(p) = view.predicted.as_ref().filter(|p| !p.curve.is_empty()) {
-        let with_pressures = p.tank_psi.len() == p.curve.len() && p.chamber_psi.len() == p.curve.len();
+        let with_pressures =
+            p.tank_psi.len() == p.curve.len() && p.chamber_psi.len() == p.curve.len();
         let mut csv = if with_pressures {
-            format!("# predicted: {}\nt_s,thrust_n,tank_psig,chamber_psig\n", p.label)
+            format!(
+                "# predicted: {}\nt_s,thrust_n,tank_psig,chamber_psig\n",
+                p.label
+            )
         } else {
             format!("# predicted: {}\nt_s,thrust_n\n", p.label)
         };
         for (i, [t, f]) in p.curve.iter().enumerate() {
             if with_pressures {
-                let _ = writeln!(csv, "{t:.3},{f:.1},{:.1},{:.1}", p.tank_psi[i][1], p.chamber_psi[i][1]);
+                let _ = writeln!(
+                    csv,
+                    "{t:.3},{f:.1},{:.1},{:.1}",
+                    p.tank_psi[i][1], p.chamber_psi[i][1]
+                );
             } else {
                 let _ = writeln!(csv, "{t:.3},{f:.1}");
             }
@@ -609,12 +711,19 @@ pub(crate) async fn motor_bundle(
         ),
         (
             "loadcells_raw.csv",
-            header("load-cell pin volts as recorded") + &raw_csv(&["KG1000", "KG50", "DAQ_KG50_SELECTED", "DAQ_LOADCELL_CHAMBER"]),
+            header("load-cell pin volts as recorded")
+                + &raw_csv(&[
+                    "KG1000",
+                    "KG50",
+                    "DAQ_KG50_SELECTED",
+                    "DAQ_LOADCELL_CHAMBER",
+                ]),
             "KG1000/KG50 raw pin volts",
         ),
         (
             "chamber_pt.csv",
-            header("chamber pressure psig, DAQ SD preferred") + &channel_csv(&[Channel::Chamber], "psi"),
+            header("chamber pressure psig, DAQ SD preferred")
+                + &channel_csv(&[Channel::Chamber], "psi"),
             "chamber PT psi, merged",
         ),
         (
@@ -624,7 +733,8 @@ pub(crate) async fn motor_bundle(
         ),
         (
             "tank_pt.csv",
-            header("ox tank pressure psi (station calibration)") + &channel_csv(&[Channel::Tank], "psi"),
+            header("ox tank pressure psi (station calibration)")
+                + &channel_csv(&[Channel::Tank], "psi"),
             "ox tank PT psi, merged",
         ),
         (
@@ -657,17 +767,20 @@ pub(crate) async fn motor_bundle(
                 + &{
                     let names = crate::raw_stream::schema("VALVE_STATE").0;
                     let mut out = String::from("network_ms,t_s,sender,valve,state\n");
-                    let mut last: std::collections::HashMap<(String, usize), Option<f64>> = Default::default();
+                    let mut last: std::collections::HashMap<(String, usize), Option<f64>> =
+                        Default::default();
                     for r in data.rows.iter().filter(|r| r.data_type == "VALVE_STATE") {
                         for (i, v) in r.values.iter().enumerate() {
                             let key = (r.sender.clone(), i);
                             if last.get(&key) != Some(v) {
                                 if last.contains_key(&key) || v.is_some_and(|v| v != 0.0) {
-                                    let state =
-                                        v.map_or(
-                                            "unknown".to_string(),
-                                            |v| if v != 0.0 { "on/open".into() } else { "off/closed".into() },
-                                        );
+                                    let state = v.map_or("unknown".to_string(), |v| {
+                                        if v != 0.0 {
+                                            "on/open".into()
+                                        } else {
+                                            "off/closed".into()
+                                        }
+                                    });
                                     let _ = writeln!(
                                         out,
                                         "{},{},{},{},{state}",
@@ -695,7 +808,14 @@ pub(crate) async fn motor_bundle(
                         .iter()
                         .filter(|r| r.sender == "DAQ_SD" || r.data_type.starts_with("DAQ_SD_"))
                     {
-                        let _ = writeln!(out, "{},{},{},{}", r.t_ms, rel(r.t_ms, zero), r.data_type, row_values_csv(r));
+                        let _ = writeln!(
+                            out,
+                            "{},{},{},{}",
+                            r.t_ms,
+                            rel(r.t_ms, zero),
+                            r.data_type,
+                            row_values_csv(r)
+                        );
                     }
                     out
                 },
@@ -809,7 +929,10 @@ pub(crate) async fn motor_bundle(
         zip.add(&format!("plots/{}", c.file), svg.as_bytes());
         svgs.push((c.file.to_string(), svg));
     }
-    listed.push(("plots/*.svg", "thrust, chamber pressure, tank pressure, load cells"));
+    listed.push((
+        "plots/*.svg",
+        "thrust, chamber pressure, tank pressure, load cells",
+    ));
     let title = format!("Motor data — {}", prov.label);
     let flags: Vec<(String, String)> = view
         .report
@@ -827,7 +950,10 @@ pub(crate) async fn motor_bundle(
                     zip.add(name, bytes);
                 }
                 if !files.is_empty() {
-                    listed.push(("plots/*.png, report.pdf", "the charts as PNG and the report as PDF"));
+                    listed.push((
+                        "plots/*.png, report.pdf",
+                        "the charts as PNG and the report as PDF",
+                    ));
                 }
             }
             Err(error) => prov.notes.push(format!(
@@ -841,7 +967,12 @@ pub(crate) async fn motor_bundle(
     if !flags.is_empty() {
         let mut body = String::from("<table><tr><th>Flag</th><th>Meaning</th></tr>");
         for (k, v) in &flags {
-            let _ = write!(body, "<tr><td>{}</td><td>{}</td></tr>", html_escape(k), html_escape(v));
+            let _ = write!(
+                body,
+                "<tr><td>{}</td><td>{}</td></tr>",
+                html_escape(k),
+                html_escape(v)
+            );
         }
         body += "</table>";
         sections.push(("Quality flags".to_string(), body));
@@ -851,16 +982,36 @@ pub(crate) async fn motor_bundle(
     let names: Vec<String> = listed.iter().map(|(n, _)| n.to_string()).collect();
     zip.add(
         "report.html",
-        html_report(&title, view.simulated || prov.simulated, &prov, &summary, &sections, &svgs, &names).as_bytes(),
+        html_report(
+            &title,
+            view.simulated || prov.simulated,
+            &prov,
+            &summary,
+            &sections,
+            &svgs,
+            &names,
+        )
+        .as_bytes(),
     );
-    zip.add("provenance.json", &serde_json::to_vec_pretty(&prov).unwrap_or_default());
-    zip.add("README.txt", readme("motor data", &prov, &listed).as_bytes());
+    zip.add(
+        "provenance.json",
+        &serde_json::to_vec_pretty(&prov).unwrap_or_default(),
+    );
+    zip.add(
+        "README.txt",
+        readme("motor data", &prov, &listed).as_bytes(),
+    );
     zip.finish()
 }
 
 // ------------------------------------------------------------------ flight
 
-pub(crate) async fn flight_bundle(data: &Data, summary: &FlightSummary, mut prov: Provenance, raster_too: bool) -> Vec<u8> {
+pub(crate) async fn flight_bundle(
+    data: &Data,
+    summary: &FlightSummary,
+    mut prov: Provenance,
+    raster_too: bool,
+) -> Vec<u8> {
     let series = super::flight::export_series(data);
     if series.simulated {
         prov.notes.push("Replayed flight (SIM_SAMPLE): the altitude, velocity, acceleration and GPS files hold the FC's replayed series, not the stand's sensors.".into());
@@ -877,7 +1028,11 @@ pub(crate) async fn flight_bundle(data: &Data, summary: &FlightSummary, mut prov
     let mut text = format!(
         "Flight summary — {}\n{}\n\n",
         prov.label,
-        if summary.simulated { "SIMULATED DATA\n" } else { "" }
+        if summary.simulated {
+            "SIMULATED DATA\n"
+        } else {
+            ""
+        }
     );
     for (k, v) in &lines {
         let _ = writeln!(text, "{k:<28} {v}");
@@ -895,7 +1050,8 @@ pub(crate) async fn flight_bundle(data: &Data, summary: &FlightSummary, mut prov
     zip.add("flight_summary.txt", text.as_bytes());
     listed.push(("flight_summary.json", "the flight summary (JSON)"));
     listed.push(("flight_summary.txt", "the same, readable"));
-    let mut events = String::from("event,network_ms,utc,t_plus_s,t_from_launch_s,altitude_m,source\n");
+    let mut events =
+        String::from("event,network_ms,utc,t_plus_s,t_from_launch_s,altitude_m,source\n");
     for e in &summary.events {
         let _ = writeln!(
             events,
@@ -910,7 +1066,10 @@ pub(crate) async fn flight_bundle(data: &Data, summary: &FlightSummary, mut prov
         );
     }
     zip.add("events.csv", events.as_bytes());
-    listed.push(("events.csv", "events with times from T-0 and from Launch acceptance"));
+    listed.push((
+        "events.csv",
+        "events with times from T-0 and from Launch acceptance",
+    ));
     let multi = |list: &[(String, Vec<(i64, f64)>)], unit: &str| -> String {
         let mut out = format!("# t_s from {zero_name}\nnetwork_ms,t_s,source,value_{unit}\n");
         let mut all: Vec<(i64, &str, f64)> = list
@@ -927,7 +1086,14 @@ pub(crate) async fn flight_bundle(data: &Data, summary: &FlightSummary, mut prov
     zip.add("velocity.csv", multi(&series.velocity, "mps").as_bytes());
     zip.add(
         "acceleration.csv",
-        multi(&[("Raw accelerometer magnitude".into(), series.acceleration.clone())], "mps2").as_bytes(),
+        multi(
+            &[(
+                "Raw accelerometer magnitude".into(),
+                series.acceleration.clone(),
+            )],
+            "mps2",
+        )
+        .as_bytes(),
     );
     let mut gps = format!("# t_s from {zero_name}\nnetwork_ms,t_s,lat,lon,alt_msl_m\n");
     for (t, lat, lon, alt) in &series.gps {
@@ -948,8 +1114,16 @@ pub(crate) async fn flight_bundle(data: &Data, summary: &FlightSummary, mut prov
             .filter_map(|(t, v)| zero.map(|z| [(t - z) as f64 / 1000.0, *v]))
             .collect()
     };
-    let alt_lines: Vec<(String, Vec<[f64; 2]>)> = series.altitude.iter().map(|(n, p)| (n.clone(), to_rel(p))).collect();
-    let vel_lines: Vec<(String, Vec<[f64; 2]>)> = series.velocity.iter().map(|(n, p)| (n.clone(), to_rel(p))).collect();
+    let alt_lines: Vec<(String, Vec<[f64; 2]>)> = series
+        .altitude
+        .iter()
+        .map(|(n, p)| (n.clone(), to_rel(p)))
+        .collect();
+    let vel_lines: Vec<(String, Vec<[f64; 2]>)> = series
+        .velocity
+        .iter()
+        .map(|(n, p)| (n.clone(), to_rel(p)))
+        .collect();
     let markers: Vec<(f64, String)> = summary
         .events
         .iter()
@@ -1000,7 +1174,10 @@ pub(crate) async fn flight_bundle(data: &Data, summary: &FlightSummary, mut prov
         zip.add(&format!("plots/{}", c.file), svg.as_bytes());
         svgs.push((c.file.to_string(), svg));
     }
-    listed.push(("plots/*.svg", "altitude and velocity with the events marked"));
+    listed.push((
+        "plots/*.svg",
+        "altitude and velocity with the events marked",
+    ));
     let title = format!("Flight summary — {}", prov.label);
     if raster_too {
         match raster(&charts, &title, &lines, &[]).await {
@@ -1009,7 +1186,10 @@ pub(crate) async fn flight_bundle(data: &Data, summary: &FlightSummary, mut prov
                     zip.add(name, bytes);
                 }
                 if !files.is_empty() {
-                    listed.push(("plots/*.png, report.pdf", "the charts as PNG and the report as PDF"));
+                    listed.push((
+                        "plots/*.png, report.pdf",
+                        "the charts as PNG and the report as PDF",
+                    ));
                 }
             }
             Err(error) => prov.notes.push(format!(
@@ -1054,7 +1234,13 @@ pub(crate) async fn flight_bundle(data: &Data, summary: &FlightSummary, mut prov
         )
         .as_bytes(),
     );
-    zip.add("provenance.json", &serde_json::to_vec_pretty(&prov).unwrap_or_default());
-    zip.add("README.txt", readme("flight summary", &prov, &listed).as_bytes());
+    zip.add(
+        "provenance.json",
+        &serde_json::to_vec_pretty(&prov).unwrap_or_default(),
+    );
+    zip.add(
+        "README.txt",
+        readme("flight summary", &prov, &listed).as_bytes(),
+    );
     zip.finish()
 }

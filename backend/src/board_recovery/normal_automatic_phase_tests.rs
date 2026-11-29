@@ -22,7 +22,9 @@ async fn until(mut predicate: impl FnMut() -> bool) {
 // No direct policy call, model proof refresh, state assignment or old-intent retry.
 struct AbortWorkerOnDrop(tokio::task::AbortHandle);
 impl Drop for AbortWorkerOnDrop {
-    fn drop(&mut self) { self.0.abort(); }
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 async fn healthy_current_service(state: &Arc<AppState>) {
     let generation = crate::gse::automatic_generation(state);
@@ -35,7 +37,9 @@ async fn healthy_current_service(state: &Arc<AppState>) {
         let pause = CausalPause::install(state, Site::SafetyReady);
         let (shutdown, rx) = tokio::sync::broadcast::channel(1);
         let mut worker = tokio::spawn(crate::safety_task::safety_task(
-            state.clone(), state.topology_router.get().unwrap().clone(), rx,
+            state.clone(),
+            state.topology_router.get().unwrap().clone(),
+            rx,
         ));
         let _worker_scope = AbortWorkerOnDrop(worker.abort_handle());
         let progress = tokio::time::timeout(Duration::from_secs(3), async {
@@ -45,7 +49,8 @@ async fn healthy_current_service(state: &Arc<AppState>) {
             while state.local_flight_state_snapshot() != FlightState::Idle {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
-        }).await;
+        })
+        .await;
         // Release and join even if the bounded current-owner premise failed.
         pause.release();
         let _ = shutdown.send(());
@@ -60,34 +65,62 @@ async fn healthy_current_service(state: &Arc<AppState>) {
                 match tokio::time::timeout_at(join_deadline, &mut worker).await {
                     Ok(Ok(())) => (),
                     Ok(Err(error)) if error.is_cancelled() => (),
-                    Ok(Err(error)) => panic!("actual current Safety worker panicked during cleanup: {error}"),
-                    Err(error) => panic!("current Safety worker unreaped within original total 2s shutdown budget: {error}"),
+                    Ok(Err(error)) => {
+                        panic!("actual current Safety worker panicked during cleanup: {error}")
+                    }
+                    Err(error) => panic!(
+                        "current Safety worker unreaped within original total 2s shutdown budget: {error}"
+                    ),
                 }
             }
         }
         ready_entries = pause.calls();
-        assert!(progress.is_ok(), "actual current Safety owner did not reach healthy Idle within existing 3s bound");
-        assert!(ready_entries >= 1, "only actual observed Safety-ready entries are credited");
+        assert!(
+            progress.is_ok(),
+            "actual current Safety owner did not reach healthy Idle within existing 3s bound"
+        );
+        assert!(
+            ready_entries >= 1,
+            "only actual observed Safety-ready entries are credited"
+        );
     }
     let after = crate::network_variables::automatic_idle_test_snapshot();
     assert!(after.durable_unchanged(&canonical_before));
     let identity = current_idle_identity(state, generation);
-    eprintln!("NORMAL_HEALTHY_SERVICE {}", json!({"already_idle":already_idle,"worker_spawned":!already_idle,
+    eprintln!(
+        "NORMAL_HEALTHY_SERVICE {}",
+        json!({"already_idle":already_idle,"worker_spawned":!already_idle,
         "observed_ready_entries":ready_entries,"worker_abort_requested":worker_abort_requested,"worker_reaped":!already_idle,"generation":generation,
-        "accepted_id":identity.original.packet_id.to_string(),"original_utc":identity.original.timestamp.to_string()}));
+        "accepted_id":identity.original.packet_id.to_string(),"original_utc":identity.original.timestamp.to_string()})
+    );
 }
 
-fn current_idle_identity(state: &Arc<AppState>, generation: u64) -> crate::network_variables::AutomaticPhaseIdentity {
+fn current_idle_identity(
+    state: &Arc<AppState>,
+    generation: u64,
+) -> crate::network_variables::AutomaticPhaseIdentity {
     assert_eq!(state.local_flight_state_snapshot(), FlightState::Idle);
-    let identity = crate::network_variables::automatic_idle_test_snapshot().live_phase_identity().expect("Idle has actual automatic accepted-owner provenance");
+    let identity = crate::network_variables::automatic_idle_test_snapshot()
+        .live_phase_identity()
+        .expect("Idle has actual automatic accepted-owner provenance");
     assert_eq!(identity.phase, FlightState::Idle as u8);
     assert_eq!(identity.original.generation, generation);
     assert_eq!(crate::gse::automatic_generation(state), generation);
-    let packet = state.topology_router.get().unwrap()
+    let packet = state
+        .topology_router
+        .get()
+        .unwrap()
         .get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
-        .unwrap().unwrap();
-    assert_eq!((packet.packet_id(), packet.timestamp(), packet.payload()),
-        (identity.original.packet_id, identity.original.timestamp, &[FlightState::Idle as u8][..]));
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (packet.packet_id(), packet.timestamp(), packet.payload()),
+        (
+            identity.original.packet_id,
+            identity.original.timestamp,
+            &[FlightState::Idle as u8][..]
+        )
+    );
     assert_eq!(crate::network_variables::flight_state(), 0);
     identity
 }
@@ -258,7 +291,14 @@ async fn n3_actual_counted_safety_blocks_reset_then_old_work_cannot_publish_whil
         .unwrap()
         .unwrap();
     assert_eq!(pause.calls(), 1);
-    assert_eq!(pause.publication_refusal(),Some(((generation,0,0),crate::normal_publication_probe::ClaimRefusal::AdmissionClosed)),"actual old publication rejected at original closed-admission decision");
+    assert_eq!(
+        pause.publication_refusal(),
+        Some((
+            (generation, 0, 0),
+            crate::normal_publication_probe::ClaimRefusal::AdmissionClosed
+        )),
+        "actual old publication rejected at original closed-admission decision"
+    );
     final_gate.entered().await;
     let mut old_idle = false;
     loop {
@@ -368,7 +408,10 @@ async fn n5_original_ticket_before_claim_is_rejected_after_actual_completed_rese
     let worker = {
         let (state, router) = (state.clone(), state.topology_router.get().unwrap().clone());
         let thread = std::thread::spawn(move || {
-            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
                 .block_on(crate::safety_task::safety_task(state, router, rx))
         });
         tokio::task::spawn_blocking(move || thread.join().unwrap())
@@ -389,7 +432,10 @@ async fn n5_original_ticket_before_claim_is_rejected_after_actual_completed_rese
     // Preserve the actual completed reset's postimage BEFORE old work resumes.
     // GenerationChanged below is the authority proof; no Startup/Idle is fabricated.
     let post_reset_state = state.local_flight_state_snapshot();
-    assert!(matches!(post_reset_state, FlightState::Startup | FlightState::Idle), "actual completed ResetStartup baseline cannot accept another phase");
+    assert!(
+        matches!(post_reset_state, FlightState::Startup | FlightState::Idle),
+        "actual completed ResetStartup baseline cannot accept another phase"
+    );
     assert_eq!(crate::network_variables::flight_state(), 0);
     if post_reset_state == FlightState::Idle {
         current_idle_identity(&state, crate::gse::automatic_generation(&state));
@@ -410,8 +456,16 @@ async fn n5_original_ticket_before_claim_is_rejected_after_actual_completed_rese
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(pause.refusal(),Some(crate::normal_publication_probe::ClaimRefusal::GenerationChanged),"actual original claim rejection is epoch mismatch, not a fabricated dropped owner");
-    assert_eq!(state.local_flight_state_snapshot(), post_reset_state, "old rejected original cannot change the actual completed-reset postimage");
+    assert_eq!(
+        pause.refusal(),
+        Some(crate::normal_publication_probe::ClaimRefusal::GenerationChanged),
+        "actual original claim rejection is epoch mismatch, not a fabricated dropped owner"
+    );
+    assert_eq!(
+        state.local_flight_state_snapshot(),
+        post_reset_state,
+        "old rejected original cannot change the actual completed-reset postimage"
+    );
     assert_eq!(
         state
             .topology_router
@@ -423,12 +477,29 @@ async fn n5_original_ticket_before_claim_is_rejected_after_actual_completed_rese
             .packet_id(),
         id
     );
-    let packet_after_old_release = state.topology_router.get().unwrap()
-        .get_cached_network_variable(ty).unwrap().unwrap();
-    assert_eq!(packet_after_old_release.timestamp(), packet_before_old_release.timestamp());
-    assert_eq!(packet_after_old_release.payload(), packet_before_old_release.payload());
-    assert_eq!(packet_after_old_release.sender(), packet_before_old_release.sender());
-    assert_eq!(packet_after_old_release.endpoints(), packet_before_old_release.endpoints());
+    let packet_after_old_release = state
+        .topology_router
+        .get()
+        .unwrap()
+        .get_cached_network_variable(ty)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        packet_after_old_release.timestamp(),
+        packet_before_old_release.timestamp()
+    );
+    assert_eq!(
+        packet_after_old_release.payload(),
+        packet_before_old_release.payload()
+    );
+    assert_eq!(
+        packet_after_old_release.sender(),
+        packet_before_old_release.sender()
+    );
+    assert_eq!(
+        packet_after_old_release.endpoints(),
+        packet_before_old_release.endpoints()
+    );
     assert_eq!(
         crate::network_variables::automatic_idle_test_snapshot(),
         before
@@ -461,8 +532,10 @@ async fn n6_healthy_actual_safety_worker_keeps_live_idle_and_canonical_startup()
         // durable write) in a tick whose Idle publication was refused (a
         // busy SDK core); make it first so the Idle is the only change.
         crate::network_variables::set_flight_state_control_stamped(
-            state.topology_router.get().unwrap(), FlightState::Startup as u8,
-        ).unwrap();
+            state.topology_router.get().unwrap(),
+            FlightState::Startup as u8,
+        )
+        .unwrap();
     }
     let before = crate::network_variables::automatic_idle_test_snapshot();
     let n6_outcomes = crate::normal_publication_probe::N6Outcomes::install(&state);
@@ -485,7 +558,8 @@ async fn n6_healthy_actual_safety_worker_keeps_live_idle_and_canonical_startup()
         }
         shutdown.send(()).unwrap();
         (&mut worker).await
-    }).await;
+    })
+    .await;
     match progress {
         Ok(result) => result.unwrap(),
         Err(error) => {
@@ -494,12 +568,21 @@ async fn n6_healthy_actual_safety_worker_keeps_live_idle_and_canonical_startup()
             let _ = shutdown.send(());
             worker.abort();
             let cleanup = tokio::time::timeout(Duration::from_secs(1), &mut worker).await;
-            assert!(cleanup.is_ok(), "expired N6 worker not reaped in cleanup-only 1s");
+            assert!(
+                cleanup.is_ok(),
+                "expired N6 worker not reaped in cleanup-only 1s"
+            );
             panic!("actual healthy periodic service exceeded original total 2s phase: {error}");
         }
     }
-    eprintln!("NORMAL_N6_EXISTING_BRANCH_OUTCOMES {}", n6_outcomes.snapshot());
-    assert!(pause.calls() >= 1, "credit only actual observed Safety-ready entries");
+    eprintln!(
+        "NORMAL_N6_EXISTING_BRANCH_OUTCOMES {}",
+        n6_outcomes.snapshot()
+    );
+    assert!(
+        pause.calls() >= 1,
+        "credit only actual observed Safety-ready entries"
+    );
     let _identity = current_idle_identity(&state, crate::gse::automatic_generation(&state));
     println!(
         "NORMAL_CAUSAL {}",
@@ -536,7 +619,10 @@ impl N6BusyGseOwner {
             held.send(()).unwrap();
             let _ = released.recv_timeout(Duration::from_secs(3));
         });
-        let mut owner = Self { release: Some(release), thread: Some(thread) };
+        let mut owner = Self {
+            release: Some(release),
+            thread: Some(thread),
+        };
         if let Err(error) = observed.recv_timeout(Duration::from_secs(2)) {
             owner.finish();
             panic!("real GSE owner did not establish Busy premise: {error}");
@@ -544,24 +630,33 @@ impl N6BusyGseOwner {
         owner
     }
     fn finish(&mut self) {
-        if let Some(release) = self.release.take() { let _ = release.send(()); }
+        if let Some(release) = self.release.take() {
+            let _ = release.send(());
+        }
         if let Some(thread) = self.thread.take() {
             let deadline = std::time::Instant::now() + Duration::from_secs(1);
             while !thread.is_finished() && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            assert!(thread.is_finished(), "real GSE owner not reaped in cleanup-only 1s");
+            assert!(
+                thread.is_finished(),
+                "real GSE owner not reaped in cleanup-only 1s"
+            );
             thread.join().unwrap();
         }
     }
 }
 impl Drop for N6BusyGseOwner {
-    fn drop(&mut self) { self.finish(); }
+    fn drop(&mut self) {
+        self.finish();
+    }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn n6b_one_actual_safety_tick_refuses_busy_owner_without_partial_idle() {
     crate::mode_suite!(Normal, Testing);
-    if separate("n6b_one_actual_safety_tick_refuses_busy_owner_without_partial_idle") { return; }
+    if separate("n6b_one_actual_safety_tick_refuses_busy_owner_without_partial_idle") {
+        return;
+    }
     let fixture = normal().await;
     let state = fixture.state();
     if crate::runtime_mode::is_testing() {
@@ -571,21 +666,41 @@ async fn n6b_one_actual_safety_tick_refuses_busy_owner_without_partial_idle() {
         // loop makes it, so the observed tick's only candidate write is the
         // refused Idle.
         crate::network_variables::set_flight_state_control_stamped(
-            state.topology_router.get().unwrap(), FlightState::Startup as u8,
-        ).unwrap();
+            state.topology_router.get().unwrap(),
+            FlightState::Startup as u8,
+        )
+        .unwrap();
     }
     let before = crate::network_variables::automatic_idle_test_snapshot();
     let generation = crate::gse::automatic_generation(&state);
-    let epochs = (state.manual_abort_intent.epoch(), state.deferred_abort.manual_epoch());
-    let cached = || state.topology_router.get().unwrap()
-        .get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
-        .unwrap().map(|p| (p.packet_id(), p.timestamp(), p.sender().to_owned(), p.payload().to_vec()));
+    let epochs = (
+        state.manual_abort_intent.epoch(),
+        state.deferred_abort.manual_epoch(),
+    );
+    let cached = || {
+        state
+            .topology_router
+            .get()
+            .unwrap()
+            .get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
+            .unwrap()
+            .map(|p| {
+                (
+                    p.packet_id(),
+                    p.timestamp(),
+                    p.sender().to_owned(),
+                    p.payload().to_vec(),
+                )
+            })
+    };
     let cached_before = cached();
     let outcomes = crate::normal_publication_probe::N6Outcomes::install(&state);
     let pause = CausalPause::install(&state, Site::SafetyReady);
     let (shutdown, rx) = tokio::sync::broadcast::channel(1);
     let mut worker = tokio::spawn(crate::safety_task::safety_task(
-        state.clone(), state.topology_router.get().unwrap().clone(), rx,
+        state.clone(),
+        state.topology_router.get().unwrap().clone(),
+        rx,
     ));
     let _worker_scope = AbortWorkerOnDrop(worker.abort_handle());
     pause.entered().await;
@@ -600,7 +715,10 @@ async fn n6b_one_actual_safety_tick_refuses_busy_owner_without_partial_idle() {
         worker.abort();
         let cleanup = tokio::time::timeout(Duration::from_secs(1), &mut worker).await;
         busy.finish();
-        assert!(cleanup.is_ok(), "Busy negative worker not reaped in cleanup-only 1s");
+        assert!(
+            cleanup.is_ok(),
+            "Busy negative worker not reaped in cleanup-only 1s"
+        );
         panic!("Busy negative exceeded original single-tick 2s worker deadline");
     }
     joined.unwrap().unwrap();
@@ -612,10 +730,23 @@ async fn n6b_one_actual_safety_tick_refuses_busy_owner_without_partial_idle() {
     assert_eq!(counters["counts"]["commit_OK"], 0);
     assert_eq!(state.local_flight_state_snapshot(), FlightState::Startup);
     assert_eq!(crate::network_variables::flight_state(), 0);
-    assert_eq!(crate::network_variables::automatic_idle_test_snapshot(), before);
-    assert_eq!(cached(), cached_before, "refusal must not replace/restamp cached FSTATE");
+    assert_eq!(
+        crate::network_variables::automatic_idle_test_snapshot(),
+        before
+    );
+    assert_eq!(
+        cached(),
+        cached_before,
+        "refusal must not replace/restamp cached FSTATE"
+    );
     assert_eq!(crate::gse::automatic_generation(&state), generation);
-    assert_eq!((state.manual_abort_intent.epoch(), state.deferred_abort.manual_epoch()), epochs);
+    assert_eq!(
+        (
+            state.manual_abort_intent.epoch(),
+            state.deferred_abort.manual_epoch()
+        ),
+        epochs
+    );
     eprintln!("NORMAL_N6_ACTUAL_BUSY_REFUSAL {counters}");
 }
 
@@ -661,84 +792,180 @@ async fn n7_counted_old_tick_must_not_publish_after_actual_http_stop() {
 // Actual decoded SDK raw ingress and real correlated QUERY controls. These
 // model peers certify only their native protocol state, not MCU storage.
 async fn actual_raw_board_abort(fixture: &Fixture, board: Board) {
-    let state=fixture.state();
-    let router=state.topology_router.get().unwrap();
-    let packet=Packet::new(crate::telemetry_schema::data_type("FLIGHT_STATE"),
-        &[crate::telemetry_schema::endpoint("GROUND_STATION")],board.sender_id(),
-        router.network_time_ms().unwrap(),Arc::<[u8]>::from([15])).unwrap();
+    let state = fixture.state();
+    let router = state.topology_router.get().unwrap();
+    let packet = Packet::new(
+        crate::telemetry_schema::data_type("FLIGHT_STATE"),
+        &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+        board.sender_id(),
+        router.network_time_ms().unwrap(),
+        Arc::<[u8]>::from([15]),
+    )
+    .unwrap();
     fixture.inject_state(packet).await;
-    assert_ne!(state.board_abort.masks().0,0,"actual source-owned raw Abort must enter real register");
+    assert_ne!(
+        state.board_abort.masks().0,
+        0,
+        "actual source-owned raw Abort must enter real register"
+    );
 }
-#[tokio::test(flavor="multi_thread",worker_threads=4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn board_revision_changed_then_actual_healthy_query_cannot_revive_old_publication() {
     crate::mode_suite!(Normal, Testing);
-    if separate("board_revision_changed_then_actual_healthy_query_cannot_revive_old_publication") {return;}
-    let fixture=normal().await;let state=fixture.state();
-    let original=crate::automatic_flight_state::Observation::begin(&state).unwrap();
-    let captured=original.captured().unwrap();
-    let old_revision=state.board_abort.abort_revision();
-    let proposal=captured.proposal(FlightState::Idle,crate::automatic_flight_state::Cause::LegacySequence {next_policy:captured.policy}).unwrap();
-    actual_raw_board_abort(&fixture,Board::ActuatorBoard).await;
-    let changed=state.board_abort.abort_revision();assert!(changed>old_revision);
+    if separate("board_revision_changed_then_actual_healthy_query_cannot_revive_old_publication") {
+        return;
+    }
+    let fixture = normal().await;
+    let state = fixture.state();
+    let original = crate::automatic_flight_state::Observation::begin(&state).unwrap();
+    let captured = original.captured().unwrap();
+    let old_revision = state.board_abort.abort_revision();
+    let proposal = captured
+        .proposal(
+            FlightState::Idle,
+            crate::automatic_flight_state::Cause::LegacySequence {
+                next_policy: captured.policy,
+            },
+        )
+        .unwrap();
+    actual_raw_board_abort(&fixture, Board::ActuatorBoard).await;
+    let changed = state.board_abort.abort_revision();
+    assert!(changed > old_revision);
     fixture.query(Board::ActuatorBoard).await;
     // QUERY value publication precedes the actual board-observation callback
     // tail. Await THAT real register owner, never mint a new query/proof.
-    until(||state.board_abort.masks().0==0).await;
-    assert_eq!(state.board_abort.masks().0,0,"actual fresh correlated strong healthy status clears only board observation");
-    assert_eq!(state.board_abort.abort_revision(),changed,"clear does not rewind revision");
-    let before=crate::network_variables::automatic_idle_test_snapshot();
-    let ty=crate::telemetry_schema::data_type("FLIGHT_STATE");
-    let old_cache=state.topology_router.get().unwrap().get_cached_network_variable(ty).unwrap().map(|p|p.packet_id());
-    assert!(!crate::automatic_flight_state::publish(&state,proposal),"old original revision must not be reclassified after clear");
-    assert_eq!(state.local_flight_state_snapshot(),FlightState::Startup);
-    assert_eq!(state.topology_router.get().unwrap().get_cached_network_variable(ty).unwrap().map(|p|p.packet_id()),old_cache);
-    assert_eq!(crate::network_variables::automatic_idle_test_snapshot(),before);
+    until(|| state.board_abort.masks().0 == 0).await;
+    assert_eq!(
+        state.board_abort.masks().0,
+        0,
+        "actual fresh correlated strong healthy status clears only board observation"
+    );
+    assert_eq!(
+        state.board_abort.abort_revision(),
+        changed,
+        "clear does not rewind revision"
+    );
+    let before = crate::network_variables::automatic_idle_test_snapshot();
+    let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
+    let old_cache = state
+        .topology_router
+        .get()
+        .unwrap()
+        .get_cached_network_variable(ty)
+        .unwrap()
+        .map(|p| p.packet_id());
+    assert!(
+        !crate::automatic_flight_state::publish(&state, proposal),
+        "old original revision must not be reclassified after clear"
+    );
+    assert_eq!(state.local_flight_state_snapshot(), FlightState::Startup);
+    assert_eq!(
+        state
+            .topology_router
+            .get()
+            .unwrap()
+            .get_cached_network_variable(ty)
+            .unwrap()
+            .map(|p| p.packet_id()),
+        old_cache
+    );
+    assert_eq!(
+        crate::network_variables::automatic_idle_test_snapshot(),
+        before
+    );
 }
-#[tokio::test(flavor="multi_thread",worker_threads=4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn active_actual_board_abort_cannot_capture_or_publish_automatic_prelaunch() {
     crate::mode_suite!(Normal, Testing);
-    if separate("active_actual_board_abort_cannot_capture_or_publish_automatic_prelaunch") {return;}
-    let fixture=normal().await;let state=fixture.state();
-    actual_raw_board_abort(&fixture,Board::ActuatorBoard).await;
-    let before=crate::network_variables::automatic_idle_test_snapshot();
-    let observation=crate::automatic_flight_state::Observation::begin(&state).unwrap();
-    assert!(observation.captured().is_none(),"known active Abort is not an eligible automatic origin");
+    if separate("active_actual_board_abort_cannot_capture_or_publish_automatic_prelaunch") {
+        return;
+    }
+    let fixture = normal().await;
+    let state = fixture.state();
+    actual_raw_board_abort(&fixture, Board::ActuatorBoard).await;
+    let before = crate::network_variables::automatic_idle_test_snapshot();
+    let observation = crate::automatic_flight_state::Observation::begin(&state).unwrap();
+    assert!(
+        observation.captured().is_none(),
+        "known active Abort is not an eligible automatic origin"
+    );
     crate::sequences::refresh_action_policy_now(&state);
-    assert_eq!(state.local_flight_state_snapshot(),FlightState::Startup);
-    assert_eq!(crate::network_variables::automatic_idle_test_snapshot(),before);
-    assert_ne!(state.board_abort.masks().0,0,"automatic projection never clears actual board Abort");
+    assert_eq!(state.local_flight_state_snapshot(), FlightState::Startup);
+    assert_eq!(
+        crate::network_variables::automatic_idle_test_snapshot(),
+        before
+    );
+    assert_ne!(
+        state.board_abort.masks().0,
+        0,
+        "automatic projection never clears actual board Abort"
+    );
 }
-#[tokio::test(flavor="multi_thread",worker_threads=4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn actual_healthy_query_allows_only_fresh_original_live_phase_after_clear() {
     crate::mode_suite!(Normal, Testing);
-    if separate("actual_healthy_query_allows_only_fresh_original_live_phase_after_clear") {return;}
-    let fixture=normal().await;let state=fixture.state();
-    actual_raw_board_abort(&fixture,Board::ActuatorBoard).await;
-    assert!(crate::automatic_flight_state::Observation::begin(&state).unwrap().captured().is_none());
-    let revision=state.board_abort.abort_revision();
+    if separate("actual_healthy_query_allows_only_fresh_original_live_phase_after_clear") {
+        return;
+    }
+    let fixture = normal().await;
+    let state = fixture.state();
+    actual_raw_board_abort(&fixture, Board::ActuatorBoard).await;
+    assert!(
+        crate::automatic_flight_state::Observation::begin(&state)
+            .unwrap()
+            .captured()
+            .is_none()
+    );
+    let revision = state.board_abort.abort_revision();
     fixture.query(Board::ActuatorBoard).await;
     // QUERY value publication precedes the actual board-observation callback
     // tail. Await THAT real register owner, never mint a new query/proof.
-    until(||state.board_abort.masks().0==0).await;
-    assert_eq!(state.board_abort.masks().0,0);
-    assert_eq!(state.board_abort.abort_revision(),revision);
-    let before=crate::network_variables::automatic_idle_test_snapshot();
+    until(|| state.board_abort.masks().0 == 0).await;
+    assert_eq!(state.board_abort.masks().0, 0);
+    assert_eq!(state.board_abort.abort_revision(), revision);
+    let before = crate::network_variables::automatic_idle_test_snapshot();
     let baseline_state = state.local_flight_state_snapshot();
-    let sdk_identity = || state.topology_router.get().unwrap()
-        .get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
-        .unwrap().map(|packet| (packet.packet_id(), packet.timestamp(), packet.data_type(),
-            packet.sender().to_string(), packet.endpoints().to_vec(), packet.payload().to_vec()));
+    let sdk_identity = || {
+        state
+            .topology_router
+            .get()
+            .unwrap()
+            .get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
+            .unwrap()
+            .map(|packet| {
+                (
+                    packet.packet_id(),
+                    packet.timestamp(),
+                    packet.data_type(),
+                    packet.sender().to_string(),
+                    packet.endpoints().to_vec(),
+                    packet.payload().to_vec(),
+                )
+            })
+    };
     let baseline_sdk = sdk_identity();
     let first_admitted = {
-        let observation=crate::automatic_flight_state::Observation::begin(&state).unwrap();
-        let captured=observation.captured().expect("fresh post-clear original is eligible");
-        let proposal=captured.proposal(FlightState::Idle,crate::automatic_flight_state::Cause::LegacySequence {next_policy:captured.policy}).unwrap();
-        let admitted = crate::automatic_flight_state::publish(&state,proposal);
+        let observation = crate::automatic_flight_state::Observation::begin(&state).unwrap();
+        let captured = observation
+            .captured()
+            .expect("fresh post-clear original is eligible");
+        let proposal = captured
+            .proposal(
+                FlightState::Idle,
+                crate::automatic_flight_state::Cause::LegacySequence {
+                    next_policy: captured.policy,
+                },
+            )
+            .unwrap();
+        let admitted = crate::automatic_flight_state::publish(&state, proposal);
         if !admitted {
             // A nonwaiting attempt is not guaranteed an immediate SDK owner.
             // It must leave the ENTIRE actual baseline untouched on refusal.
             assert_eq!(state.local_flight_state_snapshot(), baseline_state);
-            assert_eq!(crate::network_variables::automatic_idle_test_snapshot(), before);
+            assert_eq!(
+                crate::network_variables::automatic_idle_test_snapshot(),
+                before
+            );
             assert_eq!(sdk_identity(), baseline_sdk);
             assert_eq!(state.board_abort.masks().0, 0);
             assert_eq!(state.board_abort.abort_revision(), revision);
@@ -746,12 +973,24 @@ async fn actual_healthy_query_allows_only_fresh_original_live_phase_after_clear(
         drop(observation); // retire the old original before any current cycle
         admitted
     };
-    eprintln!("NORMAL_HEALTHY_CLEAR_FIRST_ATTEMPT accepted={first_admitted} revision={revision} refusal_cause=UNKNOWN_IF_REFUSED");
+    eprintln!(
+        "NORMAL_HEALTHY_CLEAR_FIRST_ATTEMPT accepted={first_admitted} revision={revision} refusal_cause=UNKNOWN_IF_REFUSED"
+    );
     healthy_current_service(&state).await;
     assert_eq!(state.board_abort.masks().0, 0);
     assert_eq!(state.board_abort.abort_revision(), revision);
-    assert_eq!(state.local_flight_state_snapshot(),FlightState::Idle);
+    assert_eq!(state.local_flight_state_snapshot(), FlightState::Idle);
     assert!(crate::network_variables::automatic_idle_test_snapshot().durable_unchanged(&before));
-    assert_eq!(crate::network_variables::flight_state(),0);
-    assert_eq!(state.topology_router.get().unwrap().get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE")).unwrap().unwrap().payload(),&[1]);
+    assert_eq!(crate::network_variables::flight_state(), 0);
+    assert_eq!(
+        state
+            .topology_router
+            .get()
+            .unwrap()
+            .get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
+            .unwrap()
+            .unwrap()
+            .payload(),
+        &[1]
+    );
 }

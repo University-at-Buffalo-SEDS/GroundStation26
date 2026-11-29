@@ -32,11 +32,11 @@ pub(crate) mod n2o;
 pub(crate) mod ork;
 #[path = "apogee_planner/solver.rs"]
 pub(crate) mod solver;
-#[path = "apogee_planner/weather.rs"]
-pub(crate) mod weather;
 #[cfg(test)]
 #[path = "apogee_planner/tests.rs"]
 mod tests;
+#[path = "apogee_planner/weather.rs"]
+pub(crate) mod weather;
 
 const DIR: &str = "apogee_planner";
 const SETTINGS_FILE: &str = "settings.json";
@@ -131,7 +131,10 @@ impl Settings {
                 "Apogee planner: the run tank volume setting was the old assumed {ASSUMED_TANK_VOLUME_L} L default; it is now the measured {DEFAULT_TANK_VOLUME_L} L (967.45 in³)."
             ));
         }
-        Some(format!("Apogee planner: kept the administrator's run tank volume setting of {} L.", self.tank_volume_l))
+        Some(format!(
+            "Apogee planner: kept the administrator's run tank volume setting of {} L.",
+            self.tank_volume_l
+        ))
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -141,7 +144,10 @@ impl Settings {
         if !matches!(self.display_unit.as_str(), "ft" | "m") {
             return Err("Display unit must be ft or m.".into());
         }
-        if !matches!(self.weather_source.as_str(), "manual" | "open_meteo" | "cached") {
+        if !matches!(
+            self.weather_source.as_str(),
+            "manual" | "open_meteo" | "cached"
+        ) {
             return Err("Weather source must be manual, open_meteo or cached.".into());
         }
         if !matches!(self.motor_model.as_str(), "physics" | "scaling") {
@@ -318,23 +324,33 @@ fn append_log(dir: &Path, value: &Value) -> std::io::Result<()> {
     use std::io::Write;
     let folder = dir.join(DIR);
     std::fs::create_dir_all(&folder)?;
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(folder.join(APPLIED_LOG))?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(folder.join(APPLIED_LOG))?;
     writeln!(file, "{}", serde_json::to_string(value).unwrap_or_default())?;
     file.sync_all()
 }
 
 pub(crate) fn load(state: &AppState, dir: PathBuf) {
     let mut inner = rt(state).inner.lock().unwrap();
-    inner.settings = read_json::<Settings>(&dir, SETTINGS_FILE).filter(|s| s.validate().is_ok()).unwrap_or_default();
+    inner.settings = read_json::<Settings>(&dir, SETTINGS_FILE)
+        .filter(|s| s.validate().is_ok())
+        .unwrap_or_default();
     if let Some(note) = inner.settings.migrate() {
         log::info!("{note}");
         if let Err(e) = write_json(&dir, SETTINGS_FILE, &inner.settings) {
-            log::warn!("Apogee planner: the migrated settings were not saved ({e}); they are migrated again at the next start.");
+            log::warn!(
+                "Apogee planner: the migrated settings were not saved ({e}); they are migrated again at the next start."
+            );
         }
     }
     inner.weather_cache = read_json(&dir, WEATHER_FILE);
     inner.vehicle = read_json(&dir, VEHICLE_FILE);
-    inner.geometry = inner.vehicle.as_ref().and_then(|v| imported_geometry(&dir, v.file_name.as_deref()));
+    inner.geometry = inner
+        .vehicle
+        .as_ref()
+        .and_then(|v| imported_geometry(&dir, v.file_name.as_deref()));
     inner.calibration = read_json(&dir, CALIBRATION_FILE).unwrap_or_default();
     inner.applied = read_json(&dir, APPLIED_FILE);
     inner.fit_history = read_json(&dir, FIT_HISTORY_FILE).unwrap_or_default();
@@ -342,12 +358,17 @@ pub(crate) fn load(state: &AppState, dir: PathBuf) {
 }
 
 /// The drawn geometry of the imported `.ork` (an import from before the file was kept has none).
-fn imported_geometry(dir: &Path, file_name: Option<&str>) -> Option<Arc<crate::vehicle_geometry::Geometry>> {
+fn imported_geometry(
+    dir: &Path,
+    file_name: Option<&str>,
+) -> Option<Arc<crate::vehicle_geometry::Geometry>> {
     let bytes = std::fs::read(dir.join(DIR).join(VEHICLE_ORK_FILE)).ok()?;
     match crate::vehicle_geometry::generate(&bytes, "import", file_name.unwrap_or("vehicle.ork")) {
         Ok(g) => Some(Arc::new(g)),
         Err(e) => {
-            log::warn!("Apogee planner: the imported .ork's geometry could not be generated ({e}); the default design is drawn.");
+            log::warn!(
+                "Apogee planner: the imported .ork's geometry could not be generated ({e}); the default design is drawn."
+            );
             None
         }
     }
@@ -372,7 +393,11 @@ fn actor(principal: &AuthPrincipal) -> Option<String> {
 
 fn site(state: &AppState) -> weather::Site {
     let s = crate::launch_site::configured(state).unwrap_or(crate::launch_site::COMPILED_DEFAULT);
-    weather::Site { lat_deg: s.lat_deg, lon_deg: s.lon_deg, alt_msl_m: s.alt_msl_m }
+    weather::Site {
+        lat_deg: s.lat_deg,
+        lon_deg: s.lon_deg,
+        alt_msl_m: s.alt_msl_m,
+    }
 }
 
 /// Accepted archive fires as fit points (the 2026-11-16 fire when the archive
@@ -385,7 +410,12 @@ fn fit_points_from(inputs: Vec<crate::fire_archive::FitInput>) -> Vec<motor::Fit
     let points: Vec<motor::FitPoint> = inputs
         .into_iter()
         .map(|f| motor::FitPoint {
-            mean_pressure_pa: motor::mean_pressure_for_fire(f.tank_psi_at_ignition, f.supercharge_psi, f.ambient_c, f.fill_kg),
+            mean_pressure_pa: motor::mean_pressure_for_fire(
+                f.tank_psi_at_ignition,
+                f.supercharge_psi,
+                f.ambient_c,
+                f.fill_kg,
+            ),
             id: f.id,
             label: f.label,
             fill_kg: f.fill_kg,
@@ -393,7 +423,11 @@ fn fit_points_from(inputs: Vec<crate::fire_archive::FitInput>) -> Vec<motor::Fit
             impulse_sigma_ns: f.impulse_sigma_ns,
         })
         .collect();
-    if points.is_empty() { vec![motor::FitPoint::reference()] } else { points }
+    if points.is_empty() {
+        vec![motor::FitPoint::reference()]
+    } else {
+        points
+    }
 }
 
 fn fnv(text: &str) -> String {
@@ -407,7 +441,10 @@ fn fnv(text: &str) -> String {
 
 fn current_targets(state: &AppState) -> Targets {
     let t = state.fill_targets.lock().unwrap().nitrous.clone();
-    Targets { nitrous_target_mass_kg: f64::from(t.target_mass_kg), nitrous_target_pressure_psi: f64::from(t.target_pressure_psi) }
+    Targets {
+        nitrous_target_mass_kg: f64::from(t.target_mass_kg),
+        nitrous_target_pressure_psi: f64::from(t.target_pressure_psi),
+    }
 }
 
 /// The pressure limit for the supercharge target and where it came from.
@@ -417,11 +454,17 @@ fn pressure_limit(state: &AppState, settings: &Settings) -> (f64, Vec<String>) {
     let mut sources = vec![format!("planner MEOP {:.0} psi", settings.meop_psi)];
     if let Some(c) = cfg.pressure_ceiling_psi {
         let v = f64::from(c - cfg.turbocharge_pressure_deadband_psi);
-        sources.push(format!("GSE pressure ceiling {c:.0} psi minus the {:.0} psi turbocharge deadband", cfg.turbocharge_pressure_deadband_psi));
+        sources.push(format!(
+            "GSE pressure ceiling {c:.0} psi minus the {:.0} psi turbocharge deadband",
+            cfg.turbocharge_pressure_deadband_psi
+        ));
         limit = limit.min(v);
     }
     let relief = f64::from(cfg.overpressure_relief_psi) - 50.0;
-    sources.push(format!("overpressure relief {:.0} psi minus 50 psi", cfg.overpressure_relief_psi));
+    sources.push(format!(
+        "overpressure relief {:.0} psi minus 50 psi",
+        cfg.overpressure_relief_psi
+    ));
     limit = limit.min(relief);
     if let Some(r) = cfg.tank_rating_psi {
         sources.push(format!("tank rating {r:.0} psi"));
@@ -469,15 +512,22 @@ pub(crate) fn launch_site(state: &AppState) -> weather::Site {
 
 /// The planner's inputs (vehicle, weather, motor fit, limits) for the current
 /// settings or the overrides of a manual simulation.
-pub(crate) fn prepare_with(state: &AppState, overrides: Option<&Overrides>) -> Result<Prepared, (StatusCode, String)> {
+pub(crate) fn prepare_with(
+    state: &AppState,
+    overrides: Option<&Overrides>,
+) -> Result<Prepared, (StatusCode, String)> {
     let now = overrides.and_then(|o| o.now_ms).unwrap_or_else(now_ms);
-    let site = overrides.and_then(|o| o.site).unwrap_or_else(|| site(state));
+    let site = overrides
+        .and_then(|o| o.site)
+        .unwrap_or_else(|| site(state));
     let fire_inputs = crate::fire_archive::fit_inputs(state);
     let points = fit_points_from(fire_inputs.clone());
     let fit = motor::MotorFit::fit(&points);
     let targets = current_targets(state);
     let inner = rt(state).inner.lock().unwrap();
-    let settings = overrides.map(|o| o.settings.clone()).unwrap_or_else(|| inner.settings.clone());
+    let settings = overrides
+        .map(|o| o.settings.clone())
+        .unwrap_or_else(|| inner.settings.clone());
     let launch_ms = settings.launch_time_ms.unwrap_or(now);
     let mut extra = Vec::new();
     let snapshot = match settings.weather_source.as_str() {
@@ -487,7 +537,8 @@ pub(crate) fn prepare_with(state: &AppState, overrides: Option<&Overrides>) -> R
                 StatusCode::CONFLICT,
                 "No forecast is cached: fetch one (online weather must be enabled) or use manual weather.".to_string(),
             ))?;
-            let moved = (cached.site.lat_deg - site.lat_deg).abs() > 0.05 || (cached.site.lon_deg - site.lon_deg).abs() > 0.05;
+            let moved = (cached.site.lat_deg - site.lat_deg).abs() > 0.05
+                || (cached.site.lon_deg - site.lon_deg).abs() > 0.05;
             if moved {
                 extra.push("The cached forecast is for a different launch site.".into());
             }
@@ -496,7 +547,9 @@ pub(crate) fn prepare_with(state: &AppState, overrides: Option<&Overrides>) -> R
                 extra.push(format!("The forecast is {age_h:.1} h old."));
             }
             if ((cached.valid_time_ms - launch_ms) as f64).abs() / 3.6e6 > 3.0 {
-                extra.push("The forecast hour is more than 3 h from the planned launch time.".into());
+                extra.push(
+                    "The forecast hour is more than 3 h from the planned launch time.".into(),
+                );
             }
             let mut s = cached;
             s.site.alt_msl_m = site.alt_msl_m;
@@ -518,7 +571,9 @@ pub(crate) fn prepare_with(state: &AppState, overrides: Option<&Overrides>) -> R
     drop(inner);
     let (max_sc, sources) = pressure_limit(state, &settings);
     let tank_c = settings.tank_temp_c.unwrap_or(snapshot.surface_temp_c);
-    let nominal = settings.nominal_supercharge_psi.unwrap_or(targets.nitrous_target_pressure_psi);
+    let nominal = settings
+        .nominal_supercharge_psi
+        .unwrap_or(targets.nitrous_target_pressure_psi);
     let hash = fnv(&serde_json::to_string(&json!({
         "settings": settings,
         // Manual weather is part of the settings; a forecast is identified by its fetch time.
@@ -531,25 +586,45 @@ pub(crate) fn prepare_with(state: &AppState, overrides: Option<&Overrides>) -> R
     let (mut physics, mut physics_fit, mut residual_active) = (None, None, false);
     if settings.motor_model == "physics" {
         let pf = hybrid_fit::cached_fit(&fire_inputs);
-        let env = snapshot.environment(cfg.environment.wind_shear_exponent, cfg.environment.wind_profile_cap);
+        let env = snapshot.environment(
+            cfg.environment.wind_shear_exponent,
+            cfg.environment.wind_profile_cap,
+        );
         let pad_pa = flight::atmosphere(env.site_msl_m, env.temp_offset_k, env.p_sl_pa).1;
         let hyper = data_dir_of(state)
             .and_then(|d| read_json::<hybrid_fit::ResidualHyper>(&d, RESIDUAL_FILE))
             .unwrap_or_default();
         let residual = hybrid_fit::residual(&pf, &hybrid_fit::fire_data(&fire_inputs), hyper);
         residual_active = residual.is_some();
-        let grain = hybrid::spec()["flight_grain"].as_str().unwrap_or("").to_string();
-        let placeholder = hybrid::spec()["grains"][&grain]["_about"].as_str().is_some_and(|a| a.contains("PLACEHOLDER"));
+        let grain = hybrid::spec()["flight_grain"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let placeholder = hybrid::spec()["grains"][&grain]["_about"]
+            .as_str()
+            .is_some_and(|a| a.contains("PLACEHOLDER"));
         if placeholder {
             extra.push(format!("The flight grain ({grain}) uses PLACEHOLDER star dimensions until the real ones are entered (tools/flight_profile/motors/hybrid_motor.json)."));
         }
         if pf.source == "spec" {
-            extra.push("No accepted fire with a thrust curve: the motor uses the shipped calibration.".into());
+            extra.push(
+                "No accepted fire with a thrust curve: the motor uses the shipped calibration."
+                    .into(),
+            );
         }
-        physics = Some(motor::PhysicsMotor { params: pf.params(None), sigma_rel: pf.impulse_sigma_rel, residual, pad_pa });
+        physics = Some(motor::PhysicsMotor {
+            params: pf.params(None),
+            sigma_rel: pf.impulse_sigma_rel,
+            residual,
+            pad_pa,
+        });
         physics_fit = Some(pf);
     }
-    let hash = fnv(&format!("{hash}{}{}", settings.motor_model, serde_json::to_string(&physics_fit).unwrap_or_default()));
+    let hash = fnv(&format!(
+        "{hash}{}{}",
+        settings.motor_model,
+        serde_json::to_string(&physics_fit).unwrap_or_default()
+    ));
     let input = solver::Input {
         cfg,
         weather: snapshot,
@@ -566,11 +641,26 @@ pub(crate) fn prepare_with(state: &AppState, overrides: Option<&Overrides>) -> R
         launch_ms,
         dt: 0.001,
     };
-    Ok(Prepared { physics_fit, residual_active, input, vehicle_source, fit, targets, cd_scale, hash, weather_age_s, settings, extra_warnings: extra })
+    Ok(Prepared {
+        physics_fit,
+        residual_active,
+        input,
+        vehicle_source,
+        fit,
+        targets,
+        cd_scale,
+        hash,
+        weather_age_s,
+        settings,
+        extra_warnings: extra,
+    })
 }
 
 /// Computes a plan from the current settings and weather (blocking: run off the async runtime).
-pub(crate) fn compute(state: &AppState, principal: Option<&AuthPrincipal>) -> Result<Plan, (StatusCode, String)> {
+pub(crate) fn compute(
+    state: &AppState,
+    principal: Option<&AuthPrincipal>,
+) -> Result<Plan, (StatusCode, String)> {
     let p = prepare(state)?;
     let mut solution = solver::solve(&p.input);
     solution.warnings.extend(p.extra_warnings.iter().cloned());
@@ -584,21 +674,34 @@ pub(crate) fn compute(state: &AppState, principal: Option<&AuthPrincipal>) -> Re
         weather: p.input.weather.clone(),
         weather_age_s: p.weather_age_s,
         vehicle_source: p.vehicle_source,
-        motor_fit: FitSummary { c_ref_ns_per_kg: p.fit.c_ref_ns_per_kg, n: p.fit.n, sigma_c_rel: p.fit.sigma_c_rel, fires: fire_ids.len(), fire_ids: fire_ids.clone() },
+        motor_fit: FitSummary {
+            c_ref_ns_per_kg: p.fit.c_ref_ns_per_kg,
+            n: p.fit.n,
+            sigma_c_rel: p.fit.sigma_c_rel,
+            fires: fire_ids.len(),
+            fire_ids: fire_ids.clone(),
+        },
         current_targets: p.targets,
         cd_scale: p.cd_scale,
         tank_temp_c: p.input.tank_c,
         station_mode: crate::runtime_mode::label(crate::runtime_mode::current()).to_string(),
         inputs_hash: p.hash,
         motor_model: p.settings.motor_model.clone(),
-        flight_grain: p.physics_fit.as_ref().map(|_| hybrid::spec()["flight_grain"].as_str().unwrap_or("").to_string()),
+        flight_grain: p.physics_fit.as_ref().map(|_| {
+            hybrid::spec()["flight_grain"]
+                .as_str()
+                .unwrap_or("")
+                .to_string()
+        }),
         physics_fit: p.physics_fit,
         residual_active: p.residual_active,
         settings: p.settings,
     };
     let mut inner = rt(state).inner.lock().unwrap();
     let changed = inner.fit_history.last().is_none_or(|h| {
-        h.fire_ids != fire_ids || (h.c_ref_ns_per_kg - p.fit.c_ref_ns_per_kg).abs() > 1e-6 || (h.n - p.fit.n).abs() > 1e-9
+        h.fire_ids != fire_ids
+            || (h.c_ref_ns_per_kg - p.fit.c_ref_ns_per_kg).abs() > 1e-6
+            || (h.n - p.fit.n).abs() > 1e-9
     });
     if changed {
         inner.fit_history.push(FitHistory {
@@ -632,35 +735,64 @@ pub(crate) fn apply_refusal(state: &AppState) -> Option<String> {
     }
     let flight = state.local_flight_state_snapshot();
     if !matches!(flight, FlightState::Idle | FlightState::PreFill) {
-        return Some(format!("Fill targets can be set from a plan only before the fill starts (Idle or PreFill); the flight state is {flight:?}."));
+        return Some(format!(
+            "Fill targets can be set from a plan only before the fill starts (Idle or PreFill); the flight state is {flight:?}."
+        ));
     }
     let gse = state.gse.lock().unwrap();
     use gse_sequence::Phase as P;
-    let fill_phase = matches!(gse.engine.status.phase, P::FillSetup | P::Filling | P::PauseSetup | P::Paused | P::Turbocharge);
+    let fill_phase = matches!(
+        gse.engine.status.phase,
+        P::FillSetup | P::Filling | P::PauseSetup | P::Paused | P::Turbocharge
+    );
     if gse.engine.active() || fill_phase {
-        return Some("A GSE sequence (fill, turbocharge or test) is running: wait for it to finish.".into());
+        return Some(
+            "A GSE sequence (fill, turbocharge or test) is running: wait for it to finish.".into(),
+        );
     }
     None
 }
 
 /// Writes the plan's fill targets through the manual-edit path.
-pub(crate) fn apply(state: &AppState, principal: &AuthPrincipal, plan_id: &str) -> Result<Applied, (StatusCode, String)> {
+pub(crate) fn apply(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    plan_id: &str,
+) -> Result<Applied, (StatusCode, String)> {
     if principal.anonymous || !principal.permissions.send_commands {
-        return Err((StatusCode::FORBIDDEN, "Applying a plan needs permission to send commands.".into()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Applying a plan needs permission to send commands.".into(),
+        ));
     }
     if let Some(reason) = apply_refusal(state) {
         return Err((StatusCode::CONFLICT, reason));
     }
-    let plan = rt(state).inner.lock().unwrap().last_plan.clone().ok_or((StatusCode::CONFLICT, "Compute a plan first.".to_string()))?;
+    let plan = rt(state)
+        .inner
+        .lock()
+        .unwrap()
+        .last_plan
+        .clone()
+        .ok_or((StatusCode::CONFLICT, "Compute a plan first.".to_string()))?;
     if plan.id != plan_id {
-        return Err((StatusCode::CONFLICT, "That plan is no longer the latest: review the new plan.".into()));
+        return Err((
+            StatusCode::CONFLICT,
+            "That plan is no longer the latest: review the new plan.".into(),
+        ));
     }
     if plan.solution.status != "ok" {
-        return Err((StatusCode::CONFLICT, "The target is not reachable; this plan cannot be applied.".into()));
+        return Err((
+            StatusCode::CONFLICT,
+            "The target is not reachable; this plan cannot be applied.".into(),
+        ));
     }
     let now = now_ms();
     if now - plan.computed_ms > PLAN_MAX_AGE_MS {
-        return Err((StatusCode::CONFLICT, "The plan is more than 30 minutes old: compute it again.".into()));
+        return Err((
+            StatusCode::CONFLICT,
+            "The plan is more than 30 minutes old: compute it again.".into(),
+        ));
     }
     let fresh = prepare(state)?;
     if fresh.hash != plan.inputs_hash {
@@ -681,7 +813,10 @@ pub(crate) fn apply(state: &AppState, principal: &AuthPrincipal, plan_id: &str) 
             nitrous_target_pressure_psi: f64::from(saved.nitrous.target_pressure_psi),
         },
     };
-    let who = applied.applied_by.clone().unwrap_or_else(|| "unknown".into());
+    let who = applied
+        .applied_by
+        .clone()
+        .unwrap_or_else(|| "unknown".into());
     let text = format!(
         "Apogee plan applied by {who}: N2O fill target {:.2} -> {:.2} kg, supercharge {:.0} -> {:.0} psi for {:.0} m ({:.0} ft) AGL; predicted {:.0} m ({:.0}..{:.0}), {} weather, plan {}.",
         previous.nitrous_target_mass_kg,
@@ -701,7 +836,10 @@ pub(crate) fn apply(state: &AppState, principal: &AuthPrincipal, plan_id: &str) 
     let mut inner = rt(state).inner.lock().unwrap();
     if let Some(dir) = inner.data_dir.clone() {
         let _ = write_json(&dir, APPLIED_FILE, &applied);
-        let _ = append_log(&dir, &json!({"event": "applied", "at_ms": now, "by": applied.applied_by, "applied": applied}));
+        let _ = append_log(
+            &dir,
+            &json!({"event": "applied", "at_ms": now, "by": applied.applied_by, "applied": applied}),
+        );
     }
     inner.applied = Some(applied.clone());
     Ok(applied)
@@ -742,7 +880,9 @@ fn actual_apogee() -> Option<(f64, String)> {
 
 fn post_flight(applied: Option<&Applied>) -> Value {
     let Some(a) = applied else { return Value::Null };
-    let Some((actual, source)) = actual_apogee() else { return Value::Null };
+    let Some((actual, source)) = actual_apogee() else {
+        return Value::Null;
+    };
     json!({
         "applied_plan_id": a.plan.id,
         "predicted_apogee_m": a.plan.solution.apogee_m,
@@ -760,8 +900,19 @@ fn solve_cd_scale(state: &AppState, plan: &Plan, actual_m: f64) -> Result<f64, S
         cfg.vehicle = v.imported.vehicle.clone();
     }
     let fit = motor::MotorFit::fit(&fit_points(state));
-    let env = plan.weather.environment(cfg.environment.wind_shear_exponent, cfg.environment.wind_profile_cap);
-    let m = motor::motor_for_fill(&cfg, &fit, plan.solution.fill_mass_kg, plan.tank_temp_c, plan.solution.supercharge_psi, plan.settings.tank_volume_l, 1.0);
+    let env = plan.weather.environment(
+        cfg.environment.wind_shear_exponent,
+        cfg.environment.wind_profile_cap,
+    );
+    let m = motor::motor_for_fill(
+        &cfg,
+        &fit,
+        plan.solution.fill_mass_kg,
+        plan.tank_temp_c,
+        plan.solution.supercharge_psi,
+        plan.settings.tank_volume_l,
+        1.0,
+    );
     let apogee = |k: f64| {
         let mut c = cfg.clone();
         c.aero.cd_scale = k;
@@ -782,25 +933,56 @@ fn solve_cd_scale(state: &AppState, plan: &Plan, actual_m: f64) -> Result<f64, S
     Ok(0.5 * (lo + hi))
 }
 
-pub(crate) fn calibrate_flight(state: &AppState, principal: &AuthPrincipal, actual: Option<f64>) -> Result<Value, (StatusCode, String)> {
+pub(crate) fn calibrate_flight(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    actual: Option<f64>,
+) -> Result<Value, (StatusCode, String)> {
     if principal.anonymous || !principal.permissions.send_commands {
-        return Err((StatusCode::FORBIDDEN, "Adding a calibration point needs permission to send commands.".into()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Adding a calibration point needs permission to send commands.".into(),
+        ));
     }
-    let applied = rt(state).inner.lock().unwrap().applied.clone().ok_or((StatusCode::CONFLICT, "No plan has been applied.".to_string()))?;
+    let applied = rt(state).inner.lock().unwrap().applied.clone().ok_or((
+        StatusCode::CONFLICT,
+        "No plan has been applied.".to_string(),
+    ))?;
     let actual = match actual {
         Some(a) if a.is_finite() && a > 10.0 => a,
-        Some(_) => return Err((StatusCode::BAD_REQUEST, "The actual apogee must be a positive number of metres.".into())),
-        None => actual_apogee().map(|a| a.0).ok_or((StatusCode::CONFLICT, "No flight apogee is known yet.".to_string()))?,
+        Some(_) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "The actual apogee must be a positive number of metres.".into(),
+            ));
+        }
+        None => actual_apogee().map(|a| a.0).ok_or((
+            StatusCode::CONFLICT,
+            "No flight apogee is known yet.".to_string(),
+        ))?,
     };
     let k = solve_cd_scale(state, &applied.plan, actual).map_err(|e| (StatusCode::CONFLICT, e))?;
-    let point = CalibrationPoint { at_ms: now_ms(), cd_scale: k, predicted_m: applied.plan.solution.apogee_m, actual_m: actual, plan_id: Some(applied.plan.id.clone()) };
+    let point = CalibrationPoint {
+        at_ms: now_ms(),
+        cd_scale: k,
+        predicted_m: applied.plan.solution.apogee_m,
+        actual_m: actual,
+        plan_id: Some(applied.plan.id.clone()),
+    };
     {
         let mut inner = rt(state).inner.lock().unwrap();
         inner.calibration.points.push(point.clone());
         if let Some(dir) = inner.data_dir.clone() {
-            write_json(&dir, CALIBRATION_FILE, &inner.calibration)
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("The calibration was not saved: {e}")))?;
-            let _ = append_log(&dir, &json!({"event": "flight_calibration", "by": actor(principal), "point": point}));
+            write_json(&dir, CALIBRATION_FILE, &inner.calibration).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("The calibration was not saved: {e}"),
+                )
+            })?;
+            let _ = append_log(
+                &dir,
+                &json!({"event": "flight_calibration", "by": actor(principal), "point": point}),
+            );
         }
     }
     crate::web::persist_message_db_only(
@@ -825,15 +1007,26 @@ fn firmware_sim_conditions(snap: &weather::Snapshot) -> Value {
 }
 
 /// Sends the plan's weather to the firmware sim (admin; only when this station runs simulated firmware).
-pub(crate) fn rehearse_in_firmware_sim(state: &AppState, principal: &AuthPrincipal) -> Result<Value, (StatusCode, String)> {
+pub(crate) fn rehearse_in_firmware_sim(
+    state: &AppState,
+    principal: &AuthPrincipal,
+) -> Result<Value, (StatusCode, String)> {
     if principal.anonymous || !principal.is_admin() {
-        return Err((StatusCode::FORBIDDEN, "Firmware simulation controls need an administrator.".into()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Firmware simulation controls need an administrator.".into(),
+        ));
     }
     let env = sim_environment(state);
-    let control = crate::firmware_sim_mode::set_conditions(env["firmware_sim_conditions"].clone()).map_err(|e| (StatusCode::CONFLICT, e))?;
+    let control = crate::firmware_sim_mode::set_conditions(env["firmware_sim_conditions"].clone())
+        .map_err(|e| (StatusCode::CONFLICT, e))?;
     crate::web::persist_message_db_only(
         state,
-        format!("Apogee plan weather sent to the firmware simulation by {}: {}.", actor(principal).unwrap_or_default(), control["conditions"]),
+        format!(
+            "Apogee plan weather sent to the firmware simulation by {}: {}.",
+            actor(principal).unwrap_or_default(),
+            control["conditions"]
+        ),
     );
     Ok(json!({"control": control, "sim_environment": env}))
 }
@@ -848,7 +1041,12 @@ pub(crate) fn current_weather(state: &AppState) -> weather::Snapshot {
         .map(|a| a.plan.weather.clone())
         .or_else(|| inner.last_plan.as_ref().map(|p| p.weather.clone()))
         .or_else(|| inner.weather_cache.clone())
-        .unwrap_or_else(|| inner.settings.manual_weather.snapshot(site(state), now_ms(), now_ms()))
+        .unwrap_or_else(|| {
+            inner
+                .settings
+                .manual_weather
+                .snapshot(site(state), now_ms(), now_ms())
+        })
 }
 
 pub(crate) fn sim_environment(state: &AppState) -> Value {
@@ -859,7 +1057,12 @@ pub(crate) fn sim_environment(state: &AppState) -> Value {
         .map(|a| a.plan.weather.clone())
         .or_else(|| inner.last_plan.as_ref().map(|p| p.weather.clone()))
         .or_else(|| inner.weather_cache.clone())
-        .unwrap_or_else(|| inner.settings.manual_weather.snapshot(site(state), now_ms(), now_ms()));
+        .unwrap_or_else(|| {
+            inner
+                .settings
+                .manual_weather
+                .snapshot(site(state), now_ms(), now_ms())
+        });
     let fill = inner.applied.as_ref().map(|a| a.new_targets);
     json!({
         "environment": {
@@ -925,9 +1128,15 @@ pub(crate) fn view(state: &AppState) -> Value {
 /// values. A client that names a settings `version` other than this
 /// station's was built for another planner and is refused rather than
 /// silently migrated or downgraded.
-pub(crate) fn merge_settings(current: &Settings, patch: &Value) -> Result<Settings, (StatusCode, String)> {
+pub(crate) fn merge_settings(
+    current: &Settings,
+    patch: &Value,
+) -> Result<Settings, (StatusCode, String)> {
     let Some(fields) = patch.as_object() else {
-        return Err((StatusCode::BAD_REQUEST, "Invalid planner settings: expected a JSON object.".into()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Invalid planner settings: expected a JSON object.".into(),
+        ));
     };
     if let Some(version) = fields.get("version") {
         match version.as_u64() {
@@ -935,37 +1144,69 @@ pub(crate) fn merge_settings(current: &Settings, patch: &Value) -> Result<Settin
             Some(v) => {
                 return Err((
                     StatusCode::CONFLICT,
-                    format!("These planner settings are version {v}; this station's are version {SETTINGS_VERSION}. Reload the planner and save again."),
+                    format!(
+                        "These planner settings are version {v}; this station's are version {SETTINGS_VERSION}. Reload the planner and save again."
+                    ),
                 ));
             }
-            None => return Err((StatusCode::BAD_REQUEST, "Invalid planner settings: version must be an integer.".into())),
+            None => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "Invalid planner settings: version must be an integer.".into(),
+                ));
+            }
         }
     }
-    let mut merged = serde_json::to_value(current).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut merged = serde_json::to_value(current)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if let Some(stored) = merged.as_object_mut() {
         for (key, value) in fields {
             stored.insert(key.clone(), value.clone());
         }
     }
-    serde_json::from_value(merged).map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid planner settings: {e}")))
+    serde_json::from_value(merged).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Invalid planner settings: {e}"),
+        )
+    })
 }
 
-pub(crate) fn update_settings(state: &AppState, principal: &AuthPrincipal, mut settings: Settings) -> Result<Value, (StatusCode, String)> {
+pub(crate) fn update_settings(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    mut settings: Settings,
+) -> Result<Value, (StatusCode, String)> {
     // An administrator's settings are current whatever version the client sent.
     settings.version = SETTINGS_VERSION;
     if principal.anonymous || !principal.is_admin() {
-        return Err((StatusCode::FORBIDDEN, "Only an administrator may change the apogee planner settings.".into()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Only an administrator may change the apogee planner settings.".into(),
+        ));
     }
-    settings.validate().map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    settings
+        .validate()
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     {
         let mut inner = rt(state).inner.lock().unwrap();
-        if settings.weather_source == "open_meteo" && !settings.online_weather_enabled && inner.weather_cache.is_none() {
-            return Err((StatusCode::BAD_REQUEST, "Enable online weather (or pick manual) to use the Open-Meteo forecast.".into()));
+        if settings.weather_source == "open_meteo"
+            && !settings.online_weather_enabled
+            && inner.weather_cache.is_none()
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Enable online weather (or pick manual) to use the Open-Meteo forecast.".into(),
+            ));
         }
         let enabled_now = settings.online_weather_enabled && !inner.settings.online_weather_enabled;
         if let Some(dir) = inner.data_dir.clone() {
-            write_json(&dir, SETTINGS_FILE, &settings)
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("The planner settings were not saved: {e}")))?;
+            write_json(&dir, SETTINGS_FILE, &settings).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("The planner settings were not saved: {e}"),
+                )
+            })?;
         }
         inner.settings = settings;
         if enabled_now {
@@ -980,24 +1221,50 @@ pub(crate) fn update_settings(state: &AppState, principal: &AuthPrincipal, mut s
     Ok(view(state))
 }
 
-pub(crate) fn import_ork(state: &AppState, principal: &AuthPrincipal, bytes: &[u8], file_name: Option<String>) -> Result<Value, (StatusCode, String)> {
+pub(crate) fn import_ork(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    bytes: &[u8],
+    file_name: Option<String>,
+) -> Result<Value, (StatusCode, String)> {
     if principal.anonymous || !principal.is_admin() {
-        return Err((StatusCode::FORBIDDEN, "Only an administrator may import a vehicle.".into()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Only an administrator may import a vehicle.".into(),
+        ));
     }
     if bytes.len() > MAX_ORK_BYTES {
-        return Err((StatusCode::PAYLOAD_TOO_LARGE, "The .ork file is too large.".into()));
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The .ork file is too large.".into(),
+        ));
     }
-    let imported = ork::import(bytes, &flight::Config::reference().vehicle).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    let geometry = crate::vehicle_geometry::generate(bytes, "import", file_name.as_deref().unwrap_or("vehicle.ork"))
+    let imported = ork::import(bytes, &flight::Config::reference().vehicle)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    let record = VehicleImport { imported_ms: now_ms(), file_name, imported };
+    let geometry = crate::vehicle_geometry::generate(
+        bytes,
+        "import",
+        file_name.as_deref().unwrap_or("vehicle.ork"),
+    )
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let record = VehicleImport {
+        imported_ms: now_ms(),
+        file_name,
+        imported,
+    };
     {
         let mut inner = rt(state).inner.lock().unwrap();
         if let Some(dir) = inner.data_dir.clone() {
-            let saved = std::fs::create_dir_all(dir.join(DIR)).and_then(|_| std::fs::write(dir.join(DIR).join(VEHICLE_ORK_FILE), bytes));
+            let saved = std::fs::create_dir_all(dir.join(DIR))
+                .and_then(|_| std::fs::write(dir.join(DIR).join(VEHICLE_ORK_FILE), bytes));
             saved
                 .and_then(|_| write_json(&dir, VEHICLE_FILE, &record))
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("The vehicle was not saved: {e}")))?;
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("The vehicle was not saved: {e}"),
+                    )
+                })?;
         }
         inner.vehicle = Some(record.clone());
         inner.geometry = Some(Arc::new(geometry));
@@ -1016,9 +1283,15 @@ pub(crate) fn import_ork(state: &AppState, principal: &AuthPrincipal, bytes: &[u
     Ok(view(state))
 }
 
-pub(crate) fn clear_ork(state: &AppState, principal: &AuthPrincipal) -> Result<Value, (StatusCode, String)> {
+pub(crate) fn clear_ork(
+    state: &AppState,
+    principal: &AuthPrincipal,
+) -> Result<Value, (StatusCode, String)> {
     if principal.anonymous || !principal.is_admin() {
-        return Err((StatusCode::FORBIDDEN, "Only an administrator may change the vehicle.".into()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Only an administrator may change the vehicle.".into(),
+        ));
     }
     let mut inner = rt(state).inner.lock().unwrap();
     if let Some(dir) = inner.data_dir.clone() {
@@ -1045,7 +1318,11 @@ fn error((status, text): (StatusCode, String)) -> Response {
     (status, Json(json!({"error": text}))).into_response()
 }
 
-async fn principal(state: &Arc<AppState>, headers: &HeaderMap, permission: Permission) -> Result<AuthPrincipal, Response> {
+async fn principal(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    permission: Permission,
+) -> Result<AuthPrincipal, Response> {
     crate::web::authorize_headers(state, headers, permission).await
 }
 
@@ -1053,17 +1330,30 @@ async fn get_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
     if let Err(r) = principal(&state, &headers, Permission::ViewData).await {
         return r;
     }
-    ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(view(&state))).into_response()
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(view(&state)),
+    )
+        .into_response()
 }
 
-async fn put_settings(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn put_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let p = match principal(&state, &headers, Permission::ViewData).await {
         Ok(p) => p,
         Err(r) => return r,
     };
     let patch: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
-        Err(e) => return error((StatusCode::BAD_REQUEST, format!("Invalid planner settings: {e}"))),
+        Err(e) => {
+            return error((
+                StatusCode::BAD_REQUEST,
+                format!("Invalid planner settings: {e}"),
+            ));
+        }
     };
     let current = rt(&state).inner.lock().unwrap().settings.clone();
     let settings = match merge_settings(&current, &patch) {
@@ -1082,14 +1372,24 @@ async fn post_fetch_weather(State(state): State<Arc<AppState>>, headers: HeaderM
         Err(r) => return r,
     };
     if p.anonymous || !p.permissions.send_commands {
-        return error((StatusCode::FORBIDDEN, "Fetching a forecast needs permission to send commands.".into()));
+        return error((
+            StatusCode::FORBIDDEN,
+            "Fetching a forecast needs permission to send commands.".into(),
+        ));
     }
     let (enabled, launch) = {
         let inner = rt(&state).inner.lock().unwrap();
-        (inner.settings.online_weather_enabled, inner.settings.launch_time_ms)
+        (
+            inner.settings.online_weather_enabled,
+            inner.settings.launch_time_ms,
+        )
     };
     if !enabled {
-        return error((StatusCode::CONFLICT, "Online weather is off: an administrator must enable it in the planner settings.".into()));
+        return error((
+            StatusCode::CONFLICT,
+            "Online weather is off: an administrator must enable it in the planner settings."
+                .into(),
+        ));
     }
     let now = now_ms();
     match weather::fetch_open_meteo(site(&state), launch.unwrap_or(now), now).await {
@@ -1097,7 +1397,10 @@ async fn post_fetch_weather(State(state): State<Arc<AppState>>, headers: HeaderM
             store_weather(&state, &snap);
             Json(snap).into_response()
         }
-        Err(e) => error((StatusCode::BAD_GATEWAY, format!("{e}. The cached forecast (if any) is still used."))),
+        Err(e) => error((
+            StatusCode::BAD_GATEWAY,
+            format!("{e}. The cached forecast (if any) is still used."),
+        )),
     }
 }
 
@@ -1107,12 +1410,18 @@ async fn post_compute(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
         Err(r) => return r,
     };
     if p.anonymous || !p.permissions.send_commands {
-        return error((StatusCode::FORBIDDEN, "Computing a plan needs permission to send commands.".into()));
+        return error((
+            StatusCode::FORBIDDEN,
+            "Computing a plan needs permission to send commands.".into(),
+        ));
     }
     match tokio::task::spawn_blocking(move || compute(&state, Some(&p))).await {
         Ok(Ok(plan)) => Json(plan).into_response(),
         Ok(Err(e)) => error(e),
-        Err(_) => error((StatusCode::INTERNAL_SERVER_ERROR, "The planner failed.".into())),
+        Err(_) => error((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The planner failed.".into(),
+        )),
     }
 }
 
@@ -1121,7 +1430,11 @@ struct ApplyRequest {
     plan_id: String,
 }
 
-async fn post_apply(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn post_apply(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let admission_generation = crate::gse::capture_operator_origin(&state).unwrap_or(0);
     let p = match principal(&state, &headers, Permission::SendCommands).await {
         Ok(p) => p,
@@ -1145,11 +1458,17 @@ async fn post_ork(State(state): State<Arc<AppState>>, headers: HeaderMap, body: 
         Ok(p) => p,
         Err(r) => return r,
     };
-    let name = headers.get("x-file-name").and_then(|v| v.to_str().ok()).map(|s| s.chars().take(120).collect());
+    let name = headers
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.chars().take(120).collect());
     match tokio::task::spawn_blocking(move || import_ork(&state, &p, &body, name)).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => error(e),
-        Err(_) => error((StatusCode::INTERNAL_SERVER_ERROR, "The import failed.".into())),
+        Err(_) => error((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The import failed.".into(),
+        )),
     }
 }
 
@@ -1170,16 +1489,29 @@ struct CalibrateRequest {
     actual_apogee_m: Option<f64>,
 }
 
-async fn post_calibrate(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn post_calibrate(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let p = match principal(&state, &headers, Permission::SendCommands).await {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let request: CalibrateRequest = if body.is_empty() { Default::default() } else { serde_json::from_slice(&body).unwrap_or_default() };
-    match tokio::task::spawn_blocking(move || calibrate_flight(&state, &p, request.actual_apogee_m)).await {
+    let request: CalibrateRequest = if body.is_empty() {
+        Default::default()
+    } else {
+        serde_json::from_slice(&body).unwrap_or_default()
+    };
+    match tokio::task::spawn_blocking(move || calibrate_flight(&state, &p, request.actual_apogee_m))
+        .await
+    {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => error(e),
-        Err(_) => error((StatusCode::INTERNAL_SERVER_ERROR, "The calibration failed.".into())),
+        Err(_) => error((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The calibration failed.".into(),
+        )),
     }
 }
 
@@ -1206,14 +1538,25 @@ pub(crate) fn routes() -> axum::Router<Arc<AppState>> {
     axum::Router::new()
         .route("/api/apogee_planner", get(get_view))
         .route("/api/apogee_planner/settings", put(put_settings))
-        .route("/api/apogee_planner/weather/fetch", post(post_fetch_weather))
+        .route(
+            "/api/apogee_planner/weather/fetch",
+            post(post_fetch_weather),
+        )
         .route("/api/apogee_planner/compute", post(post_compute))
         .route("/api/apogee_planner/apply", post(post_apply))
         .route(
             "/api/apogee_planner/ork",
-            post(post_ork).delete(delete_ork).layer(DefaultBodyLimit::max(MAX_ORK_BYTES)),
+            post(post_ork)
+                .delete(delete_ork)
+                .layer(DefaultBodyLimit::max(MAX_ORK_BYTES)),
         )
         .route("/api/apogee_planner/calibrate_flight", post(post_calibrate))
-        .route("/api/apogee_planner/sim_environment", get(get_sim_environment))
-        .route("/api/apogee_planner/sim_environment/apply", post(post_rehearse))
+        .route(
+            "/api/apogee_planner/sim_environment",
+            get(get_sim_environment),
+        )
+        .route(
+            "/api/apogee_planner/sim_environment/apply",
+            post(post_rehearse),
+        )
 }

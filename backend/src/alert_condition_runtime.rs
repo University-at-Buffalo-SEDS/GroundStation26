@@ -132,15 +132,26 @@ pub(crate) fn observe_board_abort_edges(
 ) {
     let (changes, errors) = {
         let mut registry = state.alert_conditions.registry.lock().unwrap();
-        if !registry.has_authority(authority) { return; }
-        let changes = if incomplete {
-            vec![registry.board_abort_reporting_gap("observer edge queue overflow or ordinal exhaustion")]
-        } else {
-            edges.iter().flatten().map(|edge| registry.observe_board_abort_edge(*edge)).collect::<Vec<_>>()
-        };
+        if !registry.has_authority(authority) {
+            return;
+        }
+        let changes =
+            if incomplete {
+                vec![registry.board_abort_reporting_gap(
+                    "observer edge queue overflow or ordinal exhaustion",
+                )]
+            } else {
+                edges
+                    .iter()
+                    .flatten()
+                    .map(|edge| registry.observe_board_abort_edge(*edge))
+                    .collect::<Vec<_>>()
+            };
         (changes, registry.take_ready_errors())
     };
-    for change in changes { publish_change(state, change); }
+    for change in changes {
+        publish_change(state, change);
+    }
     publish_ready_errors(state, errors);
     request_repair(state);
 }
@@ -176,7 +187,12 @@ fn publish_change(state: &AppState, change: Change) {
 }
 /// Resolved occurrences still held for display; None while the journal restores.
 pub fn resolved_history_len(state: &AppState) -> Option<usize> {
-    state.alert_conditions.registry.lock().unwrap().resolved_history_len()
+    state
+        .alert_conditions
+        .registry
+        .lock()
+        .unwrap()
+        .resolved_history_len()
 }
 /// Drop resolved history in RAM, publish the new revision, and queue the
 /// checkpoint that removes the same rows from the durable journal.

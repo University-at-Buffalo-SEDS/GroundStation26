@@ -54,8 +54,14 @@ fn actual_explicit_model_transition_retires_automatic_provenance() {
         // Same initializer used by initialize_boot(0,0,0,0), not a flag clear,
         // selected-Dummy substitute or independent hardware/NVM proof.
         model.recovery.initialize(0, 0, 0);
-        assert_eq!(model.recovery.publication_state(), Some(FlightState::Startup as u8));
-        assert!(model.queued.is_empty(), "owner initialization cannot inject an FC report");
+        assert_eq!(
+            model.recovery.publication_state(),
+            Some(FlightState::Startup as u8)
+        );
+        assert!(
+            model.queued.is_empty(),
+            "owner initialization cannot inject an FC report"
+        );
     }
     model.automatic_idle_volatile = true;
     // Existing explicit/model-owned transition function, not a new Launch

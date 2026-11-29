@@ -37,11 +37,18 @@ struct Output {
     readback: Option<(bool, Instant)>,
 }
 
-static OUTPUTS: Mutex<[Output; 2]> = Mutex::new([Output { request: None, readback: None }; 2]);
+static OUTPUTS: Mutex<[Output; 2]> = Mutex::new(
+    [Output {
+        request: None,
+        readback: None,
+    }; 2],
+);
 static CHANGED: AtomicBool = AtomicBool::new(false);
 
 fn outputs() -> std::sync::MutexGuard<'static, [Output; 2]> {
-    OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    OUTPUTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn primary_sender(sender: &str) -> bool {
@@ -51,7 +58,8 @@ fn primary_sender(sender: &str) -> bool {
 
 fn station_sender(sender: &str) -> bool {
     primary_sender(sender)
-        || sedsnet::packet::sender_address_u32(sender) == sedsnet::packet::sender_address_u32("RRLS")
+        || sedsnet::packet::sender_address_u32(sender)
+            == sedsnet::packet::sender_address_u32("RRLS")
 }
 
 /// Canonical packets in one radio frame: a plain frame or a bundle. Stateful
@@ -70,7 +78,9 @@ fn packets(frame: &[u8]) -> Vec<Packet> {
     } else if sedsnet::side_peek::is_side_transport_frame(frame) {
         Vec::new()
     } else {
-        sedsnet::wire_format::unpack_packet(frame).into_iter().collect()
+        sedsnet::wire_format::unpack_packet(frame)
+            .into_iter()
+            .collect()
     }
 }
 
@@ -118,7 +128,10 @@ fn observe_packet(packet: &Packet, now: Instant) {
         let mut outputs = outputs();
         let output = &mut outputs[index];
         // A retransmission of the same write keeps its first sighting.
-        if output.request.is_none_or(|(_, id, _)| id != packet.packet_id()) {
+        if output
+            .request
+            .is_none_or(|(_, id, _)| id != packet.packet_id())
+        {
             output.request = Some((value, packet.packet_id(), now));
             CHANGED.store(true, Ordering::Release);
         }
@@ -174,7 +187,9 @@ fn primary_view_at(byte: u8, now: Instant) {
     if !super::netvar_valid(byte) {
         return;
     }
-    let mut view = PRIMARY_VIEW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut view = PRIMARY_VIEW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let changed = match *view {
         Some(old) if old.byte == byte => old.changed,
         _ => {
@@ -182,7 +197,11 @@ fn primary_view_at(byte: u8, now: Instant) {
             now
         }
     };
-    *view = Some(PrimaryView { byte, changed, seen: now });
+    *view = Some(PrimaryView {
+        byte,
+        changed,
+        seen: now,
+    });
 }
 /// The base the relayed frames update: the newer of the observation and the
 /// broadcast view (while that is as fresh as the observation must be).
@@ -191,13 +210,18 @@ fn base(
     observed: Option<NetworkOutputView>,
     observed_at: Instant,
 ) -> (Option<NetworkOutputView>, Instant) {
-    let view = *PRIMARY_VIEW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let view = *PRIMARY_VIEW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     match view {
         Some(view)
             if view.seen.elapsed().as_millis() <= u128::from(super::POLICY_FRESH_MS)
                 && (view.changed > observed_at || observed.is_none()) =>
         {
-            (Some(super::netvar_view(view.byte, index)), view.changed.max(observed_at))
+            (
+                Some(super::netvar_view(view.byte, index)),
+                view.changed.max(observed_at),
+            )
         }
         _ => (observed, observed_at),
     }
@@ -236,7 +260,8 @@ fn combine(
     };
     let since = newer_request.map_or(observed_at, |(_, _, at)| at);
     let newer_readback = output.readback.filter(|(_, at)| *at >= since);
-    let readback_seen = output.readback.is_some() || observed.is_some_and(|view| view.readback_seen);
+    let readback_seen =
+        output.readback.is_some() || observed.is_some_and(|view| view.readback_seen);
     Some(match (newer_request, newer_readback, observed) {
         (_, Some((value, _)), _) => NetworkOutputView {
             requested,
@@ -244,7 +269,11 @@ fn combine(
             readback_seen: true,
         },
         // A new request with no readback since: unconfirmed.
-        (Some(_), None, _) => NetworkOutputView { requested, confirmed: None, readback_seen },
+        (Some(_), None, _) => NetworkOutputView {
+            requested,
+            confirmed: None,
+            readback_seen,
+        },
         (None, None, Some(view)) => view,
         (None, None, None) => unreachable!(),
     })
@@ -257,7 +286,9 @@ pub(super) static TEST_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 pub(super) fn reset_for_test() {
     *outputs() = [Output::default(); 2];
-    *PRIMARY_VIEW.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *PRIMARY_VIEW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     CHANGED.store(false, Ordering::Release);
 }
 

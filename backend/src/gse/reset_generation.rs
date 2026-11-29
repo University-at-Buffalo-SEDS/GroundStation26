@@ -116,17 +116,29 @@ pub(crate) fn advance_with_clock_fence(
 /// wrote the journal or sent anything to a board (its quiesce was refused).
 /// Only the owner that closed admission can reopen it, and only while the
 /// journal is not closed for recovery.
-pub(crate) fn reopen_unstarted_recovery_admission(state: &AppState, owner: u64) -> Result<(), &'static str> {
+pub(crate) fn reopen_unstarted_recovery_admission(
+    state: &AppState,
+    owner: u64,
+) -> Result<(), &'static str> {
     let _dispatch = dispatch_gate();
     if matches!(owner, 0 | u64::MAX) {
         return Err("Recovery owner is unavailable");
     }
-    if state.launch_history.try_lock().map_or(true, |history| history.recovery_closed()) {
+    if state
+        .launch_history
+        .try_lock()
+        .map_or(true, |history| history.recovery_closed())
+    {
         return Err("The recovery journal is closed or busy; admission stays closed");
     }
     state
         .operator_admission_barrier
-        .compare_exchange(owner, 0, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire)
+        .compare_exchange(
+            owner,
+            0,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
         .map(|_| ())
         .map_err(|_| "Recovery admission belongs to another owner")
 }
@@ -142,21 +154,34 @@ pub(crate) fn finish_satisfied_recovery(
 ) -> Result<(), &'static str> {
     // The caller holds the recovery coordinator's lock: never wait here.
     let _dispatch = try_dispatch_gate().ok_or("Dispatch gate busy")?;
-    let owner = state.operator_admission_barrier.load(std::sync::atomic::Ordering::Acquire);
+    let owner = state
+        .operator_admission_barrier
+        .load(std::sync::atomic::Ordering::Acquire);
     if matches!(owner, 0 | u64::MAX)
-        || state.operator_dispatch_inflight.load(std::sync::atomic::Ordering::Acquire) != 0
+        || state
+            .operator_dispatch_inflight
+            .load(std::sync::atomic::Ordering::Acquire)
+            != 0
     {
         return Err("Recovery admission is not closed by a finished recovery");
     }
-    let mut history = state.launch_history.try_lock().map_err(|_| "Clock journal busy")?;
-    let pending = history.recovery_pending().filter(|p| !p.published).ok_or("No unfinished recovery")?;
+    let mut history = state
+        .launch_history
+        .try_lock()
+        .map_err(|_| "Clock journal busy")?;
+    let pending = history
+        .recovery_pending()
+        .filter(|p| !p.published)
+        .ok_or("No unfinished recovery")?;
     if !satisfied(&pending) {
         return Err("A board of the unfinished recovery is not healthy yet");
     }
     history
         .complete_satisfied_recovery(owner, &pending)
         .map_err(|_| "Recovery journal could not record the finished recovery")?;
-    state.operator_admission_barrier.store(0, std::sync::atomic::Ordering::Release);
+    state
+        .operator_admission_barrier
+        .store(0, std::sync::atomic::Ordering::Release);
     Ok(())
 }
 
@@ -446,7 +471,9 @@ pub(crate) fn finalize_verified_recovery(
                     if let Some(selection) = selection {
                         selection.with_current_publication(
                             state,
-                            publication_launch.as_ref().expect("global selection proof prepared"),
+                            publication_launch
+                                .as_ref()
+                                .expect("global selection proof prepared"),
                             publish,
                         )?;
                     } else {

@@ -141,7 +141,10 @@ pub(crate) const TURN_FREE_RUN_SILENCE_MS: u64 = 1_000;
 fn since_ms(from: (Instant, Option<u64>), wall: Instant, virtual_ms: Option<u64>) -> u64 {
     match (virtual_ms, from.1) {
         (Some(now), Some(then)) => now.saturating_sub(then),
-        _ => wall.saturating_duration_since(from.0).as_millis().min(u128::from(u64::MAX)) as u64,
+        _ => wall
+            .saturating_duration_since(from.0)
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64,
     }
 }
 fn later(a: (Instant, Option<u64>), b: (Instant, Option<u64>)) -> bool {
@@ -158,7 +161,9 @@ impl TurnGate {
         if self.standby {
             return !self.sense
                 || self.quiet(wall, virtual_ms)
-                || self.held_since.is_some_and(|held| since_ms(held, wall, virtual_ms) >= STANDBY_MAX_WAIT_MS);
+                || self
+                    .held_since
+                    .is_some_and(|held| since_ms(held, wall, virtual_ms) >= STANDBY_MAX_WAIT_MS);
         }
         match self.last_air_rx {
             None => true,
@@ -172,7 +177,9 @@ impl TurnGate {
                 // any-air rule: with one write per AV-bay turn they waited behind
                 // the SDK frames and RRLS pairing failed (turns-b3).
                 let new_turn = match self.av_rx.filter(|_| !self.mesh_own) {
-                    Some(av) if since_ms(av, wall, virtual_ms) >= TURN_FREE_RUN_SILENCE_MS => return true,
+                    Some(av) if since_ms(av, wall, virtual_ms) >= TURN_FREE_RUN_SILENCE_MS => {
+                        return true;
+                    }
                     Some(av) => self.served_av.is_none_or(|served| later(av, served)),
                     None => self.served_rx.is_none_or(|served| later(rx, served)),
                 };
@@ -181,7 +188,8 @@ impl TurnGate {
         }
     }
     fn quiet(&self, wall: Instant, virtual_ms: Option<u64>) -> bool {
-        self.last_air_rx.is_none_or(|rx| since_ms(rx, wall, virtual_ms) >= u64::from(self.quiet_ms))
+        self.last_air_rx
+            .is_none_or(|rx| since_ms(rx, wall, virtual_ms) >= u64::from(self.quiet_ms))
     }
     fn started(&mut self, wall: Instant, virtual_ms: Option<u64>) {
         self.held_since = None;
@@ -195,7 +203,11 @@ impl TurnGate {
         // was 2 of the station's 6.95 air packets/s).
         self.out_of_turn = (self.bypass || self.control_only)
             && !self.standby
-            && !TurnGate { bypass: false, ..*self }.open(wall, virtual_ms);
+            && !TurnGate {
+                bypass: false,
+                ..*self
+            }
+            .open(wall, virtual_ms);
         if self.out_of_turn {
             return;
         }
@@ -219,12 +231,15 @@ impl TurnGate {
         format!(
             " turn_open={} air_rx_age_ms={} served={} bypass={} standby={} sense={} held_ms={}",
             self.open(wall, virtual_ms),
-            self.last_air_rx.map_or(-1, |rx| since_ms(rx, wall, virtual_ms) as i64),
-            self.last_air_rx.is_some_and(|rx| self.served_rx.is_some_and(|served| !later(rx, served))),
+            self.last_air_rx
+                .map_or(-1, |rx| since_ms(rx, wall, virtual_ms) as i64),
+            self.last_air_rx
+                .is_some_and(|rx| self.served_rx.is_some_and(|served| !later(rx, served))),
             self.bypass,
             self.standby,
             self.sense,
-            self.held_since.map_or(-1, |held| since_ms(held, wall, virtual_ms) as i64)
+            self.held_since
+                .map_or(-1, |held| since_ms(held, wall, virtual_ms) as i64)
         )
     }
 }
@@ -246,24 +261,39 @@ pub(crate) struct HeardAir {
 }
 impl Default for HeardAir {
     fn default() -> Self {
-        Self { pending_us: 0, credit_us: HEARD_CREDIT_MAX_US, at: None }
+        Self {
+            pending_us: 0,
+            credit_us: HEARD_CREDIT_MAX_US,
+            at: None,
+        }
     }
 }
 impl HeardAir {
     /// Charge `air_bytes` heard from other modems (payload plus per-packet
     /// overhead) to `cap`, at most HEARD_AIR_MAX_PERCENT of its pacing.
-    pub(crate) fn charge(&mut self, cap: &mut Capacity, wall: Instant, virtual_ms: Option<u64>, air_bytes: u64) {
+    pub(crate) fn charge(
+        &mut self,
+        cap: &mut Capacity,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+        air_bytes: u64,
+    ) {
         let elapsed_ms = match (self.at, virtual_ms) {
             (None, _) => 0,
             (Some((_, Some(then))), Some(now)) => now.saturating_sub(then),
-            (Some((then, _)), _) => wall.saturating_duration_since(then).as_millis().min(u128::from(u64::MAX)) as u64,
+            (Some((then, _)), _) => wall
+                .saturating_duration_since(then)
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64,
         };
         self.at = Some((wall, virtual_ms));
         self.credit_us = self
             .credit_us
             .saturating_add(elapsed_ms.saturating_mul(10 * HEARD_AIR_MAX_PERCENT))
             .min(HEARD_CREDIT_MAX_US);
-        let cost_us = (u128::from(air_bytes) * 8_000_000).div_ceil(cap.paced_bps()).min(u128::from(u64::MAX)) as u64;
+        let cost_us = (u128::from(air_bytes) * 8_000_000)
+            .div_ceil(cap.paced_bps())
+            .min(u128::from(u64::MAX)) as u64;
         let charged = cost_us.min(self.credit_us);
         self.credit_us -= charged;
         self.pending_us = self.pending_us.saturating_add(charged);
@@ -310,7 +340,11 @@ impl Capacity {
     }
     /// The tuple flags this capacity declares: bit 0 is the air turn cadence.
     pub(crate) fn turn_flags(&self) -> u8 {
-        if self.turn_period_ms() > 0 { crate::rrls::budget_negotiation::Profile::TURN_CADENCE } else { 0 }
+        if self.turn_period_ms() > 0 {
+            crate::rrls::budget_negotiation::Profile::TURN_CADENCE
+        } else {
+            0
+        }
     }
     fn turn_period_ms(&self) -> u16 {
         self.turn.as_ref().map_or(0, |turns| turns.period_ms)
@@ -318,7 +352,13 @@ impl Capacity {
     /// Profile `transport.turn_period_ms` (0 = off).
     pub(crate) fn with_turn_period(mut self, period_ms: u64) -> Self {
         let period_ms = u16::try_from(period_ms).unwrap_or(0);
-        self.turn = (period_ms > 0).then(|| Box::new(Turns { period_ms, quiet_ms: TURN_QUIET_MS as u16, gate: None }));
+        self.turn = (period_ms > 0).then(|| {
+            Box::new(Turns {
+                period_ms,
+                quiet_ms: TURN_QUIET_MS as u16,
+                gate: None,
+            })
+        });
         self
     }
     /// Profile `modem.serial_break_ms` (S6): an ASYNC modem closes an air
@@ -335,7 +375,10 @@ impl Capacity {
     /// Station direct link only: write in the gap after AV-bay air (TurnGate).
     pub(crate) fn enable_turn_gate(&mut self) {
         if let Some(turns) = self.turn.as_mut() {
-            turns.gate = Some(TurnGate { quiet_ms: turns.quiet_ms, ..TurnGate::default() });
+            turns.gate = Some(TurnGate {
+                quiet_ms: turns.quiet_ms,
+                ..TurnGate::default()
+            });
         }
     }
     pub(crate) fn turn_gated(&self) -> bool {
@@ -401,15 +444,29 @@ impl Capacity {
     }
     /// The turn gate would admit a frame that does not bypass it now.
     pub(crate) fn turn_gap_open(&self, wall: Instant, virtual_ms: Option<u64>) -> bool {
-        self.gate().is_none_or(|turn| TurnGate { bypass: false, ..*turn }.open(wall, virtual_ms))
+        self.gate().is_none_or(|turn| {
+            TurnGate {
+                bypass: false,
+                ..*turn
+            }
+            .open(wall, virtual_ms)
+        })
     }
     /// The gap is open and young: the AV bay's air ended at most `max_ms` ago.
     /// The gate stays open until the station writes, so an unused gap would
     /// otherwise still read open when the AV bay's next turn is already on
     /// air but not yet heard. Free-run, relaying or no AV-bay air heard: open.
-    pub(crate) fn turn_gap_fresh(&self, wall: Instant, virtual_ms: Option<u64>, max_ms: u64) -> bool {
+    pub(crate) fn turn_gap_fresh(
+        &self,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+        max_ms: u64,
+    ) -> bool {
         self.gate().is_none_or(|turn| {
-            let gate = TurnGate { bypass: false, ..*turn };
+            let gate = TurnGate {
+                bypass: false,
+                ..*turn
+            };
             if !gate.open(wall, virtual_ms) {
                 return false;
             }
@@ -440,7 +497,8 @@ impl Capacity {
     }
     /// The gate's quiet time (TURN_QUIET_MS, or 3 x S6 from the profile).
     pub(crate) fn turn_quiet_ms(&self) -> u64 {
-        self.gate().map_or(TURN_QUIET_MS, |turn| u64::from(turn.quiet_ms))
+        self.gate()
+            .map_or(TURN_QUIET_MS, |turn| u64::from(turn.quiet_ms))
     }
     fn turn_open(&self, wall: Instant, virtual_ms: Option<u64>) -> bool {
         self.gate().is_none_or(|turn| turn.open(wall, virtual_ms))
@@ -1115,7 +1173,10 @@ impl Capacity {
         let until = |deadline: Option<(Instant, Option<u64>)>| {
             deadline.map_or(0, |(at_wall, at_virtual)| match (virtual_ms, at_virtual) {
                 (Some(now), Some(at)) => at.saturating_sub(now),
-                _ => at_wall.saturating_duration_since(wall).as_millis().min(u128::from(u64::MAX)) as u64,
+                _ => at_wall
+                    .saturating_duration_since(wall)
+                    .as_millis()
+                    .min(u128::from(u64::MAX)) as u64,
             })
         };
         format!(
@@ -1127,7 +1188,9 @@ impl Capacity {
             self.ordinary_owner_bytes,
             self.completed_ordinary_owner,
             self.share_percent
-        ) + &self.gate().map_or_else(String::new, |turn| turn.detail(wall, virtual_ms))
+        ) + &self
+            .gate()
+            .map_or_else(String::new, |turn| turn.detail(wall, virtual_ms))
     }
     pub(crate) fn ready(&self, wall: Instant, virtual_ms: Option<u64>) -> bool {
         // Taking turns, the turn replaces per-frame airtime pacing (as on RF):
@@ -1173,13 +1236,8 @@ impl Capacity {
         let burst_ms = self.effective_burst_ms();
         let within_burst = self.packet_started.is_some_and(|(started, virtual_start)| {
             match (virtual_ms, virtual_start) {
-                (Some(now), Some(start)) => {
-                    now.saturating_sub(start) < burst_ms
-                }
-                _ => {
-                    wall.saturating_duration_since(started)
-                        < Duration::from_millis(burst_ms)
-                }
+                (Some(now), Some(start)) => now.saturating_sub(start) < burst_ms,
+                _ => wall.saturating_duration_since(started) < Duration::from_millis(burst_ms),
             }
         });
         // A turn's write also stops taking frames once it holds the turn's
@@ -1191,7 +1249,9 @@ impl Capacity {
             && self.gate().is_none_or(|turn| {
                 turn.bypass
                     || (!turn.out_of_turn
-                        && (turn.standby || u64::from(turn.packet_bytes) + TURN_JOIN_RESERVE_BYTES <= burst_bytes))
+                        && (turn.standby
+                            || u64::from(turn.packet_bytes) + TURN_JOIN_RESERVE_BYTES
+                                <= burst_bytes))
             });
         joins_burst || (reached(self.next_packet) && self.turn_open(wall, virtual_ms))
     }
@@ -1306,7 +1366,12 @@ impl Capacity {
     }
     /// Air time other modems used, charged like this host's own frames
     /// without touching packet boundaries or command loans.
-    pub(crate) fn charge_heard_air_ms(&mut self, wall: Instant, virtual_ms: Option<u64>, millis: u64) {
+    pub(crate) fn charge_heard_air_ms(
+        &mut self,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+        millis: u64,
+    ) {
         if millis == 0 {
             return;
         }
@@ -1316,7 +1381,9 @@ impl Capacity {
             _ => now,
         });
         self.next = Some((
-            base_wall.checked_add(Duration::from_millis(millis)).unwrap_or(base_wall),
+            base_wall
+                .checked_add(Duration::from_millis(millis))
+                .unwrap_or(base_wall),
             base_virtual.map(|now| now.saturating_add(millis)),
         ));
     }
@@ -1364,7 +1431,9 @@ impl Capacity {
             }
         }
         if let Some(turn) = self.gate_mut() {
-            turn.packet_bytes = turn.packet_bytes.saturating_add(u32::try_from(framed_bytes).unwrap_or(u32::MAX));
+            turn.packet_bytes = turn
+                .packet_bytes
+                .saturating_add(u32::try_from(framed_bytes).unwrap_or(u32::MAX));
             // A frame joining an in-gap HEALTH's burst: now the turn is used.
             if !boundary_passed && turn.health_turn && !turn.control_only {
                 turn.spend();
@@ -1420,13 +1489,25 @@ mod tests {
         // No AV-bay air heard yet: free-run at normal pacing (packet gap).
         assert!(cap.ready(wall, Some(1000)));
         cap.committed(wall, Some(1000), 40);
-        assert!(!cap.packet_ready(wall, Some(1040)), "after the 30 ms burst the packet gap applies");
-        assert!(cap.ready(wall, Some(1100)), "no turn to wait for while RF is silent");
+        assert!(
+            !cap.packet_ready(wall, Some(1040)),
+            "after the 30 ms burst the packet gap applies"
+        );
+        assert!(
+            cap.ready(wall, Some(1100)),
+            "no turn to wait for while RF is silent"
+        );
         cap.committed(wall, Some(1500), 40);
         // AV-bay air last heard at 1650: held until 20 ms of quiet.
         cap.note_air_rx((wall, Some(1650)));
-        assert!(!cap.ready(wall, Some(1660)), "the AV bay is still transmitting");
-        assert!(cap.ready(wall, Some(1670)), "its turn ended: the gap is ours");
+        assert!(
+            !cap.ready(wall, Some(1660)),
+            "the AV bay is still transmitting"
+        );
+        assert!(
+            cap.ready(wall, Some(1670)),
+            "its turn ended: the gap is ours"
+        );
         cap.committed(wall, Some(1670), 40);
         assert!(!cap.ready(wall, Some(1800)), "one write per AV-bay turn");
         cap.note_air_rx((wall, Some(1850)));
@@ -1435,7 +1516,10 @@ mod tests {
         cap.committed(wall, Some(1870), 40);
         assert!(!cap.ready(wall, Some(1950)));
         cap.set_turn_bypass(true);
-        assert!(cap.ready(wall, Some(1950)), "ABORT is never held for a turn");
+        assert!(
+            cap.ready(wall, Some(1950)),
+            "ABORT is never held for a turn"
+        );
         cap.set_turn_bypass(false);
         // AV bay silent for over 1 s: free-run again.
         assert!(!cap.ready(wall, Some(2800)));
@@ -1450,8 +1534,14 @@ mod tests {
         cap.note_air_rx((wall, Some(1000)));
         assert!(cap.ready(wall, Some(1020)));
         cap.committed(wall, Some(1020), 20);
-        assert!(cap.packet_ready(wall, Some(1045)), "the turn's write continues for 15% of the period");
-        assert!(!cap.packet_ready(wall, Some(1055)), "and no longer: the AV bay turns every 200 ms");
+        assert!(
+            cap.packet_ready(wall, Some(1045)),
+            "the turn's write continues for 15% of the period"
+        );
+        assert!(
+            !cap.packet_ready(wall, Some(1055)),
+            "and no longer: the AV bay turns every 200 ms"
+        );
         // Without a turn period the profile burst applies unchanged.
         let mut plain = Capacity::new(64000, 100, 16);
         plain.committed(wall, Some(1020), 20);
@@ -1469,13 +1559,22 @@ mod tests {
         cap.set_turn_bypass(true);
         assert!(cap.packet_ready(wall, Some(1005)));
         cap.committed(wall, Some(1005), 20);
-        assert!(cap.packet_ready(wall, Some(1010)), "further bypassing frames may follow");
+        assert!(
+            cap.packet_ready(wall, Some(1010)),
+            "further bypassing frames may follow"
+        );
         cap.set_turn_bypass(false);
-        assert!(!cap.packet_ready(wall, Some(1010)), "ordinary frames wait for the gap");
+        assert!(
+            !cap.packet_ready(wall, Some(1010)),
+            "ordinary frames wait for the gap"
+        );
         // Out of turn it does not use the turn: in the gap after the AV
         // bay's air, ordinary frames still get it.
         cap.note_air_rx((wall, Some(1012)));
-        assert!(cap.packet_ready(wall, Some(1100)), "the out-of-turn write left the turn unused");
+        assert!(
+            cap.packet_ready(wall, Some(1100)),
+            "the out-of-turn write left the turn unused"
+        );
         // Started in the station's own gap, it is the turn's write: ordinary
         // frames join its burst (no extra air packet) and the turn is used.
         let mut cap = Capacity::new(64000, 100, 16).with_turn_period(200);
@@ -1484,8 +1583,14 @@ mod tests {
         cap.set_turn_bypass(true);
         cap.committed(wall, Some(1025), 20);
         cap.set_turn_bypass(false);
-        assert!(cap.packet_ready(wall, Some(1030)), "ordinary frames ride the in-turn HEALTH");
-        assert!(!cap.packet_ready(wall, Some(1100)), "one write per AV-bay turn");
+        assert!(
+            cap.packet_ready(wall, Some(1030)),
+            "ordinary frames ride the in-turn HEALTH"
+        );
+        assert!(
+            !cap.packet_ready(wall, Some(1100)),
+            "one write per AV-bay turn"
+        );
         // While the AV bay is silent the station free-runs at normal pacing.
         let mut cap = Capacity::new(64000, 100, 16).with_turn_period(200);
         cap.enable_turn_gate();
@@ -1494,7 +1599,10 @@ mod tests {
         cap.set_turn_bypass(false);
         assert!(cap.packet_ready(wall, Some(5100)));
         cap.committed(wall, Some(5100), 20);
-        assert!(cap.packet_ready(wall, Some(5200)), "normal pacing: ready after the packet gap");
+        assert!(
+            cap.packet_ready(wall, Some(5200)),
+            "normal pacing: ready after the packet gap"
+        );
     }
     /// Bench check R2-confirm: the station sent 6.95 air packets/s against about
     /// 5 (one write per AV-bay turn). HEALTH, mesh control written alone in
@@ -1512,7 +1620,10 @@ mod tests {
         cap.set_turn_control_only(true);
         cap.committed(wall, Some(1005), 20);
         cap.set_turn_control_only(false);
-        assert!(!cap.packet_ready(wall, Some(1010)), "ordinary frames do not join a mid-turn HEALTH");
+        assert!(
+            !cap.packet_ready(wall, Some(1010)),
+            "ordinary frames do not join a mid-turn HEALTH"
+        );
         let mut cap = Capacity::new(64000, 100, 16).with_turn_period(200);
         cap.enable_turn_gate();
         cap.note_air_rx((wall, Some(1000)));
@@ -1520,8 +1631,14 @@ mod tests {
         cap.set_turn_control_only(true);
         cap.committed(wall, Some(1040), 20);
         cap.set_turn_control_only(false);
-        assert!(cap.packet_ready(wall, Some(1045)), "ordinary frames ride the in-turn HEALTH");
-        assert!(cap.packet_ready(wall, Some(1150)), "alone, HEALTH does not spend the turn: a later frame still gets the gap");
+        assert!(
+            cap.packet_ready(wall, Some(1045)),
+            "ordinary frames ride the in-turn HEALTH"
+        );
+        assert!(
+            cap.packet_ready(wall, Some(1150)),
+            "alone, HEALTH does not spend the turn: a later frame still gets the gap"
+        );
         // A frame that joins it: one air packet, and the turn is used.
         let mut cap = Capacity::new(64000, 100, 16).with_turn_period(200);
         cap.enable_turn_gate();
@@ -1531,7 +1648,10 @@ mod tests {
         cap.set_turn_control_only(false);
         assert!(cap.packet_ready(wall, Some(1045)));
         cap.committed(wall, Some(1045), 40);
-        assert!(!cap.packet_ready(wall, Some(1150)), "one write per AV-bay turn");
+        assert!(
+            !cap.packet_ready(wall, Some(1150)),
+            "one write per AV-bay turn"
+        );
     }
     /// A standby RRLS's own frames (observe refresh, discovery) wait for
     /// 20 ms of quiet air, at most 200 ms; ABORT and relayed frames never wait.
@@ -1561,7 +1681,11 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(sent, Some(1200), "own frame waits at most 200 ms on busy air");
+        assert_eq!(
+            sent,
+            Some(1200),
+            "own frame waits at most 200 ms on busy air"
+        );
         // Air stops: sent 20 ms after the last byte.
         let mut cap = standby();
         cap.note_air_rx((wall, Some(1000)));
@@ -1573,13 +1697,19 @@ mod tests {
         cap.set_turn_bypass(true);
         assert!(ask(&mut cap, 1001, true), "ABORT is never held");
         cap.set_turn_bypass(false);
-        assert!(ask(&mut cap, 1001, false), "relayed frames keep the RRLS pacing");
+        assert!(
+            ask(&mut cap, 1001, false),
+            "relayed frames keep the RRLS pacing"
+        );
         // Takeover: full turn rules, not the bounded wait.
         let mut cap = standby();
         cap.set_turn_standby(false);
         for at in (1000..1400).step_by(5) {
             cap.note_air_rx((wall, Some(at)));
-            assert!(!ask(&mut cap, at, true), "in takeover the AV bay's gap is awaited at {at}");
+            assert!(
+                !ask(&mut cap, at, true),
+                "in takeover the AV bay's gap is awaited at {at}"
+            );
         }
     }
     /// One RF burst can reach the station as several modem packets with
@@ -1594,11 +1724,18 @@ mod tests {
             .with_turn_quiet_from_serial_break(10);
         cap.enable_turn_gate();
         cap.note_air_rx((wall, Some(1000)));
-        assert!(!cap.packet_ready(wall, Some(1028)), "a 28 ms gap inside RF's burst");
+        assert!(
+            !cap.packet_ready(wall, Some(1028)),
+            "a 28 ms gap inside RF's burst"
+        );
         assert!(cap.packet_ready(wall, Some(1030)));
         // Never under the 20 ms default, and bounded.
-        let short = Capacity::new(64000, 100, 16).with_turn_period(200).with_turn_quiet_from_serial_break(2);
-        let long = Capacity::new(64000, 100, 16).with_turn_period(200).with_turn_quiet_from_serial_break(500);
+        let short = Capacity::new(64000, 100, 16)
+            .with_turn_period(200)
+            .with_turn_quiet_from_serial_break(2);
+        let long = Capacity::new(64000, 100, 16)
+            .with_turn_period(200)
+            .with_turn_quiet_from_serial_break(500);
         assert_eq!(short.turn.as_ref().unwrap().quiet_ms, 20);
         assert_eq!(long.turn.as_ref().unwrap().quiet_ms, 100);
     }
@@ -1616,7 +1753,10 @@ mod tests {
         cap.committed(wall, Some(1025), 200);
         assert!(cap.ready(wall, Some(1030)), "the turn's burst continues");
         cap.committed(wall, Some(1030), 100);
-        assert!(!cap.ready(wall, Some(1060)), "after the burst: the next AV-bay turn");
+        assert!(
+            !cap.ready(wall, Some(1060)),
+            "after the burst: the next AV-bay turn"
+        );
         // Silent AV bay: free-run with the pacing debt.
         let mut cap = Capacity::new(64000, 15, 16).with_turn_period(200);
         cap.enable_turn_gate();
@@ -1655,7 +1795,10 @@ mod tests {
         }
         // After the ABORT's own packet gap, both in the same burst, well
         // before the AV bay's next turn at 1200.
-        assert!(sent[1] - sent[0] < 30 && sent[1] < 1100, "both inside one turn's burst: {sent:?}");
+        assert!(
+            sent[1] - sent[0] < 30 && sent[1] < 1100,
+            "both inside one turn's burst: {sent:?}"
+        );
     }
     /// While the primary relies on an RRLS relay, the RRLS forwards RF's
     /// burst in the station's gap; the station free-runs at normal pacing
@@ -1666,14 +1809,20 @@ mod tests {
         let mut cap = Capacity::new(64000, 100, 16).with_turn_period(200);
         cap.enable_turn_gate();
         cap.note_air_rx((wall, Some(1000)));
-        assert!(!cap.packet_ready(wall, Some(1005)), "direct: the AV bay's turn");
+        assert!(
+            !cap.packet_ready(wall, Some(1005)),
+            "direct: the AV bay's turn"
+        );
         cap.set_turn_relaying(true);
         assert!(cap.packet_ready(wall, Some(1005)), "relaying: free-run");
         cap.committed(wall, Some(1005), 40);
         assert!(!cap.ready(wall, Some(1010)), "with normal pacing");
         cap.set_turn_relaying(false);
         cap.note_air_rx((wall, Some(1300)));
-        assert!(!cap.packet_ready(wall, Some(1305)), "direct path back: turns again");
+        assert!(
+            !cap.packet_ready(wall, Some(1305)),
+            "direct path back: turns again"
+        );
     }
     #[test]
     fn the_gate_re_engages_at_the_first_av_bay_air_after_a_silence() {
@@ -1689,10 +1838,16 @@ mod tests {
         }
         // The first AV-bay byte: wait for its gap again, one write per turn.
         cap.note_air_rx((wall, Some(2390)));
-        assert!(!cap.packet_ready(wall, Some(2400)), "the AV bay is back: its turn first");
+        assert!(
+            !cap.packet_ready(wall, Some(2400)),
+            "the AV bay is back: its turn first"
+        );
         assert!(cap.packet_ready(wall, Some(2410)));
         cap.committed(wall, Some(2410), 20);
-        assert!(!cap.packet_ready(wall, Some(2500)), "one write per AV-bay turn again");
+        assert!(
+            !cap.packet_ready(wall, Some(2500)),
+            "one write per AV-bay turn again"
+        );
     }
     #[test]
     fn the_declared_turn_cadence_is_part_of_the_recovery_tuple() {
@@ -1700,7 +1855,15 @@ mod tests {
         let mut cap = Capacity::new(30_000, 100, 16).with_turn_period(200);
         cap.packet_burst_ms = 250;
         cap.packet_gap_ms = 15;
-        let tuple = Profile { baud: 115_200, usable_bps: 30_000, rf_share: 100, overhead: 16, burst_ms: 250, gap_ms: 15, flags: Profile::TURN_CADENCE };
+        let tuple = Profile {
+            baud: 115_200,
+            usable_bps: 30_000,
+            rf_share: 100,
+            overhead: 16,
+            burst_ms: 250,
+            gap_ms: 15,
+            flags: Profile::TURN_CADENCE,
+        };
         assert!(cap.recovery_profile_matches(tuple));
         assert!(!cap.recovery_profile_matches(Profile { flags: 0, ..tuple }));
         let plain = Capacity { turn: None, ..cap };
@@ -3021,9 +3184,15 @@ mod completed_owner_quiet_phase_tests {
         cap.committed(wall, Some(1030), 20);
         // The RRLS writes in the second gap.
         cap.note_air_rx((wall, Some(1120)));
-        assert!(!cap.packet_ready(wall, Some(1150)), "SDK frames wait for the AV bay's next burst");
+        assert!(
+            !cap.packet_ready(wall, Some(1150)),
+            "SDK frames wait for the AV bay's next burst"
+        );
         cap.set_turn_mesh_own(true);
-        assert!(cap.packet_ready(wall, Some(1150)), "the station's own mesh frame takes the gap after the RRLS");
+        assert!(
+            cap.packet_ready(wall, Some(1150)),
+            "the station's own mesh frame takes the gap after the RRLS"
+        );
         cap.set_turn_mesh_own(false);
         assert!(!cap.packet_ready(wall, Some(1150)));
     }
@@ -3038,9 +3207,15 @@ mod completed_owner_quiet_phase_tests {
         cap.enable_turn_gate();
         cap.note_air_rx((wall, Some(1000)));
         cap.committed(wall, Some(1030), 100);
-        assert!(cap.packet_ready(wall, Some(1035)), "100 B: more frames may join");
+        assert!(
+            cap.packet_ready(wall, Some(1035)),
+            "100 B: more frames may join"
+        );
         cap.committed(wall, Some(1036), 200);
-        assert!(!cap.packet_ready(wall, Some(1040)), "300 B of the 345 B share: the write is full");
+        assert!(
+            !cap.packet_ready(wall, Some(1040)),
+            "300 B of the 345 B share: the write is full"
+        );
     }
     /// Only AV-bay air opens the station's turn: the RRLS's writes are heard
     /// air too, but they are not an AV-bay turn; with no AV-bay air for 1 s the
@@ -3057,15 +3232,24 @@ mod completed_owner_quiet_phase_tests {
         // The RRLS writes in the second gap (its frames are neither the AV
         // bay's nor ours).
         cap.note_air_rx((wall, Some(1120)));
-        assert!(!cap.packet_ready(wall, Some(1160)), "the RRLS's write is not an AV-bay turn");
+        assert!(
+            !cap.packet_ready(wall, Some(1160)),
+            "the RRLS's write is not an AV-bay turn"
+        );
         cap.note_air_rx((wall, Some(1240)));
         cap.note_heard_source(HeardSource::AvBay, (wall, Some(1240)));
-        assert!(cap.packet_ready(wall, Some(1270)), "RF's next burst opens the turn");
+        assert!(
+            cap.packet_ready(wall, Some(1270)),
+            "RF's next burst opens the turn"
+        );
         // RF silent for 1 s while the RRLS keeps talking: free-run.
         cap.committed(wall, Some(1270), 20);
         for at in (1300..2300).step_by(50) {
             cap.note_air_rx((wall, Some(at)));
         }
-        assert!(cap.packet_ready(wall, Some(2330)), "no AV-bay air for 1 s: the station free-runs");
+        assert!(
+            cap.packet_ready(wall, Some(2330)),
+            "no AV-bay air for 1 s: the station free-runs"
+        );
     }
 }

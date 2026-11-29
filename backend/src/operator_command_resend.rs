@@ -52,7 +52,12 @@ fn state_key(state: &AppState) -> usize {
     std::ptr::from_ref(state) as usize
 }
 fn counters(state: &AppState) -> (u64, u64) {
-    COUNTERS.lock().unwrap().get(&state_key(state)).copied().unwrap_or_default()
+    COUNTERS
+        .lock()
+        .unwrap()
+        .get(&state_key(state))
+        .copied()
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Debug)]
@@ -78,7 +83,8 @@ struct Press {
 static NEWEST: Mutex<BTreeMap<usize, Press>> = Mutex::new(BTreeMap::new());
 /// Recent operator presses per router (packet ID, command byte), newest last,
 /// so a retired head can be named whichever press it was.
-static RECENT: Mutex<BTreeMap<usize, std::collections::VecDeque<(u64, u8)>>> = Mutex::new(BTreeMap::new());
+static RECENT: Mutex<BTreeMap<usize, std::collections::VecDeque<(u64, u8)>>> =
+    Mutex::new(BTreeMap::new());
 /// Presses per router whose own packet ran out of retries (no acknowledgement
 /// came back): reported once.
 static UNDELIVERED: Mutex<BTreeMap<usize, Vec<u8>>> = Mutex::new(BTreeMap::new());
@@ -90,23 +96,40 @@ fn router_key(router: &Router) -> usize {
 
 fn retry_span() -> Duration {
     let tuning = sedsnet::config::runtime_tuning_config();
-    Duration::from_millis(u64::from(tuning.reliable_retransmit_ms) * u64::from(tuning.reliable_max_retries + 1))
+    Duration::from_millis(
+        u64::from(tuning.reliable_retransmit_ms) * u64::from(tuning.reliable_max_retries + 1),
+    )
 }
 
 /// Every operator command the telemetry task dispatches (R3: a newer one).
 pub(crate) fn note_operator_dispatch(state: &AppState) {
-    COUNTERS.lock().unwrap().entry(state_key(state)).or_default().0 += 1;
+    COUNTERS
+        .lock()
+        .unwrap()
+        .entry(state_key(state))
+        .or_default()
+        .0 += 1;
 }
 
 /// Every Abort the station latches (R3).
 pub(crate) fn note_abort(state: &AppState) {
-    COUNTERS.lock().unwrap().entry(state_key(state)).or_default().1 += 1;
+    COUNTERS
+        .lock()
+        .unwrap()
+        .entry(state_key(state))
+        .or_default()
+        .1 += 1;
 }
 
 /// FLIGHT_COMMAND packets the router still owes the FC.
 pub(crate) fn pending_flight_commands(router: &Router) -> BTreeSet<u64> {
     let ty = crate::telemetry_schema::data_type("FLIGHT_COMMAND");
-    router.export_reliable_pending_stats().into_iter().filter(|row| row.data_type == ty).map(|row| row.packet_id).collect()
+    router
+        .export_reliable_pending_stats()
+        .into_iter()
+        .filter(|row| row.data_type == ty)
+        .map(|row| row.packet_id)
+        .collect()
 }
 
 /// The operator's last Deploy/Expand on each router: its packet and press time.
@@ -126,7 +149,12 @@ pub(crate) fn deploy_in_progress(router: &Router) -> bool {
     if pyro_held(router) {
         return true;
     }
-    let Some((packet_id, pressed)) = LAST_DEPLOY.lock().unwrap().get(&router_key(router)).copied() else {
+    let Some((packet_id, pressed)) = LAST_DEPLOY
+        .lock()
+        .unwrap()
+        .get(&router_key(router))
+        .copied()
+    else {
         return false;
     };
     pressed.elapsed() < DEPLOY_SETTLE || pending_flight_commands(router).contains(&packet_id)
@@ -135,7 +163,10 @@ pub(crate) fn deploy_in_progress(router: &Router) -> bool {
 #[cfg(test)]
 pub(crate) fn note_deploy_for_test(router: &Router, packet_id: u64, age: std::time::Duration) {
     let at = Instant::now().checked_sub(age).unwrap();
-    LAST_DEPLOY.lock().unwrap().insert(router_key(router), (packet_id, at));
+    LAST_DEPLOY
+        .lock()
+        .unwrap()
+        .insert(router_key(router), (packet_id, at));
 }
 
 /// The FLIGHT_COMMAND packet the station last queued on each router
@@ -143,22 +174,38 @@ pub(crate) fn note_deploy_for_test(router: &Router, packet_id: u64, age: std::ti
 static LAST_QUEUED: Mutex<BTreeMap<usize, u64>> = Mutex::new(BTreeMap::new());
 
 pub(crate) fn note_queued(router: &Router, packet_id: u64) {
-    LAST_QUEUED.lock().unwrap().insert(router_key(router), packet_id);
-    UNSEEN.lock().unwrap().entry(router_key(router)).or_default().insert(packet_id, Instant::now());
+    LAST_QUEUED
+        .lock()
+        .unwrap()
+        .insert(router_key(router), packet_id);
+    UNSEEN
+        .lock()
+        .unwrap()
+        .entry(router_key(router))
+        .or_default()
+        .insert(packet_id, Instant::now());
 }
 
 /// An operator's flight command was just queued (R9: called only from the
 /// operator dispatch, right after the queue call on the same thread).
 /// `before` is `pending_flight_commands` taken right before it was queued:
 /// a non-empty set means the press waits behind an earlier command.
-pub(crate) fn record_operator_press(state: &AppState, router: &Router, byte: u8, before: &BTreeSet<u64>) -> Option<u64> {
+pub(crate) fn record_operator_press(
+    state: &AppState,
+    router: &Router,
+    byte: u8,
+    before: &BTreeSet<u64>,
+) -> Option<u64> {
     let (dispatch, abort_epoch) = counters(state);
     let Some(packet_id) = LAST_QUEUED.lock().unwrap().remove(&router_key(router)) else {
         NEWEST.lock().unwrap().remove(&router_key(router));
         return None;
     };
     if is_deploy(byte) {
-        LAST_DEPLOY.lock().unwrap().insert(router_key(router), (packet_id, Instant::now()));
+        LAST_DEPLOY
+            .lock()
+            .unwrap()
+            .insert(router_key(router), (packet_id, Instant::now()));
     }
     {
         let mut recent = RECENT.lock().unwrap();
@@ -168,24 +215,29 @@ pub(crate) fn record_operator_press(state: &AppState, router: &Router, byte: u8,
             presses.pop_front();
         }
     }
-    if let Some(notice) = crate::fc_command_gate::note_press_at(state, byte, &label_for(byte), Instant::now()) {
+    if let Some(notice) =
+        crate::fc_command_gate::note_press_at(state, byte, &label_for(byte), Instant::now())
+    {
         log::warn!("{notice}");
         crate::web::emit_notification_warning(state, notice);
     }
-    NEWEST.lock().unwrap().insert(router_key(router), Press {
-        packet_id,
-        byte,
-        pressed_at: Instant::now(),
-        dispatch,
-        abort_epoch,
-        behind: !before.is_empty(),
-        before: before.clone(),
-        unproven_since: None,
-        dropped_at: None,
-        missing_since: None,
-        seen_pending: false,
-        done: false,
-    });
+    NEWEST.lock().unwrap().insert(
+        router_key(router),
+        Press {
+            packet_id,
+            byte,
+            pressed_at: Instant::now(),
+            dispatch,
+            abort_epoch,
+            behind: !before.is_empty(),
+            before: before.clone(),
+            unproven_since: None,
+            dropped_at: None,
+            missing_since: None,
+            seen_pending: false,
+            done: false,
+        },
+    );
     Some(packet_id)
 }
 
@@ -233,7 +285,8 @@ static HELD: Mutex<BTreeMap<usize, std::collections::VecDeque<Held>>> = Mutex::n
 static UNSEEN: Mutex<BTreeMap<usize, BTreeMap<u64, Instant>>> = Mutex::new(BTreeMap::new());
 /// Operator pyro presses handed to the SDK per router: (packet ID, byte,
 /// press time).
-static SUBMITTED_PYRO: Mutex<BTreeMap<usize, Vec<(u64, u8, Instant)>>> = Mutex::new(BTreeMap::new());
+static SUBMITTED_PYRO: Mutex<BTreeMap<usize, Vec<(u64, u8, Instant)>>> =
+    Mutex::new(BTreeMap::new());
 
 fn unseen_horizon() -> Duration {
     retry_span() + Duration::from_secs(1)
@@ -266,10 +319,16 @@ fn unresolved_flight_commands(router: &Router) -> BTreeSet<u64> {
 /// unregistered one is forgotten after `unseen_horizon()`.
 fn duplicate_pyro(router: &Router, byte: u8, ahead: &BTreeSet<u64>) -> Option<String> {
     let label = label_for(byte);
-    if let Some(held) = HELD.lock().unwrap().get(&router_key(router)).and_then(|q| q.iter().find(|h| h.byte == byte).cloned()) {
+    if let Some(held) = HELD
+        .lock()
+        .unwrap()
+        .get(&router_key(router))
+        .and_then(|q| q.iter().find(|h| h.byte == byte).cloned())
+    {
         return Some(format!(
             "{label} not sent: the {label} pressed {:.1} s ago is held and not sent yet, and a second copy could fire it twice. Pressing again works once that press is sent and confirmed, reported unconfirmed, or reported never sent (at most {} s after it).",
-            held.pressed_at.elapsed().as_secs_f64(), PYRO_HOLD_LIMIT.as_secs()
+            held.pressed_at.elapsed().as_secs_f64(),
+            PYRO_HOLD_LIMIT.as_secs()
         ));
     }
     let mut submitted = SUBMITTED_PYRO.lock().unwrap();
@@ -288,12 +347,27 @@ fn notify(state: &AppState, message: String) {
 }
 
 /// Queue one operator flight command now. `ahead` is what was unresolved.
-fn send_now(state: &AppState, router: &Router, byte: u8, ahead: &BTreeSet<u64>) -> sedsnet::TelemetryResult<()> {
-    crate::telemetry_task::queue_locally_routed_flight_command(state, router, "HITL flight command", &[byte])?;
+fn send_now(
+    state: &AppState,
+    router: &Router,
+    byte: u8,
+    ahead: &BTreeSet<u64>,
+) -> sedsnet::TelemetryResult<()> {
+    crate::telemetry_task::queue_locally_routed_flight_command(
+        state,
+        router,
+        "HITL flight command",
+        &[byte],
+    )?;
     if let Some(id) = record_operator_press(state, router, byte, ahead)
         && is_deploy(byte)
     {
-        SUBMITTED_PYRO.lock().unwrap().entry(router_key(router)).or_default().push((id, byte, Instant::now()));
+        SUBMITTED_PYRO
+            .lock()
+            .unwrap()
+            .entry(router_key(router))
+            .or_default()
+            .push((id, byte, Instant::now()));
     }
     crate::telemetry_task::flush_command_tx(router, "HITL flight command tx");
     Ok(())
@@ -310,7 +384,11 @@ fn hold(router: &Router, held: Held, front: bool) {
 }
 
 /// The telemetry task's operator HITL flight command (R9: operator presses only).
-pub(crate) fn submit_operator_flight_command(state: &AppState, router: &Router, byte: u8) -> sedsnet::TelemetryResult<()> {
+pub(crate) fn submit_operator_flight_command(
+    state: &AppState,
+    router: &Router,
+    byte: u8,
+) -> sedsnet::TelemetryResult<()> {
     let label = label_for(byte);
     let ahead = unresolved_flight_commands(router);
     if is_deploy(byte)
@@ -319,14 +397,33 @@ pub(crate) fn submit_operator_flight_command(state: &AppState, router: &Router, 
         notify(state, notice);
         return Ok(());
     }
-    let holding = HELD.lock().unwrap().get(&router_key(router)).is_some_and(|q| !q.is_empty());
+    let holding = HELD
+        .lock()
+        .unwrap()
+        .get(&router_key(router))
+        .is_some_and(|q| !q.is_empty());
     if holding || (is_deploy(byte) && !ahead.is_empty()) {
-        hold(router, Held { byte, pressed_at: Instant::now(), abort_epoch: counters(state).1 }, false);
-        let behind = if holding { "an earlier held operator command" } else { "an earlier flight-computer command that is still awaiting FC confirmation" };
-        notify(state, format!(
-            "{label} held, not sent yet: it waits behind {behind}. It is sent once no earlier flight-computer command is pending, or dropped with a notice if that takes more than {} s.",
-            PYRO_HOLD_LIMIT.as_secs()
-        ));
+        hold(
+            router,
+            Held {
+                byte,
+                pressed_at: Instant::now(),
+                abort_epoch: counters(state).1,
+            },
+            false,
+        );
+        let behind = if holding {
+            "an earlier held operator command"
+        } else {
+            "an earlier flight-computer command that is still awaiting FC confirmation"
+        };
+        notify(
+            state,
+            format!(
+                "{label} held, not sent yet: it waits behind {behind}. It is sent once no earlier flight-computer command is pending, or dropped with a notice if that takes more than {} s.",
+                PYRO_HOLD_LIMIT.as_secs()
+            ),
+        );
         return Ok(());
     }
     send_now(state, router, byte, &ahead)
@@ -334,23 +431,50 @@ pub(crate) fn submit_operator_flight_command(state: &AppState, router: &Router, 
 
 /// A pyro press is held: the FC reset path treats it as a Deploy in progress.
 fn pyro_held(router: &Router) -> bool {
-    HELD.lock().unwrap().get(&router_key(router)).is_some_and(|q| q.iter().any(|h| is_deploy(h.byte)))
+    HELD.lock()
+        .unwrap()
+        .get(&router_key(router))
+        .is_some_and(|q| q.iter().any(|h| is_deploy(h.byte)))
 }
 
 /// Run from the telemetry task: release, or drop with a notice, the oldest
 /// held operator command.
 fn service_held(state: &AppState, router: &Router) {
-    let Some(front) = HELD.lock().unwrap().get(&router_key(router)).and_then(|q| q.front().cloned()) else {
+    let Some(front) = HELD
+        .lock()
+        .unwrap()
+        .get(&router_key(router))
+        .and_then(|q| q.front().cloned())
+    else {
         return;
     };
     let label = label_for(front.byte);
     let age = front.pressed_at.elapsed();
-    let pop = || HELD.lock().unwrap().get_mut(&router_key(router)).and_then(|q| q.pop_front());
+    let pop = || {
+        HELD.lock()
+            .unwrap()
+            .get_mut(&router_key(router))
+            .and_then(|q| q.pop_front())
+    };
     // P2
-    if counters(state).1 != front.abort_epoch || state.abort_indicator_latched() || crate::gse::manual_stop_pending(state) {
-        let dropped: Vec<Held> = HELD.lock().unwrap().remove(&router_key(router)).map(Vec::from).unwrap_or_default();
+    if counters(state).1 != front.abort_epoch
+        || state.abort_indicator_latched()
+        || crate::gse::manual_stop_pending(state)
+    {
+        let dropped: Vec<Held> = HELD
+            .lock()
+            .unwrap()
+            .remove(&router_key(router))
+            .map(Vec::from)
+            .unwrap_or_default();
         for held in dropped {
-            notify(state, format!("{} was never sent: an Abort or manual stop came while it was held behind an earlier flight-computer command.", label_for(held.byte)));
+            notify(
+                state,
+                format!(
+                    "{} was never sent: an Abort or manual stop came while it was held behind an earlier flight-computer command.",
+                    label_for(held.byte)
+                ),
+            );
         }
         return;
     }
@@ -358,10 +482,14 @@ fn service_held(state: &AppState, router: &Router) {
     // P1
     if age >= PYRO_HOLD_LIMIT {
         pop();
-        notify(state, format!(
-            "{label} was never sent: it was held {:.1} s behind an earlier flight-computer command that was neither confirmed nor ran out of retries within {} s. Press it again if it is still needed.",
-            age.as_secs_f64(), PYRO_HOLD_LIMIT.as_secs()
-        ));
+        notify(
+            state,
+            format!(
+                "{label} was never sent: it was held {:.1} s behind an earlier flight-computer command that was neither confirmed nor ran out of retries within {} s. Press it again if it is still needed.",
+                age.as_secs_f64(),
+                PYRO_HOLD_LIMIT.as_secs()
+            ),
+        );
         return;
     }
     if !ahead.is_empty() {
@@ -370,15 +498,26 @@ fn service_held(state: &AppState, router: &Router) {
     pop();
     // P3
     if !command_for(front.byte).is_some_and(|c| state.is_command_allowed(&c)) {
-        notify(state, format!("{label} was never sent: the station no longer allows it (station mode or controls changed while it was held)."));
+        notify(
+            state,
+            format!(
+                "{label} was never sent: the station no longer allows it (station mode or controls changed while it was held)."
+            ),
+        );
         return;
     }
     match send_now(state, router, front.byte, &ahead) {
-        Ok(()) => notify(state, format!(
-            "{label} sent {} ms after the press: it was held until the earlier flight-computer command was confirmed or ran out of retries.",
-            age.as_millis()
-        )),
-        Err(err) => notify(state, format!("{label} was never sent: {err}. Press it again if it is still needed.")),
+        Ok(()) => notify(
+            state,
+            format!(
+                "{label} sent {} ms after the press: it was held until the earlier flight-computer command was confirmed or ran out of retries.",
+                age.as_millis()
+            ),
+        ),
+        Err(err) => notify(
+            state,
+            format!("{label} was never sent: {err}. Press it again if it is still needed."),
+        ),
     }
 }
 
@@ -392,10 +531,19 @@ pub(crate) fn note_retired(router: &Router, heads: &[u64]) {
     {
         let mut recent = RECENT.lock().unwrap();
         if let Some(presses) = recent.get_mut(&router_key(router)) {
-            let lost: Vec<u8> = presses.iter().filter(|(id, _)| heads.contains(id)).map(|(_, byte)| *byte).collect();
+            let lost: Vec<u8> = presses
+                .iter()
+                .filter(|(id, _)| heads.contains(id))
+                .map(|(_, byte)| *byte)
+                .collect();
             presses.retain(|(id, _)| !heads.contains(id));
             if !lost.is_empty() {
-                UNDELIVERED.lock().unwrap().entry(router_key(router)).or_default().extend(lost);
+                UNDELIVERED
+                    .lock()
+                    .unwrap()
+                    .entry(router_key(router))
+                    .or_default()
+                    .extend(lost);
             }
         }
     }
@@ -405,7 +553,11 @@ pub(crate) fn note_retired(router: &Router, heads: &[u64]) {
         // Reported above; never re-sent (R1).
         press.done = true;
     }
-    let pending: BTreeSet<u64> = router.export_reliable_pending_stats().iter().map(|row| row.packet_id).collect();
+    let pending: BTreeSet<u64> = router
+        .export_reliable_pending_stats()
+        .iter()
+        .map(|row| row.packet_id)
+        .collect();
     if let Some(press) = NEWEST.lock().unwrap().get_mut(&router_key(router))
         && press.behind
         && !press.done
@@ -469,8 +621,15 @@ pub(crate) fn verdict(c: &Context) -> Verdict {
 fn command_for(byte: u8) -> Option<TelemetryCommand> {
     use TelemetryCommand::*;
     [
-        DeployParachute, ExpandParachute, ReinitSensors, ReinitBarometer, ReinitIMU, DisableIMU,
-        KalmanStop, KalmanReset, KalmanStart,
+        DeployParachute,
+        ExpandParachute,
+        ReinitSensors,
+        ReinitBarometer,
+        ReinitIMU,
+        DisableIMU,
+        KalmanStop,
+        KalmanReset,
+        KalmanStart,
     ]
     .into_iter()
     .find(|cmd| crate::telemetry_task::hitl_flight_command_id(cmd) == Some(byte))
@@ -480,7 +639,9 @@ fn command_for(byte: u8) -> Option<TelemetryCommand> {
 fn unconfirmed_message(state: &AppState, byte: u8) -> String {
     let label = label_for(byte);
     if let Some(reason) = crate::fc_command_gate::active_reason(state, Instant::now()) {
-        format!("{label}: no confirmation from FC. The FC reports it refuses flight commands because {reason}.")
+        format!(
+            "{label}: no confirmation from FC. The FC reports it refuses flight commands because {reason}."
+        )
     } else if effect_and_admissible(state, byte).0 {
         format!("{label}: no confirmation from FC, but the station already sees its effect.")
     } else {
@@ -489,18 +650,24 @@ fn unconfirmed_message(state: &AppState, byte: u8) -> String {
 }
 
 fn label_for(byte: u8) -> String {
-    command_for(byte).map_or_else(|| format!("Flight command {byte}"), |c| crate::sequences::command_name(&c).to_string())
+    command_for(byte).map_or_else(
+        || format!("Flight command {byte}"),
+        |c| crate::sequences::command_name(&c).to_string(),
+    )
 }
 
 /// R7: what the station already knows about the FC for this command.
 fn effect_and_admissible(state: &AppState, byte: u8) -> (bool, bool) {
-    use crate::recovery_events::{already_deployed, Deployment};
+    use crate::recovery_events::{Deployment, already_deployed};
     use crate::rocket_commands::FlightComputerCommands as Fc;
     if byte == Fc::DeployParachute as u8 {
         let beyond_armed = (*state.state.lock().unwrap() as u8) > FlightState::Armed as u8;
         (already_deployed(state, Deployment::Drogue), beyond_armed)
     } else if byte == Fc::ExpandParachute as u8 {
-        (already_deployed(state, Deployment::Main), already_deployed(state, Deployment::Drogue))
+        (
+            already_deployed(state, Deployment::Main),
+            already_deployed(state, Deployment::Drogue),
+        )
     } else {
         (false, true)
     }
@@ -510,7 +677,11 @@ fn effect_and_admissible(state: &AppState, byte: u8) -> (bool, bool) {
 /// once (R5), and re-send it or tell the operator why not (R8).
 pub(crate) fn service(state: &AppState, router: &Router) {
     service_held(state, router);
-    let undelivered = UNDELIVERED.lock().unwrap().remove(&router_key(router)).unwrap_or_default();
+    let undelivered = UNDELIVERED
+        .lock()
+        .unwrap()
+        .remove(&router_key(router))
+        .unwrap_or_default();
     for byte in undelivered {
         // No acknowledgement came back: the FC may still have run it and only
         // its acknowledgements were lost, so never claim it was not delivered
@@ -521,7 +692,9 @@ pub(crate) fn service(state: &AppState, router: &Router) {
     }
     let press = {
         let mut newest = NEWEST.lock().unwrap();
-        let Some(p) = newest.get_mut(&router_key(router)).filter(|p| !p.done) else { return };
+        let Some(p) = newest.get_mut(&router_key(router)).filter(|p| !p.done) else {
+            return;
+        };
         if p.dropped_at.is_none() && p.unproven_since.is_some() {
             if pending_flight_commands(router).contains(&p.packet_id) {
                 // It survived in the transmit queue and is the new head.
@@ -531,7 +704,12 @@ pub(crate) fn service(state: &AppState, router: &Router) {
                 p.done = true;
                 let label = label_for(p.byte);
                 drop(newest);
-                notify(state, format!("{label} may have been dropped behind an earlier flight-computer command that ran out of retries. The station cannot tell whether it was sent, so it was not re-sent. Check FC state before pressing again."));
+                notify(
+                    state,
+                    format!(
+                        "{label} may have been dropped behind an earlier flight-computer command that ran out of retries. The station cannot tell whether it was sent, so it was not re-sent. Check FC state before pressing again."
+                    ),
+                );
             }
             return;
         }
@@ -544,7 +722,8 @@ pub(crate) fn service(state: &AppState, router: &Router) {
                 p.missing_since = None;
                 p.seen_pending = true;
             } else if p.seen_pending
-                && p.missing_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(250)
+                && p.missing_since.get_or_insert_with(Instant::now).elapsed()
+                    > Duration::from_millis(250)
             {
                 p.done = true;
             }
@@ -558,8 +737,21 @@ pub(crate) fn service(state: &AppState, router: &Router) {
     if is_deploy(press.byte) {
         // Provably never transmitted: hold it again (P1..P3 decide), with
         // its original press time and Abort epoch.
-        hold(router, Held { byte: press.byte, pressed_at: press.pressed_at, abort_epoch: press.abort_epoch }, true);
-        notify(state, format!("{label} was dropped unsent behind an earlier flight-computer command that ran out of retries. It is held and sent once no earlier flight-computer command is pending."));
+        hold(
+            router,
+            Held {
+                byte: press.byte,
+                pressed_at: press.pressed_at,
+                abort_epoch: press.abort_epoch,
+            },
+            true,
+        );
+        notify(
+            state,
+            format!(
+                "{label} was dropped unsent behind an earlier flight-computer command that ran out of retries. It is held and sent once no earlier flight-computer command is pending."
+            ),
+        );
         return;
     }
     let (effect_seen, fc_admissible) = effect_and_admissible(state, press.byte);
@@ -577,7 +769,12 @@ pub(crate) fn service(state: &AppState, router: &Router) {
     let verdict = verdict(&context);
     if verdict == Verdict::Resend {
         let before = pending_flight_commands(router);
-        match crate::telemetry_task::queue_locally_routed_flight_command(state, router, "re-sent operator command", &[press.byte]) {
+        match crate::telemetry_task::queue_locally_routed_flight_command(
+            state,
+            router,
+            "re-sent operator command",
+            &[press.byte],
+        ) {
             Ok(()) => {
                 crate::telemetry_task::flush_command_tx(router, "re-sent operator command");
                 let fresh = pending_flight_commands(router).difference(&before).count();
@@ -588,7 +785,9 @@ pub(crate) fn service(state: &AppState, router: &Router) {
                 crate::web::emit_notification_warning(state, message);
             }
             Err(err) => {
-                let message = format!("{label} was dropped behind an earlier flight-computer command that ran out of retries and could not be re-sent ({err}); press it again if it is still needed");
+                let message = format!(
+                    "{label} was dropped behind an earlier flight-computer command that ran out of retries and could not be re-sent ({err}); press it again if it is still needed"
+                );
                 log::warn!("{message}");
                 crate::web::emit_notification_warning(state, message);
             }
@@ -598,7 +797,11 @@ pub(crate) fn service(state: &AppState, router: &Router) {
     let reason = match verdict {
         Verdict::Aborted => "an Abort or manual stop came after the press".to_string(),
         Verdict::Superseded => "a newer operator command came after it".to_string(),
-        Verdict::TooOld => format!("it was pressed {:.1} s ago, beyond its {:.1} s retry span", age_ms as f64 / 1000.0, context.span.as_secs_f64()),
+        Verdict::TooOld => format!(
+            "it was pressed {:.1} s ago, beyond its {:.1} s retry span",
+            age_ms as f64 / 1000.0,
+            context.span.as_secs_f64()
+        ),
         Verdict::AlreadyDone => "the station already saw its effect".to_string(),
         _ => "the flight computer or the station would now refuse it".to_string(),
     };
@@ -642,15 +845,37 @@ mod unconfirmed_tests {
         let deploy = Fc::DeployParachute as u8;
         let expand = Fc::ExpandParachute as u8;
         let check = |byte| unconfirmed_message(&state, byte);
-        assert_eq!(check(deploy), "DeployParachute: no confirmation from FC. Check FC state before pressing again.");
+        assert_eq!(
+            check(deploy),
+            "DeployParachute: no confirmation from FC. Check FC state before pressing again."
+        );
         // The FC reaches Descent: the drogue deployed.
-        crate::recovery_events::observe_fc_state(&state, FlightState::Ascent, FlightState::Descent, 1);
-        assert_eq!(check(deploy), "DeployParachute: no confirmation from FC, but the station already sees its effect.");
-        assert_eq!(check(expand), "ExpandParachute: no confirmation from FC. Check FC state before pressing again.",
-            "the drogue says nothing about the main");
+        crate::recovery_events::observe_fc_state(
+            &state,
+            FlightState::Ascent,
+            FlightState::Descent,
+            1,
+        );
+        assert_eq!(
+            check(deploy),
+            "DeployParachute: no confirmation from FC, but the station already sees its effect."
+        );
+        assert_eq!(
+            check(expand),
+            "ExpandParachute: no confirmation from FC. Check FC state before pressing again.",
+            "the drogue says nothing about the main"
+        );
         // The FC reaches Reefing: the main deployed.
-        crate::recovery_events::observe_fc_state(&state, FlightState::Descent, FlightState::Reefing, 2);
-        assert_eq!(check(expand), "ExpandParachute: no confirmation from FC, but the station already sees its effect.");
+        crate::recovery_events::observe_fc_state(
+            &state,
+            FlightState::Descent,
+            FlightState::Reefing,
+            2,
+        );
+        assert_eq!(
+            check(expand),
+            "ExpandParachute: no confirmation from FC, but the station already sees its effect."
+        );
     }
 
     /// When the FC reports it refuses flight commands, the unconfirmed notice

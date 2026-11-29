@@ -130,7 +130,13 @@ impl CommandAccess {
             .filter(|cmd| !cmd.is_empty())
             // FC byte 19 was named EnableIMU before it was renamed ReinitIMU:
             // an account that allowed it keeps allowing it.
-            .map(|cmd| if cmd == "EnableIMU" { "ReinitIMU".to_string() } else { cmd })
+            .map(|cmd| {
+                if cmd == "EnableIMU" {
+                    "ReinitIMU".to_string()
+                } else {
+                    cmd
+                }
+            })
             .collect();
         self.allowed_commands.sort();
         self.allowed_commands.dedup();
@@ -438,8 +444,14 @@ mod admin_authority_tests {
     fn assert_holds_everything(permissions: Permissions, context: &str) {
         assert_eq!(permissions, Permissions::all(), "{context}");
         for permission in Permission::ALL {
-            assert!(permissions.flag(*permission), "{context}: {permission:?} flag");
-            assert!(permissions.allows(*permission), "{context}: {permission:?} allowed");
+            assert!(
+                permissions.flag(*permission),
+                "{context}: {permission:?} flag"
+            );
+            assert!(
+                permissions.allows(*permission),
+                "{context}: {permission:?} allowed"
+            );
         }
     }
 
@@ -449,12 +461,20 @@ mod admin_authority_tests {
         // part of `Permission::ALL` (and therefore `Permissions::all()`).
         let default = serde_json::to_value(Permissions::default()).unwrap();
         let mut stored: Vec<_> = default.as_object().unwrap().keys().cloned().collect();
-        let mut listed: Vec<_> = Permission::ALL.iter().map(|p| p.field_name().to_string()).collect();
+        let mut listed: Vec<_> = Permission::ALL
+            .iter()
+            .map(|p| p.field_name().to_string())
+            .collect();
         stored.sort();
         listed.sort();
         assert_eq!(stored, listed);
         let all = serde_json::to_value(Permissions::all()).unwrap();
-        assert!(all.as_object().unwrap().values().all(|v| v == &serde_json::Value::Bool(true)));
+        assert!(
+            all.as_object()
+                .unwrap()
+                .values()
+                .all(|v| v == &serde_json::Value::Bool(true))
+        );
         assert_eq!(all.as_object().unwrap().len(), Permission::ALL.len());
     }
 
@@ -464,7 +484,11 @@ mod admin_authority_tests {
             for roles in [
                 vec![StreamRole::Admin],
                 vec![StreamRole::Admin, StreamRole::StreamViewer],
-                vec![StreamRole::StreamViewer, StreamRole::Admin, StreamRole::StreamMaster],
+                vec![
+                    StreamRole::StreamViewer,
+                    StreamRole::Admin,
+                    StreamRole::StreamMaster,
+                ],
             ] {
                 assert_holds_everything(stored.for_roles(&roles), &format!("{stored:?} {roles:?}"));
             }
@@ -483,25 +507,60 @@ mod admin_authority_tests {
                 assert_eq!(stored.for_roles(&roles), stored.normalized(), "{roles:?}");
             }
         }
-        let viewer = Permissions { view_data: true, ..Default::default() };
-        assert!(!viewer.for_roles(&[StreamRole::StreamAdmin]).allows(Permission::VoiceTransmit));
+        let viewer = Permissions {
+            view_data: true,
+            ..Default::default()
+        };
+        assert!(
+            !viewer
+                .for_roles(&[StreamRole::StreamAdmin])
+                .allows(Permission::VoiceTransmit)
+        );
     }
 
     fn assert_admin_principal(principal: &AuthPrincipal, context: &str) {
         assert_holds_everything(principal.permissions, context);
-        assert!(principal.command_access.allowed_commands.is_empty(), "{context}");
-        for command in ["FirmwareUpdate", "StreamControl", "RetractPlumbing", "Abort", "ValveSelfTest"] {
-            assert!(principal.allows_command_name(command), "{context}: {command}");
+        assert!(
+            principal.command_access.allowed_commands.is_empty(),
+            "{context}"
+        );
+        for command in [
+            "FirmwareUpdate",
+            "StreamControl",
+            "RetractPlumbing",
+            "Abort",
+            "ValveSelfTest",
+        ] {
+            assert!(
+                principal.allows_command_name(command),
+                "{context}: {command}"
+            );
         }
-        assert!(principal.calibration_access.view && principal.calibration_access.edit, "{context}");
-        assert!(principal.can_manage_stream() && principal.can_publish_camera(), "{context}");
-        assert!(!principal.roles.contains(&StreamRole::StreamViewer), "{context}");
+        assert!(
+            principal.calibration_access.view && principal.calibration_access.edit,
+            "{context}"
+        );
+        assert!(
+            principal.can_manage_stream() && principal.can_publish_camera(),
+            "{context}"
+        );
+        assert!(
+            !principal.roles.contains(&StreamRole::StreamViewer),
+            "{context}"
+        );
         let status = principal.session_status();
         assert_holds_everything(status.permissions, context);
-        assert!(status.can_view_calibration && status.can_edit_calibration, "{context}");
+        assert!(
+            status.can_view_calibration && status.can_edit_calibration,
+            "{context}"
+        );
     }
 
-    fn claims(roles: Vec<StreamRole>, permissions: Permissions, issuer: &str) -> crate::station_pairing::Claims {
+    fn claims(
+        roles: Vec<StreamRole>,
+        permissions: Permissions,
+        issuer: &str,
+    ) -> crate::station_pairing::Claims {
         crate::station_pairing::Claims {
             installation_id: "test".into(),
             issuer: issuer.into(),
@@ -511,7 +570,9 @@ mod admin_authority_tests {
             nonce: "n".into(),
             roles,
             permissions,
-            command_access: CommandAccess { allowed_commands: vec!["Pilot".into()] },
+            command_access: CommandAccess {
+                allowed_commands: vec!["Pilot".into()],
+            },
             calibration_access: CalibrationAccess::default(),
             remembered: false,
         }
@@ -521,7 +582,11 @@ mod admin_authority_tests {
     fn paired_admin_holds_every_permission_even_with_stale_claims() {
         for stored in stored_variants() {
             let config = UsersFile {
-                users: vec![user("chief", vec![StreamRole::Admin, StreamRole::StreamViewer], stored)],
+                users: vec![user(
+                    "chief",
+                    vec![StreamRole::Admin, StreamRole::StreamViewer],
+                    stored,
+                )],
                 ..Default::default()
             };
             for claimed in stored_variants() {
@@ -553,7 +618,11 @@ mod admin_authority_tests {
 
     #[test]
     fn paired_non_admin_and_unconfirmed_admin_stay_intersected() {
-        let operator = Permissions { view_data: true, send_commands: true, ..Default::default() };
+        let operator = Permissions {
+            view_data: true,
+            send_commands: true,
+            ..Default::default()
+        };
         let config = UsersFile {
             users: vec![user("chief", vec![StreamRole::Admin], operator)],
             ..Default::default()
@@ -569,7 +638,16 @@ mod admin_authority_tests {
         .unwrap();
         assert!(!principal.is_admin());
         assert!(!principal.permissions.voice_transmit);
-        assert!(paired_principal(&config, &claims(vec![], operator, "primary"), "rrls", Permission::VoiceTransmit, now_ms()).is_err());
+        assert!(
+            paired_principal(
+                &config,
+                &claims(vec![], operator, "primary"),
+                "rrls",
+                Permission::VoiceTransmit,
+                now_ms()
+            )
+            .is_err()
+        );
         // Plain operators keep the claim/local intersection and command list.
         let config = UsersFile {
             users: vec![user("chief", vec![], operator)],
@@ -594,7 +672,11 @@ mod admin_authority_tests {
         let manager = AuthManager::new(root.0.join("auth.json"));
         for stored in stored_variants() {
             let config = UsersFile {
-                users: vec![user("chief", vec![StreamRole::Admin, StreamRole::StreamViewer], stored)],
+                users: vec![user(
+                    "chief",
+                    vec![StreamRole::Admin, StreamRole::StreamViewer],
+                    stored,
+                )],
                 ..Default::default()
             };
             std::fs::write(manager.path(), serde_json::to_vec(&config).unwrap()).unwrap();
@@ -667,7 +749,10 @@ pub struct AuthManager {
 
 impl AuthManager {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, last_cleanup_ms: Arc::default() }
+        Self {
+            path,
+            last_cleanup_ms: Arc::default(),
+        }
     }
 
     #[allow(dead_code)]
@@ -840,7 +925,9 @@ impl AuthManager {
                 .bind(stream_row_key(token))
                 .execute(db)
                 .await
-                .map_err(|e| AuthFailure::Internal(format!("failed to remove stream token: {e}")))?;
+                .map_err(|e| {
+                    AuthFailure::Internal(format!("failed to remove stream token: {e}"))
+                })?;
             return Ok(());
         }
         if is_watch_token(token) {
@@ -1261,7 +1348,9 @@ impl AuthManager {
             .get::<String, _>("session_type")
             .starts_with(WATCH_SESSION_PREFIX)
         {
-            return Err(AuthFailure::Unauthorized("invalid or revoked watch token".into()));
+            return Err(AuthFailure::Unauthorized(
+                "invalid or revoked watch token".into(),
+            ));
         }
         let expires_at_ms = row.get::<i64, _>("expires_at_ms");
         if expires_at_ms <= now_ms() {
@@ -1283,8 +1372,9 @@ impl AuthManager {
         let allowed = grant_watch_commands(&granted, |cmd| {
             crate::watch::command_watch_eligible(cmd) && account_commands.allows(cmd)
         });
-        let send_commands =
-            row.get::<i64, _>("can_send_commands") != 0 && current.send_commands && !allowed.is_empty();
+        let send_commands = row.get::<i64, _>("can_send_commands") != 0
+            && current.send_commands
+            && !allowed.is_empty();
         // Voice chat: granted at issue and still allowed for the account now.
         let voice_transmit = voice_granted && current.allows(Permission::VoiceTransmit);
         let permissions = Permissions {
@@ -1324,8 +1414,12 @@ impl AuthManager {
         const INTERVAL_MS: i64 = 60_000;
         let (now, last) = (now_ms(), self.last_cleanup_ms.load(Ordering::Acquire));
         // `i64::MAX`: one is running.
-        if last == i64::MAX || (now - last).abs() < INTERVAL_MS
-            || self.last_cleanup_ms.compare_exchange(last, i64::MAX, Ordering::AcqRel, Ordering::Acquire).is_err()
+        if last == i64::MAX
+            || (now - last).abs() < INTERVAL_MS
+            || self
+                .last_cleanup_ms
+                .compare_exchange(last, i64::MAX, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
         {
             return;
         }
@@ -1959,7 +2053,9 @@ impl AuthManager {
         ttl_hours: Option<u64>,
     ) -> Result<StreamTokenGrant, AuthFailure> {
         if !issuer.is_admin() {
-            return Err(AuthFailure::Forbidden("Application administrator required".into()));
+            return Err(AuthFailure::Forbidden(
+                "Application administrator required".into(),
+            ));
         }
         let username = issuer
             .username
@@ -1974,7 +2070,10 @@ impl AuthManager {
         }
         let now = now_ms();
         let expires_at_ms = now.saturating_add(ttl as i64 * 3_600_000);
-        let id: String = generate_random_bytes(8).iter().map(|b| format!("{b:02x}")).collect();
+        let id: String = generate_random_bytes(8)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let token = format!("{STREAM_TOKEN_PREFIX}{}", generate_token());
         let scope_json = serde_json::to_string(&scope)
             .map_err(|e| AuthFailure::Internal(format!("failed to serialize scope: {e}")))?;
@@ -2009,7 +2108,10 @@ impl AuthManager {
     }
 
     /// Every unexpired stream viewer token (never the token itself).
-    pub async fn list_stream_tokens(&self, db: &SqlitePool) -> Result<Vec<StreamTokenInfo>, AuthFailure> {
+    pub async fn list_stream_tokens(
+        &self,
+        db: &SqlitePool,
+    ) -> Result<Vec<StreamTokenInfo>, AuthFailure> {
         self.cleanup_expired_sessions(db).await?;
         let rows = sqlx::query(
             "SELECT username, session_type, allowed_commands_json, created_at_ms, expires_at_ms FROM auth_sessions WHERE substr(session_type, 1, ?) = ? ORDER BY created_at_ms",
@@ -2057,7 +2159,11 @@ impl AuthManager {
 
     /// Resolves a stream viewer token. It is valid while its row exists, it
     /// has not expired and its issuer is still an enabled administrator.
-    pub async fn authorize_stream(&self, db: &SqlitePool, token: &str) -> Result<StreamGrant, AuthFailure> {
+    pub async fn authorize_stream(
+        &self,
+        db: &SqlitePool,
+        token: &str,
+    ) -> Result<StreamGrant, AuthFailure> {
         let invalid = || AuthFailure::Unauthorized("invalid or revoked stream token".into());
         if !is_stream_token(token) {
             return Err(invalid());
@@ -2088,9 +2194,19 @@ impl AuthManager {
             .iter()
             .find(|u| u.username.eq_ignore_ascii_case(&username) && !u.disabled)
             .filter(|u| u.roles.contains(&StreamRole::Admin))
-            .ok_or_else(|| AuthFailure::Unauthorized("stream token issuer is no longer an administrator".into()))?;
-        let scope: StreamScope = serde_json::from_str(&row.get::<String, _>("allowed_commands_json"))
-            .map_err(|_| invalid())?;
-        Ok(StreamGrant { id, issuer: issuer.username.clone(), scope, expires_at_ms })
+            .ok_or_else(|| {
+                AuthFailure::Unauthorized(
+                    "stream token issuer is no longer an administrator".into(),
+                )
+            })?;
+        let scope: StreamScope =
+            serde_json::from_str(&row.get::<String, _>("allowed_commands_json"))
+                .map_err(|_| invalid())?;
+        Ok(StreamGrant {
+            id,
+            issuer: issuer.username.clone(),
+            scope,
+            expires_at_ms,
+        })
     }
 }

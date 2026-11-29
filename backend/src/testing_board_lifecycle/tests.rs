@@ -246,7 +246,6 @@ fn heartbeat_idle_exemption_does_not_weaken_generic_fault_or_manual_stop() {
 
 #[test]
 fn pending_completion_rechecks_original_boundary_clock_without_restamping() {
-
     crate::mode_suite!(Testing);
     prepare();
     for now in [0, u64::MAX, 16001] {
@@ -357,7 +356,6 @@ fn old_fc_state_provenance_never_credits_equal_new_or_manual_stop() {
 
 #[test]
 fn tagged_automatic_domains_preserve_origin_and_launch_floor_guards() {
-
     crate::mode_suite!(Testing);
     prepare();
     for b in [
@@ -438,7 +436,12 @@ fn actuator_overpressure_abort_stops_the_actuator_board_only_before_launch() {
         .unwrap();
         let d = o.receive(Board::ActuatorBoard, &p, now);
         let stopped = matches!(d.action, Action::Stop);
-        assert_eq!(stopped, case == 0 || case == 4, "case {case}: {:?}", d.action);
+        assert_eq!(
+            stopped,
+            case == 0 || case == 4,
+            "case {case}: {:?}",
+            d.action
+        );
         if stopped {
             assert!(o.blocked(Board::ActuatorBoard));
             assert_eq!(o.nodes[at(Board::ActuatorBoard)].state, Some(15));
@@ -456,7 +459,10 @@ fn actuator_overpressure_abort_stops_the_actuator_board_only_before_launch() {
                 Arc::from([16u8]),
             )
             .unwrap();
-            assert!(!matches!(o.receive(Board::ActuatorBoard, &p, 10010).action, Action::Stop));
+            assert!(!matches!(
+                o.receive(Board::ActuatorBoard, &p, 10010).action,
+                Action::Stop
+            ));
         }
     }
 }
@@ -543,7 +549,6 @@ fn endpoint_allocation_provenance_clone_reparse_wrap_and_eviction() {
 
 #[test]
 fn observed_cause_clock_expiry_rollback_and_completed_floor_are_conservative() {
-
     crate::mode_suite!(Testing);
     prepare();
     let mut o = Owner::new();
@@ -600,7 +605,6 @@ fn runtime_disabled_or_rrls_cannot_enable_dummy_model() {
 
 #[test]
 fn postlaunch_recovery_clears_launch_only_on_verified_owned_success() {
-
     crate::mode_suite!(Testing);
     prepare();
     for board in [
@@ -640,21 +644,43 @@ fn postlaunch_recovery_clears_launch_only_on_verified_owned_success() {
 
 #[test]
 fn delayed_prelaunch_recovery_cannot_revoke_an_accepted_model_owner() {
-
     crate::mode_suite!(Testing);
     prepare();
-    for board in [Board::ActuatorBoard,Board::ValveBoard,Board::FlightComputer] {
-        let mut o=Owner::new();o.initialize(0,0,0);query(&mut o,board,1,10000);
-        let before=&o.nodes[at(board)];let (boot,epoch,floor,attempted)=(before.boot,before.epoch,before.floor,before.attempted);
-        let delayed=request(board,1,0,2,boot,epoch,77,10001);
+    for board in [
+        Board::ActuatorBoard,
+        Board::ValveBoard,
+        Board::FlightComputer,
+    ] {
+        let mut o = Owner::new();
+        o.initialize(0, 0, 0);
+        query(&mut o, board, 1, 10000);
+        let before = &o.nodes[at(board)];
+        let (boot, epoch, floor, attempted) =
+            (before.boot, before.epoch, before.floor, before.attempted);
+        let delayed = request(board, 1, 0, 2, boot, epoch, 77, 10001);
         o.note_launch(board);
-        let reply=o.receive(board,&delayed,10003);
-        assert!(matches!(reply.action,Action::None));assert_eq!(reply.reply.unwrap().result,4);
-        let n=&o.nodes[at(board)];assert_eq!((n.boot,n.epoch,n.floor,n.attempted),(boot,epoch,floor,attempted));assert!(!n.blocked&&!n.aborted);assert!(n.launched&&n.accepted_launch);assert!(n.last.is_none());
+        let reply = o.receive(board, &delayed, 10003);
+        assert!(matches!(reply.action, Action::None));
+        assert_eq!(reply.reply.unwrap().result, 4);
+        let n = &o.nodes[at(board)];
+        assert_eq!(
+            (n.boot, n.epoch, n.floor, n.attempted),
+            (boot, epoch, floor, attempted)
+        );
+        assert!(!n.blocked && !n.aborted);
+        assert!(n.launched && n.accepted_launch);
+        assert!(n.last.is_none());
         // A real fresh ManualStop revokes the RAM owner independently; only
         // verified recovery can clear the historical launch latch afterward.
-        o.manual_stop(board);assert!(!o.nodes[at(board)].accepted_launch);assert!(o.nodes[at(board)].launched);
-        query(&mut o,board,3,10004);let n=&o.nodes[at(board)];let fresh=request(board,1,0,4,n.boot,n.epoch,77,10005);
-        assert_eq!(o.receive(board,&fresh,10005).reply.unwrap().result,1);let intent=o.ready_jobs()[0].1.clone();assert_eq!(o.finish(board,&intent,10006).result,0);assert!(!o.nodes[at(board)].launched&&!o.nodes[at(board)].accepted_launch);
+        o.manual_stop(board);
+        assert!(!o.nodes[at(board)].accepted_launch);
+        assert!(o.nodes[at(board)].launched);
+        query(&mut o, board, 3, 10004);
+        let n = &o.nodes[at(board)];
+        let fresh = request(board, 1, 0, 4, n.boot, n.epoch, 77, 10005);
+        assert_eq!(o.receive(board, &fresh, 10005).reply.unwrap().result, 1);
+        let intent = o.ready_jobs()[0].1.clone();
+        assert_eq!(o.finish(board, &intent, 10006).result, 0);
+        assert!(!o.nodes[at(board)].launched && !o.nodes[at(board)].accepted_launch);
     }
 }

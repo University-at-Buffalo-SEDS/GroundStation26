@@ -323,7 +323,13 @@ mod igt_mode_code_tests {
     #[test]
     fn every_mode_round_trips_and_igt_is_wire_code_4() {
         assert_eq!(mode_byte(Mode::IntegratedGroundTest), 4);
-        for mode in [Mode::Normal, Mode::Hitl, Mode::TestFire, Mode::Testing, Mode::IntegratedGroundTest] {
+        for mode in [
+            Mode::Normal,
+            Mode::Hitl,
+            Mode::TestFire,
+            Mode::Testing,
+            Mode::IntegratedGroundTest,
+        ] {
             assert_eq!(super::mode(mode_byte(mode)).unwrap(), mode);
         }
         assert!(super::mode(5).is_err());

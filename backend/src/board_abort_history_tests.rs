@@ -335,7 +335,11 @@ fn cut_child() {
         let mut commits = 0;
         let mut provisioning_cut = |point| {
             // Provisioning uses two commits: identity anchor then initial state.
-            if matches!(operation.as_str(), "provision_state" | "provision_uncertain_state") && commits == 0 {
+            if matches!(
+                operation.as_str(),
+                "provision_state" | "provision_uncertain_state"
+            ) && commits == 0
+            {
                 if point == Cut::DirectorySynced {
                     commits += 1;
                 }
@@ -345,9 +349,10 @@ fn cut_child() {
             }
         };
         if operation == "provision_uncertain_state" {
-            Store::provision_initial(&path,ID,0x40,0x40,&mut provisioning_cut).unwrap();
-        } else { Store::provision_with_cut(&path, ID, 0x40, &mut provisioning_cut).unwrap(); }
-
+            Store::provision_initial(&path, ID, 0x40, 0x40, &mut provisioning_cut).unwrap();
+        } else {
+            Store::provision_with_cut(&path, ID, 0x40, &mut provisioning_cut).unwrap();
+        }
     } else {
         let mut store = Store::open(&path, ID).unwrap();
         match operation.as_str() {
@@ -373,7 +378,14 @@ fn cut_child() {
 
 #[test]
 fn actual_process_crash_cuts_at_every_atomic_commit_stage() {
-    for operation in ["provision", "provision_state", "provision_uncertain_state", "begin", "save", "seal"] {
+    for operation in [
+        "provision",
+        "provision_state",
+        "provision_uncertain_state",
+        "begin",
+        "save",
+        "seal",
+    ] {
         for point in CUTS {
             let dir = Directory::new();
             if !operation.starts_with("provision") {
@@ -416,7 +428,14 @@ fn actual_process_crash_cuts_at_every_atomic_commit_stage() {
                     let restored = reopened.begin_session(0x40).unwrap();
                     assert!(!restored.previous_session_unclean);
                     assert_eq!(restored.snapshot.actual_abort, 0);
-                    assert_eq!(restored.snapshot.unknown, if operation == "provision_uncertain_state" {0x40} else {0});
+                    assert_eq!(
+                        restored.snapshot.unknown,
+                        if operation == "provision_uncertain_state" {
+                            0x40
+                        } else {
+                            0
+                        }
+                    );
                 } else {
                     assert!(Store::open(&dir.store(), ID).is_err());
                 }

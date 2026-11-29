@@ -38,10 +38,15 @@ pub(crate) mod between {
     pub(crate) fn here(point: Point) {
         let work = AT.with(|at| {
             let mut at = at.borrow_mut();
-            at.as_ref().is_some_and(|(at, _)| *at == point).then(|| at.take().unwrap().1)
+            at.as_ref()
+                .is_some_and(|(at, _)| *at == point)
+                .then(|| at.take().unwrap().1)
         });
         if let Some(work) = work {
-            crate::runtime_mode::spawn_thread("between", work).unwrap().join().unwrap();
+            crate::runtime_mode::spawn_thread("between", work)
+                .unwrap()
+                .join()
+                .unwrap();
         }
     }
 }
@@ -72,7 +77,9 @@ impl Records {
             }
             self.sender = start_recorder();
         }
-        let Some(sender) = self.sender.clone() else { return };
+        let Some(sender) = self.sender.clone() else {
+            return;
+        };
         for record in std::mem::take(&mut self.waiting) {
             if let Err(unsent) = sender.send(record) {
                 // The thread is gone: start another with the next attempt.
@@ -125,8 +132,8 @@ impl AbortOwner {
     pub(super) fn publish(&self, rt: &Runtime) {
         let mut published = ram(&self.published);
         published.claimed = rt.operational.saved.automatic_abort_claimed;
-        published.fire_committed =
-            rt.operational.saved.qualification.stage() == gse_sequence::qualification::MissionStage::Fire;
+        published.fire_committed = rt.operational.saved.qualification.stage()
+            == gse_sequence::qualification::MissionStage::Fire;
     }
     /// A claim being sent or recorded, or a Clear being saved.
     pub(crate) fn in_flight(&self) -> bool {
@@ -168,7 +175,12 @@ impl AbortOwner {
     fn check(&self, hitl: bool) -> Result<u64, Closed> {
         self.open(&ram(&self.claims), hitl)
     }
-    fn take(&self, hitl: bool, launches: u64, token: crate::runtime_mode::ModeToken) -> Result<bool, Closed> {
+    fn take(
+        &self,
+        hitl: bool,
+        launches: u64,
+        token: crate::runtime_mode::ModeToken,
+    ) -> Result<bool, Closed> {
         let mut claims = ram(&self.claims);
         // Still the mode it was decided in: a switch that is not excluded by
         // `open` either has not stored its mode yet, or is finished.
@@ -246,7 +258,10 @@ impl AbortOwner {
     }
     #[cfg(test)]
     pub(crate) fn settle(&self) {
-        assert!(self.finished_within(std::time::Duration::from_secs(30)), "the automatic abort was not recorded");
+        assert!(
+            self.finished_within(std::time::Duration::from_secs(30)),
+            "the automatic abort was not recorded"
+        );
     }
 }
 fn start_recorder() -> Option<mpsc::Sender<Record>> {
@@ -259,7 +274,9 @@ fn start_recorder() -> Option<mpsc::Sender<Record>> {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(record));
             }
         })
-        .inspect_err(|error| log::error!("Automatic abort recorder thread could not be started: {error}"))
+        .inspect_err(|error| {
+            log::error!("Automatic abort recorder thread could not be started: {error}")
+        })
         .ok()?;
     Some(sender)
 }
@@ -341,7 +358,9 @@ impl Drop for AutomaticAbortClaim {
             let saved = rt.operational.persist();
             drop(rt);
             if let Err(error) = saved {
-                log::error!("Automatic abort could not be persisted; abort sent, Fire blocked: {error}");
+                log::error!(
+                    "Automatic abort could not be persisted; abort sent, Fire blocked: {error}"
+                );
             }
         });
     }
@@ -406,7 +425,10 @@ pub(crate) fn claim_liveness_abort(state: &AppState) -> Decision {
 }
 
 /// `token`: the station mode the disconnect was seen in.
-pub(crate) fn decide_liveness_abort(state: &AppState, token: crate::runtime_mode::ModeToken) -> Decision {
+pub(crate) fn decide_liveness_abort(
+    state: &AppState,
+    token: crate::runtime_mode::ModeToken,
+) -> Decision {
     claim_from_source(state, true, automatic_generation(state), Some(token))
 }
 
@@ -446,7 +468,8 @@ fn claim_from_source(
         // decision as the latch. Disconnect aborts arm from the Idle
         // mission phase onward; only Startup is exempt.
         if liveness
-            && crate::mission_phase::safety_phase(stage) == crate::mission_phase::MissionPhase::Startup
+            && crate::mission_phase::safety_phase(stage)
+                == crate::mission_phase::MissionPhase::Startup
         {
             return Decision::Startup(stage);
         }
@@ -485,7 +508,9 @@ pub(super) fn launch_inhibited(state: &AppState) -> Option<bool> {
                 return Some(poisoned.into_inner().automatic_actions_inhibited());
             }
             Err(TryLockError::WouldBlock) if state.gse.abort.launch_saving() => return None,
-            Err(TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_micros(200)),
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_micros(200))
+            }
         }
     }
 }
@@ -497,7 +522,10 @@ pub(super) fn abort_boundary(state: &AppState) -> Option<bool> {
 }
 /// `apply` (atomics only) runs inside the boundary or not at all: no Launch is
 /// admitted between the check and it.
-pub(super) fn within_abort_boundary<T>(state: &AppState, apply: impl FnOnce() -> T) -> Option<Option<T>> {
+pub(super) fn within_abort_boundary<T>(
+    state: &AppState,
+    apply: impl FnOnce() -> T,
+) -> Option<Option<T>> {
     let owner = &state.gse.abort;
     let hitl = crate::runtime_mode::is_hitl();
     loop {
@@ -508,7 +536,9 @@ pub(super) fn within_abort_boundary<T>(state: &AppState, apply: impl FnOnce() ->
             }
             claims.launches
         };
-        let Some(inhibited) = launch_inhibited(state) else { return None };
+        let Some(inhibited) = launch_inhibited(state) else {
+            return None;
+        };
         if inhibited
             || (!hitl && owner.fire_committed())
             || !stage_allows_automatic_abort(state.local_flight_state_snapshot())
@@ -547,7 +577,10 @@ pub(super) fn reserve_abort_clear(state: &AppState) -> Option<AutomaticAbortClai
     state.gse.abort.reserve().then(|| AutomaticAbortClaim {
         runtime: state.gse.clone(),
         // Existing explicit clear already owns its outer dispatch reservation.
-        in_flight: Some(InFlight { owner: state.gse.abort.clone(), operator_claim: None }),
+        in_flight: Some(InFlight {
+            owner: state.gse.abort.clone(),
+            operator_claim: None,
+        }),
         durable: false,
     })
 }
@@ -680,7 +713,8 @@ pub(super) mod tests {
                 .automatic_abort_claimed
         );
         // GENERIC_ERROR and automatic ADC failure use this unchanged general path.
-        let claim = claim_automatic_abort(&state).expect("general fault remains eligible in Startup");
+        let claim =
+            claim_automatic_abort(&state).expect("general fault remains eligible in Startup");
         assert!(
             state
                 .gse
@@ -704,10 +738,7 @@ pub(super) mod tests {
         crate::mode_suite!(Normal, Testing);
         let (state, _router, _seen, path) = fixture().await;
         state.set_local_flight_state(FlightState::Idle);
-        assert!(matches!(
-            claim_liveness_abort(&state),
-            Decision::Claimed(_)
-        ));
+        assert!(matches!(claim_liveness_abort(&state), Decision::Claimed(_)));
         assert!(
             state
                 .gse
@@ -762,14 +793,18 @@ pub(super) mod tests {
                 ));
             }
             // 4. Queued automatic abort and automatic supply closes.
-            assert!(!queue_automatic_abort_for_generation(&state, &router, generation, "test").unwrap());
-            assert!(!queue_automatic_supply_close(
-                &state,
-                &router,
-                crate::rocket_commands::ActuatorBoardCommands::NitrousClose as u8,
-                generation
-            )
-            .unwrap());
+            assert!(
+                !queue_automatic_abort_for_generation(&state, &router, generation, "test").unwrap()
+            );
+            assert!(
+                !queue_automatic_supply_close(
+                    &state,
+                    &router,
+                    crate::rocket_commands::ActuatorBoardCommands::NitrousClose as u8,
+                    generation
+                )
+                .unwrap()
+            );
             // 5. Final dispatch filter for automatic command intents.
             for command in [
                 TelemetryCommand::AutomaticAbort { generation },
@@ -805,7 +840,12 @@ pub(super) mod tests {
         let worker = std::thread::spawn(move || {
             let _ = started_tx.send(());
             let unavailable = matches!(
-                claim_from_source(&worker_state, false, automatic_generation(&worker_state), None),
+                claim_from_source(
+                    &worker_state,
+                    false,
+                    automatic_generation(&worker_state),
+                    None
+                ),
                 Decision::Unavailable
             );
             let _ = result_tx.send(unavailable);
@@ -1135,30 +1175,60 @@ pub(super) mod tests {
             &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")],
         )
         .unwrap();
-        router.rx_packed_from_side(&sedsnet::wire_format::pack_packet(&announce), radio).unwrap();
+        router
+            .rx_packed_from_side(&sedsnet::wire_format::pack_packet(&announce), radio)
+            .unwrap();
         router.process_all_queues_with_timeout(0).unwrap();
         assert!(dispatch_abort_for_shared_policy_test(&state, &router));
         let abort = crate::telemetry_schema::data_type("ABORT");
-        let id = router.export_reliable_pending_stats().into_iter()
+        let id = router
+            .export_reliable_pending_stats()
+            .into_iter()
             .find(|row| row.data_type == abort)
-            .expect("owed to the AV bay").packet_id;
+            .expect("owed to the AV bay")
+            .packet_id;
         assert!(operator_reset_block_reason(&state).is_some_and(|r| r.contains("ABORT")));
         // The normal delivery window still holds Clear (unchanged rule).
-        assert!(clear_ground_abort(&state).unwrap_err().1.contains("delivery is still pending"));
-        crate::gse::age_delivery_tracking_for_test(crate::sim_freshness::wall(undeliverable_after()) * 2);
+        assert!(
+            clear_ground_abort(&state)
+                .unwrap_err()
+                .1
+                .contains("delivery is still pending")
+        );
+        crate::gse::age_delivery_tracking_for_test(
+            crate::sim_freshness::wall(undeliverable_after()) * 2,
+        );
         clear_ground_abort(&state).unwrap();
         assert_eq!(
             crate::abort_retirement::retired_reason(&router, id),
             Some(crate::abort_retirement::RetireReason::OperatorCleared)
         );
-        assert!(router.has_pending_reliable_tx_type(abort), "the SDK still holds it");
+        assert!(
+            router.has_pending_reliable_tx_type(abort),
+            "the SDK still holds it"
+        );
         assert!(
             !operator_reset_block_reason(&state).is_some_and(|r| r.contains("ABORT")),
             "a retired abort no longer holds Reset"
         );
-        let notes = state.notifications.lock().unwrap().iter().map(|n| n.message.clone()).collect::<Vec<_>>();
-        assert!(notes.iter().any(|n| n.contains("Stale automatic Abort retired") && n.contains("Flight Computer")), "{notes:?}");
-        assert!(!notes.iter().any(|n| n == UNDELIVERED_ABORT_AFTER_CLEAR), "{notes:?}");
+        let notes = state
+            .notifications
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|n| n.message.clone())
+            .collect::<Vec<_>>();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("Stale automatic Abort retired")
+                    && n.contains("Flight Computer")),
+            "{notes:?}"
+        );
+        assert!(
+            !notes.iter().any(|n| n == UNDELIVERED_ABORT_AFTER_CLEAR),
+            "{notes:?}"
+        );
         let _ = std::fs::remove_file(path);
     }
 

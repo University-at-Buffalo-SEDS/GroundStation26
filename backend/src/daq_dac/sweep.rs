@@ -105,7 +105,10 @@ pub(super) fn response_point(
 ) -> FrequencyPoint {
     let n = times_ms.len().min(values.len());
     let t0 = times_ms.first().copied().unwrap_or(0);
-    let t: Vec<f64> = times_ms[..n].iter().map(|t| (t - t0) as f64 / 1000.0).collect();
+    let t: Vec<f64> = times_ms[..n]
+        .iter()
+        .map(|t| (t - t0) as f64 / 1000.0)
+        .collect();
     let measured = analysis::fit_fundamental(&t, &values[..n], frequency_hz).map(|(_, a, _)| a);
     FrequencyPoint {
         frequency_hz,
@@ -123,7 +126,9 @@ pub(super) fn response_check(points: &[FrequencyPoint]) -> Option<Check> {
     let worst = points
         .iter()
         .filter_map(|p| p.gain_db)
-        .fold(None::<f64>, |w, g| Some(w.map_or(g.abs(), |w| w.max(g.abs()))))?;
+        .fold(None::<f64>, |w, g| {
+            Some(w.map_or(g.abs(), |w| w.max(g.abs())))
+        })?;
     Some(Check {
         name: "max_gain_deviation_db",
         value: worst,
@@ -390,7 +395,12 @@ async fn run_response(
             )));
         }
         let expected = (model.slope * amplitude_pin).abs();
-        points.push(response_point(&collected.times, &collected.values, achieved, expected));
+        points.push(response_point(
+            &collected.times,
+            &collected.values,
+            achieved,
+            expected,
+        ));
     }
     Ok(())
 }
@@ -478,7 +488,13 @@ pub(super) async fn run(state: Arc<AppState>, plan: Plan, cancel: Arc<AtomicBool
         &state,
         crate::recording_store::EventKind::DaqDac,
         &capture_key,
-        &format!("{outcome:?}{}", message.as_deref().map(|m| format!(": {m}")).unwrap_or_default()),
+        &format!(
+            "{outcome:?}{}",
+            message
+                .as_deref()
+                .map(|m| format!(": {m}"))
+                .unwrap_or_default()
+        ),
     );
     let mut inner = state.daq_dac.inner.lock().unwrap();
     inner.sweep.state = outcome;

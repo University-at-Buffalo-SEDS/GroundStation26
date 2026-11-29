@@ -59,7 +59,12 @@ pub struct Frame {
 impl Frame {
     pub fn new(lat0: f64, lon0: f64) -> Self {
         let ky = EARTH_RADIUS_M.to_radians();
-        Self { lat0, lon0, kx: ky * lat0.to_radians().cos().max(1e-6), ky }
+        Self {
+            lat0,
+            lon0,
+            kx: ky * lat0.to_radians().cos().max(1e-6),
+            ky,
+        }
     }
     pub fn to_local(&self, lat: f64, lon: f64) -> (f64, f64) {
         ((lon - self.lon0) * self.kx, (lat - self.lat0) * self.ky)
@@ -97,7 +102,9 @@ fn segments(frame: &Frame, track: &[Fix]) -> Vec<Vec<(f64, f64)>> {
         let (x, y) = frame.to_local(fix.lat, fix.lon);
         let broken = match last {
             None => true,
-            Some((lx, ly, lt)) => fix.t_ms - lt > GAP_MS || ((x - lx).powi(2) + (y - ly).powi(2)).sqrt() > GAP_M,
+            Some((lx, ly, lt)) => {
+                fix.t_ms - lt > GAP_MS || ((x - lx).powi(2) + (y - ly).powi(2)).sqrt() > GAP_M
+            }
         };
         if broken {
             out.push(Vec::new());
@@ -125,13 +132,24 @@ impl Grid {
         loop {
             let (nx, ny) = ((w / cell).ceil() as usize, (h / cell).ceil() as usize);
             if nx * ny <= MAX_CELLS {
-                return Self { x0, y0, cell, nx: nx.max(1), ny: ny.max(1), bits: vec![false; nx.max(1) * ny.max(1)] };
+                return Self {
+                    x0,
+                    y0,
+                    cell,
+                    nx: nx.max(1),
+                    ny: ny.max(1),
+                    bits: vec![false; nx.max(1) * ny.max(1)],
+                };
             }
             cell *= 1.02;
         }
     }
     fn get(&self, r: i64, c: i64) -> bool {
-        r >= 0 && c >= 0 && (r as usize) < self.ny && (c as usize) < self.nx && self.bits[r as usize * self.nx + c as usize]
+        r >= 0
+            && c >= 0
+            && (r as usize) < self.ny
+            && (c as usize) < self.nx
+            && self.bits[r as usize * self.nx + c as usize]
     }
     fn count(&self) -> usize {
         self.bits.iter().filter(|b| **b).count()
@@ -155,7 +173,11 @@ impl Grid {
             let row = r as usize * self.nx;
             for c in c0..=c1 {
                 let px = self.x0 + (c as f64 + 0.5) * self.cell;
-                let t = if len2 > 0.0 { (((px - a.0) * dx + (py - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                let t = if len2 > 0.0 {
+                    (((px - a.0) * dx + (py - a.1) * dy) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 let (ex, ey) = (a.0 + t * dx - px, a.1 + t * dy - py);
                 if ex * ex + ey * ey <= r2 {
                     self.bits[row + c as usize] = true;
@@ -188,7 +210,8 @@ impl Grid {
             xs.sort_by(f64::total_cmp);
             for pair in xs.chunks_exact(2) {
                 let c0 = ((pair[0] - self.x0) / self.cell - 0.5).ceil().max(0.0) as i64;
-                let c1 = (((pair[1] - self.x0) / self.cell - 0.5).floor() as i64).min(self.nx as i64 - 1);
+                let c1 = (((pair[1] - self.x0) / self.cell - 0.5).floor() as i64)
+                    .min(self.nx as i64 - 1);
                 for c in c0.max(0)..=c1 {
                     self.bits[r * self.nx + c as usize] = true;
                 }
@@ -202,7 +225,12 @@ impl Grid {
 /// 4-connected component, holes bridged to the outside (see the module docs).
 /// Holes smaller than `min_hole` cells are filled (drawing only: a speck
 /// between two overlapping lanes is not worth a bridge).
-fn trace(nx: usize, ny: usize, min_hole: usize, inside: impl Fn(i64, i64) -> bool) -> Vec<(Vec<(i64, i64)>, usize)> {
+fn trace(
+    nx: usize,
+    ny: usize,
+    min_hole: usize,
+    inside: impl Fn(i64, i64) -> bool,
+) -> Vec<(Vec<(i64, i64)>, usize)> {
     // 1. Label the unset cells (8-connected) on a grid padded by one cell:
     //    the component touching the padding is the outside, the others are holes.
     let (pw, ph) = (nx + 2, ny + 2);
@@ -258,7 +286,12 @@ fn trace(nx: usize, ny: usize, min_hole: usize, inside: impl Fn(i64, i64) -> boo
     //    labelled first from the padding corner). Wall (x, r): the vertical edge
     //    at column edge x between cells (r, x-1) and (r, x).
     let mut walls: HashSet<(i64, i64)> = HashSet::new();
-    for (&(r, c), _) in tops.iter().zip(&sizes).skip(1).filter(|(_, size)| **size >= min_hole) {
+    for (&(r, c), _) in tops
+        .iter()
+        .zip(&sizes)
+        .skip(1)
+        .filter(|(_, size)| **size >= min_hole)
+    {
         let mut row = r + 1;
         while inside(row, c - 1) && inside(row, c) {
             walls.insert((c, row));
@@ -308,7 +341,9 @@ fn trace(nx: usize, ny: usize, min_hole: usize, inside: impl Fn(i64, i64) -> boo
             let (dx, dy) = dir_of(&edges[e]);
             let order = [(-dy, dx), (dx, dy), (dy, -dx), (-dx, -dy)];
             let outs = from.get(&edges[e].1).map(Vec::as_slice).unwrap_or(&[]);
-            let next = order.iter().find_map(|d| outs.iter().copied().find(|&o| dir_of(&edges[o]) == *d));
+            let next = order
+                .iter()
+                .find_map(|d| outs.iter().copied().find(|&o| dir_of(&edges[o]) == *d));
             match next {
                 Some(n) if n == first => break,
                 Some(n) if !used[n] => e = n,
@@ -327,10 +362,12 @@ fn trace(nx: usize, ny: usize, min_hole: usize, inside: impl Fn(i64, i64) -> boo
             }
         }
         // Area in cells (shoelace; a bridged ring counts only its real area).
-        let area2: i64 = (0..ring.len()).map(|i| {
-            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-            a.0 * b.1 - b.0 * a.1
-        }).sum();
+        let area2: i64 = (0..ring.len())
+            .map(|i| {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                a.0 * b.1 - b.0 * a.1
+            })
+            .sum();
         if area2 > 0 && simple.len() >= 3 {
             rings.push((simple, (area2 / 2) as usize));
         }
@@ -349,7 +386,11 @@ fn simplify_open(points: &[(f64, f64)], tol: f64, out: &mut Vec<(f64, f64)>) {
     let len = (dx * dx + dy * dy).sqrt();
     let (mut worst, mut at) = (0.0, 0);
     for (i, p) in points.iter().enumerate().take(points.len() - 1).skip(1) {
-        let d = if len > 0.0 { ((p.0 - a.0) * dy - (p.1 - a.1) * dx).abs() / len } else { ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt() };
+        let d = if len > 0.0 {
+            ((p.0 - a.0) * dy - (p.1 - a.1) * dx).abs() / len
+        } else {
+            ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt()
+        };
         if d > worst {
             (worst, at) = (d, i);
         }
@@ -402,8 +443,15 @@ fn polygons(grid: &Grid, frame: &Frame, min_cells: usize) -> Vec<Vec<[f64; 2]>> 
     rings
         .into_iter()
         .map(|(ring, _)| {
-            let metres: Vec<(f64, f64)> =
-                ring.iter().map(|&(x, y)| (grid.x0 + x as f64 * grid.cell, grid.y0 + y as f64 * grid.cell)).collect();
+            let metres: Vec<(f64, f64)> = ring
+                .iter()
+                .map(|&(x, y)| {
+                    (
+                        grid.x0 + x as f64 * grid.cell,
+                        grid.y0 + y as f64 * grid.cell,
+                    )
+                })
+                .collect();
             simplify_ring(&metres, grid.cell)
                 .into_iter()
                 .map(|(x, y)| {
@@ -431,7 +479,9 @@ pub fn compute(tracks: &[Vec<Fix>], target: Option<&[[f64; 2]]>, swath_m: f64) -
     let reference = target
         .and_then(|t| t.first().map(|p| (p[0], p[1])))
         .or_else(|| tracks.iter().flatten().next().map(|f| (f.lat, f.lon)));
-    let Some((lat0, lon0)) = reference else { return Coverage::default() };
+    let Some((lat0, lon0)) = reference else {
+        return Coverage::default();
+    };
     let frame = Frame::new(lat0, lon0);
     let radius = swath_m / 2.0;
     let base = base_cell(swath_m);
@@ -462,7 +512,10 @@ pub fn compute(tracks: &[Vec<Fix>], target: Option<&[[f64; 2]]>, swath_m: f64) -
         }
         let mut area = Grid::over(tb.0 - base, tb.1 - base, tb.2 + base, tb.3 + base, base);
         area.fill_polygon(&ring);
-        let mut covered = Grid { bits: vec![false; area.bits.len()], ..area_shape(&area) };
+        let mut covered = Grid {
+            bits: vec![false; area.bits.len()],
+            ..area_shape(&area)
+        };
         covered.stamp_tracks(&local, radius);
         let cell2 = area.cell * area.cell;
         let (mut target_cells, mut hit) = (0usize, 0usize);
@@ -480,7 +533,11 @@ pub fn compute(tracks: &[Vec<Fix>], target: Option<&[[f64; 2]]>, swath_m: f64) -
         out.target_m2 = Some(round2(target_cells as f64 * cell2));
         out.covered_in_target_m2 = Some(round2(hit as f64 * cell2));
         out.uncovered_m2 = Some(round2((target_cells - hit) as f64 * cell2));
-        out.percent = Some(if target_cells == 0 { 0.0 } else { round2(100.0 * hit as f64 / target_cells as f64) });
+        out.percent = Some(if target_cells == 0 {
+            0.0
+        } else {
+            round2(100.0 * hit as f64 / target_cells as f64)
+        });
         // Specks under 2 cells are not worth drawing (still counted above).
         out.uncovered_polygons = polygons(&area, &frame, 2);
     }
@@ -488,7 +545,14 @@ pub fn compute(tracks: &[Vec<Fix>], target: Option<&[[f64; 2]]>, swath_m: f64) -
 }
 
 fn area_shape(g: &Grid) -> Grid {
-    Grid { x0: g.x0, y0: g.y0, cell: g.cell, nx: g.nx, ny: g.ny, bits: Vec::new() }
+    Grid {
+        x0: g.x0,
+        y0: g.y0,
+        cell: g.cell,
+        nx: g.nx,
+        ny: g.ny,
+        bits: Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -503,15 +567,30 @@ pub(crate) mod tests {
             .enumerate()
             .map(|(i, &(x, y))| {
                 let (lat, lon) = frame.to_geo(x, y);
-                Fix { lat, lon, t_ms: i as i64 * 5_000 }
+                Fix {
+                    lat,
+                    lon,
+                    t_ms: i as i64 * 5_000,
+                }
             })
             .collect()
     }
 
     /// A densely sampled straight walk (5 m steps) from a to b.
     pub(crate) fn walk(a: (f64, f64), b: (f64, f64)) -> Vec<Fix> {
-        let n = ((((b.0 - a.0) as f64).hypot(b.1 - a.1)) / 5.0).ceil().max(1.0) as usize;
-        track(&(0..=n).map(|i| (a.0 + (b.0 - a.0) * i as f64 / n as f64, a.1 + (b.1 - a.1) * i as f64 / n as f64)).collect::<Vec<_>>())
+        let n = ((((b.0 - a.0) as f64).hypot(b.1 - a.1)) / 5.0)
+            .ceil()
+            .max(1.0) as usize;
+        track(
+            &(0..=n)
+                .map(|i| {
+                    (
+                        a.0 + (b.0 - a.0) * i as f64 / n as f64,
+                        a.1 + (b.1 - a.1) * i as f64 / n as f64,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
     }
 
     pub(crate) fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
@@ -546,12 +625,33 @@ pub(crate) mod tests {
         let c = compute(&tracks, Some(&target), 30.0);
         let pct = c.percent.unwrap();
         assert!(close(pct, 7.5, 0.6), "{pct}");
-        assert!(close(c.target_m2.unwrap(), 80_000.0, 1_500.0), "{:?}", c.target_m2);
-        assert!(close(c.uncovered_m2.unwrap() + c.covered_in_target_m2.unwrap(), c.target_m2.unwrap(), 1e-6));
+        assert!(
+            close(c.target_m2.unwrap(), 80_000.0, 1_500.0),
+            "{:?}",
+            c.target_m2
+        );
+        assert!(close(
+            c.uncovered_m2.unwrap() + c.covered_in_target_m2.unwrap(),
+            c.target_m2.unwrap(),
+            1e-6
+        ));
         // The swath outside the target counts towards the swept area only.
-        assert!(close(c.swath_m2, 30.0 * 300.0 + std::f64::consts::PI * 225.0, 600.0), "{}", c.swath_m2);
+        assert!(
+            close(
+                c.swath_m2,
+                30.0 * 300.0 + std::f64::consts::PI * 225.0,
+                600.0
+            ),
+            "{}",
+            c.swath_m2
+        );
         // The track splits the target into two uncovered parts and one swath.
-        assert_eq!(c.uncovered_polygons.len(), 2, "{:?}", c.uncovered_polygons.len());
+        assert_eq!(
+            c.uncovered_polygons.len(),
+            2,
+            "{:?}",
+            c.uncovered_polygons.len()
+        );
         assert_eq!(c.swath_polygons.len(), 1);
     }
 
@@ -559,12 +659,30 @@ pub(crate) mod tests {
     fn overlapping_tracks_are_not_counted_twice() {
         let target = rect(0.0, 0.0, 400.0, 200.0);
         let one = compute(&[walk((200.0, -50.0), (200.0, 250.0))], Some(&target), 30.0);
-        let twice = compute(&[walk((200.0, -50.0), (200.0, 250.0)), walk((200.0, 250.0), (200.0, -50.0))], Some(&target), 30.0);
+        let twice = compute(
+            &[
+                walk((200.0, -50.0), (200.0, 250.0)),
+                walk((200.0, 250.0), (200.0, -50.0)),
+            ],
+            Some(&target),
+            30.0,
+        );
         assert_eq!(one.percent, twice.percent);
         assert_eq!(one.swath_m2, twice.swath_m2);
         // Half-overlapping (15 m apart): 45 m wide instead of 60.
-        let half = compute(&[walk((200.0, -50.0), (200.0, 250.0)), walk((215.0, -50.0), (215.0, 250.0))], Some(&target), 30.0);
-        assert!(close(half.percent.unwrap(), 45.0 * 200.0 / 80_000.0 * 100.0, 0.7), "{:?}", half.percent);
+        let half = compute(
+            &[
+                walk((200.0, -50.0), (200.0, 250.0)),
+                walk((215.0, -50.0), (215.0, 250.0)),
+            ],
+            Some(&target),
+            30.0,
+        );
+        assert!(
+            close(half.percent.unwrap(), 45.0 * 200.0 / 80_000.0 * 100.0, 0.7),
+            "{:?}",
+            half.percent
+        );
     }
 
     #[test]
@@ -578,7 +696,11 @@ pub(crate) mod tests {
         }
         let c = compute(&tracks, Some(&target), 30.0);
         assert!(c.percent.unwrap() > 99.0, "{:?}", c.percent);
-        assert!(c.uncovered_polygons.is_empty(), "{}", c.uncovered_polygons.len());
+        assert!(
+            c.uncovered_polygons.is_empty(),
+            "{}",
+            c.uncovered_polygons.len()
+        );
     }
 
     #[test]
@@ -587,10 +709,24 @@ pub(crate) mod tests {
         // leaves the middle uncovered: the uncovered area is the outer frame
         // plus the hole in the middle.
         let target = rect(0.0, 0.0, 100.0, 100.0);
-        let lap = track(&[(20.0, 20.0), (50.0, 20.0), (80.0, 20.0), (80.0, 50.0), (80.0, 80.0), (50.0, 80.0), (20.0, 80.0), (20.0, 50.0), (20.0, 20.0)]);
+        let lap = track(&[
+            (20.0, 20.0),
+            (50.0, 20.0),
+            (80.0, 20.0),
+            (80.0, 50.0),
+            (80.0, 80.0),
+            (50.0, 80.0),
+            (20.0, 80.0),
+            (20.0, 50.0),
+            (20.0, 20.0),
+        ]);
         let c = compute(&[lap], Some(&target), 20.0);
         // Middle hole: 60-20 = 40 m square = 1600 m².
-        assert!(c.uncovered_polygons.len() >= 2, "{}", c.uncovered_polygons.len());
+        assert!(
+            c.uncovered_polygons.len() >= 2,
+            "{}",
+            c.uncovered_polygons.len()
+        );
         // The covered loop is one ring with a bridged hole.
         assert_eq!(c.swath_polygons.len(), 1);
         // Band 10..90 m minus the 30..70 m hole: (6400 - 1600) / 10000.
@@ -604,7 +740,11 @@ pub(crate) mod tests {
         // Two fixes 300 m apart: a GPS dropout, not a walk. Only the two
         // discs around the fixes count (one half outside the target):
         // 1.5 x pi x 15² = 1060 m² of 80000.
-        let c = compute(&[track(&[(0.0, 100.0), (300.0, 100.0)])], Some(&target), 30.0);
+        let c = compute(
+            &[track(&[(0.0, 100.0), (300.0, 100.0)])],
+            Some(&target),
+            30.0,
+        );
         assert!((c.percent.unwrap() - 1.33).abs() < 0.2, "{:?}", c.percent);
     }
 
@@ -621,7 +761,11 @@ pub(crate) mod tests {
     #[test]
     fn grids_stay_bounded_for_a_huge_area() {
         let target = rect(0.0, 0.0, 20_000.0, 20_000.0);
-        let c = compute(&[walk((0.0, 0.0), (20_000.0, 20_000.0))], Some(&target), 30.0);
+        let c = compute(
+            &[walk((0.0, 0.0), (20_000.0, 20_000.0))],
+            Some(&target),
+            30.0,
+        );
         assert!(c.cells <= 2 * MAX_CELLS, "{}", c.cells);
         assert!(c.swath_polygons.iter().all(|r| r.len() <= MAX_RING_POINTS));
     }
@@ -629,7 +773,8 @@ pub(crate) mod tests {
     #[test]
     fn tracing_bridges_holes_and_keeps_diagonals_apart() {
         // A 5x5 ring of cells with a 1-cell hole: one ring, area 24.
-        let set = |r: i64, c: i64| (0..5).contains(&r) && (0..5).contains(&c) && !(r == 2 && c == 2);
+        let set =
+            |r: i64, c: i64| (0..5).contains(&r) && (0..5).contains(&c) && !(r == 2 && c == 2);
         let rings = trace(5, 5, 1, set);
         assert_eq!(rings.len(), 1);
         assert_eq!(rings[0].1, 24);
@@ -658,10 +803,23 @@ pub(crate) mod tests {
                 let x = 30.0 + k as f64 * 115.0;
                 let mut pts = Vec::new();
                 for leg in 0..6 {
-                    let (y0, y1) = if leg % 2 == 0 { (-50.0, 650.0) } else { (650.0, -50.0) };
-                    pts.extend(walk((x + leg as f64 * 20.0, y0), (x + leg as f64 * 20.0, y1)));
+                    let (y0, y1) = if leg % 2 == 0 {
+                        (-50.0, 650.0)
+                    } else {
+                        (650.0, -50.0)
+                    };
+                    pts.extend(walk(
+                        (x + leg as f64 * 20.0, y0),
+                        (x + leg as f64 * 20.0, y1),
+                    ));
                 }
-                pts.iter().enumerate().map(|(i, f)| Fix { t_ms: i as i64 * 3_300, ..*f }).collect()
+                pts.iter()
+                    .enumerate()
+                    .map(|(i, f)| Fix {
+                        t_ms: i as i64 * 3_300,
+                        ..*f
+                    })
+                    .collect()
             })
             .collect();
         let started = std::time::Instant::now();

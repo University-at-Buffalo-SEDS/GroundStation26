@@ -42,7 +42,12 @@ fn value(v: &Option<f64>) -> Value {
 }
 
 /// The inputs document of one source's whole span.
-pub(crate) fn document(id: &str, source: &Source, data: &Data, context: &super::SourceContext) -> Value {
+pub(crate) fn document(
+    id: &str,
+    source: &Source,
+    data: &Data,
+    context: &super::SourceContext,
+) -> Value {
     let mut types: BTreeMap<&str, usize> = BTreeMap::new();
     let mut senders: BTreeMap<&str, usize> = BTreeMap::new();
     for r in &data.rows {
@@ -62,7 +67,12 @@ pub(crate) fn document(id: &str, source: &Source, data: &Data, context: &super::
         .rows
         .iter()
         .map(|r| {
-            let mut row = json!([r.t_ms, types[r.data_type.as_str()], senders[r.sender.as_str()], r.values.iter().map(value).collect::<Vec<_>>()]);
+            let mut row = json!([
+                r.t_ms,
+                types[r.data_type.as_str()],
+                senders[r.sender.as_str()],
+                r.values.iter().map(value).collect::<Vec<_>>()
+            ]);
             if PAYLOAD_TYPES.contains(&r.data_type.as_str())
                 && let (Some(list), Some(payload)) = (row.as_array_mut(), &r.payload)
             {
@@ -95,20 +105,32 @@ pub(crate) fn document(id: &str, source: &Source, data: &Data, context: &super::
 
 /// One of this module's bundle entries (left out with `?review=false`).
 pub(crate) fn is_entry(path: &str) -> bool {
-    path == INPUTS_PATH || path.strip_prefix(MODEL_DIR).is_some_and(|rest| rest.starts_with('/'))
+    path == INPUTS_PATH
+        || path
+            .strip_prefix(MODEL_DIR)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// The hybrid model's predicted curve can apply: load cells and a tank PT.
 fn needs_model(data: &Data, context: &super::SourceContext) -> bool {
     let inputs = motor::inputs(data, context.extra_daq.clone());
-    inputs.channels.contains_key(&Channel::Tank) && (inputs.channels.contains_key(&Channel::Kg50) || inputs.channels.contains_key(&Channel::Kg1000))
+    inputs.channels.contains_key(&Channel::Tank)
+        && (inputs.channels.contains_key(&Channel::Kg50)
+            || inputs.channels.contains_key(&Channel::Kg1000))
 }
 
 /// The bundle entries (path, bytes, media type) of one recording; none when
 /// the source cannot be read (the bundle then has no custom-window exports).
-pub(crate) async fn bundle_entries(state: &Arc<AppState>, id: &str) -> Vec<(String, Vec<u8>, &'static str)> {
-    let Some(source) = Source::parse(id) else { return Vec::new() };
-    let Ok(pool) = sources::open(state, id).await else { return Vec::new() };
+pub(crate) async fn bundle_entries(
+    state: &Arc<AppState>,
+    id: &str,
+) -> Vec<(String, Vec<u8>, &'static str)> {
+    let Some(source) = Source::parse(id) else {
+        return Vec::new();
+    };
+    let Ok(pool) = sources::open(state, id).await else {
+        return Vec::new();
+    };
     let data = read_pool(&pool, None, None).await;
     if matches!(source, Source::File(_)) {
         pool.close().await;
@@ -117,11 +139,23 @@ pub(crate) async fn bundle_entries(state: &Arc<AppState>, id: &str) -> Vec<(Stri
     let root = crate::recording_export::directory(state);
     let context = source_context(&root, &source).await;
     let document = document(id, &source, &data, &context);
-    let mut out = vec![(INPUTS_PATH.to_owned(), serde_json::to_vec(&document).unwrap_or_default(), "application/json")];
+    let mut out = vec![(
+        INPUTS_PATH.to_owned(),
+        serde_json::to_vec(&document).unwrap_or_default(),
+        "application/json",
+    )];
     if needs_model(&data, &context) {
         use crate::apogee_planner::hybrid;
-        for (name, text) in [("hybrid_motor.json", hybrid::SPEC_JSON), ("sweet_v6_cea.json", hybrid::CEA_JSON), ("sweet_v6_grain.json", hybrid::GRAIN_JSON)] {
-            out.push((format!("{MODEL_DIR}/{name}"), text.as_bytes().to_vec(), "application/json"));
+        for (name, text) in [
+            ("hybrid_motor.json", hybrid::SPEC_JSON),
+            ("sweet_v6_cea.json", hybrid::CEA_JSON),
+            ("sweet_v6_grain.json", hybrid::GRAIN_JSON),
+        ] {
+            out.push((
+                format!("{MODEL_DIR}/{name}"),
+                text.as_bytes().to_vec(),
+                "application/json",
+            ));
         }
     }
     out

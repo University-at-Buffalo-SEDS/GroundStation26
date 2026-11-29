@@ -31,7 +31,9 @@ struct Inner {
 
 impl LaunchModeGate {
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Admits one Launch press unless a mode change is committed. The hold
@@ -125,10 +127,18 @@ mod tests {
         assert_eq!(gate.begin_mode_change(), Err(LAUNCH_PENDING));
         let copy = hold.clone();
         drop(hold);
-        assert_eq!(gate.begin_mode_change(), Err(LAUNCH_PENDING), "a clone still holds");
+        assert_eq!(
+            gate.begin_mode_change(),
+            Err(LAUNCH_PENDING),
+            "a clone still holds"
+        );
         gate.mark_sent();
         drop(copy);
-        assert_eq!(gate.begin_mode_change(), Err(LAUNCH_PENDING), "a sent Launch holds");
+        assert_eq!(
+            gate.begin_mode_change(),
+            Err(LAUNCH_PENDING),
+            "a sent Launch holds"
+        );
         gate.clear_sent();
         assert_eq!(gate.launch_hold(), None);
 

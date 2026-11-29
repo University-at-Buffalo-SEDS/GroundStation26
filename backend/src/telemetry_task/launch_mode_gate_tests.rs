@@ -42,7 +42,8 @@ fn mode_change_refusal(state: &AppState) -> Option<String> {
 /// Whether the launch itself refuses a mode change. Outside HITL the armed
 /// GSE sequence also refuses one; that reason is not under test here.
 fn launch_holds_mode(state: &AppState) -> bool {
-    mode_change_refusal(state).is_some_and(|reason| reason.contains("Launch") || reason.contains("countdown"))
+    mode_change_refusal(state)
+        .is_some_and(|reason| reason.contains("Launch") || reason.contains("countdown"))
 }
 
 /// What an operator's Launch press does before the worker sees it.
@@ -66,19 +67,35 @@ async fn launch_holds_mode_changes_from_admission_until_the_countdown_starts() {
     let (tx, mut rx) = mpsc::channel(4);
     let rig = rig_with(false, Some(tx)).await;
     let state = &rig.state;
-    assert!(!launch_holds_mode(state), "{:?}", mode_change_refusal(state));
+    assert!(
+        !launch_holds_mode(state),
+        "{:?}",
+        mode_change_refusal(state)
+    );
 
     let (status, body) = press_launch(state).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     // Launch answered 200 and sits in the command queue: no mode change now.
     let queued = rx.try_recv().expect("Launch is queued");
-    assert!(launch_holds_mode(state), "a queued Launch holds mode changes: {:?}", mode_change_refusal(state));
+    assert!(
+        launch_holds_mode(state),
+        "a queued Launch holds mode changes: {:?}",
+        mode_change_refusal(state)
+    );
 
     // The worker sends it. The Valve Board has not started its sequence yet.
     immediate(&rig).await;
-    assert!(state.launch_indicator_latched(), "{:?}", state.notifications_snapshot());
+    assert!(
+        state.launch_indicator_latched(),
+        "{:?}",
+        state.notifications_snapshot()
+    );
     drop(queued);
-    assert!(launch_holds_mode(state), "a sent Launch holds mode changes until the countdown: {:?}", mode_change_refusal(state));
+    assert!(
+        launch_holds_mode(state),
+        "a sent Launch holds mode changes until the countdown: {:?}",
+        mode_change_refusal(state)
+    );
 
     // The Valve Board starts the countdown: the countdown holds it from here.
     start_launch_clock_from_valve_sequence_status(state);
@@ -88,7 +105,11 @@ async fn launch_holds_mode_changes_from_admission_until_the_countdown_starts() {
     // Past T-0 the launch no longer holds it.
     transition_launch_clock_to_t_plus_from_pilot_open(state);
     assert_eq!(state.launch_clock_snapshot().kind, LaunchClockKind::TPlus);
-    assert!(!launch_holds_mode(state), "{:?}", mode_change_refusal(state));
+    assert!(
+        !launch_holds_mode(state),
+        "{:?}",
+        mode_change_refusal(state)
+    );
     state.request_shutdown();
 }
 
@@ -103,7 +124,11 @@ async fn a_launch_that_never_reaches_the_worker_releases_the_hold() {
     assert!(launch_holds_mode(state), "{:?}", mode_change_refusal(state));
     // A recovery drain discards queued commands without running them.
     drop(rx.try_recv().unwrap());
-    assert!(!launch_holds_mode(state), "nothing was sent: {:?}", mode_change_refusal(state));
+    assert!(
+        !launch_holds_mode(state),
+        "nothing was sent: {:?}",
+        mode_change_refusal(state)
+    );
     state.request_shutdown();
 }
 
@@ -120,6 +145,10 @@ async fn a_reset_t_clock_releases_a_sent_launch_that_never_started_a_countdown()
     drop(queued);
     assert!(launch_holds_mode(state), "{:?}", mode_change_refusal(state));
     state.try_reset_launch_clock().unwrap();
-    assert!(!launch_holds_mode(state), "{:?}", mode_change_refusal(state));
+    assert!(
+        !launch_holds_mode(state),
+        "{:?}",
+        mode_change_refusal(state)
+    );
     state.request_shutdown();
 }

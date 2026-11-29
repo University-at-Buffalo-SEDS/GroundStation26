@@ -57,12 +57,21 @@ fn reserve(recordings_dir: &Path, instance: u64) -> Result<PathBuf, Error> {
 }
 
 enum PreparedRecording {
-    Existing { instance: u64, path: String },
-    New { instance: u64, path: PathBuf, pool: sqlx::SqlitePool },
+    Existing {
+        instance: u64,
+        path: String,
+    },
+    New {
+        instance: u64,
+        path: PathBuf,
+        pool: sqlx::SqlitePool,
+    },
 }
 impl PreparedRecording {
     fn instance(&self) -> u64 {
-        match self { Self::Existing {instance,..} | Self::New {instance,..} => *instance }
+        match self {
+            Self::Existing { instance, .. } | Self::New { instance, .. } => *instance,
+        }
     }
 }
 /// At most one fair, resumable publication stage in the sole DB actor.
@@ -72,10 +81,17 @@ struct PendingEnsure {
     prepared: Option<PreparedRecording>,
     publication: Option<crate::fill_recording::Publication>,
 }
-enum EnsurePoll { PendingBusy, Ready(Result<Receipt, Error>) }
+enum EnsurePoll {
+    PendingBusy,
+    Ready(Result<Receipt, Error>),
+}
 impl PendingEnsure {
     fn new(request: Arc<EnsureRequest>) -> Self {
-        Self { request, prepared: None, publication: None }
+        Self {
+            request,
+            prepared: None,
+            publication: None,
+        }
     }
     async fn poll(
         &mut self,
@@ -85,7 +101,10 @@ impl PendingEnsure {
         mode: &mut RecordingMode,
     ) -> EnsurePoll {
         let result = self.attempt(state, recordings_dir, active, mode).await;
-        match result { Err(Error::PendingBusy) => EnsurePoll::PendingBusy, result => EnsurePoll::Ready(result) }
+        match result {
+            Err(Error::PendingBusy) => EnsurePoll::PendingBusy,
+            result => EnsurePoll::Ready(result),
+        }
     }
     async fn attempt(
         &mut self,
@@ -94,44 +113,91 @@ impl PendingEnsure {
         active: &mut Option<ActiveRecording>,
         mode: &mut RecordingMode,
     ) -> Result<Receipt, Error> {
-        if !self.request.pending() { return Err(Error::Stale); }
+        if !self.request.pending() {
+            return Err(Error::Stale);
+        }
         // One nonwaiting inspection attempt; the actor, not this future, owns
         // the next fair slice. Permissions are rechecked on every clear attempt.
-        self.request.origin.authorize_once(state, self.request.command).await?;
-        if !self.request.pending() { return Err(Error::Stale); }
+        self.request
+            .origin
+            .authorize_once(state, self.request.command)
+            .await?;
+        if !self.request.pending() {
+            return Err(Error::Stale);
+        }
         if self.prepared.is_none() {
             if let Some(owner) = active.as_ref() {
-                if *mode != RecordingMode::Recording { return Err(Error::Unavailable); }
+                if *mode != RecordingMode::Recording {
+                    return Err(Error::Unavailable);
+                }
                 let current = state.fill_recording.ready_instance();
-                let instance = if current == 0 { state.fill_recording.reserve_instance()? } else { current };
-                self.prepared = Some(PreparedRecording::Existing { instance, path: owner.path.clone() });
+                let instance = if current == 0 {
+                    state.fill_recording.reserve_instance()?
+                } else {
+                    current
+                };
+                self.prepared = Some(PreparedRecording::Existing {
+                    instance,
+                    path: owner.path.clone(),
+                });
             } else {
                 let instance = state.fill_recording.reserve_instance()?;
                 let path = reserve(recordings_dir, instance)?;
                 let pool = match crate::telemetry_db::open_reserved_telemetry_db(&path).await {
                     Ok(pool) => pool,
-                    Err(error) => { discard(None, &path).await; return Err(Error::Storage(error.to_string())); }
+                    Err(error) => {
+                        discard(None, &path).await;
+                        return Err(Error::Storage(error.to_string()));
+                    }
                 };
-                self.prepared = Some(PreparedRecording::New { instance, path, pool });
+                self.prepared = Some(PreparedRecording::New {
+                    instance,
+                    path,
+                    pool,
+                });
                 #[cfg(test)]
-                if !test_hooks::after_open(state) { return Err(Error::Stale); }
+                if !test_hooks::after_open(state) {
+                    return Err(Error::Stale);
+                }
             }
             self.publication = Some(crate::fill_recording::Publication::new(
-                self.request.clone(), self.prepared.as_ref().unwrap().instance()));
+                self.request.clone(),
+                self.prepared.as_ref().unwrap().instance(),
+            ));
         }
-        self.request.origin.authorize_once(state, self.request.command).await?;
-        if !self.request.pending() { return Err(Error::Stale); }
+        self.request
+            .origin
+            .authorize_once(state, self.request.command)
+            .await?;
+        if !self.request.pending() {
+            return Err(Error::Stale);
+        }
         let publication = self.publication.as_mut().ok_or(Error::Unavailable)?;
         match self.prepared.as_ref().ok_or(Error::Unavailable)? {
             PreparedRecording::Existing { instance, path } => {
-                if *mode != RecordingMode::Recording || active.as_ref().is_none_or(|owner| owner.path != *path) {
+                if *mode != RecordingMode::Recording
+                    || active.as_ref().is_none_or(|owner| owner.path != *path)
+                {
                     return Err(Error::Unavailable);
                 }
-                crate::gse::with_fill_recording_publication(state, &self.request.origin, publication)?;
-                Ok(Receipt { instance: *instance, path: path.clone() })
+                crate::gse::with_fill_recording_publication(
+                    state,
+                    &self.request.origin,
+                    publication,
+                )?;
+                Ok(Receipt {
+                    instance: *instance,
+                    path: path.clone(),
+                })
             }
-            PreparedRecording::New { instance, path, pool } => {
-                if active.is_some() { return Err(Error::Unavailable); }
+            PreparedRecording::New {
+                instance,
+                path,
+                pool,
+            } => {
+                if active.is_some() {
+                    return Err(Error::Unavailable);
+                }
                 let path_string = path.to_string_lossy().into_owned();
                 let old_pool = state.telemetry_db_pool();
                 let old_path = state.telemetry_db_path();
@@ -140,9 +206,16 @@ impl PendingEnsure {
                 // Same existing installation/rollback boundary: no actor write
                 // can occur between these RAM assignments and final admission.
                 state.replace_telemetry_db(pool.clone(), path_string.clone());
-                *active = Some(ActiveRecording { pool: pool.clone(), path: path_string.clone() });
+                *active = Some(ActiveRecording {
+                    pool: pool.clone(),
+                    path: path_string.clone(),
+                });
                 *mode = RecordingMode::Recording;
-                if let Err(error) = crate::gse::with_fill_recording_publication(state, &self.request.origin, publication) {
+                if let Err(error) = crate::gse::with_fill_recording_publication(
+                    state,
+                    &self.request.origin,
+                    publication,
+                ) {
                     *active = None;
                     *mode = old_mode;
                     state.replace_telemetry_db(old_pool, old_path);
@@ -151,20 +224,29 @@ impl PendingEnsure {
                     // actor can flush its old owner before the next attempt.
                     return Err(error);
                 }
-                state.set_recording_status(RecordingStatusMsg::new(RecordingModeWire::Recording, Some(path_string.clone())));
-                if let Err(err) = insert_db_batch_with_retry(pool, &crate::igt::recording_start_rows(state)).await {
+                state.set_recording_status(RecordingStatusMsg::new(
+                    RecordingModeWire::Recording,
+                    Some(path_string.clone()),
+                ));
+                if let Err(err) =
+                    insert_db_batch_with_retry(pool, &crate::igt::recording_start_rows(state)).await
+                {
                     eprintln!("Failed to write recording start rows: {err}");
                 }
                 old_pool.close().await;
-                Ok(Receipt { instance: *instance, path: path_string })
+                Ok(Receipt {
+                    instance: *instance,
+                    path: path_string,
+                })
             }
         }
     }
     async fn finish(self, result: Result<Receipt, Error>) {
         if !self.publication.as_ref().is_some_and(|p| p.applied())
-            && let Some(PreparedRecording::New { path, pool, .. }) = self.prepared {
-                discard(Some(pool), &path).await;
-            }
+            && let Some(PreparedRecording::New { path, pool, .. }) = self.prepared
+        {
+            discard(Some(pool), &path).await;
+        }
         self.request.reply(result);
     }
 }
@@ -173,14 +255,20 @@ impl PendingEnsure {
 /// run(); no fresh deadline or publication owner is created by this loop.
 #[cfg(test)]
 pub(super) async fn ensure(
-    state: &Arc<AppState>, request: Arc<EnsureRequest>, recordings_dir: &Path,
-    active: &mut Option<ActiveRecording>, mode: &mut RecordingMode,
+    state: &Arc<AppState>,
+    request: Arc<EnsureRequest>,
+    recordings_dir: &Path,
+    active: &mut Option<ActiveRecording>,
+    mode: &mut RecordingMode,
 ) {
     let mut stage = PendingEnsure::new(request);
     loop {
         match stage.poll(state, recordings_dir, active, mode).await {
             EnsurePoll::PendingBusy => tokio::time::sleep(Duration::from_millis(5)).await,
-            EnsurePoll::Ready(result) => { stage.finish(result).await; return; }
+            EnsurePoll::Ready(result) => {
+                stage.finish(result).await;
+                return;
+            }
         }
     }
 }
@@ -248,9 +336,12 @@ pub(crate) async fn run(
         }};
     }
     loop {
-        let diagnostic_path = if !shutting_down && pending.is_empty() && matches!(mode, RecordingMode::Recording) {
-            active_recording.as_ref().map(|a| a.path.as_str())
-        } else { None };
+        let diagnostic_path =
+            if !shutting_down && pending.is_empty() && matches!(mode, RecordingMode::Recording) {
+                active_recording.as_ref().map(|a| a.path.as_str())
+            } else {
+                None
+            };
         for write in diagnostics.poll(&state, diagnostic_path).await {
             pending.push(write);
         }
@@ -258,7 +349,11 @@ pub(crate) async fn run(
             match db_rx.try_recv() {
                 Ok(item) => Some(item),
                 Err(MpscTryRecvError::Empty | MpscTryRecvError::Disconnected) => {
-                    if pending_ensure.is_some() { None } else { break; }
+                    if pending_ensure.is_some() {
+                        None
+                    } else {
+                        break;
+                    }
                 }
             }
         } else {
@@ -298,13 +393,15 @@ pub(crate) async fn run(
             Some(control @ (DbQueueItem::Control(_) | DbQueueItem::EnsureRecording(_))) => {
                 deferred_control = Some(control)
             }
-            None => {},
+            None => {}
         }
 
         let deadline = tokio::time::Instant::now() + Duration::from_millis(db_batch_wait_ms);
         let mut ensure_batch_items = 0usize;
-        while pending.len() < db_batch_max && deferred_control.is_none()
-            && (pending_ensure.is_none() || ensure_batch_items < db_batch_max) {
+        while pending.len() < db_batch_max
+            && deferred_control.is_none()
+            && (pending_ensure.is_none() || ensure_batch_items < db_batch_max)
+        {
             // Idle writes need not enter `pending`, but a waiting publication
             // must still get a bounded fair turn under a continuous input feed.
             ensure_batch_items = ensure_batch_items.saturating_add(1);
@@ -364,14 +461,18 @@ pub(crate) async fn run(
             if pending.len() > MAX_UNWRITTEN {
                 let excess = pending.len() - MAX_UNWRITTEN;
                 pending.drain(..excess);
-                log::error!("rolling recording unavailable; dropped {excess} oldest unwritten rows");
+                log::error!(
+                    "rolling recording unavailable; dropped {excess} oldest unwritten rows"
+                );
             }
             true
         } else {
             flush_recording_batch(active_recording.as_ref().map(|a| &a.pool), &mut pending).await
         };
         if !flush_ok {
-            if let Some(stage) = pending_ensure.take() { stage.finish(Err(Error::Unavailable)).await; }
+            if let Some(stage) = pending_ensure.take() {
+                stage.finish(Err(Error::Unavailable)).await;
+            }
             recording_owner::revoke(&state);
             deferred_control_carry = deferred_control;
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -414,7 +515,9 @@ pub(crate) async fn run(
             }
             // A real recording control supersedes an unpublished preparation;
             // retain the control itself and clean only that original owned file.
-            if let Some(stage) = pending_ensure.take() { stage.finish(Err(Error::Unavailable)).await; }
+            if let Some(stage) = pending_ensure.take() {
+                stage.finish(Err(Error::Unavailable)).await;
+            }
             match cmd {
                 RecordingCommand::StartNow => {
                     let started_at_ms = get_current_timestamp_ms() as i64;
@@ -429,7 +532,10 @@ pub(crate) async fn run(
                             }
                             log::info!("recording session started db={new_path}");
                             state.replace_telemetry_db(new_pool.clone(), new_path.clone());
-                            state.set_recording_status(RecordingStatusMsg::new(RecordingModeWire::Recording, Some(new_path.clone())));
+                            state.set_recording_status(RecordingStatusMsg::new(
+                                RecordingModeWire::Recording,
+                                Some(new_path.clone()),
+                            ));
                             // The station mode (and an IGT's FC status) the
                             // recording starts in; the CSV export reads it.
                             if let Err(err) = insert_db_batch_with_retry(
@@ -449,7 +555,6 @@ pub(crate) async fn run(
                                 let _dispatch = crate::gse::recording_publication_gate();
                                 state.fill_recording.publish_under_dispatch(instance);
                             }
-
                         }
                         Err(err) => {
                             emit_warning(
@@ -475,7 +580,10 @@ pub(crate) async fn run(
                         RecordingMode::Idle
                     };
                     rotate_placeholder_db(&state, mode).await;
-                    state.set_recording_status(RecordingStatusMsg::new(RecordingModeWire::from(mode), None));
+                    state.set_recording_status(RecordingStatusMsg::new(
+                        RecordingModeWire::from(mode),
+                        None,
+                    ));
                 }
                 RecordingCommand::RotateSegment => {}
                 RecordingCommand::ResetAll => {
@@ -491,8 +599,12 @@ pub(crate) async fn run(
             }
         }
         if ensure_retry_at <= tokio::time::Instant::now()
-            && let Some(mut stage) = pending_ensure.take() {
-            match stage.poll(&state, &recordings_dir, &mut active_recording, &mut mode).await {
+            && let Some(mut stage) = pending_ensure.take()
+        {
+            match stage
+                .poll(&state, &recordings_dir, &mut active_recording, &mut mode)
+                .await
+            {
                 EnsurePoll::PendingBusy => {
                     pending_ensure = Some(stage);
                     ensure_retry_at = tokio::time::Instant::now() + Duration::from_millis(5);
@@ -504,12 +616,15 @@ pub(crate) async fn run(
             && let Some(ring) = rolling.as_mut()
             && ring.maintenance_due()
         {
-            ring.maintain(&state, &mut active_recording, pending_ensure.is_none()).await;
+            ring.maintain(&state, &mut active_recording, pending_ensure.is_none())
+                .await;
         }
     }
 
     drop(diagnostics);
-    if let Some(stage) = pending_ensure.take() { stage.finish(Err(Error::Unavailable)).await; }
+    if let Some(stage) = pending_ensure.take() {
+        stage.finish(Err(Error::Unavailable)).await;
+    }
     recording_owner::revoke(&state);
     if let Some(active) = active_recording.take() {
         log::info!("recording worker finalizing active db={}", active.path);
@@ -522,7 +637,10 @@ pub(crate) async fn run(
     }
     if let Some(task) = capture_task.take() {
         let abort = task.abort_handle();
-        if tokio::time::timeout(Duration::from_secs(5), task).await.is_err() {
+        if tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .is_err()
+        {
             abort.abort();
         }
     }

@@ -93,7 +93,9 @@ async fn actual_selected_virtual_pair_query_raw14_offset_replay_and_delayed_reco
     );
     assert!(crate::testing_board_lifecycle::enabled());
     pump(&host, &mut links, &out);
-    let query_source = host.network_time_ms().expect("explicit actual SDK network UTC required");
+    let query_source = host
+        .network_time_ms()
+        .expect("explicit actual SDK network UTC required");
     host.tx_queue(request(0, 1, 0, 0, query_source)).unwrap();
     pump(&host, &mut links, &out);
     let query = captured
@@ -113,7 +115,9 @@ async fn actual_selected_virtual_pair_query_raw14_offset_replay_and_delayed_reco
     let boot = u64::from_le_bytes(query.payload()[12..20].try_into().unwrap());
     let epoch = u32::from_le_bytes(query.payload()[20..24].try_into().unwrap());
     assert_ne!(boot, 0);
-    let source = host.network_time_ms().expect("explicit actual SDK network UTC required");
+    let source = host
+        .network_time_ms()
+        .expect("explicit actual SDK network UTC required");
     let raw = Packet::new(
         crate::telemetry_schema::data_type("ACTUATOR_COMMAND"),
         &[crate::telemetry_schema::endpoint("ACTUATOR_BOARD")],

@@ -179,7 +179,8 @@ impl Runtime {
             "Review a current conflict before resolving it"
         );
         let mut next = self.coordinator.clone();
-        let document = next.resolve(&request.key, &request.expected, request.value, &self.actors)?;
+        let document =
+            next.resolve(&request.key, &request.expected, request.value, &self.actors)?;
         Self::validate(cfg, &request.key, &document)?;
         // A failed API save cannot leave a queued resolution that applies later.
         next.save(&self.path)?;

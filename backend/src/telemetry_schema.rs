@@ -137,9 +137,17 @@ mod tests {
         initialize().unwrap();
         let config: serde_json::Value = serde_json::from_slice(SCHEMA_JSON).unwrap();
         let entry = |name: &str| {
-            let mut ty = config["types"].as_array().unwrap().iter()
-                .find(|ty| ty["name"] == name).unwrap().clone();
-            assert!(ty.get("id").is_none(), "{name} must keep its name-derived id");
+            let mut ty = config["types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|ty| ty["name"] == name)
+                .unwrap()
+                .clone();
+            assert!(
+                ty.get("id").is_none(),
+                "{name} must keep its name-derived id"
+            );
             ty.as_object_mut().unwrap().remove("name");
             ty.as_object_mut().unwrap().remove("doc");
             ty
@@ -149,7 +157,10 @@ mod tests {
         assert_eq!(data_type("OX_TANK_PRESSURE"), types::OX_TANK_PRESSURE);
         assert!(is_ox_tank_pressure(types::OX_TANK_PRESSURE));
         assert!(is_ox_tank_pressure(types::FUEL_TANK_PRESSURE));
-        assert_eq!(canonical_type_name("FUEL_TANK_PRESSURE"), "OX_TANK_PRESSURE");
+        assert_eq!(
+            canonical_type_name("FUEL_TANK_PRESSURE"),
+            "OX_TANK_PRESSURE"
+        );
         assert_eq!(canonical_type_name("OX_TANK_PRESSURE"), "OX_TANK_PRESSURE");
         assert_eq!(
             expand_type_filter(&["OX_TANK_PRESSURE".into(), "KG50".into()]),

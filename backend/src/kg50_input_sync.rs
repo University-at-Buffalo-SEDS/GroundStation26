@@ -175,9 +175,7 @@ impl Tracker {
             let interval = REPUBLISH_INTERVAL
                 .saturating_mul(1 << backoff)
                 .min(BACKOFF_MAX);
-            let reported_after = inner
-                .board
-                .is_some_and(|(_, at)| at >= last + SETTLE);
+            let reported_after = inner.board.is_some_and(|(_, at)| at >= last + SETTLE);
             if now.saturating_duration_since(last) < interval || !reported_after {
                 return None;
             }
@@ -198,16 +196,17 @@ impl Tracker {
 /// bootstrap publication that left before the DAQ was discovered, a DAQ that
 /// restored a value this station has since replaced, and a DAQ that holds a
 /// newer-stamped value and drops this station's older stamp.
-pub async fn service(
-    state: Arc<AppState>,
-    mut shutdown: tokio::sync::broadcast::Receiver<()>,
-) {
+pub async fn service(state: Arc<AppState>, mut shutdown: tokio::sync::broadcast::Receiver<()>) {
     loop {
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(1)) => {}
             _ = shutdown.recv() => return,
         }
-        let Some(router) = state.topology_router.get().filter(|_| !crate::rrls::is_rrls()) else {
+        let Some(router) = state
+            .topology_router
+            .get()
+            .filter(|_| !crate::rrls::is_rrls())
+        else {
             continue;
         };
         // Board config resync: the input changes only in Startup or Idle,
@@ -299,7 +298,10 @@ mod tests {
         let t = Instant::now();
         let old_stamp = 1_000;
         sync.observe_at(Kg50Input::Amp2, t);
-        assert!(!sync.restamp_due(Kg50Input::P6Differential, old_stamp, 100_000, t), "only once it persists");
+        assert!(
+            !sync.restamp_due(Kg50Input::P6Differential, old_stamp, 100_000, t),
+            "only once it persists"
+        );
         let later = t + MISMATCH_AFTER + Duration::from_secs(1);
         sync.observe_at(Kg50Input::Amp2, later);
         assert!(sync.restamp_due(Kg50Input::P6Differential, old_stamp, 100_000, later));
@@ -317,7 +319,10 @@ mod tests {
         assert_eq!(status.state, SyncState::NoReadback);
         assert_eq!(status.board_input, None);
         assert_eq!(status.board_age_ms, None);
-        assert_eq!(tracker.resend_plan(Kg50Input::P6Differential, Instant::now()), None);
+        assert_eq!(
+            tracker.resend_plan(Kg50Input::P6Differential, Instant::now()),
+            None
+        );
     }
 
     #[test]
@@ -325,7 +330,10 @@ mod tests {
         let tracker = Tracker::default();
         let now = Instant::now();
         tracker.observe_at(Kg50Input::Amp2, now);
-        assert_eq!(tracker.status_at(Kg50Input::Amp2, now).state, SyncState::Synced);
+        assert_eq!(
+            tracker.status_at(Kg50Input::Amp2, now).state,
+            SyncState::Synced
+        );
         assert_eq!(tracker.resend_plan(Kg50Input::Amp2, now), None);
     }
 
@@ -349,14 +357,30 @@ mod tests {
         tracker.observe_at(Kg50Input::Amp2, start);
         let selected = Kg50Input::P6Differential;
         assert_eq!(tracker.status_at(selected, start).state, SyncState::Syncing);
-        assert_eq!(tracker.resend_plan(selected, start), Some(Resend::default()));
+        assert_eq!(
+            tracker.resend_plan(selected, start),
+            Some(Resend::default())
+        );
         tracker.note_resent_at(start);
-        assert_eq!(tracker.resend_plan(selected, start + Duration::from_secs(1)), None);
+        assert_eq!(
+            tracker.resend_plan(selected, start + Duration::from_secs(1)),
+            None
+        );
         tracker.observe_at(Kg50Input::Amp2, start + REPUBLISH_INTERVAL);
-        assert!(tracker.resend_plan(selected, start + REPUBLISH_INTERVAL).is_some());
-        tracker.observe_at(selected, start + REPUBLISH_INTERVAL + Duration::from_millis(1));
+        assert!(
+            tracker
+                .resend_plan(selected, start + REPUBLISH_INTERVAL)
+                .is_some()
+        );
+        tracker.observe_at(
+            selected,
+            start + REPUBLISH_INTERVAL + Duration::from_millis(1),
+        );
         let resolved = start + REPUBLISH_INTERVAL + Duration::from_secs(1);
-        assert_eq!(tracker.status_at(selected, resolved).state, SyncState::Synced);
+        assert_eq!(
+            tracker.status_at(selected, resolved).state,
+            SyncState::Synced
+        );
         assert_eq!(tracker.resend_plan(selected, resolved), None);
     }
 
@@ -379,7 +403,11 @@ mod tests {
 
     /// Drive the service decisions against a board that acknowledges every
     /// send but keeps reporting AMP2, with a report every 100 ms.
-    fn refused_sends(tracker: &Tracker, start: Instant, until: Duration) -> Vec<(Duration, Resend)> {
+    fn refused_sends(
+        tracker: &Tracker,
+        start: Instant,
+        until: Duration,
+    ) -> Vec<(Duration, Resend)> {
         let selected = Kg50Input::P6Differential;
         let mut sends = Vec::new();
         let mut at = Duration::ZERO;
@@ -402,15 +430,25 @@ mod tests {
         let times: Vec<u64> = sends.iter().map(|(at, _)| at.as_secs()).collect();
         // A few quick re-sends, then doubling intervals capped at one minute.
         assert_eq!(&times[..8], &[0, 2, 4, 8, 16, 32, 64, 124]);
-        assert!(times.windows(2).all(|w| w[1] - w[0] <= BACKOFF_MAX.as_secs()));
+        assert!(
+            times
+                .windows(2)
+                .all(|w| w[1] - w[0] <= BACKOFF_MAX.as_secs())
+        );
         assert!(sends.len() < 20, "{times:?}");
-        let warnings: Vec<&String> = sends.iter().filter_map(|(_, plan)| plan.warning.as_ref()).collect();
+        let warnings: Vec<&String> = sends
+            .iter()
+            .filter_map(|(_, plan)| plan.warning.as_ref())
+            .collect();
         assert_eq!(warnings.len(), 1);
         let warning = warnings[0];
         assert!(warning.contains("reports 50 kg input AMP2"), "{warning}");
         assert!(warning.contains("selected P6 differential"), "{warning}");
         assert!(warning.contains("newer revision"), "{warning}");
-        assert_eq!(sends[QUICK_ATTEMPTS as usize].1.warning.as_ref(), Some(warning));
+        assert_eq!(
+            sends[QUICK_ATTEMPTS as usize].1.warning.as_ref(),
+            Some(warning)
+        );
     }
 
     #[test]
@@ -441,10 +479,20 @@ mod tests {
         assert_eq!(tracker.status_at(selected, fixed).state, SyncState::Synced);
         assert_eq!(tracker.resend_plan(selected, fixed), None);
         // A later, separate refusal starts with quick re-sends and warns again.
-        let again = refused_sends(&tracker, fixed + Duration::from_secs(1), Duration::from_secs(60));
+        let again = refused_sends(
+            &tracker,
+            fixed + Duration::from_secs(1),
+            Duration::from_secs(60),
+        );
         assert_eq!(again[0].0, Duration::ZERO);
         assert!(again[0].1.warning.is_none());
-        assert_eq!(again.iter().filter(|(_, plan)| plan.warning.is_some()).count(), 1);
+        assert_eq!(
+            again
+                .iter()
+                .filter(|(_, plan)| plan.warning.is_some())
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -470,7 +518,10 @@ mod tests {
         assert!(sends.iter().any(|(_, plan)| plan.warning.is_some()));
         // The DAQ rebooted: no report for a while, then AMP2 again.
         let back = start + Duration::from_secs(110);
-        assert_eq!(tracker.status_at(selected, back).state, SyncState::NoReadback);
+        assert_eq!(
+            tracker.status_at(selected, back).state,
+            SyncState::NoReadback
+        );
         assert_eq!(tracker.resend_plan(selected, back), None);
         let again = refused_sends(&tracker, back, Duration::from_secs(30));
         assert_eq!(again[0].0, Duration::ZERO);

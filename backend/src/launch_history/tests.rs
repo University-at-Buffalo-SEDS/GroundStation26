@@ -445,39 +445,66 @@ fn launch_inhibition_survives_clock_reset_and_process_restart() {
 
 #[test]
 fn analytics_action_is_retained_through_tplus_restart_and_never_added_to_clock_wire() {
-    let path=path();
-    let mut store=Store::open(path.clone(),false,None,10_000,0).unwrap();
-    let minus=LaunchClockMsg {kind:LaunchClockKind::TMinus,anchor_timestamp_ms:Some(10_000),duration_ms:Some(10_000)};
-    let first=store.update_primary(minus.clone(),10_000,0).unwrap();
-    assert!(serde_json::to_value(&first).unwrap().get("launch_action_utc_ms").is_none());
+    let path = path();
+    let mut store = Store::open(path.clone(), false, None, 10_000, 0).unwrap();
+    let minus = LaunchClockMsg {
+        kind: LaunchClockKind::TMinus,
+        anchor_timestamp_ms: Some(10_000),
+        duration_ms: Some(10_000),
+    };
+    let first = store.update_primary(minus.clone(), 10_000, 0).unwrap();
+    assert!(
+        serde_json::to_value(&first)
+            .unwrap()
+            .get("launch_action_utc_ms")
+            .is_none()
+    );
     // Analytics is optional/background; a failed disk write cannot block Launch.
-    for _ in 0..100 {if store.launch_action_utc_ms().is_some(){break;} std::thread::sleep(std::time::Duration::from_millis(5));}
-    assert_eq!(store.launch_action_utc_ms(),Some(10_000));
-    store.update_primary(plus(20_000),20_000,10_000).unwrap();
-    assert_eq!(store.launch_action_utc_ms(),Some(10_000));
-    wait(&store);drop(store);
-    let mut restored=Store::open(path.clone(),false,None,30_000,0).unwrap();
-    assert_eq!(restored.launch_action_utc_ms(),Some(10_000));
-    restored.reset_primary(30_000,0).unwrap();
-    assert_eq!(restored.launch_action_utc_ms(),None);
-    wait(&restored);drop(restored);
+    for _ in 0..100 {
+        if store.launch_action_utc_ms().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(store.launch_action_utc_ms(), Some(10_000));
+    store.update_primary(plus(20_000), 20_000, 10_000).unwrap();
+    assert_eq!(store.launch_action_utc_ms(), Some(10_000));
+    wait(&store);
+    drop(store);
+    let mut restored = Store::open(path.clone(), false, None, 30_000, 0).unwrap();
+    assert_eq!(restored.launch_action_utc_ms(), Some(10_000));
+    restored.reset_primary(30_000, 0).unwrap();
+    assert_eq!(restored.launch_action_utc_ms(), None);
+    wait(&restored);
+    drop(restored);
     std::fs::remove_file(path.with_extension("analytics.json")).unwrap();
     std::fs::remove_file(path).unwrap();
 }
 #[test]
 fn analytics_io_failure_cannot_change_launch_admission_or_safety_disk_shape() {
-    let path=path();
-    let mut store=Store::open(path.clone(),false,None,1000,0).unwrap();
+    let path = path();
+    let mut store = Store::open(path.clone(), false, None, 1000, 0).unwrap();
     // Turn the optional destination into a directory so its atomic rename fails.
     std::fs::create_dir(path.with_extension("analytics.json")).unwrap();
-    let accepted=store.update_primary(LaunchClockMsg{kind:LaunchClockKind::TMinus,anchor_timestamp_ms:Some(1000),duration_ms:Some(10_000)},1000,0).unwrap();
-    assert_eq!(accepted.clock.kind,LaunchClockKind::TMinus);
-    assert_eq!(store.launch_action_utc_ms(),None);
-    wait(&store);drop(store);
-    let disk:serde_json::Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let accepted = store
+        .update_primary(
+            LaunchClockMsg {
+                kind: LaunchClockKind::TMinus,
+                anchor_timestamp_ms: Some(1000),
+                duration_ms: Some(10_000),
+            },
+            1000,
+            0,
+        )
+        .unwrap();
+    assert_eq!(accepted.clock.kind, LaunchClockKind::TMinus);
+    assert_eq!(store.launch_action_utc_ms(), None);
+    wait(&store);
+    drop(store);
+    let disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(disk.get("launch_action_utc_ms").is_none());
-    let restored=Store::open(path.clone(),false,None,2000,0).unwrap();
-    assert_eq!(restored.launch_action_utc_ms(),None);
+    let restored = Store::open(path.clone(), false, None, 2000, 0).unwrap();
+    assert_eq!(restored.launch_action_utc_ms(), None);
     std::fs::remove_dir(path.with_extension("analytics.json")).unwrap();
     std::fs::remove_file(path).unwrap();
 }
@@ -490,7 +517,10 @@ fn only_a_real_launch_attempt_locks_launch_and_a_tclock_reset_never_unlocks_it()
     store.inhibit_for_recovery().unwrap();
     wait(&store);
     assert!(store.automatic_actions_inhibited());
-    assert!(!store.launch_locked(), "a failed or pending reset is not a launch attempt");
+    assert!(
+        !store.launch_locked(),
+        "a failed or pending reset is not a launch attempt"
+    );
     drop(store);
     let mut store = Store::open(path.clone(), false, None, 11_000, 0).unwrap();
     assert!(!store.launch_locked());
@@ -500,13 +530,19 @@ fn only_a_real_launch_attempt_locks_launch_and_a_tclock_reset_never_unlocks_it()
     wait(&store);
     drop(store);
     let mut store = Store::open(path.clone(), false, None, 13_000, 0).unwrap();
-    assert!(store.launch_locked(), "resetting only the T-clock never unlocks Launch");
+    assert!(
+        store.launch_locked(),
+        "resetting only the T-clock never unlocks Launch"
+    );
     assert!(store.release_launch_lock().unwrap());
     assert!(!store.launch_locked() && !store.automatic_actions_inhibited());
     wait(&store);
     drop(store);
     let store = Store::open(path.clone(), false, None, 14_000, 0).unwrap();
-    assert!(!store.launch_locked() && !store.automatic_actions_inhibited(), "the release is durable");
+    assert!(
+        !store.launch_locked() && !store.automatic_actions_inhibited(),
+        "the release is durable"
+    );
     std::fs::remove_file(path).unwrap();
 }
 
@@ -518,11 +554,15 @@ fn legacy_inhibited_journal_stays_locked_until_released() {
     wait(&store);
     drop(store);
     // Rewrite as a journal from before launch_attempt existed.
-    let mut disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     disk.as_object_mut().unwrap().remove("launch_attempt");
     std::fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
     let mut store = Store::open(path.clone(), false, None, 11_000, 0).unwrap();
-    assert!(store.launch_locked(), "an unknown legacy inhibition is kept as a lock");
+    assert!(
+        store.launch_locked(),
+        "an unknown legacy inhibition is kept as a lock"
+    );
     // A recovery attempt keeps, but does not create, that lock.
     store.inhibit_for_recovery().unwrap();
     assert!(store.launch_locked());
@@ -538,7 +578,10 @@ fn launch_lock_release_is_refused_while_a_recovery_is_unfinished() {
     let mut store = Store::open(path.clone(), false, None, 10_000, 0).unwrap();
     store.inhibit_automatic_actions().unwrap();
     let fence = store.close_for_recovery(7).unwrap();
-    assert!(store.release_launch_lock().is_err(), "an open recovery owner keeps Launch locked");
+    assert!(
+        store.release_launch_lock().is_err(),
+        "an open recovery owner keeps Launch locked"
+    );
     assert!(store.launch_locked());
     drop(fence);
     wait(&store);
@@ -550,15 +593,23 @@ fn station_recovery_is_journaled_bounded_and_restored() {
     let path = path();
     let mut state = Store::open(path.clone(), false, None, 10_000, 0).unwrap();
     for i in 0..(STATION_RECOVERY_LIMIT as u64 + 2) {
-        state.record_station_recovery(StationRecovery {
-            utc_ms: i, actor: "operator".into(), from_state: Some("Aborted".into()), to_state: Some("Startup".into()),
-        }).unwrap();
+        state
+            .record_station_recovery(StationRecovery {
+                utc_ms: i,
+                actor: "operator".into(),
+                from_state: Some("Aborted".into()),
+                to_state: Some("Startup".into()),
+            })
+            .unwrap();
     }
     wait(&state);
     let restored = Store::open(path.clone(), false, None, 11_000, 0).unwrap();
     let records = restored.station_recoveries();
     assert_eq!(records.len(), STATION_RECOVERY_LIMIT);
-    assert_eq!(records.last().unwrap().utc_ms, STATION_RECOVERY_LIMIT as u64 + 1);
+    assert_eq!(
+        records.last().unwrap().utc_ms,
+        STATION_RECOVERY_LIMIT as u64 + 1
+    );
     // Evidence only: it never closes recovery or locks Launch.
     assert_eq!(restored.restored_recovery_barrier().0, 0);
     assert!(restored.recovery_available());
@@ -571,12 +622,21 @@ fn recovery_waiver_is_journaled_bounded_and_restored() {
     let path = path();
     let mut state = Store::open(path.clone(), false, None, 10_000, 0).unwrap();
     for i in 0..(RECOVERY_WAIVER_LIMIT as u64 + 3) {
-        state.record_recovery_waiver(i, "admin", vec!["FC".into()]).unwrap();
+        state
+            .record_recovery_waiver(i, "admin", vec!["FC".into()])
+            .unwrap();
     }
     wait(&state);
     let restored = Store::open(path.clone(), false, None, 11_000, 0).unwrap();
     let waivers = restored.recovery_waivers();
     assert_eq!(waivers.len(), RECOVERY_WAIVER_LIMIT);
-    assert_eq!(waivers.last().unwrap(), &RecoveryWaiver { utc_ms: RECOVERY_WAIVER_LIMIT as u64 + 2, actor: "admin".into(), boards: vec!["FC".into()] });
+    assert_eq!(
+        waivers.last().unwrap(),
+        &RecoveryWaiver {
+            utc_ms: RECOVERY_WAIVER_LIMIT as u64 + 2,
+            actor: "admin".into(),
+            boards: vec!["FC".into()]
+        }
+    );
     assert_eq!(restored.restored_recovery_barrier().0, 0);
 }

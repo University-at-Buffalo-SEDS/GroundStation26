@@ -41,7 +41,9 @@ impl Rig {
                 }
                 // An ABORT comes to both endpoints.
                 if (kind == "ABORT") == observe.is_some() {
-                    sent.lock().unwrap().push((kind, packet.payload().first().copied().unwrap_or(0) & 0x7f));
+                    sent.lock()
+                        .unwrap()
+                        .push((kind, packet.payload().first().copied().unwrap_or(0) & 0x7f));
                 }
                 if let Some(state) = &observe {
                     crate::deferred_abort::observe(state, packet, automatic_generation(state));
@@ -51,8 +53,14 @@ impl Rig {
         };
         let router = Arc::new(Router::new(
             RouterConfig::new([
-                EndpointHandler::new_packet_handler(crate::telemetry_schema::endpoint("ABORT"), audit(Some(observed))),
-                EndpointHandler::new_packet_handler(crate::telemetry_schema::endpoint("GROUND_STATION"), audit(None)),
+                EndpointHandler::new_packet_handler(
+                    crate::telemetry_schema::endpoint("ABORT"),
+                    audit(Some(observed)),
+                ),
+                EndpointHandler::new_packet_handler(
+                    crate::telemetry_schema::endpoint("GROUND_STATION"),
+                    audit(None),
+                ),
             ])
             .with_sender("GS"),
         ));
@@ -61,11 +69,17 @@ impl Rig {
             "wire",
             move |bytes| {
                 if let Ok(packet) = sedsnet::wire_format::unpack_packet(bytes) {
-                    let _ = frames.send((packet.data_type().as_str().to_string(), packet.payload().to_vec()));
+                    let _ = frames.send((
+                        packet.data_type().as_str().to_string(),
+                        packet.payload().to_vec(),
+                    ));
                 }
                 Ok(())
             },
-            RouterSideOptions { reliable_enabled: false, ..Default::default() },
+            RouterSideOptions {
+                reliable_enabled: false,
+                ..Default::default()
+            },
         );
         let announce = sedsnet::discovery::build_discovery_announce(
             "WIRE",
@@ -73,36 +87,62 @@ impl Rig {
             &["ABORT", "VALVE_BOARD", "ACTUATOR_BOARD"].map(crate::telemetry_schema::endpoint),
         )
         .unwrap();
-        router.rx_packed_from_side(&sedsnet::wire_format::pack_packet(&announce), side).unwrap();
+        router
+            .rx_packed_from_side(&sedsnet::wire_format::pack_packet(&announce), side)
+            .unwrap();
         drain(&router);
         let path = armed_fixture_for_test(&state, &router);
         operational::persist_diagnostic::take_saved(&path);
-        Self { state, router, path, wire, sent }
+        Self {
+            state,
+            router,
+            path,
+            wire,
+            sent,
+        }
     }
     /// Wait for the next ABORT at the transport.
     fn abort(&self) -> Result<(), String> {
         let deadline = Instant::now() + WAIT;
         loop {
-            match self.wire.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            match self
+                .wire
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
                 Ok((kind, payload)) if kind == "ABORT" => {
-                    assert!(payload.starts_with(b"SEDS_AUTO_ABORT_V1:"), "an automatic ABORT");
+                    assert!(
+                        payload.starts_with(b"SEDS_AUTO_ABORT_V1:"),
+                        "an automatic ABORT"
+                    );
                     return Ok(());
                 }
                 Ok(_) => {}
-                Err(_) => return Err(format!("no ABORT left while the disk was stalled; sent: {:?}", self.sent.lock().unwrap())),
+                Err(_) => {
+                    return Err(format!(
+                        "no ABORT left while the disk was stalled; sent: {:?}",
+                        self.sent.lock().unwrap()
+                    ));
+                }
             }
         }
     }
     /// Every automatic ABORT the station sent.
     fn aborts_so_far(&self) -> usize {
         drain(&self.router);
-        self.sent.lock().unwrap().iter().filter(|(kind, _)| kind == "ABORT").count()
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(kind, _)| kind == "ABORT")
+            .count()
     }
     fn saved(&self) -> Vec<(bool, bool)> {
         operational::persist_diagnostic::take_saved(&self.path)
     }
     fn on_disk(&self) -> bool {
-        operational::Saved::load(&self.path).unwrap().automatic_abort_claimed
+        operational::Saved::load(&self.path)
+            .unwrap()
+            .automatic_abort_claimed
     }
     fn offline(&self, board: crate::types::Board) {
         let now = crate::telemetry_task::get_current_timestamp_ms();
@@ -127,7 +167,8 @@ impl Rig {
     }
     fn fire(&self) -> std::thread::JoinHandle<Result<(), String>> {
         let state = self.state.clone();
-        crate::runtime_mode::spawn_thread("fire", move || commit_fire_intent(&state).map(drop)).unwrap()
+        crate::runtime_mode::spawn_thread("fire", move || commit_fire_intent(&state).map(drop))
+            .unwrap()
     }
     /// What the shared path of every producer answers now.
     fn claim(&self) -> Decision {
@@ -135,7 +176,9 @@ impl Rig {
     }
     /// One producer's whole dispatch: claim, send, drop.
     fn send(&self) {
-        let Decision::Claimed(claim) = self.claim() else { panic!("eligible") };
+        let Decision::Claimed(claim) = self.claim() else {
+            panic!("eligible")
+        };
         send_claimed(
             &self.state,
             &self.router,
@@ -180,7 +223,8 @@ async fn sending_an_abort_runs_no_received_packet() {
     let (done, sent) = channel();
     let (state, router) = (rig.state.clone(), rig.router.clone());
     let sending = crate::runtime_mode::spawn_thread("send", move || {
-        let Decision::Claimed(claim) = decide_automatic_abort(&state, automatic_generation(&state)) else {
+        let Decision::Claimed(claim) = decide_automatic_abort(&state, automatic_generation(&state))
+        else {
             panic!("eligible")
         };
         let cause = crate::abort_retirement::AbortCause::Unknown("test".into());
@@ -213,7 +257,11 @@ async fn a_disconnect_abort_leaves_while_another_save_is_stalled() {
     let stall = Stall::begin(Site::Qualification);
     let saving = rig.saving_elsewhere(&stall);
     let (_stop, shutdown) = tokio::sync::broadcast::channel(1);
-    let task = tokio::spawn(crate::safety_task::safety_task(rig.state.clone(), rig.router.clone(), shutdown));
+    let task = tokio::spawn(crate::safety_task::safety_task(
+        rig.state.clone(),
+        rig.router.clone(),
+        shutdown,
+    ));
     let sent = tokio::task::block_in_place(|| rig.abort());
     let stalled = !saving.is_finished();
     let claimed_again = matches!(rig.claim(), Decision::Claimed(_));
@@ -225,15 +273,24 @@ async fn a_disconnect_abort_leaves_while_another_save_is_stalled() {
     saving.join().unwrap();
     sent.unwrap();
     assert!(stalled, "the ABORT left before the disk answered");
-    assert!(latched && in_flight && launch_refused && !claimed_again, "latched in RAM, sent once");
-    assert!(recorded_early.is_empty(), "nothing is on disk yet: {recorded_early:?}");
+    assert!(
+        latched && in_flight && launch_refused && !claimed_again,
+        "latched in RAM, sent once"
+    );
+    assert!(
+        recorded_early.is_empty(),
+        "nothing is on disk yet: {recorded_early:?}"
+    );
     tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
     rig.state.gse.abort.settle();
     // The other save was older than the claim, and the claim's is last.
     assert_eq!(rig.saved(), [(false, false), (true, false)]);
     assert!(rig.on_disk());
     assert_eq!(rig.aborts_so_far(), 1, "one ABORT");
-    assert_eq!(rig.state.gse.lock().unwrap().engine.status.phase, Phase::Fault);
+    assert_eq!(
+        rig.state.gse.lock().unwrap().engine.status.phase,
+        Phase::Fault
+    );
 }
 
 /// The same with the disk stopping the abort's own record, and the reporting
@@ -248,7 +305,11 @@ async fn a_disconnect_abort_leaves_while_its_own_record_is_stalled() {
     rig.offline(crate::types::Board::ActuatorBoard);
     let stall = Stall::begin(Site::Qualification);
     let (_stop, shutdown) = tokio::sync::broadcast::channel(1);
-    let task = tokio::spawn(crate::safety_task::safety_task(rig.state.clone(), rig.router.clone(), shutdown));
+    let task = tokio::spawn(crate::safety_task::safety_task(
+        rig.state.clone(),
+        rig.router.clone(),
+        shutdown,
+    ));
     let sent = tokio::task::block_in_place(|| rig.abort());
     let recording = tokio::task::block_in_place(|| stall.entered());
     let in_flight = rig.state.gse.abort.in_flight();
@@ -277,7 +338,11 @@ async fn a_disconnect_abort_does_not_wait_for_the_safety_loops_reports() {
     let saving = rig.saving_elsewhere(&stall);
     let mut reports = rig.state.board_status_tx.subscribe();
     let (_stop, shutdown) = tokio::sync::broadcast::channel(1);
-    let task = tokio::spawn(crate::safety_task::safety_task(rig.state.clone(), rig.router.clone(), shutdown));
+    let task = tokio::spawn(crate::safety_task::safety_task(
+        rig.state.clone(),
+        rig.router.clone(),
+        shutdown,
+    ));
     // The first report waits for the dispatch gate. The watch goes on: a
     // board that drops off afterwards is found and aborted on.
     tokio::task::block_in_place(|| {
@@ -313,7 +378,13 @@ fn tank_pressure(psi: f32) -> sedsnet::packet::Packet {
 /// readings the telemetry worker never gets to.
 async fn overpressure_abort(site: Site) {
     let rig = Rig::new().await;
-    rig.state.gse.lock().unwrap().engine.config.overpressure_pilot_ms = 500;
+    rig.state
+        .gse
+        .lock()
+        .unwrap()
+        .engine
+        .config
+        .overpressure_pilot_ms = 500;
     overpressure::watch::spawn(rig.state.clone()).unwrap();
     let stall = Stall::begin(site);
     let saving = (site == Site::Qualification).then(|| rig.saving_elsewhere(&stall));
@@ -340,7 +411,11 @@ async fn overpressure_abort(site: Site) {
     sent.unwrap();
     assert!(stalled && latched && launch_refused);
     let before = rig.sent.lock().unwrap().clone();
-    let at = |kind: &str, byte: u8| before.iter().position(|sent| sent.0 == kind && sent.1 == byte);
+    let at = |kind: &str, byte: u8| {
+        before
+            .iter()
+            .position(|sent| sent.0 == kind && sent.1 == byte)
+    };
     let order = [
         at("ACTUATOR_COMMAND", 13), // Nitrous close
         at("ACTUATOR_COMMAND", 12), // Nitrogen close
@@ -350,17 +425,28 @@ async fn overpressure_abort(site: Site) {
         at("VALVE_COMMAND", 3),     // Pilot close
         before.iter().position(|sent| sent.0 == "ABORT"),
     ];
-    assert!(order.iter().all(Option::is_some) && order.is_sorted(), "{order:?} in {before:?}");
-    assert!(at("ACTUATOR_COMMAND", 16).is_some(), "Actuator Board abort: {before:?}");
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {before:?}"
+    );
+    assert!(
+        at("ACTUATOR_COMMAND", 16).is_some(),
+        "Actuator Board abort: {before:?}"
+    );
     rig.state.gse.abort.settle();
     assert!(rig.on_disk());
     assert_eq!(rig.aborts_so_far(), 1, "one ABORT");
     // The runtime is told afterwards.
     let deadline = Instant::now() + WAIT;
-    while rig.state.gse.lock().unwrap().engine.status.phase != Phase::Fault && Instant::now() < deadline {
+    while rig.state.gse.lock().unwrap().engine.status.phase != Phase::Fault
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(rig.state.gse.lock().unwrap().engine.status.phase, Phase::Fault);
+    assert_eq!(
+        rig.state.gse.lock().unwrap().engine.status.phase,
+        Phase::Fault
+    );
     rig.state.request_shutdown();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -396,7 +482,13 @@ async fn a_hitl_overpressure_abort_leaves_while_the_runtime_is_held() {
         return;
     }
     let rig = Rig::new().await;
-    rig.state.gse.lock().unwrap().engine.config.overpressure_pilot_ms = 500;
+    rig.state
+        .gse
+        .lock()
+        .unwrap()
+        .engine
+        .config
+        .overpressure_pilot_ms = 500;
     overpressure::watch::spawn(rig.state.clone()).unwrap();
     let stall = Stall::begin(Site::Qualification);
     let saving = rig.saving_elsewhere(&stall);
@@ -415,7 +507,15 @@ async fn a_hitl_overpressure_abort_leaves_while_the_runtime_is_held() {
     drop(stall);
     saving.join().unwrap();
     assert!(sent && stalled);
-    assert!(!rig.state.gse.lock().unwrap().operational.saved.automatic_abort_claimed);
+    assert!(
+        !rig.state
+            .gse
+            .lock()
+            .unwrap()
+            .operational
+            .saved
+            .automatic_abort_claimed
+    );
     rig.state.request_shutdown();
 }
 
@@ -430,7 +530,9 @@ async fn a_queued_automatic_abort_leaves_while_another_save_is_stalled() {
     let (commands, receiver) = tokio::sync::mpsc::channel(4);
     let (_db_tx, db_rx) = tokio::sync::mpsc::channel(8);
     commands
-        .try_send(TelemetryCommand::AutomaticAbort { generation: automatic_generation(&rig.state) })
+        .try_send(TelemetryCommand::AutomaticAbort {
+            generation: automatic_generation(&rig.state),
+        })
         .unwrap();
     let stall = Stall::begin(Site::Qualification);
     let saving = rig.saving_elsewhere(&stall);
@@ -466,7 +568,11 @@ async fn a_boards_automatic_abort_latches_while_another_save_is_stalled() {
     let (_observer, _drain) = crate::deferred_abort::spawn(rig.state.clone());
     let stall = Stall::begin(Site::Qualification);
     let saving = rig.saving_elsewhere(&stall);
-    crate::deferred_abort::observe(&rig.state, &board_abort("VB"), automatic_generation(&rig.state));
+    crate::deferred_abort::observe(
+        &rig.state,
+        &board_abort("VB"),
+        automatic_generation(&rig.state),
+    );
     let latched = until(|| rig.state.abort_indicator_latched()).await;
     let stalled = !saving.is_finished();
     drop(stall);
@@ -519,11 +625,17 @@ async fn a_failed_record_latches_after_the_abort_is_sent() {
         let rt = rig.state.gse.lock().unwrap();
         assert!(rt.operational.saved.automatic_abort_claimed);
         assert!(rt.operational.persist_error.is_some());
-        assert_eq!(rt.operational.saved.qualification.fault(), Some(Fault::MissingTelemetry));
+        assert_eq!(
+            rt.operational.saved.qualification.fault(),
+            Some(Fault::MissingTelemetry)
+        );
     }
     assert!(commit_fire_intent(&rig.state).is_err());
     assert!(clear_ground_abort(&rig.state).is_err());
-    assert!(matches!(rig.claim(), Decision::Unavailable), "still latched, sent once");
+    assert!(
+        matches!(rig.claim(), Decision::Unavailable),
+        "still latched, sent once"
+    );
     std::fs::remove_dir(&blocked).unwrap();
 }
 
@@ -542,7 +654,8 @@ async fn no_older_record_overwrites_a_claim() {
     // Queued behind the stalled save, like the claim's record: whichever of
     // the two gets the lock first, both write the claim.
     let state = rig.state.clone();
-    let later = std::thread::spawn(move || state.gse.lock().unwrap().operational.persist().unwrap());
+    let later =
+        std::thread::spawn(move || state.gse.lock().unwrap().operational.persist().unwrap());
     drop(stall);
     saving.join().unwrap();
     later.join().unwrap();
@@ -563,7 +676,8 @@ async fn a_clear_is_written_after_the_claim_it_clears() {
     rig.send();
     let refused = automatic_abort_clear_refused(&rig.state);
     let state = rig.state.clone();
-    let clear = crate::runtime_mode::spawn_thread("clear", move || clear_ground_abort(&state)).unwrap();
+    let clear =
+        crate::runtime_mode::spawn_thread("clear", move || clear_ground_abort(&state)).unwrap();
     drop(stall);
     saving.join().unwrap();
     assert!(refused, "no Clear is reserved before the record is written");
@@ -575,10 +689,16 @@ async fn a_clear_is_written_after_the_claim_it_clears() {
         clear_ground_abort(&rig.state).unwrap();
     }
     let saved = rig.saved();
-    let claim = saved.iter().position(|record| record.0).expect("the claim was recorded");
+    let claim = saved
+        .iter()
+        .position(|record| record.0)
+        .expect("the claim was recorded");
     assert!(!saved[0].0 && !saved.last().unwrap().0, "{saved:?}");
     let clear = saved.iter().rposition(|record| record.0).unwrap();
-    assert!(claim <= clear && saved[clear + 1..].iter().all(|record| !record.0), "{saved:?}");
+    assert!(
+        claim <= clear && saved[clear + 1..].iter().all(|record| !record.0),
+        "{saved:?}"
+    );
     assert!(!rig.on_disk());
     // The next abort is a new claim, recorded after the Clear.
     rig.send();
@@ -608,7 +728,8 @@ async fn an_abort_during_a_stalled_clear_is_refused_and_the_next_is_not() {
     rig.saved();
     let stall = Stall::begin(Site::Qualification);
     let state = rig.state.clone();
-    let clear = crate::runtime_mode::spawn_thread("clear", move || clear_ground_abort(&state)).unwrap();
+    let clear =
+        crate::runtime_mode::spawn_thread("clear", move || clear_ground_abort(&state)).unwrap();
     let clearing = stall.entered();
     // Not now; decided again once the Clear is done.
     let refused = matches!(rig.claim(), Decision::Busy);
@@ -641,7 +762,10 @@ async fn a_record_that_was_never_written_restores_the_earlier_one() {
     assert!(recording);
     let restored = restored.unwrap();
     assert!(!restored.automatic_abort_claimed);
-    assert_eq!(restored.qualification.stage(), gse_sequence::qualification::MissionStage::Armed);
+    assert_eq!(
+        restored.qualification.stage(),
+        gse_sequence::qualification::MissionStage::Armed
+    );
     rig.state.gse.abort.settle();
 }
 
@@ -664,8 +788,17 @@ async fn a_claim_before_fire_refuses_it_with_the_record_stalled() {
     sent.unwrap();
     assert!(fire.join().unwrap().is_err());
     rig.state.gse.abort.settle();
-    assert!(rig.saved().iter().all(|record| !record.1), "Fire was never written");
-    assert!(!rig.state.launch_history.lock().unwrap().automatic_actions_inhibited());
+    assert!(
+        rig.saved().iter().all(|record| !record.1),
+        "Fire was never written"
+    );
+    assert!(
+        !rig.state
+            .launch_history
+            .lock()
+            .unwrap()
+            .automatic_actions_inhibited()
+    );
 }
 
 /// Fire admitted and being saved. `outcome`: how its save ends.
@@ -678,7 +811,8 @@ async fn fire_first(site: Site, fails: bool) {
     }
     let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
     *rig.state.launch_history.lock().unwrap() =
-        crate::launch_history::Store::open(root.join("launch-clock.json"), false, None, now, 0).unwrap();
+        crate::launch_history::Store::open(root.join("launch-clock.json"), false, None, now, 0)
+            .unwrap();
     rig.offline(crate::types::Board::ActuatorBoard);
     // Proofs are fresh for a moment only.
     qualified_launch_proofs_for_test(&rig.state);
@@ -686,7 +820,10 @@ async fn fire_first(site: Site, fails: bool) {
     let fire = rig.fire();
     let saving = stall.entered();
     let undecided = matches!(rig.claim(), Decision::LaunchSaving)
-        && matches!(decide_liveness_abort(&rig.state, crate::runtime_mode::token()), Decision::LaunchSaving)
+        && matches!(
+            decide_liveness_abort(&rig.state, crate::runtime_mode::token()),
+            Decision::LaunchSaving
+        )
         && !automatic_abort_allowed(&rig.state)
         && accept_observed_abort(&rig.state, true, automatic_generation(&rig.state)).is_none();
     // Overpressure judges nothing meanwhile.
@@ -696,7 +833,10 @@ async fn fire_first(site: Site, fails: bool) {
     drop(stall);
     let fire = fire.join().unwrap();
     assert!(saving && stalled, "Fire is being saved: {fire:?}");
-    assert!(undecided && pending && !latched, "an admitted Fire is not overtaken");
+    assert!(
+        undecided && pending && !latched,
+        "an admitted Fire is not overtaken"
+    );
     assert_eq!(rig.aborts_so_far(), 0);
     if fails {
         fire.unwrap_err();
@@ -711,9 +851,16 @@ async fn fire_first(site: Site, fails: bool) {
             decide_liveness_abort(&rig.state, crate::runtime_mode::token()),
             Decision::Unavailable
         ));
-        assert_eq!(accept_observed_abort(&rig.state, true, automatic_generation(&rig.state)), Some(false));
+        assert_eq!(
+            accept_observed_abort(&rig.state, true, automatic_generation(&rig.state)),
+            Some(false)
+        );
         assert!(!rig.state.abort_indicator_latched());
-        assert_eq!(rig.aborts_so_far(), 0, "no automatic abort after a committed Fire");
+        assert_eq!(
+            rig.aborts_so_far(),
+            0,
+            "no automatic abort after a committed Fire"
+        );
         assert!(rig.saved().iter().all(|record| !record.0));
     }
     std::fs::remove_dir_all(&root).unwrap();
@@ -762,12 +909,17 @@ async fn the_safety_task_sends_nothing_around_a_committed_fire() {
     let saving = tokio::task::block_in_place(|| stall.entered());
     rig.offline(crate::types::Board::ActuatorBoard);
     let (stop, shutdown) = tokio::sync::broadcast::channel(1);
-    let task = tokio::spawn(crate::safety_task::safety_task(rig.state.clone(), rig.router.clone(), shutdown));
+    let task = tokio::spawn(crate::safety_task::safety_task(
+        rig.state.clone(),
+        rig.router.clone(),
+        shutdown,
+    ));
     let asked = |more: usize| {
         let target = rig.state.gse.abort_watch_cycles_for_test() + more;
         tokio::task::block_in_place(|| {
             let deadline = Instant::now() + WAIT;
-            while rig.state.gse.abort_watch_cycles_for_test() < target && Instant::now() < deadline {
+            while rig.state.gse.abort_watch_cycles_for_test() < target && Instant::now() < deadline
+            {
                 std::thread::sleep(Duration::from_millis(1));
             }
         });
@@ -794,7 +946,8 @@ async fn a_hitl_launch_being_saved_wins_over_an_abort() {
     std::fs::create_dir(&root).unwrap();
     let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
     *rig.state.launch_history.lock().unwrap() =
-        crate::launch_history::Store::open(root.join("launch-clock.json"), false, None, now, 0).unwrap();
+        crate::launch_history::Store::open(root.join("launch-clock.json"), false, None, now, 0)
+            .unwrap();
     qualified_launch_proofs_for_test(&rig.state);
     let stall = Stall::begin(Site::Journal);
     let state = rig.state.clone();
@@ -849,7 +1002,9 @@ async fn a_claim_and_a_fire_at_once_are_one_or_the_other() {
         let claimed = loop {
             match rig.claim() {
                 Decision::Claimed(claim) => break Some(claim),
-                Decision::LaunchSaving | Decision::Busy => std::thread::sleep(Duration::from_micros(100)),
+                Decision::LaunchSaving | Decision::Busy => {
+                    std::thread::sleep(Duration::from_micros(100))
+                }
                 Decision::Unavailable | Decision::Startup(_) => break None,
             }
         };
@@ -858,8 +1013,13 @@ async fn a_claim_and_a_fire_at_once_are_one_or_the_other() {
         drop(claimed);
         rig.state.gse.abort.settle();
         let saved = operational::Saved::load(&rig.path).unwrap();
-        let on_disk = saved.qualification.stage() == gse_sequence::qualification::MissionStage::Fire;
-        assert_eq!((saved.automatic_abort_claimed, on_disk), (!fired, fired), "round {round}");
+        let on_disk =
+            saved.qualification.stage() == gse_sequence::qualification::MissionStage::Fire;
+        assert_eq!(
+            (saved.automatic_abort_claimed, on_disk),
+            (!fired, fired),
+            "round {round}"
+        );
         if fired { fires += 1 } else { aborts += 1 }
     }
     eprintln!("claims {aborts} fires {fires}");
@@ -881,7 +1041,10 @@ async fn an_overpressure_and_a_fire_at_once_never_both_command() {
             let mut rt = rig.state.gse.lock().unwrap();
             let now = rt.test_now_ms.take().unwrap_or_else(|| rt.now()) + step;
             rt.test_now_ms = Some(now);
-            rt.valve_pressure = Some(Sample { value: 860.0, at_ms: now });
+            rt.valve_pressure = Some(Sample {
+                value: 860.0,
+                at_ms: now,
+            });
         };
         for _ in 0..13 {
             reading(20);
@@ -905,7 +1068,12 @@ async fn an_overpressure_and_a_fire_at_once_never_both_command() {
         let relief = rig.state.gse.overpressure.owns_valves();
         assert_ne!(fired, relief, "round {round}");
         drain(&rig.router);
-        assert_eq!(rig.sent.lock().unwrap().is_empty(), fired, "round {round}: {:?}", rig.sent.lock().unwrap());
+        assert_eq!(
+            rig.sent.lock().unwrap().is_empty(),
+            fired,
+            "round {round}: {:?}",
+            rig.sent.lock().unwrap()
+        );
         if fired { fires += 1 } else { reliefs += 1 }
     }
     eprintln!("reliefs {reliefs} fires {fires}");
@@ -918,7 +1086,10 @@ fn trip_reading(rig: &Rig) {
         let mut rt = rig.state.gse.lock().unwrap();
         let now = rt.test_now_ms.take().unwrap_or_else(|| rt.now()) + step;
         rt.test_now_ms = Some(now);
-        rt.valve_pressure = Some(Sample { value: 860.0, at_ms: now });
+        rt.valve_pressure = Some(Sample {
+            value: 860.0,
+            at_ms: now,
+        });
     };
     for _ in 0..13 {
         reading(20);
@@ -936,9 +1107,18 @@ async fn an_overpressure_latched_after_fires_checks_refuses_it() {
     let rig = Rig::new().await;
     trip_reading(&rig);
     let state = rig.state.clone();
-    between::at(between::Point::FireAdmitted, move || assert_eq!(overpressure::act_for_test(&state), 1));
-    assert!(commit_fire_intent(&rig.state).unwrap_err().contains("overpressure"));
-    assert!(rig.saved().iter().all(|record| !record.1), "Fire was never written");
+    between::at(between::Point::FireAdmitted, move || {
+        assert_eq!(overpressure::act_for_test(&state), 1)
+    });
+    assert!(
+        commit_fire_intent(&rig.state)
+            .unwrap_err()
+            .contains("overpressure")
+    );
+    assert!(
+        rig.saved().iter().all(|record| !record.1),
+        "Fire was never written"
+    );
     overpressure::evaluate(&rig.state);
     assert!(rig.state.gse.overpressure.owns_valves());
 }
@@ -959,8 +1139,19 @@ async fn a_fire_admitted_while_overpressure_decides_is_not_overridden() {
     overpressure::evaluate(&rig.state);
     fired.lock().unwrap().take().unwrap().unwrap();
     drain(&rig.router);
-    assert!(rig.sent.lock().unwrap().is_empty(), "nothing commanded after Fire: {:?}", rig.sent.lock().unwrap());
-    let latch = rig.state.gse.overpressure.lock().latch.clone().expect("alarmed");
+    assert!(
+        rig.sent.lock().unwrap().is_empty(),
+        "nothing commanded after Fire: {:?}",
+        rig.sent.lock().unwrap()
+    );
+    let latch = rig
+        .state
+        .gse
+        .overpressure
+        .lock()
+        .latch
+        .clone()
+        .expect("alarmed");
     assert!(!latch.relief_commanded);
 }
 #[tokio::test]
@@ -975,7 +1166,10 @@ async fn a_launch_admitted_while_an_abort_is_claimed_is_noticed() {
     between::at(between::Point::ClaimTaken, move || {
         inhibit_automatic_actions_for_launch(&state).unwrap();
     });
-    assert!(matches!(rig.claim(), Decision::Unavailable), "the claim is decided again, after the Launch");
+    assert!(
+        matches!(rig.claim(), Decision::Unavailable),
+        "the claim is decided again, after the Launch"
+    );
     assert_eq!(rig.aborts_so_far(), 0);
 }
 
@@ -988,17 +1182,39 @@ async fn an_observed_abort_refuses_a_launch_it_precedes() {
         return;
     }
     let rig = Rig::new().await;
-    assert_eq!(accept_observed_abort(&rig.state, true, automatic_generation(&rig.state)), Some(true));
+    assert_eq!(
+        accept_observed_abort(&rig.state, true, automatic_generation(&rig.state)),
+        Some(true)
+    );
     assert!(commit_fire_intent(&rig.state).is_err());
-    assert!(rig.saved().is_empty(), "refused before anything was written");
-    assert!(launch_abort_latched(&rig.state).is_err(), "checked again once admitted");
+    assert!(
+        rig.saved().is_empty(),
+        "refused before anything was written"
+    );
+    assert!(
+        launch_abort_latched(&rig.state).is_err(),
+        "checked again once admitted"
+    );
     let hold = rig.state.gse.abort.admit_launch(true).unwrap();
     rig.state.set_abort_indicator_latched(false);
     let (observer, drain) = crate::deferred_abort::spawn(rig.state.clone());
-    crate::deferred_abort::observe(&rig.state, &board_abort("AB"), automatic_generation(&rig.state));
-    assert_eq!(accept_observed_abort(&rig.state, true, automatic_generation(&rig.state)), None);
+    crate::deferred_abort::observe(
+        &rig.state,
+        &board_abort("AB"),
+        automatic_generation(&rig.state),
+    );
+    assert_eq!(
+        accept_observed_abort(&rig.state, true, automatic_generation(&rig.state)),
+        None
+    );
     // The worker has it, and is told to wait for the Launch.
-    let taken = |n| rig.state.deferred_abort.claimed.load(std::sync::atomic::Ordering::Acquire) >= n;
+    let taken = |n| {
+        rig.state
+            .deferred_abort
+            .claimed
+            .load(std::sync::atomic::Ordering::Acquire)
+            >= n
+    };
     assert!(until(|| taken(1)).await);
     // A manual one is not held behind it.
     let manual = sedsnet::packet::Packet::new(
@@ -1010,7 +1226,10 @@ async fn an_observed_abort_refuses_a_launch_it_precedes() {
     )
     .unwrap();
     crate::deferred_abort::observe(&rig.state, &manual, automatic_generation(&rig.state));
-    assert!(until(|| !rig.state.deferred_abort.manual_pending()).await, "manual observed during the save");
+    assert!(
+        until(|| !rig.state.deferred_abort.manual_pending()).await,
+        "manual observed during the save"
+    );
     assert!(rig.state.abort_indicator_latched());
     drop(hold);
     let _ = drain.send(());
@@ -1030,19 +1249,32 @@ async fn a_closed_admission_and_an_uncounted_abort_never_meet() {
         let (closing, start) = (state.clone(), go.clone());
         let close = std::thread::spawn(move || {
             start.wait();
-            reset_generation::close_operator_admission(&closing, automatic_generation(&closing), 77).unwrap();
+            reset_generation::close_operator_admission(
+                &closing,
+                automatic_generation(&closing),
+                77,
+            )
+            .unwrap();
             closing.operator_dispatch_inflight.load(Ordering::Acquire)
         });
         go.wait();
         let claim = claim_abort_dispatch(&state, automatic_generation(&state));
         let counted = close.join().unwrap();
-        assert!(claim.is_none() || counted == 1, "round {round}: admitted and not counted");
+        assert!(
+            claim.is_none() || counted == 1,
+            "round {round}: admitted and not counted"
+        );
         drop(claim);
         assert_eq!(state.operator_dispatch_inflight.load(Ordering::Acquire), 0);
         state.operator_admission_barrier.store(0, Ordering::Release);
     }
-    state.operator_admission_barrier.store(77, Ordering::Release);
-    assert!(matches!(decide_automatic_abort(&state, automatic_generation(&state)), Decision::Unavailable));
+    state
+        .operator_admission_barrier
+        .store(77, Ordering::Release);
+    assert!(matches!(
+        decide_automatic_abort(&state, automatic_generation(&state)),
+        Decision::Unavailable
+    ));
 }
 
 #[tokio::test]
@@ -1054,18 +1286,31 @@ async fn a_mode_change_and_an_abort_exclude_each_other() {
     let rig = Rig::new().await;
     let token = crate::runtime_mode::token();
     let hold = hold_for_mode_switch(&rig.state).unwrap();
-    assert!(matches!(rig.claim(), Decision::LaunchSaving), "decided again after the change");
+    assert!(
+        matches!(rig.claim(), Decision::LaunchSaving),
+        "decided again after the change"
+    );
     drop(hold);
     {
-        let _other = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::TestFire);
-        assert!(matches!(decide_liveness_abort(&rig.state, token), Decision::Unavailable), "its mode is over");
+        let _other =
+            crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::TestFire);
+        assert!(
+            matches!(
+                decide_liveness_abort(&rig.state, token),
+                Decision::Unavailable
+            ),
+            "its mode is over"
+        );
     }
     let stall = Stall::begin(Site::Qualification);
     rig.send();
     let recording = stall.entered();
     let refused = hold_for_mode_switch(&rig.state).is_err();
     drop(stall);
-    assert!(recording && refused, "not while the record is being written");
+    assert!(
+        recording && refused,
+        "not while the record is being written"
+    );
     rig.state.gse.abort.settle();
     assert_eq!(mode_switch_block_reason(&rig.state), None);
 }
@@ -1084,7 +1329,8 @@ async fn a_queued_automatic_intent_passes_undecided_while_fire_is_saved() {
     rig.state.gse.lock().unwrap().operational.path = Some(root.clone());
     let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
     *rig.state.launch_history.lock().unwrap() =
-        crate::launch_history::Store::open(root.join("launch-clock.json"), false, None, now, 0).unwrap();
+        crate::launch_history::Store::open(root.join("launch-clock.json"), false, None, now, 0)
+            .unwrap();
     qualified_launch_proofs_for_test(&rig.state);
     let generation = automatic_generation(&rig.state);
     let stall = Stall::begin(Site::Qualification);
@@ -1108,7 +1354,10 @@ async fn a_queued_automatic_intent_passes_undecided_while_fire_is_saved() {
         crate::types::TelemetryCommand::AutomaticAbort { generation },
     );
     std::fs::remove_dir_all(&root).unwrap();
-    assert!(after.is_some(), "after the failed Fire the abort is allowed");
+    assert!(
+        after.is_some(),
+        "after the failed Fire the abort is allowed"
+    );
     assert!(
         during.is_some() && during_close.is_some(),
         "an automatic intent consumed during the Fire save was discarded: {during:?} {during_close:?}"
@@ -1141,7 +1390,10 @@ async fn mixed_readings(stale: Option<f32>) -> (bool, bool) {
             {
                 let mut rt = rig.state.gse.lock().unwrap();
                 let now = rt.now();
-                rt.valve_pressure = Some(Sample { value: stale, at_ms: now });
+                rt.valve_pressure = Some(Sample {
+                    value: stale,
+                    at_ms: now,
+                });
             }
             overpressure::evaluate(&rig.state);
         }
@@ -1159,27 +1411,41 @@ async fn a_lagging_runtime_sample_never_masks_fresh_overpressure() {
     }
     let alone = mixed_readings(None).await;
     let mixed = mixed_readings(Some(600.0)).await;
-    assert_eq!(alone, (true, false), "900 psi for 1.2 s trips relief from the watch alone");
-    assert_eq!(mixed, (true, false), "a lagging runtime sample neither masks the trip nor raises a sensor fault");
+    assert_eq!(
+        alone,
+        (true, false),
+        "900 psi for 1.2 s trips relief from the watch alone"
+    );
+    assert_eq!(
+        mixed,
+        (true, false),
+        "a lagging runtime sample neither masks the trip nor raises a sensor fault"
+    );
 }
 
 /// A queued automatic Abort and a fill auto-close, consumed by the telemetry
 /// worker while a Fire is being saved that then fails: both go afterwards.
-async fn queued_intent_waits_for_a_failed_fire(intent: fn(u64) -> TelemetryCommand, expect: (&'static str, u8)) {
+async fn queued_intent_waits_for_a_failed_fire(
+    intent: fn(u64) -> TelemetryCommand,
+    expect: (&'static str, u8),
+) {
     let mut rig = Rig::new().await;
     let root = std::env::temp_dir().join(format!("gse-held-intent-{}", rand::random::<u128>()));
     std::fs::create_dir(&root).unwrap();
     rig.state.gse.lock().unwrap().operational.path = Some(root.clone());
     let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
     *rig.state.launch_history.lock().unwrap() =
-        crate::launch_history::Store::open(root.join("launch-clock.json"), false, None, now, 0).unwrap();
+        crate::launch_history::Store::open(root.join("launch-clock.json"), false, None, now, 0)
+            .unwrap();
     qualified_launch_proofs_for_test(&rig.state);
     let stall = Stall::begin(Site::Qualification);
     let fire = rig.fire();
     assert!(tokio::task::block_in_place(|| stall.entered()));
     let (commands, receiver) = tokio::sync::mpsc::channel(4);
     let (_db_tx, db_rx) = tokio::sync::mpsc::channel(8);
-    commands.try_send(intent(automatic_generation(&rig.state))).unwrap();
+    commands
+        .try_send(intent(automatic_generation(&rig.state)))
+        .unwrap();
     let worker = tokio::spawn(crate::telemetry_task::telemetry_task(
         rig.state.clone(),
         rig.router.clone(),
@@ -1193,14 +1459,30 @@ async fn queued_intent_waits_for_a_failed_fire(intent: fn(u64) -> TelemetryComma
     let early = rig.sent.lock().unwrap().clone();
     drop(stall);
     let fire = tokio::task::block_in_place(|| fire.join().unwrap());
-    let sent = until(|| rig.sent.lock().unwrap().iter().any(|(kind, byte)| kind == expect.0 && *byte == expect.1)).await;
+    let sent = until(|| {
+        rig.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(kind, byte)| kind == expect.0 && *byte == expect.1)
+    })
+    .await;
     rig.state.request_shutdown();
     tokio::time::timeout(WAIT, worker).await.unwrap().unwrap();
     rig.state.gse.abort.settle();
     std::fs::remove_dir_all(&root).unwrap();
     assert!(taken && fire.is_err(), "{fire:?}");
-    assert!(early.iter().all(|(kind, byte)| kind != expect.0 || *byte != expect.1), "decided before the save ended");
-    assert!(sent, "{expect:?} held and sent once the Fire failed: {:?}", rig.sent.lock().unwrap());
+    assert!(
+        early
+            .iter()
+            .all(|(kind, byte)| kind != expect.0 || *byte != expect.1),
+        "decided before the save ended"
+    );
+    assert!(
+        sent,
+        "{expect:?} held and sent once the Fire failed: {:?}",
+        rig.sent.lock().unwrap()
+    );
     rig.wire = channel().1;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1209,7 +1491,11 @@ async fn a_queued_automatic_abort_waits_for_a_fire_save_and_goes_when_it_fails()
     if elsewhere("a_queued_automatic_abort_waits_for_a_fire_save_and_goes_when_it_fails") {
         return;
     }
-    queued_intent_waits_for_a_failed_fire(|generation| TelemetryCommand::AutomaticAbort { generation }, ("ABORT", b'S')).await;
+    queued_intent_waits_for_a_failed_fire(
+        |generation| TelemetryCommand::AutomaticAbort { generation },
+        ("ABORT", b'S'),
+    )
+    .await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fill_auto_close_waits_for_a_fire_save_and_goes_when_it_fails() {
@@ -1217,7 +1503,11 @@ async fn a_fill_auto_close_waits_for_a_fire_save_and_goes_when_it_fails() {
     if elsewhere("a_fill_auto_close_waits_for_a_fire_save_and_goes_when_it_fails") {
         return;
     }
-    queued_intent_waits_for_a_failed_fire(|generation| TelemetryCommand::AutomaticNitrousClose { generation }, ("ACTUATOR_COMMAND", 13)).await;
+    queued_intent_waits_for_a_failed_fire(
+        |generation| TelemetryCommand::AutomaticNitrousClose { generation },
+        ("ACTUATOR_COMMAND", 13),
+    )
+    .await;
 }
 /// A fill auto-close during a mode change's reset is held, not dropped.
 #[tokio::test]
@@ -1230,18 +1520,28 @@ async fn a_fill_auto_close_waits_out_a_mode_change() {
     let hold = hold_for_mode_switch(&rig.state).unwrap();
     let generation = automatic_generation(&rig.state);
     assert!(
-        crate::telemetry_task::command_at_dispatch(&rig.state, TelemetryCommand::AutomaticNitrogenClose { generation })
-            .is_some(),
+        crate::telemetry_task::command_at_dispatch(
+            &rig.state,
+            TelemetryCommand::AutomaticNitrogenClose { generation }
+        )
+        .is_some(),
         "passes undecided"
     );
     let (state, router) = (rig.state.clone(), rig.router.clone());
     let close = crate::runtime_mode::spawn_thread("close", move || {
-        queue_automatic_supply_close(&state, &router, crate::rocket_commands::ActuatorBoardCommands::NitrogenClose as u8, generation)
+        queue_automatic_supply_close(
+            &state,
+            &router,
+            crate::rocket_commands::ActuatorBoardCommands::NitrogenClose as u8,
+            generation,
+        )
     })
     .unwrap();
     // It is waiting for the change, not refused by it.
     let deadline = Instant::now() + WAIT;
-    while SUPPLY_CLOSE_WAITS.load(std::sync::atomic::Ordering::Acquire) == 0 && Instant::now() < deadline {
+    while SUPPLY_CLOSE_WAITS.load(std::sync::atomic::Ordering::Acquire) == 0
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(1));
     }
     let waited = SUPPLY_CLOSE_WAITS.load(std::sync::atomic::Ordering::Acquire) > 0;
@@ -1266,19 +1566,32 @@ async fn a_mode_change_restores_the_claim_before_any_abort_is_decided() {
     rig.send();
     rig.state.gse.abort.settle();
     rig.state.set_abort_indicator_latched(false);
-    assert!(operational::Saved::load(&saved).unwrap().automatic_abort_claimed);
+    assert!(
+        operational::Saved::load(&saved)
+            .unwrap()
+            .automatic_abort_claimed
+    );
     let stall = Stall::begin(Site::Qualification);
     let hold = hold_for_mode_switch(&rig.state).unwrap();
     let state = rig.state.clone();
-    let reset = crate::runtime_mode::spawn_thread("reset", move || mode_switch::reset_for_mode_switch(&state, hold)).unwrap();
+    let reset = crate::runtime_mode::spawn_thread("reset", move || {
+        mode_switch::reset_for_mode_switch(&state, hold)
+    })
+    .unwrap();
     // The restore saves the record again, and is held there.
     let restoring = stall.entered();
     let during = rig.claim();
     drop(stall);
     reset.join().unwrap();
     assert!(restoring);
-    assert!(matches!(during, Decision::LaunchSaving), "undecided until restored");
-    assert!(matches!(rig.claim(), Decision::Unavailable), "the restored claim refuses it");
+    assert!(
+        matches!(during, Decision::LaunchSaving),
+        "undecided until restored"
+    );
+    assert!(
+        matches!(rig.claim(), Decision::Unavailable),
+        "the restored claim refuses it"
+    );
     assert_eq!(rig.aborts_so_far(), 1, "raised once");
     let _ = std::fs::remove_file(saved);
 }
@@ -1296,17 +1609,38 @@ async fn an_overpressure_abort_due_during_a_clear_is_sent_after_it() {
         let mut rt = rig.state.gse.lock().unwrap();
         let now = rt.test_now_ms.take().unwrap_or_else(|| rt.now()) + step;
         rt.test_now_ms = Some(now);
-        rt.valve_pressure = Some(Sample { value: psi, at_ms: now });
+        rt.valve_pressure = Some(Sample {
+            value: psi,
+            at_ms: now,
+        });
     };
     for _ in 0..14 {
         reading(20, 960.0);
         overpressure::evaluate(&rig.state);
     }
-    assert!(matches!(rig.state.gse.overpressure.lock().latch.as_ref().unwrap().abort, overpressure::AbortStage::PilotOpen { .. }));
+    assert!(matches!(
+        rig.state
+            .gse
+            .overpressure
+            .lock()
+            .latch
+            .as_ref()
+            .unwrap()
+            .abort,
+        overpressure::AbortStage::PilotOpen { .. }
+    ));
     let clearing = reserve_abort_clear(&rig.state).unwrap();
     reading(3_000, 400.0);
     overpressure::evaluate(&rig.state);
-    let owed = rig.state.gse.overpressure.lock().latch.as_ref().unwrap().abort;
+    let owed = rig
+        .state
+        .gse
+        .overpressure
+        .lock()
+        .latch
+        .as_ref()
+        .unwrap()
+        .abort;
     assert_eq!(rig.aborts_so_far(), 0);
     overpressure::reassert_for_test(&rig.state);
     drop(clearing);
@@ -1314,9 +1648,25 @@ async fn an_overpressure_abort_due_during_a_clear_is_sent_after_it() {
     overpressure::evaluate(&rig.state);
     rig.state.gse.abort.settle();
     assert_eq!(owed, overpressure::AbortStage::AbortOwed);
-    assert_eq!(rig.aborts_so_far(), 1, "sent once the Clear was done: {:?}", rig.sent.lock().unwrap());
-    let pilot_opens = rig.sent.lock().unwrap().iter().filter(|(kind, byte)| kind == "VALVE_COMMAND" && *byte == 0).count();
-    assert_eq!(pilot_opens, 1, "the main valve opened once: {:?}", rig.sent.lock().unwrap());
+    assert_eq!(
+        rig.aborts_so_far(),
+        1,
+        "sent once the Clear was done: {:?}",
+        rig.sent.lock().unwrap()
+    );
+    let pilot_opens = rig
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(kind, byte)| kind == "VALVE_COMMAND" && *byte == 0)
+        .count();
+    assert_eq!(
+        pilot_opens,
+        1,
+        "the main valve opened once: {:?}",
+        rig.sent.lock().unwrap()
+    );
 }
 
 /// A relief reasserted after its main-valve window never reopens the valve.
@@ -1328,20 +1678,34 @@ async fn a_late_reassertion_never_reopens_the_main_valve() {
     }
     let rig = Rig::new().await;
     let now = rig.state.gse.lock().unwrap().now();
-    set_overpressure_latch_for_test(&rig.state, Some(overpressure::Latch {
-        peak_psi: 960.0,
-        threshold_psi: 850.0,
-        at_ms: now,
-        message: "test".into(),
-        relief_commanded: true,
-        abort: overpressure::AbortStage::PilotOpen { until_ms: now.saturating_sub(1) },
-        ab_abort_sent: true,
-    }));
+    set_overpressure_latch_for_test(
+        &rig.state,
+        Some(overpressure::Latch {
+            peak_psi: 960.0,
+            threshold_psi: 850.0,
+            at_ms: now,
+            message: "test".into(),
+            relief_commanded: true,
+            abort: overpressure::AbortStage::PilotOpen {
+                until_ms: now.saturating_sub(1),
+            },
+            ab_abort_sent: true,
+        }),
+    );
     overpressure::reassert_for_test(&rig.state);
     drain(&rig.router);
     let sent = rig.sent.lock().unwrap().clone();
-    assert!(sent.iter().any(|(kind, byte)| kind == "VALVE_COMMAND" && *byte == 2), "relief reasserted: {sent:?}");
-    assert!(!sent.iter().any(|(kind, byte)| kind == "VALVE_COMMAND" && *byte == 0), "main valve reopened: {sent:?}");
+    assert!(
+        sent.iter()
+            .any(|(kind, byte)| kind == "VALVE_COMMAND" && *byte == 2),
+        "relief reasserted: {sent:?}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|(kind, byte)| kind == "VALVE_COMMAND" && *byte == 0),
+        "main valve reopened: {sent:?}"
+    );
 }
 
 /// No recorder thread can be started: the abort is sent and its record waits
@@ -1355,7 +1719,10 @@ async fn an_abort_whose_recorder_cannot_start_is_sent_and_recorded_later() {
     }
     let rig = Rig::new().await;
     rig.state.gse.abort.refuse_recorder_starts(1);
-    let (held, release) = (Arc::new(std::sync::Barrier::new(2)), Arc::new(std::sync::Barrier::new(2)));
+    let (held, release) = (
+        Arc::new(std::sync::Barrier::new(2)),
+        Arc::new(std::sync::Barrier::new(2)),
+    );
     let holder = {
         let (state, held, release) = (rig.state.clone(), held.clone(), release.clone());
         std::thread::spawn(move || {
@@ -1369,7 +1736,9 @@ async fn an_abort_whose_recorder_cannot_start_is_sent_and_recorded_later() {
     let sender = {
         let (state, router) = (rig.state.clone(), rig.router.clone());
         crate::runtime_mode::spawn_thread("send", move || {
-            let Decision::Claimed(claim) = decide_automatic_abort(&state, automatic_generation(&state)) else {
+            let Decision::Claimed(claim) =
+                decide_automatic_abort(&state, automatic_generation(&state))
+            else {
                 panic!("eligible")
             };
             let cause = crate::abort_retirement::AbortCause::Unknown("test".into());
@@ -1380,11 +1749,15 @@ async fn an_abort_whose_recorder_cannot_start_is_sent_and_recorded_later() {
         .unwrap()
     };
     let in_time = returned.recv_timeout(WAIT).is_ok();
-    let waiting = rig.state.gse.abort.in_flight() && rig.state.gse.abort.admit_launch(true).is_none();
+    let waiting =
+        rig.state.gse.abort.in_flight() && rig.state.gse.abort.admit_launch(true).is_none();
     release.wait();
     holder.join().unwrap();
     sender.join().unwrap();
-    assert!(in_time, "the sending thread wrote the record itself, waiting for the held runtime");
+    assert!(
+        in_time,
+        "the sending thread wrote the record itself, waiting for the held runtime"
+    );
     assert!(waiting, "latched and in flight while the record waits");
     assert!(!rig.on_disk());
     rig.state.gse.abort.start();
@@ -1400,7 +1773,13 @@ async fn a_failed_overpressure_settlement_costs_no_later_one() {
         return;
     }
     let rig = Rig::new().await;
-    rig.state.gse.lock().unwrap().engine.config.overpressure_pilot_ms = 500;
+    rig.state
+        .gse
+        .lock()
+        .unwrap()
+        .engine
+        .config
+        .overpressure_pilot_ms = 500;
     overpressure::watch::spawn(rig.state.clone()).unwrap();
     overpressure::watch::PANIC_NEXT_SETTLE.store(true, std::sync::atomic::Ordering::Release);
     let settled = || overpressure::watch::SETTLED.load(std::sync::atomic::Ordering::Acquire);
@@ -1420,7 +1799,8 @@ async fn a_failed_overpressure_settlement_costs_no_later_one() {
     sent.unwrap();
     // The relief's settlement failed; the window and Abort steps are settled.
     let later = until(|| settled() >= 2).await;
-    let panicked = !overpressure::watch::PANIC_NEXT_SETTLE.load(std::sync::atomic::Ordering::Acquire);
+    let panicked =
+        !overpressure::watch::PANIC_NEXT_SETTLE.load(std::sync::atomic::Ordering::Acquire);
     rig.state.request_shutdown();
     assert!(panicked && later, "settled {}", settled());
 }
@@ -1432,7 +1812,9 @@ fn drain(router: &Router) {
     let until = Instant::now() + WAIT;
     loop {
         match router.process_all_queues_with_timeout(0) {
-            Err(sedsnet::TelemetryError::Io("rx queue busy")) if Instant::now() < until => std::thread::yield_now(),
+            Err(sedsnet::TelemetryError::Io("rx queue busy")) if Instant::now() < until => {
+                std::thread::yield_now()
+            }
             result => break result.unwrap(),
         }
     }

@@ -41,16 +41,36 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/api/recordings/{id}/firmware", get(firmware))
 }
 
-async fn firmware(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
-    let (_, db) = match crate::recording_replay::context::authorized_db(&state, &headers, &id).await {
+async fn firmware(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let (_, db) = match crate::recording_replay::context::authorized_db(&state, &headers, &id).await
+    {
         Ok(v) => v,
         Err(r) => return r,
     };
     let root = crate::recording_export::directory(&state);
     let manifest = capture_manifest(&root, &id);
-    match record(&db, &id, manifest.as_ref(), &crate::firmware_update::update_history()).await {
-        Ok(value) => ([(axum::http::header::CACHE_CONTROL, "no-store")], axum::Json(value)).into_response(),
-        Err(_) => (StatusCode::UNPROCESSABLE_ENTITY, "Recording has no readable telemetry table").into_response(),
+    match record(
+        &db,
+        &id,
+        manifest.as_ref(),
+        &crate::firmware_update::update_history(),
+    )
+    .await
+    {
+        Ok(value) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            axum::Json(value),
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Recording has no readable telemetry table",
+        )
+            .into_response(),
     }
 }
 
@@ -77,13 +97,21 @@ fn sim_node(board: Board) -> Option<&'static str> {
 
 fn board_of(sender: &str) -> Option<Board> {
     let sender = crate::types::canonical_sender_id(sender.trim());
-    Board::ALL.iter().copied().find(|b| *b != Board::GroundStation && b.sender_id() == sender)
+    Board::ALL
+        .iter()
+        .copied()
+        .find(|b| *b != Board::GroundStation && b.sender_id() == sender)
 }
 
 /// The 24 little-endian words of a `BOARD_HEALTH` payload (a JSON byte array).
 fn health_words(payload: &str) -> Option<Vec<u32>> {
     let bytes: Vec<u8> = serde_json::from_str(payload).ok()?;
-    (bytes.len() == 96).then(|| bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
+    (bytes.len() == 96).then(|| {
+        bytes
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect()
+    })
 }
 
 #[derive(Default)]
@@ -142,29 +170,53 @@ pub(crate) async fn record(
         h.max_watchdog_missing_mask |= diagnostics.watchdog_missing_mask;
         h.last = Some(diagnostics);
     }
-    let station_mode: Option<Value> = sqlx::query_scalar::<_, Option<String>>("SELECT payload_json FROM telemetry WHERE data_type='GS_STATION_MODE' ORDER BY id LIMIT 1")
-        .fetch_optional(db)
-        .await?
-        .flatten()
-        .and_then(|p| serde_json::from_str(&p).ok());
-    let provenance = manifest
-        .and_then(|m| m.provenance.clone())
-        .or_else(|| station_mode.as_ref().and_then(|m| m["provenance"].as_str().map(str::to_owned)));
-    let simulated = manifest.map(|m| &m.versions["simulated_firmware"]).filter(|v| v.is_object());
-    let range = heard.values().fold(None, |acc: Option<(i64, i64)>, (_, _, first, last)| {
-        Some(acc.map_or((*first, *last), |(a, b)| (a.min(*first), b.max(*last))))
+    let station_mode: Option<Value> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT payload_json FROM telemetry WHERE data_type='GS_STATION_MODE' ORDER BY id LIMIT 1",
+    )
+    .fetch_optional(db)
+    .await?
+    .flatten()
+    .and_then(|p| serde_json::from_str(&p).ok());
+    let provenance = manifest.and_then(|m| m.provenance.clone()).or_else(|| {
+        station_mode
+            .as_ref()
+            .and_then(|m| m["provenance"].as_str().map(str::to_owned))
     });
+    let simulated = manifest
+        .map(|m| &m.versions["simulated_firmware"])
+        .filter(|v| v.is_object());
+    let range = heard
+        .values()
+        .fold(None, |acc: Option<(i64, i64)>, (_, _, first, last)| {
+            Some(acc.map_or((*first, *last), |(a, b)| (a.min(*first), b.max(*last))))
+        });
 
     let mut boards = Vec::new();
-    for board in Board::ALL.iter().copied().filter(|b| *b != Board::GroundStation) {
-        let identity = simulated.and_then(|s| sim_node(board).map(|node| &s["boards"][node])).filter(|v| v.is_object());
+    for board in Board::ALL
+        .iter()
+        .copied()
+        .filter(|b| *b != Board::GroundStation)
+    {
+        let identity = simulated
+            .and_then(|s| sim_node(board).map(|node| &s["boards"][node]))
+            .filter(|v| v.is_object());
         let rows = heard.get(board.sender_id());
         if rows.is_none() && identity.is_none() {
             continue;
         }
         let firmware = identity.map(|i| {
             let mut out = json!({});
-            for field in ["repo", "ref", "commit", "short", "describe", "subject", "committed", "sedsnet", "defines"] {
+            for field in [
+                "repo",
+                "ref",
+                "commit",
+                "short",
+                "describe",
+                "subject",
+                "committed",
+                "sedsnet",
+                "defines",
+            ] {
                 if !i[field].is_null() {
                     out[field] = i[field].clone();
                 }
@@ -237,7 +289,12 @@ mod tests {
     #[tokio::test]
     async fn health_reports_resets_and_unknown_identity_on_hardware() {
         let db = db(&[
-            (0, "GS", "GS_STATION_MODE", r#"{"mode":"normal","provenance":"hardware"}"#.into()),
+            (
+                0,
+                "GS",
+                "GS_STATION_MODE",
+                r#"{"mode":"normal","provenance":"hardware"}"#.into(),
+            ),
             (1_000, "FC", "BOARD_HEALTH", health_payload(5_000, 2_500)),
             (6_000, "FC", "BOARD_HEALTH", health_payload(10_000, 2_600)),
             (11_000, "FC", "BOARD_HEALTH", health_payload(1_000, 2_700)),
@@ -249,11 +306,20 @@ mod tests {
         assert_eq!(value["provenance"], "hardware");
         assert_eq!(value["identity_note"], NO_IDENTITY);
         let boards = value["boards"].as_array().unwrap();
-        assert_eq!(boards.iter().map(|b| b["sender_id"].as_str().unwrap()).collect::<Vec<_>>(), ["FC", "VB"]);
+        assert_eq!(
+            boards
+                .iter()
+                .map(|b| b["sender_id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["FC", "VB"]
+        );
         let fc = &boards[0];
         assert!(fc["firmware"].is_null());
         assert_eq!(fc["health"]["reports"], 3);
-        assert_eq!(fc["health"]["resets_observed"], 1, "uptime went backwards once");
+        assert_eq!(
+            fc["health"]["resets_observed"], 1,
+            "uptime went backwards once"
+        );
         assert_eq!(fc["health"]["first_uptime_s"], 5.0);
         assert_eq!(fc["health"]["last_uptime_s"], 1.0);
         assert_eq!(fc["health"]["last"]["die_temperature_centi_c"], 2700);
@@ -276,14 +342,19 @@ mod tests {
             "source_segments": [], "saved_at_ms": 5
         }))
         .unwrap();
-        let value = record(&db, "event.hitl.x.db", Some(&manifest), &[]).await.unwrap();
+        let value = record(&db, "event.hitl.x.db", Some(&manifest), &[])
+            .await
+            .unwrap();
         assert_eq!(value["provenance"], "firmware_sim");
         assert!(value["identity_note"].is_null());
         assert_eq!(value["station"]["groundstation_backend"], "0.1.0");
         let fc = &value["boards"][0];
         assert_eq!(fc["firmware"]["describe"], "v1.2-3-g0123456");
         assert_eq!(fc["firmware_source"], "firmware_sim_manifest");
-        assert!(fc["firmware"]["exe"].is_null(), "host paths are not reported");
+        assert!(
+            fc["firmware"]["exe"].is_null(),
+            "host paths are not reported"
+        );
         // Boards named by the manifest but not heard are still listed.
         assert_eq!(value["boards"].as_array().unwrap().len(), 1);
     }

@@ -6,7 +6,7 @@
 //! the capture manifest, the burn report and fire archive files). The live
 //! station mode is reported for information only and is never changed.
 use super::sources::{self, Source};
-use crate::{auth::Permission, station_mode::Mode, state::AppState};
+use crate::{auth::Permission, state::AppState, station_mode::Mode};
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -102,10 +102,26 @@ fn canonical(id: &str) -> Option<&'static str> {
 pub(crate) fn tabs_for(view: &str) -> Vec<String> {
     let list: &[&str] = match view {
         "test_fire" => &["overview", "data", "gse", "thrust", "alerts"],
-        "integrated_ground_test" => {
-            &["overview", "stand", "rocket", "data", "map", "estimator", "recovery", "thrust", "alerts"]
-        }
-        "hitl" => &["overview", "data", "map", "estimator", "recovery", "hitl", "alerts"],
+        "integrated_ground_test" => &[
+            "overview",
+            "stand",
+            "rocket",
+            "data",
+            "map",
+            "estimator",
+            "recovery",
+            "thrust",
+            "alerts",
+        ],
+        "hitl" => &[
+            "overview",
+            "data",
+            "map",
+            "estimator",
+            "recovery",
+            "hitl",
+            "alerts",
+        ],
         _ => &["overview", "data", "map", "estimator", "recovery", "alerts"],
     };
     list.iter().map(|s| s.to_string()).collect()
@@ -182,13 +198,26 @@ pub(crate) async fn context_from(
         let data_type = crate::telemetry_schema::canonical_type_name(&data_type).to_string();
         let sender_id: String = row.try_get("sender_id")?;
         let rows: i64 = row.try_get("n")?;
-        match series.iter_mut().find(|s| s.data_type == data_type && s.sender_id == sender_id) {
+        match series
+            .iter_mut()
+            .find(|s| s.data_type == data_type && s.sender_id == sender_id)
+        {
             Some(existing) => existing.rows += rows,
-            None => series.push(Series { data_type, sender_id, rows }),
+            None => series.push(Series {
+                data_type,
+                sender_id,
+                rows,
+            }),
         }
     }
     series.sort_by(|a, b| (&a.data_type, &a.sender_id).cmp(&(&b.data_type, &b.sender_id)));
-    let count = |ty: &str| series.iter().filter(|s| s.data_type == ty).map(|s| s.rows).sum::<i64>();
+    let count = |ty: &str| {
+        series
+            .iter()
+            .filter(|s| s.data_type == ty)
+            .map(|s| s.rows)
+            .sum::<i64>()
+    };
     let sim_sample_rows = count("SIM_SAMPLE");
 
     let capture_id = source.capture_id().or_else(|| match source {
@@ -199,7 +228,9 @@ pub(crate) async fn context_from(
         Some(c) => sources::capture_folder(root, c).await,
         None => None,
     };
-    let manifest = folder.as_deref().and_then(crate::recording_store::read_manifest);
+    let manifest = folder
+        .as_deref()
+        .and_then(crate::recording_store::read_manifest);
 
     let (recorded_mode, mode_source) = if let Some(first) = timeline.first() {
         (first.mode.clone(), "recording_rows")
@@ -207,7 +238,11 @@ pub(crate) async fn context_from(
         (mode.to_owned(), "manifest")
     } else {
         // Recordings made before the GS_STATION_MODE row: infer from content.
-        let has = |sender: &str| series.iter().any(|s| crate::types::canonical_sender_id(&s.sender_id) == sender);
+        let has = |sender: &str| {
+            series
+                .iter()
+                .any(|s| crate::types::canonical_sender_id(&s.sender_id) == sender)
+        };
         if sim_sample_rows > 0 {
             ("integrated_ground_test".to_owned(), "inferred")
         } else if series.is_empty() {
@@ -221,7 +256,9 @@ pub(crate) async fn context_from(
     // Any part of the recording in the integrated ground test (or HITL with
     // its replay) makes it a two-body replay.
     let igt = recorded_mode == "integrated_ground_test"
-        || timeline.iter().any(|s| s.mode == "integrated_ground_test" || s.igt_active)
+        || timeline
+            .iter()
+            .any(|s| s.mode == "integrated_ground_test" || s.igt_active)
         || (timeline.is_empty() && sim_sample_rows > 0);
     let hitl = recorded_mode == "hitl" || timeline.iter().any(|s| s.mode == "hitl");
     let hitl_replay = timeline.iter().any(|s| s.hitl_replay && s.mode == "hitl");
@@ -230,7 +267,13 @@ pub(crate) async fn context_from(
         .iter()
         .find_map(|s| s.provenance.clone())
         .or_else(|| manifest.as_ref().and_then(|m| m.provenance.clone()))
-        .unwrap_or_else(|| if manifest.is_some() || !timeline.is_empty() { "hardware".into() } else { "unknown".into() });
+        .unwrap_or_else(|| {
+            if manifest.is_some() || !timeline.is_empty() {
+                "hardware".into()
+            } else {
+                "unknown".into()
+            }
+        });
     let firmware_sim = provenance == "firmware_sim";
     let simulated = !matches!(provenance.as_str(), "hardware" | "unknown") || hitl;
     // HITL simulates any configuration: open it in the configuration it ran
@@ -242,10 +285,16 @@ pub(crate) async fn context_from(
     } else {
         recorded_mode.clone()
     };
-    let view_options = ["normal", "test_fire", "testing", "hitl", "integrated_ground_test"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let view_options = [
+        "normal",
+        "test_fire",
+        "testing",
+        "hitl",
+        "integrated_ground_test",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
 
     // Compatibility notes for older recordings.
     let mut health_versions = BTreeSet::new();
@@ -276,14 +325,21 @@ pub(crate) async fn context_from(
 
     let board_sd: Vec<Value> = manifest
         .as_ref()
-        .map(|m| m.board_sd.iter().filter_map(|e| serde_json::to_value(e).ok()).collect())
+        .map(|m| {
+            m.board_sd
+                .iter()
+                .filter_map(|e| serde_json::to_value(e).ok())
+                .collect()
+        })
         .unwrap_or_default();
     let burn_report = folder
         .as_deref()
         .and_then(crate::burn_report::read_report)
-        .map(|r| json!({"id": r.id, "status": r.status, "simulated": r.simulated, "mode": r.mode,
+        .map(|r| {
+            json!({"id": r.id, "status": r.status, "simulated": r.simulated, "mode": r.mode,
                         "ignition_ms": r.ignition_ms, "total_impulse_ns": r.total_impulse_ns,
-                        "peak_thrust_n": r.peak_thrust_n, "burn_time_s": r.burn_time_s}));
+                        "peak_thrust_n": r.peak_thrust_n, "burn_time_s": r.burn_time_s})
+        });
     let view = default_view.clone();
     Ok(Context {
         replay: true,
@@ -322,22 +378,35 @@ fn no_store(value: Value) -> Response {
     super::json(value)
 }
 
-pub(crate) async fn authorized_db(state: &Arc<AppState>, headers: &HeaderMap, id: &str) -> Result<(Source, SqlitePool), Response> {
+pub(crate) async fn authorized_db(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<(Source, SqlitePool), Response> {
     crate::web::authorize_headers(state, headers, Permission::ViewData).await?;
     let source = Source::parse(id).ok_or_else(|| StatusCode::BAD_REQUEST.into_response())?;
     let db = sources::open(state, id).await.map_err(|code| {
-        (code, match code {
-            StatusCode::NOT_FOUND => "Recording not found. Refresh the recording list.",
-            StatusCode::PAYLOAD_TOO_LARGE => "The selected range is too large to replay; pick a shorter range.",
-            StatusCode::BAD_REQUEST => "Invalid replay source.",
-            _ => "Recording cannot be replayed.",
-        })
+        (
+            code,
+            match code {
+                StatusCode::NOT_FOUND => "Recording not found. Refresh the recording list.",
+                StatusCode::PAYLOAD_TOO_LARGE => {
+                    "The selected range is too large to replay; pick a shorter range."
+                }
+                StatusCode::BAD_REQUEST => "Invalid replay source.",
+                _ => "Recording cannot be replayed.",
+            },
+        )
             .into_response()
     })?;
     Ok((source, db))
 }
 
-pub async fn context(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+pub async fn context(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
     let (source, db) = match authorized_db(&state, &headers, &id).await {
         Ok(v) => v,
         Err(r) => return r,
@@ -345,7 +414,11 @@ pub async fn context(State(state): State<Arc<AppState>>, headers: HeaderMap, Pat
     let root = crate::recording_export::directory(&state);
     match context_from(&root, &id, &source, &db).await {
         Ok(ctx) => no_store(serde_json::to_value(ctx).unwrap_or(Value::Null)),
-        Err(_) => (StatusCode::UNPROCESSABLE_ENTITY, "Recording has no readable telemetry table").into_response(),
+        Err(_) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Recording has no readable telemetry table",
+        )
+            .into_response(),
     }
 }
 
@@ -365,7 +438,8 @@ pub(crate) fn replay_layout(view: &str) -> Result<Value, String> {
     value["test_fire_mode"] = (mode == Mode::TestFire).into();
     value["igt_mode"] = (mode == Mode::IntegratedGroundTest).into();
     crate::layout::relabel_legacy_barometer(&mut value);
-    value["replay"] = json!({"view": mode_id(mode), "read_only": true, "tabs": tabs_for(mode_id(mode))});
+    value["replay"] =
+        json!({"view": mode_id(mode), "read_only": true, "tabs": tabs_for(mode_id(mode))});
     Ok(value)
 }
 
@@ -430,13 +504,19 @@ pub(crate) async fn overlays_from(root: &std::path::Path, source: &Source) -> Va
                 "ignition_ms": t0, "peak_thrust_n": record.peak_thrust_n, "total_impulse_ns": record.impulse_ns,
                 "points": curve.iter().map(|p| json!([t0 + (p[0] * 1000.0).round() as i64, p[1]])).collect::<Vec<_>>()});
         }
-        fires.push(json!({"id": record.id, "label": record.label, "date": record.date,
-            "simulated": record.simulated, "review": record.review.status}));
+        fires.push(
+            json!({"id": record.id, "label": record.label, "date": record.date,
+            "simulated": record.simulated, "review": record.review.status}),
+        );
     }
     json!({"thrust": thrust, "fire_archive": fires})
 }
 
-pub async fn overlays(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+pub async fn overlays(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
     if let Err(r) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
         return r;
     }
@@ -451,21 +531,29 @@ pub async fn overlays(State(state): State<Arc<AppState>>, headers: HeaderMap, Pa
 /// first). They are history: a replay shows them labelled as recorded and
 /// never raises, acknowledges or notifies them.
 pub(crate) async fn alerts_from(db: &SqlitePool) -> anyhow::Result<Value> {
-    let rows = sqlx::query("SELECT timestamp_ms,severity,message FROM alerts ORDER BY timestamp_ms,id LIMIT 501")
-        .fetch_all(db)
-        .await?;
+    let rows = sqlx::query(
+        "SELECT timestamp_ms,severity,message FROM alerts ORDER BY timestamp_ms,id LIMIT 501",
+    )
+    .fetch_all(db)
+    .await?;
     let truncated = rows.len() > 500;
     let mut alerts = Vec::new();
     for row in rows.into_iter().take(500) {
         let message: String = row.try_get("message")?;
-        alerts.push(json!({"timestamp_ms": row.try_get::<i64, _>("timestamp_ms")?,
+        alerts.push(
+            json!({"timestamp_ms": row.try_get::<i64, _>("timestamp_ms")?,
             "severity": row.try_get::<String, _>("severity")?,
-            "message": message.chars().take(512).collect::<String>(), "recorded": true}));
+            "message": message.chars().take(512).collect::<String>(), "recorded": true}),
+        );
     }
     Ok(json!({"alerts": alerts, "truncated": truncated}))
 }
 
-pub async fn alerts(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+pub async fn alerts(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
     let (_, db) = match authorized_db(&state, &headers, &id).await {
         Ok(v) => v,
         Err(r) => return r,

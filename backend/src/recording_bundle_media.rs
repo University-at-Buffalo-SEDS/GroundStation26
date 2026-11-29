@@ -40,7 +40,10 @@ pub(crate) struct MediaDirs {
 
 impl MediaDirs {
     pub(crate) fn station() -> Self {
-        Self { video: Some(crate::media::recordings_directory()), voice: crate::voice::recorder::directory() }
+        Self {
+            video: Some(crate::media::recordings_directory()),
+            voice: crate::voice::recorder::directory(),
+        }
     }
 }
 
@@ -80,7 +83,11 @@ impl Clip {
 }
 
 fn safe_stream(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date.
@@ -97,15 +104,28 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 pub(crate) fn segment_name_ms(file: &str) -> Option<i64> {
     let stem = file.strip_suffix(".mp4")?;
     let (date, time) = stem.split_once('_')?;
-    let n = |s: &str| -> Option<i64> { (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten() };
+    let n = |s: &str| -> Option<i64> {
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse().ok())
+            .flatten()
+    };
     let d: Vec<&str> = date.split('-').collect();
     let t: Vec<&str> = time.split('-').collect();
-    let ([y, mo, da], [h, mi, s, f]) = (d.as_slice(), t.as_slice()) else { return None };
+    let ([y, mo, da], [h, mi, s, f]) = (d.as_slice(), t.as_slice()) else {
+        return None;
+    };
     let (y, mo, da, h, mi, s) = (n(y)?, n(mo)?, n(da)?, n(h)?, n(mi)?, n(s)?);
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&da) || h > 23 || mi > 59 || s > 60 || f.len() > 9 {
+    if !(1..=12).contains(&mo)
+        || !(1..=31).contains(&da)
+        || h > 23
+        || mi > 59
+        || s > 60
+        || f.len() > 9
+    {
         return None;
     }
-    let frac_ms = n(f)? / 10_i64.pow(f.len().saturating_sub(3) as u32) * 10_i64.pow(3u32.saturating_sub(f.len() as u32));
+    let frac_ms = n(f)? / 10_i64.pow(f.len().saturating_sub(3) as u32)
+        * 10_i64.pow(3u32.saturating_sub(f.len() as u32));
     Some(days_from_civil(y, mo, da) * 86_400_000 + ((h * 60 + mi) * 60 + s) * 1000 + frac_ms)
 }
 
@@ -115,49 +135,81 @@ pub(crate) fn segment_span(name_ms: i64, modified_ms: i64) -> (i64, i64, &'stati
     for quarter in -56..=56i64 {
         let start = name_ms - quarter * QUARTER_HOUR_MS;
         if (0..QUARTER_HOUR_MS).contains(&(modified_ms - start)) {
-            return (start, modified_ms.max(start), "name_local_time_and_last_write");
+            return (
+                start,
+                modified_ms.max(start),
+                "name_local_time_and_last_write",
+            );
         }
     }
     (name_ms, name_ms + SEGMENT_MS, "name_as_utc")
 }
 
 fn modified_ms(meta: &std::fs::Metadata) -> i64 {
-    meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64)
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// Every settled clip of one kind under `root` (`<root>/<stream>/<file>`),
 /// never following symbolic links.
 pub(crate) async fn scan(root: &Path, kind: &'static str, now_ms: i64) -> Vec<Clip> {
     let mut out = Vec::new();
-    let Ok(mut streams) = tokio::fs::read_dir(root).await else { return out };
+    let Ok(mut streams) = tokio::fs::read_dir(root).await else {
+        return out;
+    };
     while let Ok(Some(stream)) = streams.next_entry().await {
         let id = stream.file_name().to_string_lossy().into_owned();
         if !safe_stream(&id) || !stream.file_type().await.is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        let Ok(mut files) = tokio::fs::read_dir(stream.path()).await else { continue };
+        let Ok(mut files) = tokio::fs::read_dir(stream.path()).await else {
+            continue;
+        };
         while let Ok(Some(file)) = files.next_entry().await {
             let name = file.file_name().to_string_lossy().into_owned();
             if !file.file_type().await.is_ok_and(|t| t.is_file()) {
                 continue;
             }
-            let Ok(meta) = file.metadata().await else { continue };
+            let Ok(meta) = file.metadata().await else {
+                continue;
+            };
             let modified = modified_ms(&meta);
             if now_ms - modified < SETTLE_MS {
                 continue;
             }
             let (start_ms, end_ms, timing, media_type) = match kind {
                 "video" => {
-                    let Some(name_ms) = segment_name_ms(&name) else { continue };
+                    let Some(name_ms) = segment_name_ms(&name) else {
+                        continue;
+                    };
                     let (start, end, timing) = segment_span(name_ms, modified);
                     (start, end, timing, "video/mp4")
                 }
                 _ => {
-                    let Some(start) = crate::voice::recorder::start_of(&name) else { continue };
-                    (start, start + crate::voice::recorder::duration_ms(meta.len()), "name_unix_ms_and_length", "audio/wav")
+                    let Some(start) = crate::voice::recorder::start_of(&name) else {
+                        continue;
+                    };
+                    (
+                        start,
+                        start + crate::voice::recorder::duration_ms(meta.len()),
+                        "name_unix_ms_and_length",
+                        "audio/wav",
+                    )
                 }
             };
-            out.push(Clip { kind, stream: id.clone(), file: name, start_ms, end_ms, bytes: meta.len(), media_type, timing, source: file.path() });
+            out.push(Clip {
+                kind,
+                stream: id.clone(),
+                file: name,
+                start_ms,
+                end_ms,
+                bytes: meta.len(),
+                media_type,
+                timing,
+                source: file.path(),
+            });
         }
     }
     out.sort_by(|a, b| (a.start_ms, &a.stream, &a.file).cmp(&(b.start_ms, &b.stream, &b.file)));
@@ -166,16 +218,30 @@ pub(crate) async fn scan(root: &Path, kind: &'static str, now_ms: i64) -> Vec<Cl
 
 /// The clips overlapping `[start_ms, end_ms]`, smallest first within
 /// `budget` bytes, with a note for each one left out.
-pub(crate) fn select(clips: Vec<Clip>, start_ms: i64, end_ms: i64, budget: u64) -> (Vec<Clip>, Vec<Value>) {
-    let mut overlapping: Vec<Clip> = clips.into_iter().filter(|c| c.start_ms <= end_ms && c.end_ms >= start_ms).collect();
-    overlapping.sort_by(|a, b| (a.bytes, a.start_ms, &a.stream, &a.file).cmp(&(b.bytes, b.start_ms, &b.stream, &b.file)));
+pub(crate) fn select(
+    clips: Vec<Clip>,
+    start_ms: i64,
+    end_ms: i64,
+    budget: u64,
+) -> (Vec<Clip>, Vec<Value>) {
+    let mut overlapping: Vec<Clip> = clips
+        .into_iter()
+        .filter(|c| c.start_ms <= end_ms && c.end_ms >= start_ms)
+        .collect();
+    overlapping.sort_by(|a, b| {
+        (a.bytes, a.start_ms, &a.stream, &a.file).cmp(&(b.bytes, b.start_ms, &b.stream, &b.file))
+    });
     let (mut used, mut kept, mut skipped) = (0u64, Vec::new(), Vec::new());
     for clip in overlapping {
         if used + clip.bytes <= budget {
             used += clip.bytes;
             kept.push(clip);
         } else {
-            let reason = if clip.bytes > budget { "larger than the budget" } else { "over the budget" };
+            let reason = if clip.bytes > budget {
+                "larger than the budget"
+            } else {
+                "over the budget"
+            };
             skipped.push(json!({"stream": clip.stream, "file": clip.file, "start_ms": clip.start_ms, "end_ms": clip.end_ms, "bytes": clip.bytes, "reason": reason}));
         }
     }
@@ -188,7 +254,13 @@ pub(crate) type Entry = (String, Vec<u8>, &'static str);
 
 /// The media entries (clips, then `media/index.json`) and the manifest's
 /// `media` summary; nothing when neither kind was asked for.
-pub(crate) async fn entries(request: &Request, dirs: &MediaDirs, start_ms: Option<i64>, end_ms: Option<i64>, now_ms: i64) -> Option<(Vec<Entry>, Value)> {
+pub(crate) async fn entries(
+    request: &Request,
+    dirs: &MediaDirs,
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+    now_ms: i64,
+) -> Option<(Vec<Entry>, Value)> {
     if !request.video && !request.voice {
         return None;
     }
@@ -196,8 +268,22 @@ pub(crate) async fn entries(request: &Request, dirs: &MediaDirs, start_ms: Optio
     let mut index = Vec::new();
     let mut summary = serde_json::Map::new();
     let kinds = [
-        ("video", request.video, request.video_max_mb, DEFAULT_VIDEO_BUDGET_MB, MAX_VIDEO_BUDGET_MB, &dirs.video),
-        ("voice", request.voice, request.voice_max_mb, DEFAULT_VOICE_BUDGET_MB, MAX_VOICE_BUDGET_MB, &dirs.voice),
+        (
+            "video",
+            request.video,
+            request.video_max_mb,
+            DEFAULT_VIDEO_BUDGET_MB,
+            MAX_VIDEO_BUDGET_MB,
+            &dirs.video,
+        ),
+        (
+            "voice",
+            request.voice,
+            request.voice_max_mb,
+            DEFAULT_VOICE_BUDGET_MB,
+            MAX_VOICE_BUDGET_MB,
+            &dirs.voice,
+        ),
     ];
     for (kind, wanted, max_mb, default_mb, cap_mb, dir) in kinds {
         if !wanted {
@@ -206,7 +292,9 @@ pub(crate) async fn entries(request: &Request, dirs: &MediaDirs, start_ms: Optio
         let budget = u64::from(max_mb.unwrap_or(default_mb).min(cap_mb)) << 20;
         let mut note = json!({"requested": true, "recorded": dir.is_some(), "candidates": 0, "included": 0, "bytes": 0, "budget_bytes": budget, "complete": true, "skipped": []});
         if kind == "voice" && dir.is_none() {
-            note["note"] = "Voice chat recording is off on this station (GS_VOICE_RECORDINGS_DIR is not set).".into();
+            note["note"] =
+                "Voice chat recording is off on this station (GS_VOICE_RECORDINGS_DIR is not set)."
+                    .into();
         }
         if let (Some(dir), Some(start), Some(end)) = (dir, start_ms, end_ms) {
             let found = scan(dir, kind, now_ms).await;
@@ -224,17 +312,36 @@ pub(crate) async fn entries(request: &Request, dirs: &MediaDirs, start_ms: Optio
                     _ => skipped.push(json!({"stream": clip.stream, "file": clip.file, "start_ms": clip.start_ms, "end_ms": clip.end_ms, "bytes": clip.bytes, "reason": "changed while the bundle was built"})),
                 }
             }
-            note["included"] = (out.iter().filter(|(p, ..)| p.starts_with(&format!("media/{kind}/"))).count()).into();
+            note["included"] = (out
+                .iter()
+                .filter(|(p, ..)| p.starts_with(&format!("media/{kind}/")))
+                .count())
+            .into();
             note["bytes"] = used.into();
             note["complete"] = skipped.is_empty().into();
             note["skipped"] = skipped.into();
         }
         summary.insert(kind.into(), note);
     }
-    index.sort_by(|a, b| (a["start_ms"].as_i64(), a["kind"].as_str(), a["path"].as_str()).cmp(&(b["start_ms"].as_i64(), b["kind"].as_str(), b["path"].as_str())));
+    index.sort_by(|a, b| {
+        (
+            a["start_ms"].as_i64(),
+            a["kind"].as_str(),
+            a["path"].as_str(),
+        )
+            .cmp(&(
+                b["start_ms"].as_i64(),
+                b["kind"].as_str(),
+                b["path"].as_str(),
+            ))
+    });
     let summary = Value::Object(summary);
     let document = json!({"version": 1, "clips": index, "video": summary.get("video"), "voice": summary.get("voice")});
-    out.push(("media/index.json".into(), serde_json::to_vec_pretty(&document).unwrap_or_default(), "application/json"));
+    out.push((
+        "media/index.json".into(),
+        serde_json::to_vec_pretty(&document).unwrap_or_default(),
+        "application/json",
+    ));
     Some((out, summary))
 }
 
@@ -258,7 +365,10 @@ pub(crate) mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
         let file = std::fs::File::options().write(true).open(path).unwrap();
-        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(modified_ms as u64)).unwrap();
+        file.set_modified(
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(modified_ms as u64),
+        )
+        .unwrap();
     }
 
     /// Recording range 2026-01-01T00:00:00Z .. +10 min. The station's local
@@ -274,8 +384,17 @@ pub(crate) mod tests {
             let secs = local.div_euclid(1000);
             let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
             let (y, m, d) = civil(days);
-            let name = format!("{y:04}-{m:02}-{d:02}_{:02}-{:02}-{:02}-000000.mp4", rem / 3600, rem / 60 % 60, rem % 60);
-            put(&video.join("pad").join(name), &vec![b'v'; 1000 + minute.unsigned_abs() as usize * 100], start + 60_000);
+            let name = format!(
+                "{y:04}-{m:02}-{d:02}_{:02}-{:02}-{:02}-000000.mp4",
+                rem / 3600,
+                rem / 60 % 60,
+                rem % 60
+            );
+            put(
+                &video.join("pad").join(name),
+                &vec![b'v'; 1000 + minute.unsigned_abs() as usize * 100],
+                start + 60_000,
+            );
         }
         // A stray file is ignored.
         put(&video.join("pad/notes.txt"), b"x", t0);
@@ -285,10 +404,28 @@ pub(crate) mod tests {
             bytes.resize(44 + (ms * 32) as usize, 0);
             bytes
         };
-        put(&voice.join(format!("crew/{}-7.wav", t0 + 30_000)), &wav(200), t0 + 30_200);
-        put(&voice.join(format!("crew/{}-9.wav", t0 + 300_000)), &wav(100), t0 + 300_100);
-        put(&voice.join(format!("radio/{}-4294967294.wav", t0 + 900_000)), &wav(100), t0 + 900_100);
-        Fixture { dirs: MediaDirs { video: Some(video), voice: Some(voice) }, root }
+        put(
+            &voice.join(format!("crew/{}-7.wav", t0 + 30_000)),
+            &wav(200),
+            t0 + 30_200,
+        );
+        put(
+            &voice.join(format!("crew/{}-9.wav", t0 + 300_000)),
+            &wav(100),
+            t0 + 300_100,
+        );
+        put(
+            &voice.join(format!("radio/{}-4294967294.wav", t0 + 900_000)),
+            &wav(100),
+            t0 + 900_100,
+        );
+        Fixture {
+            dirs: MediaDirs {
+                video: Some(video),
+                voice: Some(voice),
+            },
+            root,
+        }
     }
 
     fn civil(days: i64) -> (i64, i64, i64) {
@@ -308,28 +445,53 @@ pub(crate) mod tests {
     #[test]
     fn segment_names_and_local_time() {
         assert_eq!(segment_name_ms("2026-01-01_00-00-00-000000.mp4"), Some(T0));
-        assert_eq!(segment_name_ms("2026-01-01_00-00-01-500000.mp4"), Some(T0 + 1_500));
+        assert_eq!(
+            segment_name_ms("2026-01-01_00-00-01-500000.mp4"),
+            Some(T0 + 1_500)
+        );
         assert_eq!(segment_name_ms("2026-13-01_00-00-00-000000.mp4"), None);
         assert_eq!(segment_name_ms("../x.mp4"), None);
         // Named 18:00 local (UTC-6), last written a minute after 00:00 UTC.
         let name = segment_name_ms("2025-12-31_18-00-00-000000.mp4").unwrap();
-        assert_eq!(segment_span(name, T0 + 60_000), (T0, T0 + 60_000, "name_local_time_and_last_write"));
+        assert_eq!(
+            segment_span(name, T0 + 60_000),
+            (T0, T0 + 60_000, "name_local_time_and_last_write")
+        );
         // UTC+5:45 (a quarter-hour zone).
         assert_eq!(segment_span(T0 + 345 * 60_000, T0 + 59_000).0, T0);
         // A copied file whose write time says nothing: the name, as UTC.
-        assert_eq!(segment_span(T0, T0 + 86_400_000 * 30), (T0, T0 + 60_000, "name_as_utc"));
+        assert_eq!(
+            segment_span(T0, T0 + 86_400_000 * 30),
+            (T0, T0 + 60_000, "name_as_utc")
+        );
         assert_eq!(civil(days_from_civil(2024, 2, 29)), (2024, 2, 29));
     }
 
     #[test]
     fn selection_is_by_overlap_then_smallest_first() {
         let clip = |stream: &str, start: i64, bytes: u64| Clip {
-            kind: "video", stream: stream.into(), file: format!("{start}.mp4"), start_ms: start, end_ms: start + 60, bytes,
-            media_type: "video/mp4", timing: "t", source: PathBuf::new(),
+            kind: "video",
+            stream: stream.into(),
+            file: format!("{start}.mp4"),
+            start_ms: start,
+            end_ms: start + 60,
+            bytes,
+            media_type: "video/mp4",
+            timing: "t",
+            source: PathBuf::new(),
         };
-        let clips = vec![clip("a", 0, 50), clip("a", 60, 10), clip("b", 60, 30), clip("a", 120, 20), clip("a", 500, 1)];
+        let clips = vec![
+            clip("a", 0, 50),
+            clip("a", 60, 10),
+            clip("b", 60, 30),
+            clip("a", 120, 20),
+            clip("a", 500, 1),
+        ];
         let (kept, skipped) = select(clips, 30, 130, 60);
-        let kept: Vec<_> = kept.iter().map(|c| (c.stream.as_str(), c.start_ms)).collect();
+        let kept: Vec<_> = kept
+            .iter()
+            .map(|c| (c.stream.as_str(), c.start_ms))
+            .collect();
         assert_eq!(kept, [("a", 60), ("b", 60), ("a", 120)]);
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0]["start_ms"], 0);
@@ -342,50 +504,97 @@ pub(crate) mod tests {
     async fn entries_take_overlapping_clips_within_the_caps() {
         let fx = fixture(T0);
         let now = T0 + 86_400_000;
-        let request = Request { video: true, video_max_mb: None, voice: true, voice_max_mb: None };
-        let (files, summary) = entries(&request, &fx.dirs, Some(T0), Some(T0 + 600_000), now).await.unwrap();
+        let request = Request {
+            video: true,
+            video_max_mb: None,
+            voice: true,
+            voice_max_mb: None,
+        };
+        let (files, summary) = entries(&request, &fx.dirs, Some(T0), Some(T0 + 600_000), now)
+            .await
+            .unwrap();
         let paths: Vec<&str> = files.iter().map(|(p, ..)| p.as_str()).collect();
         // Segments starting 23:59..00:10 UTC overlap [00:00, 00:10]: the one ending at 00:00 too.
         assert_eq!(summary["video"]["included"], 12, "{paths:?}");
         assert_eq!(summary["voice"]["included"], 2);
         assert!(paths.contains(&"media/voice/crew/1767225630000-7.wav"));
-        assert!(!paths.iter().any(|p| p.contains("radio")), "a burst after the range stays out");
+        assert!(
+            !paths.iter().any(|p| p.contains("radio")),
+            "a burst after the range stays out"
+        );
         assert!(!paths.iter().any(|p| p.ends_with(".txt")));
         let index: Value = serde_json::from_slice(&files.last().unwrap().1).unwrap();
         let clips = index["clips"].as_array().unwrap();
         assert_eq!(clips.len(), 14);
-        assert!(clips.windows(2).all(|w| w[0]["start_ms"].as_i64() <= w[1]["start_ms"].as_i64()));
+        assert!(
+            clips
+                .windows(2)
+                .all(|w| w[0]["start_ms"].as_i64() <= w[1]["start_ms"].as_i64())
+        );
         let first_video = clips.iter().find(|c| c["kind"] == "video").unwrap();
         assert_eq!(first_video["start_ms"], T0 - 60_000);
         assert_eq!(first_video["end_ms"], T0);
         assert_eq!(first_video["stream"], "pad");
         assert_eq!(first_video["timing"], "name_local_time_and_last_write");
         let burst = clips.iter().find(|c| c["kind"] == "voice").unwrap();
-        assert_eq!((burst["start_ms"].as_i64(), burst["end_ms"].as_i64()), (Some(T0 + 30_000), Some(T0 + 30_200)));
+        assert_eq!(
+            (burst["start_ms"].as_i64(), burst["end_ms"].as_i64()),
+            (Some(T0 + 30_000), Some(T0 + 30_200))
+        );
         assert_eq!(burst["media_type"], "audio/wav");
 
         // A budget of 0 keeps none and says why.
-        let request = Request { video: true, video_max_mb: Some(0), voice: false, voice_max_mb: None };
-        let (files, summary) = entries(&request, &fx.dirs, Some(T0), Some(T0 + 600_000), now).await.unwrap();
+        let request = Request {
+            video: true,
+            video_max_mb: Some(0),
+            voice: false,
+            voice_max_mb: None,
+        };
+        let (files, summary) = entries(&request, &fx.dirs, Some(T0), Some(T0 + 600_000), now)
+            .await
+            .unwrap();
         assert_eq!(files.len(), 1, "only the index");
         assert_eq!(summary["video"]["complete"], false);
         assert_eq!(summary["video"]["skipped"].as_array().unwrap().len(), 12);
         assert!(summary.get("voice").is_none());
 
         // Voice recording off on the station.
-        let dirs = MediaDirs { video: fx.dirs.video.clone(), voice: None };
-        let request = Request { video: false, video_max_mb: None, voice: true, voice_max_mb: Some(1000) };
-        let (_, summary) = entries(&request, &dirs, Some(T0), Some(T0 + 600_000), now).await.unwrap();
+        let dirs = MediaDirs {
+            video: fx.dirs.video.clone(),
+            voice: None,
+        };
+        let request = Request {
+            video: false,
+            video_max_mb: None,
+            voice: true,
+            voice_max_mb: Some(1000),
+        };
+        let (_, summary) = entries(&request, &dirs, Some(T0), Some(T0 + 600_000), now)
+            .await
+            .unwrap();
         assert_eq!(summary["voice"]["recorded"], false);
-        assert_eq!(summary["voice"]["budget_bytes"], u64::from(MAX_VOICE_BUDGET_MB) << 20, "the cap is clamped");
-        assert!(entries(&Request::default(), &fx.dirs, Some(T0), Some(T0 + 1), now).await.is_none());
+        assert_eq!(
+            summary["voice"]["budget_bytes"],
+            u64::from(MAX_VOICE_BUDGET_MB) << 20,
+            "the cap is clamped"
+        );
+        assert!(
+            entries(&Request::default(), &fx.dirs, Some(T0), Some(T0 + 1), now)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]
     async fn segments_still_being_written_are_left_out() {
         let fx = fixture(T0);
         // "now" is 2 s after the last segment's last write.
-        let found = scan(fx.dirs.video.as_ref().unwrap(), "video", T0 + 12 * 60_000 + 2_000).await;
+        let found = scan(
+            fx.dirs.video.as_ref().unwrap(),
+            "video",
+            T0 + 12 * 60_000 + 2_000,
+        )
+        .await;
         assert_eq!(found.len(), 13);
     }
 }

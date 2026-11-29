@@ -132,7 +132,10 @@ impl Attempt {
         self.done = true;
         if self.health.lock().success(self.ticket) {
             crate::progress::counters().set_direct_pause(None);
-            crate::progress::log_line(format!("Direct map downloads via {} working again.", self.health.interface));
+            crate::progress::log_line(format!(
+                "Direct map downloads via {} working again.",
+                self.health.interface
+            ));
         }
     }
     fn failure(mut self, reason: &str) {
@@ -217,7 +220,8 @@ impl From<Client> for TileClient {
 
 /// MAP_DIRECT_FALLBACK: may failing direct requests use the normal route?
 pub(crate) fn direct_fallback() -> bool {
-    std::env::var("MAP_DIRECT_FALLBACK").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    std::env::var("MAP_DIRECT_FALLBACK")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
 /// The interface MAP_DIRECT_INTERFACE asks for: None when unset, the name
@@ -227,7 +231,10 @@ pub(crate) fn requested_interface(value: Option<&str>) -> anyhow::Result<Option<
     let Some(requested) = value else {
         return Ok(None);
     };
-    anyhow::ensure!(valid_interface(requested), "MAP_DIRECT_INTERFACE {requested:?} is not a valid interface name");
+    anyhow::ensure!(
+        valid_interface(requested),
+        "MAP_DIRECT_INTERFACE {requested:?} is not a valid interface name"
+    );
     if requested != "auto" {
         return Ok(Some(requested.to_owned()));
     }
@@ -250,16 +257,22 @@ fn direct_hint(interface: &str, error: &anyhow::Error) -> String {
     } else if lower.contains("operation not permitted") || lower.contains("permission denied") {
         "binding a socket to an interface was refused; Linux before 5.7 needs CAP_NET_RAW (e.g. `sudo setcap cap_net_raw+ep target/release/map_downloader`)".to_owned()
     } else if lower.contains("unreachable") {
-        format!("{interface} has no route to the internet of its own; it needs a default route through it (`ip route show dev {interface}`)")
+        format!(
+            "{interface} has no route to the internet of its own; it needs a default route through it (`ip route show dev {interface}`)"
+        )
     } else {
-        format!("check that {interface} is up and reaches the internet (`ip -br addr show {interface}`, `curl --interface {interface} https://services.arcgisonline.com`)")
+        format!(
+            "check that {interface} is up and reaches the internet (`ip -br addr show {interface}`, `curl --interface {interface} https://services.arcgisonline.com`)"
+        )
     };
     format!("{text}; {hint}")
 }
 
 /// A reqwest client builder whose sockets use the direct interface when one is
 /// requested (any HTTP client of the downloader, e.g. the buildings').
-pub(crate) fn configured_builder(builder: reqwest::ClientBuilder) -> anyhow::Result<reqwest::ClientBuilder> {
+pub(crate) fn configured_builder(
+    builder: reqwest::ClientBuilder,
+) -> anyhow::Result<reqwest::ClientBuilder> {
     match configured_interface() {
         Ok(Some(interface)) => bind(builder, &interface)
             .ok_or_else(|| anyhow::anyhow!("--direct-interface is not supported on this platform")),
@@ -281,13 +294,18 @@ impl TileClient {
             Ok(Some(interface)) => interface,
             Ok(None) => return Ok(selected),
             Err(error) if fallback => {
-                eprintln!("Direct map download unavailable: {error:#}; using normal network (--direct-fallback).");
+                eprintln!(
+                    "Direct map download unavailable: {error:#}; using normal network (--direct-fallback)."
+                );
                 return Ok(selected);
             }
             Err(error) => return Err(error),
         };
         let Some(direct) = direct_client(&interface) else {
-            anyhow::ensure!(fallback, "--direct-interface is not supported on this platform; remove it (or pass --direct-fallback to use the normal network)");
+            anyhow::ensure!(
+                fallback,
+                "--direct-interface is not supported on this platform; remove it (or pass --direct-fallback to use the normal network)"
+            );
             eprintln!(
                 "Direct map download unavailable on this platform or interface; using normal network."
             );
@@ -312,12 +330,19 @@ impl TileClient {
                     break;
                 }
                 Ok(Err(error)) => last = Some(error),
-                Err(_) => last = Some(anyhow::anyhow!("no answer within {} s", DIRECT_CONNECT_TIMEOUT.as_secs())),
+                Err(_) => {
+                    last = Some(anyhow::anyhow!(
+                        "no answer within {} s",
+                        DIRECT_CONNECT_TIMEOUT.as_secs()
+                    ))
+                }
             }
-            if !fallback && last.as_ref().is_some_and(|e| {
-                let text = format!("{e:#}").to_ascii_lowercase();
-                text.contains("no such device") || text.contains("operation not permitted")
-            }) {
+            if !fallback
+                && last.as_ref().is_some_and(|e| {
+                    let text = format!("{e:#}").to_ascii_lowercase();
+                    text.contains("no such device") || text.contains("operation not permitted")
+                })
+            {
                 break;
             }
         }
@@ -326,7 +351,11 @@ impl TileClient {
             None => {
                 println!(
                     "Map downloads bound to interface {interface}; {}",
-                    if fallback { "normal network fallback enabled (--direct-fallback)." } else { "no fallback to the normal network." }
+                    if fallback {
+                        "normal network fallback enabled (--direct-fallback)."
+                    } else {
+                        "no fallback to the normal network."
+                    }
                 );
             }
             Some(error) if fallback => {
@@ -397,7 +426,11 @@ impl TileClient {
             }
             tokio::time::sleep(Duration::from_millis(wait.min(1000))).await;
         };
-        let attempt = Attempt { health: self.health.clone(), ticket, done: false };
+        let attempt = Attempt {
+            health: self.health.clone(),
+            ticket,
+            done: false,
+        };
         match fetch_response(direct, url, Route::Direct).await {
             Ok(response) => {
                 attempt.success();
@@ -827,17 +860,28 @@ mod recovery_transport_tests {
         }
     }
     fn direct_only(direct: std::net::SocketAddr, normal: std::net::SocketAddr) -> TileClient {
-        TileClient { health: Arc::new(Health::bound("test0", false)), ..client(direct, normal) }
+        TileClient {
+            health: Arc::new(Health::bound("test0", false)),
+            ..client(direct, normal)
+        }
     }
     #[tokio::test]
     async fn explicit_direct_never_uses_the_normal_route() {
         let (direct, ds, dt) = server(1, 2, true);
         let (normal, ns, nt) = server(0, 0, false);
         let client = direct_only(direct, normal);
-        let Err(error) = client.fetch("http://tile.invalid/tile").await else { panic!("a failed direct request must not succeed via the normal route") };
-        assert!(format!("{error:#}").contains("direct via test0"), "{error:#}");
+        let Err(error) = client.fetch("http://tile.invalid/tile").await else {
+            panic!("a failed direct request must not succeed via the normal route")
+        };
+        assert!(
+            format!("{error:#}").contains("direct via test0"),
+            "{error:#}"
+        );
         let ok = client.fetch("http://tile.invalid/tile2").await.unwrap();
-        assert_eq!((ok.route, ok.bytes.as_slice()), (Route::Direct, b"ok".as_slice()));
+        assert_eq!(
+            (ok.route, ok.bytes.as_slice()),
+            (Route::Direct, b"ok".as_slice())
+        );
         dt.join().unwrap();
         nt.join().unwrap();
         assert_eq!(ds.load(Ordering::SeqCst), 2);
@@ -860,7 +904,10 @@ mod recovery_transport_tests {
         assert!(client.health.lock().retry_at.is_none());
         dt.join().unwrap();
         nt.join().unwrap();
-        assert_eq!((ds.load(Ordering::SeqCst), ns.load(Ordering::SeqCst)), (1, 0));
+        assert_eq!(
+            (ds.load(Ordering::SeqCst), ns.load(Ordering::SeqCst)),
+            (1, 0)
+        );
     }
     #[tokio::test]
     async fn transient_body_failure_recovers_next_requested_tile_across_clones() {
@@ -973,16 +1020,36 @@ mod binding_tests {
     #[test]
     fn requested_interfaces_are_validated_and_explained() {
         assert_eq!(requested_interface(None).unwrap(), None);
-        assert_eq!(requested_interface(Some("eth1")).unwrap().as_deref(), Some("eth1"));
+        assert_eq!(
+            requested_interface(Some("eth1")).unwrap().as_deref(),
+            Some("eth1")
+        );
         assert!(requested_interface(Some("eth1;id")).is_err());
         assert!(requested_interface(Some("")).is_err());
-        let missing = direct_hint("eth9", &anyhow::anyhow!("error sending request: No such device (os error 19)"));
+        let missing = direct_hint(
+            "eth9",
+            &anyhow::anyhow!("error sending request: No such device (os error 19)"),
+        );
         assert!(missing.contains("no interface named eth9"), "{missing}");
-        let unreachable = direct_hint("eth1", &anyhow::anyhow!("connect: Network is unreachable (os error 101)"));
-        assert!(unreachable.contains("route to the internet of its own"), "{unreachable}");
-        let denied = direct_hint("eth1", &anyhow::anyhow!("Operation not permitted (os error 1)"));
+        let unreachable = direct_hint(
+            "eth1",
+            &anyhow::anyhow!("connect: Network is unreachable (os error 101)"),
+        );
+        assert!(
+            unreachable.contains("route to the internet of its own"),
+            "{unreachable}"
+        );
+        let denied = direct_hint(
+            "eth1",
+            &anyhow::anyhow!("Operation not permitted (os error 1)"),
+        );
         assert!(denied.contains("CAP_NET_RAW"), "{denied}");
-        assert_eq!(short_reason("error sending request for url (x): client error (Connect): tcp connect error: Connection refused (os error 111)"), "Connection refused (os error 111)");
+        assert_eq!(
+            short_reason(
+                "error sending request for url (x): client error (Connect): tcp connect error: Connection refused (os error 111)"
+            ),
+            "Connection refused (os error 111)"
+        );
     }
 
     /// The same binding the tile client and the buildings client use
@@ -997,14 +1064,40 @@ mod binding_tests {
             let (mut socket, _) = listener.accept().unwrap();
             let mut request = [0; 1024];
             let _ = socket.read(&mut request);
-            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
         });
-        let on_lo = bind(Client::builder(), "lo").unwrap().timeout(Duration::from_secs(2)).build().unwrap();
-        let body = on_lo.get(format!("http://{address}/")).send().await.unwrap().text().await.unwrap();
+        let on_lo = bind(Client::builder(), "lo")
+            .unwrap()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let body = on_lo
+            .get(format!("http://{address}/"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
         assert_eq!(body, "ok");
         server.join().unwrap();
-        let missing = bind(Client::builder(), "nosuch0").unwrap().timeout(Duration::from_secs(2)).build().unwrap();
-        let error = anyhow::Error::from(missing.get(format!("http://{address}/")).send().await.unwrap_err());
-        assert!(direct_hint("nosuch0", &error).contains("no interface named nosuch0"), "{error:#}");
+        let missing = bind(Client::builder(), "nosuch0")
+            .unwrap()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let error = anyhow::Error::from(
+            missing
+                .get(format!("http://{address}/"))
+                .send()
+                .await
+                .unwrap_err(),
+        );
+        assert!(
+            direct_hint("nosuch0", &error).contains("no interface named nosuch0"),
+            "{error:#}"
+        );
     }
 }

@@ -92,7 +92,12 @@ pub struct Blocks {
 
 impl Default for Blocks {
     fn default() -> Self {
-        Self { arming: true, fill: true, launch: true, manual_valves: false }
+        Self {
+            arming: true,
+            fill: true,
+            launch: true,
+            manual_valves: false,
+        }
     }
 }
 
@@ -126,7 +131,11 @@ impl Default for Settings {
 impl Settings {
     fn validate(&self) -> Result<(), String> {
         if !RADIUS_RANGE_M.contains(&self.radius_m) {
-            return Err(format!("The radius must be {}–{} m.", RADIUS_RANGE_M.start(), RADIUS_RANGE_M.end()));
+            return Err(format!(
+                "The radius must be {}–{} m.",
+                RADIUS_RANGE_M.start(),
+                RADIUS_RANGE_M.end()
+            ));
         }
         if !EXIT_MARGIN_RANGE_M.contains(&self.exit_margin_m) {
             return Err(format!(
@@ -142,7 +151,12 @@ impl Settings {
                 HEARTBEAT_TIMEOUT_RANGE_S.end()
             ));
         }
-        if self.enabled && !(self.blocks.arming || self.blocks.fill || self.blocks.launch || self.blocks.manual_valves) {
+        if self.enabled
+            && !(self.blocks.arming
+                || self.blocks.fill
+                || self.blocks.launch
+                || self.blocks.manual_valves)
+        {
             return Err("Choose at least one blocked action class, or turn the lock off.".into());
         }
         Ok(())
@@ -172,23 +186,36 @@ impl Settings {
             out.push(format!("radius {} m -> {} m", self.radius_m, next.radius_m));
         }
         if self.exit_margin_m != next.exit_margin_m {
-            out.push(format!("exit margin {} m -> {} m", self.exit_margin_m, next.exit_margin_m));
+            out.push(format!(
+                "exit margin {} m -> {} m",
+                self.exit_margin_m, next.exit_margin_m
+            ));
         }
         for (name, before, after) in [
             ("arming", self.blocks.arming, next.blocks.arming),
             ("fill/pressurizing", self.blocks.fill, next.blocks.fill),
             ("launch/ignition", self.blocks.launch, next.blocks.launch),
-            ("manual valve opens", self.blocks.manual_valves, next.blocks.manual_valves),
+            (
+                "manual valve opens",
+                self.blocks.manual_valves,
+                next.blocks.manual_valves,
+            ),
         ] {
             if before != after {
                 out.push(format!("block {name} {}", on_off(after)));
             }
         }
         if self.stale_policy != next.stale_policy {
-            out.push(format!("unknown devices {}", stale_label(next.stale_policy)));
+            out.push(format!(
+                "unknown devices {}",
+                stale_label(next.stale_policy)
+            ));
         }
         if self.heartbeat_timeout_s != next.heartbeat_timeout_s {
-            out.push(format!("heartbeat timeout {} s -> {} s", self.heartbeat_timeout_s, next.heartbeat_timeout_s));
+            out.push(format!(
+                "heartbeat timeout {} s -> {} s",
+                self.heartbeat_timeout_s, next.heartbeat_timeout_s
+            ));
         }
         out
     }
@@ -221,7 +248,9 @@ impl SettingsUpdate {
             exit_margin_m: self.exit_margin_m.unwrap_or(current.exit_margin_m),
             blocks: self.blocks.unwrap_or(current.blocks),
             stale_policy: self.stale_policy.unwrap_or(current.stale_policy),
-            heartbeat_timeout_s: self.heartbeat_timeout_s.unwrap_or(current.heartbeat_timeout_s),
+            heartbeat_timeout_s: self
+                .heartbeat_timeout_s
+                .unwrap_or(current.heartbeat_timeout_s),
         }
     }
 }
@@ -247,8 +276,12 @@ pub enum ActionClass {
 pub fn classify(name: &str, opens: impl Fn(&str) -> bool) -> Option<ActionClass> {
     match name {
         // Kalman: start starts flight evaluation like Launch does on the FC.
-        "Postinit" | "AdvanceFlightState" | "IgtLivePyro" | "KalmanStart" => Some(ActionClass::Arming),
-        "StartFill" | "ContinueFillSequence" | "NitrogenTest" | "Turbocharge" => Some(ActionClass::Fill),
+        "Postinit" | "AdvanceFlightState" | "IgtLivePyro" | "KalmanStart" => {
+            Some(ActionClass::Arming)
+        }
+        "StartFill" | "ContinueFillSequence" | "NitrogenTest" | "Turbocharge" => {
+            Some(ActionClass::Fill)
+        }
         "Nitrogen" | "Nitrous" | "Pilot" => opens(name).then_some(ActionClass::ManualValves),
         "Launch" | "GroundStationLaunch" | "IgniterSequence" => Some(ActionClass::Launch),
         "Igniter" => opens(name).then_some(ActionClass::Launch),
@@ -258,9 +291,21 @@ pub fn classify(name: &str, opens: impl Fn(&str) -> bool) -> Option<ActionClass>
 
 /// Every command name the lock can refuse (toggles in their opening direction).
 pub const CLASSIFIED: &[&str] = &[
-    "Postinit", "AdvanceFlightState", "IgtLivePyro", "KalmanStart", "StartFill", "ContinueFillSequence", "NitrogenTest",
-    "Turbocharge", "Nitrogen", "Nitrous", "Launch", "GroundStationLaunch",
-    "IgniterSequence", "Igniter", "Pilot",
+    "Postinit",
+    "AdvanceFlightState",
+    "IgtLivePyro",
+    "KalmanStart",
+    "StartFill",
+    "ContinueFillSequence",
+    "NitrogenTest",
+    "Turbocharge",
+    "Nitrogen",
+    "Nitrous",
+    "Launch",
+    "GroundStationLaunch",
+    "IgniterSequence",
+    "Igniter",
+    "Pilot",
 ];
 
 /// The output key behind a toggle, as the station tracks it.
@@ -278,7 +323,9 @@ fn toggle_key(name: &str) -> Option<u8> {
 /// On the primary: a toggle opens unless the station holds it open
 /// (requested or confirmed). An unknown position counts as opening.
 fn primary_opens(state: &AppState, name: &str) -> bool {
-    let Some(key) = toggle_key(name) else { return true };
+    let Some(key) = toggle_key(name) else {
+        return true;
+    };
     let open = state
         .get_pending_umbilical_valve_state(key)
         .or_else(|| state.get_umbilical_valve_state(key));
@@ -356,7 +403,9 @@ impl CannotTell {
     fn label(self) -> &'static str {
         match self {
             CannotTell::NoFix => "no recent location fix on the device",
-            CannotTell::NoReference => "no fresh rocket GPS fix and no launch site configured at the station",
+            CannotTell::NoReference => {
+                "no fresh rocket GPS fix and no launch site configured at the station"
+            }
             CannotTell::AwaitingPermission => "location permission not answered on the device",
         }
     }
@@ -397,13 +446,18 @@ pub struct Report {
 }
 
 fn valid_device_id(id: &str) -> bool {
-    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn clean_name(name: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > NAME_MAX || name.chars().any(char::is_control) {
-        return Err(format!("device_name must be 1–{NAME_MAX} printable characters."));
+        return Err(format!(
+            "device_name must be 1–{NAME_MAX} printable characters."
+        ));
     }
     Ok(name.to_owned())
 }
@@ -471,7 +525,9 @@ impl Device {
     /// still reporting.
     fn cannot_tell_now(&self, now: Instant, timeout: Duration) -> Option<CannotTell> {
         let fresh = now.saturating_duration_since(self.last_seen) <= timeout;
-        (fresh && self.state(now, timeout) == DeviceState::Unknown).then_some(self.cannot_tell).flatten()
+        (fresh && self.state(now, timeout) == DeviceState::Unknown)
+            .then_some(self.cannot_tell)
+            .flatten()
     }
 }
 
@@ -617,7 +673,10 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 /// The device's name, with a disambiguating account when two devices share it.
 fn names(list: &[&Device]) -> String {
-    list.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")
+    list.iter()
+        .map(|d| d.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Unknown devices with the reason for each: "Bo's Pixel: no report for
@@ -654,7 +713,10 @@ impl Default for Tracker {
     fn default() -> Self {
         let inner = Inner::default();
         let status = status_of(&inner, Instant::now(), None);
-        Self { inner: Mutex::new(inner), tx: watch::channel(status).0 }
+        Self {
+            inner: Mutex::new(inner),
+            tx: watch::channel(status).0,
+        }
     }
 }
 
@@ -672,7 +734,12 @@ fn status_of(inner: &Inner, now: Instant, pad: Option<Pad>) -> Status {
     let settings = inner.settings;
     let timeout = settings.timeout();
     let mut devices: Vec<(&String, &Device)> = inner.devices.iter().collect();
-    devices.sort_by(|a, b| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()).then(a.0.cmp(b.0)));
+    devices.sort_by(|a, b| {
+        a.1.name
+            .to_lowercase()
+            .cmp(&b.1.name.to_lowercase())
+            .then(a.0.cmp(b.0))
+    });
     let mut in_range = Vec::new();
     let mut unknown = Vec::new();
     let mut opted_out = Vec::new();
@@ -718,12 +785,20 @@ fn status_of(inner: &Inner, now: Instant, pad: Option<Pad>) -> Status {
     if enabled && !unknown.is_empty() {
         let text = format!(
             "{} not reporting or cannot tell ({})",
-            plural(unknown.len(), "participating device", "participating devices"),
+            plural(
+                unknown.len(),
+                "participating device",
+                "participating devices"
+            ),
             unknown_names(&unknown, now, timeout)
         );
         match settings.stale_policy {
-            StalePolicy::Block => reasons.push(format!("Proximity lock: {text}; unknown devices block")),
-            StalePolicy::Warn => warnings.push(format!("Proximity lock: {text}; unknown devices only warn")),
+            StalePolicy::Block => {
+                reasons.push(format!("Proximity lock: {text}; unknown devices block"))
+            }
+            StalePolicy::Warn => {
+                warnings.push(format!("Proximity lock: {text}; unknown devices only warn"))
+            }
         }
     }
     let condition = !reasons.is_empty();
@@ -739,18 +814,43 @@ fn status_of(inner: &Inner, now: Instant, pad: Option<Pad>) -> Status {
         });
     let active = condition && override_view.is_none();
     if condition && let Some(o) = &override_view {
-        warnings.insert(0, format!("{}. Overridden by {} for {} more s: {}", reasons.join("; "), o.by, o.remaining_s, o.reason));
+        warnings.insert(
+            0,
+            format!(
+                "{}. Overridden by {} for {} more s: {}",
+                reasons.join("; "),
+                o.by,
+                o.remaining_s,
+                o.reason
+            ),
+        );
     }
-    let counts = Counts { reporting, in_range: in_range.len(), unknown: unknown.len(), opted_out: opted_out.len() };
+    let counts = Counts {
+        reporting,
+        in_range: in_range.len(),
+        unknown: unknown.len(),
+        opted_out: opted_out.len(),
+    };
     let summary = if !enabled {
         "Proximity lock off".to_owned()
     } else {
-        let mut text = format!("Proximity lock: {} reporting", plural(reporting, "device", "devices"));
+        let mut text = format!(
+            "Proximity lock: {} reporting",
+            plural(reporting, "device", "devices")
+        );
         if !in_range.is_empty() {
-            text.push_str(&format!(", {} in range ({})", in_range.len(), names(&in_range)));
+            text.push_str(&format!(
+                ", {} in range ({})",
+                in_range.len(),
+                names(&in_range)
+            ));
         }
         if !unknown.is_empty() {
-            text.push_str(&format!(", {} unknown ({})", unknown.len(), names(&unknown)));
+            text.push_str(&format!(
+                ", {} unknown ({})",
+                unknown.len(),
+                names(&unknown)
+            ));
         }
         text.push_str(&format!(", {} opted out", opted_out.len()));
         text
@@ -813,7 +913,10 @@ impl Tracker {
             return None;
         }
         let status = status_of(&inner, now, None);
-        status.active.then(|| Blocking { reason: status.reason.unwrap_or_default(), settings: inner.settings })
+        status.active.then(|| Blocking {
+            reason: status.reason.unwrap_or_default(),
+            settings: inner.settings,
+        })
     }
 
     pub fn audit(&self) -> Vec<AuditEvent> {
@@ -821,7 +924,11 @@ impl Tracker {
     }
 
     fn record(inner: &mut Inner, kind: AuditKind, text: String) -> AuditEvent {
-        let event = AuditEvent { at_ms: now_ms(), kind, text };
+        let event = AuditEvent {
+            at_ms: now_ms(),
+            kind,
+            text,
+        };
         inner.audit.push_back(event.clone());
         while inner.audit.len() > AUDIT_CAP {
             inner.audit.pop_front();
@@ -836,7 +943,12 @@ pub(crate) fn refusal(state: &AppState, cmd: &TelemetryCommand) -> Option<String
 }
 
 pub(crate) fn refusal_at(state: &AppState, cmd: &TelemetryCommand, now: Instant) -> Option<String> {
-    refusal_for_name(state, admission_name(cmd)?, |name| primary_opens(state, name), now)
+    refusal_for_name(
+        state,
+        admission_name(cmd)?,
+        |name| primary_opens(state, name),
+        now,
+    )
 }
 
 /// The name the lock classifies. The explicit supply closes share their
@@ -852,7 +964,12 @@ fn admission_name(cmd: &TelemetryCommand) -> Option<&'static str> {
     }
 }
 
-fn refusal_for_name(state: &AppState, name: &str, opens: impl Fn(&str) -> bool, now: Instant) -> Option<String> {
+fn refusal_for_name(
+    state: &AppState,
+    name: &str,
+    opens: impl Fn(&str) -> bool,
+    now: Instant,
+) -> Option<String> {
     let blocking = state.proximity.blocking(now)?;
     let class = classify(name, opens)?;
     blocking.settings.blocks(class).then_some(blocking.reason)
@@ -860,7 +977,11 @@ fn refusal_for_name(state: &AppState, name: &str, opens: impl Fn(&str) -> bool, 
 
 /// The admission refusal for `cmd` as a 409 message, with an audit event
 /// and a notification. None when admitted.
-pub(crate) fn admission_refusal(state: &AppState, cmd: &TelemetryCommand, actor: Option<&str>) -> Option<String> {
+pub(crate) fn admission_refusal(
+    state: &AppState,
+    cmd: &TelemetryCommand,
+    actor: Option<&str>,
+) -> Option<String> {
     let reason = refusal(state, cmd)?;
     refuse(state, admission_name(cmd)?, actor, reason)
 }
@@ -869,7 +990,10 @@ fn refuse(state: &AppState, name: &str, actor: Option<&str>, reason: String) -> 
     let message = format!("{name} refused. {reason}.");
     {
         let mut inner = state.proximity.inner.lock().unwrap();
-        let text = format!("{name} from {} refused: {reason}", actor.unwrap_or("an operator"));
+        let text = format!(
+            "{name} from {} refused: {reason}",
+            actor.unwrap_or("an operator")
+        );
         Tracker::record(&mut inner, AuditKind::Refused, text);
     }
     crate::web::emit_notification_warning(state, message.clone());
@@ -879,11 +1003,20 @@ fn refuse(state: &AppState, name: &str, actor: Option<&str>, reason: String) -> 
 /// On an RRLS: refuses a forwarded command by name, judging toggles by the
 /// primary's mirrored control state (an unknown position counts as opening;
 /// the explicit closes are never refused).
-pub(crate) fn rrls_forward_refusal(state: &AppState, name: &str, actor: Option<&str>) -> Option<String> {
+pub(crate) fn rrls_forward_refusal(
+    state: &AppState,
+    name: &str,
+    actor: Option<&str>,
+) -> Option<String> {
     state.proximity.blocking(Instant::now())?;
     let policy = state.action_policy_snapshot();
     let opens = |cmd: &str| {
-        policy.controls.iter().find(|c| c.cmd == cmd).and_then(|c| c.actuated) != Some(true)
+        policy
+            .controls
+            .iter()
+            .find(|c| c.cmd == cmd)
+            .and_then(|c| c.actuated)
+            != Some(true)
     };
     let reason = refusal_for_name(state, name, opens, Instant::now())?;
     refuse(state, name, actor, reason)
@@ -906,7 +1039,10 @@ pub(crate) fn holds_automatic_arming(state: &AppState) -> bool {
     if announce {
         crate::web::emit_notification_warning(
             state,
-            format!("Automatic Armed is held. {}. It continues when the lock clears.", blocking.reason),
+            format!(
+                "Automatic Armed is held. {}. It continues when the lock clears.",
+                blocking.reason
+            ),
         );
     }
     true
@@ -916,10 +1052,14 @@ pub(crate) fn holds_automatic_arming(state: &AppState) -> bool {
 /// control already disabled for another reason keeps that reason, with the
 /// lock added. `opens` reads each toggle's direction from the policy itself.
 pub(crate) fn project_policy(state: &AppState, policy: &mut crate::sequences::ActionPolicyMsg) {
-    let Some(blocking) = state.proximity.blocking(Instant::now()) else { return };
+    let Some(blocking) = state.proximity.blocking(Instant::now()) else {
+        return;
+    };
     for control in &mut policy.controls {
         let actuated = control.actuated;
-        let Some(class) = classify(&control.cmd, |_| actuated != Some(true)) else { continue };
+        let Some(class) = classify(&control.cmd, |_| actuated != Some(true)) else {
+            continue;
+        };
         if !blocking.settings.blocks(class) {
             continue;
         }
@@ -942,11 +1082,16 @@ pub(crate) fn project_policy(state: &AppState, policy: &mut crate::sequences::Ac
 // Changes
 
 fn configured_pad(state: &AppState) -> Option<Pad> {
-    crate::launch_site::configured(state).map(|site| Pad { lat_deg: site.lat_deg, lon_deg: site.lon_deg })
+    crate::launch_site::configured(state).map(|site| Pad {
+        lat_deg: site.lat_deg,
+        lon_deg: site.lon_deg,
+    })
 }
 
 pub(crate) fn status(state: &AppState) -> Status {
-    state.proximity.status_at(Instant::now(), configured_pad(state))
+    state
+        .proximity
+        .status_at(Instant::now(), configured_pad(state))
 }
 
 /// The vehicle may hold pressure: a fill phase, Armed, or Turbocharge.
@@ -954,7 +1099,11 @@ fn pressurized_phase(state: &AppState) -> Option<FlightState> {
     let phase = state.local_flight_state_snapshot();
     let filling = matches!(
         phase,
-        FlightState::PreFill | FlightState::FillTest | FlightState::NitrogenFill | FlightState::NitrousFill | FlightState::Armed
+        FlightState::PreFill
+            | FlightState::FillTest
+            | FlightState::NitrogenFill
+            | FlightState::NitrousFill
+            | FlightState::Armed
     );
     (filling || crate::gse::turbocharge_active_nowait(state)).then_some(phase)
 }
@@ -977,15 +1126,24 @@ pub(crate) fn refresh_at(state: &AppState, now: Instant) {
         let timeout = settings.timeout();
         // Forget long-silent devices.
         let before = inner.devices.len();
-        inner.devices.retain(|_, d| now.saturating_duration_since(d.last_seen) <= FORGET_AFTER);
+        inner
+            .devices
+            .retain(|_, d| now.saturating_duration_since(d.last_seen) <= FORGET_AFTER);
         if inner.devices.len() != before {
-            log::info!("Proximity lock: forgot {} silent device(s).", before - inner.devices.len());
+            log::info!(
+                "Proximity lock: forgot {} silent device(s).",
+                before - inner.devices.len()
+            );
         }
         // Override expiry.
         if inner.override_.as_ref().is_some_and(|o| o.until <= now) {
             let o = inner.override_.take().unwrap();
             let text = format!("Proximity lock override by {} expired.", o.by);
-            audit_texts.push(Tracker::record(&mut inner, AuditKind::OverrideEnded, text.clone()));
+            audit_texts.push(Tracker::record(
+                &mut inner,
+                AuditKind::OverrideEnded,
+                text.clone(),
+            ));
             notices.push((false, text));
         }
         let radius = settings.radius_m;
@@ -997,32 +1155,53 @@ pub(crate) fn refresh_at(state: &AppState, now: Instant) {
             }
             let previous = device.announced.replace(current);
             let detail = device.unknown_detail(now, timeout);
-            transitions.push((device.name.clone(), device.username.clone(), previous, current, device.opt_out, detail));
+            transitions.push((
+                device.name.clone(),
+                device.username.clone(),
+                previous,
+                current,
+                device.opt_out,
+                detail,
+            ));
         }
         for (name, user, previous, current, opt_out, detail) in transitions {
             let (kind, text) = match current {
-                DeviceState::InRange => (AuditKind::EnteredRange, format!("{name} ({user}) entered the {radius} m lockout radius")),
-                DeviceState::OutOfRange if previous.is_none() => {
-                    (AuditKind::LeftRange, format!("{name} ({user}) is participating, outside {radius} m"))
-                }
-                DeviceState::OutOfRange => (AuditKind::LeftRange, format!("{name} ({user}) left the {radius} m lockout radius")),
+                DeviceState::InRange => (
+                    AuditKind::EnteredRange,
+                    format!("{name} ({user}) entered the {radius} m lockout radius"),
+                ),
+                DeviceState::OutOfRange if previous.is_none() => (
+                    AuditKind::LeftRange,
+                    format!("{name} ({user}) is participating, outside {radius} m"),
+                ),
+                DeviceState::OutOfRange => (
+                    AuditKind::LeftRange,
+                    format!("{name} ({user}) left the {radius} m lockout radius"),
+                ),
                 DeviceState::Unknown => (
                     AuditKind::Unknown,
                     format!(
                         "{name} ({user}) position unknown ({})",
-                        detail.unwrap_or_else(|| format!("no report for {} s, or it cannot tell", settings.heartbeat_timeout_s))
+                        detail.unwrap_or_else(|| format!(
+                            "no report for {} s, or it cannot tell",
+                            settings.heartbeat_timeout_s
+                        ))
                     ),
                 ),
                 DeviceState::OptedOut => (
                     AuditKind::OptedOut,
-                    format!("{name} ({user}) is not participating: {}", opt_out.unwrap_or(OptOut::User).label()),
+                    format!(
+                        "{name} ({user}) is not participating: {}",
+                        opt_out.unwrap_or(OptOut::User).label()
+                    ),
                 ),
             };
-            let kind = if previous == Some(DeviceState::OptedOut) && current != DeviceState::OptedOut {
-                AuditKind::OptedIn
-            } else {
-                kind
-            };
+            let kind =
+                if previous == Some(DeviceState::OptedOut) && current != DeviceState::OptedOut {
+                    AuditKind::OptedIn
+                } else {
+                    kind
+                };
             audit_texts.push(Tracker::record(&mut inner, kind, text.clone()));
             if !settings.enabled {
                 continue;
@@ -1040,10 +1219,13 @@ pub(crate) fn refresh_at(state: &AppState, now: Instant) {
                 }
                 DeviceState::Unknown if previous.is_some() => notices.push((
                     pressurized.is_some() && settings.stale_policy == StalePolicy::Block,
-                    format!("Proximity lock: {text}. Unknown devices {}.", match settings.stale_policy {
-                        StalePolicy::Warn => "only warn",
-                        StalePolicy::Block => "block",
-                    }),
+                    format!(
+                        "Proximity lock: {text}. Unknown devices {}.",
+                        match settings.stale_policy {
+                            StalePolicy::Warn => "only warn",
+                            StalePolicy::Block => "block",
+                        }
+                    ),
                 )),
                 _ => {}
             }
@@ -1134,12 +1316,19 @@ pub(crate) fn accept_report(
         )
     })?;
     if report.v != 1 {
-        return Err(refusal_body(StatusCode::BAD_REQUEST, "Unsupported proximity report version."));
+        return Err(refusal_body(
+            StatusCode::BAD_REQUEST,
+            "Unsupported proximity report version.",
+        ));
     }
     if !valid_device_id(&report.device_id) {
-        return Err(refusal_body(StatusCode::BAD_REQUEST, "device_id must be 1–64 letters, digits, '-' or '_'."));
+        return Err(refusal_body(
+            StatusCode::BAD_REQUEST,
+            "device_id must be 1–64 letters, digits, '-' or '_'.",
+        ));
     }
-    let name = clean_name(&report.device_name).map_err(|e| refusal_body(StatusCode::BAD_REQUEST, e))?;
+    let name =
+        clean_name(&report.device_name).map_err(|e| refusal_body(StatusCode::BAD_REQUEST, e))?;
     let key = format!("{}:{}", username.to_lowercase(), report.device_id);
     {
         let mut inner = state.proximity.inner.lock().unwrap();
@@ -1149,9 +1338,16 @@ pub(crate) fn accept_report(
         } else {
             if !inner.devices.contains_key(&key) {
                 let lower = username.to_lowercase();
-                let mine = inner.devices.values().filter(|d| d.username.to_lowercase() == lower).count();
+                let mine = inner
+                    .devices
+                    .values()
+                    .filter(|d| d.username.to_lowercase() == lower)
+                    .count();
                 if mine >= MAX_DEVICES_PER_USER || inner.devices.len() >= MAX_DEVICES {
-                    return Err(refusal_body(StatusCode::TOO_MANY_REQUESTS, "Too many proximity devices are registered."));
+                    return Err(refusal_body(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "Too many proximity devices are registered.",
+                    ));
                 }
             }
             let device = inner.devices.entry(key).or_insert_with(|| Device {
@@ -1170,13 +1366,20 @@ pub(crate) fn accept_report(
                 recent: VecDeque::new(),
                 announced: None,
             });
-            while device.recent.front().is_some_and(|t| now.saturating_duration_since(*t) > RATE_WINDOW) {
+            while device
+                .recent
+                .front()
+                .is_some_and(|t| now.saturating_duration_since(*t) > RATE_WINDOW)
+            {
                 device.recent.pop_front();
             }
             if device.recent.len() >= RATE_MAX {
                 return Err(refusal_body(
                     StatusCode::TOO_MANY_REQUESTS,
-                    format!("At most {RATE_MAX} proximity reports per {} s per device.", RATE_WINDOW.as_secs()),
+                    format!(
+                        "At most {RATE_MAX} proximity reports per {} s per device.",
+                        RATE_WINDOW.as_secs()
+                    ),
                 ));
             }
             device.recent.push_back(now);
@@ -1188,8 +1391,14 @@ pub(crate) fn accept_report(
             device.accuracy = report.accuracy.filter(|_| report.participating);
             device.reference = report.reference.filter(|_| report.participating);
             device.background = report.background;
-            device.opt_out = if report.participating { None } else { Some(report.opt_out.unwrap_or(OptOut::User)) };
-            device.cannot_tell = report.cannot_tell.filter(|_| report.participating && report.in_range.is_none());
+            device.opt_out = if report.participating {
+                None
+            } else {
+                Some(report.opt_out.unwrap_or(OptOut::User))
+            };
+            device.cannot_tell = report
+                .cannot_tell
+                .filter(|_| report.participating && report.in_range.is_none());
             device.last_seen = now;
             device.last_seen_ms = now_ms();
         }
@@ -1204,16 +1413,24 @@ pub(crate) fn update_settings(
     body: &[u8],
 ) -> Result<Status, (StatusCode, String)> {
     if principal.anonymous || !principal.is_admin() {
-        return Err(refusal_body(StatusCode::FORBIDDEN, "Only an administrator may change the proximity lock."));
+        return Err(refusal_body(
+            StatusCode::FORBIDDEN,
+            "Only an administrator may change the proximity lock.",
+        ));
     }
-    let update: SettingsUpdate = serde_json::from_slice(body)
-        .map_err(|e| refusal_body(StatusCode::BAD_REQUEST, format!("Invalid proximity lock settings: {e}")))?;
+    let update: SettingsUpdate = serde_json::from_slice(body).map_err(|e| {
+        refusal_body(
+            StatusCode::BAD_REQUEST,
+            format!("Invalid proximity lock settings: {e}"),
+        )
+    })?;
     let actor = principal.username.clone().unwrap_or_default();
     {
         let mut inner = state.proximity.inner.lock().unwrap();
         let current = inner.settings;
         let next = update.apply(current);
-        next.validate().map_err(|e| refusal_body(StatusCode::BAD_REQUEST, e))?;
+        next.validate()
+            .map_err(|e| refusal_body(StatusCode::BAD_REQUEST, e))?;
         let changes = current.diff(&next);
         if changes.is_empty() {
             drop(inner);
@@ -1231,7 +1448,10 @@ pub(crate) fn update_settings(
             inner.devices.clear();
             inner.override_ = None;
         }
-        let text = format!("Proximity lock settings changed by {actor}: {}.", changes.join(", "));
+        let text = format!(
+            "Proximity lock settings changed by {actor}: {}.",
+            changes.join(", ")
+        );
         let event = Tracker::record(&mut inner, AuditKind::Settings, text);
         drop(inner);
         log::info!("{}", event.text);
@@ -1250,26 +1470,47 @@ pub(crate) fn start_override(
     now: Instant,
 ) -> Result<Status, (StatusCode, String)> {
     if principal.anonymous || !principal.is_admin() {
-        return Err(refusal_body(StatusCode::FORBIDDEN, "Only an administrator may override the proximity lock."));
+        return Err(refusal_body(
+            StatusCode::FORBIDDEN,
+            "Only an administrator may override the proximity lock.",
+        ));
     }
     let request: OverrideRequest = serde_json::from_slice(body).map_err(|_| {
-        refusal_body(StatusCode::BAD_REQUEST, "Expected {minutes: 1–30, reason: text, confirm: true}.")
+        refusal_body(
+            StatusCode::BAD_REQUEST,
+            "Expected {minutes: 1–30, reason: text, confirm: true}.",
+        )
     })?;
     if !request.confirm {
-        return Err(refusal_body(StatusCode::BAD_REQUEST, "Confirm the override."));
+        return Err(refusal_body(
+            StatusCode::BAD_REQUEST,
+            "Confirm the override.",
+        ));
     }
     if !OVERRIDE_RANGE_MIN.contains(&request.minutes) {
-        return Err(refusal_body(StatusCode::BAD_REQUEST, "An override lasts 1–30 minutes."));
+        return Err(refusal_body(
+            StatusCode::BAD_REQUEST,
+            "An override lasts 1–30 minutes.",
+        ));
     }
     let reason = request.reason.trim().to_owned();
-    if reason.chars().count() < 3 || reason.chars().count() > 200 || reason.chars().any(char::is_control) {
-        return Err(refusal_body(StatusCode::BAD_REQUEST, "Give a reason (3–200 characters)."));
+    if reason.chars().count() < 3
+        || reason.chars().count() > 200
+        || reason.chars().any(char::is_control)
+    {
+        return Err(refusal_body(
+            StatusCode::BAD_REQUEST,
+            "Give a reason (3–200 characters).",
+        ));
     }
     let actor = principal.username.clone().unwrap_or_default();
     let text = {
         let mut inner = state.proximity.inner.lock().unwrap();
         if !inner.settings.enabled {
-            return Err(refusal_body(StatusCode::CONFLICT, "The proximity lock is off."));
+            return Err(refusal_body(
+                StatusCode::CONFLICT,
+                "The proximity lock is off.",
+            ));
         }
         let duration = Duration::from_secs(u64::from(request.minutes) * 60);
         inner.override_ = Some(Override {
@@ -1295,9 +1536,15 @@ pub(crate) fn start_override(
 
 /// Ending the override early restores the lock: anyone who may send
 /// commands may do it.
-pub(crate) fn end_override(state: &AppState, principal: &AuthPrincipal) -> Result<Status, (StatusCode, String)> {
+pub(crate) fn end_override(
+    state: &AppState,
+    principal: &AuthPrincipal,
+) -> Result<Status, (StatusCode, String)> {
     if principal.anonymous || !principal.permissions.send_commands {
-        return Err(refusal_body(StatusCode::FORBIDDEN, "Command permission is required to end the override."));
+        return Err(refusal_body(
+            StatusCode::FORBIDDEN,
+            "Command permission is required to end the override.",
+        ));
     }
     let actor = principal.username.clone().unwrap_or_default();
     let ended = {
@@ -1318,21 +1565,35 @@ pub(crate) fn end_override(state: &AppState, principal: &AuthPrincipal) -> Resul
 }
 
 /// An administrator removes a device (an unknown phone that left).
-pub(crate) fn dismiss(state: &AppState, principal: &AuthPrincipal, body: &[u8]) -> Result<Status, (StatusCode, String)> {
+pub(crate) fn dismiss(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    body: &[u8],
+) -> Result<Status, (StatusCode, String)> {
     if principal.anonymous || !principal.is_admin() {
-        return Err(refusal_body(StatusCode::FORBIDDEN, "Only an administrator may remove a device."));
+        return Err(refusal_body(
+            StatusCode::FORBIDDEN,
+            "Only an administrator may remove a device.",
+        ));
     }
-    let request: DismissRequest =
-        serde_json::from_slice(body).map_err(|_| refusal_body(StatusCode::BAD_REQUEST, "Expected {id}."))?;
+    let request: DismissRequest = serde_json::from_slice(body)
+        .map_err(|_| refusal_body(StatusCode::BAD_REQUEST, "Expected {id}."))?;
     let actor = principal.username.clone().unwrap_or_default();
     let text = {
         let mut inner = state.proximity.inner.lock().unwrap();
-        let key = inner.devices.keys().find(|key| public_id(key) == request.id).cloned();
+        let key = inner
+            .devices
+            .keys()
+            .find(|key| public_id(key) == request.id)
+            .cloned();
         let Some(key) = key else {
             return Err(refusal_body(StatusCode::NOT_FOUND, "No such device."));
         };
         let device = inner.devices.remove(&key).unwrap();
-        let text = format!("{} ({}) removed from the proximity lock by {actor}.", device.name, device.username);
+        let text = format!(
+            "{} ({}) removed from the proximity lock by {actor}.",
+            device.name, device.username
+        );
         Tracker::record(&mut inner, AuditKind::Dismissed, text.clone());
         text
     };
@@ -1353,7 +1614,10 @@ fn read(dir: &Path) -> Settings {
             .ok()
             .filter(|s| s.validate().is_ok())
             .unwrap_or_else(|| {
-                log::warn!("Ignoring unreadable {}; the proximity lock is off.", path.display());
+                log::warn!(
+                    "Ignoring unreadable {}; the proximity lock is off.",
+                    path.display()
+                );
                 Settings::default()
             }),
         Err(_) => Settings::default(),
@@ -1362,7 +1626,9 @@ fn read(dir: &Path) -> Settings {
 
 fn save(inner: &Inner) -> std::io::Result<()> {
     use std::io::Write;
-    let Some(dir) = &inner.data_dir else { return Ok(()) };
+    let Some(dir) = &inner.data_dir else {
+        return Ok(());
+    };
     std::fs::create_dir_all(dir)?;
     let path = dir.join(FILE);
     let tmp = path.with_extension("pending");
@@ -1409,61 +1675,94 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 
 fn reply(result: Result<Status, (StatusCode, String)>) -> Response {
     match result {
-        Ok(status) => ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(status)).into_response(),
+        Ok(status) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(status),
+        )
+            .into_response(),
         Err(error) => error_response(error),
     }
 }
 
 async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return response;
     }
     reply(Ok(status(&state)))
 }
 
 async fn get_audit(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return response;
     }
-    ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(state.proximity.audit())).into_response()
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(state.proximity.audit()),
+    )
+        .into_response()
 }
 
-async fn put_settings(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
+async fn put_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(principal) => principal,
+            Err(response) => return response,
+        };
     reply(update_settings(&state, &principal, &body))
 }
 
-async fn post_report(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
+async fn post_report(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(principal) => principal,
+            Err(response) => return response,
+        };
     reply(accept_report(&state, &principal, &body, Instant::now()))
 }
 
-async fn post_override(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
+async fn post_override(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(principal) => principal,
+            Err(response) => return response,
+        };
     reply(start_override(&state, &principal, &body, Instant::now()))
 }
 
 async fn post_end_override(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(principal) => principal,
+            Err(response) => return response,
+        };
     reply(end_override(&state, &principal))
 }
 
-async fn post_dismiss(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
+async fn post_dismiss(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(principal) => principal,
+            Err(response) => return response,
+        };
     reply(dismiss(&state, &principal, &body))
 }

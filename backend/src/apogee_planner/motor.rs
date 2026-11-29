@@ -32,14 +32,29 @@ pub fn reference_mean_pressure_pa() -> f64 {
 /// its tank pressure at ignition (taken as the start of the liquid phase), or,
 /// failing that, the vapour pressure at the ambient temperature. The fires were
 /// on the run tank, so its measured volume sets a supercharged fire's ullage.
-pub fn mean_pressure_for_fire(tank_psig: Option<f64>, supercharge_psig: Option<f64>, ambient_c: Option<f64>, fill_kg: f64) -> f64 {
+pub fn mean_pressure_for_fire(
+    tank_psig: Option<f64>,
+    supercharge_psig: Option<f64>,
+    ambient_c: Option<f64>,
+    fill_kg: f64,
+) -> f64 {
     match (tank_psig, ambient_c) {
         (Some(p), _) => {
             let t = n2o::saturation_temperature_c((p + n2o::ATM_PSI) * n2o::PA_PER_PSI);
             let sc = supercharge_psig.unwrap_or(p).max(p);
-            n2o::mean_liquid_phase_pressure_pa(crate::apogee_planner::DEFAULT_TANK_VOLUME_L, fill_kg, t, sc)
+            n2o::mean_liquid_phase_pressure_pa(
+                crate::apogee_planner::DEFAULT_TANK_VOLUME_L,
+                fill_kg,
+                t,
+                sc,
+            )
         }
-        (None, Some(t)) => n2o::mean_liquid_phase_pressure_pa(crate::apogee_planner::DEFAULT_TANK_VOLUME_L, fill_kg, t, supercharge_psig.unwrap_or(0.0)),
+        (None, Some(t)) => n2o::mean_liquid_phase_pressure_pa(
+            crate::apogee_planner::DEFAULT_TANK_VOLUME_L,
+            fill_kg,
+            t,
+            supercharge_psig.unwrap_or(0.0),
+        ),
         _ => reference_mean_pressure_pa(),
     }
 }
@@ -99,7 +114,12 @@ impl MotorFit {
     pub fn fit(points: &[FitPoint]) -> Self {
         let points: Vec<&FitPoint> = points
             .iter()
-            .filter(|p| p.fill_kg > 0.1 && p.impulse_ns > 0.0 && p.impulse_sigma_ns > 0.0 && p.mean_pressure_pa > 0.0)
+            .filter(|p| {
+                p.fill_kg > 0.1
+                    && p.impulse_ns > 0.0
+                    && p.impulse_sigma_ns > 0.0
+                    && p.mean_pressure_pa > 0.0
+            })
             .collect();
         let p_ref = reference_mean_pressure_pa();
         let wn = 1.0 / (N_PRIOR_SIGMA * N_PRIOR_SIGMA);
@@ -162,7 +182,13 @@ impl MotorFit {
         if self.fires.is_empty() {
             return None;
         }
-        Some(self.fires.iter().map(|f| f.weight * f.fill_kg.ln()).sum::<f64>().exp())
+        Some(
+            self.fires
+                .iter()
+                .map(|f| f.weight * f.fill_kg.ln())
+                .sum::<f64>()
+                .exp(),
+        )
     }
 }
 
@@ -176,8 +202,22 @@ pub struct FillMotor {
     pub mean_pressure_pa: f64,
 }
 
-pub fn motor_for_fill(cfg: &Config, fit: &MotorFit, fill_kg: f64, tank_c: f64, supercharge_psig: f64, tank_volume_l: f64, impulse_factor: f64) -> FillMotor {
-    let base = Motor::from_config(&super::flight::MotorCfg { total_impulse_ns: None, ..cfg.motor.clone() }, THRUST_CSV);
+pub fn motor_for_fill(
+    cfg: &Config,
+    fit: &MotorFit,
+    fill_kg: f64,
+    tank_c: f64,
+    supercharge_psig: f64,
+    tank_volume_l: f64,
+    impulse_factor: f64,
+) -> FillMotor {
+    let base = Motor::from_config(
+        &super::flight::MotorCfg {
+            total_impulse_ns: None,
+            ..cfg.motor.clone()
+        },
+        THRUST_CSV,
+    );
     let pbar = n2o::mean_liquid_phase_pressure_pa(tank_volume_l, fill_kg, tank_c, supercharge_psig);
     let (imp, sigma) = fit.impulse(fill_kg, pbar);
     let imp = imp * impulse_factor;
@@ -185,7 +225,12 @@ pub fn motor_for_fill(cfg: &Config, fit: &MotorFit, fill_kg: f64, tank_c: f64, s
     let b = (imp / base.impulse) / a;
     let mut motor = base.scaled(a, b);
     motor.prop_kg = fill_kg * (1.0 + 1.0 / OF_RATIO);
-    FillMotor { motor, impulse_ns: imp, sigma_rel: sigma, mean_pressure_pa: pbar }
+    FillMotor {
+        motor,
+        impulse_ns: imp,
+        sigma_rel: sigma,
+        mean_pressure_pa: pbar,
+    }
 }
 
 /// The physics motor (docs/hybrid-motor-model.md): the calibrated hybrid model for the flight grain, the
@@ -201,13 +246,33 @@ pub struct PhysicsMotor {
 
 impl std::fmt::Debug for PhysicsMotor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PhysicsMotor").field("sigma_rel", &self.sigma_rel).field("residual", &self.residual.is_some()).finish()
+        f.debug_struct("PhysicsMotor")
+            .field("sigma_rel", &self.sigma_rel)
+            .field("residual", &self.residual.is_some())
+            .finish()
     }
 }
 
 /// The physics motor's burn for a fill, as the flight model's motor.
-pub fn physics_motor_for_fill(cfg: &Config, pm: &PhysicsMotor, fill_kg: f64, tank_c: f64, supercharge_psig: f64, tank_volume_l: f64, impulse_factor: f64) -> FillMotor {
-    physics_burn_for_fill(cfg, pm, fill_kg, tank_c, supercharge_psig, tank_volume_l, impulse_factor).0
+pub fn physics_motor_for_fill(
+    cfg: &Config,
+    pm: &PhysicsMotor,
+    fill_kg: f64,
+    tank_c: f64,
+    supercharge_psig: f64,
+    tank_volume_l: f64,
+    impulse_factor: f64,
+) -> FillMotor {
+    physics_burn_for_fill(
+        cfg,
+        pm,
+        fill_kg,
+        tank_c,
+        supercharge_psig,
+        tank_volume_l,
+        impulse_factor,
+    )
+    .0
 }
 
 /// `physics_motor_for_fill` plus the burn it came from and the thrust factor
@@ -225,22 +290,51 @@ pub fn physics_burn_for_fill(
     use super::hybrid_fit::ResidualModel;
     let mut p = pm.params.clone();
     p.tank_volume_l = tank_volume_l;
-    let b = hybrid::simulate(&p, hybrid::data(), fill_kg, tank_c, supercharge_psig, pm.pad_pa, 0.01);
+    let b = hybrid::simulate(
+        &p,
+        hybrid::data(),
+        fill_kg,
+        tank_c,
+        supercharge_psig,
+        pm.pad_pa,
+        0.01,
+    );
     let (t, f, pl) = hybrid::curve_for_flight(&b, 0.05);
     let (mut k, mut var) = (impulse_factor, pm.sigma_rel.powi(2));
     if let Some(gp) = &pm.residual {
         let area0 = hybrid::data().grain(&p.grain).at(0.0).0;
-        let (mean, v) = gp.predict(&super::hybrid_fit::features(fill_kg, supercharge_psig, tank_c, area0));
+        let (mean, v) = gp.predict(&super::hybrid_fit::features(
+            fill_kg,
+            supercharge_psig,
+            tank_c,
+            area0,
+        ));
         k *= mean.exp();
         var += v;
     }
-    let mut motor = Motor::new(t, f.iter().map(|x| x * k).collect(), pl[0], p.exit_d_m, cfg.motor.oscillation_amplitude, cfg.motor.oscillation_hz);
+    let mut motor = Motor::new(
+        t,
+        f.iter().map(|x| x * k).collect(),
+        pl[0],
+        p.exit_d_m,
+        cfg.motor.oscillation_amplitude,
+        cfg.motor.oscillation_hz,
+    );
     motor.prop_curve = pl;
     motor.exit_area_m2 = std::f64::consts::PI / 4.0 * p.exit_d_m * p.exit_d_m;
     motor.pa_ref = pm.pad_pa;
     let impulse = motor.impulse;
     let peak_pc = b.summary.peak_pc_pa;
-    (FillMotor { motor, impulse_ns: impulse, sigma_rel: var.sqrt(), mean_pressure_pa: peak_pc }, b, k)
+    (
+        FillMotor {
+            motor,
+            impulse_ns: impulse,
+            sigma_rel: var.sqrt(),
+            mean_pressure_pa: peak_pc,
+        },
+        b,
+        k,
+    )
 }
 
 #[cfg(test)]
@@ -266,14 +360,30 @@ mod tests {
         // Synthetic truth: c = 1700, n = 0.5.
         let fire = |id: &str, m: f64, pk: f64| {
             let p = p_ref * pk;
-            FitPoint { id: id.into(), label: id.into(), fill_kg: m, mean_pressure_pa: p, impulse_ns: 1700.0 * pk.powf(0.5) * m, impulse_sigma_ns: 0.05 * 1700.0 * m }
+            FitPoint {
+                id: id.into(),
+                label: id.into(),
+                fill_kg: m,
+                mean_pressure_pa: p,
+                impulse_ns: 1700.0 * pk.powf(0.5) * m,
+                impulse_sigma_ns: 0.05 * 1700.0 * m,
+            }
         };
         let one = MotorFit::fit(&[fire("a", 5.0, 1.0)]);
-        let many = MotorFit::fit(&[fire("a", 5.0, 1.0), fire("b", 6.0, 1.4), fire("c", 7.0, 1.8), fire("d", 6.5, 1.2)]);
+        let many = MotorFit::fit(&[
+            fire("a", 5.0, 1.0),
+            fire("b", 6.0, 1.4),
+            fire("c", 7.0, 1.8),
+            fire("d", 6.5, 1.2),
+        ]);
         assert!(many.sigma_c_rel < one.sigma_c_rel);
         assert!(many.sigma_n < N_PRIOR_SIGMA);
         assert!((many.n - 0.5).abs() < 0.05, "{}", many.n);
-        assert!((many.c_ref_ns_per_kg / 1700.0 - 1.0).abs() < 0.02, "{}", many.c_ref_ns_per_kg);
+        assert!(
+            (many.c_ref_ns_per_kg / 1700.0 - 1.0).abs() < 0.02,
+            "{}",
+            many.c_ref_ns_per_kg
+        );
         let w: f64 = many.fires.iter().map(|f| f.weight).sum();
         assert!((w - 1.0).abs() < 1e-9);
     }
@@ -283,15 +393,53 @@ mod tests {
         let cfg = Config::reference();
         let fit = MotorFit::fit(&[FitPoint::reference()]);
         let t = n2o::saturation_temperature_c((REF_TANK_PSIG + n2o::ATM_PSI) * n2o::PA_PER_PSI);
-        let m = motor_for_fill(&cfg, &fit, REF_FILL_KG, t, 0.0, crate::apogee_planner::DEFAULT_TANK_VOLUME_L, 1.0);
-        assert!((m.motor.impulse - REF_IMPULSE_NS).abs() < 1.0, "{}", m.motor.impulse);
+        let m = motor_for_fill(
+            &cfg,
+            &fit,
+            REF_FILL_KG,
+            t,
+            0.0,
+            crate::apogee_planner::DEFAULT_TANK_VOLUME_L,
+            1.0,
+        );
+        assert!(
+            (m.motor.impulse - REF_IMPULSE_NS).abs() < 1.0,
+            "{}",
+            m.motor.impulse
+        );
         let base = Motor::from_config(&cfg.motor, THRUST_CSV);
-        assert!((m.motor.burn_s() - base.burn_s()).abs() < 1e-3, "same pressure, same curve: {} vs {} (pbar {} ref {})", m.motor.burn_s(), base.burn_s(), m.mean_pressure_pa, fit.p_ref_pa);
+        assert!(
+            (m.motor.burn_s() - base.burn_s()).abs() < 1e-3,
+            "same pressure, same curve: {} vs {} (pbar {} ref {})",
+            m.motor.burn_s(),
+            base.burn_s(),
+            m.mean_pressure_pa,
+            fit.p_ref_pa
+        );
         // More fill burns longer at the same pressure; a supercharge burns harder.
-        let big = motor_for_fill(&cfg, &fit, 7.5, t, 0.0, crate::apogee_planner::DEFAULT_TANK_VOLUME_L, 1.0);
+        let big = motor_for_fill(
+            &cfg,
+            &fit,
+            7.5,
+            t,
+            0.0,
+            crate::apogee_planner::DEFAULT_TANK_VOLUME_L,
+            1.0,
+        );
         assert!(big.motor.burn_s() > base.burn_s());
-        let hard = motor_for_fill(&cfg, &fit, REF_FILL_KG, t, 750.0, crate::apogee_planner::DEFAULT_TANK_VOLUME_L, 1.0);
+        let hard = motor_for_fill(
+            &cfg,
+            &fit,
+            REF_FILL_KG,
+            t,
+            750.0,
+            crate::apogee_planner::DEFAULT_TANK_VOLUME_L,
+            1.0,
+        );
         assert!(hard.motor.impulse > m.motor.impulse);
-        assert!(hard.motor.f.iter().cloned().fold(0.0, f64::max) > base.f.iter().cloned().fold(0.0, f64::max));
+        assert!(
+            hard.motor.f.iter().cloned().fold(0.0, f64::max)
+                > base.f.iter().cloned().fold(0.0, f64::max)
+        );
     }
 }

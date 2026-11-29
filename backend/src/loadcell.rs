@@ -317,7 +317,13 @@ fn migrate_fit(linear: &mut ChannelLinear, fit: &mut Option<FitMeta>, k: f64) {
         _ => return,
     };
     // Highest power first: a is x^degree, the constant term is untouched.
-    let terms = [&mut meta.a, &mut meta.b, &mut meta.c, &mut meta.d, &mut meta.e];
+    let terms = [
+        &mut meta.a,
+        &mut meta.b,
+        &mut meta.c,
+        &mut meta.d,
+        &mut meta.e,
+    ];
     for (i, term) in terms.into_iter().enumerate().take(degree) {
         divide(term, k.powi((degree - i) as i32));
     }
@@ -374,7 +380,10 @@ pub fn migrate_calibration(cfg: &mut LoadcellCalibrationFile) {
     migrate_sensor_extras(
         cfg.thermal.get_mut("KG1000"),
         cfg.noise.get_mut("KG1000"),
-        cfg.temperature_captures.get_mut("KG1000").map(|v| v.as_mut_slice()).unwrap_or_default(),
+        cfg.temperature_captures
+            .get_mut("KG1000")
+            .map(|v| v.as_mut_slice())
+            .unwrap_or_default(),
         k,
     );
     // KG50: the active top-level entries belong to the selected input.
@@ -385,14 +394,22 @@ pub fn migrate_calibration(cfg: &mut LoadcellCalibrationFile) {
         migrate_sensor_extras(
             cfg.thermal.get_mut("KG50"),
             cfg.noise.get_mut("KG50"),
-            cfg.temperature_captures.get_mut("KG50").map(|v| v.as_mut_slice()).unwrap_or_default(),
+            cfg.temperature_captures
+                .get_mut("KG50")
+                .map(|v| v.as_mut_slice())
+                .unwrap_or_default(),
             k,
         );
     } else if let Some(profile) = cfg.kg50_input_profiles.get_mut(Kg50Input::Amp2.key()) {
         if let Some(channel) = profile.channel.as_mut() {
             migrate_channel(channel, k);
         }
-        migrate_sensor_extras(profile.thermal.as_mut(), profile.noise.as_mut(), &mut profile.captures, k);
+        migrate_sensor_extras(
+            profile.thermal.as_mut(),
+            profile.noise.as_mut(),
+            &mut profile.captures,
+            k,
+        );
     }
     cfg.version = CALIBRATION_VERSION;
 }
@@ -507,7 +524,8 @@ fn load_calibration_tab_layout_from_file() -> Option<CalibrationTabLayout> {
     let mut layout = serde_json::from_str::<CalibrationTabLayout>(&raw).ok()?;
     // A config written before the ox tank PT rename names its legacy type.
     for sensor in &mut layout.sensors {
-        sensor.data_type = crate::telemetry_schema::canonical_type_name(&sensor.data_type).to_string();
+        sensor.data_type =
+            crate::telemetry_schema::canonical_type_name(&sensor.data_type).to_string();
     }
     Some(layout)
 }
@@ -561,7 +579,9 @@ fn calibration_path() -> PathBuf {
 fn test_calibration_copy(manifest_dir: &std::path::Path, path: &std::path::Path) -> PathBuf {
     // One thread copies a fixture in while the others wait for it whole.
     static COPYING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _copying = COPYING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _copying = COPYING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let relative = path.strip_prefix(manifest_dir).unwrap_or(path);
     let copy = test_scratch_root().join(relative);
     if !copy.exists() {
@@ -669,7 +689,10 @@ fn keep_legacy_raw_copy(path: &std::path::Path) {
     let copy = PathBuf::from(name);
     if path.is_file() && !copy.exists() {
         if let Err(error) = std::fs::copy(path, &copy) {
-            log::warn!("could not keep the legacy calibration at {}: {error}", copy.display());
+            log::warn!(
+                "could not keep the legacy calibration at {}: {error}",
+                copy.display()
+            );
         }
     }
 }
@@ -871,7 +894,11 @@ const KG1000_LOW_RAIL_V: f32 = (0.0025 * LEGACY_RAW_TO_VOLTS) as f32;
 /// ADC-pin volt limits outside of which a DAQ load-cell input is clipped, for
 /// the sensor, the MCP3564R reference `vref` and (for KG50) the selected
 /// input. `None` for other sensors.
-pub fn loadcell_rail_limits_at(vref: f32, kg50_input: Kg50Input, sensor: &str) -> Option<(f32, f32)> {
+pub fn loadcell_rail_limits_at(
+    vref: f32,
+    kg50_input: Kg50Input,
+    sensor: &str,
+) -> Option<(f32, f32)> {
     let unity = mcp_reference::unity_full_scale_v(vref);
     let p6 = mcp_reference::p6_full_scale_v(vref);
     match (sensor, kg50_input) {
@@ -916,8 +943,16 @@ pub fn daq_rails_apply() -> bool {
 }
 
 /// Reject a calibration whose points or zero were captured on a clipped input.
-fn reject_railed_points(cfg: &LoadcellCalibrationFile, channel: &str, sensor: &str) -> Result<(), String> {
-    let Some(entry) = cfg.extra_channels.get(channel).filter(|_| daq_rails_apply()) else {
+fn reject_railed_points(
+    cfg: &LoadcellCalibrationFile,
+    channel: &str,
+    sensor: &str,
+) -> Result<(), String> {
+    let Some(entry) = cfg
+        .extra_channels
+        .get(channel)
+        .filter(|_| daq_rails_apply())
+    else {
         return Ok(());
     };
     let railed = |volts: f32| loadcell_volts_at_rail_for(cfg, sensor, volts);
@@ -936,7 +971,10 @@ fn reject_railed_points(cfg: &LoadcellCalibrationFile, channel: &str, sensor: &s
 }
 
 /// Keep only temperature captures that still belong to a saved point or zero.
-fn retain_matching_captures(captures: &mut Vec<TemperatureCapture>, channel: Option<&GenericCalibrationChannel>) {
+fn retain_matching_captures(
+    captures: &mut Vec<TemperatureCapture>,
+    channel: Option<&GenericCalibrationChannel>,
+) {
     let Some(channel) = channel else {
         captures.clear();
         return;
@@ -975,7 +1013,11 @@ pub struct CalibrationUpdate {
 #[cfg(test)]
 impl CalibrationUpdate {
     /// An editor save of `channel` made against `base` as loaded.
-    pub(crate) fn based_on(base: &LoadcellCalibrationFile, channel: &str, calibration: LoadcellCalibrationFile) -> Self {
+    pub(crate) fn based_on(
+        base: &LoadcellCalibrationFile,
+        channel: &str,
+        calibration: LoadcellCalibrationFile,
+    ) -> Self {
         Self {
             channel: channel.into(),
             calibration,
@@ -1003,7 +1045,10 @@ pub enum UpdateRefusal {
 impl UpdateRefusal {
     pub fn message(&self) -> &str {
         match self {
-            Self::RevisionRequired(m) | Self::Stale(m) | Self::ReferenceRequired(m) | Self::Rejected(m) => m,
+            Self::RevisionRequired(m)
+            | Self::Stale(m)
+            | Self::ReferenceRequired(m)
+            | Self::Rejected(m) => m,
         }
     }
 }
@@ -1065,7 +1110,11 @@ pub fn merge_channel_update(
         "ch1" => "KG1000",
         "kg50" => "KG50",
         "iadc" => "IADC",
-        _ => return Err(UpdateRefusal::Rejected("Unknown calibration channel".into())),
+        _ => {
+            return Err(UpdateRefusal::Rejected(
+                "Unknown calibration channel".into(),
+            ));
+        }
     };
     if update.calibration.version < CALIBRATION_VERSION {
         return Err(UpdateRefusal::Rejected(format!(
@@ -1073,7 +1122,12 @@ pub fn merge_channel_update(
             update.calibration.version
         )));
     }
-    check_base(current, update.revision, update.fitted_mcp_vref_v, uses_mcp_reference(channel))?;
+    check_base(
+        current,
+        update.revision,
+        update.fitted_mcp_vref_v,
+        uses_mcp_reference(channel),
+    )?;
     if channel == "kg50" && update.calibration.kg50_input != current.kg50_input {
         return Err(UpdateRefusal::Stale(
             "50 kg input changed; reload calibration before saving".into(),
@@ -1082,7 +1136,11 @@ pub fn merge_channel_update(
     // Provenance: the reference the client says it fitted at (checked equal
     // to the station's above), never a value filled in here. Other channels
     // do not carry one.
-    let fitted = if uses_mcp_reference(channel) { update.fitted_mcp_vref_v } else { None };
+    let fitted = if uses_mcp_reference(channel) {
+        update.fitted_mcp_vref_v
+    } else {
+        None
+    };
     let incoming = &update.calibration;
     let mut result = current.clone();
     // An omitted selected channel means an explicit reset. Keep an empty entry
@@ -1148,7 +1206,11 @@ pub(crate) enum GuardedSaveOutcome {
     PublishedUncertain(String),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SaveBoundary { Prepare, Unchanged, Replace }
+pub(crate) enum SaveBoundary {
+    Prepare,
+    Unchanged,
+    Replace,
+}
 
 pub(crate) fn save_at(cfg: &LoadcellCalibrationFile, path: &std::path::Path) -> Result<(), String> {
     match save_at_checked(cfg, path, false, |_| Ok(()))? {
@@ -1170,17 +1232,27 @@ pub(crate) fn save_guarded(
 #[cfg(test)]
 type GuardedReplaceTestHook = (std::path::PathBuf, Box<dyn FnOnce() + Send>);
 #[cfg(test)]
-static GUARDED_REPLACE_TEST_HOOK: std::sync::Mutex<Option<GuardedReplaceTestHook>> = std::sync::Mutex::new(None);
+static GUARDED_REPLACE_TEST_HOOK: std::sync::Mutex<Option<GuardedReplaceTestHook>> =
+    std::sync::Mutex::new(None);
 #[cfg(test)]
-pub(crate) fn set_guarded_replace_test_hook(path: std::path::PathBuf, hook: impl FnOnce() + Send + 'static) {
+pub(crate) fn set_guarded_replace_test_hook(
+    path: std::path::PathBuf,
+    hook: impl FnOnce() + Send + 'static,
+) {
     *GUARDED_REPLACE_TEST_HOOK.lock().unwrap() = Some((path, Box::new(hook)));
 }
 #[cfg(test)]
 fn guarded_replace_test_hook(path: &std::path::Path) {
     let mut slot = GUARDED_REPLACE_TEST_HOOK.lock().unwrap();
-    let hook = if slot.as_ref().is_some_and(|(owner, _)| owner == path) { slot.take().map(|(_, hook)| hook) } else { None };
+    let hook = if slot.as_ref().is_some_and(|(owner, _)| owner == path) {
+        slot.take().map(|(_, hook)| hook)
+    } else {
+        None
+    };
     drop(slot);
-    if let Some(hook) = hook { hook(); }
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 struct OwnedCalibrationTemporary {
@@ -1189,7 +1261,9 @@ struct OwnedCalibrationTemporary {
 }
 impl Drop for OwnedCalibrationTemporary {
     fn drop(&mut self) {
-        if self.remove_on_drop { let _ = std::fs::remove_file(&self.path); }
+        if self.remove_on_drop {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 fn save_at_checked(
@@ -1246,17 +1320,30 @@ fn save_at_checked(
             .map_err(|e| format!("sync calibration backups: {e}"))?;
     }
     let temporary_path = if unique_temporary {
-        path.with_extension(format!("json.tmp.{}.{}", std::process::id(), rand::random::<u128>()))
+        path.with_extension(format!(
+            "json.tmp.{}.{}",
+            std::process::id(),
+            rand::random::<u128>()
+        ))
     } else {
         path.with_extension("json.tmp")
     };
     let mut options = std::fs::OpenOptions::new();
     options.write(true);
-    if unique_temporary { options.create_new(true); } else { options.create(true).truncate(true); }
-    let mut file = options.open(&temporary_path)
+    if unique_temporary {
+        options.create_new(true);
+    } else {
+        options.create(true).truncate(true);
+    }
+    let mut file = options
+        .open(&temporary_path)
         .map_err(|e| format!("open calibration temporary file: {e}"))?;
-    let mut temporary = OwnedCalibrationTemporary { path: temporary_path, remove_on_drop: unique_temporary };
-    let written = file.write_all(raw.as_bytes())
+    let mut temporary = OwnedCalibrationTemporary {
+        path: temporary_path,
+        remove_on_drop: unique_temporary,
+    };
+    let written = file
+        .write_all(raw.as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|e| format!("write calibration {path:?}: {e}"));
     drop(file);
@@ -1266,11 +1353,14 @@ fn save_at_checked(
     #[cfg(test)]
     guarded_replace_test_hook(path);
     guard(SaveBoundary::Replace)?;
-    std::fs::rename(&temporary.path, path).map_err(|e| format!("replace calibration {path:?}: {e}"))?;
+    std::fs::rename(&temporary.path, path)
+        .map_err(|e| format!("replace calibration {path:?}: {e}"))?;
     temporary.remove_on_drop = false;
     #[cfg(unix)]
     if let Err(error) = std::fs::File::open(parent).and_then(|dir| dir.sync_all()) {
-        return Ok(GuardedSaveOutcome::PublishedUncertain(format!("calibration file replaced but directory sync failed; persistence is uncertain: {error}")));
+        return Ok(GuardedSaveOutcome::PublishedUncertain(format!(
+            "calibration file replaced but directory sync failed; persistence is uncertain: {error}"
+        )));
     }
     Ok(GuardedSaveOutcome::Durable)
 }
@@ -1285,17 +1375,23 @@ fn confirm_existing_calibration_durability(
     let mut file = std::fs::File::open(path).map_err(uncertain)?;
     let mut observed = Vec::new();
     file.read_to_end(&mut observed).map_err(uncertain)?;
-    if observed != expected { return Err("calibration contents changed during durability verification".into()); }
+    if observed != expected {
+        return Err("calibration contents changed during durability verification".into());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let identity = file.metadata().map_err(uncertain)?;
-        let same_path = |current: &std::fs::Metadata| current.dev() == identity.dev() && current.ino() == identity.ino();
+        let same_path = |current: &std::fs::Metadata| {
+            current.dev() == identity.dev() && current.ino() == identity.ino()
+        };
         if !same_path(&std::fs::metadata(path).map_err(uncertain)?) {
             return Err("calibration owner changed during durability verification".into());
         }
         file.sync_all().map_err(uncertain)?;
-        std::fs::File::open(parent).and_then(|directory| directory.sync_all()).map_err(uncertain)?;
+        std::fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(uncertain)?;
         if !same_path(&std::fs::metadata(path).map_err(uncertain)?) {
             return Err("calibration owner changed after durability verification".into());
         }
@@ -2186,14 +2282,14 @@ mod tests {
 
     #[test]
     fn reversed_load_readings_are_not_clipped_at_132_kg() {
-                // Coefficients reconstructed from the recording; mass must remain
+        // Coefficients reconstructed from the recording; mass must remain
         // linear outside its observed -132.95 kg minimum. Only fill percentage
         // is intentionally restricted to 0..100, never the measured mass.
         let cfg = LoadcellCalibrationFile {
             ch1: ChannelLinear {
-            m: Some(9977.795),
-            b: Some(-147.32314),
-        },
+                m: Some(9977.795),
+                b: Some(-147.32314),
+            },
             ..LoadcellCalibrationFile::default()
         };
         let floor = calibrated_weight_kg(&cfg, "KG1000", 0.0014401439).unwrap();
@@ -2434,7 +2530,9 @@ mod thermal_tests {
             timestamp_ms: 1000,
             data_type: "DAQ_ADC_TEMPERATURE".into(),
             sender_id: "SD_CARD".into(),
-            values: vec![Some(25.0)], over_range: 0, over_range_low: 0,
+            values: vec![Some(25.0)],
+            over_range: 0,
+            over_range_low: 0,
         }];
         assert_eq!(
             recent_adc_temperature(rows.iter(), "SD_CARD", 2000),
@@ -2477,12 +2575,18 @@ mod temperature_capture_tests {
     use super::*;
     #[test]
     fn only_a_daq_report_stream_proves_the_scanned_input() {
-        assert_eq!(reported_kg50_input("KG50", &[Some(0.1)]), Some(Kg50Input::Amp2));
+        assert_eq!(
+            reported_kg50_input("KG50", &[Some(0.1)]),
+            Some(Kg50Input::Amp2)
+        );
         assert_eq!(
             reported_kg50_input("DAQ_KG50_SELECTED", &[Some(1.0), Some(0.1)]),
             Some(Kg50Input::P6Differential)
         );
-        assert_eq!(reported_kg50_input("DAQ_KG50_SELECTED", &[Some(2.0), Some(0.1)]), None);
+        assert_eq!(
+            reported_kg50_input("DAQ_KG50_SELECTED", &[Some(2.0), Some(0.1)]),
+            None
+        );
         assert_eq!(reported_kg50_input("KG1000", &[Some(0.1)]), None);
     }
     #[test]
@@ -2611,7 +2715,11 @@ mod channel_save_tests {
         let mut stale = LoadcellCalibrationFile::default();
         normalize_calibration(&mut stale);
         stale.extra_channels.get_mut("kg50").unwrap().linear.m = Some(5678.0);
-        let saved = merge_channel_update(&current, &CalibrationUpdate::based_on(&current, "kg50", stale)).unwrap();
+        let saved = merge_channel_update(
+            &current,
+            &CalibrationUpdate::based_on(&current, "kg50", stale),
+        )
+        .unwrap();
         assert_eq!(
             json(&saved)["extra_channels"]["ch1"],
             original["extra_channels"]["ch1"]
@@ -2679,10 +2787,17 @@ mod channel_save_tests {
         switch_kg50_input(&mut current, Kg50Input::P6Differential);
         let stale = LoadcellCalibrationFile::default();
         assert!(
-            merge_channel_update(&current, &CalibrationUpdate::based_on(&current, "kg50", stale.clone()))
-                .is_err()
+            merge_channel_update(
+                &current,
+                &CalibrationUpdate::based_on(&current, "kg50", stale.clone())
+            )
+            .is_err()
         );
-        let saved = merge_channel_update(&current, &CalibrationUpdate::based_on(&current, "ch1", stale)).unwrap();
+        let saved = merge_channel_update(
+            &current,
+            &CalibrationUpdate::based_on(&current, "ch1", stale),
+        )
+        .unwrap();
         assert_eq!(saved.kg50_input, Kg50Input::P6Differential);
         assert_eq!(
             json(&saved)["kg50_input_profiles"],
@@ -2705,7 +2820,10 @@ mod revision_tests {
     fn edit(base: &LoadcellCalibrationFile, m: f32) -> LoadcellCalibrationFile {
         let mut cfg = base.clone();
         let ch1 = cfg.extra_channels.entry("ch1".into()).or_default();
-        ch1.linear = ChannelLinear { m: Some(m), b: Some(0.0) };
+        ch1.linear = ChannelLinear {
+            m: Some(m),
+            b: Some(0.0),
+        };
         ch1.fit = None;
         cfg
     }
@@ -2727,8 +2845,13 @@ mod revision_tests {
         std::fs::write(&path, legacy.to_string()).unwrap();
         let cfg = load_or_default_at(&path, false);
         assert_eq!((cfg.revision, cfg.mcp_vref_changed_ms), (0, 0));
-        assert_eq!(load_or_default_at(&path, false).revision, 0, "a restart is not a write");
-        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            load_or_default_at(&path, false).revision,
+            0,
+            "a restart is not a write"
+        );
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(written["revision"], 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2736,7 +2859,10 @@ mod revision_tests {
     #[test]
     fn save_moves_the_revision_and_a_failed_save_does_not() {
         // Its own process: other tests save the same scratch calibration.
-        if crate::operator_queue::isolated_case(module_path!(), "save_moves_the_revision_and_a_failed_save_does_not") {
+        if crate::operator_queue::isolated_case(
+            module_path!(),
+            "save_moves_the_revision_and_a_failed_save_does_not",
+        ) {
             return;
         }
         let mut cfg = load_or_default();
@@ -2747,7 +2873,11 @@ mod revision_tests {
         let mut guarded = cfg.clone();
         let outcome = save_guarded(&mut guarded, |_| Err("refused".into()));
         assert!(outcome.is_err());
-        assert_eq!(guarded.revision, before + 1, "a refused write keeps the revision");
+        assert_eq!(
+            guarded.revision,
+            before + 1,
+            "a refused write keeps the revision"
+        );
         save_guarded(&mut guarded, |_| Ok(())).unwrap();
         assert_eq!(guarded.revision, before + 2);
     }
@@ -2755,30 +2885,51 @@ mod revision_tests {
     #[test]
     fn an_editor_save_must_be_based_on_the_current_revision() {
         let current = loaded();
-        let saved = merge_channel_update(&current, &CalibrationUpdate::based_on(&current, "ch1", edit(&current, 900.0)))
-            .unwrap();
+        let saved = merge_channel_update(
+            &current,
+            &CalibrationUpdate::based_on(&current, "ch1", edit(&current, 900.0)),
+        )
+        .unwrap();
         assert_eq!(saved.extra_channels["ch1"].linear.m, Some(900.0));
-        assert_eq!(saved.revision, current.revision, "merge does not bump; save does");
+        assert_eq!(
+            saved.revision, current.revision,
+            "merge does not bump; save does"
+        );
 
         let mut older = current.clone();
         older.revision = 6;
-        let refusal = merge_channel_update(&current, &CalibrationUpdate::based_on(&older, "ch1", edit(&current, 900.0)))
-            .unwrap_err();
+        let refusal = merge_channel_update(
+            &current,
+            &CalibrationUpdate::based_on(&older, "ch1", edit(&current, 900.0)),
+        )
+        .unwrap_err();
         assert!(matches!(refusal, UpdateRefusal::Stale(_)), "{refusal:?}");
         let text = refusal.to_string();
-        assert!(text.contains("changed on the station since it was loaded") && text.contains("reload"), "{text}");
-        assert!(text.contains("revision 6") && text.contains("revision 7"), "{text}");
+        assert!(
+            text.contains("changed on the station since it was loaded") && text.contains("reload"),
+            "{text}"
+        );
+        assert!(
+            text.contains("revision 6") && text.contains("revision 7"),
+            "{text}"
+        );
 
         let mut missing = CalibrationUpdate::based_on(&current, "ch1", edit(&current, 900.0));
         missing.revision = None;
-        assert!(matches!(merge_channel_update(&current, &missing), Err(UpdateRefusal::RevisionRequired(_))));
+        assert!(matches!(
+            merge_channel_update(&current, &missing),
+            Err(UpdateRefusal::RevisionRequired(_))
+        ));
         // A body from a client that predates revisions.
         let old_client: CalibrationUpdate = serde_json::from_value(serde_json::json!({
             "channel": "iadc",
             "calibration": serde_json::to_value(&current).unwrap(),
         }))
         .unwrap();
-        assert!(matches!(merge_channel_update(&current, &old_client), Err(UpdateRefusal::RevisionRequired(_))));
+        assert!(matches!(
+            merge_channel_update(&current, &old_client),
+            Err(UpdateRefusal::RevisionRequired(_))
+        ));
     }
 
     #[test]
@@ -2789,32 +2940,59 @@ mod revision_tests {
         let loaded_at_nominal = loaded();
         let mut current = loaded_at_nominal.clone();
         mcp_reference::set_reference(&mut current, 2.2).unwrap();
-        let mut update = CalibrationUpdate::based_on(&current, "ch1", edit(&loaded_at_nominal, 900.0));
+        let mut update =
+            CalibrationUpdate::based_on(&current, "ch1", edit(&loaded_at_nominal, 900.0));
         update.fitted_mcp_vref_v = Some(2.4);
         let refusal = merge_channel_update(&current, &update).unwrap_err();
         assert!(matches!(refusal, UpdateRefusal::Stale(_)), "{refusal:?}");
         let text = refusal.to_string();
-        assert!(text.contains("2.4 V") && text.contains("2.2 V") && text.contains("reload"), "{text}");
+        assert!(
+            text.contains("2.4 V") && text.contains("2.2 V") && text.contains("reload"),
+            "{text}"
+        );
 
         update.fitted_mcp_vref_v = None;
-        assert!(matches!(merge_channel_update(&current, &update), Err(UpdateRefusal::ReferenceRequired(_))));
+        assert!(matches!(
+            merge_channel_update(&current, &update),
+            Err(UpdateRefusal::ReferenceRequired(_))
+        ));
 
         // A nested per-channel stamp cannot stand in for the explicit one.
         let mut nested = edit(&current, 900.0);
-        nested.extra_channels.get_mut("ch1").unwrap().fitted_mcp_vref_v = Some(2.2);
+        nested
+            .extra_channels
+            .get_mut("ch1")
+            .unwrap()
+            .fitted_mcp_vref_v = Some(2.2);
         let mut update = CalibrationUpdate::based_on(&current, "ch1", nested);
         update.fitted_mcp_vref_v = None;
-        assert!(matches!(merge_channel_update(&current, &update), Err(UpdateRefusal::ReferenceRequired(_))));
+        assert!(matches!(
+            merge_channel_update(&current, &update),
+            Err(UpdateRefusal::ReferenceRequired(_))
+        ));
 
         let mut thermal = edit(&current, 900.0);
         thermal.thermal.insert(
             "KG1000".into(),
-            ThermalCalibration { reference_c: 20.0, raw_per_c: 1e-4, points: vec![], fitted_mcp_vref_v: None },
+            ThermalCalibration {
+                reference_c: 20.0,
+                raw_per_c: 1e-4,
+                points: vec![],
+                fitted_mcp_vref_v: None,
+            },
         );
-        let saved = merge_channel_update(&current, &CalibrationUpdate::based_on(&current, "ch1", thermal)).unwrap();
+        let saved = merge_channel_update(
+            &current,
+            &CalibrationUpdate::based_on(&current, "ch1", thermal),
+        )
+        .unwrap();
         assert_eq!(saved.extra_channels["ch1"].fitted_mcp_vref_v, Some(2.2));
         assert_eq!(saved.thermal["KG1000"].fitted_mcp_vref_v, Some(2.2));
-        assert_eq!(saved.extra_channels["ch1"].linear.m, Some(900.0), "not converted");
+        assert_eq!(
+            saved.extra_channels["ch1"].linear.m,
+            Some(900.0),
+            "not converted"
+        );
 
         // IADC is not an MCP3564R input: no reference needed or stamped.
         let mut iadc = CalibrationUpdate::based_on(&current, "iadc", current.clone());
@@ -2827,12 +3005,28 @@ mod revision_tests {
     fn capture_checks_share_the_revision_and_reference_rules() {
         let current = loaded();
         assert!(check_base(&current, Some(7), Some(2.4), true).is_ok());
-        assert!(matches!(check_base(&current, None, Some(2.4), true), Err(UpdateRefusal::RevisionRequired(_))));
-        assert!(matches!(check_base(&current, Some(8), Some(2.4), true), Err(UpdateRefusal::Stale(_))));
-        assert!(matches!(check_base(&current, Some(7), None, true), Err(UpdateRefusal::ReferenceRequired(_))));
-        assert!(matches!(check_base(&current, Some(7), Some(2.2), true), Err(UpdateRefusal::Stale(_))));
+        assert!(matches!(
+            check_base(&current, None, Some(2.4), true),
+            Err(UpdateRefusal::RevisionRequired(_))
+        ));
+        assert!(matches!(
+            check_base(&current, Some(8), Some(2.4), true),
+            Err(UpdateRefusal::Stale(_))
+        ));
+        assert!(matches!(
+            check_base(&current, Some(7), None, true),
+            Err(UpdateRefusal::ReferenceRequired(_))
+        ));
+        assert!(matches!(
+            check_base(&current, Some(7), Some(2.2), true),
+            Err(UpdateRefusal::Stale(_))
+        ));
         assert!(check_base(&current, Some(7), None, false).is_ok());
-        assert!(uses_mcp_reference("KG1000") && uses_mcp_reference("kg50") && !uses_mcp_reference("iadc"));
+        assert!(
+            uses_mcp_reference("KG1000")
+                && uses_mcp_reference("kg50")
+                && !uses_mcp_reference("iadc")
+        );
     }
 
     #[test]
@@ -2868,12 +3062,17 @@ impl HistoryCalibration {
         }
     }
     pub fn project(&mut self, row: crate::types::TelemetryRow) -> Vec<crate::types::TelemetryRow> {
-        let source=crate::telemetry_provenance::source(&row);
-        let rows=self.project_inner(row);
-        for row in &rows {crate::telemetry_provenance::note(row,source);}
+        let source = crate::telemetry_provenance::source(&row);
+        let rows = self.project_inner(row);
+        for row in &rows {
+            crate::telemetry_provenance::note(row, source);
+        }
         rows
     }
-    fn project_inner(&mut self, row: crate::types::TelemetryRow) -> Vec<crate::types::TelemetryRow> {
+    fn project_inner(
+        &mut self,
+        row: crate::types::TelemetryRow,
+    ) -> Vec<crate::types::TelemetryRow> {
         if matches!(
             row.data_type.as_str(),
             DERIVED_WEIGHT_DATA_TYPE
@@ -2900,7 +3099,9 @@ impl HistoryCalibration {
         let sensor = match row.data_type.as_str() {
             "KG1000" => "KG1000",
             "KG50" => "KG50",
-            "IADC" | crate::telemetry_schema::OX_TANK_PRESSURE | crate::telemetry_schema::LEGACY_FUEL_TANK_PRESSURE => "IADC",
+            "IADC"
+            | crate::telemetry_schema::OX_TANK_PRESSURE
+            | crate::telemetry_schema::LEGACY_FUEL_TANK_PRESSURE => "IADC",
             _ => return vec![row],
         };
         let kind = match sensor {
@@ -2919,7 +3120,9 @@ impl HistoryCalibration {
             .first()
             .copied()
             .flatten()
-            .filter(|volts| !(daq_rails_apply() && loadcell_volts_at_rail_for(&self.cfg, sensor, *volts)))
+            .filter(|volts| {
+                !(daq_rails_apply() && loadcell_volts_at_rail_for(&self.cfg, sensor, *volts))
+            })
             .and_then(|raw| temperature_corrected_raw(&self.cfg, sensor, raw, temp))
             .map(|raw| {
                 self.processing
@@ -2961,11 +3164,11 @@ mod history_calibration_tests {
     use crate::types::TelemetryRow;
     #[test]
     fn history_calibration_uses_current_thermal_fit_and_expires_stale_temperature() {
-                let mut cfg = LoadcellCalibrationFile {
+        let mut cfg = LoadcellCalibrationFile {
             ch1: ChannelLinear {
-            m: Some(128.),
-            b: Some(2.),
-        },
+                m: Some(128.),
+                b: Some(2.),
+            },
             ..LoadcellCalibrationFile::default()
         };
         // Volts stay inside the DAQ ADC range (exact binary fractions).
@@ -2984,7 +3187,9 @@ mod history_calibration_tests {
             timestamp_ms,
             data_type: kind.into(),
             sender_id: "DAQ".into(),
-            values: vec![value], over_range: 0, over_range_low: 0,
+            values: vec![value],
+            over_range: 0,
+            over_range_low: 0,
         };
         replay.project(row(100, "DAQ_ADC_TEMPERATURE", Some(22.)));
         assert_eq!(
@@ -3002,11 +3207,11 @@ mod history_calibration_tests {
     }
     #[test]
     fn history_calibration_replaces_old_weights_from_raw_without_touching_raw() {
-                let cfg = LoadcellCalibrationFile {
+        let cfg = LoadcellCalibrationFile {
             ch1: ChannelLinear {
-            m: Some(192.),
-            b: Some(1.),
-        },
+                m: Some(192.),
+                b: Some(1.),
+            },
             ..LoadcellCalibrationFile::default()
         };
         let mut replay =
@@ -3015,7 +3220,9 @@ mod history_calibration_tests {
             timestamp_ms: 100,
             data_type: "KG1000".into(),
             sender_id: "DAQ".into(),
-            values: vec![Some(0.25)], over_range: 0, over_range_low: 0,
+            values: vec![Some(0.25)],
+            over_range: 0,
+            over_range_low: 0,
         };
         let output = replay.project(raw.clone());
         assert_eq!(output[0].values, raw.values);
@@ -3033,18 +3240,29 @@ mod guarded_save_tests {
     struct Directory(std::path::PathBuf);
     impl Directory {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("gs-guarded-calibration-{}", rand::random::<u128>()));
+            let path = std::env::temp_dir()
+                .join(format!("gs-guarded-calibration-{}", rand::random::<u128>()));
             std::fs::create_dir(&path).unwrap();
             Self(path)
         }
     }
     impl Drop for Directory {
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
     fn owned_temporary_count(directory: &std::path::Path) -> usize {
-        std::fs::read_dir(directory).unwrap().filter(|entry| {
-            entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("loadcell.json.tmp.")
-        }).count()
+        std::fs::read_dir(directory)
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("loadcell.json.tmp.")
+            })
+            .count()
     }
     #[test]
     fn late_replace_guard_preserves_previous_tare_and_never_removes_unowned_fixed_temporary() {
@@ -3060,7 +3278,11 @@ mod guarded_save_tests {
         let mut boundaries = Vec::new();
         let result = save_at_checked(&changed, &path, true, |boundary| {
             boundaries.push(boundary);
-            if boundary == SaveBoundary::Replace { Err("original capture expired".into()) } else { Ok(()) }
+            if boundary == SaveBoundary::Replace {
+                Err("original capture expired".into())
+            } else {
+                Ok(())
+            }
         });
         assert!(result.is_err());
         assert_eq!(boundaries, [SaveBoundary::Prepare, SaveBoundary::Replace]);
@@ -3076,7 +3298,11 @@ mod guarded_save_tests {
         save_at(&original, &path).unwrap();
         let before = std::fs::read(&path).unwrap();
         let result = save_at_checked(&original, &path, true, |boundary| {
-            if boundary == SaveBoundary::Unchanged { Err("original capture expired".into()) } else { Ok(()) }
+            if boundary == SaveBoundary::Unchanged {
+                Err("original capture expired".into())
+            } else {
+                Ok(())
+            }
         });
         assert!(result.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -3096,7 +3322,10 @@ mod guarded_save_tests {
             }
             Ok(())
         });
-        assert!(result.is_err(), "a previous matching read is not current file/directory durability proof");
+        assert!(
+            result.is_err(),
+            "a previous matching read is not current file/directory durability proof"
+        );
         assert!(removed && !path.exists());
         assert_eq!(owned_temporary_count(&directory.0), 0);
     }
@@ -3111,10 +3340,19 @@ mod guarded_save_tests {
         std::fs::write(&fixed, b"keep").unwrap();
         let mut changed = original.clone();
         changed.ch1_zero_raw = Some(0.123);
-        assert!(matches!(save_at_checked(&changed, &path, true, |_| Ok(())).unwrap(), GuardedSaveOutcome::Durable));
-        assert_eq!(std::fs::read(&path).unwrap(), serde_json::to_string_pretty(&changed).unwrap().as_bytes());
+        assert!(matches!(
+            save_at_checked(&changed, &path, true, |_| Ok(())).unwrap(),
+            GuardedSaveOutcome::Durable
+        ));
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            serde_json::to_string_pretty(&changed).unwrap().as_bytes()
+        );
         assert_eq!(std::fs::read(&fixed).unwrap(), b"keep");
-        let backups = std::fs::read_dir(directory.0.join("calibration_backups")).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        let backups = std::fs::read_dir(directory.0.join("calibration_backups"))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
         assert_eq!(backups.len(), 1);
         assert_eq!(std::fs::read(backups[0].path()).unwrap(), before);
         assert_eq!(owned_temporary_count(&directory.0), 0);
@@ -3131,16 +3369,26 @@ mod rail_tests {
     const ZERO_V: f32 = 0.01205 * K;
     const LOAD_V: f32 = 0.0226 * K;
 
-    fn kg1000_update(points: &[(f32, f32)], zero_raw: Option<f32>, captures: &[f32]) -> CalibrationUpdate {
+    fn kg1000_update(
+        points: &[(f32, f32)],
+        zero_raw: Option<f32>,
+        captures: &[f32],
+    ) -> CalibrationUpdate {
         let mut calibration = LoadcellCalibrationFile::default();
         calibration.extra_channels.insert(
             "ch1".into(),
             GenericCalibrationChannel {
-                linear: ChannelLinear { m: Some(9481.619 / K), b: Some(0.0) },
+                linear: ChannelLinear {
+                    m: Some(9481.619 / K),
+                    b: Some(0.0),
+                },
                 zero_raw,
                 points: points
                     .iter()
-                    .map(|(expected, raw)| CalibrationPoint { expected: *expected, raw: *raw })
+                    .map(|(expected, raw)| CalibrationPoint {
+                        expected: *expected,
+                        raw: *raw,
+                    })
                     .collect(),
                 fit: None,
                 fitted_mcp_vref_v: None,
@@ -3150,7 +3398,11 @@ mod rail_tests {
             "KG1000".into(),
             captures
                 .iter()
-                .map(|expected| TemperatureCapture { expected: *expected, raw: 0.013 * K, temperature_c: Some(21.0) })
+                .map(|expected| TemperatureCapture {
+                    expected: *expected,
+                    raw: 0.013 * K,
+                    temperature_c: Some(21.0),
+                })
                 .collect(),
         );
         CalibrationUpdate::based_on(&LoadcellCalibrationFile::default(), "ch1", calibration)
@@ -3161,9 +3413,15 @@ mod rail_tests {
         let amp2 = Kg50Input::Amp2;
         let (low, high) = loadcell_rail_limits(amp2, "KG1000").unwrap();
         assert_eq!(high, 2.4, "2^23 codes at the 2.4 V reference");
-        assert!((low - 0.0025 * K).abs() < 1e-7 && (low - 0.043431).abs() < 1e-5, "{low}");
+        assert!(
+            (low - 0.0025 * K).abs() < 1e-7 && (low - 0.043431).abs() < 1e-5,
+            "{low}"
+        );
         assert_eq!(loadcell_rail_limits(amp2, "KG50"), Some((-2.4, 2.4)));
-        assert_eq!(loadcell_rail_limits(Kg50Input::P6Differential, "kg50"), Some((-0.15, 0.15)));
+        assert_eq!(
+            loadcell_rail_limits(Kg50Input::P6Differential, "kg50"),
+            Some((-0.15, 0.15))
+        );
         assert_eq!(loadcell_rail_limits(amp2, "IADC"), None);
         assert!(loadcell_volts_at_rail(amp2, "KG1000", CLIP_V));
         assert!(loadcell_volts_at_rail(amp2, "KG1000", 2.4));
@@ -3197,16 +3455,28 @@ mod rail_tests {
     #[test]
     fn save_rejects_points_or_zero_captured_at_a_rail() {
         let current = LoadcellCalibrationFile::default();
-        let err = merge_channel_update(&current, &kg1000_update(&[(100.0, CLIP_V)], Some(ZERO_V), &[]))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("rail") && err.contains("100") && err.contains(" V "), "{err}");
-        let err = merge_channel_update(&current, &kg1000_update(&[(100.0, LOAD_V)], Some(0.001935 * K), &[]))
-            .unwrap_err()
-            .to_string();
+        let err = merge_channel_update(
+            &current,
+            &kg1000_update(&[(100.0, CLIP_V)], Some(ZERO_V), &[]),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("rail") && err.contains("100") && err.contains(" V "),
+            "{err}"
+        );
+        let err = merge_channel_update(
+            &current,
+            &kg1000_update(&[(100.0, LOAD_V)], Some(0.001935 * K), &[]),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("zero") && err.contains("rail"), "{err}");
-        let ok = merge_channel_update(&current, &kg1000_update(&[(100.0, LOAD_V)], Some(ZERO_V), &[]))
-            .unwrap();
+        let ok = merge_channel_update(
+            &current,
+            &kg1000_update(&[(100.0, LOAD_V)], Some(ZERO_V), &[]),
+        )
+        .unwrap();
         assert_eq!(ok.extra_channels["ch1"].points.len(), 1);
         // The P6 differential KG50 scale is not mistaken for a clip.
         let mut p6 = LoadcellCalibrationFile::default();
@@ -3216,11 +3486,16 @@ mod rail_tests {
             "kg50".into(),
             GenericCalibrationChannel {
                 zero_raw: Some(0.0040061),
-                points: vec![CalibrationPoint { expected: 5.0, raw: 0.0042256 }],
+                points: vec![CalibrationPoint {
+                    expected: 5.0,
+                    raw: 0.0042256,
+                }],
                 ..Default::default()
             },
         );
-        assert!(merge_channel_update(&p6, &CalibrationUpdate::based_on(&p6, "kg50", update)).is_ok());
+        assert!(
+            merge_channel_update(&p6, &CalibrationUpdate::based_on(&p6, "kg50", update)).is_ok()
+        );
     }
 
     #[test]
@@ -3228,7 +3503,9 @@ mod rail_tests {
         let current = LoadcellCalibrationFile::default();
         let mut update = kg1000_update(&[(100.0, LOAD_V)], Some(ZERO_V), &[]);
         update.calibration.version = 1;
-        let err = merge_channel_update(&current, &update).unwrap_err().to_string();
+        let err = merge_channel_update(&current, &update)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("reload"), "{err}");
         // A save without a version field is a legacy client.
         let legacy: CalibrationUpdate =
@@ -3244,25 +3521,37 @@ mod rail_tests {
             &kg1000_update(&[(100.0, LOAD_V)], Some(ZERO_V), &[0.0, 50.0, 100.0]),
         )
         .unwrap();
-        let kept: Vec<f32> = saved.temperature_captures["KG1000"].iter().map(|c| c.expected).collect();
+        let kept: Vec<f32> = saved.temperature_captures["KG1000"]
+            .iter()
+            .map(|c| c.expected)
+            .collect();
         assert_eq!(kept, vec![0.0, 100.0]);
-        let saved = merge_channel_update(&current, &kg1000_update(&[(100.0, LOAD_V)], None, &[0.0, 50.0]))
-            .unwrap();
+        let saved = merge_channel_update(
+            &current,
+            &kg1000_update(&[(100.0, LOAD_V)], None, &[0.0, 50.0]),
+        )
+        .unwrap();
         assert!(!saved.temperature_captures.contains_key("KG1000"));
     }
 
     #[test]
     fn history_replay_withholds_weight_for_railed_volts_and_keeps_volts() {
         let cfg = LoadcellCalibrationFile {
-            ch1: ChannelLinear { m: Some(9481.619 / K), b: Some(-114.0) },
+            ch1: ChannelLinear {
+                m: Some(9481.619 / K),
+                b: Some(-114.0),
+            },
             ..LoadcellCalibrationFile::default()
         };
-        let mut replay = HistoryCalibration::new(cfg, &FillTargetsConfig::default(), FlightState::Startup);
+        let mut replay =
+            HistoryCalibration::new(cfg, &FillTargetsConfig::default(), FlightState::Startup);
         let row = |timestamp_ms, value| crate::types::TelemetryRow {
             timestamp_ms,
             data_type: "KG1000".into(),
             sender_id: "DAQ".into(),
-            values: vec![Some(value)], over_range: 0, over_range_low: 0,
+            values: vec![Some(value)],
+            over_range: 0,
+            over_range_low: 0,
         };
         let out = replay.project(row(100, CLIP_V));
         assert_eq!(out[0].values, vec![Some(CLIP_V)]);
@@ -3302,19 +3591,34 @@ mod volts_migration_tests {
     fn legacy_file(kg50_input: Kg50Input, kg50_fit: Option<FitMeta>) -> LoadcellCalibrationFile {
         // The 2026-11-16/17 test-fire KG1000 fit (kg/raw) and a KG50 fit.
         let kg1000 = GenericCalibrationChannel {
-            linear: ChannelLinear { m: Some(9481.619), b: Some(-115.9939) },
+            linear: ChannelLinear {
+                m: Some(9481.619),
+                b: Some(-115.9939),
+            },
             zero_raw: Some(0.0122373),
             points: vec![
-                CalibrationPoint { expected: 20.4, raw: 0.01437773 },
-                CalibrationPoint { expected: 102.0, raw: 0.022947349 },
+                CalibrationPoint {
+                    expected: 20.4,
+                    raw: 0.01437773,
+                },
+                CalibrationPoint {
+                    expected: 102.0,
+                    raw: 0.022947349,
+                },
             ],
             fit: fit("linear", [0.0; 5], 0.0),
             fitted_mcp_vref_v: None,
         };
         let kg50 = GenericCalibrationChannel {
-            linear: ChannelLinear { m: Some(22799.14), b: Some(-89.81956) },
+            linear: ChannelLinear {
+                m: Some(22799.14),
+                b: Some(-89.81956),
+            },
             zero_raw: Some(0.0040061),
-            points: vec![CalibrationPoint { expected: 20.0, raw: 0.004845549 }],
+            points: vec![CalibrationPoint {
+                expected: 20.0,
+                raw: 0.004845549,
+            }],
             fit: kg50_fit,
             fitted_mcp_vref_v: None,
         };
@@ -3324,21 +3628,38 @@ mod volts_migration_tests {
             ch1: kg1000.linear.clone(),
             ch1_fit: kg1000.fit.clone(),
             ch1_zero_raw: kg1000.zero_raw,
-            points_ch1: vec![PointCh1 { kg: 20.4, ch1_raw: 0.01437773 }],
+            points_ch1: vec![PointCh1 {
+                kg: 20.4,
+                ch1_raw: 0.01437773,
+            }],
             ..LoadcellCalibrationFile::default()
         };
         cfg.extra_channels.insert("ch1".into(), kg1000);
         cfg.thermal.insert(
             "KG1000".into(),
-            ThermalCalibration { reference_c: 25.0, raw_per_c: 1.5e-6, points: vec![[20.0, 0.0122]], fitted_mcp_vref_v: None },
+            ThermalCalibration {
+                reference_c: 25.0,
+                raw_per_c: 1.5e-6,
+                points: vec![[20.0, 0.0122]],
+                fitted_mcp_vref_v: None,
+            },
         );
         cfg.noise.insert(
             "KG1000".into(),
-            NoiseCalibration { sigma_raw: 2e-5, residual_sigma_raw: 1e-5, tau_ms: 50.0, session_id: "s".into() },
+            NoiseCalibration {
+                sigma_raw: 2e-5,
+                residual_sigma_raw: 1e-5,
+                tau_ms: 50.0,
+                session_id: "s".into(),
+            },
         );
         cfg.temperature_captures.insert(
             "KG1000".into(),
-            vec![TemperatureCapture { expected: 0.0, raw: 0.0122373, temperature_c: Some(30.3) }],
+            vec![TemperatureCapture {
+                expected: 0.0,
+                raw: 0.0122373,
+                temperature_c: Some(30.3),
+            }],
         );
         match kg50_input {
             Kg50Input::Amp2 => {
@@ -3351,7 +3672,12 @@ mod volts_migration_tests {
                 cfg.extra_channels.insert("kg50".into(), p6);
                 cfg.kg50_input_profiles.insert(
                     Kg50Input::Amp2.key().into(),
-                    Kg50InputProfile { channel: Some(kg50), thermal: None, noise: None, captures: vec![] },
+                    Kg50InputProfile {
+                        channel: Some(kg50),
+                        thermal: None,
+                        noise: None,
+                        captures: vec![],
+                    },
                 );
             }
         }
@@ -3373,7 +3699,10 @@ mod volts_migration_tests {
         assert!((K - (2.4 / 8_388_608.0) / (2.2104 / 134_217_728.0)).abs() < 1e-12);
         for code in [1, -1, 790_001, 2_097_152, 0xB4_0000, 8_388_607, -8_388_608] {
             let converted = legacy_raw_to_volts(legacy_raw(code));
-            assert!((converted - volts(code)).abs() <= volts(code).abs() * 4.8e-7, "{code}");
+            assert!(
+                (converted - volts(code)).abs() <= volts(code).abs() * 4.8e-7,
+                "{code}"
+            );
         }
     }
 
@@ -3395,13 +3724,25 @@ mod volts_migration_tests {
             assert_eq!(new.ch1.b, old.ch1.b);
             assert_eq!(new.ch1.m, old.ch1.m.map(|m| (m as f64 / K) as f32));
             assert_eq!(new.ch1_zero_raw, old.ch1_zero_raw.map(legacy_raw_to_volts));
-            assert_eq!(new.points_ch1[0].ch1_raw, legacy_raw_to_volts(old.points_ch1[0].ch1_raw));
-            assert_eq!(new.extra_channels["ch1"].points[1].raw, legacy_raw_to_volts(0.022947349));
+            assert_eq!(
+                new.points_ch1[0].ch1_raw,
+                legacy_raw_to_volts(old.points_ch1[0].ch1_raw)
+            );
+            assert_eq!(
+                new.extra_channels["ch1"].points[1].raw,
+                legacy_raw_to_volts(0.022947349)
+            );
             assert_eq!(new.thermal["KG1000"].reference_c, 25.0);
             assert_eq!(new.thermal["KG1000"].points[0][0], 20.0);
-            assert_eq!(new.thermal["KG1000"].points[0][1], legacy_raw_to_volts(0.0122));
+            assert_eq!(
+                new.thermal["KG1000"].points[0][1],
+                legacy_raw_to_volts(0.0122)
+            );
             assert_eq!(new.noise["KG1000"].tau_ms, 50.0);
-            assert_eq!(new.temperature_captures["KG1000"][0].raw, legacy_raw_to_volts(0.0122373));
+            assert_eq!(
+                new.temperature_captures["KG1000"][0].raw,
+                legacy_raw_to_volts(0.0122373)
+            );
             for code in [600_000, 700_005, 790_001, 1_000_000, 1_300_000, 1_500_000] {
                 let (raw, v) = (legacy_raw(code), volts(code));
                 assert_same_kg(
@@ -3424,34 +3765,56 @@ mod volts_migration_tests {
             if kg50_input == Kg50Input::P6Differential {
                 // The active P6 calibration was volts already: untouched.
                 let (old_p6, new_p6) = (&old.extra_channels["kg50"], &new.extra_channels["kg50"]);
-                assert_eq!(serde_json::to_value(old_p6).unwrap(), serde_json::to_value(new_p6).unwrap());
+                assert_eq!(
+                    serde_json::to_value(old_p6).unwrap(),
+                    serde_json::to_value(new_p6).unwrap()
+                );
                 // The stored AMP2 profile is converted for when it is selected again.
                 let old_amp2 = old.kg50_input_profiles["amp2"].channel.as_ref().unwrap();
                 let new_amp2 = new.kg50_input_profiles["amp2"].channel.as_ref().unwrap();
                 for code in [200_000, 260_000, 300_000] {
                     assert_same_kg(
-                        eval_channel_with_zero(&old_amp2.linear, old_amp2.fit.as_ref(), old_amp2.zero_raw, legacy_raw(code)),
-                        eval_channel_with_zero(&new_amp2.linear, new_amp2.fit.as_ref(), new_amp2.zero_raw, volts(code)),
+                        eval_channel_with_zero(
+                            &old_amp2.linear,
+                            old_amp2.fit.as_ref(),
+                            old_amp2.zero_raw,
+                            legacy_raw(code),
+                        ),
+                        eval_channel_with_zero(
+                            &new_amp2.linear,
+                            new_amp2.fit.as_ref(),
+                            new_amp2.zero_raw,
+                            volts(code),
+                        ),
                         "AMP2 profile",
                     );
                 }
             }
             // The DAQ polynomial the station publishes keeps the on-board kg too.
             if kg50_input == Kg50Input::Amp2 {
-                let (c_old, c_new) = (kg50_daq_coefficients(&old).unwrap(), kg50_daq_coefficients(&new).unwrap());
+                let (c_old, c_new) = (
+                    kg50_daq_coefficients(&old).unwrap(),
+                    kg50_daq_coefficients(&new).unwrap(),
+                );
                 let daq = |c: [f32; 7], x: f32| {
                     let x = x - c[5];
                     c[0] + c[1] * x + c[2] * x * x + c[3] * x * x * x + c[4] * x * x * x * x - c[6]
                 };
                 for code in [150_000, 197_500, 250_000] {
                     let (before, after) = (daq(c_old, legacy_raw(code)), daq(c_new, volts(code)));
-                    assert!((before - after).abs() <= 1e-3 + before.abs() * 1e-5, "{before} {after}");
+                    assert!(
+                        (before - after).abs() <= 1e-3 + before.abs() * 1e-5,
+                        "{before} {after}"
+                    );
                 }
             }
             // A migrated file is not converted again.
             let mut again = new.clone();
             migrate_calibration(&mut again);
-            assert_eq!(serde_json::to_value(&again).unwrap(), serde_json::to_value(&new).unwrap());
+            assert_eq!(
+                serde_json::to_value(&again).unwrap(),
+                serde_json::to_value(&new).unwrap()
+            );
         }
     }
 
@@ -3460,7 +3823,10 @@ mod volts_migration_tests {
         let legacy: LoadcellCalibrationFile =
             serde_json::from_str(r#"{"ch1":{"m":9481.619,"b":-115.9939}}"#).unwrap();
         assert_eq!(legacy.version, 1);
-        assert_eq!(LoadcellCalibrationFile::default().version, CALIBRATION_VERSION);
+        assert_eq!(
+            LoadcellCalibrationFile::default().version,
+            CALIBRATION_VERSION
+        );
         let saved = serde_json::to_value(LoadcellCalibrationFile::default()).unwrap();
         assert_eq!(saved["version"], 2);
     }
@@ -3481,16 +3847,20 @@ mod volts_migration_tests {
         assert_eq!(on_disk.version, CALIBRATION_VERSION);
         assert_eq!(on_disk.ch1.m, loaded.ch1.m, "saved once, in volts");
         assert_eq!(reloaded.ch1.m, loaded.ch1.m, "not converted twice");
-        let kept: LoadcellCalibrationFile =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("loadcell_calibration.json.v1-raw")).unwrap())
-                .unwrap();
+        let kept: LoadcellCalibrationFile = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("loadcell_calibration.json.v1-raw")).unwrap(),
+        )
+        .unwrap();
         assert_eq!((kept.version, kept.ch1.m), (1, Some(9481.619)));
         // A simulator's identity calibration (input already in kg) is only
         // relabelled.
         let sim = dir.join("sim.json");
         std::fs::write(&sim, r#"{"ch1":{"m":1.0,"b":0.0}}"#).unwrap();
         let loaded = load_or_default_at(&sim, true);
-        assert_eq!((loaded.version, loaded.ch1.m), (CALIBRATION_VERSION, Some(1.0)));
+        assert_eq!(
+            (loaded.version, loaded.ch1.m),
+            (CALIBRATION_VERSION, Some(1.0))
+        );
         assert!(!dir.join("sim.json.v1-raw").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -3501,14 +3871,19 @@ mod calibration_sender_tests {
     use super::*;
 
     fn senders(layout: &CalibrationTabLayout) -> Vec<(String, Option<String>)> {
-        layout.sensors.iter().map(|s| (s.id.clone(), s.sender_id.clone())).collect()
+        layout
+            .sensors
+            .iter()
+            .map(|s| (s.id.clone(), s.sender_id.clone()))
+            .collect()
     }
 
     /// The calibration tab reads each sensor from the board the station names:
     /// the SEDS load cells from DAQ, the ox tank PT from any sender.
     #[test]
     fn shipped_calibration_config_names_the_load_cell_board() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/calibration_config.json");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/calibration_config.json");
         let raw = std::fs::read_to_string(path).unwrap();
         let shipped: CalibrationTabLayout = serde_json::from_str(&raw).unwrap();
         let expected = vec![
@@ -3522,6 +3897,9 @@ mod calibration_sender_tests {
         assert_eq!(senders(&built_in), expected);
         let json = serde_json::to_value(&built_in).unwrap();
         assert_eq!(json["sensors"][0]["sender_id"], "DAQ");
-        assert!(json["sensors"][2].get("sender_id").is_none(), "an unnamed sender is omitted");
+        assert!(
+            json["sensors"][2].get("sender_id").is_none(),
+            "an unnamed sender is omitted"
+        );
     }
 }

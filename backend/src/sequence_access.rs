@@ -53,12 +53,36 @@ struct Sequence {
     launch_qualification: bool,
 }
 const SEQUENCES: [Sequence; 6] = [
-    Sequence { command: "ValveSelfTest", label: "Valve self-test", launch_qualification: true },
-    Sequence { command: "NitrogenTest", label: "Nitrogen test", launch_qualification: true },
-    Sequence { command: "StartFill", label: "Fill (with its mass trim and resume)", launch_qualification: true },
-    Sequence { command: "Turbocharge", label: "Turbocharge", launch_qualification: false },
-    Sequence { command: "AutoColdFlow", label: "Auto Cold Flow", launch_qualification: false },
-    Sequence { command: "ContinueFillSequence", label: "Guided fill sequence Continue", launch_qualification: false },
+    Sequence {
+        command: "ValveSelfTest",
+        label: "Valve self-test",
+        launch_qualification: true,
+    },
+    Sequence {
+        command: "NitrogenTest",
+        label: "Nitrogen test",
+        launch_qualification: true,
+    },
+    Sequence {
+        command: "StartFill",
+        label: "Fill (with its mass trim and resume)",
+        launch_qualification: true,
+    },
+    Sequence {
+        command: "Turbocharge",
+        label: "Turbocharge",
+        launch_qualification: false,
+    },
+    Sequence {
+        command: "AutoColdFlow",
+        label: "Auto Cold Flow",
+        launch_qualification: false,
+    },
+    Sequence {
+        command: "ContinueFillSequence",
+        label: "Guided fill sequence Continue",
+        launch_qualification: false,
+    },
 ];
 /// What the setting never disables, for the administrator page.
 const ALWAYS_KEPT: [&str; 7] = [
@@ -116,7 +140,10 @@ fn path(state: &AppState) -> PathBuf {
 
 fn env_preset() -> bool {
     std::env::var(PRESET_ENV).is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
     })
 }
 
@@ -136,7 +163,10 @@ pub fn restore(state: &AppState) {
     if enabled {
         log::info!("Launch sequence only is enabled: non-launch GSE sequences are disabled");
     }
-    state.sequence_access.launch_only.store(enabled, Ordering::Release);
+    state
+        .sequence_access
+        .launch_only
+        .store(enabled, Ordering::Release);
 }
 
 fn persist(state: &AppState, saved: &Saved) -> Result<(), String> {
@@ -145,8 +175,11 @@ fn persist(state: &AppState, saved: &Saved) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension("upload");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(saved).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(saved).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     std::fs::rename(tmp, path).map_err(|e| e.to_string())
 }
 
@@ -162,7 +195,11 @@ fn enable_block_reason(state: &AppState) -> Option<String> {
 
 /// Change the setting. Enabling is checked and applied under the GSE command
 /// gate, so no disabled sequence can start between the check and the change.
-pub(crate) fn set(state: &AppState, enabled: bool, actor: Option<String>) -> Result<(), (StatusCode, String)> {
+pub(crate) fn set(
+    state: &AppState,
+    enabled: bool,
+    actor: Option<String>,
+) -> Result<(), (StatusCode, String)> {
     if crate::rrls::is_rrls() {
         return Err((
             StatusCode::FORBIDDEN,
@@ -171,7 +208,10 @@ pub(crate) fn set(state: &AppState, enabled: bool, actor: Option<String>) -> Res
     }
     let _write = state.sequence_access.write.lock().unwrap();
     crate::gse::with_command_gate(|| {
-        if enabled && !launch_only(state) && let Some(reason) = enable_block_reason(state) {
+        if enabled
+            && !launch_only(state)
+            && let Some(reason) = enable_block_reason(state)
+        {
             return Err((StatusCode::CONFLICT, reason));
         }
         let saved = Saved {
@@ -180,9 +220,15 @@ pub(crate) fn set(state: &AppState, enabled: bool, actor: Option<String>) -> Res
             updated_at_ms: Some(crate::telemetry_task::get_current_timestamp_ms() as i64),
         };
         persist(state, &saved).map_err(|error| {
-            (StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot save the setting: {error}"))
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Cannot save the setting: {error}"),
+            )
         })?;
-        state.sequence_access.launch_only.store(enabled, Ordering::Release);
+        state
+            .sequence_access
+            .launch_only
+            .store(enabled, Ordering::Release);
         Ok(())
     })?;
     log::info!(
@@ -230,7 +276,10 @@ pub(crate) fn status(state: &AppState) -> Status {
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/api/admin/sequence-access", get(get_status).post(post_status))
+    Router::new().route(
+        "/api/admin/sequence-access",
+        get(get_status).post(post_status),
+    )
 }
 async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(error) = crate::admin::administrator(&state, &headers).await {
@@ -252,7 +301,11 @@ async fn post_status(
         Ok(principal) => principal,
         Err(error) => return error,
     };
-    match set(&state, update.launch_sequence_only, principal.username.clone()) {
+    match set(
+        &state,
+        update.launch_sequence_only,
+        principal.username.clone(),
+    ) {
         Ok(()) => {
             crate::sequences::refresh_action_policy_projection(&state);
             state.broadcast_action_policy_snapshot();

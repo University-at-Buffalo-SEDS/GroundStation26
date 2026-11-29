@@ -102,9 +102,15 @@ impl ManualAbortIntent {
     }
     /// Static relief directions may coexist with an already retained Stop.
     /// A newer Stop still invalidates the original request. No IO in `admit`.
-    pub(crate) fn admit_safe_if_epoch_unchanged<T>(&self, epoch: u64, admit: impl FnOnce() -> T) -> Option<T> {
+    pub(crate) fn admit_safe_if_epoch_unchanged<T>(
+        &self,
+        epoch: u64,
+        admit: impl FnOnce() -> T,
+    ) -> Option<T> {
         let state = self.state.lock().unwrap();
-        if epoch == u64::MAX || state.epoch != epoch { return None; }
+        if epoch == u64::MAX || state.epoch != epoch {
+            return None;
+        }
         Some(admit())
     }
     #[cfg(test)]
@@ -151,14 +157,13 @@ impl Claim {
         if state.epoch != self.epoch || state.renewed_during_claim {
             return None;
         }
-        let proposed =
-            if self.epoch == u64::MAX
-                || matches!(proposed, WirePolicy::KnownUtc(stamp) if stamp.ms <= 0 || stamp.ms as u64 == u64::MAX)
-            {
-                WirePolicy::Untimed
-            } else {
-                proposed
-            };
+        let proposed = if self.epoch == u64::MAX
+            || matches!(proposed, WirePolicy::KnownUtc(stamp) if stamp.ms <= 0 || stamp.ms as u64 == u64::MAX)
+        {
+            WirePolicy::Untimed
+        } else {
+            proposed
+        };
         let wire = *state.wire.get_or_insert(proposed);
         if let WirePolicy::KnownUtc(original) = wire {
             // Cover attempted ownership before the SDK call, including uncertain refusal.
@@ -175,12 +180,18 @@ impl Claim {
         wire: WirePolicy,
         apply: impl FnOnce() -> T,
     ) -> Option<T> {
-        if !Arc::ptr_eq(&self.owner, expected_owner) { return None; }
+        if !Arc::ptr_eq(&self.owner, expected_owner) {
+            return None;
+        }
         let state = self.owner.state.lock().unwrap();
-        if self.epoch == u64::MAX || state.epoch != self.epoch
-            || state.publishing != Some(self.epoch) || !state.pending
-            || state.renewed_during_claim || state.wire != Some(wire)
-            || self.wire != Some(wire) {
+        if self.epoch == u64::MAX
+            || state.epoch != self.epoch
+            || state.publishing != Some(self.epoch)
+            || !state.pending
+            || state.renewed_during_claim
+            || state.wire != Some(wire)
+            || self.wire != Some(wire)
+        {
             return None;
         }
         Some(apply())
@@ -237,7 +248,13 @@ pub(crate) async fn service_with_claim(
     shutdown: broadcast::Receiver<()>,
     mut admit: impl FnMut(&mut Claim) -> bool,
 ) {
-    service_recording(intent, shutdown, move |claim| admit(claim).then_some(()), |(), _| {}).await
+    service_recording(
+        intent,
+        shutdown,
+        move |claim| admit(claim).then_some(()),
+        |(), _| {},
+    )
+    .await
 }
 
 /// `admit` returns what is left to record once the SDK owns the Abort;
@@ -286,20 +303,41 @@ mod tests {
         intent.request();
         let mut first = intent.try_claim().unwrap();
         assert_eq!(
-            first.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(1234 as i64))),
-            Some(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(1234 as i64)))
+            first.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                1234 as i64
+            ))),
+            Some(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                1234 as i64
+            )))
         );
-        assert_eq!(intent.try_known_highwater(), Some(crate::network_stamp::Stamp::raw(1234)));
+        assert_eq!(
+            intent.try_known_highwater(),
+            Some(crate::network_stamp::Stamp::raw(1234))
+        );
         drop(first); // SDK did not accept ownership.
         let mut retry = intent.try_claim().unwrap();
-        assert_eq!(retry.wire(), Some(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(1234 as i64))));
         assert_eq!(
-            retry.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(9999 as i64))),
-            Some(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(1234 as i64)))
+            retry.wire(),
+            Some(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                1234 as i64
+            )))
+        );
+        assert_eq!(
+            retry.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                9999 as i64
+            ))),
+            Some(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                1234 as i64
+            )))
         );
         assert!(intent.admit_if_unchanged(1, || ()).is_none());
         intent.request();
-        assert_eq!(retry.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(8888 as i64))), None);
+        assert_eq!(
+            retry.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                8888 as i64
+            ))),
+            None
+        );
         retry.accepted();
         let mut renewed = intent.try_claim().unwrap();
         assert_eq!(renewed.wire(), None);
@@ -308,7 +346,10 @@ mod tests {
             Some(WirePolicy::Untimed)
         );
         renewed.accepted();
-        assert_eq!(intent.try_known_highwater(), Some(crate::network_stamp::Stamp::raw(1234)));
+        assert_eq!(
+            intent.try_known_highwater(),
+            Some(crate::network_stamp::Stamp::raw(1234))
+        );
         assert!(intent.admit_if_unchanged(2, || ()).is_some());
     }
 
@@ -317,11 +358,18 @@ mod tests {
         let intent = Arc::new(ManualAbortIntent::default());
         intent.request();
         let recording = intent.try_claim().unwrap().accepted_recording_later();
-        assert_eq!(intent.pending_epoch(), Some(1), "not settled until it is recorded");
+        assert_eq!(
+            intent.pending_epoch(),
+            Some(1),
+            "not settled until it is recorded"
+        );
         assert!(intent.admit_if_unchanged(1, || ()).is_none());
         // The next press is published while the first is still being recorded.
         intent.request();
-        let second = intent.try_claim().expect("the recorder holds no publisher").accepted_recording_later();
+        let second = intent
+            .try_claim()
+            .expect("the recorder holds no publisher")
+            .accepted_recording_later();
         drop(recording);
         assert!(intent.admit_if_unchanged(2, || ()).is_none());
         drop(second);
@@ -336,16 +384,23 @@ mod tests {
             intent.request();
             let mut first = intent.try_claim().unwrap();
             assert_eq!(
-                first.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(invalid as i64))),
+                first.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                    invalid as i64
+                ))),
                 Some(WirePolicy::Untimed)
             );
             drop(first);
             let mut retry = intent.try_claim().unwrap();
             assert_eq!(
-                retry.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(42 as i64))),
+                retry.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                    42 as i64
+                ))),
                 Some(WirePolicy::Untimed)
             );
-            assert_eq!(intent.try_known_highwater(), Some(crate::network_stamp::Stamp::raw(0)));
+            assert_eq!(
+                intent.try_known_highwater(),
+                Some(crate::network_stamp::Stamp::raw(0))
+            );
         }
     }
 
@@ -355,20 +410,34 @@ mod tests {
         intent.request();
         let mut old = intent.try_claim().unwrap();
         assert_eq!(
-            old.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(1234 as i64))),
-            Some(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(1234 as i64)))
+            old.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                1234 as i64
+            ))),
+            Some(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                1234 as i64
+            )))
         );
         assert_eq!(intent.request_untimed(), 2);
-        assert_eq!(old.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(9999 as i64))), None);
+        assert_eq!(
+            old.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                9999 as i64
+            ))),
+            None
+        );
         old.accepted();
         let mut proxy = intent.try_claim().unwrap();
         assert_eq!(proxy.wire(), Some(WirePolicy::Untimed));
         assert_eq!(
-            proxy.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(9999 as i64))),
+            proxy.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                9999 as i64
+            ))),
             Some(WirePolicy::Untimed)
         );
         proxy.accepted();
-        assert_eq!(intent.try_known_highwater(), Some(crate::network_stamp::Stamp::raw(1234)));
+        assert_eq!(
+            intent.try_known_highwater(),
+            Some(crate::network_stamp::Stamp::raw(1234))
+        );
         assert_eq!(intent.request(), 3);
         let fresh = intent.try_claim().unwrap();
         assert_eq!(fresh.wire(), None);

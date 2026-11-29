@@ -160,8 +160,13 @@ pub(crate) async fn dispatch(
                     |result| result.as_ref().is_err_and(crate::core_busy::is_core_busy),
                 )
                 .ok_or("Safe manual command cancelled by newer control or recovery")?;
-                accepted.map_err(|error| if crate::core_busy::is_core_busy(&error) { BUSY }
-                    else { "SDK did not accept safe manual command; no application retry" })
+                accepted.map_err(|error| {
+                    if crate::core_busy::is_core_busy(&error) {
+                        BUSY
+                    } else {
+                        "SDK did not accept safe manual command; no application retry"
+                    }
+                })
             },
             |error| *error == BUSY,
         )?;

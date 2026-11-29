@@ -4,8 +4,8 @@ use axum::{Json, extract::Request};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, time::Instant};
-use tokio::sync::watch;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::watch;
 
 const TEST_BYTES: usize = 4 * 1024 * 1024;
 const LEASE: Duration = Duration::from_secs(15);
@@ -82,7 +82,10 @@ pub(super) fn routes() -> Router<Arc<MediaState>> {
             post(output).layer(DefaultBodyLimit::disable()),
         )
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn manager(state: &MediaState, headers: &HeaderMap) -> ApiResult<String> {
     let p = crate::web::authorize_headers(&state.app, headers, Permission::ViewData).await?;
     if !p.can_manage_stream() {
@@ -106,7 +109,10 @@ fn qualification(encoding_ms: u64, up: u64, down: u64) -> usize {
         .min(down / 12_000_000)
         .clamp(1, 8) as usize
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn hosts(
     State(state): State<Arc<MediaState>>,
     headers: HeaderMap,
@@ -117,7 +123,10 @@ async fn hosts(
         serde_json::json!({"selected":registry.selected,"hosts":registry.hosts.iter().map(|h|serde_json::json!({"id":h.id,"name":h.name,"passed":h.passed,"online":eligible(h),"capacity":h.capacity,"encoding_ms":h.encoding_ms,"upload_bps":h.upload_bps,"download_bps":h.download_bps})).collect::<Vec<_>>()}),
     ))
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn begin(
     State(state): State<Arc<MediaState>>,
     headers: HeaderMap,
@@ -159,7 +168,10 @@ async fn begin(
     });
     Ok(Json(serde_json::json!({"id":id,"test_bytes":TEST_BYTES})))
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn download(
     State(state): State<Arc<MediaState>>,
     Path(id): Path<String>,
@@ -185,7 +197,10 @@ async fn download(
     )
         .into_response())
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn upload(
     State(state): State<Arc<MediaState>>,
     Path(id): Path<String>,
@@ -236,7 +251,10 @@ async fn upload(
     host.upload_bps = (bytes as f64 * 8.0 / start.elapsed().as_secs_f64().max(0.001)) as u64;
     Ok(StatusCode::NO_CONTENT)
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn complete(
     State(state): State<Arc<MediaState>>,
     Path(id): Path<String>,
@@ -263,7 +281,10 @@ async fn complete(
         serde_json::json!({"passed":host.passed,"capacity":host.capacity,"encoding_ms":host.encoding_ms,"upload_bps":host.upload_bps,"download_bps":host.download_bps,"generation":host.generation}),
     ))
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn select(
     State(state): State<Arc<MediaState>>,
     headers: HeaderMap,
@@ -285,7 +306,11 @@ async fn select(
 // The registry retains completion observers even when an HTTP handler drops.
 // Only the owned relay can publish Clean after actual child/group reap.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum UploadCompletion { Pending, Clean, Unknown }
+enum UploadCompletion {
+    Pending,
+    Clean,
+    Unknown,
+}
 struct ActiveUpload {
     host: String,
     generation: String,
@@ -296,13 +321,19 @@ struct ActiveUpload {
 struct CompletionGuard(watch::Sender<UploadCompletion>);
 impl CompletionGuard {
     fn finish(&self, known: bool) {
-        self.0.send_replace(if known { UploadCompletion::Clean } else { UploadCompletion::Unknown });
+        self.0.send_replace(if known {
+            UploadCompletion::Clean
+        } else {
+            UploadCompletion::Unknown
+        });
     }
 }
 impl Drop for CompletionGuard {
     fn drop(&mut self) {
         let pending = *self.0.borrow() == UploadCompletion::Pending;
-        if pending { self.0.send_replace(UploadCompletion::Unknown); }
+        if pending {
+            self.0.send_replace(UploadCompletion::Unknown);
+        }
     }
 }
 async fn completion_known(mut observer: watch::Receiver<UploadCompletion>) -> bool {
@@ -311,12 +342,17 @@ async fn completion_known(mut observer: watch::Receiver<UploadCompletion>) -> bo
         match state {
             UploadCompletion::Clean => return true,
             UploadCompletion::Unknown => return false,
-            UploadCompletion::Pending => {},
+            UploadCompletion::Pending => {}
         }
-        if observer.changed().await.is_err() { return false; }
+        if observer.changed().await.is_err() {
+            return false;
+        }
     }
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API"
+)]
 async fn heartbeat(
     State(state): State<Arc<MediaState>>,
     Path(id): Path<String>,
@@ -327,60 +363,114 @@ async fn heartbeat(
     let (selected, capacity, generation, stopped) = {
         let mut registry = state.transcoding.lock().await;
         let selected = registry.selected.as_deref() == Some(&id);
-        let host = registry.hosts.iter_mut().find(|h| h.id == id && h.owner == owner)
+        let host = registry
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == id && h.owner == owner)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "Test this host again"))?;
         if let Some(original) = offer.generation.as_deref() {
             if original != host.generation {
                 // Lost acknowledgement is retryable only before the new offer.
-                if !offer.offered && !host.offered && host.previously_closed.as_deref() == Some(original) {
-                    return Ok(Json(serde_json::json!({"selected":false,"jobs":[],"cleanup_complete":true,"stopped_generation":original,"generation":host.generation})));
+                if !offer.offered
+                    && !host.offered
+                    && host.previously_closed.as_deref() == Some(original)
+                {
+                    return Ok(Json(
+                        serde_json::json!({"selected":false,"jobs":[],"cleanup_complete":true,"stopped_generation":original,"generation":host.generation}),
+                    ));
                 }
-                return Err(error(StatusCode::CONFLICT, "video_processing_generation_stale"));
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "video_processing_generation_stale",
+                ));
             }
             host.fenced = true;
         } else if host.fenced {
-            return Err(error(StatusCode::CONFLICT, "video_processing_generation_required"));
+            return Err(error(
+                StatusCode::CONFLICT,
+                "video_processing_generation_required",
+            ));
         }
         if offer.offered && (!host.passed || host.generation_closed) {
-            return Err(error(StatusCode::CONFLICT, "Host is not qualified or its generation is closed"));
+            return Err(error(
+                StatusCode::CONFLICT,
+                "Host is not qualified or its generation is closed",
+            ));
         }
         host.offered = offer.offered;
         host.last_seen = Instant::now();
-        if !offer.offered && offer.generation.is_some() { host.generation_closed = true; }
-        (selected && eligible(host), host.capacity, host.generation.clone(), !offer.offered && host.fenced)
+        if !offer.offered && offer.generation.is_some() {
+            host.generation_closed = true;
+        }
+        (
+            selected && eligible(host),
+            host.capacity,
+            host.generation.clone(),
+            !offer.offered && host.fenced,
+        )
     };
     if stopped {
         let observers = {
             let registry = state.transcoding.lock().await;
-            registry.uploads.values().filter(|upload| upload.host == id && upload.generation == generation)
-                .map(|upload| { upload.cancelled.send_replace(true); upload.completion.clone() }).collect::<Vec<_>>()
+            registry
+                .uploads
+                .values()
+                .filter(|upload| upload.host == id && upload.generation == generation)
+                .map(|upload| {
+                    upload.cancelled.send_replace(true);
+                    upload.completion.clone()
+                })
+                .collect::<Vec<_>>()
         };
         let known = tokio::time::timeout(Duration::from_secs(5), async {
             for observer in observers {
-                if !completion_known(observer).await { return false; }
+                if !completion_known(observer).await {
+                    return false;
+                }
             }
             true
-        }).await.unwrap_or(false);
-        if !known { return Err(error(StatusCode::BAD_GATEWAY, "video_processing_remote_completion_unverified")); }
+        })
+        .await
+        .unwrap_or(false);
+        if !known {
+            return Err(error(
+                StatusCode::BAD_GATEWAY,
+                "video_processing_remote_completion_unverified",
+            ));
+        }
         // Reauthenticate the same caller before acknowledging quiescence.
         if manager(&state, &headers).await? != owner {
             return Err(error(StatusCode::FORBIDDEN, "Host owner changed"));
         }
         let mut registry = state.transcoding.lock().await;
-        let host = registry.hosts.iter_mut().find(|h| h.id == id && h.owner == owner)
+        let host = registry
+            .hosts
+            .iter_mut()
+            .find(|h| h.id == id && h.owner == owner)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "Test this host again"))?;
         if host.generation != generation || !host.generation_closed {
-            return Err(error(StatusCode::CONFLICT, "video_processing_generation_stale"));
+            return Err(error(
+                StatusCode::CONFLICT,
+                "video_processing_generation_stale",
+            ));
         }
         host.previously_closed = Some(generation.clone());
         host.generation = format!("{:032x}", rand::random::<u128>());
         host.generation_closed = false;
-        return Ok(Json(serde_json::json!({"selected":false,"jobs":[],"cleanup_complete":true,"stopped_generation":generation,"generation":host.generation})));
+        return Ok(Json(
+            serde_json::json!({"selected":false,"jobs":[],"cleanup_complete":true,"stopped_generation":generation,"generation":host.generation}),
+        ));
     }
-    let streams = if selected { fetch_streams_raw(&state).await?.0 } else { Vec::new() };
+    let streams = if selected {
+        fetch_streams_raw(&state).await?.0
+    } else {
+        Vec::new()
+    };
     let jobs: Vec<_> = streams.iter().filter(|s| s.live && !s.id.starts_with("transcoded-") && s.id.len() <= 53).take(capacity)
         .map(|s| serde_json::json!({"id":s.id,"input":format!("/api/video/transcode/input/{}/index.m3u8",s.id),"output":format!("/api/video/transcode/output/{}/{}",id,s.id),"generation":if offer.generation.is_some(){Some(&generation)}else{None}})).collect();
-    Ok(Json(serde_json::json!({"selected":selected,"jobs":jobs,"generation":generation})))
+    Ok(Json(
+        serde_json::json!({"selected":selected,"jobs":jobs,"generation":generation}),
+    ))
 }
 pub(super) async fn choose(state: &MediaState, streams: Vec<StreamInfo>) -> Vec<StreamInfo> {
     let registry = state.transcoding.lock().await;
@@ -410,7 +500,10 @@ pub(super) async fn choose(state: &MediaState, streams: Vec<StreamInfo>) -> Vec<
         })
         .collect()
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn output(
     State(state): State<Arc<MediaState>>,
     Path((host_id, id)): Path<(String, String)>,
@@ -456,27 +549,59 @@ async fn output(
     // queued upload cannot enter after its generation has been closed.
     let (generation, reservation, revoked) = {
         let mut registry = state.transcoding.lock().await;
-        let host = registry.hosts.iter().find(|h| h.id == host_id && h.owner == owner && eligible(h) && !h.generation_closed)
+        let host = registry
+            .hosts
+            .iter()
+            .find(|h| h.id == host_id && h.owner == owner && eligible(h) && !h.generation_closed)
             .filter(|_| registry.selected.as_deref() == Some(&host_id))
             .ok_or_else(|| error(StatusCode::CONFLICT, "Host is no longer selected"))?;
-        let supplied = headers.get("X-Station-Transcode-Generation").and_then(|v| v.to_str().ok());
-        if (host.fenced && supplied != Some(host.generation.as_str())) || supplied.is_some_and(|v| v != host.generation) {
-            return Err(error(StatusCode::CONFLICT, "video_processing_generation_stale"));
+        let supplied = headers
+            .get("X-Station-Transcode-Generation")
+            .and_then(|v| v.to_str().ok());
+        if (host.fenced && supplied != Some(host.generation.as_str()))
+            || supplied.is_some_and(|v| v != host.generation)
+        {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "video_processing_generation_stale",
+            ));
         }
         let generation = host.generation.clone();
         let capacity = host.capacity;
-        registry.uploads.retain(|_, upload| *upload.completion.borrow() != UploadCompletion::Clean);
-        if registry.uploads.len() >= 256 || registry.uploads.values().filter(|upload| upload.host == host_id).count() >= capacity {
-            return Err(error(StatusCode::TOO_MANY_REQUESTS, "video_processing_upload_capacity"));
+        registry
+            .uploads
+            .retain(|_, upload| *upload.completion.borrow() != UploadCompletion::Clean);
+        if registry.uploads.len() >= 256
+            || registry
+                .uploads
+                .values()
+                .filter(|upload| upload.host == host_id)
+                .count()
+                >= capacity
+        {
+            return Err(error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "video_processing_upload_capacity",
+            ));
         }
         if registry.uploads.values().any(|upload| upload.camera == id) {
-            return Err(error(StatusCode::CONFLICT, "video_processing_previous_upload_not_reaped"));
+            return Err(error(
+                StatusCode::CONFLICT,
+                "video_processing_previous_upload_not_reaped",
+            ));
         }
         let (cancelled, revoked) = watch::channel(false);
         let (completion, observer) = watch::channel(UploadCompletion::Pending);
-        registry.uploads.insert(format!("{:032x}", rand::random::<u128>()), ActiveUpload {
-            host: host_id.clone(), generation: generation.clone(), camera: id.clone(), cancelled, completion: observer,
-        });
+        registry.uploads.insert(
+            format!("{:032x}", rand::random::<u128>()),
+            ActiveUpload {
+                host: host_id.clone(),
+                generation: generation.clone(),
+                camera: id.clone(),
+                cancelled,
+                completion: observer,
+            },
+        );
         (generation, CompletionGuard(completion), revoked)
     };
     let spawned = command
@@ -509,30 +634,41 @@ async fn output(
         ])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .stderr(if cfg!(test) && std::env::var_os("GS_VIDEO_COMPLETION_TEST").is_some() {
-            std::process::Stdio::null()
-        } else if cfg!(test) {
-            std::process::Stdio::inherit()
-        } else {
-            std::process::Stdio::null()
-        })
+        .stderr(
+            if cfg!(test) && std::env::var_os("GS_VIDEO_COMPLETION_TEST").is_some() {
+                std::process::Stdio::null()
+            } else if cfg!(test) {
+                std::process::Stdio::inherit()
+            } else {
+                std::process::Stdio::null()
+            },
+        )
         .kill_on_drop(true)
         .spawn();
     let child = match spawned {
         Ok(child) => child,
         Err(_) => {
             reservation.finish(true);
-            return Err(error(StatusCode::SERVICE_UNAVAILABLE, "FFmpeg remuxer is unavailable"));
+            return Err(error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "FFmpeg remuxer is unavailable",
+            ));
         }
     };
     // The HTTP future may be dropped at any await. Its sender then closes,
     // while this owned task retains the child until kill/wait completes.
     let (cancel_on_drop, cancelled) = tokio::sync::oneshot::channel::<()>();
-    let authority = UploadAuthority { host_id, generation, headers, revoked, completion: reservation };
+    let authority = UploadAuthority {
+        host_id,
+        generation,
+        headers,
+        revoked,
+        completion: reservation,
+    };
     let relay = tokio::spawn(relay_output(state, authority, request, child, cancelled));
-    let result = relay.await.map_err(|_| {
-        error(StatusCode::BAD_GATEWAY, "video_remux_task_failed")
-    })?;
+    let result = relay
+        .await
+        .map_err(|_| error(StatusCode::BAD_GATEWAY, "video_remux_task_failed"))?;
     drop(cancel_on_drop);
     result.map_err(|response| *response)
 }
@@ -554,7 +690,9 @@ async fn terminate_remux(child: &mut tokio::process::Child) -> Result<(), &'stat
                 false
             }
         }
-    } else { false };
+    } else {
+        false
+    };
     #[cfg(not(unix))]
     let group_failed = false;
     // start_kill can fail even when wait observes a completed child. Always
@@ -570,21 +708,45 @@ async fn terminate_remux(child: &mut tokio::process::Child) -> Result<(), &'stat
     }
 }
 
-async fn tracked_terminate(child: &mut tokio::process::Child, known: &mut bool) -> Result<(), &'static str> {
+async fn tracked_terminate(
+    child: &mut tokio::process::Child,
+    known: &mut bool,
+) -> Result<(), &'static str> {
     let result = terminate_remux(child).await;
-    if result.is_err() { *known = false; }
+    if result.is_err() {
+        *known = false;
+    }
     result
 }
 
 fn natural_remux_completion(status: std::process::ExitStatus) -> Result<StatusCode, &'static str> {
-    if status.success() { Ok(StatusCode::NO_CONTENT) } else { Err("video_remux_failed") }
+    if status.success() {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err("video_remux_failed")
+    }
 }
 
-async fn original_processing_assignment(state: &MediaState, headers: &HeaderMap, host_id: &str, generation: &str) -> Result<(), Box<Response>> {
-    manager(state,headers).await.map_err(Box::new)?;
-    let registry=state.transcoding.lock().await;
-    if registry.selected.as_deref()!=Some(host_id) || !registry.hosts.iter().any(|host|host.id==host_id&&eligible(host)&&!host.generation_closed&&host.generation==generation) {
-        return Err(Box::new(error(StatusCode::CONFLICT,"video_processing_assignment_revoked")));
+async fn original_processing_assignment(
+    state: &MediaState,
+    headers: &HeaderMap,
+    host_id: &str,
+    generation: &str,
+) -> Result<(), Box<Response>> {
+    manager(state, headers).await.map_err(Box::new)?;
+    let registry = state.transcoding.lock().await;
+    if registry.selected.as_deref() != Some(host_id)
+        || !registry.hosts.iter().any(|host| {
+            host.id == host_id
+                && eligible(host)
+                && !host.generation_closed
+                && host.generation == generation
+        })
+    {
+        return Err(Box::new(error(
+            StatusCode::CONFLICT,
+            "video_processing_assignment_revoked",
+        )));
     }
     Ok(())
 }
@@ -609,7 +771,13 @@ async fn relay_output(
     mut child: tokio::process::Child,
     mut cancelled: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<StatusCode, Box<Response>> {
-    let UploadAuthority { host_id, generation, headers, mut revoked, completion } = authority;
+    let UploadAuthority {
+        host_id,
+        generation,
+        headers,
+        mut revoked,
+        completion,
+    } = authority;
     let mut cleanup_known = true;
     let outcome: ApiResult<StatusCode> = async {
         #[cfg(unix)]
@@ -930,7 +1098,10 @@ mod tests {
             State(state.clone()),
             Path(id.clone()),
             headers("manager"),
-            Json(Offer { offered: true, generation: None }),
+            Json(Offer {
+                offered: true,
+                generation: None,
+            }),
         )
         .await
         .unwrap();
@@ -946,41 +1117,136 @@ mod tests {
         // This portable fixture has no MediaMTX API service. Keep host
         // generation controls unselected through the real manager route;
         // selected/live generation uploads are tested by the actual HTTP harness.
-        let _ = select(State(state.clone()), headers("manager"), Json(Selection { host_id: None })).await.unwrap();
+        let _ = select(
+            State(state.clone()),
+            headers("manager"),
+            Json(Selection { host_id: None }),
+        )
+        .await
+        .unwrap();
         // Actual authenticated route admission: close a fenced generation,
         // reject a late upload before spawning, then explicitly reoffer.
         let generation = state.transcoding.lock().await.hosts[0].generation.clone();
-        let _ = heartbeat(State(state.clone()), Path(id.clone()), headers("manager"),
-            Json(Offer { offered: true, generation: Some(generation.clone()) })).await.unwrap();
-        let stopped = heartbeat(State(state.clone()), Path(id.clone()), headers("manager"),
-            Json(Offer { offered: false, generation: Some(generation.clone()) })).await.unwrap();
+        let _ = heartbeat(
+            State(state.clone()),
+            Path(id.clone()),
+            headers("manager"),
+            Json(Offer {
+                offered: true,
+                generation: Some(generation.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+        let stopped = heartbeat(
+            State(state.clone()),
+            Path(id.clone()),
+            headers("manager"),
+            Json(Offer {
+                offered: false,
+                generation: Some(generation.clone()),
+            }),
+        )
+        .await
+        .unwrap();
         assert_eq!(stopped.0["cleanup_complete"], true);
         assert_eq!(stopped.0["stopped_generation"], generation);
         let next = stopped.0["generation"].as_str().unwrap().to_owned();
         assert_ne!(next, generation);
         let mut stale_headers = headers("manager");
-        stale_headers.insert("X-Station-Transcode-Generation", generation.parse().unwrap());
-        assert_eq!(output(State(state.clone()), Path((id.clone(), "front".into())), stale_headers,
-            Request::new(axum::body::Body::empty())).await.unwrap_err().status(), StatusCode::CONFLICT);
-        assert!(state.transcoding.lock().await.uploads.is_empty(), "late upload was rejected before reservation/spawn");
-        let _ = heartbeat(State(state.clone()), Path(id.clone()), headers("manager"),
-            Json(Offer { offered: true, generation: Some(next.clone()) })).await.unwrap();
-        assert_eq!(heartbeat(State(state.clone()), Path(id.clone()), headers("manager"),
-            Json(Offer { offered: false, generation: Some(generation) })).await.unwrap_err().status(), StatusCode::CONFLICT,
-            "old close cannot stop the new offered generation");
+        stale_headers.insert(
+            "X-Station-Transcode-Generation",
+            generation.parse().unwrap(),
+        );
+        assert_eq!(
+            output(
+                State(state.clone()),
+                Path((id.clone(), "front".into())),
+                stale_headers,
+                Request::new(axum::body::Body::empty())
+            )
+            .await
+            .unwrap_err()
+            .status(),
+            StatusCode::CONFLICT
+        );
+        assert!(
+            state.transcoding.lock().await.uploads.is_empty(),
+            "late upload was rejected before reservation/spawn"
+        );
+        let _ = heartbeat(
+            State(state.clone()),
+            Path(id.clone()),
+            headers("manager"),
+            Json(Offer {
+                offered: true,
+                generation: Some(next.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            heartbeat(
+                State(state.clone()),
+                Path(id.clone()),
+                headers("manager"),
+                Json(Offer {
+                    offered: false,
+                    generation: Some(generation)
+                })
+            )
+            .await
+            .unwrap_err()
+            .status(),
+            StatusCode::CONFLICT,
+            "old close cannot stop the new offered generation"
+        );
         // Retain an actual completion observer whose owner vanished without a
         // reap acknowledgement. Unknown must never be transformed into clean.
         let (cancelled, _revoked) = watch::channel(false);
         let (finished, completion) = watch::channel(UploadCompletion::Pending);
         let unknown = CompletionGuard(finished);
-        state.transcoding.lock().await.uploads.insert("unknown-owner".into(), ActiveUpload {
-            host: id.clone(), generation: next.clone(), camera: "front".into(), cancelled, completion,
-        });
+        state.transcoding.lock().await.uploads.insert(
+            "unknown-owner".into(),
+            ActiveUpload {
+                host: id.clone(),
+                generation: next.clone(),
+                camera: "front".into(),
+                cancelled,
+                completion,
+            },
+        );
         drop(unknown);
-        assert_eq!(heartbeat(State(state.clone()), Path(id.clone()), headers("manager"),
-            Json(Offer { offered: false, generation: Some(next.clone()) })).await.unwrap_err().status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(heartbeat(State(state.clone()), Path(id.clone()), headers("manager"),
-            Json(Offer { offered: true, generation: Some(next) })).await.unwrap_err().status(), StatusCode::CONFLICT);
+        assert_eq!(
+            heartbeat(
+                State(state.clone()),
+                Path(id.clone()),
+                headers("manager"),
+                Json(Offer {
+                    offered: false,
+                    generation: Some(next.clone())
+                })
+            )
+            .await
+            .unwrap_err()
+            .status(),
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(
+            heartbeat(
+                State(state.clone()),
+                Path(id.clone()),
+                headers("manager"),
+                Json(Offer {
+                    offered: true,
+                    generation: Some(next)
+                })
+            )
+            .await
+            .unwrap_err()
+            .status(),
+            StatusCode::CONFLICT
+        );
         state.transcoding.lock().await.hosts[0].last_seen =
             Instant::now() - LEASE - Duration::from_secs(1);
         let chosen = choose(
@@ -1010,14 +1276,24 @@ mod tests {
     #[test]
     #[cfg(any(unix, windows))]
     fn natural_completion_requires_successful_process_exit() {
-        #[cfg(unix)] use std::os::unix::process::ExitStatusExt;
-        #[cfg(windows)] use std::os::windows::process::ExitStatusExt;
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
         let successful = std::process::ExitStatus::from_raw(0);
-        #[cfg(unix)] let failed = std::process::ExitStatus::from_raw(256);
-        #[cfg(windows)] let failed = std::process::ExitStatus::from_raw(1);
-        assert_eq!(natural_remux_completion(successful), Ok(StatusCode::NO_CONTENT));
+        #[cfg(unix)]
+        let failed = std::process::ExitStatus::from_raw(256);
+        #[cfg(windows)]
+        let failed = std::process::ExitStatus::from_raw(1);
+        assert_eq!(
+            natural_remux_completion(successful),
+            Ok(StatusCode::NO_CONTENT)
+        );
         assert_eq!(natural_remux_completion(failed), Err("video_remux_failed"));
-        #[cfg(unix)] assert_eq!(natural_remux_completion(std::process::ExitStatus::from_raw(9)), Err("video_remux_failed"));
+        #[cfg(unix)]
+        assert_eq!(
+            natural_remux_completion(std::process::ExitStatus::from_raw(9)),
+            Err("video_remux_failed")
+        );
     }
-
 }

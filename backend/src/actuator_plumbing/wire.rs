@@ -223,7 +223,11 @@ mod tests {
     #[test]
     fn saved_selection_identity_matches_the_actuator_fold() {
         let mut bytes = response();
-        assert_eq!(Status::decode(&bytes).unwrap().setting_id, 0, "no station record");
+        assert_eq!(
+            Status::decode(&bytes).unwrap().setting_id,
+            0,
+            "no station record"
+        );
         bytes[34..36].copy_from_slice(&0xBEEFu16.to_le_bytes());
         assert_eq!(Status::decode(&bytes).unwrap().setting_id, 0xBEEF);
         // Goldens from ActuatorBoard26 tests/test_fill_drive_identity.py.
@@ -233,7 +237,11 @@ mod tests {
         });
         assert_eq!(setting_identity(0x10001), 1, "a zero fold is reported as 1");
         assert_eq!(setting_identity(0), 0);
-        assert_eq!(setting_identity((7 << 48) | 1234), setting_identity(1234), "epoch bits ignored");
+        assert_eq!(
+            setting_identity((7 << 48) | 1234),
+            setting_identity(1234),
+            "epoch bits ignored"
+        );
     }
     #[test]
     fn current_board_cannot_advertise_bridge_as_available() {
@@ -264,14 +272,7 @@ mod tests {
     #[test]
     fn malformed_or_inconsistent_payload_is_not_a_confirmation() {
         let good = response();
-        for (at, value) in [
-            (0, 0),
-            (1, 9),
-            (2, 4),
-            (3, 128),
-            (32, 3),
-            (33, 2),
-        ] {
+        for (at, value) in [(0, 0), (1, 9), (2, 4), (3, 128), (32, 3), (33, 2)] {
             let mut bytes = good;
             bytes[at] = value;
             assert!(Status::decode(&bytes).is_none(), "offset {at}");
@@ -294,7 +295,9 @@ mod tests {
         fn bytes(value: &str) -> Vec<u8> {
             value
                 .as_bytes()
-                .as_chunks::<2>().0.iter()
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
                 .collect()
         }

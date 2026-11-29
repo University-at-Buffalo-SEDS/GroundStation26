@@ -59,7 +59,7 @@ pub(crate) struct Probe {
     pub(crate) auto_release: Notify,
     pub(crate) block_commit: AtomicBool,
     pub(crate) automatic_completed: AtomicBool,
-    final_commit_outcomes: [AtomicU64;6],
+    final_commit_outcomes: [AtomicU64; 6],
     /// SDK refusals that were only lock contention (core or schema busy):
     /// the attempt returned at once without effect and a later fresh contact
     /// may qualify.
@@ -102,7 +102,7 @@ impl Probe {
             auto_release: Notify::new(),
             block_commit: AtomicBool::new(false),
             automatic_completed: AtomicBool::new(false),
-            final_commit_outcomes: std::array::from_fn(|_|AtomicU64::new(0)),
+            final_commit_outcomes: std::array::from_fn(|_| AtomicU64::new(0)),
             sdk_contention: AtomicU64::new(0),
             sequence_ticks: AtomicU64::new(0),
             packet_worker_abort: Mutex::new(None),
@@ -113,10 +113,10 @@ impl Probe {
             state: Mutex::new(Weak::new()),
         })
     }
-    pub(crate) fn final_commit_counts(&self)->[u64;6] {
-        std::array::from_fn(|i|self.final_commit_outcomes[i].load(Ordering::Acquire))
+    pub(crate) fn final_commit_counts(&self) -> [u64; 6] {
+        std::array::from_fn(|i| self.final_commit_outcomes[i].load(Ordering::Acquire))
     }
-    pub(crate) fn sdk_contention_count(&self)->u64 {
+    pub(crate) fn sdk_contention_count(&self) -> u64 {
         self.sdk_contention.load(Ordering::Acquire)
     }
     pub(crate) fn install(self: &Arc<Self>) {
@@ -161,19 +161,29 @@ impl Probe {
             return;
         }
         let sequence = rows.len();
-        rows.push(WireObservation { sequence, stage, board, bytes: bytes.to_vec() });
+        rows.push(WireObservation {
+            sequence,
+            stage,
+            board,
+            bytes: bytes.to_vec(),
+        });
     }
     // Called by the native fixture BEFORE entering the actual GS SDK RX API,
     // outside router/SDK owners. The same original frame remains at queue head.
     pub(crate) fn should_hold_get(&self, board: Board, bytes: &[u8]) -> bool {
-        if !self.trace_wire.load(Ordering::Acquire) || !self.hold_get.load(Ordering::Acquire)
-            || board != Board::GatewayBoard {
+        if !self.trace_wire.load(Ordering::Acquire)
+            || !self.hold_get.load(Ordering::Acquire)
+            || board != Board::GatewayBoard
+        {
             return false;
         }
-        let Ok(packet) = sedsnet::wire_format::unpack_packet(bytes) else { return false; };
+        let Ok(packet) = sedsnet::wire_format::unpack_packet(bytes) else {
+            return false;
+        };
         if packet.data_type() != sedsnet::config::DataType::ManagedVariableRequest
             || sedsnet::discovery::decode_managed_variable_request(&packet).ok()
-                != Some(crate::telemetry_schema::data_type("FLIGHT_STATE")) {
+                != Some(crate::telemetry_schema::data_type("FLIGHT_STATE"))
+        {
             return false;
         }
         let mut original = self.held_get_id.lock().unwrap();
@@ -292,7 +302,8 @@ pub(crate) fn clear_for_state(state: &Arc<AppState>) {
             .unwrap()
             .upgrade()
             .is_some_and(|s| Arc::ptr_eq(&s, state))
-    }) && let Some(p) = slot.take() {
+    }) && let Some(p) = slot.take()
+    {
         let entries = p.entries_dropped.load(Ordering::Acquire);
         let observations = p.observations_dropped.load(Ordering::Acquire);
         if entries != 0 || observations != 0 {
@@ -345,27 +356,40 @@ pub(crate) fn packet_worker_registered(state: &Arc<AppState>, handle: tokio::tas
 
 // Diagnostic-only: a contended observer is LOSS, never a fabricated outcome.
 // This call is after try_commit has returned/dropped ALL final guards.
-static FINAL_OUTCOME_OBSERVER_LOSSES:AtomicU64=AtomicU64::new(0);
-pub(crate) fn final_outcome_observer_losses()->u64 {
+static FINAL_OUTCOME_OBSERVER_LOSSES: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn final_outcome_observer_losses() -> u64 {
     FINAL_OUTCOME_OBSERVER_LOSSES.load(Ordering::Acquire)
 }
 pub(crate) fn record_final_commit_outcome(
-    state:&Arc<AppState>,result:&Result<(),crate::automatic_startup_idle::Error>,
+    state: &Arc<AppState>,
+    result: &Result<(), crate::automatic_startup_idle::Error>,
 ) {
-    let Ok(active)=ACTIVE.try_lock()else{
-        FINAL_OUTCOME_OBSERVER_LOSSES.fetch_add(1,Ordering::Relaxed);return;
+    let Ok(active) = ACTIVE.try_lock() else {
+        FINAL_OUTCOME_OBSERVER_LOSSES.fetch_add(1, Ordering::Relaxed);
+        return;
     };
-    let Some(probe)=active.as_ref()else{return;};
-    let Ok(owner)=probe.state.try_lock()else{
-        FINAL_OUTCOME_OBSERVER_LOSSES.fetch_add(1,Ordering::Relaxed);return;
+    let Some(probe) = active.as_ref() else {
+        return;
     };
-    if !owner.upgrade().is_some_and(|s|Arc::ptr_eq(&s,state)){return;}
-    use crate::automatic_startup_idle::Error;
-    let at=match result {Ok(())=>0,Err(Error::Busy)=>1,Err(Error::Retired)=>2,
-        Err(Error::StateChanged)=>3,Err(Error::StoreChanged)=>4,Err(Error::Sdk(_))=>5};
-    use sedsnet::router::TryManagedBatchError as Sdk;
-    if matches!(result,Err(Error::Sdk(Sdk::CoreBusy|Sdk::SchemaBusy))) {
-        probe.sdk_contention.fetch_add(1,Ordering::Release);
+    let Ok(owner) = probe.state.try_lock() else {
+        FINAL_OUTCOME_OBSERVER_LOSSES.fetch_add(1, Ordering::Relaxed);
+        return;
+    };
+    if !owner.upgrade().is_some_and(|s| Arc::ptr_eq(&s, state)) {
+        return;
     }
-    probe.final_commit_outcomes[at].fetch_add(1,Ordering::Release);
+    use crate::automatic_startup_idle::Error;
+    let at = match result {
+        Ok(()) => 0,
+        Err(Error::Busy) => 1,
+        Err(Error::Retired) => 2,
+        Err(Error::StateChanged) => 3,
+        Err(Error::StoreChanged) => 4,
+        Err(Error::Sdk(_)) => 5,
+    };
+    use sedsnet::router::TryManagedBatchError as Sdk;
+    if matches!(result, Err(Error::Sdk(Sdk::CoreBusy | Sdk::SchemaBusy))) {
+        probe.sdk_contention.fetch_add(1, Ordering::Release);
+    }
+    probe.final_commit_outcomes[at].fetch_add(1, Ordering::Release);
 }

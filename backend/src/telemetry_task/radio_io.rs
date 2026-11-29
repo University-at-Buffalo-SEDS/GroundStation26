@@ -31,7 +31,10 @@ const TIME_SYNC_PRIORITY: u8 = crate::comms::RADIO_TIME_SYNC_PRIORITY;
 /// The first heartbeat compact frame that may go ahead: SDT installs keep
 /// their place in the stateful stream, so a compact frame only passes other
 /// frames when no heartbeat install is still waiting ahead of it.
-fn liveness_compact_index<'a>(frames: impl Iterator<Item = (u8, &'a [u8])>, tag: u8) -> Option<usize> {
+fn liveness_compact_index<'a>(
+    frames: impl Iterator<Item = (u8, &'a [u8])>,
+    tag: u8,
+) -> Option<usize> {
     for (index, (priority, bytes)) in frames.enumerate() {
         if priority != tag || !sedsnet::side_peek::is_side_transport_frame(bytes) {
             continue;
@@ -154,7 +157,9 @@ fn urgent_control(payload: &[u8]) -> bool {
             && serialize::peek_frame_info_unchecked(payload).is_ok_and(|info| {
                 let ty = info.envelope.ty;
                 !own_retransmit(payload)
-                    && RECOVERY_CONTROL_TYPES.iter().any(|name| ty == crate::telemetry_schema::data_type(name))
+                    && RECOVERY_CONTROL_TYPES
+                        .iter()
+                        .any(|name| ty == crate::telemetry_schema::data_type(name))
             }))
 }
 /// The station's own requests the SDK retransmits until answered (board
@@ -168,12 +173,17 @@ fn own_retransmit(payload: &[u8]) -> bool {
         && serialize::peek_frame_info_unchecked(payload).is_ok_and(|info| {
             let ty = info.envelope.ty;
             ty == crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST")
-                || matches!(ty, DataType::ManagedVariableRequest | DataType::ManagedVariableValue)
+                || matches!(
+                    ty,
+                    DataType::ManagedVariableRequest | DataType::ManagedVariableValue
+                )
         })
 }
 
 fn is_operator_control_type(ty: sedsnet::config::DataType) -> bool {
-    RECOVERY_CONTROL_TYPES.iter().any(|name| ty == crate::telemetry_schema::data_type(name))
+    RECOVERY_CONTROL_TYPES
+        .iter()
+        .any(|name| ty == crate::telemetry_schema::data_type(name))
         || ty == crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST")
 }
 
@@ -183,9 +193,8 @@ const PROTECTED_ORDINARY_HEADROOM: usize = 128;
 
 fn is_managed_variable_request(payload: &[u8]) -> bool {
     !sedsnet::side_peek::is_side_transport_frame(payload)
-        && serialize::peek_frame_info_unchecked(payload).is_ok_and(|info| {
-            info.envelope.ty == sedsnet::config::DataType::ManagedVariableRequest
-        })
+        && serialize::peek_frame_info_unchecked(payload)
+            .is_ok_and(|info| info.envelope.ty == sedsnet::config::DataType::ManagedVariableRequest)
 }
 
 /// A managed-variable request (from any board) for a variable this station
@@ -263,7 +272,10 @@ impl TxDeadline {
     fn now() -> Self {
         #[cfg(test)]
         if let Some(now) = TEST_STATION_CLOCK.with(std::cell::Cell::get) {
-            return Self { wall: std::time::Instant::now(), simulated_ms: Some(now) };
+            return Self {
+                wall: std::time::Instant::now(),
+                simulated_ms: Some(now),
+            };
         }
         Self {
             wall: std::time::Instant::now(),
@@ -494,7 +506,7 @@ impl TxQueueBudget {
             short_lookahead: false,
             pending_commands: Mutex::new(Vec::new()),
             write_leases: Mutex::new(Vec::new()),
-            recovery_classifier:Default::default(),
+            recovery_classifier: Default::default(),
             refusals: TxRefusalCounters::default(),
             large_waiter: Mutex::new(None),
             recent_admissions: std::sync::atomic::AtomicU32::new(0),
@@ -520,7 +532,10 @@ impl TxQueueBudget {
     /// refused, as before parking existed (reservation-only tests).
     #[cfg(test)]
     fn new_radio_unparked(control_limit: usize, ordinary_limit: usize) -> Self {
-        Self { park_frames: 0, ..Self::new_radio(control_limit, ordinary_limit) }
+        Self {
+            park_frames: 0,
+            ..Self::new_radio(control_limit, ordinary_limit)
+        }
     }
 
     pub fn new_radio(control_limit: usize, ordinary_limit: usize) -> Self {
@@ -548,12 +563,23 @@ impl TxQueueBudget {
         priority: u8,
         lease: sedsnet::router::PackedWriteLease,
     ) -> sedsnet::TelemetryResult<()> {
-        self.try_send_inner(sender, priority, lease.bytes(), Some(&lease),None)
+        self.try_send_inner(sender, priority, lease.bytes(), Some(&lease), None)
     }
 
-    pub fn try_send_leased_tracked(&self,sender:&mpsc::UnboundedSender<(u8,Vec<u8>)>,priority:u8,
-        lease:sedsnet::router::PackedWriteLease,activity:&Arc<TransportTxActivity>)->sedsnet::TelemetryResult<()> {
-        self.try_send_inner(sender,priority,lease.bytes(),Some(&lease),Some(activity))
+    pub fn try_send_leased_tracked(
+        &self,
+        sender: &mpsc::UnboundedSender<(u8, Vec<u8>)>,
+        priority: u8,
+        lease: sedsnet::router::PackedWriteLease,
+        activity: &Arc<TransportTxActivity>,
+    ) -> sedsnet::TelemetryResult<()> {
+        self.try_send_inner(
+            sender,
+            priority,
+            lease.bytes(),
+            Some(&lease),
+            Some(activity),
+        )
     }
     /// The radio writer's current paced rate, in bytes per second.
     pub fn set_paced_bytes_per_s(&self, rate: u64) {
@@ -562,7 +588,9 @@ impl TxQueueBudget {
     fn air_bytes(&self, ms: u64, min: usize, max: usize) -> usize {
         match self.paced_bytes_per_s.load(Ordering::Relaxed) {
             0 => max,
-            rate => usize::try_from(rate.saturating_mul(ms) / 1000).unwrap_or(max).clamp(min, max),
+            rate => usize::try_from(rate.saturating_mul(ms) / 1000)
+                .unwrap_or(max)
+                .clamp(min, max),
         }
     }
     /// Control bytes the writer sends before giving queued ordinary frames a
@@ -588,7 +616,10 @@ impl TxQueueBudget {
             return Some((stream, STALE_TELEMETRY_MS));
         }
         let time_sync = |ty: DataType| {
-            matches!(ty, DataType::TimeSyncAnnounce | DataType::TimeSyncRequest | DataType::TimeSyncResponse)
+            matches!(
+                ty,
+                DataType::TimeSyncAnnounce | DataType::TimeSyncRequest | DataType::TimeSyncResponse
+            )
         };
         if sedsnet::side_peek::is_side_transport_frame(payload) {
             if !sedsnet::side_peek::is_side_compact_frame(payload) {
@@ -626,7 +657,10 @@ impl TxQueueBudget {
             && !sedsnet::is_reliable_type(ty)
             && !sedsnet::discovery::is_discovery_type(ty)
             && !is_operator_control_type(ty)
-            && !matches!(ty, DataType::ManagedVariableRequest | DataType::ManagedVariableValue)
+            && !matches!(
+                ty,
+                DataType::ManagedVariableRequest | DataType::ManagedVariableValue
+            )
             && (!is_protected_type(Some(ty))
                 || matches!(ty, DataType::TimeSyncAnnounce | DataType::TimeSyncRequest));
         best_effort.then_some((1u64 << 40) | u64::from(template))
@@ -643,7 +677,10 @@ impl TxQueueBudget {
         Err(sedsnet::TelemetryError::Io("side tx busy"))
     }
     fn is_time_sync(&self, payload: &[u8]) -> bool {
-        self.short_lookahead && self.replaceable(payload).is_some_and(|(_, age)| age == STALE_TIME_SYNC_MS)
+        self.short_lookahead
+            && self
+                .replaceable(payload)
+                .is_some_and(|(_, age)| age == STALE_TIME_SYNC_MS)
     }
     /// Remember when an accepted time sync frame goes stale.
     fn note_time_sync(&self, bytes: &[u8], expires: TxDeadline) {
@@ -664,14 +701,20 @@ impl TxQueueBudget {
     }
     fn forget_time_sync(&self, payload: &[u8]) {
         let identity = (payload.as_ptr() as usize, payload.len());
-        self.time_sync_expiry.lock().unwrap().retain(|(ptr, len, _)| (*ptr, *len) != identity);
+        self.time_sync_expiry
+            .lock()
+            .unwrap()
+            .retain(|(ptr, len, _)| (*ptr, *len) != identity);
     }
     /// Drop expired replaceable frames from the park.
     fn drop_stale(&self, parked: &mut VecDeque<Parked>) {
         let now = TxDeadline::now();
         let mut index = 0;
         while index < parked.len() {
-            if parked[index].expires.is_some_and(|at| at.ready_at(now.wall, now.simulated_ms)) {
+            if parked[index]
+                .expires
+                .is_some_and(|at| at.ready_at(now.wall, now.simulated_ms))
+            {
                 let frame = parked.remove(index).expect("index in range");
                 self.retire_parked(frame);
             } else {
@@ -725,7 +768,9 @@ impl TxQueueBudget {
     /// reservation. Zero for any starving frame: it may take the room.
     fn large_reservation(&self, starving: bool, kind: Option<sedsnet::config::DataType>) -> usize {
         let mut slot = self.large_waiter.lock().unwrap();
-        let Some(waiter) = slot.as_mut() else { return 0 };
+        let Some(waiter) = slot.as_mut() else {
+            return 0;
+        };
         if waiter.misses >= WAITER_MAX_MISSES || waiter.until.ready() {
             *slot = None;
             return 0;
@@ -746,7 +791,14 @@ impl TxQueueBudget {
                 waiter.len = waiter.len.max(len);
                 waiter.until = until;
             }
-            None => *slot = Some(Waiter { len, ty, until, misses: 0 }),
+            None => {
+                *slot = Some(Waiter {
+                    len,
+                    ty,
+                    until,
+                    misses: 0,
+                })
+            }
         }
     }
     fn clear_large_waiter(&self) {
@@ -756,7 +808,8 @@ impl TxQueueBudget {
     /// fewer than MANAGED_REQUEST_SHARE_OF_16 of the last 16 admissions.
     fn managed_request_admissible(&self) -> bool {
         self.pending.load(Ordering::Acquire) == 0
-            || self.recent_admissions.load(Ordering::Acquire).count_ones() < MANAGED_REQUEST_SHARE_OF_16
+            || self.recent_admissions.load(Ordering::Acquire).count_ones()
+                < MANAGED_REQUEST_SHARE_OF_16
     }
 
     fn try_send_inner(
@@ -765,7 +818,7 @@ impl TxQueueBudget {
         priority: u8,
         payload: &[u8],
         lease: Option<&sedsnet::router::PackedWriteLease>,
-        activity:Option<&Arc<TransportTxActivity>>,
+        activity: Option<&Arc<TransportTxActivity>>,
     ) -> sedsnet::TelemetryResult<()> {
         let mut stage = RefusalStage::Other;
         let result = self.try_send_admit(sender, priority, payload, lease, activity, &mut stage);
@@ -774,9 +827,11 @@ impl TxQueueBudget {
         }
         if result.is_ok() && self.short_lookahead {
             let request = u32::from(is_managed_variable_request(payload));
-            let _ = self.recent_admissions.try_update(Ordering::AcqRel, Ordering::Acquire, |bits| {
-                Some(((bits << 1) | request) & 0xFFFF)
-            });
+            let _ =
+                self.recent_admissions
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |bits| {
+                        Some(((bits << 1) | request) & 0xFFFF)
+                    });
         }
         if result.is_err() {
             let r = &self.refusals;
@@ -800,7 +855,7 @@ impl TxQueueBudget {
         priority: u8,
         payload: &[u8],
         lease: Option<&sedsnet::router::PackedWriteLease>,
-        activity:Option<&Arc<TransportTxActivity>>,
+        activity: Option<&Arc<TransportTxActivity>>,
         stage: &mut RefusalStage,
     ) -> sedsnet::TelemetryResult<()> {
         if payload.is_empty() {
@@ -815,7 +870,8 @@ impl TxQueueBudget {
         }
         // Accepted and dropped on the radio only: the station answers these.
         if self.short_lookahead && station_answered_request(payload) {
-            self.station_answered_requests.fetch_add(1, Ordering::Relaxed);
+            self.station_answered_requests
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(());
         }
         // Earlier parked frames go first; they keep the side's wire order.
@@ -825,10 +881,15 @@ impl TxQueueBudget {
             let _ = self.chunk_kind(payload);
         }
         let priority = radio_transport_priority(priority, payload);
-        let priority = if self.short_lookahead { radio_lane_priority(priority, payload) } else { priority };
-        let sdt_type = (self.short_lookahead && sedsnet::side_peek::is_side_transport_frame(payload))
-            .then(|| self.recovery_classifier.peek_type(payload))
-            .flatten();
+        let priority = if self.short_lookahead {
+            radio_lane_priority(priority, payload)
+        } else {
+            priority
+        };
+        let sdt_type = (self.short_lookahead
+            && sedsnet::side_peek::is_side_transport_frame(payload))
+        .then(|| self.recovery_classifier.peek_type(payload))
+        .flatten();
         let priority = match sdt_type {
             Some(ty) if ty == crate::telemetry_schema::data_type("HEARTBEAT") => LIVENESS_PRIORITY,
             Some(
@@ -872,7 +933,12 @@ impl TxQueueBudget {
         // compact bytes are distinct frames of a stateful stream.
         if self.short_lookahead
             && !sedsnet::side_peek::is_side_transport_frame(payload)
-            && self.parked.lock().unwrap().iter().any(|p| p.bytes == payload)
+            && self
+                .parked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p.bytes == payload)
         {
             self.coalesced_frames.fetch_add(1, Ordering::Relaxed);
             return Ok(());
@@ -908,12 +974,21 @@ impl TxQueueBudget {
             return Err(sedsnet::TelemetryError::Io("side tx busy"));
         }
         let control = uses_command_reserve(priority, payload);
-        *stage = if control { RefusalStage::ControlBudget } else { RefusalStage::OrdinaryBudget };
+        *stage = if control {
+            RefusalStage::ControlBudget
+        } else {
+            RefusalStage::OrdinaryBudget
+        };
         let receipt = (self.short_lookahead && control && is_delivery_receipt(payload))
             .then(|| receipt_key(payload))
             .flatten();
         if let Some(key) = receipt
-            && self.pending_receipts.lock().unwrap().iter().any(|(_, _, k)| *k == key)
+            && self
+                .pending_receipts
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, _, k)| *k == key)
         {
             // The identical receipt already waiting will be written first.
             self.coalesced_receipts.fetch_add(1, Ordering::Relaxed);
@@ -925,7 +1000,11 @@ impl TxQueueBudget {
             // in the router; never discard an accepted receipt.
             // Radio: bounded by airtime once the paced rate is known, so a
             // receipt or command never waits behind seconds of control frames.
-            let limit = if self.short_lookahead { self.control_cap_bytes() } else { self.limit };
+            let limit = if self.short_lookahead {
+                self.control_cap_bytes()
+            } else {
+                self.limit
+            };
             let allowance = if is_delivery_receipt(payload) {
                 limit.saturating_sub((limit / 4).min(256))
             } else {
@@ -948,7 +1027,9 @@ impl TxQueueBudget {
             // The station heartbeat (FC GND_TIMEOUT 3 s) also gets the
             // protected headroom, so bulk SDT in the writer cannot hold it.
             let protected = self.short_lookahead
-                && (is_protected_type(kind) || priority == LIVENESS_PRIORITY || priority == TIME_SYNC_PRIORITY);
+                && (is_protected_type(kind)
+                    || priority == LIVENESS_PRIORITY
+                    || priority == TIME_SYNC_PRIORITY);
             let allowance = self
                 .ordinary_limit
                 .saturating_add(if continuation && !self.short_lookahead {
@@ -956,7 +1037,11 @@ impl TxQueueBudget {
                 } else {
                     0
                 })
-                .saturating_add(if protected { PROTECTED_ORDINARY_HEADROOM } else { 0 });
+                .saturating_add(if protected {
+                    PROTECTED_ORDINARY_HEADROOM
+                } else {
+                    0
+                });
             let starving = !protected
                 && (payload.len() > self.ordinary_limit / 2 || must_not_starve_type(kind));
             // Radio with a park: no reservation. Every frame the writer cannot
@@ -987,9 +1072,15 @@ impl TxQueueBudget {
             // being refused on every pass and never sent.
             if admitted.is_err() && self.short_lookahead {
                 drop(commands.take());
-                if let Some(result) =
-                    self.try_park(sender, priority, payload, lease, activity, protected, reserved_for_large)
-                {
+                if let Some(result) = self.try_park(
+                    sender,
+                    priority,
+                    payload,
+                    lease,
+                    activity,
+                    protected,
+                    reserved_for_large,
+                ) {
                     if result.is_ok() && starving && reserved_for_large == 0 {
                         self.clear_large_waiter();
                     }
@@ -1043,24 +1134,40 @@ impl TxQueueBudget {
         let owned = payload.to_vec();
         let identity = (owned.as_ptr() as usize, owned.len());
         if self.is_time_sync(payload) {
-            self.note_time_sync(&owned, TxDeadline::now().after(Duration::from_millis(STALE_TIME_SYNC_MS)));
+            self.note_time_sync(
+                &owned,
+                TxDeadline::now().after(Duration::from_millis(STALE_TIME_SYNC_MS)),
+            );
         }
         if let Some(key) = receipt {
-            self.pending_receipts.lock().unwrap().push((identity.0, identity.1, key));
+            self.pending_receipts
+                .lock()
+                .unwrap()
+                .push((identity.0, identity.1, key));
         }
         // The receiver may pop immediately, but every worker takes this lock
         // before IO. Publish admission/progress atomically with actual channel
         // acceptance; a closed channel never admits the SDK offer.
         *stage = RefusalStage::TransportBusy;
         let mut records = self.write_leases.lock().unwrap();
-        let offer=|bytes| sender.send((priority,bytes)).map_err(|_|sedsnet::TelemetryError::HandlerError("radio tx queue closed"));
-        let accepted=if let Some(activity)=activity {
-            activity.try_enqueue_owned(self.recovery_classifier.classify(payload),owned,offer)
-        }else{
-            // Learn accepted templates for the protected-type lookup above.
-            offer(owned).inspect(|()|{self.recovery_classifier.classify(payload);})
+        let offer = |bytes| {
+            sender
+                .send((priority, bytes))
+                .map_err(|_| sedsnet::TelemetryError::HandlerError("radio tx queue closed"))
         };
-        if let Err(error)=accepted {drop(records);self.complete(priority,payload);return Err(error);}
+        let accepted = if let Some(activity) = activity {
+            activity.try_enqueue_owned(self.recovery_classifier.classify(payload), owned, offer)
+        } else {
+            // Learn accepted templates for the protected-type lookup above.
+            offer(owned).inspect(|()| {
+                self.recovery_classifier.classify(payload);
+            })
+        };
+        if let Err(error) = accepted {
+            drop(records);
+            self.complete(priority, payload);
+            return Err(error);
+        }
         if let Some(lease) = lease {
             match lease.admit() {
                 Ok(()) => records.push((identity.0, identity.1, lease.clone())),
@@ -1200,11 +1307,13 @@ impl TxQueueBudget {
         // pass while schema chunks filled the park, and no heartbeat reached
         // the FC for seconds.
         // The station heartbeat likewise: only its newest frame waits.
-        let cap = if install.is_some() || priority == LIVENESS_PRIORITY || priority == TIME_SYNC_PRIORITY {
-            PARK_MAX_BYTES
-        } else {
-            cap
-        };
+        let cap =
+            if install.is_some() || priority == LIVENESS_PRIORITY || priority == TIME_SYNC_PRIORITY
+            {
+                PARK_MAX_BYTES
+            } else {
+                cap
+            };
         let fits = |parked: &VecDeque<Parked>| {
             parked.is_empty()
                 || (parked.len() < self.park_frames
@@ -1221,7 +1330,10 @@ impl TxQueueBudget {
         let owned = payload.to_vec();
         let identity = (owned.as_ptr() as usize, owned.len());
         if self.is_time_sync(payload) {
-            self.note_time_sync(&owned, TxDeadline::now().after(Duration::from_millis(STALE_TIME_SYNC_MS)));
+            self.note_time_sync(
+                &owned,
+                TxDeadline::now().after(Duration::from_millis(STALE_TIME_SYNC_MS)),
+            );
         }
         let mut records = self.write_leases.lock().unwrap();
         let mut park = |bytes: Vec<u8>| {
@@ -1232,7 +1344,8 @@ impl TxQueueBudget {
                 shed_stream,
                 chunk,
                 chunk_dictionary,
-                expires: replaceable.map(|(_, max_age)| TxDeadline::now().after(Duration::from_millis(max_age))),
+                expires: replaceable
+                    .map(|(_, max_age)| TxDeadline::now().after(Duration::from_millis(max_age))),
                 install: install.is_some(),
                 lease: lease.cloned(),
                 activity: activity.cloned(),
@@ -1316,7 +1429,13 @@ impl TxQueueBudget {
             transfers.push_back((id, dictionary));
             return (true, dictionary);
         }
-        (true, transfers.iter().find(|(known, _)| *known == id).is_none_or(|(_, d)| *d))
+        (
+            true,
+            transfers
+                .iter()
+                .find(|(known, _)| *known == id)
+                .is_none_or(|(_, d)| *d),
+        )
     }
 
     fn forget_write_lease(&self, payload: &[u8]) {
@@ -1345,19 +1464,43 @@ impl TxQueueBudget {
             let first_other = parked.iter().enumerate().position(|(i, p)| {
                 !p.chunk
                     && (!sedsnet::side_peek::is_side_transport_frame(&p.bytes)
-                        || !parked.iter().take(i).any(|earlier| earlier.chunk_dictionary))
+                        || !parked
+                            .iter()
+                            .take(i)
+                            .any(|earlier| earlier.chunk_dictionary))
             });
             let chunk_turn = self.park_chunk_turn.load(Ordering::Relaxed);
-            let liveness = liveness_compact_index(parked.iter().map(|p| (p.priority, &p.bytes[..])), LIVENESS_PRIORITY)
-                .or_else(|| liveness_compact_index(parked.iter().map(|p| (p.priority, &p.bytes[..])), TIME_SYNC_PRIORITY));
-            let index = if let Some(index) = liveness { index } else { match (first_other, first_chunk) {
-                (Some(other), Some(chunk)) => if chunk_turn { chunk } else { other },
-                (Some(other), None) => other,
-                (None, Some(chunk)) => chunk,
-                (None, None) => break,
-            } };
+            let liveness = liveness_compact_index(
+                parked.iter().map(|p| (p.priority, &p.bytes[..])),
+                LIVENESS_PRIORITY,
+            )
+            .or_else(|| {
+                liveness_compact_index(
+                    parked.iter().map(|p| (p.priority, &p.bytes[..])),
+                    TIME_SYNC_PRIORITY,
+                )
+            });
+            let index = if let Some(index) = liveness {
+                index
+            } else {
+                match (first_other, first_chunk) {
+                    (Some(other), Some(chunk)) => {
+                        if chunk_turn {
+                            chunk
+                        } else {
+                            other
+                        }
+                    }
+                    (Some(other), None) => other,
+                    (None, Some(chunk)) => chunk,
+                    (None, None) => break,
+                }
+            };
             let front = &parked[index];
-            if front.lease.as_ref().is_some_and(|lease| lease.discard_if_retired())
+            if front
+                .lease
+                .as_ref()
+                .is_some_and(|lease| lease.discard_if_retired())
                 || crate::abort_retirement::suppress_write(&front.bytes)
             {
                 let frame = parked.remove(index).expect("index just chosen");
@@ -1369,7 +1512,11 @@ impl TxQueueBudget {
             }
             let len = front.bytes.len();
             let allowance = self.ordinary_limit
-                + if front.protected { PROTECTED_ORDINARY_HEADROOM } else { 0 };
+                + if front.protected {
+                    PROTECTED_ORDINARY_HEADROOM
+                } else {
+                    0
+                };
             if self
                 .pending_ordinary
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
@@ -1471,7 +1618,9 @@ fn radio_heartbeats_to_drop(frames: &[&[u8]], since_last_heartbeat_ms: Option<u6
     {
         return Vec::new();
     }
-    (0..frames.len()).filter(|&i| is_station_heartbeat_frame(frames[i])).collect()
+    (0..frames.len())
+        .filter(|&i| is_station_heartbeat_frame(frames[i]))
+        .collect()
 }
 
 /// A skipped HEARTBEAT is complete: it is best effort and the next one is due.
@@ -1502,25 +1651,63 @@ fn send_owned_write(
 /// Side effects that must drain before verified board recovery. Routine
 /// samples, board readbacks, ACKs and discovery do not own controller outputs.
 pub(crate) const RECOVERY_CONTROL_TYPES: &[&str] = &[
-    "ABORT", "VALVE_COMMAND", "ACTUATOR_COMMAND", "FLIGHT_COMMAND", "FLIGHT_STATE",
-    "BOARD_RECOVERY_REQUEST", "AB_FILL_DRIVE_SETTINGS", "AV_BAY_UNDERGLOW", "FLIGHT_BUZZER",
-    "DAQ_LOADCELL_CALIBRATION", "DAQ_KG50_CALIBRATION", "DAQ_LOG_CLOCK",
-    "DAQ_THERMAL_CALIBRATION", "DAQ_FILTER_CALIBRATION", "DAQ_KG50_INPUT", "DAQ_MCP_REFERENCE",
+    "ABORT",
+    "VALVE_COMMAND",
+    "ACTUATOR_COMMAND",
+    "FLIGHT_COMMAND",
+    "FLIGHT_STATE",
+    "BOARD_RECOVERY_REQUEST",
+    "AB_FILL_DRIVE_SETTINGS",
+    "AV_BAY_UNDERGLOW",
+    "FLIGHT_BUZZER",
+    "DAQ_LOADCELL_CALIBRATION",
+    "DAQ_KG50_CALIBRATION",
+    "DAQ_LOG_CLOCK",
+    "DAQ_THERMAL_CALIBRATION",
+    "DAQ_FILTER_CALIBRATION",
+    "DAQ_KG50_INPUT",
+    "DAQ_MCP_REFERENCE",
     "DAQ_SD_RETRY",
-    "RESERVED_135", "RESERVED_136",
+    "RESERVED_135",
+    "RESERVED_136",
 ];
-pub(crate) fn is_recovery_control_frame(payload:&[u8])->bool {
-    let Ok(info)=serialize::peek_frame_info_unchecked(payload) else {return true;};
+pub(crate) fn is_recovery_control_frame(payload: &[u8]) -> bool {
+    let Ok(info) = serialize::peek_frame_info_unchecked(payload) else {
+        return true;
+    };
     // Receipts, discovery and time sync are never work owed to the boards a
     // recovery resets (time sync is sent about once a second).
-    if info.ack_only() || sedsnet::discovery::is_discovery_type(info.envelope.ty) || matches!(info.envelope.ty,
-        sedsnet::config::DataType::ReliableAck|sedsnet::config::DataType::ReliablePartialAck|sedsnet::config::DataType::ReliablePacketRequest
-        |sedsnet::config::DataType::TimeSyncAnnounce|sedsnet::config::DataType::TimeSyncRequest|sedsnet::config::DataType::TimeSyncResponse) {return false;}
-    if RECOVERY_CONTROL_TYPES.iter().any(|name|info.envelope.ty==crate::telemetry_schema::data_type(name)){return true;}
-    static KNOWN:OnceLock<Vec<sedsnet::config::DataType>>=OnceLock::new();
-    let known=KNOWN.get_or_init(||{
-        let schema:serde_json::Value=serde_json::from_slice(include_bytes!("../../config/telemetry_config.json")).expect("compiled schema");
-        schema["types"].as_array().expect("compiled types").iter().map(|row|crate::telemetry_schema::data_type(row["name"].as_str().expect("type name"))).collect()
+    if info.ack_only()
+        || sedsnet::discovery::is_discovery_type(info.envelope.ty)
+        || matches!(
+            info.envelope.ty,
+            sedsnet::config::DataType::ReliableAck
+                | sedsnet::config::DataType::ReliablePartialAck
+                | sedsnet::config::DataType::ReliablePacketRequest
+                | sedsnet::config::DataType::TimeSyncAnnounce
+                | sedsnet::config::DataType::TimeSyncRequest
+                | sedsnet::config::DataType::TimeSyncResponse
+        )
+    {
+        return false;
+    }
+    if RECOVERY_CONTROL_TYPES
+        .iter()
+        .any(|name| info.envelope.ty == crate::telemetry_schema::data_type(name))
+    {
+        return true;
+    }
+    static KNOWN: OnceLock<Vec<sedsnet::config::DataType>> = OnceLock::new();
+    let known = KNOWN.get_or_init(|| {
+        let schema: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../../config/telemetry_config.json"))
+                .expect("compiled schema");
+        schema["types"]
+            .as_array()
+            .expect("compiled types")
+            .iter()
+            .map(|row| crate::telemetry_schema::data_type(row["name"].as_str().expect("type name")))
+            .collect()
     });
     !known.contains(&info.envelope.ty)
 }
@@ -1528,61 +1715,103 @@ pub(crate) fn is_recovery_control_frame(payload:&[u8])->bool {
 /// CRC-valid canonical template can teach an ordinary type; misses stay control.
 #[derive(Default)]
 pub struct RecoveryFrameClassifier {
-    templates:Mutex<VecDeque<(u32,bool,sedsnet::config::DataType)>>,
+    templates: Mutex<VecDeque<(u32, bool, sedsnet::config::DataType)>>,
     /// SDT chunk transfers by id: whether the frame they carry is recovery
     /// control. Learned from the first chunk; an unknown transfer is control.
-    chunk_transfers:Mutex<VecDeque<(u32,bool)>>,
+    chunk_transfers: Mutex<VecDeque<(u32, bool)>>,
 }
 impl RecoveryFrameClassifier {
     /// Call once per frame the transport accepted, in callback order: only
     /// accepted templates are ever referenced by later compact frames.
-    pub fn classify(&self,bytes:&[u8])->bool {
-        if !sedsnet::side_peek::is_side_transport_frame(bytes){return is_recovery_control_frame(bytes);}
-        if sedsnet::side_peek::is_side_transport_chunk(bytes) {return self.classify_chunk(bytes);}
-        let mut templates=self.templates.lock().unwrap();
-        if let Some((key,frame))=sedsnet::side_peek::side_full_frame(bytes) {
-            let Ok(info)=serialize::peek_frame_info_unchecked(&frame) else {return true;};
-            let control=is_recovery_control_frame(&frame);
-            if let Some(i)=templates.iter().position(|(id,_,_)|*id==key){templates.remove(i);}
-            if templates.len()>=256{templates.pop_front();}templates.push_back((key,control,info.envelope.ty));
+    pub fn classify(&self, bytes: &[u8]) -> bool {
+        if !sedsnet::side_peek::is_side_transport_frame(bytes) {
+            return is_recovery_control_frame(bytes);
+        }
+        if sedsnet::side_peek::is_side_transport_chunk(bytes) {
+            return self.classify_chunk(bytes);
+        }
+        let mut templates = self.templates.lock().unwrap();
+        if let Some((key, frame)) = sedsnet::side_peek::side_full_frame(bytes) {
+            let Ok(info) = serialize::peek_frame_info_unchecked(&frame) else {
+                return true;
+            };
+            let control = is_recovery_control_frame(&frame);
+            if let Some(i) = templates.iter().position(|(id, _, _)| *id == key) {
+                templates.remove(i);
+            }
+            if templates.len() >= 256 {
+                templates.pop_front();
+            }
+            templates.push_back((key, control, info.envelope.ty));
             return control;
         }
-        if !sedsnet::side_peek::is_side_compact_frame(bytes) {return true;}
-        sedsnet::side_peek::side_template_id(bytes).and_then(|id|templates.iter().find(|(key,_,_)|*key==id).map(|(_,control,_)|*control)).unwrap_or(true)
+        if !sedsnet::side_peek::is_side_compact_frame(bytes) {
+            return true;
+        }
+        sedsnet::side_peek::side_template_id(bytes)
+            .and_then(|id| {
+                templates
+                    .iter()
+                    .find(|(key, _, _)| *key == id)
+                    .map(|(_, control, _)| *control)
+            })
+            .unwrap_or(true)
     }
     /// A schema or other bulk transfer split into SDT chunks is not recovery
     /// control (it never blocks recovery quiesce); a chunked control frame,
     /// or a chunk of a transfer whose first chunk was not seen, is.
-    fn classify_chunk(&self,bytes:&[u8])->bool {
-        let Some(chunk)=sedsnet::side_peek::side_chunk(bytes) else {return true;};
-        let id=u32::from(chunk.transfer);
-        let mut transfers=self.chunk_transfers.lock().unwrap();
-        if chunk.index!=0 {
-            return transfers.iter().find(|(known,_)|*known==id).is_none_or(|(_,control)|*control);
+    fn classify_chunk(&self, bytes: &[u8]) -> bool {
+        let Some(chunk) = sedsnet::side_peek::side_chunk(bytes) else {
+            return true;
+        };
+        let id = u32::from(chunk.transfer);
+        let mut transfers = self.chunk_transfers.lock().unwrap();
+        if chunk.index != 0 {
+            return transfers
+                .iter()
+                .find(|(known, _)| *known == id)
+                .is_none_or(|(_, control)| *control);
         }
-        let data=chunk.payload;
-        let frame=if sedsnet::side_peek::is_side_full_frame(data) {
-            let Some(frame)=sedsnet::side_peek::side_full_frame_prefix(data) else {return true;};
+        let data = chunk.payload;
+        let frame = if sedsnet::side_peek::is_side_full_frame(data) {
+            let Some(frame) = sedsnet::side_peek::side_full_frame_prefix(data) else {
+                return true;
+            };
             frame
         } else {
             data
         };
-        let control=is_recovery_control_frame(frame);
-        transfers.retain(|(known,_)|*known!=id);
-        if transfers.len()>=32 {transfers.pop_front();}
-        transfers.push_back((id,control));
+        let control = is_recovery_control_frame(frame);
+        transfers.retain(|(known, _)| *known != id);
+        if transfers.len() >= 32 {
+            transfers.pop_front();
+        }
+        transfers.push_back((id, control));
         control
     }
     /// The wire type of a canonical frame or of an SDT frame whose template
     /// this side already accepted. Read-only: a refused frame teaches nothing.
-    fn peek_type(&self,bytes:&[u8])->Option<sedsnet::config::DataType>{
-        if !sedsnet::side_peek::is_side_transport_frame(bytes){return serialize::peek_frame_info(bytes).ok().map(|info|info.envelope.ty);}
-        if let Some((_,frame))=sedsnet::side_peek::side_full_frame(bytes) {
-            return serialize::peek_frame_info(&frame).ok().map(|info|info.envelope.ty);
+    fn peek_type(&self, bytes: &[u8]) -> Option<sedsnet::config::DataType> {
+        if !sedsnet::side_peek::is_side_transport_frame(bytes) {
+            return serialize::peek_frame_info(bytes)
+                .ok()
+                .map(|info| info.envelope.ty);
         }
-        if !sedsnet::side_peek::is_side_compact_frame(bytes) {return None;}
-        let id=sedsnet::side_peek::side_template_id(bytes)?;
-        self.templates.lock().unwrap().iter().find(|(key,_,_)|*key==id).map(|(_,_,ty)|*ty)
+        if let Some((_, frame)) = sedsnet::side_peek::side_full_frame(bytes) {
+            return serialize::peek_frame_info(&frame)
+                .ok()
+                .map(|info| info.envelope.ty);
+        }
+        if !sedsnet::side_peek::is_side_compact_frame(bytes) {
+            return None;
+        }
+        let id = sedsnet::side_peek::side_template_id(bytes)?;
+        self.templates
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(key, _, _)| *key == id)
+            .map(|(_, _, ty)| *ty)
     }
 }
 /// Ownership lasts through queue pop and an entire partial/failed physical
@@ -1592,43 +1821,90 @@ impl RecoveryFrameClassifier {
 pub struct TransportTxActivity {
     pending: AtomicUsize,
     pending_control: AtomicUsize,
-    owners:Mutex<Vec<(usize,usize,bool)>>,
+    owners: Mutex<Vec<(usize, usize, bool)>>,
 }
 impl TransportTxActivity {
     #[cfg(test)]
-    pub fn try_enqueue(&self,send:impl FnOnce()->sedsnet::TelemetryResult<()>)->sedsnet::TelemetryResult<()> {
-        self.try_enqueue_classified(true,send)
+    pub fn try_enqueue(
+        &self,
+        send: impl FnOnce() -> sedsnet::TelemetryResult<()>,
+    ) -> sedsnet::TelemetryResult<()> {
+        self.try_enqueue_classified(true, send)
     }
-    pub fn try_enqueue_classified(&self,control:bool,send:impl FnOnce()->sedsnet::TelemetryResult<()>)->sedsnet::TelemetryResult<()> {
-        if control {self.pending_control.try_update(Ordering::AcqRel,Ordering::Acquire,|n|n.checked_add(1))
-            .map_err(|_|sedsnet::TelemetryError::Io("side control tx busy"))?;}
-        if self.pending.try_update(Ordering::AcqRel,Ordering::Acquire,|n|n.checked_add(1)).is_err(){
-            if control{self.pending_control.fetch_sub(1,Ordering::AcqRel);}return Err(sedsnet::TelemetryError::Io("side tx busy"));
+    pub fn try_enqueue_classified(
+        &self,
+        control: bool,
+        send: impl FnOnce() -> sedsnet::TelemetryResult<()>,
+    ) -> sedsnet::TelemetryResult<()> {
+        if control {
+            self.pending_control
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
+                .map_err(|_| sedsnet::TelemetryError::Io("side control tx busy"))?;
         }
-        if let Err(error)=send(){self.complete_classified(control);return Err(error);}
+        if self
+            .pending
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
+            .is_err()
+        {
+            if control {
+                self.pending_control.fetch_sub(1, Ordering::AcqRel);
+            }
+            return Err(sedsnet::TelemetryError::Io("side tx busy"));
+        }
+        if let Err(error) = send() {
+            self.complete_classified(control);
+            return Err(error);
+        }
         Ok(())
     }
-    pub fn try_enqueue_owned(&self,control:bool,payload:Vec<u8>,send:impl FnOnce(Vec<u8>)->sedsnet::TelemetryResult<()>)->sedsnet::TelemetryResult<()> {
-        let mut owners=self.owners.lock().unwrap();
-        if owners.len()>=4096{return Err(sedsnet::TelemetryError::Io("side owner tracking busy"));}
-        let identity=(payload.as_ptr()as usize,payload.len(),control);
-        self.try_enqueue_classified(control,||{owners.push(identity);let result=send(payload);if result.is_err(){owners.pop();}result})
+    pub fn try_enqueue_owned(
+        &self,
+        control: bool,
+        payload: Vec<u8>,
+        send: impl FnOnce(Vec<u8>) -> sedsnet::TelemetryResult<()>,
+    ) -> sedsnet::TelemetryResult<()> {
+        let mut owners = self.owners.lock().unwrap();
+        if owners.len() >= 4096 {
+            return Err(sedsnet::TelemetryError::Io("side owner tracking busy"));
+        }
+        let identity = (payload.as_ptr() as usize, payload.len(), control);
+        self.try_enqueue_classified(control, || {
+            owners.push(identity);
+            let result = send(payload);
+            if result.is_err() {
+                owners.pop();
+            }
+            result
+        })
     }
     #[cfg(test)]
-    pub fn has_pending(&self)->bool {self.pending.load(Ordering::Acquire)!=0}
-    pub fn has_pending_control(&self)->bool {self.pending_control.load(Ordering::Acquire)!=0}
-    fn complete_classified(&self,control:bool){
-        if control {let old=self.pending_control.fetch_sub(1,Ordering::AcqRel);debug_assert!(old!=0,"unowned controller completion");}
-        let old=self.pending.fetch_sub(1,Ordering::AcqRel);debug_assert!(old!=0,"unowned software completion");
+    pub fn has_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire) != 0
     }
-    pub(crate) fn complete_frame(&self,payload:&[u8]){
-        let mut owners=self.owners.lock().unwrap();
-        let control=owners.iter().position(|(ptr,len,_)|*ptr==payload.as_ptr()as usize&&*len==payload.len())
-            .map(|index|owners.swap_remove(index).2).unwrap_or(true);
+    pub fn has_pending_control(&self) -> bool {
+        self.pending_control.load(Ordering::Acquire) != 0
+    }
+    fn complete_classified(&self, control: bool) {
+        if control {
+            let old = self.pending_control.fetch_sub(1, Ordering::AcqRel);
+            debug_assert!(old != 0, "unowned controller completion");
+        }
+        let old = self.pending.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(old != 0, "unowned software completion");
+    }
+    pub(crate) fn complete_frame(&self, payload: &[u8]) {
+        let mut owners = self.owners.lock().unwrap();
+        let control = owners
+            .iter()
+            .position(|(ptr, len, _)| *ptr == payload.as_ptr() as usize && *len == payload.len())
+            .map(|index| owners.swap_remove(index).2)
+            .unwrap_or(true);
         self.complete_classified(control);
     }
     #[cfg(test)]
-    fn complete(&self){self.complete_classified(true);}
+    fn complete(&self) {
+        self.complete_classified(true);
+    }
 }
 
 pub struct CommsWorkerHandle {
@@ -1768,7 +2044,9 @@ impl WireBacklog {
         let priority = radio_transport_priority(priority, &payload);
         // These bytes come from the local router callback. SDT envelopes may
         // depend on earlier dictionary/chunk frames; canonical controls do not.
-        let independent_control = priority >= 16 && priority != 254 && !sedsnet::side_peek::is_side_transport_frame(&payload);
+        let independent_control = priority >= 16
+            && priority != 254
+            && !sedsnet::side_peek::is_side_transport_frame(&payload);
         // Route advertisements and application controls both carry priority
         // 255. A FIFO in that band put a newly requested state change behind
         // seconds of startup advertisements. Preserve every accepted route
@@ -2068,7 +2346,10 @@ impl WireBacklog {
         if let Some(state) = self.pop_first_matching(crate::comms::is_abort_flight_state) {
             return Some(state);
         }
-        let index = self.ordered.iter().position(|(_, bytes)| crate::comms::is_abort_flight_state(bytes))?;
+        let index = self
+            .ordered
+            .iter()
+            .position(|(_, bytes)| crate::comms::is_abort_flight_state(bytes))?;
         self.ordered.remove(index)
     }
     /// The Abort's FLIGHT_STATE=15 that joins its ABORT's write, if queued.
@@ -2079,15 +2360,23 @@ impl WireBacklog {
     }
     /// The frame `backlog_pop` would take next from the priority lanes.
     fn next_priority_frame(&self) -> Option<&Vec<u8>> {
-        self.priorities.last_key_value().and_then(|(_, queue)| queue.front())
+        self.priorities
+            .last_key_value()
+            .and_then(|(_, queue)| queue.front())
     }
     /// Take the first priority-lane frame (highest priority, FIFO within it)
     /// that `matches`.
     fn pop_first_matching(&mut self, matches: impl Fn(&[u8]) -> bool) -> Option<(u8, Vec<u8>)> {
         let (priority, index) = self.priorities.iter().rev().find_map(|(priority, queue)| {
-            queue.iter().position(|bytes| matches(bytes)).map(|index| (*priority, index))
+            queue
+                .iter()
+                .position(|bytes| matches(bytes))
+                .map(|index| (*priority, index))
         })?;
-        let queue = self.priorities.get_mut(&priority).expect("priority just found");
+        let queue = self
+            .priorities
+            .get_mut(&priority)
+            .expect("priority just found");
         let bytes = queue.remove(index).expect("index just found");
         if queue.is_empty() {
             self.priorities.remove(&priority);
@@ -2110,10 +2399,17 @@ impl WireBacklog {
         // A heartbeat goes ahead of waiting receipts at most once a second,
         // which bounds the FC's heartbeat gap without starving receipts.
         let overtake = self.receipts.is_empty()
-            || self.heartbeat_overtook.is_none_or(|at| at.after(Duration::from_millis(1_000)).ready());
+            || self
+                .heartbeat_overtook
+                .is_none_or(|at| at.after(Duration::from_millis(1_000)).ready());
         if self.preserve_order
             && let Some(index) = overtake
-                .then(|| liveness_compact_index(self.ordered.iter().map(|(p, b)| (*p, &b[..])), LIVENESS_PRIORITY))
+                .then(|| {
+                    liveness_compact_index(
+                        self.ordered.iter().map(|(p, b)| (*p, &b[..])),
+                        LIVENESS_PRIORITY,
+                    )
+                })
                 .flatten()
                 .inspect(|_| {
                     if !self.receipts.is_empty() {
@@ -2123,7 +2419,12 @@ impl WireBacklog {
                 .or_else(|| {
                     self.receipts
                         .is_empty()
-                        .then(|| liveness_compact_index(self.ordered.iter().map(|(p, b)| (*p, &b[..])), TIME_SYNC_PRIORITY))
+                        .then(|| {
+                            liveness_compact_index(
+                                self.ordered.iter().map(|(p, b)| (*p, &b[..])),
+                                TIME_SYNC_PRIORITY,
+                            )
+                        })
                         .flatten()
                 })
         {
@@ -2143,7 +2444,10 @@ impl WireBacklog {
                 // side can starve the other. Stateful SDT order stays intact.
                 // ABORT and operator commands first; then receipts and time
                 // sync; the station's own retransmittable requests last.
-                if self.next_priority_frame().is_some_and(|bytes| own_retransmit(bytes)) {
+                if self
+                    .next_priority_frame()
+                    .is_some_and(|bytes| own_retransmit(bytes))
+                {
                     let packet = self
                         .pop_first_matching(urgent_control)
                         .or_else(|| self.receipts.pop_front())
@@ -2448,9 +2752,16 @@ mod priority_tests {
     /// The real bundle eligibility of a raw UART radio link, over a fake device.
     struct BundleTestComms;
     impl CommsDevice for BundleTestComms {
-        fn bundle_frame_len(&self, priority: u8, payload: &[u8], first: Option<(u8, &[u8])>) -> Option<usize> {
+        fn bundle_frame_len(
+            &self,
+            priority: u8,
+            payload: &[u8],
+            first: Option<(u8, &[u8])>,
+        ) -> Option<usize> {
             let class = crate::comms::radio_bundle_class(priority, payload)?;
-            if let Some((p, f)) = first && crate::comms::radio_bundle_class(p, f) != Some(class) {
+            if let Some((p, f)) = first
+                && crate::comms::radio_bundle_class(p, f) != Some(class)
+            {
                 return None;
             }
             Some(payload.len())
@@ -2459,7 +2770,11 @@ mod priority_tests {
             unreachable!()
         }
         fn set_side_id(&mut self, _: RouterSideId) {}
-        fn recv_packet(&mut self, _: &Router, _: &mut dyn FnMut(&Packet)) -> sedsnet::TelemetryResult<()> {
+        fn recv_packet(
+            &mut self,
+            _: &Router,
+            _: &mut dyn FnMut(&Packet),
+        ) -> sedsnet::TelemetryResult<()> {
             unreachable!()
         }
     }
@@ -2501,9 +2816,19 @@ mod priority_tests {
                     backlog.push(255, aborted.clone(), false);
                 }
                 let pop = |backlog: &mut WireBacklog| {
-                    if critical { backlog.pop_critical() } else { backlog.pop() }.unwrap().1
+                    if critical {
+                        backlog.pop_critical()
+                    } else {
+                        backlog.pop()
+                    }
+                    .unwrap()
+                    .1
                 };
-                assert_eq!(pop(&mut backlog), abort, "ABORT first (critical={critical})");
+                assert_eq!(
+                    pop(&mut backlog),
+                    abort,
+                    "ABORT first (critical={critical})"
+                );
                 assert_eq!(
                     pop(&mut backlog),
                     aborted,
@@ -2527,7 +2852,10 @@ mod priority_tests {
         let b = bundle_test_frame("HEARTBEAT", "HEART_BEAT", 2, &[]);
         let abort = bundle_test_frame("ABORT", "ABORT", 3, b"SEDS_MANUAL_ABORT_V1:K");
         let c = bundle_test_frame("HEARTBEAT", "HEART_BEAT", 4, &[]);
-        assert!(crate::comms::radio_bundle_class(255, &abort).is_none(), "ABORT never joins a bundle");
+        assert!(
+            crate::comms::radio_bundle_class(255, &abort).is_none(),
+            "ABORT never joins a bundle"
+        );
         let mut backlog = WireBacklog::new(true);
         for frame in [&a, &b, &abort, &c] {
             backlog.push(255, frame.clone(), false);
@@ -2556,17 +2884,31 @@ mod priority_tests {
         let gap = RADIO_HEARTBEAT_MAX_GAP_MS;
         // FC's GND_TIMEOUT (3000 ms) must hold two consecutive radio losses.
         assert!(3 * gap <= 3000);
-        assert_eq!(radio_heartbeats_to_drop(&[&hb, &gps], Some(gap - 1)), vec![0]);
+        assert_eq!(
+            radio_heartbeats_to_drop(&[&hb, &gps], Some(gap - 1)),
+            vec![0]
+        );
         assert_eq!(radio_heartbeats_to_drop(&[&gps, &hb], Some(0)), vec![1]);
-        assert!(radio_heartbeats_to_drop(&[&gps, &hb], Some(gap)).is_empty(), "the gap is never exceeded");
-        assert!(radio_heartbeats_to_drop(&[&gps, &hb], None).is_empty(), "the first one always goes");
-        assert!(radio_heartbeats_to_drop(&[&hb], Some(0)).is_empty(), "never the write's only content");
+        assert!(
+            radio_heartbeats_to_drop(&[&gps, &hb], Some(gap)).is_empty(),
+            "the gap is never exceeded"
+        );
+        assert!(
+            radio_heartbeats_to_drop(&[&gps, &hb], None).is_empty(),
+            "the first one always goes"
+        );
+        assert!(
+            radio_heartbeats_to_drop(&[&hb], Some(0)).is_empty(),
+            "never the write's only content"
+        );
         assert!(radio_heartbeats_to_drop(&[&hb, &hb], Some(0)).is_empty());
     }
     #[test]
     fn bundle_followers_respect_the_size_and_class_limits() {
         let mut backlog = WireBacklog::new(true);
-        let frames: Vec<Vec<u8>> = (0..40u64).map(|i| bundle_test_frame("HEARTBEAT", "HEART_BEAT", i, &[])).collect();
+        let frames: Vec<Vec<u8>> = (0..40u64)
+            .map(|i| bundle_test_frame("HEARTBEAT", "HEART_BEAT", i, &[]))
+            .collect();
         for frame in &frames {
             backlog.push(255, frame.clone(), false);
         }
@@ -2580,7 +2922,11 @@ mod priority_tests {
         while backlog.pop().is_some() {
             left += 1;
         }
-        assert_eq!(left + followers.len() + 1, frames.len(), "nothing lost or duplicated");
+        assert_eq!(
+            left + followers.len() + 1,
+            frames.len(),
+            "nothing lost or duplicated"
+        );
     }
     fn batch_test_command(name: &str, payload: &[u8]) -> Vec<u8> {
         crate::telemetry_schema::initialize().unwrap();
@@ -2664,12 +3010,23 @@ mod priority_tests {
                 backlog.push(255, abort.clone(), false);
                 backlog.push(state_priority, aborted.clone(), false);
                 let mut order = Vec::new();
-                while let Some((_, bytes)) = if critical { backlog.pop_critical().or_else(|| backlog.pop()) } else { backlog.pop() } {
+                while let Some((_, bytes)) = if critical {
+                    backlog.pop_critical().or_else(|| backlog.pop())
+                } else {
+                    backlog.pop()
+                } {
                     order.push(bytes);
                 }
                 let at = |frame: &Vec<u8>| order.iter().position(|b| b == frame).unwrap();
-                assert_eq!(at(&abort) + 1, at(&aborted), "FLIGHT_STATE=15 right after the ABORT (priority {state_priority}, critical {critical})");
-                assert!(at(&query) > at(&aborted), "the query after both (priority {state_priority}, critical {critical})");
+                assert_eq!(
+                    at(&abort) + 1,
+                    at(&aborted),
+                    "FLIGHT_STATE=15 right after the ABORT (priority {state_priority}, critical {critical})"
+                );
+                assert!(
+                    at(&query) > at(&aborted),
+                    "the query after both (priority {state_priority}, critical {critical})"
+                );
             }
         }
     }
@@ -3327,10 +3684,7 @@ mod priority_tests {
             }
         }
         assert!(receipt_seen);
-        assert_eq!(
-            metadata,
-            [b"\x61first".to_vec(), b"\x61second".to_vec()]
-        );
+        assert_eq!(metadata, [b"\x61first".to_vec(), b"\x61second".to_vec()]);
     }
 
     #[test]
@@ -3551,7 +3905,11 @@ mod priority_tests {
         assert_eq!(budget.diagnostics()["parked_frames"], 1);
         chunk = chunk_at(2);
         budget.try_send(&tx, 254, &chunk).unwrap();
-        assert_eq!(budget.diagnostics()["parked_frames"], 2, "schema chunks are never shed");
+        assert_eq!(
+            budget.diagnostics()["parked_frames"],
+            2,
+            "schema chunks are never shed"
+        );
         // The same protected allowance survives a full ordinary lookahead.
         for id in 0..64 {
             let mut control = [0xff; 32];
@@ -3559,7 +3917,10 @@ mod priority_tests {
             budget.try_send(&tx, 255, &control).unwrap();
         }
         let (priority, prefix) = rx.try_recv().unwrap();
-        assert_eq!(crate::side_frame_test_support::chunk_index(&prefix), Some(0));
+        assert_eq!(
+            crate::side_frame_test_support::chunk_index(&prefix),
+            Some(0)
+        );
         budget.complete(priority, &prefix);
         // Completion moved the next parked chunk to the writer, in order.
         assert_eq!(budget.diagnostics()["parked_frames"], 1);
@@ -3599,7 +3960,8 @@ mod priority_tests {
             while let Ok((priority, bytes)) = rx.try_recv() {
                 if bytes.starts_with(b"\x61") {
                     let peeked = sedsnet::side_peek::side_chunk_unchecked(&bytes).unwrap();
-                    let (id, index, total) = (u32::from(peeked.transfer), peeked.index, peeked.total);
+                    let (id, index, total) =
+                        (u32::from(peeked.transfer), peeked.index, peeked.total);
                     assert_eq!(
                         crc32fast::hash(&bytes[..bytes.len() - 4]),
                         u32::from_le_bytes(bytes[bytes.len() - 4..].try_into().unwrap())
@@ -3846,7 +4208,10 @@ mod priority_tests {
         while let Ok(frame) = rx.try_recv() {
             written.push(frame);
         }
-        assert!(written.iter().any(|(p, f)| *p == 255 && *f == abort), "Abort reaches the writer first-class");
+        assert!(
+            written.iter().any(|(p, f)| *p == 255 && *f == abort),
+            "Abort reaches the writer first-class"
+        );
         assert!(!is_abort_frame(&[1; 100]));
     }
 
@@ -3860,7 +4225,10 @@ mod priority_tests {
         assert!(budget.try_send(&tx, 0, &[2; 192]).is_err());
         // ...and from now on small frames may not take the room it needs.
         assert!(budget.try_send(&tx, 0, &[3; 60]).is_err());
-        assert_eq!(budget.diagnostics()["refusals"]["large_frame_reservation"], 1);
+        assert_eq!(
+            budget.diagnostics()["refusals"]["large_frame_reservation"],
+            1
+        );
         let (priority, payload) = rx.try_recv().unwrap();
         budget.complete(priority, &payload);
         // Small frames may still use what the large frame leaves free...
@@ -3872,18 +4240,36 @@ mod priority_tests {
             assert_eq!(f.len(), expected);
             budget.complete(p, &f);
         }
-        assert!(budget.large_waiter.lock().unwrap().is_none(), "released once admitted");
+        assert!(
+            budget.large_waiter.lock().unwrap().is_none(),
+            "released once admitted"
+        );
         // A small discovery announcement also holds its turn: equal-or-larger
         // ordinary frames cannot keep jumping ahead of it.
         use sedsnet::config::{DataEndpoint, DataType};
-        let announce = serialize::pack_packet(&Packet::new(DataType::DiscoveryAddress, &[DataEndpoint::Discovery], "GS", 1, Arc::from(vec![9u8; 40])).unwrap()).to_vec();
+        let announce = serialize::pack_packet(
+            &Packet::new(
+                DataType::DiscoveryAddress,
+                &[DataEndpoint::Discovery],
+                "GS",
+                1,
+                Arc::from(vec![9u8; 40]),
+            )
+            .unwrap(),
+        )
+        .to_vec();
         assert!(must_not_starve(&announce));
         let filler = vec![4u8; 256 - announce.len() + 1];
         budget.try_send(&tx, 0, &filler).unwrap();
         assert!(budget.try_send(&tx, 0, &announce).is_err());
         let (p, f) = rx.try_recv().unwrap();
         budget.complete(p, &f);
-        assert!(budget.try_send(&tx, 0, &vec![5u8; 256 - announce.len() + 1]).is_err(), "cannot jump the announcement");
+        assert!(
+            budget
+                .try_send(&tx, 0, &vec![5u8; 256 - announce.len() + 1])
+                .is_err(),
+            "cannot jump the announcement"
+        );
         budget.try_send(&tx, 0, &announce).unwrap();
     }
 
@@ -3896,7 +4282,17 @@ mod priority_tests {
     fn re_encoded_retry_takes_its_own_reservation() {
         use sedsnet::config::{DataEndpoint, DataType};
         let address = |stamp: u64, fill: u8| {
-            serialize::pack_packet(&Packet::new(DataType::DiscoveryAddress, &[DataEndpoint::Discovery], "GS", stamp, Arc::from(vec![fill; 60])).unwrap()).to_vec()
+            serialize::pack_packet(
+                &Packet::new(
+                    DataType::DiscoveryAddress,
+                    &[DataEndpoint::Discovery],
+                    "GS",
+                    stamp,
+                    Arc::from(vec![fill; 60]),
+                )
+                .unwrap(),
+            )
+            .to_vec()
         };
         let budget = TxQueueBudget::new_radio_unparked(2048, 256);
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -3908,10 +4304,15 @@ mod priority_tests {
         // Room exists; the router now offers a fresh encoding of the frame.
         let retry = address(2, 8);
         assert_ne!(first, retry);
-        budget.try_send(&tx, 255, &retry).expect("the re-encoded retry takes the held room");
+        budget
+            .try_send(&tx, 255, &retry)
+            .expect("the re-encoded retry takes the held room");
         // With the reservation released, small frames flow again at once.
         budget.try_send(&tx, 0, &[3; 40]).unwrap();
-        assert_eq!(budget.diagnostics()["refusals"]["large_frame_reservation"], 0);
+        assert_eq!(
+            budget.diagnostics()["refusals"]["large_frame_reservation"],
+            0
+        );
     }
 
     fn sdt_wrapped(frame: &[u8], template: u8) -> Vec<u8> {
@@ -3928,7 +4329,17 @@ mod priority_tests {
     fn compact_time_sync_and_receipts_are_never_held_for_a_reservation() {
         use sedsnet::config::{DataEndpoint, DataType};
         crate::telemetry_schema::initialize().unwrap();
-        let announce = serialize::pack_packet(&Packet::new(DataType::TimeSyncAnnounce, &[DataEndpoint::TimeSync], "GS", 5, Arc::from(vec![0u8; 16])).unwrap()).to_vec();
+        let announce = serialize::pack_packet(
+            &Packet::new(
+                DataType::TimeSyncAnnounce,
+                &[DataEndpoint::TimeSync],
+                "GS",
+                5,
+                Arc::from(vec![0u8; 16]),
+            )
+            .unwrap(),
+        )
+        .to_vec();
         let announce = sdt_wrapped(&announce, 3);
         let budget = TxQueueBudget::new_radio_unparked(2048, 256);
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -3937,10 +4348,14 @@ mod priority_tests {
         // Opaque ordinary frames (0x64/0x65 are reserved first bytes).
         assert!(budget.try_send(&tx, 254, &[0x64; 192]).is_err());
         assert!(budget.try_send(&tx, 254, &[0x65; 40]).is_err());
-        budget.try_send(&tx, 254, &announce).expect("time sync is not held for the chunk");
+        budget
+            .try_send(&tx, 254, &announce)
+            .expect("time sync is not held for the chunk");
         // Its accepted template now identifies the compact references too.
         let reference = crate::side_frame_test_support::side_frame(2, &[0, 3, 1, 2, 3]);
-        budget.try_send(&tx, 254, &reference).expect("a compact reference to time sync is protected");
+        budget
+            .try_send(&tx, 254, &reference)
+            .expect("a compact reference to time sync is protected");
         assert!(rx.try_recv().is_ok());
     }
 
@@ -3950,7 +4365,19 @@ mod priority_tests {
     #[test]
     fn identical_waiting_receipt_is_coalesced() {
         use sedsnet::config::{DataEndpoint, DataType};
-        let ack = |stamp| serialize::pack_packet(&Packet::new(DataType::ReliableAck, &[DataEndpoint::TelemetryError], "GS", stamp, Arc::from(9u64.to_le_bytes())).unwrap()).to_vec();
+        let ack = |stamp| {
+            serialize::pack_packet(
+                &Packet::new(
+                    DataType::ReliableAck,
+                    &[DataEndpoint::TelemetryError],
+                    "GS",
+                    stamp,
+                    Arc::from(9u64.to_le_bytes()),
+                )
+                .unwrap(),
+            )
+            .to_vec()
+        };
         let budget = TxQueueBudget::new_radio(2048, 256);
         let (tx, mut rx) = mpsc::unbounded_channel();
         budget.try_send(&tx, 255, &ack(1)).unwrap();
@@ -3972,8 +4399,17 @@ mod priority_tests {
     fn full_writer_parks_frames_in_order_and_sheds_only_stale_telemetry() {
         crate::telemetry_schema::initialize().unwrap();
         let gps = |stamp: u64| {
-            serialize::pack_packet(&Packet::new(crate::telemetry_schema::data_type("GPS_DATA"),
-                &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")], "GS", stamp, Arc::from([0u8; 12])).unwrap()).to_vec()
+            serialize::pack_packet(
+                &Packet::new(
+                    crate::telemetry_schema::data_type("GPS_DATA"),
+                    &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")],
+                    "GS",
+                    stamp,
+                    Arc::from([0u8; 12]),
+                )
+                .unwrap(),
+            )
+            .to_vec()
         };
         let budget = TxQueueBudget::new_radio(2048, 256);
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -4000,7 +4436,11 @@ mod priority_tests {
         assert_eq!(order[0][0], 2);
         assert_eq!(order[1][0], 3);
         let newest = serialize::unpack_packet(order.last().unwrap()).unwrap();
-        assert_eq!(newest.timestamp(), 199, "the freshest telemetry is what remains");
+        assert_eq!(
+            newest.timestamp(),
+            199,
+            "the freshest telemetry is what remains"
+        );
         assert_eq!(budget.pending.load(Ordering::Acquire), 0);
     }
 
@@ -4008,7 +4448,14 @@ mod priority_tests {
     fn managed_variable_requests_are_rate_limited_on_the_radio_only() {
         use sedsnet::config::{DataEndpoint, DataType};
         let request = |n: u8| {
-            let packet = Packet::new(DataType::ManagedVariableRequest, &[DataEndpoint::Discovery], "GS", u64::from(n), Arc::from(vec![n; 4])).unwrap();
+            let packet = Packet::new(
+                DataType::ManagedVariableRequest,
+                &[DataEndpoint::Discovery],
+                "GS",
+                u64::from(n),
+                Arc::from(vec![n; 4]),
+            )
+            .unwrap();
             serialize::pack_packet(&packet).to_vec()
         };
         assert!(is_managed_variable_request(&request(0)));
@@ -4028,7 +4475,10 @@ mod priority_tests {
                 sent += 1;
             }
         }
-        assert_eq!(sent, 0, "the last 16 admissions are already mostly requests");
+        assert_eq!(
+            sent, 0,
+            "the last 16 admissions are already mostly requests"
+        );
         for _ in 0..16 {
             radio.try_send(&tx, 0, &[2; 40]).unwrap();
             let (p, f) = rx.try_recv().unwrap();
@@ -4039,8 +4489,16 @@ mod priority_tests {
                 sent += 1;
             }
         }
-        assert_eq!(sent, MANAGED_REQUEST_SHARE_OF_16 as usize, "bounded share; the router keeps the rest");
-        assert!(radio.diagnostics()["refusals"]["managed_request_rate"].as_u64().unwrap() >= 20);
+        assert_eq!(
+            sent, MANAGED_REQUEST_SHARE_OF_16 as usize,
+            "bounded share; the router keeps the rest"
+        );
+        assert!(
+            radio.diagnostics()["refusals"]["managed_request_rate"]
+                .as_u64()
+                .unwrap()
+                >= 20
+        );
         // The wired link is unaffected.
         let wired = TxQueueBudget::new(2048);
         wired.try_send(&tx, 0, &[1; 40]).unwrap();
@@ -4062,7 +4520,10 @@ mod priority_tests {
         assert_eq!(d["pending_ordinary_bytes"], 200);
         assert_eq!(d["ordinary_limit_bytes"], 256);
         let (priority, payload) = rx.try_recv().unwrap();
-        assert!(rx.try_recv().is_err(), "refused frames are never queued for the UART");
+        assert!(
+            rx.try_recv().is_err(),
+            "refused frames are never queued for the UART"
+        );
         budget.complete(priority, &payload);
         budget.try_send(&tx, 0, &[2; 100]).unwrap();
         assert_eq!(budget.diagnostics()["refusals"]["ordinary_budget"], 3);
@@ -4137,8 +4598,10 @@ pub(super) fn spawn_comms_worker_threads(
     state: Arc<AppState>,
     mut comms_handle: CommsWorkerHandle,
 ) -> std::io::Result<Vec<thread::JoinHandle<()>>> {
-    state.ignition_observer.register_connection(comms_handle.side_id,
-        comms_handle.comms.lock().unwrap().connection_generation());
+    state.ignition_observer.register_connection(
+        comms_handle.side_id,
+        comms_handle.comms.lock().unwrap().connection_generation(),
+    );
     if comms_handle.dedicated_radio_io {
         return spawn_dedicated_radio_io_threads(router, state, comms_handle);
     }
@@ -4580,7 +5043,8 @@ pub(super) fn spawn_comms_worker_threads(
         .name(format!("{}_comms_rx", worker_name))
         .spawn(move || {
             let mut comms_shutdown_rx = rx_worker_state.shutdown_subscribe();
-            let transport_observation = crate::ignition_pair::observer::SideWatcher::new(&rx_worker_state,side_id);
+            let transport_observation =
+                crate::ignition_pair::observer::SideWatcher::new(&rx_worker_state, side_id);
             let mut last_recv_error_log_ms = 0;
             let mut suppressed_recv_errors = 0;
             loop {
@@ -4599,12 +5063,17 @@ pub(super) fn spawn_comms_worker_threads(
                     // Overpressure protection reads every tank pressure as received.
                     crate::gse::overpressure::watch::receive(&tap_state, pkt);
                     let mut rb = tap_state.ring_buffer.lock().unwrap();
-                    rb.push(crate::ring_buffer::ReceivedPacket::Telemetry { packet: pkt.clone(), ingress_generation });
+                    rb.push(crate::ring_buffer::ReceivedPacket::Telemetry {
+                        packet: pkt.clone(),
+                        ingress_generation,
+                    });
                 };
 
                 let mut comms = comms.lock().expect("failed to get lock");
-                let received=comms.recv_packet(&rx_worker_router, &mut packet_tap);
-                if let Err(error)=&received {transport_observation.receive_error(error);}
+                let received = comms.recv_packet(&rx_worker_router, &mut packet_tap);
+                if let Err(error) = &received {
+                    transport_observation.receive_error(error);
+                }
                 match received {
                     Ok(_) => {}
                     Err(e) => {
@@ -4638,8 +5107,10 @@ fn spawn_legacy_comms_worker_thread(
     state: Arc<AppState>,
     mut comms_handle: CommsWorkerHandle,
 ) -> std::io::Result<Vec<thread::JoinHandle<()>>> {
-    state.ignition_observer.register_connection(comms_handle.side_id,
-        comms_handle.comms.lock().unwrap().connection_generation());
+    state.ignition_observer.register_connection(
+        comms_handle.side_id,
+        comms_handle.comms.lock().unwrap().connection_generation(),
+    );
     let worker_name = comms_handle.name;
     let side_id = comms_handle.side_id;
     let comms = comms_handle.comms;
@@ -4743,8 +5214,10 @@ pub(super) fn spawn_dedicated_radio_io_threads(
     state: Arc<AppState>,
     mut comms_handle: CommsWorkerHandle,
 ) -> std::io::Result<Vec<thread::JoinHandle<()>>> {
-    state.ignition_observer.register_connection(comms_handle.side_id,
-        comms_handle.comms.lock().unwrap().connection_generation());
+    state.ignition_observer.register_connection(
+        comms_handle.side_id,
+        comms_handle.comms.lock().unwrap().connection_generation(),
+    );
     let worker_name = comms_handle.name;
     let side_id = comms_handle.side_id;
     let comms = comms_handle.comms;
@@ -5119,20 +5592,27 @@ pub(super) fn spawn_dedicated_radio_io_threads(
                     records.iter().map(Vec::as_slice).collect()
                 };
                 for frame in frames {
-                    let Ok(pkt) = serialize::unpack_packet(frame) else { continue };
+                    let Ok(pkt) = serialize::unpack_packet(frame) else {
+                        continue;
+                    };
                     let ingress_generation = crate::gse::automatic_generation(&ingress_state);
                     ingress_state.mark_board_seen(pkt.sender(), get_current_timestamp_ms());
                     ingress_state.mark_packet_received(get_current_timestamp_ms());
                     if pkt.data_type() == crate::telemetry_schema::data_type("GPS_SATELLITE_NUMBER")
                     {
                         let mut rb = ingress_state.ring_buffer.lock().unwrap();
-                        rb.push(crate::ring_buffer::ReceivedPacket::Telemetry { packet: pkt, ingress_generation });
+                        rb.push(crate::ring_buffer::ReceivedPacket::Telemetry {
+                            packet: pkt,
+                            ingress_generation,
+                        });
                     }
                 }
 
                 // A busy or full ingress queue keeps the frame, in order, for
                 // the next pass instead of dropping it.
-                if let Err(err) = crate::comms::ingress_hold::queue(&router, side_id, &payload, None) {
+                if let Err(err) =
+                    crate::comms::ingress_hold::queue(&router, side_id, &payload, None)
+                {
                     log_repeated_worker_error(
                         &format!("{worker_name} radio ingress queue failed"),
                         &format!("{err:?}"),
@@ -5151,8 +5631,10 @@ fn spawn_rx_priority_comms_worker_thread(
     state: Arc<AppState>,
     mut comms_handle: CommsWorkerHandle,
 ) -> std::io::Result<Vec<thread::JoinHandle<()>>> {
-    state.ignition_observer.register_connection(comms_handle.side_id,
-        comms_handle.comms.lock().unwrap().connection_generation());
+    state.ignition_observer.register_connection(
+        comms_handle.side_id,
+        comms_handle.comms.lock().unwrap().connection_generation(),
+    );
     let worker_name = comms_handle.name;
     let side_id = comms_handle.side_id;
     let comms = comms_handle.comms;
@@ -5335,12 +5817,19 @@ pub(super) struct RadioRefusalBackoff {
 impl RadioRefusalBackoff {
     #[cfg(test)]
     pub(super) fn with_model_clock(clock: Arc<std::sync::atomic::AtomicU64>) -> Self {
-        Self { held: None, wait_ms: 0, model_clock: Some(clock) }
+        Self {
+            held: None,
+            wait_ms: 0,
+            model_clock: Some(clock),
+        }
     }
     fn now(&self) -> TxDeadline {
         #[cfg(test)]
         if let Some(clock) = &self.model_clock {
-            return TxDeadline { wall: std::time::Instant::now(), simulated_ms: Some(clock.load(Ordering::Acquire)) };
+            return TxDeadline {
+                wall: std::time::Instant::now(),
+                simulated_ms: Some(clock.load(Ordering::Acquire)),
+            };
         }
         TxDeadline::now()
     }
@@ -5372,7 +5861,8 @@ impl RadioRefusalBackoff {
         if let (Some(budget), Some((refused, admitted, _))) = (budget, before) {
             let (refused_after, admitted_after, completions) = budget.activity_counters();
             if refused_after > refused && admitted_after == admitted {
-                self.wait_ms = (self.wait_ms * 2).clamp(RADIO_REFUSAL_BACKOFF_MS, RADIO_REFUSAL_BACKOFF_MAX_MS);
+                self.wait_ms = (self.wait_ms * 2)
+                    .clamp(RADIO_REFUSAL_BACKOFF_MS, RADIO_REFUSAL_BACKOFF_MAX_MS);
                 self.held = Some((
                     Self::queue_len(router),
                     completions,
@@ -5397,25 +5887,42 @@ struct OrderedExhaustion {
 /// Per router (keyed by address): when it was last sampled and the retrying
 /// deliveries seen then; plus the per-type counts.
 type ExhaustionState = (
-    std::collections::BTreeMap<usize, (std::time::Instant, Vec<(u64, sedsnet::config::DataType, Vec<u64>)>)>,
+    std::collections::BTreeMap<
+        usize,
+        (
+            std::time::Instant,
+            Vec<(u64, sedsnet::config::DataType, Vec<u64>)>,
+        ),
+    >,
     std::collections::BTreeMap<String, u64>,
 );
-static ORDERED_EXHAUSTION: OrderedExhaustion =
-    OrderedExhaustion { state: Mutex::new((std::collections::BTreeMap::new(), std::collections::BTreeMap::new())) };
+static ORDERED_EXHAUSTION: OrderedExhaustion = OrderedExhaustion {
+    state: Mutex::new((
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeMap::new(),
+    )),
+};
 impl OrderedExhaustion {
     fn refresh(&self, router: &Router) {
         let key = router as *const Router as usize;
         // Several samples per retry span, so a write is always seen retrying
         // before it can exhaust.
         let tuning = sedsnet::config::runtime_tuning_config();
-        let span = u64::from(tuning.reliable_retransmit_ms) * u64::from(tuning.reliable_max_retries + 1);
+        let span =
+            u64::from(tuning.reliable_retransmit_ms) * u64::from(tuning.reliable_max_retries + 1);
         let every = Duration::from_millis((span / 4).clamp(50, 1_000));
         let mut state = self.state.lock().unwrap();
-        if state.0.get(&key).is_some_and(|(at, _)| at.elapsed() < every) {
+        if state
+            .0
+            .get(&key)
+            .is_some_and(|(at, _)| at.elapsed() < every)
+        {
             return;
         }
         // Routers that stopped sampling (dropped ones) are forgotten.
-        state.0.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
+        state
+            .0
+            .retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
         let rows = router
             .export_reliable_pending_stats()
             .into_iter()
@@ -5426,8 +5933,11 @@ impl OrderedExhaustion {
     }
     fn note_exhausted(&self, router: &Router) {
         let key = router as *const Router as usize;
-        let pending: std::collections::BTreeSet<u64> =
-            router.export_reliable_pending_stats().iter().map(|row| row.packet_id).collect();
+        let pending: std::collections::BTreeSet<u64> = router
+            .export_reliable_pending_stats()
+            .iter()
+            .map(|row| row.packet_id)
+            .collect();
         let flight_state = crate::telemetry_schema::data_type("FLIGHT_STATE");
         let flight_command = crate::telemetry_schema::data_type("FLIGHT_COMMAND");
         let command_heads: Vec<u64>;
@@ -5436,18 +5946,28 @@ impl OrderedExhaustion {
             let mut guard = self.state.lock().unwrap();
             let (sampled, counts) = &mut *guard;
             let gone: Vec<_> = sampled.get_mut(&key).map_or_else(Vec::new, |(_, rows)| {
-                let gone = rows.iter().filter(|(id, _, _)| !pending.contains(id)).cloned().collect();
+                let gone = rows
+                    .iter()
+                    .filter(|(id, _, _)| !pending.contains(id))
+                    .cloned()
+                    .collect();
                 rows.retain(|(id, _, _)| pending.contains(id));
                 gone
             });
             for (id, ty, owners) in &gone {
-                log::warn!("ordered end-to-end delivery exhausted: type={ty:?} packet={id} pending_owners={owners:?}");
+                log::warn!(
+                    "ordered end-to-end delivery exhausted: type={ty:?} packet={id} pending_owners={owners:?}"
+                );
                 *counts.entry(format!("{ty:?}")).or_default() += 1;
             }
             if gone.is_empty() {
                 *counts.entry("unsampled".into()).or_default() += 1;
             }
-            command_heads = gone.iter().filter(|(_, ty, _)| *ty == flight_command).map(|(id, _, _)| *id).collect();
+            command_heads = gone
+                .iter()
+                .filter(|(_, ty, _)| *ty == flight_command)
+                .map(|(id, _, _)| *id)
+                .collect();
             // Prompt Abort readback queries queued behind a retired
             // BOARD_RECOVERY_REQUEST were dropped with it: ask again at once.
             let recovery_request = crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST");
@@ -5460,8 +5980,15 @@ impl OrderedExhaustion {
             if gone.is_empty() || gone.iter().any(|(_, ty, _)| *ty == drive_settings) {
                 crate::actuator_plumbing::note_drive_stream_retired(router);
             }
-            flight_state_gone = gone.iter().filter(|(_, ty, _)| *ty == flight_state).map(|(id, _, owners)| (*id, owners.clone())).collect();
-            gone.iter().filter(|(_, ty, _)| *ty == flight_state).map(|(id, _, _)| *id).collect::<Vec<_>>()
+            flight_state_gone = gone
+                .iter()
+                .filter(|(_, ty, _)| *ty == flight_state)
+                .map(|(id, _, owners)| (*id, owners.clone()))
+                .collect();
+            gone.iter()
+                .filter(|(_, ty, _)| *ty == flight_state)
+                .map(|(id, _, _)| *id)
+                .collect::<Vec<_>>()
         };
         // An owed AV-bay board that never acknowledged the station's own
         // Aborted FLIGHT_STATE: the Abort re-send sends it again.
@@ -5470,9 +5997,13 @@ impl OrderedExhaustion {
         // with it; the telemetry task decides whether to send it again.
         crate::operator_command_resend::note_retired(router, &command_heads);
         match crate::network_variables::resend_dropped_flight_state(router, &heads) {
-            Ok(true) => log::warn!("FLIGHT_STATE: the latest value was dropped behind an exhausted write; sent it again"),
+            Ok(true) => log::warn!(
+                "FLIGHT_STATE: the latest value was dropped behind an exhausted write; sent it again"
+            ),
             Ok(false) => {}
-            Err(err) => log::warn!("FLIGHT_STATE: could not resend the dropped latest value: {err}"),
+            Err(err) => {
+                log::warn!("FLIGHT_STATE: could not resend the dropped latest value: {err}")
+            }
         }
     }
     fn counts(&self) -> serde_json::Value {
@@ -5495,10 +6026,16 @@ pub(super) fn note_unordered_exhausted(router: &Router) {
         if exhausted.ordered {
             continue;
         }
-        let ty = exhausted.data_type.map_or_else(|| "unknown".to_owned(), |ty| format!("{ty:?}"));
+        let ty = exhausted
+            .data_type
+            .map_or_else(|| "unknown".to_owned(), |ty| format!("{ty:?}"));
         log::warn!(
             "unordered {} delivery exhausted: type={ty} packet={}",
-            if exhausted.end_to_end { "end-to-end" } else { "hop" },
+            if exhausted.end_to_end {
+                "end-to-end"
+            } else {
+                "hop"
+            },
             exhausted.packet_id
         );
         *UNORDERED_EXHAUSTED.lock().unwrap().entry(ty).or_default() += 1;
@@ -5521,7 +6058,10 @@ fn silent_owner_counts() -> serde_json::Value {
 /// station that stopped answering): at most one stats read per second.
 fn note_silent_owner_retirements(router: &Router) {
     let mut last = SILENT_OWNERS.lock().unwrap();
-    if last.0.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+    if last
+        .0
+        .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+    {
         return;
     }
     last.0 = Some(std::time::Instant::now());
@@ -5535,7 +6075,10 @@ fn note_silent_owner_retirements(router: &Router) {
     if now != last.1 {
         log::warn!(
             "silent end-to-end owner retired: owners retired ordered={} unordered={}; frames completed after retirement ordered={} unordered={}",
-            now[0], now[1], now[2], now[3]
+            now[0],
+            now[1],
+            now[2],
+            now[3]
         );
         last.1 = now;
     }
@@ -5995,17 +6538,25 @@ fn drain_radio_tx_queue(
                     } else {
                         1
                     };
-                let command=is_command_payload(&payload);
+                let command = is_command_payload(&payload);
                 // Preserve the accepted Vec identity through queue pop. Extra
                 // legacy flight-command copies get their own conservative owner.
                 for _ in 1..repeats {
-                    let copy=payload.clone();
-                    if let Some(activity)=transport_activity {
-                        let _=activity.try_enqueue_owned(true,copy,|owned|{command_backlog.push_back((priority,owned));Ok(())});
-                    }else{command_backlog.push_back((priority,copy));}
+                    let copy = payload.clone();
+                    if let Some(activity) = transport_activity {
+                        let _ = activity.try_enqueue_owned(true, copy, |owned| {
+                            command_backlog.push_back((priority, owned));
+                            Ok(())
+                        });
+                    } else {
+                        command_backlog.push_back((priority, copy));
+                    }
                 }
-                if command{command_backlog.push_back((priority,payload));}
-                else{telemetry_backlog.push_back((priority,payload));}
+                if command {
+                    command_backlog.push_back((priority, payload));
+                } else {
+                    telemetry_backlog.push_back((priority, payload));
+                }
                 while telemetry_backlog.len() > radio_tx_backlog_limit {
                     if let Some((priority, payload)) = telemetry_backlog.pop_front() {
                         if let Some(budget) = tx_budget {
@@ -6023,7 +6574,10 @@ fn drain_radio_tx_queue(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "Independent mutable transport, queue and radio window accounting must retain ownership")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Independent mutable transport, queue and radio window accounting must retain ownership"
+)]
 fn send_while_uplink_window_open(
     comms: &mut dyn CommsDevice,
     worker_name: &str,
@@ -6190,7 +6744,10 @@ mod rfd_worker_tests {
     async fn primary_mode_reply_gets_a_bounded_turn_under_a_continuous_receipt_stream() {
         use std::io::Read;
         crate::telemetry_schema::initialize().unwrap();
-        let shared = Arc::new(Mutex::new(crate::rrls::Mesh::new(crate::rrls::Role::Primary, 42)));
+        let shared = Arc::new(Mutex::new(crate::rrls::Mesh::new(
+            crate::rrls::Role::Primary,
+            42,
+        )));
         let mut reply = b"OM\x02\x01".to_vec();
         reply.extend(42u32.to_le_bytes());
         reply.extend(123u128.to_le_bytes());
@@ -6271,7 +6828,10 @@ mod rfd_worker_tests {
                 if let Ok(n) = peer.read(&mut chunk) {
                     let before = bytes.len().saturating_sub(marker.len());
                     bytes.extend_from_slice(&chunk[..n]);
-                    let fresh = bytes[before..].windows(marker.len()).filter(|w| *w == marker).count();
+                    let fresh = bytes[before..]
+                        .windows(marker.len())
+                        .filter(|w| *w == marker)
+                        .count();
                     heartbeats.extend(std::iter::repeat_n(start.elapsed(), fresh));
                     if seen.is_none() && bytes.windows(needle.len()).any(|w| w == needle) {
                         seen = Some(start.elapsed());
@@ -6287,12 +6847,16 @@ mod rfd_worker_tests {
         for worker in workers {
             worker.join().unwrap();
         }
-        let at = seen.expect("the mode reply never reached the air under a continuous receipt stream");
+        let at =
+            seen.expect("the mode reply never reached the air under a continuous receipt stream");
         assert!(at <= Duration::from_millis(2_000), "mode reply took {at:?}");
         // The heartbeat's own 1 Hz overtake still holds alongside the owed turn
         // (FC GND_TIMEOUT 3 s): no gap over 1.5 s, first one within 1.5 s.
         let gap = longest_gap(&heartbeats, Duration::from_millis(2_900));
-        assert!(gap <= Duration::from_millis(1_500), "heartbeat gap {gap:?}: {heartbeats:?}");
+        assert!(
+            gap <= Duration::from_millis(1_500),
+            "heartbeat gap {gap:?}: {heartbeats:?}"
+        );
     }
 
     /// The longest silence up to `end` between increasing arrival times (from
@@ -6312,7 +6876,10 @@ mod rfd_worker_tests {
         let ms = Duration::from_millis;
         assert_eq!(longest_gap(&[], ms(2_900)), ms(2_900));
         assert_eq!(longest_gap(&[ms(100), ms(1_200)], ms(2_900)), ms(1_700));
-        assert_eq!(longest_gap(&[ms(1_000), ms(2_000), ms(2_950)], ms(2_900)), ms(1_000));
+        assert_eq!(
+            longest_gap(&[ms(1_000), ms(2_000), ms(2_950)], ms(2_900)),
+            ms(1_000)
+        );
     }
 
     #[tokio::test]
@@ -7134,49 +7701,157 @@ mod retained_write_retries;
 
 #[cfg(test)]
 mod recovery_control_tests {
- use super::*;
- fn frame(name:&str)->Vec<u8>{let payload=vec![1u8;if name=="KG50"{4}else{1}];serialize::pack_packet(&Packet::new(crate::telemetry_schema::data_type(name),&[crate::telemetry_schema::endpoint("GROUND_STATION")],"GS",123,Arc::from(payload)).unwrap()).to_vec()}
- fn sdt(kind:u8,body:&[u8])->Vec<u8>{crate::side_frame_test_support::side_frame(kind,body)}
- #[test]
- fn continuous_100hz_sdt_samples_and_ack_ownership_do_not_hold_recovery() {
-  let activity=TransportTxActivity::default();let classifier=RecoveryFrameClassifier::default();let mut held=Vec::new();
-  let mut template=vec![9];template.extend(frame("KG50"));assert!(!classifier.classify(&sdt(1,&template)));
-  for _ in 0..100 {let bytes=sdt(2,&[0,9,3]);activity.try_enqueue_owned(classifier.classify(&bytes),bytes,|b|{held.push(b);Ok(())}).unwrap();}
-  let ack=serialize::pack_packet(&Packet::new(sedsnet::config::DataType::ReliableAck,&[crate::telemetry_schema::endpoint("GROUND_STATION")],"GS",123,Arc::from(1u64.to_le_bytes())).unwrap()).to_vec();
-  activity.try_enqueue_owned(classifier.classify(&ack),ack,|b|{held.push(b);Ok(())}).unwrap();
-  assert!(activity.has_pending());assert!(!activity.has_pending_control());
-  for bytes in &held {activity.complete_frame(bytes);}assert!(!activity.has_pending());assert!(!activity.has_pending_control());
- }
- #[test]
- fn actual_sdk_100hz_sdt_stream_retains_total_ownership_without_recovery_control(){
-  use sedsnet::router::{RouterConfig,RouterSideOptions};
-  crate::telemetry_schema::initialize().unwrap();
-  let activity=Arc::new(TransportTxActivity::default());let captured=Arc::new(Mutex::new(Vec::new()));
-  let output=captured.clone();let owner=activity.clone();let classifier=RecoveryFrameClassifier::default();
-  let router=Router::new_with_clock(RouterConfig::default(),Box::new(||0));
-  router.add_side_packed_with_options("recovery_sdt",move|wire|{
-   owner.try_enqueue_owned(classifier.classify(wire),wire.to_vec(),|bytes|{output.lock().unwrap().push(bytes);Ok(())})
-  },RouterSideOptions::default().with_small_packet_transport(128).with_point_to_point());
-  for tick in 0..100u64 {
-   router.tx(Packet::new(crate::telemetry_schema::data_type("KG50"),&[crate::telemetry_schema::endpoint("GROUND_STATION")],"DAQ",tick*10,Arc::from((tick as f32).to_le_bytes())).unwrap()).unwrap();
-  }
-  let held=captured.lock().unwrap();assert!(held.len()>=100,"actual SDK callbacks, not handwritten frames");
-  assert!(held.iter().any(|bytes|bytes.starts_with(b"\x60")),"SDK emits a real template");
-  assert!(held.iter().any(|bytes|sedsnet::side_peek::is_side_compact_frame(bytes)),"SDK emits real compact samples");
-  assert!(activity.has_pending());assert!(!activity.has_pending_control(),"100Hz source samples cannot block recovery");
-  for bytes in held.iter(){activity.complete_frame(bytes);}assert!(!activity.has_pending());assert!(!activity.has_pending_control());
- }
- #[test]
- fn template_rebind_does_not_reclassify_old_accepted_frame_and_unknown_stays_control(){
-  let activity=TransportTxActivity::default();let classifier=RecoveryFrameClassifier::default();let mut held=Vec::new();
-  let mut data=vec![9];data.extend(frame("KG50"));assert!(!classifier.classify(&sdt(1,&data)));
-  let bytes=sdt(2,&[0,9,3]);activity.try_enqueue_owned(classifier.classify(&bytes),bytes.clone(),|b|{held.push(b);Ok(())}).unwrap();
-  let mut command=vec![9];command.extend(frame("VALVE_COMMAND"));assert!(classifier.classify(&sdt(1,&command)));
-  activity.try_enqueue_owned(classifier.classify(&bytes),bytes,|b|{held.push(b);Ok(())}).unwrap();
-  assert!(activity.has_pending_control());activity.complete_frame(&held[0]);assert!(activity.has_pending_control());
-  activity.complete_frame(&held[1]);assert!(!activity.has_pending_control());assert!(classifier.classify(&sdt(2,&[0,99,1])));
-  assert!(classifier.classify(&[1,2,3]));
- }
+    use super::*;
+    fn frame(name: &str) -> Vec<u8> {
+        let payload = vec![1u8; if name == "KG50" { 4 } else { 1 }];
+        serialize::pack_packet(
+            &Packet::new(
+                crate::telemetry_schema::data_type(name),
+                &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+                "GS",
+                123,
+                Arc::from(payload),
+            )
+            .unwrap(),
+        )
+        .to_vec()
+    }
+    fn sdt(kind: u8, body: &[u8]) -> Vec<u8> {
+        crate::side_frame_test_support::side_frame(kind, body)
+    }
+    #[test]
+    fn continuous_100hz_sdt_samples_and_ack_ownership_do_not_hold_recovery() {
+        let activity = TransportTxActivity::default();
+        let classifier = RecoveryFrameClassifier::default();
+        let mut held = Vec::new();
+        let mut template = vec![9];
+        template.extend(frame("KG50"));
+        assert!(!classifier.classify(&sdt(1, &template)));
+        for _ in 0..100 {
+            let bytes = sdt(2, &[0, 9, 3]);
+            activity
+                .try_enqueue_owned(classifier.classify(&bytes), bytes, |b| {
+                    held.push(b);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let ack = serialize::pack_packet(
+            &Packet::new(
+                sedsnet::config::DataType::ReliableAck,
+                &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+                "GS",
+                123,
+                Arc::from(1u64.to_le_bytes()),
+            )
+            .unwrap(),
+        )
+        .to_vec();
+        activity
+            .try_enqueue_owned(classifier.classify(&ack), ack, |b| {
+                held.push(b);
+                Ok(())
+            })
+            .unwrap();
+        assert!(activity.has_pending());
+        assert!(!activity.has_pending_control());
+        for bytes in &held {
+            activity.complete_frame(bytes);
+        }
+        assert!(!activity.has_pending());
+        assert!(!activity.has_pending_control());
+    }
+    #[test]
+    fn actual_sdk_100hz_sdt_stream_retains_total_ownership_without_recovery_control() {
+        use sedsnet::router::{RouterConfig, RouterSideOptions};
+        crate::telemetry_schema::initialize().unwrap();
+        let activity = Arc::new(TransportTxActivity::default());
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let output = captured.clone();
+        let owner = activity.clone();
+        let classifier = RecoveryFrameClassifier::default();
+        let router = Router::new_with_clock(RouterConfig::default(), Box::new(|| 0));
+        router.add_side_packed_with_options(
+            "recovery_sdt",
+            move |wire| {
+                owner.try_enqueue_owned(classifier.classify(wire), wire.to_vec(), |bytes| {
+                    output.lock().unwrap().push(bytes);
+                    Ok(())
+                })
+            },
+            RouterSideOptions::default()
+                .with_small_packet_transport(128)
+                .with_point_to_point(),
+        );
+        for tick in 0..100u64 {
+            router
+                .tx(Packet::new(
+                    crate::telemetry_schema::data_type("KG50"),
+                    &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+                    "DAQ",
+                    tick * 10,
+                    Arc::from((tick as f32).to_le_bytes()),
+                )
+                .unwrap())
+                .unwrap();
+        }
+        let held = captured.lock().unwrap();
+        assert!(
+            held.len() >= 100,
+            "actual SDK callbacks, not handwritten frames"
+        );
+        assert!(
+            held.iter().any(|bytes| bytes.starts_with(b"\x60")),
+            "SDK emits a real template"
+        );
+        assert!(
+            held.iter()
+                .any(|bytes| sedsnet::side_peek::is_side_compact_frame(bytes)),
+            "SDK emits real compact samples"
+        );
+        assert!(activity.has_pending());
+        assert!(
+            !activity.has_pending_control(),
+            "100Hz source samples cannot block recovery"
+        );
+        for bytes in held.iter() {
+            activity.complete_frame(bytes);
+        }
+        assert!(!activity.has_pending());
+        assert!(!activity.has_pending_control());
+    }
+    #[test]
+    fn template_rebind_does_not_reclassify_old_accepted_frame_and_unknown_stays_control() {
+        let activity = TransportTxActivity::default();
+        let classifier = RecoveryFrameClassifier::default();
+        let mut held = Vec::new();
+        let mut data = vec![9];
+        data.extend(frame("KG50"));
+        assert!(!classifier.classify(&sdt(1, &data)));
+        let bytes = sdt(2, &[0, 9, 3]);
+        activity
+            .try_enqueue_owned(classifier.classify(&bytes), bytes.clone(), |b| {
+                held.push(b);
+                Ok(())
+            })
+            .unwrap();
+        let mut command = vec![9];
+        command.extend(frame("VALVE_COMMAND"));
+        assert!(classifier.classify(&sdt(1, &command)));
+        activity
+            .try_enqueue_owned(classifier.classify(&bytes), bytes, |b| {
+                held.push(b);
+                Ok(())
+            })
+            .unwrap();
+        assert!(activity.has_pending_control());
+        activity.complete_frame(&held[0]);
+        assert!(activity.has_pending_control());
+        activity.complete_frame(&held[1]);
+        assert!(!activity.has_pending_control());
+        assert!(classifier.classify(&sdt(2, &[0, 99, 1])));
+        assert!(classifier.classify(&[1, 2, 3]));
+    }
 }
 
 #[cfg(test)]
@@ -7207,30 +7882,51 @@ mod unordered_exhaustion_tests {
         let _tuning = crate::network_delivery_tuning_for_test();
         crate::telemetry_schema::initialize().unwrap();
         let ty = crate::telemetry_schema::data_type("BOARD_STATE_STATUS");
-        let station = Router::new(RouterConfig::new([sedsnet::router::EndpointHandler::new_packet_handler(
-            crate::telemetry_schema::endpoint("GROUND_STATION"),
-            |_| Ok(()),
-        )]).with_sender("GS"));
+        let station = Router::new(
+            RouterConfig::new([sedsnet::router::EndpointHandler::new_packet_handler(
+                crate::telemetry_schema::endpoint("GROUND_STATION"),
+                |_| Ok(()),
+            )])
+            .with_sender("GS"),
+        );
         let board = Router::new(RouterConfig::new([]).with_sender("PB"));
         let down: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
         let up: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
         let (d, u) = (down.clone(), up.clone());
-        board.add_side_packed("radio", move |bytes: &[u8]| { d.lock().unwrap().push(bytes.to_vec()); Ok(()) });
-        station.add_side_packed("radio", move |bytes: &[u8]| { u.lock().unwrap().push(bytes.to_vec()); Ok(()) });
+        board.add_side_packed("radio", move |bytes: &[u8]| {
+            d.lock().unwrap().push(bytes.to_vec());
+            Ok(())
+        });
+        station.add_side_packed("radio", move |bytes: &[u8]| {
+            u.lock().unwrap().push(bytes.to_vec());
+            Ok(())
+        });
         let mut service = RouterServiceForTest::default();
         let lossy = std::sync::atomic::AtomicBool::new(false);
         let pump = |service: &mut RouterServiceForTest| {
             service.pump(&board);
             let _ = station.process_all_queues_with_timeout(0);
-            for frame in std::mem::take(&mut *down.lock().unwrap()) { let _ = station.rx_packed_from_side(&frame, 0); }
+            for frame in std::mem::take(&mut *down.lock().unwrap()) {
+                let _ = station.rx_packed_from_side(&frame, 0);
+            }
             for frame in std::mem::take(&mut *up.lock().unwrap()) {
-                if !lossy.load(Ordering::SeqCst) { let _ = board.rx_packed_from_side(&frame, 0); }
+                if !lossy.load(Ordering::SeqCst) {
+                    let _ = board.rx_packed_from_side(&frame, 0);
+                }
             }
         };
         board.announce_discovery().unwrap();
         station.announce_discovery().unwrap();
-        for _ in 0..50 { pump(&mut service); std::thread::sleep(Duration::from_millis(1)); }
-        let before = UNORDERED_EXHAUSTED.lock().unwrap().get("BOARD_STATE_STATUS").copied().unwrap_or(0);
+        for _ in 0..50 {
+            pump(&mut service);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let before = UNORDERED_EXHAUSTED
+            .lock()
+            .unwrap()
+            .get("BOARD_STATE_STATUS")
+            .copied()
+            .unwrap_or(0);
         lossy.store(true, Ordering::SeqCst);
         let packet = sedsnet::packet::Packet::new(
             ty,
@@ -7238,19 +7934,38 @@ mod unordered_exhaustion_tests {
             &board.sender(),
             crate::get_current_timestamp_ms(),
             Arc::from(vec![0u8; 40]),
-        ).unwrap();
+        )
+        .unwrap();
         board.tx_queue(packet).unwrap();
         let tuning = sedsnet::config::runtime_tuning_config();
-        let span = Duration::from_millis(u64::from(tuning.reliable_retransmit_ms) * u64::from(tuning.reliable_max_retries + 3));
+        let span = Duration::from_millis(
+            u64::from(tuning.reliable_retransmit_ms) * u64::from(tuning.reliable_max_retries + 3),
+        );
         let start = std::time::Instant::now();
         let mut counted = before;
         while start.elapsed() < span && counted == before {
             pump(&mut service);
-            counted = UNORDERED_EXHAUSTED.lock().unwrap().get("BOARD_STATE_STATUS").copied().unwrap_or(0);
+            counted = UNORDERED_EXHAUSTED
+                .lock()
+                .unwrap()
+                .get("BOARD_STATE_STATUS")
+                .copied()
+                .unwrap_or(0);
             std::thread::sleep(Duration::from_millis(5));
         }
-        eprintln!("UNORDERED_EXHAUSTED counts={} after={:?}", unordered_exhausted_counts(), start.elapsed());
+        eprintln!(
+            "UNORDERED_EXHAUSTED counts={} after={:?}",
+            unordered_exhausted_counts(),
+            start.elapsed()
+        );
         assert_eq!(counted, before + 1, "counted once by type");
-        assert_eq!(board.export_runtime_stats().reliable.exhausted.end_to_end_unordered, 1);
+        assert_eq!(
+            board
+                .export_runtime_stats()
+                .reliable
+                .exhausted
+                .end_to_end_unordered,
+            1
+        );
     }
 }

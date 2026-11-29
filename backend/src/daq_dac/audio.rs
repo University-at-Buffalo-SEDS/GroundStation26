@@ -150,7 +150,13 @@ pub fn resample(audio: &Audio, start_s: f64, rate_hz: f64, count: usize) -> Vec<
 }
 
 #[cfg(test)]
-pub(crate) fn wav_bytes(rate: u32, channels: u16, bits: u16, float: bool, frames: &[Vec<f64>]) -> Vec<u8> {
+pub(crate) fn wav_bytes(
+    rate: u32,
+    channels: u16,
+    bits: u16,
+    float: bool,
+    frames: &[Vec<f64>],
+) -> Vec<u8> {
     let width = usize::from(bits / 8);
     let mut data = Vec::new();
     for frame in frames {
@@ -207,7 +213,10 @@ mod tests {
             // Stereo is mixed down to mono.
             let want = [0.25, 0.0, 0.0];
             for (got, want) in a.samples.iter().zip(want) {
-                assert!((got - want).abs() <= tol + 1e-12, "{bits} {float}: {got} vs {want}");
+                assert!(
+                    (got - want).abs() <= tol + 1e-12,
+                    "{bits} {float}: {got} vs {want}"
+                );
             }
         }
     }
@@ -225,7 +234,11 @@ mod tests {
         let mut adpcm = good.clone();
         let fmt = adpcm.windows(4).position(|w| w == b"fmt ").unwrap();
         adpcm[fmt + 8] = 2;
-        assert!(parse_wav(&adpcm).unwrap_err().contains("Unsupported WAV encoding"));
+        assert!(
+            parse_wav(&adpcm)
+                .unwrap_err()
+                .contains("Unsupported WAV encoding")
+        );
         let mut zero_rate = good.clone();
         zero_rate[fmt + 12..fmt + 16].copy_from_slice(&0u32.to_le_bytes());
         assert!(parse_wav(&zero_rate).is_err());

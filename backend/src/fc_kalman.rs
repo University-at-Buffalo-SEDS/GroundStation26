@@ -24,7 +24,9 @@ pub(crate) const START: &str = "KalmanStart";
 pub(crate) fn station_launch_sent(state: &AppState) -> bool {
     use std::sync::atomic::Ordering;
     state.launch_indicator_latched()
-        || state.launch_sequence_command_pending.load(Ordering::Acquire)
+        || state
+            .launch_sequence_command_pending
+            .load(Ordering::Acquire)
         || state.launch_history.lock().unwrap().launch_locked()
 }
 
@@ -50,7 +52,9 @@ pub(crate) fn refusal_by_name(state: &AppState, name: &str) -> Option<String> {
 
 pub(crate) fn refusal(state: &AppState, cmd: &TelemetryCommand) -> Option<String> {
     match cmd {
-        TelemetryCommand::KalmanStop | TelemetryCommand::KalmanReset | TelemetryCommand::KalmanStart => {
+        TelemetryCommand::KalmanStop
+        | TelemetryCommand::KalmanReset
+        | TelemetryCommand::KalmanStart => {
             refusal_by_name(state, crate::sequences::command_name(cmd))
         }
         _ => None,
@@ -79,7 +83,9 @@ pub(crate) fn block_policy(state: &AppState, policy: &mut crate::sequences::Acti
 /// estimator status follows in the FC's next BOARD_HEALTH (sent at once on a
 /// change). This changes no station state.
 pub(crate) fn refresh_fc_after_stop(state: &std::sync::Arc<AppState>) {
-    let Some(index) = crate::board_abort::index(crate::types::Board::FlightComputer) else { return };
+    let Some(index) = crate::board_abort::index(crate::types::Board::FlightComputer) else {
+        return;
+    };
     let state = state.clone();
     tokio::spawn(async move {
         for delay_ms in [1_500u64, 4_000] {
@@ -110,7 +116,11 @@ pub(crate) fn confirmation(cmd: &str) -> Option<crate::layout::ActionConfirm> {
         ),
         _ => return None,
     };
-    Some(crate::layout::ActionConfirm { title: title.into(), message: message.into(), button: button.into() })
+    Some(crate::layout::ActionConfirm {
+        title: title.into(),
+        message: message.into(),
+        button: button.into(),
+    })
 }
 
 #[cfg(test)]
@@ -136,16 +146,34 @@ mod tests {
         state
             .launch_sequence_command_pending
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        state.launch_history.lock().unwrap().inhibit_automatic_actions().unwrap();
+        state
+            .launch_history
+            .lock()
+            .unwrap()
+            .inhibit_automatic_actions()
+            .unwrap();
         assert!(refusal(&state, &TelemetryCommand::KalmanReset).is_some());
         let mut policy = state.action_policy.lock().unwrap().clone();
         policy.controls.push(crate::sequences::ActionControl {
-            disabled_reason: None, requested: None, network_note: None, progress: None,
-            cmd: STOP.into(), enabled: true, blink: crate::sequences::BlinkMode::None, actuated: None,
+            disabled_reason: None,
+            requested: None,
+            network_note: None,
+            progress: None,
+            cmd: STOP.into(),
+            enabled: true,
+            blink: crate::sequences::BlinkMode::None,
+            actuated: None,
         });
         block_policy(&state, &mut policy);
         let stop = policy.controls.iter().find(|c| c.cmd == STOP).unwrap();
-        assert!(!stop.enabled && stop.disabled_reason.as_deref().unwrap().contains("Launch was sent"));
+        assert!(
+            !stop.enabled
+                && stop
+                    .disabled_reason
+                    .as_deref()
+                    .unwrap()
+                    .contains("Launch was sent")
+        );
     }
 
     #[tokio::test]
@@ -163,8 +191,16 @@ mod tests {
     #[test]
     fn stop_and_reset_ask_first_and_name_their_scope() {
         let stop = confirmation(STOP).unwrap();
-        assert!(stop.message.contains("false launch detection") && stop.message.contains("do not change"));
-        assert!(confirmation(RESET).unwrap().message.contains("stop it first"));
+        assert!(
+            stop.message.contains("false launch detection")
+                && stop.message.contains("do not change")
+        );
+        assert!(
+            confirmation(RESET)
+                .unwrap()
+                .message
+                .contains("stop it first")
+        );
         assert!(confirmation(START).is_none());
     }
 }

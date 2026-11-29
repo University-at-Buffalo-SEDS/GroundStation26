@@ -205,7 +205,9 @@ impl TableMsg {
             if value == 0 || value as usize > CHUNK_SAMPLES {
                 return None;
             }
-            (0..value as usize).map(|i| u16_at(b, 12 + 2 * i) as i16).collect()
+            (0..value as usize)
+                .map(|i| u16_at(b, 12 + 2 * i) as i16)
+                .collect()
         } else {
             Vec::new()
         };
@@ -555,15 +557,27 @@ mod tests {
         assert!(!s.channels[0].active);
         let c = s.channels[1];
         assert!(c.active && s.any_active());
-        assert_eq!((c.waveform, c.last_result, c.disable_reason, c.flags), (4, 3, 4, 1));
-        assert_eq!(clamp_names(c.clamp_flags), vec!["amplitude", "lease", "sweep"]);
+        assert_eq!(
+            (c.waveform, c.last_result, c.disable_reason, c.flags),
+            (4, 3, 4, 1)
+        );
+        assert_eq!(
+            clamp_names(c.clamp_flags),
+            vec!["amplitude", "lease", "sweep"]
+        );
         assert_eq!((c.steps, c.dwell_ms, c.sequence), (16, 500, 77));
         assert_eq!((c.amplitude_v, c.offset_v, c.output_v), (0.25, 1.5, 1.75));
         assert!(c.readback_v.is_nan());
-        assert_eq!((c.update_hz, c.samples, c.duty_q16, c.phase_q16), (2.0, 16, 0x8000, 0x4000));
+        assert_eq!(
+            (c.update_hz, c.samples, c.duty_q16, c.phase_q16),
+            (2.0, 16, 0x8000, 0x4000)
+        );
         assert_eq!((c.table_len, c.table_crc), (64, 0xDEAD_BEEF));
         assert_eq!(s.table.state, TABLE_READY);
-        assert_eq!((s.table.len, s.table.upload_id, s.table.chunks), (64, 42, 0x1_0000_0003));
+        assert_eq!(
+            (s.table.len, s.table.upload_id, s.table.chunks),
+            (64, 42, 0x1_0000_0003)
+        );
         // Re-encoding gives identical bytes (NaN keeps its bit pattern).
         assert_eq!(s.encode(), b);
         assert_eq!(last_result_name(6), "table_mismatch");

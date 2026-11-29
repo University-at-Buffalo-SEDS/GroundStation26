@@ -207,12 +207,20 @@ impl Scene {
                     response.status()
                 ));
             }
-            let nonce=crate::board_recovery::query_nonce_for_test(&self.state,board).ok_or("admitted QUERY correlation absent")?;
-            let end=std::time::Instant::now()+Duration::from_secs(1);
+            let nonce = crate::board_recovery::query_nonce_for_test(&self.state, board)
+                .ok_or("admitted QUERY correlation absent")?;
+            let end = std::time::Instant::now() + Duration::from_secs(1);
             loop {
                 self.pump()?;
-                if crate::board_recovery::query_reply_current_for_test(&self.state,board,nonce){break;}
-                if std::time::Instant::now()>=end{return Err(format!("bounded exact nonce reply unavailable:{}",board.sender_id()));}
+                if crate::board_recovery::query_reply_current_for_test(&self.state, board, nonce) {
+                    break;
+                }
+                if std::time::Instant::now() >= end {
+                    return Err(format!(
+                        "bounded exact nonce reply unavailable:{}",
+                        board.sender_id()
+                    ));
+                }
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
         }
@@ -230,8 +238,13 @@ impl Scene {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
         self.pump()?;
-        let queues=self.host.export_runtime_stats().queues;
-        if queues.tx_len!=0||queues.rx_len!=0{return Err(format!("warmup not drained: tx={} rx={}",queues.tx_len,queues.rx_len));}
+        let queues = self.host.export_runtime_stats().queues;
+        if queues.tx_len != 0 || queues.rx_len != 0 {
+            return Err(format!(
+                "warmup not drained: tx={} rx={}",
+                queues.tx_len, queues.rx_len
+            ));
+        }
         Ok(())
     }
 }
@@ -241,12 +254,35 @@ impl Scene {
     /// Processing never resumes after this method. Retention is not inferred
     /// from the reliable-pending API for these unreliable sensor types.
     pub(crate) fn preload_readonly_gps_pressure(&self) {
-        for (name, values) in [("GPS_DATA", vec![43.0f32,-78.0,0.0]),("KG1000",vec![0.0]),("KG50",vec![0.0]),("FUEL_FLOW",vec![0.0]),("BATTERY_VOLTAGE",vec![0.0])] {
-            let bytes=values.into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>();
-            let packet=Packet::new(crate::telemetry_schema::data_type(name),&[crate::telemetry_schema::endpoints::GROUND_STATION],"GS",100,Arc::from(bytes)).unwrap();
-            let result=self.host.tx_queue(packet);
-            if name=="GPS_DATA" {assert!(result.is_ok(),"actual priority255 GPS pressure must be admitted");}
-            if result.is_err(){break;}
+        for (name, values) in [
+            ("GPS_DATA", vec![43.0f32, -78.0, 0.0]),
+            ("KG1000", vec![0.0]),
+            ("KG50", vec![0.0]),
+            ("FUEL_FLOW", vec![0.0]),
+            ("BATTERY_VOLTAGE", vec![0.0]),
+        ] {
+            let bytes = values
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>();
+            let packet = Packet::new(
+                crate::telemetry_schema::data_type(name),
+                &[crate::telemetry_schema::endpoints::GROUND_STATION],
+                "GS",
+                100,
+                Arc::from(bytes),
+            )
+            .unwrap();
+            let result = self.host.tx_queue(packet);
+            if name == "GPS_DATA" {
+                assert!(
+                    result.is_ok(),
+                    "actual priority255 GPS pressure must be admitted"
+                );
+            }
+            if result.is_err() {
+                break;
+            }
         }
     }
 }
@@ -254,26 +290,40 @@ impl Scene {
 impl Scene {
     /// A real, readonly Ordered QUERY remains queued; no peer reply is pumped.
     /// Admission refusal is a fixture prerequisite failure, not SDK Launch0/N.
-    pub(crate) fn preload_readonly_query(&self,board:Board)->bool {
-        let old=crate::board_recovery::query_nonce_for_test(&self.state,board);
-        let status=crate::board_recovery::request_board_query(&self.state,board).status();
-        let nonce=crate::board_recovery::query_nonce_for_test(&self.state,board);
-        status==axum::http::StatusCode::OK&&nonce.is_some()&&nonce!=old
-            &&self.host.has_pending_reliable_tx_type(crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST"))&&self.scope_current()
+    pub(crate) fn preload_readonly_query(&self, board: Board) -> bool {
+        let old = crate::board_recovery::query_nonce_for_test(&self.state, board);
+        let status = crate::board_recovery::request_board_query(&self.state, board).status();
+        let nonce = crate::board_recovery::query_nonce_for_test(&self.state, board);
+        status == axum::http::StatusCode::OK
+            && nonce.is_some()
+            && nonce != old
+            && self
+                .host
+                .has_pending_reliable_tx_type(crate::telemetry_schema::data_type(
+                    "BOARD_RECOVERY_REQUEST",
+                ))
+            && self.scope_current()
     }
-    pub(crate) fn scope_current(&self)->bool {
-        let required=crate::board_abort::required_mask(&self.state)|super::REQUIRED_MASK;
-        let(aborted,proven)=self.state.board_abort.masks();
-        aborted==0&&proven&required==required&&super::require_routes(&self.state).is_ok()
+    pub(crate) fn scope_current(&self) -> bool {
+        let required = crate::board_abort::required_mask(&self.state) | super::REQUIRED_MASK;
+        let (aborted, proven) = self.state.board_abort.masks();
+        aborted == 0 && proven & required == required && super::require_routes(&self.state).is_ok()
     }
 }
 
 impl Scene {
     /// Existing APP HEARTBEAT: priority255, NoData. A readonly queue owner,
     /// never a fabricated board proof or an output command.
-    pub(crate) fn preload_readonly_heartbeat(&self)->bool {
-        let packet=Packet::new(crate::telemetry_schema::data_type("HEARTBEAT"),&[crate::telemetry_schema::endpoints::GROUND_STATION],"GS",100,Arc::from(Vec::<u8>::new())).unwrap();
-        self.host.tx_queue(packet).is_ok()&&self.scope_current()
+    pub(crate) fn preload_readonly_heartbeat(&self) -> bool {
+        let packet = Packet::new(
+            crate::telemetry_schema::data_type("HEARTBEAT"),
+            &[crate::telemetry_schema::endpoints::GROUND_STATION],
+            "GS",
+            100,
+            Arc::from(Vec::<u8>::new()),
+        )
+        .unwrap();
+        self.host.tx_queue(packet).is_ok() && self.scope_current()
     }
 }
 
@@ -302,7 +352,10 @@ pub(crate) async fn warm_floor() -> usize {
     while !warms(upper).await {
         lower = upper;
         upper *= 2;
-        assert!(upper <= 1 << 22, "the constrained fixture must warm at a bounded budget");
+        assert!(
+            upper <= 1 << 22,
+            "the constrained fixture must warm at a bounded budget"
+        );
     }
     while upper - lower > 1 {
         let middle = lower + (upper - lower) / 2;
@@ -320,4 +373,3 @@ pub(crate) async fn warm_floor() -> usize {
 pub(crate) fn budgets_above_floor(floor: usize) -> impl Iterator<Item = usize> {
     (0..=96).map(move |step| floor + step * 4)
 }
-

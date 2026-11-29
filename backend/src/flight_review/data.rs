@@ -16,7 +16,11 @@ pub(crate) struct Row {
 
 impl Row {
     pub(crate) fn v(&self, i: usize) -> Option<f64> {
-        self.values.get(i).copied().flatten().filter(|v| v.is_finite())
+        self.values
+            .get(i)
+            .copied()
+            .flatten()
+            .filter(|v| v.is_finite())
     }
     pub(crate) fn from_fc(&self) -> bool {
         crate::types::canonical_sender_id(self.sender.trim()) == "FC"
@@ -50,14 +54,18 @@ impl Data {
     }
     /// The recording's context: the first GS_STATION_MODE row.
     pub(crate) fn station_mode(&self) -> Option<serde_json::Value> {
-        self.of_type("GS_STATION_MODE")
-            .find_map(|r| r.payload.as_deref().and_then(|p| serde_json::from_str(p).ok()))
+        self.of_type("GS_STATION_MODE").find_map(|r| {
+            r.payload
+                .as_deref()
+                .and_then(|p| serde_json::from_str(p).ok())
+        })
     }
     /// Keeps only what falls in `[from, to]`.
     pub(crate) fn clip(&mut self, from_ms: Option<i64>, to_ms: Option<i64>) {
         let keep = |t: i64| from_ms.is_none_or(|f| t >= f) && to_ms.is_none_or(|e| t <= e);
         // The station-mode context rows are kept whatever their time.
-        self.rows.retain(|r| keep(r.t_ms) || r.data_type == "GS_STATION_MODE");
+        self.rows
+            .retain(|r| keep(r.t_ms) || r.data_type == "GS_STATION_MODE");
         self.messages.retain(|m| keep(m.0));
         self.station_states.retain(|s| keep(s.0));
     }
@@ -115,7 +123,11 @@ fn wanted(data_type: &str, sender: &str) -> bool {
 fn mark(values: &mut [Option<f64>], (mask, low): (u32, u32)) {
     for (i, value) in values.iter_mut().enumerate().take(32) {
         if mask & (1 << i) != 0 {
-            *value = Some(if low & (1 << i) != 0 { f64::NEG_INFINITY } else { f64::INFINITY });
+            *value = Some(if low & (1 << i) != 0 {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            });
         }
     }
 }
@@ -128,7 +140,11 @@ fn parse_values(json: Option<&str>) -> Vec<Option<f64>> {
 /// Reads a review's rows from a replay source database, between `from_ms`
 /// and `to_ms` (network time) when given. The station-mode context rows are
 /// read whatever their time.
-pub(crate) async fn read_pool(db: &SqlitePool, from_ms: Option<i64>, to_ms: Option<i64>) -> anyhow::Result<Data> {
+pub(crate) async fn read_pool(
+    db: &SqlitePool,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+) -> anyhow::Result<Data> {
     let mut types: Vec<String> = MOTOR_TYPES
         .iter()
         .chain(FLIGHT_TYPES)
@@ -136,14 +152,22 @@ pub(crate) async fn read_pool(db: &SqlitePool, from_ms: Option<i64>, to_ms: Opti
         .map(|s| s.to_string())
         .collect();
     types = crate::telemetry_schema::expand_type_filter(&types);
-    let list = types.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(",");
+    let list = types
+        .iter()
+        .map(|t| format!("'{t}'"))
+        .collect::<Vec<_>>()
+        .join(",");
     // Receipt time bounds the indexed scan; the source time is filtered after.
     let slack = 120_000;
     let lo = from_ms.map_or(i64::MIN, |f| f.saturating_sub(slack));
     let hi = to_ms.map_or(i64::MAX, |t| t.saturating_add(slack));
     // Over-range values (null + the over_range column) become ±Inf markers:
     // `Row::v` never returns them, the burn report treats them as gaps.
-    let over_range = if crate::over_range::table_has_column(db, "telemetry").await { "over_range" } else { "NULL" };
+    let over_range = if crate::over_range::table_has_column(db, "telemetry").await {
+        "over_range"
+    } else {
+        "NULL"
+    };
     let sql = format!(
         "SELECT COALESCE(source_timestamp_ms, timestamp_ms) AS t, data_type, COALESCE(sender_id,'') AS sender, values_json, payload_json, {over_range} AS over_range \
          FROM telemetry WHERE (data_type IN ({list}) OR data_type LIKE 'SIM\\_%' ESCAPE '\\' OR data_type LIKE '%TEMP%' \
@@ -166,7 +190,10 @@ pub(crate) async fn read_pool(db: &SqlitePool, from_ms: Option<i64>, to_ms: Opti
         }
         let values_json: Option<String> = row.try_get("values_json").ok().flatten();
         let mut values = parse_values(values_json.as_deref());
-        mark(&mut values, crate::over_range::unpack(row.try_get::<Option<i64>, _>("over_range").ok().flatten()));
+        mark(
+            &mut values,
+            crate::over_range::unpack(row.try_get::<Option<i64>, _>("over_range").ok().flatten()),
+        );
         data.rows.push(Row {
             t_ms: row.try_get("t")?,
             data_type: crate::telemetry_schema::canonical_type_name(&data_type).to_owned(),
@@ -206,7 +233,10 @@ pub(crate) async fn read_pool(db: &SqlitePool, from_ms: Option<i64>, to_ms: Opti
 }
 
 /// A review's rows from the live cache (rows at or after `from_ms`).
-pub(crate) fn from_cache<'a>(rows: impl IntoIterator<Item = &'a TelemetryRow>, from_ms: i64) -> Data {
+pub(crate) fn from_cache<'a>(
+    rows: impl IntoIterator<Item = &'a TelemetryRow>,
+    from_ms: i64,
+) -> Data {
     let mut data = Data::default();
     for row in rows.into_iter().filter(|r| r.timestamp_ms >= from_ms) {
         let data_type = crate::telemetry_schema::canonical_type_name(&row.data_type);
@@ -217,7 +247,11 @@ pub(crate) fn from_cache<'a>(rows: impl IntoIterator<Item = &'a TelemetryRow>, f
             t_ms: row.timestamp_ms,
             data_type: data_type.to_owned(),
             sender: row.sender_id.clone(),
-            values: row.marked_values().iter().map(|v| v.map(f64::from)).collect(),
+            values: row
+                .marked_values()
+                .iter()
+                .map(|v| v.map(f64::from))
+                .collect(),
             payload: None,
         });
     }
@@ -251,7 +285,13 @@ impl LiveLog {
         let mut log = self.0.lock().unwrap();
         // States are logged on change only.
         let same_kind = |e: &LiveEntry| std::mem::discriminant(e) == std::mem::discriminant(&entry);
-        if !matches!(entry, LiveEntry::Message(_)) && log.iter().rev().find(|(_, e)| same_kind(e)).is_some_and(|(_, e)| *e == entry) {
+        if !matches!(entry, LiveEntry::Message(_))
+            && log
+                .iter()
+                .rev()
+                .find(|(_, e)| same_kind(e))
+                .is_some_and(|(_, e)| *e == entry)
+        {
             return;
         }
         log.push_back((t_ms, entry));

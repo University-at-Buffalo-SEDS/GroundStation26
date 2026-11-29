@@ -1,13 +1,14 @@
 #[path = "i2c_packet.rs"]
 #[allow(dead_code)]
 mod i2c_packet;
+pub(crate) mod ingress_hold;
+#[path = "comms/link_quality.rs"]
+pub(crate) mod link_quality;
 #[path = "picofi_tcp.rs"]
 mod picofi_tcp;
 #[cfg(test)]
 #[path = "comms/retry_tracker_tests.rs"]
 pub(crate) mod retry_tracker_tests;
-#[path = "comms/link_quality.rs"]
-pub(crate) mod link_quality;
 #[path = "comms/rfd_capacity.rs"]
 pub(crate) mod rfd_capacity;
 #[path = "comms/rfd_modem.rs"]
@@ -17,7 +18,6 @@ pub(crate) mod rfd_profile;
 #[cfg(any(target_os = "linux", test))]
 #[path = "comms/virtual_uart.rs"]
 pub(crate) mod virtual_uart;
-pub(crate) mod ingress_hold;
 #[cfg(target_os = "linux")]
 type MailboxReceiveResult = Result<Option<(u8, Vec<u8>)>, Box<dyn std::error::Error + Send + Sync>>;
 use crate::comms_config::{
@@ -127,7 +127,8 @@ pub(crate) const RADIO_TIME_SYNC_PRIORITY: u8 = 250;
 fn radio_liveness_frame(priority: u8, payload: &[u8]) -> bool {
     // With compact bundles the SDK hands over canonical frames instead of SDT.
     matches!(priority, RADIO_LIVENESS_PRIORITY | RADIO_TIME_SYNC_PRIORITY)
-        && (sedsnet::side_peek::is_side_transport_frame(payload) || sedsnet::wire_bundle::frame_bundleable(payload))
+        && (sedsnet::side_peek::is_side_transport_frame(payload)
+            || sedsnet::wire_bundle::frame_bundleable(payload))
 }
 
 /// Largest compact bundle the station writes at once (SDK bytes before the RR
@@ -168,7 +169,13 @@ fn sdk_wire_frames(frame: &[u8], sdk_wire: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// Transmit-complete stamps for one SDK write (see `sdk_wire_frames`).
-fn note_sdk_wire_written(side: Option<sedsnet::router::RouterSideId>, frame: &[u8], sdk_wire: &[u8], stop_us: Option<u64>, baud: u32) {
+fn note_sdk_wire_written(
+    side: Option<sedsnet::router::RouterSideId>,
+    frame: &[u8],
+    sdk_wire: &[u8],
+    stop_us: Option<u64>,
+    baud: u32,
+) {
     for record in sdk_wire_frames(frame, sdk_wire) {
         crate::telemetry_task::note_frame_written(side, &record, stop_us, 0, baud);
     }
@@ -238,7 +245,8 @@ pub(crate) fn radio_packet_boundary_contract(priority: u8, payload: &[u8]) -> Op
 /// frames qualify, and the router hands those only to a compact-bundle side.
 pub(crate) fn single_radio_bundle_smaller(priority: u8, payload: &[u8]) -> bool {
     radio_bundle_class(priority, payload).is_some()
-        && sedsnet::wire_bundle::pack_bundle(&[payload]).is_ok_and(|bundle| bundle.len() < payload.len())
+        && sedsnet::wire_bundle::pack_bundle(&[payload])
+            .is_ok_and(|bundle| bundle.len() < payload.len())
 }
 
 pub(crate) fn is_radio_bundle(frames: &[(u8, &[u8])]) -> bool {
@@ -291,7 +299,10 @@ pub(crate) fn is_radio_batch_command(priority: u8, payload: &[u8]) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-#[expect(clippy::too_many_arguments, reason = "Independent wire, capacity clocks and byte admission accounting remain explicit")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Independent wire, capacity clocks and byte admission accounting remain explicit"
+)]
 fn trace_virtual_uart_admission(
     path: &str,
     side: Option<RouterSideId>,
@@ -343,10 +354,14 @@ pub(crate) const MAX_ORDINARY_SERVICE_CHARGE: usize =
 pub trait CommsDevice: Send {
     /// Shared local connection ownership; zero means disconnected. Reading this
     /// atomic never opens, configures, schedules or probes a transport.
-    fn connection_generation(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicU64>> { None }
+    fn connection_generation(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicU64>> {
+        None
+    }
 
     /// True only for the selected pureTesting SDK-backed dummy device.
-    fn testing_model_link(&self)->bool{false}
+    fn testing_model_link(&self) -> bool {
+        false
+    }
 
     fn bind_retry_tracker(
         &mut self,
@@ -763,7 +778,10 @@ impl UartWriteState {
         let since = *self.ordinary_waiting.get_or_insert((wall, clock));
         match (since.1, clock) {
             (Some(then), Some(now)) => now.saturating_sub(then) >= ORDINARY_STARVATION_MS,
-            _ => wall.saturating_duration_since(since.0) >= Duration::from_millis(ORDINARY_STARVATION_MS),
+            _ => {
+                wall.saturating_duration_since(since.0)
+                    >= Duration::from_millis(ORDINARY_STARVATION_MS)
+            }
         }
     }
     /// Ordinary radio readiness: the normal airtime check, or one bounded
@@ -805,7 +823,11 @@ mod ordinary_starvation_tests {
             }
             if ordinary_at.is_none() && state.ordinary_ready(wall, Some(now), false) {
                 ordinary_at = Some(now);
-                state.radio_capacity.as_mut().unwrap().committed(wall, Some(now), 200);
+                state
+                    .radio_capacity
+                    .as_mut()
+                    .unwrap()
+                    .committed(wall, Some(now), 200);
                 state.ordinary_waiting = None;
             }
         }
@@ -993,7 +1015,8 @@ impl UartComms {
     /// Test hook: the station's shipped air turn gate on this writer.
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn enable_turn_gate_for_test(&mut self, share_percent: u64) {
-        let mut capacity = rfd_capacity::Capacity::new(64000, share_percent, 16).with_turn_period(200);
+        let mut capacity =
+            rfd_capacity::Capacity::new(64000, share_percent, 16).with_turn_period(200);
         capacity.enable_turn_gate();
         self.write_lock.lock().unwrap().radio_capacity = Some(capacity);
         self.enable_radio_capacity_control();
@@ -1071,7 +1094,8 @@ impl UartComms {
             note_air_rx_now();
             let n = n as u64;
             let air = n + RADIO_HEARD_PACKET_OVERHEAD_BYTES * n.div_ceil(256);
-            self.heard_air.fetch_add(air, std::sync::atomic::Ordering::Relaxed);
+            self.heard_air
+                .fetch_add(air, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -1278,7 +1302,9 @@ impl UartComms {
             });
             let requested = match link_cap {
                 None => requested,
-                Some(cap) => Some(requested.map_or(cap.min(capacity.default_share()), |r| r.min(cap))),
+                Some(cap) => {
+                    Some(requested.map_or(cap.min(capacity.default_share()), |r| r.min(cap)))
+                }
             };
             capacity.apply_recovery_share(requested, wall, virtual_ms);
             let heard = self.heard_air.swap(0, std::sync::atomic::Ordering::Relaxed);
@@ -1487,14 +1513,18 @@ impl UartComms {
             }
             let control_may_bypass = write_state.mesh_control_may_bypass(
                 &transmission.frame().bytes,
-                transmission.follower_frame().map(|follower| &follower.bytes[..]),
+                transmission
+                    .follower_frame()
+                    .map(|follower| &follower.bytes[..]),
                 capacity_wall,
                 capacity_clock,
             );
             if let Some(cap) = write_state.radio_capacity.as_mut() {
                 cap.set_turn_bypass(mesh_write_bypasses_turn(
                     &transmission.frame().bytes,
-                    transmission.follower_frame().map(|follower| &follower.bytes[..]),
+                    transmission
+                        .follower_frame()
+                        .map(|follower| &follower.bytes[..]),
                     control_may_bypass,
                 ));
                 // Mesh control alone does not spend the station's turn: an
@@ -1503,7 +1533,9 @@ impl UartComms {
                 // turn's ordinary write still gets it.
                 cap.set_turn_control_only(
                     is_mesh_control_frame(&transmission.frame().bytes)
-                        && transmission.follower_frame().is_none_or(|follower| is_mesh_control_frame(&follower.bytes)),
+                        && transmission
+                            .follower_frame()
+                            .is_none_or(|follower| is_mesh_control_frame(&follower.bytes)),
                 );
                 // A standby RRLS's own control (observe refresh, discovery,
                 // settings/pairing, position) waits, bounded, for quiet air;
@@ -1526,11 +1558,18 @@ impl UartComms {
                 );
             }
             let control_only = is_mesh_control_frame(&transmission.frame().bytes)
-                && transmission.follower_frame().is_none_or(|follower| is_mesh_control_frame(&follower.bytes));
+                && transmission
+                    .follower_frame()
+                    .is_none_or(|follower| is_mesh_control_frame(&follower.bytes));
             let stale_gap = control_only
                 && !control_may_bypass
                 && write_state.radio_capacity.as_ref().is_some_and(|cap| {
-                    cap.turn_gated() && !cap.turn_gap_fresh(capacity_wall, capacity_clock, MESH_CONTROL_GAP_WINDOW_MS)
+                    cap.turn_gated()
+                        && !cap.turn_gap_fresh(
+                            capacity_wall,
+                            capacity_clock,
+                            MESH_CONTROL_GAP_WINDOW_MS,
+                        )
                 });
             let readback = transmission
                 .frame()
@@ -1538,48 +1577,49 @@ impl UartComms {
                 .get(4..transmission.frame().bytes.len().saturating_sub(4))
                 .is_some_and(abort_readback_query)
                 && transmission.follower_frame().is_none();
-            let refused = stale_gap || write_state.radio_capacity.as_ref().is_some_and(|cap| {
-                if readback {
-                    return !cap.ready_for(capacity_wall, capacity_clock, true);
-                }
-                if let Some((id, receipt)) = transmission.single_control_contract() {
-                    if receipt {
-                        return !cap.ready_for_receipt(
-                            capacity_wall,
-                            capacity_clock,
-                            id,
-                            transmission.frame().bytes.len() + RAW_UART_FRAME_HEADER_SIZE,
-                        );
+            let refused = stale_gap
+                || write_state.radio_capacity.as_ref().is_some_and(|cap| {
+                    if readback {
+                        return !cap.ready_for(capacity_wall, capacity_clock, true);
                     }
-                    let bytes = &transmission.frame().bytes;
-                    let canonical = bytes
-                        .get(4..bytes.len().saturating_sub(4))
-                        .and_then(|body| radio_batch_control_contract(254, body))
-                        == Some((id, false));
-                    return if canonical {
-                        !cap.ready_for_command(
-                            capacity_wall,
-                            capacity_clock,
-                            id,
-                            bytes.len() + RAW_UART_FRAME_HEADER_SIZE,
-                            true,
-                        )
-                    } else {
-                        !cap.ready_for_existing_command(
-                            capacity_wall,
-                            capacity_clock,
-                            id,
-                            bytes.len() + RAW_UART_FRAME_HEADER_SIZE,
-                            true,
-                        )
-                    };
-                }
-                !cap.ready_for(
-                    capacity_wall,
-                    capacity_clock,
-                    transmission.closes_packet_batch() || owed_settings,
-                )
-            });
+                    if let Some((id, receipt)) = transmission.single_control_contract() {
+                        if receipt {
+                            return !cap.ready_for_receipt(
+                                capacity_wall,
+                                capacity_clock,
+                                id,
+                                transmission.frame().bytes.len() + RAW_UART_FRAME_HEADER_SIZE,
+                            );
+                        }
+                        let bytes = &transmission.frame().bytes;
+                        let canonical = bytes
+                            .get(4..bytes.len().saturating_sub(4))
+                            .and_then(|body| radio_batch_control_contract(254, body))
+                            == Some((id, false));
+                        return if canonical {
+                            !cap.ready_for_command(
+                                capacity_wall,
+                                capacity_clock,
+                                id,
+                                bytes.len() + RAW_UART_FRAME_HEADER_SIZE,
+                                true,
+                            )
+                        } else {
+                            !cap.ready_for_existing_command(
+                                capacity_wall,
+                                capacity_clock,
+                                id,
+                                bytes.len() + RAW_UART_FRAME_HEADER_SIZE,
+                                true,
+                            )
+                        };
+                    }
+                    !cap.ready_for(
+                        capacity_wall,
+                        capacity_clock,
+                        transmission.closes_packet_batch() || owed_settings,
+                    )
+                });
             if refused {
                 if let Some(cap) = write_state.radio_capacity.as_mut() {
                     cap.set_turn_bypass(false);
@@ -1622,8 +1662,18 @@ impl UartComms {
                     &framed,
                     &mut accepted,
                     |wire, accepted| {
-                        write_all_fd_with_poll_counted(self.inner.as_raw_fd(), wire, UART_TX_POLL_TIMEOUT, accepted)
-                            .and_then(|_| drain_fd_with_timeout(self.inner.as_raw_fd(), uart_wire_timeout(wire.len(), self.baud_rate)))
+                        write_all_fd_with_poll_counted(
+                            self.inner.as_raw_fd(),
+                            wire,
+                            UART_TX_POLL_TIMEOUT,
+                            accepted,
+                        )
+                        .and_then(|_| {
+                            drain_fd_with_timeout(
+                                self.inner.as_raw_fd(),
+                                uart_wire_timeout(wire.len(), self.baud_rate),
+                            )
+                        })
                     },
                 );
                 #[cfg(not(target_os = "linux"))]
@@ -1632,7 +1682,8 @@ impl UartComms {
                     &framed,
                     &mut accepted,
                     |wire, accepted| {
-                        write_all_std_counted(&mut self.inner, wire, accepted).and_then(|_| self.inner.flush())
+                        write_all_std_counted(&mut self.inner, wire, accepted)
+                            .and_then(|_| self.inner.flush())
                     },
                 );
                 shared
@@ -1938,7 +1989,14 @@ impl UartComms {
                     self.baud_rate,
                 )
             });
-            queue_uart_router_payload_at(router, side_id, &payload, &self.protocol, packet_tap, rx_ns)?;
+            queue_uart_router_payload_at(
+                router,
+                side_id,
+                &payload,
+                &self.protocol,
+                packet_tap,
+                rx_ns,
+            )?;
         }
         Ok(processed_any)
     }
@@ -1976,15 +2034,16 @@ fn queue_uart_router_payload_at(
 ) -> TelemetryResult<()> {
     if std::env::var_os("GS_SIM_TRACE_RELIABLE").is_some()
         && let Ok(packet) = serialize::unpack_packet(payload)
-            && packet.data_type() == sedsnet::config::DataType::ReliableAck {
-                log::info!(
-                    "full-bay ACK transport RX side={side_id} sim={:?} source_ms={} owners={:?} receipt={:02x?}",
-                    crate::simulation_clock_ms(),
-                    packet.timestamp(),
-                    serialize::peek_envelope(payload).map(|envelope| envelope.target_senders),
-                    packet.payload()
-                );
-            }
+        && packet.data_type() == sedsnet::config::DataType::ReliableAck
+    {
+        log::info!(
+            "full-bay ACK transport RX side={side_id} sim={:?} source_ms={} owners={:?} receipt={:02x?}",
+            crate::simulation_clock_ms(),
+            packet.timestamp(),
+            serialize::peek_envelope(payload).map(|envelope| envelope.target_senders),
+            packet.payload()
+        );
+    }
     maybe_log_raw_uart_decoded(payload, protocol);
     maybe_log_raw_uart_router_queue_before(payload, protocol);
     tap_non_groundstation_gps_payload(payload, packet_tap);
@@ -2330,15 +2389,30 @@ thread_local! {
 }
 /// Sim/trace only (GS_SIM_TRACE_RELIABLE): which radio TX check held a
 /// frame back, at most once per check per 100 ms of simulated (or wall) time.
-fn trace_radio_gate_refusal(gate: &'static str, priority: u8, payload: &[u8], detail: impl FnOnce() -> String) {
+fn trace_radio_gate_refusal(
+    gate: &'static str,
+    priority: u8,
+    payload: &[u8],
+    detail: impl FnOnce() -> String,
+) {
     #[cfg(test)]
-    GATE_REFUSALS_FOR_TEST.with(|seen| seen.borrow_mut().push((gate, is_abort_flight_state(payload))));
+    GATE_REFUSALS_FOR_TEST.with(|seen| {
+        seen.borrow_mut()
+            .push((gate, is_abort_flight_state(payload)))
+    });
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ENABLED.get_or_init(|| std::env::var_os("GS_SIM_TRACE_RELIABLE").is_some()) {
         return;
     }
-    const GATES: [&str; 5] = ["cts", "recovery_capacity", "control_capacity", "ordinary_capacity", "wire_quiet"];
-    static LAST: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(u64::MAX) }; 5];
+    const GATES: [&str; 5] = [
+        "cts",
+        "recovery_capacity",
+        "control_capacity",
+        "ordinary_capacity",
+        "wire_quiet",
+    ];
+    static LAST: [std::sync::atomic::AtomicU64; 5] =
+        [const { std::sync::atomic::AtomicU64::new(u64::MAX) }; 5];
     let Some(slot) = GATES.iter().position(|name| *name == gate) else {
         return;
     };
@@ -2391,12 +2465,17 @@ fn radio_test_wire_with(framed: &[u8], mut admit: impl FnMut(&[u8]) -> bool) -> 
     let mut kept = Vec::with_capacity(framed.len());
     let mut at = 0;
     while at < framed.len() {
-        let Some(header) = framed.get(at..at + RAW_UART_FRAME_HEADER_SIZE) else { break };
+        let Some(header) = framed.get(at..at + RAW_UART_FRAME_HEADER_SIZE) else {
+            break;
+        };
         let sync = matches!(
             (header[0], header[1]),
-            (RAW_UART_FRAME_SYNC_0, RAW_UART_FRAME_SYNC_1) | (RAW_UART_COMMAND_SYNC_0, RAW_UART_COMMAND_SYNC_1)
+            (RAW_UART_FRAME_SYNC_0, RAW_UART_FRAME_SYNC_1)
+                | (RAW_UART_COMMAND_SYNC_0, RAW_UART_COMMAND_SYNC_1)
         );
-        let end = at + RAW_UART_FRAME_HEADER_SIZE + usize::from(u16::from_le_bytes([header[2], header[3]]));
+        let end = at
+            + RAW_UART_FRAME_HEADER_SIZE
+            + usize::from(u16::from_le_bytes([header[2], header[3]]));
         if !sync || end > framed.len() {
             break;
         }
@@ -2429,8 +2508,16 @@ fn write_radio_kept(
         return write(framed, accepted);
     };
     let mut sent = 0;
-    let result = if kept.is_empty() { Ok(()) } else { write(&kept, &mut sent) };
-    *accepted = if result.is_ok() { framed.len() } else { sent.min(framed.len()) };
+    let result = if kept.is_empty() {
+        Ok(())
+    } else {
+        write(&kept, &mut sent)
+    };
+    *accepted = if result.is_ok() {
+        framed.len()
+    } else {
+        sent.min(framed.len())
+    };
     result
 }
 
@@ -2683,7 +2770,10 @@ pub(crate) fn note_air_rx_now() {
     let base = *AIR_RX_BASE.get_or_init(Instant::now);
     let wall = Instant::now().saturating_duration_since(base).as_millis() as u64 + 1;
     AIR_RX_WALL_MS.store(wall, std::sync::atomic::Ordering::Release);
-    AIR_RX_VIRTUAL_MS.store(crate::simulation_clock_ms().map_or(0, |ms| ms + 1), std::sync::atomic::Ordering::Release);
+    AIR_RX_VIRTUAL_MS.store(
+        crate::simulation_clock_ms().map_or(0, |ms| ms + 1),
+        std::sync::atomic::Ordering::Release,
+    );
 }
 // The heard air that last carried an AV-bay frame: the AIR_RX stamp when the
 // frame decoded (port of second-gap-health 1ab9ce2 / 185b3b9). The turn gate
@@ -2718,13 +2808,19 @@ fn note_heard_frame(payload: &[u8]) {
     if heard_frame_source(payload) != Some(rfd_capacity::HeardSource::AvBay) {
         return;
     }
-    let (wall, virtual_ms) = (AIR_RX_WALL_MS.load(Ordering::Acquire), AIR_RX_VIRTUAL_MS.load(Ordering::Acquire));
+    let (wall, virtual_ms) = (
+        AIR_RX_WALL_MS.load(Ordering::Acquire),
+        AIR_RX_VIRTUAL_MS.load(Ordering::Acquire),
+    );
     if wall == 0 {
         return;
     }
     AIR_AV_BAY_WALL_MS.store(wall, Ordering::Release);
     AIR_AV_BAY_VIRTUAL_MS.store(virtual_ms, Ordering::Release);
-    AIR_BURSTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).note_av_bay();
+    AIR_BURSTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .note_av_bay();
 }
 fn last_av_bay_air() -> Option<(Instant, Option<u64>)> {
     use std::sync::atomic::Ordering;
@@ -2732,7 +2828,10 @@ fn last_av_bay_air() -> Option<(Instant, Option<u64>)> {
     let base = *AIR_RX_BASE.get()?;
     (wall != 0).then(|| {
         let virtual_ms = AIR_AV_BAY_VIRTUAL_MS.load(Ordering::Acquire);
-        (base + Duration::from_millis(wall - 1), (virtual_ms != 0).then(|| virtual_ms - 1))
+        (
+            base + Duration::from_millis(wall - 1),
+            (virtual_ms != 0).then(|| virtual_ms - 1),
+        )
     })
 }
 fn last_air_rx() -> Option<(Instant, Option<u64>)> {
@@ -2740,7 +2839,10 @@ fn last_air_rx() -> Option<(Instant, Option<u64>)> {
     let base = *AIR_RX_BASE.get()?;
     (wall != 0).then(|| {
         let virtual_ms = AIR_RX_VIRTUAL_MS.load(std::sync::atomic::Ordering::Acquire);
-        (base + Duration::from_millis(wall - 1), (virtual_ms != 0).then(|| virtual_ms - 1))
+        (
+            base + Duration::from_millis(wall - 1),
+            (virtual_ms != 0).then(|| virtual_ms - 1),
+        )
     })
 }
 /// RR mesh control the station sends at priority 255: HEALTH, READY and the
@@ -2778,7 +2880,11 @@ pub(crate) const MESH_CONTROL_GAP_WINDOW_MS: u64 = 60;
 /// (wrapped as AV-bay or uplink data) and every other frame in it is RR mesh
 /// control. A write of mesh control alone takes the turn gap unless
 /// `control_may_bypass` (it has waited MESH_CONTROL_TURN_HOLD_MS).
-fn mesh_write_bypasses_turn(first: &[u8], follower: Option<&[u8]>, control_may_bypass: bool) -> bool {
+fn mesh_write_bypasses_turn(
+    first: &[u8],
+    follower: Option<&[u8]>,
+    control_may_bypass: bool,
+) -> bool {
     let abort = |bytes: &[u8]| {
         matches!(crate::rrls::kind_of(bytes), Some(2 | 5))
             && crate::rrls::payload_unchecked(bytes).is_some_and(is_abort_frame)
@@ -2813,9 +2919,9 @@ impl UartWriteState {
 /// write. RF latches the Abort from it, so like ABORT it is never held for an
 /// air turn.
 pub(crate) fn is_abort_flight_state(payload: &[u8]) -> bool {
-    serialize::peek_frame_info_unchecked(payload).is_ok_and(|info| {
-        info.envelope.ty == crate::telemetry_schema::data_type("FLIGHT_STATE")
-    }) && serialize::unpack_packet(payload).is_ok_and(|packet| packet.payload() == [15])
+    serialize::peek_frame_info_unchecked(payload)
+        .is_ok_and(|info| info.envelope.ty == crate::telemetry_schema::data_type("FLIGHT_STATE"))
+        && serialize::unpack_packet(payload).is_ok_and(|packet| packet.payload() == [15])
 }
 /// Extra copies of an Abort's FLIGHT_STATE=15 write, ahead of the reliable
 /// resend schedule (400 ms): under loss each lost copy otherwise cost RF a
@@ -2842,14 +2948,19 @@ impl AbortStateBurst {
         if !is_abort_flight_state(payload) {
             return false;
         }
-        let Ok(packet) = serialize::unpack_packet(payload) else { return false };
+        let Ok(packet) = serialize::unpack_packet(payload) else {
+            return false;
+        };
         let id = packet.packet_id();
         self.frame = Some((id, payload.to_vec()));
         if self.last == Some(id) {
             return false;
         }
         self.last = Some(id);
-        self.copies = ABORT_STATE_COPY_OFFSETS_MS.iter().map(|at| (now_ms + at, payload.to_vec())).collect();
+        self.copies = ABORT_STATE_COPY_OFFSETS_MS
+            .iter()
+            .map(|at| (now_ms + at, payload.to_vec()))
+            .collect();
         AV_BAY_ABORT_SHOWN.store(0, std::sync::atomic::Ordering::Release);
         true
     }
@@ -2873,16 +2984,22 @@ static ABORT_GAP_FLIGHT_STATE: std::sync::Mutex<Option<u64>> = std::sync::Mutex:
 /// Set by the operator Abort re-send while the station's Aborted FLIGHT_STATE
 /// is owed; None when every AV-bay board reads Aborted, or on Reset.
 pub(crate) fn set_abort_gap_flight_state(own_write: Option<u64>) {
-    *ABORT_GAP_FLIGHT_STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = own_write;
+    *ABORT_GAP_FLIGHT_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = own_write;
 }
 #[cfg(test)]
 pub(crate) fn abort_gap_flight_state_for_test() -> Option<u64> {
-    *ABORT_GAP_FLIGHT_STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    *ABORT_GAP_FLIGHT_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 /// The FLIGHT_STATE=15 frame an ABORT gap copy carries now, if any: the last
 /// one written, only when it is the station's owed own write.
 fn abort_gap_flight_state_frame() -> Option<Vec<u8>> {
-    let owed = (*ABORT_GAP_FLIGHT_STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
+    let owed = (*ABORT_GAP_FLIGHT_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner))?;
     ABORT_STATE_BURST
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2893,7 +3010,8 @@ fn abort_gap_flight_state_frame() -> Option<Vec<u8>> {
 }
 /// Set while the radio writer sends one of those copies (one station radio
 /// writer per process).
-static SENDING_ABORT_STATE_COPY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SENDING_ABORT_STATE_COPY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// RF, FC and PB (board_abort BOARDS 0..2) that show the Abort since the last
 /// FLIGHT_STATE=15 write.
 static AV_BAY_ABORT_SHOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -2923,7 +3041,8 @@ pub(crate) enum AbortWrite {
 /// fullnet that hold kept them back while the AV-bay boards' own Abort status
 /// pushes had all been lost, and FC was shown Aborted 11.7 s late. They still
 /// wait for the gap, and the ABORT gap copies go first (service_transmit).
-static ABORT_READBACK_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ABORT_READBACK_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 pub(crate) fn set_abort_readback_active(active: bool) {
     ABORT_READBACK_ACTIVE.store(active, std::sync::atomic::Ordering::Release);
 }
@@ -2957,11 +3076,17 @@ impl AirBursts {
     /// heard air counts), and the AV bay's air heard at most
     /// MESH_CONTROL_GAP_WINDOW_MS ago.
     pub(crate) fn young_heard_gap(&self, now_ms: u64, quiet_ms: u64) -> bool {
-        let (Some(any), Some(av)) = (self.last_any, self.last_av) else { return false };
-        now_ms.saturating_sub(any) >= quiet_ms && now_ms.saturating_sub(av) <= MESH_CONTROL_GAP_WINDOW_MS
+        let (Some(any), Some(av)) = (self.last_any, self.last_av) else {
+            return false;
+        };
+        now_ms.saturating_sub(any) >= quiet_ms
+            && now_ms.saturating_sub(av) <= MESH_CONTROL_GAP_WINDOW_MS
     }
 }
-static AIR_BURSTS: std::sync::Mutex<AirBursts> = std::sync::Mutex::new(AirBursts { last_any: None, last_av: None });
+static AIR_BURSTS: std::sync::Mutex<AirBursts> = std::sync::Mutex::new(AirBursts {
+    last_any: None,
+    last_av: None,
+});
 /// An Abort's ABORT goes again in every young gap after an RF burst the
 /// station heard, until every ABORT owner has acknowledged it or this window
 /// ends (the SDK's own 4.8 s reliable window). FC latches only on ABORT; with
@@ -2981,7 +3106,11 @@ pub(crate) struct AbortGapCopies {
 impl AbortGapCopies {
     /// The first write of an ABORT packet: copies of it follow.
     pub(crate) fn note_written(&mut self, id: u64, payload: &[u8], now_ms: u64) {
-        if self.current.as_ref().is_some_and(|(held, _, _)| *held == id) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(held, _, _)| *held == id)
+        {
             return;
         }
         self.current = Some((id, payload.to_vec(), now_ms));
@@ -2996,7 +3125,9 @@ impl AbortGapCopies {
             return None;
         }
         if !heard_gap
-            || self.last_copy.is_some_and(|last| now_ms.saturating_sub(last) < ABORT_GAP_COPY_MIN_SPACING_MS)
+            || self
+                .last_copy
+                .is_some_and(|last| now_ms.saturating_sub(last) < ABORT_GAP_COPY_MIN_SPACING_MS)
         {
             return None;
         }
@@ -3005,14 +3136,22 @@ impl AbortGapCopies {
     }
     /// The SDK no longer holds the packet: every owner acknowledged it.
     pub(crate) fn retire_unless(&mut self, still_pending: impl Fn(u64) -> bool) {
-        if self.current.as_ref().is_some_and(|(id, _, _)| !still_pending(*id)) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(id, _, _)| !still_pending(*id))
+        {
             self.current = None;
         }
     }
     /// The SDK's own re-send of `id` waits while a copy left in this turn.
     fn copied_recently(&self, id: u64, now_ms: u64) -> bool {
-        self.current.as_ref().is_some_and(|(held, _, _)| *held == id)
-            && self.last_copy.is_some_and(|last| now_ms.saturating_sub(last) < ABORT_GAP_COPY_MIN_SPACING_MS)
+        self.current
+            .as_ref()
+            .is_some_and(|(held, _, _)| *held == id)
+            && self
+                .last_copy
+                .is_some_and(|last| now_ms.saturating_sub(last) < ABORT_GAP_COPY_MIN_SPACING_MS)
     }
     fn active(&self) -> Option<u64> {
         self.current.as_ref().map(|(id, _, _)| *id)
@@ -3020,14 +3159,20 @@ impl AbortGapCopies {
 }
 static ABORT_GAP_COPIES: std::sync::Mutex<Option<AbortGapCopies>> = std::sync::Mutex::new(None);
 /// Set while the radio writer sends an ABORT gap copy.
-static SENDING_ABORT_GAP_COPY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SENDING_ABORT_GAP_COPY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// The station router's view: drop the copies once the ABORT is no longer
 /// pending (all owners acknowledged, or the SDK gave up). Cheap when idle.
 pub(crate) fn retire_abort_gap_copies(router: &sedsnet::router::Router) {
-    let mut guard = ABORT_GAP_COPIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = ABORT_GAP_COPIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(copies) = guard.as_mut() else { return };
     let Some(id) = copies.active() else { return };
-    let pending = router.export_reliable_pending_stats().iter().any(|row| row.packet_id == id);
+    let pending = router
+        .export_reliable_pending_stats()
+        .iter()
+        .any(|row| row.packet_id == id);
     copies.retire_unless(|_| pending);
 }
 /// A re-send taking the station's gap starts a random 0..=this many ms into
@@ -3054,7 +3199,14 @@ pub(crate) struct AbortCopies {
 impl AbortCopies {
     /// `turns`: the station is taking turns with RF now. `gap_open`: the turn
     /// gate would admit an ordinary write now. `draw(n)`: random in 0..n.
-    pub(crate) fn decide(&mut self, id: u64, now_ms: u64, turns: bool, gap_open: bool, draw: impl FnOnce(u64) -> u64) -> AbortWrite {
+    pub(crate) fn decide(
+        &mut self,
+        id: u64,
+        now_ms: u64,
+        turns: bool,
+        gap_open: bool,
+        draw: impl FnOnce(u64) -> u64,
+    ) -> AbortWrite {
         if !self.written.contains(&id) {
             return AbortWrite::Now;
         }
@@ -3063,7 +3215,11 @@ impl AbortCopies {
             self.hold = None;
             return AbortWrite::Hold;
         }
-        let limit = if turns { ABORT_RESEND_GAP_JITTER_MS } else { ABORT_RESEND_FREE_JITTER_MS };
+        let limit = if turns {
+            ABORT_RESEND_GAP_JITTER_MS
+        } else {
+            ABORT_RESEND_FREE_JITTER_MS
+        };
         let until = match self.hold {
             Some((held, at)) if held == id => at,
             _ => {
@@ -3098,7 +3254,10 @@ fn abort_jitter_draw(n: u64) -> u64 {
     static STATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut x = STATE.load(std::sync::atomic::Ordering::Relaxed);
     if x == 0 {
-        x = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0x9e37_79b9, |d| d.as_nanos() as u64) | 1;
+        x = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0x9e37_79b9, |d| d.as_nanos() as u64)
+            | 1;
     }
     x ^= x << 13;
     x ^= x >> 7;
@@ -3113,8 +3272,15 @@ fn abort_critical_id(payload: &[u8]) -> Option<u64> {
         return None;
     }
     let critical = is_abort_frame(payload)
-        || (is_abort_flight_state(payload) && !SENDING_ABORT_STATE_COPY.load(std::sync::atomic::Ordering::Acquire));
-    critical.then(|| serialize::unpack_packet(payload).ok().map(|packet| packet.packet_id())).flatten()
+        || (is_abort_flight_state(payload)
+            && !SENDING_ABORT_STATE_COPY.load(std::sync::atomic::Ordering::Acquire));
+    critical
+        .then(|| {
+            serialize::unpack_packet(payload)
+                .ok()
+                .map(|packet| packet.packet_id())
+        })
+        .flatten()
 }
 impl UartWriteState {
     /// A new Abort on this link: an Abort-critical write whose packet this
@@ -3180,7 +3346,12 @@ impl UartWriteState {
             .radio_capacity
             .as_ref()
             .filter(|cap| cap.turn_gated())
-            .map_or((false, true), |cap| (cap.turn_taking_now(wall, clock), cap.turn_gap_open(wall, clock)));
+            .map_or((false, true), |cap| {
+                (
+                    cap.turn_taking_now(wall, clock),
+                    cap.turn_gap_open(wall, clock),
+                )
+            });
         let decision = ABORT_COPIES
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3209,7 +3380,8 @@ fn is_abort_frame(payload: &[u8]) -> bool {
 /// full or compact, or a chunk. One peeker learns the header templates and
 /// chunk transfers from the frames it is shown (sedsnet::side_peek).
 pub(crate) fn sdk_frame_type(payload: &[u8]) -> Option<sedsnet::config::DataType> {
-    static PEEKER: std::sync::Mutex<Option<sedsnet::side_peek::SideFramePeeker>> = std::sync::Mutex::new(None);
+    static PEEKER: std::sync::Mutex<Option<sedsnet::side_peek::SideFramePeeker>> =
+        std::sync::Mutex::new(None);
     PEEKER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3229,7 +3401,8 @@ fn raw_uart_requires_inner_crc(kind: RawUartFrameKind, body: &[u8]) -> bool {
     // trusting it, then require integrity before consuming the UART length.
     // Unrecognized opaque payloads retain the legacy framing contract.
     (kind == RawUartFrameKind::Data
-        && (sedsnet::side_peek::is_side_transport_frame(body) || serialize::peek_frame_info_unchecked(body).is_ok()))
+        && (sedsnet::side_peek::is_side_transport_frame(body)
+            || serialize::peek_frame_info_unchecked(body).is_ok()))
         || (matches!(kind, RawUartFrameKind::Data | RawUartFrameKind::Command)
             && crate::rrls::is_envelope(body))
 }
@@ -3304,8 +3477,7 @@ mod native_uart_integrity_tests {
     /// the next real frame.
     #[test]
     fn rejected_rr_span_is_never_reparsed_for_a_false_sync() {
-        let mut body =
-            crate::rrls::encode(5, &[9, 9, 0xA5, 0x5A, 0x04, 0x00, 1, 2, 3, 4, 9, 9]);
+        let mut body = crate::rrls::encode(5, &[9, 9, 0xA5, 0x5A, 0x04, 0x00, 1, 2, 3, 4, 9, 9]);
         let n = body.len() - 4;
         for (b, damage) in body[n..].iter_mut().zip(0xDEAD_BEEFu32.to_le_bytes()) {
             *b ^= damage; // damaged CRC
@@ -3320,8 +3492,12 @@ mod native_uart_integrity_tests {
         ));
         // Nothing beyond the rejected span has arrived yet.
         for ms in 1..4 {
-            let got = take_raw_uart_framed_payload_with_clock(&mut stream, &mut wait, now, Some(ms));
-            assert!(matches!(got, Ok(None)), "false inner frame surfaced: {got:?}");
+            let got =
+                take_raw_uart_framed_payload_with_clock(&mut stream, &mut wait, now, Some(ms));
+            assert!(
+                matches!(got, Ok(None)),
+                "false inner frame surfaced: {got:?}"
+            );
         }
         stream.extend_from_slice(&build_raw_uart_frame(&following).unwrap());
         let (_, recovered) =
@@ -3447,15 +3623,11 @@ mod native_uart_integrity_tests {
         for chunk in stream.chunks(7) {
             buffer.extend_from_slice(chunk);
             loop {
-                match take_raw_uart_framed_payload_with_clock(
-                    &mut buffer,
-                    &mut wait,
-                    now,
-                    Some(0),
-                ) {
+                match take_raw_uart_framed_payload_with_clock(&mut buffer, &mut wait, now, Some(0))
+                {
                     Ok(Some((RawUartFrameKind::Data, bytes))) => {
                         match receiver.rx_packed_from_side(&bytes, side) {
-                            Ok(()) => {},
+                            Ok(()) => {}
                             // Interleaving may damage the native header itself
                             // beyond recognition by the outer UART classifier.
                             // The actual SDK must still reject those bytes.
@@ -3587,22 +3759,21 @@ fn take_raw_uart_framed_payload_recovering(
         return Ok(None);
     };
     let body = &rx_buf[RAW_UART_FRAME_HEADER_SIZE..total_len];
-    if raw_uart_requires_inner_crc(frame_kind, body)
-        && !raw_uart_inner_crc_valid(body) {
-            // A damaged length may include the next frame's sync. Reject the
-            // checksum before consuming that frame, preserving bytes for resync.
-            let error = if sedsnet::side_peek::is_side_transport_frame(body) {
-                "raw UART SDT crc32 mismatch"
-            } else if crate::rrls::is_envelope(body) {
-                "raw UART RR crc32 mismatch"
-            } else {
-                "raw UART native crc32 mismatch"
-            };
-            discard_raw_uart_prefix(rx_buf, 1, failed_prefix);
-            *failed_prefix = total_len - 1;
-            link_quality::crc_failure();
-            return Err(TelemetryError::Unpack(error));
-        }
+    if raw_uart_requires_inner_crc(frame_kind, body) && !raw_uart_inner_crc_valid(body) {
+        // A damaged length may include the next frame's sync. Reject the
+        // checksum before consuming that frame, preserving bytes for resync.
+        let error = if sedsnet::side_peek::is_side_transport_frame(body) {
+            "raw UART SDT crc32 mismatch"
+        } else if crate::rrls::is_envelope(body) {
+            "raw UART RR crc32 mismatch"
+        } else {
+            "raw UART native crc32 mismatch"
+        };
+        discard_raw_uart_prefix(rx_buf, 1, failed_prefix);
+        *failed_prefix = total_len - 1;
+        link_quality::crc_failure();
+        return Err(TelemetryError::Unpack(error));
+    }
     let payload = body.to_vec();
     discard_raw_uart_prefix(rx_buf, total_len, failed_prefix);
     *failed_prefix = 0;
@@ -4057,16 +4228,19 @@ impl UartComms {
             }
             let virtual_now = if simulated_serial_pty() { clock } else { None };
             // A new Abort in the pair waits only for bytes still on the wire.
-            let new_abort = frames.iter().any(|(_, payload)| state.new_abort_write(payload));
+            let new_abort = frames
+                .iter()
+                .any(|(_, payload)| state.new_abort_write(payload));
             if virtual_now.is_some_and(|now| !state.wire.ready(now))
-                || (!new_abort && state.radio_capacity.as_ref().is_some_and(|cap| {
-                    !cap.ready_for_command_batch(
-                        wall,
-                        clock,
-                        &contracts[..frames.len()],
-                        bytes.len(),
-                    )
-                }))
+                || (!new_abort
+                    && state.radio_capacity.as_ref().is_some_and(|cap| {
+                        !cap.ready_for_command_batch(
+                            wall,
+                            clock,
+                            &contracts[..frames.len()],
+                            bytes.len(),
+                        )
+                    }))
             {
                 return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into());
             }
@@ -4077,8 +4251,18 @@ impl UartComms {
                 &bytes,
                 &mut accepted,
                 |wire, accepted| {
-                    write_all_fd_with_poll_counted(self.inner.as_raw_fd(), wire, UART_TX_POLL_TIMEOUT, accepted)
-                        .and_then(|_| drain_fd_with_timeout(self.inner.as_raw_fd(), uart_wire_timeout(wire.len(), self.baud_rate)))
+                    write_all_fd_with_poll_counted(
+                        self.inner.as_raw_fd(),
+                        wire,
+                        UART_TX_POLL_TIMEOUT,
+                        accepted,
+                    )
+                    .and_then(|_| {
+                        drain_fd_with_timeout(
+                            self.inner.as_raw_fd(),
+                            uart_wire_timeout(wire.len(), self.baud_rate),
+                        )
+                    })
                 },
             );
             // Even a failed partial write consumed physical capacity. Retain
@@ -4165,8 +4349,9 @@ impl UartComms {
         leases: &[sedsnet::router::PackedWriteLease],
     ) -> Result<usize, Box<dyn Error + Send + Sync>> {
         let records: Vec<&[u8]> = frames.iter().map(|(_, frame)| *frame).collect();
-        let bundle = sedsnet::wire_bundle::pack_bundle(&records)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string()))?;
+        let bundle = sedsnet::wire_bundle::pack_bundle(&records).map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
+        })?;
         self.send_sdk_write_tracked(frames[0].1, &bundle, frames[0].0, leases)
     }
     /// `payload` is the SDK frame that classifies the write; `sdk_wire` is
@@ -4194,7 +4379,13 @@ impl UartComms {
         if !is_abort_frame(abort) || !is_abort_flight_state(flight_state) {
             return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into());
         }
-        self.send_sdk_write_with_follower_tracked(abort, abort, Some(flight_state), priority, leases)
+        self.send_sdk_write_with_follower_tracked(
+            abort,
+            abort,
+            Some(flight_state),
+            priority,
+            leases,
+        )
     }
     fn send_sdk_write_with_follower_tracked(
         &mut self,
@@ -4319,7 +4510,10 @@ impl UartComms {
             )
             .into());
         };
-        write_state.sync_turn(bypass || mesh_write_bypasses_turn(payload, None, true), true);
+        write_state.sync_turn(
+            bypass || mesh_write_bypasses_turn(payload, None, true),
+            true,
+        );
         if !self.refresh_recovery_capacity(&mut write_state, capacity_wall, capacity_clock) {
             return Err(TelemetryError::HandlerError(
                 "recovery budget effective transport mismatch",
@@ -4328,29 +4522,31 @@ impl UartComms {
         }
         let new_abort = write_state.new_abort_write(sdk_payload);
         let readback = abort_readback_query(sdk_payload);
-        if !new_abort && write_state.radio_capacity.as_ref().is_some_and(|cap| {
-            if readback {
-                return !cap.ready_for(capacity_wall, capacity_clock, true);
-            }
-            if let Some(id) = command_id {
-                return !cap.ready_for_command(
-                    capacity_wall,
-                    capacity_clock,
-                    id,
-                    payload.len() + RAW_UART_FRAME_HEADER_SIZE,
-                    true,
-                );
-            }
-            if let Some(id) = canonical_receipt {
-                return !cap.ready_for_receipt(
-                    capacity_wall,
-                    capacity_clock,
-                    id,
-                    payload.len() + RAW_UART_FRAME_HEADER_SIZE,
-                );
-            }
-            false
-        }) {
+        if !new_abort
+            && write_state.radio_capacity.as_ref().is_some_and(|cap| {
+                if readback {
+                    return !cap.ready_for(capacity_wall, capacity_clock, true);
+                }
+                if let Some(id) = command_id {
+                    return !cap.ready_for_command(
+                        capacity_wall,
+                        capacity_clock,
+                        id,
+                        payload.len() + RAW_UART_FRAME_HEADER_SIZE,
+                        true,
+                    );
+                }
+                if let Some(id) = canonical_receipt {
+                    return !cap.ready_for_receipt(
+                        capacity_wall,
+                        capacity_clock,
+                        id,
+                        payload.len() + RAW_UART_FRAME_HEADER_SIZE,
+                    );
+                }
+                false
+            })
+        {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
                 "radio modem capacity is still draining",
@@ -4359,13 +4555,23 @@ impl UartComms {
         }
         if command_id.is_none() && canonical_receipt.is_none() && !new_abort {
             let ready = write_state.radio_capacity.as_ref().is_none_or(|cap| {
-                cap.ready_for(capacity_wall, capacity_clock, close_batch || radio_liveness_frame(priority, payload))
-                    || (!close_batch
-                        && write_state.ordinary_waiting.is_some_and(|(wall, clock)| match (clock, capacity_clock) {
-                            (Some(then), Some(now)) => now.saturating_sub(then) >= ORDINARY_STARVATION_MS,
-                            _ => capacity_wall.saturating_duration_since(wall) >= Duration::from_millis(ORDINARY_STARVATION_MS),
-                        })
-                        && cap.ready_for(capacity_wall, capacity_clock, true))
+                cap.ready_for(
+                    capacity_wall,
+                    capacity_clock,
+                    close_batch || radio_liveness_frame(priority, payload),
+                ) || (!close_batch
+                    && write_state.ordinary_waiting.is_some_and(|(wall, clock)| {
+                        match (clock, capacity_clock) {
+                            (Some(then), Some(now)) => {
+                                now.saturating_sub(then) >= ORDINARY_STARVATION_MS
+                            }
+                            _ => {
+                                capacity_wall.saturating_duration_since(wall)
+                                    >= Duration::from_millis(ORDINARY_STARVATION_MS)
+                            }
+                        }
+                    })
+                    && cap.ready_for(capacity_wall, capacity_clock, true))
             });
             if !ready {
                 return Err(std::io::Error::new(
@@ -4410,8 +4616,18 @@ impl UartComms {
                         &framed,
                         &mut accepted,
                         |wire, accepted| {
-                            write_all_fd_with_poll_counted(self.inner.as_raw_fd(), wire, UART_TX_POLL_TIMEOUT, accepted)
-                                .and_then(|_| drain_fd_with_timeout(self.inner.as_raw_fd(), uart_wire_timeout(wire.len(), self.baud_rate)))
+                            write_all_fd_with_poll_counted(
+                                self.inner.as_raw_fd(),
+                                wire,
+                                UART_TX_POLL_TIMEOUT,
+                                accepted,
+                            )
+                            .and_then(|_| {
+                                drain_fd_with_timeout(
+                                    self.inner.as_raw_fd(),
+                                    uart_wire_timeout(wire.len(), self.baud_rate),
+                                )
+                            })
                         },
                     );
                     if let Some(now) = virtual_wire_now
@@ -4438,7 +4654,8 @@ impl UartComms {
                         &framed,
                         &mut accepted,
                         |wire, accepted| {
-                            write_all_std_counted(&mut self.inner, wire, accepted).and_then(|_| self.inner.flush())
+                            write_all_std_counted(&mut self.inner, wire, accepted)
+                                .and_then(|_| self.inner.flush())
                         },
                     )
                 }
@@ -4452,7 +4669,13 @@ impl UartComms {
             // Transmit-complete stamp for a time sync frame (no-op for others).
             // A compact bundle ends on air as one frame: every record it
             // carries completes with it, a time sync record anywhere in it too.
-            note_sdk_wire_written(self.side_id, sdk_payload, sdk_wire, virtual_stop_us, self.baud_rate);
+            note_sdk_wire_written(
+                self.side_id,
+                sdk_payload,
+                sdk_wire,
+                virtual_stop_us,
+                self.baud_rate,
+            );
         }
         if matches!(self.protocol, SerialProtocol::RawUart)
             && accepted > 0
@@ -4538,11 +4761,15 @@ impl UartComms {
         }
         if io_result.is_ok() && matches!(self.protocol, SerialProtocol::RawUart) {
             report_write_leases_drained(leases);
-            for written in core::iter::once(sdk_payload).chain(follower.filter(|_| follower_framed.is_some())) {
+            for written in
+                core::iter::once(sdk_payload).chain(follower.filter(|_| follower_framed.is_some()))
+            {
                 write_state.note_abort_critical_written(written);
             }
             if self.recovery.is_some() {
-                for written in core::iter::once(sdk_payload).chain(follower.filter(|_| follower_framed.is_some())) {
+                for written in core::iter::once(sdk_payload)
+                    .chain(follower.filter(|_| follower_framed.is_some()))
+                {
                     // An Abort's FLIGHT_STATE=15 write: schedule its early copies.
                     ABORT_STATE_BURST
                         .lock()
@@ -4625,7 +4852,9 @@ impl CommsDevice for UartComms {
             && is_abort_frame(abort)
             && is_abort_flight_state(flight_state)
         {
-            return self.send_abort_pair_tracked(abort, flight_state, *priority, leases).map(Some);
+            return self
+                .send_abort_pair_tracked(abort, flight_state, *priority, leases)
+                .map(Some);
         }
         if (frames.len() == 1 || is_radio_bundle(frames))
             && matches!(self.protocol, SerialProtocol::RawUart)
@@ -4691,14 +4920,17 @@ impl CommsDevice for UartComms {
                 // The station's owed Aborted FLIGHT_STATE rides in the same
                 // write, right behind the ABORT copy.
                 let refused = match abort_gap_flight_state_frame() {
-                    Some(state) => self.send_abort_pair_tracked(&copy, &state, 255, &[]).is_err(),
+                    Some(state) => self
+                        .send_abort_pair_tracked(&copy, &state, 255, &[])
+                        .is_err(),
                     None => self.send_data_with_priority(&copy, 255).is_err(),
                 };
                 SENDING_ABORT_GAP_COPY.store(false, std::sync::atomic::Ordering::Release);
-                if refused && let Some(copies) = ABORT_GAP_COPIES
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_mut()
+                if refused
+                    && let Some(copies) = ABORT_GAP_COPIES
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .as_mut()
                 {
                     // Refused (UART busy): this turn's gap may still take it.
                     copies.last_copy = None;
@@ -4919,7 +5151,9 @@ impl CommsDevice for UartComms {
         // writer rechecks the actual routed bytes under this same lock below.
         // An Abort's FLIGHT_STATE=15 is admitted as its ABORT is: never held
         // at control capacity (its loans and replay rules are for commands).
-        let control = if matches!(self.protocol, SerialProtocol::RawUart) && !is_abort_flight_state(payload) {
+        let control = if matches!(self.protocol, SerialProtocol::RawUart)
+            && !is_abort_flight_state(payload)
+        {
             radio_batch_control_contract(priority, payload).and_then(|(id, receipt)| {
                 let bytes = if let Some(shared) = &self.recovery {
                     let mesh = shared.lock().unwrap();
@@ -4952,21 +5186,26 @@ impl CommsDevice for UartComms {
         }
         let new_abort = state.new_abort_write(payload);
         let readback = abort_readback_query(payload);
-        if !new_abort && state.radio_capacity.as_ref().is_some_and(|cap| {
-            if readback {
-                return !cap.ready_for(wall, clock, true);
-            }
-            if let Some((id, receipt, len)) = control {
-                return if receipt {
-                    !cap.ready_for_receipt(wall, clock, id, len)
-                } else {
-                    !cap.ready_for_command(wall, clock, id, len, true)
-                };
-            }
-            false
-        }) {
+        if !new_abort
+            && state.radio_capacity.as_ref().is_some_and(|cap| {
+                if readback {
+                    return !cap.ready_for(wall, clock, true);
+                }
+                if let Some((id, receipt, len)) = control {
+                    return if receipt {
+                        !cap.ready_for_receipt(wall, clock, id, len)
+                    } else {
+                        !cap.ready_for_command(wall, clock, id, len, true)
+                    };
+                }
+                false
+            })
+        {
             trace_radio_gate_refusal("control_capacity", priority, payload, || {
-                state.radio_capacity.as_ref().map_or_else(String::new, |cap| cap.hold_detail(wall, clock))
+                state
+                    .radio_capacity
+                    .as_ref()
+                    .map_or_else(String::new, |cap| cap.hold_detail(wall, clock))
             });
             return false;
         }
@@ -4975,12 +5214,17 @@ impl CommsDevice for UartComms {
             && !state.ordinary_ready(
                 wall,
                 clock,
-                (control.is_none() && !is_abort_flight_state(payload) && closes_radio_packet_batch(priority, payload))
+                (control.is_none()
+                    && !is_abort_flight_state(payload)
+                    && closes_radio_packet_batch(priority, payload))
                     || radio_liveness_frame(priority, payload),
             )
         {
             trace_radio_gate_refusal("ordinary_capacity", priority, payload, || {
-                state.radio_capacity.as_ref().map_or_else(String::new, |cap| cap.hold_detail(wall, clock))
+                state
+                    .radio_capacity
+                    .as_ref()
+                    .map_or_else(String::new, |cap| cap.hold_detail(wall, clock))
             });
             return false;
         }
@@ -5378,10 +5622,7 @@ impl I2cComms {
     }
 
     #[cfg(target_os = "linux")]
-    fn ingest_rx_slot(
-        &mut self,
-        slot: I2cMailboxSlot,
-    ) -> MailboxReceiveResult {
+    fn ingest_rx_slot(&mut self, slot: I2cMailboxSlot) -> MailboxReceiveResult {
         if slot.kind == I2C_KIND_IDLE {
             return Ok(None);
         }
@@ -5990,16 +6231,41 @@ mod offer_model_wire_tests {
     fn a_frame_refused_by_a_full_ingress_is_kept_and_offered_again() {
         let mut held = None;
         let mut delivered = Vec::new();
-        let first = offer_model_wire(&mut held, || Ok(Some(vec![1])), |_| Err(TelemetryError::Io("shared priority queue saturated"))).unwrap();
+        let first = offer_model_wire(
+            &mut held,
+            || Ok(Some(vec![1])),
+            |_| Err(TelemetryError::Io("shared priority queue saturated")),
+        )
+        .unwrap();
         assert_eq!(first, Some(Ok(())), "a full ingress backpressures the link");
         assert_eq!(held, Some(vec![1]));
-        let second = offer_model_wire(&mut held, || panic!("the held frame goes first"), |wire| { delivered.push(wire.to_vec()); Ok(()) }).unwrap();
+        let second = offer_model_wire(
+            &mut held,
+            || panic!("the held frame goes first"),
+            |wire| {
+                delivered.push(wire.to_vec());
+                Ok(())
+            },
+        )
+        .unwrap();
         assert_eq!(second, Some(Ok(())));
         assert_eq!(delivered, vec![vec![1]]);
         assert_eq!(held, None);
-        assert_eq!(offer_model_wire(&mut held, || Ok(None), |_| unreachable!()).unwrap(), None);
-        let other = offer_model_wire(&mut held, || Ok(Some(vec![2])), |_| Err(TelemetryError::BadArg)).unwrap();
-        assert_eq!(other, Some(Err(TelemetryError::BadArg)), "any other refusal is reported as before");
+        assert_eq!(
+            offer_model_wire(&mut held, || Ok(None), |_| unreachable!()).unwrap(),
+            None
+        );
+        let other = offer_model_wire(
+            &mut held,
+            || Ok(Some(vec![2])),
+            |_| Err(TelemetryError::BadArg),
+        )
+        .unwrap();
+        assert_eq!(
+            other,
+            Some(Err(TelemetryError::BadArg)),
+            "any other refusal is reported as before"
+        );
         assert_eq!(held, None);
     }
 }
@@ -6136,7 +6402,7 @@ impl DummyComms {
 }
 
 impl CommsDevice for DummyComms {
-    fn testing_model_link(&self)->bool {
+    fn testing_model_link(&self) -> bool {
         crate::runtime_mode::is_testing() && self.modeled.is_some()
     }
 
@@ -6152,13 +6418,17 @@ impl CommsDevice for DummyComms {
                 .ok_or(TelemetryError::HandlerError("comms side id not set"))?;
             if let Some(model) = &mut self.modeled {
                 let time = _router.network_time_ms();
-                if let Some(result) = offer_model_wire(&mut self.held_wire, || model.poll(time), |wire| {
-                    _router.rx_packed_queue_from_side(wire, side_id)
-                })? {
+                if let Some(result) = offer_model_wire(
+                    &mut self.held_wire,
+                    || model.poll(time),
+                    |wire| _router.rx_packed_queue_from_side(wire, side_id),
+                )? {
                     return result;
                 }
             }
-            if self.modeled.is_none(){self.maybe_queue_discovery()?;}
+            if self.modeled.is_none() {
+                self.maybe_queue_discovery()?;
+            }
             self.maybe_queue_timesync()?;
             if let Some(pkt) = self.pending_rx.pop_front() {
                 let ty = pkt.data_type();
@@ -6196,19 +6466,21 @@ impl CommsDevice for DummyComms {
     fn send_data(&mut self, payload: &[u8]) -> Result<(), Box<dyn Error + Send + Sync>> {
         self.follow_mode();
         let testing = crate::runtime_mode::is_testing();
-        if testing && let Some(model)=&mut self.modeled {
+        if testing && let Some(model) = &mut self.modeled {
             model.send(payload)?;
             return Ok(());
         }
         use sedsnet::wire_format::peek_envelope;
 
-        if testing && peek_envelope(payload)
-            .map(|envelope| envelope.ty == crate::telemetry_schema::data_type("HEARTBEAT"))
-            .unwrap_or(false)
+        if testing
+            && peek_envelope(payload)
+                .map(|envelope| envelope.ty == crate::telemetry_schema::data_type("HEARTBEAT"))
+                .unwrap_or(false)
         {
             return Ok(());
         }
-        if testing && crate::telemetry_task::timesync_enabled()
+        if testing
+            && crate::telemetry_task::timesync_enabled()
             && let Ok(pkt) = sedsnet::wire_format::unpack_packet(payload)
             && pkt.data_type() == sedsnet::config::DataType::TimeSyncRequest
             && !self.simulated_timesync_sources().is_empty()
@@ -6485,7 +6757,11 @@ mod raw_uart_tests {
             uart.service_background_transmit().unwrap();
             let mut probe = vec![0; 56];
             peer.read_exact(&mut probe).unwrap();
-            assert_eq!(crate::rrls::decode(&probe[4..]).map(|(kind, _)| kind), Some(15), "real negotiation probe");
+            assert_eq!(
+                crate::rrls::decode(&probe[4..]).map(|(kind, _)| kind),
+                Some(15),
+                "real negotiation probe"
+            );
             assert_eq!(probe[5], 0x10);
             // No OFFER is supplied. The same actual framer must select Legacy
             // after its 750 ms completed-probe timeout, not an unnegotiated send.
@@ -6677,7 +6953,8 @@ mod raw_uart_tests {
         }
         // Each captured SDK frame travels in the self-checked mesh envelope
         // (one marker byte) inside the 4-byte link header: 48 + 55 UART bytes.
-        let frame_len = |p: &[u8]| p.len() + RAW_UART_FRAME_HEADER_SIZE + crate::rrls::RR_SELF_CHECKED_OVERHEAD;
+        let frame_len =
+            |p: &[u8]| p.len() + RAW_UART_FRAME_HEADER_SIZE + crate::rrls::RR_SELF_CHECKED_OVERHEAD;
         let (und_len, fc_len) = (frame_len(&und), frame_len(&fc));
         assert_eq!(uart.command_batch_frame_len(255, &und), Some(und_len));
         assert_eq!(uart.command_batch_frame_len(255, &fc), Some(fc_len));
@@ -6723,7 +7000,8 @@ mod raw_uart_tests {
                         )
                         .ok()?;
                         let bytes = serialize::pack_packet(&packet).to_vec();
-                        (uart.command_batch_frame_len(255, &bytes) == Some(129 - und_len)).then_some(bytes)
+                        (uart.command_batch_frame_len(255, &bytes) == Some(129 - und_len))
+                            .then_some(bytes)
                     })
             })
             .expect("valid canonical routed sibling fixture one byte over the pair limit");
@@ -6785,7 +7063,10 @@ mod raw_uart_tests {
         malformed.extend_from_slice(&crc32fast::hash(&malformed).to_le_bytes());
         assert!(!is_radio_packet_receipt(255, &malformed));
         assert!(!is_radio_packet_receipt(255, b"\x61\x01\x08 fake ack"));
-        assert!(!is_radio_packet_receipt(255, &crate::rrls::encode(6, b" fake ack")));
+        assert!(!is_radio_packet_receipt(
+            255,
+            &crate::rrls::encode(6, b" fake ack")
+        ));
         let hop_ack = serialize::pack_reliable_ack(
             "RF",
             crate::telemetry_schema::data_type("FLIGHT_COMMAND"),
@@ -6967,7 +7248,10 @@ mod raw_uart_tests {
         );
         assert!(closes_radio_packet_batch(255, &ack));
         assert!(!closes_radio_packet_batch(255, b"\x61 opaque bootstrap"));
-        assert!(!closes_radio_packet_batch(255, &crate::rrls::encode(0, b" health")));
+        assert!(!closes_radio_packet_batch(
+            255,
+            &crate::rrls::encode(0, b" health")
+        ));
     }
 
     #[test]
@@ -7491,8 +7775,10 @@ mod raw_uart_tests {
         const NAME: &str = "comms::raw_uart_tests::health_leaves_every_500_ms_while_the_turn_gate_holds_ordinary_frames";
         let Some(variant) = std::env::var_os(CHILD) else {
             for variant in ["turns", "turns-late", "chatty", "silent"] {
-                let clock = std::env::temp_dir()
-                    .join(format!("gs-turn-health-{variant}-{}.clock", std::process::id()));
+                let clock = std::env::temp_dir().join(format!(
+                    "gs-turn-health-{variant}-{}.clock",
+                    std::process::id()
+                ));
                 std::fs::write(&clock, "30000").unwrap();
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
@@ -7562,7 +7848,9 @@ mod raw_uart_tests {
                 // comes). The direct path is up (RF's window advertisements),
                 // so the primary is not relaying.
                 note_air_rx_now();
-                mesh.lock().unwrap().incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
+                mesh.lock()
+                    .unwrap()
+                    .incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
             }
             if uart.transmit_ready_for(16, &ordinary) {
                 ordinary_open += 1;
@@ -7575,7 +7863,10 @@ mod raw_uart_tests {
             }
         }
         if chatty {
-            assert_eq!(ordinary_open, 0, "ordinary frames wait for the AV bay's gap");
+            assert_eq!(
+                ordinary_open, 0,
+                "ordinary frames wait for the AV bay's gap"
+            );
         }
         if turns {
             // The gap opens once RF's air has been quiet for the gate's quiet
@@ -7585,27 +7876,54 @@ mod raw_uart_tests {
                 .iter()
                 .filter(|at| phase(**at) < 100 || phase(**at) > 90 + MESH_CONTROL_GAP_WINDOW_MS + 5)
                 .collect();
-            assert!(in_air.is_empty(), "HEALTH written during RF's turn at {in_air:?}: {writes:?}");
+            assert!(
+                in_air.is_empty(),
+                "HEALTH written during RF's turn at {in_air:?}: {writes:?}"
+            );
             // HEALTH does not spend the gap: the turn's own write (an Abort
             // re-send, ordinary frames) still has it once HEALTH's own air
             // packet is over, not only by joining that packet.
             let spent: Vec<_> = writes
                 .iter()
-                .filter(|at| !ordinary_ready.iter().any(|t| *t >= *at + 40 && *t < *at - phase(**at) + 200))
+                .filter(|at| {
+                    !ordinary_ready
+                        .iter()
+                        .any(|t| *t >= *at + 40 && *t < *at - phase(**at) + 200)
+                })
                 .collect();
-            assert!(spent.is_empty(), "HEALTH at {spent:?} took the station's gap: ordinary ready at {ordinary_ready:?}");
+            assert!(
+                spent.is_empty(),
+                "HEALTH at {spent:?} took the station's gap: ordinary ready at {ordinary_ready:?}"
+            );
         }
         // Silent: the 500 ms cadence. Turns: plus at most one turn period.
         // Chatty: plus at most the hold bound.
-        let bound = if turns { 520 + 200 } else if chatty { 520 + MESH_CONTROL_TURN_HOLD_MS } else { 520 };
+        let bound = if turns {
+            520 + 200
+        } else if chatty {
+            520 + MESH_CONTROL_TURN_HOLD_MS
+        } else {
+            520
+        };
         assert!(writes.len() >= 8, "HEALTH writes at {writes:?}");
         let mut previous = 30_000;
         for at in &writes {
-            assert!(at - previous <= bound, "HEALTH gap {}ms at {at}: {writes:?}", at - previous);
-            assert!(at - previous < 2_000 / 2, "HEALTH gap {}ms must stay well inside the 2 s leases", at - previous);
+            assert!(
+                at - previous <= bound,
+                "HEALTH gap {}ms at {at}: {writes:?}",
+                at - previous
+            );
+            assert!(
+                at - previous < 2_000 / 2,
+                "HEALTH gap {}ms must stay well inside the 2 s leases",
+                at - previous
+            );
             previous = *at;
         }
-        assert!(36_000 - previous <= bound, "HEALTH stopped at {previous}: {writes:?}");
+        assert!(
+            36_000 - previous <= bound,
+            "HEALTH stopped at {previous}: {writes:?}"
+        );
     }
 
     /// R30: with HEALTH held for the station's gap during RF's burst, an
@@ -7619,9 +7937,11 @@ mod raw_uart_tests {
             crate::mode_suite!(Hitl);
         }
         const CHILD: &str = "GS_ABORT_STATE_BURST_CHILD";
-        const NAME: &str = "comms::raw_uart_tests::abort_flight_state_is_not_held_behind_health_in_rf_burst";
+        const NAME: &str =
+            "comms::raw_uart_tests::abort_flight_state_is_not_held_behind_health_in_rf_burst";
         if std::env::var_os(CHILD).is_none() {
-            let clock = std::env::temp_dir().join(format!("gs-abort-state-{}.clock", std::process::id()));
+            let clock =
+                std::env::temp_dir().join(format!("gs-abort-state-{}.clock", std::process::id()));
             std::fs::write(&clock, "30000").unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
@@ -7632,7 +7952,12 @@ mod raw_uart_tests {
                 .output()
                 .unwrap();
             let _ = std::fs::remove_file(clock);
-            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             return;
         }
         let in_burst = |now: u64| now % 200 < 90;
@@ -7666,7 +7991,9 @@ mod raw_uart_tests {
         let mut drain = |peer: &mut serialport::TTYPort| {
             let mut n_total = 0;
             while let Ok(n) = peer.read(&mut buf) {
-                if n == 0 { break; }
+                if n == 0 {
+                    break;
+                }
                 n_total += n;
             }
             n_total
@@ -7678,11 +8005,16 @@ mod raw_uart_tests {
             std::fs::write(&clock, now.to_string()).unwrap();
             if in_burst(now) {
                 note_air_rx_now();
-                mesh.lock().unwrap().incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
+                mesh.lock()
+                    .unwrap()
+                    .incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
             }
             uart.service_transmit().unwrap();
             let wrote = drain(&mut peer) > 0;
-            if in_burst(now) && now % 200 >= 20 && now > 31_000 && !wrote
+            if in_burst(now)
+                && now % 200 >= 20
+                && now > 31_000
+                && !wrote
                 && uart.write_lock.lock().unwrap().mesh_control_held.is_some()
             {
                 abort_at = Some(now);
@@ -7692,7 +8024,8 @@ mod raw_uart_tests {
         let now = abort_at.expect("a HEALTH held inside RF's burst");
         // The Abort: ABORT, then its FLIGHT_STATE=15, as the SDK hands them.
         note_air_rx_now();
-        uart.send_data_with_priority(&abort, 255).expect("the ABORT goes at once");
+        uart.send_data_with_priority(&abort, 255)
+            .expect("the ABORT goes at once");
         assert!(drain(&mut peer) > 0, "ABORT on the wire");
         let mut sent = uart.send_data_with_priority(&state, 254).is_ok();
         uart.service_transmit().unwrap();
@@ -7704,8 +8037,14 @@ mod raw_uart_tests {
             uart.service_transmit().unwrap();
             sent = uart.send_data_with_priority(&state, 254).is_ok();
         }
-        assert!(sent, "the Abort's FLIGHT_STATE=15 waited for the gap behind HEALTH");
-        assert!(drain(&mut peer) > 0, "FLIGHT_STATE=15 on the wire within 5 ms");
+        assert!(
+            sent,
+            "the Abort's FLIGHT_STATE=15 waited for the gap behind HEALTH"
+        );
+        assert!(
+            drain(&mut peer) > 0,
+            "FLIGHT_STATE=15 on the wire within 5 ms"
+        );
     }
 
     /// T30 fullnet: an Abort's FLIGHT_STATE=15 left 343 ms after its ABORT
@@ -7723,7 +8062,8 @@ mod raw_uart_tests {
         const CHILD: &str = "GS_ABORT_PAIR_CHILD";
         const NAME: &str = "comms::raw_uart_tests::abort_takes_its_flight_state_in_the_same_write_with_the_gate_closed";
         if std::env::var_os(CHILD).is_none() {
-            let clock = std::env::temp_dir().join(format!("gs-abort-pair-{}.clock", std::process::id()));
+            let clock =
+                std::env::temp_dir().join(format!("gs-abort-pair-{}.clock", std::process::id()));
             std::fs::write(&clock, "30000").unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
@@ -7734,7 +8074,12 @@ mod raw_uart_tests {
                 .output()
                 .unwrap();
             let _ = std::fs::remove_file(clock);
-            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             return;
         }
         let in_burst = |now: u64| now % 200 < 90;
@@ -7768,7 +8113,9 @@ mod raw_uart_tests {
         let mut drain = |peer: &mut serialport::TTYPort| {
             let mut out = Vec::new();
             while let Ok(n) = peer.read(&mut buf) {
-                if n == 0 { break; }
+                if n == 0 {
+                    break;
+                }
                 out.extend_from_slice(&buf[..n]);
             }
             out
@@ -7780,7 +8127,9 @@ mod raw_uart_tests {
             std::fs::write(&clock, now.to_string()).unwrap();
             if in_burst(now) {
                 note_air_rx_now();
-                mesh.lock().unwrap().incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
+                mesh.lock()
+                    .unwrap()
+                    .incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
             }
             uart.service_transmit().unwrap();
             drain(&mut peer);
@@ -7789,13 +8138,25 @@ mod raw_uart_tests {
             }
             now += 5;
         }
-        assert!(!uart.write_lock.lock().unwrap().radio_capacity.as_ref().unwrap().turn_gap_open(Instant::now(), Some(now)));
+        assert!(
+            !uart
+                .write_lock
+                .lock()
+                .unwrap()
+                .radio_capacity
+                .as_ref()
+                .unwrap()
+                .turn_gap_open(Instant::now(), Some(now))
+        );
         assert!(uart.supports_abort_pair());
         uart.send_tracked_counted(&[(255, &abort[..]), (255, &state[..])], &[])
             .expect("the Abort's pair goes at once, out of turn");
         let written = drain(&mut peer);
         assert!(contains(&written, &abort), "ABORT on the wire");
-        assert!(contains(&written, &state), "FLIGHT_STATE=15 in the ABORT's write");
+        assert!(
+            contains(&written, &state),
+            "FLIGHT_STATE=15 in the ABORT's write"
+        );
         // The Abort stays active: copies and the SDK's 400 ms re-sends of
         // FLIGHT_STATE=15 are never held at control capacity.
         GATE_REFUSALS_FOR_TEST.with(|seen| seen.borrow_mut().clear());
@@ -7806,7 +8167,9 @@ mod raw_uart_tests {
             std::fs::write(&clock, now.to_string()).unwrap();
             if in_burst(now) {
                 note_air_rx_now();
-                mesh.lock().unwrap().incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
+                mesh.lock()
+                    .unwrap()
+                    .incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
             }
             uart.service_transmit().unwrap();
             if (now - start) % 400 == 0 {
@@ -7816,10 +8179,15 @@ mod raw_uart_tests {
                 state_writes += 1;
             }
         }
-        assert!(state_writes >= 2, "FLIGHT_STATE=15 copies and re-sends went out: {state_writes}");
+        assert!(
+            state_writes >= 2,
+            "FLIGHT_STATE=15 copies and re-sends went out: {state_writes}"
+        );
         let held: Vec<_> = GATE_REFUSALS_FOR_TEST.with(|seen| seen.borrow().clone());
         assert!(
-            !held.iter().any(|(gate, flight_state)| *flight_state && *gate == "control_capacity"),
+            !held
+                .iter()
+                .any(|(gate, flight_state)| *flight_state && *gate == "control_capacity"),
             "FLIGHT_STATE=15 held at control capacity: {held:?}"
         );
     }
@@ -7846,9 +8214,18 @@ mod raw_uart_tests {
         let abort = pack("ABORT", "ABORT", b"SEDS_MANUAL_ABORT_V1:K");
         let command = pack("FLIGHT_COMMAND", "FLIGHT_CONTROLLER", &[1]);
         let other = pack("AV_BAY_UNDERGLOW", "AV_BAY_UNDERGLOW_OWNER", &[1]);
-        assert!(!command_pair_bypasses_turn(&[(255, &command), (255, &other)]));
-        assert!(command_pair_bypasses_turn(&[(255, &command), (255, &abort)]));
-        assert!(command_pair_bypasses_turn(&[(255, &abort), (255, &command)]));
+        assert!(!command_pair_bypasses_turn(&[
+            (255, &command),
+            (255, &other)
+        ]));
+        assert!(command_pair_bypasses_turn(&[
+            (255, &command),
+            (255, &abort)
+        ]));
+        assert!(command_pair_bypasses_turn(&[
+            (255, &abort),
+            (255, &command)
+        ]));
         // The single-frame SDK writer and its precheck: the frame itself.
         assert!(is_abort_frame(&abort));
         assert!(!is_abort_frame(&command));
@@ -7859,27 +8236,74 @@ mod raw_uart_tests {
         let template_id = 0x1234_5678u32;
         let mut full = Vec::new();
         let mut id = template_id as u64;
-        loop { let b = (id & 0x7f) as u8; id >>= 7; if id == 0 { full.push(b); break } full.push(b | 0x80); }
-        let compact_body = { let mut b = vec![0u8]; b.extend_from_slice(&full); b.extend_from_slice(&[1, 2, 3]); b };
+        loop {
+            let b = (id & 0x7f) as u8;
+            id >>= 7;
+            if id == 0 {
+                full.push(b);
+                break;
+            }
+            full.push(b | 0x80);
+        }
+        let compact_body = {
+            let mut b = vec![0u8];
+            b.extend_from_slice(&full);
+            b.extend_from_slice(&[1, 2, 3]);
+            b
+        };
         full.extend_from_slice(&abort);
         let full = sdt(1, &full);
         let compact = sdt(2, &compact_body);
         assert!(is_abort_frame(&full), "a FULL-framed ABORT is an ABORT");
-        assert!(is_abort_frame(&compact), "a compact ABORT naming its template is an ABORT");
-        assert!(crate::telemetry_task::radio_abort_frame_for_test(&full) && crate::telemetry_task::radio_abort_frame_for_test(&compact),
-            "the radio writer's priority sees the same ABORTs");
-        assert!(!is_abort_frame(&sdt(1, &{ let mut b = vec![0x55]; b.extend_from_slice(&command); b })));
+        assert!(
+            is_abort_frame(&compact),
+            "a compact ABORT naming its template is an ABORT"
+        );
+        assert!(
+            crate::telemetry_task::radio_abort_frame_for_test(&full)
+                && crate::telemetry_task::radio_abort_frame_for_test(&compact),
+            "the radio writer's priority sees the same ABORTs"
+        );
+        assert!(!is_abort_frame(&sdt(1, &{
+            let mut b = vec![0x55];
+            b.extend_from_slice(&command);
+            b
+        })));
         // The mesh writer: an ABORT wrapped as AV-bay data, alone or coalesced
         // with HEALTH, goes at once; ordinary data with HEALTH waits.
         let wrap = crate::rrls::encode;
         let health = wrap(0, &[0; 9]);
         for held_long_enough in [false, true] {
-            assert!(mesh_write_bypasses_turn(&wrap(5, &abort), None, held_long_enough));
-            assert!(mesh_write_bypasses_turn(&wrap(2, &abort), None, held_long_enough));
-            assert!(mesh_write_bypasses_turn(&health, Some(&wrap(5, &abort)), held_long_enough));
-            assert!(mesh_write_bypasses_turn(&wrap(5, &abort), Some(&health), held_long_enough));
-            assert!(!mesh_write_bypasses_turn(&wrap(5, &command), None, held_long_enough));
-            assert!(!mesh_write_bypasses_turn(&health, Some(&wrap(5, &other)), held_long_enough));
+            assert!(mesh_write_bypasses_turn(
+                &wrap(5, &abort),
+                None,
+                held_long_enough
+            ));
+            assert!(mesh_write_bypasses_turn(
+                &wrap(2, &abort),
+                None,
+                held_long_enough
+            ));
+            assert!(mesh_write_bypasses_turn(
+                &health,
+                Some(&wrap(5, &abort)),
+                held_long_enough
+            ));
+            assert!(mesh_write_bypasses_turn(
+                &wrap(5, &abort),
+                Some(&health),
+                held_long_enough
+            ));
+            assert!(!mesh_write_bypasses_turn(
+                &wrap(5, &command),
+                None,
+                held_long_enough
+            ));
+            assert!(!mesh_write_bypasses_turn(
+                &health,
+                Some(&wrap(5, &other)),
+                held_long_enough
+            ));
         }
         // HEALTH alone takes the turn gap until it has waited the bound.
         assert!(!mesh_write_bypasses_turn(&health, None, false));
@@ -7905,7 +8329,11 @@ mod raw_uart_tests {
         copies.note_written(id, b"abort", first);
         for now in 9_000..first + 6_000 {
             for (k, start) in turns.iter().enumerate() {
-                if heard(k as u64) && now >= start + 45 && now <= start + 100 && (now - start) % 5 == 0 {
+                if heard(k as u64)
+                    && now >= start + 45
+                    && now <= start + 100
+                    && (now - start) % 5 == 0
+                {
                     bursts.note_any(now);
                     bursts.note_av_bay();
                 }
@@ -7927,7 +8355,10 @@ mod raw_uart_tests {
                 continue;
             }
             if now >= next_sdk && !copies.copied_recently(id, now) {
-                if !matches!(sdk.decide(id, now, true, heard_gap, |_| 0), AbortWrite::Hold) {
+                if !matches!(
+                    sdk.decide(id, now, true, heard_gap, |_| 0),
+                    AbortWrite::Hold
+                ) {
                     sent.push(now - first);
                     sdk.note_written(id);
                     next_sdk = now + 400;
@@ -7937,7 +8368,9 @@ mod raw_uart_tests {
         for at in &sent {
             let abs = first + at;
             assert!(
-                !turns.iter().any(|start| abs >= start + 30 && abs <= start + 115),
+                !turns
+                    .iter()
+                    .any(|start| abs >= start + 30 && abs <= start + 115),
                 "a copy at +{at} ms lands on RF's air: {sent:?}"
             );
             // A gap copy waits for the gate's quiet time (30 ms): RF's burst can be
@@ -7945,12 +8378,18 @@ mod raw_uart_tests {
             // gapcopies-q30). The SDK's own re-send keeps its 0-20 ms jitter.
             if gap_copy_times.contains(at) {
                 assert!(
-                    turns.iter().any(|start| abs >= start + 100 + 30 && abs <= start + 100 + MESH_CONTROL_GAP_WINDOW_MS),
+                    turns.iter().any(|start| abs >= start + 100 + 30
+                        && abs <= start + 100 + MESH_CONTROL_GAP_WINDOW_MS),
                     "a gap copy at +{at} ms before 30 ms of quiet air: {sent:?}"
                 );
             }
         }
-        let heard_gaps = turns.iter().enumerate().filter(|(k, _)| heard(*k as u64)).map(|(_, s)| s - first.min(*s)).collect();
+        let heard_gaps = turns
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| heard(*k as u64))
+            .map(|(_, s)| s - first.min(*s))
+            .collect();
         (sent, heard_gaps)
     }
 
@@ -7961,14 +8400,26 @@ mod raw_uart_tests {
     fn an_abort_copy_gap_opens_on_av_bay_air_and_waits_for_quiet_air() {
         let mut bursts = AirBursts::default();
         bursts.note_any(1_000);
-        assert!(!bursts.young_heard_gap(1_040, 30), "air that carried no AV-bay frame: no gap");
+        assert!(
+            !bursts.young_heard_gap(1_040, 30),
+            "air that carried no AV-bay frame: no gap"
+        );
         bursts.note_any(1_100);
         bursts.note_av_bay();
         assert!(!bursts.young_heard_gap(1_120, 30), "20 ms: not yet quiet");
-        assert!(bursts.young_heard_gap(1_130, 30), "30 ms of quiet after the AV bay's air");
+        assert!(
+            bursts.young_heard_gap(1_130, 30),
+            "30 ms of quiet after the AV bay's air"
+        );
         bursts.note_any(1_135); // the RRLS writes
-        assert!(!bursts.young_heard_gap(1_150, 30), "quiet time restarts on any air");
-        assert!(!bursts.young_heard_gap(1_170, 30), "but the gap is 70 ms old: too late for a copy");
+        assert!(
+            !bursts.young_heard_gap(1_150, 30),
+            "quiet time restarts on any air"
+        );
+        assert!(
+            !bursts.young_heard_gap(1_170, 30),
+            "but the gap is 70 ms old: too late for a copy"
+        );
     }
 
     /// While the Abort readback runs, a BOARD_RECOVERY_REQUEST is Abort-critical:
@@ -7994,7 +8445,10 @@ mod raw_uart_tests {
         };
         let query = pack("BOARD_RECOVERY_REQUEST");
         set_abort_readback_active(false);
-        assert!(!abort_readback_query(&query), "outside the Abort readback: the command lane");
+        assert!(
+            !abort_readback_query(&query),
+            "outside the Abort readback: the command lane"
+        );
         set_abort_readback_active(true);
         assert!(abort_readback_query(&query));
         let other = serialize::pack_packet(
@@ -8019,13 +8473,22 @@ mod raw_uart_tests {
         cap.committed(wall, Some(35233), 59);
         cap.committed(wall, Some(35294), 150);
         cap.drained_virtual(35307021);
-        assert!(!cap.ready_for_command(wall, Some(35344), 11, 84, true), "an ordinary re-send is held");
-        assert!(cap.ready_for(wall, Some(35344), true), "the Abort readback query goes");
+        assert!(
+            !cap.ready_for_command(wall, Some(35344), 11, 84, true),
+            "an ordinary re-send is held"
+        );
+        assert!(
+            cap.ready_for(wall, Some(35344), true),
+            "the Abort readback query goes"
+        );
         // Taking turns: the gap still decides.
         let mut gated = rfd_capacity::Capacity::new(64000, 35, 16).with_turn_period(200);
         gated.enable_turn_gate();
         gated.note_air_rx((wall, Some(40_000)));
-        assert!(!gated.ready_for(wall, Some(40_010), true), "RF's air was heard 10 ms ago: no gap yet");
+        assert!(
+            !gated.ready_for(wall, Some(40_010), true),
+            "RF's air was heard 10 ms ago: no gap yet"
+        );
         assert!(gated.ready_for(wall, Some(40_040), true), "in the gap");
     }
 
@@ -8056,11 +8519,20 @@ mod raw_uart_tests {
         assert_eq!(heard_frame_source(&frame("FC")), Some(HeardSource::AvBay));
         assert_eq!(heard_frame_source(&frame("RRLS")), None);
         let wrap = crate::rrls::encode;
-        assert_eq!(heard_frame_source(&wrap(5, &frame("GS"))), Some(HeardSource::Station));
-        assert_eq!(heard_frame_source(&wrap(6, &frame("VB"))), Some(HeardSource::Station));
+        assert_eq!(
+            heard_frame_source(&wrap(5, &frame("GS"))),
+            Some(HeardSource::Station)
+        );
+        assert_eq!(
+            heard_frame_source(&wrap(6, &frame("VB"))),
+            Some(HeardSource::Station)
+        );
         assert_eq!(heard_frame_source(&wrap(2, &frame("RF"))), None);
         assert_eq!(heard_frame_source(&wrap(11, &frame("RRLS"))), None);
-        assert_eq!(heard_frame_source(&[0x42, 0x07, 0x99, 0x13, 0x00]), Some(HeardSource::AvBay));
+        assert_eq!(
+            heard_frame_source(&[0x42, 0x07, 0x99, 0x13, 0x00]),
+            Some(HeardSource::AvBay)
+        );
     }
 
     /// R30 fullnet: ABORT re-sends went 0.5-1.1 s apart under 30% loss: they
@@ -8075,7 +8547,11 @@ mod raw_uart_tests {
         assert!(sent.len() >= 20, "copies at {sent:?}");
         let mut previous = 0;
         for at in &sent {
-            assert!(at - previous <= 220, "copies {} ms apart at +{at}: {sent:?}", at - previous);
+            assert!(
+                at - previous <= 220,
+                "copies {} ms apart at +{at}: {sent:?}",
+                at - previous
+            );
             previous = *at;
         }
         assert!(*sent.last().unwrap() < ABORT_GAP_COPY_WINDOW_MS, "{sent:?}");
@@ -8085,8 +8561,14 @@ mod raw_uart_tests {
         for at in &sent {
             *per_turn.entry((10_000 + at - 9_000) / 200).or_insert(0) += 1;
         }
-        assert!(per_turn.values().all(|n| *n == 1), "more than one copy in a gap: {sent:?}");
-        assert!(per_turn.keys().all(|k| k % 2 == 0), "a copy outside a heard gap: {sent:?}");
+        assert!(
+            per_turn.values().all(|n| *n == 1),
+            "more than one copy in a gap: {sent:?}"
+        );
+        assert!(
+            per_turn.keys().all(|k| k % 2 == 0),
+            "a copy outside a heard gap: {sent:?}"
+        );
         // Every owner acknowledged it after 700 ms: no copy after that.
         let (acked, _) = abort_copy_times(|_| true, 700);
         assert!(acked.iter().all(|at| *at < 700), "{acked:?}");
@@ -8105,9 +8587,11 @@ mod raw_uart_tests {
             crate::mode_suite!(Hitl);
         }
         const CHILD: &str = "GS_ABORT_GAP_STATE_CHILD";
-        const NAME: &str = "comms::raw_uart_tests::every_abort_gap_copy_carries_the_owed_aborted_flight_state";
+        const NAME: &str =
+            "comms::raw_uart_tests::every_abort_gap_copy_carries_the_owed_aborted_flight_state";
         if std::env::var_os(CHILD).is_none() {
-            let clock = std::env::temp_dir().join(format!("gs-abort-gap-state-{}.clock", std::process::id()));
+            let clock = std::env::temp_dir()
+                .join(format!("gs-abort-gap-state-{}.clock", std::process::id()));
             std::fs::write(&clock, "30000").unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
@@ -8118,7 +8602,12 @@ mod raw_uart_tests {
                 .output()
                 .unwrap();
             let _ = std::fs::remove_file(clock);
-            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             return;
         }
         crate::telemetry_schema::initialize().unwrap();
@@ -8163,11 +8652,21 @@ mod raw_uart_tests {
             .lock()
             .unwrap()
             .get_or_insert_with(Default::default)
-            .note_written(serialize::unpack_packet(&abort).unwrap().packet_id(), &abort, 30_000);
-        ABORT_STATE_BURST.lock().unwrap().get_or_insert_with(Default::default).note_written(30_000, &aborted);
+            .note_written(
+                serialize::unpack_packet(&abort).unwrap().packet_id(),
+                &abort,
+                30_000,
+            );
+        ABORT_STATE_BURST
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Default::default)
+            .note_written(30_000, &aborted);
         // No early FLIGHT_STATE copies of their own here: only what rides along.
         AV_BAY_ABORT_SHOWN.store(0b111, std::sync::atomic::Ordering::Release);
-        set_abort_gap_flight_state(Some(serialize::unpack_packet(&aborted).unwrap().packet_id()));
+        set_abort_gap_flight_state(Some(
+            serialize::unpack_packet(&aborted).unwrap().packet_id(),
+        ));
         let marker = b"SEDS_MANUAL_ABORT_V1:G";
         let has = |bytes: &[u8], frame: &[u8]| bytes.windows(frame.len()).any(|w| w == frame);
         let has_abort = |bytes: &[u8]| bytes.windows(marker.len()).any(|w| w == marker);
@@ -8184,7 +8683,9 @@ mod raw_uart_tests {
             if now % 200 < 90 {
                 note_air_rx_now();
                 note_heard_frame(&rf_frame);
-                mesh.lock().unwrap().incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
+                mesh.lock()
+                    .unwrap()
+                    .incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
             }
             uart.service_transmit().unwrap();
             let mut bytes = Vec::new();
@@ -8198,18 +8699,37 @@ mod raw_uart_tests {
                 continue;
             }
             if now < 30_700 {
-                assert!(has(&bytes, &aborted), "an ABORT gap copy at {now} without the owed FLIGHT_STATE=15");
-                let a = bytes.windows(marker.len()).position(|w| w == marker).unwrap();
-                let f = bytes.windows(aborted.len()).position(|w| w == &aborted[..]).unwrap();
+                assert!(
+                    has(&bytes, &aborted),
+                    "an ABORT gap copy at {now} without the owed FLIGHT_STATE=15"
+                );
+                let a = bytes
+                    .windows(marker.len())
+                    .position(|w| w == marker)
+                    .unwrap();
+                let f = bytes
+                    .windows(aborted.len())
+                    .position(|w| w == &aborted[..])
+                    .unwrap();
                 assert!(a < f, "FLIGHT_STATE=15 rides behind the ABORT at {now}");
-                assert!(bytes.len() <= share, "the pair ({} B) exceeds the turn write share ({share} B)", bytes.len());
+                assert!(
+                    bytes.len() <= share,
+                    "the pair ({} B) exceeds the turn write share ({share} B)",
+                    bytes.len()
+                );
                 owed_copies += 1;
             } else {
-                assert!(!has(&bytes, &aborted), "FLIGHT_STATE=15 rode along at {now} after it was no longer owed");
+                assert!(
+                    !has(&bytes, &aborted),
+                    "FLIGHT_STATE=15 rode along at {now} after it was no longer owed"
+                );
                 alone_copies += 1;
             }
         }
-        assert!(owed_copies >= 2 && alone_copies >= 2, "copies: owed {owed_copies}, alone {alone_copies}");
+        assert!(
+            owed_copies >= 2 && alone_copies >= 2,
+            "copies: owed {owed_copies}, alone {alone_copies}"
+        );
     }
 
     /// The station's write order in a heard gap, on the real writer: the
@@ -8226,7 +8746,10 @@ mod raw_uart_tests {
         const NAME: &str = "comms::raw_uart_tests::the_abort_copy_leads_the_heard_gap_and_falls_back_without_turns";
         let Some(variant) = std::env::var_os(CHILD) else {
             for variant in ["turns", "no-turns"] {
-                let clock = std::env::temp_dir().join(format!("gs-abort-gap-{variant}-{}.clock", std::process::id()));
+                let clock = std::env::temp_dir().join(format!(
+                    "gs-abort-gap-{variant}-{}.clock",
+                    std::process::id()
+                ));
                 std::fs::write(&clock, "30000").unwrap();
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
@@ -8293,8 +8816,16 @@ mod raw_uart_tests {
             .lock()
             .unwrap()
             .get_or_insert_with(Default::default)
-            .note_written(serialize::unpack_packet(&abort).unwrap().packet_id(), &abort, 30_000);
-        ABORT_STATE_BURST.lock().unwrap().get_or_insert_with(Default::default).note_written(30_000, &aborted);
+            .note_written(
+                serialize::unpack_packet(&abort).unwrap().packet_id(),
+                &abort,
+                30_000,
+            );
+        ABORT_STATE_BURST
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Default::default)
+            .note_written(30_000, &aborted);
         let mut buf = [0u8; 2048];
         let mut writes: Vec<(u64, Vec<u8>)> = Vec::new();
         for now in (30_000u64..31_000).step_by(5) {
@@ -8304,7 +8835,9 @@ mod raw_uart_tests {
             if now % 200 < 90 {
                 note_air_rx_now();
                 note_heard_frame(&rf_frame);
-                mesh.lock().unwrap().incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
+                mesh.lock()
+                    .unwrap()
+                    .incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
             }
             uart.service_transmit().unwrap();
             let mut bytes = Vec::new();
@@ -8320,20 +8853,38 @@ mod raw_uart_tests {
         }
         let marker = b"SEDS_MANUAL_ABORT_V1:Q";
         let has_abort = |bytes: &[u8]| bytes.windows(marker.len()).any(|w| w == marker);
-        let abort_writes: Vec<u64> = writes.iter().filter(|(_, b)| has_abort(b)).map(|(at, _)| *at).collect();
+        let abort_writes: Vec<u64> = writes
+            .iter()
+            .filter(|(_, b)| has_abort(b))
+            .map(|(at, _)| *at)
+            .collect();
         if !turns {
-            assert!(abort_writes.is_empty(), "no turns: no ABORT gap copies, got {abort_writes:?}");
+            assert!(
+                abort_writes.is_empty(),
+                "no turns: no ABORT gap copies, got {abort_writes:?}"
+            );
             return;
         }
         assert!(abort_writes.len() >= 3, "ABORT copies at {abort_writes:?}");
         for (at, bytes) in &writes {
             if has_abort(bytes) {
                 // First in its write: the ABORT starts the first frame written.
-                let first_frame_end = bytes.windows(2).skip(1).position(|w| w == [0xa6, 0x5b] || w == [0xa5, 0x5a]).map_or(bytes.len(), |p| p + 1);
-                assert!(has_abort(&bytes[..first_frame_end]), "the ABORT is not first at {at}: {bytes:02x?}");
+                let first_frame_end = bytes
+                    .windows(2)
+                    .skip(1)
+                    .position(|w| w == [0xa6, 0x5b] || w == [0xa5, 0x5a])
+                    .map_or(bytes.len(), |p| p + 1);
+                assert!(
+                    has_abort(&bytes[..first_frame_end]),
+                    "the ABORT is not first at {at}: {bytes:02x?}"
+                );
                 // RF's air was last heard at 85 ms into the turn; the gate's quiet
                 // time here (no profile) is TURN_QUIET_MS.
-                assert!(at % 200 >= 85 + rfd_capacity::TURN_QUIET_MS && at % 200 <= 85 + MESH_CONTROL_GAP_WINDOW_MS, "ABORT copy outside the young gap at {at}");
+                assert!(
+                    at % 200 >= 85 + rfd_capacity::TURN_QUIET_MS
+                        && at % 200 <= 85 + MESH_CONTROL_GAP_WINDOW_MS,
+                    "ABORT copy outside the young gap at {at}"
+                );
             }
         }
     }
@@ -8355,8 +8906,15 @@ mod raw_uart_tests {
                 .env(CHILD, "1")
                 .output()
                 .unwrap();
-            let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-            assert!(output.status.success() && text.contains("1 passed"), "{text}");
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.status.success() && text.contains("1 passed"),
+                "{text}"
+            );
             return;
         }
         crate::telemetry_schema::initialize().unwrap();
@@ -8399,11 +8957,17 @@ mod raw_uart_tests {
         let mut burst = AbortStateBurst::default();
         assert!(!burst.note_written(0, &state(1, 8)));
         assert!(burst.note_written(0, &aborted));
-        assert!(!burst.note_written(5, &aborted), "the same packet schedules once");
+        assert!(
+            !burst.note_written(5, &aborted),
+            "the same packet schedules once"
+        );
         for board in 0..3 {
             note_board_abort_shown(board);
         }
-        assert!(burst.take_due(500).is_none(), "the AV bay shows the Abort: no more copies");
+        assert!(
+            burst.take_due(500).is_none(),
+            "the AV bay shows the Abort: no more copies"
+        );
     }
 
     /// range4 fullnet: ABORT went out of turn and the SDK re-sent it every
@@ -8422,7 +8986,11 @@ mod raw_uart_tests {
             for phase in 0..200u64 {
                 let mut copies = AbortCopies::default();
                 let id = 77;
-                assert_eq!(copies.decide(id, phase, true, gap_open(phase), |_| 0), AbortWrite::Now, "the first copy goes at once");
+                assert_eq!(
+                    copies.decide(id, phase, true, gap_open(phase), |_| 0),
+                    AbortWrite::Now,
+                    "the first copy goes at once"
+                );
                 copies.note_written(id);
                 let mut outside = 0;
                 for resend in [phase + 400, phase + 800] {
@@ -8432,14 +9000,20 @@ mod raw_uart_tests {
                             AbortWrite::Hold => t += 1,
                             _ => break,
                         }
-                        assert!(t < resend + 400, "phase {phase}: a re-send waited a whole retry interval");
+                        assert!(
+                            t < resend + 400,
+                            "phase {phase}: a re-send waited a whole retry interval"
+                        );
                     }
                     copies.note_written(id);
                     if (t..t + 10).all(|x| !rf_air(x)) {
                         outside += 1;
                     }
                 }
-                assert!(outside >= 1, "draw {draw} phase {phase}: both re-sends met RF's air");
+                assert!(
+                    outside >= 1,
+                    "draw {draw} phase {phase}: both re-sends met RF's air"
+                );
             }
         }
     }
@@ -8459,7 +9033,11 @@ mod raw_uart_tests {
             }
             assert!((400..=440).contains(&t), "draw {draw}: re-sent at {t}");
             copies.note_written(5);
-            assert_eq!(copies.decide(6, t, true, false, |_| 0), AbortWrite::Now, "a new Abort goes at once, mid-turn too");
+            assert_eq!(
+                copies.decide(6, t, true, false, |_| 0),
+                AbortWrite::Now,
+                "a new Abort goes at once, mid-turn too"
+            );
         }
     }
 
@@ -8470,7 +9048,8 @@ mod raw_uart_tests {
     #[cfg(target_os = "linux")]
     fn an_abort_through_the_mesh_wrapped_sdk_writer_is_never_held() {
         const CHILD: &str = "GS_TURN_ABORT_WRAPPED_CHILD";
-        const NAME: &str = "comms::raw_uart_tests::an_abort_through_the_mesh_wrapped_sdk_writer_is_never_held";
+        const NAME: &str =
+            "comms::raw_uart_tests::an_abort_through_the_mesh_wrapped_sdk_writer_is_never_held";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
@@ -8514,11 +9093,17 @@ mod raw_uart_tests {
         uart.enable_radio_capacity_control();
         // The AV bay is mid-turn and the direct path is up.
         let now = mesh.lock().unwrap().now();
-        mesh.lock().unwrap().incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
+        mesh.lock()
+            .unwrap()
+            .incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
         note_air_rx_now();
-        assert!(uart.send_data_with_priority(&ordinary, 16).is_err(), "ordinary data waits for the station's gap");
+        assert!(
+            uart.send_data_with_priority(&ordinary, 16).is_err(),
+            "ordinary data waits for the station's gap"
+        );
         note_air_rx_now();
-        uart.send_data_with_priority(&abort, 255).expect("ABORT goes at once");
+        uart.send_data_with_priority(&abort, 255)
+            .expect("ABORT goes at once");
     }
 
     /// A time sync frame anywhere in a station bundle gets the bundle's
@@ -8556,7 +9141,8 @@ mod raw_uart_tests {
     #[cfg(target_os = "linux")]
     fn a_compact_bundle_is_one_rr_envelope_and_one_uart_frame() {
         const CHILD: &str = "GS_COMPACT_BUNDLE_RR_CHILD";
-        const NAME: &str = "comms::raw_uart_tests::a_compact_bundle_is_one_rr_envelope_and_one_uart_frame";
+        const NAME: &str =
+            "comms::raw_uart_tests::a_compact_bundle_is_one_rr_envelope_and_one_uart_frame";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
@@ -8566,7 +9152,12 @@ mod raw_uart_tests {
                 .env_remove("GS_SIMULATED_SERIAL_PTY")
                 .output()
                 .unwrap();
-            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             return;
         }
         crate::telemetry_schema::initialize().unwrap();
@@ -8583,12 +9174,20 @@ mod raw_uart_tests {
             )
             .to_vec()
         };
-        let frames: Vec<Vec<u8>> = (0..3u64).map(|i| pack("HEARTBEAT", "HEART_BEAT", 1_000 + i, &[])).collect();
+        let frames: Vec<Vec<u8>> = (0..3u64)
+            .map(|i| pack("HEARTBEAT", "HEART_BEAT", 1_000 + i, &[]))
+            .collect();
         let refs: Vec<(u8, &[u8])> = frames.iter().map(|f| (255u8, &f[..])).collect();
         assert!(is_radio_bundle(&refs));
         let abort = pack("ABORT", "ABORT", 1, b"SEDS_MANUAL_ABORT_V1:K");
-        assert!(!is_radio_bundle(&[(255, &frames[0][..]), (255, &abort[..])]), "ABORT stays standalone");
-        assert!(!is_radio_bundle(&[(255, &abort[..])]), "a lone ABORT stays canonical");
+        assert!(
+            !is_radio_bundle(&[(255, &frames[0][..]), (255, &abort[..])]),
+            "ABORT stays standalone"
+        );
+        assert!(
+            !is_radio_bundle(&[(255, &abort[..])]),
+            "a lone ABORT stays canonical"
+        );
         // A lone frame becomes a one-record bundle only when that is smaller
         // (contracts with node-table targets, e.g. ACKs: SDK test
         // node_table_indices_round_trip_and_shrink_acks). A HEARTBEAT is not.
@@ -8601,15 +9200,25 @@ mod raw_uart_tests {
         uart.send_tracked(&refs, &[]).expect("bundle write");
         let mut header = [0u8; 4];
         peer.read_exact(&mut header).unwrap();
-        assert_eq!(&header[..2], &[RAW_UART_COMMAND_SYNC_0, RAW_UART_COMMAND_SYNC_1]);
+        assert_eq!(
+            &header[..2],
+            &[RAW_UART_COMMAND_SYNC_0, RAW_UART_COMMAND_SYNC_1]
+        );
         let len = u16::from_le_bytes([header[2], header[3]]) as usize;
         let mut body = vec![0; len];
         peer.read_exact(&mut body).unwrap();
         let (kind, inner) = crate::rrls::decode(&body).expect("a valid RR envelope");
         assert_eq!(kind, 5, "one AV_BAY_DATA envelope");
-        assert_eq!(sedsnet::wire_bundle::unpack_bundle_frames(inner).unwrap(), frames);
+        assert_eq!(
+            sedsnet::wire_bundle::unpack_bundle_frames(inner).unwrap(),
+            frames
+        );
         let legacy: usize = frames.iter().map(|f| f.len() + 1 + 4).sum();
-        assert!(len + 4 < legacy, "bundle {} B vs {legacy} B as single frames", len + 4);
+        assert!(
+            len + 4 < legacy,
+            "bundle {} B vs {legacy} B as single frames",
+            len + 4
+        );
         let mut probe = [0u8; 1];
         peer.set_timeout(Duration::from_millis(50)).unwrap();
         assert!(peer.read_exact(&mut probe).is_err(), "nothing else written");
@@ -8624,7 +9233,8 @@ mod raw_uart_tests {
     #[cfg(target_os = "linux")]
     fn the_recovery_radio_wrapper_keeps_the_abort_pair_and_bundles() {
         const CHILD: &str = "GS_WRAPPED_PAIR_CHILD";
-        const NAME: &str = "comms::raw_uart_tests::the_recovery_radio_wrapper_keeps_the_abort_pair_and_bundles";
+        const NAME: &str =
+            "comms::raw_uart_tests::the_recovery_radio_wrapper_keeps_the_abort_pair_and_bundles";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
@@ -8634,7 +9244,12 @@ mod raw_uart_tests {
                 .env_remove("GS_SIMULATED_SERIAL_PTY")
                 .output()
                 .unwrap();
-            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             return;
         }
         crate::telemetry_schema::initialize().unwrap();
@@ -8671,8 +9286,15 @@ mod raw_uart_tests {
         let radio = crate::rrls_radio::RecoveryRadio::from_open(config, Box::new(uart)).unwrap();
         let mut writer = radio.try_clone_tx().unwrap().unwrap();
         assert!(radio.supports_abort_pair() && writer.supports_abort_pair());
-        assert_eq!(writer.bundle_frame_len(255, &heartbeat, Some((255, &heartbeat))), expected_bundle);
-        assert_eq!(writer.bundle_frame_len(255, &abort, None), None, "ABORT never bundles");
+        assert_eq!(
+            writer.bundle_frame_len(255, &heartbeat, Some((255, &heartbeat))),
+            expected_bundle
+        );
+        assert_eq!(
+            writer.bundle_frame_len(255, &abort, None),
+            None,
+            "ABORT never bundles"
+        );
         writer
             .send_tracked_counted(&[(255, &abort[..]), (255, &state[..])], &[])
             .expect("the pair through the wrapper");
@@ -8685,7 +9307,10 @@ mod raw_uart_tests {
             written.extend_from_slice(&buf[..n]);
         }
         let contains = |frame: &[u8]| written.windows(frame.len()).any(|w| w == frame);
-        assert!(contains(&abort) && contains(&state), "ABORT and FLIGHT_STATE=15 in one write");
+        assert!(
+            contains(&abort) && contains(&state),
+            "ABORT and FLIGHT_STATE=15 in one write"
+        );
     }
 
     /// A listening RRLS's Abort egress admits the ABORT but not its
@@ -8707,7 +9332,12 @@ mod raw_uart_tests {
                 .env_remove("GS_SIMULATED_SERIAL_PTY")
                 .output()
                 .unwrap();
-            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             return;
         }
         crate::telemetry_schema::initialize().unwrap();
@@ -8732,7 +9362,10 @@ mod raw_uart_tests {
         let mut rrls = crate::rrls::Mesh::new(crate::rrls::Role::Rrls, 2);
         let now = rrls.now();
         rrls.open_abort_egress(now);
-        assert!(rrls.local_tx(false, &abort, now).is_some() && rrls.local_tx(false, &state, now).is_none());
+        assert!(
+            rrls.local_tx(false, &abort, now).is_some()
+                && rrls.local_tx(false, &state, now).is_none()
+        );
         uart.recovery = Some(Arc::new(Mutex::new(rrls)));
         assert!(uart.supports_abort_pair());
         uart.send_tracked_counted(&[(255, &abort[..]), (255, &state[..])], &[])
@@ -8747,7 +9380,10 @@ mod raw_uart_tests {
         }
         let contains = |frame: &[u8]| written.windows(frame.len()).any(|w| w == frame);
         assert!(contains(&abort), "the ABORT is on the wire");
-        assert!(!contains(&state), "FLIGHT_STATE=15 stays off a listening RRLS's air");
+        assert!(
+            !contains(&state),
+            "FLIGHT_STATE=15 stays off a listening RRLS's air"
+        );
     }
 
     /// Through the real writer: an Abort's first copy goes mid-turn, its
@@ -8798,24 +9434,36 @@ mod raw_uart_tests {
         }
         uart.enable_radio_capacity_control();
         let now = mesh.lock().unwrap().now();
-        mesh.lock().unwrap().incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
+        mesh.lock()
+            .unwrap()
+            .incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
         let first = abort(1);
         note_air_rx_now();
-        uart.send_data_with_priority(&first, 255).expect("the first copy goes at once");
+        uart.send_data_with_priority(&first, 255)
+            .expect("the first copy goes at once");
         // RF holds the air: the SDK's re-send of the same packet waits.
         for _ in 0..5 {
             note_air_rx_now();
-            assert!(uart.send_data_with_priority(&first, 255).is_err(), "a re-send waits for the station's gap");
+            assert!(
+                uart.send_data_with_priority(&first, 255).is_err(),
+                "a re-send waits for the station's gap"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         // A new Abort is never held.
         note_air_rx_now();
-        uart.send_data_with_priority(&abort(2), 255).expect("a new Abort goes at once");
+        uart.send_data_with_priority(&abort(2), 255)
+            .expect("a new Abort goes at once");
         // RF silent past the free-run time: no turn to wait for.
-        std::thread::sleep(Duration::from_millis(rfd_capacity::TURN_FREE_RUN_SILENCE_MS + 50));
+        std::thread::sleep(Duration::from_millis(
+            rfd_capacity::TURN_FREE_RUN_SILENCE_MS + 50,
+        ));
         let start = Instant::now();
         while uart.send_data_with_priority(&first, 255).is_err() {
-            assert!(start.elapsed() < Duration::from_millis(ABORT_RESEND_FREE_JITTER_MS + 30), "a re-send with RF silent waits only its jitter");
+            assert!(
+                start.elapsed() < Duration::from_millis(ABORT_RESEND_FREE_JITTER_MS + 30),
+                "a re-send with RF silent waits only its jitter"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -8833,9 +9481,11 @@ mod raw_uart_tests {
             crate::mode_suite!(Hitl);
         }
         const CHILD: &str = "GS_NEW_ABORT_WIRE_CHILD";
-        const NAME: &str = "comms::raw_uart_tests::a_new_abort_waits_only_for_bytes_still_on_the_wire";
+        const NAME: &str =
+            "comms::raw_uart_tests::a_new_abort_waits_only_for_bytes_still_on_the_wire";
         if std::env::var_os(CHILD).is_none() {
-            let clock = std::env::temp_dir().join(format!("gs-new-abort-wire-{}.clock", std::process::id()));
+            let clock = std::env::temp_dir()
+                .join(format!("gs-new-abort-wire-{}.clock", std::process::id()));
             std::fs::write(&clock, "30000").unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
@@ -8846,7 +9496,12 @@ mod raw_uart_tests {
                 .output()
                 .unwrap();
             let _ = std::fs::remove_file(clock);
-            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             return;
         }
         crate::telemetry_schema::initialize().unwrap();
@@ -8885,17 +9540,21 @@ mod raw_uart_tests {
             uart.write_lock.lock().unwrap().radio_capacity = Some(capacity);
         }
         uart.enable_radio_capacity_control();
-        mesh.lock().unwrap().incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", 30_000);
+        mesh.lock()
+            .unwrap()
+            .incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", 30_000);
 
         // RF holds the air. The first copy goes at once.
         note_air_rx_now();
-        uart.send_data_with_priority(&abort(1), 255).expect("the first copy goes at once");
+        uart.send_data_with_priority(&abort(1), 255)
+            .expect("the first copy goes at once");
         assert!(drain() > 0, "the first copy is on the wire");
         // 40 ms later (a host stall): past the turn's 30 ms burst window,
         // inside the 55 ms packet gap, the wire quiet since about 30 006.
         set_clock(30_040);
         note_air_rx_now();
-        uart.send_data_with_priority(&abort(2), 255).expect("a new Abort is not held by the packet gap");
+        uart.send_data_with_priority(&abort(2), 255)
+            .expect("a new Abort is not held by the packet gap");
         assert!(drain() > 0, "the new Abort is on the wire");
 
         // RF silent past the free-run time: per-frame air-share pacing. An
@@ -8907,14 +9566,21 @@ mod raw_uart_tests {
             let cap = state.radio_capacity.as_mut().unwrap();
             // 4 KiB of earlier air: about 0.5 s of debt at 64 kbit/s.
             cap.committed(Instant::now(), Some(32_000), 4096);
-            assert!(!cap.ready_for(Instant::now(), Some(32_030), true), "the air debt holds ordinary frames");
+            assert!(
+                !cap.ready_for(Instant::now(), Some(32_030), true),
+                "the air debt holds ordinary frames"
+            );
         }
         // Bytes really still on the wire hold even a new Abort.
         set_clock(32_001);
-        assert!(uart.send_data_with_priority(&abort(3), 255).is_err(), "a new Abort waits for bytes still on the wire");
+        assert!(
+            uart.send_data_with_priority(&abort(3), 255).is_err(),
+            "a new Abort waits for bytes still on the wire"
+        );
         // The wire done (within its 10 ms lookahead), the air debt is not wire time.
         set_clock(32_030);
-        uart.send_data_with_priority(&abort(3), 255).expect("a new Abort is not held by air-share debt");
+        uart.send_data_with_priority(&abort(3), 255)
+            .expect("a new Abort is not held by air-share debt");
         assert!(drain() > 0, "the new Abort is on the wire");
     }
 
@@ -8931,7 +9597,10 @@ mod raw_uart_tests {
         const CHILD: &str = "GS_NEW_ABORT_TWO_LINKS_CHILD";
         const NAME: &str = "comms::raw_uart_tests::the_same_new_abort_goes_at_once_on_each_link";
         if std::env::var_os(CHILD).is_none() {
-            let clock = std::env::temp_dir().join(format!("gs-new-abort-two-links-{}.clock", std::process::id()));
+            let clock = std::env::temp_dir().join(format!(
+                "gs-new-abort-two-links-{}.clock",
+                std::process::id()
+            ));
             std::fs::write(&clock, "30000").unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
@@ -8942,7 +9611,12 @@ mod raw_uart_tests {
                 .output()
                 .unwrap();
             let _ = std::fs::remove_file(clock);
-            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             return;
         }
         crate::telemetry_schema::initialize().unwrap();
@@ -8964,12 +9638,15 @@ mod raw_uart_tests {
             peer.set_timeout(Duration::from_millis(1)).unwrap();
             let (mut uart, mesh, _) = recovery_uart_fixture(port);
             {
-                let mut capacity = rfd_capacity::Capacity::new(64000, 100, 16).with_turn_period(200);
+                let mut capacity =
+                    rfd_capacity::Capacity::new(64000, 100, 16).with_turn_period(200);
                 capacity.enable_turn_gate();
                 uart.write_lock.lock().unwrap().radio_capacity = Some(capacity);
             }
             uart.enable_radio_capacity_control();
-            mesh.lock().unwrap().incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", 30_000);
+            mesh.lock()
+                .unwrap()
+                .incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", 30_000);
             (uart, peer, mesh)
         };
         let drain = |peer: &mut serialport::TTYPort| {
@@ -8988,20 +9665,32 @@ mod raw_uart_tests {
 
         // RF holds the air throughout.
         note_air_rx_now();
-        a.send_data_with_priority(&abort, 255).expect("the Abort goes at once on link A");
+        a.send_data_with_priority(&abort, 255)
+            .expect("the Abort goes at once on link A");
         assert!(drain(&mut peer_a) > 0, "the Abort is on link A's wire");
         // A host stall later, RF still on air: link B's first copy of the same
         // packet is a new Abort there, not a re-send held for the gap.
         set_clock(30_040);
         note_air_rx_now();
-        b.send_data_with_priority(&abort, 255).expect("the same Abort goes at once on link B");
+        b.send_data_with_priority(&abort, 255)
+            .expect("the same Abort goes at once on link B");
         assert!(drain(&mut peer_b) > 0, "the Abort is on link B's wire");
         // Real re-sends on either link still wait for the station's gap.
         set_clock(30_045);
         note_air_rx_now();
-        assert!(a.send_data_with_priority(&abort, 255).is_err(), "a re-send on link A waits for the gap");
-        assert!(b.send_data_with_priority(&abort, 255).is_err(), "a re-send on link B waits for the gap");
-        assert_eq!(drain(&mut peer_a) + drain(&mut peer_b), 0, "no re-send reached either wire");
+        assert!(
+            a.send_data_with_priority(&abort, 255).is_err(),
+            "a re-send on link A waits for the gap"
+        );
+        assert!(
+            b.send_data_with_priority(&abort, 255).is_err(),
+            "a re-send on link B waits for the gap"
+        );
+        assert_eq!(
+            drain(&mut peer_a) + drain(&mut peer_b),
+            0,
+            "no re-send reached either wire"
+        );
     }
 
     /// R30: an ABORT written out of turn (inside RF's burst) went alone, and
@@ -9013,7 +9702,8 @@ mod raw_uart_tests {
     #[cfg(target_os = "linux")]
     fn an_out_of_turn_abort_is_followed_at_once_by_its_flight_state() {
         const CHILD: &str = "GS_TURN_ABORT_STATE_CHILD";
-        const NAME: &str = "comms::raw_uart_tests::an_out_of_turn_abort_is_followed_at_once_by_its_flight_state";
+        const NAME: &str =
+            "comms::raw_uart_tests::an_out_of_turn_abort_is_followed_at_once_by_its_flight_state";
         if std::env::var_os(CHILD).is_none() {
             for priority in ["254", "255"] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -9057,12 +9747,15 @@ mod raw_uart_tests {
         }
         uart.enable_radio_capacity_control();
         let now = mesh.lock().unwrap().now();
-        mesh.lock().unwrap().incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
+        mesh.lock()
+            .unwrap()
+            .incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", now);
         let abort = pack("ABORT", "ABORT", 1, b"SEDS_MANUAL_ABORT_V1:K");
         let state = pack("FLIGHT_STATE", "FLIGHT_STATE", 1, &[15]);
         // RF holds the air: an ordinary frame would wait for the gap.
         note_air_rx_now();
-        uart.send_data_with_priority(&abort, 255).expect("the ABORT goes at once");
+        uart.send_data_with_priority(&abort, 255)
+            .expect("the ABORT goes at once");
         note_air_rx_now();
         let start = Instant::now();
         let mut sent = uart.send_data_with_priority(&state, state_priority).is_ok();
@@ -9071,7 +9764,10 @@ mod raw_uart_tests {
             std::thread::sleep(Duration::from_millis(1));
             sent = uart.send_data_with_priority(&state, state_priority).is_ok();
         }
-        assert!(sent, "the Abort's FLIGHT_STATE=15 at priority {state_priority} waited for a turn");
+        assert!(
+            sent,
+            "the Abort's FLIGHT_STATE=15 at priority {state_priority} waited for a turn"
+        );
     }
 
     /// A standby RRLS's HOST_CONTROL (observe refresh, discovery) waits for
@@ -9081,7 +9777,8 @@ mod raw_uart_tests {
     #[cfg(target_os = "linux")]
     fn a_standby_rrls_sends_host_control_in_quiet_air_within_a_bound() {
         const CHILD: &str = "GS_TURN_RRLS_HOST_CONTROL_CHILD";
-        const NAME: &str = "comms::raw_uart_tests::a_standby_rrls_sends_host_control_in_quiet_air_within_a_bound";
+        const NAME: &str =
+            "comms::raw_uart_tests::a_standby_rrls_sends_host_control_in_quiet_air_within_a_bound";
         if std::env::var_os(CHILD).is_none() {
             for variant in ["chatty", "quiet"] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -9103,7 +9800,10 @@ mod raw_uart_tests {
         let chatty = std::env::var(CHILD).unwrap() == "chatty";
         let (mut peer, port) = serialport::TTYPort::pair().unwrap();
         peer.set_timeout(Duration::from_millis(1)).unwrap();
-        let mesh = Arc::new(Mutex::new(crate::rrls::Mesh::new(crate::rrls::Role::Rrls, 1)));
+        let mesh = Arc::new(Mutex::new(crate::rrls::Mesh::new(
+            crate::rrls::Role::Rrls,
+            1,
+        )));
         let mut uart = UartComms::test_mesh_pty(port, mesh.clone());
         {
             let mut capacity = rfd_capacity::Capacity::new(64000, 100, 16).with_turn_period(200);
@@ -9140,15 +9840,30 @@ mod raw_uart_tests {
             }) {
                 break start.elapsed();
             }
-            assert!(start.elapsed() < Duration::from_millis(600), "HOST_CONTROL never sent");
+            assert!(
+                start.elapsed() < Duration::from_millis(600),
+                "HOST_CONTROL never sent"
+            );
             std::thread::sleep(Duration::from_millis(5));
         };
         if chatty {
-            assert!(sent >= Duration::from_millis(195), "waited only {sent:?} on busy air");
-            assert!(sent <= Duration::from_millis(300), "bounded wait, sent at {sent:?}");
+            assert!(
+                sent >= Duration::from_millis(195),
+                "waited only {sent:?} on busy air"
+            );
+            assert!(
+                sent <= Duration::from_millis(300),
+                "bounded wait, sent at {sent:?}"
+            );
         } else {
-            assert!(sent >= Duration::from_millis(65), "sent {sent:?}: before 20 ms of quiet air");
-            assert!(sent <= Duration::from_millis(150), "sent {sent:?}: quiet air must not wait for the bound");
+            assert!(
+                sent >= Duration::from_millis(65),
+                "sent {sent:?}: before 20 ms of quiet air"
+            );
+            assert!(
+                sent <= Duration::from_millis(150),
+                "sent {sent:?}: quiet air must not wait for the bound"
+            );
         }
     }
 
@@ -9202,18 +9917,30 @@ mod raw_uart_tests {
         }
         uart.enable_radio_capacity_control();
         let tuple = |uart: &UartComms| {
-            uart.write_lock.lock().unwrap().radio_capacity.as_ref().unwrap().turn_flags()
+            uart.write_lock
+                .lock()
+                .unwrap()
+                .radio_capacity
+                .as_ref()
+                .unwrap()
+                .turn_flags()
         };
         // The profile tuple declares the cadence either way: relaying and
         // takeover negotiate the same budget with RF.
         let declared = tuple(&uart);
-        assert_eq!(declared, crate::rrls::budget_negotiation::Profile::TURN_CADENCE);
+        assert_eq!(
+            declared,
+            crate::rrls::budget_negotiation::Profile::TURN_CADENCE
+        );
         // Wall time throughout (no simulation clock in this child).
         let step = |uart: &UartComms, takeover: bool| {
             // The AV bay transmits without a gap.
             note_air_rx_now();
             crate::rrls::set_takeover_for_test(takeover);
-            (uart.transmit_ready_for(16, &ordinary), uart.transmit_ready_for(16, &abort))
+            (
+                uart.transmit_ready_for(16, &ordinary),
+                uart.transmit_ready_for(16, &abort),
+            )
         };
         // Relaying (standby): its own frames wait for quiet air, at most
         // 200 ms; ABORT never waits.
@@ -9224,12 +9951,22 @@ mod raw_uart_tests {
             if own {
                 break held.elapsed();
             }
-            assert!(held.elapsed() < Duration::from_millis(400), "own frame held past its bound");
+            assert!(
+                held.elapsed() < Duration::from_millis(400),
+                "own frame held past its bound"
+            );
             std::thread::sleep(Duration::from_millis(5));
         };
-        assert!(waited >= Duration::from_millis(195), "own frames wait for quiet air: {waited:?}");
+        assert!(
+            waited >= Duration::from_millis(195),
+            "own frames wait for quiet air: {waited:?}"
+        );
         for _ in 0..200 {
-            assert_eq!(step(&uart, true), (false, true), "in takeover: ordinary frames wait for the gap, ABORT never");
+            assert_eq!(
+                step(&uart, true),
+                (false, true),
+                "in takeover: ordinary frames wait for the gap, ABORT never"
+            );
         }
         assert_eq!(tuple(&uart), declared);
         // Hand-back: relaying again; quiet air sends at once.
@@ -9238,7 +9975,13 @@ mod raw_uart_tests {
         assert!(
             uart.transmit_ready_for(16, &ordinary),
             "20 ms of quiet air: {}",
-            uart.write_lock.lock().unwrap().radio_capacity.as_ref().unwrap().hold_detail(Instant::now(), crate::simulation_clock_ms())
+            uart.write_lock
+                .lock()
+                .unwrap()
+                .radio_capacity
+                .as_ref()
+                .unwrap()
+                .hold_detail(Instant::now(), crate::simulation_clock_ms())
         );
         crate::rrls::set_takeover_for_test(false);
     }
@@ -10840,7 +11583,10 @@ mod raw_uart_tests {
 
     #[test]
     fn raw_uart_crc_recovery_caps_oversized_input_before_scanning() {
-        let mut wait = RawUartFrameWait { failed_prefix: STREAM_PACKET_MAX_SIZE, ..RawUartFrameWait::default() };
+        let mut wait = RawUartFrameWait {
+            failed_prefix: STREAM_PACKET_MAX_SIZE,
+            ..RawUartFrameWait::default()
+        };
         let body = crc_recovery_valid_body(b"bounded");
         let mut bytes = vec![0_u8; RAW_UART_MAX_FRAME_BYTES * 2];
         bytes.extend_from_slice(&build_raw_uart_frame(&body).unwrap());
@@ -11389,8 +12135,10 @@ mod radio_test_filter_tests {
 
     fn frames() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         // A direct AV-bay data frame (RR kind 5) and the primary's HEALTH (kind 0).
-        let direct = build_raw_uart_command_frame(&crate::rrls::rr_frame_for_test(5, b"sdk")).unwrap();
-        let health = build_raw_uart_command_frame(&crate::rrls::rr_frame_for_test(0, &[0; 9])).unwrap();
+        let direct =
+            build_raw_uart_command_frame(&crate::rrls::rr_frame_for_test(5, b"sdk")).unwrap();
+        let health =
+            build_raw_uart_command_frame(&crate::rrls::rr_frame_for_test(0, &[0; 9])).unwrap();
         let mut both = direct.clone();
         both.extend_from_slice(&health);
         (direct, health, both)
@@ -11401,14 +12149,24 @@ mod radio_test_filter_tests {
         let (direct, health, both) = frames();
         let kept = radio_test_wire_with(&both, |p| !egress_rejected(FILTER_RELAY, p));
         assert_eq!(kept.as_deref(), Some(&health[..]));
-        assert_eq!(radio_test_wire_with(&health, |p| !egress_rejected(FILTER_RELAY, p)), None, "nothing rejected");
-        assert_eq!(radio_test_wire_with(&direct, |p| !egress_rejected(FILTER_RELAY, p)).as_deref(), Some(&[][..]));
+        assert_eq!(
+            radio_test_wire_with(&health, |p| !egress_rejected(FILTER_RELAY, p)),
+            None,
+            "nothing rejected"
+        );
+        assert_eq!(
+            radio_test_wire_with(&direct, |p| !egress_rejected(FILTER_RELAY, p)).as_deref(),
+            Some(&[][..])
+        );
         let silent = radio_test_wire_with(&both, |p| !egress_rejected(FILTER_SILENT, p));
         assert_eq!(silent.as_deref(), Some(&[][..]));
         // A truncated or foreign tail is dropped, never written half-framed.
         let mut junk = health.clone();
         junk.extend_from_slice(&[0xA5, 0x5A, 200, 0, 1]);
-        assert_eq!(radio_test_wire_with(&junk, |_| true).as_deref(), Some(&health[..]));
+        assert_eq!(
+            radio_test_wire_with(&junk, |_| true).as_deref(),
+            Some(&health[..])
+        );
     }
 
     #[test]
@@ -11423,10 +12181,17 @@ mod radio_test_filter_tests {
         })
         .unwrap();
         assert_eq!(written, health);
-        assert_eq!(accepted, both.len(), "the dropped frame was sent, as far as pacing knows");
+        assert_eq!(
+            accepted,
+            both.len(),
+            "the dropped frame was sent, as far as pacing knows"
+        );
         // Everything rejected: no write at all.
         let mut accepted = 0;
-        write_radio_kept(Some(Vec::new()), &both, &mut accepted, |_, _| panic!("nothing to write")).unwrap();
+        write_radio_kept(Some(Vec::new()), &both, &mut accepted, |_, _| {
+            panic!("nothing to write")
+        })
+        .unwrap();
         assert_eq!(accepted, both.len());
         // No test: the write is untouched.
         let mut accepted = 0;

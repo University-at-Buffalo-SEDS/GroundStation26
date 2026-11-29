@@ -49,11 +49,7 @@ pub(crate) fn floor_holder(members: &[Member<'_>], group: &str) -> Option<u32> {
 }
 
 /// Whether `listener` receives audio from `speaker`.
-pub(crate) fn delivers(
-    speaker: &Member<'_>,
-    listener: &Member<'_>,
-    held: &BTreeSet<u32>,
-) -> bool {
+pub(crate) fn delivers(speaker: &Member<'_>, listener: &Member<'_>, held: &BTreeSet<u32>) -> bool {
     speaker.id != listener.id
         && speaker.group != listener.group
         && !held.contains(&speaker.id)
@@ -83,10 +79,22 @@ mod tests {
         let all = [phone.clone(), watch.clone(), bob.clone()];
         let held = held(&all);
         assert_eq!(held, BTreeSet::from([1]));
-        assert!(!delivers(&watch, &phone, &held), "watch audio never reaches its phone");
-        assert!(!delivers(&phone, &watch, &held), "phone audio never reaches its watch");
-        assert!(!delivers(&bob, &phone, &held), "the held phone plays nothing");
-        assert!(!delivers(&phone, &bob, &held), "the held phone's microphone is ignored");
+        assert!(
+            !delivers(&watch, &phone, &held),
+            "watch audio never reaches its phone"
+        );
+        assert!(
+            !delivers(&phone, &watch, &held),
+            "phone audio never reaches its watch"
+        );
+        assert!(
+            !delivers(&bob, &phone, &held),
+            "the held phone plays nothing"
+        );
+        assert!(
+            !delivers(&phone, &bob, &held),
+            "the held phone's microphone is ignored"
+        );
         assert!(delivers(&bob, &watch, &held));
         assert!(delivers(&watch, &bob, &held));
     }
@@ -116,9 +124,15 @@ mod tests {
         assert_eq!(held, BTreeSet::from([1, 3]));
         assert_eq!(floor_holder(&all, "g"), Some(2));
         assert_eq!(floor_holder(&all, "h1"), None);
-        assert!(delivers(&all[3], &all[4], &held), "other groups talk normally");
+        assert!(
+            delivers(&all[3], &all[4], &held),
+            "other groups talk normally"
+        );
         assert!(delivers(&all[1], &all[4], &held));
-        assert!(!delivers(&all[0], &all[4], &held), "the yielded older watch is held");
+        assert!(
+            !delivers(&all[0], &all[4], &held),
+            "the yielded older watch is held"
+        );
     }
 
     #[test]

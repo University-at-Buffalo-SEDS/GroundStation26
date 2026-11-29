@@ -138,22 +138,43 @@ mod tests {
             q.record(t0 + Duration::from_secs(i), 3, 1);
         }
         let s = q.snapshot(t0 + Duration::from_secs(9));
-        assert_eq!((s.good_frames_last_minute, s.crc_failures_last_minute), (30, 10));
+        assert_eq!(
+            (s.good_frames_last_minute, s.crc_failures_last_minute),
+            (30, 10)
+        );
         // Buckets older than a minute leave the window but stay in the totals.
         let s = q.snapshot(t0 + Duration::from_secs(65));
-        assert_eq!((s.good_frames_last_minute, s.crc_failures_last_minute), (12, 4));
+        assert_eq!(
+            (s.good_frames_last_minute, s.crc_failures_last_minute),
+            (12, 4)
+        );
         assert_eq!((s.good_frames_total, s.crc_failures_total), (30, 10));
-        let line = q.summary(t0 + Duration::from_secs(10), Duration::from_secs(30)).unwrap();
+        let line = q
+            .summary(t0 + Duration::from_secs(10), Duration::from_secs(30))
+            .unwrap();
         assert!(
-            line.starts_with("10 raw UART CRC mismatches in the last 30 s, 30 good frames (25% rejected)"),
+            line.starts_with(
+                "10 raw UART CRC mismatches in the last 30 s, 30 good frames (25% rejected)"
+            ),
             "{line}"
         );
         // Rate-limited, and silent when nothing failed.
         q.record(t0 + Duration::from_secs(11), 0, 1);
-        assert!(q.summary(t0 + Duration::from_secs(20), Duration::from_secs(30)).is_none());
-        let line = q.summary(t0 + Duration::from_secs(41), Duration::from_secs(30)).unwrap();
-        assert!(line.starts_with("1 raw UART CRC mismatches in the last 31 s, 0 good frames"), "{line}");
+        assert!(
+            q.summary(t0 + Duration::from_secs(20), Duration::from_secs(30))
+                .is_none()
+        );
+        let line = q
+            .summary(t0 + Duration::from_secs(41), Duration::from_secs(30))
+            .unwrap();
+        assert!(
+            line.starts_with("1 raw UART CRC mismatches in the last 31 s, 0 good frames"),
+            "{line}"
+        );
         q.record(t0 + Duration::from_secs(42), 5, 0);
-        assert!(q.summary(t0 + Duration::from_secs(80), Duration::from_secs(30)).is_none());
+        assert!(
+            q.summary(t0 + Duration::from_secs(80), Duration::from_secs(30))
+                .is_none()
+        );
     }
 }

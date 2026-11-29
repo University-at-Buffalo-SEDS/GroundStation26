@@ -309,8 +309,11 @@ pub fn analyse(t_s: &[f64], y: &[f64], wave: &Wave, model: PathModel) -> (Vec<f6
     } else {
         match fit_fundamental(&rel, y, f) {
             Some((_, amplitude, measured_phase)) => {
-                out.measured_amplitude =
-                    Some(amplitude / (fundamental_coefficient(wave.waveform) * zoh_gain(wave.samples_per_period())));
+                out.measured_amplitude = Some(
+                    amplitude
+                        / (fundamental_coefficient(wave.waveform)
+                            * zoh_gain(wave.samples_per_period())),
+                );
                 // A negative path slope inverts the wave.
                 let phase = if model.slope < 0.0 {
                     measured_phase + PI

@@ -98,7 +98,7 @@ pub struct StationRecoveryView {
 pub struct ActionPolicyMsg {
     #[serde(default)]
     pub local_phase_controls: bool,
-    #[serde(default, skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_phase_controls_reason: Option<String>,
     /// A Launch press held behind the opt-in loadcell zero. Presentation only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,14 +125,28 @@ fn backend_blink_for(enabled: bool, recommended: Option<&BlinkMode>) -> BlinkMod
 /// Presentation metadata never changes admission or enables a control.
 pub(crate) fn explain_disabled_policy(policy: &mut ActionPolicyMsg) {
     for control in &mut policy.controls {
-        if control.enabled { control.disabled_reason = None; continue; }
-        if control.disabled_reason.is_some() { continue; }
-        control.disabled_reason = Some(if matches!(control.cmd.as_str(), "AdvanceFlightState" | "RewindFlightState")
-            && policy.local_phase_controls_reason.is_some() {
-            policy.local_phase_controls_reason.clone().unwrap()
-        } else if !policy.key_enabled { "GroundStation key control is disabled.".into() }
-        else if !policy.software_buttons_enabled { "Software controls are disabled by GroundStation.".into() }
-        else { "This command is unavailable under the current GroundStation policy.".into() });
+        if control.enabled {
+            control.disabled_reason = None;
+            continue;
+        }
+        if control.disabled_reason.is_some() {
+            continue;
+        }
+        control.disabled_reason = Some(
+            if matches!(
+                control.cmd.as_str(),
+                "AdvanceFlightState" | "RewindFlightState"
+            ) && policy.local_phase_controls_reason.is_some()
+            {
+                policy.local_phase_controls_reason.clone().unwrap()
+            } else if !policy.key_enabled {
+                "GroundStation key control is disabled.".into()
+            } else if !policy.software_buttons_enabled {
+                "Software controls are disabled by GroundStation.".into()
+            } else {
+                "This command is unavailable under the current GroundStation policy.".into()
+            },
+        );
     }
 }
 pub(crate) fn is_station_utility_command(cmd: &str) -> bool {
@@ -152,7 +166,9 @@ fn default_command_actuated(cmd: &str) -> Option<bool> {
 
 /// Underglow and buzzer are SEDSnet network variables with no owner board:
 /// the view compares the GS request with the value seen on the network.
-pub(crate) fn network_output_view(cmd: &str) -> Option<crate::network_variables::NetworkOutputView> {
+pub(crate) fn network_output_view(
+    cmd: &str,
+) -> Option<crate::network_variables::NetworkOutputView> {
     use crate::network_variables::NetworkOutput;
     let output = match cmd {
         "ToggleAvBayUnderglow" => NetworkOutput::Underglow,
@@ -167,7 +183,9 @@ pub(crate) const WAITING_FOR_NETWORK: &str = "Waiting for network confirmation";
 /// Note for an unconfirmed network-variable output: only when the GS has no
 /// network value for the variable at all. Otherwise the plain "Unconfirmed"
 /// state applies and no note is sent.
-pub(crate) fn network_output_note(view: crate::network_variables::NetworkOutputView) -> Option<String> {
+pub(crate) fn network_output_note(
+    view: crate::network_variables::NetworkOutputView,
+) -> Option<String> {
     (view.confirmed.is_none() && !view.readback_seen).then(|| WAITING_FOR_NETWORK.to_string())
 }
 
@@ -582,27 +600,58 @@ mod network_note_tests {
         assert!(network_output_view("ToggleAvBayUnderglow").is_some());
         assert!(network_output_view("ToggleFlightBuzzer").is_some());
         assert!(network_output_view("Launch").is_none());
-        let none = NetworkOutputView { requested: true, confirmed: None, readback_seen: false };
-        assert_eq!(network_output_note(none).as_deref(), Some(WAITING_FOR_NETWORK));
-        let stale = NetworkOutputView { readback_seen: true, ..none };
-        assert_eq!(network_output_note(stale), None, "plain Unconfirmed carries no note");
-        let ok = NetworkOutputView { requested: true, confirmed: Some(true), readback_seen: true };
+        let none = NetworkOutputView {
+            requested: true,
+            confirmed: None,
+            readback_seen: false,
+        };
+        assert_eq!(
+            network_output_note(none).as_deref(),
+            Some(WAITING_FOR_NETWORK)
+        );
+        let stale = NetworkOutputView {
+            readback_seen: true,
+            ..none
+        };
+        assert_eq!(
+            network_output_note(stale),
+            None,
+            "plain Unconfirmed carries no note"
+        );
+        let ok = NetworkOutputView {
+            requested: true,
+            confirmed: Some(true),
+            readback_seen: true,
+        };
         assert_eq!(network_output_note(ok), None);
         for view in [none, stale, ok] {
             let note = network_output_note(view).unwrap_or_default();
-            assert!(!note.contains("Board") && !note.contains("reconnect") && !note.contains("Owner"));
+            assert!(
+                !note.contains("Board") && !note.contains("reconnect") && !note.contains("Owner")
+            );
         }
     }
 
     #[test]
     fn network_note_round_trips_and_is_omitted_when_absent() {
-        let mut control = ActionControl { disabled_reason: None, requested: None, network_note: None, progress: None,
-            cmd: "ToggleAvBayUnderglow".into(), enabled: true, blink: BlinkMode::None, actuated: None };
+        let mut control = ActionControl {
+            disabled_reason: None,
+            requested: None,
+            network_note: None,
+            progress: None,
+            cmd: "ToggleAvBayUnderglow".into(),
+            enabled: true,
+            blink: BlinkMode::None,
+            actuated: None,
+        };
         let json = serde_json::to_string(&control).unwrap();
         assert!(!json.contains("network_note") && !json.contains("owner_note"));
         control.network_note = Some(WAITING_FOR_NETWORK.into());
         let json = serde_json::to_string(&control).unwrap();
-        assert_eq!(serde_json::from_str::<ActionControl>(&json).unwrap(), control);
+        assert_eq!(
+            serde_json::from_str::<ActionControl>(&json).unwrap(),
+            control
+        );
     }
 }
 
@@ -808,7 +857,10 @@ mod generation_lifecycle_tests {
         if rrls {
             assert!(!warned, "RRLS raised the fill calibration warning");
             assert!(runtime.calibration_block_message.is_none());
-            assert!(!runtime.calibration_ready, "RRLS never claims fill readiness");
+            assert!(
+                !runtime.calibration_ready,
+                "RRLS never claims fill readiness"
+            );
             assert!(matches!(runtime.step, SequenceStep::SetupValves));
         } else {
             assert!(warned, "primary keeps the calibration warning");
@@ -911,7 +963,12 @@ mod generation_lifecycle_tests {
     #[tokio::test]
     async fn policy_refresh_cannot_republish_pre_reset_armed_stage() {
         crate::mode_suite!(Normal, Testing);
-        if crate::operator_queue::isolated_case(module_path!(), "policy_refresh_cannot_republish_pre_reset_armed_stage") { return; }
+        if crate::operator_queue::isolated_case(
+            module_path!(),
+            "policy_refresh_cannot_republish_pre_reset_armed_stage",
+        ) {
+            return;
+        }
         // This positive publication uses the same initialized managed Store,
         // public SDK and network clock as the actual host, not an empty state.
         let (state, router) = crate::automatic_flight_state::tests::ready().await;
@@ -923,7 +980,10 @@ mod generation_lifecycle_tests {
             .automatic_generation
             .store(generation + 1, Ordering::Release);
         state.set_local_flight_state(FlightState::Idle);
-        assert_eq!(crate::network_variables::flight_state(), FlightState::Idle as u8);
+        assert_eq!(
+            crate::network_variables::flight_state(),
+            FlightState::Idle as u8
+        );
         let before_automatic = crate::network_variables::automatic_idle_test_snapshot();
         refresh_action_policy_now(&state);
         assert_eq!(
@@ -940,19 +1000,30 @@ mod generation_lifecycle_tests {
         state.set_sequence_policy_state(fresh.policy_state());
         refresh_action_policy_now(&state);
         assert_eq!(state.local_flight_state_snapshot(), FlightState::Armed);
-        let packet = router.get_cached_network_variable(
-            crate::telemetry_schema::data_type("FLIGHT_STATE")
-        ).unwrap().expect("fresh phase admitted by actual managed SDK");
+        let packet = router
+            .get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
+            .unwrap()
+            .expect("fresh phase admitted by actual managed SDK");
         assert_eq!(packet.payload(), &[FlightState::Armed as u8]);
-        assert_eq!(crate::network_variables::flight_state(), FlightState::Idle as u8);
-        assert!(crate::network_variables::automatic_idle_test_snapshot()
-            .durable_unchanged(&before_automatic));
+        assert_eq!(
+            crate::network_variables::flight_state(),
+            FlightState::Idle as u8
+        );
+        assert!(
+            crate::network_variables::automatic_idle_test_snapshot()
+                .durable_unchanged(&before_automatic)
+        );
     }
 
     #[tokio::test]
     async fn policy_refresh_without_initialized_transport_cannot_publish_armed_stage() {
         crate::mode_suite!(Normal, Testing);
-        if crate::operator_queue::isolated_case(module_path!(), "policy_refresh_without_initialized_transport_cannot_publish_armed_stage") { return; }
+        if crate::operator_queue::isolated_case(
+            module_path!(),
+            "policy_refresh_without_initialized_transport_cannot_publish_armed_stage",
+        ) {
+            return;
+        }
         let state = crate::state::tests::test_app_state().await;
         state.set_local_flight_state(FlightState::Idle);
         let mut fresh = SequenceRuntime::for_generation(crate::gse::automatic_generation(&state));
@@ -1006,7 +1077,6 @@ struct ValveSnapshot {
     retract: Option<bool>,
     pending_retract: Option<bool>,
 }
-
 
 impl ValveSnapshot {
     fn read(state: &AppState) -> Self {
@@ -1081,7 +1151,7 @@ fn is_fill_state(state: FlightState) -> bool {
 
 pub fn command_name(cmd: &TelemetryCommand) -> &'static str {
     match cmd {
-        TelemetryCommand::OperatorPhase{intent} => intent.name(),
+        TelemetryCommand::OperatorPhase { intent } => intent.name(),
         TelemetryCommand::ColdFlowPanelRelease { .. } => "ColdFlowPanelRelease",
         TelemetryCommand::QueuedOperator { command, .. } => command_name(command),
         TelemetryCommand::Postinit => "Postinit",
@@ -1269,11 +1339,24 @@ fn all_command_names_test_fire() -> Vec<&'static str> {
 /// Controls owned by the Valve master while its actual launch scheduler runs.
 /// A retained flight phase/recovery record is not evidence of that ownership.
 pub(crate) fn is_fill_system_control(name: &str) -> bool {
-    matches!(name,
-        "Dump" | "NormallyOpen" | "Pilot" | "Igniter" | "IgniterSequence"
-        | "RetractPlumbing" | "Nitrogen" | "NitrogenClose" | "Nitrous" | "NitrousClose"
-        | "StartFill" | "ContinueFillSequence" | "NitrogenTest" | "ValveSelfTest"
-        | "Turbocharge")
+    matches!(
+        name,
+        "Dump"
+            | "NormallyOpen"
+            | "Pilot"
+            | "Igniter"
+            | "IgniterSequence"
+            | "RetractPlumbing"
+            | "Nitrogen"
+            | "NitrogenClose"
+            | "Nitrous"
+            | "NitrousClose"
+            | "StartFill"
+            | "ContinueFillSequence"
+            | "NitrogenTest"
+            | "ValveSelfTest"
+            | "Turbocharge"
+    )
 }
 
 /// The Actions-tab section an operator control is listed under. Presentation
@@ -1308,11 +1391,20 @@ pub(crate) fn control_section(cmd: &str) -> Option<ControlSection> {
         "Abort" => Safety,
         "Dump" | "NormallyOpen" | "Pilot" | "Nitrogen" | "NitrogenClose" | "Nitrous"
         | "NitrousClose" | "RetractPlumbing" => FillSystem,
-        "StartFill" | "PauseFill" | "CancelFill" | "ValveSelfTest" | "NitrogenTest"
-        | "Turbocharge" | "AutoColdFlow" | "ContinueFillSequence" | "ColdFlowPanelRelease"
-        | "Igniter" | "IgniterSequence" | "Launch" | "GroundStationLaunch" | "ResetTClock" => {
-            Sequences
-        }
+        "StartFill"
+        | "PauseFill"
+        | "CancelFill"
+        | "ValveSelfTest"
+        | "NitrogenTest"
+        | "Turbocharge"
+        | "AutoColdFlow"
+        | "ContinueFillSequence"
+        | "ColdFlowPanelRelease"
+        | "Igniter"
+        | "IgniterSequence"
+        | "Launch"
+        | "GroundStationLaunch"
+        | "ResetTClock" => Sequences,
         "Postinit" | "AdvanceFlightState" | "RewindFlightState" | "DeployParachute"
         | "ExpandParachute" | "ReinitSensors" | "ReinitBarometer" | "ReinitIMU" | "DisableIMU"
         | "KalmanStop" | "KalmanReset" | "KalmanStart" | "FcSdRetry" => FlightComputer,
@@ -1321,9 +1413,15 @@ pub(crate) fn control_section(cmd: &str) -> Option<ControlSection> {
         // RecoverStation is an HTTP action (board_recovery::coordinator::station_recover),
         // listed in the Actions tab beside the other recovery controls.
         "ResetFlightState" | "RecoverStation" => Recovery,
-        "ToggleButtonInterlock" | "ToggleGroundStationControl" | "ToggleLaunchInterlock"
-        | "TogglePlumbingDelayInterlock" | "ToggleChecklistInterlock" | "ToggleSupplyInterlock"
-        | "ToggleBoardStateProofInterlock" | "TogglePhysicalLaunchMode" | "ResetLaunchLatch"
+        "ToggleButtonInterlock"
+        | "ToggleGroundStationControl"
+        | "ToggleLaunchInterlock"
+        | "TogglePlumbingDelayInterlock"
+        | "ToggleChecklistInterlock"
+        | "ToggleSupplyInterlock"
+        | "ToggleBoardStateProofInterlock"
+        | "TogglePhysicalLaunchMode"
+        | "ResetLaunchLatch"
         | "ResetSim" => Testing,
         // An HTTP action (radio_reject_test), listed beside the bench controls.
         "RadioRejectTest" => Testing,
@@ -1359,7 +1457,11 @@ pub fn default_action_policy() -> ActionPolicyMsg {
             .map(|cmd| {
                 let enabled = is_station_utility_command(cmd)
                     || matches!(cmd, "Abort" | "Postinit" | "ResetSim");
-                ActionControl { disabled_reason: None, requested: None, network_note: None, progress: None,
+                ActionControl {
+                    disabled_reason: None,
+                    requested: None,
+                    network_note: None,
+                    progress: None,
                     cmd: cmd.to_string(),
                     enabled,
                     blink: backend_blink_for(enabled, None),
@@ -1389,10 +1491,7 @@ fn policy_with_overrides(
         .into_iter()
         .map(|cmd| {
             // Keep controls pressable while key is enabled; blink indicates recommendation.
-            let enabled = if matches!(
-                cmd,
-                "Abort" | "Postinit"
-            ) {
+            let enabled = if matches!(cmd, "Abort" | "Postinit") {
                 true
             } else if cmd == "ContinueFillSequence" {
                 false
@@ -1402,7 +1501,11 @@ fn policy_with_overrides(
             } else {
                 key_enabled
             };
-            ActionControl { disabled_reason: None, requested: None, network_note: None, progress: None,
+            ActionControl {
+                disabled_reason: None,
+                requested: None,
+                network_note: None,
+                progress: None,
                 cmd: cmd.to_string(),
                 enabled,
                 blink: backend_blink_for(enabled, recommended.get(cmd)),
@@ -1548,11 +1651,14 @@ fn nitrous_close_accepted_for_vent_prompt(valves: ValveSnapshot) -> bool {
 }
 
 fn setup_valves_ready(valves: ValveSnapshot, test_fire_fill: bool) -> bool {
-    valves.dump_open == Some(false)
-        && (test_fire_fill || valves.normally_open == Some(false))
+    valves.dump_open == Some(false) && (test_fire_fill || valves.normally_open == Some(false))
 }
 
-fn mass_is_vented(current_mass_kg: Option<f32>, cfg: &SequenceConfig, test_fire_fill: bool) -> bool {
+fn mass_is_vented(
+    current_mass_kg: Option<f32>,
+    cfg: &SequenceConfig,
+    test_fire_fill: bool,
+) -> bool {
     if test_fire_fill {
         return true;
     }
@@ -1799,7 +1905,9 @@ fn update_sequence_runtime(
         }
         return;
     }
-    if sequence_blocks_until_normally_closed(runtime.step, test_fire_fill) && valves.normally_open == Some(true) {
+    if sequence_blocks_until_normally_closed(runtime.step, test_fire_fill)
+        && valves.normally_open == Some(true)
+    {
         if !runtime.notified_reopen_normally_open {
             state.add_notification(
                 "Vent valve must be closed for this step. Close the vent valve before continuing the fill sequence.",
@@ -1985,8 +2093,7 @@ fn update_sequence_runtime(
                     let _ = state.dismiss_notification(id);
                 }
             }
-            let mass_warning_active =
-                !test_fire_fill && mass_shift_kg > cfg.max_leak_mass_delta_kg;
+            let mass_warning_active = !test_fire_fill && mass_shift_kg > cfg.max_leak_mass_delta_kg;
             if mass_warning_active && !runtime.warned_mass_shift {
                 runtime.warned_mass_shift = true;
                 if runtime.mass_shift_notification_id.is_none() {
@@ -2005,9 +2112,8 @@ fn update_sequence_runtime(
             }
 
             let pressure_ok = current >= baseline - allowed_pressure_drop;
-            let mass_ok = test_fire_fill
-                || current_mass_kg.is_none()
-                || mass_shift_kg <= allowed_mass_shift;
+            let mass_ok =
+                test_fire_fill || current_mass_kg.is_none() || mass_shift_kg <= allowed_mass_shift;
 
             if pressure_ok && mass_ok {
                 dismiss_leak_fail_notification(state, runtime);
@@ -2035,7 +2141,8 @@ fn update_sequence_runtime(
             }
         }
         SequenceStep::DumpNitrogen => {
-            if valves.dump_open == Some(true) && tank_is_vented(pressure_psi, current_mass_kg, cfg, test_fire_fill)
+            if valves.dump_open == Some(true)
+                && tank_is_vented(pressure_psi, current_mass_kg, cfg, test_fire_fill)
             {
                 runtime.step = SequenceStep::CloseDump;
             }
@@ -2423,8 +2530,13 @@ fn drive_observed_prelaunch_state(
     let next = selected_prelaunch_state(state, runtime, valves, current_state);
     if let Some(original) = captured
         && original.expected == current_state
-        && let Some(proposal) = original.proposal(next,
-            crate::automatic_flight_state::Cause::LegacySequence { next_policy: runtime.policy_state() }) {
+        && let Some(proposal) = original.proposal(
+            next,
+            crate::automatic_flight_state::Cause::LegacySequence {
+                next_policy: runtime.policy_state(),
+            },
+        )
+    {
         crate::automatic_flight_state::publish(state, proposal);
     }
     // Never report an unadmitted proposal as the current actual phase.
@@ -2432,14 +2544,22 @@ fn drive_observed_prelaunch_state(
 }
 #[cfg(test)]
 fn maybe_drive_local_prelaunch_state(
-    state: &Arc<AppState>, runtime: &SequenceRuntime, valves: ValveSnapshot, current_state: FlightState,
+    state: &Arc<AppState>,
+    runtime: &SequenceRuntime,
+    valves: ValveSnapshot,
+    current_state: FlightState,
 ) -> FlightState {
     // Match main's initialized desired Store for this legacy direct-helper
     // fixture. The actual production driver still uses the original entry owner.
     let _ = crate::network_variables::flight_state();
     let observation = crate::automatic_flight_state::Observation::begin(state);
-    drive_observed_prelaunch_state(state, runtime, valves, current_state,
-        observation.as_ref().and_then(|o| o.captured()))
+    drive_observed_prelaunch_state(
+        state,
+        runtime,
+        valves,
+        current_state,
+        observation.as_ref().and_then(|o| o.captured()),
+    )
 }
 
 fn hitl_action_policy(valves: ValveSnapshot) -> ActionPolicyMsg {
@@ -2447,7 +2567,11 @@ fn hitl_action_policy(valves: ValveSnapshot) -> ActionPolicyMsg {
         .into_iter()
         .map(|cmd| {
             let actuated = default_command_actuated(cmd).or_else(|| valves.actuated_for_cmd(cmd));
-            ActionControl { disabled_reason: None, requested: None, network_note: None, progress: None,
+            ActionControl {
+                disabled_reason: None,
+                requested: None,
+                network_note: None,
+                progress: None,
                 cmd: cmd.to_string(),
                 enabled: true,
                 blink: BlinkMode::None,
@@ -2608,9 +2732,10 @@ fn build_policy(
                     "NormallyOpen",
                     false,
                     inputs.now_ms,
-                ) {
-                    recommended.insert("NormallyOpen", blink);
-                }
+                )
+            {
+                recommended.insert("NormallyOpen", blink);
+            }
             if let Some(blink) =
                 command_prompt_blink(state, cfg, inputs.valves, "Dump", false, inputs.now_ms)
             {
@@ -2959,7 +3084,12 @@ async fn sequence_loop(
         let mut flight_state = *state.state.lock().unwrap();
         #[cfg(all(test, not(feature = "firmware_sim")))]
         if !crate::runtime_mode::is_hitl_or_test_fire() {
-            crate::normal_publication_probe::point(state, crate::normal_publication_probe::Site::CountedTick, flight_state as u8).await;
+            crate::normal_publication_probe::point(
+                state,
+                crate::normal_publication_probe::Site::CountedTick,
+                flight_state as u8,
+            )
+            .await;
         }
         let valves = ValveSnapshot::read(state);
         let pressure_psi = *state.latest_ox_tank_pressure.lock().unwrap();
@@ -3001,8 +3131,13 @@ async fn sequence_loop(
             );
         }
         if !crate::gse::claimed(state) {
-            flight_state =
-                drive_observed_prelaunch_state(state, &runtime, valves, flight_state, sequence_observation.captured());
+            flight_state = drive_observed_prelaunch_state(
+                state,
+                &runtime,
+                valves,
+                flight_state,
+                sequence_observation.captured(),
+            );
         }
         sequence_observation.update_policy(state, flight_state, runtime.policy_state());
         let policy = build_policy(
@@ -3031,7 +3166,9 @@ async fn sequence_loop(
 }
 
 pub fn refresh_action_policy_now(state: &Arc<AppState>) {
-    let Some(observation) = crate::automatic_flight_state::Observation::begin(state) else { return; };
+    let Some(observation) = crate::automatic_flight_state::Observation::begin(state) else {
+        return;
+    };
     refresh_action_policy_at_generation(state, observation.generation(), Some(&observation));
 }
 
@@ -3043,7 +3180,8 @@ pub(crate) fn refresh_action_policy_under_dispatch(_state: &Arc<AppState>) {
     // refreshes after dropping Dispatch. No config/provider/publisher reentry.
 }
 pub(crate) fn refresh_action_policy_with_observation(
-    state: &Arc<AppState>, observation: &crate::automatic_flight_state::Observation,
+    state: &Arc<AppState>,
+    observation: &crate::automatic_flight_state::Observation,
 ) {
     refresh_action_policy_at_generation(state, observation.generation(), Some(observation));
 }
@@ -3053,7 +3191,8 @@ pub(crate) fn refresh_action_policy_projection(state: &Arc<AppState>) {
 }
 
 fn refresh_action_policy_at_generation(
-    state: &Arc<AppState>, generation: u64,
+    state: &Arc<AppState>,
+    generation: u64,
     observation: Option<&crate::automatic_flight_state::Observation>,
 ) {
     let cfg = SequenceConfig::from_env();
@@ -3073,8 +3212,16 @@ fn refresh_action_policy_at_generation(
 
     // TF readiness state is owned solely by a fresh dequeued packet's original
     // generation/Stop/SDK admission. Policy refresh never mints that authority.
-    if !crate::gse::claimed(state) && let Some(observation) = observation {
-        flight_state = drive_observed_prelaunch_state(state, &runtime, valves, flight_state, observation.captured());
+    if !crate::gse::claimed(state)
+        && let Some(observation) = observation
+    {
+        flight_state = drive_observed_prelaunch_state(
+            state,
+            &runtime,
+            valves,
+            flight_state,
+            observation.captured(),
+        );
     }
     if let Some(observation) = observation {
         observation.update_policy(state, flight_state, runtime.policy_state());
@@ -3098,7 +3245,12 @@ fn refresh_action_policy_at_generation(
 mod tests {
     #[tokio::test]
     async fn captured_normal_startup_reset_policy_republishes_idle_but_hitl_preserves_startup() {
-        if crate::operator_queue::isolated_case(module_path!(), "captured_normal_startup_reset_policy_republishes_idle_but_hitl_preserves_startup") { return; }
+        if crate::operator_queue::isolated_case(
+            module_path!(),
+            "captured_normal_startup_reset_policy_republishes_idle_but_hitl_preserves_startup",
+        ) {
+            return;
+        }
         crate::telemetry_schema::initialize().unwrap();
         let state = crate::state::tests::test_app_state().await;
         for board in crate::types::Board::ALL {
@@ -3184,15 +3336,30 @@ mod tests {
     #[test]
     fn test_fire_setup_does_not_require_closing_vent_valve() {
         crate::mode_suite!(TestFire);
-        assert!(!sequence_expects_normally_closed(SequenceStep::SetupValves, true));
-        assert!(!sequence_blocks_until_normally_closed(SequenceStep::SetupValves, true));
-        assert!(!sequence_expects_normally_closed(SequenceStep::NitrousSoak, true));
-        assert!(!sequence_blocks_until_normally_closed(SequenceStep::NitrousSoak, true));
-        assert!(setup_valves_ready(ValveSnapshot {
-            normally_open: Some(true),
-            dump_open: Some(false),
-            ..ValveSnapshot::default()
-        }, true));
+        assert!(!sequence_expects_normally_closed(
+            SequenceStep::SetupValves,
+            true
+        ));
+        assert!(!sequence_blocks_until_normally_closed(
+            SequenceStep::SetupValves,
+            true
+        ));
+        assert!(!sequence_expects_normally_closed(
+            SequenceStep::NitrousSoak,
+            true
+        ));
+        assert!(!sequence_blocks_until_normally_closed(
+            SequenceStep::NitrousSoak,
+            true
+        ));
+        assert!(setup_valves_ready(
+            ValveSnapshot {
+                normally_open: Some(true),
+                dump_open: Some(false),
+                ..ValveSnapshot::default()
+            },
+            true
+        ));
     }
 
     #[test]
@@ -3225,7 +3392,10 @@ mod tests {
     #[test]
     fn normal_sequence_starts_with_nitrogen_fill_after_setup() {
         crate::mode_suite!(Normal, Hitl, Testing);
-        assert_eq!(first_fill_step_after_setup(false), SequenceStep::NitrogenFill);
+        assert_eq!(
+            first_fill_step_after_setup(false),
+            SequenceStep::NitrogenFill
+        );
     }
 
     #[test]
@@ -3305,12 +3475,22 @@ mod disabled_reason_tests {
                 {"cmd":"Nitrogen","enabled":true,"blink":"none","actuated":null,
                 "disabled_reason":"old blocker"},
                 {"cmd":"StartFill","enabled":false,"blink":"none","actuated":null}]
-        })).unwrap();
+        }))
+        .unwrap();
         explain_disabled_policy(&mut policy);
-        assert_eq!(policy.controls[0].disabled_reason.as_deref(),Some("VB reports Abort; review recovery."));
+        assert_eq!(
+            policy.controls[0].disabled_reason.as_deref(),
+            Some("VB reports Abort; review recovery.")
+        );
         assert!(policy.controls[1].enabled);
-        assert_eq!(policy.controls[1].disabled_reason,None);
+        assert_eq!(policy.controls[1].disabled_reason, None);
         assert!(!policy.controls[2].enabled);
-        assert!(policy.controls[2].disabled_reason.as_deref().unwrap().contains("GroundStation policy"));
+        assert!(
+            policy.controls[2]
+                .disabled_reason
+                .as_deref()
+                .unwrap()
+                .contains("GroundStation policy")
+        );
     }
 }

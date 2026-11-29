@@ -152,7 +152,12 @@ fn push_gps(out: &mut Vec<Gps>, t: i64, lat: Option<f64>, lon: Option<f64>, alt:
         && lat.abs() <= 90.0
         && lon.abs() <= 180.0
     {
-        out.push(Gps { t_ms: t, lat, lon, alt });
+        out.push(Gps {
+            t_ms: t,
+            lat,
+            lon,
+            alt,
+        });
     }
 }
 
@@ -163,7 +168,10 @@ fn sim_sample(row: &Row) -> Option<(String, Vec<Option<f64>>)> {
         let s = crate::igt::decode_sim_sample(&values)?;
         return Some((
             s.series.to_owned(),
-            s.values.into_iter().map(|v| Some(f64::from(v)).filter(|v| v.is_finite())).collect(),
+            s.values
+                .into_iter()
+                .map(|v| Some(f64::from(v)).filter(|v| v.is_finite()))
+                .collect(),
         ));
     }
     row.data_type
@@ -254,7 +262,13 @@ fn extract(data: &Data) -> Series {
             }
         }
     }
-    for pts in [&mut s.fc_alt, &mut s.fc_vel, &mut s.baro_alt, &mut s.gs_speed, &mut s.accel] {
+    for pts in [
+        &mut s.fc_alt,
+        &mut s.fc_vel,
+        &mut s.baro_alt,
+        &mut s.gs_speed,
+        &mut s.accel,
+    ] {
         pts.sort_by_key(|p| p.0);
     }
     s.gps.sort_by_key(|g| g.t_ms);
@@ -267,10 +281,19 @@ fn median(mut xs: Vec<f64>) -> Option<f64> {
     }
     xs.sort_by(|a, b| a.total_cmp(b));
     let n = xs.len();
-    Some(if n % 2 == 1 { xs[n / 2] } else { 0.5 * (xs[n / 2 - 1] + xs[n / 2]) })
+    Some(if n % 2 == 1 {
+        xs[n / 2]
+    } else {
+        0.5 * (xs[n / 2 - 1] + xs[n / 2])
+    })
 }
 
-fn max_point(pts: &[(i64, f64)], source: &str, from: Option<i64>, to: Option<i64>) -> Option<Point> {
+fn max_point(
+    pts: &[(i64, f64)],
+    source: &str,
+    from: Option<i64>,
+    to: Option<i64>,
+) -> Option<Point> {
     pts.iter()
         .filter(|(t, _)| from.is_none_or(|f| *t >= f) && to.is_none_or(|e| *t <= e))
         .max_by(|a, b| a.1.total_cmp(&b.1))
@@ -286,7 +309,9 @@ fn value_at(pts: &[(i64, f64)], t: i64) -> Option<f64> {
     let i = pts.partition_point(|p| p.0 < t);
     match (i.checked_sub(1).and_then(|j| pts.get(j)), pts.get(i)) {
         (_, Some(b)) if b.0 == t => Some(b.1),
-        (Some(a), Some(b)) if b.0 - a.0 <= 5_000 => Some(a.1 + (b.1 - a.1) * (t - a.0) as f64 / (b.0 - a.0) as f64),
+        (Some(a), Some(b)) if b.0 - a.0 <= 5_000 => {
+            Some(a.1 + (b.1 - a.1) * (t - a.0) as f64 / (b.0 - a.0) as f64)
+        }
         (Some(a), _) if t - a.0 <= 1_000 => Some(a.1),
         (_, Some(b)) if b.0 - t <= 1_000 => Some(b.1),
         _ => None,
@@ -305,7 +330,10 @@ fn slope(pts: &[(i64, f64)], from: i64, to: i64) -> Option<f64> {
         return None;
     }
     let n = w.len() as f64;
-    let (mx, my) = (w.iter().map(|p| p.0).sum::<f64>() / n, w.iter().map(|p| p.1).sum::<f64>() / n);
+    let (mx, my) = (
+        w.iter().map(|p| p.0).sum::<f64>() / n,
+        w.iter().map(|p| p.1).sum::<f64>() / n,
+    );
     let sxx: f64 = w.iter().map(|p| (p.0 - mx).powi(2)).sum();
     let sxy: f64 = w.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
     (sxx > 0.0).then(|| sxy / sxx)
@@ -314,7 +342,12 @@ fn slope(pts: &[(i64, f64)], from: i64, to: i64) -> Option<f64> {
 /// Great-circle distance (m) and initial bearing (deg) from `a` to `b`.
 pub(crate) fn distance_bearing(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     let r = 6_371_000.0;
-    let (la1, lo1, la2, lo2) = (a.0.to_radians(), a.1.to_radians(), b.0.to_radians(), b.1.to_radians());
+    let (la1, lo1, la2, lo2) = (
+        a.0.to_radians(),
+        a.1.to_radians(),
+        b.0.to_radians(),
+        b.1.to_radians(),
+    );
     let (dla, dlo) = (la2 - la1, lo2 - lo1);
     let h = (dla / 2.0).sin().powi(2) + la1.cos() * la2.cos() * (dlo / 2.0).sin().powi(2);
     let d = 2.0 * r * h.sqrt().min(1.0).asin();
@@ -334,7 +367,12 @@ fn decimate(pts: &[(i64, f64)], zero: i64, keep: Option<i64>) -> Vec<[f64; 2]> {
     pts.iter()
         .enumerate()
         .filter(|(i, p)| i % step == 0 || *i + 1 == pts.len() || Some(p.0) == keep)
-        .map(|(_, (t, v))| [((t - zero) as f64 / 1000.0 * 1000.0).round() / 1000.0, (v * 100.0).round() / 100.0])
+        .map(|(_, (t, v))| {
+            [
+                ((t - zero) as f64 / 1000.0 * 1000.0).round() / 1000.0,
+                (v * 100.0).round() / 100.0,
+            ]
+        })
         .collect()
 }
 
@@ -358,9 +396,15 @@ pub(crate) fn parse_deployment(text: &str) -> Option<(Chute, Option<f64>, &'stat
     }
     let altitude = |rest: &str| -> Option<f64> {
         let after = rest.split_once(" at ")?.1;
-        let number: String = after.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
+        let number: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+            .collect();
         let tail = &after[number.len()..];
-        tail.trim_start().starts_with('m').then(|| number.parse().ok()).flatten()
+        tail.trim_start()
+            .starts_with('m')
+            .then(|| number.parse().ok())
+            .flatten()
     };
     let text = text.trim();
     for (prefix, chute) in [
@@ -380,7 +424,12 @@ pub(crate) fn parse_deployment(text: &str) -> Option<(Chute, Option<f64>, &'stat
         } else {
             return None;
         };
-        return Some((chute, altitude(rest), "station notice", rest.contains("DRY-RUN")));
+        return Some((
+            chute,
+            altitude(rest),
+            "station notice",
+            rest.contains("DRY-RUN"),
+        ));
     }
     None
 }
@@ -394,7 +443,9 @@ fn first_at_or_after(list: &[(i64, u8)], from: Option<i64>, codes: &[F]) -> Opti
 
 /// The station-mode context of the data: (mode id, IGT active, provenance).
 pub(crate) fn context(data: &Data) -> (Option<String>, bool, Option<String>) {
-    let Some(v) = data.station_mode() else { return (None, false, None) };
+    let Some(v) = data.station_mode() else {
+        return (None, false, None);
+    };
     let mode = v["mode"].as_str().map(str::to_owned);
     let igt = v["igt_active"] == true || v["mode"] == "integrated_ground_test";
     (mode, igt, v["provenance"].as_str().map(str::to_owned))
@@ -402,7 +453,11 @@ pub(crate) fn context(data: &Data) -> (Option<String>, bool, Option<String>) {
 
 /// Computes the summary; `None` when the data holds no flight at all (no
 /// flight phase, no Launch and no altitude/velocity telemetry).
-pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&str>) -> Option<FlightSummary> {
+pub fn compute(
+    data: &Data,
+    mode_hint: Option<&str>,
+    provenance_hint: Option<&str>,
+) -> Option<FlightSummary> {
     let s = extract(data);
     let (ctx_mode, ctx_igt, ctx_provenance) = context(data);
     let mode = ctx_mode.as_deref().or(mode_hint);
@@ -412,7 +467,11 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
         .rows
         .iter()
         .filter(|r| r.data_type == "GS_FC_PHASE" || (r.data_type == "FLIGHT_STATE" && r.from_fc()))
-        .filter_map(|r| r.v(0).filter(|v| (0.0..=255.0).contains(v)).map(|v| (r.t_ms, v as u8)))
+        .filter_map(|r| {
+            r.v(0)
+                .filter(|v| (0.0..=255.0).contains(v))
+                .map(|v| (r.t_ms, v as u8))
+        })
         .collect();
     fc.sort_by_key(|p| p.0);
     let mut station: Vec<(i64, u8)> = data.station_states.clone();
@@ -420,7 +479,11 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
         data.rows
             .iter()
             .filter(|r| r.data_type == "FLIGHT_STATE" && !r.from_fc())
-            .filter_map(|r| r.v(0).filter(|v| (0.0..=255.0).contains(v)).map(|v| (r.t_ms, v as u8))),
+            .filter_map(|r| {
+                r.v(0)
+                    .filter(|v| (0.0..=255.0).contains(v))
+                    .map(|v| (r.t_ms, v as u8))
+            }),
     );
     station.sort_by_key(|p| p.0);
     let deployments: Vec<(i64, Chute, Option<f64>, &'static str, bool)> = data
@@ -439,17 +502,31 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
             _ => {}
         }
     }
-    let flying = [F::Launch, F::Ascent, F::Coast, F::Apogee, F::Descent, F::Reefing, F::InFlight];
+    let flying = [
+        F::Launch,
+        F::Ascent,
+        F::Coast,
+        F::Apogee,
+        F::Descent,
+        F::Reefing,
+        F::InFlight,
+    ];
     let has_flight = !s.fc_alt.is_empty()
         || !s.baro_alt.is_empty()
         || !s.fc_vel.is_empty()
-        || fc.iter().chain(&station).any(|(_, c)| flying.iter().any(|f| *f as u8 == *c))
+        || fc
+            .iter()
+            .chain(&station)
+            .any(|(_, c)| flying.iter().any(|f| *f as u8 == *c))
         || !deployments.is_empty();
     if !has_flight {
         return None;
     }
     let mut out = FlightSummary {
-        simulated: s.simulated || ctx_igt || mode == Some("hitl") || provenance.is_some_and(|p| p != "hardware"),
+        simulated: s.simulated
+            || ctx_igt
+            || mode == Some("hitl")
+            || provenance.is_some_and(|p| p != "hardware"),
         ..FlightSummary::default()
     };
     out.data_label = if s.simulated {
@@ -457,7 +534,10 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
     } else if mode == Some("hitl") {
         "Simulated (HITL): FC telemetry from simulated sensor input".into()
     } else if provenance.is_some_and(|p| p != "hardware") {
-        format!("Simulated ({}): FC telemetry", provenance.unwrap_or_default().replace('_', " "))
+        format!(
+            "Simulated ({}): FC telemetry",
+            provenance.unwrap_or_default().replace('_', " ")
+        )
     } else {
         "FC telemetry".into()
     };
@@ -474,7 +554,10 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
     let t0 = data
         .rows
         .iter()
-        .filter(|r| r.data_type == "VALVE_STATE" && crate::types::canonical_sender_id(r.sender.trim()) == "VB")
+        .filter(|r| {
+            r.data_type == "VALVE_STATE"
+                && crate::types::canonical_sender_id(r.sender.trim()) == "VB"
+        })
         .filter(|r| out.launch_accepted_ms.is_none_or(|l| r.t_ms >= l - 60_000))
         .find(|r| r.v(0) == Some(1.0))
         .map(|r| (r.t_ms, "main valve open"))
@@ -540,11 +623,20 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
                 source: "configured launch site".into(),
             })
         });
-    let pad_msl = out.pad.as_ref().and_then(|p| p.alt_msl_m).or(pad_site.and_then(|p| p.2));
-    let gps_agl: Pts = match pad_msl.or_else(|| median(s.gps.iter().take(10).filter_map(|g| g.alt).collect())) {
-        Some(base) => s.gps.iter().filter_map(|g| g.alt.map(|a| (g.t_ms, a - base))).collect(),
-        None => Vec::new(),
-    };
+    let pad_msl = out
+        .pad
+        .as_ref()
+        .and_then(|p| p.alt_msl_m)
+        .or(pad_site.and_then(|p| p.2));
+    let gps_agl: Pts =
+        match pad_msl.or_else(|| median(s.gps.iter().take(10).filter_map(|g| g.alt).collect())) {
+            Some(base) => s
+                .gps
+                .iter()
+                .filter_map(|g| g.alt.map(|a| (g.t_ms, a - base)))
+                .collect(),
+            None => Vec::new(),
+        };
     let sim = if s.simulated { "replayed " } else { "" };
     // The first source with a usable series (five samples), else the first
     // with any.
@@ -559,7 +651,11 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
         .or_else(|| candidates.iter().position(|c| !c.0.is_empty()))
         .unwrap_or(0);
     let (alt, alt_source): (&Pts, String) = (candidates[pick].0, candidates[pick].1.clone());
-    out.altitude_source = if alt.is_empty() { String::new() } else { alt_source.clone() };
+    out.altitude_source = if alt.is_empty() {
+        String::new()
+    } else {
+        alt_source.clone()
+    };
     let baseline = {
         let pre: Vec<f64> = alt
             .iter()
@@ -584,7 +680,13 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
     let liftoff_alt = alt
         .iter()
         .position(|(t, v)| reference.is_none_or(|r| *t >= r - 5_000) && *v > baseline + 10.0)
-        .map(|i| alt[..i].iter().rev().find(|(_, v)| *v <= baseline + 1.0).map_or(alt[i].0, |p| p.0));
+        .map(|i| {
+            alt[..i]
+                .iter()
+                .rev()
+                .find(|(_, v)| *v <= baseline + 1.0)
+                .map_or(alt[i].0, |p| p.0)
+        });
     if let Some(t) = liftoff_accel {
         out.liftoff_ms = Some(t);
         out.liftoff_source = "accelerometer above 2.5 g".into();
@@ -597,15 +699,24 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
     for (pts, name) in [
         (
             &s.fc_alt,
-            format!("FC Kalman altitude{}", if s.simulated { " (replayed)" } else { "" }),
+            format!(
+                "FC Kalman altitude{}",
+                if s.simulated { " (replayed)" } else { "" }
+            ),
         ),
         (
             &s.baro_alt,
-            format!("Barometer altitude{}", if s.simulated { " (replayed)" } else { "" }),
+            format!(
+                "Barometer altitude{}",
+                if s.simulated { " (replayed)" } else { "" }
+            ),
         ),
         (
             &gps_agl,
-            format!("GPS altitude above the pad{}", if s.simulated { " (replayed)" } else { "" }),
+            format!(
+                "GPS altitude above the pad{}",
+                if s.simulated { " (replayed)" } else { "" }
+            ),
         ),
     ] {
         if let Some(p) = max_point(pts, &name, None, None) {
@@ -629,18 +740,26 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
     }
     // Deployments: the earliest evidence; the FC's altitude when it gave one.
     let deploy = |chute: Chute, phase: F| -> Option<Deployment> {
-        let messages: Vec<&(i64, Chute, Option<f64>, &'static str, bool)> = deployments.iter().filter(|d| d.1 == chute).collect();
+        let messages: Vec<&(i64, Chute, Option<f64>, &'static str, bool)> =
+            deployments.iter().filter(|d| d.1 == chute).collect();
         let edge = first_at_or_after(&fc, reference, &[phase]);
         let first_msg = messages.iter().map(|d| d.0).min();
         let t = match (edge, first_msg) {
             (Some(a), Some(b)) => a.min(b),
             (a, b) => a.or(b)?,
         };
-        let reported = messages.iter().filter(|d| d.2.is_some()).min_by_key(|d| (d.3 != "FC message", d.0));
+        let reported = messages
+            .iter()
+            .filter(|d| d.2.is_some())
+            .min_by_key(|d| (d.3 != "FC message", d.0));
         let evidence = if edge == Some(t) {
             format!("FC phase {}", crate::mission_phase::detailed_label(phase))
         } else {
-            messages.iter().find(|d| d.0 == t).map(|d| d.3.to_string()).unwrap_or_default()
+            messages
+                .iter()
+                .find(|d| d.0 == t)
+                .map(|d| d.3.to_string())
+                .unwrap_or_default()
         };
         let (altitude_m, altitude_source) = match reported {
             Some(d) => (
@@ -683,10 +802,21 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
                 if *v > baseline + 30.0 {
                     return None;
                 }
-                let window: Vec<f64> = post[i..].iter().take_while(|(u, _)| *u <= t + 10_000).map(|p| p.1).collect();
-                let span = post[i..].iter().take_while(|(u, _)| *u <= t + 10_000).last().map_or(0, |p| p.0 - t);
-                let (lo, hi) = window.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
-                (window.len() >= 5 && span >= 8_000 && hi - lo < 6.0).then(|| (*t, format!("{alt_source} steady near the ground")))
+                let window: Vec<f64> = post[i..]
+                    .iter()
+                    .take_while(|(u, _)| *u <= t + 10_000)
+                    .map(|p| p.1)
+                    .collect();
+                let span = post[i..]
+                    .iter()
+                    .take_while(|(u, _)| *u <= t + 10_000)
+                    .last()
+                    .map_or(0, |p| p.0 - t);
+                let (lo, hi) = window
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+                (window.len() >= 5 && span >= 8_000 && hi - lo < 6.0)
+                    .then(|| (*t, format!("{alt_source} steady near the ground")))
             })
         });
     if let Some((t, source)) = landed {
@@ -702,7 +832,10 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
     let abs = |p: &Pts| -> Pts { p.iter().map(|(t, v)| (*t, v.abs())).collect() };
     out.max_velocity = max_point(
         &abs(&s.fc_vel),
-        &format!("FC Kalman velocity{}", if s.simulated { " (replayed)" } else { "" }),
+        &format!(
+            "FC Kalman velocity{}",
+            if s.simulated { " (replayed)" } else { "" }
+        ),
         lo,
         hi,
     )
@@ -722,11 +855,17 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
     }
     out.max_acceleration = max_point(
         &s.accel,
-        &format!("Raw accelerometer magnitude{}", if s.simulated { " (replayed)" } else { "" }),
+        &format!(
+            "Raw accelerometer magnitude{}",
+            if s.simulated { " (replayed)" } else { "" }
+        ),
         lo,
         hi,
     );
-    out.max_acceleration_g = out.max_acceleration.as_ref().map(|p| (p.value / G0 * 100.0).round() / 100.0);
+    out.max_acceleration_g = out
+        .max_acceleration
+        .as_ref()
+        .map(|p| (p.value / G0 * 100.0).round() / 100.0);
     // Descent rates.
     let end = out.landed_ms.or(alt.last().map(|p| p.0));
     if let Some(d) = &out.drogue {
@@ -744,7 +883,11 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
     }
     // Landing position.
     if let Some(a) = apogee_ms.or(out.liftoff_ms) {
-        let late: Vec<&Gps> = s.gps.iter().filter(|g| g.t_ms > out.landed_ms.unwrap_or(a)).collect();
+        let late: Vec<&Gps> = s
+            .gps
+            .iter()
+            .filter(|g| g.t_ms > out.landed_ms.unwrap_or(a))
+            .collect();
         let late: Vec<&Gps> = if late.is_empty() {
             s.gps.iter().filter(|g| g.t_ms > a).collect()
         } else {
@@ -756,7 +899,11 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
                 lat: median(tail.iter().map(|g| g.lat).collect()).unwrap_or_default(),
                 lon: median(tail.iter().map(|g| g.lon).collect()).unwrap_or_default(),
                 alt_msl_m: median(tail.iter().filter_map(|g| g.alt).collect()),
-                source: format!("{}GPS, last {} fixes", if s.simulated { "replayed " } else { "" }, tail.len()),
+                source: format!(
+                    "{}GPS, last {} fixes",
+                    if s.simulated { "replayed " } else { "" },
+                    tail.len()
+                ),
             });
         }
     }
@@ -779,7 +926,12 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
         events.push(("T-0".into(), t, None, out.t0_source.clone()));
     }
     if let Some(t) = out.liftoff_ms {
-        events.push(("Liftoff".into(), t, value_at(alt, t), out.liftoff_source.clone()));
+        events.push((
+            "Liftoff".into(),
+            t,
+            value_at(alt, t),
+            out.liftoff_source.clone(),
+        ));
     }
     if let Some(v) = &out.max_velocity {
         events.push((
@@ -790,12 +942,25 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
         ));
     }
     if let Some(p) = &out.apogee {
-        events.push(("Apogee (max altitude)".into(), p.t_ms, Some(p.value), p.source.clone()));
+        events.push((
+            "Apogee (max altitude)".into(),
+            p.t_ms,
+            Some(p.value),
+            p.source.clone(),
+        ));
     }
     if let Some(t) = out.apogee_detected_ms {
-        events.push(("FC apogee detected".into(), t, value_at(alt, t), "FC phase Apogee".into()));
+        events.push((
+            "FC apogee detected".into(),
+            t,
+            value_at(alt, t),
+            "FC phase Apogee".into(),
+        ));
     }
-    for (name, d) in [("Drogue deploy", &out.drogue), ("Main/reefing deploy", &out.main)] {
+    for (name, d) in [
+        ("Drogue deploy", &out.drogue),
+        ("Main/reefing deploy", &out.main),
+    ] {
         if let Some(d) = d {
             let label = if d.dry_run {
                 format!("{name} (DRY-RUN, not fired)")
@@ -806,7 +971,12 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
         }
     }
     if let Some(t) = out.landed_ms {
-        events.push(("Touchdown / Landed".into(), t, value_at(alt, t), out.landed_source.clone()));
+        events.push((
+            "Touchdown / Landed".into(),
+            t,
+            value_at(alt, t),
+            out.landed_source.clone(),
+        ));
     }
     events.sort_by_key(|e| e.1);
     out.events = events
@@ -821,26 +991,38 @@ pub fn compute(data: &Data, mode_hint: Option<&str>, provenance_hint: Option<&st
         })
         .collect();
     // Curves for the plots.
-    let zero = out.t0_ms.or(out.liftoff_ms).or(out.launch_accepted_ms).or(alt.first().map(|p| p.0));
+    let zero = out
+        .t0_ms
+        .or(out.liftoff_ms)
+        .or(out.launch_accepted_ms)
+        .or(alt.first().map(|p| p.0));
     if let Some(z) = zero {
         out.curve_zero_ms = Some(z);
         out.altitude_curve = decimate(alt, z, apogee_ms);
         let (vel, vel_source) = if !s.fc_vel.is_empty() {
             (
                 &s.fc_vel,
-                format!("FC Kalman velocity{}", if s.simulated { " (replayed)" } else { "" }),
+                format!(
+                    "FC Kalman velocity{}",
+                    if s.simulated { " (replayed)" } else { "" }
+                ),
             )
         } else {
             (&s.gs_speed, "GS vehicle speed (baro/GPS)".to_string())
         };
         out.velocity_curve = decimate(vel, z, None);
-        out.velocity_source = if vel.is_empty() { String::new() } else { vel_source };
+        out.velocity_source = if vel.is_empty() {
+            String::new()
+        } else {
+            vel_source
+        };
     }
     if s.simulated {
         out.notes.push("Replayed flight: every value here comes from the FC's SIM_SAMPLE reports of the ground-test dataset. The stand's real barometer, GPS and accelerometer are not used.".into());
     }
     if gps_agl.is_empty() && !s.gps.is_empty() {
-        out.notes.push("GPS altitude above the pad is unavailable: no pad altitude.".into());
+        out.notes
+            .push("GPS altitude above the pad is unavailable: no pad altitude.".into());
     }
     Some(out)
 }
@@ -870,6 +1052,10 @@ pub(crate) fn export_series(data: &Data) -> ExportSeries {
             ("GS vehicle speed".into(), s.gs_speed),
         ],
         acceleration: s.accel,
-        gps: s.gps.into_iter().map(|g| (g.t_ms, g.lat, g.lon, g.alt)).collect(),
+        gps: s
+            .gps
+            .into_iter()
+            .map(|g| (g.t_ms, g.lat, g.lon, g.alt))
+            .collect(),
     }
 }

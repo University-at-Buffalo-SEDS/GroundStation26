@@ -106,7 +106,9 @@ impl Rig {
         self.notes.clear();
     }
     fn opened_relief_since_failure(&self) -> bool {
-        self.trace.iter().any(|&(i, open)| open && (i == 1 || i == 2))
+        self.trace
+            .iter()
+            .any(|&(i, open)| open && (i == 1 || i == 2))
     }
 }
 
@@ -129,9 +131,16 @@ fn stale_pressure_during_fill_pauses_closed_and_resumes_on_operator_request() {
     );
     assert_eq!(
         rig.notes.first().map(String::as_str),
-        Some("Sequence paused: Tank pressure is missing, invalid or stale. Review and Resume or Cancel.")
+        Some(
+            "Sequence paused: Tank pressure is missing, invalid or stale. Review and Resume or Cancel."
+        )
     );
-    assert!(rig.notes.last().unwrap().contains("all valves are confirmed closed"));
+    assert!(
+        rig.notes
+            .last()
+            .unwrap()
+            .contains("all valves are confirmed closed")
+    );
     for _ in 0..50 {
         rig.tick();
         assert_eq!(rig.engine.status.phase, Phase::Paused);
@@ -158,13 +167,25 @@ fn pause_closure_timeout_keeps_closing_without_venting_or_dumping() {
     rig.pressure_fresh = true;
     for _ in 0..200 {
         rig.tick();
-        assert_ne!(rig.engine.status.phase, Phase::Fault, "{:?}", rig.engine.status);
+        assert_ne!(
+            rig.engine.status.phase,
+            Phase::Fault,
+            "{:?}",
+            rig.engine.status
+        );
     }
     assert_eq!(rig.engine.status.phase, Phase::PauseSetup);
     assert!(!rig.valves[3] && !rig.valves[4]);
     assert!(!rig.opened_relief_since_failure());
-    assert!(rig.trace.iter().filter(|&&c| c == (0, false)).count() > 1, "closure is retried");
-    assert!(rig.notes.iter().any(|n| n.contains("Valve acknowledgement timed out in PauseSetup")));
+    assert!(
+        rig.trace.iter().filter(|&&c| c == (0, false)).count() > 1,
+        "closure is retried"
+    );
+    assert!(
+        rig.notes
+            .iter()
+            .any(|n| n.contains("Valve acknowledgement timed out in PauseSetup"))
+    );
     // Repeated identical retries do not repeat the notification.
     let timeouts = rig.notes.iter().filter(|n| n.contains("timed out")).count();
     assert!(timeouts <= 2, "{:?}", rig.notes);
@@ -188,8 +209,18 @@ fn stuck_open_supply_with_climbing_pressure_escalates_to_relief() {
             break;
         }
     }
-    assert_eq!(rig.engine.status.phase, Phase::Fault, "{:?}", rig.engine.status);
-    assert!(rig.engine.status.message.contains("stuck open while tank pressure climbs"));
+    assert_eq!(
+        rig.engine.status.phase,
+        Phase::Fault,
+        "{:?}",
+        rig.engine.status
+    );
+    assert!(
+        rig.engine
+            .status
+            .message
+            .contains("stuck open while tank pressure climbs")
+    );
     assert!(rig.valves[1] && rig.valves[2]);
 }
 
@@ -266,14 +297,20 @@ fn hold_leak_holds_pressure_until_the_operator_dumps_to_zero() {
     rig.trace.clear();
     rig.pressure = 40.0;
     rig.until(Phase::Paused);
-    assert_eq!(rig.valves, CLOSED, "supplies, vent and dump closed: holding pressure");
+    assert_eq!(
+        rig.valves, CLOSED,
+        "supplies, vent and dump closed: holding pressure"
+    );
     assert!(!rig.opened_relief_since_failure());
     assert!(matches!(rig.engine.test_hold(), Some(TestHold::Failed(_))));
     assert_eq!(
         rig.engine.status.message,
         "Nitrogen test failed: Pressure drop exceeds 3 psi beyond the measured noise envelope. Holding pressure for leak search. Dump when ready."
     );
-    assert!(rig.engine.paused_test().is_none(), "a leak verdict cannot resume");
+    assert!(
+        rig.engine.paused_test().is_none(),
+        "a leak verdict cannot resume"
+    );
     assert!(rig.engine.failure().is_some());
     // Holds indefinitely.
     for _ in 0..2000 {
@@ -289,7 +326,11 @@ fn hold_leak_holds_pressure_until_the_operator_dumps_to_zero() {
     assert!(rig.valves[1] && rig.valves[2] && !rig.valves[0]);
     for _ in 0..2000 {
         rig.tick();
-        assert_eq!(rig.engine.status.phase, Phase::Dumping, "no deadline while dumping");
+        assert_eq!(
+            rig.engine.status.phase,
+            Phase::Dumping,
+            "no deadline while dumping"
+        );
     }
     rig.pressure = 0.0;
     rig.until(Phase::Cancelled);
@@ -314,7 +355,12 @@ fn passed_test_holds_top_step_pressure_and_dump_ends_in_passed() {
     assert_eq!(rig.valves, CLOSED);
     assert_eq!(rig.engine.test_hold(), Some(&TestHold::Passed));
     assert!(rig.engine.failure().is_none());
-    assert!(rig.engine.status.message.contains("Choose Cold flow or Dump"));
+    assert!(
+        rig.engine
+            .status
+            .message
+            .contains("Choose Cold flow or Dump")
+    );
     rig.dump();
     rig.until(Phase::Dumping);
     assert!(rig.valves[1] && rig.valves[2] && !rig.valves[0]);
@@ -368,10 +414,20 @@ fn operator_cancel_and_existing_fault_are_never_converted_to_a_pause() {
     let mut rig = Rig::new();
     rig.filling();
     rig.request(Action::CancelFill);
-    assert!(rig.engine.pause_for_failure(rig.now, "late").valves.is_empty());
+    assert!(
+        rig.engine
+            .pause_for_failure(rig.now, "late")
+            .valves
+            .is_empty()
+    );
     assert_eq!(rig.engine.status.phase, Phase::CancelSetup);
     let _ = rig.engine.fault(rig.now, "hazard");
-    assert!(rig.engine.pause_for_failure(rig.now, "late").valves.is_empty());
+    assert!(
+        rig.engine
+            .pause_for_failure(rig.now, "late")
+            .valves
+            .is_empty()
+    );
     assert_eq!(rig.engine.status.phase, Phase::Fault);
 }
 
@@ -388,15 +444,33 @@ fn nitrous_overfill_dumps_only_under_automatic_fill() {
         if manual {
             assert_eq!(rig.engine.status.phase, Phase::Filling);
             assert!(!rig.opened_relief_since_failure(), "{:?}", rig.trace);
-            assert!(rig.trace.is_empty(), "no valve commands under manual control");
-            let warnings: Vec<_> = rig.notes.iter().filter(|n| n.contains("Nitrous overfill warning")).collect();
-            assert_eq!(warnings.len(), 1, "warn once per excursion: {:?}", rig.notes);
+            assert!(
+                rig.trace.is_empty(),
+                "no valve commands under manual control"
+            );
+            let warnings: Vec<_> = rig
+                .notes
+                .iter()
+                .filter(|n| n.contains("Nitrous overfill warning"))
+                .collect();
+            assert_eq!(
+                warnings.len(),
+                1,
+                "warn once per excursion: {:?}",
+                rig.notes
+            );
             // Below the limit re-arms the warning.
             rig.pressure = 100.0;
             rig.tick();
             rig.pressure = 195.0;
             rig.tick();
-            assert_eq!(rig.notes.iter().filter(|n| n.contains("overfill warning")).count(), 2);
+            assert_eq!(
+                rig.notes
+                    .iter()
+                    .filter(|n| n.contains("overfill warning"))
+                    .count(),
+                2
+            );
         } else {
             assert_eq!(rig.engine.status.phase, Phase::Fault);
             assert!(rig.valves[1] && rig.valves[2] && !rig.valves[3] && !rig.valves[4]);

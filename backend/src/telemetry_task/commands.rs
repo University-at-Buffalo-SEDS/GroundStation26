@@ -167,9 +167,11 @@ pub(crate) fn manual_abort_packet(
     // the retained Stop is re-sent after a network clock step.
     let (body, original, epoch) = match wire {
         crate::manual_abort_intent::WirePolicy::Untimed => (MANUAL_ABORT_PREFIX, 0, 0),
-        crate::manual_abort_intent::WirePolicy::KnownUtc(original) => {
-            ("SEDS_MANUAL_ABORT_V1:K", original.ms.max(0) as u64, original.epoch)
-        }
+        crate::manual_abort_intent::WirePolicy::KnownUtc(original) => (
+            "SEDS_MANUAL_ABORT_V1:K",
+            original.ms.max(0) as u64,
+            original.epoch,
+        ),
     };
     // An untimed Stop takes the router's current epoch; a known original
     // states its own (epoch 0 included).
@@ -187,7 +189,11 @@ pub(crate) fn queue_manual_abort_wire_receipted(
     wire: crate::manual_abort_intent::WirePolicy,
 ) -> sedsnet::TelemetryResult<(u64, String, u64)> {
     let packet = manual_abort_packet(router, wire)?;
-    let receipt = (packet.packet_id(), packet.sender().to_string(), packet.timestamp());
+    let receipt = (
+        packet.packet_id(),
+        packet.sender().to_string(),
+        packet.timestamp(),
+    );
     router.tx_queue(packet)?;
     Ok(receipt)
 }
@@ -511,9 +517,16 @@ mod manual_stop_owner_tests {
         intent.request();
         let mut claim = intent.try_claim().unwrap();
         let original = 1_793_000_000_123;
-        let wire = claim.freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(original as i64))).unwrap();
+        let wire = claim
+            .freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                original as i64,
+            )))
+            .unwrap();
         assert!(queue_manual_abort_wire(&router, wire).is_err());
-        assert_eq!(intent.try_known_highwater(), Some(crate::network_stamp::Stamp::raw(original as i64)));
+        assert_eq!(
+            intent.try_known_highwater(),
+            Some(crate::network_stamp::Stamp::raw(original as i64))
+        );
         drop(claim);
         router.clear_tx_queue();
         router
@@ -523,9 +536,14 @@ mod manual_stop_owner_tests {
             .unwrap();
         let mut retry = intent.try_claim().unwrap();
         let wire = retry
-            .freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(original as i64 + 10_000)))
+            .freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
+                original as i64 + 10_000,
+            )))
             .unwrap();
-        assert_eq!(wire, WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(original as i64)));
+        assert_eq!(
+            wire,
+            WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(original as i64))
+        );
         queue_manual_abort_wire(&router, wire).unwrap();
         retry.accepted();
         router.process_all_queues_with_timeout(0).unwrap();
@@ -690,9 +708,10 @@ mod manual_stop_owner_tests {
                         station.process_all_queues_with_timeout(0).unwrap();
                         for wire in std::mem::take(&mut *station_out.lock().unwrap()) {
                             if let Ok(packet) = serialize::unpack_packet(&wire)
-                                && packet.data_type() == abort {
-                                    transmitted.push(packet);
-                                }
+                                && packet.data_type() == abort
+                            {
+                                transmitted.push(packet);
+                            }
                             rf.rx_packed_from_side(&wire, rf_radio).unwrap();
                         }
                         rf.process_all_queues_with_timeout(0).unwrap();

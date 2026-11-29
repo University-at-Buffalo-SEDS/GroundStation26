@@ -59,7 +59,10 @@ mod tests {
         assert_eq!(format_tclock_ms(86_400_000, 0), "T+ 1:00:00:00");
         assert_eq!(format_tclock_ms(93_784_000, 0), "T+ 1:02:03:04");
         // 99 h and beyond move to days instead of wrapping at 99.
-        assert_eq!(format_tclock_ms(99 * 3_600_000 + 61_000, 0), "T+ 4:03:01:01");
+        assert_eq!(
+            format_tclock_ms(99 * 3_600_000 + 61_000, 0),
+            "T+ 4:03:01:01"
+        );
         assert_eq!(format_tclock_ms(-(400 * 86_400_000), 0), "T- 400:00:00:00");
         assert_eq!(tclock_body(1_234, 3), "00:01.234");
         assert_eq!(tclock_body(1_234, 9), "00:01.234");
@@ -68,7 +71,10 @@ mod tests {
     #[test]
     fn integer_limits() {
         assert_eq!(format_tclock_ms(i64::MAX, 0), "T+ 106751991167:07:12:55");
-        assert_eq!(format_tclock_ms(i64::MIN, 3), "T- 106751991167:07:12:55.808");
+        assert_eq!(
+            format_tclock_ms(i64::MIN, 3),
+            "T- 106751991167:07:12:55.808"
+        );
         assert_eq!(tclock_body(u64::MAX, 2), "213503982334:14:25:51.61");
         assert_eq!(tclock_body(u64::from(u32::MAX), 0), "49:17:02:47");
         assert_eq!(tclock_body(i32::MAX as u64, 0), "24:20:31:23");

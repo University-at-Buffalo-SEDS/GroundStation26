@@ -1,8 +1,8 @@
 //! Deterministic ground-fill sequencing. This crate performs no hardware I/O.
 use serde::{Deserialize, Serialize};
 pub mod cold_flow;
-pub mod fill_trim;
 pub mod fill_resume;
+pub mod fill_trim;
 pub mod qd_wait;
 pub mod qualification;
 pub mod turbocharge;
@@ -234,8 +234,13 @@ impl Config {
     }
     /// Incomplete limits may be saved, but cannot enable automatic operations.
     pub fn validate_settings(&self) -> Result<(), String> {
-        if self.cold_flow_target_psi.is_some_and(|target| !target.is_finite() || target <= 0.0
-            || self.pressure_ceiling_psi.is_some_and(|ceiling| !ceiling.is_finite() || target >= ceiling)) {
+        if self.cold_flow_target_psi.is_some_and(|target| {
+            !target.is_finite()
+                || target <= 0.0
+                || self
+                    .pressure_ceiling_psi
+                    .is_some_and(|ceiling| !ceiling.is_finite() || target >= ceiling)
+        }) {
             return Err("Cold-flow target must be finite, positive and below the configured hardware ceiling, or unset".into());
         }
         self.nitrogen_plan()?;
@@ -477,7 +482,9 @@ pub enum TestHold {
 impl TestHold {
     pub fn message(&self) -> String {
         match self {
-            Self::Passed => "Nitrogen test passed: holding top-step pressure. Choose Cold flow or Dump.".into(),
+            Self::Passed => {
+                "Nitrogen test passed: holding top-step pressure. Choose Cold flow or Dump.".into()
+            }
             Self::Failed(reason) => format!(
                 "Nitrogen test failed: {reason}. Holding pressure for leak search. Dump when ready."
             ),
@@ -593,7 +600,9 @@ impl Engine {
             if continuing_inventory {
                 pressure.is_finite()
                     && pressure >= 0.0
-                    && self.config.pressure_limit(self.nitrous_target_psi, 50.0)
+                    && self
+                        .config
+                        .pressure_limit(self.nitrous_target_psi, 50.0)
                         .is_ok_and(|limit| limit > self.nitrous_target_psi && pressure < limit)
             } else {
                 baseline.is_zero(pressure)
@@ -809,9 +818,7 @@ impl Engine {
         // a completed fill is not topped up for small losses; applied here it
         // left masses between target - 0.2 kg and target - tolerance paused
         // with no way to resume ("Review and Resume" was a no-op).
-        if !self.legacy_resume_deadband
-            && self.failure() == Some(fill_trim::SETTLED_BELOW_TARGET)
-        {
+        if !self.legacy_resume_deadband && self.failure() == Some(fill_trim::SETTLED_BELOW_TARGET) {
             let required = fill_resume::resume_required(input.now_ms, mass, target_mass_kg)?;
             let short = mass.is_some_and(|m| {
                 m.value * target_mass_kg.signum()
@@ -1042,7 +1049,8 @@ impl Engine {
             return Effects::default();
         }
         self.failure = Some(message.into());
-        self.status.message = format!("{FAILURE_PAUSE_PREFIX} {message}; holding all valves closed");
+        self.status.message =
+            format!("{FAILURE_PAUSE_PREFIX} {message}; holding all valves closed");
         Effects {
             valves: Vec::new(),
             notification: Some(failure_pause_notice(message)),
@@ -1166,8 +1174,7 @@ impl Engine {
         }
         if !self.confirmed(input) {
             return Err(
-                "All five valves must freshly report closed after the pause before resuming"
-                    .into(),
+                "All five valves must freshly report closed after the pause before resuming".into(),
             );
         }
         Ok(())
@@ -1258,45 +1265,70 @@ impl Engine {
     }
     /// Reads existing engine evidence without advancing its clocks, predicates or outputs.
     pub fn progress_observation(&self, input: Inputs) -> ProgressObservation {
-        let self_confirmation=self.self_confirmation_phase();
+        let self_confirmation = self.self_confirmation_phase();
         ProgressObservation {
-            phase:self.status.phase,
-            phase_since_ms:self.phase_since,
-            phase_elapsed_ms:input.now_ms.checked_sub(self.phase_since),
-            command_since_ms:self.command_since,
-            self_index:self.self_index,
-            self_pending_mask:self.self_pending,
-            self_waiting:self.self_waiting,
-            nitrogen_step_index:self.nitrogen_step_index,
-            nitrogen_step_count:self.nitrogen_plan.len(),
-            nitrogen_step:self.nitrogen_plan.get(self.nitrogen_step_index).map(|step|PressureStepProgressObservation{
-                target_psi:step.target_psi,settle_ms:step.settle_ms,hold_ms:step.hold_ms,
-            }),
-            valves:std::array::from_fn(|i| {
-                let readback=input.valves[i];
-                let age=readback.and_then(|v|input.now_ms.checked_sub(v.at_ms));
+            phase: self.status.phase,
+            phase_since_ms: self.phase_since,
+            phase_elapsed_ms: input.now_ms.checked_sub(self.phase_since),
+            command_since_ms: self.command_since,
+            self_index: self.self_index,
+            self_pending_mask: self.self_pending,
+            self_waiting: self.self_waiting,
+            nitrogen_step_index: self.nitrogen_step_index,
+            nitrogen_step_count: self.nitrogen_plan.len(),
+            nitrogen_step: self
+                .nitrogen_plan
+                .get(self.nitrogen_step_index)
+                .map(|step| PressureStepProgressObservation {
+                    target_psi: step.target_psi,
+                    settle_ms: step.settle_ms,
+                    hold_ms: step.hold_ms,
+                }),
+            valves: std::array::from_fn(|i| {
+                let readback = input.valves[i];
+                let age = readback.and_then(|v| input.now_ms.checked_sub(v.at_ms));
                 ValveProgressObservation {
-                    target_open:self.target[i],raw_readback_open:readback.map(|v|v.open),
-                    fresh_readback_open:readback.filter(|_|age.is_some_and(|age|age<=2000)).map(|v|v.open),
-                    readback_age_ms:age,
-                    causal_since_ms:if self_confirmation {self.self_ack_since[i]}else{self.command_since},
-                    awaiting_dispatch:self_confirmation && self.self_pending&(1<<i)!=0,
-                    awaiting_self_readback:self_confirmation && self.self_waiting==Some(i),
+                    target_open: self.target[i],
+                    raw_readback_open: readback.map(|v| v.open),
+                    fresh_readback_open: readback
+                        .filter(|_| age.is_some_and(|age| age <= 2000))
+                        .map(|v| v.open),
+                    readback_age_ms: age,
+                    causal_since_ms: if self_confirmation {
+                        self.self_ack_since[i]
+                    } else {
+                        self.command_since
+                    },
+                    awaiting_dispatch: self_confirmation && self.self_pending & (1 << i) != 0,
+                    awaiting_self_readback: self_confirmation && self.self_waiting == Some(i),
                 }
             }),
-            fresh_pressure_psi:Self::fresh_pressure(input),
-            nitrogen_absolute_target_psi:if matches!(self.status.phase,Phase::Raising|Phase::Settling|Phase::Holding) {
-                self.status.baseline.as_ref().map(|b|b.average_psi+self.status.current_step_psi).filter(|v|v.is_finite())
-            }else{None},
-            pressure_age_ms:input.pressure.and_then(|v|input.now_ms.checked_sub(v.at_ms)),
-            all_valves_confirmed_by_engine:self.confirmed(input),
-            hold_samples:self.hold_samples,
-            hold_reference_psi:self.hold_reference.filter(|value|value.is_finite()),
-            test_hold_passed:self.test_hold==Some(TestHold::Passed),
+            fresh_pressure_psi: Self::fresh_pressure(input),
+            nitrogen_absolute_target_psi: if matches!(
+                self.status.phase,
+                Phase::Raising | Phase::Settling | Phase::Holding
+            ) {
+                self.status
+                    .baseline
+                    .as_ref()
+                    .map(|b| b.average_psi + self.status.current_step_psi)
+                    .filter(|v| v.is_finite())
+            } else {
+                None
+            },
+            pressure_age_ms: input
+                .pressure
+                .and_then(|v| input.now_ms.checked_sub(v.at_ms)),
+            all_valves_confirmed_by_engine: self.confirmed(input),
+            hold_samples: self.hold_samples,
+            hold_reference_psi: self.hold_reference.filter(|value| value.is_finite()),
+            test_hold_passed: self.test_hold == Some(TestHold::Passed),
         }
     }
     /// The actual already validated plan, bounded by MAX_NITROGEN_STEPS.
-    pub fn progress_nitrogen_plan(&self)->&[NitrogenStep] {&self.nitrogen_plan}
+    pub fn progress_nitrogen_plan(&self) -> &[NitrogenStep] {
+        &self.nitrogen_plan
+    }
 
     fn confirmed(&self, input: Inputs) -> bool {
         input
@@ -1363,7 +1395,9 @@ impl Engine {
                     Some(v) if v.at_ms > input.now_ms || input.now_ms - v.at_ms > 2000 => {
                         "no fresh report"
                     }
-                    Some(v) if self.self_waiting == Some(i) && v.at_ms == self.self_ack_since[i] => {
+                    Some(v)
+                        if self.self_waiting == Some(i) && v.at_ms == self.self_ack_since[i] =>
+                    {
                         "no post-command report"
                     }
                     Some(v)
@@ -1410,7 +1444,9 @@ impl Engine {
                 if stuck_supply && climbing {
                     return self.fault(
                         input.now_ms,
-                        &format!("{message}; a supply valve is stuck open while tank pressure climbs"),
+                        &format!(
+                            "{message}; a supply valve is stuck open while tank pressure climbs"
+                        ),
                     );
                 }
                 // Keep closing and keep waiting for fresh confirmation.
@@ -1520,9 +1556,8 @@ impl Engine {
                 let notification = match (phase, self.failure.as_deref()) {
                     (Phase::Paused, Some(reason)) => {
                         let reason = reason.to_string();
-                        self.status.message = format!(
-                            "{FAILURE_PAUSE_PREFIX} {reason}; all valves closed"
-                        );
+                        self.status.message =
+                            format!("{FAILURE_PAUSE_PREFIX} {reason}; all valves closed");
                         failure_pause_notice(&format!("{reason}; all valves are confirmed closed"))
                     }
                     _ => self.status.message.clone(),
@@ -1551,16 +1586,11 @@ impl Engine {
             return self.fault(input.now_ms, "Interlock lost");
         }
         let Some(pressure) = Self::fresh_pressure(input) else {
-            return self.pause_or_hold_for_failure(
-                input,
-                "Tank pressure is missing, invalid or stale",
-            );
+            return self
+                .pause_or_hold_for_failure(input, "Tank pressure is missing, invalid or stale");
         };
         let Ok(limit) = self.session_pressure_limit() else {
-            return self.pause_or_hold_for_failure(
-                input,
-                "Pressure limit settings are invalid",
-            );
+            return self.pause_or_hold_for_failure(input, "Pressure limit settings are invalid");
         };
         if pressure >= limit {
             let effects = self.pressure_ceiling_reached(input.now_ms, pressure);
@@ -1734,7 +1764,8 @@ impl Engine {
                     );
                 }
                 if elapsed > 60000 {
-                    return self.pause_for_failure(input.now_ms, "Nitrogen pressure step timed out");
+                    return self
+                        .pause_for_failure(input.now_ms, "Nitrogen pressure step timed out");
                 }
             }
             Phase::Settling => {
@@ -1750,7 +1781,9 @@ impl Engine {
                     {
                         return self.hold_test_pressure(
                             input.now_ms,
-                            TestHold::Failed("Pressure fell below the test step while settling".into()),
+                            TestHold::Failed(
+                                "Pressure fell below the test step while settling".into(),
+                            ),
                         );
                     }
                     self.hold_reference = Some(mean);
@@ -1767,7 +1800,10 @@ impl Engine {
                     if self.hold_reference.unwrap() - mean > 3.0 + 2.0 * noise.noise_psi {
                         return self.hold_test_pressure(
                             input.now_ms,
-                            TestHold::Failed("Pressure drop exceeds 3 psi beyond the measured noise envelope".into()),
+                            TestHold::Failed(
+                                "Pressure drop exceeds 3 psi beyond the measured noise envelope"
+                                    .into(),
+                            ),
                         );
                     }
                 }
@@ -1922,15 +1958,24 @@ mod tests {
         let mut rig = Rig::new();
         rig.engine.nitrous_target_psi = 100.0;
         // Fresh station: the nitrogen test has not passed.
-        let error = rig.engine.request(Action::StartFill, rig.input()).unwrap_err();
+        let error = rig
+            .engine
+            .request(Action::StartFill, rig.input())
+            .unwrap_err();
         assert!(error.contains("pass the nitrogen test"), "{error}");
         // Overridden, but the sequence is not at Passed or Paused.
         rig.engine.status.nitrogen_overridden = true;
-        let error = rig.engine.request(Action::StartFill, rig.input()).unwrap_err();
+        let error = rig
+            .engine
+            .request(Action::StartFill, rig.input())
+            .unwrap_err();
         assert!(error.contains("sequence is Idle"), "{error}");
         // Self-test without the dry confirmation.
         rig.engine.config.dry_self_test_confirmed = false;
-        let error = rig.engine.request(Action::SelfTest, rig.input()).unwrap_err();
+        let error = rig
+            .engine
+            .request(Action::SelfTest, rig.input())
+            .unwrap_err();
         assert!(error.contains("Unlock dry valve self-test"), "{error}");
     }
     struct Rig {
@@ -2154,7 +2199,11 @@ mod tests {
     fn overpressure_thresholds_default_and_validate_against_tank_rating() {
         let config = Config::default();
         assert_eq!(
-            (config.overpressure_relief_psi, config.overpressure_abort_psi, config.overpressure_pilot_ms),
+            (
+                config.overpressure_relief_psi,
+                config.overpressure_abort_psi,
+                config.overpressure_pilot_ms
+            ),
             (850.0, 950.0, 3000)
         );
         assert!(config.validate_overpressure().is_ok());
@@ -2176,10 +2225,16 @@ mod tests {
                 tank_rating_psi: rating,
                 ..Config::default()
             };
-            assert!(bad.validate_overpressure().is_err(), "{relief} {abort} {pilot} {rating:?}");
+            assert!(
+                bad.validate_overpressure().is_err(),
+                "{relief} {abort} {pilot} {rating:?}"
+            );
             assert!(bad.validate_settings().is_err());
         }
-        let rated = Config { tank_rating_psi: Some(1200.0), ..Config::default() };
+        let rated = Config {
+            tank_rating_psi: Some(1200.0),
+            ..Config::default()
+        };
         assert!(rated.validate_overpressure().is_ok());
     }
     #[test]
@@ -2221,7 +2276,9 @@ mod tests {
             rig.until(Phase::Raising);
             rig.pressure = 5.0 + target;
             rig.until(Phase::Holding);
-            for _ in 0..50 { rig.tick(); }
+            for _ in 0..50 {
+                rig.tick();
+            }
         }
         rig.until(Phase::Paused);
         rig.dump();
@@ -2232,24 +2289,50 @@ mod tests {
         rig.until(Phase::Filling);
         let mass = |value: f32, now: u64| Some(Sample { value, at_ms: now });
         // Trim ends 0.114 kg short of a 5 kg target (tolerance 0.07 kg).
-        let effects = rig.engine.pause_for_failure(rig.now, fill_trim::SETTLED_BELOW_TARGET);
+        let effects = rig
+            .engine
+            .pause_for_failure(rig.now, fill_trim::SETTLED_BELOW_TARGET);
         rig.effects(effects);
         rig.until(Phase::Paused);
-        let short = rig.engine.fill_resume_required(rig.input(), mass(4.886, rig.now), 5.0).unwrap();
-        let within = rig.engine.fill_resume_required(rig.input(), mass(4.95, rig.now), 5.0).unwrap();
-        assert!(!within, "inside the fill tolerance there is nothing to resume");
+        let short = rig
+            .engine
+            .fill_resume_required(rig.input(), mass(4.886, rig.now), 5.0)
+            .unwrap();
+        let within = rig
+            .engine
+            .fill_resume_required(rig.input(), mass(4.95, rig.now), 5.0)
+            .unwrap();
+        assert!(
+            !within,
+            "inside the fill tolerance there is nothing to resume"
+        );
         assert!(short);
         rig.engine.legacy_resume_deadband = true;
-        assert!(!rig.engine.fill_resume_required(rig.input(), mass(4.886, rig.now), 5.0).unwrap(), "test fire keeps the 0.2 kg deadband");
+        assert!(
+            !rig.engine
+                .fill_resume_required(rig.input(), mass(4.886, rig.now), 5.0)
+                .unwrap(),
+            "test fire keeps the 0.2 kg deadband"
+        );
         rig.engine.legacy_resume_deadband = false;
         // Any other pause keeps the explicit 0.2 kg resume deadband.
         rig.request(Action::StartFill);
         rig.until(Phase::Filling);
-        let effects = rig.engine.pause_for_failure(rig.now, "Fill mass did not settle");
+        let effects = rig
+            .engine
+            .pause_for_failure(rig.now, "Fill mass did not settle");
         rig.effects(effects);
         rig.until(Phase::Paused);
-        assert!(!rig.engine.fill_resume_required(rig.input(), mass(4.886, rig.now), 5.0).unwrap());
-        assert!(rig.engine.fill_resume_required(rig.input(), mass(4.80, rig.now), 5.0).unwrap());
+        assert!(
+            !rig.engine
+                .fill_resume_required(rig.input(), mass(4.886, rig.now), 5.0)
+                .unwrap()
+        );
+        assert!(
+            rig.engine
+                .fill_resume_required(rig.input(), mass(4.80, rig.now), 5.0)
+                .unwrap()
+        );
     }
     #[test]
     fn nitrogen_steps_hold_and_dump_before_unlocking_fill() {
@@ -2309,13 +2392,17 @@ mod tests {
         // The backend's trim controller closes every valve, then verifies.
         rig.valves = CLOSED;
         rig.now += 100;
-        rig.engine.hold_settled_fill(rig.input(), "Fill mass settled within tolerance");
+        rig.engine
+            .hold_settled_fill(rig.input(), "Fill mass settled within tolerance");
         for _ in 0..100 {
             rig.tick();
         }
         assert_eq!(rig.engine.status.phase, Phase::Paused);
         assert_eq!(rig.engine.failure(), None, "{}", rig.engine.status.message);
-        assert_eq!(rig.engine.status.message, "Fill mass settled within tolerance");
+        assert_eq!(
+            rig.engine.status.message,
+            "Fill mass settled within tolerance"
+        );
         assert_eq!(rig.valves, CLOSED);
         // A resume continues the same nitrous session.
         assert!(rig.engine.nitrous_session());
@@ -2341,7 +2428,12 @@ mod tests {
         for _ in 0..20 {
             rig.tick_by(200);
         }
-        assert_eq!(rig.engine.status.phase, Phase::Passed, "{}", rig.engine.status.message);
+        assert_eq!(
+            rig.engine.status.phase,
+            Phase::Passed,
+            "{}",
+            rig.engine.status.message
+        );
         assert!(rig.engine.status.nitrogen_passed);
     }
     /// gse_flows Normal sim: each tick's sample was already ~27 ms old, so
@@ -2367,7 +2459,12 @@ mod tests {
         for _ in 0..10 {
             rig.tick_by(200);
         }
-        assert_eq!(rig.engine.status.phase, Phase::Passed, "{}", rig.engine.status.message);
+        assert_eq!(
+            rig.engine.status.phase,
+            Phase::Passed,
+            "{}",
+            rig.engine.status.message
+        );
     }
     #[test]
     fn dump_to_zero_still_needs_a_full_second_in_the_zero_band() {
@@ -2486,10 +2583,7 @@ mod tests {
             rig.pressure = 52.0 - index as f32 * 0.15;
             rig.tick();
             assert_eq!(rig.engine.status.current_step_psi, 50.0);
-            if matches!(
-                rig.engine.status.phase,
-                Phase::PauseSetup | Phase::Paused
-            ) {
+            if matches!(rig.engine.status.phase, Phase::PauseSetup | Phase::Paused) {
                 break;
             }
         }
@@ -2574,7 +2668,13 @@ mod tests {
         input.pressure.as_mut().unwrap().at_ms = 0;
         let effects = rig.engine.tick(input);
         assert_eq!(effects.valves, vec![(3, false), (4, false)]);
-        assert!(effects.notification.as_deref().unwrap().starts_with("Sequence paused: Tank pressure"));
+        assert!(
+            effects
+                .notification
+                .as_deref()
+                .unwrap()
+                .starts_with("Sequence paused: Tank pressure")
+        );
         rig.effects(effects);
         assert_eq!(rig.engine.status.phase, Phase::PauseSetup);
         assert_eq!(rig.valves, CLOSED);
@@ -2968,58 +3068,130 @@ mod tests {
     }
     #[test]
     fn progress_getter_preserves_actual_sequence_outputs_and_transitions() {
-        for action in [Action::SelfTest,Action::NitrogenTest] {
-            let mut control=Rig::new();let mut observed=Rig::new();
-            control.request(action);observed.request(action);
-            let mut finished=false;
+        for action in [Action::SelfTest, Action::NitrogenTest] {
+            let mut control = Rig::new();
+            let mut observed = Rig::new();
+            control.request(action);
+            observed.request(action);
+            let mut finished = false;
             for _ in 0..1000 {
-                let pressure=match control.engine.status.phase {
-                    Phase::Raising|Phase::Settling|Phase::Holding=>control.engine.status.baseline.as_ref().map_or(5.,|b|b.average_psi)+control.engine.status.current_step_psi,
-                    _=>5.,
+                let pressure = match control.engine.status.phase {
+                    Phase::Raising | Phase::Settling | Phase::Holding => {
+                        control
+                            .engine
+                            .status
+                            .baseline
+                            .as_ref()
+                            .map_or(5., |b| b.average_psi)
+                            + control.engine.status.current_step_psi
+                    }
+                    _ => 5.,
                 };
-                control.pressure=pressure;observed.pressure=pressure;
+                control.pressure = pressure;
+                observed.pressure = pressure;
                 for _ in 0..3 {
-                    let view=observed.engine.progress_observation(observed.input());
-                    assert_eq!(view.phase,observed.engine.status.phase);
-                    assert_eq!(view.all_valves_confirmed_by_engine,observed.engine.confirmed(observed.input()));
-                    assert_eq!(view.fresh_pressure_psi,Engine::fresh_pressure(observed.input()));
+                    let view = observed.engine.progress_observation(observed.input());
+                    assert_eq!(view.phase, observed.engine.status.phase);
+                    assert_eq!(
+                        view.all_valves_confirmed_by_engine,
+                        observed.engine.confirmed(observed.input())
+                    );
+                    assert_eq!(
+                        view.fresh_pressure_psi,
+                        Engine::fresh_pressure(observed.input())
+                    );
                 }
-                if control.engine.status.phase==Phase::Paused&&control.engine.test_hold().is_some(){
-                    control.dump();observed.dump();
+                if control.engine.status.phase == Phase::Paused
+                    && control.engine.test_hold().is_some()
+                {
+                    control.dump();
+                    observed.dump();
                 }
-                control.now+=100;observed.now+=100;
-                let expected=control.engine.tick(control.input());
-                let actual=observed.engine.tick(observed.input());
-                assert_eq!(expected.valves,actual.valves);assert_eq!(expected.notification,actual.notification);
-                control.effects(expected);observed.effects(actual);
-                assert_eq!(serde_json::to_value(&control.engine.status).unwrap(),serde_json::to_value(&observed.engine.status).unwrap());
-                assert_eq!(control.engine.phase_since,observed.engine.phase_since);
-                assert_eq!(control.engine.command_since,observed.engine.command_since);
-                assert_eq!(control.engine.samples.len(),observed.engine.samples.len());
-                assert_eq!(control.engine.self_index,observed.engine.self_index);
-                assert_eq!(control.engine.nitrogen_step_index,observed.engine.nitrogen_step_index);
-                if matches!(action,Action::SelfTest)&&control.engine.status.phase==Phase::Idle
-                    || matches!(action,Action::NitrogenTest)&&control.engine.status.phase==Phase::Passed {
-                    finished=true;break;
+                control.now += 100;
+                observed.now += 100;
+                let expected = control.engine.tick(control.input());
+                let actual = observed.engine.tick(observed.input());
+                assert_eq!(expected.valves, actual.valves);
+                assert_eq!(expected.notification, actual.notification);
+                control.effects(expected);
+                observed.effects(actual);
+                assert_eq!(
+                    serde_json::to_value(&control.engine.status).unwrap(),
+                    serde_json::to_value(&observed.engine.status).unwrap()
+                );
+                assert_eq!(control.engine.phase_since, observed.engine.phase_since);
+                assert_eq!(control.engine.command_since, observed.engine.command_since);
+                assert_eq!(control.engine.samples.len(), observed.engine.samples.len());
+                assert_eq!(control.engine.self_index, observed.engine.self_index);
+                assert_eq!(
+                    control.engine.nitrogen_step_index,
+                    observed.engine.nitrogen_step_index
+                );
+                if matches!(action, Action::SelfTest) && control.engine.status.phase == Phase::Idle
+                    || matches!(action, Action::NitrogenTest)
+                        && control.engine.status.phase == Phase::Passed
+                {
+                    finished = true;
+                    break;
                 }
-                assert_ne!(control.engine.status.phase,Phase::Fault);
+                assert_ne!(control.engine.status.phase, Phase::Fault);
             }
-            assert!(finished,"Actual {action:?} sequence did not reach its actual engine terminal phase: {:?}",control.engine.status);
+            assert!(
+                finished,
+                "Actual {action:?} sequence did not reach its actual engine terminal phase: {:?}",
+                control.engine.status
+            );
         }
     }
     #[test]
     fn progress_getter_keeps_missing_stale_future_and_nonfinite_inputs_unknown() {
-        let engine=Engine::default();
-        let mut input=Inputs{now_ms:3000,pressure:None,valves:[None;5],interlock:true,prelaunch:true};
-        let view=engine.progress_observation(input);assert!(view.fresh_pressure_psi.is_none());assert!(view.valves.iter().all(|v|v.fresh_readback_open.is_none()));
-        input.pressure=Some(Sample{value:f32::NAN,at_ms:3000});input.valves[0]=Some(ValveState{open:true,at_ms:999});
-        let view=engine.progress_observation(input);assert!(view.fresh_pressure_psi.is_none());assert_eq!(view.valves[0].raw_readback_open,Some(true));assert_eq!(view.valves[0].fresh_readback_open,None);
-        input.pressure=Some(Sample{value:0.,at_ms:3001});input.valves[0]=Some(ValveState{open:true,at_ms:3001});
-        let view=engine.progress_observation(input);assert!(view.fresh_pressure_psi.is_none());assert_eq!(view.valves[0].readback_age_ms,None);assert_eq!(view.valves[0].fresh_readback_open,None);
-        input.pressure=Some(Sample{value:0.,at_ms:1000});input.valves[0]=Some(ValveState{open:false,at_ms:1000});
-        let view=engine.progress_observation(input);assert_eq!(view.fresh_pressure_psi,Some(0.));assert_eq!(view.valves[0].fresh_readback_open,Some(false));
+        let engine = Engine::default();
+        let mut input = Inputs {
+            now_ms: 3000,
+            pressure: None,
+            valves: [None; 5],
+            interlock: true,
+            prelaunch: true,
+        };
+        let view = engine.progress_observation(input);
+        assert!(view.fresh_pressure_psi.is_none());
+        assert!(view.valves.iter().all(|v| v.fresh_readback_open.is_none()));
+        input.pressure = Some(Sample {
+            value: f32::NAN,
+            at_ms: 3000,
+        });
+        input.valves[0] = Some(ValveState {
+            open: true,
+            at_ms: 999,
+        });
+        let view = engine.progress_observation(input);
+        assert!(view.fresh_pressure_psi.is_none());
+        assert_eq!(view.valves[0].raw_readback_open, Some(true));
+        assert_eq!(view.valves[0].fresh_readback_open, None);
+        input.pressure = Some(Sample {
+            value: 0.,
+            at_ms: 3001,
+        });
+        input.valves[0] = Some(ValveState {
+            open: true,
+            at_ms: 3001,
+        });
+        let view = engine.progress_observation(input);
+        assert!(view.fresh_pressure_psi.is_none());
+        assert_eq!(view.valves[0].readback_age_ms, None);
+        assert_eq!(view.valves[0].fresh_readback_open, None);
+        input.pressure = Some(Sample {
+            value: 0.,
+            at_ms: 1000,
+        });
+        input.valves[0] = Some(ValveState {
+            open: false,
+            at_ms: 1000,
+        });
+        let view = engine.progress_observation(input);
+        assert_eq!(view.fresh_pressure_psi, Some(0.));
+        assert_eq!(view.valves[0].fresh_readback_open, Some(false));
     }
-
 }
 
 #[cfg(test)]

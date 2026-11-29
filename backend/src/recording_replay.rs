@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
 use std::sync::Arc;
 pub(crate) mod context;
-pub(crate) mod sources;
 #[cfg(test)]
 mod replay_modes_tests;
+pub(crate) mod sources;
 const PAGE: i64 = 512;
 const MAX_WINDOW_MS: i64 = 30_000;
 
@@ -67,18 +67,18 @@ pub struct Sample {
     pub values: Vec<Option<f32>>,
     pub phase: Option<String>,
     /// Bounded recording-local metadata; exact counters remain decimal strings.
-    #[serde(default, skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostic: Option<serde_json::Value>,
-    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_until_ms: Option<i64>,
     /// Version-aware decoding of a packed status row (DAQ_INPUT_HEALTH v1/v2/v3).
-    #[serde(default, skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoded: Option<serde_json::Value>,
     /// ADC over-range bits of `values` (null there), as on a live
     /// TelemetryRow; omitted when 0.
-    #[serde(default, skip_serializing_if="is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub over_range: u32,
-    #[serde(default, skip_serializing_if="is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub over_range_low: u32,
 }
 fn is_zero(value: &u32) -> bool {
@@ -91,7 +91,7 @@ pub struct Page {
     pub has_more: bool,
     pub rows: Vec<Sample>,
     pub seeds: Vec<Sample>,
-    #[serde(default, skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostic_streams: Option<serde_json::Value>,
 }
 async fn open(state: &AppState, id: &str) -> Result<SqlitePool, StatusCode> {
@@ -100,8 +100,12 @@ async fn open(state: &AppState, id: &str) -> Result<SqlitePool, StatusCode> {
 /// The u32 words of a packet payload saved as a JSON byte array.
 pub(crate) fn payload_words(payload: &str) -> Option<Vec<u32>> {
     let bytes: Vec<u8> = serde_json::from_str(payload).ok()?;
-    (bytes.len() % 4 == 0 && !bytes.is_empty())
-        .then(|| bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
+    (bytes.len() % 4 == 0 && !bytes.is_empty()).then(|| {
+        bytes
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect()
+    })
 }
 /// DAQ_INPUT_HEALTH decoded with the station's decoder, which reads both the
 /// version-1 (10 word), version-2 (18 word) and version-3 (28 word) layouts.
@@ -148,8 +152,12 @@ async fn snapshot_from(db: &SqlitePool) -> anyhow::Result<Snapshot> {
     })
 }
 async fn diagnostic_payload_expression(db: &SqlitePool) -> anyhow::Result<bool> {
-    let columns = sqlx::query("PRAGMA table_info(telemetry)").fetch_all(db).await?;
-    let present = columns.iter().any(|r| r.try_get::<String,_>("name").ok().as_deref()==Some("payload_json"));
+    let columns = sqlx::query("PRAGMA table_info(telemetry)")
+        .fetch_all(db)
+        .await?;
+    let present = columns
+        .iter()
+        .any(|r| r.try_get::<String, _>("name").ok().as_deref() == Some("payload_json"));
     Ok(present)
 }
 async fn page_from(db: &SqlitePool, window: &Window) -> anyhow::Result<Page> {
@@ -176,15 +184,18 @@ async fn page_from(db: &SqlitePool, window: &Window) -> anyhow::Result<Page> {
         }
     }
 
-    apply_sd_validity(db,&mut samples).await?;
-    apply_sd_validity(db,&mut seeds).await?;
+    apply_sd_validity(db, &mut samples).await?;
+    apply_sd_validity(db, &mut seeds).await?;
     apply_over_range(db, &mut samples).await?;
     apply_over_range(db, &mut seeds).await?;
     Ok(Page {
         upper_id: window.upper_id,
         next_id,
         has_more,
-        diagnostic_streams: samples.iter().chain(seeds.iter()).any(|s|s.diagnostic.is_some())
+        diagnostic_streams: samples
+            .iter()
+            .chain(seeds.iter())
+            .any(|s| s.diagnostic.is_some())
             .then(crate::telemetry_task::recording_diagnostics::descriptors),
         rows: samples,
         seeds,
@@ -211,16 +222,23 @@ fn decode(row: sqlx::sqlite::SqliteRow, volts_from_id: i64) -> anyhow::Result<Sa
     if id < volts_from_id {
         crate::loadcell::legacy_loadcell_row_to_volts(&data_type, payload.as_deref(), &mut values);
     }
-    let decoded = (data_type == "DAQ_INPUT_HEALTH").then(|| payload.as_deref().and_then(decode_input_health)).flatten();
+    let decoded = (data_type == "DAQ_INPUT_HEALTH")
+        .then(|| payload.as_deref().and_then(decode_input_health))
+        .flatten();
     anyhow::ensure!(
         values.len() <= 1024 && values.iter().flatten().all(|v| v.is_finite()),
         "invalid recorded replay values"
     );
     let diagnostic_raw: Option<String> = row.try_get("recorded_diagnostic_payload").unwrap_or(None);
-    let diagnostic = diagnostic_raw.map(|raw| -> anyhow::Result<serde_json::Value> {
-        anyhow::ensure!(raw.len() <= 16384, "oversized recorded diagnostic payload; no truncation accepted");
-        Ok(serde_json::from_str(&raw)?)
-    }).transpose()?;
+    let diagnostic = diagnostic_raw
+        .map(|raw| -> anyhow::Result<serde_json::Value> {
+            anyhow::ensure!(
+                raw.len() <= 16384,
+                "oversized recorded diagnostic payload; no truncation accepted"
+            );
+            Ok(serde_json::from_str(&raw)?)
+        })
+        .transpose()?;
     let phase = if data_type == "FLIGHT_STATE" && crate::types::canonical_sender_id(&sender) == "FC"
     {
         values
@@ -242,7 +260,7 @@ fn decode(row: sqlx::sqlite::SqliteRow, volts_from_id: i64) -> anyhow::Result<Sa
         values,
         phase,
         diagnostic,
-        valid_until_ms:None,
+        valid_until_ms: None,
         decoded,
         over_range: 0,
         over_range_low: 0,
@@ -274,14 +292,26 @@ async fn apply_over_range(db: &SqlitePool, samples: &mut [Sample]) -> anyhow::Re
     Ok(())
 }
 
-async fn apply_sd_validity(db:&SqlitePool,samples:&mut [Sample])->anyhow::Result<()>{
- let exists=sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM main.sqlite_master WHERE name='sd_coverage_segments'").fetch_one(db).await?;
- if exists==0{return Ok(())}
- for chunk in samples.chunks_mut(512){
-  let ids=serde_json::to_string(&chunk.iter().map(|s|s.id).collect::<Vec<_>>())?;
-  let bounds=sqlx::query_as::<_,(i64,i64)>("SELECT r.id,c.end_ms FROM main.sd_replay_telemetry r JOIN sd_coverage_segments c ON c.id=json_extract(r.provenance_json,'$.coverage_segment_id') WHERE r.id IN(SELECT value FROM json_each(?))").bind(ids).fetch_all(db).await?;
-  for sample in chunk{sample.valid_until_ms=bounds.iter().find(|(id,_)|*id==sample.id).map(|(_,end)|*end);}
- }Ok(())
+async fn apply_sd_validity(db: &SqlitePool, samples: &mut [Sample]) -> anyhow::Result<()> {
+    let exists = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM main.sqlite_master WHERE name='sd_coverage_segments'",
+    )
+    .fetch_one(db)
+    .await?;
+    if exists == 0 {
+        return Ok(());
+    }
+    for chunk in samples.chunks_mut(512) {
+        let ids = serde_json::to_string(&chunk.iter().map(|s| s.id).collect::<Vec<_>>())?;
+        let bounds=sqlx::query_as::<_,(i64,i64)>("SELECT r.id,c.end_ms FROM main.sd_replay_telemetry r JOIN sd_coverage_segments c ON c.id=json_extract(r.provenance_json,'$.coverage_segment_id') WHERE r.id IN(SELECT value FROM json_each(?))").bind(ids).fetch_all(db).await?;
+        for sample in chunk {
+            sample.valid_until_ms = bounds
+                .iter()
+                .find(|(id, _)| *id == sample.id)
+                .map(|(_, end)| *end);
+        }
+    }
+    Ok(())
 }
 
 fn json<T: Serialize>(value: T) -> Response {
@@ -308,42 +338,85 @@ async fn export_from(db: &SqlitePool) -> anyhow::Result<serde_json::Value> {
     loop {
         let rows = sqlx::query(if diagnostic_payload { "SELECT id,timestamp_ms,source_timestamp_ms,substr(COALESCE(sender_id,''),1,257) AS sender_id,data_type,substr(COALESCE(values_json,'[]'),1,32769) AS values_json, CASE WHEN substr(data_type,1,4)='REC_' OR data_type IN ('BOARD_HEALTH','DAQ_SD_HEALTH','DAQ_LAUNCH_LOG_STATUS') THEN substr(payload_json,1,16385) ELSE NULL END AS recorded_diagnostic_payload, CASE WHEN data_type IN ('KG50','DAQ_INPUT_HEALTH') THEN substr(payload_json,1,512) END AS loadcell_payload FROM telemetry WHERE id>? AND id<=? ORDER BY id LIMIT 512" } else { "SELECT id,timestamp_ms,source_timestamp_ms,substr(COALESCE(sender_id,''),1,257) AS sender_id,data_type,substr(COALESCE(values_json,'[]'),1,32769) AS values_json, NULL AS recorded_diagnostic_payload, NULL AS loadcell_payload FROM telemetry WHERE id>? AND id<=? ORDER BY id LIMIT 512" })
             .bind(after).bind(snapshot.upper_id).fetch_all(db).await?;
-        if rows.is_empty() { break; }
+        if rows.is_empty() {
+            break;
+        }
         for row in rows {
             let sample = decode(row, volts_from_id)?;
-            anyhow::ensure!(samples.len() < 200_000, "Replay exceeds 200,000 rows; select a smaller recording. No rows were truncated.");
+            anyhow::ensure!(
+                samples.len() < 200_000,
+                "Replay exceeds 200,000 rows; select a smaller recording. No rows were truncated."
+            );
             bytes = bytes.saturating_add(serde_json::to_vec(&sample)?.len());
-            anyhow::ensure!(bytes <= 64 * 1024 * 1024, "Replay exceeds 64 MiB; select a smaller recording.");
+            anyhow::ensure!(
+                bytes <= 64 * 1024 * 1024,
+                "Replay exceeds 64 MiB; select a smaller recording."
+            );
             after = sample.id;
             samples.push(sample);
         }
     }
-    apply_sd_validity(db,&mut samples).await?;
-    let sd_provenance=crate::recording_sd::bundle_provenance(db,(64*1024*1024usize).saturating_sub(bytes)).await?;
-    let mut value=serde_json::json!({"sd_provenance":sd_provenance,"format":"seds-replay","version":1,"loadcell_units":"adc_volts","snapshot":snapshot,
+    apply_sd_validity(db, &mut samples).await?;
+    let sd_provenance =
+        crate::recording_sd::bundle_provenance(db, (64 * 1024 * 1024usize).saturating_sub(bytes))
+            .await?;
+    let mut value = serde_json::json!({"sd_provenance":sd_provenance,"format":"seds-replay","version":1,"loadcell_units":"adc_volts","snapshot":snapshot,
         "samples":samples,"recording_diagnostics_schema":crate::telemetry_task::recording_diagnostics::descriptors(),"schema":serde_json::from_str::<serde_json::Value>(include_str!("../config/telemetry_config.json"))?});
-    if let Some(config)=value["sd_provenance"]["imports"][0]["manifest"]["config"].as_object().cloned(){
-        for field in ["schema","view_config","layout","valve_mappings"]{if let Some(saved)=config.get(field){value[field]=saved.clone();}}
+    if let Some(config) = value["sd_provenance"]["imports"][0]["manifest"]["config"]
+        .as_object()
+        .cloned()
+    {
+        for field in ["schema", "view_config", "layout", "valve_mappings"] {
+            if let Some(saved) = config.get(field) {
+                value[field] = saved.clone();
+            }
+        }
         // A layout saved before the barometer label fix names the values in the old order.
-        if crate::layout::relabel_legacy_barometer(&mut value["layout"]) { value["layout_relabelled"] = true.into(); }
+        if crate::layout::relabel_legacy_barometer(&mut value["layout"]) {
+            value["layout_relabelled"] = true.into();
+        }
         // A layout or view saved before the ox tank PT rename names its legacy type.
-        for field in ["layout","view_config"]{crate::layout::canonicalize_legacy_type_names(&mut value[field]);}
+        for field in ["layout", "view_config"] {
+            crate::layout::canonicalize_legacy_type_names(&mut value[field]);
+        }
         value["configuration_provenance"]="Imported capture configuration; all source-specific snapshots retained in sd_provenance.imports".into();
     }
     Ok(value)
 }
 
-pub async fn export(State(state): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await { return response; }
-    let db = match open(&state, &id).await { Ok(db) => db, Err(code) => return code.into_response() };
+pub async fn export(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
+        return response;
+    }
+    let db = match open(&state, &id).await {
+        Ok(db) => db,
+        Err(code) => return code.into_response(),
+    };
     match export_from(&db).await {
         Ok(mut value) => {
             if let Some(source) = sources::Source::parse(&id)
-                && let Ok(ctx) = context::context_from(&recording_export::directory(&state), &id, &source, &db).await
+                && let Ok(ctx) =
+                    context::context_from(&recording_export::directory(&state), &id, &source, &db)
+                        .await
             {
                 value["replay_context"] = serde_json::to_value(ctx).unwrap_or_default();
             }
-            value["recording"] = id.into(); if serde_json::to_vec(&value).map_or(true,|bytes|bytes.len()>64*1024*1024){return (StatusCode::UNPROCESSABLE_ENTITY,"Replay including SD provenance exceeds 64 MiB; select a smaller recording").into_response();} json(value) },
+            value["recording"] = id.into();
+            if serde_json::to_vec(&value).map_or(true, |bytes| bytes.len() > 64 * 1024 * 1024) {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Replay including SD provenance exceeds 64 MiB; select a smaller recording",
+                )
+                    .into_response();
+            }
+            json(value)
+        }
         Err(error) => (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response(),
     }
 }
@@ -554,16 +627,38 @@ fn saved_gps_point(timestamp_ms: i64, raw: &str) -> Option<TrajectoryPoint> {
 /// The recording's flight-state reports up to the snapshot: the station's
 /// and the FC's FLIGHT_STATE rows, the station's GS_FC_PHASE rows (the FC's
 /// detailed phase) and the station's `flight_state` table.
-async fn phase_reports(db: &SqlitePool, upper_id: i64) -> anyhow::Result<(Vec<(i64, u8)>, Option<i64>)> {
+async fn phase_reports(
+    db: &SqlitePool,
+    upper_id: i64,
+) -> anyhow::Result<(Vec<(i64, u8)>, Option<i64>)> {
     let rows = sqlx::query_as::<_, (i64, Option<f64>)>("SELECT timestamp_ms, CASE WHEN json_valid(values_json) THEN CAST(json_extract(values_json,'$[0]') AS REAL) END FROM telemetry WHERE id <= ? AND data_type IN ('FLIGHT_STATE','GS_FC_PHASE') ORDER BY timestamp_ms, id LIMIT 200000")
         .bind(upper_id).fetch_all(db).await?;
-    let end_ms: Option<i64> = sqlx::query_scalar("SELECT MAX(timestamp_ms) FROM telemetry WHERE id <= ?").bind(upper_id).fetch_one(db).await?;
-    let mut reports: Vec<(i64, u8)> = rows.into_iter().filter_map(|(t, v)| v.filter(|v| (0.0..=255.0).contains(v)).map(|v| (t, v as u8))).collect();
-    let has_table = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='flight_state'").fetch_one(db).await? > 0;
+    let end_ms: Option<i64> =
+        sqlx::query_scalar("SELECT MAX(timestamp_ms) FROM telemetry WHERE id <= ?")
+            .bind(upper_id)
+            .fetch_one(db)
+            .await?;
+    let mut reports: Vec<(i64, u8)> = rows
+        .into_iter()
+        .filter_map(|(t, v)| {
+            v.filter(|v| (0.0..=255.0).contains(v))
+                .map(|v| (t, v as u8))
+        })
+        .collect();
+    let has_table = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='flight_state'",
+    )
+    .fetch_one(db)
+    .await?
+        > 0;
     if has_table && let Some(end) = end_ms {
         let states = sqlx::query_as::<_, (i64, i64)>("SELECT timestamp_ms, f_state FROM flight_state WHERE timestamp_ms <= ? ORDER BY timestamp_ms LIMIT 100000")
             .bind(end).fetch_all(db).await?;
-        reports.extend(states.into_iter().filter_map(|(t, code)| u8::try_from(code).ok().map(|c| (t, c))));
+        reports.extend(
+            states
+                .into_iter()
+                .filter_map(|(t, code)| u8::try_from(code).ok().map(|c| (t, c))),
+        );
     }
     Ok((reports, end_ms))
 }
@@ -612,11 +707,18 @@ async fn trajectory_from(db: &SqlitePool, upper_id: i64) -> anyhow::Result<Traje
     selected.compact(MAX_TRAJECTORY_POINTS);
     let (reports, end_ms) = phase_reports(db, upper_id).await.unwrap_or_default();
     let mut segmentation = crate::flight_phases::segment(&reports, end_ms);
-    let mut points: Vec<TrajectoryPoint> = selected.points.into_iter().map(|value| value.point).collect();
+    let mut points: Vec<TrajectoryPoint> = selected
+        .points
+        .into_iter()
+        .map(|value| value.point)
+        .collect();
     for point in &mut points {
         point.phase = crate::flight_phases::phase_at(&segmentation.phases, point.timestamp_ms);
     }
-    let track: Vec<(i64, f64, f64, f64)> = points.iter().map(|p| (p.timestamp_ms, p.latitude, p.longitude, p.altitude_m)).collect();
+    let track: Vec<(i64, f64, f64, f64)> = points
+        .iter()
+        .map(|p| (p.timestamp_ms, p.latitude, p.longitude, p.altitude_m))
+        .collect();
     crate::flight_phases::place_events(&mut segmentation.events, &track);
     Ok(Trajectory {
         upper_id,
@@ -798,11 +900,17 @@ mod tests {
         let db = db().await;
         insert(&db, 1000, "VALVE_STATE", "[1,null,0]").await;
         insert(&db, 2000, "ROLL", "[4]").await;
-        sqlx::query("UPDATE telemetry SET source_timestamp_ms=900 WHERE id=1").execute(&db).await.unwrap();
+        sqlx::query("UPDATE telemetry SET source_timestamp_ms=900 WHERE id=1")
+            .execute(&db)
+            .await
+            .unwrap();
         let exported = export_from(&db).await.unwrap();
         assert_eq!(exported["format"], "seds-replay");
         assert_eq!(exported["samples"].as_array().unwrap().len(), 2);
-        assert_eq!(exported["samples"][0]["values"], serde_json::json!([1.0,null,0.0]));
+        assert_eq!(
+            exported["samples"][0]["values"],
+            serde_json::json!([1.0, null, 0.0])
+        );
         assert_eq!(exported["snapshot"]["upper_id"], 2);
         assert_eq!(exported["samples"][0]["source_timestamp_ms"], 900);
         assert!(exported["schema"].is_object());
@@ -860,7 +968,8 @@ mod tests {
         let path = format!("/api/recordings/{id}/replay");
         let denied = recording_export::routes()
             .with_state(recording_export::tests::export_state(&root.0, false).await);
-        let response = denied.clone()
+        let response = denied
+            .clone()
             .oneshot(Request::builder().uri(&path).body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -868,8 +977,19 @@ mod tests {
             response.status(),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
         ));
-        let response = denied.oneshot(Request::builder().uri(format!("{path}/export")).body(Body::empty()).unwrap()).await.unwrap();
-        assert!(matches!(response.status(),StatusCode::UNAUTHORIZED|StatusCode::FORBIDDEN));
+        let response = denied
+            .oneshot(
+                Request::builder()
+                    .uri(format!("{path}/export"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ));
         assert!(!root.0.join(id).exists());
         let (db, _) = crate::telemetry_db::open_telemetry_db(&root.0.join(id))
             .await
@@ -901,12 +1021,23 @@ mod tests {
             serde_json::from_slice(&to_bytes(response.into_body(), 32768).await.unwrap()).unwrap();
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.rows[0].values[0], Some(1.));
-        let exported = app.clone().oneshot(Request::builder().uri(format!("{path}/export")).body(Body::empty()).unwrap()).await.unwrap();
+        let exported = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("{path}/export"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(exported.status(), StatusCode::OK);
         assert_eq!(exported.headers()[header::CACHE_CONTROL], "no-store");
-        let exported: serde_json::Value=serde_json::from_slice(&to_bytes(exported.into_body(),1024*1024).await.unwrap()).unwrap();
+        let exported: serde_json::Value =
+            serde_json::from_slice(&to_bytes(exported.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
         assert_eq!(exported["recording"], id);
-        assert_eq!(exported["samples"].as_array().unwrap().len(),2);
+        assert_eq!(exported["samples"].as_array().unwrap().len(), 2);
         assert!(exported["schema"].is_object());
         let response = app
             .oneshot(
@@ -988,8 +1119,14 @@ mod tests {
             };
             let page = page_from(&db, &window).await.unwrap();
             assert_eq!(
-                page.rows.iter().map(|r| (r.data_type.as_str(), r.values[0])).collect::<Vec<_>>(),
-                vec![("OX_TANK_PRESSURE", Some(310.5)), ("OX_TANK_PRESSURE", Some(320.5))],
+                page.rows
+                    .iter()
+                    .map(|r| (r.data_type.as_str(), r.values[0]))
+                    .collect::<Vec<_>>(),
+                vec![
+                    ("OX_TANK_PRESSURE", Some(310.5)),
+                    ("OX_TANK_PRESSURE", Some(320.5))
+                ],
                 "{requested}"
             );
             assert_eq!(page.seeds.len(), 1, "{requested}");
@@ -997,8 +1134,12 @@ mod tests {
             assert_eq!(page.seeds[0].values[0], Some(300.5));
         }
         let exported = export_from(&db).await.unwrap();
-        let types: Vec<&str> = exported["samples"].as_array().unwrap().iter()
-            .map(|s| s["data_type"].as_str().unwrap()).collect();
+        let types: Vec<&str> = exported["samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["data_type"].as_str().unwrap())
+            .collect();
         assert_eq!(types, ["OX_TANK_PRESSURE"; 3]);
     }
 
@@ -1286,7 +1427,10 @@ mod loadcell_volts_replay_tests {
     async fn pre_volts_recording_replays_with_unchanged_kg() {
         crate::mode_suite!(TestFire);
         let db = legacy_recording().await;
-        assert_eq!(crate::telemetry_db::loadcell_volts_from_id(&db).await, i64::MAX);
+        assert_eq!(
+            crate::telemetry_db::loadcell_volts_from_id(&db).await,
+            i64::MAX
+        );
         let exported = export_from(&db).await.unwrap();
         let samples: Vec<Sample> = serde_json::from_value(exported["samples"].clone()).unwrap();
         let recorded: std::collections::BTreeMap<i64, f32> = FIXTURE
@@ -1294,7 +1438,12 @@ mod loadcell_volts_replay_tests {
             .skip(1)
             .map(|line| line.splitn(7, ',').collect::<Vec<_>>())
             .filter(|cells| matches!(cells[4], "KG1000" | "KG50"))
-            .map(|cells| (cells[0].parse().unwrap(), cells[5].trim_matches(['[', ']']).parse().unwrap()))
+            .map(|cells| {
+                (
+                    cells[0].parse().unwrap(),
+                    cells[5].trim_matches(['[', ']']).parse().unwrap(),
+                )
+            })
             .collect();
 
         let old: LoadcellCalibrationFile = serde_json::from_str(CALIBRATION_V1).unwrap();
@@ -1308,11 +1457,19 @@ mod loadcell_volts_replay_tests {
             crate::types::FlightState::Startup,
         );
         let (mut weighed, mut railed, mut p6) = (0, 0, 0);
-        for sample in samples.iter().filter(|s| matches!(s.data_type.as_str(), "KG1000" | "KG50")) {
+        for sample in samples
+            .iter()
+            .filter(|s| matches!(s.data_type.as_str(), "KG1000" | "KG50"))
+        {
             let raw = recorded[&sample.id];
             let served = sample.values[0].unwrap();
             if sample.data_type == "KG1000" {
-                assert_eq!(served, loadcell::legacy_raw_to_volts(raw), "id {}", sample.id);
+                assert_eq!(
+                    served,
+                    loadcell::legacy_raw_to_volts(raw),
+                    "id {}",
+                    sample.id
+                );
             } else {
                 assert_eq!(served, raw, "P6 KG50 was already volts (id {})", sample.id);
                 p6 += 1;
@@ -1324,7 +1481,9 @@ mod loadcell_volts_replay_tests {
                 timestamp_ms: sample.timestamp_ms,
                 data_type: sample.data_type.clone(),
                 sender_id: sample.sender_id.clone(),
-                values: sample.values.clone(), over_range: 0, over_range_low: 0,
+                values: sample.values.clone(),
+                over_range: 0,
+                over_range_low: 0,
             };
             let after = replay.project(row)[1].values[0];
             match (before, after) {
@@ -1342,7 +1501,10 @@ mod loadcell_volts_replay_tests {
         }
         assert_eq!(weighed + railed, 222);
         assert_eq!(p6, 61);
-        assert!(railed > 0 && weighed > 100, "{weighed} weighed, {railed} railed");
+        assert!(
+            railed > 0 && weighed > 100,
+            "{weighed} weighed, {railed} railed"
+        );
     }
 
     #[tokio::test]
@@ -1350,23 +1512,46 @@ mod loadcell_volts_replay_tests {
         let db = legacy_recording().await;
         crate::telemetry_db::mark_loadcell_volts(&db).await.unwrap();
         let first = crate::telemetry_db::loadcell_volts_from_id(&db).await;
-        let last_legacy: i64 = FIXTURE.lines().last().unwrap().split(',').next().unwrap().parse().unwrap();
+        let last_legacy: i64 = FIXTURE
+            .lines()
+            .last()
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
         assert_eq!(first, last_legacy + 1, "rows already recorded stay legacy");
         sqlx::query("INSERT INTO telemetry VALUES (?, 1794878858999, 1794878858990, 'DAQ', 'KG1000', '[0.25]', '[]')")
             .bind(first)
             .execute(&db).await.unwrap();
         // Reopening keeps the first mark.
         crate::telemetry_db::mark_loadcell_volts(&db).await.unwrap();
-        assert_eq!(crate::telemetry_db::loadcell_volts_from_id(&db).await, first);
+        assert_eq!(
+            crate::telemetry_db::loadcell_volts_from_id(&db).await,
+            first
+        );
         let exported = export_from(&db).await.unwrap();
-        let last = exported["samples"].as_array().unwrap().last().unwrap().clone();
-        assert_eq!((last["id"].as_i64(), last["values"][0].as_f64()), (Some(first), Some(0.25)));
+        let last = exported["samples"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (last["id"].as_i64(), last["values"][0].as_f64()),
+            (Some(first), Some(0.25))
+        );
         assert_eq!(exported["loadcell_units"], "adc_volts");
     }
 
     #[tokio::test]
     async fn an_activated_sd_resolved_view_uses_its_own_mark() {
-        let db = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE telemetry (id INTEGER PRIMARY KEY, timestamp_ms INTEGER NOT NULL, source_timestamp_ms INTEGER, sender_id TEXT, data_type TEXT NOT NULL, values_json TEXT, payload_json TEXT)")
             .execute(&db).await.unwrap();
         crate::telemetry_db::mark_loadcell_volts(&db).await.unwrap();
@@ -1374,9 +1559,15 @@ mod loadcell_volts_replay_tests {
             .execute(&db).await.unwrap();
         crate::recording_sd::activate_resolved(&db).await.unwrap();
         // Resolved before the resolver converted legacy rows: all legacy raw.
-        assert_eq!(crate::telemetry_db::loadcell_volts_from_id(&db).await, i64::MAX);
+        assert_eq!(
+            crate::telemetry_db::loadcell_volts_from_id(&db).await,
+            i64::MAX
+        );
         sqlx::query("CREATE TABLE sd_replay_loadcell_units (id INTEGER PRIMARY KEY CHECK(id=1), unit TEXT NOT NULL)")
             .execute(&db).await.unwrap();
-        assert_eq!(crate::telemetry_db::loadcell_volts_from_id(&db).await, i64::MIN);
+        assert_eq!(
+            crate::telemetry_db::loadcell_volts_from_id(&db).await,
+            i64::MIN
+        );
     }
 }

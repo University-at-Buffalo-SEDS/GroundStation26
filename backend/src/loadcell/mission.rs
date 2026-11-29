@@ -78,7 +78,11 @@ fn install(
 ) -> anyhow::Result<()> {
     check_channel(&value)?;
     if matches!(channel, "ch1" | "kg50") {
-        super::mcp_reference::check_incoming(cfg, Some(&value.calibration), value.thermal.as_ref())?;
+        super::mcp_reference::check_incoming(
+            cfg,
+            Some(&value.calibration),
+            value.thermal.as_ref(),
+        )?;
     }
     cfg.extra_channels.insert(channel.into(), value.calibration);
     cfg.thermal.remove(sensor);
@@ -179,7 +183,11 @@ pub fn replace(
         "calibration/kg50" => {
             let incoming: Kg50 = serde_json::from_value(value.clone())?;
             for profile in incoming.profiles.values() {
-                super::mcp_reference::check_incoming(&next, profile.channel.as_ref(), profile.thermal.as_ref())?;
+                super::mcp_reference::check_incoming(
+                    &next,
+                    profile.channel.as_ref(),
+                    profile.thermal.as_ref(),
+                )?;
             }
             install(&mut next, "kg50", "KG50", incoming.active)?;
             next.kg50_input = incoming.input;
@@ -349,8 +357,15 @@ mod persistence_tests {
         assert!(error.to_string().contains("reference"), "{error}");
         super::super::mcp_reference::set_reference(&mut local, 2.2).unwrap();
         let merged = replace(&local, key, &snapshot(&local).unwrap()[key], &value).unwrap();
-        assert_eq!(merged.extra_channels["ch1"].linear.m, peer.extra_channels["ch1"].linear.m);
+        assert_eq!(
+            merged.extra_channels["ch1"].linear.m,
+            peer.extra_channels["ch1"].linear.m
+        );
         // IADC is not an MCP3564R input and carries no reference.
-        assert!(snapshot(&local).unwrap()["calibration/iadc"]["calibration"].get("fitted_mcp_vref_v").is_none());
+        assert!(
+            snapshot(&local).unwrap()["calibration/iadc"]["calibration"]
+                .get("fitted_mcp_vref_v")
+                .is_none()
+        );
     }
 }

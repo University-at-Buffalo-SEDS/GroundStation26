@@ -5,7 +5,15 @@ use axum::Json;
 
 pub(super) fn routes() -> Router<Arc<MediaState>> {
     Router::new()
-        .route("/assets/stay-awake.js", get(|| async { ([(header::CONTENT_TYPE,"text/javascript")],gs_browser_assets::STAY_AWAKE_JS) }))
+        .route(
+            "/assets/stay-awake.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    gs_browser_assets::STAY_AWAKE_JS,
+                )
+            }),
+        )
         .route("/api/media-assets/program", get(page))
         .route(
             "/assets/program-map.js",
@@ -45,14 +53,21 @@ pub(super) fn routes() -> Router<Arc<MediaState>> {
         )
         .route(
             "/assets/stream-sequence-visuals.js",
-            get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], gs_browser_assets::STREAM_SEQUENCE_VISUALS_JS) }),
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    gs_browser_assets::STREAM_SEQUENCE_VISUALS_JS,
+                )
+            }),
         )
         .route(
             "/assets/program-diagram.js",
             get(|| async {
                 // Optional asset: an older frontend checkout has no diagram script.
                 match gs_browser_assets::asset_bytes("PROGRAM_DIAGRAM_JS") {
-                    Some(bytes) => ([(header::CONTENT_TYPE, "text/javascript")], bytes).into_response(),
+                    Some(bytes) => {
+                        ([(header::CONTENT_TYPE, "text/javascript")], bytes).into_response()
+                    }
                     None => StatusCode::NOT_FOUND.into_response(),
                 }
             }),
@@ -62,13 +77,18 @@ pub(super) fn routes() -> Router<Arc<MediaState>> {
             get(|| async {
                 // Optional asset: an older frontend checkout has no studio script.
                 match gs_browser_assets::asset_bytes("PROGRAM_STUDIO_JS") {
-                    Some(bytes) => ([(header::CONTENT_TYPE, "text/javascript")], bytes).into_response(),
+                    Some(bytes) => {
+                        ([(header::CONTENT_TYPE, "text/javascript")], bytes).into_response()
+                    }
                     None => StatusCode::NOT_FOUND.into_response(),
                 }
             }),
         )
         .route("/api/media-assets/program/state", get(program_state))
-        .route("/api/media-assets/program/vehicle-geometry", get(program_vehicle_geometry))
+        .route(
+            "/api/media-assets/program/vehicle-geometry",
+            get(program_vehicle_geometry),
+        )
         .route("/api/media-assets/program/audio", get(program_audio))
         .route(
             "/assets/program-audio.js",
@@ -92,7 +112,10 @@ pub(super) fn routes() -> Router<Arc<MediaState>> {
             }),
         )
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn page(
     State(state): State<Arc<MediaState>>,
     Query(query): Query<MediaQuery>,
@@ -157,8 +180,11 @@ fn retain_program_snapshot(
         .back()
         .is_none_or(|(time, _)| now.saturating_sub(*time) >= PROGRAM_SAMPLE_MS)
     {
-        let previous=history.back().filter(|(at,_)|now.saturating_sub(*at)<=2000).map(|(_,value)|value);
-        crate::sequence_stream::observe_clock_progress(previous,&mut snapshot);
+        let previous = history
+            .back()
+            .filter(|(at, _)| now.saturating_sub(*at) <= 2000)
+            .map(|(_, value)| value);
+        crate::sequence_stream::observe_clock_progress(previous, &mut snapshot);
         history.push_back((now, snapshot));
     }
     while history.len() > MAX_PROGRAM_SNAPSHOTS
@@ -200,7 +226,10 @@ pub(super) async fn capture_history(state: Arc<MediaState>) {
     }
 }
 
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn program_state(
     State(state): State<Arc<MediaState>>,
     Query(query): Query<MediaQuery>,
@@ -218,8 +247,14 @@ async fn program_state(
         ),
         (None, Some(scene)) => {
             let studio = &presentation.broadcast.studio;
-            let scene = studio.scene(scene).ok_or_else(|| error(StatusCode::NOT_FOUND, "Unknown scene"))?;
-            let layout = studio.layouts.iter().find(|l| l.id == scene.layout_id).ok_or_else(|| error(StatusCode::NOT_FOUND, "Unknown layout"))?;
+            let scene = studio
+                .scene(scene)
+                .ok_or_else(|| error(StatusCode::NOT_FOUND, "Unknown scene"))?;
+            let layout = studio
+                .layouts
+                .iter()
+                .find(|l| l.id == scene.layout_id)
+                .ok_or_else(|| error(StatusCode::NOT_FOUND, "Unknown layout"))?;
             Some((scene.clone(), layout.clone()))
         }
         (None, None) => None,
@@ -239,7 +274,10 @@ async fn program_state(
         .unwrap_or_else(|| {
             now.saturating_sub(presentation.broadcast.delay_seconds as u64 * 1000 + 2500)
         });
-    let target=query.playback_ms.filter(|at|*at<=target&&target-*at<=30_000).unwrap_or(target);
+    let target = query
+        .playback_ms
+        .filter(|at| *at <= target && target - *at <= 30_000)
+        .unwrap_or(target);
     let live_telemetry = delayed_program_snapshot(&history, target);
     drop(history);
     let telemetry = if let Some(plan) = &presentation.broadcast.replay {
@@ -250,7 +288,8 @@ async fn program_state(
     let mut streams = Vec::new();
     // A taken studio scene owns the programme; the rundown's per-phase scene
     // applies to the classic layouts only.
-    let effective_scene = if studio_override.is_some() || presentation.broadcast.layout == "studio" {
+    let effective_scene = if studio_override.is_some() || presentation.broadcast.layout == "studio"
+    {
         "studio"
     } else {
         telemetry
@@ -282,9 +321,9 @@ async fn program_state(
     } else {
         fetch_streams(&state).await.unwrap_or_default().0
     };
-    let resolved = studio_scene
-        .as_ref()
-        .map(|(scene, layout)| super::super::studio::resolve(scene, layout, &available, &presentation));
+    let resolved = studio_scene.as_ref().map(|(scene, layout)| {
+        super::super::studio::resolve(scene, layout, &available, &presentation)
+    });
     let chosen: Vec<String> = if no_video {
         Vec::new()
     } else if let Some(replay) = &presentation.broadcast.replay {
@@ -293,7 +332,13 @@ async fn program_state(
         // Exactly the scene's cameras (a hidden camera named in a scene shows).
         available
             .iter()
-            .filter(|s| s.live && resolved.cameras.iter().any(|id| id == s.id.strip_prefix("transcoded-").unwrap_or(&s.id)))
+            .filter(|s| {
+                s.live
+                    && resolved
+                        .cameras
+                        .iter()
+                        .any(|id| id == s.id.strip_prefix("transcoded-").unwrap_or(&s.id))
+            })
             .take(8)
             .map(|s| s.id.clone())
             .collect()
@@ -302,10 +347,16 @@ async fn program_state(
             .iter()
             .filter(|s| {
                 s.live
-                    && !presentation.broadcast.hidden_stream_ids.iter().any(|id|id==s.id.strip_prefix("transcoded-").unwrap_or(&s.id))
+                    && !presentation
+                        .broadcast
+                        .hidden_stream_ids
+                        .iter()
+                        .any(|id| id == s.id.strip_prefix("transcoded-").unwrap_or(&s.id))
                     && (effective_scene != "interview"
-                        || s.id.strip_prefix("transcoded-").unwrap_or(&s.id) == presentation.broadcast.interview.main_stream_id
-                        || s.id.strip_prefix("transcoded-").unwrap_or(&s.id) == presentation.broadcast.interview.pip_stream_id)
+                        || s.id.strip_prefix("transcoded-").unwrap_or(&s.id)
+                            == presentation.broadcast.interview.main_stream_id
+                        || s.id.strip_prefix("transcoded-").unwrap_or(&s.id)
+                            == presentation.broadcast.interview.pip_stream_id)
             })
             .take(8)
             .map(|s| s.id.clone())
@@ -321,8 +372,12 @@ async fn program_state(
         } else {
             format!("/api/media-assets/hls/{id}/index.m3u8?ticket={access}")
         };
-        let logical=id.strip_prefix("transcoded-").unwrap_or(&id);
-        let fallback=available.iter().find(|s|s.id==id).map(|s|s.name.as_str()).unwrap_or(logical);
+        let logical = id.strip_prefix("transcoded-").unwrap_or(&id);
+        let fallback = available
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.name.as_str())
+            .unwrap_or(logical);
         streams.push(serde_json::json!({"id":logical,"label":presentation.stream_labels.get(logical).map(String::as_str).unwrap_or(fallback),"url":url}));
     }
     // Live diagram scenes carry their (static) topology; the delayed inputs
@@ -343,17 +398,24 @@ async fn program_state(
         let mut value = r.value;
         value["mode"] = studio_mode.into();
         value["take_seq"] = presentation.broadcast.studio.take_seq.into();
-        value["transition"] = serde_json::to_value(&presentation.broadcast.studio.transition).unwrap_or_default();
+        value["transition"] =
+            serde_json::to_value(&presentation.broadcast.studio.transition).unwrap_or_default();
         value
     });
     // The page fetches the vehicle geometry (program_vehicle_geometry) only when this hash changes.
-    let vehicle_geometry_hash = crate::vehicle_geometry::current(&state.app).source.hash.clone();
+    let vehicle_geometry_hash = crate::vehicle_geometry::current(&state.app)
+        .source
+        .hash
+        .clone();
     Ok(([(header::CACHE_CONTROL,"no-store")],Json(serde_json::json!({"broadcast":presentation.broadcast,"streams":streams,"server_now_ms":now,"telemetry":telemetry,"diagram_topology":diagram_topology,"studio":studio,"vehicle_geometry_hash":vehicle_geometry_hash}))).into_response())
 }
 
 /// The station's vehicle geometry for the programme page (its silhouettes);
 /// the same reply as `GET /api/vehicle/geometry`, under the programme ticket.
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn program_vehicle_geometry(
     State(state): State<Arc<MediaState>>,
     Query(query): Query<MediaQuery>,
@@ -362,7 +424,11 @@ async fn program_vehicle_geometry(
     let headers = ticket_headers(&state, &headers, &query, "program").await?;
     authorize(&state, &headers, Permission::ViewData).await?;
     let geometry = crate::vehicle_geometry::current(&state.app);
-    Ok(([(header::CACHE_CONTROL, "no-cache")], Json(geometry.as_ref().clone())).into_response())
+    Ok((
+        [(header::CACHE_CONTROL, "no-cache")],
+        Json(geometry.as_ref().clone()),
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
@@ -371,7 +437,10 @@ struct AudioCursor {
     after: u64,
 }
 
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn program_audio(
     State(state): State<Arc<MediaState>>,
     Query(query): Query<MediaQuery>,
@@ -380,21 +449,25 @@ async fn program_audio(
 ) -> ApiResult<Response> {
     authorize_media(&state, &headers, &query, "program").await?;
     let broadcast = read_presentation(&state).await?.broadcast;
-    let audio_delay=query.playback_ms.filter(|at|*at<=now_ms()&&now_ms()-*at<=90_000).map(|at|((now_ms()-at).div_ceil(1000)as u32).max(broadcast.delay_seconds)).unwrap_or(broadcast.delay_seconds);
+    let audio_delay = query
+        .playback_ms
+        .filter(|at| *at <= now_ms() && now_ms() - *at <= 90_000)
+        .map(|at| ((now_ms() - at).div_ceil(1000) as u32).max(broadcast.delay_seconds))
+        .unwrap_or(broadcast.delay_seconds);
     let batch = if (broadcast.comms_audio_enabled || broadcast.commentary_audio_enabled)
         && broadcast.replay.is_none()
     {
-        state
-            .voice
-            .audience_batch(cursor.after, audio_delay)
-            .await
+        state.voice.audience_batch(cursor.after, audio_delay).await
     } else {
         serde_json::json!({"enabled":false,"generation":0,"cursor":0,"frames":[]})
     };
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(batch)).into_response())
 }
 
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn dashboard_status(
     State(state): State<Arc<MediaState>>,
     headers: HeaderMap,
@@ -413,10 +486,11 @@ pub(in crate::media) fn telemetry_snapshot(
     now: u64,
 ) -> serde_json::Value {
     let phase = *app.state.lock().unwrap();
-    let (profile_id, profile) = presentation
-        .broadcast
-        .rundown
-        .profile_with_fc(phase, app.fc_phase.snapshot().map(|seen| seen.phase), crate::runtime_mode::is_test_fire());
+    let (profile_id, profile) = presentation.broadcast.rundown.profile_with_fc(
+        phase,
+        app.fc_phase.snapshot().map(|seen| seen.phase),
+        crate::runtime_mode::is_test_fire(),
+    );
     let fill_source = app.fill_targets.lock().unwrap().fill_source;
     let stats: Vec<_> = {
         let rows = app.recent_telemetry_cache.lock().unwrap();
@@ -432,25 +506,54 @@ pub(in crate::media) fn telemetry_snapshot(
             serde_json::json!({"label":stat.label,"value":value,"unit":stat.unit,"precision":stat.precision,"format":stat.format,"binding":binding})
         }).collect()
     };
-    let procedure=crate::telemetry_task::procedure_clock::for_wall(now);
-    let clock=app.launch_clock_snapshot();
-    let sampled=procedure.timestamp_ms();
-    let remaining=if clock.kind==crate::telemetry_db::LaunchClockKind::TMinus {
-        match (clock.anchor_timestamp_ms,clock.duration_ms) {
-            (Some(anchor),Some(duration))=>Some(duration.saturating_sub(sampled.saturating_sub(anchor))),
-            (Some(target),None)=>Some(target.saturating_sub(sampled)),
-            (None,Some(duration))=>Some(duration),_=>None,
+    let procedure = crate::telemetry_task::procedure_clock::for_wall(now);
+    let clock = app.launch_clock_snapshot();
+    let sampled = procedure.timestamp_ms();
+    let remaining = if clock.kind == crate::telemetry_db::LaunchClockKind::TMinus {
+        match (clock.anchor_timestamp_ms, clock.duration_ms) {
+            (Some(anchor), Some(duration)) => {
+                Some(duration.saturating_sub(sampled.saturating_sub(anchor)))
+            }
+            (Some(target), None) => Some(target.saturating_sub(sampled)),
+            (None, Some(duration)) => Some(duration),
+            _ => None,
         }
-    }else{None};
-    let stream_clock=crate::sequence_stream::Clock {
-        kind:match clock.kind {crate::telemetry_db::LaunchClockKind::Idle=>"idle",crate::telemetry_db::LaunchClockKind::TMinus=>"t_minus",crate::telemetry_db::LaunchClockKind::TPlus=>"t_plus"}.into(),
-        source_kind:if procedure.model_monotonic_ms().is_some(){"model_procedure"}else{"host_wall"}.into(),
-        sampled_timestamp_ms:sampled,anchor_timestamp_ms:clock.anchor_timestamp_ms,duration_ms:clock.duration_ms,remaining_ms:remaining,advancing:false,
+    } else {
+        None
     };
-    let sequence_visuals=crate::sequence_stream::project(stream_clock,Some(crate::gse::progress::stream_observation(app)),app.umbilical_stream_outputs(),app.umbilical_stream_commands());
+    let stream_clock = crate::sequence_stream::Clock {
+        kind: match clock.kind {
+            crate::telemetry_db::LaunchClockKind::Idle => "idle",
+            crate::telemetry_db::LaunchClockKind::TMinus => "t_minus",
+            crate::telemetry_db::LaunchClockKind::TPlus => "t_plus",
+        }
+        .into(),
+        source_kind: if procedure.model_monotonic_ms().is_some() {
+            "model_procedure"
+        } else {
+            "host_wall"
+        }
+        .into(),
+        sampled_timestamp_ms: sampled,
+        anchor_timestamp_ms: clock.anchor_timestamp_ms,
+        duration_ms: clock.duration_ms,
+        remaining_ms: remaining,
+        advancing: false,
+    };
+    let sequence_visuals = crate::sequence_stream::project(
+        stream_clock,
+        Some(crate::gse::progress::stream_observation(app)),
+        app.umbilical_stream_outputs(),
+        app.umbilical_stream_commands(),
+    );
     // Diagram inputs only while a diagram scene can be shown (no cost otherwise).
     let diagram_wanted = crate::diagrams::is_scene(&presentation.broadcast.layout)
-        || presentation.broadcast.rundown.profiles.values().any(|p| crate::diagrams::is_scene(&p.scene))
+        || presentation
+            .broadcast
+            .rundown
+            .profiles
+            .values()
+            .any(|p| crate::diagrams::is_scene(&p.scene))
         || presentation.broadcast.studio.wants_diagram();
     let diagram = diagram_wanted.then(|| crate::diagrams::program_inputs(app, now));
     serde_json::json!({"phase":format!("{phase:?}"),"test_fire_mode":crate::runtime_mode::is_test_fire(),"stats":stats,"profile":profile_id,"cycle_seconds":profile.cycle_seconds,"stats_per_page":profile.stats_per_page,"scene":profile.scene,"positions":crate::antenna::snapshot(),"t_clock":program_t_clock(&clock,sampled),"sequence_visuals":sequence_visuals,"diagram":diagram})
@@ -618,26 +721,63 @@ pub(super) fn delayed_playlist(
     }
     Ok((result.join("\n") + "\n", segments))
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
-async fn hls(State(state):State<Arc<MediaState>>,Path((id,file)):Path<(String,String)>,Query(query):Query<MediaQuery>,headers:HeaderMap)->ApiResult<Response>{
-    hls_impl(state,id,file,query,headers,false).await
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
+async fn hls(
+    State(state): State<Arc<MediaState>>,
+    Path((id, file)): Path<(String, String)>,
+    Query(query): Query<MediaQuery>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    hls_impl(state, id, file, query, headers, false).await
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
-pub(crate) async fn raw_hls(State(state):State<Arc<MediaState>>,Path((id,file)):Path<(String,String)>,Query(query):Query<MediaQuery>,headers:HeaderMap)->ApiResult<Response>{
-    hls_impl(state,id,file,query,headers,true).await
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
+pub(crate) async fn raw_hls(
+    State(state): State<Arc<MediaState>>,
+    Path((id, file)): Path<(String, String)>,
+    Query(query): Query<MediaQuery>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    hls_impl(state, id, file, query, headers, true).await
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
-async fn hls_impl(state:Arc<MediaState>,id:String,file:String,query:MediaQuery,headers:HeaderMap,raw:bool)->ApiResult<Response>{
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
+async fn hls_impl(
+    state: Arc<MediaState>,
+    id: String,
+    file: String,
+    query: MediaQuery,
+    headers: HeaderMap,
+    raw: bool,
+) -> ApiResult<Response> {
     check_id(&id)?;
     if !valid_hls_file(&file) {
         return Err(error(StatusCode::BAD_REQUEST, "Invalid HLS path"));
     }
-    let resource=if raw {format!("raw-stream:{id}")}else{format!("stream:{id}")};
+    let resource = if raw {
+        format!("raw-stream:{id}")
+    } else {
+        format!("stream:{id}")
+    };
     let headers = ticket_headers(&state, &headers, &query, &resource).await?;
-    if raw {authorize_preview(&state,&headers).await?;}
+    if raw {
+        authorize_preview(&state, &headers).await?;
+    }
     authorize(&state, &headers, Permission::ViewData).await?;
     let broadcast = read_presentation(&state).await?.broadcast;
-    if !raw && broadcast.hidden_stream_ids.iter().any(|hidden|hidden==id.strip_prefix("transcoded-").unwrap_or(&id)) {
+    if !raw
+        && broadcast
+            .hidden_stream_ids
+            .iter()
+            .any(|hidden| hidden == id.strip_prefix("transcoded-").unwrap_or(&id))
+    {
         return Err(error(StatusCode::FORBIDDEN, "Camera removed from program"));
     }
     let cutoff = now_ms().saturating_sub(broadcast.delay_seconds as u64 * 1000);
@@ -691,17 +831,26 @@ async fn hls_impl(state:Arc<MediaState>,id:String,file:String,query:MediaQuery,h
     }
     let content = if file.ends_with(".m3u8") {
         let access = ticket(&state, &headers, &resource).await?;
-        let (delayed, entries) = if raw {(std::str::from_utf8(&bytes).map_err(|_|error(StatusCode::BAD_GATEWAY,"Invalid playlist"))?.to_owned(),Vec::new())}else{delayed_playlist(
-            std::str::from_utf8(&bytes)
-                .map_err(|_| error(StatusCode::BAD_GATEWAY, "Invalid playlist"))?,
-            cutoff,
-        )
-        .map_err(|_| {
-            error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Building delayed video buffer",
+        let (delayed, entries) = if raw {
+            (
+                std::str::from_utf8(&bytes)
+                    .map_err(|_| error(StatusCode::BAD_GATEWAY, "Invalid playlist"))?
+                    .to_owned(),
+                Vec::new(),
             )
-        })?};
+        } else {
+            delayed_playlist(
+                std::str::from_utf8(&bytes)
+                    .map_err(|_| error(StatusCode::BAD_GATEWAY, "Invalid playlist"))?,
+                cutoff,
+            )
+            .map_err(|_| {
+                error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Building delayed video buffer",
+                )
+            })?
+        };
         {
             let mut segments = state.hls_segments.lock().await;
             segments.retain(|_, end| *end == 0 || *end >= now_ms().saturating_sub(120000));
@@ -729,7 +878,10 @@ async fn hls_impl(state:Arc<MediaState>,id:String,file:String,query:MediaQuery,h
         .into_response())
 }
 
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn roles(State(state): State<Arc<MediaState>>, headers: HeaderMap) -> ApiResult<Response> {
     let p = crate::web::authorize_headers(&state.app, &headers, Permission::ViewData).await?;
     if p.anonymous
@@ -755,7 +907,10 @@ struct RoleChange {
     username: String,
     stream_master: bool,
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn set_role(
     State(state): State<Arc<MediaState>>,
     headers: HeaderMap,
@@ -870,7 +1025,9 @@ mod tests {
                 timestamp_ms: 100_000,
                 data_type: "GPS_DATA".into(),
                 sender_id: "RF".into(),
-                values: vec![Some(42.0), Some(-78.0), Some(125.0)], over_range: 0, over_range_low: 0,
+                values: vec![Some(42.0), Some(-78.0), Some(125.0)],
+                over_range: 0,
+                over_range_low: 0,
             });
         let fresh = telemetry_snapshot(&app, &profile, 100_500);
         assert_eq!(fresh["stats"][0]["binding"]["data_type"], "GPS_DATA");
@@ -889,7 +1046,9 @@ mod tests {
                     timestamp_ms: now as i64,
                     data_type: "GPS_DATA".into(),
                     sender_id: "RF".into(),
-                    values: vec![Some(42.0), Some(-78.0), Some(sample as f32)], over_range: 0, over_range_low: 0,
+                    values: vec![Some(42.0), Some(-78.0), Some(sample as f32)],
+                    over_range: 0,
+                    over_range_low: 0,
                 });
             assert_eq!(
                 telemetry_snapshot(&app, &profile, now)["stats"][0]["value"].as_f64(),
@@ -916,11 +1075,19 @@ mod tests {
             let mut rows = app.recent_telemetry_cache.lock().unwrap();
             rows.clear();
             rows.push_back(crate::types::TelemetryRow {
-                timestamp_ms: at, data_type: "GPS_DATA".into(), sender_id: "RF".into(),
-                values: vec![Some(42.0), Some(-78.0), Some(125.0)], over_range: 0, over_range_low: 0,
+                timestamp_ms: at,
+                data_type: "GPS_DATA".into(),
+                sender_id: "RF".into(),
+                values: vec![Some(42.0), Some(-78.0), Some(125.0)],
+                over_range: 0,
+                over_range_low: 0,
             });
             drop(rows);
-            assert_eq!(telemetry_snapshot(&app, &presentation, now)["stats"][0]["value"].as_f64(), expected, "row={at}, now={now}");
+            assert_eq!(
+                telemetry_snapshot(&app, &presentation, now)["stats"][0]["value"].as_f64(),
+                expected,
+                "row={at}, now={now}"
+            );
         }
         // A newer invalid matching row stays unknown; do not silently revive
         // an older matching row behind it or mint a replacement timestamp.
@@ -928,8 +1095,12 @@ mod tests {
         rows.clear();
         for at in [9_999, 10_001] {
             rows.push_back(crate::types::TelemetryRow {
-                timestamp_ms: at, data_type: "GPS_DATA".into(), sender_id: "RF".into(),
-                values: vec![Some(42.0), Some(-78.0), Some(125.0)], over_range: 0, over_range_low: 0,
+                timestamp_ms: at,
+                data_type: "GPS_DATA".into(),
+                sender_id: "RF".into(),
+                values: vec![Some(42.0), Some(-78.0), Some(125.0)],
+                over_range: 0,
+                over_range_low: 0,
             });
         }
         drop(rows);
@@ -1049,14 +1220,23 @@ mod tests {
         // Hours and days extend the lead field instead of wrapping minutes.
         clock.kind = LaunchClockKind::TPlus;
         clock.anchor_timestamp_ms = Some(0);
-        assert_eq!(program_t_clock(&clock, 3_723_456).as_deref(), Some("T+ 1:02:03.46"));
-        assert_eq!(program_t_clock(&clock, 93_784_000).as_deref(), Some("T+ 1:02:03:04.00"));
+        assert_eq!(
+            program_t_clock(&clock, 3_723_456).as_deref(),
+            Some("T+ 1:02:03.46")
+        );
+        assert_eq!(
+            program_t_clock(&clock, 93_784_000).as_deref(),
+            Some("T+ 1:02:03:04.00")
+        );
         assert_eq!(
             program_t_clock(&clock, i64::MAX).as_deref(),
             Some("T+ 106751991167:07:12:55.81")
         );
         clock.anchor_timestamp_ms = Some(i64::MAX);
-        assert_eq!(program_t_clock(&clock, i64::MIN).as_deref(), Some("T+ 00:00.00"));
+        assert_eq!(
+            program_t_clock(&clock, i64::MIN).as_deref(),
+            Some("T+ 00:00.00")
+        );
     }
     #[test]
     fn playlist_uris_are_scoped() {

@@ -66,7 +66,11 @@ fn unaffected_view(state: &AppState) -> Vec<(String, bool, Option<(bool, Option<
         .iter()
         .map(|cmd| {
             let name = crate::sequences::command_name(cmd);
-            (name.to_string(), state.is_command_allowed(cmd), control(state, name))
+            (
+                name.to_string(),
+                state.is_command_allowed(cmd),
+                control(state, name),
+            )
         })
         .collect()
 }
@@ -118,7 +122,11 @@ async fn sequences_are_refused_with_the_inline_reason_in_every_mode_and_restored
             assert!(refusal(&state, cmd).is_none());
             assert_eq!(state.is_command_allowed(cmd), *before, "{mode:?} {cmd:?}");
         }
-        assert_ne!(cold_flow::status(&state).reason, DISABLED_REASON, "{mode:?}");
+        assert_ne!(
+            cold_flow::status(&state).reason,
+            DISABLED_REASON,
+            "{mode:?}"
+        );
         assert_ne!(
             control(&state, "Turbocharge").unwrap().1.as_deref(),
             Some(DISABLED_REASON)
@@ -144,7 +152,10 @@ async fn launch_abort_reset_recovery_and_manual_commands_are_unchanged_in_every_
                 (state, None, None)
             };
             if armed {
-                assert!(state.is_command_allowed(&TelemetryCommand::Launch), "{mode:?}");
+                assert!(
+                    state.is_command_allowed(&TelemetryCommand::Launch),
+                    "{mode:?}"
+                );
             }
             let off = unaffected_view(&state);
             enable(&state, true);
@@ -153,7 +164,10 @@ async fn launch_abort_reset_recovery_and_manual_commands_are_unchanged_in_every_
             for cmd in unaffected_commands() {
                 assert!(refusal(&state, &cmd).is_none());
             }
-            assert!(state.is_command_allowed(&TelemetryCommand::Abort), "{mode:?}");
+            assert!(
+                state.is_command_allowed(&TelemetryCommand::Abort),
+                "{mode:?}"
+            );
             if let Some(path) = path {
                 let _ = std::fs::remove_file(path);
             }
@@ -165,7 +179,11 @@ async fn launch_abort_reset_recovery_and_manual_commands_are_unchanged_in_every_
 /// ignition-pair peers, so Launch admission depends only on the gate under test.
 async fn launch_rig(
     mode: Mode,
-) -> (Arc<AppState>, Option<std::path::PathBuf>, crate::ignition_pair::fixture::Peers) {
+) -> (
+    Arc<AppState>,
+    Option<std::path::PathBuf>,
+    crate::ignition_pair::fixture::Peers,
+) {
     use sedsnet::router::{Router, RouterConfig};
     let state = crate::state::tests::test_app_state().await;
     if mode == Mode::TestFire {
@@ -174,7 +192,8 @@ async fn launch_rig(
                 .with_sender("GS"),
         ));
         let path = armed_fixture_with_real_pair_for_test(&state, &router);
-        let peers = crate::ignition_pair::fixture::Peers::warm_pair_only(&state, router.clone()).await;
+        let peers =
+            crate::ignition_pair::fixture::Peers::warm_pair_only(&state, router.clone()).await;
         return (state, Some(path), peers);
     }
     let router = Arc::new(Router::new(RouterConfig::new([
@@ -233,8 +252,14 @@ async fn qd_and_retraction_launch_gates_are_untouched_and_abort_works_in_every_m
             enable(state, false);
             let off = launch(state);
             enable(state, true);
-            assert_eq!(on, off, "{mode:?} {label}: the setting changed launch admission");
-            assert!(state.is_command_allowed(&TelemetryCommand::Abort), "{mode:?} {label}");
+            assert_eq!(
+                on, off,
+                "{mode:?} {label}: the setting changed launch admission"
+            );
+            assert!(
+                state.is_command_allowed(&TelemetryCommand::Abort),
+                "{mode:?} {label}"
+            );
             on
         };
         // The rig is otherwise launch-ready: every remaining refusal below
@@ -253,7 +278,10 @@ async fn qd_and_retraction_launch_gates_are_untouched_and_abort_works_in_every_m
             if matches!(mode, Mode::Normal | Mode::Testing) {
                 assert_eq!(not_started, (false, false), "{mode:?}");
                 let (enabled, reason) = control(&state, "Launch").unwrap();
-                assert!(!enabled && reason.is_some_and(|r| !r.is_empty()), "{mode:?}");
+                assert!(
+                    !enabled && reason.is_some_and(|r| !r.is_empty()),
+                    "{mode:?}"
+                );
             }
             // QD dispatched, awaiting its acknowledgement (moving).
             {
@@ -272,7 +300,10 @@ async fn qd_and_retraction_launch_gates_are_untouched_and_abort_works_in_every_m
                     None,
                     revision(),
                 ));
-                assert!(state.gse.lock().unwrap().operational.qd.queued(), "{mode:?}");
+                assert!(
+                    state.gse.lock().unwrap().operational.qd.queued(),
+                    "{mode:?}"
+                );
                 assert!(state.is_command_allowed(&TelemetryCommand::Abort));
             }
             // QD acknowledged and settled.
@@ -297,9 +328,16 @@ async fn qd_and_retraction_launch_gates_are_untouched_and_abort_works_in_every_m
         state.plumbing_drive.begin_settings();
         let gate = crate::actuator_plumbing::retraction_gate(&state);
         assert!(!gate.allowed && gate.phase == "pending", "{mode:?}");
-        assert_eq!(compare(&state, "retraction pending"), (false, false), "{mode:?}");
+        assert_eq!(
+            compare(&state, "retraction pending"),
+            (false, false),
+            "{mode:?}"
+        );
         let (enabled, reason) = control(&state, "Launch").unwrap();
-        assert!(!enabled && reason.is_some_and(|r| !r.is_empty()), "{mode:?}");
+        assert!(
+            !enabled && reason.is_some_and(|r| !r.is_empty()),
+            "{mode:?}"
+        );
         assert!(launch_only(&state));
         if let Some(path) = path {
             let _ = std::fs::remove_file(path);
@@ -311,7 +349,10 @@ async fn qd_and_retraction_launch_gates_are_untouched_and_abort_works_in_every_m
 async fn hitl_engine_sequences_and_automatic_fill_start_are_refused_while_enabled() {
     let _mode = crate::runtime_mode::test_support::thread_mode(Mode::Hitl);
     let (state, sent, peer) = tests::button_test_state().await;
-    assert_eq!(command_allowed(&state, &TelemetryCommand::NitrogenTest), Some(true));
+    assert_eq!(
+        command_allowed(&state, &TelemetryCommand::NitrogenTest),
+        Some(true)
+    );
     enable(&state, true);
     assert!(!state.is_command_allowed(&TelemetryCommand::NitrogenTest));
     // Every path into the engine (operator, recorded fill, automatic zero
@@ -328,7 +369,10 @@ async fn hitl_engine_sequences_and_automatic_fill_start_are_refused_while_enable
         assert_eq!(rt.engine.status.phase, Phase::Idle, "{cmd:?}");
         assert!(rt.turbocharge.is_none());
     }
-    assert!(sent.lock().unwrap().is_empty(), "no valve command may leave");
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "no valve command may leave"
+    );
     // Off again: the same request starts the nitrogen test.
     enable(&state, false);
     assert!(handle_command(&state, &TelemetryCommand::NitrogenTest));
@@ -394,7 +438,10 @@ async fn admin_route_requires_an_administrator() {
         {"username":"administrator","roles":["admin"],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true}},
         {"username":"operator","roles":[],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true,"send_commands":true}}
     ]}).to_string()).unwrap();
-    for (token, name) in [("admin-test", "administrator"), ("operator-test", "operator")] {
+    for (token, name) in [
+        ("admin-test", "administrator"),
+        ("operator-test", "operator"),
+    ] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,1,0,9999999999999)")
             .bind(token).bind(name).execute(&state.auth_db).await.unwrap();
     }
@@ -405,7 +452,9 @@ async fn admin_route_requires_an_administrator() {
             .header("authorization", format!("Bearer {token}"))
             .header("content-type", "application/json");
         match body {
-            Some(body) => builder.method("POST").body(axum::body::Body::from(body.to_string())),
+            Some(body) => builder
+                .method("POST")
+                .body(axum::body::Body::from(body.to_string())),
             None => builder.method("GET").body(axum::body::Body::empty()),
         }
         .unwrap()
@@ -413,20 +462,29 @@ async fn admin_route_requires_an_administrator() {
     use tower::ServiceExt;
     let refused = app
         .clone()
-        .oneshot(request("operator-test", Some(r#"{"launch_sequence_only":true}"#)))
+        .oneshot(request(
+            "operator-test",
+            Some(r#"{"launch_sequence_only":true}"#),
+        ))
         .await
         .unwrap();
     assert_eq!(refused.status(), axum::http::StatusCode::FORBIDDEN);
     assert!(!launch_only(&state));
     let accepted = app
         .clone()
-        .oneshot(request("admin-test", Some(r#"{"launch_sequence_only":true}"#)))
+        .oneshot(request(
+            "admin-test",
+            Some(r#"{"launch_sequence_only":true}"#),
+        ))
         .await
         .unwrap();
     assert_eq!(accepted.status(), axum::http::StatusCode::OK);
     assert!(launch_only(&state));
     let body = axum::body::to_bytes(
-        app.oneshot(request("admin-test", None)).await.unwrap().into_body(),
+        app.oneshot(request("admin-test", None))
+            .await
+            .unwrap()
+            .into_body(),
         65536,
     )
     .await

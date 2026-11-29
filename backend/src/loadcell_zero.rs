@@ -521,7 +521,10 @@ impl Service {
             // Over range: never averaged in, and the capture is refused.
             status.over_range_samples += 1;
             status.rejected_samples += 1;
-            status.error = Some(crate::over_range::capture_refusal(&status.sensor_id, status.over_range_samples as usize));
+            status.error = Some(crate::over_range::capture_refusal(
+                &status.sensor_id,
+                status.over_range_samples as usize,
+            ));
             return;
         }
         if !source_valid
@@ -562,7 +565,9 @@ impl Service {
         if !tau_ms.is_finite() || !(0.0..=2000.0).contains(&tau_ms) {
             return Err("Filter time constant must be 0–2000 ms (0 disables)".into());
         }
-        let captured_vref = self.captured_mcp_vref_v(id).ok_or("Capture changed; refresh status")?;
+        let captured_vref = self
+            .captured_mcp_vref_v(id)
+            .ok_or("Capture changed; refresh status")?;
         if captured_vref != cfg.mcp_vref_v {
             return Err(reference_changed_message(captured_vref, cfg.mcp_vref_v));
         }
@@ -828,7 +833,9 @@ mod lifecycle_tests {
         let mut converted = cfg.clone();
         crate::loadcell::mcp_reference::set_reference(&mut converted, 2.2).unwrap();
         let before = serde_json::to_value(&converted).unwrap();
-        let err = service.apply(&status.session_id, &mut converted, false, 100.).unwrap_err();
+        let err = service
+            .apply(&status.session_id, &mut converted, false, 100.)
+            .unwrap_err();
         assert!(err.contains("2.4 V") && err.contains("2.2 V"), "{err}");
         assert_eq!(serde_json::to_value(&converted).unwrap(), before);
         assert_eq!(service.captured_mcp_vref_v(&status.session_id), Some(2.4));
@@ -892,7 +899,11 @@ mod source_provenance_tests {
         let epoch = 1_793_000_000_000;
         service.observe_source(input(Some(epoch), epoch, 1000));
         for (i, marker) in [f32::INFINITY, f32::NEG_INFINITY].into_iter().enumerate() {
-            let mut over = input(Some(epoch + 1 + i as i64), epoch + 1 + i as i64, 1001 + i as i64);
+            let mut over = input(
+                Some(epoch + 1 + i as i64),
+                epoch + 1 + i as i64,
+                1001 + i as i64,
+            );
             over.raw = marker;
             service.observe_source(over);
         }
@@ -900,9 +911,16 @@ mod source_provenance_tests {
         wait_samples(&service, 2);
         let done = finish(&service, &capture);
         assert_eq!((done.over_range_samples, done.rejected_samples), (2, 2));
-        assert_eq!(done.error.as_deref(), Some("KG1000 over range during the capture (2 samples); fix the input and repeat"));
+        assert_eq!(
+            done.error.as_deref(),
+            Some("KG1000 over range during the capture (2 samples); fix the input and repeat")
+        );
         let mut cfg = LoadcellCalibrationFile::default();
-        assert!(service.apply(&capture.session_id, &mut cfg, false, 0.0).is_err());
+        assert!(
+            service
+                .apply(&capture.session_id, &mut cfg, false, 0.0)
+                .is_err()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

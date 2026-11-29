@@ -7,7 +7,8 @@ use sedsnet::router::RouterConfig;
 
 const T0: i64 = 1_800_000_000_000;
 const HEADER: &str = "timestamp_ms,monotonic_ms,sensor,value,raw_adc_code,raw_value,calibrated_value,time_source,adc_temperature_c,adc_temperature_code,uptime_ticks,uptime_frequency_hz,record_sequence\r\n";
-const FORMAT_LINE: &str = "# seds-sd,format=fc,version=2,board=FC,firmware=0123456789ab,tick_hz=1000,schema=deadbeef\r\n";
+const FORMAT_LINE: &str =
+    "# seds-sd,format=fc,version=2,board=FC,firmware=0123456789ab,tick_hz=1000,schema=deadbeef\r\n";
 
 /// FC CSV rows every `period` ms over `[from, to)` (network time).
 fn fc_csv(from: i64, to: i64, period: i64) -> Vec<u8> {
@@ -33,13 +34,24 @@ fn launch_name() -> String {
 /// most, as the firmware serves it.
 fn mock_fc(files: Vec<CardFile>) -> MockCard {
     let card = MockCard::new(Vec::new());
-    *card.files.lock().unwrap() = files.into_iter().map(|(n, b, open)| (0, n, b, open)).collect();
+    *card.files.lock().unwrap() = files
+        .into_iter()
+        .map(|(n, b, open)| (0, n, b, open))
+        .collect();
     card
 }
 
 fn routers() -> (Arc<Router>, Arc<Router>) {
-    let gs = Arc::new(Router::new(RouterConfig::default().with_hostname("GS").with_static_address(0x2001)));
-    let fc = Arc::new(Router::new(RouterConfig::default().with_hostname("FC").with_static_address(0x2003)));
+    let gs = Arc::new(Router::new(
+        RouterConfig::default()
+            .with_hostname("GS")
+            .with_static_address(0x2001),
+    ));
+    let fc = Arc::new(Router::new(
+        RouterConfig::default()
+            .with_hostname("FC")
+            .with_static_address(0x2003),
+    ));
     (gs, fc)
 }
 
@@ -85,7 +97,10 @@ async fn capture(root: &FsPath, kind: EventKind) -> PathBuf {
         details: serde_json::Value::Null,
         materializing: false,
     };
-    crate::recording_store::materialize(root, &capture, T0 + 200_000).await.unwrap().folder
+    crate::recording_store::materialize(root, &capture, T0 + 200_000)
+        .await
+        .unwrap()
+        .folder
 }
 
 struct Fakes {
@@ -94,7 +109,13 @@ struct Fakes {
     notes: Arc<Mutex<Vec<String>>>,
 }
 
-fn env(manager: &'static Manager, router: Arc<Router>, root: &FsPath, rate: u64, leadup: bool) -> (Env, Fakes) {
+fn env(
+    manager: &'static Manager,
+    router: Arc<Router>,
+    root: &FsPath,
+    rate: u64,
+    leadup: bool,
+) -> (Env, Fakes) {
     let signals = Arc::new(Signals::new(1_500));
     let blocked = Arc::new(Mutex::new(None::<String>));
     let notes = Arc::new(Mutex::new(Vec::new()));
@@ -120,7 +141,14 @@ fn env(manager: &'static Manager, router: Arc<Router>, root: &FsPath, rate: u64,
         no_service_list_timeout: Duration::from_secs(2),
         outbox: false,
     };
-    (env, Fakes { signals, blocked, notes })
+    (
+        env,
+        Fakes {
+            signals,
+            blocked,
+            notes,
+        },
+    )
 }
 
 fn new_job(root: &FsPath) -> FcJob {
@@ -157,10 +185,17 @@ fn landed_must_hold_five_seconds_and_recovery_starts_at_once() {
     let root = TestDirectory::new();
     observe_at(&root.0, FlightState::InFlight, 0);
     observe_at(&root.0, FlightState::Landed, 10_000);
-    assert!(evaluate_at(&root.0, true, None, Link::Radio, 14_999).is_none(), "not yet confirmed");
+    assert!(
+        evaluate_at(&root.0, true, None, Link::Radio, 14_999).is_none(),
+        "not yet confirmed"
+    );
     observe_at(&root.0, FlightState::Landed, 12_000); // a republish keeps the edge time
-    let job = evaluate_at(&root.0, true, None, Link::Radio, 15_000).expect("Landed confirmed starts the fetch");
-    assert_eq!((job.trigger.as_str(), job.stage, job.done), ("landed_confirmed", Stage::List, false));
+    let job = evaluate_at(&root.0, true, None, Link::Radio, 15_000)
+        .expect("Landed confirmed starts the fetch");
+    assert_eq!(
+        (job.trigger.as_str(), job.stage, job.done),
+        ("landed_confirmed", Stage::List, false)
+    );
     // One job per flight: Recovery after it does not queue another.
     observe_at(&root.0, FlightState::Recovery, 16_000);
     assert!(evaluate_at(&root.0, true, None, Link::Radio, 16_001).is_none());
@@ -175,7 +210,10 @@ fn a_transient_landed_does_not_trigger() {
     observe_at(&root.0, FlightState::Landed, 10_000);
     observe_at(&root.0, FlightState::InFlight, 12_000);
     for now in [15_000, 20_000, 60_000] {
-        assert!(evaluate_at(&root.0, true, None, Link::Radio, now).is_none(), "{now}");
+        assert!(
+            evaluate_at(&root.0, true, None, Link::Radio, now).is_none(),
+            "{now}"
+        );
     }
     // Landing again restarts the 5 s hold.
     observe_at(&root.0, FlightState::Landed, 70_000);
@@ -187,16 +225,25 @@ fn a_transient_landed_does_not_trigger() {
 fn recovery_starts_it_and_the_setting_off_does_not_and_a_new_flight_rearms() {
     let root = TestDirectory::new();
     observe_at(&root.0, FlightState::Recovery, 1_000);
-    assert!(evaluate_at(&root.0, false, None, Link::Radio, 1_001).is_none(), "setting off");
+    assert!(
+        evaluate_at(&root.0, false, None, Link::Radio, 1_001).is_none(),
+        "setting off"
+    );
     assert!(load(&root.0).jobs.is_empty());
     let job = evaluate_at(&root.0, true, Some(5), Link::Wired, 1_002).expect("Recovery starts it");
-    assert_eq!((job.trigger.as_str(), job.flight_from_ms, job.link.as_str()), ("recovery", Some(5), "wired"));
+    assert_eq!(
+        (job.trigger.as_str(), job.flight_from_ms, job.link.as_str()),
+        ("recovery", Some(5), "wired")
+    );
     modify(&root.0, |s| s.jobs[0].done = true);
     // Still Recovery: the latch holds until the FC flies again.
     assert!(evaluate_at(&root.0, true, None, Link::Radio, 9_000).is_none());
     observe_at(&root.0, FlightState::Armed, 10_000);
     observe_at(&root.0, FlightState::Recovery, 20_000);
-    assert!(evaluate_at(&root.0, true, None, Link::Radio, 20_001).is_some(), "re-armed by the next flight");
+    assert!(
+        evaluate_at(&root.0, true, None, Link::Radio, 20_001).is_some(),
+        "re-armed by the next flight"
+    );
 }
 
 #[tokio::test]
@@ -204,17 +251,53 @@ async fn fc_state_reports_reach_the_trigger() {
     let root = TestDirectory::new();
     let state = export_state(&root.0, true).await;
     let data = crate::recording_export::directory(&state);
-    crate::fc_phase::observe(&state, FlightState::Descent as u8, crate::fc_phase::Source::FcStateReport, 0);
-    crate::fc_phase::observe(&state, FlightState::Landed as u8, crate::fc_phase::Source::FcFlightState, 0);
+    crate::fc_phase::observe(
+        &state,
+        FlightState::Descent as u8,
+        crate::fc_phase::Source::FcStateReport,
+        0,
+    );
+    crate::fc_phase::observe(
+        &state,
+        FlightState::Landed as u8,
+        crate::fc_phase::Source::FcFlightState,
+        0,
+    );
     let now = now_ms();
-    assert!(evaluate_at(&data, state.recording_store.settings().fc_sd_auto_collect, None, Link::Radio, now).is_none());
-    assert!(evaluate_at(&data, true, None, Link::Radio, now + LANDED_CONFIRM_MS + 100).is_some());
-    assert!(state.recording_store.settings().fc_sd_auto_collect && state.recording_store.settings().fc_sd_leadup);
+    assert!(
+        evaluate_at(
+            &data,
+            state.recording_store.settings().fc_sd_auto_collect,
+            None,
+            Link::Radio,
+            now
+        )
+        .is_none()
+    );
+    assert!(
+        evaluate_at(
+            &data,
+            true,
+            None,
+            Link::Radio,
+            now + LANDED_CONFIRM_MS + 100
+        )
+        .is_some()
+    );
+    assert!(
+        state.recording_store.settings().fc_sd_auto_collect
+            && state.recording_store.settings().fc_sd_leadup
+    );
 }
 
 #[test]
 fn launch_file_choice_names_and_signals() {
-    let f = |name: &str, open| RemoteFile { dir: "ROOT".into(), name: name.into(), size: 10, open };
+    let f = |name: &str, open| RemoteFile {
+        dir: "ROOT".into(),
+        name: name.into(),
+        size: 10,
+        open,
+    };
     let files = vec![
         f("irec-1799990000-000.csv", false),
         f("irec_LAUNCH-1700000000-000.csv", false),
@@ -224,18 +307,41 @@ fn launch_file_choice_names_and_signals() {
         f("notes.txt", false),
     ];
     let chosen = choose_launch_file(&files, Some(T0), T0 + 200_000).unwrap();
-    assert_eq!(chosen.name, "irec_LAUNCH-1799999990-001.csv", "newest of this flight, by time then sequence");
-    assert_eq!(choose_launch_file(&files[..2], Some(T0), T0).unwrap().name, "irec_LAUNCH-1700000000-000.csv");
-    let undated = vec![f("irec_LAUNCH-734512-000.csv", false), f("irec_LAUNCH-912000-000.csv", false)];
-    assert_eq!(choose_launch_file(&undated, None, T0).unwrap().name, "irec_LAUNCH-912000-000.csv", "last listed");
+    assert_eq!(
+        chosen.name, "irec_LAUNCH-1799999990-001.csv",
+        "newest of this flight, by time then sequence"
+    );
+    assert_eq!(
+        choose_launch_file(&files[..2], Some(T0), T0).unwrap().name,
+        "irec_LAUNCH-1700000000-000.csv"
+    );
+    let undated = vec![
+        f("irec_LAUNCH-734512-000.csv", false),
+        f("irec_LAUNCH-912000-000.csv", false),
+    ];
+    assert_eq!(
+        choose_launch_file(&undated, None, T0).unwrap().name,
+        "irec_LAUNCH-912000-000.csv",
+        "last listed"
+    );
     assert!(choose_launch_file(&files[..1], None, T0).is_none());
-    assert_eq!(name_utc_seconds("irec_LAUNCH-1799999990-001.csv"), Some(1_799_999_990));
-    assert_eq!(name_utc_seconds("irec-734512-000.csv"), None, "uptime ms names are not dates");
+    assert_eq!(
+        name_utc_seconds("irec_LAUNCH-1799999990-001.csv"),
+        Some(1_799_999_990)
+    );
+    assert_eq!(
+        name_utc_seconds("irec-734512-000.csv"),
+        None,
+        "uptime ms names are not dates"
+    );
 
     let s = Signals::new(10_000);
     assert!(s.reason(100_000).is_none());
     s.note_command(100_000);
-    assert_eq!(s.reason(109_999).as_deref(), Some("commands were sent recently"));
+    assert_eq!(
+        s.reason(109_999).as_deref(),
+        Some("commands were sent recently")
+    );
     assert!(s.reason(110_000).is_none());
     // GPS: never arriving = never degraded; arriving then silent > 3 s = degraded.
     s.note_gps(200_000);
@@ -244,10 +350,17 @@ fn launch_file_choice_names_and_signals() {
     s.note_gps(202_000);
     assert!(s.gps_degraded(205_000).is_none());
     assert!(s.gps_degraded(205_001).unwrap().contains("recovery GPS"));
-    assert!(s.gps_degraded(262_001).is_none(), "a GPS gone for a minute no longer holds the link");
+    assert!(
+        s.gps_degraded(262_001).is_none(),
+        "a GPS gone for a minute no longer holds the link"
+    );
     assert!(radio_decision(1000, 5, 0, 0).is_none());
     assert!(radio_decision(40, 10, 0, 0).unwrap().contains("poor"));
-    assert!(radio_decision(1000, 0, 2048, 0).unwrap().contains("congested"));
+    assert!(
+        radio_decision(1000, 0, 2048, 0)
+            .unwrap()
+            .contains("congested")
+    );
     assert!(radio_decision(1000, 0, 0, 4).is_some());
 }
 
@@ -267,14 +380,30 @@ fn the_adaptive_rate_rises_while_calm_and_drops_at_once() {
     assert_eq!(rate.update(now + 1, true, 2), 768, "a gap halves it");
     assert_eq!(rate.update(now + 2, true, 1), 384);
     assert_eq!(rate.update(now + 3, true, 1), 256, "not below the floor");
-    assert_eq!(rate.update(now + 2_003, true, 0), 384, "and climbs again while calm");
-    assert_eq!(rate.update(now + 2_004, false, 0), 384, "a yield trigger never raises it");
+    assert_eq!(
+        rate.update(now + 2_003, true, 0),
+        384,
+        "and climbs again while calm"
+    );
+    assert_eq!(
+        rate.update(now + 2_004, false, 0),
+        384,
+        "a yield trigger never raises it"
+    );
     let mut fast = AdaptiveRate::new(768, 1536);
     for t in 1..=10 {
         fast.update(t * 2_000, true, 0);
     }
-    assert_eq!(fast.update(30_000, false, 0), 768, "any yield trigger: back to the base at once");
-    assert_eq!(fast.update(30_001, true, 0), 768, "and the climb starts over");
+    assert_eq!(
+        fast.update(30_000, false, 0),
+        768,
+        "any yield trigger: back to the base at once"
+    );
+    assert_eq!(
+        fast.update(30_001, true, 0),
+        768,
+        "and the climb starts over"
+    );
     let s = Signals::new(10_000);
     assert!(s.calm(1_000));
     s.note_command(1_000);
@@ -289,24 +418,59 @@ fn the_adaptive_rate_rises_while_calm_and_drops_at_once() {
 async fn crc_mismatch_is_requested_again_and_counted() {
     let (gs, fc) = link();
     let data = fc_csv(T0, T0 + 120_000, 100);
-    let board = Arc::new(mock_fc(vec![("irec_LAUNCH-1-000.csv".into(), data.clone(), false)]));
+    let board = Arc::new(mock_fc(vec![(
+        "irec_LAUNCH-1-000.csv".into(),
+        data.clone(),
+        false,
+    )]));
     board.corrupt.store(2, Ordering::SeqCst);
     serve(&fc, board.clone());
     let (running, task) = pump(gs.clone(), fc.clone());
     let manager: &'static Manager = Box::leak(Box::new(Manager::default()));
     let root = TestDirectory::new();
-    let listing = refresh_listing(manager, gs.clone(), Board::FlightComputer, Arc::new(|| None)).await.unwrap();
+    let listing = refresh_listing(
+        manager,
+        gs.clone(),
+        Board::FlightComputer,
+        Arc::new(|| None),
+    )
+    .await
+    .unwrap();
     assert_eq!(listing.files.len(), 1);
     assert_eq!(listing.files[0].dir, "ROOT");
-    let (id, cancel) = manager.create_job(Board::FlightComputer, "ROOT", "irec_LAUNCH-1-000.csv").unwrap();
-    let req = TransferRequest::new(id, Board::FlightComputer, 0, "irec_LAUNCH-1-000.csv", root.0.clone(), 10_000_000);
+    let (id, cancel) = manager
+        .create_job(Board::FlightComputer, "ROOT", "irec_LAUNCH-1-000.csv")
+        .unwrap();
+    let req = TransferRequest::new(
+        id,
+        Board::FlightComputer,
+        0,
+        "irec_LAUNCH-1-000.csv",
+        root.0.clone(),
+        10_000_000,
+    );
     let open: Gate = Arc::new(|| None);
-    transfer(manager, gs.clone(), &req, &open, &cancel).await.unwrap();
-    let (final_path, _) = local_paths(&root.0, Board::FlightComputer, "ROOT", "irec_LAUNCH-1-000.csv");
-    assert_eq!(std::fs::read(final_path).unwrap(), data, "corrupt answers never reach the file");
+    transfer(manager, gs.clone(), &req, &open, &cancel)
+        .await
+        .unwrap();
+    let (final_path, _) = local_paths(
+        &root.0,
+        Board::FlightComputer,
+        "ROOT",
+        "irec_LAUNCH-1-000.csv",
+    );
+    assert_eq!(
+        std::fs::read(final_path).unwrap(),
+        data,
+        "corrupt answers never reach the file"
+    );
     assert_eq!(req.crc_errors.load(Ordering::Relaxed), 2);
     assert_eq!(manager.get(id).unwrap().crc_errors, 2);
-    assert_eq!(board.opens.load(Ordering::SeqCst), 1 + 2, "each corrupt block opened again from it");
+    assert_eq!(
+        board.opens.load(Ordering::SeqCst),
+        1 + 2,
+        "each corrupt block opened again from it"
+    );
     assert!(completed_file(&root.0, "FC", "ROOT", "irec_LAUNCH-1-000.csv").is_some());
     assert!(completed_file(&root.0, "FC", "LAUNCH", "irec_LAUNCH-1-000.csv").is_none());
     running.store(false, Ordering::Relaxed);
@@ -322,8 +486,16 @@ fn flight_files() -> (Vec<u8>, Vec<u8>, Vec<CardFile>) {
     let launch = fc_csv(T0 - 10_000, T0 + 20_000, 100);
     let ordinary = fc_csv(T0 - 610_000, T0 - 10_000, 100);
     let files = vec![
-        (format!("irec-{}-000.csv", (T0 - 610_000) / 1000), ordinary.clone(), false),
-        ("irec-1700000000-000.csv".into(), fc_csv(T0 - 9_000_000, T0 - 8_000_000, 1000), false),
+        (
+            format!("irec-{}-000.csv", (T0 - 610_000) / 1000),
+            ordinary.clone(),
+            false,
+        ),
+        (
+            "irec-1700000000-000.csv".into(),
+            fc_csv(T0 - 9_000_000, T0 - 8_000_000, 1000),
+            false,
+        ),
         (launch_name(), launch.clone(), false),
     ];
     (launch, ordinary, files)
@@ -341,25 +513,57 @@ async fn the_worker_collects_attaches_with_provenance_and_cuts_the_lead_up() {
     let manager: &'static Manager = Box::leak(Box::new(Manager::default()));
     let (env, fakes) = env(manager, gs.clone(), &root.0, 10_000_000, true);
     new_job(&root.0);
-    tokio::time::timeout(Duration::from_secs(60), run(env)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), run(env))
+        .await
+        .unwrap();
     let job = load(&root.0).jobs.pop().unwrap();
     assert!(job.done, "{job:?}");
-    assert_eq!((job.phase.as_str(), job.launch_file.as_deref()), ("complete", Some(launch_name().as_str())));
+    assert_eq!(
+        (job.phase.as_str(), job.launch_file.as_deref()),
+        ("complete", Some(launch_name().as_str()))
+    );
     let manifest = crate::recording_store::read_manifest(&folder).unwrap();
     let entry = manifest.board_sd.iter().find(|e| e.board == "FC").unwrap();
-    assert_eq!((entry.source.as_str(), entry.link.as_deref(), entry.bytes), ("network_download", Some("radio"), launch.len() as u64));
+    assert_eq!(
+        (entry.source.as_str(), entry.link.as_deref(), entry.bytes),
+        ("network_download", Some("radio"), launch.len() as u64)
+    );
     assert_eq!(entry.sha256, job.sha256.clone().unwrap());
     let format = entry.sd_format.as_ref().unwrap();
-    assert_eq!((format.format.as_str(), format.version, format.board.as_str(), format.tick_hz), ("fc", 2, "FC", Some(1000)));
-    assert_eq!(std::fs::read(folder.join("board_sd/FC").join(launch_name())).unwrap(), launch);
+    assert_eq!(
+        (
+            format.format.as_str(),
+            format.version,
+            format.board.as_str(),
+            format.tick_hz
+        ),
+        ("fc", 2, "FC", Some(1000))
+    );
+    assert_eq!(
+        std::fs::read(folder.join("board_sd/FC").join(launch_name())).unwrap(),
+        launch
+    );
     // The lead-up: the minute before the launch file's first row, window only.
     assert_eq!(entry.lead_up_rows, 600, "{entry:?}");
-    let lead = folder.join("board_sd/FC").join(format!("{}.leadup.csv", launch_name().trim_end_matches(".csv")));
-    assert!(std::fs::read_to_string(lead).unwrap().contains("# seds-sd,format=fc"));
+    let lead = folder.join("board_sd/FC").join(format!(
+        "{}.leadup.csv",
+        launch_name().trim_end_matches(".csv")
+    ));
+    assert!(
+        std::fs::read_to_string(lead)
+            .unwrap()
+            .contains("# seds-sd,format=fc")
+    );
     let read_bytes = board.served.load(Ordering::SeqCst);
-    assert!(read_bytes < launch.len() as u64 + ordinary.len() as u64 / 2, "window only: {read_bytes}");
+    assert!(
+        read_bytes < launch.len() as u64 + ordinary.len() as u64 / 2,
+        "window only: {read_bytes}"
+    );
     let notes = fakes.notes.lock().unwrap().join("\n");
-    assert!(notes.contains("attached to the Launch capture") && notes.contains("collection complete"), "{notes}");
+    assert!(
+        notes.contains("attached to the Launch capture") && notes.contains("collection complete"),
+        "{notes}"
+    );
     running.store(false, Ordering::Relaxed);
     task.await.unwrap();
 }
@@ -368,7 +572,11 @@ async fn the_worker_collects_attaches_with_provenance_and_cuts_the_lead_up() {
 /// dataset in `/IGT` (dir 1), as the firmware serves them.
 fn igt_card(files: Vec<CardFile>, dataset: &[(&str, &[u8])]) -> MockCard {
     let card = mock_fc(files);
-    card.files.lock().unwrap().extend(dataset.iter().map(|(n, b)| (FC_IGT_DIR, n.to_string(), b.to_vec(), false)));
+    card.files.lock().unwrap().extend(
+        dataset
+            .iter()
+            .map(|(n, b)| (FC_IGT_DIR, n.to_string(), b.to_vec(), false)),
+    );
     card
 }
 
@@ -400,25 +608,42 @@ async fn igt_landing_collects_and_attaches_with_the_dataset_provenance() {
     observe_at(&root.0, FlightState::InFlight, 1_000);
     observe_at(&root.0, FlightState::Landed, 10_000);
     assert!(evaluate_at(&root.0, true, Some(T0), Link::Radio, 14_999).is_none());
-    let job = evaluate_at(&root.0, true, Some(T0), Link::Radio, 15_000).expect("IGT landing starts the collection");
+    let job = evaluate_at(&root.0, true, Some(T0), Link::Radio, 15_000)
+        .expect("IGT landing starts the collection");
     assert_eq!(job.trigger, "landed_confirmed");
-    tokio::time::timeout(Duration::from_secs(60), run(env)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), run(env))
+        .await
+        .unwrap();
     let job = load(&root.0).jobs.pop().unwrap();
-    assert_eq!((job.done, job.phase.as_str()), (true, "complete"), "{job:?}");
+    assert_eq!(
+        (job.done, job.phase.as_str()),
+        (true, "complete"),
+        "{job:?}"
+    );
     let recorded = job.igt_dataset.clone().expect("dataset recorded");
     assert_eq!(recorded.matched.as_deref(), Some("nominal_10k"));
     let manifest = crate::recording_store::read_manifest(&folder).unwrap();
     assert_eq!(manifest.event_type, EventKind::GroundTest);
     let entry = manifest.board_sd.iter().find(|e| e.board == "FC").unwrap();
-    assert_eq!((entry.source.as_str(), entry.link.as_deref(), entry.bytes), ("network_download", Some("radio"), launch.len() as u64));
-    assert_eq!(std::fs::read(folder.join("board_sd/FC").join(launch_name())).unwrap(), launch);
+    assert_eq!(
+        (entry.source.as_str(), entry.link.as_deref(), entry.bytes),
+        ("network_download", Some("radio"), launch.len() as u64)
+    );
+    assert_eq!(
+        std::fs::read(folder.join("board_sd/FC").join(launch_name())).unwrap(),
+        launch
+    );
     let provenance = entry.igt_dataset.as_ref().expect("IGT dataset provenance");
     assert_eq!(provenance, &recorded);
     let names: Vec<&str> = provenance.files.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["IMU0.CSV", "BARO0.CSV"]);
     for (file, (_, bytes)) in provenance.files.iter().zip(dataset) {
         assert_eq!(file.size, bytes.len() as u64);
-        let sha: String = ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let sha: String = ring::digest::digest(&ring::digest::SHA256, bytes)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         assert_eq!(file.sha256, sha);
     }
     // Nothing but the launch file was downloaded.
@@ -443,9 +668,15 @@ async fn igt_collection_against_an_image_without_the_igt_directory_attaches_with
     let (mut env, _) = env(manager, gs.clone(), &root.0, 10_000_000, false);
     env.igt = true;
     new_job(&root.0);
-    tokio::time::timeout(Duration::from_secs(60), run(env)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), run(env))
+        .await
+        .unwrap();
     let job = load(&root.0).jobs.pop().unwrap();
-    assert_eq!((job.done, job.phase.as_str()), (true, "complete"), "{job:?}");
+    assert_eq!(
+        (job.done, job.phase.as_str()),
+        (true, "complete"),
+        "{job:?}"
+    );
     let manifest = crate::recording_store::read_manifest(&folder).unwrap();
     let entry = manifest.board_sd.iter().find(|e| e.board == "FC").unwrap();
     let provenance = entry.igt_dataset.as_ref().unwrap();
@@ -459,7 +690,14 @@ fn igt_dataset_names_and_matching() {
     for ok in ["IMU0.CSV", "baro9.csv", "GPS3.CSV"] {
         assert!(igt_dataset_name(ok), "{ok}");
     }
-    for bad in ["IMU10.CSV", "IMU.CSV", "IMUA.CSV", "IMU0.TXT", "XIMU0.CSV", "irec-1-000.csv"] {
+    for bad in [
+        "IMU10.CSV",
+        "IMU.CSV",
+        "IMUA.CSV",
+        "IMU0.TXT",
+        "XIMU0.CSV",
+        "irec-1-000.csv",
+    ] {
         assert!(!igt_dataset_name(bad), "{bad}");
     }
     let root = TestDirectory::new();
@@ -467,10 +705,24 @@ fn igt_dataset_names_and_matching() {
     std::fs::write(root.0.join("set/IGT/IMU0.CSV"), b"a").unwrap();
     std::fs::write(root.0.join("set/README.md"), b"x").unwrap();
     let sha = board_sd::sha256_hex(&root.0.join("set/IGT/IMU0.CSV")).unwrap();
-    let file = |name: &str, sha: &str| IgtDatasetFile { name: name.into(), size: 1, sha256: sha.into() };
-    assert_eq!(match_igt_dataset(&[file("imu0.csv", &sha)], &root.0).as_deref(), Some("set"), "names are case-insensitive");
-    assert!(match_igt_dataset(&[file("IMU0.CSV", "00")], &root.0).is_none(), "content differs");
-    assert!(match_igt_dataset(&[file("IMU0.CSV", &sha), file("BARO0.CSV", &sha)], &root.0).is_none(), "extra file");
+    let file = |name: &str, sha: &str| IgtDatasetFile {
+        name: name.into(),
+        size: 1,
+        sha256: sha.into(),
+    };
+    assert_eq!(
+        match_igt_dataset(&[file("imu0.csv", &sha)], &root.0).as_deref(),
+        Some("set"),
+        "names are case-insensitive"
+    );
+    assert!(
+        match_igt_dataset(&[file("IMU0.CSV", "00")], &root.0).is_none(),
+        "content differs"
+    );
+    assert!(
+        match_igt_dataset(&[file("IMU0.CSV", &sha), file("BARO0.CSV", &sha)], &root.0).is_none(),
+        "extra file"
+    );
     assert!(match_igt_dataset(&[], &root.0).is_none());
 }
 
@@ -486,17 +738,42 @@ async fn an_rrls_keeps_verified_files_in_its_outbox_and_reports_power_off_ready(
     let (mut env, fakes) = env(manager, gs.clone(), &root.0, 10_000_000, true);
     env.outbox = true;
     let job = new_job(&root.0);
-    tokio::time::timeout(Duration::from_secs(60), run(env)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), run(env))
+        .await
+        .unwrap();
     let outbox = relay::load_outbox(&root.0);
     assert_eq!(outbox.len(), 2, "{outbox:?}");
     let entry = outbox.iter().find(|e| e.kind == "launch").unwrap();
-    assert_eq!((entry.bytes, entry.lead_up_resolved), (launch.len() as u64, true));
-    assert_eq!(entry.sha256, board_sd::sha256_hex(&root.0.join("sd-downloads/FC/outbox").join(launch_name())).unwrap());
-    assert!(outbox.iter().any(|e| e.kind == "lead_up" && e.name.ends_with(".leadup.csv")));
-    assert!(fakes.notes.lock().unwrap().iter().any(|n| n.contains("received by the RRLS, checksums verified")));
+    assert_eq!(
+        (entry.bytes, entry.lead_up_resolved),
+        (launch.len() as u64, true)
+    );
+    assert_eq!(
+        entry.sha256,
+        board_sd::sha256_hex(&root.0.join("sd-downloads/FC/outbox").join(launch_name())).unwrap()
+    );
+    assert!(
+        outbox
+            .iter()
+            .any(|e| e.kind == "lead_up" && e.name.ends_with(".leadup.csv"))
+    );
+    assert!(
+        fakes
+            .notes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|n| n.contains("received by the RRLS, checksums verified"))
+    );
     // Seen from the GS through the relay listing: ready before any forward.
-    let relay_view = relay::RelayState { rrls_outbox: outbox, ..Default::default() };
-    let pending = FcJob { triggered_at_ms: job.triggered_at_ms.min(now_ms() - 60_000), ..FcJob::default() };
+    let relay_view = relay::RelayState {
+        rrls_outbox: outbox,
+        ..Default::default()
+    };
+    let pending = FcJob {
+        triggered_at_ms: job.triggered_at_ms.min(now_ms() - 60_000),
+        ..FcJob::default()
+    };
     let power = relay::power_off_for(Some(&pending), true, &relay_view);
     assert_eq!((power.ready, power.at.as_deref()), (true, Some("RRLS")));
     running.store(false, Ordering::Relaxed);
@@ -511,19 +788,38 @@ async fn attachment_follows_ground_test_and_hitl_captures_too() {
         let path = root.0.join("sd-downloads/FC/ROOT").join(launch_name());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, fc_csv(T0 - 10_000, T0 + 20_000, 100)).unwrap();
-        let provenance = board_sd::Provenance { source: "network_download".into(), link: Some("wired".into()), relay: None, igt_dataset: None };
-        let outcome = board_sd::offer_file_with(&root.0, &path, &launch_name(), &provenance).unwrap();
-        assert_eq!(outcome, vec![board_sd::Outcome::Attached(folder.clone())], "{kind:?}");
+        let provenance = board_sd::Provenance {
+            source: "network_download".into(),
+            link: Some("wired".into()),
+            relay: None,
+            igt_dataset: None,
+        };
+        let outcome =
+            board_sd::offer_file_with(&root.0, &path, &launch_name(), &provenance).unwrap();
+        assert_eq!(
+            outcome,
+            vec![board_sd::Outcome::Attached(folder.clone())],
+            "{kind:?}"
+        );
         let manifest = crate::recording_store::read_manifest(&folder).unwrap();
-        assert_eq!(manifest.board_sd[0].link.as_deref(), Some("wired"), "{kind:?}");
-        assert_eq!(manifest.board_sd[0].sd_format.as_ref().unwrap().schema, "deadbeef");
+        assert_eq!(
+            manifest.board_sd[0].link.as_deref(),
+            Some("wired"),
+            "{kind:?}"
+        );
+        assert_eq!(
+            manifest.board_sd[0].sd_format.as_ref().unwrap().schema,
+            "deadbeef"
+        );
     }
     // A headerless (older) file still attaches, without a format.
     let root = TestDirectory::new();
     let folder = capture(&root.0, EventKind::Launch).await;
     let path = root.0.join("old").join(launch_name());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let old = String::from_utf8(fc_csv(T0, T0 + 1000, 100)).unwrap().replace(FORMAT_LINE, "");
+    let old = String::from_utf8(fc_csv(T0, T0 + 1000, 100))
+        .unwrap()
+        .replace(FORMAT_LINE, "");
     std::fs::write(&path, old).unwrap();
     board_sd::offer_file(&root.0, &path, &launch_name(), "sd_import").unwrap();
     let manifest = crate::recording_store::read_manifest(&folder).unwrap();
@@ -544,12 +840,21 @@ async fn pauses_for_commands_gps_and_operator_stop_then_resumes() {
     let (env, fakes) = env(manager, gs.clone(), &root.0, 600, false);
     let job = new_job(&root.0);
     let worker = tokio::spawn(run(env));
-    let part = root.0.join("sd-downloads/FC/ROOT").join(format!("{}.part", launch_name()));
+    let part = root
+        .0
+        .join("sd-downloads/FC/ROOT")
+        .join(format!("{}.part", launch_name()));
     let size = || std::fs::metadata(&part).map_or(0, |m| m.len());
     assert!(wait_for(Duration::from_secs(10), || size() >= 2048).await);
     let paused_with = |reason: &'static str| {
         let root = root.0.clone();
-        move || load(&root).jobs.iter().any(|j| j.paused_reason.as_deref().is_some_and(|r| r.contains(reason)))
+        move || {
+            load(&root).jobs.iter().any(|j| {
+                j.paused_reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains(reason))
+            })
+        }
     };
     // Command traffic: paused for the quiet time, then resumes by itself.
     fakes.signals.note_command(now_ms());
@@ -557,7 +862,10 @@ async fn pauses_for_commands_gps_and_operator_stop_then_resumes() {
     let frozen = size();
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(size(), frozen, "no reads during the command quiet time");
-    assert!(wait_for(Duration::from_secs(5), || size() > frozen).await, "resumed after the quiet time");
+    assert!(
+        wait_for(Duration::from_secs(5), || size() > frozen).await,
+        "resumed after the quiet time"
+    );
     // Recovery GPS was arriving and stalls: paused until it is back.
     for i in 0..3 {
         fakes.signals.note_gps(now_ms() - 3_000 + i * 500);
@@ -567,7 +875,10 @@ async fn pauses_for_commands_gps_and_operator_stop_then_resumes() {
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(size(), frozen);
     fakes.signals.note_gps(now_ms());
-    assert!(wait_for(Duration::from_secs(5), || size() > frozen).await, "resumed when GPS returned");
+    assert!(
+        wait_for(Duration::from_secs(5), || size() > frozen).await,
+        "resumed when GPS returned"
+    );
     // Operator stop: persisted, holds until resumed.
     set_stopped(&root.0, true, Some("operator".into()));
     assert!(wait_for(Duration::from_secs(3), paused_with("operator")).await);
@@ -575,7 +886,10 @@ async fn pauses_for_commands_gps_and_operator_stop_then_resumes() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(size(), frozen);
     assert!(load(&root.0).stopped, "the stop is persisted");
-    assert!(!launch_file_owed(&root.0), "a stopped collection does not hold the DAQ lead-up");
+    assert!(
+        !launch_file_owed(&root.0),
+        "a stopped collection does not hold the DAQ lead-up"
+    );
     // Any other block (e.g. congestion) also holds.
     *fakes.blocked.lock().unwrap() = Some("radio link congested".into());
     set_stopped(&root.0, false, None);
@@ -590,7 +904,10 @@ async fn pauses_for_commands_gps_and_operator_stop_then_resumes() {
     let done = wait_done(&root.0, Duration::from_secs(1)).await;
     assert!(done.done, "{done:?}");
     assert_eq!(done.id, job.id);
-    tokio::time::timeout(Duration::from_secs(5), worker).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
     running.store(false, Ordering::Relaxed);
     task.await.unwrap();
 }
@@ -611,11 +928,24 @@ async fn a_link_drop_and_a_restart_resume_from_the_persisted_offset() {
     let (mut first, _) = env(manager, gs.clone(), &root.0, 1_500, false);
     let up = link_up.clone();
     let inner = first.pause.clone();
-    first.pause = Arc::new(move |stage| (!up.load(Ordering::SeqCst)).then(|| "FC unreachable".to_string()).or_else(|| inner(stage)));
+    first.pause = Arc::new(move |stage| {
+        (!up.load(Ordering::SeqCst))
+            .then(|| "FC unreachable".to_string())
+            .or_else(|| inner(stage))
+    });
     new_job(&root.0);
     let worker = tokio::spawn(run(first));
-    let part = root.0.join("sd-downloads/FC/ROOT").join(format!("{}.part", launch_name()));
-    assert!(wait_for(Duration::from_secs(10), || load(&root.0).jobs[0].paused_reason.as_deref() == Some("FC unreachable")).await);
+    let part = root
+        .0
+        .join("sd-downloads/FC/ROOT")
+        .join(format!("{}.part", launch_name()));
+    assert!(
+        wait_for(Duration::from_secs(10), || load(&root.0).jobs[0]
+            .paused_reason
+            .as_deref()
+            == Some("FC unreachable"))
+        .await
+    );
     let kept = std::fs::metadata(&part).unwrap().len();
     assert!(kept > 0 && kept < launch.len() as u64, "kept {kept}");
     // The station restarts: the worker is gone, a new one (fresh manager)
@@ -627,13 +957,22 @@ async fn a_link_drop_and_a_restart_resume_from_the_persisted_offset() {
     link_up.store(true, Ordering::SeqCst);
     let manager2: &'static Manager = Box::leak(Box::new(Manager::default()));
     let (second, _) = env(manager2, gs.clone(), &root.0, 10_000_000, false);
-    tokio::time::timeout(Duration::from_secs(30), run(second)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), run(second))
+        .await
+        .unwrap();
     let job = load(&root.0).jobs.pop().unwrap();
     assert!(job.done, "{job:?}");
     let resumed = manager2.list().into_iter().next().unwrap();
-    assert_eq!(resumed.resumed_from, kept, "resumed from the persisted offset");
+    assert_eq!(
+        resumed.resumed_from, kept,
+        "resumed from the persisted offset"
+    );
     let served_after = board.served.load(Ordering::SeqCst) - served_before;
-    assert_eq!(served_after, launch.len() as u64 - kept + 512, "only the rest, plus the 512-byte resume check");
+    assert_eq!(
+        served_after,
+        launch.len() as u64 - kept + 512,
+        "only the rest, plus the 512-byte resume check"
+    );
     assert!(job.capture.as_deref().unwrap().contains("hitl"), "{job:?}");
     running.store(false, Ordering::Relaxed);
     task.await.unwrap();
@@ -654,8 +993,16 @@ async fn an_fc_image_reporting_no_service_ends_with_a_clear_status() {
     let finished = tokio::time::timeout(Duration::from_secs(60), run(env)).await;
     let job = load(&root.0).jobs.pop().unwrap();
     assert!(finished.is_ok(), "{job:?}");
-    assert_eq!((job.done, job.phase.as_str()), (true, "unavailable"), "{job:?}");
-    assert!(job.message.contains("FC SD service not available in this FC image"), "{job:?}");
+    assert_eq!(
+        (job.done, job.phase.as_str()),
+        (true, "unavailable"),
+        "{job:?}"
+    );
+    assert!(
+        job.message
+            .contains("FC SD service not available in this FC image"),
+        "{job:?}"
+    );
     assert_eq!(fakes.notes.lock().unwrap().len(), 1, "one clear notice");
     running.store(false, Ordering::Relaxed);
     task.await.unwrap();
@@ -678,8 +1025,19 @@ async fn igt_no_longer_gives_up_on_an_fc_that_reports_the_service() {
         new_job(&root.0);
         let _ = tokio::time::timeout(Duration::from_secs(6), run(env)).await;
         let job = load(&root.0).jobs.pop().unwrap();
-        assert!(!job.done && job.phase != "unavailable", "{service:?}: {job:?}");
-        assert!(fakes.notes.lock().unwrap().iter().all(|n| !n.contains("not available")), "{service:?}");
+        assert!(
+            !job.done && job.phase != "unavailable",
+            "{service:?}: {job:?}"
+        );
+        assert!(
+            fakes
+                .notes
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|n| !n.contains("not available")),
+            "{service:?}"
+        );
     }
     drop(root);
     running.store(false, Ordering::Relaxed);
@@ -698,7 +1056,15 @@ async fn switching_to_the_rrls_path_and_back_resumes_the_direct_copy_from_its_of
     let (running, task) = pump(gs.clone(), fc.clone());
     let manager: &'static Manager = Box::leak(Box::new(Manager::default()));
     let (mut env, _) = env(manager, gs.clone(), &root.0, 1_500, false);
-    let good = PathMetrics { gs_direct_age_ms: Some(100), gs_good: 500, rrls_online: true, rrls_hears_av_bay: true, rrls_good: 500, rrls_can_transmit: true, ..Default::default() };
+    let good = PathMetrics {
+        gs_direct_age_ms: Some(100),
+        gs_good: 500,
+        rrls_online: true,
+        rrls_hears_av_bay: true,
+        rrls_good: 500,
+        rrls_can_transmit: true,
+        ..Default::default()
+    };
     let metrics = Arc::new(Mutex::new(good));
     let m = metrics.clone();
     env.pause = Arc::new(move |_| match choose_path(&m.lock().unwrap()) {
@@ -707,12 +1073,21 @@ async fn switching_to_the_rrls_path_and_back_resumes_the_direct_copy_from_its_of
     });
     new_job(&root.0);
     let worker = tokio::spawn(run(env));
-    let part = root.0.join("sd-downloads/FC/ROOT").join(format!("{}.part", launch_name()));
+    let part = root
+        .0
+        .join("sd-downloads/FC/ROOT")
+        .join(format!("{}.part", launch_name()));
     let size = || std::fs::metadata(&part).map_or(0, |m| m.len());
     assert!(wait_for(Duration::from_secs(10), || size() >= 4096).await);
     // The direct link degrades while the RRLS hears the AV bay cleanly.
     metrics.lock().unwrap().gs_direct_age_ms = Some(10_000);
-    assert!(wait_for(Duration::from_secs(3), || load(&root.0).jobs[0].paused_reason.as_deref().is_some_and(|r| r.contains("RRLS"))).await);
+    assert!(
+        wait_for(Duration::from_secs(3), || load(&root.0).jobs[0]
+            .paused_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("RRLS")))
+        .await
+    );
     let kept = size();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(size(), kept, "the direct fetch yields to the RRLS path");
@@ -721,11 +1096,22 @@ async fn switching_to_the_rrls_path_and_back_resumes_the_direct_copy_from_its_of
     let done = wait_done(&root.0, Duration::from_secs(20)).await;
     assert!(done.done, "{done:?}");
     // Held open (rate 0) or reopened: either way never from zero.
-    let resumed = manager.list().into_iter().map(|j| j.resumed_from).max().unwrap();
+    let resumed = manager
+        .list()
+        .into_iter()
+        .map(|j| j.resumed_from)
+        .max()
+        .unwrap();
     assert!(resumed == 0 || resumed == kept, "resumed from {resumed}");
     let served = board.served.load(Ordering::SeqCst);
-    assert!(served < launch.len() as u64 + 32 * 1024, "the copy continued from its offset ({served} B read)");
-    tokio::time::timeout(Duration::from_secs(5), worker).await.unwrap().unwrap();
+    assert!(
+        served < launch.len() as u64 + 32 * 1024,
+        "the copy continued from its offset ({served} B read)"
+    );
+    tokio::time::timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
     running.store(false, Ordering::Relaxed);
     task.await.unwrap();
 }
@@ -758,17 +1144,47 @@ async fn status_and_stop_routes_follow_the_sd_download_permissions() {
             .unwrap()
     };
     let app = crate::sd_download::routes().with_state(state.clone());
-    let viewed = app.clone().oneshot(call("GET", "/api/sd_download/fc", "view-token")).await.unwrap();
+    let viewed = app
+        .clone()
+        .oneshot(call("GET", "/api/sd_download/fc", "view-token"))
+        .await
+        .unwrap();
     assert_eq!(viewed.status(), StatusCode::OK);
-    let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(viewed.into_body(), 1 << 20).await.unwrap()).unwrap();
-    assert_eq!((body["enabled"].as_bool(), body["stopped"].as_bool()), (Some(true), Some(false)));
-    assert_eq!(app.clone().oneshot(call("POST", "/api/sd_download/fc/stop", "view-token")).await.unwrap().status(), StatusCode::FORBIDDEN);
-    let stopped = app.clone().oneshot(call("POST", "/api/sd_download/fc/stop", "cmd-token")).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(viewed.into_body(), 1 << 20)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (body["enabled"].as_bool(), body["stopped"].as_bool()),
+        (Some(true), Some(false))
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(call("POST", "/api/sd_download/fc/stop", "view-token"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let stopped = app
+        .clone()
+        .oneshot(call("POST", "/api/sd_download/fc/stop", "cmd-token"))
+        .await
+        .unwrap();
     assert_eq!(stopped.status(), StatusCode::OK);
     let data = crate::recording_export::directory(&state);
     assert!(load(&data).stopped);
     assert_eq!(load(&data).stopped_by.as_deref(), Some("operator"));
-    assert_eq!(app.clone().oneshot(call("POST", "/api/sd_download/fc/resume", "cmd-token")).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app.clone()
+            .oneshot(call("POST", "/api/sd_download/fc/resume", "cmd-token"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
     assert!(!load(&data).stopped);
 }
 
@@ -777,7 +1193,11 @@ async fn status_and_stop_routes_follow_the_sd_download_permissions() {
 /// The AV-bay radio side as production configures it (`main.rs`): no hop
 /// reliability, 192-byte small-packet frames.
 fn radio_side() -> sedsnet::router::RouterSideOptions {
-    sedsnet::router::RouterSideOptions { reliable_enabled: false, ..Default::default() }.with_small_packet_transport(192)
+    sedsnet::router::RouterSideOptions {
+        reliable_enabled: false,
+        ..Default::default()
+    }
+    .with_small_packet_transport(192)
 }
 
 /// A frame on the simulated AV-bay UART: router bytes, or a stand-in for
@@ -838,7 +1258,9 @@ async fn on_a_shared_radio_budget_gps_and_commands_keep_rate_and_latency() {
     let gs_side = gs.add_side_packed_with_options(
         "radio",
         move |bytes| {
-            a.up.lock().unwrap().push_back(Frame::Router(bytes.to_vec()));
+            a.up.lock()
+                .unwrap()
+                .push_back(Frame::Router(bytes.to_vec()));
             Ok(())
         },
         radio_side(),
@@ -847,8 +1269,14 @@ async fn on_a_shared_radio_budget_gps_and_commands_keep_rate_and_latency() {
     let fc_side = fc.add_side_packed_with_options(
         "radio",
         move |bytes| {
-            a.fc_tx_log.lock().unwrap().push((Instant::now(), bytes.len() + 4));
-            a.down.lock().unwrap().push_back(Frame::Router(bytes.to_vec()));
+            a.fc_tx_log
+                .lock()
+                .unwrap()
+                .push((Instant::now(), bytes.len() + 4));
+            a.down
+                .lock()
+                .unwrap()
+                .push_back(Frame::Router(bytes.to_vec()));
             Ok(())
         },
         radio_side(),
@@ -884,17 +1312,27 @@ async fn on_a_shared_radio_budget_gps_and_commands_keep_rate_and_latency() {
                     match frame {
                         Frame::Router(bytes) => {
                             if down {
-                                a.stream_down_bytes.fetch_add(bytes.len() as u64 + 4, Ordering::Relaxed);
+                                a.stream_down_bytes
+                                    .fetch_add(bytes.len() as u64 + 4, Ordering::Relaxed);
                                 let _ = g.rx_packed_from_side(&bytes, gs_side);
                             } else {
-                                a.stream_up_bytes.fetch_add(bytes.len() as u64 + 4, Ordering::Relaxed);
+                                a.stream_up_bytes
+                                    .fetch_add(bytes.len() as u64 + 4, Ordering::Relaxed);
                                 let _ = f.rx_packed_from_side(&bytes, fc_side);
                             }
                         }
                         // Queued during turn `at`: the next turn begins at most
                         // one turn later; delivered at the end of the burst.
-                        Frame::Gps(at) => a.gps_latency_ms.lock().unwrap().push((turn - at) * TURN.as_millis() as u64 + 60),
-                        Frame::Command(at) => a.command_latency_ms.lock().unwrap().push((turn - at) * TURN.as_millis() as u64 + 60),
+                        Frame::Gps(at) => a
+                            .gps_latency_ms
+                            .lock()
+                            .unwrap()
+                            .push((turn - at) * TURN.as_millis() as u64 + 60),
+                        Frame::Command(at) => a
+                            .command_latency_ms
+                            .lock()
+                            .unwrap()
+                            .push((turn - at) * TURN.as_millis() as u64 + 60),
                     }
                 }
             }
@@ -903,10 +1341,24 @@ async fn on_a_shared_radio_budget_gps_and_commands_keep_rate_and_latency() {
     });
     gs.announce_discovery().unwrap();
     fc.announce_discovery().unwrap();
-    assert!(wait_for(Duration::from_secs(5), || gs.resolve_hostname("FC").is_some()).await, "discovery over the air");
+    assert!(
+        wait_for(Duration::from_secs(5), || gs
+            .resolve_hostname("FC")
+            .is_some())
+        .await,
+        "discovery over the air"
+    );
     // Let the discovery exchange drain off the air before measuring.
     for _ in 0..3 {
-        assert!(wait_for(Duration::from_secs(20), || air.down.lock().unwrap().is_empty() && air.up.lock().unwrap().is_empty()).await);
+        assert!(
+            wait_for(Duration::from_secs(20), || air
+                .down
+                .lock()
+                .unwrap()
+                .is_empty()
+                && air.up.lock().unwrap().is_empty())
+            .await
+        );
         tokio::time::sleep(2 * TURN).await;
     }
     let board = Arc::new(mock_fc(vec![(launch_name(), launch.clone(), false)]));
@@ -914,7 +1366,10 @@ async fn on_a_shared_radio_budget_gps_and_commands_keep_rate_and_latency() {
     let manager: &'static Manager = Box::leak(Box::new(Manager::default()));
     let (env, fakes) = env(manager, gs.clone(), &root.0, RADIO_DEFAULT_BPS, false);
     let signals = fakes.signals.clone();
-    let wire_before = (air.stream_down_bytes.load(Ordering::Relaxed), air.stream_up_bytes.load(Ordering::Relaxed));
+    let wire_before = (
+        air.stream_down_bytes.load(Ordering::Relaxed),
+        air.stream_up_bytes.load(Ordering::Relaxed),
+    );
     new_job(&root.0);
     let worker = tokio::spawn(run(env));
     // Recovery GPS at 1 Hz from the vehicle, a command every 3 s from the GS.
@@ -926,13 +1381,19 @@ async fn on_a_shared_radio_budget_gps_and_commands_keep_rate_and_latency() {
     while !load(&root.0).jobs[0].done && started.elapsed() < Duration::from_secs(90) {
         if last_gps.elapsed() >= Duration::from_secs(1) {
             last_gps = Instant::now();
-            air.down.lock().unwrap().push_back(Frame::Gps(air.turn.load(Ordering::SeqCst)));
+            air.down
+                .lock()
+                .unwrap()
+                .push_back(Frame::Gps(air.turn.load(Ordering::SeqCst)));
             signals.note_gps(now_ms());
             gps_sent += 1;
         }
         if last_command.elapsed() >= Duration::from_secs(3) && commands.len() < 3 {
             last_command = Instant::now();
-            air.up.lock().unwrap().push_back(Frame::Command(air.turn.load(Ordering::SeqCst)));
+            air.up
+                .lock()
+                .unwrap()
+                .push_back(Frame::Command(air.turn.load(Ordering::SeqCst)));
             signals.note_command(now_ms());
             commands.push(last_command);
         }
@@ -945,16 +1406,29 @@ async fn on_a_shared_radio_budget_gps_and_commands_keep_rate_and_latency() {
     let _ = routers_task.await;
     let _ = air_task.await;
     assert!(job.done, "{job:?}");
-    assert_eq!(std::fs::read(root.0.join("sd-downloads/FC/ROOT").join(launch_name())).unwrap(), launch);
+    assert_eq!(
+        std::fs::read(root.0.join("sd-downloads/FC/ROOT").join(launch_name())).unwrap(),
+        launch
+    );
     let gps = air.gps_latency_ms.lock().unwrap().clone();
     let command_latency = air.command_latency_ms.lock().unwrap().clone();
     // Every GPS fix and command got through, each within two turns.
-    assert!(gps.len() + 1 >= gps_sent, "{} of {gps_sent} GPS fixes", gps.len());
+    assert!(
+        gps.len() + 1 >= gps_sent,
+        "{} of {gps_sent} GPS fixes",
+        gps.len()
+    );
     assert_eq!(command_latency.len(), commands.len());
     let worst_gps = gps.iter().max().copied().unwrap_or(0);
     let worst_command = command_latency.iter().max().copied().unwrap_or(0);
-    assert!(worst_gps <= 2 * TURN.as_millis() as u64 + 80, "GPS latency {gps:?}");
-    assert!(worst_command <= 2 * TURN.as_millis() as u64 + 80, "command latency {command_latency:?}");
+    assert!(
+        worst_gps <= 2 * TURN.as_millis() as u64 + 80,
+        "GPS latency {gps:?}"
+    );
+    assert!(
+        worst_command <= 2 * TURN.as_millis() as u64 + 80,
+        "command latency {command_latency:?}"
+    );
     // The fetch yields for each command's quiet time (1.5 s here): the GS
     // sends rate 0 at once, the board has it within three turns, and from
     // then until the quiet time ends the FC hands the radio nothing new but
@@ -965,14 +1439,29 @@ async fn on_a_shared_radio_budget_gps_and_commands_keep_rate_and_latency() {
     let log = air.fc_tx_log.lock().unwrap().clone();
     let mut pause_delays = Vec::new();
     for tc in &commands {
-        let Some(pa) = pauses.iter().find(|p| *p >= tc) else { panic!("no pause after the command at {tc:?}: {pauses:?}") };
+        let Some(pa) = pauses.iter().find(|p| *p >= tc) else {
+            panic!("no pause after the command at {tc:?}: {pauses:?}")
+        };
         let delay = pa.duration_since(*tc);
         pause_delays.push(delay.as_millis());
-        let turns = air.turn_starts.lock().unwrap().iter().filter(|t| *t > tc && *t <= pa).count();
+        let turns = air
+            .turn_starts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| *t > tc && *t <= pa)
+            .count();
         assert!(turns <= 3, "pause took {turns} turns ({delay:?})");
         let quiet_end = *tc + Duration::from_millis(1_450);
-        let after: usize = log.iter().filter(|(t, _)| *t > *pa + Duration::from_millis(20) && *t < quiet_end).map(|(_, n)| n).sum();
-        assert!(after < 400, "{after} B handed to the radio after the pause took effect");
+        let after: usize = log
+            .iter()
+            .filter(|(t, _)| *t > *pa + Duration::from_millis(20) && *t < quiet_end)
+            .map(|(_, n)| n)
+            .sum();
+        assert!(
+            after < 400,
+            "{after} B handed to the radio after the pause took effect"
+        );
     }
     let down = air.stream_down_bytes.load(Ordering::Relaxed) - wire_before.0;
     let up = air.stream_up_bytes.load(Ordering::Relaxed) - wire_before.1;
@@ -986,7 +1475,10 @@ async fn on_a_shared_radio_budget_gps_and_commands_keep_rate_and_latency() {
     );
     // The fetch's downlink stays inside what telemetry leaves (~1.5 KB/s of
     // AV-bay telemetry on a 3.4 KB/s turn).
-    assert!((down as f64 / elapsed) < 0.55 * (TURN_BYTES as f64 * 5.0), "{down} B down in {elapsed:.1} s");
+    assert!(
+        (down as f64 / elapsed) < 0.55 * (TURN_BYTES as f64 * 5.0),
+        "{down} B down in {elapsed:.1} s"
+    );
     // DATA at <= 768 B/s, so the CSV rate stays near 768 x the SDX ratio.
     assert!(payload_rate > 2_000.0, "{payload_rate}");
 }
@@ -1010,8 +1502,16 @@ fn lossy_link(drop_down: f64, drop_up: f64, seed: u64) -> LossyLink {
     let gs_slot = Arc::new(std::sync::OnceLock::new());
     let fc_slot = Arc::new(std::sync::OnceLock::new());
     let rnd = Arc::new(Mutex::new(Noise::new(seed)));
-    let lose = move |p: f64, rnd: &Mutex<Noise>| (rnd.lock().unwrap().next_u64() % 1_000_000) as f64 / 1e6 < p;
-    let (f, slot, c, counter, r) = (fc.clone(), fc_slot.clone(), cut.clone(), up.clone(), rnd.clone());
+    let lose = move |p: f64, rnd: &Mutex<Noise>| {
+        (rnd.lock().unwrap().next_u64() % 1_000_000) as f64 / 1e6 < p
+    };
+    let (f, slot, c, counter, r) = (
+        fc.clone(),
+        fc_slot.clone(),
+        cut.clone(),
+        up.clone(),
+        rnd.clone(),
+    );
     let gs_side = gs.add_side_packed_with_options(
         "radio",
         move |b| {
@@ -1037,7 +1537,13 @@ fn lossy_link(drop_down: f64, drop_up: f64, seed: u64) -> LossyLink {
     );
     fc_slot.set(fc_side).unwrap();
     gs_slot.set(gs_side).unwrap();
-    LossyLink { gs, fc, cut, down, up }
+    LossyLink {
+        gs,
+        fc,
+        cut,
+        down,
+        up,
+    }
 }
 
 async fn discover(gs: &Arc<Router>, fc: &Arc<Router>) {
@@ -1071,13 +1577,30 @@ async fn wire_bytes_per_payload_byte_on_an_instant_link() {
     let manager: &'static Manager = Box::leak(Box::new(Manager::default()));
     let root = TestDirectory::new();
     let open: Gate = Arc::new(|| None);
-    let (id, cancel) = manager.create_job(Board::FlightComputer, "ROOT", &launch_name()).unwrap();
-    let mut req = TransferRequest::new(id, Board::FlightComputer, 0, &launch_name(), root.0.clone(), 10_000_000);
+    let (id, cancel) = manager
+        .create_job(Board::FlightComputer, "ROOT", &launch_name())
+        .unwrap();
+    let mut req = TransferRequest::new(
+        id,
+        Board::FlightComputer,
+        0,
+        &launch_name(),
+        root.0.clone(),
+        10_000_000,
+    );
     req.profile = Profile::RADIO;
-    let (d0, u0) = (link.down.load(Ordering::Relaxed), link.up.load(Ordering::Relaxed));
-    transfer(manager, link.gs.clone(), &req, &open, &cancel).await.unwrap();
+    let (d0, u0) = (
+        link.down.load(Ordering::Relaxed),
+        link.up.load(Ordering::Relaxed),
+    );
+    transfer(manager, link.gs.clone(), &req, &open, &cancel)
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let (down, up) = (link.down.load(Ordering::Relaxed) - d0, link.up.load(Ordering::Relaxed) - u0);
+    let (down, up) = (
+        link.down.load(Ordering::Relaxed) - d0,
+        link.up.load(Ordering::Relaxed) - u0,
+    );
     let n = data.len() as f64;
     // DATA bytes for the same file (SDX + DATA headers), for the ratio.
     let mut sdx = 0usize;
@@ -1105,7 +1628,13 @@ async fn wire_bytes_per_payload_byte_on_an_instant_link() {
 
 /// Retries a whole transfer like the worker does, each try with a fresh
 /// manager (a station restart); `before_try` runs before each.
-async fn transfer_until_done(link: &LossyLink, root: &FsPath, name: &str, attempts: usize, mut stop: impl FnMut(&FsPath) -> bool) -> (usize, u64) {
+async fn transfer_until_done(
+    link: &LossyLink,
+    root: &FsPath,
+    name: &str,
+    attempts: usize,
+    mut stop: impl FnMut(&FsPath) -> bool,
+) -> (usize, u64) {
     let part = root.join("FC/ROOT").join(format!("{name}.part"));
     let fin = root.join("FC/ROOT").join(name);
     let mut tries = 0;
@@ -1113,8 +1642,17 @@ async fn transfer_until_done(link: &LossyLink, root: &FsPath, name: &str, attemp
     while !fin.exists() && tries < attempts {
         tries += 1;
         let manager: &'static Manager = Box::leak(Box::new(Manager::default()));
-        let (id, cancel) = manager.create_job(Board::FlightComputer, "ROOT", name).unwrap();
-        let mut req = TransferRequest::new(id, Board::FlightComputer, 0, name, root.to_path_buf(), 64 * 1024);
+        let (id, cancel) = manager
+            .create_job(Board::FlightComputer, "ROOT", name)
+            .unwrap();
+        let mut req = TransferRequest::new(
+            id,
+            Board::FlightComputer,
+            0,
+            name,
+            root.to_path_buf(),
+            64 * 1024,
+        );
         req.profile = Profile::RADIO;
         let req = Arc::new(req);
         let cancel = Arc::new(AtomicBool::new(cancel.load(Ordering::Relaxed)));
@@ -1172,7 +1710,10 @@ async fn a_lossy_radio_with_a_link_drop_and_a_restart_still_yields_the_identical
         })
         .await;
         let got = std::fs::read(root.0.join("FC/ROOT").join(launch_name())).unwrap_or_default();
-        let (down, up) = (link.down.load(Ordering::Relaxed), link.up.load(Ordering::Relaxed));
+        let (down, up) = (
+            link.down.load(Ordering::Relaxed),
+            link.up.load(Ordering::Relaxed),
+        );
         println!(
             "lossy radio {:.0} % each way: {} B in {:.1} s over {tries} station runs, link cut 3 s, restart at {kept_at_restart} B; {} B served by the board ({:.2}x the file); wire {:.3} down / {:.3} up per payload byte; bad blocks {crc}",
             loss * 100.0,

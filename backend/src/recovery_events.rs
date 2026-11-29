@@ -66,7 +66,13 @@ pub fn parse_fc_message(text: &str) -> Option<(Deployment, f64)> {
 pub fn deployments_for_transition(previous: FlightState, next: FlightState) -> Vec<Deployment> {
     // InFlight is the FC flying with its detailed phase not yet reported:
     // it ranks just after Launch, before any deployment edge.
-    let rank = |s: FlightState| if s == FlightState::InFlight { FlightState::Launch as u8 } else { s as u8 };
+    let rank = |s: FlightState| {
+        if s == FlightState::InFlight {
+            FlightState::Launch as u8
+        } else {
+            s as u8
+        }
+    };
     let (prev, next) = (rank(previous), rank(next));
     let in_flight = |s: u8| (FlightState::Launch as u8..=FlightState::Recovery as u8).contains(&s);
     if !in_flight(prev) || !in_flight(next) || next <= prev {
@@ -100,7 +106,10 @@ pub fn already_deployed(state: &AppState, kind: Deployment) -> bool {
 }
 
 fn claim(state: &AppState, kind: Deployment) -> bool {
-    !std::mem::replace(&mut state.recovery_events.0.lock().unwrap()[kind.index()], true)
+    !std::mem::replace(
+        &mut state.recovery_events.0.lock().unwrap()[kind.index()],
+        true,
+    )
 }
 
 fn format_utc(ms: i64) -> String {
@@ -164,7 +173,10 @@ pub fn notification_text_igt(
     } else {
         format!("{name} DRY-RUN (not fired)")
     };
-    format!("SIMULATED flight: {event} {altitude}, {}{t_plus}", format_utc(event_ms))
+    format!(
+        "SIMULATED flight: {event} {altitude}, {}{t_plus}",
+        format_utc(event_ms)
+    )
 }
 
 fn t_plus_ms(state: &AppState, event_ms: i64) -> Option<i64> {
@@ -201,12 +213,21 @@ pub fn notify(
         other => other,
     };
     let text = if simulated {
-        notification_text_igt(kind, evidence, event_ms, t_plus_ms(state, event_ms), state.igt.live_pyro())
+        notification_text_igt(
+            kind,
+            evidence,
+            event_ms,
+            t_plus_ms(state, event_ms),
+            state.igt.live_pyro(),
+        )
     } else {
         notification_text(kind, evidence, event_ms, t_plus_ms(state, event_ms))
     };
     log::info!("{text}");
-    crate::flight_review::note(event_ms, crate::flight_review::LiveEntry::Message(text.clone()));
+    crate::flight_review::note(
+        event_ms,
+        crate::flight_review::LiveEntry::Message(text.clone()),
+    );
     state.add_notification_with_persistence(text.clone(), true);
     crate::web::persist_message_db_only(state, text.clone());
     Some(text)
@@ -279,9 +300,18 @@ mod tests {
             assert!(hits.contains(&edge), "{edge:?}");
         }
         // Missed intermediate reports still imply what was crossed.
-        assert_eq!(deployments_for_transition(S::Apogee, S::Reefing), vec![Deployment::Drogue, Deployment::Main]);
-        assert_eq!(deployments_for_transition(S::Launch, S::Landed), vec![Deployment::Drogue, Deployment::Main]);
-        assert_eq!(deployments_for_transition(S::Descent, S::Landed), vec![Deployment::Main]);
+        assert_eq!(
+            deployments_for_transition(S::Apogee, S::Reefing),
+            vec![Deployment::Drogue, Deployment::Main]
+        );
+        assert_eq!(
+            deployments_for_transition(S::Launch, S::Landed),
+            vec![Deployment::Drogue, Deployment::Main]
+        );
+        assert_eq!(
+            deployments_for_transition(S::Descent, S::Landed),
+            vec![Deployment::Main]
+        );
         // Never from prelaunch, Aborted, backwards or within one stage.
         assert!(deployments_for_transition(S::Armed, S::Reefing).is_empty());
         assert!(deployments_for_transition(S::Aborted, S::Landed).is_empty());
@@ -289,7 +319,10 @@ mod tests {
         assert!(deployments_for_transition(S::Ascent, S::Apogee).is_empty());
         assert!(deployments_for_transition(S::Landed, S::Recovery).is_empty());
         // InFlight (no detail yet) ranks just after Launch.
-        assert_eq!(deployments_for_transition(S::InFlight, S::Descent), vec![Deployment::Drogue]);
+        assert_eq!(
+            deployments_for_transition(S::InFlight, S::Descent),
+            vec![Deployment::Drogue]
+        );
         assert!(deployments_for_transition(S::Launch, S::InFlight).is_empty());
         assert!(deployments_for_transition(S::Apogee, S::InFlight).is_empty());
     }
@@ -297,11 +330,18 @@ mod tests {
     #[tokio::test]
     async fn a_missed_descent_report_still_raises_both_notifications_once() {
         let state = crate::state::tests::test_app_state().await;
-        let text = observe_fc_state(&state, FlightState::Apogee, FlightState::Reefing, 5_000).unwrap();
+        let text =
+            observe_fc_state(&state, FlightState::Apogee, FlightState::Reefing, 5_000).unwrap();
         assert!(text.starts_with("Main parachute deployed at"));
         let history = state.notifications_snapshot();
-        assert!(history.iter().any(|n| n.message.starts_with("Drogue parachute deployed at") && n.persistent));
-        assert!(observe_fc_state(&state, FlightState::Reefing, FlightState::Landed, 6_000).is_none());
+        assert!(
+            history
+                .iter()
+                .any(|n| n.message.starts_with("Drogue parachute deployed at") && n.persistent)
+        );
+        assert!(
+            observe_fc_state(&state, FlightState::Reefing, FlightState::Landed, 6_000).is_none()
+        );
         rearm_for_new_cycle(&state);
     }
 
@@ -343,7 +383,11 @@ mod tests {
         *std::sync::Arc::get_mut(&mut state).expect("the fixture is the only owner") = fresh;
         assert_eq!(std::sync::Arc::as_ptr(&state), address);
         for kind in [Deployment::Drogue, Deployment::Main] {
-            assert!(!already_deployed(&state, kind), "{} from the freed state", kind.label());
+            assert!(
+                !already_deployed(&state, kind),
+                "{} from the freed state",
+                kind.label()
+            );
         }
         assert!(observe_fc_message(&state, "PD approx altitude: 800", 3_000).is_some());
         assert!(observe_fc_message(&state, "PR approx altitude: 250", 4_000).is_some());

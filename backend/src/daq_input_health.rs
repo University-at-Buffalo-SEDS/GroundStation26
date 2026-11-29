@@ -101,22 +101,40 @@ impl Fault {
     }
     pub fn advice(self) -> &'static str {
         match self {
-            Fault::SupplyLow => "Check the DAQ power/ground connector; every load-cell and chamber reading shifts while VMAIN is low.",
+            Fault::SupplyLow => {
+                "Check the DAQ power/ground connector; every load-cell and chamber reading shifts while VMAIN is low."
+            }
             Fault::Kg1000HighRail => "Check the P7 load-cell wiring and the DAQ supply.",
             Fault::Kg1000LowRail => "Open bridge lead: check the P7 load-cell connector.",
-            Fault::Kg50HighRail | Fault::Kg50LowRail => "Check the 50 kg load-cell wiring and the DAQ supply.",
-            Fault::P6LegImbalance => "One sense lead is intermittent: check the P6 connector (S+ is P6/3).",
-            Fault::P6CommonMode => "Both legs moved together: bridge excitation or both sense leads lost; check P6.",
-            Fault::ChamberNoSignal => "Check P4 wiring (signal P4/3) and +12VA excitation on P4/6. If no chamber PT is connected, mark it not installed.",
-            Fault::VddaHigh => "Most likely clamp current injected by a saturated analog input (e.g. KG1000 over range): bring the input back in range; if it persists with every input in range, check the +3V3A regulator.",
-            Fault::VddaLow => "Check the DAQ +3V3A regulator and its load; ADC1 supply readings are corrected by the measured VDDA.",
+            Fault::Kg50HighRail | Fault::Kg50LowRail => {
+                "Check the 50 kg load-cell wiring and the DAQ supply."
+            }
+            Fault::P6LegImbalance => {
+                "One sense lead is intermittent: check the P6 connector (S+ is P6/3)."
+            }
+            Fault::P6CommonMode => {
+                "Both legs moved together: bridge excitation or both sense leads lost; check P6."
+            }
+            Fault::ChamberNoSignal => {
+                "Check P4 wiring (signal P4/3) and +12VA excitation on P4/6. If no chamber PT is connected, mark it not installed."
+            }
+            Fault::VddaHigh => {
+                "Most likely clamp current injected by a saturated analog input (e.g. KG1000 over range): bring the input back in range; if it persists with every input in range, check the +3V3A regulator."
+            }
+            Fault::VddaLow => {
+                "Check the DAQ +3V3A regulator and its load; ADC1 supply readings are corrected by the measured VDDA."
+            }
         }
     }
     /// Live-sample rail alert (b15b54c) owning the same condition, if any.
     fn rail_sensor(self) -> Option<&'static str> {
         match self {
-            Fault::Kg1000HighRail | Fault::Kg1000LowRail => Some(crate::loadcell::RAW_LOADCELL_DATA_TYPE_1000KG),
-            Fault::Kg50HighRail | Fault::Kg50LowRail => Some(crate::loadcell::RAW_LOADCELL_DATA_TYPE_50KG),
+            Fault::Kg1000HighRail | Fault::Kg1000LowRail => {
+                Some(crate::loadcell::RAW_LOADCELL_DATA_TYPE_1000KG)
+            }
+            Fault::Kg50HighRail | Fault::Kg50LowRail => {
+                Some(crate::loadcell::RAW_LOADCELL_DATA_TYPE_50KG)
+            }
             _ => None,
         }
     }
@@ -215,7 +233,9 @@ pub const VREF_MISMATCH_MV: u16 = 5;
 pub const VREF_MISMATCH_HOLD_MS: i64 = 10_000;
 
 /// Noise and drift of one channel over the DAQ's last 1 s / 60 s.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct ChannelNoise {
     pub noise_uv: Option<u16>,
     pub drift_uv_per_min: Option<i16>,
@@ -251,7 +271,11 @@ fn mv(value: u32) -> Option<u16> {
 
 fn volts(mv: u16) -> String {
     let v = f32::from(mv) / 1000.0;
-    if v < 0.1 { format!("{v:.2} V") } else { format!("{v:.1} V") }
+    if v < 0.1 {
+        format!("{v:.2} V")
+    } else {
+        format!("{v:.1} V")
+    }
 }
 
 impl Report {
@@ -267,7 +291,12 @@ impl Report {
             return None;
         }
         let v2 = (version >= 2).then(|| ReportV2 {
-            noise: [channel_noise(words[10]), channel_noise(words[11]), channel_noise(words[12]), channel_noise(words[13])],
+            noise: [
+                channel_noise(words[10]),
+                channel_noise(words[11]),
+                channel_noise(words[12]),
+                channel_noise(words[13]),
+            ],
             excitation_min_mv: mv(words[14]),
             excitation_mv: mv(words[14] >> 16),
             frames_skipped: words[15] as u16,
@@ -380,10 +409,24 @@ impl Report {
             adc_fast_scan_end_us: self.v2.as_ref().map(|v| v.fast_scan_end_us),
             adc_slot_end_us: self.v2.as_ref().map(|v| v.slot_end_us),
             adc_channels: Vec::new(),
-            vdda_v: self.v3.as_ref().and_then(|v| v.vdda_mv).map(|mv| Volts(f32::from(mv) / 1000.0)),
-            vdda_max_v: self.v3.as_ref().and_then(|v| v.vdda_max_mv).map(|mv| Volts(f32::from(mv) / 1000.0)),
-            mcp_vref_v: self.v3.as_ref().map(|v| Volts(f32::from(v.mcp_vref_mv) / 1000.0)),
-            mcp_vref_source: self.v3.as_ref().map(|v| v.mcp_vref_source.key().to_string()),
+            vdda_v: self
+                .v3
+                .as_ref()
+                .and_then(|v| v.vdda_mv)
+                .map(|mv| Volts(f32::from(mv) / 1000.0)),
+            vdda_max_v: self
+                .v3
+                .as_ref()
+                .and_then(|v| v.vdda_max_mv)
+                .map(|mv| Volts(f32::from(mv) / 1000.0)),
+            mcp_vref_v: self
+                .v3
+                .as_ref()
+                .map(|v| Volts(f32::from(v.mcp_vref_mv) / 1000.0)),
+            mcp_vref_source: self
+                .v3
+                .as_ref()
+                .map(|v| v.mcp_vref_source.key().to_string()),
         }
     }
 
@@ -396,13 +439,23 @@ impl Report {
     /// over range".
     fn over_range_names(&self) -> String {
         let bits = self.over_range_bits();
-        let names: Vec<&str> =
-            (0..ADC_CHANNELS).filter(|i| bits & (1 << i) != 0).map(|i| ADC_CHANNEL_NAMES[i].1).collect();
-        if names.is_empty() { "no ADC channel over range".into() } else { format!("{} over range", names.join(", ")) }
+        let names: Vec<&str> = (0..ADC_CHANNELS)
+            .filter(|i| bits & (1 << i) != 0)
+            .map(|i| ADC_CHANNEL_NAMES[i].1)
+            .collect();
+        if names.is_empty() {
+            "no ADC channel over range".into()
+        } else {
+            format!("{} over range", names.join(", "))
+        }
     }
 
     fn kg50_input(&self) -> &'static str {
-        if self.kg50_p6 { "P6 differential" } else { "AMP2/P8" }
+        if self.kg50_p6 {
+            "P6 differential"
+        } else {
+            "AMP2/P8"
+        }
     }
 
     /// Plain-language operator text for `fault`. `brief` when the DAQ saw it
@@ -412,7 +465,10 @@ impl Report {
         let count = |n: u32, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
         match fault {
             Fault::SupplyLow => {
-                let low = self.vmain_min_mv.or(self.vmain_mv).map_or_else(|| "below its limit".into(), volts);
+                let low = self
+                    .vmain_min_mv
+                    .or(self.vmain_mv)
+                    .map_or_else(|| "below its limit".into(), volts);
                 let mut text = format!(
                     "DAQ supply dropped to {low} ({} in 60 s, limit {}) — check DAQ power/ground connector. Load-cell and chamber readings shift while it is low.",
                     count(dips.max(1), "dip"),
@@ -423,29 +479,58 @@ impl Report {
                 }
                 text
             }
-            Fault::Kg1000HighRail | Fault::Kg1000LowRail | Fault::Kg50HighRail | Fault::Kg50LowRail => {
+            Fault::Kg1000HighRail
+            | Fault::Kg1000LowRail
+            | Fault::Kg50HighRail
+            | Fault::Kg50LowRail => {
                 let (cell, rail) = match fault {
-                    Fault::Kg1000HighRail => ("1000 kg load cell (P7)".to_string(), "ADC full-scale rail"),
-                    Fault::Kg1000LowRail => ("1000 kg load cell (P7)".to_string(), "amplifier low rail"),
-                    Fault::Kg50HighRail => (format!("50 kg load cell ({})", self.kg50_input()), "high rail"),
-                    _ => (format!("50 kg load cell ({})", self.kg50_input()), "low rail"),
+                    Fault::Kg1000HighRail => {
+                        ("1000 kg load cell (P7)".to_string(), "ADC full-scale rail")
+                    }
+                    Fault::Kg1000LowRail => {
+                        ("1000 kg load cell (P7)".to_string(), "amplifier low rail")
+                    }
+                    Fault::Kg50HighRail => (
+                        format!("50 kg load cell ({})", self.kg50_input()),
+                        "high rail",
+                    ),
+                    _ => (
+                        format!("50 kg load cell ({})", self.kg50_input()),
+                        "low rail",
+                    ),
                 };
                 let when = if brief { "briefly hit" } else { "is at" };
-                format!("{cell} input {when} its {rail} on the DAQ — {}", fault.advice())
+                format!(
+                    "{cell} input {when} its {rail} on the DAQ — {}",
+                    fault.advice()
+                )
             }
             Fault::P6LegImbalance => {
-                let by = self.p6_imbalance_max_mv.map_or_else(String::new, |mv| format!(" by {}", volts(mv)));
-                let when = if brief { "briefly disagreed" } else { "disagree" };
+                let by = self
+                    .p6_imbalance_max_mv
+                    .map_or_else(String::new, |mv| format!(" by {}", volts(mv)));
+                let when = if brief {
+                    "briefly disagreed"
+                } else {
+                    "disagree"
+                };
                 format!(
                     "50 kg load cell P6 sense legs {when}{by} — one lead is intermittent; check the P6 connector (S+ is P6/3). The 50 kg weight spikes while this lasts."
                 )
             }
             Fault::P6CommonMode => {
-                let at = self.p6_common_mv.map_or_else(String::new, |mv| format!(" ({} mean, expected about 1.14 V)", volts(mv)));
-                format!("50 kg load cell P6 legs moved together{at} — bridge excitation or both sense leads lost; check P6.")
+                let at = self.p6_common_mv.map_or_else(String::new, |mv| {
+                    format!(" ({} mean, expected about 1.14 V)", volts(mv))
+                });
+                format!(
+                    "50 kg load cell P6 legs moved together{at} — bridge excitation or both sense leads lost; check P6."
+                )
             }
             Fault::ChamberNoSignal => {
-                let reads = self.chamber_mv.or(self.chamber_min_mv).map_or_else(|| "near 0 V".into(), volts);
+                let reads = self
+                    .chamber_mv
+                    .or(self.chamber_min_mv)
+                    .map_or_else(|| "near 0 V".into(), volts);
                 // The DAQ raises this only in the launch burn window (T0 + 1.5 s
                 // to T0 + 5 s) for the installed 0-5 V PX309, which reads 0 V
                 // when vented; at rest it is never reported.
@@ -456,7 +541,10 @@ impl Report {
             Fault::VddaHigh => {
                 let v3 = self.v3.as_ref();
                 let mv = v3.and_then(|v| v.vdda_max_mv.max(v.vdda_mv));
-                let at = mv.map_or_else(|| "above 3.45 V".into(), |mv| format!("{:.2} V", f32::from(mv) / 1000.0));
+                let at = mv.map_or_else(
+                    || "above 3.45 V".into(),
+                    |mv| format!("{:.2} V", f32::from(mv) / 1000.0),
+                );
                 let what = if brief { "was briefly high" } else { "high" };
                 if mv.is_some_and(|mv| mv > VDDA_OPERATING_MAX_MV) {
                     format!(
@@ -471,11 +559,10 @@ impl Report {
                 }
             }
             Fault::VddaLow => {
-                let at = self
-                    .v3
-                    .as_ref()
-                    .and_then(|v| v.vdda_mv)
-                    .map_or_else(|| "below 3.15 V".into(), |mv| format!("{:.2} V", f32::from(mv) / 1000.0));
+                let at = self.v3.as_ref().and_then(|v| v.vdda_mv).map_or_else(
+                    || "below 3.15 V".into(),
+                    |mv| format!("{:.2} V", f32::from(mv) / 1000.0),
+                );
                 format!("DAQ +3V3A low ({at}) — {}", Fault::VddaLow.advice())
             }
         }
@@ -533,7 +620,9 @@ pub const BURN_WINDOW_BEFORE_T0_MS: i64 = 1_000;
 pub const BURN_WINDOW_AFTER_T0_MS: i64 = 20_000;
 
 pub fn in_burn_window(t0_ms: Option<i64>, now_ms: i64) -> bool {
-    t0_ms.is_some_and(|t0| now_ms >= t0 - BURN_WINDOW_BEFORE_T0_MS && now_ms <= t0 + BURN_WINDOW_AFTER_T0_MS)
+    t0_ms.is_some_and(|t0| {
+        now_ms >= t0 - BURN_WINDOW_BEFORE_T0_MS && now_ms <= t0 + BURN_WINDOW_AFTER_T0_MS
+    })
 }
 
 /// Over-range channels are listed this long after their last over-range
@@ -590,7 +679,15 @@ impl AlertTracker {
         chamber_pt_installed: bool,
         claim_rail: impl FnMut(&str) -> bool,
     ) -> Vec<Alert> {
-        self.observe_in(report, now_ms, Context { chamber_pt_installed, ..Context::default() }, claim_rail)
+        self.observe_in(
+            report,
+            now_ms,
+            Context {
+                chamber_pt_installed,
+                ..Context::default()
+            },
+            claim_rail,
+        )
     }
 
     pub fn observe_in(
@@ -606,7 +703,11 @@ impl AlertTracker {
         let previous_ms = self.previous_ms.replace(now_ms);
         // A DAQ reboot restarts its counters: count only what is latched now.
         let restarted = previous.as_ref().is_none_or(|p| {
-            report.episodes.iter().zip(p.episodes.iter()).any(|(now, before)| now < before)
+            report
+                .episodes
+                .iter()
+                .zip(p.episodes.iter())
+                .any(|(now, before)| now < before)
                 || p.version != report.version
         });
         let new_episodes = |fault: Fault| -> u32 {
@@ -616,7 +717,8 @@ impl AlertTracker {
                 _ => u32::from(report.latched & fault.bit() != 0),
             }
         };
-        self.dips.retain(|(at, _)| now_ms.saturating_sub(*at) < DIP_WINDOW_MS && *at <= now_ms);
+        self.dips
+            .retain(|(at, _)| now_ms.saturating_sub(*at) < DIP_WINDOW_MS && *at <= now_ms);
         let supply_new = new_episodes(Fault::SupplyLow);
         if supply_new > 0 {
             self.dips.push_back((now_ms, supply_new));
@@ -633,16 +735,23 @@ impl AlertTracker {
                 }
                 // Escalation: an alerted VDDA_HIGH episode that now exceeds
                 // the operating limit alerts once more, critical.
-                if (active || brief) && report.vdda_over_operating_limit() && !self.vdda_critical_sent {
+                if (active || brief)
+                    && report.vdda_over_operating_limit()
+                    && !self.vdda_critical_sent
+                {
                     self.vdda_critical_sent = true;
                     self.last_alert_ms[fault as usize] = Some(now_ms);
-                    alerts.push(Alert { critical: true, text: report.alert_text(fault, brief, dips) });
+                    alerts.push(Alert {
+                        critical: true,
+                        text: report.alert_text(fault, brief, dips),
+                    });
                     continue;
                 }
             }
             // A chamber or excitation reading is a steady condition: only an
             // active (debounced) fault is worth an alert.
-            if !(started || brief && !matches!(fault, Fault::ChamberNoSignal | Fault::P6CommonMode)) {
+            if !(started || brief && !matches!(fault, Fault::ChamberNoSignal | Fault::P6CommonMode))
+            {
                 continue;
             }
             if fault == Fault::ChamberNoSignal && !chamber_pt_installed {
@@ -659,9 +768,19 @@ impl AlertTracker {
                 continue;
             }
             self.last_alert_ms[i] = Some(now_ms);
-            alerts.push(Alert { critical: false, text: report.alert_text(fault, brief, dips) });
+            alerts.push(Alert {
+                critical: false,
+                text: report.alert_text(fault, brief, dips),
+            });
         }
-        alerts.extend(self.observe_adc(report, previous.as_ref(), restarted, previous_ms, now_ms, context));
+        alerts.extend(self.observe_adc(
+            report,
+            previous.as_ref(),
+            restarted,
+            previous_ms,
+            now_ms,
+            context,
+        ));
         alerts.extend(self.observe_vref(report, now_ms, context));
         self.previous = Some(report.clone());
         alerts
@@ -694,11 +813,15 @@ impl AlertTracker {
             // Counters wrap modulo 2^16; after a DAQ reboot (counters back
             // near zero) everything counted since boot is new.
             let new = match before {
-                Some(b) if !restarted => u64::from(v3.over_counts[bit].wrapping_sub(b.over_counts[bit])),
+                Some(b) if !restarted => {
+                    u64::from(v3.over_counts[bit].wrapping_sub(b.over_counts[bit]))
+                }
                 _ => u64::from(v3.over_counts[bit]),
             };
             let new = if new == 0 && (now || latched) { 1 } else { new };
-            channel.recent.retain(|(at, _)| *at <= now_ms && now_ms - *at < ADC_RECENT_WINDOW_MS);
+            channel
+                .recent
+                .retain(|(at, _)| *at <= now_ms && now_ms - *at < ADC_RECENT_WINDOW_MS);
             if new > 0 {
                 channel.total = channel.total.saturating_add(new);
                 channel.recent.push_back((now_ms, new));
@@ -722,8 +845,9 @@ impl AlertTracker {
                 let due = channel
                     .last_alert_ms
                     .is_none_or(|last| now_ms < last || now_ms - last >= ALERT_HOLDOFF_MS);
-                let critical = (bit as u8 == CHAMBER_BIT && context.in_burn && context.chamber_pt_installed)
-                    || TANK_PRESSURE_BITS.contains(&(bit as u8));
+                let critical =
+                    (bit as u8 == CHAMBER_BIT && context.in_burn && context.chamber_pt_installed)
+                        || TANK_PRESSURE_BITS.contains(&(bit as u8));
                 // A critical over range is never held off.
                 if due || critical {
                     channel.last_alert_ms = Some(now_ms);
@@ -756,7 +880,9 @@ impl AlertTracker {
             return None;
         }
         let since = *self.vref_mismatch_since.get_or_insert(now_ms);
-        let due = self.vref_last_alert_ms.is_none_or(|last| now_ms < last || now_ms - last >= ALERT_HOLDOFF_MS);
+        let due = self
+            .vref_last_alert_ms
+            .is_none_or(|last| now_ms < last || now_ms - last >= ALERT_HOLDOFF_MS);
         if self.vref_mismatch_sent || now_ms - since < VREF_MISMATCH_HOLD_MS || !due {
             return None;
         }
@@ -782,7 +908,11 @@ impl AlertTracker {
         self.adc
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.now || c.last_ms.is_some_and(|last| now_ms.saturating_sub(last) < ADC_LIST_WINDOW_MS))
+            .filter(|(_, c)| {
+                c.now
+                    || c.last_ms
+                        .is_some_and(|last| now_ms.saturating_sub(last) < ADC_LIST_WINDOW_MS)
+            })
             .map(|(bit, c)| DaqAdcChannelStatus {
                 key: ADC_CHANNEL_NAMES[bit].0.into(),
                 label: ADC_CHANNEL_NAMES[bit].1.into(),
@@ -806,15 +936,29 @@ impl AlertTracker {
 
 /// "DAQ ADC over range: KG1000 (CH0) for 1.0 s (above +full scale, 812
 /// conversions)".
-fn adc_alert_text(bit: usize, low: bool, now: bool, for_ms: i64, conversions: u64, critical: bool) -> String {
+fn adc_alert_text(
+    bit: usize,
+    low: bool,
+    now: bool,
+    for_ms: i64,
+    conversions: u64,
+    critical: bool,
+) -> String {
     let label = ADC_CHANNEL_NAMES[bit].1;
-    let side = if low { "below \u{2212}full scale" } else { "above +full scale" };
+    let side = if low {
+        "below \u{2212}full scale"
+    } else {
+        "above +full scale"
+    };
     let duration = if now {
         format!("for {:.1} s", for_ms.max(0) as f64 / 1000.0)
     } else {
         "briefly".to_string()
     };
-    let n = format!("{conversions} conversion{}", if conversions == 1 { "" } else { "s" });
+    let n = format!(
+        "{conversions} conversion{}",
+        if conversions == 1 { "" } else { "s" }
+    );
     let mut text = format!("DAQ ADC over range: {label} {duration} ({side}, {n})");
     if critical {
         if bit as u8 == CHAMBER_BIT {
@@ -851,7 +995,12 @@ pub fn observe_alerts(
 pub fn adc_channels(sender: &str, now_ms: i64) -> Vec<DaqAdcChannelStatus> {
     TRACKERS
         .get()
-        .and_then(|t| t.lock().ok().and_then(|t| t.get(crate::types::canonical_sender_id(sender.trim())).map(|t| t.adc_channels(now_ms))))
+        .and_then(|t| {
+            t.lock().ok().and_then(|t| {
+                t.get(crate::types::canonical_sender_id(sender.trim()))
+                    .map(|t| t.adc_channels(now_ms))
+            })
+        })
         .unwrap_or_default()
 }
 
@@ -860,8 +1009,23 @@ mod tests {
     use super::*;
 
     /// Words as the DAQ builds them (daq_input_faults_report).
-    fn words(active: u16, latched: u16, episodes: [u16; 8], vmain: (u16, u16), chamber: (u16, u16), p6: (u16, u16), flags: u32) -> Vec<u32> {
-        let mut w = vec![1 | flags, u32::from(active) | (u32::from(latched) << 16), 0, 0, 0, 0];
+    fn words(
+        active: u16,
+        latched: u16,
+        episodes: [u16; 8],
+        vmain: (u16, u16),
+        chamber: (u16, u16),
+        p6: (u16, u16),
+        flags: u32,
+    ) -> Vec<u32> {
+        let mut w = vec![
+            1 | flags,
+            u32::from(active) | (u32::from(latched) << 16),
+            0,
+            0,
+            0,
+            0,
+        ];
         for (i, n) in episodes.iter().enumerate() {
             w[2 + i / 2] |= u32::from(*n) << (16 * (i & 1));
         }
@@ -884,22 +1048,54 @@ mod tests {
         w[0] = 2 | 0x200;
         // KG1000 48 uV noise, +600 uV/min; KG50 unknown; chamber 120 uV, -3 uV/min;
         // no excitation monitor.
-        w.extend([48 | (600 << 16), 0x8000_FFFF, 120 | (u32::from(-3i16 as u16) << 16), 0x8000_FFFF]);
+        w.extend([
+            48 | (600 << 16),
+            0x8000_FFFF,
+            120 | (u32::from(-3i16 as u16) << 16),
+            0x8000_FFFF,
+        ]);
         w.extend([0xFFFF_FFFF, 2 | (7 << 16), 1 | (0 << 16), 770 | (930 << 16)]);
         let r = decode(&w);
         let v2 = r.v2.clone().unwrap();
-        assert_eq!(v2.noise[0], ChannelNoise { noise_uv: Some(48), drift_uv_per_min: Some(600) });
+        assert_eq!(
+            v2.noise[0],
+            ChannelNoise {
+                noise_uv: Some(48),
+                drift_uv_per_min: Some(600)
+            }
+        );
         assert_eq!(v2.noise[1], ChannelNoise::default());
-        assert_eq!(v2.noise[2], ChannelNoise { noise_uv: Some(120), drift_uv_per_min: Some(-3) });
+        assert_eq!(
+            v2.noise[2],
+            ChannelNoise {
+                noise_uv: Some(120),
+                drift_uv_per_min: Some(-3)
+            }
+        );
         assert_eq!((v2.excitation_min_mv, v2.excitation_mv), (None, None));
-        assert_eq!((v2.frames_skipped, v2.slots_skipped, v2.scans_restarted, v2.device_recoveries), (2, 7, 1, 0));
+        assert_eq!(
+            (
+                v2.frames_skipped,
+                v2.slots_skipped,
+                v2.scans_restarted,
+                v2.device_recoveries
+            ),
+            (2, 7, 1, 0)
+        );
         assert_eq!((v2.fast_scan_end_us, v2.slot_end_us), (770, 930));
         let status = r.status(0, true);
         assert_eq!(status.kg1000_noise.unwrap().noise_uv, Some(48));
         assert_eq!(status.adc_slots_skipped, Some(7));
-        assert!(Report::decode(&w[..10]).is_none(), "version 2 must carry 18 words");
+        assert!(
+            Report::decode(&w[..10]).is_none(),
+            "version 2 must carry 18 words"
+        );
         // Version-1 firmware still decodes, without the version-2 block.
-        assert!(decode(&words(0, 0, [0; 8], HEALTHY, NONE, NONE, 0)).v2.is_none());
+        assert!(
+            decode(&words(0, 0, [0; 8], HEALTHY, NONE, NONE, 0))
+                .v2
+                .is_none()
+        );
     }
 
     #[test]
@@ -908,17 +1104,31 @@ mod tests {
         episodes[0] = 53;
         episodes[7] = 1;
         episodes[5] = 0xFFFF;
-        let w = words(0x81, 0xA1, episodes, (11_030, 11_100), (8, 17), (229, 1_137), 0x300);
+        let w = words(
+            0x81,
+            0xA1,
+            episodes,
+            (11_030, 11_100),
+            (8, 17),
+            (229, 1_137),
+            0x300,
+        );
         let r = decode(&w);
         assert!(r.kg50_p6 && r.chamber_seen);
         assert_eq!((r.active, r.latched), (0x81, 0xA1));
         assert_eq!(r.episodes[..8], episodes);
         assert_eq!((r.vmain_min_mv, r.vmain_mv), (Some(11_030), Some(11_100)));
         assert_eq!((r.chamber_min_mv, r.chamber_mv), (Some(8), Some(17)));
-        assert_eq!((r.p6_imbalance_max_mv, r.p6_common_mv), (Some(229), Some(1_137)));
+        assert_eq!(
+            (r.p6_imbalance_max_mv, r.p6_common_mv),
+            (Some(229), Some(1_137))
+        );
         assert_eq!((r.supply_low_mv, r.chamber_floor_mv), (12_500, 50));
         let r = decode(&words(0, 0, [0; 8], NONE, NONE, NONE, 0));
-        assert_eq!((r.vmain_mv, r.chamber_mv, r.p6_common_mv), (None, None, None));
+        assert_eq!(
+            (r.vmain_mv, r.chamber_mv, r.p6_common_mv),
+            (None, None, None)
+        );
         assert!(Report::decode(&w[..9]).is_none());
         let mut bad = w.clone();
         bad[0] = 4;
@@ -933,39 +1143,91 @@ mod tests {
 
     #[test]
     fn status_lists_only_the_checks_that_apply() {
-        let r = decode(&words(1, 1, [3, 0, 0, 0, 0, 0, 0, 0], (11_030, 11_100), NONE, NONE, 0));
+        let r = decode(&words(
+            1,
+            1,
+            [3, 0, 0, 0, 0, 0, 0, 0],
+            (11_030, 11_100),
+            NONE,
+            NONE,
+            0,
+        ));
         let status = r.status(250, true);
         let keys: Vec<_> = status.faults.iter().map(|f| f.key.as_str()).collect();
-        assert_eq!(keys, ["supply_low", "kg1000_high_rail", "kg1000_low_rail", "kg50_high_rail", "kg50_low_rail"]);
-        assert!(status.faults[0].active && status.faults[0].latched && status.faults[0].episodes == 3);
+        assert_eq!(
+            keys,
+            [
+                "supply_low",
+                "kg1000_high_rail",
+                "kg1000_low_rail",
+                "kg50_high_rail",
+                "kg50_low_rail"
+            ]
+        );
+        assert!(
+            status.faults[0].active && status.faults[0].latched && status.faults[0].episodes == 3
+        );
         assert_eq!(status.received_age_ms, 250);
-        let status = decode(&words(0, 0, [0; 8], HEALTHY, (8, 17), (4, 1_137), 0x300)).status(0, true);
+        let status =
+            decode(&words(0, 0, [0; 8], HEALTHY, (8, 17), (4, 1_137), 0x300)).status(0, true);
         assert_eq!(status.faults.len(), 8);
         assert_eq!(status.p6_common_mv, Some(1_137));
     }
 
     #[test]
     fn alert_text_is_plain_language_with_values_and_next_step() {
-        let r = decode(&words(1, 1, [14, 0, 0, 0, 0, 0, 0, 0], (11_060, 11_100), (8, 12), (229, 1_137), 0x300));
+        let r = decode(&words(
+            1,
+            1,
+            [14, 0, 0, 0, 0, 0, 0, 0],
+            (11_060, 11_100),
+            (8, 12),
+            (229, 1_137),
+            0x300,
+        ));
         assert_eq!(
             r.alert_text(Fault::SupplyLow, false, 14),
             "DAQ supply dropped to 11.1 V (14 dips in 60 s, limit 12.5 V) — check DAQ power/ground connector. Load-cell and chamber readings shift while it is low."
         );
-        assert!(r.alert_text(Fault::SupplyLow, true, 1).contains("(1 dip in 60 s"));
+        assert!(
+            r.alert_text(Fault::SupplyLow, true, 1)
+                .contains("(1 dip in 60 s")
+        );
         let chamber = r.alert_text(Fault::ChamberNoSignal, false, 0);
-        assert_eq!(chamber, "Chamber pressure transducer reads 0.01 V — no signal during the burn; check P4 wiring (signal P4/3) and +12VA excitation on P4/6 (if no chamber PT is connected, mark it not installed).");
-        assert!(!chamber.contains("vented"), "the DAQ no longer reports a vented transducer at rest");
+        assert_eq!(
+            chamber,
+            "Chamber pressure transducer reads 0.01 V — no signal during the burn; check P4 wiring (signal P4/3) and +12VA excitation on P4/6 (if no chamber PT is connected, mark it not installed)."
+        );
+        assert!(
+            !chamber.contains("vented"),
+            "the DAQ no longer reports a vented transducer at rest"
+        );
         assert!(chamber.contains("+12VA excitation on P4/6"));
         let p6 = r.alert_text(Fault::P6LegImbalance, true, 0);
-        assert!(p6.contains("briefly disagreed by 0.2 V") && p6.contains("P6/3"), "{p6}");
-        assert!(r.alert_text(Fault::P6CommonMode, false, 0).contains("1.1 V mean"));
+        assert!(
+            p6.contains("briefly disagreed by 0.2 V") && p6.contains("P6/3"),
+            "{p6}"
+        );
+        assert!(
+            r.alert_text(Fault::P6CommonMode, false, 0)
+                .contains("1.1 V mean")
+        );
         let rail = r.alert_text(Fault::Kg1000LowRail, false, 0);
-        assert_eq!(rail, "1000 kg load cell (P7) input is at its amplifier low rail on the DAQ — Open bridge lead: check the P7 load-cell connector.");
-        assert!(r.alert_text(Fault::Kg50HighRail, true, 0).starts_with("50 kg load cell (P6 differential) input briefly hit its high rail"));
+        assert_eq!(
+            rail,
+            "1000 kg load cell (P7) input is at its amplifier low rail on the DAQ — Open bridge lead: check the P7 load-cell connector."
+        );
+        assert!(
+            r.alert_text(Fault::Kg50HighRail, true, 0)
+                .starts_with("50 kg load cell (P6 differential) input briefly hit its high rail")
+        );
     }
 
     fn observe(t: &mut AlertTracker, w: &[u32], now: i64) -> Vec<String> {
-        t.observe(&decode(w), now, true, |_| true).into_iter().map(|a| a.text).collect()
+        t.observe(&decode(w), now, true, |_| true)
+            .into_iter()
+            .map(|a| a.text)
+            .collect()
     }
 
     #[test]
@@ -975,19 +1237,37 @@ mod tests {
         let mut n = [0u16; 8];
         n[0] = 1;
         // A one-sample dip between reports: counted, latched, not active.
-        let alerts = observe(&mut t, &words(0, 1, n, (11_060, 14_180), NONE, NONE, 0), 1_000);
+        let alerts = observe(
+            &mut t,
+            &words(0, 1, n, (11_060, 14_180), NONE, NONE, 0),
+            1_000,
+        );
         assert_eq!(alerts.len(), 1);
-        assert!(alerts[0].starts_with("DAQ supply dropped to 11.1 V (1 dip in 60 s"), "{}", alerts[0]);
+        assert!(
+            alerts[0].starts_with("DAQ supply dropped to 11.1 V (1 dip in 60 s"),
+            "{}",
+            alerts[0]
+        );
         // More dips inside the holdoff: no repeat.
         for (i, at) in (2_000..30_000).step_by(2_000).enumerate() {
             n[0] = 2 + i as u16;
-            assert!(observe(&mut t, &words(0, 1, n, (11_050, 14_200), NONE, NONE, 0), at).is_empty());
+            assert!(
+                observe(&mut t, &words(0, 1, n, (11_050, 14_200), NONE, NONE, 0), at).is_empty()
+            );
         }
         // After the holdoff, the alert carries the 60 s count.
         n[0] += 1;
-        let alerts = observe(&mut t, &words(0, 1, n, (11_040, 14_200), NONE, NONE, 0), 31_000);
+        let alerts = observe(
+            &mut t,
+            &words(0, 1, n, (11_040, 14_200), NONE, NONE, 0),
+            31_000,
+        );
         assert_eq!(alerts.len(), 1);
-        assert!(alerts[0].contains(&format!("({} dips in 60 s", n[0])), "{}", alerts[0]);
+        assert!(
+            alerts[0].contains(&format!("({} dips in 60 s", n[0])),
+            "{}",
+            alerts[0]
+        );
         // Quiet reports raise nothing.
         assert!(observe(&mut t, &words(0, 0, n, HEALTHY, NONE, NONE, 0), 32_000).is_empty());
     }
@@ -1002,13 +1282,24 @@ mod tests {
         assert_eq!(first.len(), 1);
         assert!(first[0].starts_with("Chamber pressure transducer reads 0.01 V"));
         for at in (1_000..200_000).step_by(1_000) {
-            assert!(observe(&mut t, &chamber, at).is_empty(), "still the same episode at {at}");
+            assert!(
+                observe(&mut t, &chamber, at).is_empty(),
+                "still the same episode at {at}"
+            );
         }
         // Cleared, then back after the holdoff: a new alert.
         let clear = words(0, 0, n, HEALTHY, (1_200, 1_250), NONE, 0x200);
         assert!(observe(&mut t, &clear, 200_000).is_empty());
         n[7] = 2;
-        assert_eq!(observe(&mut t, &words(0x80, 0x80, n, HEALTHY, (8, 9), NONE, 0x200), 260_000).len(), 1);
+        assert_eq!(
+            observe(
+                &mut t,
+                &words(0x80, 0x80, n, HEALTHY, (8, 9), NONE, 0x200),
+                260_000
+            )
+            .len(),
+            1
+        );
     }
 
     #[test]
@@ -1016,11 +1307,22 @@ mod tests {
         let mut n = [0u16; 8];
         n[7] = 1;
         // The 2026-11-16 fire: no chamber PT connected, CH6 at 0.01 V in the burn.
-        let chamber = words(0x81, 0x81, [1, 0, 0, 0, 0, 0, 0, 1], (11_050, 11_100), (8, 12), NONE, 0x200);
+        let chamber = words(
+            0x81,
+            0x81,
+            [1, 0, 0, 0, 0, 0, 0, 1],
+            (11_050, 11_100),
+            (8, 12),
+            NONE,
+            0x200,
+        );
         let mut t = AlertTracker::default();
         let alerts = t.observe(&decode(&chamber), 0, false, |_| true);
         assert_eq!(alerts.len(), 1, "{alerts:?}");
-        assert!(alerts[0].starts_with("DAQ supply dropped"), "other faults still alert: {alerts:?}");
+        assert!(
+            alerts[0].starts_with("DAQ supply dropped"),
+            "other faults still alert: {alerts:?}"
+        );
         for at in (1_000..60_000).step_by(1_000) {
             assert!(t.observe(&decode(&chamber), at, false, |_| true).is_empty());
         }
@@ -1031,20 +1333,44 @@ mod tests {
         // Installed: the same report is listed and announced.
         let status = decode(&chamber).status(0, true);
         assert!(status.chamber_pt_installed);
-        assert!(status.faults.iter().any(|f| f.key == "chamber_no_signal" && f.active));
-        let alerts = AlertTracker::default().observe(&decode(&words(0x80, 0x80, n, HEALTHY, (8, 12), NONE, 0x200)), 0, true, |_| true);
+        assert!(
+            status
+                .faults
+                .iter()
+                .any(|f| f.key == "chamber_no_signal" && f.active)
+        );
+        let alerts = AlertTracker::default().observe(
+            &decode(&words(0x80, 0x80, n, HEALTHY, (8, 12), NONE, 0x200)),
+            0,
+            true,
+            |_| true,
+        );
         assert_eq!(alerts.len(), 1);
-        assert!(alerts[0].contains("no signal during the burn") && alerts[0].contains("mark it not installed"));
+        assert!(
+            alerts[0].contains("no signal during the burn")
+                && alerts[0].contains("mark it not installed")
+        );
     }
 
     #[test]
     fn a_brief_chamber_or_excitation_dip_is_not_an_alert() {
         let mut t = AlertTracker::default();
-        observe(&mut t, &words(0, 0, [0; 8], HEALTHY, (1_000, 1_000), (4, 1_137), 0x300), 0);
+        observe(
+            &mut t,
+            &words(0, 0, [0; 8], HEALTHY, (1_000, 1_000), (4, 1_137), 0x300),
+            0,
+        );
         let mut n = [0u16; 8];
         n[6] = 1;
         n[7] = 1;
-        assert!(observe(&mut t, &words(0, 0xC0, n, HEALTHY, (30, 1_000), (4, 1_137), 0x300), 1_000).is_empty());
+        assert!(
+            observe(
+                &mut t,
+                &words(0, 0xC0, n, HEALTHY, (30, 1_000), (4, 1_137), 0x300),
+                1_000
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -1067,7 +1393,11 @@ mod tests {
         let brief = words(0, 0x02, n, HEALTHY, NONE, NONE, 0);
         let alerts = t.observe(&decode(&brief), 2_000, true, |sensor| sensor == "KG1000");
         assert_eq!(alerts.len(), 1);
-        assert!(alerts[0].contains("briefly hit its ADC full-scale rail"), "{}", alerts[0]);
+        assert!(
+            alerts[0].contains("briefly hit its ADC full-scale rail"),
+            "{}",
+            alerts[0]
+        );
     }
 
     #[test]
@@ -1080,7 +1410,11 @@ mod tests {
         n[0] = 0;
         assert!(observe(&mut t, &words(0, 0, n, HEALTHY, NONE, NONE, 0), 1_000).is_empty());
         n[0] = 1;
-        let alerts = observe(&mut t, &words(0, 1, n, (11_100, 14_200), NONE, NONE, 0), 2_000);
+        let alerts = observe(
+            &mut t,
+            &words(0, 1, n, (11_100, 14_200), NONE, NONE, 0),
+            2_000,
+        );
         assert_eq!(alerts.len(), 1);
         assert!(alerts[0].contains("(1 dip in 60 s"), "{}", alerts[0]);
     }
@@ -1089,28 +1423,59 @@ mod tests {
     /// alert per 30 s, each with the dips of the last minute.
     #[test]
     fn fire_dip_pattern_is_debounced() {
-        let dips_at = [327.0, 327.5, 340.5, 344.0, 351.0, 351.5, 352.0, 352.7, 353.2, 354.7, 356.7, 371.0, 374.0, 379.0,
-            380.7, 381.5, 382.0, 400.5, 405.0, 408.0, 409.0, 410.7, 411.5, 413.0, 413.7, 414.7, 415.7, 420.2, 421.2,
-            423.0, 424.0, 425.2, 428.0, 429.0, 429.5, 431.2, 431.7, 434.7, 443.0, 443.5, 445.0, 449.0, 451.0];
+        let dips_at = [
+            327.0, 327.5, 340.5, 344.0, 351.0, 351.5, 352.0, 352.7, 353.2, 354.7, 356.7, 371.0,
+            374.0, 379.0, 380.7, 381.5, 382.0, 400.5, 405.0, 408.0, 409.0, 410.7, 411.5, 413.0,
+            413.7, 414.7, 415.7, 420.2, 421.2, 423.0, 424.0, 425.2, 428.0, 429.0, 429.5, 431.2,
+            431.7, 434.7, 443.0, 443.5, 445.0, 449.0, 451.0,
+        ];
         let mut t = AlertTracker::default();
         let mut count = 0u16;
         let mut alerts = Vec::new();
         for second in 320..460 {
-            let new = dips_at.iter().filter(|d| **d >= f64::from(second) && **d < f64::from(second + 1)).count() as u16;
+            let new = dips_at
+                .iter()
+                .filter(|d| **d >= f64::from(second) && **d < f64::from(second + 1))
+                .count() as u16;
             count += new;
             let mut n = [0u16; 8];
             n[0] = count;
             let latched = u16::from(new > 0);
-            let w = words(0, latched, n, (if new > 0 { 11_050 } else { 14_180 }, 14_200), NONE, NONE, 0);
+            let w = words(
+                0,
+                latched,
+                n,
+                (if new > 0 { 11_050 } else { 14_180 }, 14_200),
+                NONE,
+                NONE,
+                0,
+            );
             alerts.extend(observe(&mut t, &w, i64::from(second) * 1_000));
         }
         assert!((4..=6).contains(&alerts.len()), "{alerts:#?}");
-        assert!(alerts.iter().all(|a| a.starts_with("DAQ supply dropped to 11.1 V")));
-        assert!(alerts.iter().any(|a| a.contains("dips in 60 s") && !a.contains("(1 dip")), "{alerts:#?}");
+        assert!(
+            alerts
+                .iter()
+                .all(|a| a.starts_with("DAQ supply dropped to 11.1 V"))
+        );
+        assert!(
+            alerts
+                .iter()
+                .any(|a| a.contains("dips in 60 s") && !a.contains("(1 dip")),
+            "{alerts:#?}"
+        );
     }
 
     /// A version-3 report: the v2 words of `words(..)` plus words 18-26.
-    fn v3w(active: u16, latched: u16, now: u16, over_latched: u16, low: u16, counts: [u16; 10], vdda: (u16, u16)) -> Vec<u32> {
+    fn v3w(
+        active: u16,
+        latched: u16,
+        now: u16,
+        over_latched: u16,
+        low: u16,
+        counts: [u16; 10],
+        vdda: (u16, u16),
+    ) -> Vec<u32> {
         let mut w = words(0, 0, [0; 8], HEALTHY, NONE, NONE, 0);
         w[0] = 3;
         w[1] = u32::from(active) | (u32::from(latched) << 16);
@@ -1138,10 +1503,17 @@ mod tests {
         w[26] = 2 | (5 << 16);
         let r = decode(&w);
         assert_eq!(r.version, 3);
-        assert_eq!((r.active, r.latched), (0x301, 0x300), "fault bits 8 and 9 are kept");
+        assert_eq!(
+            (r.active, r.latched),
+            (0x301, 0x300),
+            "fault bits 8 and 9 are kept"
+        );
         assert_eq!((r.episodes[8], r.episodes[9]), (2, 5));
         let v3 = r.v3.clone().unwrap();
-        assert_eq!((v3.over_now, v3.over_latched, v3.over_low), (0x201, 0x241, 0x200));
+        assert_eq!(
+            (v3.over_now, v3.over_latched, v3.over_low),
+            (0x201, 0x241, 0x200)
+        );
         assert_eq!(v3.over_counts, counts);
         assert_eq!((v3.vdda_max_mv, v3.vdda_mv), (Some(3_512), Some(3_470)));
         assert!(r.v2.is_some(), "words 0-17 are exactly v2");
@@ -1151,7 +1523,10 @@ mod tests {
         let keys: Vec<_> = status.faults.iter().map(|f| f.key.as_str()).collect();
         assert!(keys.contains(&"vdda_high") && keys.contains(&"vdda_low"));
         let json = serde_json::to_value(&status).unwrap();
-        assert_eq!(json["vdda_v"].as_f64().map(|v| (v * 1000.0).round()), Some(3470.0));
+        assert_eq!(
+            json["vdda_v"].as_f64().map(|v| (v * 1000.0).round()),
+            Some(3470.0)
+        );
         assert!(json["adc_channels"].as_array().unwrap().is_empty());
         // No reading.
         let r = decode(&v3w(0, 0, 0, 0, 0, [0; 10], (NO_MV, NO_MV)));
@@ -1163,12 +1538,28 @@ mod tests {
         v2[1] = 0x01 | (0x01 << 16);
         let r = decode(&v2);
         assert!(r.v3.is_none() && r.over_range_bits() == 0);
-        assert!(r.status(0, true).faults.iter().all(|f| !f.key.starts_with("vdda")));
-        assert!(decode(&words(0, 0, [0; 8], HEALTHY, NONE, NONE, 0)).v3.is_none());
-        assert!(Report::decode(&w[..WORDS_V2]).is_none(), "version 3 must carry 28 words");
+        assert!(
+            r.status(0, true)
+                .faults
+                .iter()
+                .all(|f| !f.key.starts_with("vdda"))
+        );
+        assert!(
+            decode(&words(0, 0, [0; 8], HEALTHY, NONE, NONE, 0))
+                .v3
+                .is_none()
+        );
+        assert!(
+            Report::decode(&w[..WORDS_V2]).is_none(),
+            "version 3 must carry 28 words"
+        );
         let mut v2_high = v2.clone();
         v2_high[1] = 0x100 | (0x100 << 16);
-        assert_eq!(decode(&v2_high).active, 0, "bits above 7 mean nothing before version 3");
+        assert_eq!(
+            decode(&v2_high).active,
+            0,
+            "bits above 7 mean nothing before version 3"
+        );
     }
 
     #[test]
@@ -1176,9 +1567,19 @@ mod tests {
         let mut t = AlertTracker::default();
         let mut counts = [0u16; 10];
         counts[0] = 65_000;
-        t.observe(&decode(&v3w(0, 0, 1, 1, 0, counts, OK_VDDA)), 0, true, |_| true);
+        t.observe(
+            &decode(&v3w(0, 0, 1, 1, 0, counts, OK_VDDA)),
+            0,
+            true,
+            |_| true,
+        );
         counts[0] = 500; // wrapped: 65536 - 65000 + 500 new conversions
-        t.observe(&decode(&v3w(0, 0, 1, 1, 0, counts, OK_VDDA)), 1_000, true, |_| true);
+        t.observe(
+            &decode(&v3w(0, 0, 1, 1, 0, counts, OK_VDDA)),
+            1_000,
+            true,
+            |_| true,
+        );
         let ch = t.adc_channels(1_000);
         assert_eq!(ch.len(), 1);
         assert_eq!(ch[0].key, "kg1000");
@@ -1211,7 +1612,12 @@ mod tests {
         assert!(t.observe(&decode(&quiet), 0, true, |_| true).is_empty());
         let mut counts = [0u16; 10];
         counts[0] = 812;
-        let alerts = t.observe(&decode(&v3w(0, 0, 1, 1, 0, counts, OK_VDDA)), 1_000, true, |_| true);
+        let alerts = t.observe(
+            &decode(&v3w(0, 0, 1, 1, 0, counts, OK_VDDA)),
+            1_000,
+            true,
+            |_| true,
+        );
         assert_eq!(alerts.len(), 1, "{alerts:?}");
         assert!(!alerts[0].critical);
         assert_eq!(
@@ -1221,32 +1627,94 @@ mod tests {
         // Still over range: no repeat.
         for at in (2_000..20_000).step_by(1_000) {
             counts[0] += 1000;
-            assert!(t.observe(&decode(&v3w(0, 0, 1, 1, 0, counts, OK_VDDA)), at, true, |_| true).is_empty());
+            assert!(
+                t.observe(
+                    &decode(&v3w(0, 0, 1, 1, 0, counts, OK_VDDA)),
+                    at,
+                    true,
+                    |_| true
+                )
+                .is_empty()
+            );
         }
         // Clears, comes back inside the holdoff: no alert; after it: alert.
-        assert!(t.observe(&decode(&v3w(0, 0, 0, 0, 0, counts, OK_VDDA)), 20_000, true, |_| true).is_empty());
-        assert!(t.adc_channels(20_000)[0].first_over_range_ms.is_none(), "cleared");
+        assert!(
+            t.observe(
+                &decode(&v3w(0, 0, 0, 0, 0, counts, OK_VDDA)),
+                20_000,
+                true,
+                |_| true
+            )
+            .is_empty()
+        );
+        assert!(
+            t.adc_channels(20_000)[0].first_over_range_ms.is_none(),
+            "cleared"
+        );
         counts[0] += 5;
-        assert!(t.observe(&decode(&v3w(0, 0, 1, 1, 1, counts, OK_VDDA)), 25_000, true, |_| true).is_empty());
-        assert!(t.observe(&decode(&v3w(0, 0, 0, 0, 0, counts, OK_VDDA)), 26_000, true, |_| true).is_empty());
+        assert!(
+            t.observe(
+                &decode(&v3w(0, 0, 1, 1, 1, counts, OK_VDDA)),
+                25_000,
+                true,
+                |_| true
+            )
+            .is_empty()
+        );
+        assert!(
+            t.observe(
+                &decode(&v3w(0, 0, 0, 0, 0, counts, OK_VDDA)),
+                26_000,
+                true,
+                |_| true
+            )
+            .is_empty()
+        );
         counts[0] += 3;
-        let alerts = t.observe(&decode(&v3w(0, 0, 0, 1, 0, counts, OK_VDDA)), 60_000, true, |_| true);
+        let alerts = t.observe(
+            &decode(&v3w(0, 0, 0, 1, 0, counts, OK_VDDA)),
+            60_000,
+            true,
+            |_| true,
+        );
         assert_eq!(alerts.len(), 1);
-        assert!(alerts[0].starts_with("DAQ ADC over range: KG1000 (CH0) briefly"), "{}", alerts[0].text);
+        assert!(
+            alerts[0].starts_with("DAQ ADC over range: KG1000 (CH0) briefly"),
+            "{}",
+            alerts[0].text
+        );
         // Below -full scale.
-        let alerts = t.observe(&decode(&v3w(0, 0, 1 << 1, 1 << 1, 1 << 1, counts, OK_VDDA)), 61_000, true, |_| true);
-        assert!(alerts[0].contains("KG50 AMP2 (CH1)") && alerts[0].contains("below \u{2212}full scale"), "{}", alerts[0].text);
+        let alerts = t.observe(
+            &decode(&v3w(0, 0, 1 << 1, 1 << 1, 1 << 1, counts, OK_VDDA)),
+            61_000,
+            true,
+            |_| true,
+        );
+        assert!(
+            alerts[0].contains("KG50 AMP2 (CH1)") && alerts[0].contains("below \u{2212}full scale"),
+            "{}",
+            alerts[0].text
+        );
     }
 
     #[test]
     fn chamber_over_range_in_the_burn_is_critical() {
         let chamber = 1u16 << CHAMBER_BIT;
         let report = decode(&v3w(0, 0, chamber, chamber, 0, [0; 10], OK_VDDA));
-        let ctx = |in_burn, installed| Context { chamber_pt_installed: installed, in_burn, ..Context::default() };
+        let ctx = |in_burn, installed| Context {
+            chamber_pt_installed: installed,
+            in_burn,
+            ..Context::default()
+        };
         let alerts = AlertTracker::default().observe_in(&report, 0, ctx(true, true), |_| true);
         assert_eq!(alerts.len(), 1);
         assert!(alerts[0].critical);
-        assert!(alerts[0].contains("Chamber PT (CH6)") && alerts[0].contains("overpressure or sensor fault"), "{}", alerts[0].text);
+        assert!(
+            alerts[0].contains("Chamber PT (CH6)")
+                && alerts[0].contains("overpressure or sensor fault"),
+            "{}",
+            alerts[0].text
+        );
         // Outside the burn (or with no PT installed): a warning.
         let alerts = AlertTracker::default().observe_in(&report, 0, ctx(false, true), |_| true);
         assert!(!alerts[0].critical);
@@ -1262,10 +1730,20 @@ mod tests {
     fn vdda_high_names_the_correlated_channel_and_escalates_above_3v6() {
         let high = Fault::VddaHigh.bit();
         let mut t = AlertTracker::default();
-        t.observe(&decode(&v3w(0, 0, 0, 0, 0, [0; 10], OK_VDDA)), 0, true, |_| true);
+        t.observe(
+            &decode(&v3w(0, 0, 0, 0, 0, [0; 10], OK_VDDA)),
+            0,
+            true,
+            |_| true,
+        );
         let mut counts = [0u16; 10];
         counts[0] = 40;
-        let alerts = t.observe(&decode(&v3w(high, high, 1, 1, 0, counts, (3_480, 3_470))), 1_000, true, |_| true);
+        let alerts = t.observe(
+            &decode(&v3w(high, high, 1, 1, 0, counts, (3_480, 3_470))),
+            1_000,
+            true,
+            |_| true,
+        );
         let vdda: Vec<_> = alerts.iter().filter(|a| a.contains("+3V3A")).collect();
         assert_eq!(vdda.len(), 1, "{alerts:?}");
         assert!(!vdda[0].critical);
@@ -1274,43 +1752,92 @@ mod tests {
             "DAQ +3V3A high (3.48 V): likely clamp injection from a saturated analog front end (KG1000 over range) — now KG1000 (CH0) over range."
         );
         // Rising past 3.6 V in the same episode: one critical alert.
-        let alerts = t.observe(&decode(&v3w(high, high, 1, 1, 0, counts, (3_650, 3_610))), 2_000, true, |_| true);
+        let alerts = t.observe(
+            &decode(&v3w(high, high, 1, 1, 0, counts, (3_650, 3_610))),
+            2_000,
+            true,
+            |_| true,
+        );
         assert_eq!(alerts.len(), 1, "{alerts:?}");
         assert!(alerts[0].critical);
-        assert!(alerts[0].contains("3.65 V") && alerts[0].contains("exceeds the 3.6 V operating limit; hardware stress risk"));
-        assert!(t.observe(&decode(&v3w(high, high, 1, 1, 0, counts, (3_650, 3_610))), 3_000, true, |_| true).is_empty());
+        assert!(
+            alerts[0].contains("3.65 V")
+                && alerts[0].contains("exceeds the 3.6 V operating limit; hardware stress risk")
+        );
+        assert!(
+            t.observe(
+                &decode(&v3w(high, high, 1, 1, 0, counts, (3_650, 3_610))),
+                3_000,
+                true,
+                |_| true
+            )
+            .is_empty()
+        );
         // With no channel over range the text says so.
         let r = decode(&v3w(high, high, 0, 0, 0, [0; 10], (3_460, 3_455)));
-        assert!(r.alert_text(Fault::VddaHigh, false, 0).contains("no ADC channel over range"));
-        let low = decode(&v3w(Fault::VddaLow.bit(), Fault::VddaLow.bit(), 0, 0, 0, [0; 10], (3_120, 3_100)));
+        assert!(
+            r.alert_text(Fault::VddaHigh, false, 0)
+                .contains("no ADC channel over range")
+        );
+        let low = decode(&v3w(
+            Fault::VddaLow.bit(),
+            Fault::VddaLow.bit(),
+            0,
+            0,
+            0,
+            [0; 10],
+            (3_120, 3_100),
+        ));
         let alerts = AlertTracker::default().observe(&low, 0, true, |_| true);
         assert_eq!(alerts.len(), 1);
-        assert!(alerts[0].starts_with("DAQ +3V3A low (3.10 V)"), "{}", alerts[0].text);
+        assert!(
+            alerts[0].starts_with("DAQ +3V3A low (3.10 V)"),
+            "{}",
+            alerts[0].text
+        );
     }
 
     #[test]
     fn word_27_reference_decodes_and_a_lasting_mismatch_warns_once() {
         let mut w = v3w(0, 0, 0, 0, 0, [0; 10], OK_VDDA);
         let r = decode(&w);
-        assert_eq!(r.v3.as_ref().map(|v| (v.mcp_vref_mv, v.mcp_vref_source)), Some((2_200, VrefSource::Station)));
+        assert_eq!(
+            r.v3.as_ref().map(|v| (v.mcp_vref_mv, v.mcp_vref_source)),
+            Some((2_200, VrefSource::Station))
+        );
         let status = r.status(0, true);
         assert_eq!(status.mcp_vref_v, Some(Volts(2.2)));
         assert_eq!(status.mcp_vref_source.as_deref(), Some("station"));
         w[27] = 2_400 | (1 << 17);
-        assert_eq!(decode(&w).status(0, true).mcp_vref_source.as_deref(), Some("flash"));
+        assert_eq!(
+            decode(&w).status(0, true).mcp_vref_source.as_deref(),
+            Some("flash")
+        );
         w[27] = 2_400;
-        assert_eq!(decode(&w).status(0, true).mcp_vref_source.as_deref(), Some("default"));
+        assert_eq!(
+            decode(&w).status(0, true).mcp_vref_source.as_deref(),
+            Some("default")
+        );
         // DAQ still on the nominal 2.4 V, station set to 2.2 V.
-        let ctx = Context { station_mcp_vref_mv: Some(2_200), ..Context::default() };
+        let ctx = Context {
+            station_mcp_vref_mv: Some(2_200),
+            ..Context::default()
+        };
         let mut t = AlertTracker::default();
         let report = decode(&w);
         for at in (0..10_000).step_by(1_000) {
-            assert!(t.observe_in(&report, at, ctx, |_| true).is_empty(), "not yet 10 s at {at}");
+            assert!(
+                t.observe_in(&report, at, ctx, |_| true).is_empty(),
+                "not yet 10 s at {at}"
+            );
         }
         let alerts = t.observe_in(&report, 10_000, ctx, |_| true);
         assert_eq!(alerts.len(), 1);
         assert!(alerts[0].starts_with("DAQ MCP3564R reference is 2.400 V (compiled nominal) but the station setting is 2.200 V"), "{}", alerts[0].text);
-        assert!(t.observe_in(&report, 60_000, ctx, |_| true).is_empty(), "once per mismatch");
+        assert!(
+            t.observe_in(&report, 60_000, ctx, |_| true).is_empty(),
+            "once per mismatch"
+        );
         // Within 5 mV: fine.
         w[27] = 2_204 | (1 << 16);
         assert!(t.observe_in(&decode(&w), 70_000, ctx, |_| true).is_empty());
@@ -1322,8 +1849,16 @@ mod tests {
         let mut w = v3w(0x101, 0x101, 1, 1, 0, [0; 10], (3_500, 3_480));
         w[6] = 11_060 | (11_100 << 16);
         let text = decode(&w).alert_text(Fault::SupplyLow, false, 1);
-        assert!(text.contains("VMAIN reading is now VDDA-corrected") && text.contains("VDDA measurement artifact"), "{text}");
+        assert!(
+            text.contains("VMAIN reading is now VDDA-corrected")
+                && text.contains("VDDA measurement artifact"),
+            "{text}"
+        );
         w[1] = 1 | (1 << 16);
-        assert!(!decode(&w).alert_text(Fault::SupplyLow, false, 1).contains("VDDA"));
+        assert!(
+            !decode(&w)
+                .alert_text(Fault::SupplyLow, false, 1)
+                .contains("VDDA")
+        );
     }
 }

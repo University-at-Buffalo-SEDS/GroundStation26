@@ -243,7 +243,11 @@ fn concurrency(value: Option<&str>, direct: bool) -> usize {
     value
         .and_then(|v| v.trim().parse::<usize>().ok())
         .map(|v| v.clamp(1, 16_384))
-        .unwrap_or(if direct { DEFAULT_DIRECT_MAX_CONCURRENT } else { DEFAULT_MAX_CONCURRENT })
+        .unwrap_or(if direct {
+            DEFAULT_DIRECT_MAX_CONCURRENT
+        } else {
+            DEFAULT_MAX_CONCURRENT
+        })
 }
 
 fn max_bandwidth_mibps() -> Option<f64> {
@@ -723,51 +727,55 @@ async fn remove_saved_coords(
         sqlx::query_scalar("SELECT 1 FROM pragma_table_info('tiles') WHERE name = 'fetched_at'")
             .fetch_optional(pool)
             .await?;
-    let fetched_at = if has_fetched_at.is_some() { "t.fetched_at" } else { "NULL" };
+    let fetched_at = if has_fetched_at.is_some() {
+        "t.fetched_at"
+    } else {
+        "NULL"
+    };
     let mut invalid = 0u64;
     let mut stale = 0u64;
     let mut seen = HashSet::new();
     for &(x0, x1, y0, y1) in ranges {
-    let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT t.x,t.y,{fetched_at} AS fetched_at,length(b.image) AS bytes,substr(b.image,1,32) AS head,substr(b.image,-12) AS tail FROM tiles t LEFT JOIN tile_blobs b ON b.id=t.blob_id WHERE t.z=? AND t.x BETWEEN ? AND ? AND t.y BETWEEN ? AND ?")))
+        let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT t.x,t.y,{fetched_at} AS fetched_at,length(b.image) AS bytes,substr(b.image,1,32) AS head,substr(b.image,-12) AS tail FROM tiles t LEFT JOIN tile_blobs b ON b.id=t.blob_id WHERE t.z=? AND t.x BETWEEN ? AND ? AND t.y BETWEEN ? AND ?")))
         .bind(i64::from(z))
         .bind(i64::from(x0))
         .bind(i64::from(x1))
         .bind(i64::from(y0))
         .bind(i64::from(y1))
         .fetch(pool);
-    while let Some(row) = rows
-        .try_next()
-        .await
-        .context("resume scan failed; saved tiles retained")?
-    {
-        use sqlx::Row;
-        let x: i64 = row.try_get("x")?;
-        let y: i64 = row.try_get("y")?;
-        if let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) {
-            if !seen.insert((x, y)) {
-                continue;
-            }
-            let length: Option<i64> = row.try_get("bytes")?;
-            let head: Option<Vec<u8>> = row.try_get("head")?;
-            let tail: Option<Vec<u8>> = row.try_get("tail")?;
-            let fetched: Option<i64> = row.try_get("fetched_at")?;
-            if upgrade::is_stale(fetched, cutoff) {
-                if pending.contains(&(x, y)) {
-                    stale += 1;
+        while let Some(row) = rows
+            .try_next()
+            .await
+            .context("resume scan failed; saved tiles retained")?
+        {
+            use sqlx::Row;
+            let x: i64 = row.try_get("x")?;
+            let y: i64 = row.try_get("y")?;
+            if let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) {
+                if !seen.insert((x, y)) {
+                    continue;
                 }
-            } else if length
-                .zip(head)
-                .zip(tail)
-                .is_some_and(|((length, head), tail)| {
-                    length >= 0 && raster::cached_header_ok(&head, &tail, length as u64)
-                })
-            {
-                pending.remove(&(x, y));
-            } else if pending.contains(&(x, y)) {
-                invalid += 1;
+                let length: Option<i64> = row.try_get("bytes")?;
+                let head: Option<Vec<u8>> = row.try_get("head")?;
+                let tail: Option<Vec<u8>> = row.try_get("tail")?;
+                let fetched: Option<i64> = row.try_get("fetched_at")?;
+                if upgrade::is_stale(fetched, cutoff) {
+                    if pending.contains(&(x, y)) {
+                        stale += 1;
+                    }
+                } else if length
+                    .zip(head)
+                    .zip(tail)
+                    .is_some_and(|((length, head), tail)| {
+                        length >= 0 && raster::cached_header_ok(&head, &tail, length as u64)
+                    })
+                {
+                    pending.remove(&(x, y));
+                } else if pending.contains(&(x, y)) {
+                    invalid += 1;
+                }
             }
         }
-    }
     }
     if invalid > 0 {
         progress::log_line(format!(
@@ -861,7 +869,10 @@ impl BandwidthLimiter {
 async fn main() -> Result<()> {
     let profile = Profile::configured()?;
     if let Some(regions) = profile::selected_regions()? {
-        println!("High-detail regions selected by MAP_REGIONS: {} region(s)", regions.len());
+        println!(
+            "High-detail regions selected by MAP_REGIONS: {} region(s)",
+            regions.len()
+        );
     }
     let region = env::var("MAP_REGION").unwrap_or_else(|_| profile.default_region().to_string());
     let options = options::Options::parse(env::args().skip(1))?;
@@ -875,7 +886,8 @@ async fn main() -> Result<()> {
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(DEFAULT_MAX_ZOOM)
             .min(30);
-        let terrain_max_zoom = layer::terrain_max_zoom(env::var("MAP_TERRAIN_MAX_ZOOM").ok().as_deref())?;
+        let terrain_max_zoom =
+            layer::terrain_max_zoom(env::var("MAP_TERRAIN_MAX_ZOOM").ok().as_deref())?;
         return plan::print(profile, imagery_max_zoom, terrain_max_zoom, &data_dir).await;
     }
     if !options.test {
@@ -1031,9 +1043,16 @@ async fn main() -> Result<()> {
                 layer::tile_ext_for(layer_now),
             )
             .await?;
-            let mut scan_job = plan::job(layer::current(), profile, max_zoom, Some(bundle_path.clone()));
+            let mut scan_job = plan::job(
+                layer::current(),
+                profile,
+                max_zoom,
+                Some(bundle_path.clone()),
+            );
             scan_job.cutoff = cutoff;
-            let levels = scan::scan(vec![scan_job], scan::Depth::Images).await?.remove(0);
+            let levels = scan::scan(vec![scan_job], scan::Depth::Images)
+                .await?
+                .remove(0);
             let progress = progress::Progress::start(progress::Phase {
                 name: layer::phase_name(layer::current()),
                 unit: "tiles",
@@ -1109,7 +1128,9 @@ async fn main() -> Result<()> {
                 layer::phase_name(layer),
             )
             .await
-            .context("pruning failed part way; every remaining tile is intact, run again to finish")?;
+            .context(
+                "pruning failed part way; every remaining tile is intact, run again to finish",
+            )?;
             let auto_vacuum = prune::pages(&pool).await?.3;
             let unique_blobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tile_blobs")
                 .fetch_one(&pool)
@@ -1122,9 +1143,15 @@ async fn main() -> Result<()> {
             pool.close().await;
             if prune::compact_requested() {
                 if auto_vacuum == 2 {
-                    println!("--compact: {} already gives freed space back; nothing to do.", bundle_path.display());
+                    println!(
+                        "--compact: {} already gives freed space back; nothing to do.",
+                        bundle_path.display()
+                    );
                 } else {
-                    println!("--compact: rewriting {} with incremental vacuum", bundle_path.display());
+                    println!(
+                        "--compact: rewriting {} with incremental vacuum",
+                        bundle_path.display()
+                    );
                     prune::compact(&bundle_path, budget.as_deref()).await?;
                 }
             }
@@ -1136,9 +1163,12 @@ async fn main() -> Result<()> {
             );
         }
     } else {
-        let levels = scan::scan(vec![plan::job(layer::current(), profile, max_zoom, None)], scan::Depth::Keys)
-            .await?
-            .remove(0);
+        let levels = scan::scan(
+            vec![plan::job(layer::current(), profile, max_zoom, None)],
+            scan::Depth::Keys,
+        )
+        .await?
+        .remove(0);
         let progress = progress::Progress::start(progress::Phase {
             name: layer::phase_name(layer::current()),
             unit: "tiles",
@@ -1240,7 +1270,9 @@ async fn fetch_tiles_for_zoom_async(
 
     let start = std::time::Instant::now();
     let tally = LevelTally::default();
-    let limiter = max_bandwidth_mibps().map(BandwidthLimiter::new).map(Arc::new);
+    let limiter = max_bandwidth_mibps()
+        .map(BandwidthLimiter::new)
+        .map(Arc::new);
     let pass = |coords: Vec<(u32, u32)>| {
         let (z_dir, tally, limiter) = (&z_dir, &tally, limiter.as_ref());
         async move {
@@ -1280,7 +1312,10 @@ async fn fetch_tiles_for_zoom_async(
     if !retry.is_empty() && !progress::stop_requested() {
         log_progress_error(
             progress.bar(),
-            format!("z={z}: second-pass retry for {} tiles that failed in main pass", retry.len()),
+            format!(
+                "z={z}: second-pass retry for {} tiles that failed in main pass",
+                retry.len()
+            ),
         );
         let still = pass(retry).await;
         terminal_failed = still.len();
@@ -1342,9 +1377,13 @@ impl LevelTally {
             .into());
         }
         let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
-        let avg_mib_per_s = (self.bytes.load(Ordering::Relaxed) as f64 / elapsed_s) / (1024.0 * 1024.0);
+        let avg_mib_per_s =
+            (self.bytes.load(Ordering::Relaxed) as f64 / elapsed_s) / (1024.0 * 1024.0);
         let unavailable = self.unavailable.load(Ordering::Relaxed);
-        let available = self.done.load(Ordering::Relaxed).saturating_sub(unavailable);
+        let available = self
+            .done
+            .load(Ordering::Relaxed)
+            .saturating_sub(unavailable);
         progress.println(format!(
             "z={z} complete: {available} fetched, {unavailable} unavailable in {elapsed_s:.1}s at {avg_mib_per_s:.2} MiB/s"
         ));
@@ -1522,14 +1561,19 @@ async fn fetch_tiles_for_zoom_async_to_db(
 
     let start = std::time::Instant::now();
     let tally = LevelTally::default();
-    let limiter = max_bandwidth_mibps().map(BandwidthLimiter::new).map(Arc::new);
-    let (writer, writer_task) = storage::spawn_with_budget(pool.clone(), directory, reserve, budget);
+    let limiter = max_bandwidth_mibps()
+        .map(BandwidthLimiter::new)
+        .map(Arc::new);
+    let (writer, writer_task) =
+        storage::spawn_with_budget(pool.clone(), directory, reserve, budget);
     let pass = |coords: Vec<(u32, u32)>| {
         let (writer, tally, limiter) = (&writer, &tally, limiter.as_ref());
         async move {
             let failed = AsyncMutex::new(Vec::new());
             stream::iter(coords)
-                .take_while(|_| futures::future::ready(!writer.failed() && !progress::stop_requested()))
+                .take_while(|_| {
+                    futures::future::ready(!writer.failed() && !progress::stop_requested())
+                })
                 .for_each_concurrent(max_concurrent(), |(x, y)| {
                     let failed = &failed;
                     async move {
@@ -1562,7 +1606,10 @@ async fn fetch_tiles_for_zoom_async_to_db(
     if !retry.is_empty() && !writer.failed() && !progress::stop_requested() {
         log_progress_error(
             progress.bar(),
-            format!("z={z}: second-pass retry for {} tiles that failed in main pass", retry.len()),
+            format!(
+                "z={z}: second-pass retry for {} tiles that failed in main pass",
+                retry.len()
+            ),
         );
         let still = pass(retry).await;
         terminal_failed = still.len();
@@ -1926,11 +1973,20 @@ mod map_pipeline_tests {
         assert_eq!(concurrency(None, true), DEFAULT_DIRECT_MAX_CONCURRENT);
         assert_eq!(concurrency(Some("256"), true), 256);
         assert_eq!(concurrency(Some("0"), false), 1);
-        assert_eq!(concurrency(Some("junk"), true), DEFAULT_DIRECT_MAX_CONCURRENT);
+        assert_eq!(
+            concurrency(Some("junk"), true),
+            DEFAULT_DIRECT_MAX_CONCURRENT
+        );
     }
     #[test]
     fn eta_handles_stalls_invalid_rates_and_counter_limits() {
-        for seconds in [None, Some(f64::MAX), Some(f64::NAN), Some(f64::INFINITY), Some(-1.0)] {
+        for seconds in [
+            None,
+            Some(f64::MAX),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(-1.0),
+        ] {
             assert_eq!(progress::eta_text(seconds), "--");
         }
         assert_eq!(progress::eta_text(Some(0.0)), "0h00m00s");
@@ -1961,7 +2017,9 @@ mod map_pipeline_tests {
             .await
             .unwrap();
         let mut pending: HashSet<_> = (0..257).map(|x| (x, 0)).collect();
-        remove_saved_coords(&pool, 17, &[plan::ALL], &mut pending, 0).await.unwrap();
+        remove_saved_coords(&pool, 17, &[plan::ALL], &mut pending, 0)
+            .await
+            .unwrap();
         assert_eq!(pending.len(), 256);
         assert!(!pending.contains(&(0, 0)));
         let (writer, task) = storage::spawn(pool.clone(), std::env::temp_dir(), 0);
@@ -1990,7 +2048,11 @@ mod map_pipeline_tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(remove_saved_coords(&pool, 17, &[plan::ALL], &mut pending, 0).await.is_err());
+        assert!(
+            remove_saved_coords(&pool, 17, &[plan::ALL], &mut pending, 0)
+                .await
+                .is_err()
+        );
         assert_eq!(
             pending,
             HashSet::from([(999, 0)]),

@@ -184,10 +184,26 @@ mod tests {
     fn durable_clean_restart_does_not_require_unseen_optional_boards() {
         let path = directory();
         let (runtime, owner) = open(&path);
-        assert_eq!(runtime.history_snapshot().unknown,0x7f,"unproven first installation must be uncertain");
+        assert_eq!(
+            runtime.history_snapshot().unknown,
+            0x7f,
+            "unproven first installation must be uncertain"
+        );
         for board in crate::board_abort::BOARDS {
-            let after=Instant::now();
-            runtime.observe_status(board,42,3,11,Some(1),false,true,after,runtime.query_revision(board),Instant::now(),123456);
+            let after = Instant::now();
+            runtime.observe_status(
+                board,
+                42,
+                3,
+                11,
+                Some(1),
+                false,
+                true,
+                after,
+                runtime.query_revision(board),
+                Instant::now(),
+                123456,
+            );
         }
         assert_eq!(runtime.history_snapshot().unknown, 0);
         owner
@@ -302,9 +318,19 @@ mod tests {
     }
     #[tokio::test]
     async fn unresolved_stop_or_missing_router_cannot_earn_clean_shutdown() {
-        let state=crate::state::tests::test_app_state().await;
-        assert!(!crate::board_abort::shutdown_stop_quiesced(&state),"unknown SDK owner was treated as empty");
-        assert!(state.topology_router.set(Arc::new(sedsnet::router::Router::new(sedsnet::router::RouterConfig::new([])))).is_ok());
+        let state = crate::state::tests::test_app_state().await;
+        assert!(
+            !crate::board_abort::shutdown_stop_quiesced(&state),
+            "unknown SDK owner was treated as empty"
+        );
+        assert!(
+            state
+                .topology_router
+                .set(Arc::new(sedsnet::router::Router::new(
+                    sedsnet::router::RouterConfig::new([])
+                )))
+                .is_ok()
+        );
         assert!(crate::board_abort::shutdown_stop_quiesced(&state));
         state.manual_abort_intent.request();
         assert!(!crate::board_abort::shutdown_stop_quiesced(&state));
@@ -356,19 +382,37 @@ mod tests {
     }
     #[test]
     fn missing_whole_directory_after_checked_clean_never_becomes_clean_first_install() {
-        let path=directory();
-        let (runtime,owner)=open(&path);
+        let path = directory();
+        let (runtime, owner) = open(&path);
         for board in crate::board_abort::BOARDS {
-            let after=Instant::now();
-            runtime.observe_status(board,42,3,11,Some(1),false,true,after,runtime.query_revision(board),Instant::now(),123456);
+            let after = Instant::now();
+            runtime.observe_status(
+                board,
+                42,
+                3,
+                11,
+                Some(1),
+                false,
+                true,
+                after,
+                runtime.query_revision(board),
+                Instant::now(),
+                123456,
+            );
         }
-        assert_eq!(runtime.history_snapshot().unknown,0);
-        owner.finish(runtime.freeze_history_after_quiescence(),true).unwrap();
+        assert_eq!(runtime.history_snapshot().unknown, 0);
+        owner
+            .finish(runtime.freeze_history_after_quiescence(), true)
+            .unwrap();
         std::fs::remove_dir_all(&path).unwrap(); // Simulated lost/unmounted history.
-        let (runtime,owner)=open(&path);
-        assert_eq!(runtime.history_snapshot().unknown,0x7f);
-        assert_eq!(runtime.history_snapshot().actual_abort,0,"absence cannot fabricate a physical Abort");
-        owner.finish(runtime.history_snapshot(),false).unwrap();
+        let (runtime, owner) = open(&path);
+        assert_eq!(runtime.history_snapshot().unknown, 0x7f);
+        assert_eq!(
+            runtime.history_snapshot().actual_abort,
+            0,
+            "absence cannot fabricate a physical Abort"
+        );
+        owner.finish(runtime.history_snapshot(), false).unwrap();
         cleanup(&path);
     }
     #[tokio::test]
@@ -416,7 +460,11 @@ mod tests {
                     .contains("report Abort"),
                 "actual stand Abort was incorrectly scoped away"
             );
-            assert_eq!(state.board_abort.history_snapshot().actual_abort, 0b1_0001, "RF and VB");
+            assert_eq!(
+                state.board_abort.history_snapshot().actual_abort,
+                0b1_0001,
+                "RF and VB"
+            );
             return;
         }
         assert!(

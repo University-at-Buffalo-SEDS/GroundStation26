@@ -1,8 +1,8 @@
 //! Bounded test-only trace for the unchanged 1500ms operator-state regression.
 use sedsnet::{packet::Packet, router::Router};
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
     Arc, Mutex, Weak,
+    atomic::{AtomicU64, Ordering},
 };
 use std::time::Instant;
 const CAPACITY: usize = 1024;
@@ -112,13 +112,16 @@ impl Trace {
             Some(pkt.packet_id()),
             Some(pkt.timestamp()),
             None,
-            (Some(format!(
-                "type={:?}; sender={:?}; endpoints={:?}; payload={:?}",
-                pkt.data_type(),
-                pkt.sender(),
-                pkt.endpoints(),
-                pkt.payload()
-            )), None),
+            (
+                Some(format!(
+                    "type={:?}; sender={:?}; endpoints={:?}; payload={:?}",
+                    pkt.data_type(),
+                    pkt.sender(),
+                    pkt.endpoints(),
+                    pkt.payload()
+                )),
+                None,
+            ),
         );
     }
     pub(crate) fn report(&self) -> serde_json::Value {

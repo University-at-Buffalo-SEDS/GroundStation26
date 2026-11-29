@@ -11,7 +11,12 @@ async fn background_queries_keep_drive_and_board_fresh_without_settings_polling(
     let started = Instant::now();
     let mut observations = 0;
     while started.elapsed() < Duration::from_secs(10) {
-        fixture.state.network_health.lock().unwrap().observe("AB", Instant::now(), 100);
+        fixture
+            .state
+            .network_health
+            .lock()
+            .unwrap()
+            .observe("AB", Instant::now(), 100);
         let _ = refresh.poll(&fixture.state);
         fixture.pump();
         let snapshot = view(&fixture.state, true);
@@ -64,11 +69,20 @@ async fn background_drive_query_preserves_unanswered_set_and_its_pending_nonce()
         let mut inner = fixture.state.plumbing_drive.inner.lock().unwrap();
         let mut sent = Moment::now();
         sent.wall -= Duration::from_millis(1_500);
-        if let Some(model) = sent.model.as_mut() { *model = model.checked_sub(1_500).unwrap_or(u64::MAX); }
+        if let Some(model) = sent.model.as_mut() {
+            *model = model.checked_sub(1_500).unwrap_or(u64::MAX);
+        }
         inner.requests.push_back(Context {
-            request: Request { mode: Some(Mode::Auxiliary), nonce: 55, generation: 42,
-                epoch: 1, issuer: fixture.state.plumbing_drive.issuer },
-            sent, complete: false, recovery_generation: crate::gse::automatic_generation(&fixture.state),
+            request: Request {
+                mode: Some(Mode::Auxiliary),
+                nonce: 55,
+                generation: 42,
+                epoch: 1,
+                issuer: fixture.state.plumbing_drive.issuer,
+            },
+            sent,
+            complete: false,
+            recovery_generation: crate::gse::automatic_generation(&fixture.state),
             desired_revision: 1,
         });
         inner.pending_setting = Some(55);
@@ -89,14 +103,22 @@ async fn motion_query_preserves_pending_current_context_but_refreshes_after_mode
         let mut inner = fixture.state.plumbing_drive.inner.lock().unwrap();
         let query = inner.motion_queries.back_mut().unwrap();
         query.sent.wall -= Duration::from_millis(1_500);
-        if let Some(model) = query.sent.model.as_mut() { *model = model.checked_sub(1_500).unwrap_or(u64::MAX); }
+        if let Some(model) = query.sent.model.as_mut() {
+            *model = model.checked_sub(1_500).unwrap_or(u64::MAX);
+        }
         (query.nonce, query.sent.wall)
     };
     request_motion_query(&fixture.state).unwrap();
     {
         let mut inner = fixture.state.plumbing_drive.inner.lock().unwrap();
         assert_eq!(inner.motion_queries.len(), 1);
-        assert_eq!((inner.motion_queries[0].nonce, inner.motion_queries[0].sent.wall), (nonce, sent));
+        assert_eq!(
+            (
+                inner.motion_queries[0].nonce,
+                inner.motion_queries[0].sent.wall
+            ),
+            (nonce, sent)
+        );
         inner.desired.revision += 1;
         inner.desired.mode = Mode::Auxiliary as u8;
     }
@@ -104,7 +126,10 @@ async fn motion_query_preserves_pending_current_context_but_refreshes_after_mode
     let inner = fixture.state.plumbing_drive.inner.lock().unwrap();
     assert_eq!(inner.motion_queries.len(), 2);
     assert_ne!(inner.motion_queries[1].nonce, nonce);
-    assert_eq!(inner.motion_queries[1].mode_revision, inner.desired.revision);
+    assert_eq!(
+        inner.motion_queries[1].mode_revision,
+        inner.desired.revision
+    );
     assert_eq!(inner.motion_queries[0].sent.wall, sent);
 }
 
@@ -115,13 +140,19 @@ async fn drive_mismatch_is_distinct_from_busy_or_unready_feedback() {
     let mut inner = fixture.state.plumbing_drive.inner.lock().unwrap();
     inner.desired.mode = Mode::Auxiliary as u8;
     let mismatch = motion_ready_inner(&fixture.state, &inner).unwrap_err();
-    assert!(mismatch.contains("reports Stepper") && mismatch.contains("selected Auxiliary"), "{mismatch}");
+    assert!(
+        mismatch.contains("reports Stepper") && mismatch.contains("selected Auxiliary"),
+        "{mismatch}"
+    );
     assert!(!mismatch.contains("moving"));
     inner.observed.as_mut().unwrap().value.busy = true;
     inner.observed.as_mut().unwrap().value.active_action = 1;
     inner.observed.as_mut().unwrap().value.remaining_ms = 123;
     let busy = motion_ready_inner(&fixture.state, &inner).unwrap_err();
-    assert!(busy.contains("retracting") && busy.contains("123 ms"), "{busy}");
+    assert!(
+        busy.contains("retracting") && busy.contains("123 ms"),
+        "{busy}"
+    );
     inner.observed.as_mut().unwrap().value.busy = false;
     inner.observed.as_mut().unwrap().value.result = 7;
     let unready = motion_ready_inner(&fixture.state, &inner).unwrap_err();
@@ -201,8 +232,24 @@ fn running_retraction_lapses_after_its_reported_remaining_time() {
         generation: 3,
         mode_revision: 1,
     };
-    assert!(retract_row_active(&row, 3, 1, Duration::from_millis(12_000)));
-    assert!(!retract_row_active(&row, 3, 1, Duration::from_millis(13_001)));
-    assert!(!retract_row_active(&row, 4, 1, Duration::ZERO), "Stop/recovery generation");
-    assert!(!retract_row_active(&row, 3, 2, Duration::ZERO), "drive changed");
+    assert!(retract_row_active(
+        &row,
+        3,
+        1,
+        Duration::from_millis(12_000)
+    ));
+    assert!(!retract_row_active(
+        &row,
+        3,
+        1,
+        Duration::from_millis(13_001)
+    ));
+    assert!(
+        !retract_row_active(&row, 4, 1, Duration::ZERO),
+        "Stop/recovery generation"
+    );
+    assert!(
+        !retract_row_active(&row, 3, 2, Duration::ZERO),
+        "drive changed"
+    );
 }

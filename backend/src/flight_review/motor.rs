@@ -68,7 +68,9 @@ pub(crate) fn inputs(data: &Data, extra_daq: Vec<(Channel, Sample)>) -> Inputs {
     let mut daq = extra_daq;
     for r in &data.rows {
         if r.sender == crate::recording_replay::sources::sd_sender("DAQ") {
-            if let Some(channel) = Channel::ALL.into_iter().find(|c| c.gs_type().0 == r.data_type)
+            if let Some(channel) = Channel::ALL
+                .into_iter()
+                .find(|c| c.gs_type().0 == r.data_type)
                 && let Some(value) = r.v(0)
             {
                 daq.push((
@@ -112,10 +114,18 @@ pub(crate) fn channel_key(channel: Channel) -> &'static str {
 
 fn series(inputs: &Inputs, t0: i64, burn_end_s: f64) -> Series {
     let mut out = Series::default();
-    let (lo, hi) = (t0 - (PRE_S * 1000.0) as i64, t0 + ((burn_end_s.max(0.0) + POST_S) * 1000.0) as i64);
+    let (lo, hi) = (
+        t0 - (PRE_S * 1000.0) as i64,
+        t0 + ((burn_end_s.max(0.0) + POST_S) * 1000.0) as i64,
+    );
     for channel in Channel::ALL {
-        let Some(samples) = inputs.channels.get(&channel) else { continue };
-        let mut w: Vec<&Sample> = samples.iter().filter(|s| s.t_ms >= lo && s.t_ms <= hi).collect();
+        let Some(samples) = inputs.channels.get(&channel) else {
+            continue;
+        };
+        let mut w: Vec<&Sample> = samples
+            .iter()
+            .filter(|s| s.t_ms >= lo && s.t_ms <= hi)
+            .collect();
         w.sort_by_key(|s| s.t_ms);
         if w.is_empty() {
             continue;
@@ -128,10 +138,16 @@ fn series(inputs: &Inputs, t0: i64, burn_end_s: f64) -> Series {
         } else {
             "mixed"
         };
-        out.sources.insert(channel_key(channel).into(), source.into());
+        out.sources
+            .insert(channel_key(channel).into(), source.into());
         let points = decimate(
             w.iter()
-                .map(|s| [((s.t_ms - t0) as f64).round() / 1000.0, (s.value * 1000.0).round() / 1000.0])
+                .map(|s| {
+                    [
+                        ((s.t_ms - t0) as f64).round() / 1000.0,
+                        (s.value * 1000.0).round() / 1000.0,
+                    ]
+                })
                 .collect(),
         );
         match channel {
@@ -150,10 +166,13 @@ fn series(inputs: &Inputs, t0: i64, burn_end_s: f64) -> Series {
 /// pressure (saturated N2O at that pressure, a 99 kPa stand). Preferred over
 /// the planner's scaled curve.
 pub(crate) fn hybrid_model_prediction(report: &BurnReport) -> Option<Predicted> {
-    let p = report
-        .predicted
-        .clone()
-        .or_else(|| burn_report::predict(report.fill_at_ignition_kg?, report.tank_psi_at_ignition?, 99_000.0))?;
+    let p = report.predicted.clone().or_else(|| {
+        burn_report::predict(
+            report.fill_at_ignition_kg?,
+            report.tank_psi_at_ignition?,
+            99_000.0,
+        )
+    })?;
     let sigma = crate::apogee_planner::hybrid_fit::spec_fit().impulse_sigma_rel;
     Some(Predicted {
         model: "hybrid_model".into(),
@@ -177,7 +196,8 @@ pub(crate) fn hybrid_model_prediction(report: &BurnReport) -> Option<Predicted> 
 /// tank pressure; at the reference pressure this is the same curve).
 pub(crate) fn planner_prediction(plan: &serde_json::Value) -> Option<Predicted> {
     let impulse = plan["impulse_ns"].as_f64().filter(|v| *v > 0.0)?;
-    let (t, f) = crate::apogee_planner::flight::parse_curve(crate::apogee_planner::flight::THRUST_CSV);
+    let (t, f) =
+        crate::apogee_planner::flight::parse_curve(crate::apogee_planner::flight::THRUST_CSV);
     let base: f64 = t
         .windows(2)
         .zip(f.windows(2))
@@ -202,7 +222,9 @@ pub(crate) fn planner_prediction(plan: &serde_json::Value) -> Option<Predicted> 
         label: format!(
             "Apogee planner motor for plan {} (fill {} kg)",
             plan["plan_id"].as_str().unwrap_or("?"),
-            plan["fill_mass_kg"].as_f64().map_or("?".into(), |m| format!("{m:.2}"))
+            plan["fill_mass_kg"]
+                .as_f64()
+                .map_or("?".into(), |m| format!("{m:.2}"))
         ),
         total_impulse_ns: Some(impulse),
         impulse_sigma_ns: plan["impulse_sigma_ns"].as_f64(),
@@ -213,7 +235,10 @@ pub(crate) fn planner_prediction(plan: &serde_json::Value) -> Option<Predicted> 
     })
 }
 
-pub(crate) fn prediction(report: Option<&BurnReport>, plan: Option<&serde_json::Value>) -> Option<Predicted> {
+pub(crate) fn prediction(
+    report: Option<&BurnReport>,
+    plan: Option<&serde_json::Value>,
+) -> Option<Predicted> {
     report
         .and_then(hybrid_model_prediction)
         .or_else(|| plan.and_then(planner_prediction))
@@ -274,7 +299,11 @@ pub(crate) fn view(data: &Data, ctx: Context<'_>) -> Option<MotorView> {
     };
     if let Some(r) = &report {
         out.ignition_ms = Some(r.ignition_ms);
-        let end = if r.burn_end_s > 0.0 { r.burn_end_s } else { r.burn_time_s + 0.5 };
+        let end = if r.burn_end_s > 0.0 {
+            r.burn_end_s
+        } else {
+            r.burn_time_s + 0.5
+        };
         out.window_from_ms = Some(r.ignition_ms - (PRE_S * 1000.0) as i64);
         out.window_to_ms = Some(r.ignition_ms + ((end + POST_S) * 1000.0) as i64);
         out.series = series(&inputs, r.ignition_ms, end);
@@ -286,12 +315,21 @@ pub(crate) fn view(data: &Data, ctx: Context<'_>) -> Option<MotorView> {
     } else if let Some(latest) = inputs.channels.values().flatten().map(|s| s.t_ms).max() {
         // No report yet (the burn is still going, or no burn): the raw
         // channels around the last main valve opening, else the last 20 s.
-        let t0 = inputs.valve_open_ms.iter().copied().filter(|t| *t <= latest).max();
+        let t0 = inputs
+            .valve_open_ms
+            .iter()
+            .copied()
+            .filter(|t| *t <= latest)
+            .max();
         let zero = t0.unwrap_or(latest - 15_000);
         out.ignition_ms = t0;
         out.window_from_ms = Some(zero - (PRE_S * 1000.0) as i64);
         out.window_to_ms = Some(latest);
-        out.series = series(&inputs, zero, ((latest - zero) as f64 / 1000.0 - POST_S).max(0.0));
+        out.series = series(
+            &inputs,
+            zero,
+            ((latest - zero) as f64 / 1000.0 - POST_S).max(0.0),
+        );
     }
     out.predicted = prediction(report.as_ref(), ctx.plan);
     out.report = report;

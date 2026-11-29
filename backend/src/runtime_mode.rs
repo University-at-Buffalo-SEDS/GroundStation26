@@ -93,7 +93,11 @@ pub fn parse(id: &str) -> Option<Mode> {
 fn default_mode() -> Mode {
     #[cfg(test)]
     {
-        if let Some(mode) = std::env::var("GS_TEST_STATION_MODE").ok().as_deref().and_then(parse) {
+        if let Some(mode) = std::env::var("GS_TEST_STATION_MODE")
+            .ok()
+            .as_deref()
+            .and_then(parse)
+        {
             return mode;
         }
         Mode::Normal
@@ -267,7 +271,9 @@ pub(crate) fn spawn_thread<T: Send + 'static>(
 ) -> std::io::Result<std::thread::JoinHandle<T>> {
     #[cfg(test)]
     let work = test_support::inherit(work);
-    std::thread::Builder::new().name(name.to_string()).spawn(work)
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(work)
 }
 
 /// Held (shared) while code checks the mode and registers mode-dependent
@@ -392,7 +398,11 @@ pub(crate) mod test_support {
             .map(str::to_owned)
             .unwrap_or_else(|| std::panic::Location::caller().to_string());
         use std::io::Write;
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
             // One write per line: parallel tests append to the same file.
             let _ = file.write_all(format!("{name}\n").as_bytes());
         }
@@ -425,7 +435,12 @@ mod tests {
         assert!(is_hitl());
         assert_eq!(after.epoch, before.epoch + 1);
         assert!(!before.is_current());
-        assert!(before.check().unwrap_err().contains("changed from Normal to HITL"));
+        assert!(
+            before
+                .check()
+                .unwrap_err()
+                .contains("changed from Normal to HITL")
+        );
         assert!(after.is_current());
     }
 
@@ -433,10 +448,19 @@ mod tests {
     fn refused_admission_leaves_mode_and_epoch_unchanged() {
         let _mode = test_support::thread_mode(Mode::TestFire);
         let before = token();
-        let error = switch_to(Mode::Normal, || Err("a GSE sequence is running".into()), |_| panic!("not applied")).unwrap_err();
+        let error = switch_to(
+            Mode::Normal,
+            || Err("a GSE sequence is running".into()),
+            |_| panic!("not applied"),
+        )
+        .unwrap_err();
         assert_eq!(error, "a GSE sequence is running");
         assert_eq!(token(), before);
-        assert!(switch_to(Mode::TestFire, || Ok(()), |_| {}).unwrap_err().contains("already active"));
+        assert!(
+            switch_to(Mode::TestFire, || Ok(()), |_| {})
+                .unwrap_err()
+                .contains("already active")
+        );
     }
 
     #[test]
@@ -460,8 +484,14 @@ mod tests {
         assert_eq!(parse("hitl_mode"), Some(Mode::Hitl));
         assert_eq!(parse("Normal"), Some(Mode::Normal));
         assert_eq!(parse("flight"), None);
-        assert_eq!(parse("integrated_ground_test"), Some(Mode::IntegratedGroundTest));
-        assert_eq!(parse("integrated-ground-test"), Some(Mode::IntegratedGroundTest));
+        assert_eq!(
+            parse("integrated_ground_test"),
+            Some(Mode::IntegratedGroundTest)
+        );
+        assert_eq!(
+            parse("integrated-ground-test"),
+            Some(Mode::IntegratedGroundTest)
+        );
         assert_eq!(parse("IGT"), Some(Mode::IntegratedGroundTest));
         for mode in [
             Mode::Normal,

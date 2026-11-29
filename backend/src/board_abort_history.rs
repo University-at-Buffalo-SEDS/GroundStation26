@@ -111,14 +111,35 @@ impl Store {
         Self::provision_with_cut(directory, identity, prospective_mask, &mut |_| Ok(()))
     }
 
-    pub fn provision_uncertain(directory:&Path, identity:[u8;16], prospective_mask:u8) -> io::Result<Self> {
-        Self::provision_initial(directory,identity,prospective_mask,prospective_mask,&mut |_| Ok(()))
+    pub fn provision_uncertain(
+        directory: &Path,
+        identity: [u8; 16],
+        prospective_mask: u8,
+    ) -> io::Result<Self> {
+        Self::provision_initial(
+            directory,
+            identity,
+            prospective_mask,
+            prospective_mask,
+            &mut |_| Ok(()),
+        )
     }
     #[cfg(test)]
-    fn provision_with_cut(directory:&Path, identity:[u8;16], prospective_mask:u8, cut:&mut dyn FnMut(Cut)->io::Result<()>) -> io::Result<Self> {
-        Self::provision_initial(directory,identity,prospective_mask,0,cut)
+    fn provision_with_cut(
+        directory: &Path,
+        identity: [u8; 16],
+        prospective_mask: u8,
+        cut: &mut dyn FnMut(Cut) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        Self::provision_initial(directory, identity, prospective_mask, 0, cut)
     }
-    fn provision_initial(directory:&Path, identity:[u8;16], prospective_mask:u8, initial_unknown:u8, cut:&mut dyn FnMut(Cut)->io::Result<()>) -> io::Result<Self> {
+    fn provision_initial(
+        directory: &Path,
+        identity: [u8; 16],
+        prospective_mask: u8,
+        initial_unknown: u8,
+        cut: &mut dyn FnMut(Cut) -> io::Result<()>,
+    ) -> io::Result<Self> {
         valid_identity(identity)?;
         valid_mask(prospective_mask)?;
         // create_dir refuses an existing directory, including an incomplete one.

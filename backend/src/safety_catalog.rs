@@ -6,8 +6,8 @@
 //! (`config_keys`). A test fails if a listed key disappears from the live
 //! configuration, so the page and the enforcement cannot silently drift.
 //! When a rule changes, update its entry here and the enforcement comment.
-use crate::state::AppState;
 use crate::auth::Permission;
+use crate::state::AppState;
 use axum::{
     Json,
     extract::State,
@@ -26,17 +26,52 @@ pub(crate) struct Modes {
     /// Integrated ground test (docs/integrated-ground-test.md).
     pub igt: bool,
 }
-const ALL: Modes = Modes { flight: true, hitl: true, test_fire: true, igt: true };
-const NOT_HITL: Modes = Modes { flight: true, hitl: false, test_fire: true, igt: true };
+const ALL: Modes = Modes {
+    flight: true,
+    hitl: true,
+    test_fire: true,
+    igt: true,
+};
+const NOT_HITL: Modes = Modes {
+    flight: true,
+    hitl: false,
+    test_fire: true,
+    igt: true,
+};
 /// Flight rules that keep applying in an integrated ground test (the AV bay
 /// and the safety task run as in flight).
-const FLIGHT: Modes = Modes { flight: true, hitl: false, test_fire: false, igt: true };
+const FLIGHT: Modes = Modes {
+    flight: true,
+    hitl: false,
+    test_fire: false,
+    igt: true,
+};
 /// Flight only: not in an integrated ground test (its fill and QD follow test fire).
-const FLIGHT_ONLY: Modes = Modes { flight: true, hitl: false, test_fire: false, igt: false };
-const HITL: Modes = Modes { flight: false, hitl: true, test_fire: false, igt: false };
-const IGT: Modes = Modes { flight: false, hitl: false, test_fire: false, igt: true };
+const FLIGHT_ONLY: Modes = Modes {
+    flight: true,
+    hitl: false,
+    test_fire: false,
+    igt: false,
+};
+const HITL: Modes = Modes {
+    flight: false,
+    hitl: true,
+    test_fire: false,
+    igt: false,
+};
+const IGT: Modes = Modes {
+    flight: false,
+    hitl: false,
+    test_fire: false,
+    igt: true,
+};
 /// Every mode that plans a flight (not test fire; testing follows test fire).
-const NOT_TEST_FIRE: Modes = Modes { flight: true, hitl: true, test_fire: false, igt: true };
+const NOT_TEST_FIRE: Modes = Modes {
+    flight: true,
+    hitl: true,
+    test_fire: false,
+    igt: true,
+};
 
 #[derive(Serialize, Debug)]
 pub(crate) struct Rule {
@@ -92,12 +127,18 @@ impl Sources {
     pub(crate) fn capture(state: &AppState) -> Self {
         let mut docs = Map::new();
         let config = state.gse.lock().unwrap().engine.config.clone();
-        docs.insert("gse".into(), serde_json::to_value(&config).unwrap_or(Value::Null));
+        docs.insert(
+            "gse".into(),
+            serde_json::to_value(&config).unwrap_or(Value::Null),
+        );
         docs.insert(
             "fill_targets".into(),
             serde_json::to_value(state.fill_targets_snapshot()).unwrap_or(Value::Null),
         );
-        docs.insert("auto_zero".into(), crate::auto_zero::catalog_settings(state));
+        docs.insert(
+            "auto_zero".into(),
+            crate::auto_zero::catalog_settings(state),
+        );
         docs.insert("station".into(), station_values(state));
         docs.insert("proximity".into(), proximity_values(state));
         docs.insert("recording".into(), recording_values(state));
@@ -122,7 +163,12 @@ fn recording_values(state: &AppState) -> Value {
     let live = if !state.recording_store.rolling_enabled() {
         "not running".to_owned()
     } else {
-        format!("{} segments, {} MB used{}", ring.segments, ring.bytes / (1024 * 1024), ring.warning.map(|w| format!("; {w}")).unwrap_or_default())
+        format!(
+            "{} segments, {} MB used{}",
+            ring.segments,
+            ring.bytes / (1024 * 1024),
+            ring.warning.map(|w| format!("; {w}")).unwrap_or_default()
+        )
     };
     json!({
         "ring_budget_mb": settings.ring_budget_mb,
@@ -140,14 +186,21 @@ fn recording_values(state: &AppState) -> Value {
 fn proximity_values(state: &AppState) -> Value {
     let status = crate::proximity_lock::status(state);
     let s = status.settings;
-    let classes: Vec<&str> = [(s.blocks.arming, "arming"), (s.blocks.fill, "fill/pressurizing"), (s.blocks.launch, "launch/ignition")]
-        .into_iter()
-        .filter_map(|(on, name)| on.then_some(name))
-        .collect();
+    let classes: Vec<&str> = [
+        (s.blocks.arming, "arming"),
+        (s.blocks.fill, "fill/pressurizing"),
+        (s.blocks.launch, "launch/ignition"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
     let live = if !s.enabled {
         "Off: the station has not opted in.".to_owned()
     } else if let Some(o) = &status.override_view {
-        format!("OVERRIDDEN by {} ({} s left): {}. {}", o.by, o.remaining_s, o.reason, status.summary)
+        format!(
+            "OVERRIDDEN by {} ({} s left): {}. {}",
+            o.by, o.remaining_s, o.reason, status.summary
+        )
     } else if let Some(reason) = &status.reason {
         format!("ACTIVE. {reason}.")
     } else {
@@ -236,7 +289,13 @@ fn render(text: &str, values: &Map<String, Value>) -> String {
         let shown = match value {
             Value::Number(n) => n
                 .as_f64()
-                .map(|f| if f.fract() == 0.0 { format!("{}", f as i64) } else { format!("{f}") })
+                .map(|f| {
+                    if f.fract() == 0.0 {
+                        format!("{}", f as i64)
+                    } else {
+                        format!("{f}")
+                    }
+                })
                 .unwrap_or_else(|| n.to_string()),
             Value::Null => "unset".into(),
             Value::Bool(b) => if *b { "on" } else { "off" }.into(),
@@ -285,8 +344,12 @@ pub(crate) fn catalog(state: &AppState) -> Catalog {
     }
 }
 
-pub(crate) async fn about_route(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(error) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+pub(crate) async fn about_route(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(error) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return error;
     }
     Json(catalog(&state)).into_response()
@@ -309,7 +372,11 @@ mod tests {
                         spec.id
                     );
                 }
-                assert!(!spec.enforced_in.is_empty(), "rule {} has no enforcement citation", spec.id);
+                assert!(
+                    !spec.enforced_in.is_empty(),
+                    "rule {} has no enforcement citation",
+                    spec.id
+                );
             }
         }
     }
@@ -325,30 +392,103 @@ mod tests {
         }
         let catalog = catalog(&state);
         assert_eq!(catalog.build_mode, build_mode());
-        let all: Vec<&Rule> = catalog.sections.iter().flat_map(|s| s.rules.iter()).collect();
+        let all: Vec<&Rule> = catalog
+            .sections
+            .iter()
+            .flat_map(|s| s.rules.iter())
+            .collect();
         let relief = all.iter().find(|r| r.id == "overpressure-relief").unwrap();
         assert!(relief.summary.contains("820 psi"), "{}", relief.summary);
         let abort = all.iter().find(|r| r.id == "overpressure-abort").unwrap();
-        assert!(abort.summary.contains("930 psi") && abort.summary.contains("2500 ms"), "{}", abort.summary);
-        assert!(all.iter().all(|r| !r.summary.contains('{')), "unrendered placeholder");
+        assert!(
+            abort.summary.contains("930 psi") && abort.summary.contains("2500 ms"),
+            "{}",
+            abort.summary
+        );
+        assert!(
+            all.iter().all(|r| !r.summary.contains('{')),
+            "unrendered placeholder"
+        );
         let ids: std::collections::BTreeSet<_> = all.iter().map(|r| r.id).collect();
         assert_eq!(ids.len(), all.len(), "rule ids are unique");
         for required in [
-            "overpressure-relief", "overpressure-abort", "overpressure-after-t0", "overpressure-debounce", "overpressure-plausibility",
-            "overpressure-latch", "nitrous-overfill", "failure-pause", "failure-dump", "stuck-supply",
-            "nitrogen-hold", "nitrogen-hold-choice", "pause-resume-cancel", "launch-board-abort",
-            "launch-lock-reset", "launch-turbocharge", "launch-failure-pause", "launch-mass-window", "launch-signoff",
-            "turbocharge-limits", "auto-zero-before-launch", "valve-board-autonomy",
-            "automatic-abort", "no-automatic-abort-after-launch", "launch-partial-delivery-abort", "manual-stop", "reset-all-boards", "recover-station", "radio-reject-test", "board-resync",
-            "ignition-pair", "hitl-interlocks", "key-interlock", "plumbing-retraction", "checklists",
-            "valve-freshness", "supply-interlock", "fill-limits", "qd-settle", "igniter-sense",
-            "stale-data", "connectivity-loss", "mission-phases", "fc-owns-landing", "fc-owns-in-flight-checks", "board-heartbeat-abort", "board-vb-post-launch-vent", "board-vb-overpressure", "board-abort-latch", "board-fc-vigilant",
-            "igt-mode-entry", "igt-enter", "igt-live-pyro", "igt-plain-path", "igt-launch-gate", "igt-replay-admission",
-            "igt-reset-exits", "igt-dry-run-default", "igt-vb-auto-vent", "igt-abort",
-            "igt-image-identification", "igt-image-latch", "igt-image-no-latch", "igt-image-mismatch",
-            "igt-mock-wet-dress", "igt-hitl-replay", "igt-settings", "fc-sd-retry", "fc-launch-site",
-            "proximity-lock", "proximity-privacy", "proximity-stale", "proximity-override",
-            "recording-always-on", "recording-event-captures", "recording-disk-space", "station-power",
+            "overpressure-relief",
+            "overpressure-abort",
+            "overpressure-after-t0",
+            "overpressure-debounce",
+            "overpressure-plausibility",
+            "overpressure-latch",
+            "nitrous-overfill",
+            "failure-pause",
+            "failure-dump",
+            "stuck-supply",
+            "nitrogen-hold",
+            "nitrogen-hold-choice",
+            "pause-resume-cancel",
+            "launch-board-abort",
+            "launch-lock-reset",
+            "launch-turbocharge",
+            "launch-failure-pause",
+            "launch-mass-window",
+            "launch-signoff",
+            "turbocharge-limits",
+            "auto-zero-before-launch",
+            "valve-board-autonomy",
+            "automatic-abort",
+            "no-automatic-abort-after-launch",
+            "launch-partial-delivery-abort",
+            "manual-stop",
+            "reset-all-boards",
+            "recover-station",
+            "radio-reject-test",
+            "board-resync",
+            "ignition-pair",
+            "hitl-interlocks",
+            "key-interlock",
+            "plumbing-retraction",
+            "checklists",
+            "valve-freshness",
+            "supply-interlock",
+            "fill-limits",
+            "qd-settle",
+            "igniter-sense",
+            "stale-data",
+            "connectivity-loss",
+            "mission-phases",
+            "fc-owns-landing",
+            "fc-owns-in-flight-checks",
+            "board-heartbeat-abort",
+            "board-vb-post-launch-vent",
+            "board-vb-overpressure",
+            "board-abort-latch",
+            "board-fc-vigilant",
+            "igt-mode-entry",
+            "igt-enter",
+            "igt-live-pyro",
+            "igt-plain-path",
+            "igt-launch-gate",
+            "igt-replay-admission",
+            "igt-reset-exits",
+            "igt-dry-run-default",
+            "igt-vb-auto-vent",
+            "igt-abort",
+            "igt-image-identification",
+            "igt-image-latch",
+            "igt-image-no-latch",
+            "igt-image-mismatch",
+            "igt-mock-wet-dress",
+            "igt-hitl-replay",
+            "igt-settings",
+            "fc-sd-retry",
+            "fc-launch-site",
+            "proximity-lock",
+            "proximity-privacy",
+            "proximity-stale",
+            "proximity-override",
+            "recording-always-on",
+            "recording-event-captures",
+            "recording-disk-space",
+            "station-power",
         ] {
             assert!(ids.contains(required), "missing safety rule {required}");
         }
@@ -356,15 +496,33 @@ mod tests {
         assert!(json["sections"].as_array().unwrap().len() >= 6);
         // Every rule states whether it applies in an integrated ground test.
         assert!(json["sections"].as_array().unwrap().iter().all(|section| {
-            section["rules"].as_array().unwrap().iter().all(|rule| rule["modes"]["igt"].is_boolean())
+            section["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|rule| rule["modes"]["igt"].is_boolean())
         }));
-        let igt = catalog.sections.iter().find(|s| s.id == "igt").expect("igt section");
+        let igt = catalog
+            .sections
+            .iter()
+            .find(|s| s.id == "igt")
+            .expect("igt section");
         // Every rule of the section applies in the integrated ground test,
         // except the Launch latch (normal and test fire) and the HITL replay.
-        assert!(igt.rules.iter().all(|r| r.modes.igt != matches!(r.id, "igt-image-latch" | "igt-hitl-replay")));
+        assert!(
+            igt.rules
+                .iter()
+                .all(|r| r.modes.igt != matches!(r.id, "igt-image-latch" | "igt-hitl-replay"))
+        );
         let latch = all.iter().find(|r| r.id == "igt-image-latch").unwrap();
-        assert!(latch.modes.flight && latch.modes.test_fire && !latch.modes.hitl && !latch.modes.igt);
-        assert!(latch.summary.contains(crate::igt::LAUNCH_LATCH_REASON), "{}", latch.summary);
+        assert!(
+            latch.modes.flight && latch.modes.test_fire && !latch.modes.hitl && !latch.modes.igt
+        );
+        assert!(
+            latch.summary.contains(crate::igt::LAUNCH_LATCH_REASON),
+            "{}",
+            latch.summary
+        );
         let no_latch = all.iter().find(|r| r.id == "igt-image-no-latch").unwrap();
         assert!(no_latch.modes.hitl && no_latch.modes.igt && !no_latch.modes.flight);
         let mismatch = all.iter().find(|r| r.id == "igt-image-mismatch").unwrap();
@@ -372,34 +530,73 @@ mod tests {
         // There is no real-motion override any more.
         assert!(!ids.contains("igt-pyro-gate"));
         for rule in &all {
-            let text = format!("{} {} {}", rule.title, rule.summary, rule.details.join(" ")).to_lowercase();
-            assert!(!text.contains("real motion") && !text.contains("real-motion"), "{}", rule.id);
-            assert!(!text.contains("line cutter") && !text.contains("line-cutter"), "{}", rule.id);
+            let text = format!("{} {} {}", rule.title, rule.summary, rule.details.join(" "))
+                .to_lowercase();
+            assert!(
+                !text.contains("real motion") && !text.contains("real-motion"),
+                "{}",
+                rule.id
+            );
+            assert!(
+                !text.contains("line cutter") && !text.contains("line-cutter"),
+                "{}",
+                rule.id
+            );
         }
     }
 
     #[tokio::test]
     async fn integrated_ground_test_build_mode_applies_igt_rules() {
-        let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::IntegratedGroundTest);
+        let _mode = crate::runtime_mode::test_support::thread_mode(
+            crate::station_mode::Mode::IntegratedGroundTest,
+        );
         let state = crate::state::tests::test_app_state().await;
         let catalog = catalog(&state);
         assert_eq!(catalog.build_mode, "igt");
-        let all: Vec<&Rule> = catalog.sections.iter().flat_map(|s| s.rules.iter()).collect();
-        let applies = |id: &str| all.iter().find(|r| r.id == id).unwrap().applies_in_this_build;
-        assert!(applies("igt-launch-gate") && applies("igt-live-pyro") && applies("automatic-abort"));
-        assert!(!applies("qd-settle"), "an integrated ground test handles the QD as a test fire");
+        let all: Vec<&Rule> = catalog
+            .sections
+            .iter()
+            .flat_map(|s| s.rules.iter())
+            .collect();
+        let applies = |id: &str| {
+            all.iter()
+                .find(|r| r.id == id)
+                .unwrap()
+                .applies_in_this_build
+        };
+        assert!(
+            applies("igt-launch-gate") && applies("igt-live-pyro") && applies("automatic-abort")
+        );
+        assert!(
+            !applies("qd-settle"),
+            "an integrated ground test handles the QD as a test fire"
+        );
         assert!(!applies("hitl-interlocks"));
-        let _normal = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Normal);
+        let _normal =
+            crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Normal);
         let catalog = super::catalog(&state);
-        let all: Vec<&Rule> = catalog.sections.iter().flat_map(|s| s.rules.iter()).collect();
-        assert!(!all.iter().find(|r| r.id == "igt-launch-gate").unwrap().applies_in_this_build);
+        let all: Vec<&Rule> = catalog
+            .sections
+            .iter()
+            .flat_map(|s| s.rules.iter())
+            .collect();
+        assert!(
+            !all.iter()
+                .find(|r| r.id == "igt-launch-gate")
+                .unwrap()
+                .applies_in_this_build
+        );
     }
 
     #[tokio::test]
     async fn about_route_requires_authentication() {
         let state = crate::state::tests::test_app_state().await;
         let response = about_route(State(state), HeaderMap::new()).await;
-        assert!(!response.status().is_success(), "unauthenticated read refused: {}", response.status());
+        assert!(
+            !response.status().is_success(),
+            "unauthenticated read refused: {}",
+            response.status()
+        );
     }
 }
 
@@ -409,11 +606,21 @@ mod citation_tests {
     /// Every station-side citation names a function that exists in that file.
     #[test]
     fn every_enforcement_citation_points_at_existing_code() {
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap();
         for (_, _, _, specs) in SECTIONS {
             for spec in *specs {
                 for cite in spec.enforced_in {
-                    const FIRMWARE: [&str; 7] = ["ValveBoard26/", "ActuatorBoard26/", "FlightComputer26/", "DAQ-Board/", "gateway-board26/", "RFBoard26/", "PowerBoard26/"];
+                    const FIRMWARE: [&str; 7] = [
+                        "ValveBoard26/",
+                        "ActuatorBoard26/",
+                        "FlightComputer26/",
+                        "DAQ-Board/",
+                        "gateway-board26/",
+                        "RFBoard26/",
+                        "PowerBoard26/",
+                    ];
                     if FIRMWARE.iter().any(|repo| cite.starts_with(repo)) {
                         continue; // firmware lives in its own repository (file:line citations)
                     }
@@ -424,10 +631,19 @@ mod citation_tests {
                     if name.is_empty() {
                         continue;
                     }
-                    let found = [format!("fn {name}("), format!("fn {name}<"), format!("struct {name}"), format!("mod {name}")]
-                        .iter()
-                        .any(|needle| source.contains(needle.as_str()));
-                    assert!(found, "rule {} cites {cite}, which no longer exists", spec.id);
+                    let found = [
+                        format!("fn {name}("),
+                        format!("fn {name}<"),
+                        format!("struct {name}"),
+                        format!("mod {name}"),
+                    ]
+                    .iter()
+                    .any(|needle| source.contains(needle.as_str()));
+                    assert!(
+                        found,
+                        "rule {} cites {cite}, which no longer exists",
+                        spec.id
+                    );
                 }
             }
         }

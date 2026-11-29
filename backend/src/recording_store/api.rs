@@ -14,13 +14,22 @@ use std::sync::Arc;
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/recordings/store", get(store))
-        .route("/api/recordings/settings", put(update_settings).post(update_settings))
+        .route(
+            "/api/recordings/settings",
+            put(update_settings).post(update_settings),
+        )
         .route("/api/recordings/snapshot", post(snapshot))
-        .route("/api/recordings/{id}", axum::routing::delete(delete_recording))
+        .route(
+            "/api/recordings/{id}",
+            axum::routing::delete(delete_recording),
+        )
         .route("/api/recordings/{id}/delete", post(delete_recording))
         .route("/api/recordings/{id}/file", get(download_file))
         .route("/api/recordings/{id}/manifest", get(manifest))
-        .route("/api/recordings/{id}/board_sd/{board}/{name}", get(board_sd_file))
+        .route(
+            "/api/recordings/{id}/board_sd/{board}/{name}",
+            get(board_sd_file),
+        )
 }
 
 fn root(state: &AppState) -> PathBuf {
@@ -72,28 +81,45 @@ struct StoreResponse {
 }
 
 async fn store(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(p) => p,
-        Err(response) => return response,
-    };
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(p) => p,
+            Err(response) => return response,
+        };
     let root = root(&state);
     let listed = {
         let root = root.clone();
-        tokio::task::spawn_blocking(move || (list_captures(&root), list_legacy(&root), dir_bytes(&events_dir(&root))))
-            .await
-            .unwrap_or_default()
+        tokio::task::spawn_blocking(move || {
+            (
+                list_captures(&root),
+                list_legacy(&root),
+                dir_bytes(&events_dir(&root)),
+            )
+        })
+        .await
+        .unwrap_or_default()
     };
     let (captures, legacy, captures_bytes) = listed;
     let mut groups: Vec<Group> = Vec::new();
     for kind in EventKind::ALL {
         let mut entries = Vec::new();
-        for item in captures.iter().filter(|c| c.event_type == Some(kind) && c.kind == ListedKind::Capture) {
-            let Some(folder) = item.path.parent() else { continue };
-            let Some(manifest) = read_manifest(folder) else { continue };
+        for item in captures
+            .iter()
+            .filter(|c| c.event_type == Some(kind) && c.kind == ListedKind::Capture)
+        {
+            let Some(folder) = item.path.parent() else {
+                continue;
+            };
+            let Some(manifest) = read_manifest(folder) else {
+                continue;
+            };
             let attachments = captures
                 .iter()
                 .filter(|a| a.kind == ListedKind::Attachment && a.path.parent() == Some(folder))
-                .map(|a| Attachment { id: a.id.clone(), bytes: a.bytes })
+                .map(|a| Attachment {
+                    id: a.id.clone(),
+                    bytes: a.bytes,
+                })
                 .collect();
             entries.push(CaptureEntry {
                 id: item.id.clone(),
@@ -106,7 +132,11 @@ async fn store(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
             });
         }
         if !entries.is_empty() {
-            groups.push(Group { event_type: kind, title: kind.title().into(), captures: entries });
+            groups.push(Group {
+                event_type: kind,
+                title: kind.title().into(),
+                captures: entries,
+            });
         }
     }
     no_store(
@@ -126,12 +156,19 @@ async fn store(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
     )
 }
 
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API"
+)]
 fn require_admin(principal: &crate::auth::AuthPrincipal, what: &str) -> Result<(), Response> {
     if principal.is_admin() {
         Ok(())
     } else {
-        Err((StatusCode::FORBIDDEN, format!("Administrator access required to {what}")).into_response())
+        Err((
+            StatusCode::FORBIDDEN,
+            format!("Administrator access required to {what}"),
+        )
+            .into_response())
     }
 }
 
@@ -140,16 +177,21 @@ async fn update_settings(
     headers: HeaderMap,
     Json(settings): Json<Settings>,
 ) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(p) => p,
-        Err(response) => return response,
-    };
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(p) => p,
+            Err(response) => return response,
+        };
     if let Err(response) = require_admin(&principal, "change recording settings") {
         return response;
     }
     let settings = settings.normalized();
     if let Err(error) = save_settings(&root(&state), &settings) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not save recording settings: {error}")).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Could not save recording settings: {error}"),
+        )
+            .into_response();
     }
     log::warn!(
         "recording settings changed by {}: ring {} MB, segment {} MB",
@@ -179,25 +221,54 @@ async fn snapshot(
     headers: HeaderMap,
     Json(request): Json<SnapshotRequest>,
 ) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
-        Ok(p) => p,
-        Err(response) => return response,
-    };
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
+            Ok(p) => p,
+            Err(response) => return response,
+        };
     if !state.recording_store.rolling_enabled() {
-        return (StatusCode::SERVICE_UNAVAILABLE, "The rolling recording is not running on this station.").into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The rolling recording is not running on this station.",
+        )
+            .into_response();
     }
-    let label: String = request.label.trim().chars().filter(|c| !c.is_control()).take(80).collect();
-    let label = if label.is_empty() { "Operator snapshot".to_owned() } else { label };
+    let label: String = request
+        .label
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    let label = if label.is_empty() {
+        "Operator snapshot".to_owned()
+    } else {
+        label
+    };
     let before = request.before_s.min(4 * 3600);
     let after = request.after_s.min(3600);
     let operator = principal.username.clone();
-    match state.recording_store.manual(&label, before, after, operator.as_deref(), now_ms(), &station_mode_id()) {
+    match state.recording_store.manual(
+        &label,
+        before,
+        after,
+        operator.as_deref(),
+        now_ms(),
+        &station_mode_id(),
+    ) {
         Some(serial) => {
-            log::info!("manual capture \"{label}\" requested by {}", operator.as_deref().unwrap_or("?"));
+            log::info!(
+                "manual capture \"{label}\" requested by {}",
+                operator.as_deref().unwrap_or("?")
+            );
             publish(&state);
             Json(serde_json::json!({"serial": serial, "label": label, "before_s": before, "after_s": after})).into_response()
         }
-        None => (StatusCode::SERVICE_UNAVAILABLE, "The rolling recording is not running on this station.").into_response(),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The rolling recording is not running on this station.",
+        )
+            .into_response(),
     }
 }
 
@@ -206,10 +277,11 @@ async fn delete_recording(
     headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(p) => p,
-        Err(response) => return response,
-    };
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(p) => p,
+            Err(response) => return response,
+        };
     if let Err(response) = require_admin(&principal, "delete recordings") {
         return response;
     }
@@ -244,7 +316,11 @@ async fn delete_recording(
             state.add_notification(format!("Recording {id} was deleted by {who}."));
             Json(serde_json::json!({"deleted": id})).into_response()
         }
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not delete: {error}")).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Could not delete: {error}"),
+        )
+            .into_response(),
     }
 }
 
@@ -253,7 +329,9 @@ async fn download_file(
     headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return response;
     }
     let path = match crate::recording_export::recording_path(&root(&state), &id).await {
@@ -261,7 +339,8 @@ async fn download_file(
         Err(status) => return (status, "Recording not found. Refresh the list.").into_response(),
     };
     let active = state.recording_status_snapshot().db_path.is_some_and(|p| {
-        Path::new(&p).file_name() == path.file_name() && matches!(RecordingId::parse(&id), Some(RecordingId::Segment(_)))
+        Path::new(&p).file_name() == path.file_name()
+            && matches!(RecordingId::parse(&id), Some(RecordingId::Segment(_)))
     });
     if active || !crate::telemetry_db::sqlite_sidecars_present(&path.to_string_lossy()).is_empty() {
         return (
@@ -279,7 +358,10 @@ async fn download_file(
         (
             [
                 (header::CONTENT_TYPE, "application/vnd.sqlite3".to_owned()),
-                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{id}\"")),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{id}\""),
+                ),
             ],
             Body::from_stream(stream),
         )
@@ -307,11 +389,20 @@ async fn manifest(
     headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return response;
     }
-    if !matches!(RecordingId::parse(&id), Some(RecordingId::Event { file: None, .. })) {
-        return (StatusCode::BAD_REQUEST, "Only event captures have a manifest").into_response();
+    if !matches!(
+        RecordingId::parse(&id),
+        Some(RecordingId::Event { file: None, .. })
+    ) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Only event captures have a manifest",
+        )
+            .into_response();
     }
     let path = match crate::recording_export::recording_path(&root(&state), &id).await {
         Ok(path) => path,
@@ -329,11 +420,20 @@ async fn board_sd_file(
     headers: HeaderMap,
     UrlPath((id, board, name)): UrlPath<(String, String, String)>,
 ) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return response;
     }
-    if !matches!(RecordingId::parse(&id), Some(RecordingId::Event { file: None, .. })) {
-        return (StatusCode::BAD_REQUEST, "Only event captures have board SD files").into_response();
+    if !matches!(
+        RecordingId::parse(&id),
+        Some(RecordingId::Event { file: None, .. })
+    ) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Only event captures have board SD files",
+        )
+            .into_response();
     }
     let capture = match crate::recording_export::recording_path(&root(&state), &id).await {
         Ok(path) => path,
@@ -350,7 +450,10 @@ async fn board_sd_file(
         (
             [
                 (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
-                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{board}-{name}\"")),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{board}-{name}\""),
+                ),
             ],
             Body::from_stream(tokio_util_stream(file)),
         )

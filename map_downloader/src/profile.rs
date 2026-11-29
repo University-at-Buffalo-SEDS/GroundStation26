@@ -17,7 +17,12 @@ pub(crate) const MIDLAND_LAUNCH_BOUNDS: Bounds = (-102.15, 31.67, -101.94, 31.85
 pub(crate) const MIDLAND_CITY_MAX_ZOOM: u32 = 16;
 /// The default high-detail regions for both profiles: UB, URRG and Midland
 /// (city plus launch and recovery area).
-pub(crate) const RRLS_BOUNDS: &[Bounds] = &[UB_BOUNDS, URRG_BOUNDS, MIDLAND_BOUNDS, MIDLAND_LAUNCH_BOUNDS];
+pub(crate) const RRLS_BOUNDS: &[Bounds] = &[
+    UB_BOUNDS,
+    URRG_BOUNDS,
+    MIDLAND_BOUNDS,
+    MIDLAND_LAUNCH_BOUNDS,
+];
 const RRLS_DEEPEST_BOUNDS: &[Bounds] = &[UB_BOUNDS, URRG_BOUNDS, MIDLAND_LAUNCH_BOUNDS];
 pub(crate) const RRLS_REGION: &str = "rrls";
 /// High-detail regions an operator may pick (download_map.py --regions or
@@ -30,25 +35,38 @@ pub(crate) const SELECTABLE_REGIONS: &[(&str, &[Bounds])] = &[
 /// Parses a MAP_REGIONS value: one or more selectable names, comma separated.
 pub(crate) fn parse_regions(value: &str) -> Result<Vec<Bounds>> {
     let mut picked = Vec::new();
-    for name in value.split(',').map(str::trim).filter(|name| !name.is_empty()) {
+    for name in value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
         let boxes = SELECTABLE_REGIONS
             .iter()
             .find(|(known, _)| known.eq_ignore_ascii_case(name))
             .map(|(_, boxes)| *boxes)
-            .with_context(|| format!("MAP_REGIONS: unknown region {name:?} (choose from urrg, ub, midland)"))?;
+            .with_context(|| {
+                format!("MAP_REGIONS: unknown region {name:?} (choose from urrg, ub, midland)")
+            })?;
         for bounds in boxes {
             if !picked.contains(bounds) {
                 picked.push(*bounds);
             }
         }
     }
-    ensure!(!picked.is_empty(), "MAP_REGIONS must name at least one of urrg, ub, midland");
+    ensure!(
+        !picked.is_empty(),
+        "MAP_REGIONS must name at least one of urrg, ub, midland"
+    );
     Ok(picked)
 }
 /// The regions drawn at zoom `z`: the Midland city box ends at
 /// MIDLAND_CITY_MAX_ZOOM.
 fn at_zoom(regions: &'static [Bounds], deepest: &'static [Bounds], z: u32) -> &'static [Bounds] {
-    if z > MIDLAND_CITY_MAX_ZOOM { deepest } else { regions }
+    if z > MIDLAND_CITY_MAX_ZOOM {
+        deepest
+    } else {
+        regions
+    }
 }
 /// The high-detail regions at zoom `z`: the operator's MAP_REGIONS selection,
 /// else the defaults (RRLS_BOUNDS).
@@ -56,7 +74,13 @@ pub(crate) fn detail_regions(z: u32) -> &'static [Bounds] {
     match selected_regions().ok().flatten() {
         Some(picked) => {
             static DEEPEST: std::sync::OnceLock<Vec<Bounds>> = std::sync::OnceLock::new();
-            let deepest = DEEPEST.get_or_init(|| picked.iter().copied().filter(|b| *b != MIDLAND_BOUNDS).collect());
+            let deepest = DEEPEST.get_or_init(|| {
+                picked
+                    .iter()
+                    .copied()
+                    .filter(|b| *b != MIDLAND_BOUNDS)
+                    .collect()
+            });
             at_zoom(picked, deepest, z)
         }
         None => at_zoom(RRLS_BOUNDS, RRLS_DEEPEST_BOUNDS, z),

@@ -113,11 +113,15 @@ pub struct SdFormat {
 
 /// Parses one `# seds-sd,...` line (None for any other line).
 pub(crate) fn parse_sd_format_line(line: &str) -> Option<SdFormat> {
-    let rest = line.trim_end_matches(['\r', '\n']).strip_prefix("# seds-sd,")?;
+    let rest = line
+        .trim_end_matches(['\r', '\n'])
+        .strip_prefix("# seds-sd,")?;
     let mut out = SdFormat::default();
     let mut version = None;
     for pair in rest.split(',') {
-        let Some((key, value)) = pair.split_once('=') else { continue };
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
         match key.trim() {
             "format" => out.format = value.trim().into(),
             "version" => version = value.trim().parse().ok(),
@@ -155,7 +159,12 @@ pub(crate) struct Provenance {
 
 impl Provenance {
     pub(crate) fn new(source: &str) -> Self {
-        Self { source: source.into(), link: None, relay: None, igt_dataset: None }
+        Self {
+            source: source.into(),
+            link: None,
+            relay: None,
+            igt_dataset: None,
+        }
     }
 }
 
@@ -245,7 +254,9 @@ pub(crate) fn scan(path: &Path, name: &str) -> Option<BoardFile> {
         if !data_line(&line) {
             continue;
         }
-        let Some((ts, mono, true)) = row_fields(&line) else { continue };
+        let Some((ts, mono, true)) = row_fields(&line) else {
+            continue;
+        };
         let file = span.get_or_insert(BoardFile {
             board,
             launch,
@@ -275,13 +286,20 @@ pub(crate) fn sha256_hex(path: &Path) -> std::io::Result<String> {
         }
         context.update(&buffer[..n]);
     }
-    Ok(context.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(context
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 fn safe_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 96
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         && !name.starts_with('.')
 }
 
@@ -289,17 +307,30 @@ fn safe_name(name: &str) -> bool {
 /// best overlaps `[from, to]`.
 pub(crate) fn matching_capture(root: &Path, from: i64, to: i64) -> Option<PathBuf> {
     let mut best: Option<(u8, i64, PathBuf)> = None;
-    for (rank, kind) in [(2u8, EventKind::Launch), (2, EventKind::Hitl), (1, EventKind::GroundTest)] {
-        for entry in std::fs::read_dir(events_dir(root).join(kind.id())).into_iter().flatten().flatten() {
+    for (rank, kind) in [
+        (2u8, EventKind::Launch),
+        (2, EventKind::Hitl),
+        (1, EventKind::GroundTest),
+    ] {
+        for entry in std::fs::read_dir(events_dir(root).join(kind.id()))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let folder = entry.path();
-            let Some(manifest) = read_manifest(&folder) else { continue };
+            let Some(manifest) = read_manifest(&folder) else {
+                continue;
+            };
             let start = manifest.window_start_ms - MATCH_SLACK_MS;
             let end = manifest.window_end_ms + MATCH_SLACK_MS;
             let overlap = to.min(end) - from.max(start);
             if overlap < 0 {
                 continue;
             }
-            if best.as_ref().is_none_or(|(r, o, _)| (rank, overlap) > (*r, *o)) {
+            if best
+                .as_ref()
+                .is_none_or(|(r, o, _)| (rank, overlap) > (*r, *o))
+            {
                 best = Some((rank, overlap, folder));
             }
         }
@@ -335,7 +366,10 @@ fn write_lead_up(ordinary: &Path, out: &Path, from: i64, to: i64) -> std::io::Re
     Ok(rows)
 }
 
-fn update_manifest(folder: &Path, apply: impl FnOnce(&mut Manifest) -> bool) -> std::io::Result<bool> {
+fn update_manifest(
+    folder: &Path,
+    apply: impl FnOnce(&mut Manifest) -> bool,
+) -> std::io::Result<bool> {
     let _guard = MANIFEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut manifest) = read_manifest(folder) else {
         return Err(std::io::Error::other("capture manifest missing"));
@@ -343,7 +377,10 @@ fn update_manifest(folder: &Path, apply: impl FnOnce(&mut Manifest) -> bool) -> 
     if !apply(&mut manifest) {
         return Ok(false);
     }
-    write_atomic(&folder.join(MANIFEST_FILE), &serde_json::to_vec_pretty(&manifest).map_err(std::io::Error::other)?)?;
+    write_atomic(
+        &folder.join(MANIFEST_FILE),
+        &serde_json::to_vec_pretty(&manifest).map_err(std::io::Error::other)?,
+    )?;
     Ok(true)
 }
 
@@ -361,12 +398,22 @@ pub(crate) enum Outcome {
 
 /// Matches one board SD file (launch or ordinary) to the launch captures.
 /// Blocking file work: call from `spawn_blocking`.
-pub(crate) fn offer_file(root: &Path, path: &Path, name: &str, source: &str) -> std::io::Result<Vec<Outcome>> {
+pub(crate) fn offer_file(
+    root: &Path,
+    path: &Path,
+    name: &str,
+    source: &str,
+) -> std::io::Result<Vec<Outcome>> {
     offer_file_with(root, path, name, &Provenance::new(source))
 }
 
 /// [`offer_file`] with full provenance (the FC collection records its link).
-pub(crate) fn offer_file_with(root: &Path, path: &Path, name: &str, provenance: &Provenance) -> std::io::Result<Vec<Outcome>> {
+pub(crate) fn offer_file_with(
+    root: &Path,
+    path: &Path,
+    name: &str,
+    provenance: &Provenance,
+) -> std::io::Result<Vec<Outcome>> {
     let source = provenance.source.as_str();
     if !safe_name(name) {
         return Ok(vec![Outcome::Ignored]);
@@ -382,21 +429,36 @@ pub(crate) fn offer_file_with(root: &Path, path: &Path, name: &str, provenance: 
                 out.push(Outcome::LeadUp(folder));
             }
         }
-        return Ok(if out.is_empty() { vec![Outcome::NoCapture] } else { out });
+        return Ok(if out.is_empty() {
+            vec![Outcome::NoCapture]
+        } else {
+            out
+        });
     }
     let Some(folder) = matching_capture(root, file.first_utc, file.last_utc) else {
-        log::info!("board SD {name}: no launch capture covers {}..{}", file.first_utc, file.last_utc);
+        log::info!(
+            "board SD {name}: no launch capture covers {}..{}",
+            file.first_utc,
+            file.last_utc
+        );
         return Ok(vec![Outcome::NoCapture]);
     };
     let board_dir = folder.join(BOARD_SD_DIR).join(file.board);
     std::fs::create_dir_all(&board_dir)?;
     let sha = sha256_hex(path)?;
     let target = board_dir.join(name);
-    let already = read_manifest(&folder).is_some_and(|m| m.board_sd.iter().any(|e| e.sha256 == sha));
+    let already =
+        read_manifest(&folder).is_some_and(|m| m.board_sd.iter().any(|e| e.sha256 == sha));
     if already && provenance.link.is_some() {
         // Attached earlier by a rescan without the link: complete it.
         update_manifest(&folder, |m| {
-            let Some(e) = m.board_sd.iter_mut().find(|e| e.sha256 == sha && e.link.is_none()) else { return false };
+            let Some(e) = m
+                .board_sd
+                .iter_mut()
+                .find(|e| e.sha256 == sha && e.link.is_none())
+            else {
+                return false;
+            };
             e.link = provenance.link.clone();
             if e.relay.is_none() {
                 e.relay = provenance.relay.clone();
@@ -434,7 +496,8 @@ pub(crate) fn offer_file_with(root: &Path, path: &Path, name: &str, provenance: 
             if m.board_sd.iter().any(|e| e.sha256 == sha) {
                 return false;
             }
-            m.board_sd.retain(|e| !(e.board == entry.board && e.file == entry.file));
+            m.board_sd
+                .retain(|e| !(e.board == entry.board && e.file == entry.file));
             m.board_sd.push(entry);
             true
         })?;
@@ -443,8 +506,11 @@ pub(crate) fn offer_file_with(root: &Path, path: &Path, name: &str, provenance: 
     // A lead-up from an ordinary file of the same board already on the station;
     // otherwise the DAQ's is fetched from its card in the background.
     fill_lead_ups(&folder, file.board, None)?;
-    let has_lead_up = read_manifest(&folder)
-        .is_some_and(|m| m.board_sd.iter().any(|e| e.board == file.board && e.file == name && e.lead_up_file.is_some()));
+    let has_lead_up = read_manifest(&folder).is_some_and(|m| {
+        m.board_sd
+            .iter()
+            .any(|e| e.board == file.board && e.file == name && e.lead_up_file.is_some())
+    });
     if file.board == "DAQ" && !has_lead_up {
         crate::sd_download::leadup::enqueue(root, &folder, name, file.first_utc);
     }
@@ -459,14 +525,25 @@ pub(crate) fn offer_file_with(root: &Path, path: &Path, name: &str, provenance: 
 pub(crate) fn folders_with(root: &Path, board: &str, file: &str) -> Vec<PathBuf> {
     launch_folders(root)
         .into_iter()
-        .filter(|f| read_manifest(f).is_some_and(|m| m.board_sd.iter().any(|e| e.board == board && e.file == file)))
+        .filter(|f| {
+            read_manifest(f).is_some_and(|m| {
+                m.board_sd
+                    .iter()
+                    .any(|e| e.board == board && e.file == file)
+            })
+        })
         .collect()
 }
 
 fn launch_folders(root: &Path) -> Vec<PathBuf> {
     [EventKind::Launch, EventKind::Hitl, EventKind::GroundTest]
         .into_iter()
-        .flat_map(|kind| std::fs::read_dir(events_dir(root).join(kind.id())).into_iter().flatten().flatten())
+        .flat_map(|kind| {
+            std::fs::read_dir(events_dir(root).join(kind.id()))
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
         .map(|e| e.path())
         .filter(|p| p.join(MANIFEST_FILE).exists())
         .collect()
@@ -476,7 +553,11 @@ fn launch_folders(root: &Path) -> Vec<PathBuf> {
 fn local_ordinary_files(root: &Path, board: &str) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     for dir in ["UTC", "NO_UTC", "ROOT"] {
-        for entry in std::fs::read_dir(root.join("sd-downloads").join(board).join(dir)).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(root.join("sd-downloads").join(board).join(dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let name = entry.file_name().to_string_lossy().into_owned();
             if classify_name(&name).is_some_and(|(b, launch)| b == board && !launch) {
                 out.push((entry.path(), name));
@@ -489,17 +570,31 @@ fn local_ordinary_files(root: &Path, board: &str) -> Vec<(PathBuf, String)> {
 /// For each attached launch file of `board` in `folder` without a lead-up,
 /// cut one from `candidate` (or the station's local ordinary files) when it
 /// covers the minute before the launch file on the same boot.
-fn fill_lead_ups(folder: &Path, board: &str, candidate: Option<(&Path, &BoardFile)>) -> std::io::Result<bool> {
-    let Some(manifest) = read_manifest(folder) else { return Ok(false) };
+fn fill_lead_ups(
+    folder: &Path,
+    board: &str,
+    candidate: Option<(&Path, &BoardFile)>,
+) -> std::io::Result<bool> {
+    let Some(manifest) = read_manifest(folder) else {
+        return Ok(false);
+    };
     let mut changed = false;
-    for entry in manifest.board_sd.iter().filter(|e| e.board == board && e.lead_up_file.is_none()) {
+    for entry in manifest
+        .board_sd
+        .iter()
+        .filter(|e| e.board == board && e.lead_up_file.is_none())
+    {
         let from = entry.data_from_ms - LEAD_UP_MS;
         let to = entry.data_from_ms;
         let owned: Vec<(PathBuf, BoardFile)>;
         let sources: Vec<(&Path, &BoardFile)> = match candidate {
             Some(c) => vec![c],
             None => {
-                let root = folder.ancestors().nth(4).map(Path::to_path_buf).unwrap_or_default();
+                let root = folder
+                    .ancestors()
+                    .nth(4)
+                    .map(Path::to_path_buf)
+                    .unwrap_or_default();
                 owned = local_ordinary_files(&root, board)
                     .into_iter()
                     .filter_map(|(p, n)| scan(&p, &n).map(|f| (p, f)))
@@ -509,10 +604,13 @@ fn fill_lead_ups(folder: &Path, board: &str, candidate: Option<(&Path, &BoardFil
         };
         // Same boot: the ordinary file ends at or just before the launch file
         // starts, and its rows reach into the lead-up window.
-        let Some((path, _)) = sources
-            .into_iter()
-            .find(|(_, f)| !f.launch && f.board == board && f.first_utc < to && f.last_utc >= from && f.last_utc <= to + MATCH_SLACK_MS)
-        else {
+        let Some((path, _)) = sources.into_iter().find(|(_, f)| {
+            !f.launch
+                && f.board == board
+                && f.first_utc < to
+                && f.last_utc >= from
+                && f.last_utc <= to + MATCH_SLACK_MS
+        }) else {
             continue;
         };
         changed |= cut_lead_up(folder, board, &entry.file, path, from, to)? > 0;
@@ -525,14 +623,30 @@ fn fill_lead_ups(folder: &Path, board: &str, candidate: Option<(&Path, &BoardFil
 /// in the manifest. `to` is the launch file's first row, so the lead-up and
 /// the launch file never overlap. Returns the rows saved (an existing lead-up
 /// is kept and its count returned).
-pub(crate) fn cut_lead_up(folder: &Path, board: &str, launch_file: &str, source: &Path, from: i64, to: i64) -> std::io::Result<u64> {
+pub(crate) fn cut_lead_up(
+    folder: &Path,
+    board: &str,
+    launch_file: &str,
+    source: &Path,
+    from: i64,
+    to: i64,
+) -> std::io::Result<u64> {
     if let Some(existing) = read_manifest(folder)
-        .and_then(|m| m.board_sd.into_iter().find(|e| e.board == board && e.file == launch_file))
+        .and_then(|m| {
+            m.board_sd
+                .into_iter()
+                .find(|e| e.board == board && e.file == launch_file)
+        })
         .filter(|e| e.lead_up_file.is_some())
     {
         return Ok(existing.lead_up_rows);
     }
-    let lead_name = format!("{}.leadup.csv", launch_file.trim_end_matches(".csv").trim_end_matches(".CSV"));
+    let lead_name = format!(
+        "{}.leadup.csv",
+        launch_file
+            .trim_end_matches(".csv")
+            .trim_end_matches(".CSV")
+    );
     let out = folder.join(BOARD_SD_DIR).join(board).join(&lead_name);
     std::fs::create_dir_all(out.parent().unwrap_or(folder))?;
     let rows = write_lead_up(source, &out, from, to)?;
@@ -541,7 +655,13 @@ pub(crate) fn cut_lead_up(folder: &Path, board: &str, launch_file: &str, source:
         return Ok(0);
     }
     update_manifest(folder, |m| {
-        let Some(e) = m.board_sd.iter_mut().find(|e| e.board == board && e.file == launch_file) else { return false };
+        let Some(e) = m
+            .board_sd
+            .iter_mut()
+            .find(|e| e.board == board && e.file == launch_file)
+        else {
+            return false;
+        };
         e.lead_up_file = Some(lead_name.clone());
         e.lead_up_from_ms = Some(from);
         e.lead_up_rows = rows;
@@ -555,7 +675,11 @@ pub(crate) fn cut_lead_up(folder: &Path, board: &str, launch_file: &str, source:
 pub(crate) fn rescan_downloads(root: &Path) {
     // The DAQ keeps launch files in /LAUNCH; the FC has one card root.
     for (board, dir) in [("DAQ", "LAUNCH"), ("FC", "LAUNCH"), ("FC", "ROOT")] {
-        for entry in std::fs::read_dir(root.join("sd-downloads").join(board).join(dir)).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(root.join("sd-downloads").join(board).join(dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !classify_name(&name).is_some_and(|(_, launch)| launch) {
                 continue;
@@ -572,6 +696,13 @@ pub(crate) fn attached_path(capture_db: &Path, board: &str, name: &str) -> Optio
     if !matches!(board, "FC" | "DAQ") || !safe_name(name) {
         return None;
     }
-    let path = capture_db.parent()?.join(BOARD_SD_DIR).join(board).join(name);
-    std::fs::symlink_metadata(&path).ok().filter(|m| m.is_file()).map(|_| path)
+    let path = capture_db
+        .parent()?
+        .join(BOARD_SD_DIR)
+        .join(board)
+        .join(name);
+    std::fs::symlink_metadata(&path)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|_| path)
 }

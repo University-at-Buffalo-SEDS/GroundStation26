@@ -20,12 +20,25 @@ async fn ignition_valid_fixture() -> Fixture {
                     fail_result: None,
                     output_override: None,
                     fail_first_readback: false,
-                    retained_first: None, resync: false, recover_delay: Duration::ZERO, first_receipt: HashMap::new(), lose_proof_replies: 0, silent_queries: false, offline: false, query_delay: Duration::ZERO, lose_alternate_queries: false, queries_seen: 0, reset_any: false, pulse_active: false,
+                    retained_first: None,
+                    resync: false,
+                    recover_delay: Duration::ZERO,
+                    first_receipt: HashMap::new(),
+                    lose_proof_replies: 0,
+                    silent_queries: false,
+                    offline: false,
+                    query_delay: Duration::ZERO,
+                    lose_alternate_queries: false,
+                    queries_seen: 0,
+                    reset_any: false,
+                    pulse_active: false,
                 })),
             )
         })
         .collect();
-    let fixture = Fixture::from_saved_with_services_profile(None, Some(owners), None, true, false, true).await;
+    let fixture =
+        Fixture::from_saved_with_services_profile(None, Some(owners), None, true, false, true)
+            .await;
     if crate::runtime_mode::is_hitl() {
         fixture.state().toggle_hitl_safety_interlock(3); // These regressions qualify explicitly enabled pair proof.
     }
@@ -52,10 +65,14 @@ async fn ignition_observe_after_sdk_change(state: &AppState, ready: bool) {
     let after = std::time::Instant::now();
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if crate::ignition_pair::observer::observed_after(state, after, ready) { break; }
+            if crate::ignition_pair::observer::observed_after(state, after, ready) {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-    }).await.expect("a newly captured actual SDK route/side snapshot must show the change");
+    })
+    .await
+    .expect("a newly captured actual SDK route/side snapshot must show the change");
 }
 fn ignition_ab_side(state: &AppState) -> usize {
     state
@@ -83,7 +100,12 @@ fn ignition_try_raw(fixture: &Fixture, raw: u8) -> sedsnet::TelemetryResult<bool
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ignition_pair_actual_queries_admit_both_raw14_variants() {
-    if crate::operator_queue::isolated_native_case(module_path!(), "ignition_pair_actual_queries_admit_both_raw14_variants") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "ignition_pair_actual_queries_admit_both_raw14_variants",
+    ) {
+        return;
+    }
     let fixture = ignition_valid_fixture().await;
     ignition_query_pair(&fixture).await;
     assert!(crate::ignition_pair::readiness(&fixture.state()).is_ok());
@@ -93,7 +115,12 @@ async fn ignition_pair_actual_queries_admit_both_raw14_variants() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ignition_pair_one_fresh_owner_does_not_admit_sequence() {
-    if crate::operator_queue::isolated_native_case(module_path!(), "ignition_pair_one_fresh_owner_does_not_admit_sequence") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "ignition_pair_one_fresh_owner_does_not_admit_sequence",
+    ) {
+        return;
+    }
     let fixture = ignition_valid_fixture().await;
     fixture.query(Board::ActuatorBoard).await;
     assert!(!fixture.state().board_abort.ignition_pair_current());
@@ -101,7 +128,12 @@ async fn ignition_pair_one_fresh_owner_does_not_admit_sequence() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ignition_pair_stale_owner_with_fresh_other_owner_refuses() {
-    if crate::operator_queue::isolated_native_case(module_path!(), "ignition_pair_stale_owner_with_fresh_other_owner_refuses") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "ignition_pair_stale_owner_with_fresh_other_owner_refuses",
+    ) {
+        return;
+    }
     let fixture = ignition_valid_fixture().await;
     ignition_query_pair(&fixture).await;
     tokio::time::sleep(crate::board_abort::PROOF_TTL + Duration::from_millis(50)).await;
@@ -111,7 +143,12 @@ async fn ignition_pair_stale_owner_with_fresh_other_owner_refuses() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ignition_pair_actual_abort_readback_refuses_sequence() {
-    if crate::operator_queue::isolated_native_case(module_path!(), "ignition_pair_actual_abort_readback_refuses_sequence") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "ignition_pair_actual_abort_readback_refuses_sequence",
+    ) {
+        return;
+    }
     let fixture = ignition_valid_fixture().await;
     ignition_query_pair(&fixture).await;
     fixture
@@ -129,7 +166,12 @@ async fn ignition_pair_actual_abort_readback_refuses_sequence() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ignition_pair_route_loss_after_real_proof_refuses_first_owner() {
-    if crate::operator_queue::isolated_native_case(module_path!(), "ignition_pair_route_loss_after_real_proof_refuses_first_owner") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "ignition_pair_route_loss_after_real_proof_refuses_first_owner",
+    ) {
+        return;
+    }
     let fixture = ignition_valid_fixture().await;
     ignition_query_pair(&fixture).await;
     let state = fixture.state();
@@ -147,7 +189,12 @@ async fn ignition_pair_route_loss_after_real_proof_refuses_first_owner() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ignition_pair_hitl_opt_in_requires_proof_and_off_preserves_viewer_authorization() {
     crate::mode_suite!(Hitl);
-    if crate::operator_queue::isolated_native_case(module_path!(), "ignition_pair_hitl_opt_in_requires_proof_and_off_preserves_viewer_authorization") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "ignition_pair_hitl_opt_in_requires_proof_and_off_preserves_viewer_authorization",
+    ) {
+        return;
+    }
     let fixture = ignition_valid_fixture().await;
     let state = fixture.state();
     state
@@ -181,16 +228,31 @@ async fn ignition_pair_hitl_opt_in_requires_proof_and_off_preserves_viewer_autho
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
     state.toggle_hitl_safety_interlock(3);
-    assert!(state.is_command_allowed(&crate::types::TelemetryCommand::IgniterSequence),
-        "explicit HITL proof OFF does not require fresh readbacks");
-    for (principal, expected) in [("viewer", StatusCode::FORBIDDEN), ("operator", StatusCode::OK)] {
+    assert!(
+        state.is_command_allowed(&crate::types::TelemetryCommand::IgniterSequence),
+        "explicit HITL proof OFF does not require fresh readbacks"
+    );
+    for (principal, expected) in [
+        ("viewer", StatusCode::FORBIDDEN),
+        ("operator", StatusCode::OK),
+    ] {
         use tower::ServiceExt;
-        let request = axum::http::Request::builder().method("POST").uri("/api/command")
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/command")
             .header("content-type", "application/json")
             .header("authorization", format!("Bearer {principal}"))
-            .body(axum::body::Body::from(json!("IgniterSequence").to_string())).unwrap();
-        let response = crate::web::router(state.clone(), "fixture-only".into()).oneshot(request).await.unwrap();
-        assert_eq!(response.status(), expected, "proof override never grants viewer command permission");
+            .body(axum::body::Body::from(json!("IgniterSequence").to_string()))
+            .unwrap();
+        let response = crate::web::router(state.clone(), "fixture-only".into())
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            expected,
+            "proof override never grants viewer command permission"
+        );
     }
     ignition_query_pair(&fixture).await;
     state.toggle_hitl_safety_interlock(3);
@@ -198,11 +260,20 @@ async fn ignition_pair_hitl_opt_in_requires_proof_and_off_preserves_viewer_autho
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ignition_pair_policy_disables_sequence_without_disabling_manual_off_catalog() {
-    if crate::operator_queue::isolated_native_case(module_path!(), "ignition_pair_policy_disables_sequence_without_disabling_manual_off_catalog") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "ignition_pair_policy_disables_sequence_without_disabling_manual_off_catalog",
+    ) {
+        return;
+    }
     let fixture = ignition_valid_fixture().await;
     // The pair boards are on the network (HITL only requires present boards).
-    fixture.state().mark_board_seen("AB", crate::telemetry_task::get_current_timestamp_ms());
-    fixture.state().mark_board_seen("VB", crate::telemetry_task::get_current_timestamp_ms());
+    fixture
+        .state()
+        .mark_board_seen("AB", crate::telemetry_task::get_current_timestamp_ms());
+    fixture
+        .state()
+        .mark_board_seen("VB", crate::telemetry_task::get_current_timestamp_ms());
     let mut policy = crate::sequences::ActionPolicyMsg {
         local_phase_controls: false,
         local_phase_controls_reason: None,
@@ -218,7 +289,11 @@ async fn ignition_pair_policy_disables_sequence_without_disabling_manual_off_cat
             "Abort",
         ]
         .into_iter()
-        .map(|name| crate::sequences::ActionControl { disabled_reason: None, requested: None, network_note: None, progress: None,
+        .map(|name| crate::sequences::ActionControl {
+            disabled_reason: None,
+            requested: None,
+            network_note: None,
+            progress: None,
             cmd: name.into(),
             enabled: true,
             blink: crate::sequences::BlinkMode::Slow,
@@ -263,7 +338,12 @@ fn ignition_launch_bundle(host: &Router) -> Vec<Packet> {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ignition_pair_missing_vb_blocks_the_entire_fc_and_vb_bundle() {
-    if crate::operator_queue::isolated_native_case(module_path!(), "ignition_pair_missing_vb_blocks_the_entire_fc_and_vb_bundle") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "ignition_pair_missing_vb_blocks_the_entire_fc_and_vb_bundle",
+    ) {
+        return;
+    }
     let fixture = ignition_valid_fixture().await;
     let state = fixture.state();
     fixture.query(Board::ActuatorBoard).await;
@@ -288,7 +368,12 @@ async fn ignition_pair_missing_vb_blocks_the_entire_fc_and_vb_bundle() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ignition_pair_accepted_launch_is_not_automatically_stopped_on_later_route_loss() {
-    if crate::operator_queue::isolated_native_case(module_path!(), "ignition_pair_accepted_launch_is_not_automatically_stopped_on_later_route_loss") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "ignition_pair_accepted_launch_is_not_automatically_stopped_on_later_route_loss",
+    ) {
+        return;
+    }
     let fixture = ignition_valid_fixture().await;
     for board in BOARDS {
         fixture.query(board).await;
@@ -316,15 +401,39 @@ async fn ignition_pair_accepted_launch_is_not_automatically_stopped_on_later_rou
     let _window = crate::gse::nonwaiting_admission_tests::FrozenWindow::new(&state);
     let admission_deadline = std::time::Instant::now() + Duration::from_secs(1);
     let accepted = loop {
-        assert_eq!(state.ignition_observer.launch_sdk_offers.load(Ordering::Acquire), 0);
-        match crate::gse::queue_prepared_launch_packets(&state, host, ticket, bundle.clone(), prepared.clone()) {
+        assert_eq!(
+            state
+                .ignition_observer
+                .launch_sdk_offers
+                .load(Ordering::Acquire),
+            0
+        );
+        match crate::gse::queue_prepared_launch_packets(
+            &state,
+            host,
+            ticket,
+            bundle.clone(),
+            prepared.clone(),
+        ) {
             Ok(accepted) => break accepted,
             Err(error) if error == "Ignition route observation changed before SDK admission" => {
-                assert_eq!(state.ignition_observer.launch_sdk_offers.load(Ordering::Acquire), 0);
+                assert_eq!(
+                    state
+                        .ignition_observer
+                        .launch_sdk_offers
+                        .load(Ordering::Acquire),
+                    0
+                );
                 for kind in ["FLIGHT_COMMAND", "VALVE_COMMAND"] {
-                    assert!(!host.has_pending_reliable_tx_type(crate::telemetry_schema::data_type(kind)));
+                    assert!(
+                        !host
+                            .has_pending_reliable_tx_type(crate::telemetry_schema::data_type(kind))
+                    );
                 }
-                assert!(std::time::Instant::now() < admission_deadline, "bounded original admission: {error}");
+                assert!(
+                    std::time::Instant::now() < admission_deadline,
+                    "bounded original admission: {error}"
+                );
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
             Err(error) => panic!("unexpected original admission refusal: {error}"),
@@ -387,7 +496,12 @@ async fn ignition_pair_accepted_launch_is_not_automatically_stopped_on_later_rou
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ignition_pair_prepared_packet_cannot_outlive_queried_pair_proof() {
-    if crate::operator_queue::isolated_native_case(module_path!(), "ignition_pair_prepared_packet_cannot_outlive_queried_pair_proof") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "ignition_pair_prepared_packet_cannot_outlive_queried_pair_proof",
+    ) {
+        return;
+    }
     let fixture = ignition_valid_fixture().await;
     ignition_query_pair(&fixture).await;
     // Consume most of the original proof window (PROOF_TTL) before preparing,
@@ -430,7 +544,12 @@ async fn ignition_pair_prepared_packet_cannot_outlive_queried_pair_proof() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ignition_pair_actual_core_busy_then_route_loss_has_zero_sdk_owners() {
-    if crate::operator_queue::isolated_native_case(module_path!(), "ignition_pair_actual_core_busy_then_route_loss_has_zero_sdk_owners") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "ignition_pair_actual_core_busy_then_route_loss_has_zero_sdk_owners",
+    ) {
+        return;
+    }
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
     let owner = Arc::new(AtomicUsize::new(0));
     let clock_owner = owner.clone();
@@ -460,7 +579,18 @@ async fn ignition_pair_actual_core_busy_then_route_loss_has_zero_sdk_owners() {
                     fail_result: None,
                     output_override: None,
                     fail_first_readback: false,
-                    retained_first: None, resync: false, recover_delay: Duration::ZERO, first_receipt: HashMap::new(), lose_proof_replies: 0, silent_queries: false, offline: false, query_delay: Duration::ZERO, lose_alternate_queries: false, queries_seen: 0, reset_any: false, pulse_active: false,
+                    retained_first: None,
+                    resync: false,
+                    recover_delay: Duration::ZERO,
+                    first_receipt: HashMap::new(),
+                    lose_proof_replies: 0,
+                    silent_queries: false,
+                    offline: false,
+                    query_delay: Duration::ZERO,
+                    lose_alternate_queries: false,
+                    queries_seen: 0,
+                    reset_any: false,
+                    pulse_active: false,
                 })),
             )
         })
@@ -535,7 +665,12 @@ async fn ignition_pair_actual_core_busy_then_route_loss_has_zero_sdk_owners() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ignition_pair_actual_disabled_side_flags_refuse_and_restored_side_qualifies() {
-    if crate::operator_queue::isolated_native_case(module_path!(), "ignition_pair_actual_disabled_side_flags_refuse_and_restored_side_qualifies") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "ignition_pair_actual_disabled_side_flags_refuse_and_restored_side_qualifies",
+    ) {
+        return;
+    }
     let fixture = ignition_valid_fixture().await;
     ignition_query_pair(&fixture).await;
     ignition_hold_transport(&fixture).await;

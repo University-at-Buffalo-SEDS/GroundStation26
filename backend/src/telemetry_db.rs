@@ -116,7 +116,12 @@ pub struct RecordingStatusMsg {
 
 impl RecordingStatusMsg {
     pub fn new(mode: RecordingModeWire, db_path: Option<String>) -> Self {
-        Self { mode, db_path, always_on: false, captures: Vec::new() }
+        Self {
+            mode,
+            db_path,
+            always_on: false,
+            captures: Vec::new(),
+        }
     }
 }
 
@@ -270,7 +275,10 @@ pub async fn ensure_telemetry_schema(db: &SqlitePool) -> Result<()> {
 
     // Packed ADC over-range masks of the row's values (crate::over_range);
     // NULL when nothing is over range or the row predates over-range support.
-    if !cols.iter().any(|row| row.get::<String, _>("name") == "over_range") {
+    if !cols
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "over_range")
+    {
         sqlx::query("ALTER TABLE telemetry ADD COLUMN over_range INTEGER")
             .execute(db)
             .await?;
@@ -291,9 +299,16 @@ pub async fn ensure_telemetry_schema(db: &SqlitePool) -> Result<()> {
     .execute(db)
     .await?;
 
-    let alert_cols=sqlx::query("PRAGMA table_info(alerts)").fetch_all(db).await?;
-    if !alert_cols.iter().any(|row|row.get::<String,_>("name")=="condition_json") {
-        sqlx::query("ALTER TABLE alerts ADD COLUMN condition_json TEXT").execute(db).await?;
+    let alert_cols = sqlx::query("PRAGMA table_info(alerts)")
+        .fetch_all(db)
+        .await?;
+    if !alert_cols
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "condition_json")
+    {
+        sqlx::query("ALTER TABLE alerts ADD COLUMN condition_json TEXT")
+            .execute(db)
+            .await?;
     }
 
     sqlx::query(
@@ -378,9 +393,7 @@ pub(crate) fn human_readable_session_stamp(started_at_ms: i64) -> String {
         "[year]-[month]-[day]_[hour]-[minute]-[second]_[subsecond digits:3]"
     );
 
-    let timestamp_ns = started_at_ms
-        .checked_mul(1_000_000)
-        .map(i128::from);
+    let timestamp_ns = started_at_ms.checked_mul(1_000_000).map(i128::from);
     let Some(timestamp_ns) = timestamp_ns else {
         return started_at_ms.to_string();
     };
@@ -415,8 +428,14 @@ async fn exec_pragma_with_retry(
 
 // A successful SQL execution is not proof that SQLite checkpointed its WAL.
 fn checkpoint_complete(row: Option<sqlx::sqlite::SqliteRow>) -> bool {
-    let Some(row) = row else { return false; };
-    match (row.try_get::<i64, _>(0), row.try_get::<i64, _>(1), row.try_get::<i64, _>(2)) {
+    let Some(row) = row else {
+        return false;
+    };
+    match (
+        row.try_get::<i64, _>(0),
+        row.try_get::<i64, _>(1),
+        row.try_get::<i64, _>(2),
+    ) {
         (Ok(0), Ok(-1), Ok(-1)) => true, // SQLite reports no WAL.
         (Ok(0), Ok(log), Ok(done)) => log >= 0 && log == done,
         _ => false,
@@ -429,10 +448,15 @@ async fn checkpoint_pool_with_retry(
     delay_ms: u64,
 ) -> Result<bool, sqlx::Error> {
     for attempt in 0..retries {
-        match sqlx::query("PRAGMA wal_checkpoint(TRUNCATE);").fetch_optional(db).await {
+        match sqlx::query("PRAGMA wal_checkpoint(TRUNCATE);")
+            .fetch_optional(db)
+            .await
+        {
             Ok(row) => return Ok(checkpoint_complete(row)),
             Err(error) => {
-                if attempt + 1 >= retries { return Err(error); }
+                if attempt + 1 >= retries {
+                    return Err(error);
+                }
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
         }
@@ -447,7 +471,9 @@ pub async fn flush_sqlite_journals(db: &SqlitePool) {
     match checkpoint_pool_with_retry(db, retries, delay_ms).await {
         Ok(true) => {}
         Ok(false) => log::warn!("sqlite WAL checkpoint is busy or unverified; journals retained"),
-        Err(err) => log::error!("sqlite wal_checkpoint(TRUNCATE) failed after {retries} attempts: {err}"),
+        Err(err) => {
+            log::error!("sqlite wal_checkpoint(TRUNCATE) failed after {retries} attempts: {err}")
+        }
     }
     if let Err(err) = exec_pragma_with_retry(db, "PRAGMA optimize;", retries, delay_ms).await {
         log::error!("sqlite PRAGMA optimize failed after {retries} attempts: {err}");
@@ -463,46 +489,77 @@ pub async fn finalize_sqlite_after_pool_close(db_path: &str) -> bool {
     let mut conn = match SqliteConnection::connect_with(&options).await {
         Ok(conn) => conn,
         Err(error) => {
-            log::error!("failed to reopen sqlite db for finalization ({db_path}); journals retained: {error}");
+            log::error!(
+                "failed to reopen sqlite db for finalization ({db_path}); journals retained: {error}"
+            );
             return false;
         }
     };
-    let busy_timeout_ok = match sqlx::query("PRAGMA busy_timeout=5000;").execute(&mut conn).await {
+    let busy_timeout_ok = match sqlx::query("PRAGMA busy_timeout=5000;")
+        .execute(&mut conn)
+        .await
+    {
         Ok(_) => true,
-        Err(error) => { log::error!("SQLite finalization busy_timeout failed: {error}"); false }
+        Err(error) => {
+            log::error!("SQLite finalization busy_timeout failed: {error}");
+            false
+        }
     };
-    let checkpoint_ok = match sqlx::query("PRAGMA wal_checkpoint(TRUNCATE);").fetch_optional(&mut conn).await {
+    let checkpoint_ok = match sqlx::query("PRAGMA wal_checkpoint(TRUNCATE);")
+        .fetch_optional(&mut conn)
+        .await
+    {
         Ok(row) => checkpoint_complete(row),
-        Err(error) => { log::error!("SQLite finalization checkpoint failed: {error}"); false }
+        Err(error) => {
+            log::error!("SQLite finalization checkpoint failed: {error}");
+            false
+        }
     };
     if !checkpoint_ok {
-        log::warn!("SQLite finalization checkpoint busy or unverified ({db_path}); leaving journals to SQLite");
-        if let Err(error) = conn.close().await { log::error!("failed closing SQLite finalization connection: {error}"); }
+        log::warn!(
+            "SQLite finalization checkpoint busy or unverified ({db_path}); leaving journals to SQLite"
+        );
+        if let Err(error) = conn.close().await {
+            log::error!("failed closing SQLite finalization connection: {error}");
+        }
         return false;
     }
     let optimize_ok = match sqlx::query("PRAGMA optimize;").execute(&mut conn).await {
         Ok(_) => true,
-        Err(error) => { log::error!("SQLite finalization optimize failed: {error}"); false }
+        Err(error) => {
+            log::error!("SQLite finalization optimize failed: {error}");
+            false
+        }
     };
     let retries = env_usize("GS_SQLITE_SHUTDOWN_PRAGMA_RETRIES", 8, 1, 60);
     let delay_ms = env_i64("GS_SQLITE_SHUTDOWN_PRAGMA_RETRY_DELAY_MS", 120, 10, 5_000) as u64;
     let mut delete_mode_verified = false;
     for attempt in 0..retries {
-        match sqlx::query("PRAGMA journal_mode=DELETE;").fetch_optional(&mut conn).await {
+        match sqlx::query("PRAGMA journal_mode=DELETE;")
+            .fetch_optional(&mut conn)
+            .await
+        {
             Ok(row) => {
-                delete_mode_verified = row.and_then(|row| row.try_get::<String, _>(0).ok())
+                delete_mode_verified = row
+                    .and_then(|row| row.try_get::<String, _>(0).ok())
                     .is_some_and(|mode| mode.eq_ignore_ascii_case("delete"));
                 break;
             }
             Err(error) => {
-                if attempt + 1 >= retries { log::error!("SQLite finalization journal_mode failed: {error}"); }
-                else { tokio::time::sleep(Duration::from_millis(delay_ms)).await; }
+                if attempt + 1 >= retries {
+                    log::error!("SQLite finalization journal_mode failed: {error}");
+                } else {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                }
             }
         }
     }
     let close_ok = match conn.close().await {
         Ok(()) => true,
-        Err(error) => { log::error!("failed closing SQLite finalization connection: {error}"); false }
+        Err(error) => {
+            log::error!("failed closing SQLite finalization connection: {error}");
+            false
+        }
     };
     busy_timeout_ok && checkpoint_ok && optimize_ok && delete_mode_verified && close_ok
 }
@@ -603,10 +660,17 @@ pub async fn loadcell_volts_from_id(db: &SqlitePool) -> i64 {
         .fetch_one(db)
     };
     if table_exists("temp", "telemetry", "view").await.unwrap_or(0) > 0 {
-        let marked = table_exists("main", "sd_replay_loadcell_units", "table").await.unwrap_or(0) > 0;
+        let marked = table_exists("main", "sd_replay_loadcell_units", "table")
+            .await
+            .unwrap_or(0)
+            > 0;
         return if marked { i64::MIN } else { i64::MAX };
     }
-    if table_exists("main", "loadcell_units", "table").await.unwrap_or(0) == 0 {
+    if table_exists("main", "loadcell_units", "table")
+        .await
+        .unwrap_or(0)
+        == 0
+    {
         return i64::MAX;
     }
     sqlx::query_scalar::<_, i64>("SELECT first_volts_id FROM main.loadcell_units WHERE id=1")

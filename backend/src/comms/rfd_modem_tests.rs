@@ -725,10 +725,19 @@ async fn aborted_at_rest_allows_the_modem_fix_but_not_while_an_abort_is_delivere
     );
     let state = crate::state::tests::test_app_state().await;
     *state.state.lock().unwrap() = crate::types::FlightState::Aborted;
-    state.launch_sequence_command_pending.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert!(station_block_reason(&state).is_some(), "a pending Launch blocks it");
+    state
+        .launch_sequence_command_pending
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        station_block_reason(&state).is_some(),
+        "a pending Launch blocks it"
+    );
     // Flight and fill states stay blocked.
-    for flight in [crate::types::FlightState::Launch, crate::types::FlightState::NitrousFill, crate::types::FlightState::Recovery] {
+    for flight in [
+        crate::types::FlightState::Launch,
+        crate::types::FlightState::NitrousFill,
+        crate::types::FlightState::Recovery,
+    ] {
         let state = crate::state::tests::test_app_state().await;
         *state.state.lock().unwrap() = flight;
         assert!(station_block_reason(&state).is_some(), "{flight:?}");
@@ -784,12 +793,31 @@ fn field_403_layout() -> SimModem {
 #[test]
 fn field_403_layout_is_matched_by_register_name() {
     let mut modem = field_403_layout();
-    let report = run(&mut modem, &deployed_plan(), Trigger::Operator, Mode::Fix, TIMING, &open, true);
+    let report = run(
+        &mut modem,
+        &deployed_plan(),
+        Trigger::Operator,
+        Mode::Fix,
+        TIMING,
+        &open,
+        true,
+    );
     assert_eq!(report.map_source, MapSource::Ati5Names, "{report:?}");
     assert_eq!(report.outcome, Outcome::Matched, "{report:?}");
     assert!(report.writes.is_empty() && modem.eeprom_writes == 0);
-    assert!(report.warnings.iter().all(|w| !w.contains("not as documented")), "{:?}", report.warnings);
-    let rts = report.registers.iter().find(|r| r.name.as_deref() == Some("RTSCTS")).unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .all(|w| !w.contains("not as documented")),
+        "{:?}",
+        report.warnings
+    );
+    let rts = report
+        .registers
+        .iter()
+        .find(|r| r.name.as_deref() == Some("RTSCTS"))
+        .unwrap();
     assert_eq!(rts.number, 19);
 }
 
@@ -798,7 +826,15 @@ fn field_403_layout_writes_flow_control_to_its_named_register() {
     let mut modem = field_403_layout();
     modem.ram.insert(19, 1);
     modem.eeprom.insert(19, 1);
-    let report = run(&mut modem, &deployed_plan(), Trigger::Operator, Mode::Fix, TIMING, &open, true);
+    let report = run(
+        &mut modem,
+        &deployed_plan(),
+        Trigger::Operator,
+        Mode::Fix,
+        TIMING,
+        &open,
+        true,
+    );
     assert_eq!(report.outcome, Outcome::Applied, "{report:?}");
     assert_eq!(report.writes.len(), 1);
     assert_eq!((report.writes[0].number, report.writes[0].to), (19, 0));
@@ -808,8 +844,14 @@ fn field_403_layout_writes_flow_control_to_its_named_register() {
 
 #[test]
 fn forwarding_table_in_403_arrow_format_is_parsed_per_entry() {
-    let empty = vec!["0:0->0,1:0->0,2:0->0,3:0->0,4:0->0,5:0->0,6:0->0,7:0->0,8:0->0,9:0->0, | FwdBuff=13320".to_string()];
-    assert!(!forwarding_has_entries(&empty), "all-zero slots are an empty table");
+    let empty = vec![
+        "0:0->0,1:0->0,2:0->0,3:0->0,4:0->0,5:0->0,6:0->0,7:0->0,8:0->0,9:0->0, | FwdBuff=13320"
+            .to_string(),
+    ];
+    assert!(
+        !forwarding_has_entries(&empty),
+        "all-zero slots are an empty table"
+    );
     let used = vec!["0:0->0,1:4->2,2:0->0, | FwdBuff=13320".to_string()];
     assert!(forwarding_has_entries(&used));
     assert!(forwarding_has_entries(&["AT+F1=4,2".to_string()]));
@@ -885,23 +927,58 @@ fn rf_board_status_block_decodes() {
 #[test]
 fn rf_board_verified_on_an_earlier_boot_is_not_an_attention_case() {
     let unread = 1 | (2 << 8) | (2 << 10) | (3 << 13) | (0xFF << 24);
-    let verified = decode_rf_status(&rf_health(unread | (0x80 << 16), u32::MAX, u32::MAX, 5)).unwrap();
+    let verified =
+        decode_rf_status(&rf_health(unread | (0x80 << 16), u32::MAX, u32::MAX, 5)).unwrap();
     assert!(verified.verified_on_earlier_boot && !verified.needs_attention && !verified.pending);
     assert_eq!(verified.outcome, Outcome::Skipped);
     assert_eq!(verified.global_retries, None, "no readback this boot");
-    assert!(verified.summary.contains("already verified the profile on an earlier boot"), "{}", verified.summary);
-    let repending = decode_rf_status(&rf_health(unread | ((0x80 | 0x20) << 16), u32::MAX, u32::MAX, 70)).unwrap();
+    assert!(
+        verified
+            .summary
+            .contains("already verified the profile on an earlier boot"),
+        "{}",
+        verified.summary
+    );
+    let repending = decode_rf_status(&rf_health(
+        unread | ((0x80 | 0x20) << 16),
+        u32::MAX,
+        u32::MAX,
+        70,
+    ))
+    .unwrap();
     assert!(repending.pending && !repending.verified_on_earlier_boot);
     // RF 7067e57 checks only at boot, before it joins the network: the
     // summary never says the check waits for a station flight state.
-    assert!(repending.summary.contains("at boot, before it joins the network"), "{}", repending.summary);
-    assert!(!repending.summary.contains("once a flight state"), "{}", repending.summary);
+    assert!(
+        repending
+            .summary
+            .contains("at boot, before it joins the network"),
+        "{}",
+        repending.summary
+    );
+    assert!(
+        !repending.summary.contains("once a flight state"),
+        "{}",
+        repending.summary
+    );
     let gate = decode_rf_status(&rf_health(unread | (0x10 << 16), u32::MAX, u32::MAX, 5)).unwrap();
-    assert_eq!(gate.summary, "RF modem not checked this boot: RF's flight state was past Idle (nothing reached the modem)");
+    assert_eq!(
+        gate.summary,
+        "RF modem not checked this boot: RF's flight state was past Idle (nothing reached the modem)"
+    );
     // Stopped by a flight-state change after saving: saved, not verified.
-    let stopped = decode_rf_status(&rf_health(1 | (5 << 4) | (2 << 10) | ((0x10 | 0x01) << 16) | (1 << 24), 3968 | (10 << 16), 32768 | (64 << 16) | (10 << 24), 9)).unwrap();
+    let stopped = decode_rf_status(&rf_health(
+        1 | (5 << 4) | (2 << 10) | ((0x10 | 0x01) << 16) | (1 << 24),
+        3968 | (10 << 16),
+        32768 | (64 << 16) | (10 << 24),
+        9,
+    ))
+    .unwrap();
     assert!(stopped.needs_attention && stopped.eeprom_saved && stopped.skipped_by_flight_gate);
-    assert_eq!(stopped.summary, "RF modem check stopped by a flight-state change after saving; not verified");
+    assert_eq!(
+        stopped.summary,
+        "RF modem check stopped by a flight-state change after saving; not verified"
+    );
 }
 
 #[test]
@@ -998,7 +1075,11 @@ fn reset_is_refused_by_the_flight_gate() {
     let calls = std::cell::Cell::new(0);
     let closing = || {
         calls.set(calls.get() + 1);
-        if calls.get() == 1 { Ok(()) } else { Err("a sequence is running".to_string()) }
+        if calls.get() == 1 {
+            Ok(())
+        } else {
+            Err("a sequence is running".to_string())
+        }
     };
     let report = run_reset(&mut modem, TIMING, &closing);
     assert_eq!(report.outcome, Outcome::Skipped, "{report:?}");
@@ -1016,13 +1097,27 @@ fn reset_is_never_a_startup_mode() {
 /// environment flag. Opt-in profiles still need GS_RFD_PROFILE_ROLLED_OUT.
 #[test]
 fn default_build_expects_and_applies_no_broadcast_retry() {
-    let profile = super::super::rfd_profile::Profile::parse(include_bytes!("../../comms/rfd-profile.json")).unwrap();
+    let profile =
+        super::super::rfd_profile::Profile::parse(include_bytes!("../../comms/rfd-profile.json"))
+            .unwrap();
     let plan = plan_for_profile(&profile);
     let s5 = plan.regs.iter().find(|e| e.number == 5).unwrap();
     assert_eq!(s5.value, Some(0));
-    assert_eq!(s5.policy, Policy::Fix, "the default profile is applied automatically");
+    assert_eq!(
+        s5.policy,
+        Policy::Fix,
+        "the default profile is applied automatically"
+    );
     let mut modem = SimModem::new();
-    let report = run(&mut modem, &plan, Trigger::Startup, Mode::Fix, TIMING, &open, true);
+    let report = run(
+        &mut modem,
+        &plan,
+        Trigger::Startup,
+        Mode::Fix,
+        TIMING,
+        &open,
+        true,
+    );
     assert_eq!(report.outcome, Outcome::Applied, "{report:?}");
 }
 
@@ -1030,7 +1125,11 @@ fn default_build_expects_and_applies_no_broadcast_retry() {
 /// S5=1. The host must pace for the copies the air actually carries.
 #[test]
 fn pacing_follows_the_modems_actual_global_retries() {
-    assert_eq!(link_share_cap_percent(64_000, 30_000, 1), None, "S5=1 fits the profile");
+    assert_eq!(
+        link_share_cap_percent(64_000, 30_000, 1),
+        None,
+        "S5=1 fits the profile"
+    );
     // 64000 * 0.94 / 11 = 5469 bit/s of 30000.
     assert_eq!(link_share_cap_percent(64_000, 30_000, 10), Some(18));
     assert_eq!(link_share_cap_percent(64_000, 30_000, 100), Some(1));
@@ -1045,7 +1144,10 @@ fn unproven_link_paces_for_the_deployed_global_retries() {
     assert_eq!(UNPROVEN_GLOBAL_RETRIES, 10);
     if link_global_retries().is_none() {
         assert_eq!(pacing_global_retries(), 10);
-        assert_eq!(link_share_cap_percent(64_000, 30_000, pacing_global_retries()), Some(18));
+        assert_eq!(
+            link_share_cap_percent(64_000, 30_000, pacing_global_retries()),
+            Some(18)
+        );
     }
 }
 
@@ -1084,8 +1186,20 @@ fn an_async_4_modem_without_register_names_is_never_fingerprinted() {
     let v11 = |n: u8, v: i64| (n, None, Some(v));
     let snap = Snapshot {
         named: Vec::new(),
-        values: vec![v11(1, 115), v11(2, 64), v11(3, 3968), v11(11, 32768), v11(18, 0)],
+        values: vec![
+            v11(1, 115),
+            v11(2, 64),
+            v11(3, 3968),
+            v11(11, 32768),
+            v11(18, 0),
+        ],
     };
-    assert_eq!(map_source(Some("RFD ASYNC 4.03 on RFD900X2"), &snap, &plan), MapSource::Unconfirmed);
-    assert_eq!(map_source(Some("RFD ASYNC 2.69 on RFD900X"), &snap, &plan), MapSource::Fingerprint);
+    assert_eq!(
+        map_source(Some("RFD ASYNC 4.03 on RFD900X2"), &snap, &plan),
+        MapSource::Unconfirmed
+    );
+    assert_eq!(
+        map_source(Some("RFD ASYNC 2.69 on RFD900X"), &snap, &plan),
+        MapSource::Fingerprint
+    );
 }

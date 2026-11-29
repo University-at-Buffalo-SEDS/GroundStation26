@@ -41,11 +41,17 @@ impl Watch {
                 inbox.packets.pop_front()?
             };
             // Resolving the sender and the network time waits for the SDK only.
-            if state.board_from_network_sender(packet.sender()) != Some(crate::types::Board::ValveBoard) {
+            if state.board_from_network_sender(packet.sender())
+                != Some(crate::types::Board::ValveBoard)
+            {
                 continue;
             }
-            let Ok(source_ms) = i64::try_from(packet.timestamp()) else { continue };
-            let Some(value) = crate::telemetry_task::valve_pressure_psi(&packet) else { continue };
+            let Ok(source_ms) = i64::try_from(packet.timestamp()) else {
+                continue;
+            };
+            let Some(value) = crate::telemetry_task::valve_pressure_psi(&packet) else {
+                continue;
+            };
             let receipt = ValveReceipt {
                 network_ms: crate::network_stamp::receipt_ms_for_packet(
                     &packet,
@@ -61,7 +67,9 @@ impl Watch {
             let mut inbox = leaf(&self.inbox);
             let source = Stamp::new(receipt.source_epoch, source_ms);
             if inbox.last_source.is_some_and(|last| {
-                source < last && (source.ms < crate::network_stamp::UTC_2020_MS || last.ms < crate::network_stamp::UTC_2020_MS)
+                source < last
+                    && (source.ms < crate::network_stamp::UTC_2020_MS
+                        || last.ms < crate::network_stamp::UTC_2020_MS)
             }) {
                 // A backwards capture is never fresh evidence.
                 inbox.last_source = None;
@@ -89,7 +97,9 @@ impl Watch {
 /// A packet as the router's receive handler hands it over. RAM only.
 pub(crate) fn receive(state: &AppState, packet: &Packet) {
     let watch = &state.gse.overpressure.0.watch;
-    if !crate::telemetry_schema::is_ox_tank_pressure(packet.data_type()) || !watch.running.load(Ordering::Acquire) {
+    if !crate::telemetry_schema::is_ox_tank_pressure(packet.data_type())
+        || !watch.running.load(Ordering::Acquire)
+    {
         return;
     }
     let mut inbox = leaf(&watch.inbox);
@@ -116,14 +126,22 @@ pub(crate) fn spawn(state: Arc<AppState>) -> std::io::Result<std::thread::JoinHa
     crate::runtime_mode::spawn_thread("overpressure_record", move || {
         for sent in settling {
             // A failed settlement must not cost the next one.
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sent.settle(&settled))).is_err() {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sent.settle(&settled)))
+                .is_err()
+            {
                 log::error!("An overpressure step could not be settled; later ones still are");
             }
             #[cfg(test)]
             SETTLED.fetch_add(1, Ordering::AcqRel);
         }
     })?;
-    state.gse.overpressure.0.watch.running.store(true, Ordering::Release);
+    state
+        .gse
+        .overpressure
+        .0
+        .watch
+        .running
+        .store(true, Ordering::Release);
     crate::runtime_mode::spawn_thread("overpressure", move || {
         let protection = state.gse.overpressure.clone();
         let watch = &protection.0.watch;

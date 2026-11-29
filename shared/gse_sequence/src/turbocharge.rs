@@ -201,9 +201,7 @@ impl Controller {
             return Err("Turbocharge requires prelaunch state and the operating interlock".into());
         }
         let mass = fresh(mass, input.now_ms).ok_or("Fresh calibrated fill mass is required")?;
-        if prior.is_none()
-            && !config.launch_mass_ready(mass.value, target_mass)
-        {
+        if prior.is_none() && !config.launch_mass_ready(mass.value, target_mass) {
             config.validate_launch_mass_window()?;
             return Err(format!(
                 "Nitrous mass must be {} to {} kg before Turbocharge",
@@ -595,13 +593,20 @@ mod tests {
     #[test]
     fn pressure_deadband_boundaries_settle_closed_and_never_restart() {
         for band in [8.0_f32, 12.0, 16.0] {
-            for pressure in [745.0, 745.0 - band, (745.0 - band).next_up(), 745.0 - band / 2.0] {
+            for pressure in [
+                745.0,
+                745.0 - band,
+                (745.0 - band).next_up(),
+                745.0 - band / 2.0,
+            ] {
                 let mut r = Rig::new(10.0);
                 r.c.pressure_deadband = band;
                 r.pressure = pressure;
                 for _ in 0..60 {
                     r.step();
-                    if r.evidence.is_some() { break; }
+                    if r.evidence.is_some() {
+                        break;
+                    }
                 }
                 let evidence = r.evidence.as_ref().expect("in-band closed tank settles");
                 assert!(evidence.valid());
@@ -609,7 +614,9 @@ mod tests {
                 assert!(!r.events.contains(&(3, true)));
                 let count = r.events.len();
                 r.pressure = 100.0;
-                for _ in 0..10 { r.step(); }
+                for _ in 0..10 {
+                    r.step();
+                }
                 assert_eq!(r.c.phase(), Phase::Complete);
                 assert_eq!(r.events.len(), count, "completed controller never restarts");
             }
@@ -624,18 +631,24 @@ mod tests {
             assert_eq!(below.c.phase(), Phase::Raising);
             below.pressure = 745.0;
             assert_eq!(below.step().effects.valves, vec![(3, false)]);
-            while below.c.phase() != Phase::Settling { below.step(); }
+            while below.c.phase() != Phase::Settling {
+                below.step();
+            }
             for index in 0..40 {
                 below.pressure = if index % 2 == 0 { 745.0 - band } else { 745.0 };
                 let update = below.step();
                 assert!(update.cancelled.is_none());
-                if below.evidence.is_some() { break; }
+                if below.evidence.is_some() {
+                    break;
+                }
             }
             assert!(below.evidence.as_ref().is_some_and(Evidence::valid));
             let mut low = Rig::new(10.0);
             low.c.pressure_deadband = band;
             low.pressure = 745.0;
-            while low.c.phase() != Phase::Settling { low.step(); }
+            while low.c.phase() != Phase::Settling {
+                low.step();
+            }
             low.pressure = (745.0 - band).next_down();
             assert!(low.step().cancelled.is_some());
             assert_eq!(low.c.phase(), Phase::Cancelled);
@@ -652,17 +665,39 @@ mod tests {
             cfg.turbocharge_pressure_deadband_psi = band;
             assert!(cfg.validate_settings().is_err());
             let r = Rig::new(10.0);
-            assert!(Controller::start(&cfg, 10., 745., r.input(), Some(Sample {
-                value: 10., at_ms: r.now,
-            }), context()).is_err());
+            assert!(
+                Controller::start(
+                    &cfg,
+                    10.,
+                    745.,
+                    r.input(),
+                    Some(Sample {
+                        value: 10.,
+                        at_ms: r.now,
+                    }),
+                    context()
+                )
+                .is_err()
+            );
         }
         for band in [8., 12., 16.] {
             let mut cfg = config();
             cfg.turbocharge_pressure_deadband_psi = band;
             let r = Rig::new(10.0);
-            assert!(Controller::start(&cfg, 10., band, r.input(), Some(Sample {
-                value: 10., at_ms: r.now,
-            }), context()).is_err());
+            assert!(
+                Controller::start(
+                    &cfg,
+                    10.,
+                    band,
+                    r.input(),
+                    Some(Sample {
+                        value: 10.,
+                        at_ms: r.now,
+                    }),
+                    context()
+                )
+                .is_err()
+            );
         }
     }
 
@@ -891,7 +926,10 @@ mod tests {
                 launch_mass_max_kg: 9.0,
                 ..config()
             };
-            let mass = Some(Sample { value: mass, at_ms: i.now_ms });
+            let mass = Some(Sample {
+                value: mass,
+                at_ms: i.now_ms,
+            });
             Controller::start(&config, target, 745.0, i, mass, context()).map(|_| ())
         };
         for sign in [1.0, -1.0] {
@@ -1159,29 +1197,50 @@ mod tests {
             let mut r = Rig::with_config(8.0, &cfg);
             r.reach_raising();
             r.pressure = 745.0;
-            assert_eq!(r.step().effects.valves, vec![(3, false)], "exact pressure target closes nitrogen");
+            assert_eq!(
+                r.step().effects.valves,
+                vec![(3, false)],
+                "exact pressure target closes nitrogen"
+            );
             r.pressure = 745.0 - band;
             for _ in 0..40 {
                 let update = r.step();
                 assert!(update.cancelled.is_none());
-                if r.evidence.is_some() { break; }
+                if r.evidence.is_some() {
+                    break;
+                }
             }
             let evidence = r.evidence.as_ref().expect("configured boundary settles");
             assert!(evidence.valid());
             assert_eq!(evidence.pressure_deadband_psi.to_bits(), band.to_bits());
             assert_eq!(evidence.after_pressure.value, 745.0 - band);
             assert!(r.valves.iter().all(|v| v.is_some_and(|v| !v.open)));
-            assert_eq!(r.events.iter().filter(|&&(i, open)| i == 3 && open).count(), 1);
+            assert_eq!(
+                r.events.iter().filter(|&&(i, open)| i == 3 && open).count(),
+                1
+            );
         }
         for band in [8.0_f32.next_down(), 16.0_f32.next_up(), f32::NEG_INFINITY] {
-            let mut cfg = config();cfg.turbocharge_pressure_deadband_psi = band;
+            let mut cfg = config();
+            cfg.turbocharge_pressure_deadband_psi = band;
             assert!(cfg.validate_settings().is_err());
             let r = Rig::new(8.0);
-            assert!(Controller::start(&cfg, 8.0, 745.0, r.input(),
-                Some(Sample { value: 8.0, at_ms: r.now }), context()).is_err());
+            assert!(
+                Controller::start(
+                    &cfg,
+                    8.0,
+                    745.0,
+                    r.input(),
+                    Some(Sample {
+                        value: 8.0,
+                        at_ms: r.now
+                    }),
+                    context()
+                )
+                .is_err()
+            );
         }
     }
-
 }
 
 #[cfg(test)]
@@ -1351,5 +1410,4 @@ mod cumulative_tests {
         assert!(!update.severe_pressure);
         assert!(update.effects.valves.is_empty());
     }
-
 }

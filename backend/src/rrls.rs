@@ -154,7 +154,9 @@ macro_rules! mesh_flag {
 }
 mesh_flag!(
     /// RRLS: an operator Abort opened the ABORT-only egress window.
-    RRLS_ABORT_EGRESS, abort_egress_flag, set_abort_egress_flag
+    RRLS_ABORT_EGRESS,
+    abort_egress_flag,
+    set_abort_egress_flag
 );
 /// How long a listening RRLS may put ABORT frames on the air after its
 /// operator pressed Abort (covers the SDK's reliable retries and the
@@ -169,7 +171,11 @@ pub(crate) fn abort_egress_open() -> bool {
 /// sent and puts its discovery leave on the air (nothing else), so the boards
 /// stop addressing it at once and no frame stalls waiting for it.
 const HANDBACK_GRACE_MS: u64 = 5_000;
-mesh_flag!(RRLS_HANDBACK_GRACE, handback_grace_flag, set_handback_grace_flag);
+mesh_flag!(
+    RRLS_HANDBACK_GRACE,
+    handback_grace_flag,
+    set_handback_grace_flag
+);
 /// RRLS: the router's radio side must stay enabled for the hand-back grace.
 pub(crate) fn handback_grace_open() -> bool {
     handback_grace_flag()
@@ -179,13 +185,17 @@ pub(crate) fn handback_grace_open() -> bool {
 /// canonical ones (fullnet C-fix3: the hand-back leave is a side-transport
 /// frame, and a canonical-only check filtered it out).
 fn is_ack_or_leave(ty: Option<sedsnet::config::DataType>) -> bool {
-    matches!(ty, Some(sedsnet::config::DataType::ReliableAck | sedsnet::config::DataType::DiscoveryLeave))
+    matches!(
+        ty,
+        Some(sedsnet::config::DataType::ReliableAck | sedsnet::config::DataType::DiscoveryLeave)
+    )
 }
 fn is_abort(ty: Option<sedsnet::config::DataType>) -> bool {
     ty == Some(crate::telemetry_schema::data_type("ABORT"))
 }
 /// RRLS: it owns the AV bay because the primary is out of range.
-static RRLS_HANDBACK_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static RRLS_HANDBACK_WAITING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// RRLS in takeover: the primary is heard again but has no route to the AV
 /// bay yet, so this RRLS keeps command.
 pub(crate) fn handback_waiting() -> bool {
@@ -288,7 +298,10 @@ pub fn configure(link: &crate::comms_config::CommsLinkConfig) -> anyhow::Result<
 /// Typed queued/active ownership only. A busy mesh is uncertainty, not proof
 /// that an accepted controller owner has drained. No parsing/SDK lock here.
 pub(crate) fn has_pending_recovery_control() -> bool {
-    RADIO.get().is_some_and(|(_,mesh)|mesh.try_lock().map_or(true,|mesh|mesh.pending_recovery_control()))
+    RADIO.get().is_some_and(|(_, mesh)| {
+        mesh.try_lock()
+            .map_or(true, |mesh| mesh.pending_recovery_control())
+    })
 }
 
 pub fn attach(port: &str) -> Option<Shared> {
@@ -327,13 +340,18 @@ pub struct Status {
 /// readback it assumes S5=10, which caps the relay far below the profile rate
 /// (18% of 30 kbit/s); the relay then forwards only a fraction of what it
 /// hears. Say so instead of relaying slowly in silence.
-pub(crate) fn relay_pacing_warning(cap_percent: Option<u8>, proven_global_retries: Option<u16>) -> Option<String> {
+pub(crate) fn relay_pacing_warning(
+    cap_percent: Option<u8>,
+    proven_global_retries: Option<u16>,
+) -> Option<String> {
     let cap = cap_percent?;
     Some(match proven_global_retries {
         None => format!(
             "Relay running at unproven-S5 pacing: no modem readback proves GLOBAL_RETRIES, so relaying is capped at {cap}% of the profile rate. Verify this station's modem."
         ),
-        Some(s5) => format!("Relay capped at {cap}% of the profile rate: the modem reads GLOBAL_RETRIES={s5}."),
+        Some(s5) => format!(
+            "Relay capped at {cap}% of the profile rate: the modem reads GLOBAL_RETRIES={s5}."
+        ),
     })
 }
 fn current_relay_pacing_warning(role: Role) -> Option<String> {
@@ -418,7 +436,9 @@ impl Queued {
     const INDEPENDENT_DISCOVERY: u8 = 1;
     const BUDGET_EVER_RESERVED: u8 = 2;
     const RECOVERY_CONTROL: u8 = 4;
-    fn recovery_control(&self)->bool {self.flags&Self::RECOVERY_CONTROL!=0}
+    fn recovery_control(&self) -> bool {
+        self.flags & Self::RECOVERY_CONTROL != 0
+    }
     fn independent_discovery(&self) -> bool {
         self.flags & Self::INDEPENDENT_DISCOVERY != 0
     }
@@ -470,8 +490,9 @@ pub(crate) struct Transmission {
     settings_action: Option<settings_framing::Action>,
 }
 impl Transmission {
-    fn recovery_control(&self)->bool {
-        self.queued.recovery_control() || self.follower.as_ref().is_some_and(|q|q.recovery_control())
+    fn recovery_control(&self) -> bool {
+        self.queued.recovery_control()
+            || self.follower.as_ref().is_some_and(|q| q.recovery_control())
     }
 
     pub(crate) fn frame(&self) -> &Outgoing {
@@ -860,7 +881,9 @@ impl Mesh {
         };
         let gap = self
             .last_direct
-            .map_or(now.saturating_sub(listening_since), |v| now.saturating_sub(v));
+            .map_or(now.saturating_sub(listening_since), |v| {
+                now.saturating_sub(v)
+            });
         let dwell = self.relay_changed_at.map(|at| now.saturating_sub(at));
         if !self.fallback {
             // The first request after startup has no prior restore to respect.
@@ -878,7 +901,13 @@ impl Mesh {
                 && continuous >= RESTORE_MS
                 && settled
             {
-                self.set_relay(false, now, RelayReason::DirectRestored { continuous_ms: continuous });
+                self.set_relay(
+                    false,
+                    now,
+                    RelayReason::DirectRestored {
+                        continuous_ms: continuous,
+                    },
+                );
             }
         }
     }
@@ -890,7 +919,11 @@ impl Mesh {
             self.relay_transitions = self.relay_transitions.saturating_add(1);
             log::info!(
                 "Radio recovery: {} ({})",
-                if fallback { "requesting RRLS relay" } else { "direct AV-bay path restored" },
+                if fallback {
+                    "requesting RRLS relay"
+                } else {
+                    "direct AV-bay path restored"
+                },
                 reason.describe()
             );
         }
@@ -935,7 +968,10 @@ impl Mesh {
             direct_age_ms: self.last_direct.map(|last| now.saturating_sub(last)),
             direct_continuous_ms: self
                 .direct_since
-                .filter(|_| self.last_direct.is_some_and(|l| now.saturating_sub(l) < DIRECT_GAP_MS))
+                .filter(|_| {
+                    self.last_direct
+                        .is_some_and(|l| now.saturating_sub(l) < DIRECT_GAP_MS)
+                })
                 .map(|since| now.saturating_sub(since)),
             rrls_hears_av_bay: (self.role == Role::Rrls).then(|| self.hears_av_bay(now)),
             rrls_suppressed_no_av_bay: self.relay_suppressed_no_av_bay,
@@ -953,7 +989,14 @@ impl Mesh {
             {
                 let mut payload = self.session.to_le_bytes().to_vec();
                 payload.extend_from_slice(&self.sequence.to_le_bytes());
-                payload.push(if self.fallback { 0 } else { HEALTH_DIRECT } | if self.av_bay_routed { HEALTH_AV_BAY_ROUTED } else { 0 });
+                payload.push(
+                    if self.fallback { 0 } else { HEALTH_DIRECT }
+                        | if self.av_bay_routed {
+                            HEALTH_AV_BAY_ROUTED
+                        } else {
+                            0
+                        },
+                );
                 if let Some(budget) = self.budget.as_mut() {
                     budget.health(self.session, self.sequence, !self.fallback, now);
                 }
@@ -1016,24 +1059,24 @@ impl Mesh {
         }
         // Live GPS every 5 s; a saved position (no GPS) only every 30 s.
         if let Some(fix) = crate::antenna::advertised_fix()
-            && self
-                .last_position_sent
-                .is_none_or(|last| now.saturating_sub(last) >= if fix.manual { 30_000 } else { 5_000 })
-                && let Some(encoded) = crate::antenna::encode_position(&fix)
-            {
-                let mut payload = Vec::with_capacity(39);
-                payload.push(if self.role == Role::Primary { 0 } else { 1 });
-                payload.extend_from_slice(&encoded);
-                self.enqueue(
-                    Outgoing {
-                        command: true,
-                        bytes: encode(POSITION, &payload),
-                    },
-                    250,
-                    now,
-                );
-                self.last_position_sent = Some(now);
-            }
+            && self.last_position_sent.is_none_or(|last| {
+                now.saturating_sub(last) >= if fix.manual { 30_000 } else { 5_000 }
+            })
+            && let Some(encoded) = crate::antenna::encode_position(&fix)
+        {
+            let mut payload = Vec::with_capacity(39);
+            payload.push(if self.role == Role::Primary { 0 } else { 1 });
+            payload.extend_from_slice(&encoded);
+            self.enqueue(
+                Outgoing {
+                    command: true,
+                    bytes: encode(POSITION, &payload),
+                },
+                250,
+                now,
+            );
+            self.last_position_sent = Some(now);
+        }
         self.queue_station_state(now);
         self.poll_budget(now);
     }
@@ -1283,13 +1326,15 @@ impl Mesh {
     fn retire_settings_parent(&mut self, queued: &Queued) {
         if queued.settings_origin == SettingsOrigin::FramingOffer
             && let Some((_, body)) = decode(&queued.frame.bytes)
-                && let Some(state) = self.settings_framing.as_mut() {
-                    state.offer_pending(body, false);
-                }
+            && let Some(state) = self.settings_framing.as_mut()
+        {
+            state.offer_pending(body, false);
+        }
         if kind_of(&queued.frame.bytes) == Some(SETTINGS)
-            && let Some(state) = self.settings_framing.as_mut() {
-                state.retire(settings_framing::OwnerId::of(&queued.frame.bytes));
-            }
+            && let Some(state) = self.settings_framing.as_mut()
+        {
+            state.retire(settings_framing::OwnerId::of(&queued.frame.bytes));
+        }
     }
     fn prepare_settings_physical(&mut self, tx: &mut Transmission, now: u64) -> bool {
         if !self.settings_parent(&tx.queued) {
@@ -1322,13 +1367,14 @@ impl Mesh {
     pub(crate) fn note_settings_physical_prefix(&mut self, tx: &Transmission, accepted: usize) {
         if tx.settings_action.is_some()
             && let Some(action) = tx.settings_action
-                && let Some(state) = self.settings_framing.as_mut() {
-                    state.note_accepted_prefix(
-                        settings_framing::OwnerId::of(&tx.queued.frame.bytes),
-                        accepted,
-                        action,
-                    );
-                }
+            && let Some(state) = self.settings_framing.as_mut()
+        {
+            state.note_accepted_prefix(
+                settings_framing::OwnerId::of(&tx.queued.frame.bytes),
+                accepted,
+                action,
+            );
+        }
     }
     pub(crate) fn note_settings_counted_drain(
         &mut self,
@@ -1380,9 +1426,10 @@ impl Mesh {
                 removed_bytes += q.frame.bytes.len();
                 if q.settings_origin == SettingsOrigin::FramingOffer
                     && let Some((_, body)) = decode(&q.frame.bytes)
-                        && let Some(state) = framing.as_mut() {
-                            state.offer_pending(body, false);
-                        }
+                    && let Some(state) = framing.as_mut()
+                {
+                    state.offer_pending(body, false);
+                }
             }
             keep
         });
@@ -1557,18 +1604,22 @@ impl Mesh {
             })
     }
 
-    pub(crate) fn pending_recovery_control(&self)->bool {
-        self.active_recovery_control || self.queue.iter().any(|queued|queued.recovery_control())
+    pub(crate) fn pending_recovery_control(&self) -> bool {
+        self.active_recovery_control || self.queue.iter().any(|queued| queued.recovery_control())
     }
-    fn recovery_control_for_frame(&mut self,frame:&Outgoing,origin:SettingsOrigin)->bool {
-        let Some((kind,body))=decode(&frame.bytes) else {return true;};
+    fn recovery_control_for_frame(&mut self, frame: &Outgoing, origin: SettingsOrigin) -> bool {
+        let Some((kind, body)) = decode(&frame.bytes) else {
+            return true;
+        };
         match kind {
-            DOWN_COMMAND|UP_COMMAND|AV_BAY_COMMAND|HOST_CONTROL=>true,
-            DOWN_DATA|UP_DATA|AV_BAY_DATA=>self.classify_namespace(body,kind!=DOWN_DATA)
-                .is_none_or(|class|class.recovery_control),
-            HEALTH|READY|POSITION|VOICE|BUDGET_CONTROL|RF_PROFILE_CONTROL|STATION_STATE=>false,
-            SETTINGS=>origin!=SettingsOrigin::FramingOffer,
-            _=>true,
+            DOWN_COMMAND | UP_COMMAND | AV_BAY_COMMAND | HOST_CONTROL => true,
+            DOWN_DATA | UP_DATA | AV_BAY_DATA => self
+                .classify_namespace(body, kind != DOWN_DATA)
+                .is_none_or(|class| class.recovery_control),
+            HEALTH | READY | POSITION | VOICE | BUDGET_CONTROL | RF_PROFILE_CONTROL
+            | STATION_STATE => false,
+            SETTINGS => origin != SettingsOrigin::FramingOffer,
+            _ => true,
         }
     }
 
@@ -1596,16 +1647,17 @@ impl Mesh {
         // GPS and health are current values, not history. Keep only the newest.
         if priority == 255
             && (kind_of(&frame.bytes) == Some(HEALTH)
-                || !payload_unchecked(&frame.bytes).is_some_and(sedsnet::side_peek::is_side_transport_frame))
+                || !payload_unchecked(&frame.bytes)
+                    .is_some_and(sedsnet::side_peek::is_side_transport_frame))
             && let Some(i) = self
                 .queue
                 .iter()
                 .position(|q| q.priority == 255 && kind_of(&q.frame.bytes) == kind_of(&frame.bytes))
-            {
-                let old = self.queue.remove(i).unwrap();
-                self.bytes -= old.frame.bytes.len();
-                self.dropped += 1;
-            }
+        {
+            let old = self.queue.remove(i).unwrap();
+            self.bytes -= old.frame.bytes.len();
+            self.dropped += 1;
+        }
         while self.queue.len() + usize::from(self.active_frame_count) >= MAX_FRAMES
             || self.bytes + frame.bytes.len() + self.settings_reserved_bytes() > MAX_BYTES
         {
@@ -1645,7 +1697,7 @@ impl Mesh {
         self.bytes += frame.bytes.len();
         let independent_discovery = Self::independent_discovery(&frame);
         let (sdt_kind, sdt_template) = Self::sdt_dependency(&frame);
-        let recovery_control=self.recovery_control_for_frame(&frame,origin);
+        let recovery_control = self.recovery_control_for_frame(&frame, origin);
         let mut queued = Queued {
             settings_origin: origin,
             frame,
@@ -1655,7 +1707,9 @@ impl Mesh {
             sdt_kind,
             sdt_template,
         };
-        if recovery_control {queued.flags|=Queued::RECOVERY_CONTROL;}
+        if recovery_control {
+            queued.flags |= Queued::RECOVERY_CONTROL;
+        }
         queued.set_independent_discovery(independent_discovery);
         self.queue.push_back(queued);
         true
@@ -1874,7 +1928,7 @@ impl Mesh {
         self.next_transmission = id;
         self.active_transmission = Some(id);
         self.active_frame_count = 1;
-        self.active_recovery_control=tx.recovery_control();
+        self.active_recovery_control = tx.recovery_control();
         self.active_survives_clear = true;
         self.active_fair_delta_bytes = 0;
         Some(tx)
@@ -1923,7 +1977,7 @@ impl Mesh {
             {
                 transmission.follower = self.queue.remove(index);
                 self.active_frame_count = 2;
-                self.active_recovery_control=transmission.recovery_control();
+                self.active_recovery_control = transmission.recovery_control();
                 self.active_survives_clear = false;
             }
         }
@@ -1956,7 +2010,7 @@ impl Mesh {
             self.next_transmission = id;
             self.active_transmission = Some(id);
             self.active_frame_count = 1;
-            self.active_recovery_control=queued.recovery_control();
+            self.active_recovery_control = queued.recovery_control();
             self.active_fair_delta_bytes = 0;
             self.active_survives_clear = false;
             return Some(Transmission {
@@ -1991,7 +2045,7 @@ impl Mesh {
         self.next_transmission = id;
         self.active_transmission = Some(id);
         self.active_frame_count = 1;
-        self.active_recovery_control=queued.recovery_control();
+        self.active_recovery_control = queued.recovery_control();
         self.active_fair_delta_bytes = 0;
         self.budget_inflight = true;
         self.active_survives_clear = true;
@@ -2060,10 +2114,12 @@ impl Mesh {
             if critical_only && protected.is_none() {
                 return None;
             }
-            if !critical_only && protected.is_none()
-                && let Some(offer) = self.begin_framing_offer_transmission(now, minimum_priority) {
-                    return Some(offer);
-                }
+            if !critical_only
+                && protected.is_none()
+                && let Some(offer) = self.begin_framing_offer_transmission(now, minimum_priority)
+            {
+                return Some(offer);
+            }
             let discovery = if critical_only {
                 None
             } else {
@@ -2181,7 +2237,7 @@ impl Mesh {
             self.next_transmission = id;
             self.active_transmission = Some(id);
             self.active_frame_count = 1;
-            self.active_recovery_control=tx.recovery_control();
+            self.active_recovery_control = tx.recovery_control();
             self.budget_inflight = Self::budget_kind(&tx.queued.frame.bytes);
             self.active_survives_clear = matches!(
                 kind_of(&tx.queued.frame.bytes),
@@ -2220,7 +2276,7 @@ impl Mesh {
         assert_eq!(usize::from(self.active_frame_count), count);
         self.active_transmission = None;
         self.active_frame_count = 0;
-        self.active_recovery_control=false;
+        self.active_recovery_control = false;
         self.budget_inflight = false;
         self.budget_committed(&transmission.queued.frame, sent);
         let fair_delta = std::mem::take(&mut self.active_fair_delta_bytes);
@@ -2261,9 +2317,10 @@ impl Mesh {
         }
         if transmission.queued.settings_origin == SettingsOrigin::FramingOffer
             && let Some((_, body)) = decode(&transmission.queued.frame.bytes)
-                && let Some(state) = self.settings_framing.as_mut() {
-                    state.offer_completed(body);
-                }
+            && let Some(state) = self.settings_framing.as_mut()
+        {
+            state.offer_completed(body);
+        }
         self.retire_settings_parent(&transmission.queued);
         self.discovery_balance_bytes = self.discovery_balance_bytes.saturating_add(fair_delta);
         if transmission.queued.independent_discovery() {
@@ -2277,10 +2334,7 @@ impl Mesh {
             {
                 if matches!(
                     kind_of(&frame.bytes),
-                    Some(DOWN_DATA)
-                        | Some(DOWN_COMMAND)
-                        | Some(AV_BAY_DATA)
-                        | Some(AV_BAY_COMMAND)
+                    Some(DOWN_DATA) | Some(DOWN_COMMAND) | Some(AV_BAY_DATA) | Some(AV_BAY_COMMAND)
                 ) {
                     self.relayed_frames += 1;
                     self.relay_envelope_bytes += frame.bytes.len() as u64;
@@ -2429,7 +2483,10 @@ impl Mesh {
     /// only through accepted HEALTH. The primary is unchanged.
     pub(crate) fn mode_sync_link(&self, now: u64) -> (bool, Option<u32>) {
         if self.role == Role::Primary {
-            return (self.settings_available(now), self.operating_mode_session(now));
+            return (
+                self.settings_available(now),
+                self.operating_mode_session(now),
+            );
         }
         let fresh = self
             .health_received
@@ -2654,16 +2711,19 @@ impl Mesh {
             // A bundle takes its most urgent record's class; it is recovery
             // control when any record is.
             let frames = sedsnet::wire_bundle::unpack_bundle_frames(bytes).ok()?;
-            return frames.iter().map(|frame| canonical(frame)).try_fold(None, |acc: Option<FrameClass>, class| {
-                let class = class?;
-                Some(Some(match acc {
-                    None => class,
-                    Some(acc) => FrameClass {
-                        priority: acc.priority.max(class.priority),
-                        recovery_control: acc.recovery_control || class.recovery_control,
-                    },
-                }))
-            })?;
+            return frames.iter().map(|frame| canonical(frame)).try_fold(
+                None,
+                |acc: Option<FrameClass>, class| {
+                    let class = class?;
+                    Some(Some(match acc {
+                        None => class,
+                        Some(acc) => FrameClass {
+                            priority: acc.priority.max(class.priority),
+                            recovery_control: acc.recovery_control || class.recovery_control,
+                        },
+                    }))
+                },
+            )?;
         }
         if !sedsnet::side_peek::is_side_transport_frame(bytes) {
             return canonical(bytes);
@@ -2676,7 +2736,10 @@ impl Mesh {
             return None;
         }
         if sedsnet::side_peek::is_side_transport_chunk(bytes) {
-            return Some(FrameClass { priority: 253, recovery_control: true });
+            return Some(FrameClass {
+                priority: 253,
+                recovery_control: true,
+            });
         }
         let template = sedsnet::side_peek::side_template_id(bytes)?;
         if let Some((_, frame)) = sedsnet::side_peek::side_full_frame(bytes) {
@@ -2711,34 +2774,53 @@ impl Mesh {
             return;
         }
         let since = *self.first_tick.get_or_insert(now);
-        let wait = if self.health_received.is_some() { TAKEOVER_MS } else { BOOT_TAKEOVER_MS };
+        let wait = if self.health_received.is_some() {
+            TAKEOVER_MS
+        } else {
+            BOOT_TAKEOVER_MS
+        };
         let silent = now.saturating_sub(self.health_received.unwrap_or(since)) >= wait;
-        let restored = self.health_received.is_some_and(|v| now.saturating_sub(v) < LEASE_MS)
-            && self.health_streak_since.is_some_and(|since| now.saturating_sub(since) >= RESTORE_MS);
+        let restored = self
+            .health_received
+            .is_some_and(|v| now.saturating_sub(v) < LEASE_MS)
+            && self
+                .health_streak_since
+                .is_some_and(|since| now.saturating_sub(since) >= RESTORE_MS);
         if !self.takeover && silent && self.hears_av_bay(now) {
             self.takeover = true;
-            log::warn!("RRLS takeover: the primary has been unheard for {wait} ms while the AV bay is heard; this RRLS now commands the AV bay directly");
+            log::warn!(
+                "RRLS takeover: the primary has been unheard for {wait} ms while the AV bay is heard; this RRLS now commands the AV bay directly"
+            );
         } else if self.takeover && restored {
             // Hand back only once the primary can reach the AV bay: after a
             // cut longer than the route lifetime it is heard again before it
             // has rediscovered RF/FC/PB, and an Abort it sent then went nowhere.
             let waiting = *self.handback_waiting_since.get_or_insert(now);
             let waited = now.saturating_sub(waiting);
-            if self.primary_av_bay_routed || (waited >= HANDBACK_ROUTE_WAIT_MS && !self.av_bay_routed) {
+            if self.primary_av_bay_routed
+                || (waited >= HANDBACK_ROUTE_WAIT_MS && !self.av_bay_routed)
+            {
                 self.takeover = false;
                 self.handback_waiting_since = None;
                 self.handback_grace_until = Some(now.saturating_add(HANDBACK_GRACE_MS));
                 if self.primary_av_bay_routed {
-                    log::info!("RRLS takeover ended: the primary's HEALTH has been continuous for {RESTORE_MS} ms and it has a fresh AV-bay route; authority handed back");
+                    log::info!(
+                        "RRLS takeover ended: the primary's HEALTH has been continuous for {RESTORE_MS} ms and it has a fresh AV-bay route; authority handed back"
+                    );
                 } else {
-                    log::warn!("RRLS takeover ended: the primary has been heard for {waited} ms past {RESTORE_MS} ms and reports no AV-bay route, but this RRLS has none either; authority handed back");
+                    log::warn!(
+                        "RRLS takeover ended: the primary has been heard for {waited} ms past {RESTORE_MS} ms and reports no AV-bay route, but this RRLS has none either; authority handed back"
+                    );
                 }
             }
         }
         if !self.takeover || !restored {
             self.handback_waiting_since = None;
         }
-        RRLS_HANDBACK_WAITING.store(self.handback_waiting(), std::sync::atomic::Ordering::Release);
+        RRLS_HANDBACK_WAITING.store(
+            self.handback_waiting(),
+            std::sync::atomic::Ordering::Release,
+        );
         if self.takeover || self.handback_grace_until.is_some_and(|until| now >= until) {
             self.handback_grace_until = None;
         }
@@ -2780,7 +2862,11 @@ impl Mesh {
     /// during a takeover, when it owns the AV bay and transmits directly.
     pub fn local_tx(&self, command: bool, payload: &[u8], now: u64) -> Option<Outgoing> {
         let ty = if self.role == Role::Rrls {
-            self.side_frames.lock().unwrap_or_else(|p| p.into_inner()).peek(payload).map(|info| info.ty)
+            self.side_frames
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .peek(payload)
+                .map(|info| info.ty)
         } else {
             None
         };
@@ -2841,9 +2927,10 @@ impl Mesh {
                                     now,
                                     SettingsOrigin::FramingOffer,
                                 )
-                                && let Some(state) = self.settings_framing.as_mut() {
-                                    state.offer_pending(&reply, true);
-                                }
+                                && let Some(state) = self.settings_framing.as_mut()
+                            {
+                                state.offer_pending(&reply, true);
+                            }
                         }
                         if let Some(original) = result.complete {
                             if self.settings_inbox.len() < MAX_SETTINGS_INBOX {
@@ -2903,7 +2990,9 @@ impl Mesh {
                     self.relay_seen = Some(now);
                     None
                 }
-                (Role::Rrls, HEALTH) if data.len() == 9 && data[8] <= HEALTH_DIRECT | HEALTH_AV_BAY_ROUTED => {
+                (Role::Rrls, HEALTH)
+                    if data.len() == 9 && data[8] <= HEALTH_DIRECT | HEALTH_AV_BAY_ROUTED =>
+                {
                     let session = u32::from_le_bytes(data[..4].try_into().ok()?);
                     let seq = u32::from_le_bytes(data[4..8].try_into().ok()?);
                     if self.primary_session == Some(session) {
@@ -2921,7 +3010,10 @@ impl Mesh {
                     self.primary_sequence = seq;
                     self.primary_direct = data[8] & HEALTH_DIRECT != 0;
                     self.primary_av_bay_routed = data[8] & HEALTH_AV_BAY_ROUTED != 0;
-                    if self.health_received.is_none_or(|v| now.saturating_sub(v) >= LEASE_MS) {
+                    if self
+                        .health_received
+                        .is_none_or(|v| now.saturating_sub(v) >= LEASE_MS)
+                    {
                         self.health_streak_since = Some(now);
                     }
                     self.health_received = Some(now);
@@ -2944,7 +3036,8 @@ impl Mesh {
                     // takeover (a silent-primary test causes one).
                     if self.primary_session == Some(session)
                         && self.station_state_seen.is_none_or(|(seen_session, seen)| {
-                            seen_session != session || revision.wrapping_sub(seen) <= i32::MAX as u32
+                            seen_session != session
+                                || revision.wrapping_sub(seen) <= i32::MAX as u32
                         })
                     {
                         crate::station_state::observe_radio_test(body);
@@ -2998,10 +3091,14 @@ impl Mesh {
                     let priority = if kind == UP_COMMAND {
                         254
                     } else {
-                        self.classify_namespace(data, true)
-                            .map_or(if sedsnet::side_peek::is_side_transport_frame(data) { 254 } else { 128 }, |class| {
-                                class.priority
-                            })
+                        self.classify_namespace(data, true).map_or(
+                            if sedsnet::side_peek::is_side_transport_frame(data) {
+                                254
+                            } else {
+                                128
+                            },
+                            |class| class.priority,
+                        )
                     };
                     if self.active(now) && !self.hears_av_bay(now) {
                         self.relay_suppressed_no_av_bay =
@@ -3282,7 +3379,11 @@ pub(crate) fn envelope_valid(bytes: &[u8]) -> bool {
 /// and returns its kind and payload.
 pub(crate) fn decode(bytes: &[u8]) -> Option<(u8, &[u8])> {
     let (kind, self_checked) = rr_marker(*bytes.first()?)?;
-    let overhead = if self_checked { RR_SELF_CHECKED_OVERHEAD } else { RR_CRC_OVERHEAD };
+    let overhead = if self_checked {
+        RR_SELF_CHECKED_OVERHEAD
+    } else {
+        RR_CRC_OVERHEAD
+    };
     if bytes.len() > MAX_PAYLOAD + overhead || !envelope_valid(bytes) {
         return None;
     }
@@ -3326,7 +3427,11 @@ mod envelope_tests {
                 assert_eq!(wrapped[0], RR_SELF_CHECKED[usize::from(kind - 1)]);
                 assert_eq!(wrapped.len(), checked.len() + RR_SELF_CHECKED_OVERHEAD);
             } else {
-                assert_eq!(wrapped[0], 0xE0 + kind, "kind {kind} never uses the self-checked form");
+                assert_eq!(
+                    wrapped[0],
+                    0xE0 + kind,
+                    "kind {kind} never uses the self-checked form"
+                );
                 assert_eq!(wrapped.len(), checked.len() + RR_CRC_OVERHEAD);
             }
             assert_eq!(decode(&wrapped), Some((kind, &checked[..])), "kind {kind}");
@@ -3380,7 +3485,10 @@ mod envelope_tests {
             }
         }
         for marker in 0xF1..=0xFFu8 {
-            assert_eq!(rr_marker(marker).is_some(), RR_SELF_CHECKED.contains(&marker));
+            assert_eq!(
+                rr_marker(marker).is_some(),
+                RR_SELF_CHECKED.contains(&marker)
+            );
         }
         for marker in 0..0xE0u8 {
             assert_eq!(rr_marker(marker), None);
@@ -3420,10 +3528,9 @@ pub(crate) enum RelayReason {
 impl RelayReason {
     pub(crate) fn describe(self) -> String {
         match self {
-            Self::DirectLost { gap_ms } => format!(
-                "no direct AV-bay frame for {:.1} s",
-                gap_ms as f64 / 1000.0
-            ),
+            Self::DirectLost { gap_ms } => {
+                format!("no direct AV-bay frame for {:.1} s", gap_ms as f64 / 1000.0)
+            }
             Self::DirectRestored { continuous_ms } => format!(
                 "direct AV-bay frames continuous for {:.1} s",
                 continuous_ms as f64 / 1000.0
@@ -3471,9 +3578,16 @@ impl Mesh {
                     .is_some_and(|last| now.saturating_sub(last) < LOSS_MS),
             command_ready: self.active(now),
             relay_requested: self.fallback,
-            relay_change: self.relay_reason.zip(self.relay_changed_at).map(|(reason, at)| {
-                format!("{} s ago: {}", now.saturating_sub(at) / 1000, reason.describe())
-            }),
+            relay_change: self
+                .relay_reason
+                .zip(self.relay_changed_at)
+                .map(|(reason, at)| {
+                    format!(
+                        "{} s ago: {}",
+                        now.saturating_sub(at) / 1000,
+                        reason.describe()
+                    )
+                }),
         }
     }
 }
@@ -3499,7 +3613,10 @@ mod tests {
         mesh.tick(origin + 8_000 + LOSS_MS - 1);
         assert!(!mesh.fallback);
         mesh.tick(origin + 8_000 + LOSS_MS);
-        assert!(mesh.fallback, "still requested when the AV bay stays silent for LOSS_MS");
+        assert!(
+            mesh.fallback,
+            "still requested when the AV bay stays silent for LOSS_MS"
+        );
     }
     #[test]
     fn host_control_is_bounded_independent_and_retains_serial_ownership() {
@@ -3540,11 +3657,19 @@ mod tests {
     fn a_host_control_reply_waits_out_a_busy_lane_for_the_rrls_reply_window() {
         let mut mesh = Mesh::new(Role::Primary, 1);
         assert!(mesh.queue_command_proxy(&host_control_payload(1), 0));
-        let reply = mesh.begin_transmission(1_000).expect("reply still owed after 1 s");
-        assert_eq!(reply.frame().bytes, encode(HOST_CONTROL, &host_control_payload(1)));
+        let reply = mesh
+            .begin_transmission(1_000)
+            .expect("reply still owed after 1 s");
+        assert_eq!(
+            reply.frame().bytes,
+            encode(HOST_CONTROL, &host_control_payload(1))
+        );
         mesh.finish_transmission(reply, true);
         assert!(mesh.queue_command_proxy(&host_control_payload(2), 2_000));
-        assert!(mesh.begin_transmission(3_501).is_none(), "the RRLS has re-asked by now");
+        assert!(
+            mesh.begin_transmission(3_501).is_none(),
+            "the RRLS has re-asked by now"
+        );
         assert_eq!(mesh.bytes, 0);
     }
     /// An expired reply still queued must not refuse the next one: the worker
@@ -3556,7 +3681,10 @@ mod tests {
         assert!(!mesh.queue_command_proxy(&host_control_payload(2), 1_500));
         assert!(mesh.queue_command_proxy(&host_control_payload(2), 1_501));
         let reply = mesh.begin_transmission(1_501).unwrap();
-        assert_eq!(reply.frame().bytes, encode(HOST_CONTROL, &host_control_payload(2)));
+        assert_eq!(
+            reply.frame().bytes,
+            encode(HOST_CONTROL, &host_control_payload(2))
+        );
         mesh.finish_transmission(reply, true);
         assert_eq!(mesh.bytes, 0);
         assert!(mesh.queue.is_empty());
@@ -3569,10 +3697,17 @@ mod tests {
         let mut mesh = Mesh::new(Role::Primary, 1);
         assert!(mesh.begin_owed_settings_transmission(0).is_none());
         assert!(mesh.queue_command_proxy(&host_control_payload(1), 0));
-        let reply = mesh.begin_owed_settings_transmission(900).expect("owed turn takes the reply");
-        assert_eq!(reply.frame().bytes, encode(HOST_CONTROL, &host_control_payload(1)));
+        let reply = mesh
+            .begin_owed_settings_transmission(900)
+            .expect("owed turn takes the reply");
+        assert_eq!(
+            reply.frame().bytes,
+            encode(HOST_CONTROL, &host_control_payload(1))
+        );
         assert!(mesh.finish_transmission(reply, false).is_none());
-        let retry = mesh.begin_owed_settings_transmission(1_000).expect("refused write is kept");
+        let retry = mesh
+            .begin_owed_settings_transmission(1_000)
+            .expect("refused write is kept");
         mesh.finish_transmission(retry, true);
         assert_eq!(mesh.bytes, 0);
         // Expired: dropped, not written.
@@ -3979,7 +4114,14 @@ mod tests {
     fn health_route(session: u32, seq: u32, direct: bool, av_bay_routed: bool) -> Vec<u8> {
         let mut p = session.to_le_bytes().to_vec();
         p.extend_from_slice(&seq.to_le_bytes());
-        p.push(u8::from(direct) | if av_bay_routed { HEALTH_AV_BAY_ROUTED } else { 0 });
+        p.push(
+            u8::from(direct)
+                | if av_bay_routed {
+                    HEALTH_AV_BAY_ROUTED
+                } else {
+                    0
+                },
+        );
         encode(HEALTH, &p)
     }
     /// An RRLS in takeover, the primary then cut for longer than the 30 s
@@ -4009,10 +4151,16 @@ mod tests {
             seq += 1;
             now += 500;
         }
-        assert!(rr.takeover(), "the primary is heard but cannot reach the AV bay yet");
+        assert!(
+            rr.takeover(),
+            "the primary is heard but cannot reach the AV bay yet"
+        );
         rr.incoming(true, &health_route(7, seq, true, true), now);
         rr.tick(now);
-        assert!(!rr.takeover(), "the primary has a fresh AV-bay route: authority back");
+        assert!(
+            !rr.takeover(),
+            "the primary has a fresh AV-bay route: authority back"
+        );
     }
     /// Neither station can reach the AV bay: the RRLS holds no advantage, so
     /// authority returns to the heard primary after the route lifetime.
@@ -4032,7 +4180,10 @@ mod tests {
         }
         rr.incoming(true, &health_route(7, seq, true, false), now + 1_000);
         rr.tick(now + 1_000);
-        assert!(!rr.takeover(), "bounded: an older primary or one the AV bay never answers");
+        assert!(
+            !rr.takeover(),
+            "bounded: an older primary or one the AV bay never answers"
+        );
     }
     /// The RRLS still reaches the AV bay and the primary does not: handing
     /// control over would leave nobody able to command the AV bay, so the
@@ -4049,7 +4200,10 @@ mod tests {
             now += 500;
         }
         assert!(rr.takeover(), "the primary still has no AV-bay route");
-        assert!(rr.handback_waiting(), "the RRLS shows that it keeps command for that reason");
+        assert!(
+            rr.handback_waiting(),
+            "the RRLS shows that it keeps command for that reason"
+        );
         rr.incoming(true, &health_route(7, seq, true, true), now);
         rr.tick(now);
         assert!(!rr.takeover());
@@ -4071,15 +4225,23 @@ mod tests {
     fn leave_frame() -> Vec<u8> {
         crate::telemetry_schema::initialize().unwrap();
         let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let router = sedsnet::router::Router::new(sedsnet::router::RouterConfig::new([]).with_sender("RRLS"));
+        let router = sedsnet::router::Router::new(
+            sedsnet::router::RouterConfig::new([]).with_sender("RRLS"),
+        );
         let out = sent.clone();
-        router.add_side_packed("radio", move |bytes| { out.lock().unwrap().push(bytes.to_vec()); Ok(()) });
+        router.add_side_packed("radio", move |bytes| {
+            out.lock().unwrap().push(bytes.to_vec());
+            Ok(())
+        });
         router.announce_leave().unwrap();
         router.process_all_queues().unwrap();
         let frames = sent.lock().unwrap().clone();
-        frames.into_iter()
-            .find(|bytes| sedsnet::wire_format::peek_frame_info_unchecked(bytes)
-                .is_ok_and(|info| info.envelope.ty == sedsnet::config::DataType::DiscoveryLeave))
+        frames
+            .into_iter()
+            .find(|bytes| {
+                sedsnet::wire_format::peek_frame_info_unchecked(bytes)
+                    .is_ok_and(|info| info.envelope.ty == sedsnet::config::DataType::DiscoveryLeave)
+            })
             .expect("a discovery leave on the side")
     }
     /// fullnet C-dev2: for the 30 s after a hand-back, RF still addressed its
@@ -4096,48 +4258,133 @@ mod tests {
         crate::telemetry_schema::initialize().unwrap();
         let link: crate::comms_config::CommsLinkConfig = serde_json::from_value(serde_json::json!({"interface": "serial", "port": "/dev/test-radio", "protocol": "raw_uart"})).unwrap();
         let label = std::sync::Arc::new(std::sync::Mutex::new("setup"));
-        let frames = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(&'static str, Vec<u8>)>::new()));
+        let frames =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::<(&'static str, Vec<u8>)>::new()));
         let clock = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1_000));
-        let at = |c: &std::sync::Arc<std::sync::atomic::AtomicU64>| { let c = c.clone(); Box::new(move || c.load(std::sync::atomic::Ordering::Relaxed)) as Box<dyn sedsnet::router::Clock + Send + Sync> };
-        let rrls = std::sync::Arc::new(sedsnet::router::Router::new_with_clock(sedsnet::router::RouterConfig::new([
-            sedsnet::router::EndpointHandler::new_packet_handler(crate::telemetry_schema::endpoint("ABORT"), |_| Ok(())),
-        ]).with_sender("RRLS"), at(&clock)));
-        let rf = std::sync::Arc::new(sedsnet::router::Router::new_with_clock(sedsnet::router::RouterConfig::new([
-            sedsnet::router::EndpointHandler::new_packet_handler(crate::telemetry_schema::endpoint("ABORT"), |_| Ok(())),
-        ]).with_sender("RF"), at(&clock)));
+        let at = |c: &std::sync::Arc<std::sync::atomic::AtomicU64>| {
+            let c = c.clone();
+            Box::new(move || c.load(std::sync::atomic::Ordering::Relaxed))
+                as Box<dyn sedsnet::router::Clock + Send + Sync>
+        };
+        let rrls = std::sync::Arc::new(sedsnet::router::Router::new_with_clock(
+            sedsnet::router::RouterConfig::new([
+                sedsnet::router::EndpointHandler::new_packet_handler(
+                    crate::telemetry_schema::endpoint("ABORT"),
+                    |_| Ok(()),
+                ),
+            ])
+            .with_sender("RRLS"),
+            at(&clock),
+        ));
+        let rf = std::sync::Arc::new(sedsnet::router::Router::new_with_clock(
+            sedsnet::router::RouterConfig::new([
+                sedsnet::router::EndpointHandler::new_packet_handler(
+                    crate::telemetry_schema::endpoint("ABORT"),
+                    |_| Ok(()),
+                ),
+            ])
+            .with_sender("RF"),
+            at(&clock),
+        ));
         let (out, now_label, to_rf) = (frames.clone(), label.clone(), rf.clone());
-        rrls.add_side_packed_with_options("rocket_comms", move |bytes| {
-            out.lock().unwrap().push((*now_label.lock().unwrap(), bytes.to_vec()));
-            let _ = to_rf.rx_packed_from_side(bytes, 0);
-            Ok(())
-        }, crate::rocket_router_side_options(&link, false));
+        rrls.add_side_packed_with_options(
+            "rocket_comms",
+            move |bytes| {
+                out.lock()
+                    .unwrap()
+                    .push((*now_label.lock().unwrap(), bytes.to_vec()));
+                let _ = to_rf.rx_packed_from_side(bytes, 0);
+                Ok(())
+            },
+            crate::rocket_router_side_options(&link, false),
+        );
         let back = rrls.clone();
-        rf.add_side_packed_with_options("radio", move |bytes| back.rx_packed_from_side(bytes, 0), crate::rocket_router_side_options(&link, false));
+        rf.add_side_packed_with_options(
+            "radio",
+            move |bytes| back.rx_packed_from_side(bytes, 0),
+            crate::rocket_router_side_options(&link, false),
+        );
         rrls.announce_discovery().unwrap();
         rf.announce_discovery().unwrap();
-        for _ in 0..5 { rrls.process_all_queues().unwrap(); rf.process_all_queues().unwrap(); }
-        if false { eprintln!("TOPO rrls routes={:?} rf routes={:?}", rrls.export_topology().routes.iter().map(|r| (r.side_name.clone(), r.announcers.iter().map(|a| a.sender_id.clone()).collect::<Vec<_>>(), r.reachable_endpoints.len())).collect::<Vec<_>>(), rf.export_topology().routes.iter().map(|r| (r.side_name.clone(), r.announcers.iter().map(|a| a.sender_id.clone()).collect::<Vec<_>>())).collect::<Vec<_>>()); }
+        for _ in 0..5 {
+            rrls.process_all_queues().unwrap();
+            rf.process_all_queues().unwrap();
+        }
+        if false {
+            eprintln!(
+                "TOPO rrls routes={:?} rf routes={:?}",
+                rrls.export_topology()
+                    .routes
+                    .iter()
+                    .map(|r| (
+                        r.side_name.clone(),
+                        r.announcers
+                            .iter()
+                            .map(|a| a.sender_id.clone())
+                            .collect::<Vec<_>>(),
+                        r.reachable_endpoints.len()
+                    ))
+                    .collect::<Vec<_>>(),
+                rf.export_topology()
+                    .routes
+                    .iter()
+                    .map(|r| (
+                        r.side_name.clone(),
+                        r.announcers
+                            .iter()
+                            .map(|a| a.sender_id.clone())
+                            .collect::<Vec<_>>()
+                    ))
+                    .collect::<Vec<_>>()
+            );
+        }
         let step = |what: &'static str, act: &dyn Fn()| {
             *label.lock().unwrap() = what;
             act();
-            for _ in 0..20 { clock.fetch_add(100, std::sync::atomic::Ordering::Relaxed); let _ = rrls.process_all_queues(); let _ = rf.process_all_queues(); }
+            for _ in 0..20 {
+                clock.fetch_add(100, std::sync::atomic::Ordering::Relaxed);
+                let _ = rrls.process_all_queues();
+                let _ = rf.process_all_queues();
+            }
         };
         for i in 0..4u8 {
             step("ack", &|| {
                 // RF's reliable ABORT to the RRLS: the RRLS acknowledges it.
-                let packet = sedsnet::packet::Packet::new(crate::telemetry_schema::data_type("ABORT"),
-                    &[crate::telemetry_schema::endpoint("ABORT")], "RF", 10_000 + u64::from(i), std::sync::Arc::from(&b"rf abort"[..])).unwrap();
+                let packet = sedsnet::packet::Packet::new(
+                    crate::telemetry_schema::data_type("ABORT"),
+                    &[crate::telemetry_schema::endpoint("ABORT")],
+                    "RF",
+                    10_000 + u64::from(i),
+                    std::sync::Arc::from(&b"rf abort"[..]),
+                )
+                .unwrap();
                 // Straight off the radio, as RF's frame arrives.
-                rrls.rx_packed_from_side(&sedsnet::wire_format::pack_packet(&packet), 0).unwrap();
+                rrls.rx_packed_from_side(&sedsnet::wire_format::pack_packet(&packet), 0)
+                    .unwrap();
             });
             step("leave", &|| rrls.announce_leave().unwrap());
             step("other", &|| {
-                rrls.tx(sedsnet::packet::Packet::new(crate::telemetry_schema::data_type("HEARTBEAT"),
-                    &sedsnet::endpoints_from_datatype(crate::telemetry_schema::data_type("HEARTBEAT")), "RRLS", 20_000 + u64::from(i), std::sync::Arc::from([])).unwrap()).unwrap();
+                rrls.tx(sedsnet::packet::Packet::new(
+                    crate::telemetry_schema::data_type("HEARTBEAT"),
+                    &sedsnet::endpoints_from_datatype(crate::telemetry_schema::data_type(
+                        "HEARTBEAT",
+                    )),
+                    "RRLS",
+                    20_000 + u64::from(i),
+                    std::sync::Arc::from([]),
+                )
+                .unwrap())
+                    .unwrap();
                 rrls.announce_discovery().unwrap();
             });
         }
-        let frames: Vec<_> = frames.lock().unwrap().clone().into_iter().filter(|(what, _)| *what != "setup").collect();
+        let frames: Vec<_> = frames
+            .lock()
+            .unwrap()
+            .clone()
+            .into_iter()
+            .filter(|(what, _)| *what != "setup")
+            .collect();
         let mut frames = frames;
         frames.extend(rocket_side_abort_frames());
         frames
@@ -4148,13 +4395,30 @@ mod tests {
         let link: crate::comms_config::CommsLinkConfig = serde_json::from_value(serde_json::json!({"interface": "serial", "port": "/dev/test-radio", "protocol": "raw_uart"})).unwrap();
         let clock = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1_000));
         let c = clock.clone();
-        let rrls = sedsnet::router::Router::new_with_clock(sedsnet::router::RouterConfig::new([]).with_sender("RRLS"), Box::new(move || c.load(std::sync::atomic::Ordering::Relaxed)));
+        let rrls = sedsnet::router::Router::new_with_clock(
+            sedsnet::router::RouterConfig::new([]).with_sender("RRLS"),
+            Box::new(move || c.load(std::sync::atomic::Ordering::Relaxed)),
+        );
         let frames = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let out = frames.clone();
-        rrls.add_side_packed_with_options("rocket_comms", move |bytes| { out.lock().unwrap().push(("abort", bytes.to_vec())); Ok(()) }, crate::rocket_router_side_options(&link, false));
+        rrls.add_side_packed_with_options(
+            "rocket_comms",
+            move |bytes| {
+                out.lock().unwrap().push(("abort", bytes.to_vec()));
+                Ok(())
+            },
+            crate::rocket_router_side_options(&link, false),
+        );
         for _ in 0..4 {
-            crate::telemetry_task::queue_manual_abort_wire_receipted(&rrls, crate::manual_abort_intent::WirePolicy::Untimed).unwrap();
-            for _ in 0..5 { clock.fetch_add(100, std::sync::atomic::Ordering::Relaxed); let _ = rrls.process_all_queues(); }
+            crate::telemetry_task::queue_manual_abort_wire_receipted(
+                &rrls,
+                crate::manual_abort_intent::WirePolicy::Untimed,
+            )
+            .unwrap();
+            for _ in 0..5 {
+                clock.fetch_add(100, std::sync::atomic::Ordering::Relaxed);
+                let _ = rrls.process_all_queues();
+            }
         }
         let frames = frames.lock().unwrap().clone();
         assert!(!frames.is_empty(), "ABORT frames on the rocket side");
@@ -4180,25 +4444,50 @@ mod tests {
     fn in_the_hand_back_grace_only_acks_and_the_leave_leave_the_rrls_on_the_real_rocket_side() {
         let frames = rocket_side_frames();
         for what in ["ack", "leave", "abort", "other"] {
-            assert!(frames.iter().any(|(w, _)| *w == what), "{what} frames produced");
+            assert!(
+                frames.iter().any(|(w, _)| *w == what),
+                "{what} frames produced"
+            );
         }
         let (rr, now) = handed_back_rrls();
         assert!(rr.handback_grace_open(now));
 
-        let wrapped = frames.iter().filter(|(w, b)| (*w == "leave" || *w == "ack") && sedsnet::side_peek::is_side_transport_frame(b)).count();
-        let outcomes: Vec<(&str, bool, usize, u8)> = frames.iter()
-            .map(|(what, bytes)| (*what, rr.local_tx(false, bytes, now).is_some(), bytes.len(), bytes.get(3).copied().unwrap_or(0)))
+        let wrapped = frames
+            .iter()
+            .filter(|(w, b)| {
+                (*w == "leave" || *w == "ack") && sedsnet::side_peek::is_side_transport_frame(b)
+            })
+            .count();
+        let outcomes: Vec<(&str, bool, usize, u8)> = frames
+            .iter()
+            .map(|(what, bytes)| {
+                (
+                    *what,
+                    rr.local_tx(false, bytes, now).is_some(),
+                    bytes.len(),
+                    bytes.get(3).copied().unwrap_or(0),
+                )
+            })
             .collect();
         for (what, passed, len, kind) in &outcomes {
             let want = matches!(*what, "ack" | "leave");
             // A frame the router emitted for an ACK/leave step may include
             // discovery side frames; only ACK/leave typed frames must pass.
             if !want {
-                assert!(!passed, "{what} frame (len {len}, kind {kind}) blocked in grace: {outcomes:?}");
+                assert!(
+                    !passed,
+                    "{what} frame (len {len}, kind {kind}) blocked in grace: {outcomes:?}"
+                );
             }
         }
-        assert!(outcomes.iter().any(|(w, p, _, _)| *w == "leave" && *p), "a leave passes: {outcomes:?}");
-        assert!(outcomes.iter().any(|(w, p, _, _)| *w == "ack" && *p), "an ack passes: {outcomes:?}");
+        assert!(
+            outcomes.iter().any(|(w, p, _, _)| *w == "leave" && *p),
+            "a leave passes: {outcomes:?}"
+        );
+        assert!(
+            outcomes.iter().any(|(w, p, _, _)| *w == "ack" && *p),
+            "an ack passes: {outcomes:?}"
+        );
         let _ = wrapped;
     }
 
@@ -4210,16 +4499,23 @@ mod tests {
         let mut rr = Mesh::new(Role::Rrls, 7);
         rr.tick(0);
         rr.open_abort_egress(0);
-        let outcomes: Vec<(&str, bool, usize)> = frames.iter()
+        let outcomes: Vec<(&str, bool, usize)> = frames
+            .iter()
             .map(|(what, bytes)| (*what, rr.local_tx(false, bytes, 1).is_some(), bytes.len()))
             .collect();
         for (what, passed, len) in &outcomes {
             if *what != "abort" {
-                assert!(!passed, "{what} frame (len {len}) blocked while listening: {outcomes:?}");
+                assert!(
+                    !passed,
+                    "{what} frame (len {len}) blocked while listening: {outcomes:?}"
+                );
             }
         }
         let aborts: Vec<_> = outcomes.iter().filter(|(w, _, _)| *w == "abort").collect();
-        assert!(!aborts.is_empty() && aborts.iter().any(|(_, p, _)| *p), "the ABORT passes: {outcomes:?}");
+        assert!(
+            !aborts.is_empty() && aborts.iter().any(|(_, p, _)| *p),
+            "the ABORT passes: {outcomes:?}"
+        );
     }
 
     #[test]
@@ -4235,9 +4531,18 @@ mod tests {
         let ack = packed(sedsnet::config::DataType::ReliableAck, &42u64.to_le_bytes());
         let leave = leave_frame();
         let data = packed(crate::telemetry_schema::data_type("AV_BAY_UNDERGLOW"), &[1]);
-        assert!(rr.local_tx(false, &ack, now).is_some(), "acknowledge what the AV bay still owes this RRLS");
-        assert!(rr.local_tx(false, &leave, now).is_some(), "tell the AV bay this RRLS is no longer a station");
-        assert!(rr.local_tx(true, &data, now).is_none(), "listening again: nothing else");
+        assert!(
+            rr.local_tx(false, &ack, now).is_some(),
+            "acknowledge what the AV bay still owes this RRLS"
+        );
+        assert!(
+            rr.local_tx(false, &leave, now).is_some(),
+            "tell the AV bay this RRLS is no longer a station"
+        );
+        assert!(
+            rr.local_tx(true, &data, now).is_none(),
+            "listening again: nothing else"
+        );
         assert!(rr.handback_grace_open(now));
         let after = handed_back + HANDBACK_GRACE_MS + 1;
         rr.tick(after);
@@ -4262,11 +4567,16 @@ mod tests {
         rr.assume_av_bay_heard_for_test();
         rr.incoming(true, &health(7, 1, true), 0);
         rr.tick(1);
-        assert!(!rr.takeover() && rr.local_tx(true, &[1], 1).is_none(), "primary heard: observer only");
+        assert!(
+            !rr.takeover() && rr.local_tx(true, &[1], 1).is_none(),
+            "primary heard: observer only"
+        );
         // The primary unheard for TAKEOVER_MS while the AV bay is heard.
         rr.tick(TAKEOVER_MS);
         assert!(rr.takeover());
-        let frame = rr.local_tx(true, &[1], TAKEOVER_MS).expect("takeover transmits directly");
+        let frame = rr
+            .local_tx(true, &[1], TAKEOVER_MS)
+            .expect("takeover transmits directly");
         assert_eq!(decode(&frame.bytes).unwrap().0, AV_BAY_COMMAND);
         // One HEALTH from a primary at the edge of range does not hand back,
         // and does not clear the takeover's queued commands.
@@ -4312,13 +4622,24 @@ mod tests {
         rr.incoming(true, &health(7, 1, true), 0);
         rr.tick(1);
         assert!(!rr.takeover());
-        assert!(rr.local_tx(false, &abort, 1).is_none(), "no operator Abort: observer only");
+        assert!(
+            rr.local_tx(false, &abort, 1).is_none(),
+            "no operator Abort: observer only"
+        );
         rr.open_abort_egress(10);
         assert!(abort_egress_open());
-        let sent = rr.local_tx(false, &abort, 20).expect("the operator's Abort goes on the air");
+        let sent = rr
+            .local_tx(false, &abort, 20)
+            .expect("the operator's Abort goes on the air");
         assert_eq!(decode(&sent.bytes).unwrap().0, AV_BAY_DATA);
-        assert!(rr.local_tx(false, &other, 20).is_none(), "only ABORT frames");
-        assert!(rr.local_tx(false, &abort, 10 + ABORT_EGRESS_MS).is_none(), "the window closes");
+        assert!(
+            rr.local_tx(false, &other, 20).is_none(),
+            "only ABORT frames"
+        );
+        assert!(
+            rr.local_tx(false, &abort, 10 + ABORT_EGRESS_MS).is_none(),
+            "the window closes"
+        );
         rr.incoming(true, &health(7, 2, true), 10 + ABORT_EGRESS_MS);
         rr.tick(10 + ABORT_EGRESS_MS);
         assert!(!abort_egress_open());
@@ -4402,7 +4723,10 @@ mod tests {
             sender.queue_voice(&crate::radio_voice::test_packet(role), 1);
             let packet = sender.pop(1).unwrap();
             assert!(receiver.incoming(true, &packet.bytes, 1).is_none());
-            assert_eq!(audio.try_recv().unwrap().pcm.len(), 2 * 320 * crate::radio_voice::FRAMES_PER_PACKET);
+            assert_eq!(
+                audio.try_recv().unwrap().pcm.len(),
+                2 * 320 * crate::radio_voice::FRAMES_PER_PACKET
+            );
             assert!(receiver.incoming(true, &packet.bytes, 2).is_none());
             assert!(audio.try_recv().is_err(), "duplicate audio cannot replay");
             assert!(receiver.pop(2).is_none(), "received voice cannot echo");
@@ -4496,9 +4820,15 @@ mod tests {
         );
         assert_eq!(decode(&mesh.pop(0).unwrap().bytes).unwrap().0, DOWN_DATA);
         assert_eq!(decode(&mesh.pop(0).unwrap().bytes).unwrap().0, UP_COMMAND);
-        assert!(mesh.pop(VOICE_EXPIRY_MS + 1).is_none(), "expired voice is never replayed");
+        assert!(
+            mesh.pop(VOICE_EXPIRY_MS + 1).is_none(),
+            "expired voice is never replayed"
+        );
         assert!(mesh.queue.is_empty());
-        mesh.queue_voice(&[0; crate::radio_voice::MAX_PACKET + 1], VOICE_EXPIRY_MS + 1);
+        mesh.queue_voice(
+            &[0; crate::radio_voice::MAX_PACKET + 1],
+            VOICE_EXPIRY_MS + 1,
+        );
         assert!(
             mesh.pop(VOICE_EXPIRY_MS + 1).is_none(),
             "video-sized payloads cannot enter voice"
@@ -4584,14 +4914,9 @@ mod tests {
                 "stable direct recovery must exit fallback"
             );
             assert_eq!(
-                decode(
-                    &primary
-                        .local_tx(false, b"pending", restored)
-                        .unwrap()
-                        .bytes
-                )
-                .unwrap()
-                .0,
+                decode(&primary.local_tx(false, b"pending", restored).unwrap().bytes)
+                    .unwrap()
+                    .0,
                 AV_BAY_DATA
             );
             return;
@@ -4662,7 +4987,10 @@ mod tests {
         assert!(relay.queue.is_empty());
         relay.incoming(true, &health(1, 0, false), 1);
         let observed = relay.incoming(true, &data, 1).unwrap();
-        assert!(relay.queue.is_empty(), "a relay that cannot hear the AV bay never repeats the uplink");
+        assert!(
+            relay.queue.is_empty(),
+            "a relay that cannot hear the AV bay never repeats the uplink"
+        );
         assert_eq!(relay.relay_suppressed_no_av_bay, 1);
         relay.av_bay_heard = Some(1);
         let observed_again = relay.incoming(true, &data, 1).unwrap();
@@ -5031,9 +5359,16 @@ mod tests {
     fn relay_pacing_rates(charge_heard: bool, share: u8) -> (f64, f64) {
         use crate::comms::rfd_capacity::{Capacity, Defaults, HeardAir};
         use crate::comms::virtual_uart::WireDrain;
-        let mut cap = Capacity::from_defaults(115_200, Defaults {
-            air_bps: 30_000, overhead_bytes: 16, packet_burst_ms: 250, packet_gap_ms: 15, host_share_percent: 100,
-        });
+        let mut cap = Capacity::from_defaults(
+            115_200,
+            Defaults {
+                air_bps: 30_000,
+                overhead_bytes: 16,
+                packet_burst_ms: 250,
+                packet_gap_ms: 15,
+                host_share_percent: 100,
+            },
+        );
         let wall = std::time::Instant::now();
         cap.apply_recovery_share(Some(share), wall, Some(1_000));
         let mut heard = HeardAir::default();
@@ -5069,17 +5404,34 @@ mod tests {
     fn relaying_rrls_does_not_pay_for_the_downlink_it_relays() {
         crate::telemetry_schema::initialize().unwrap();
         let mut relay = Mesh::new(Role::Rrls, 2);
-        assert!(relay.charges_heard_air(0), "an RRLS in standby charges heard air");
+        assert!(
+            relay.charges_heard_air(0),
+            "an RRLS in standby charges heard air"
+        );
         relay.incoming(true, &health(1, 0, false), 0);
-        assert!(relay.active(0) && !relay.charges_heard_air(0), "a relaying RRLS does not");
+        assert!(
+            relay.active(0) && !relay.charges_heard_air(0),
+            "a relaying RRLS does not"
+        );
         let primary = Mesh::new(Role::Primary, 1);
-        assert!(primary.charges_heard_air(0), "the primary keeps charging the RF air it hears");
+        assert!(
+            primary.charges_heard_air(0),
+            "the primary keeps charging the RF air it hears"
+        );
         // What that decision is worth at the drain profile, 35% relay share:
         let (offered, relaying) = relay_pacing_rates(relay.charges_heard_air(0), 35);
         let (_, charged) = relay_pacing_rates(primary.charges_heard_air(0), 35);
-        eprintln!("RELAY_PACING offered={offered:.0} relaying_rrls={relaying:.0} charged={charged:.0} B/s");
-        assert!(relaying >= 2.0 * charged, "the relay is not starved by its own heard charge: {relaying:.0} vs {charged:.0} B/s");
-        assert!(charged < 0.5 * offered, "the same heard downlink still charges a charged host: {charged:.0} of {offered:.0} B/s");
+        eprintln!(
+            "RELAY_PACING offered={offered:.0} relaying_rrls={relaying:.0} charged={charged:.0} B/s"
+        );
+        assert!(
+            relaying >= 2.0 * charged,
+            "the relay is not starved by its own heard charge: {relaying:.0} vs {charged:.0} B/s"
+        );
+        assert!(
+            charged < 0.5 * offered,
+            "the same heard downlink still charges a charged host: {charged:.0} of {offered:.0} B/s"
+        );
     }
 
     /// Even uncharged, the 35% share carries about 68% of the measured
@@ -5089,7 +5441,10 @@ mod tests {
     #[ignore = "per-frame overhead: needs RRLS downlink batching"]
     fn rrls_relay_share_carries_the_downlink_it_hears() {
         let (offered, sent) = relay_pacing_rates(false, 35);
-        assert!(sent >= 0.95 * offered, "the 35% relay share carries the downlink: {sent:.0} of {offered:.0} B/s");
+        assert!(
+            sent >= 0.95 * offered,
+            "the 35% relay share carries the downlink: {sent:.0} of {offered:.0} B/s"
+        );
     }
 
     /// pyroI (candidate 7ad9582): the RRLS heard the operator's ABORT and
@@ -5116,16 +5471,32 @@ mod tests {
         rr.incoming(true, &health(1, 0, false), 0);
         rr.av_bay_heard = Some(10);
         // Relayed downlink already waiting, then the operator's Abort.
-        rr.incoming(true, &encode(DOWN_DATA, &packet("BATTERY_VOLTAGE", vec![0; 4])), 10);
-        rr.incoming(true, &encode(UP_DATA, &packet("ABORT", b"SEDS_MANUAL_ABORT_V1:".to_vec())), 10);
+        rr.incoming(
+            true,
+            &encode(DOWN_DATA, &packet("BATTERY_VOLTAGE", vec![0; 4])),
+            10,
+        );
+        rr.incoming(
+            true,
+            &encode(UP_DATA, &packet("ABORT", b"SEDS_MANUAL_ABORT_V1:".to_vec())),
+            10,
+        );
         let abort = rr
             .queue
             .iter()
             .find(|q| kind_of(&q.frame.bytes) == Some(AV_BAY_DATA))
             .expect("the Abort is queued for the AV bay");
-        assert!(abort.priority >= 254, "relayed Abort priority {}", abort.priority);
+        assert!(
+            abort.priority >= 254,
+            "relayed Abort priority {}",
+            abort.priority
+        );
         let first = rr.pop(10).expect("a frame goes");
-        assert_eq!(decode(&first.bytes).unwrap().0, AV_BAY_DATA, "the Abort goes first");
+        assert_eq!(
+            decode(&first.bytes).unwrap().0,
+            AV_BAY_DATA,
+            "the Abort goes first"
+        );
     }
 
     #[test]
@@ -5138,22 +5509,35 @@ mod tests {
         rr.tick(3_500);
         assert!(rr.active(3_500), "3.5 s without HEALTH keeps the relay");
         rr.incoming(true, &encode(UP_DATA, b"relayed command"), 3_900);
-        assert!(rr.queue.iter().any(|q| kind_of(&q.frame.bytes) == Some(AV_BAY_DATA)));
+        assert!(
+            rr.queue
+                .iter()
+                .any(|q| kind_of(&q.frame.bytes) == Some(AV_BAY_DATA))
+        );
         rr.tick(4_050);
         assert!(!rr.active(4_050), "the relay lease is 4 s");
         assert!(
-            rr.queue.iter().any(|q| kind_of(&q.frame.bytes) == Some(AV_BAY_DATA)),
+            rr.queue
+                .iter()
+                .any(|q| kind_of(&q.frame.bytes) == Some(AV_BAY_DATA)),
             "a lapse stops admission but keeps frames already queued"
         );
         rr.incoming(true, &encode(UP_DATA, b"late"), 4_060);
         assert_eq!(
-            rr.queue.iter().filter(|q| kind_of(&q.frame.bytes) == Some(AV_BAY_DATA)).count(),
+            rr.queue
+                .iter()
+                .filter(|q| kind_of(&q.frame.bytes) == Some(AV_BAY_DATA))
+                .count(),
             1,
             "nothing new is admitted after the lapse"
         );
         // Direct HEALTH still ends the relay and drops queued uplink at once.
         rr.incoming(true, &health(1, 1, true), 4_100);
-        assert!(!rr.queue.iter().any(|q| kind_of(&q.frame.bytes) == Some(AV_BAY_DATA)));
+        assert!(
+            !rr.queue
+                .iter()
+                .any(|q| kind_of(&q.frame.bytes) == Some(AV_BAY_DATA))
+        );
     }
 
     #[test]
@@ -5179,7 +5563,11 @@ mod tests {
         p.tick(3_100);
         assert!(healths(&mut p, 3_100).is_empty());
         p.tick(3_250);
-        assert_eq!(healths(&mut p, 3_250), first, "same session and sequence, 250 ms later");
+        assert_eq!(
+            healths(&mut p, 3_250),
+            first,
+            "same session and sequence, 250 ms later"
+        );
         p.tick(3_400);
         assert!(healths(&mut p, 3_400).is_empty(), "one repeat per HEALTH");
         p.tick(3_500);
@@ -5195,10 +5583,15 @@ mod tests {
         let mut rr = Mesh::new(Role::Rrls, 2);
         rr.incoming(true, &health(7, 1, false), 1_000);
         assert!(rr.command_proxy_transport(1_500).is_some());
-        let view = rr.command_proxy_transport(4_000).expect("3 s without HEALTH is not a disconnect");
+        let view = rr
+            .command_proxy_transport(4_000)
+            .expect("3 s without HEALTH is not a disconnect");
         // The primary has sent 6 or 7 more HEALTH frames; the estimate trails it.
         assert_eq!(view.sequence, 1 + 4);
-        assert!(rr.command_proxy_transport(8_000).is_none(), "7 s without HEALTH is");
+        assert!(
+            rr.command_proxy_transport(8_000).is_none(),
+            "7 s without HEALTH is"
+        );
     }
 
     #[test]
@@ -5207,10 +5600,18 @@ mod tests {
         let cap = crate::comms::rfd_modem::link_share_cap_percent(64_000, 30_000, 10);
         assert_eq!(cap, Some(18));
         let warning = relay_pacing_warning(cap, None).expect("unproven pacing is reported");
-        assert!(warning.contains("unproven-S5") && warning.contains("18%"), "{warning}");
-        assert!(relay_pacing_warning(cap, Some(10)).is_some_and(|w| w.contains("GLOBAL_RETRIES=10")));
+        assert!(
+            warning.contains("unproven-S5") && warning.contains("18%"),
+            "{warning}"
+        );
+        assert!(
+            relay_pacing_warning(cap, Some(10)).is_some_and(|w| w.contains("GLOBAL_RETRIES=10"))
+        );
         // A proven S5=1 fits the profile: no cap, no warning.
-        assert_eq!(crate::comms::rfd_modem::link_share_cap_percent(64_000, 30_000, 1), None);
+        assert_eq!(
+            crate::comms::rfd_modem::link_share_cap_percent(64_000, 30_000, 1),
+            None
+        );
         assert_eq!(relay_pacing_warning(None, Some(1)), None);
     }
 
@@ -5246,7 +5647,11 @@ mod tests {
             let mut relay = Mesh::new(Role::Rrls, 2);
             relay.incoming(true, &health(1, 0, false), 0);
             relay.incoming(false, &wire(name, size, "RF", "GROUND_STATION"), 0);
-            assert_eq!(relay.pop(age).is_some(), survives, "downlink {name} age {age}");
+            assert_eq!(
+                relay.pop(age).is_some(),
+                survives,
+                "downlink {name} age {age}"
+            );
             assert_eq!(relay.dropped, u64::from(!survives));
             assert!(relay.queue.is_empty() && relay.bytes == 0);
         }
@@ -5254,20 +5659,46 @@ mod tests {
         for (age, survives) in [(249, true), (251, false)] {
             let mut relay = Mesh::new(Role::Rrls, 2);
             relay.incoming(true, &health(1, 0, false), 0);
-            relay.incoming(false, &wire("BATTERY_VOLTAGE", 4, "RF", "GROUND_STATION"), 0);
+            relay.incoming(
+                false,
+                &wire("BATTERY_VOLTAGE", 4, "RF", "GROUND_STATION"),
+                0,
+            );
             assert!(relay.pop(0).is_some(), "the RRLS hears the AV bay");
-            relay.incoming(true, &encode(UP_DATA, &wire("FLIGHT_COMMAND", 1, "GS", "FLIGHT_CONTROLLER")), 0);
-            assert_eq!(relay.pop(age).is_some(), survives, "uplink FLIGHT_COMMAND age {age}");
+            relay.incoming(
+                true,
+                &encode(
+                    UP_DATA,
+                    &wire("FLIGHT_COMMAND", 1, "GS", "FLIGHT_CONTROLLER"),
+                ),
+                0,
+            );
+            assert_eq!(
+                relay.pop(age).is_some(),
+                survives,
+                "uplink FLIGHT_COMMAND age {age}"
+            );
         }
         // Board state queued after bulk still leaves first.
         let mut relay = Mesh::new(Role::Rrls, 2);
         relay.incoming(true, &health(1, 0, false), 0);
-        relay.incoming(false, &wire("BATTERY_VOLTAGE", 4, "RF", "GROUND_STATION"), 0);
-        relay.incoming(false, &wire("BOARD_STATE_STATUS", 40, "RF", "GROUND_STATION"), 10);
+        relay.incoming(
+            false,
+            &wire("BATTERY_VOLTAGE", 4, "RF", "GROUND_STATION"),
+            0,
+        );
+        relay.incoming(
+            false,
+            &wire("BOARD_STATE_STATUS", 40, "RF", "GROUND_STATION"),
+            10,
+        );
         let first = relay.pop(400).expect("a frame after a 400 ms gap");
         let (_, body) = decode(&first.bytes).unwrap();
         assert_eq!(
-            sedsnet::wire_format::peek_frame_info(body).unwrap().envelope.ty,
+            sedsnet::wire_format::peek_frame_info(body)
+                .unwrap()
+                .envelope
+                .ty,
             crate::telemetry_schema::data_type("BOARD_STATE_STATUS")
         );
     }
@@ -5551,7 +5982,9 @@ mod tests {
             "actual SDK chunks the bootstrap"
         );
         assert!(
-            frames.iter().any(|frame| sedsnet::side_peek::is_side_compact_frame(frame)),
+            frames
+                .iter()
+                .any(|frame| sedsnet::side_peek::is_side_compact_frame(frame)),
             "actual SDK compact follower"
         );
         let timestamps = Arc::new(Mutex::new(Vec::new()));
@@ -5909,7 +6342,11 @@ mod tests {
         primary.tick(3_000);
         assert!(!primary.active(3_000), "no READY proof yet");
         assert!(primary.fallback, "relay requested");
-        assert_eq!(primary.recovery_air_share(3_000), None, "the primary keeps its share");
+        assert_eq!(
+            primary.recovery_air_share(3_000),
+            None,
+            "the primary keeps its share"
+        );
         relay.incoming(true, &health(1, 0, false), 3_000);
         assert_eq!(relay.recovery_air_share(3_000), Some(35));
         assert!(
@@ -5933,9 +6370,15 @@ mod tests {
         assert!(!rrls.observation_refresh_allowed(1_000), "no primary heard");
         rrls.incoming(true, &health(1, 1, true), 1_000);
         assert!(rrls.observation_refresh_allowed(1_500));
-        assert!(!rrls.observation_refresh_allowed(1_000 + LEASE_MS), "stale HEALTH");
+        assert!(
+            !rrls.observation_refresh_allowed(1_000 + LEASE_MS),
+            "stale HEALTH"
+        );
         rrls.incoming(true, &health(1, 2, false), 2_000);
-        assert!(!rrls.observation_refresh_allowed(2_100), "relaying needs the air");
+        assert!(
+            !rrls.observation_refresh_allowed(2_100),
+            "relaying needs the air"
+        );
         let primary = Mesh::new(Role::Primary, 1);
         assert!(!primary.observation_refresh_allowed(0));
     }
@@ -5949,8 +6392,15 @@ mod tests {
         primary.note_verified_peer(900);
         assert_eq!(primary.queue.len(), queued, "presence sends nothing");
         let seen = primary.topology_observation(5_000);
-        assert_eq!(seen.peer_age_ms, Some(4_000), "a delayed note never moves presence back");
-        assert!(!seen.relaying && !seen.command_ready, "presence grants no lease");
+        assert_eq!(
+            seen.peer_age_ms,
+            Some(4_000),
+            "a delayed note never moves presence back"
+        );
+        assert!(
+            !seen.relaying && !seen.command_ready,
+            "presence grants no lease"
+        );
         let mut rrls = Mesh::new(Role::Rrls, 2);
         rrls.note_verified_peer(1_000);
         assert_eq!(rrls.topology_peer_seen, None);
@@ -5972,13 +6422,19 @@ mod tests {
         }
         primary.direct(now);
         primary.tick(now);
-        assert!(!primary.fallback, "one-Hz reports keep the direct link live and restore it");
+        assert!(
+            !primary.fallback,
+            "one-Hz reports keep the direct link live and restore it"
+        );
         // A real loss right after a restore waits for the direct dwell.
         let restored_at = now;
         primary.tick(now + LOSS_MS);
         assert!(!primary.fallback, "no flap back within the direct dwell");
         primary.tick(restored_at + DIRECT_MIN_DWELL_MS);
-        assert!(primary.fallback, "a sustained loss still requests the relay");
+        assert!(
+            primary.fallback,
+            "a sustained loss still requests the relay"
+        );
         assert_eq!(primary.relay_transitions, 3);
     }
 
@@ -5993,7 +6449,10 @@ mod tests {
             primary.tick(now);
             now += DIRECT_GAP_MS;
         }
-        assert!(primary.fallback, "gapped frames never form a continuous direct path");
+        assert!(
+            primary.fallback,
+            "gapped frames never form a continuous direct path"
+        );
         let since = now;
         while now < since + RESTORE_MS {
             primary.direct(now);

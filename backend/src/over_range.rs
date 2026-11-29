@@ -10,8 +10,13 @@
 //! `values_json` plus the packed masks in the `over_range` column.
 
 /// Data types whose DAQ floats may carry an over-range marker.
-pub const DAQ_OVER_RANGE_TYPES: [&str; 5] =
-    ["KG1000", "DAQ_LOADCELL_CHAMBER", "KG50", "DAQ_KG50_SELECTED", "DAQ_SDADC_VOLTAGES"];
+pub const DAQ_OVER_RANGE_TYPES: [&str; 5] = [
+    "KG1000",
+    "DAQ_LOADCELL_CHAMBER",
+    "KG50",
+    "DAQ_KG50_SELECTED",
+    "DAQ_SDADC_VOLTAGES",
+];
 
 /// In-flight values_json marker for an over-range value (see
 /// [`marked_values_json`]); never stored.
@@ -20,7 +25,8 @@ const LOW_MARK: &str = "-ovr";
 
 /// True when `data_type` from `sender` may carry ±Inf over-range markers.
 pub fn daq_type_carries_markers(sender: &str, data_type: &str) -> bool {
-    crate::types::canonical_sender_id(sender.trim()) == "DAQ" && DAQ_OVER_RANGE_TYPES.contains(&data_type)
+    crate::types::canonical_sender_id(sender.trim()) == "DAQ"
+        && DAQ_OVER_RANGE_TYPES.contains(&data_type)
 }
 
 /// Turns every `Some(±Inf)` into `None`, returning (mask, low mask).
@@ -46,7 +52,11 @@ pub fn split(values: &mut [Option<f32>]) -> (u32, u32) {
 pub fn mark(values: &mut [Option<f32>], mask: u32, low: u32) {
     for (i, value) in values.iter_mut().enumerate().take(32) {
         if mask & (1 << i) != 0 {
-            *value = Some(if low & (1 << i) != 0 { f32::NEG_INFINITY } else { f32::INFINITY });
+            *value = Some(if low & (1 << i) != 0 {
+                f32::NEG_INFINITY
+            } else {
+                f32::INFINITY
+            });
         }
     }
 }
@@ -75,8 +85,11 @@ pub fn marked_values_json(values: &[Option<f32>]) -> Option<String> {
     let json: Vec<serde_json::Value> = values
         .iter()
         .map(|v| match v {
-            Some(v) if v.is_infinite() => serde_json::Value::from(if *v > 0.0 { HIGH_MARK } else { LOW_MARK }),
-            Some(v) => serde_json::Number::from_f64(f64::from(*v)).map_or(serde_json::Value::Null, serde_json::Value::Number),
+            Some(v) if v.is_infinite() => {
+                serde_json::Value::from(if *v > 0.0 { HIGH_MARK } else { LOW_MARK })
+            }
+            Some(v) => serde_json::Number::from_f64(f64::from(*v))
+                .map_or(serde_json::Value::Null, serde_json::Value::Number),
             None => serde_json::Value::Null,
         })
         .collect();
@@ -85,7 +98,9 @@ pub fn marked_values_json(values: &[Option<f32>]) -> Option<String> {
 
 /// Stored form of an in-flight values_json: markers become null and the
 /// packed masks are returned. Untouched (and None) when there is no marker.
-pub fn split_values_json(values_json: Option<&str>) -> (Option<std::borrow::Cow<'_, str>>, Option<i64>) {
+pub fn split_values_json(
+    values_json: Option<&str>,
+) -> (Option<std::borrow::Cow<'_, str>>, Option<i64>) {
     let Some(json) = values_json else {
         return (None, None);
     };
@@ -112,7 +127,10 @@ pub fn split_values_json(values_json: Option<&str>) -> (Option<std::borrow::Cow<
             }
         }
     }
-    (serde_json::to_string(&values).ok().map(Into::into), pack(mask, low))
+    (
+        serde_json::to_string(&values).ok().map(Into::into),
+        pack(mask, low),
+    )
 }
 
 /// A known-mass/zero capture averages about 200 samples of the live stream
@@ -122,7 +140,11 @@ pub fn split_values_json(values_json: Option<&str>) -> (Option<std::borrow::Cow<
 pub const CAPTURE_LOOKBACK_MS: i64 = 10_000;
 
 /// Over-range samples of `sensor` (value 0) from the DAQ at or after `since_ms`.
-pub fn count_in<'a>(rows: impl IntoIterator<Item = &'a crate::types::TelemetryRow>, sensor: &str, since_ms: i64) -> usize {
+pub fn count_in<'a>(
+    rows: impl IntoIterator<Item = &'a crate::types::TelemetryRow>,
+    sensor: &str,
+    since_ms: i64,
+) -> usize {
     rows.into_iter()
         .filter(|r| {
             r.timestamp_ms >= since_ms
@@ -170,24 +192,34 @@ pub async fn table_has_column(db: &sqlx::SqlitePool, table: &str) -> bool {
     use sqlx::Row;
     let Ok(rows) = sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA table_info({})",
-        if table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') { table } else { "telemetry" }
+        if table
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        {
+            table
+        } else {
+            "telemetry"
+        }
     )))
     .fetch_all(db)
     .await
     else {
         return false;
     };
-    rows.iter().any(|r| r.try_get::<String, _>("name").ok().as_deref() == Some("over_range"))
+    rows.iter()
+        .any(|r| r.try_get::<String, _>("name").ok().as_deref() == Some("over_range"))
 }
 
 /// Whether `schema.telemetry` (e.g. an attached "src") has the column.
 pub async fn schema_has_column(db: &sqlx::SqlitePool, schema: &str, table: &str) -> bool {
-    sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pragma_table_info(?, ?) WHERE name='over_range'")
-        .bind(table)
-        .bind(schema)
-        .fetch_one(db)
-        .await
-        .unwrap_or(0)
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM pragma_table_info(?, ?) WHERE name='over_range'",
+    )
+    .bind(table)
+    .bind(schema)
+    .fetch_one(db)
+    .await
+    .unwrap_or(0)
         > 0
 }
 
@@ -195,7 +227,9 @@ pub async fn schema_has_column(db: &sqlx::SqlitePool, schema: &str, table: &str)
 /// into a main telemetry table: `(", over_range", ", over_range")` when both
 /// have the column, otherwise empty strings.
 pub async fn copy_columns(db: &sqlx::SqlitePool, schema: &str) -> (&'static str, &'static str) {
-    if schema_has_column(db, schema, "telemetry").await && schema_has_column(db, "main", "telemetry").await {
+    if schema_has_column(db, schema, "telemetry").await
+        && schema_has_column(db, "main", "telemetry").await
+    {
         (",over_range", ",over_range")
     } else {
         ("", "")
@@ -208,7 +242,12 @@ mod tests {
 
     #[test]
     fn split_mark_and_pack_round_trip() {
-        let mut values = vec![Some(1.0), Some(f32::INFINITY), None, Some(f32::NEG_INFINITY)];
+        let mut values = vec![
+            Some(1.0),
+            Some(f32::INFINITY),
+            None,
+            Some(f32::NEG_INFINITY),
+        ];
         let (mask, low) = split(&mut values);
         assert_eq!((mask, low), (0b1010, 0b1000));
         assert_eq!(values, vec![Some(1.0), None, None, None]);
@@ -223,7 +262,9 @@ mod tests {
     #[test]
     fn a_capture_counts_over_range_samples_of_its_sensor_only() {
         use crate::types::TelemetryRow;
-        let row = |t, ty: &str, sender: &str, v: f32| TelemetryRow::marked(t, ty.into(), sender.into(), vec![Some(v)]);
+        let row = |t, ty: &str, sender: &str, v: f32| {
+            TelemetryRow::marked(t, ty.into(), sender.into(), vec![Some(v)])
+        };
         let rows = [
             row(900, "KG1000", "DAQ", f32::INFINITY),
             row(1_000, "KG1000", "DAQ", f32::INFINITY),
@@ -234,8 +275,14 @@ mod tests {
         ];
         assert_eq!(count_in(rows.iter(), "KG1000", 1_000), 2);
         assert_eq!(count_in(rows.iter(), "KG50", 0), 1);
-        assert_eq!(capture_refusal("KG1000", 2), "KG1000 over range during the capture (2 samples); fix the input and repeat");
-        assert_eq!(capture_refusal("KG50", 1), "KG50 over range during the capture (1 sample); fix the input and repeat");
+        assert_eq!(
+            capture_refusal("KG1000", 2),
+            "KG1000 over range during the capture (2 samples); fix the input and repeat"
+        );
+        assert_eq!(
+            capture_refusal("KG50", 1),
+            "KG50 over range during the capture (1 sample); fix the input and repeat"
+        );
     }
 
     #[test]
@@ -248,7 +295,10 @@ mod tests {
         let (stored, packed) = split_values_json(Some("[1.0]"));
         assert_eq!((stored.as_deref(), packed), (Some("[1.0]"), None));
         assert_eq!(marked_values_json(&[Some(1.0)]).unwrap(), "[1.0]");
-        assert_eq!(export_values_json("[1.5,null,null]", pack(0b110, 0b100)), r#"[1.5,"OVR","-OVR"]"#);
+        assert_eq!(
+            export_values_json("[1.5,null,null]", pack(0b110, 0b100)),
+            r#"[1.5,"OVR","-OVR"]"#
+        );
         assert_eq!(export_values_json("[1.5]", None), "[1.5]");
     }
 }

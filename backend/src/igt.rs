@@ -63,15 +63,15 @@ pub(crate) const LIVE_PYRO_PHRASE: &str = "LIVE PYRO";
 /// Prefix of every estimator notice while the FC flies replayed data.
 pub(crate) const SIMULATED_INPUT_PREFIX: &str = "SIMULATED input: ";
 /// Why Launch is latched closed (doc section 7.1).
-pub(crate) const LAUNCH_LATCH_REASON: &str =
-    "FC is running a ground-test image (dry-run capable): Launch is blocked until the FC reports a flight image";
+pub(crate) const LAUNCH_LATCH_REASON: &str = "FC is running a ground-test image (dry-run capable): Launch is blocked until the FC reports a flight image";
 /// A flight image where the ground-test image is needed (doc section 7.1).
 pub(crate) const FLIGHT_IMAGE_WARNING: &str =
     "FC is running a flight image: integrated ground test unavailable, flash the ground-test image";
 const HITL_IMAGE_NOTICE: &str =
     "FC is running a ground-test image (dry-run capable). HITL does not block Launch.";
 const IGT_IMAGE_NOTICE: &str = "FC is running the ground-test image.";
-const LATCH_CLEARED: &str = "FC reports a flight image: the ground-test image Launch block is cleared.";
+const LATCH_CLEARED: &str =
+    "FC reports a flight image: the ground-test image Launch block is cleared.";
 
 /// Which FC image is on the network (word 14 bit 7 of the FC's BOARD_HEALTH).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -102,14 +102,18 @@ pub struct ImageNotice {
 // Safety catalog (About safety): igt-image-latch. Keep backend/src/safety_catalog_rules.rs in step.
 pub(crate) fn latch_mode() -> bool {
     use crate::station_mode::Mode;
-    matches!(crate::runtime_mode::current(), Mode::Normal | Mode::TestFire | Mode::Testing)
+    matches!(
+        crate::runtime_mode::current(),
+        Mode::Normal | Mode::TestFire | Mode::Testing
+    )
 }
 
 /// The integrated ground test behaviour (Ground test controls, IGT status,
 /// SIMULATED labels and recording rows, the IGT Launch gate) is on: the
 /// integrated ground test mode, or HITL with the HITL replay on.
 pub(crate) fn igt_active(state: &AppState) -> bool {
-    crate::runtime_mode::is_igt() || (crate::runtime_mode::is_hitl() && state.igt.settings().hitl_replay)
+    crate::runtime_mode::is_igt()
+        || (crate::runtime_mode::is_hitl() && state.igt.settings().hitl_replay)
 }
 
 /// The fill follows test fire: test fire, and the integrated ground test
@@ -296,15 +300,26 @@ fn active(settings: &Settings) -> bool {
 /// What the station shows about the FC image now (doc section 7.1).
 fn image_notice(inner: &Inner) -> Option<ImageNotice> {
     use crate::station_mode::Mode;
-    let notice = |level, text: &str| Some(ImageNotice { level, text: text.into() });
+    let notice = |level, text: &str| {
+        Some(ImageNotice {
+            level,
+            text: text.into(),
+        })
+    };
     if latch_mode() {
-        return if inner.latched { notice(NoticeLevel::Warning, LAUNCH_LATCH_REASON) } else { None };
+        return if inner.latched {
+            notice(NoticeLevel::Warning, LAUNCH_LATCH_REASON)
+        } else {
+            None
+        };
     }
     let active = active(&inner.settings);
     match (crate::runtime_mode::current(), inner.image) {
         (_, FcImage::Flight) if active => notice(NoticeLevel::Warning, FLIGHT_IMAGE_WARNING),
         (Mode::Hitl, FcImage::GroundTest) => notice(NoticeLevel::Info, HITL_IMAGE_NOTICE),
-        (Mode::IntegratedGroundTest, FcImage::GroundTest) => notice(NoticeLevel::Info, IGT_IMAGE_NOTICE),
+        (Mode::IntegratedGroundTest, FcImage::GroundTest) => {
+            notice(NoticeLevel::Info, IGT_IMAGE_NOTICE)
+        }
         _ => None,
     }
 }
@@ -415,7 +430,11 @@ impl Tracker {
 
     /// The last report says Sim (fresh or not: a silent FC may still fly).
     fn reports_sim(&self) -> bool {
-        self.inner.lock().unwrap().report.is_some_and(|r| r.supported && r.mode == FcMode::Sim)
+        self.inner
+            .lock()
+            .unwrap()
+            .report
+            .is_some_and(|r| r.supported && r.mode == FcMode::Sim)
     }
 
     /// Republish when anything shown changed (a report's content, or the
@@ -425,8 +444,13 @@ impl Tracker {
     pub fn publish(&self) -> Option<Status> {
         let status = self.status();
         let changed = self.tx.send_if_modified(|current| {
-            let changed = Status { updated_ms: None, ..current.clone() }
-                != Status { updated_ms: None, ..status.clone() };
+            let changed = Status {
+                updated_ms: None,
+                ..current.clone()
+            } != Status {
+                updated_ms: None,
+                ..status.clone()
+            };
             if changed {
                 *current = status.clone();
             }
@@ -438,9 +462,11 @@ impl Tracker {
     /// The last report while it still describes the FC.
     pub fn fresh_report(&self, now: Instant) -> Option<Report> {
         let inner = self.inner.lock().unwrap();
-        inner
-            .report
-            .filter(|_| inner.at.is_some_and(|at| now.saturating_duration_since(at) <= REPORT_FRESH))
+        inner.report.filter(|_| {
+            inner
+                .at
+                .is_some_and(|at| now.saturating_duration_since(at) <= REPORT_FRESH)
+        })
     }
 
     /// The FC flies (or flew, until it leaves the mode) replayed data: mode
@@ -453,7 +479,11 @@ impl Tracker {
     }
 
     pub fn live_pyro(&self) -> bool {
-        self.inner.lock().unwrap().report.is_some_and(|r| r.supported && r.live_pyro)
+        self.inner
+            .lock()
+            .unwrap()
+            .report
+            .is_some_and(|r| r.supported && r.live_pyro)
     }
 
     pub fn sim_altitude_m(&self) -> Option<f64> {
@@ -473,7 +503,11 @@ impl Tracker {
         inner.report = Some(report);
         inner.at = Some(now);
         inner.updated_ms = Some(wall_ms);
-        inner.image = if report.supported { FcImage::GroundTest } else { FcImage::Flight };
+        inner.image = if report.supported {
+            FcImage::GroundTest
+        } else {
+            FcImage::Flight
+        };
         // Only a fresh flight-image report clears the latch.
         if !report.supported && inner.latched {
             inner.latched = false;
@@ -509,7 +543,8 @@ fn transition_notices(previous: Option<Report>, next: Report, igt_active: bool) 
     let prev = previous.unwrap_or(Report::UNSUPPORTED);
     if !igt_active {
         // An FC in ground-test mode under a flight station is never expected.
-        if next.supported && next.mode != FcMode::Off && (prev.mode != next.mode || !prev.supported) {
+        if next.supported && next.mode != FcMode::Off && (prev.mode != next.mode || !prev.supported)
+        {
             notices.push(Notice::Warning(format!(
                 "FC reports integrated ground test mode {} while the station is in {} mode. Send IgtExit from an Integrated ground test station or reset the FC to Startup.",
                 next.mode.label(),
@@ -523,7 +558,11 @@ fn transition_notices(previous: Option<Report>, next: Report, igt_active: bool) 
         return notices;
     }
     if next.mode != prev.mode {
-        let pyro = if next.live_pyro { "LIVE PYRO armed" } else { "pyro DRY-RUN" };
+        let pyro = if next.live_pyro {
+            "LIVE PYRO armed"
+        } else {
+            "pyro DRY-RUN"
+        };
         notices.push(match next.mode {
             FcMode::Validating => Notice::Info(
                 "FC ground test entered: validating the SD-card replay files (pyro DRY-RUN).".into(),
@@ -558,16 +597,28 @@ fn transition_notices(previous: Option<Report>, next: Report, igt_active: bool) 
         )));
     }
     if next.reason != prev.reason && informational(next.reason) && next.mode != FcMode::Fault {
-        notices.push(Notice::Info(format!("FC ground test: {}.", reason_text(next.reason))));
+        notices.push(Notice::Info(format!(
+            "FC ground test: {}.",
+            reason_text(next.reason)
+        )));
     }
-    if next.mode != FcMode::Off && prev.supported && prev.mode == next.mode && next.live_pyro != prev.live_pyro {
+    if next.mode != FcMode::Off
+        && prev.supported
+        && prev.mode == next.mode
+        && next.live_pyro != prev.live_pyro
+    {
         notices.push(if next.live_pyro {
-            Notice::Warning("FC ground test: LIVE PYRO armed; the drogue and main outputs will fire.".into())
+            Notice::Warning(
+                "FC ground test: LIVE PYRO armed; the drogue and main outputs will fire.".into(),
+            )
         } else {
             Notice::Info("FC ground test: pyro back to DRY-RUN.".into())
         });
     }
-    if prev.gps_simulated && !next.gps_simulated && matches!(next.mode, FcMode::Done | FcMode::Sim | FcMode::Fault) {
+    if prev.gps_simulated
+        && !next.gps_simulated
+        && matches!(next.mode, FcMode::Done | FcMode::Sim | FcMode::Fault)
+    {
         notices.push(Notice::Info("FC ground test: GPS switched to real.".into()));
     }
     notices
@@ -669,9 +720,12 @@ fn sync_image_notice(state: &AppState) {
     }
     let previous = inner.shown.take();
     let quiet = |notice: &ImageNotice| {
-        notice.level == NoticeLevel::Info && crate::runtime_mode::current() == Mode::IntegratedGroundTest
+        notice.level == NoticeLevel::Info
+            && crate::runtime_mode::current() == Mode::IntegratedGroundTest
     };
-    let cleared_latch = previous.as_ref().is_some_and(|(notice, _)| notice.text == LAUNCH_LATCH_REASON)
+    let cleared_latch = previous
+        .as_ref()
+        .is_some_and(|(notice, _)| notice.text == LAUNCH_LATCH_REASON)
         && !inner.latched
         && inner.image == FcImage::Flight;
     // Notifications are raised outside the tracker lock.
@@ -710,7 +764,11 @@ pub(crate) fn observe_health(state: &AppState, words: &[u32]) {
         publish(state);
         return;
     };
-    let notices = state.igt.observe(report, Instant::now(), crate::telemetry_task::get_current_timestamp_ms());
+    let notices = state.igt.observe(
+        report,
+        Instant::now(),
+        crate::telemetry_task::get_current_timestamp_ms(),
+    );
     raise(state, notices);
     publish(state);
 }
@@ -726,7 +784,9 @@ pub(crate) fn tick(state: &AppState) {
 fn launched(state: &AppState) -> bool {
     use std::sync::atomic::Ordering;
     state.launch_indicator_latched()
-        || state.launch_sequence_command_pending.load(Ordering::Acquire)
+        || state
+            .launch_sequence_command_pending
+            .load(Ordering::Acquire)
         || (state.local_flight_state_snapshot() as u8) >= FlightState::Launch as u8
             && state.local_flight_state_snapshot() != FlightState::Aborted
 }
@@ -791,8 +851,18 @@ pub(crate) fn ready_for_test(state: &AppState) {
     if !igt_active(state) {
         return;
     }
-    let ready = Report { mode: FcMode::Ready, ..Report::UNSUPPORTED };
-    state.igt.observe(Report { supported: true, ..ready }, Instant::now(), 1);
+    let ready = Report {
+        mode: FcMode::Ready,
+        ..Report::UNSUPPORTED
+    };
+    state.igt.observe(
+        Report {
+            supported: true,
+            ..ready
+        },
+        Instant::now(),
+        1,
+    );
 }
 
 pub(crate) fn launch_ready(state: &AppState) -> bool {
@@ -812,7 +882,10 @@ pub(crate) fn is_igt_command(cmd: &TelemetryCommand) -> bool {
 /// Commands the plain command path never sends: they need the ticketed
 /// prepare/confirm flow.
 pub(crate) fn requires_ticket(cmd: &TelemetryCommand) -> bool {
-    matches!(cmd, TelemetryCommand::IgtEnter | TelemetryCommand::IgtLivePyro)
+    matches!(
+        cmd,
+        TelemetryCommand::IgtEnter | TelemetryCommand::IgtLivePyro
+    )
 }
 
 /// The station-side gate of a Ground test control. `None` for other commands.
@@ -834,7 +907,9 @@ fn gate(state: &AppState, cmd: &TelemetryCommand, now: Instant) -> Result<(), St
         ));
     }
     if !igt_active(state) {
-        return Err(crate::runtime_mode::unavailable(crate::sequences::command_name(cmd)));
+        return Err(crate::runtime_mode::unavailable(
+            crate::sequences::command_name(cmd),
+        ));
     }
     if crate::rrls::is_rrls() {
         return Err("Ground test controls are sent only by the primary GroundStation.".into());
@@ -848,7 +923,10 @@ fn gate(state: &AppState, cmd: &TelemetryCommand, now: Instant) -> Result<(), St
                 ));
             }
             if launched(state) {
-                return Err("Enter ground test is refused after a Launch; reset the FC to Startup first.".into());
+                return Err(
+                    "Enter ground test is refused after a Launch; reset the FC to Startup first."
+                        .into(),
+                );
             }
             let report = state.igt.fresh_report(now).ok_or_else(|| {
                 "No recent FC ground-test status; wait for the FC's BOARD_HEALTH.".to_string()
@@ -857,14 +935,19 @@ fn gate(state: &AppState, cmd: &TelemetryCommand, now: Instant) -> Result<(), St
                 return Err("The FC image has no ground-test support; load an FC image built with --ground-test.".into());
             }
             if !matches!(report.mode, FcMode::Off | FcMode::Fault | FcMode::Done) {
-                return Err(format!("The FC ground test is already {}.", report.mode.label()));
+                return Err(format!(
+                    "The FC ground test is already {}.",
+                    report.mode.label()
+                ));
             }
             match state.fc_phase.snapshot().map(|seen| seen.phase) {
                 Some(FlightState::Startup) => Ok(()),
                 Some(phase) => Err(format!(
                     "The FC is in {phase:?}; it accepts Enter ground test only in Startup (reset it to Startup first)."
                 )),
-                None => Err("The FC phase is unknown; wait for the FC's flight state report.".into()),
+                None => {
+                    Err("The FC phase is unknown; wait for the FC's flight state report.".into())
+                }
             }
         }
         TelemetryCommand::IgtLivePyro => {
@@ -878,7 +961,10 @@ fn gate(state: &AppState, cmd: &TelemetryCommand, now: Instant) -> Result<(), St
                     r.mode.label()
                 )),
                 Some(_) => Err("The FC image has no ground-test support.".into()),
-                None => Err("No recent FC ground-test status; LIVE PYRO needs the FC to report Ready.".into()),
+                None => Err(
+                    "No recent FC ground-test status; LIVE PYRO needs the FC to report Ready."
+                        .into(),
+                ),
             }
         }
         // Dry-run only makes things safer; exit is refused by the FC in Sim.
@@ -893,7 +979,8 @@ pub(crate) fn decorate_policy(state: &AppState, policy: &mut crate::sequences::A
     let now = Instant::now();
     let report = state.igt.fresh_report(now);
     let launch = launch_command_refusal(state, &TelemetryCommand::Launch);
-    let ground_station_launch = launch_command_refusal(state, &TelemetryCommand::GroundStationLaunch);
+    let ground_station_launch =
+        launch_command_refusal(state, &TelemetryCommand::GroundStationLaunch);
     let phase_step = phase_step_refusal(state);
     let disable = |control: &mut crate::sequences::ActionControl, reason: &Option<String>| {
         if let Some(reason) = reason {
@@ -957,11 +1044,20 @@ pub(crate) fn fc_byte(cmd: &TelemetryCommand) -> Option<u8> {
 }
 
 /// Queue a Ground test command to the FC.
-pub(crate) fn send(state: &AppState, router: &sedsnet::router::Router, cmd: &TelemetryCommand) -> Result<(), String> {
+pub(crate) fn send(
+    state: &AppState,
+    router: &sedsnet::router::Router,
+    cmd: &TelemetryCommand,
+) -> Result<(), String> {
     let byte = fc_byte(cmd).ok_or("not a ground test command")?;
     let name = crate::sequences::command_name(cmd);
-    crate::telemetry_task::queue_locally_routed_flight_command(state, router, &format!("{name} command"), &[byte])
-        .map_err(|error| format!("{name} was not queued: {error:?}"))?;
+    crate::telemetry_task::queue_locally_routed_flight_command(
+        state,
+        router,
+        &format!("{name} command"),
+        &[byte],
+    )
+    .map_err(|error| format!("{name} was not queued: {error:?}"))?;
     crate::telemetry_task::flush_command_tx(router, "Ground test command tx");
     log::info!("{name} command sent to the flight computer ({byte})");
     Ok(())
@@ -992,7 +1088,10 @@ fn principal_context(principal: &AuthPrincipal) -> String {
 fn session_binding(headers: &HeaderMap) -> Option<String> {
     crate::web::bearer_token_from_headers(headers).map(|token| {
         let digest = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
-        digest.as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect()
+        digest.as_ref()[..16]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     })
 }
 
@@ -1001,9 +1100,15 @@ fn refusal(status: StatusCode, text: impl Into<String>) -> (StatusCode, String) 
 }
 
 /// Who may take this action at all.
-fn principal_allowed(principal: &AuthPrincipal, action: &Action) -> Result<(), (StatusCode, String)> {
+fn principal_allowed(
+    principal: &AuthPrincipal,
+    action: &Action,
+) -> Result<(), (StatusCode, String)> {
     if principal.anonymous || principal.username.is_none() {
-        return Err(refusal(StatusCode::FORBIDDEN, "Ground test reviews need a signed-in operator."));
+        return Err(refusal(
+            StatusCode::FORBIDDEN,
+            "Ground test reviews need a signed-in operator.",
+        ));
     }
     match action {
         Action::LivePyro if !principal.is_admin() => Err(refusal(
@@ -1036,12 +1141,21 @@ pub(crate) fn prepare(
     session: Option<String>,
     body: &[u8],
 ) -> Result<serde_json::Value, (StatusCode, String)> {
-    let request: PrepareRequest = serde_json::from_slice(body)
-        .map_err(|_| refusal(StatusCode::BAD_REQUEST, "Invalid ground test review request."))?;
+    let request: PrepareRequest = serde_json::from_slice(body).map_err(|_| {
+        refusal(
+            StatusCode::BAD_REQUEST,
+            "Invalid ground test review request.",
+        )
+    })?;
     let action = match request.action.as_str() {
         "enter" => Action::Enter,
         "live_pyro" => Action::LivePyro,
-        _ => return Err(refusal(StatusCode::BAD_REQUEST, "Unknown ground test action.")),
+        _ => {
+            return Err(refusal(
+                StatusCode::BAD_REQUEST,
+                "Unknown ground test action.",
+            ));
+        }
     };
     principal_allowed(principal, &action)?;
     admit(state, &action)?;
@@ -1093,18 +1207,32 @@ pub(crate) fn confirm(
         let index = inner.tickets.iter().position(|t| t.id == request.ticket);
         index.map(|index| inner.tickets.remove(index))
     }
-    .ok_or_else(|| refusal(StatusCode::CONFLICT, "This ground test review is unknown or was already used. Review again."))?;
+    .ok_or_else(|| {
+        refusal(
+            StatusCode::CONFLICT,
+            "This ground test review is unknown or was already used. Review again.",
+        )
+    })?;
     if ticket.created.elapsed() > TICKET_TTL {
-        return Err(refusal(StatusCode::CONFLICT, "This ground test review expired. Review again."));
+        return Err(refusal(
+            StatusCode::CONFLICT,
+            "This ground test review expired. Review again.",
+        ));
     }
     if ticket.principal != principal_context(principal) || ticket.session != session {
-        return Err(refusal(StatusCode::CONFLICT, "This ground test review belongs to another session."));
+        return Err(refusal(
+            StatusCode::CONFLICT,
+            "This ground test review belongs to another session.",
+        ));
     }
     principal_allowed(principal, &ticket.action)?;
     if ticket.action == Action::LivePyro
         && request.confirmation.as_deref().map(str::trim) != Some(LIVE_PYRO_PHRASE)
     {
-        return Err(refusal(StatusCode::BAD_REQUEST, "Type LIVE PYRO exactly to arm live pyro."));
+        return Err(refusal(
+            StatusCode::BAD_REQUEST,
+            "Type LIVE PYRO exactly to arm live pyro.",
+        ));
     }
     admit(state, &ticket.action)?;
     Ok(ticket.action.command())
@@ -1126,7 +1254,9 @@ pub(crate) fn load_persisted(state: &AppState) {
 }
 
 async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return response;
     }
     (
@@ -1140,39 +1270,56 @@ fn error_response((status, text): (StatusCode, String)) -> Response {
     (status, Json(json!({"error": text}))).into_response()
 }
 
-async fn post_prepare(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
+async fn post_prepare(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
+            Ok(principal) => principal,
+            Err(response) => return response,
+        };
     match prepare(&state, &principal, session_binding(&headers), &body) {
         Ok(value) => Json(value).into_response(),
         Err(error) => error_response(error),
     }
 }
 
-async fn post_confirm(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
+async fn post_confirm(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
+            Ok(principal) => principal,
+            Err(response) => return response,
+        };
     let cmd = match confirm(&state, &principal, session_binding(&headers), &body) {
         Ok(cmd) => cmd,
         Err(error) => return error_response(error),
     };
     // LIVE PYRO arms the FC's pyro channels: the proximity lock's arming class.
-    if let Some(message) = crate::proximity_lock::admission_refusal(&state, &cmd, principal.username.as_deref()) {
+    if let Some(message) =
+        crate::proximity_lock::admission_refusal(&state, &cmd, principal.username.as_deref())
+    {
         return error_response(refusal(StatusCode::CONFLICT, message));
     }
     let Some(router) = state.topology_router.get() else {
-        return error_response(refusal(StatusCode::SERVICE_UNAVAILABLE, "The station network is not running."));
+        return error_response(refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The station network is not running.",
+        ));
     };
     let name = crate::sequences::command_name(&cmd);
     match send(&state, router, &cmd) {
         Ok(()) => {
             let actor = principal.username.clone().unwrap_or_default();
             let text = match cmd {
-                TelemetryCommand::IgtLivePyro => format!("LIVE PYRO requested by {actor}: IgtLivePyro sent to the FC."),
+                TelemetryCommand::IgtLivePyro => {
+                    format!("LIVE PYRO requested by {actor}: IgtLivePyro sent to the FC.")
+                }
                 _ => format!("Enter ground test requested by {actor}: IgtEnter sent to the FC."),
             };
             log::warn!("{text}");
@@ -1189,7 +1336,10 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/api/igt", get(get_status))
         .route("/api/igt/prepare", post(post_prepare))
         .route("/api/igt/confirm", post(post_confirm))
-        .route("/api/igt/settings", get(settings::get_settings).put(settings::put_settings))
+        .route(
+            "/api/igt/settings",
+            get(settings::get_settings).put(settings::put_settings),
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -1231,12 +1381,20 @@ pub fn decode_sim_sample(values: &[Option<f32>]) -> Option<SimSample> {
         kind,
         series,
         t_s: values[1].unwrap_or(f32::NAN),
-        values: values[2..2 + count].iter().map(|v| v.unwrap_or(f32::NAN)).collect(),
+        values: values[2..2 + count]
+            .iter()
+            .map(|v| v.unwrap_or(f32::NAN))
+            .collect(),
     })
 }
 
 /// The live UI rows of an FC SIM_SAMPLE (the raw sample is recorded as is).
-pub(crate) fn sim_rows(state: &AppState, sender_id: &str, ts_ms: i64, values: &[Option<f32>]) -> Vec<TelemetryRow> {
+pub(crate) fn sim_rows(
+    state: &AppState,
+    sender_id: &str,
+    ts_ms: i64,
+    values: &[Option<f32>],
+) -> Vec<TelemetryRow> {
     if crate::types::canonical_sender_id(sender_id.trim()) != "FC" {
         return Vec::new();
     }
@@ -1252,7 +1410,9 @@ pub(crate) fn sim_rows(state: &AppState, sender_id: &str, ts_ms: i64, values: &[
         timestamp_ms: ts_ms,
         data_type: sample.series.into(),
         sender_id: sender_id.to_string(),
-        values: sample.values.into_iter().map(Some).collect(), over_range: 0, over_range_low: 0,
+        values: sample.values.into_iter().map(Some).collect(),
+        over_range: 0,
+        over_range_low: 0,
     }]
 }
 

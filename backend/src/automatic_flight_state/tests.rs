@@ -8,8 +8,13 @@ pub(crate) fn isolated(name: &str) -> bool {
 pub(crate) async fn ready() -> (Arc<AppState>, Arc<Router>) {
     // The actual GS bootstrap configures its public SDK ring with this helper.
     // SDK RouterConfig defaults reserve only 128 bytes, not the GS 4096 bytes.
-    ready_with_config(RouterConfig::new([]).with_sender("GS")
-        .with_memory_config(crate::network_memory_config()).unwrap()).await
+    ready_with_config(
+        RouterConfig::new([])
+            .with_sender("GS")
+            .with_memory_config(crate::network_memory_config())
+            .unwrap(),
+    )
+    .await
 }
 async fn ready_with_config(config: RouterConfig) -> (Arc<AppState>, Arc<Router>) {
     crate::telemetry_schema::initialize().unwrap();
@@ -48,16 +53,22 @@ impl PhasePeer {
     async fn connect(host: &Router) -> Self {
         let endpoint = crate::telemetry_schema::endpoint("FLIGHT_STATE");
         let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
-        let peer = Router::new(RouterConfig::new([
-            sedsnet::router::EndpointHandler::new_packet_handler(endpoint, |_| Ok(())),
-        ]).with_sender("PHASE_OBSERVER"));
-        peer.enable_network_variable(ty, sedsnet::router::NetworkVariablePermissions::READ_ONLY).unwrap();
+        let peer = Router::new(
+            RouterConfig::new([sedsnet::router::EndpointHandler::new_packet_handler(
+                endpoint,
+                |_| Ok(()),
+            )])
+            .with_sender("PHASE_OBSERVER"),
+        );
+        peer.enable_network_variable(ty, sedsnet::router::NetworkVariablePermissions::READ_ONLY)
+            .unwrap();
         let received = Arc::new(std::sync::Mutex::new(Vec::new()));
         let capture = received.clone();
         peer.on_network_variable_update(ty, move |packet| {
             capture.lock().unwrap().push(packet.clone());
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
         let outgoing = Arc::new(std::sync::Mutex::new(Vec::new()));
         let output = outgoing.clone();
         let host_side = host.add_side_packed("phase-peer", move |wire| {
@@ -70,25 +81,38 @@ impl PhasePeer {
             output.lock().unwrap().push(wire.to_vec());
             Ok(())
         });
-        let result = Self { router: peer, host_side, peer_side, outgoing, incoming, received };
+        let result = Self {
+            router: peer,
+            host_side,
+            peer_side,
+            outgoing,
+            incoming,
+            received,
+        };
         host.announce_discovery().unwrap();
         result.router.announce_discovery().unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
                 result.service(host);
-                if host.export_topology().routes.iter().any(|route|
-                    route.side_id == result.host_side && route.reachable_endpoints.contains(&endpoint)) {
+                if host.export_topology().routes.iter().any(|route| {
+                    route.side_id == result.host_side
+                        && route.reachable_endpoints.contains(&endpoint)
+                }) {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             }
-        }).await.expect("actual peer Discovery prerequisite");
+        })
+        .await
+        .expect("actual peer Discovery prerequisite");
         result
     }
     fn service(&self, host: &Router) {
         host.process_all_queues_with_timeout(0).unwrap();
         for wire in std::mem::take(&mut *self.outgoing.lock().unwrap()) {
-            self.router.rx_packed_from_side(&wire, self.peer_side).unwrap();
+            self.router
+                .rx_packed_from_side(&wire, self.peer_side)
+                .unwrap();
         }
         self.router.process_all_queues_with_timeout(0).unwrap();
         for wire in std::mem::take(&mut *self.incoming.lock().unwrap()) {
@@ -103,10 +127,14 @@ impl PhasePeer {
                     packet.packet_id() == original.packet_id()
                         && packet.timestamp() == original.timestamp()
                         && packet.payload() == original.payload()
-                }) { break; }
+                }) {
+                    break;
+                }
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             }
-        }).await.expect("original phase reaches actual public managed peer");
+        })
+        .await
+        .expect("original phase reaches actual public managed peer");
         // Also process the real acknowledgment/control responses already due;
         // no internal queue clear or synthetic ACK substitutes for retirement.
         self.service(host);
@@ -347,7 +375,10 @@ async fn actual_sdk_default_ring_capacity_refuses_next_phase_without_partial_acc
     if isolated("actual_sdk_default_ring_capacity_refuses_next_phase_without_partial_acceptance") {
         return;
     }
-    assert_eq!(sedsnet::config::RuntimeMemoryConfig::default().starting_queue_size, 128);
+    assert_eq!(
+        sedsnet::config::RuntimeMemoryConfig::default().starting_queue_size,
+        128
+    );
     let (state, router) = ready_with_config(RouterConfig::new([]).with_sender("GS")).await;
     let first = Observation::begin(&state).unwrap();
     assert!(publish(&state, legacy(&first, FlightState::Idle)));
@@ -356,26 +387,58 @@ async fn actual_sdk_default_ring_capacity_refuses_next_phase_without_partial_acc
     let before = crate::network_variables::automatic_idle_test_snapshot();
     let observation = Observation::begin(&state).unwrap();
     let proposal = legacy(&observation, FlightState::PreFill);
-    let packet = crate::network_variables::automatic_phase_packet(&router, proposal.target as u8).unwrap();
+    let packet =
+        crate::network_variables::automatic_phase_packet(&router, proposal.target as u8).unwrap();
     let original_id = packet.packet_id();
     let original_utc = packet.timestamp();
     let identity = crate::network_variables::AutomaticPhaseIdentity {
         original: crate::network_variables::AutomaticIdleIdentity {
-            packet_id: original_id, timestamp: original_utc, generation: observation.generation(),
-        }, phase: proposal.target as u8,
+            packet_id: original_id,
+            timestamp: original_utc,
+            generation: observation.generation(),
+        },
+        phase: proposal.target as u8,
     };
-    let mut prepared = router.prepare_network_variable_batch(vec![packet],
-        crate::network_variables::automatic_idle_batch_limits()).unwrap_or_else(|failure| panic!("actual preparation: {:?}", failure.error));
-    let model = crate::flight_sim::prepare_automatic_phase(proposal.original.expected, proposal.target);
-    assert!(matches!(crate::gse::try_commit_automatic_phase(&state, proposal, identity, &model, &mut prepared),
-        Err(Error::Sdk(sedsnet::router::TryManagedBatchError::Capacity))));
+    let mut prepared = router
+        .prepare_network_variable_batch(
+            vec![packet],
+            crate::network_variables::automatic_idle_batch_limits(),
+        )
+        .unwrap_or_else(|failure| panic!("actual preparation: {:?}", failure.error));
+    let model =
+        crate::flight_sim::prepare_automatic_phase(proposal.original.expected, proposal.target);
+    assert!(matches!(
+        crate::gse::try_commit_automatic_phase(&state, proposal, identity, &model, &mut prepared),
+        Err(Error::Sdk(sedsnet::router::TryManagedBatchError::Capacity))
+    ));
     assert_eq!(state.local_flight_state_snapshot(), FlightState::Idle);
-    assert_eq!(crate::network_variables::automatic_idle_test_snapshot(), before);
+    assert_eq!(
+        crate::network_variables::automatic_idle_test_snapshot(),
+        before
+    );
     let unchanged = cached(&router).unwrap();
-    assert_eq!((unchanged.packet_id(), unchanged.timestamp(), unchanged.payload()),
-        (accepted.packet_id(), accepted.timestamp(), accepted.payload()));
-    let returned = prepared.into_packets().expect("Capacity leaves exact originals caller owned");
+    assert_eq!(
+        (
+            unchanged.packet_id(),
+            unchanged.timestamp(),
+            unchanged.payload()
+        ),
+        (
+            accepted.packet_id(),
+            accepted.timestamp(),
+            accepted.payload()
+        )
+    );
+    let returned = prepared
+        .into_packets()
+        .expect("Capacity leaves exact originals caller owned");
     assert_eq!(returned.len(), 1);
-    assert_eq!((returned[0].packet_id(), returned[0].timestamp(), returned[0].payload()),
-        (original_id, original_utc, &[FlightState::PreFill as u8][..]));
+    assert_eq!(
+        (
+            returned[0].packet_id(),
+            returned[0].timestamp(),
+            returned[0].payload()
+        ),
+        (original_id, original_utc, &[FlightState::PreFill as u8][..])
+    );
 }

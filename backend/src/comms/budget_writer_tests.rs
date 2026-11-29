@@ -1,6 +1,6 @@
 use super::*;
-use crate::rrls::budget_negotiation::{Nonce, Profile};
 use crate::rrls::RrKind;
+use crate::rrls::budget_negotiation::{Nonce, Profile};
 use std::io::Read;
 use std::sync::{Arc, Mutex};
 fn no_entropy() -> Option<Nonce> {
@@ -138,8 +138,7 @@ fn actual_budget_uart_entropy_and_effective_override() {
     );
     assert!(shared.lock().unwrap().budget_transport_fault_for_test());
     assert_eq!(shared.lock().unwrap().negotiated_air_share(0), Some(15));
-    uart.write_lock.lock().unwrap().radio_capacity =
-        Some(rfd_profile::capacity(115200));
+    uart.write_lock.lock().unwrap().radio_capacity = Some(rfd_profile::capacity(115200));
     clock(&path, 10);
     uart.service_transmit().unwrap();
     assert!(!shared.lock().unwrap().budget_transport_fault_for_test());
@@ -253,7 +252,10 @@ fn writer_debt_case(path: &std::path::Path, wire_bytes: usize, start: u64) {
         assert_eq!(cap.airtime_config(), (30000, 18));
         cap.next_air_virtual_ms().unwrap()
     };
-    assert_eq!(after_next, before_next, "unpaid air debt is retained, never forgiven");
+    assert_eq!(
+        after_next, before_next,
+        "unpaid air debt is retained, never forgiven"
+    );
     let mut buffered = Vec::new();
     let mut grant_at = None;
     let mut false_health_at = None;
@@ -385,8 +387,7 @@ fn inactive_base_ack_writer(
     peer.set_timeout(Duration::from_millis(1)).unwrap();
     let mut uart = UartComms::test_mesh_pty(port, shared.clone());
     uart.enable_radio_capacity_control();
-    uart.write_lock.lock().unwrap().radio_capacity =
-        Some(rfd_profile::capacity(115200));
+    uart.write_lock.lock().unwrap().radio_capacity = Some(rfd_profile::capacity(115200));
     uart.service_transmit().unwrap();
     uart.service_background_transmit().unwrap();
     let bytes = drain(&mut peer);
@@ -454,7 +455,10 @@ fn reserved_revoke_keeps_wire_context_after_actual_refusal(
     let health1 = drain(&mut peer);
     assert_eq!(health1[4..].rr_kind(), 0);
     // Its sequence, at the same body offset the writer-debt case reads.
-    assert_eq!(u32::from_le_bytes(health1[4 + 5..4 + 9].try_into().unwrap()), 1);
+    assert_eq!(
+        u32::from_le_bytes(health1[4 + 5..4 + 9].try_into().unwrap()),
+        1
+    );
     let (after, ever) = shared.lock().unwrap().queued_budget_for_test().unwrap();
     assert!(ever);
     assert_eq!(

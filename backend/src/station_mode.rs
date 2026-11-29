@@ -113,7 +113,10 @@ pub fn snapshot() -> Snapshot {
         snapshot.synchronized = false;
         snapshot.local_capabilities_match = mode == local_mode();
     }
-    snapshot.retained_configuration = Some(crate::command_proxy::retained_config::snapshot(snapshot.effective_mode, snapshot.synchronized));
+    snapshot.retained_configuration = Some(crate::command_proxy::retained_config::snapshot(
+        snapshot.effective_mode,
+        snapshot.synchronized,
+    ));
     snapshot
 }
 /// RRLS: the primary's mode from its station-state broadcast. A mode that
@@ -140,7 +143,11 @@ pub(crate) fn reverify_requested_for_test() -> bool {
 /// The mode the mode sync itself verified (no broadcast).
 #[cfg(test)]
 pub(crate) fn verified_mode_for_test() -> Option<Mode> {
-    STATUS.get_or_init(|| Mutex::new(Snapshot::unknown())).lock().unwrap().effective_mode
+    STATUS
+        .get_or_init(|| Mutex::new(Snapshot::unknown()))
+        .lock()
+        .unwrap()
+        .effective_mode
 }
 pub(crate) fn recognizes(wire: &[u8]) -> bool {
     wire.starts_with(MAGIC) || wire.starts_with(DISPLAY_MAGIC)
@@ -781,10 +788,11 @@ pub fn start(state: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
                     *runtime = Some(WorkerRuntime::new(pairing.as_deref(), observer, path)?);
                 }
                 let mut verified = false;
-                let snapshot = runtime
-                    .as_mut()
-                    .unwrap()
-                    .poll(pairing.as_deref(), observation, &mut verified)?;
+                let snapshot = runtime.as_mut().unwrap().poll(
+                    pairing.as_deref(),
+                    observation,
+                    &mut verified,
+                )?;
                 Ok((snapshot, verified))
             })
             .await;
@@ -1122,10 +1130,16 @@ mod tests {
             while let Some(wire) = rr.take_operating_mode() {
                 observer.receive(&rr_pairing, &wire, now).unwrap();
             }
-            if observer.connected && observer.last_verified.is_none() && observer.pending.is_none() {
+            if observer.connected && observer.last_verified.is_none() && observer.pending.is_none()
+            {
                 let nonce = format!("{:032x}", rand::random::<u128>());
                 observer.pending = Some((nonce.clone(), now));
-                let query = seal(&rr_pairing, crate::rrls_sim_primary::PRIMARY_ID, Message::Query { nonce }).unwrap();
+                let query = seal(
+                    &rr_pairing,
+                    crate::rrls_sim_primary::PRIMARY_ID,
+                    Message::Query { nonce },
+                )
+                .unwrap();
                 assert!(rr.queue_settings(&query, now));
             }
             rr.tick(now);
@@ -1136,7 +1150,10 @@ mod tests {
         let snapshot = observer.snapshot(2_000);
         assert_eq!(snapshot.effective_mode, Some(local_mode()));
         assert!(snapshot.synchronized && snapshot.persisted);
-        assert_eq!(snapshot.primary_station.as_deref(), Some(crate::rrls_sim_primary::PRIMARY_ID));
+        assert_eq!(
+            snapshot.primary_station.as_deref(),
+            Some(crate::rrls_sim_primary::PRIMARY_ID)
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
     /// pyroI (candidate 7ad9582): RRLS-issued commands over the relay were
@@ -1171,10 +1188,16 @@ mod tests {
             while let Some(wire) = rr.take_operating_mode() {
                 observer.receive(&rr_pairing, &wire, now).unwrap();
             }
-            if observer.connected && observer.last_verified.is_none() && observer.pending.is_none() {
+            if observer.connected && observer.last_verified.is_none() && observer.pending.is_none()
+            {
                 let nonce = format!("{:032x}", rand::random::<u128>());
                 observer.pending = Some((nonce.clone(), now));
-                let query = seal(&rr_pairing, crate::rrls_sim_primary::PRIMARY_ID, Message::Query { nonce }).unwrap();
+                let query = seal(
+                    &rr_pairing,
+                    crate::rrls_sim_primary::PRIMARY_ID,
+                    Message::Query { nonce },
+                )
+                .unwrap();
                 assert!(rr.queue_settings(&query, now));
             }
             rr.tick(now);
@@ -1184,10 +1207,17 @@ mod tests {
                 }
             }
             if now == 1_950 {
-                assert!(observer.snapshot(now).synchronized, "synchronized before the gap");
+                assert!(
+                    observer.snapshot(now).synchronized,
+                    "synchronized before the gap"
+                );
             }
             if (2_000..5_000).contains(&now) {
-                assert!(observer.snapshot(now).synchronized, "still synchronized {} ms into the gap", now - 2_000);
+                assert!(
+                    observer.snapshot(now).synchronized,
+                    "still synchronized {} ms into the gap",
+                    now - 2_000
+                );
             }
         }
         // The bound holds the other way too: past PROXY_LEASE_MS without
@@ -1200,7 +1230,10 @@ mod tests {
             rr.tick(now);
             while rr.pop(now).is_some() {}
         }
-        assert!(!observer.snapshot(silent_from + 7_900).synchronized, "mode dropped once HEALTH is gone for over 6 s");
+        assert!(
+            !observer.snapshot(silent_from + 7_900).synchronized,
+            "mode dropped once HEALTH is gone for over 6 s"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
     fn fixture(root: &Path, id: &str, seed: u8) -> Pairing {

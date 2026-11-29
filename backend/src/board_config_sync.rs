@@ -79,13 +79,19 @@ pub(crate) fn note_daq_reference(vref: f32) {
 /// (nominal, or one this station sent before) and then converted it to the
 /// station's reference: the station's value, stale (see
 /// `network_variables::daq_identity_after_board_rescale`).
-fn daq_rescaled_from_station(calibration: &crate::loadcell::LoadcellCalibrationFile, identity: u32) -> bool {
+fn daq_rescaled_from_station(
+    calibration: &crate::loadcell::LoadcellCalibrationFile,
+    identity: u32,
+) -> bool {
     let mut olds = PUBLISHED_REFERENCES.lock().unwrap().clone();
     olds.push(crate::loadcell::mcp_reference::NOMINAL_MCP_VREF_V.to_bits());
     olds.into_iter()
         .map(f32::from_bits)
         .filter(|old| *old != calibration.mcp_vref_v)
-        .any(|old| crate::network_variables::daq_identity_after_board_rescale(calibration, old).ok() == Some(identity))
+        .any(|old| {
+            crate::network_variables::daq_identity_after_board_rescale(calibration, old).ok()
+                == Some(identity)
+        })
 }
 /// Health reports come every 5 s; two missed ones is an outage.
 const DAQ_REPORT_FRESH: Duration = Duration::from_secs(12);
@@ -261,7 +267,11 @@ impl ItemSync {
                 self.message = reason;
                 (Decision::None, events)
             }
-            Observed::Mismatch { class, board, identity } => {
+            Observed::Mismatch {
+                class,
+                board,
+                identity,
+            } => {
                 self.board_value = Some(board.clone());
                 if class == Class::Unknown && overwrite != Some(identity) {
                     self.phase = Phase::Conflict;
@@ -274,7 +284,9 @@ impl ItemSync {
                     return (Decision::None, events);
                 }
                 let why = match class {
-                    Class::Default => "the board is on its built-in default (reflashed or wiped storage)",
+                    Class::Default => {
+                        "the board is on its built-in default (reflashed or wiped storage)"
+                    }
                     Class::Known => "the board holds an older value from this station",
                     Class::Unknown => "the operator chose to overwrite the board's value",
                 };
@@ -286,7 +298,9 @@ impl ItemSync {
                 let since = self.last_push.map(|at| now.saturating_duration_since(at));
                 if since.is_some_and(|since| since < item.settle()) {
                     self.phase = Phase::Resyncing;
-                    self.message = format!("Re-applying the station's value: {why}; waiting for the board's readback.");
+                    self.message = format!(
+                        "Re-applying the station's value: {why}; waiting for the board's readback."
+                    );
                     return (Decision::None, events);
                 }
                 let quick = item.quick_attempts();
@@ -426,7 +440,9 @@ pub(crate) fn note_daq_published(router: &sedsnet::router::Router, identity: u32
         store
             .last_daq_publish
             .retain(|_, at| at.elapsed() < Duration::from_secs(60));
-        store.last_daq_publish.insert(router_key(router), Instant::now());
+        store
+            .last_daq_publish
+            .insert(router_key(router), Instant::now());
         if remember(&mut store.known.daq_calibration, identity) {
             persist(store);
         }
@@ -515,10 +531,15 @@ fn configuration_allowed(state: &AppState) -> Result<(), String> {
     }
 }
 
-fn daq_observed(state: &AppState, report: Option<DaqReport>, now: Instant) -> (Option<u64>, Observed, Option<u32>) {
+fn daq_observed(
+    state: &AppState,
+    report: Option<DaqReport>,
+    now: Instant,
+) -> (Option<u64>, Observed, Option<u32>) {
     let calibration = state.loadcell_calibration.lock().unwrap().clone();
     let desired = crate::network_variables::daq_calibration_identity(&calibration).ok();
-    let Some(report) = report.filter(|r| now.saturating_duration_since(r.at) <= DAQ_REPORT_FRESH) else {
+    let Some(report) = report.filter(|r| now.saturating_duration_since(r.at) <= DAQ_REPORT_FRESH)
+    else {
         return (
             None,
             Observed::NoReadback("No current DAQ config report.".into()),
@@ -528,7 +549,9 @@ fn daq_observed(state: &AppState, report: Option<DaqReport>, now: Instant) -> (O
     let Some(desired) = desired else {
         return (
             Some(report.boot),
-            Observed::NoReadback("The station's calibration file holds a value the DAQ cannot take.".into()),
+            Observed::NoReadback(
+                "The station's calibration file holds a value the DAQ cannot take.".into(),
+            ),
             None,
         );
     };
@@ -544,17 +567,22 @@ fn daq_observed(state: &AppState, report: Option<DaqReport>, now: Instant) -> (O
         );
     }
     let key = state.topology_router.get().map(|router| router_key(router));
-    let published = key.and_then(|key| with_known(|store| store.last_daq_publish.get(&key).copied()));
-    if published.is_some_and(|at| now.saturating_duration_since(at) < Item::DaqCalibration.settle()) {
+    let published =
+        key.and_then(|key| with_known(|store| store.last_daq_publish.get(&key).copied()));
+    if published.is_some_and(|at| now.saturating_duration_since(at) < Item::DaqCalibration.settle())
+    {
         return (
             Some(report.boot),
-            Observed::Loading("Waiting for the DAQ's readback of the station's latest calibration.".into()),
+            Observed::Loading(
+                "Waiting for the DAQ's readback of the station's latest calibration.".into(),
+            ),
             Some(desired),
         );
     }
     let class = if report.identity == crate::network_variables::daq_default_identity() {
         Class::Default
-    } else if daq_known(report.identity) || daq_rescaled_from_station(&calibration, report.identity) {
+    } else if daq_known(report.identity) || daq_rescaled_from_station(&calibration, report.identity)
+    {
         Class::Known
     } else {
         Class::Unknown
@@ -584,16 +612,23 @@ fn ab_observed(state: &AppState) -> (Option<u64>, Observed) {
     if drive.pending {
         return (
             None,
-            Observed::Loading("A station drive change is awaiting the actuator's confirmation.".into()),
+            Observed::Loading(
+                "A station drive change is awaiting the actuator's confirmation.".into(),
+            ),
         );
     }
     let Some((result, mode, setting_id, boot, _busy)) = drive.board else {
-        return (None, Observed::NoReadback("No fresh actuator drive readback.".into()));
+        return (
+            None,
+            Observed::NoReadback("No fresh actuator drive readback.".into()),
+        );
     };
     if !matches!(result, 0 | 6) {
         return (
             Some(boot),
-            Observed::NoReadback(format!("The actuator answered the drive query with result {result}.")),
+            Observed::NoReadback(format!(
+                "The actuator answered the drive query with result {result}."
+            )),
         );
     }
     if result == 0 && mode.map(|m| m as u8) == Some(drive.desired_mode) {
@@ -601,7 +636,8 @@ fn ab_observed(state: &AppState) -> (Option<u64>, Observed) {
     }
     let class = if setting_id == 0 {
         Class::Default
-    } else if ab_known(setting_id) || crate::actuator_plumbing::setting_identity(drive.desired_source_ms) == setting_id
+    } else if ab_known(setting_id)
+        || crate::actuator_plumbing::setting_identity(drive.desired_source_ms) == setting_id
     {
         Class::Known
     } else {
@@ -634,7 +670,11 @@ pub(crate) fn tick(state: &Arc<AppState>, now: Instant) {
     crate::actuator_plumbing::service_drive_set(state, now);
     if crate::actuator_plumbing::take_drive_set_give_up(state) {
         let mut inner = state.board_config_sync.inner.lock().unwrap();
-        inner.items.entry(Item::AbFillDrive).or_default().note_gave_up(Item::AbFillDrive, now);
+        inner
+            .items
+            .entry(Item::AbFillDrive)
+            .or_default()
+            .note_gave_up(Item::AbFillDrive, now);
     }
     let report = state.board_config_sync.inner.lock().unwrap().daq;
     let (daq_boot, daq, _) = daq_observed(state, report, now);
@@ -642,7 +682,12 @@ pub(crate) fn tick(state: &Arc<AppState>, now: Instant) {
     let ab_allowed = configuration_allowed(state)
         .and_then(|()| crate::actuator_plumbing::resync_block_reason(state).map_or(Ok(()), Err));
     let plans = [
-        (Item::DaqCalibration, daq_boot, daq, configuration_allowed(state)),
+        (
+            Item::DaqCalibration,
+            daq_boot,
+            daq,
+            configuration_allowed(state),
+        ),
         (Item::AbFillDrive, ab_boot, ab, ab_allowed),
     ];
     for (item, boot, observed, allowed) in plans {
@@ -680,7 +725,10 @@ pub(crate) fn tick(state: &Arc<AppState>, now: Instant) {
             );
         }
         if events.gave_up {
-            crate::web::emit_notification_warning(state, format!("{} {}: {message}", item.board(), item.label()));
+            crate::web::emit_notification_warning(
+                state,
+                format!("{} {}: {message}", item.board(), item.label()),
+            );
         }
         if events.verified {
             state.add_notification(format!(
@@ -696,7 +744,11 @@ pub(crate) fn tick(state: &Arc<AppState>, now: Instant) {
                 Item::DaqKg50Input => Ok(()),
             };
             match pushed {
-                Ok(()) => log::info!("board config resync: re-applied {} {}", item.board(), item.label()),
+                Ok(()) => log::info!(
+                    "board config resync: re-applied {} {}",
+                    item.board(),
+                    item.label()
+                ),
                 Err(error) => {
                     log::warn!(
                         "board config resync of {} {} failed: {error}",
@@ -714,10 +766,14 @@ pub(crate) fn tick(state: &Arc<AppState>, now: Instant) {
 }
 
 fn push_daq(state: &AppState) -> Result<(), String> {
-    let router = state.topology_router.get().ok_or("Telemetry router unavailable")?;
-    let generation = crate::gse::capture_operator_origin(state).ok_or("Operator admission is closed.")?;
-    let _claim =
-        crate::gse::claim_operator_dispatch(state, generation).ok_or("Recovery changed the station context.")?;
+    let router = state
+        .topology_router
+        .get()
+        .ok_or("Telemetry router unavailable")?;
+    let generation =
+        crate::gse::capture_operator_origin(state).ok_or("Operator admission is closed.")?;
+    let _claim = crate::gse::claim_operator_dispatch(state, generation)
+        .ok_or("Recovery changed the station context.")?;
     let calibration = state.loadcell_calibration.lock().unwrap().clone();
     crate::network_variables::set_daq_calibration(router, &calibration).map_err(|e| e.to_string())
 }
@@ -748,10 +804,14 @@ fn kg50_view(state: &AppState) -> (Phase, String) {
             Phase::OutOfSync,
             format!("Config out of sync: the DAQ scans another 50 kg input. {reason}"),
         ),
-        (SyncState::Syncing, None) => (Phase::Resyncing, "Re-sending the station's input selection.".into()),
+        (SyncState::Syncing, None) => (
+            Phase::Resyncing,
+            "Re-sending the station's input selection.".into(),
+        ),
         (SyncState::Mismatch, None) => (
             Phase::OutOfSync,
-            "Config out of sync: the DAQ keeps reporting another 50 kg input after re-sends.".into(),
+            "Config out of sync: the DAQ keeps reporting another 50 kg input after re-sends."
+                .into(),
         ),
     }
 }
@@ -764,7 +824,12 @@ pub(crate) fn view(state: &AppState) -> Value {
             Item::DaqKg50Input => (kg50_phase, kg50_message.clone(), None, None),
             _ => {
                 let sync = inner.items.get(&item).cloned().unwrap_or_default();
-                (sync.phase, sync.message, sync.board_value, sync.conflict_identity)
+                (
+                    sync.phase,
+                    sync.message,
+                    sync.board_value,
+                    sync.conflict_identity,
+                )
             }
         };
         (
@@ -795,7 +860,9 @@ pub(crate) fn view(state: &AppState) -> Value {
 }
 
 async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return response;
     }
     Json(view(&state)).into_response()
@@ -808,20 +875,34 @@ struct ResolveRequest {
     /// "board" keeps the board's value as the station's (drive only).
     keep: String,
 }
-async fn resolve(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<ResolveRequest>) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
-        Ok(p) => p,
-        Err(response) => return response,
-    };
+async fn resolve(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<ResolveRequest>,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
+            Ok(p) => p,
+            Err(response) => return response,
+        };
     if !principal.permissions.send_commands {
         return (StatusCode::FORBIDDEN, "Command permission required.").into_response();
     }
     if body.item == Item::AbFillDrive && !principal.allows_command_name("RetractPlumbing") {
-        return (StatusCode::FORBIDDEN, "Fill-line command permission required.").into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            "Fill-line command permission required.",
+        )
+            .into_response();
     }
     let worker = state.clone();
-    match tokio::task::spawn_blocking(move || resolve_conflict(&worker, body.item, &body.keep)).await {
-        Ok(Ok(message)) => Json(json!({"resolved": true, "message": message, "status": view(&state)})).into_response(),
+    match tokio::task::spawn_blocking(move || resolve_conflict(&worker, body.item, &body.keep))
+        .await
+    {
+        Ok(Ok(message)) => {
+            Json(json!({"resolved": true, "message": message, "status": view(&state)}))
+                .into_response()
+        }
         Ok(Err(message)) => (StatusCode::CONFLICT, message).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Resolve worker failed.").into_response(),
     }
@@ -830,7 +911,10 @@ async fn resolve(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(bo
 pub(crate) fn resolve_conflict(state: &AppState, item: Item, keep: &str) -> Result<String, String> {
     let identity = {
         let inner = state.board_config_sync.inner.lock().unwrap();
-        inner.items.get(&item).and_then(|sync| sync.conflict_identity)
+        inner
+            .items
+            .get(&item)
+            .and_then(|sync| sync.conflict_identity)
     }
     .ok_or("There is no current conflict for this item.")?;
     match (keep, item) {

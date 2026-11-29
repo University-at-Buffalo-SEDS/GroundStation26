@@ -10,7 +10,8 @@ use std::time::Duration;
 pub(crate) mod observer;
 pub(crate) const REQUIRED_MASK: u8 = 0x18; // Existing application board order: AB, VB.
 const ROUTE_MAX_AGE_MS: u64 = 12_000; // Same bound as dedicated recovery endpoint verification.
-pub(crate) const PAIR_PROOF_REFUSAL: &str = "Ignition requires fresh non-Abort Actuator and Valve Board readbacks";
+pub(crate) const PAIR_PROOF_REFUSAL: &str =
+    "Ignition requires fresh non-Abort Actuator and Valve Board readbacks";
 /// A Launch saves its intent durably (journal, qualification, checklists)
 /// between its last up-front check and the SDK admission that checks the same
 /// proofs again. The up-front check asks for proofs that outlast that write:
@@ -117,7 +118,10 @@ pub(crate) fn required_pair(state: &AppState) -> u8 {
 /// their routes.
 fn pair_proof(state: &AppState, check_routes: bool, ahead: Duration) -> Result<(), &'static str> {
     let required = required_pair(state);
-    if !state.board_abort.ignition_pair_current_ahead(required, ahead) {
+    if !state
+        .board_abort
+        .ignition_pair_current_ahead(required, ahead)
+    {
         return Err(PAIR_PROOF_REFUSAL);
     }
     if !check_routes || required != REQUIRED_MASK {
@@ -134,7 +138,10 @@ pub(crate) fn launch_readiness(state: &AppState) -> Result<(), &'static str> {
     readiness_ahead(state, LAUNCH_COMMIT_ALLOWANCE)
 }
 /// The readiness a command that requires the pair must have.
-pub(crate) fn command_readiness(state: &AppState, command: &TelemetryCommand) -> Result<(), &'static str> {
+pub(crate) fn command_readiness(
+    state: &AppState,
+    command: &TelemetryCommand,
+) -> Result<(), &'static str> {
     if launch_control(crate::sequences::command_name(command)) {
         launch_readiness(state)
     } else {
@@ -145,7 +152,10 @@ fn launch_control(name: &str) -> bool {
     matches!(name, "Launch" | "GroundStationLaunch")
 }
 fn readiness_ahead(state: &AppState, ahead: Duration) -> Result<(), &'static str> {
-    if state.shutdown_requested.load(std::sync::atomic::Ordering::Acquire) {
+    if state
+        .shutdown_requested
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
         return Err("Ground station is shutting down");
     }
     if state.board_abort.launch_abort_mask(state) != 0 {
@@ -171,9 +181,15 @@ fn project(state: &AppState, policy: &mut ActionPolicyMsg, check_routes: bool) {
     if crate::rrls::is_rrls() {
         return;
     }
-    let blocked = state.shutdown_requested.load(std::sync::atomic::Ordering::Acquire)
+    let blocked = state
+        .shutdown_requested
+        .load(std::sync::atomic::Ordering::Acquire)
         || state.board_abort.launch_abort_mask(state) != 0;
-    let proof = |ahead| proof_enforced(state).then(|| pair_proof(state, check_routes, ahead).err()).flatten();
+    let proof = |ahead| {
+        proof_enforced(state)
+            .then(|| pair_proof(state, check_routes, ahead).err())
+            .flatten()
+    };
     let (sequence, launch) = (proof(Duration::ZERO), proof(LAUNCH_COMMIT_ALLOWANCE));
     for control in &mut policy.controls {
         let reason = match control.cmd.as_str() {
@@ -219,13 +235,28 @@ mod tests {
         state.fill_comms_connected.store(true, Ordering::Relaxed);
         state.mark_board_seen("VB", crate::telemetry_task::get_current_timestamp_ms());
         assert!(state.board_required_for_progression(Board::ValveBoard));
-        for absent in [Board::ActuatorBoard, Board::GatewayBoard, Board::DaqBoard, Board::FlightComputer, Board::RFBoard, Board::PowerBoard] {
-            assert!(!state.board_required_for_progression(absent), "{absent:?} is not on the bench");
+        for absent in [
+            Board::ActuatorBoard,
+            Board::GatewayBoard,
+            Board::DaqBoard,
+            Board::FlightComputer,
+            Board::RFBoard,
+            Board::PowerBoard,
+        ] {
+            assert!(
+                !state.board_required_for_progression(absent),
+                "{absent:?} is not on the bench"
+            );
         }
         assert!(state.all_required_boards_seen());
-        assert_eq!(required_pair(&state), 1 << 4, "only the Valve Board of the pair is present");
+        assert_eq!(
+            required_pair(&state),
+            1 << 4,
+            "only the Valve Board of the pair is present"
+        );
         drop(_mode);
-        let _normal = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Normal);
+        let _normal =
+            crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Normal);
         assert_eq!(required_pair(&state), REQUIRED_MASK);
     }
 
@@ -245,8 +276,19 @@ mod tests {
         let control = |age: Duration, name: &str| {
             for board in [Board::ActuatorBoard, Board::ValveBoard] {
                 let now = std::time::Instant::now();
-                state.board_abort.observe_status(board, 42, 8, 1, Some(1), false, true,
-                    now - age, state.board_abort.query_revision(board), now, 1);
+                state.board_abort.observe_status(
+                    board,
+                    42,
+                    8,
+                    1,
+                    Some(1),
+                    false,
+                    true,
+                    now - age,
+                    state.board_abort.query_revision(board),
+                    now,
+                    1,
+                );
             }
             let mut policy = crate::sequences::default_action_policy();
             for control in &mut policy.controls {
@@ -254,52 +296,119 @@ mod tests {
                 control.disabled_reason = None;
             }
             project_fresh_proof(&state, &mut policy);
-            policy.controls.iter().find(|c| c.cmd == name).map(|c| (c.enabled, c.disabled_reason.clone()))
+            policy
+                .controls
+                .iter()
+                .find(|c| c.cmd == name)
+                .map(|c| (c.enabled, c.disabled_reason.clone()))
         };
         let refused = Some((false, Some(PAIR_PROOF_REFUSAL.to_string())));
         let enabled = Some((true, None));
         let ttl = crate::board_abort::PROOF_TTL;
         assert_eq!(control(Duration::ZERO, "Launch"), enabled);
-        assert_eq!(control(ttl - Duration::from_secs(1), "Launch"), refused, "would lapse before SDK admission");
-        assert_eq!(control(ttl - Duration::from_secs(1), "IgniterSequence"), enabled);
+        assert_eq!(
+            control(ttl - Duration::from_secs(1), "Launch"),
+            refused,
+            "would lapse before SDK admission"
+        );
+        assert_eq!(
+            control(ttl - Duration::from_secs(1), "IgniterSequence"),
+            enabled
+        );
         assert_eq!(control(ttl + Duration::from_secs(1), "Launch"), refused);
-        assert_eq!(control(ttl + Duration::from_secs(1), "IgniterSequence"), refused);
+        assert_eq!(
+            control(ttl + Duration::from_secs(1), "IgniterSequence"),
+            refused
+        );
     }
 
     #[tokio::test]
     async fn hitl_proof_opt_in_preserves_actual_abort_stop_shutdown_and_router_identity() {
-        if crate::operator_queue::isolated_native_case(module_path!(), "hitl_proof_opt_in_preserves_actual_abort_stop_shutdown_and_router_identity") { return; }
-        for blocker in ["none", "proof_on", "abort", "stop", "shutdown", "other_router"] {
+        if crate::operator_queue::isolated_native_case(
+            module_path!(),
+            "hitl_proof_opt_in_preserves_actual_abort_stop_shutdown_and_router_identity",
+        ) {
+            return;
+        }
+        for blocker in [
+            "none",
+            "proof_on",
+            "abort",
+            "stop",
+            "shutdown",
+            "other_router",
+        ] {
             let state = crate::state::tests::test_app_state().await;
             let router = std::sync::Arc::new(sedsnet::router::Router::new(
-                sedsnet::router::RouterConfig::new([]).with_sender("GS")));
+                sedsnet::router::RouterConfig::new([]).with_sender("GS"),
+            ));
             state.topology_router.set(router.clone()).unwrap();
-            router.try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(1_793_563_200_000)).unwrap();
+            router
+                .try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(
+                    1_793_563_200_000,
+                ))
+                .unwrap();
             if crate::runtime_mode::is_hitl() && blocker == "proof_on" {
                 state.toggle_hitl_safety_interlock(3);
                 // HITL requires the proof only from pair boards on the bench.
                 state.mark_board_seen("AB", crate::telemetry_task::get_current_timestamp_ms());
             }
             if blocker == "abort" {
-                state.board_abort.observe_abort(crate::types::Board::ActuatorBoard, std::time::Instant::now(), 100);
+                state.board_abort.observe_abort(
+                    crate::types::Board::ActuatorBoard,
+                    std::time::Instant::now(),
+                    100,
+                );
             }
-            if blocker == "stop" { state.manual_abort_intent.request_untimed(); }
-            if blocker == "shutdown" { state.request_shutdown(); }
-            let unrelated = sedsnet::router::Router::new(sedsnet::router::RouterConfig::new([]).with_sender("OTHER"));
-            let dispatch_router = if blocker == "other_router" { &unrelated } else { router.as_ref() };
+            if blocker == "stop" {
+                state.manual_abort_intent.request_untimed();
+            }
+            if blocker == "shutdown" {
+                state.request_shutdown();
+            }
+            let unrelated = sedsnet::router::Router::new(
+                sedsnet::router::RouterConfig::new([]).with_sender("OTHER"),
+            );
+            let dispatch_router = if blocker == "other_router" {
+                &unrelated
+            } else {
+                router.as_ref()
+            };
             let result = crate::gse::queue_controller_with_stop_fence(
-                &state, dispatch_router, crate::telemetry_schema::data_type("ACTUATOR_COMMAND"),
-                &[crate::rocket_commands::ActuatorBoardCommands::IgniterSequence as u8]);
+                &state,
+                dispatch_router,
+                crate::telemetry_schema::data_type("ACTUATOR_COMMAND"),
+                &[crate::rocket_commands::ActuatorBoardCommands::IgniterSequence as u8],
+            );
             let accepted = result.unwrap_or(false);
             let expected = crate::runtime_mode::is_hitl() && blocker == "none";
-            assert_eq!(accepted, expected, "blocker={blocker}, optional proof must not bypass actual Abort/Stop/identity");
+            assert_eq!(
+                accepted, expected,
+                "blocker={blocker}, optional proof must not bypass actual Abort/Stop/identity"
+            );
             if blocker == "none" {
                 if crate::runtime_mode::is_hitl() {
-                    for index in 0..4 { assert!(!state.hitl_safety_interlock_enabled(index)); }
+                    for index in 0..4 {
+                        assert!(!state.hitl_safety_interlock_enabled(index));
+                    }
                     state.set_action_policy(crate::sequences::default_action_policy());
                     let policy = state.action_policy_snapshot();
-                    for name in ["TogglePlumbingDelayInterlock", "ToggleChecklistInterlock", "ToggleSupplyInterlock", "ToggleBoardStateProofInterlock"] {
-                        assert_eq!(policy.controls.iter().find(|control|control.cmd==name).unwrap().actuated, Some(false), "public policy default {name}");
+                    for name in [
+                        "TogglePlumbingDelayInterlock",
+                        "ToggleChecklistInterlock",
+                        "ToggleSupplyInterlock",
+                        "ToggleBoardStateProofInterlock",
+                    ] {
+                        assert_eq!(
+                            policy
+                                .controls
+                                .iter()
+                                .find(|control| control.cmd == name)
+                                .unwrap()
+                                .actuated,
+                            Some(false),
+                            "public policy default {name}"
+                        );
                     }
                 }
                 assert_eq!(proof_enforced(&state), !crate::runtime_mode::is_hitl());

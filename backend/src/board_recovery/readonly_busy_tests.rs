@@ -129,10 +129,16 @@ async fn actual_sdk_poll_skips_cooling_boards_and_advances_round_robin_after_eac
     let _ = refresh.poll(&state);
     assert_eq!(refresh.cursor[1], 1, "AB took the umbilical turn");
     if !crate::runtime_mode::is_test_fire() {
-        assert!(refresh.last[2].is_some(), "PB took the AV-bay turn in the same pass");
+        assert!(
+            refresh.last[2].is_some(),
+            "PB took the AV-bay turn in the same pass"
+        );
     }
     let _ = refresh.poll(&state);
-    assert_eq!(refresh.cursor[1], 2, "the next fill peer gets the next turn; Busy never monopolizes selection");
+    assert_eq!(
+        refresh.cursor[1], 2,
+        "the next fill peer gets the next turn; Busy never monopolizes selection"
+    );
 }
 #[tokio::test]
 async fn real_unrefreshed_query_still_expires_at_the_readback_ttl() {

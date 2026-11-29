@@ -39,9 +39,14 @@ impl ConfirmBoundary {
     pub(super) fn stamp(self) -> crate::network_stamp::Stamp {
         crate::network_stamp::Stamp::new(self.epoch, self.utc as i64)
     }
-    pub(super) fn clock_failure(self) -> crate::final_proof_clock::FailureFence { self.clock_failure }
+    pub(super) fn clock_failure(self) -> crate::final_proof_clock::FailureFence {
+        self.clock_failure
+    }
     pub(super) fn monotonic_current(self, now: Stamp) -> bool {
-        self.clock_failure.current().is_ok() && now.checked_duration_since(self.captured).is_some_and(|age| age <= QUERY_TTL)
+        self.clock_failure.current().is_ok()
+            && now
+                .checked_duration_since(self.captured)
+                .is_some_and(|age| age <= QUERY_TTL)
     }
     pub(super) fn current(self, router: &sedsnet::router::Router, now: Stamp) -> bool {
         // Its age on the network clock, across any step; never in the future.
@@ -129,11 +134,16 @@ impl Exchange {
         router: Arc<sedsnet::router::Router>,
         boundary: ConfirmBoundary,
     ) -> Result<Self, &'static str> {
-        Self::prepare_bound(board, query, nonce, OP_RECOVER, desired, now, router, boundary, None)
+        Self::prepare_bound(
+            board, query, nonce, OP_RECOVER, desired, now, router, boundary, None,
+        )
     }
     /// RECOVER, or RESYNC to a frozen station phase. RESYNC never carries a
     /// commissioning or FIRST binding; its completion proof is the same.
-    #[expect(clippy::too_many_arguments, reason = "Independent owner query and original boundary remain explicit")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Independent owner query and original boundary remain explicit"
+    )]
     pub(super) fn prepare_operation_at(
         board: Board,
         query: &Observation,
@@ -144,9 +154,14 @@ impl Exchange {
         router: Arc<sedsnet::router::Router>,
         boundary: ConfirmBoundary,
     ) -> Result<Self, &'static str> {
-        Self::prepare_bound(board, query, nonce, operation, desired, now, router, boundary, None)
+        Self::prepare_bound(
+            board, query, nonce, operation, desired, now, router, boundary, None,
+        )
     }
-    #[expect(clippy::too_many_arguments, reason = "Independent owner query, original boundary and retained FIRST proof remain explicit")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Independent owner query, original boundary and retained FIRST proof remain explicit"
+    )]
     pub(super) fn prepare_first_reconciliation_at(
         board: Board,
         query: &Observation,
@@ -172,7 +187,10 @@ impl Exchange {
             Some(binding),
         )
     }
-    #[expect(clippy::too_many_arguments, reason = "Independent owner query, original boundary and retained FIRST proof remain explicit")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Independent owner query, original boundary and retained FIRST proof remain explicit"
+    )]
     fn prepare_bound(
         board: Board,
         query: &Observation,
@@ -186,27 +204,34 @@ impl Exchange {
     ) -> Result<Self, &'static str> {
         let q = &query.value;
         let desired_allowed = match operation {
-            OP_RECOVER => desired == 0
-                || (desired == 1 && matches!(board, Board::ActuatorBoard | Board::ValveBoard)),
+            OP_RECOVER => {
+                desired == 0
+                    || (desired == 1 && matches!(board, Board::ActuatorBoard | Board::ValveBoard))
+            }
             // The station's phase (Startup/Idle outside test fire, the fill
             // phases and Armed), on a board that advertises it,
             // from a known identity and outputs that already read safe.
-            OP_RESYNC => resync_board(board)
-                && crate::types::u8_to_flight_state(desired).and_then(resync_target) == Some(desired)
-                && first.is_none()
-                && query.value.flags & RESYNC_IMPLEMENTATION != 0
-                && query.value.result == 0
-                && query.value.boot != u64::MAX
-                && resync_outputs_ready(board, &query.value, Some(desired)),
+            OP_RESYNC => {
+                resync_board(board)
+                    && crate::types::u8_to_flight_state(desired).and_then(resync_target)
+                        == Some(desired)
+                    && first.is_none()
+                    && query.value.flags & RESYNC_IMPLEMENTATION != 0
+                    && query.value.result == 0
+                    && query.value.boot != u64::MAX
+                    && resync_outputs_ready(board, &query.value, Some(desired))
+            }
             // The FC reset from any state: FC only, to Startup, on firmware
             // that advertises it, with no pulse running (it refuses too).
-            OP_RESET_ANY => board == Board::FlightComputer
-                && desired == 0
-                && first.is_none()
-                && query.value.flags & FC_RESET_ANY_STATE != 0
-                && query.value.result == 0
-                && query.value.boot != u64::MAX
-                && query.value.flags & (OUTPUTS_VALID | 2) == OUTPUTS_VALID | 2,
+            OP_RESET_ANY => {
+                board == Board::FlightComputer
+                    && desired == 0
+                    && first.is_none()
+                    && query.value.flags & FC_RESET_ANY_STATE != 0
+                    && query.value.result == 0
+                    && query.value.boot != u64::MAX
+                    && query.value.flags & (OUTPUTS_VALID | 2) == OUTPUTS_VALID | 2
+            }
             _ => false,
         };
         if index(board).is_none()
@@ -293,15 +318,17 @@ impl Exchange {
         let original = self.packet.packet_id();
         let taken = |id: u64| id == original || self.poll_ids.contains(&id);
         let packet = fresh_envelope(
-            || Packet::new(
-                self.packet.data_type(),
-                self.packet.endpoints(),
-                self.packet.sender(),
-                self.packet.timestamp(),
-                Arc::from(self.packet.payload()),
-            )
-            .map(|packet| packet.with_time_epoch(self.packet.time_epoch()))
-            .map_err(|_| "Recovery poll packet preparation failed"),
+            || {
+                Packet::new(
+                    self.packet.data_type(),
+                    self.packet.endpoints(),
+                    self.packet.sender(),
+                    self.packet.timestamp(),
+                    Arc::from(self.packet.payload()),
+                )
+                .map(|packet| packet.with_time_epoch(self.packet.time_epoch()))
+                .map_err(|_| "Recovery poll packet preparation failed")
+            },
             taken,
         )?;
         self.poll_ids.push(packet.packet_id());
@@ -374,7 +401,11 @@ impl Exchange {
                 } else if row.flags & STATE_VALID == 0 || row.flags & (OUTPUTS_VALID | SAFE) != 0 {
                     return Err("Metadata node supplied unsupported physical proof");
                 }
-                if row.result == 0 { Outcome::Applied } else { Outcome::Pending }
+                if row.result == 0 {
+                    Outcome::Applied
+                } else {
+                    Outcome::Pending
+                }
             }
             result => Outcome::Rejected(result),
         };
@@ -452,34 +483,72 @@ mod tests {
         let boundary = ConfirmBoundary::capture(&router).unwrap();
         let now = Stamp::now();
         let query = |flags: u8, outputs: u32, boot: u64| Observation {
-            value: Readback { result: 0, state: Some(15), flags, nonce: 1, boot, epoch: 8, uptime: 10, outputs, issuer: 99 },
+            value: Readback {
+                result: 0,
+                state: Some(15),
+                flags,
+                nonce: 1,
+                boot,
+                epoch: 8,
+                uptime: 10,
+                outputs,
+                issuer: 99,
+            },
             received: now,
             observed_after: now,
         };
         let ready = 0x3f | RESYNC_IMPLEMENTATION;
         let prepare = |board, q: &Observation, desired| {
-            Exchange::prepare_operation_at(board, q, 2, OP_RESYNC, desired, now, router.clone(), boundary)
+            Exchange::prepare_operation_at(
+                board,
+                q,
+                2,
+                OP_RESYNC,
+                desired,
+                now,
+                router.clone(),
+                boundary,
+            )
         };
-        let first = if crate::runtime_mode::is_test_fire() { 2 } else { 0 };
+        let first = if crate::runtime_mode::is_test_fire() {
+            2
+        } else {
+            0
+        };
         // Network values only: a fill sub-phase resyncs a board to Fill (2);
         // Landed (13): resync is available again after landing.
-        for phase in [0u8, 1, 2, 6, 13].into_iter().filter(|phase| *phase >= first) {
+        for phase in [0u8, 1, 2, 6, 13]
+            .into_iter()
+            .filter(|phase| *phase >= first)
+        {
             let exchange = prepare(Board::ActuatorBoard, &query(ready, 0, 42), phase).unwrap();
-            assert_eq!(&exchange.packet(now).unwrap().payload()[..4], &[1, OP_RESYNC, phase, 0]);
+            assert_eq!(
+                &exchange.packet(now).unwrap().payload()[..4],
+                &[1, OP_RESYNC, phase, 0]
+            );
         }
         // In flight (and Startup/Idle in test fire), other boards, no
         // capability bit, unsafe outputs and the commissioning sentinel are
         // refused before any packet.
         for phase in (0..first).chain([3, 4, 5, 7, 8, 11, 14, 15, 16]) {
-            assert!(prepare(Board::ActuatorBoard, &query(ready, 0, 42), phase).is_err(), "{phase}");
+            assert!(
+                prepare(Board::ActuatorBoard, &query(ready, 0, 42), phase).is_err(),
+                "{phase}"
+            );
         }
         for board in [Board::FlightComputer, Board::GatewayBoard, Board::DaqBoard] {
-            assert!(prepare(board, &query(ready, 0, 42), 2).is_err(), "{board:?}");
+            assert!(
+                prepare(board, &query(ready, 0, 42), 2).is_err(),
+                "{board:?}"
+            );
         }
         assert!(prepare(Board::ActuatorBoard, &query(0x3f, 0, 42), 2).is_err());
         assert!(prepare(Board::ActuatorBoard, &query(ready & !2, 2, 42), 2).is_err());
         assert!(prepare(Board::ActuatorBoard, &query(ready, 0, u64::MAX), 2).is_err());
-        assert!(prepare(Board::ValveBoard, &query(ready, 0, 42), 2).is_err(), "VB safe mask is 6");
+        assert!(
+            prepare(Board::ValveBoard, &query(ready, 0, 42), 2).is_err(),
+            "VB safe mask is 6"
+        );
         let mut exchange = prepare(Board::ValveBoard, &query(ready, 6, 42), 2).unwrap();
         let mut terminal = |state: u8, flags: u8, outputs: u32| {
             let mut bytes = [0; 40];
@@ -491,13 +560,28 @@ mod tests {
             bytes[20..24].copy_from_slice(&9u32.to_le_bytes());
             bytes[28..32].copy_from_slice(&outputs.to_le_bytes());
             bytes[32..40].copy_from_slice(&99u64.to_le_bytes());
-            let packet = Packet::new(crate::telemetry_schema::data_type(STATUS_TYPE),
-                &[crate::telemetry_schema::endpoint("GROUND_STATION")], "VB", 1_793_000_000_001, Arc::from(bytes)).unwrap();
+            let packet = Packet::new(
+                crate::telemetry_schema::data_type(STATUS_TYPE),
+                &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+                "VB",
+                1_793_000_000_001,
+                Arc::from(bytes),
+            )
+            .unwrap();
             exchange.observe(&packet, now)
         };
-        assert!(terminal(1, 0xbe, 6).is_err(), "Idle is not the frozen phase");
-        assert!(terminal(2, 0xbc, 6).is_err(), "outputs must still read safe");
-        assert!(terminal(2, 0xbe, 2).is_err(), "outputs must be the unchanged safe mask");
+        assert!(
+            terminal(1, 0xbe, 6).is_err(),
+            "Idle is not the frozen phase"
+        );
+        assert!(
+            terminal(2, 0xbc, 6).is_err(),
+            "outputs must still read safe"
+        );
+        assert!(
+            terminal(2, 0xbe, 2).is_err(),
+            "outputs must be the unchanged safe mask"
+        );
         assert!(terminal(2, 0xbf, 6).is_err(), "Abort must be cleared");
         assert_eq!(terminal(2, 0xbe, 6), Ok(Outcome::Applied));
     }
@@ -506,15 +590,30 @@ mod tests {
     /// repeats) is drawn again instead of failing the board's recovery.
     #[test]
     fn a_repeated_poll_envelope_identity_is_drawn_again() {
-        let make = |nonce: u16| Packet::new(
-            crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST"),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")], "GS", 1_793_000_000_000, Arc::from([1u8; 32])).unwrap().with_nonce(nonce);
+        let make = |nonce: u16| {
+            Packet::new(
+                crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST"),
+                &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+                "GS",
+                1_793_000_000_000,
+                Arc::from([1u8; 32]),
+            )
+            .unwrap()
+            .with_nonce(nonce)
+        };
         crate::telemetry_schema::initialize().unwrap();
         let used = make(7).packet_id();
         let mut draws = [7u16, 7, 9].into_iter();
         let got = fresh_envelope(|| Ok(make(draws.next().unwrap())), |id| id == used).unwrap();
-        assert_eq!(got.packet_id(), make(9).packet_id(), "two repeats drawn again, the third draw taken");
-        assert!(fresh_envelope(|| Ok(make(7)), |id| id == used).is_err(), "bounded: always the same identity fails");
+        assert_eq!(
+            got.packet_id(),
+            make(9).packet_id(),
+            "two repeats drawn again, the third draw taken"
+        );
+        assert!(
+            fresh_envelope(|| Ok(make(7)), |id| id == used).is_err(),
+            "bounded: always the same identity fails"
+        );
     }
 
     #[test]
@@ -541,7 +640,11 @@ mod tests {
             exchange.observe(&pending, now + Duration::from_secs(4)),
             Ok(Outcome::Pending)
         );
-        assert!(exchange.packet(now + QUERY_TTL + Duration::from_millis(1)).is_err());
+        assert!(
+            exchange
+                .packet(now + QUERY_TTL + Duration::from_millis(1))
+                .is_err()
+        );
         let complete = reply(&exchange, 0, 0x3e, 9);
         assert!(
             exchange
@@ -594,14 +697,31 @@ mod tests {
 
     #[test]
     fn targeted_startup_unknown_terminal_and_missing_physical_proof_never_apply() {
-        for board in [Board::FlightComputer, Board::RFBoard, Board::PowerBoard, Board::GatewayBoard, Board::DaqBoard] {
+        for board in [
+            Board::FlightComputer,
+            Board::RFBoard,
+            Board::PowerBoard,
+            Board::GatewayBoard,
+            Board::DaqBoard,
+        ] {
             let (mut exchange, now) = setup(board);
-            let flags = if board == Board::FlightComputer {0x3e} else {0x2c};
+            let flags = if board == Board::FlightComputer {
+                0x3e
+            } else {
+                0x2c
+            };
             let valid = reply(&exchange, 0, flags, 9);
             let mut wire = valid.payload().to_vec();
             wire[2] = 255;
             wire[3] &= !STATE_VALID;
-            let unknown = Packet::new(valid.data_type(), valid.endpoints(), valid.sender(), valid.timestamp(), Arc::from(wire)).unwrap();
+            let unknown = Packet::new(
+                valid.data_type(),
+                valid.endpoints(),
+                valid.sender(),
+                valid.timestamp(),
+                Arc::from(wire),
+            )
+            .unwrap();
             assert!(exchange.observe(&unknown, now).is_err());
             assert!(exchange.terminal.is_none());
             let unsupported = reply(&exchange, 0, flags & !HARDENED, 9);
@@ -806,7 +926,10 @@ mod tests {
         }
         assert!(e.poll_packet(now).is_err());
         let (mut e, now) = setup(Board::ActuatorBoard);
-        assert!(e.poll_packet(now + QUERY_TTL + Duration::from_millis(1)).is_err());
+        assert!(
+            e.poll_packet(now + QUERY_TTL + Duration::from_millis(1))
+                .is_err()
+        );
     }
 
     #[test]
@@ -982,5 +1105,4 @@ mod tests {
         }
     }
     include!("pending_next_epoch_tests.rs");
-
 }

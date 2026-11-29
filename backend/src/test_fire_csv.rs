@@ -43,7 +43,11 @@ pub async fn export_recording_csv(
     let db = SqlitePool::connect(&format!("sqlite://{db_path}")).await?;
     let volts_from_id = crate::telemetry_db::loadcell_volts_from_id(&db).await;
     // Over-range values (null + over_range column) are exported as OVR/-OVR.
-    let over_range = if crate::over_range::table_has_column(&db, "telemetry").await { "over_range" } else { "NULL AS over_range" };
+    let over_range = if crate::over_range::table_has_column(&db, "telemetry").await {
+        "over_range"
+    } else {
+        "NULL AS over_range"
+    };
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         SELECT
@@ -153,7 +157,12 @@ pub async fn export_recording_csv(
             "DAQ_ADC_TEMPERATURE" => {
                 let sender: String = row.get("sender_id");
                 temperatures.retain(|r| r.sender_id != sender);
-                temperatures.push(crate::types::TelemetryRow::marked(row.get("timestamp_ms"), data_type, sender, values));
+                temperatures.push(crate::types::TelemetryRow::marked(
+                    row.get("timestamp_ms"),
+                    data_type,
+                    sender,
+                    values,
+                ));
             }
             // FUEL_TANK_PRESSURE: the ox tank PT's name in older recordings.
             "OX_TANK_PRESSURE" | "FUEL_TANK_PRESSURE" | "IADC" => {
@@ -189,7 +198,16 @@ pub async fn export_recording_csv(
                 let sender: String = row.get("sender_id");
                 let calibrated = first_value
                     .filter(|raw| raw.is_finite())
-                    .filter(|raw| !railed(calibration, &filters, &sender, "KG50", row.get("timestamp_ms"), *raw))
+                    .filter(|raw| {
+                        !railed(
+                            calibration,
+                            &filters,
+                            &sender,
+                            "KG50",
+                            row.get("timestamp_ms"),
+                            *raw,
+                        )
+                    })
                     .and_then(|raw| {
                         crate::loadcell::temperature_corrected_raw(
                             calibration,
@@ -240,11 +258,27 @@ pub async fn export_recording_csv(
                 let sender: String = row.get("sender_id");
                 let calibrated = Some(raw_loadcell)
                     .filter(|raw| raw.is_finite())
-                    .filter(|raw| !railed(calibration, &filters, &sender, "KG1000", row.get("timestamp_ms"), *raw))
-                    .and_then(|raw| {
-                        crate::loadcell::temperature_corrected_raw(calibration, "KG1000", raw, temperature)
+                    .filter(|raw| {
+                        !railed(
+                            calibration,
+                            &filters,
+                            &sender,
+                            "KG1000",
+                            row.get("timestamp_ms"),
+                            *raw,
+                        )
                     })
-                    .map(|raw| filters.filter(calibration, &sender, "KG1000", row.get("timestamp_ms"), raw))
+                    .and_then(|raw| {
+                        crate::loadcell::temperature_corrected_raw(
+                            calibration,
+                            "KG1000",
+                            raw,
+                            temperature,
+                        )
+                    })
+                    .map(|raw| {
+                        filters.filter(calibration, &sender, "KG1000", row.get("timestamp_ms"), raw)
+                    })
                     .and_then(|raw| calibrated_loadcell(calibration, raw));
                 let crc = crc16_ccitt_false(&parse_payload_json(&payload_json));
                 // An over-range input exports OVR/-OVR in its weight cells too.
@@ -339,7 +373,8 @@ fn display_opt(value: Option<f32>) -> String {
 /// values_json with over-range positions as ±Inf markers.
 fn marked_values(row: &sqlx::sqlite::SqliteRow) -> Vec<Option<f32>> {
     let mut values = parse_values_json(row.get::<Option<String>, _>("values_json").as_deref());
-    let (mask, low) = crate::over_range::unpack(row.try_get::<Option<i64>, _>("over_range").ok().flatten());
+    let (mask, low) =
+        crate::over_range::unpack(row.try_get::<Option<i64>, _>("over_range").ok().flatten());
     crate::over_range::mark(&mut values, mask, low);
     values
 }
@@ -365,7 +400,6 @@ mod tests {
 
     #[tokio::test]
     async fn kg50_only_recording_exports_every_sample_with_its_timestamp() {
-
         crate::mode_suite!(TestFire);
         let dir = std::env::temp_dir().join(format!(
             "gs-kg50-csv-{}-{}",
@@ -471,18 +505,33 @@ mod tests {
                 .unwrap();
         }
         db.close().await;
-        export_recording_csv(db_path.to_str().unwrap(), &csv_path, &LoadcellCalibrationFile::default())
-            .await
-            .unwrap();
+        export_recording_csv(
+            db_path.to_str().unwrap(),
+            &csv_path,
+            &LoadcellCalibrationFile::default(),
+        )
+        .await
+        .unwrap();
         let csv = std::fs::read_to_string(&csv_path).unwrap();
         let header: Vec<&str> = csv.lines().next().unwrap().split(',').collect();
-        assert_eq!(header[17..], ["DAQ Input Voltage (V)", "DAQ Input Current (A)"]);
-        let rows: Vec<Vec<&str>> = csv.lines().skip(1).map(|line| line.split(',').collect()).collect();
+        assert_eq!(
+            header[17..],
+            ["DAQ Input Voltage (V)", "DAQ Input Current (A)"]
+        );
+        let rows: Vec<Vec<&str>> = csv
+            .lines()
+            .skip(1)
+            .map(|line| line.split(',').collect())
+            .collect();
         // The two CALIBRATION rows quote formulas that contain commas, so only
         // the data rows split into exactly one field per column.
         let data = &rows[2..];
         assert!(data.iter().all(|row| row.len() == 19), "{csv}");
-        assert_eq!(data.len(), 4, "one row per KG1000 and per DAQ supply sample");
+        assert_eq!(
+            data.len(),
+            4,
+            "one row per KG1000 and per DAQ supply sample"
+        );
         assert_eq!([data[0][3], data[0][4], data[0][17]], ["9000", "0.5", ""]);
         assert_eq!([data[1][1], data[1][3], data[1][4]], ["", "9002", ""]);
         assert_eq!(data[1][17..], ["14.2", "0.5"]);
@@ -536,11 +585,17 @@ mod tests {
         }
         db.close().await;
         let mut cfg = LoadcellCalibrationFile::default();
-        cfg.ch1 = crate::loadcell::ChannelLinear { m: Some(125.0), b: Some(0.0) };
+        cfg.ch1 = crate::loadcell::ChannelLinear {
+            m: Some(125.0),
+            b: Some(0.0),
+        };
         cfg.extra_channels.insert(
             "kg50".into(),
             crate::loadcell::GenericCalibrationChannel {
-                linear: crate::loadcell::ChannelLinear { m: Some(32.0), b: Some(1.0) },
+                linear: crate::loadcell::ChannelLinear {
+                    m: Some(32.0),
+                    b: Some(1.0),
+                },
                 ..Default::default()
             },
         );
@@ -555,10 +610,24 @@ mod tests {
             .collect();
         assert_eq!(samples.len(), 6);
         // KG1000: column 4 volts, 8 calibrated weight, 10 thrust.
-        assert_eq!([samples[0][4], samples[0][8], samples[0][10]], ["0.5", "62.5", "62.5"]);
-        assert_eq!([samples[1][4], samples[1][8], samples[1][10]], ["3.375", "", ""], "ADC clip");
-        assert_eq!([samples[2][4], samples[2][8], samples[2][10]], ["0.026", "", ""], "amplifier floor");
-        assert_eq!([samples[3][4], samples[3][8], samples[3][10]], ["0.5", "62.5", "62.5"]);
+        assert_eq!(
+            [samples[0][4], samples[0][8], samples[0][10]],
+            ["0.5", "62.5", "62.5"]
+        );
+        assert_eq!(
+            [samples[1][4], samples[1][8], samples[1][10]],
+            ["3.375", "", ""],
+            "ADC clip"
+        );
+        assert_eq!(
+            [samples[2][4], samples[2][8], samples[2][10]],
+            ["0.026", "", ""],
+            "amplifier floor"
+        );
+        assert_eq!(
+            [samples[3][4], samples[3][8], samples[3][10]],
+            ["0.5", "62.5", "62.5"]
+        );
         // KG50: column 12 volts, 13 weight.
         assert_eq!(samples[4][12..14], ["0.5", "17"]);
         assert_eq!(samples[5][12..14], ["3.375", ""], "KG50 at the ADC clip");
@@ -615,14 +684,22 @@ mod tests {
             .await
             .unwrap();
         let csv = std::fs::read_to_string(&csv_path).unwrap();
-        let rows: Vec<Vec<&str>> = csv.lines().skip(3).map(|l| l.split(',').collect()).collect();
+        let rows: Vec<Vec<&str>> = csv
+            .lines()
+            .skip(3)
+            .map(|l| l.split(',').collect())
+            .collect();
         assert_eq!(rows.len(), 4);
         for (i, row) in rows[..3].iter().enumerate() {
             let volts: f32 = row[4].parse().unwrap();
             let expected = crate::loadcell::legacy_raw_to_volts(raw[i]);
             assert_eq!(volts, expected);
             let kg: f32 = row[8].parse().unwrap();
-            assert!((kg - before[i]).abs() <= 1e-3 + before[i].abs() * 1e-5, "{kg} vs {}", before[i]);
+            assert!(
+                (kg - before[i]).abs() <= 1e-3 + before[i].abs() * 1e-5,
+                "{kg} vs {}",
+                before[i]
+            );
         }
         assert_eq!(rows[3][12], "0.0042532505", "P6 volts are not rescaled");
         std::fs::remove_dir_all(dir).unwrap();

@@ -159,9 +159,13 @@ static PENDING: Mutex<std::collections::VecDeque<Vec<u8>>> =
 /// Add frames to the shared pending queue and try to hand them to the radio.
 /// Returns false while some remain deferred (they are retried every tick).
 fn send_frames(mesh: &crate::rrls::Shared, frames: Vec<Vec<u8>>, now: u64) -> bool {
-    let mut pending = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut pending = PENDING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     add_pending(&mut pending, frames);
-    flush(&mut pending, |frame| mesh.lock().unwrap().queue_station_pairing(frame, now))
+    flush(&mut pending, |frame| {
+        mesh.lock().unwrap().queue_station_pairing(frame, now)
+    })
 }
 fn add_pending(pending: &mut std::collections::VecDeque<Vec<u8>>, frames: Vec<Vec<u8>>) {
     for frame in frames {
@@ -232,7 +236,10 @@ pub(crate) fn start(state: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>>
             };
             let Some(lock) = worker() else { break };
             if frames.is_empty() && !lock.lock().unwrap().exchange.active(now) {
-                PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+                PENDING
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clear();
                 continue;
             }
             // Crypto and the small file writes run off the async executor and
@@ -313,7 +320,10 @@ fn status_body(can_manage: bool) -> StatusBody {
         }),
     }
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers return the rejection Response directly, as in admin.rs")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers return the rejection Response directly, as in admin.rs"
+)]
 async fn admin(state: &Arc<AppState>, headers: &HeaderMap) -> Result<(), Response> {
     crate::admin::administrator(state, headers)
         .await
@@ -465,13 +475,19 @@ mod pending_tests {
         let mut pending = std::collections::VecDeque::new();
         add_pending(&mut pending, vec![b"KEY".to_vec(), b"BUNDLE".to_vec()]);
         let mut sent = Vec::new();
-        assert!(!flush(&mut pending, |f| { sent.push(f.to_vec()); false }));
+        assert!(!flush(&mut pending, |f| {
+            sent.push(f.to_vec());
+            false
+        }));
         assert_eq!(pending.len(), 2, "a refused frame is never dropped");
         // A retried request's identical answer replaces, not duplicates.
         add_pending(&mut pending, vec![b"BUNDLE".to_vec()]);
         assert_eq!(pending, [b"KEY".to_vec(), b"BUNDLE".to_vec()]);
         let mut accepted = Vec::new();
-        assert!(flush(&mut pending, |f| { accepted.push(f.to_vec()); true }));
+        assert!(flush(&mut pending, |f| {
+            accepted.push(f.to_vec());
+            true
+        }));
         assert_eq!(accepted, [b"KEY".to_vec(), b"BUNDLE".to_vec()]);
         assert!(pending.is_empty());
         for i in 0..10u8 {
@@ -524,7 +540,10 @@ mod tests {
         )
         .unwrap();
         let old = super::super::Pairing::from_file(&old.join("pairing.json")).unwrap();
-        assert_eq!(old.public.peers[0].urls, vec!["https://192.168.3.7".to_string()]);
+        assert_eq!(
+            old.public.peers[0].urls,
+            vec!["https://192.168.3.7".to_string()]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

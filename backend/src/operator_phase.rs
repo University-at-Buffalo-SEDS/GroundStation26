@@ -52,7 +52,9 @@ impl Intent {
         state: &AppState,
         origin: &crate::operator_queue::manual_origin::Origin,
     ) -> bool {
-        let Some(successor) = origin.phase_successor(state, self.token) else { return false; };
+        let Some(successor) = origin.phase_successor(state, self.token) else {
+            return false;
+        };
         self.token.relief_epoch = successor;
         true
     }
@@ -158,7 +160,10 @@ pub(crate) fn refusal_reason(state: &AppState, forward: bool) -> String {
     if !local_mode(state) {
         return "Phase steps need HITL local phase control selected on the primary station.".into();
     }
-    if state.shutdown_requested.load(std::sync::atomic::Ordering::Acquire) {
+    if state
+        .shutdown_requested
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
         return "The station is shutting down.".into();
     }
     if let Some(reason) = crate::igt::phase_step_refusal(state) {
@@ -183,7 +188,11 @@ pub(crate) fn refusal_reason(state: &AppState, forward: bool) -> String {
         return "GroundStation key or software controls are disabled (or the policy was updating); try again.".into();
     }
     if adjacent(state.local_flight_state_snapshot(), forward).is_none() {
-        return if forward { "There is no later flight state to advance to.".into() } else { "There is no earlier flight state to rewind to.".into() };
+        return if forward {
+            "There is no later flight state to advance to.".into()
+        } else {
+            "There is no earlier flight state to rewind to.".into()
+        };
     }
     "The request expired or the flight state changed before it was sent. Press it again.".into()
 }
@@ -222,7 +231,10 @@ const SEAL_RETRY: Duration = Duration::from_millis(20);
 /// for the phase) can never validate, so the press was refused as "expired
 /// or the flight state changed" although nothing had changed (native
 /// rrls_relay: 2 of 13 State +1 presses in relay, 1 s after the previous step).
-pub(crate) async fn seal_waiting(state: &AppState, mut command: TelemetryCommand) -> TelemetryCommand {
+pub(crate) async fn seal_waiting(
+    state: &AppState,
+    mut command: TelemetryCommand,
+) -> TelemetryCommand {
     for _ in 1..SEAL_ATTEMPTS {
         match try_seal(state, command) {
             Ok(sealed) => return sealed,
@@ -233,20 +245,34 @@ pub(crate) async fn seal_waiting(state: &AppState, mut command: TelemetryCommand
     seal(state, command)
 }
 /// `seal`, or the command back unsealed when a phase owner is held now.
-fn try_seal(state: &AppState, command: TelemetryCommand) -> Result<TelemetryCommand, TelemetryCommand> {
+fn try_seal(
+    state: &AppState,
+    command: TelemetryCommand,
+) -> Result<TelemetryCommand, TelemetryCommand> {
     if !(crate::runtime_mode::is_hitl()
-        && matches!(command, TelemetryCommand::AdvanceFlightState | TelemetryCommand::RewindFlightState)
+        && matches!(
+            command,
+            TelemetryCommand::AdvanceFlightState | TelemetryCommand::RewindFlightState
+        )
         && !crate::rrls::is_rrls())
     {
         return Ok(seal_with(state, command, None));
     }
-    let Some(mode) = crate::gse::operator_phase_mode(state) else { return Err(command) };
-    let Ok(expected) = state.state.try_lock().map(|value| *value) else { return Err(command) };
+    let Some(mode) = crate::gse::operator_phase_mode(state) else {
+        return Err(command);
+    };
+    let Ok(expected) = state.state.try_lock().map(|value| *value) else {
+        return Err(command);
+    };
     Ok(seal_with(state, command, Some((mode, expected))))
 }
 /// `captured`: the phase mode and flight state read at the press, or None to
 /// read them now (a held owner leaves a placeholder that never validates).
-fn seal_with(state: &AppState, command: TelemetryCommand, captured: Option<((bool, u64), FlightState)>) -> TelemetryCommand {
+fn seal_with(
+    state: &AppState,
+    command: TelemetryCommand,
+    captured: Option<((bool, u64), FlightState)>,
+) -> TelemetryCommand {
     if crate::runtime_mode::is_hitl() {
         let forward = match command {
             TelemetryCommand::AdvanceFlightState => true,
@@ -259,7 +285,12 @@ fn seal_with(state: &AppState, command: TelemetryCommand, captured: Option<((boo
         let ((local, revision), expected) = captured.unwrap_or_else(|| {
             (
                 crate::gse::operator_phase_mode(state).unwrap_or((true, u64::MAX)),
-                state.state.try_lock().ok().map(|value| *value).unwrap_or(FlightState::Aborted),
+                state
+                    .state
+                    .try_lock()
+                    .ok()
+                    .map(|value| *value)
+                    .unwrap_or(FlightState::Aborted),
             )
         });
         let token = crate::operator_queue::Token::capture(state, 0);
@@ -324,7 +355,10 @@ pub(crate) fn project(state: &AppState, policy: &mut crate::sequences::ActionPol
         Some("Software controls are disabled by GroundStation.".into())
     } else if !button_allowed(state) {
         Some("Enable the HITL button interlock to step the flight state.".into())
-    } else if state.shutdown_requested.load(std::sync::atomic::Ordering::Acquire) {
+    } else if state
+        .shutdown_requested
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
         Some("The ground station is shutting down.".into())
     } else if state.abort_indicator_latched() {
         Some("The station Abort is latched; clear it before stepping the flight state.".into())
@@ -333,7 +367,10 @@ pub(crate) fn project(state: &AppState, policy: &mut crate::sequences::ActionPol
             "{} report Abort; recover them before stepping the flight state.",
             crate::board_abort::board_names(state.board_abort.launch_abort_mask(state))
         ))
-    } else if binding.revision == u64::MAX || binding.manual == u64::MAX || binding.observed == u64::MAX {
+    } else if binding.revision == u64::MAX
+        || binding.manual == u64::MAX
+        || binding.observed == u64::MAX
+    {
         Some("Phase control state is exhausted; restart the ground station.".into())
     } else if matches!(stop, crate::gse::CurrentState::Invalid) {
         Some("A Stop or Abort is still being delivered to the boards.".into())
@@ -382,7 +419,8 @@ pub(crate) fn reset_flight_state_block_reason(state: &AppState) -> Option<String
     {
         return Some(format!(
             "FC is in {}; use Reset all boards, which resets the FC too.",
-            crate::mission_phase::detailed_label(fc)));
+            crate::mission_phase::detailed_label(fc)
+        ));
     }
     // Test fire has no FC: the AB/VB launch latch is what outlives a Launch.
     // Resetting the station alone would show Idle while they stay in Launch
@@ -394,12 +432,21 @@ pub(crate) fn reset_flight_state_block_reason(state: &AppState) -> Option<String
         if latched.len() == 1 { "reports" } else { "report" },
         if latched.len() == 1 { "s" } else { "" }))
 }
-pub(crate) fn project_reset_flight_state(state: &AppState, policy: &mut crate::sequences::ActionPolicyMsg) {
+pub(crate) fn project_reset_flight_state(
+    state: &AppState,
+    policy: &mut crate::sequences::ActionPolicyMsg,
+) {
     if !crate::runtime_mode::is_hitl() {
         return;
     }
-    let Some(reason) = reset_flight_state_block_reason(state) else { return };
-    for control in policy.controls.iter_mut().filter(|c| c.cmd == "ResetFlightState") {
+    let Some(reason) = reset_flight_state_block_reason(state) else {
+        return;
+    };
+    for control in policy
+        .controls
+        .iter_mut()
+        .filter(|c| c.cmd == "ResetFlightState")
+    {
         control.enabled = false;
         control.blink = crate::sequences::BlinkMode::None;
         control.disabled_reason = Some(reason.clone());
@@ -409,22 +456,34 @@ pub(crate) fn project_reset_flight_state(state: &AppState, policy: &mut crate::s
 /// at one of its ends. Other refusals carry the policy-wide reason.
 fn ladder_reason(state: &AppState, phase: FlightState, forward: bool) -> Option<String> {
     if !ORDER.contains(&phase) {
-        let shown = state.fc_phase.snapshot().map(|seen| seen.phase)
-            .filter(|fc| phase.is_in_flight() || matches!(phase, FlightState::Landed) && fc.network() == phase.network())
+        let shown = state
+            .fc_phase
+            .snapshot()
+            .map(|seen| seen.phase)
+            .filter(|fc| {
+                phase.is_in_flight()
+                    || matches!(phase, FlightState::Landed) && fc.network() == phase.network()
+            })
             .unwrap_or(phase);
         return Some(format!(
             "State step only works in the prelaunch ladder (Startup to Armed); FC is in {}. Use Reset flight state to Idle, or Reset FC to Startup.",
-            crate::mission_phase::detailed_label(shown)));
+            crate::mission_phase::detailed_label(shown)
+        ));
     }
     match (phase, forward) {
-        (FlightState::Armed, true) => Some("Armed is the last prelaunch step; use Fire to launch.".into()),
+        (FlightState::Armed, true) => {
+            Some("Armed is the last prelaunch step; use Fire to launch.".into())
+        }
         (FlightState::Startup, false) => Some("Startup is the first prelaunch step.".into()),
         _ => None,
     }
 }
 
 /// One attempt. A `Busy` refusal admitted nothing; see [`apply`].
-pub(crate) fn apply_once(state: &Arc<AppState>, intent: &Intent) -> Result<(), crate::gse::PhaseRefusal> {
+pub(crate) fn apply_once(
+    state: &Arc<AppState>,
+    intent: &Intent,
+) -> Result<(), crate::gse::PhaseRefusal> {
     use crate::gse::PhaseRefusal::{Busy, Refused};
     let expired = "Phase request changed or expired; choose a new phase action.";
     if !intent.local() || !button_allowed(state) || !controls_allowed(state) {
@@ -435,9 +494,9 @@ pub(crate) fn apply_once(state: &Arc<AppState>, intent: &Intent) -> Result<(), c
         Admission::Busy => return Err(Busy(expired.into())),
         Admission::Invalid => return Err(Refused(expired.into())),
     }
-    let target = intent
-        .target
-        .ok_or_else(|| Refused("Use explicit Fire, Abort or verified reset at this phase boundary.".into()))?;
+    let target = intent.target.ok_or_else(|| {
+        Refused("Use explicit Fire, Abort or verified reset at this phase boundary.".into())
+    })?;
     let router = state
         .topology_router
         .get()
@@ -449,7 +508,12 @@ pub(crate) fn apply_once(state: &Arc<AppState>, intent: &Intent) -> Result<(), c
             vec![packet],
             crate::network_variables::automatic_idle_batch_limits(),
         )
-        .map_err(|error| Refused(format!("Phase update could not be prepared: {:?}", error.error)))?;
+        .map_err(|error| {
+            Refused(format!(
+                "Phase update could not be prepared: {:?}",
+                error.error
+            ))
+        })?;
     crate::gse::commit_operator_phase(state, intent, &mut prepared)?;
     state.publish_operator_phase_observation();
     Ok(())
@@ -509,8 +573,15 @@ mod tests {
         if fixture.state.hitl_button_interlock_enabled() {
             fixture.state.toggle_hitl_safety_interlock(0);
         }
-        fixture.state.set_preexisting_flight_state_for_test(FlightState::InFlight);
-        crate::fc_phase::observe(&fixture.state, FlightState::Descent as u8, crate::fc_phase::Source::FcStateReport, 0);
+        fixture
+            .state
+            .set_preexisting_flight_state_for_test(FlightState::InFlight);
+        crate::fc_phase::observe(
+            &fixture.state,
+            FlightState::Descent as u8,
+            crate::fc_phase::Source::FcStateReport,
+            0,
+        );
         let policy = fixture.state.action_policy_snapshot();
         assert!(policy.local_phase_controls, "{policy:?}");
         for cmd in ["AdvanceFlightState", "RewindFlightState"] {
@@ -518,21 +589,41 @@ mod tests {
             assert!(!control.enabled, "{cmd}");
             assert_eq!(
                 control.disabled_reason.as_deref(),
-                Some("State step only works in the prelaunch ladder (Startup to Armed); FC is in Descent. Use Reset flight state to Idle, or Reset FC to Startup."),
+                Some(
+                    "State step only works in the prelaunch ladder (Startup to Armed); FC is in Descent. Use Reset flight state to Idle, or Reset FC to Startup."
+                ),
                 "{cmd}"
             );
         }
         // The ends of the ladder name the next action too.
-        fixture.state.set_preexisting_flight_state_for_test(FlightState::Armed);
+        fixture
+            .state
+            .set_preexisting_flight_state_for_test(FlightState::Armed);
         let policy = fixture.state.action_policy_snapshot();
-        let advance = policy.controls.iter().find(|c| c.cmd == "AdvanceFlightState").unwrap();
+        let advance = policy
+            .controls
+            .iter()
+            .find(|c| c.cmd == "AdvanceFlightState")
+            .unwrap();
         assert!(!advance.enabled);
-        assert_eq!(advance.disabled_reason.as_deref(), Some("Armed is the last prelaunch step; use Fire to launch."));
-        fixture.state.set_preexisting_flight_state_for_test(FlightState::Startup);
+        assert_eq!(
+            advance.disabled_reason.as_deref(),
+            Some("Armed is the last prelaunch step; use Fire to launch.")
+        );
+        fixture
+            .state
+            .set_preexisting_flight_state_for_test(FlightState::Startup);
         let policy = fixture.state.action_policy_snapshot();
-        let rewind = policy.controls.iter().find(|c| c.cmd == "RewindFlightState").unwrap();
+        let rewind = policy
+            .controls
+            .iter()
+            .find(|c| c.cmd == "RewindFlightState")
+            .unwrap();
         assert!(!rewind.enabled);
-        assert_eq!(rewind.disabled_reason.as_deref(), Some("Startup is the first prelaunch step."));
+        assert_eq!(
+            rewind.disabled_reason.as_deref(),
+            Some("Startup is the first prelaunch step.")
+        );
     }
 
     /// Bench: "Reset flight state to Idle" reset only the station while the FC
@@ -543,20 +634,47 @@ mod tests {
     async fn reset_flight_state_waits_for_an_fc_past_startup() {
         crate::mode_suite!(Hitl);
         let fixture = crate::actuator_plumbing::http_tests::Fixture::new().await;
-        fixture.state.set_preexisting_flight_state_for_test(FlightState::InFlight);
-        let reset = |state: &AppState| state.action_policy_snapshot().controls.into_iter()
-            .find(|c| c.cmd == "ResetFlightState").unwrap();
-        crate::fc_phase::observe(&fixture.state, FlightState::Descent as u8, crate::fc_phase::Source::FcStateReport, 0);
+        fixture
+            .state
+            .set_preexisting_flight_state_for_test(FlightState::InFlight);
+        let reset = |state: &AppState| {
+            state
+                .action_policy_snapshot()
+                .controls
+                .into_iter()
+                .find(|c| c.cmd == "ResetFlightState")
+                .unwrap()
+        };
+        crate::fc_phase::observe(
+            &fixture.state,
+            FlightState::Descent as u8,
+            crate::fc_phase::Source::FcStateReport,
+            0,
+        );
         let control = reset(&fixture.state);
         assert!(!control.enabled);
-        assert_eq!(control.disabled_reason.as_deref(),
-            Some("FC is in Descent; use Reset all boards, which resets the FC too."));
+        assert_eq!(
+            control.disabled_reason.as_deref(),
+            Some("FC is in Descent; use Reset all boards, which resets the FC too.")
+        );
         crate::telemetry_task::reset_operator_flight_state_for_test(&fixture.state);
-        assert_eq!(fixture.state.local_flight_state_snapshot(), FlightState::InFlight, "the station alone is never reset");
-        crate::fc_phase::observe(&fixture.state, FlightState::Startup as u8, crate::fc_phase::Source::FcStateReport, 0);
+        assert_eq!(
+            fixture.state.local_flight_state_snapshot(),
+            FlightState::InFlight,
+            "the station alone is never reset"
+        );
+        crate::fc_phase::observe(
+            &fixture.state,
+            FlightState::Startup as u8,
+            crate::fc_phase::Source::FcStateReport,
+            0,
+        );
         assert!(reset(&fixture.state).enabled);
         crate::telemetry_task::reset_operator_flight_state_for_test(&fixture.state);
-        assert_eq!(fixture.state.local_flight_state_snapshot(), FlightState::Idle);
+        assert_eq!(
+            fixture.state.local_flight_state_snapshot(),
+            FlightState::Idle
+        );
     }
 
     /// 2026-11-16 static fire (HITL, fill side only, no FC): after Launch the
@@ -568,31 +686,80 @@ mod tests {
     async fn reset_flight_state_waits_for_ab_and_vb_to_leave_launch_without_an_fc() {
         crate::mode_suite!(Hitl);
         let fixture = crate::actuator_plumbing::http_tests::Fixture::new().await;
-        fixture.state.set_preexisting_flight_state_for_test(FlightState::Launch);
-        assert!(fixture.state.fc_phase.snapshot().is_none(), "test fire: no FC");
-        let reset = |state: &AppState| state.action_policy_snapshot().controls.into_iter()
-            .find(|c| c.cmd == "ResetFlightState").unwrap();
+        fixture
+            .state
+            .set_preexisting_flight_state_for_test(FlightState::Launch);
+        assert!(
+            fixture.state.fc_phase.snapshot().is_none(),
+            "test fire: no FC"
+        );
+        let reset = |state: &AppState| {
+            state
+                .action_policy_snapshot()
+                .controls
+                .into_iter()
+                .find(|c| c.cmd == "ResetFlightState")
+                .unwrap()
+        };
         use crate::types::{Board, NetworkFlightState as N};
-        crate::board_recovery::observe_board_state_for_test(&fixture.state, Board::ActuatorBoard, N::Launch as u8);
-        crate::board_recovery::observe_board_state_for_test(&fixture.state, Board::ValveBoard, N::Launch as u8);
-        crate::board_recovery::observe_board_state_for_test(&fixture.state, Board::GatewayBoard, N::Launch as u8);
+        crate::board_recovery::observe_board_state_for_test(
+            &fixture.state,
+            Board::ActuatorBoard,
+            N::Launch as u8,
+        );
+        crate::board_recovery::observe_board_state_for_test(
+            &fixture.state,
+            Board::ValveBoard,
+            N::Launch as u8,
+        );
+        crate::board_recovery::observe_board_state_for_test(
+            &fixture.state,
+            Board::GatewayBoard,
+            N::Launch as u8,
+        );
         crate::sequences::refresh_action_policy_now(&fixture.state);
         let control = reset(&fixture.state);
         assert!(!control.enabled);
-        assert_eq!(control.disabled_reason.as_deref(), Some(
-            "AB and VB still report Launch and keep the launch latch until a verified board reset; use Reset all boards."));
+        assert_eq!(
+            control.disabled_reason.as_deref(),
+            Some(
+                "AB and VB still report Launch and keep the launch latch until a verified board reset; use Reset all boards."
+            )
+        );
         crate::telemetry_task::reset_operator_flight_state_for_test(&fixture.state);
-        assert_eq!(fixture.state.local_flight_state_snapshot(), FlightState::Launch, "the station alone is never reset");
+        assert_eq!(
+            fixture.state.local_flight_state_snapshot(),
+            FlightState::Launch,
+            "the station alone is never reset"
+        );
         // After Reset all boards AB reads back Startup; VB still in Launch holds it.
-        crate::board_recovery::observe_board_state_for_test(&fixture.state, Board::ActuatorBoard, N::Startup as u8);
+        crate::board_recovery::observe_board_state_for_test(
+            &fixture.state,
+            Board::ActuatorBoard,
+            N::Startup as u8,
+        );
         crate::sequences::refresh_action_policy_now(&fixture.state);
-        assert_eq!(reset(&fixture.state).disabled_reason.as_deref(), Some(
-            "VB still reports Launch and keeps the launch latch until a verified board reset; use Reset all boards."));
-        crate::board_recovery::observe_board_state_for_test(&fixture.state, Board::ValveBoard, N::Idle as u8);
+        assert_eq!(
+            reset(&fixture.state).disabled_reason.as_deref(),
+            Some(
+                "VB still reports Launch and keeps the launch latch until a verified board reset; use Reset all boards."
+            )
+        );
+        crate::board_recovery::observe_board_state_for_test(
+            &fixture.state,
+            Board::ValveBoard,
+            N::Idle as u8,
+        );
         crate::sequences::refresh_action_policy_now(&fixture.state);
-        assert!(reset(&fixture.state).enabled, "GB follows the station and never holds the reset");
+        assert!(
+            reset(&fixture.state).enabled,
+            "GB follows the station and never holds the reset"
+        );
         crate::telemetry_task::reset_operator_flight_state_for_test(&fixture.state);
-        assert_eq!(fixture.state.local_flight_state_snapshot(), FlightState::Idle);
+        assert_eq!(
+            fixture.state.local_flight_state_snapshot(),
+            FlightState::Idle
+        );
     }
 
     #[tokio::test]
@@ -717,12 +884,22 @@ mod tests {
             .unwrap();
         // Retained automatic-launch bookkeeping is not a manual phase veto.
         assert!(value.validate(&fixture.state));
-        fixture.state.operator_admission_barrier.store(77, std::sync::atomic::Ordering::Release);
+        fixture
+            .state
+            .operator_admission_barrier
+            .store(77, std::sync::atomic::Ordering::Release);
         assert!(value.validate(&fixture.state));
         let policy = fixture.state.action_policy_snapshot();
         for name in ["AdvanceFlightState", "RewindFlightState"] {
-            assert!(policy.controls.iter().find(|row| row.cmd == name).unwrap().enabled,
-                "recovery bookkeeping must not disable fresh manual phase controls");
+            assert!(
+                policy
+                    .controls
+                    .iter()
+                    .find(|row| row.cmd == name)
+                    .unwrap()
+                    .enabled,
+                "recovery bookkeeping must not disable fresh manual phase controls"
+            );
         }
     }
     #[test]
@@ -953,11 +1130,17 @@ mod tests {
         let fixture = crate::actuator_plumbing::http_tests::Fixture::new().await;
         let state = fixture.state.clone();
         let held = state.gse.lock().unwrap();
-        let TelemetryCommand::OperatorPhase { intent: placeholder } = seal(&state, TelemetryCommand::AdvanceFlightState) else {
+        let TelemetryCommand::OperatorPhase {
+            intent: placeholder,
+        } = seal(&state, TelemetryCommand::AdvanceFlightState)
+        else {
             panic!("sealed origin required")
         };
         drop(held);
-        assert!(!placeholder.validate(&state), "a press sealed against the held owner never validates");
+        assert!(
+            !placeholder.validate(&state),
+            "a press sealed against the held owner never validates"
+        );
         let gse = state.gse.clone();
         let release = std::thread::spawn(move || {
             let held = gse.lock().unwrap();
@@ -967,17 +1150,28 @@ mod tests {
         while state.gse.try_lock().is_ok() {
             std::thread::yield_now();
         }
-        let TelemetryCommand::OperatorPhase { intent } = seal_waiting(&state, TelemetryCommand::AdvanceFlightState).await else {
+        let TelemetryCommand::OperatorPhase { intent } =
+            seal_waiting(&state, TelemetryCommand::AdvanceFlightState).await
+        else {
             panic!("sealed origin required")
         };
         release.join().unwrap();
-        assert!(intent.validate(&state), "the press is sealed once the owner lets go");
+        assert!(
+            intent.validate(&state),
+            "the press is sealed once the owner lets go"
+        );
         assert_eq!(intent.context().0, FlightState::Idle);
         // Anything else is sealed at once, held owner or not.
         let held = state.gse.lock().unwrap();
         let started = std::time::Instant::now();
-        assert!(matches!(seal_waiting(&state, TelemetryCommand::Abort).await, TelemetryCommand::Abort));
-        assert!(started.elapsed() < SEAL_RETRY, "an Abort never waits for a phase owner");
+        assert!(matches!(
+            seal_waiting(&state, TelemetryCommand::Abort).await,
+            TelemetryCommand::Abort
+        ));
+        assert!(
+            started.elapsed() < SEAL_RETRY,
+            "an Abort never waits for a phase owner"
+        );
         drop(held);
     }
     /// A held SDK core admits nothing, so the operator's phase step is offered
@@ -1000,13 +1194,19 @@ mod tests {
             matches!(first, Err(crate::gse::PhaseRefusal::Busy(_))),
             "a held core is a busy refusal, never a final one: {first:?}"
         );
-        assert_eq!(fixture.state.local_flight_state_snapshot(), FlightState::Idle);
+        assert_eq!(
+            fixture.state.local_flight_state_snapshot(),
+            FlightState::Idle
+        );
         let release = core.release_after(Duration::from_millis(60));
         apply(&fixture.state, &value)
             .await
             .expect("the same step is admitted once the core is free");
         release.join().unwrap();
-        assert_eq!(fixture.state.local_flight_state_snapshot(), FlightState::PreFill);
+        assert_eq!(
+            fixture.state.local_flight_state_snapshot(),
+            FlightState::PreFill
+        );
     }
     #[tokio::test]
     async fn public_local_master_selection_survives_unchanged_runtime_contention() {

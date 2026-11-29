@@ -24,21 +24,32 @@ const PREFIX: &str = "Valve Board auto-vent";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Report {
-    Counting { link: bool, continuity: bool, remaining_s: u32 },
-    Vented { link: bool, continuity: bool },
+    Counting {
+        link: bool,
+        continuity: bool,
+        remaining_s: u32,
+    },
+    Vented {
+        link: bool,
+        continuity: bool,
+    },
     Cancelled,
 }
 
 impl Report {
     fn triggers(self) -> (bool, bool) {
         match self {
-            Report::Counting { link, continuity, .. } | Report::Vented { link, continuity } => (link, continuity),
+            Report::Counting {
+                link, continuity, ..
+            }
+            | Report::Vented { link, continuity } => (link, continuity),
             Report::Cancelled => (false, false),
         }
     }
     /// Same state and triggers; the remaining time alone is not a change.
     fn same_kind(self, other: Report) -> bool {
-        std::mem::discriminant(&self) == std::mem::discriminant(&other) && self.triggers() == other.triggers()
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+            && self.triggers() == other.triggers()
     }
 }
 
@@ -49,10 +60,25 @@ pub(crate) fn parse(text: &str) -> Option<Report> {
     let code = tag.next()?;
     let value: u32 = tag.as_str().parse().ok()?;
     Some(match code {
-        'L' => Report::Counting { link: true, continuity: false, remaining_s: value },
-        'K' => Report::Counting { link: false, continuity: true, remaining_s: value },
-        'B' => Report::Counting { link: true, continuity: true, remaining_s: value },
-        'V' if value <= 3 => Report::Vented { link: value & 1 != 0, continuity: value & 2 != 0 },
+        'L' => Report::Counting {
+            link: true,
+            continuity: false,
+            remaining_s: value,
+        },
+        'K' => Report::Counting {
+            link: false,
+            continuity: true,
+            remaining_s: value,
+        },
+        'B' => Report::Counting {
+            link: true,
+            continuity: true,
+            remaining_s: value,
+        },
+        'V' if value <= 3 => Report::Vented {
+            link: value & 1 != 0,
+            continuity: value & 2 != 0,
+        },
         'X' => Report::Cancelled,
         _ => return None,
     })
@@ -82,7 +108,9 @@ pub(crate) fn board_warning(state: &Arc<AppState>, text: &str) -> Option<Option<
     let mut rt = state.gse.lock().unwrap();
     let now = rt.now();
     Some(rt.auto_vent.observe(report, now).then(|| match report {
-        Report::Vented { .. } => format!("{display}. The tank vented on the Valve Board's own countdown."),
+        Report::Vented { .. } => {
+            format!("{display}. The tank vented on the Valve Board's own countdown.")
+        }
         _ => display,
     }))
 }
@@ -126,25 +154,46 @@ mod tests {
     fn parses_every_board_report() {
         assert_eq!(
             parse("Valve Board auto-vent in 145 s: link lost [L145]"),
-            Some(Report::Counting { link: true, continuity: false, remaining_s: 145 })
+            Some(Report::Counting {
+                link: true,
+                continuity: false,
+                remaining_s: 145
+            })
         );
         assert_eq!(
             parse("Valve Board auto-vent in 144 s: continuity broken [K144]"),
-            Some(Report::Counting { link: false, continuity: true, remaining_s: 144 })
+            Some(Report::Counting {
+                link: false,
+                continuity: true,
+                remaining_s: 144
+            })
         );
         assert_eq!(
             parse("Valve Board auto-vent in 145 s: link lost, continuity broken [B145]"),
-            Some(Report::Counting { link: true, continuity: true, remaining_s: 145 })
+            Some(Report::Counting {
+                link: true,
+                continuity: true,
+                remaining_s: 145
+            })
         );
         assert_eq!(
             parse("Valve Board auto-vented: Vent and Dump open, Pilot closed [V3]"),
-            Some(Report::Vented { link: true, continuity: true })
+            Some(Report::Vented {
+                link: true,
+                continuity: true
+            })
         );
         assert_eq!(
             parse("Valve Board auto-vented: Vent and Dump open, Pilot closed [V0]"),
-            Some(Report::Vented { link: false, continuity: false })
+            Some(Report::Vented {
+                link: false,
+                continuity: false
+            })
         );
-        assert_eq!(parse("Valve Board auto-vent cancelled [X0]"), Some(Report::Cancelled));
+        assert_eq!(
+            parse("Valve Board auto-vent cancelled [X0]"),
+            Some(Report::Cancelled)
+        );
         for bad in [
             "Valve Board overpressure relief: 912 psi [R3]",
             "Valve Board auto-vent in 145 s: link lost [Q145]",
@@ -162,7 +211,11 @@ mod tests {
         assert_eq!(status(&m, 0)["state"], "idle");
         // A quiet board start-up "cancelled" is not news.
         assert!(!m.observe(Report::Cancelled, 0));
-        let l = |s| Report::Counting { link: true, continuity: false, remaining_s: s };
+        let l = |s| Report::Counting {
+            link: true,
+            continuity: false,
+            remaining_s: s,
+        };
         assert!(m.observe(l(145), 1000));
         assert!(!m.observe(l(140), 6000), "a re-announce is not a change");
         let s = status(&m, 9000);
@@ -173,30 +226,69 @@ mod tests {
         assert_eq!(s["report_age_ms"], 3000);
         // Long after the last report the estimate stops at zero.
         assert_eq!(status(&m, 1_000_000)["remaining_ms"], 0);
-        assert!(m.observe(Report::Counting { link: true, continuity: true, remaining_s: 130 }, 16000), "a new trigger is shown");
-        assert!(m.observe(Report::Vented { link: true, continuity: true }, 150_000));
-        assert!(!m.observe(Report::Vented { link: true, continuity: true }, 155_000));
+        assert!(
+            m.observe(
+                Report::Counting {
+                    link: true,
+                    continuity: true,
+                    remaining_s: 130
+                },
+                16000
+            ),
+            "a new trigger is shown"
+        );
+        assert!(m.observe(
+            Report::Vented {
+                link: true,
+                continuity: true
+            },
+            150_000
+        ));
+        assert!(!m.observe(
+            Report::Vented {
+                link: true,
+                continuity: true
+            },
+            155_000
+        ));
         let s = status(&m, 156_000);
         assert_eq!(s["state"], "vented");
         assert!(s.get("remaining_ms").is_none());
-        assert!(m.observe(Report::Cancelled, 200_000), "cancel after a vent is shown");
+        assert!(
+            m.observe(Report::Cancelled, 200_000),
+            "cancel after a vent is shown"
+        );
         assert_eq!(status(&m, 200_000)["state"], "idle");
     }
 
     #[tokio::test]
     async fn station_adopts_reports_and_decorates_status() {
         let state = crate::state::tests::test_app_state().await;
-        assert_eq!(board_warning(&state, "Valve Board overpressure relief: 912 psi [R3]"), None);
+        assert_eq!(
+            board_warning(&state, "Valve Board overpressure relief: 912 psi [R3]"),
+            None
+        );
         assert_eq!(
             board_warning(&state, "Valve Board auto-vent in 150 s: link lost [L150]"),
             Some(Some("Valve Board auto-vent in 150 s: link lost".into()))
         );
-        assert_eq!(board_warning(&state, "Valve Board auto-vent in 145 s: link lost [L145]"), Some(None));
+        assert_eq!(
+            board_warning(&state, "Valve Board auto-vent in 145 s: link lost [L145]"),
+            Some(None)
+        );
         let mut response = serde_json::json!({});
         decorate_status(&state.gse.lock().unwrap(), &mut response);
         assert_eq!(response["auto_vent"]["state"], "counting");
-        let shown = board_warning(&state, "Valve Board auto-vented: Vent and Dump open, Pilot closed [V1]").unwrap().unwrap();
-        assert!(shown.starts_with("Valve Board auto-vented: Vent and Dump open, Pilot closed."), "{shown}");
+        let shown = board_warning(
+            &state,
+            "Valve Board auto-vented: Vent and Dump open, Pilot closed [V1]",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            shown.starts_with("Valve Board auto-vented: Vent and Dump open, Pilot closed."),
+            "{shown}"
+        );
         let mut response = serde_json::json!({});
         decorate_status(&state.gse.lock().unwrap(), &mut response);
         assert_eq!(response["auto_vent"]["state"], "vented");

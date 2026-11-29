@@ -28,7 +28,9 @@ pub(crate) fn canonical_source_on(
 ) -> Option<i64> {
     let current_base = match router {
         Some(router) if router.network_time_epoch() != source.epoch => {
-            let now = router.network_time_ms().and_then(|now| i64::try_from(now).ok())?;
+            let now = router
+                .network_time_ms()
+                .and_then(|now| i64::try_from(now).ok())?;
             match crate::network_stamp::age_on(router, source) {
                 sedsnet::timesync::NetworkStampAge::Age(age) => now.saturating_sub(age),
                 sedsnet::timesync::NetworkStampAge::NewerEpoch { since_ms } => {
@@ -103,23 +105,28 @@ mod tests {
     /// copy from an epoch the station no longer remembers is not promoted.
     #[test]
     fn received_sources_are_aged_by_epoch_across_a_step() {
-        use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
         use crate::network_stamp::Stamp;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        };
         let clock = Arc::new(AtomicU64::new(10_000));
         let input = clock.clone();
         let router = sedsnet::router::Router::new_with_clock(
-            sedsnet::router::RouterConfig::new([]).with_sender("STATION").with_timesync(
-                sedsnet::timesync::TimeSyncConfig {
+            sedsnet::router::RouterConfig::new([])
+                .with_sender("STATION")
+                .with_timesync(sedsnet::timesync::TimeSyncConfig {
                     role: sedsnet::timesync::TimeSyncRole::Source,
                     priority: 50,
                     ..Default::default()
-                },
-            ),
+                }),
             Box::new(move || input.load(Ordering::SeqCst)),
         );
         router.set_timesync_steps_allowed(true);
         let set = |ms: u64| {
-            router.try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(ms)).unwrap()
+            router
+                .try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(ms))
+                .unwrap()
         };
         set(1_800_000_000_000);
         let (ms, epoch) = router.network_time_ms_with_epoch().unwrap();
@@ -127,7 +134,10 @@ mod tests {
         clock.fetch_add(300, Ordering::SeqCst);
         set(router.network_time_ms().unwrap() - 4 * 3_600_000);
         let now = router.network_time_ms().unwrap() as i64;
-        assert_eq!(canonical_source_on(Some(&router), pre, now), Some(now - 300));
+        assert_eq!(
+            canonical_source_on(Some(&router), pre, now),
+            Some(now - 300)
+        );
         // The raw comparison read it as hours from the purpose clock.
         assert_eq!(canonical_source(pre.ms, now), None);
         for i in 1..=5u64 {
@@ -142,7 +152,9 @@ mod tests {
             timestamp_ms: 11,
             data_type: "provenance-test".into(),
             sender_id: "DAQ".into(),
-            values: vec![Some(5.)], over_range: 0, over_range_low: 0,
+            values: vec![Some(5.)],
+            over_range: 0,
+            over_range_low: 0,
         };
         assert!(
             serde_json::to_value(&row)

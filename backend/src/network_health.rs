@@ -50,7 +50,13 @@ fn elapsed(now: Instant, then: Instant) -> u64 {
 }
 impl Record {
     fn timeout_ms(&self) -> u64 {
-        if self.rocket { RADIO_TIMEOUT_MS } else if self.fill { WIRED_TIMEOUT_MS } else { TIMEOUT_MS }
+        if self.rocket {
+            RADIO_TIMEOUT_MS
+        } else if self.fill {
+            WIRED_TIMEOUT_MS
+        } else {
+            TIMEOUT_MS
+        }
     }
     fn advance(&mut self, now: Instant) {
         if self.healthy && elapsed(now, self.last) > self.timeout_ms() {
@@ -198,9 +204,10 @@ pub(crate) fn service_fault_labels(mask: u32) -> Vec<String> {
     (0..8)
         .filter(|bit| mask & (1 << bit) != 0)
         .map(|bit| {
-            LABELS
-                .get(bit as usize)
-                .map_or_else(|| format!("Service {bit} unavailable"), |label| label.to_string())
+            LABELS.get(bit as usize).map_or_else(
+                || format!("Service {bit} unavailable"),
+                |label| label.to_string(),
+            )
         })
         .collect()
 }
@@ -248,13 +255,18 @@ mod time_sync_source_tests {
         assert_eq!(super::decode_time_sync("PB", &w).unwrap().stratum, Some(2));
         assert_eq!(super::decode_time_sync("RF", &w).unwrap().stratum, None);
         w[22] = (0x5359 << 16) | 0x85;
-        assert_eq!(super::decode_time_sync("FC", &w).unwrap().stratum, None, "an older FC reports none");
+        assert_eq!(
+            super::decode_time_sync("FC", &w).unwrap().stratum,
+            None,
+            "an older FC reports none"
+        );
     }
 }
 
 /// Monotonic ms until which some board reported itself time-synced (absolute
 /// time may then only be slewed outside Startup/Idle).
-static BOARD_TIME_LOCKED_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BOARD_TIME_LOCKED_UNTIL_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 fn monotonic_ms() -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -325,7 +337,10 @@ impl Tracker {
         }
         report.time_sync = decode_time_sync(sender, words);
         if report.time_sync.is_some_and(|t| t.synced) {
-            BOARD_TIME_LOCKED_UNTIL_MS.store(monotonic_ms() + 15_000, std::sync::atomic::Ordering::Relaxed);
+            BOARD_TIME_LOCKED_UNTIL_MS.store(
+                monotonic_ms() + 15_000,
+                std::sync::atomic::Ordering::Relaxed,
+            );
         }
         let record = self.record(sender, now, wall_ms);
         record.diagnostics = Some((report, now));
@@ -462,7 +477,8 @@ impl Tracker {
         if sender.is_empty() || sender == "GS" || sender.starts_with('@') || source_ms == 0 {
             return;
         }
-        let offset = (source_ms as i128 - wall_ms as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+        let offset =
+            (source_ms as i128 - wall_ms as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
         let record = self.record(sender, now, wall_ms);
         let keep = record
             .clock
@@ -480,7 +496,9 @@ impl Tracker {
     }
     /// Which station sides a board was heard on: (AV-bay radio, umbilical).
     pub(crate) fn sides(&self, sender: &str) -> Option<(bool, bool)> {
-        self.boards.get(canonical_sender_id(sender.trim())).map(|r| (r.rocket, r.fill))
+        self.boards
+            .get(canonical_sender_id(sender.trim()))
+            .map(|r| (r.rocket, r.fill))
     }
     pub fn membership(&mut self, sender: &str, side: &str) {
         if let Some(r) = self.boards.get_mut(canonical_sender_id(sender)) {
@@ -581,7 +599,8 @@ impl Tracker {
                         status.overlay(&mut report, elapsed(now, *received));
                     }
                     if let Some((input, received)) = &r.input_health {
-                        let mut status = input.status(elapsed(now, *received), chamber_pt_installed);
+                        let mut status =
+                            input.status(elapsed(now, *received), chamber_pt_installed);
                         status.adc_channels = crate::daq_input_health::adc_channels(
                             sender,
                             crate::telemetry_task::get_current_timestamp_ms() as i64,
@@ -636,18 +655,42 @@ mod tests {
         let t = Instant::now();
         // Chamber no-signal active, CH6 at 0.012 V (the 2026-11-16 fire, no PT on P4).
         let words: [u32; 10] = [
-            1 | 0x200, 0x80 | (0x80 << 16), 0, 0, 0, 1 << 16,
-            14_180 | (14_200 << 16), 8 | (12 << 16), 0xFFFF_FFFF, 12_500 | (50 << 16),
+            1 | 0x200,
+            0x80 | (0x80 << 16),
+            0,
+            0,
+            0,
+            1 << 16,
+            14_180 | (14_200 << 16),
+            8 | (12 << 16),
+            0xFFFF_FFFF,
+            12_500 | (50 << 16),
         ];
         let mut tracker = Tracker::default();
-        assert!(tracker.observe_input_health("DAQ", &words, t, 100_000).is_some());
+        assert!(
+            tracker
+                .observe_input_health("DAQ", &words, t, 100_000)
+                .is_some()
+        );
         let input = |tracker: &mut Tracker| {
-            tracker.snapshot(t, false).into_iter().find(|row| row.sender_id == "DAQ").unwrap()
-                .diagnostics.unwrap().daq_input.unwrap()
+            tracker
+                .snapshot(t, false)
+                .into_iter()
+                .find(|row| row.sender_id == "DAQ")
+                .unwrap()
+                .diagnostics
+                .unwrap()
+                .daq_input
+                .unwrap()
         };
         let installed = input(&mut tracker);
         assert!(installed.chamber_pt_installed, "installed by default");
-        assert!(installed.faults.iter().any(|f| f.key == "chamber_no_signal" && f.active));
+        assert!(
+            installed
+                .faults
+                .iter()
+                .any(|f| f.key == "chamber_no_signal" && f.active)
+        );
         tracker.set_chamber_pt_installed(false);
         let absent = input(&mut tracker);
         assert!(!absent.chamber_pt_installed);
@@ -658,11 +701,19 @@ mod tests {
     fn a_silent_board_goes_offline_after_its_link_timeout() {
         let t = Instant::now();
         let mut tracker = Tracker::default();
-        for b in ["VB", "FC", "XX"] { tracker.observe(b, t, 100_000); }
+        for b in ["VB", "FC", "XX"] {
+            tracker.observe(b, t, 100_000);
+        }
         tracker.membership("VB", "umbilical_comms");
         tracker.membership("FC", "rocket_comms");
-        let healthy = |tracker: &mut Tracker, b: &str, ms| tracker.snapshot(at(t, ms), false).into_iter()
-            .find(|row| row.sender_id == b).map(|row| row.healthy).unwrap();
+        let healthy = |tracker: &mut Tracker, b: &str, ms| {
+            tracker
+                .snapshot(at(t, ms), false)
+                .into_iter()
+                .find(|row| row.sender_id == b)
+                .map(|row| row.healthy)
+                .unwrap()
+        };
         assert!(tracker.connected_for("FC", at(t, 5_900)).is_some());
         assert!(healthy(&mut tracker, "VB", 4_900));
         assert!(!healthy(&mut tracker, "VB", 5_100));
@@ -752,7 +803,13 @@ mod tests {
             words[1] = 1 | flag;
             assert_eq!(decode_diagnostics(&words).unwrap().power_monitors, None);
         }
-        let json = serde_json::to_value(decode_diagnostics(&[1, 0, 0, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap()).unwrap();
+        let json = serde_json::to_value(
+            decode_diagnostics(&[
+                1, 0, 0, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ])
+            .unwrap(),
+        )
+        .unwrap();
         assert!(json.get("power_monitors").is_none() && json.get("current_sense").is_none());
     }
     #[test]
@@ -766,7 +823,16 @@ mod tests {
         let now = Instant::now();
         assert!(tracker.observe_diagnostics("PB", &words, now, 1));
         assert!(tracker.observe_diagnostics("GB", &words, now, 1));
-        let power = |sender: &str| tracker.boards[sender].diagnostics.as_ref().unwrap().0.power_monitors.clone().unwrap();
+        let power = |sender: &str| {
+            tracker.boards[sender]
+                .diagnostics
+                .as_ref()
+                .unwrap()
+                .0
+                .power_monitors
+                .clone()
+                .unwrap()
+        };
         assert_eq!(
             power("PB"),
             PowerMonitorHealth {
@@ -813,11 +879,26 @@ mod tests {
         words[6] = 5 | (0x0a << 16);
         let d = decode_diagnostics(&words).unwrap();
         assert_eq!(d.watchdog_missing_mask, 5);
-        assert_eq!(d.service_faults, ["OTA storage unavailable", "Flight-state cache unavailable"]);
+        assert_eq!(
+            d.service_faults,
+            ["OTA storage unavailable", "Flight-state cache unavailable"]
+        );
         words[6] = 0x80 << 16;
-        assert_eq!(decode_diagnostics(&words).unwrap().service_faults, ["Service 7 unavailable"]);
-        let json = serde_json::to_value(decode_diagnostics(&[1, 0, 0, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap()).unwrap();
-        assert!(json.get("service_faults").is_none(), "omitted when every service started");
+        assert_eq!(
+            decode_diagnostics(&words).unwrap().service_faults,
+            ["Service 7 unavailable"]
+        );
+        let json = serde_json::to_value(
+            decode_diagnostics(&[
+                1, 0, 0, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            json.get("service_faults").is_none(),
+            "omitted when every service started"
+        );
     }
 
     #[test]
@@ -1087,18 +1168,26 @@ mod diagnostic_tests {
             .diagnostics
             .as_ref()
             .expect("SD status reaches the operator without BOARD_HEALTH");
-        assert_eq!(report.version, 0, "version 0 marks a report without board health");
+        assert_eq!(
+            report.version, 0,
+            "version 0 marks a report without board health"
+        );
         assert_eq!(report.sd_flags, Some(7));
         assert_eq!(report.sd_status_received_age_ms, Some(100));
         assert!(
-            tracker.recording_snapshot(at(now, 200))[0].diagnostics.is_none(),
+            tracker.recording_snapshot(at(now, 200))[0]
+                .diagnostics
+                .is_none(),
             "recordings never store a board health report the board did not send"
         );
         let mut base = [0_u32; 24];
         base[0] = 1;
         base[4] = 1000;
         assert!(tracker.observe_diagnostics("DAQ", &base, at(now, 300), 1300));
-        let report = tracker.snapshot(at(now, 400), false)[0].diagnostics.clone().unwrap();
+        let report = tracker.snapshot(at(now, 400), false)[0]
+            .diagnostics
+            .clone()
+            .unwrap();
         assert_eq!(report.version, 1);
         assert_eq!(report.sd_flags, Some(7));
     }

@@ -21,7 +21,12 @@ fn by_name(list: &Value) -> BTreeMap<String, Value> {
     list.as_array()
         .expect("schema list")
         .iter()
-        .map(|entry| (entry["name"].as_str().expect("named entry").to_string(), entry.clone()))
+        .map(|entry| {
+            (
+                entry["name"].as_str().expect("named entry").to_string(),
+                entry.clone(),
+            )
+        })
         .collect()
 }
 
@@ -36,14 +41,24 @@ fn schema_gaps(station: &Value, board: &Value) -> Vec<String> {
         .iter()
         .map(|e| {
             let name = e["name"].as_str().unwrap().to_string();
-            (e.get("rust").and_then(Value::as_str).unwrap_or(&name).to_string(), name)
+            (
+                e.get("rust")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&name)
+                    .to_string(),
+                name,
+            )
         })
         .collect();
     let mut gaps = Vec::new();
     for (name, endpoint) in by_name(&board["endpoints"]) {
         match station_endpoints.get(&name) {
-            None => gaps.push(format!("endpoint {name} is missing from the station schema")),
-            Some(ours) if ours.get("id") != endpoint.get("id") => gaps.push(format!("endpoint {name} id differs")),
+            None => gaps.push(format!(
+                "endpoint {name} is missing from the station schema"
+            )),
+            Some(ours) if ours.get("id") != endpoint.get("id") => {
+                gaps.push(format!("endpoint {name} id differs"))
+            }
             Some(_) => {}
         }
     }
@@ -54,7 +69,11 @@ fn schema_gaps(station: &Value, board: &Value) -> Vec<String> {
         };
         for field in ["class", "element", "reliable", "id"] {
             if ours.get(field) != ty.get(field) {
-                gaps.push(format!("type {name} {field} differs: board {:?}, station {:?}", ty.get(field), ours.get(field)));
+                gaps.push(format!(
+                    "type {name} {field} differs: board {:?}, station {:?}",
+                    ty.get(field),
+                    ours.get(field)
+                ));
             }
         }
         let mut theirs: Vec<String> = ty["endpoints"]
@@ -66,18 +85,28 @@ fn schema_gaps(station: &Value, board: &Value) -> Vec<String> {
                 alias.get(e).cloned().unwrap_or_else(|| e.to_string())
             })
             .collect();
-        let mut mine: Vec<String> = ours["endpoints"].as_array().unwrap().iter().map(|e| e.as_str().unwrap().to_string()).collect();
+        let mut mine: Vec<String> = ours["endpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e.as_str().unwrap().to_string())
+            .collect();
         theirs.sort();
         mine.sort();
         if theirs != mine {
-            gaps.push(format!("type {name} endpoints differ: board {theirs:?}, station {mine:?}"));
+            gaps.push(format!(
+                "type {name} endpoints differ: board {theirs:?}, station {mine:?}"
+            ));
         }
     }
     gaps
 }
 
 fn read(path: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))).unwrap()
+    serde_json::from_str(
+        &std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -86,7 +115,14 @@ fn av_bay_board_schemas_are_a_subset_of_the_station_schema() {
     let station = read(&root.join("config/telemetry_config.json"));
     let mut all = Vec::new();
     for board in AV_BAY_BOARDS {
-        let gaps = schema_gaps(&station, &read(&root.join("tests/board-schemas").join(format!("{board}.json"))));
+        let gaps = schema_gaps(
+            &station,
+            &read(
+                &root
+                    .join("tests/board-schemas")
+                    .join(format!("{board}.json")),
+            ),
+        );
         all.extend(gaps.into_iter().map(|gap| format!("{board}: {gap}")));
     }
     assert!(
@@ -108,11 +144,20 @@ fn a_board_only_type_or_changed_definition_is_a_gap() {
     board["endpoints"][0]["rust"] = "BoardGroundStation".into();
     board["types"][0]["endpoints"] = serde_json::json!(["BoardGroundStation"]);
     board["types"][0]["priority"] = 200.into();
-    assert!(schema_gaps(&station, &board).is_empty(), "aliases and priority alone are not gaps");
+    assert!(
+        schema_gaps(&station, &board).is_empty(),
+        "aliases and priority alone are not gaps"
+    );
     board["types"][0]["reliable"] = "Ordered".into();
     board["types"].as_array_mut().unwrap().push(serde_json::json!({"name": "B", "class": "Data",
         "element": {"kind": "Static", "data_type": "NoData", "count": 0}, "reliable": "Off", "priority": 0, "endpoints": []}));
     let gaps = schema_gaps(&station, &board);
-    assert!(gaps.iter().any(|g| g.contains("type B is missing")), "{gaps:?}");
-    assert!(gaps.iter().any(|g| g.contains("type A reliable differs")), "{gaps:?}");
+    assert!(
+        gaps.iter().any(|g| g.contains("type B is missing")),
+        "{gaps:?}"
+    );
+    assert!(
+        gaps.iter().any(|g| g.contains("type A reliable differs")),
+        "{gaps:?}"
+    );
 }

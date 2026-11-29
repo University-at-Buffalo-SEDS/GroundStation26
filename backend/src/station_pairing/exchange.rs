@@ -111,7 +111,8 @@ fn local_scheme_port() -> (&'static str, u16) {
         Some("off") => ("http", 3000),
         Some(addr) => (
             "https",
-            addr.parse::<std::net::SocketAddr>().map_or(443, |a| a.port()),
+            addr.parse::<std::net::SocketAddr>()
+                .map_or(443, |a| a.port()),
         ),
         None => ("https", 443),
     }
@@ -853,7 +854,8 @@ mod tests {
     }
 
     fn run_to_codes(p: &mut Exchange, r: &mut Exchange) {
-        p.start(Some("https://GroundStation.local:443/"), 0).unwrap();
+        p.start(Some("https://GroundStation.local:443/"), 0)
+            .unwrap();
         r.start(Some("http://rrls.local:3000"), 0).unwrap();
         let hello = r.poll(0, true).send;
         assert_eq!(hello.len(), 1);
@@ -905,19 +907,34 @@ mod tests {
         let reveal = r.poll(3, true).send;
         let bundle = pump(&mut r, &mut p, reveal, 4).send;
         pump(&mut p, &mut r, bundle, 5);
-        assert_eq!(r.view(6).unwrap().peer_url.as_deref(), Some("https://192.168.3.7"));
+        assert_eq!(
+            r.view(6).unwrap().peer_url.as_deref(),
+            Some("https://192.168.3.7")
+        );
         assert_eq!(p.view(6).unwrap().peer_url, None);
         assert_eq!(p.view(6).unwrap().code, r.view(6).unwrap().code);
     }
 
     #[test]
     fn advertised_lan_origins_are_valid_https_origins() {
-        assert_eq!(lan_origin("192.168.3.7".parse().unwrap(), ("https", 443)), "https://192.168.3.7");
-        assert_eq!(lan_origin("10.0.0.2".parse().unwrap(), ("http", 3000)), "http://10.0.0.2:3000");
-        assert_eq!(lan_origin("fe80::1".parse().unwrap(), ("https", 8443)), "https://[fe80::1]:8443");
+        assert_eq!(
+            lan_origin("192.168.3.7".parse().unwrap(), ("https", 443)),
+            "https://192.168.3.7"
+        );
+        assert_eq!(
+            lan_origin("10.0.0.2".parse().unwrap(), ("http", 3000)),
+            "http://10.0.0.2:3000"
+        );
+        assert_eq!(
+            lan_origin("fe80::1".parse().unwrap(), ("https", 8443)),
+            "https://[fe80::1]:8443"
+        );
         let advertised = advertised_origin();
         assert!(advertised.is_empty() || origin(&advertised).as_deref() == Ok(advertised.as_str()));
-        assert!(key_and_url(&[&[1u8; 32][..], &[0]].concat()).is_some(), "empty URL field");
+        assert!(
+            key_and_url(&[&[1u8; 32][..], &[0]].concat()).is_some(),
+            "empty URL field"
+        );
         assert!(key_and_url(&[&[1u8; 32][..], &[3], b"bad"].concat()).is_none());
     }
 

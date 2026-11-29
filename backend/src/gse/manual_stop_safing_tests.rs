@@ -15,11 +15,26 @@ const PROMPT: Duration = Duration::from_millis(750);
 /// The safe directions `Engine::fault` asks for (RELIEVED), as (type, byte).
 fn safing() -> Vec<(String, u8)> {
     vec![
-        ("VALVE_COMMAND".into(), crate::rocket_commands::ValveBoardCommands::PilotClose as u8),
-        ("VALVE_COMMAND".into(), crate::rocket_commands::ValveBoardCommands::NormallyOpenOpen as u8),
-        ("VALVE_COMMAND".into(), crate::rocket_commands::ValveBoardCommands::DumpOpen as u8),
-        ("ACTUATOR_COMMAND".into(), crate::rocket_commands::ActuatorBoardCommands::NitrogenClose as u8),
-        ("ACTUATOR_COMMAND".into(), crate::rocket_commands::ActuatorBoardCommands::NitrousClose as u8),
+        (
+            "VALVE_COMMAND".into(),
+            crate::rocket_commands::ValveBoardCommands::PilotClose as u8,
+        ),
+        (
+            "VALVE_COMMAND".into(),
+            crate::rocket_commands::ValveBoardCommands::NormallyOpenOpen as u8,
+        ),
+        (
+            "VALVE_COMMAND".into(),
+            crate::rocket_commands::ValveBoardCommands::DumpOpen as u8,
+        ),
+        (
+            "ACTUATOR_COMMAND".into(),
+            crate::rocket_commands::ActuatorBoardCommands::NitrogenClose as u8,
+        ),
+        (
+            "ACTUATOR_COMMAND".into(),
+            crate::rocket_commands::ActuatorBoardCommands::NitrousClose as u8,
+        ),
     ]
 }
 
@@ -39,7 +54,8 @@ impl Rig {
             move |packet: &sedsnet::packet::Packet| {
                 let kind = packet.data_type().as_str().to_string();
                 if (kind == "ABORT") == observe.is_some() {
-                    let _ = record.send((kind, packet.payload().first().copied().unwrap_or(0) & 0x7f));
+                    let _ =
+                        record.send((kind, packet.payload().first().copied().unwrap_or(0) & 0x7f));
                 }
                 if let Some(state) = &observe {
                     crate::deferred_abort::observe(state, packet, automatic_generation(state));
@@ -63,7 +79,10 @@ impl Rig {
         let side = router.add_side_packed_with_options(
             "wire",
             |_| Ok(()),
-            RouterSideOptions { reliable_enabled: false, ..Default::default() },
+            RouterSideOptions {
+                reliable_enabled: false,
+                ..Default::default()
+            },
         );
         let announce = sedsnet::discovery::build_discovery_announce(
             "WIRE",
@@ -71,13 +90,20 @@ impl Rig {
             &["ABORT", "VALVE_BOARD", "ACTUATOR_BOARD"].map(crate::telemetry_schema::endpoint),
         )
         .unwrap();
-        router.rx_packed_from_side(&sedsnet::wire_format::pack_packet(&announce), side).unwrap();
+        router
+            .rx_packed_from_side(&sedsnet::wire_format::pack_packet(&announce), side)
+            .unwrap();
         router.process_all_queues_with_timeout(0).unwrap();
         let path = armed_fixture_for_test(&state, &router);
         // A fill sequence owns the valves.
         state.gse.lock().unwrap().engine.status.phase = Phase::Filling;
         assert!(state.gse.sequence_owned_valves());
-        Self { state, router, path, sent }
+        Self {
+            state,
+            router,
+            path,
+            sent,
+        }
     }
     /// Another thread saves `next` as the qualification record, holding the
     /// dispatch gate and the GSE lock; it is held at its fsync until `release`
@@ -95,7 +121,9 @@ impl Rig {
                 rt.operational.persist()
             })
         });
-        entered.recv_timeout(Duration::from_secs(5)).expect("the save reached its fsync");
+        entered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the save reached its fsync");
         (saving, release)
     }
     /// The operator presses Abort: the production publisher's path, on a
@@ -105,7 +133,9 @@ impl Rig {
         let mut claim = self.state.manual_abort_intent.try_claim().unwrap();
         let (state, router) = (self.state.clone(), self.router.clone());
         std::thread::spawn(move || {
-            assert!(crate::manual_abort_utc::publish_local_claim(&state, &router, &mut claim).unwrap());
+            assert!(
+                crate::manual_abort_utc::publish_local_claim(&state, &router, &mut claim).unwrap()
+            );
             claim.accepted();
         })
     }
@@ -117,10 +147,14 @@ impl Rig {
         let mut wanted = safing();
         wanted.push(("ABORT".into(), 0));
         while !wanted.is_empty() {
-            let Ok(sent) = self.sent.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
+            let Ok(sent) = self
+                .sent
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            else {
                 break;
             };
-            wanted.retain(|(kind, byte)| !(*kind == sent.0 && (kind == "ABORT" || *byte == sent.1)));
+            wanted
+                .retain(|(kind, byte)| !(*kind == sent.0 && (kind == "ABORT" || *byte == sent.1)));
             seen.push(sent);
         }
         seen
@@ -128,7 +162,10 @@ impl Rig {
     fn wait_for_fault(&self) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while self.state.gse.lock().unwrap().engine.status.phase != Phase::Fault {
-            assert!(Instant::now() < deadline, "the GSE took the Abort once the save ended");
+            assert!(
+                Instant::now() < deadline,
+                "the GSE took the Abort once the save ended"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -150,7 +187,10 @@ fn has_all(seen: &[(String, u8)]) -> bool {
 async fn a_manual_abort_waits_for_no_qualification_save() {
     crate::mode_suite!(Normal, TestFire, Hitl, IntegratedGroundTest);
     // Own process: the fsync hold is process-wide.
-    if crate::operator_queue::isolated_native_case(module_path!(), "a_manual_abort_waits_for_no_qualification_save") {
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "a_manual_abort_waits_for_no_qualification_save",
+    ) {
         return;
     }
     let rig = Rig::new().await;
@@ -165,11 +205,25 @@ async fn a_manual_abort_waits_for_no_qualification_save() {
     release.send(()).unwrap();
     assert_eq!(saving.join().unwrap(), Ok(()));
     publisher.join().unwrap();
-    assert!(has_all(&seen), "ABORT and GSE safe outputs within {PROMPT:?}; sent: {seen:?}");
-    assert!(still_saving, "the save was still held at its fsync when they left");
+    assert!(
+        has_all(&seen),
+        "ABORT and GSE safe outputs within {PROMPT:?}; sent: {seen:?}"
+    );
+    assert!(
+        still_saving,
+        "the save was still held at its fsync when they left"
+    );
     assert!(took < PROMPT, "{took:?}");
     rig.wait_for_fault();
-    assert!(rig.state.gse.lock().unwrap().operational.persist_error.is_none());
+    assert!(
+        rig.state
+            .gse
+            .lock()
+            .unwrap()
+            .operational
+            .persist_error
+            .is_none()
+    );
     observer.abort();
 }
 
@@ -180,7 +234,10 @@ async fn a_manual_abort_waits_for_no_qualification_save() {
 async fn a_failed_qualification_save_leaves_the_record_and_reports() {
     crate::mode_suite!(Normal, TestFire, IntegratedGroundTest);
     // Own process: the fsync hold is process-wide.
-    if crate::operator_queue::isolated_native_case(module_path!(), "a_failed_qualification_save_leaves_the_record_and_reports") {
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "a_failed_qualification_save_leaves_the_record_and_reports",
+    ) {
         return;
     }
     let rig = Rig::new().await;
@@ -196,19 +253,34 @@ async fn a_failed_qualification_save_leaves_the_record_and_reports() {
     drop(release);
     let error = saving.join().unwrap().expect_err("the write failed");
     publisher.join().unwrap();
-    assert!(has_all(&seen), "ABORT and GSE safe outputs within {PROMPT:?}; sent: {seen:?}");
-    assert!(still_saving);
-    assert_eq!(std::fs::read(&rig.path).unwrap(), before, "a failed write leaves the record on disk");
     assert!(
-        std::fs::read_dir(rig.path.parent().unwrap()).unwrap().flatten().all(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            !name.starts_with(&*rig.path.file_stem().unwrap().to_string_lossy()) || entry.path() == rig.path
-        }),
+        has_all(&seen),
+        "ABORT and GSE safe outputs within {PROMPT:?}; sent: {seen:?}"
+    );
+    assert!(still_saving);
+    assert_eq!(
+        std::fs::read(&rig.path).unwrap(),
+        before,
+        "a failed write leaves the record on disk"
+    );
+    assert!(
+        std::fs::read_dir(rig.path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .all(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                !name.starts_with(&*rig.path.file_stem().unwrap().to_string_lossy())
+                    || entry.path() == rig.path
+            }),
         "no temporary file is left"
     );
     rig.wait_for_fault();
     let rt = rig.state.gse.lock().unwrap();
-    assert_eq!(rt.operational.persist_error.as_deref(), Some(error.as_str()), "the failure is reported");
+    assert_eq!(
+        rt.operational.persist_error.as_deref(),
+        Some(error.as_str()),
+        "the failure is reported"
+    );
     assert!(rt.operational.saved.qualification.fault().is_some());
     drop(rt);
     observer.abort();
@@ -220,19 +292,29 @@ async fn a_failed_qualification_save_leaves_the_record_and_reports() {
 #[tokio::test]
 async fn safing_is_only_sent_for_a_busy_gse_and_reports_a_failure() {
     // Own process: other tests take the process-wide dispatch gate.
-    if crate::operator_queue::isolated_native_case(module_path!(), "safing_is_only_sent_for_a_busy_gse_and_reports_a_failure") {
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "safing_is_only_sent_for_a_busy_gse_and_reports_a_failure",
+    ) {
         return;
     }
     let state = crate::state::tests::test_app_state().await;
     state.gse.lock().unwrap().engine.status.phase = Phase::Idle;
-    assert_eq!(manual_stop_safing(&state), Ok(0), "no sequence owns the valves");
+    assert_eq!(
+        manual_stop_safing(&state),
+        Ok(0),
+        "no sequence owns the valves"
+    );
     state.gse.lock().unwrap().engine.status.phase = Phase::Filling;
     assert_eq!(manual_stop_safing(&state), Ok(0), "the GSE is free");
     // Held, and no command router: nothing can be sent.
     let held = state.gse.lock().unwrap();
     let result = manual_stop_safing(&state);
     drop(held);
-    assert!(result.as_ref().is_err_and(|error| error.contains("router")), "{result:?}");
+    assert!(
+        result.as_ref().is_err_and(|error| error.contains("router")),
+        "{result:?}"
+    );
     for key in KEYS {
         assert_eq!(state.get_pending_umbilical_valve_state(key), None);
     }

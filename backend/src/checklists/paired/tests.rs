@@ -826,10 +826,32 @@ async fn suite() {
     })
     .await;
     if completion.is_err() {
-        let (saved,queued,error)={let status=binding().lock().unwrap();(status.saved_events.contains(&event.id),status.queued_events.contains(&event.id),status.error.clone())};
-        let persisted=SERVICE.get().unwrap().lock().await.storage.event_saved(&event).await.unwrap();
-        let (mesh_now,peer)={let link=mesh.lock().unwrap();let now=link.now();(now,link.settings_available(now))};
-        eprintln!("JOURNAL_TIMEOUT signed_wire={signed_wire} binding_saved={saved} queued={queued} persisted={persisted} worker_finished={} mesh_now={mesh_now} peer={peer} error={error:?}",worker.is_finished());
+        let (saved, queued, error) = {
+            let status = binding().lock().unwrap();
+            (
+                status.saved_events.contains(&event.id),
+                status.queued_events.contains(&event.id),
+                status.error.clone(),
+            )
+        };
+        let persisted = SERVICE
+            .get()
+            .unwrap()
+            .lock()
+            .await
+            .storage
+            .event_saved(&event)
+            .await
+            .unwrap();
+        let (mesh_now, peer) = {
+            let link = mesh.lock().unwrap();
+            let now = link.now();
+            (now, link.settings_available(now))
+        };
+        eprintln!(
+            "JOURNAL_TIMEOUT signed_wire={signed_wire} binding_saved={saved} queued={queued} persisted={persisted} worker_finished={} mesh_now={mesh_now} peer={peer} error={error:?}",
+            worker.is_finished()
+        );
     }
     completion.unwrap();
     let live = SERVICE.get().unwrap().lock().await;

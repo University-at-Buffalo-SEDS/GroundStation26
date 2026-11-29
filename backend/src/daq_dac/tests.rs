@@ -853,7 +853,12 @@ fn preview_reports_the_exact_table_and_achieved_frequency() {
     )
     .unwrap();
     assert_eq!(chirp["samples"], 200);
-    assert!(chirp["warnings"][0].as_str().unwrap().contains("logarithmic"));
+    assert!(
+        chirp["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("logarithmic")
+    );
     let saw = api::preview(
         None,
         &request(serde_json::json!({"channel": 0, "waveform": "sawtooth", "amplitude_v": 1.0, "offset_v": 3.0, "frequency_hz": 7777.0, "ramp_down": true})),
@@ -861,15 +866,29 @@ fn preview_reports_the_exact_table_and_achieved_frequency() {
     .unwrap();
     assert_eq!(saw["samples"], 18);
     assert!(saw["frequency_error_ppm"].as_f64().unwrap().abs() < 300.0);
-    assert!(saw["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("visible steps")));
+    assert!(
+        saw["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("visible steps"))
+    );
     let noise = api::preview(
         None,
         &request(serde_json::json!({"channel": 0, "waveform": "noise", "amplitude_v": 1.0, "offset_v": 3.2, "frequency_hz": 1000.0})),
     )
     .unwrap();
-    assert_eq!((noise["samples"].as_u64(), noise["update_hz"].as_f64()), (Some(256), Some(1000.0)));
+    assert_eq!(
+        (noise["samples"].as_u64(), noise["update_hz"].as_f64()),
+        (Some(256), Some(1000.0))
+    );
     assert!(api::preview(None, &request(serde_json::json!({"channel": 0, "waveform": "chirp", "amplitude_v": 1.0, "offset_v": 3.0, "frequency_hz": 10.0}))).is_err());
-    assert!(serde_json::from_value::<ConfigRequest>(serde_json::json!({"channel": 0, "waveform": "sine", "bogus": 1})).is_err());
+    assert!(
+        serde_json::from_value::<ConfigRequest>(
+            serde_json::json!({"channel": 0, "waveform": "sine", "bogus": 1})
+        )
+        .is_err()
+    );
 }
 
 /// The same custom equation at two frequencies and amplitudes: one shape,
@@ -891,10 +910,26 @@ fn custom_equation_follows_frequency_amplitude_offset_and_phase() {
     let b = make(100.0, 0.5, 4.0, 0.0);
     assert_eq!(a["shape_crc"], b["shape_crc"]);
     assert_eq!(a["upload_needed"], true);
-    assert_eq!((a["frequency_hz"].as_f64(), b["frequency_hz"].as_f64()), (Some(10.0), Some(100.0)));
-    assert_eq!((a["update_hz"].as_f64(), b["update_hz"].as_f64()), (Some(5120.0), Some(51200.0)));
-    let va: Vec<f64> = a["connector_v"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    let vb: Vec<f64> = b["connector_v"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert_eq!(
+        (a["frequency_hz"].as_f64(), b["frequency_hz"].as_f64()),
+        (Some(10.0), Some(100.0))
+    );
+    assert_eq!(
+        (a["update_hz"].as_f64(), b["update_hz"].as_f64()),
+        (Some(5120.0), Some(51200.0))
+    );
+    let va: Vec<f64> = a["connector_v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    let vb: Vec<f64> = b["connector_v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
     // Quarter period: offset + amplitude at P10 (one 1.6 mV code of tolerance).
     assert!((va[128] - 5.2).abs() < 0.002 && (va[384] - 1.2).abs() < 0.002);
     assert!((vb[128] - 4.5).abs() < 0.002 && (vb[384] - 3.5).abs() < 0.002);
@@ -909,7 +944,13 @@ fn custom_equation_follows_frequency_amplitude_offset_and_phase() {
             "frequency_hz": 5.0, "custom": {"kind": "expression", "expression": "2*sin(2*pi*x)"}})),
     )
     .unwrap();
-    assert!(loud["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("clipped")));
+    assert!(
+        loud["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("clipped"))
+    );
     assert_eq!(loud["clamped"], serde_json::json!(["amplitude"]));
     // Errors surface with their position.
     let err = api::preview(
@@ -921,7 +962,15 @@ fn custom_equation_follows_frequency_amplitude_offset_and_phase() {
     assert_eq!(err.0, axum::http::StatusCode::BAD_REQUEST);
     assert!(err.1.contains("Unknown function \"os\"") && err.1.contains("character 10"));
     // An arbitrary request without a source is refused by the built-in planner.
-    assert!(plan_command(&request(serde_json::json!({"channel": 0, "waveform": "arbitrary", "frequency_hz": 1.0})), 1).is_err());
+    assert!(
+        plan_command(
+            &request(
+                serde_json::json!({"channel": 0, "waveform": "arbitrary", "frequency_hz": 1.0})
+            ),
+            1
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -942,5 +991,9 @@ fn frequency_response_points_fit_gain_at_the_achieved_frequency() {
     assert!(sweep::response_check(&[flat]).unwrap().pass);
     let f = sweep::response_frequencies(0.2, 10.0, 5);
     assert_eq!(f.len(), 5);
-    assert!((f[0] - 0.2).abs() < 1e-12 && (f[4] - 10.0).abs() < 1e-9 && (f[2] - (2.0f64).sqrt()).abs() < 1e-9);
+    assert!(
+        (f[0] - 0.2).abs() < 1e-12
+            && (f[4] - 10.0).abs() < 1e-9
+            && (f[2] - (2.0f64).sqrt()).abs() < 1e-9
+    );
 }

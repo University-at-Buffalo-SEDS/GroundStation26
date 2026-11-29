@@ -53,12 +53,15 @@ pub(crate) struct Origin {
 impl Origin {
     pub(crate) fn lat_lon(&self, e: f64, n: f64) -> (f64, f64) {
         let lat = self.lat_deg + (n / EARTH_RADIUS_M).to_degrees();
-        let lon = self.lon_deg + (e / (EARTH_RADIUS_M * self.lat_deg.to_radians().cos().max(1e-6))).to_degrees();
+        let lon = self.lon_deg
+            + (e / (EARTH_RADIUS_M * self.lat_deg.to_radians().cos().max(1e-6))).to_degrees();
         (lat, lon)
     }
     pub(crate) fn en(&self, lat: f64, lon: f64) -> (f64, f64) {
         let n = (lat - self.lat_deg).to_radians() * EARTH_RADIUS_M;
-        let e = (lon - self.lon_deg).to_radians() * EARTH_RADIUS_M * self.lat_deg.to_radians().cos().max(1e-6);
+        let e = (lon - self.lon_deg).to_radians()
+            * EARTH_RADIUS_M
+            * self.lat_deg.to_radians().cos().max(1e-6);
         (e, n)
     }
 }
@@ -98,7 +101,9 @@ impl Ellipse {
             return None;
         }
         let k = points.len() as f64;
-        let (me, mn) = points.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 / k, a.1 + p.1 / k));
+        let (me, mn) = points
+            .iter()
+            .fold((0.0, 0.0), |a, p| (a.0 + p.0 / k, a.1 + p.1 / k));
         let (mut a, mut b, mut c) = (0.0, 0.0, 0.0);
         for p in points {
             let (de, dn) = (p.0 - me, p.1 - mn);
@@ -133,7 +138,10 @@ impl Ellipse {
         (0..k)
             .map(|i| {
                 let phi = 2.0 * std::f64::consts::PI * i as f64 / k as f64;
-                let (x, y) = (self.semi_major_m * phi.cos(), self.semi_minor_m.max(0.5) * phi.sin());
+                let (x, y) = (
+                    self.semi_major_m * phi.cos(),
+                    self.semi_minor_m.max(0.5) * phi.sin(),
+                );
                 let (lat, lon) = origin.lat_lon(self.e + x * ue + y * ve, self.n + x * un + y * vn);
                 [round(lat, 7), round(lon, 7)]
             })
@@ -218,9 +226,17 @@ fn bad(text: impl Into<String>) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, text.into())
 }
 
-fn in_range(name: &str, v: Option<f64>, lo: f64, hi: f64, unit: &str) -> Result<(), (StatusCode, String)> {
+fn in_range(
+    name: &str,
+    v: Option<f64>,
+    lo: f64,
+    hi: f64,
+    unit: &str,
+) -> Result<(), (StatusCode, String)> {
     match v {
-        Some(x) if !x.is_finite() || x < lo || x > hi => Err(bad(format!("{name} must be within {lo}..{hi} {unit}."))),
+        Some(x) if !x.is_finite() || x < lo || x > hi => {
+            Err(bad(format!("{name} must be within {lo}..{hi} {unit}.")))
+        }
         _ => Ok(()),
     }
 }
@@ -234,14 +250,26 @@ impl Request {
             return Err(bad("The label is limited to 80 characters."));
         }
         in_range("Fill", self.fill_kg, 0.1, 50.0, "kg")?;
-        in_range("Target apogee", self.target_apogee_m, 30.0, 30_000.0, "m AGL")?;
+        in_range(
+            "Target apogee",
+            self.target_apogee_m,
+            30.0,
+            30_000.0,
+            "m AGL",
+        )?;
         in_range("Supercharge", self.supercharge_psi, 0.0, 2000.0, "psi")?;
         in_range("Tank temperature", self.tank_temp_c, -40.0, 35.0, "°C")?;
-        if !matches!(self.motor_model.as_deref(), None | Some("physics") | Some("scaling")) {
+        if !matches!(
+            self.motor_model.as_deref(),
+            None | Some("physics") | Some("scaling")
+        ) {
             return Err(bad("motor_model must be physics or scaling."));
         }
         if let Some(w) = &self.weather {
-            if !matches!(w.source.as_deref(), None | Some("planner") | Some("manual") | Some("cached")) {
+            if !matches!(
+                w.source.as_deref(),
+                None | Some("planner") | Some("manual") | Some("cached")
+            ) {
                 return Err(bad("weather.source must be planner, manual or cached."));
             }
             if let Some(m) = &w.manual {
@@ -277,13 +305,32 @@ pub(crate) fn defaults(state: &AppState) -> Request {
         label: None,
         fill_kg: None,
         target_apogee_m: Some(s.target_apogee_m),
-        supercharge_psi: s.nominal_supercharge_psi.or_else(|| Some(f64::from(state.fill_targets.lock().unwrap().nitrous.target_pressure_psi))),
+        supercharge_psi: s.nominal_supercharge_psi.or_else(|| {
+            Some(f64::from(
+                state
+                    .fill_targets
+                    .lock()
+                    .unwrap()
+                    .nitrous
+                    .target_pressure_psi,
+            ))
+        }),
         tank_temp_c: s.tank_temp_c,
         motor_model: Some(s.motor_model.clone()),
-        weather: Some(WeatherRequest { source: Some("planner".into()), manual: Some(s.manual_weather.clone()) }),
-        launch: Some(LaunchRequest { rail_length_m: Some(cfg.launch.rail_length_m), tilt_deg: Some(cfg.launch.tilt_deg), azimuth_deg: Some(cfg.launch.azimuth_deg) }),
+        weather: Some(WeatherRequest {
+            source: Some("planner".into()),
+            manual: Some(s.manual_weather.clone()),
+        }),
+        launch: Some(LaunchRequest {
+            rail_length_m: Some(cfg.launch.rail_length_m),
+            tilt_deg: Some(cfg.launch.tilt_deg),
+            azimuth_deg: Some(cfg.launch.azimuth_deg),
+        }),
         site: Some(planner::launch_site(state)),
-        dispersion: Some(DispersionRequest { samples: Some(DEFAULT_SAMPLES), seed: Some(1) }),
+        dispersion: Some(DispersionRequest {
+            samples: Some(DEFAULT_SAMPLES),
+            seed: Some(1),
+        }),
     }
 }
 
@@ -331,7 +378,11 @@ pub(crate) struct Resolved {
     pub warnings: Vec<String>,
 }
 
-pub(crate) fn resolve(state: &AppState, request: &Request, now_ms: i64) -> Result<Resolved, (StatusCode, String)> {
+pub(crate) fn resolve(
+    state: &AppState,
+    request: &Request,
+    now_ms: i64,
+) -> Result<Resolved, (StatusCode, String)> {
     request.validate()?;
     let mut settings = planner::settings_snapshot(state);
     if let Some(w) = &request.weather {
@@ -358,7 +409,11 @@ pub(crate) fn resolve(state: &AppState, request: &Request, now_ms: i64) -> Resul
     if let Some(t) = request.target_apogee_m {
         settings.target_apogee_m = t;
     }
-    let overrides = planner::Overrides { settings, site: request.site, now_ms: Some(now_ms) };
+    let overrides = planner::Overrides {
+        settings,
+        site: request.site,
+        now_ms: Some(now_ms),
+    };
     let mut prepared = planner::prepare_with(state, Some(&overrides))?;
     let mut warnings = std::mem::take(&mut prepared.extra_warnings);
     if let Some(l) = &request.launch {
@@ -379,21 +434,37 @@ pub(crate) fn resolve(state: &AppState, request: &Request, now_ms: i64) -> Resul
                     prepared.input.tank_c + solver::WARM_MARGIN_C
                 ));
             }
-            (fill, request.supercharge_psi.unwrap_or(prepared.input.nominal_supercharge_psi))
+            (
+                fill,
+                request
+                    .supercharge_psi
+                    .unwrap_or(prepared.input.nominal_supercharge_psi),
+            )
         }
         None => {
             let solution = solver::solve(&prepared.input);
             if solution.status != "ok" {
-                warnings.push(format!("The planner cannot reach {:.0} m ({}): flying its closest fill.", solution.target_apogee_m, solution.status));
+                warnings.push(format!(
+                    "The planner cannot reach {:.0} m ({}): flying its closest fill.",
+                    solution.target_apogee_m, solution.status
+                ));
             }
             warnings.extend(solution.warnings.iter().cloned());
             (solution.fill_mass_kg, solution.supercharge_psi)
         }
     };
     let site = request.site.unwrap_or_else(|| planner::launch_site(state));
-    let origin = Origin { lat_deg: site.lat_deg, lon_deg: site.lon_deg, alt_msl_m: prepared.input.weather.site.alt_msl_m };
+    let origin = Origin {
+        lat_deg: site.lat_deg,
+        lon_deg: site.lon_deg,
+        alt_msl_m: prepared.input.weather.site.alt_msl_m,
+    };
     let dispersion = request.dispersion.clone().unwrap_or_default();
-    let label = request.label.clone().filter(|l| !l.trim().is_empty()).unwrap_or_else(|| format!("{fill_kg:.2} kg, {supercharge_psi:.0} psi"));
+    let label = request
+        .label
+        .clone()
+        .filter(|l| !l.trim().is_empty())
+        .unwrap_or_else(|| format!("{fill_kg:.2} kg, {supercharge_psi:.0} psi"));
     Ok(Resolved {
         request: request.clone(),
         kind,
@@ -401,7 +472,14 @@ pub(crate) fn resolve(state: &AppState, request: &Request, now_ms: i64) -> Resul
         prepared,
         fill_kg,
         supercharge_psi,
-        samples: if request.kind.as_deref() == Some("burn") { 0 } else { dispersion.samples.unwrap_or(DEFAULT_SAMPLES).min(MAX_SAMPLES) },
+        samples: if request.kind.as_deref() == Some("burn") {
+            0
+        } else {
+            dispersion
+                .samples
+                .unwrap_or(DEFAULT_SAMPLES)
+                .min(MAX_SAMPLES)
+        },
         seed: dispersion.seed.unwrap_or(1),
         origin,
         warnings,
@@ -413,10 +491,29 @@ fn build_motor(r: &Resolved) -> (motor::FillMotor, Option<(hybrid::Burn, f64)>) 
     let i = &r.prepared.input;
     match &i.physics {
         Some(pm) => {
-            let (m, burn, k) = motor::physics_burn_for_fill(&i.cfg, pm, r.fill_kg, i.tank_c, r.supercharge_psi, i.tank_volume_l, 1.0);
+            let (m, burn, k) = motor::physics_burn_for_fill(
+                &i.cfg,
+                pm,
+                r.fill_kg,
+                i.tank_c,
+                r.supercharge_psi,
+                i.tank_volume_l,
+                1.0,
+            );
             (m, Some((burn, k)))
         }
-        None => (motor::motor_for_fill(&i.cfg, &i.fit, r.fill_kg, i.tank_c, r.supercharge_psi, i.tank_volume_l, 1.0), None),
+        None => (
+            motor::motor_for_fill(
+                &i.cfg,
+                &i.fit,
+                r.fill_kg,
+                i.tank_c,
+                r.supercharge_psi,
+                i.tank_volume_l,
+                1.0,
+            ),
+            None,
+        ),
     }
 }
 
@@ -433,7 +530,11 @@ fn burn_json(burn: &hybrid::Burn, k: f64) -> Value {
             i += 1;
         }
         let s = &burn.samples[i];
-        let n2o = hybrid::interp(&ts, &burn.samples.iter().map(|x| x.m_n2o).collect::<Vec<_>>(), t);
+        let n2o = hybrid::interp(
+            &ts,
+            &burn.samples.iter().map(|x| x.m_n2o).collect::<Vec<_>>(),
+            t,
+        );
         let thrust = hybrid::interp(&ts, &burn.thrust(), t) * k;
         cols[0].push(round(t, 3));
         cols[1].push(round(thrust, 1));
@@ -467,11 +568,22 @@ fn thrust_curve_json(m: &flight::Motor) -> Value {
 }
 
 /// One Monte Carlo flight: (apogee AGL, landing east, north).
-fn sample_flight(cfg: &flight::Config, env: &flight::Environment, m: &flight::Motor, sig: &Sigmas, seed: u64, i: u32) -> (f64, f64, f64) {
-    let mut rng = Rng::new(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ u64::from(i).wrapping_mul(0x9E37_79B9));
+fn sample_flight(
+    cfg: &flight::Config,
+    env: &flight::Environment,
+    m: &flight::Motor,
+    sig: &Sigmas,
+    seed: u64,
+    i: u32,
+) -> (f64, f64, f64) {
+    let mut rng =
+        Rng::new(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ u64::from(i).wrapping_mul(0x9E37_79B9));
     let mut c = cfg.clone();
     let mut e = env.clone();
-    e.wind = e.wind.scaled((1.0 + rng.normal() * sig.wind_speed_rel).max(0.0)).rotated(rng.normal() * sig.wind_dir_deg);
+    e.wind = e
+        .wind
+        .scaled((1.0 + rng.normal() * sig.wind_speed_rel).max(0.0))
+        .rotated(rng.normal() * sig.wind_dir_deg);
     let motor = m.thrust_scaled((1.0 + rng.normal() * sig.impulse_rel).max(0.3));
     c.aero.cd_scale *= (1.0 + rng.normal() * sig.cd_rel).max(0.5);
     c.recovery.drogue_descent_mps *= (1.0 + rng.normal() * sig.descent_rate_rel).max(0.5);
@@ -491,11 +603,24 @@ pub(crate) struct Sigmas {
 }
 
 /// Runs the Monte Carlo flights on the available cores (deterministic per seed).
-fn monte_carlo(cfg: &flight::Config, env: &flight::Environment, m: &flight::Motor, sig: &Sigmas, samples: u32, seed: u64) -> Vec<(f64, f64, f64)> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(samples.max(1) as usize);
+fn monte_carlo(
+    cfg: &flight::Config,
+    env: &flight::Environment,
+    m: &flight::Motor,
+    sig: &Sigmas,
+    samples: u32,
+    seed: u64,
+) -> Vec<(f64, f64, f64)> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 8)
+        .min(samples.max(1) as usize);
     let mut out = vec![(0.0, 0.0, 0.0); samples as usize];
     std::thread::scope(|scope| {
-        for (k, chunk) in out.chunks_mut(samples.div_ceil(threads as u32).max(1) as usize).enumerate() {
+        for (k, chunk) in out
+            .chunks_mut(samples.div_ceil(threads as u32).max(1) as usize)
+            .enumerate()
+        {
             let base = k * samples.div_ceil(threads as u32).max(1) as usize;
             scope.spawn(move || {
                 for (j, slot) in chunk.iter_mut().enumerate() {
@@ -516,8 +641,14 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[i] + (sorted[(i + 1).min(sorted.len() - 1)] - sorted[i]) * f
 }
 
-pub(crate) const PHASE_LABELS: [(&str, &str); 6] =
-    [("pad", "On the pad"), ("boost", "Powered ascent"), ("coast", "Coast"), ("drogue", "Drogue descent"), ("main", "Main descent"), ("landed", "Landed")];
+pub(crate) const PHASE_LABELS: [(&str, &str); 6] = [
+    ("pad", "On the pad"),
+    ("boost", "Powered ascent"),
+    ("coast", "Coast"),
+    ("drogue", "Drogue descent"),
+    ("main", "Main descent"),
+    ("landed", "Landed"),
+];
 
 /// MapOverlay tracks from a phase-labelled path ([lat, lon, alt]): one track per
 /// run of the same phase, each joined to the next so the drawn line has no gap.
@@ -533,10 +664,22 @@ pub(crate) fn phase_tracks(path: &[(String, [f64; 3])], style: &str) -> Vec<Valu
         let end = (j + 1).min(path.len() - 1);
         let pts: Vec<Value> = path[i..=end].iter().map(|(_, p)| json!(p)).collect();
         if pts.len() >= 2 {
-            let label = PHASE_LABELS.iter().find(|(k, _)| *k == phase).map_or(phase.as_str(), |(_, l)| l);
-            let n = tracks.iter().filter(|t| t["phase"] == phase.as_str()).count();
-            let id = if n == 0 { phase.clone() } else { format!("{phase}-{n}") };
-            tracks.push(json!({"id": id, "phase": phase, "label": label, "style": style, "points": pts}));
+            let label = PHASE_LABELS
+                .iter()
+                .find(|(k, _)| *k == phase)
+                .map_or(phase.as_str(), |(_, l)| l);
+            let n = tracks
+                .iter()
+                .filter(|t| t["phase"] == phase.as_str())
+                .count();
+            let id = if n == 0 {
+                phase.clone()
+            } else {
+                format!("{phase}-{n}")
+            };
+            tracks.push(
+                json!({"id": id, "phase": phase, "label": label, "style": style, "points": pts}),
+            );
         }
         i = j + 1;
     }
@@ -544,8 +687,17 @@ pub(crate) fn phase_tracks(path: &[(String, [f64; 3])], style: &str) -> Vec<Valu
 }
 
 /// The plan's MapOverlay: one track per phase, event markers, the landing ellipse.
-fn overlay(id: &str, label: &str, points: &[Point], events: &[Event], ellipse: Option<&Value>) -> Value {
-    let path: Vec<(String, [f64; 3])> = points.iter().map(|p| (p.phase.clone(), [p.lat_deg, p.lon_deg, p.alt_msl_m])).collect();
+fn overlay(
+    id: &str,
+    label: &str,
+    points: &[Point],
+    events: &[Event],
+    ellipse: Option<&Value>,
+) -> Value {
+    let path: Vec<(String, [f64; 3])> = points
+        .iter()
+        .map(|p| (p.phase.clone(), [p.lat_deg, p.lon_deg, p.alt_msl_m]))
+        .collect();
     let tracks = phase_tracks(&path, "predicted");
     let markers: Vec<Value> = events
         .iter()
@@ -570,12 +722,20 @@ fn overlay(id: &str, label: &str, points: &[Point], events: &[Event], ellipse: O
 }
 
 /// Computes a plan (blocking: run off the async runtime). `now_ms` stamps it.
-pub(crate) fn compute(state: &AppState, request: &Request, created_by: Option<String>, now_ms: i64) -> Result<Value, (StatusCode, String)> {
+pub(crate) fn compute(
+    state: &AppState,
+    request: &Request,
+    created_by: Option<String>,
+    now_ms: i64,
+) -> Result<Value, (StatusCode, String)> {
     let started = std::time::Instant::now();
     let r = resolve(state, request, now_ms)?;
     let (fm, burn) = build_motor(&r);
     let i = &r.prepared.input;
-    let env = i.weather.environment(i.cfg.environment.wind_shear_exponent, i.cfg.environment.wind_profile_cap);
+    let env = i.weather.environment(
+        i.cfg.environment.wind_shear_exponent,
+        i.cfg.environment.wind_profile_cap,
+    );
     let o = r.origin;
     let mut warnings = r.warnings.clone();
     let mut doc = json!({
@@ -609,7 +769,11 @@ pub(crate) fn compute(state: &AppState, request: &Request, created_by: Option<St
             warnings.push("The motor does not lift the vehicle off the rail.".into());
         }
         if res.rail_exit_mps > 0.0 && res.rail_exit_mps < solver::MIN_RAIL_EXIT_MPS {
-            warnings.push(format!("Rail exit {:.1} m/s is below the {} m/s minimum.", res.rail_exit_mps, solver::MIN_RAIL_EXIT_MPS));
+            warnings.push(format!(
+                "Rail exit {:.1} m/s is below the {} m/s minimum.",
+                res.rail_exit_mps,
+                solver::MIN_RAIL_EXIT_MPS
+            ));
         }
         let at = |pos: [f64; 3]| {
             let (lat, lon) = o.lat_lon(pos[0], pos[1]);
@@ -641,7 +805,16 @@ pub(crate) fn compute(state: &AppState, request: &Request, created_by: Option<St
             .iter()
             .map(|(kind, t, pos)| {
                 let (lat, lon, alt) = at(*pos);
-                Event { kind: kind.to_string(), t_s: round(*t, 3), e_m: round(pos[0], 2), n_m: round(pos[1], 2), u_m: round(pos[2], 2), lat_deg: lat, lon_deg: lon, alt_msl_m: alt }
+                Event {
+                    kind: kind.to_string(),
+                    t_s: round(*t, 3),
+                    e_m: round(pos[0], 2),
+                    n_m: round(pos[1], 2),
+                    u_m: round(pos[2], 2),
+                    lat_deg: lat,
+                    lon_deg: lon,
+                    alt_msl_m: alt,
+                }
             })
             .collect();
         let land = events.iter().find(|e| e.kind == "landing").cloned();
@@ -664,7 +837,11 @@ pub(crate) fn compute(state: &AppState, request: &Request, created_by: Option<St
             let (_, sig_w) = i.weather.sigmas(i.launch_ms);
             let sig = Sigmas {
                 wind_speed_rel: round((sig_w / i.weather.wind_mps.max(1.0)).min(0.5), 3),
-                wind_dir_deg: if i.weather.provider == "manual" { 20.0 } else { 15.0 },
+                wind_dir_deg: if i.weather.provider == "manual" {
+                    20.0
+                } else {
+                    15.0
+                },
                 impulse_rel: round(fm.sigma_rel.clamp(0.0, 0.5), 4),
                 cd_rel: 0.05,
                 descent_rate_rel: 0.08,
@@ -675,7 +852,9 @@ pub(crate) fn compute(state: &AppState, request: &Request, created_by: Option<St
             let mut apogees: Vec<f64> = runs.iter().map(|x| x.0).collect();
             apogees.sort_by(f64::total_cmp);
             let mean = apogees.iter().sum::<f64>() / apogees.len() as f64;
-            let sd = (apogees.iter().map(|a| (a - mean).powi(2)).sum::<f64>() / (apogees.len().max(2) - 1) as f64).sqrt();
+            let sd = (apogees.iter().map(|a| (a - mean).powi(2)).sum::<f64>()
+                / (apogees.len().max(2) - 1) as f64)
+                .sqrt();
             let landings: Vec<(f64, f64)> = runs.iter().map(|x| (x.1, x.2)).collect();
             let ellipse = Ellipse::of(&landings, CHI2_95).map(|el| {
                 let (lat, lon) = o.lat_lon(el.e, el.n);
@@ -693,9 +872,22 @@ pub(crate) fn compute(state: &AppState, request: &Request, created_by: Option<St
             });
         }
     }
-    let hash = fnv(&format!("{now_ms}{}", serde_json::to_string(&doc).unwrap_or_default()));
+    let hash = fnv(&format!(
+        "{now_ms}{}",
+        serde_json::to_string(&doc).unwrap_or_default()
+    ));
     let id = format!("fp-{now_ms}-{}", &hash[..8]);
-    let ov = if r.kind == "flight" && !points.is_empty() { overlay(&id, &r.label, &points, &events, dispersion.get("landing_ellipse")) } else { Value::Null };
+    let ov = if r.kind == "flight" && !points.is_empty() {
+        overlay(
+            &id,
+            &r.label,
+            &points,
+            &events,
+            dispersion.get("landing_ellipse"),
+        )
+    } else {
+        Value::Null
+    };
     doc["id"] = json!(id);
     doc["summary"] = summary;
     doc["events"] = json!(events);
@@ -720,11 +912,16 @@ fn fnv(text: &str) -> String {
 // ------------------------------------------------------------ storage
 
 pub(crate) fn directory(state: &AppState) -> PathBuf {
-    Path::new(&state.placeholder_db_path).parent().unwrap_or(Path::new(".")).join(DIR)
+    Path::new(&state.placeholder_db_path)
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(DIR)
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
-    id.starts_with("fp-") && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    id.starts_with("fp-")
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 pub(crate) fn save(dir: &Path, plan: &Value) -> std::io::Result<()> {
@@ -741,7 +938,9 @@ pub(crate) fn save(dir: &Path, plan: &Value) -> std::io::Result<()> {
     let mut all = list_ids(dir);
     while all.len() > MAX_PLANS {
         let (oldest, _) = all.remove(0);
-        log::info!("Flight plans: removed the oldest plan {oldest} (at most {MAX_PLANS} are kept).");
+        log::info!(
+            "Flight plans: removed the oldest plan {oldest} (at most {MAX_PLANS} are kept)."
+        );
         let _ = std::fs::remove_file(dir.join(format!("{oldest}.json")));
     }
     Ok(())
@@ -786,7 +985,11 @@ pub(crate) fn summary(plan: &Value) -> Value {
 
 /// Newest first.
 pub(crate) fn list(dir: &Path) -> Vec<Value> {
-    list_ids(dir).into_iter().rev().filter_map(|(id, _)| load(dir, &id)).collect()
+    list_ids(dir)
+        .into_iter()
+        .rev()
+        .filter_map(|(id, _)| load(dir, &id))
+        .collect()
 }
 
 // ------------------------------------------------------------ CSV
@@ -804,11 +1007,28 @@ pub(crate) fn csv(plan: &Value) -> String {
     let mut out = String::new();
     if plan["kind"] == "burn" {
         let b = &plan["burn"];
-        out.push_str("t_s,thrust_n,chamber_psi,tank_psi,mdot_ox_kg_s,mdot_fuel_kg_s,of_ratio,n2o_kg\n");
-        let cols = ["t_s", "thrust_n", "chamber_psi", "tank_psi", "mdot_ox_kg_s", "mdot_fuel_kg_s", "of_ratio", "n2o_kg"];
+        out.push_str(
+            "t_s,thrust_n,chamber_psi,tank_psi,mdot_ox_kg_s,mdot_fuel_kg_s,of_ratio,n2o_kg\n",
+        );
+        let cols = [
+            "t_s",
+            "thrust_n",
+            "chamber_psi",
+            "tank_psi",
+            "mdot_ox_kg_s",
+            "mdot_fuel_kg_s",
+            "of_ratio",
+            "n2o_kg",
+        ];
         if b.is_object() {
             for i in 0..b["t_s"].as_array().map_or(0, Vec::len) {
-                out.push_str(&cols.iter().map(|c| csv_num(&b[c][i])).collect::<Vec<_>>().join(","));
+                out.push_str(
+                    &cols
+                        .iter()
+                        .map(|c| csv_num(&b[c][i]))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                );
                 out.push('\n');
             }
         } else {
@@ -816,7 +1036,11 @@ pub(crate) fn csv(plan: &Value) -> String {
             out.push_str("t_s,thrust_n\n");
             let t = &plan["thrust_curve"];
             for i in 0..t["t_s"].as_array().map_or(0, Vec::len) {
-                out.push_str(&format!("{},{}\n", csv_num(&t["t_s"][i]), csv_num(&t["thrust_n"][i])));
+                out.push_str(&format!(
+                    "{},{}\n",
+                    csv_num(&t["t_s"][i]),
+                    csv_num(&t["thrust_n"][i])
+                ));
             }
         }
         return out;
@@ -828,7 +1052,11 @@ pub(crate) fn csv(plan: &Value) -> String {
         let t = p["t_s"].as_f64().unwrap_or(0.0);
         let names: Vec<&str> = events
             .iter()
-            .filter(|e| e["t_s"].as_f64().is_some_and(|et| et > prev_t && et <= t + 1e-9))
+            .filter(|e| {
+                e["t_s"]
+                    .as_f64()
+                    .is_some_and(|et| et > prev_t && et <= t + 1e-9)
+            })
             .filter_map(|e| e["kind"].as_str())
             .collect();
         prev_t = t;
@@ -878,7 +1106,9 @@ pub(crate) fn replay_document(plan: &Value) -> Value {
     let t0 = plan["created_ms"].as_i64().unwrap_or(0);
     let site_alt = plan["site"]["alt_msl_m"].as_f64().unwrap_or(0.0);
     let p_sl = plan["inputs"]["weather"]["surface_pressure_pa"].as_f64();
-    let temp_c = plan["inputs"]["weather"]["surface_temp_c"].as_f64().unwrap_or(15.0);
+    let temp_c = plan["inputs"]["weather"]["surface_temp_c"]
+        .as_f64()
+        .unwrap_or(15.0);
     let (dtk, psl) = flight::atmosphere_for_surface(site_alt, temp_c, p_sl);
     let mut samples = Vec::new();
     let mut id = 0u64;
@@ -903,17 +1133,34 @@ pub(crate) fn replay_document(plan: &Value) -> Value {
             push(t_ms, "FLIGHT_STATE", json!([state_code(phase)]), Some(name));
             last_phase = phase.to_string();
         }
-        let step = if matches!(phase, "drogue" | "main") { 500 } else { 100 };
+        let step = if matches!(phase, "drogue" | "main") {
+            500
+        } else {
+            100
+        };
         if t_ms.saturating_sub(last_ms) < step && phase != "landed" {
             continue;
         }
         last_ms = t_ms;
         let alt_agl = p["u_m"].as_f64().unwrap_or(0.0);
         let (t_k, p_pa, ..) = flight::atmosphere(site_alt + alt_agl, dtk, psl);
-        push(t_ms, "GPS_DATA", json!([p["lat_deg"], p["lon_deg"], p["alt_msl_m"]]), None);
-        push(t_ms, "BAROMETER_DATA", json!([round(alt_agl, 2), round(p_pa, 1), round(t_k - 273.15, 2)]), None);
+        push(
+            t_ms,
+            "GPS_DATA",
+            json!([p["lat_deg"], p["lon_deg"], p["alt_msl_m"]]),
+            None,
+        );
+        push(
+            t_ms,
+            "BAROMETER_DATA",
+            json!([round(alt_agl, 2), round(p_pa, 1), round(t_k - 273.15, 2)]),
+            None,
+        );
     }
-    let end = samples.last().and_then(|s| s["timestamp_ms"].as_i64()).unwrap_or(t0);
+    let end = samples
+        .last()
+        .and_then(|s| s["timestamp_ms"].as_i64())
+        .unwrap_or(t0);
     let label = format!("Predicted: {}", plan["label"].as_str().unwrap_or_default());
     json!({
         "format": "seds-replay", "version": 1, "predicted": true, "label": label,
@@ -927,10 +1174,20 @@ pub(crate) fn replay_document(plan: &Value) -> Value {
 
 /// The replay rows as the station's recording CSV columns.
 pub(crate) fn replay_csv(replay: &Value) -> String {
-    let mut out = String::from("id,received_timestamp_ms,source_timestamp_ms,sender_id,data_type,values_json,payload_json\n");
+    let mut out = String::from(
+        "id,received_timestamp_ms,source_timestamp_ms,sender_id,data_type,values_json,payload_json\n",
+    );
     for s in replay["samples"].as_array().into_iter().flatten() {
-        let values = serde_json::to_string(&s["values"]).unwrap_or_default().replace('"', "\"\"");
-        out.push_str(&format!("{},{},,\"FC\",\"{}\",\"{}\",\"[]\"\n", s["id"], s["timestamp_ms"], s["data_type"].as_str().unwrap_or_default(), values));
+        let values = serde_json::to_string(&s["values"])
+            .unwrap_or_default()
+            .replace('"', "\"\"");
+        out.push_str(&format!(
+            "{},{},,\"FC\",\"{}\",\"{}\",\"[]\"\n",
+            s["id"],
+            s["timestamp_ms"],
+            s["data_type"].as_str().unwrap_or_default(),
+            values
+        ));
     }
     out
 }
@@ -972,7 +1229,14 @@ async fn get_list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
     }
     let dir = directory(&state);
     let st = state.clone();
-    let (plans, defaults) = tokio::task::spawn_blocking(move || (list(&dir).iter().map(summary).collect::<Vec<_>>(), defaults(&st))).await.unwrap_or_default();
+    let (plans, defaults) = tokio::task::spawn_blocking(move || {
+        (
+            list(&dir).iter().map(summary).collect::<Vec<_>>(),
+            defaults(&st),
+        )
+    })
+    .await
+    .unwrap_or_default();
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({"plans": plans, "defaults": defaults, "limits": {"max_samples": MAX_SAMPLES, "max_plans": MAX_PLANS}})),
@@ -1000,7 +1264,12 @@ async fn post_run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: 
     let who = p.username.clone();
     let result = tokio::task::spawn_blocking(move || {
         let plan = compute(&st, &request, who, wall_ms())?;
-        save(&directory(&st), &plan).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("The plan was not saved: {e}")))?;
+        save(&directory(&st), &plan).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("The plan was not saved: {e}"),
+            )
+        })?;
         Ok::<Value, (StatusCode, String)>(plan)
     })
     .await;
@@ -1018,11 +1287,18 @@ async fn post_run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: 
             Json(plan).into_response()
         }
         Ok(Err(e)) => error(e),
-        Err(_) => error((StatusCode::INTERNAL_SERVER_ERROR, "The flight simulation failed.".into())),
+        Err(_) => error((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The flight simulation failed.".into(),
+        )),
     }
 }
 
-async fn read_plan(state: &Arc<AppState>, headers: &HeaderMap, id: &str) -> Result<Value, Response> {
+async fn read_plan(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<Value, Response> {
     crate::web::authorize_headers(state, headers, Permission::ViewData).await?;
     if !valid_id(id) {
         return Err(error(bad("Invalid plan id.")));
@@ -1036,20 +1312,31 @@ async fn read_plan(state: &Arc<AppState>, headers: &HeaderMap, id: &str) -> Resu
         .ok_or_else(|| error((StatusCode::NOT_FOUND, "No such flight plan.".into())))
 }
 
-async fn get_plan(State(state): State<Arc<AppState>>, headers: HeaderMap, UrlPath(id): UrlPath<String>) -> Response {
+async fn get_plan(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
     match read_plan(&state, &headers, &id).await {
         Ok(plan) => Json(plan).into_response(),
         Err(r) => r,
     }
 }
 
-async fn delete_plan(State(state): State<Arc<AppState>>, headers: HeaderMap, UrlPath(id): UrlPath<String>) -> Response {
+async fn delete_plan(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
     let p = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
         Ok(p) => p,
         Err(r) => return r,
     };
     if !may_run(&p) {
-        return error((StatusCode::FORBIDDEN, "Deleting a flight plan needs permission to send commands.".into()));
+        return error((
+            StatusCode::FORBIDDEN,
+            "Deleting a flight plan needs permission to send commands.".into(),
+        ));
     }
     if !valid_id(&id) {
         return error(bad("Invalid plan id."));
@@ -1060,10 +1347,20 @@ async fn delete_plan(State(state): State<Arc<AppState>>, headers: HeaderMap, Url
     }
 }
 
-async fn get_csv(State(state): State<Arc<AppState>>, headers: HeaderMap, UrlPath(id): UrlPath<String>) -> Response {
+async fn get_csv(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
     match read_plan(&state, &headers, &id).await {
         Ok(plan) => (
-            [(header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{id}.csv\""))],
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{id}.csv\""),
+                ),
+            ],
             csv(&plan),
         )
             .into_response(),
@@ -1071,10 +1368,20 @@ async fn get_csv(State(state): State<Arc<AppState>>, headers: HeaderMap, UrlPath
     }
 }
 
-async fn get_json(State(state): State<Arc<AppState>>, headers: HeaderMap, UrlPath(id): UrlPath<String>) -> Response {
+async fn get_json(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
     match read_plan(&state, &headers, &id).await {
         Ok(plan) => (
-            [(header::CONTENT_TYPE, "application/json".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{id}.json\""))],
+            [
+                (header::CONTENT_TYPE, "application/json".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{id}.json\""),
+                ),
+            ],
             serde_json::to_vec_pretty(&plan).unwrap_or_default(),
         )
             .into_response(),
@@ -1082,19 +1389,32 @@ async fn get_json(State(state): State<Arc<AppState>>, headers: HeaderMap, UrlPat
     }
 }
 
-async fn get_bundle(State(state): State<Arc<AppState>>, headers: HeaderMap, UrlPath(id): UrlPath<String>) -> Response {
+async fn get_bundle(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
     let plan = match read_plan(&state, &headers, &id).await {
         Ok(plan) => plan,
         Err(r) => return r,
     };
     if plan["kind"] != "flight" || plan["points"].as_array().is_none_or(Vec::is_empty) {
-        return error((StatusCode::CONFLICT, "A burn plan has no trajectory to replay.".into()));
+        return error((
+            StatusCode::CONFLICT,
+            "A burn plan has no trajectory to replay.".into(),
+        ));
     }
     match crate::recording_bundle::build_plan(state, &headers, &plan, wall_ms()).await {
         Ok(bytes) => (
             [
-                (header::CONTENT_TYPE, crate::recording_bundle::MEDIA_TYPE.to_owned()),
-                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{id}.gsreplay\"")),
+                (
+                    header::CONTENT_TYPE,
+                    crate::recording_bundle::MEDIA_TYPE.to_owned(),
+                ),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{id}.gsreplay\""),
+                ),
                 (header::CACHE_CONTROL, "no-store".to_owned()),
             ],
             bytes,

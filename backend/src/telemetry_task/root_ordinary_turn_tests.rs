@@ -26,13 +26,14 @@ impl log::Log for PhaseAdmissionLogger {
                 );
             }
         } else if message.starts_with("full-bay UART admission")
-            && let Some(events) = EVENT_SINK.get() {
-                event(
-                    events,
-                    "actual_production_UART_admission",
-                    serde_json::json!({"message":message}),
-                );
-            }
+            && let Some(events) = EVENT_SINK.get()
+        {
+            event(
+                events,
+                "actual_production_UART_admission",
+                serde_json::json!({"message":message}),
+            );
+        }
     }
     fn flush(&self) {}
 }
@@ -42,9 +43,10 @@ struct EvidenceOnDrop(Events);
 impl Drop for EvidenceOnDrop {
     fn drop(&mut self) {
         if let Some(path) = std::env::var_os("GS_ARBITRATION_EVENTS")
-            && let Ok(bytes) = serde_json::to_vec_pretty(&*self.0.lock().unwrap()) {
-                let _ = std::fs::write(path, bytes);
-            }
+            && let Ok(bytes) = serde_json::to_vec_pretty(&*self.0.lock().unwrap())
+        {
+            let _ = std::fs::write(path, bytes);
+        }
     }
 }
 
@@ -286,7 +288,11 @@ async fn root_profile_clock_and_catalog_share_ordinary_service() {
     boot(&mut relay, &mut primary);
     boot(&mut primary, &mut relay);
     assert_eq!(primary.negotiated_air_share(30843), Some(15));
-    assert_eq!(primary.recovery_air_share(30843), None, "the primary keeps its share");
+    assert_eq!(
+        primary.recovery_air_share(30843),
+        None,
+        "the primary keeps its share"
+    );
     assert_eq!(relay.recovery_air_share(30843), Some(35));
     let primary = Arc::new(Mutex::new(primary));
     let relay = Arc::new(Mutex::new(relay));
@@ -420,13 +426,15 @@ async fn root_profile_clock_and_catalog_share_ordinary_service() {
         }
         if clock_offer_at.is_some_and(|at| tick >= at)
             && let Some(f) = clock_fixture.as_mut()
-                && !f.offered {
-                    f.offer(tick);
-                }
+            && !f.offered
+        {
+            f.offer(tick);
+        }
         if let Some(f) = clock_fixture.as_mut()
-            && tick % 10 == 3 {
-                f.flush_primary(&primary, tick);
-            }
+            && tick % 10 == 3
+        {
+            f.flush_primary(&primary, tick);
+        }
         {
             let mesh = primary.lock().unwrap();
             if mesh.has_settings_parent_for_test() {
@@ -520,7 +528,11 @@ async fn root_profile_clock_and_catalog_share_ordinary_service() {
             }
             let replies = physical_frames(&relay_bytes, false);
             for body in replies.iter().skip(ri) {
-                let inner = crate::rrls::decode(body).map_or(&[][..], |(kind, inner)| if kind == 15 { inner } else { &[] });
+                let inner =
+                    crate::rrls::decode(body).map_or(
+                        &[][..],
+                        |(kind, inner)| if kind == 15 { inner } else { &[] },
+                    );
                 let delayed = inner.first() == Some(&0x11)
                     && inner.len() >= 45
                     && u16::from_le_bytes(inner[43..45].try_into().unwrap()) as usize

@@ -59,7 +59,8 @@ impl Observation {
         let claim = crate::gse::claim_operator_dispatch(state, generation)?;
         let board_current = ticket.automatic_board_context_current(state);
         let policy = state.sequence_policy_state.try_lock().ok().map(|p| *p);
-        let captured = if board_current && !crate::runtime_mode::is_hitl()
+        let captured = if board_current
+            && !crate::runtime_mode::is_hitl()
             && !crate::rrls::is_rrls()
             && !matches!(generation, 0 | u64::MAX)
             && ticket.original_ownership().1 != u64::MAX
@@ -152,8 +153,9 @@ pub(crate) fn publish(state: &Arc<AppState>, proposal: Proposal) -> bool {
         crate::normal_publication_probe::n6_record(state, 3);
     }
     #[cfg(all(test, not(feature = "firmware_sim")))]
-    let publication_trace = (!crate::runtime_mode::is_hitl_or_test_fire())
-        .then(|| crate::normal_publication_probe::PublicationClaim::enter(state, proposal.original.ticket));
+    let publication_trace = (!crate::runtime_mode::is_hitl_or_test_fire()).then(|| {
+        crate::normal_publication_probe::PublicationClaim::enter(state, proposal.original.ticket)
+    });
     let Some(claim) = crate::gse::claim_operator_dispatch(state, proposal.original.generation)
     else {
         #[cfg(all(test, not(feature = "firmware_sim")))]
@@ -230,7 +232,19 @@ pub(crate) fn publish(state: &Arc<AppState>, proposal: Proposal) -> bool {
     request.prepared_result(request_id, result.is_ok());
     #[cfg(all(test, not(feature = "firmware_sim")))]
     if !crate::runtime_mode::is_hitl_or_test_fire() {
-        crate::normal_publication_probe::n6_record(state, match &result { Ok(()) => 9, Err(Error::Busy) => 10, Err(Error::Retired) => 11, Err(Error::StateChanged) => 12, Err(Error::StoreChanged) => 13, Err(Error::PolicyChanged) => 14, Err(Error::Sdk(sedsnet::router::TryManagedBatchError::CoreBusy)) => 16, Err(Error::Ineligible | Error::Sdk(_)) => 15 });
+        crate::normal_publication_probe::n6_record(
+            state,
+            match &result {
+                Ok(()) => 9,
+                Err(Error::Busy) => 10,
+                Err(Error::Retired) => 11,
+                Err(Error::StateChanged) => 12,
+                Err(Error::StoreChanged) => 13,
+                Err(Error::PolicyChanged) => 14,
+                Err(Error::Sdk(sedsnet::router::TryManagedBatchError::CoreBusy)) => 16,
+                Err(Error::Ineligible | Error::Sdk(_)) => 15,
+            },
+        );
     }
     match result {
         Ok(()) => {

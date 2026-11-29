@@ -236,7 +236,11 @@ fn round(x: f64) -> f64 {
 fn tidy(v: &mut serde_json::Value) {
     match v {
         serde_json::Value::Number(n) if n.is_f64() => {
-            if let Some(r) = n.as_f64().map(|x| (x * 1e6).round() / 1e6 + 0.0).and_then(serde_json::Number::from_f64) {
+            if let Some(r) = n
+                .as_f64()
+                .map(|x| (x * 1e6).round() / 1e6 + 0.0)
+                .and_then(serde_json::Number::from_f64)
+            {
                 *n = r;
             }
         }
@@ -267,7 +271,9 @@ pub fn shape_radius(shape: &str, param: f64, x: f64, r: f64, l: f64) -> f64 {
     let t = x / l;
     let v = match shape {
         "ogive" if param >= 0.001 => {
-            let big = ((l * l + r * r) * (((2.0 - param) * l).powi(2) + (param * r).powi(2)) / (4.0 * (param * r).powi(2))).sqrt();
+            let big = ((l * l + r * r) * (((2.0 - param) * l).powi(2) + (param * r).powi(2))
+                / (4.0 * (param * r).powi(2)))
+            .sqrt();
             let ll = l / param;
             let y0 = (big * big - ll * ll).max(0.0).sqrt();
             (big * big - (ll - x).powi(2)).max(0.0).sqrt() - y0
@@ -283,7 +289,9 @@ pub fn shape_radius(shape: &str, param: f64, x: f64, r: f64, l: f64) -> f64 {
         "parabolic" => r * (2.0 * t - param * t * t) / (2.0 - param),
         "haack" => {
             let th = (1.0 - 2.0 * t).clamp(-1.0, 1.0).acos();
-            r * ((th - (2.0 * th).sin() / 2.0 + param * th.sin().powi(3)) / PI).max(0.0).sqrt()
+            r * ((th - (2.0 * th).sin() / 2.0 + param * th.sin().powi(3)) / PI)
+                .max(0.0)
+                .sqrt()
         }
         _ => r * t,
     };
@@ -291,18 +299,34 @@ pub fn shape_radius(shape: &str, param: f64, x: f64, r: f64, l: f64) -> f64 {
 }
 
 /// Radius of a transition `x` from its fore end, as OpenRocket draws it.
-fn transition_radius(shape: &str, param: f64, clipped: bool, x: f64, len: f64, r1: f64, r2: f64) -> f64 {
+fn transition_radius(
+    shape: &str,
+    param: f64,
+    clipped: bool,
+    x: f64,
+    len: f64,
+    r1: f64,
+    r2: f64,
+) -> f64 {
     if (r1 - r2).abs() < 1e-12 || len <= 0.0 {
         return r1;
     }
-    let (small, big, x) = if r1 < r2 { (r1, r2, x) } else { (r2, r1, len - x) };
+    let (small, big, x) = if r1 < r2 {
+        (r1, r2, x)
+    } else {
+        (r2, r1, len - x)
+    };
     let curved = !matches!(shape, "conical");
     if clipped && curved && small > 0.0 {
         // The full shape of radius `big`, its tip cut where it is `small` wide.
         let (mut lo, mut hi) = (0.0_f64, len * 1e3);
         for _ in 0..80 {
             let clip = 0.5 * (lo + hi);
-            if shape_radius(shape, param, clip, big, clip + len) < small { lo = clip } else { hi = clip }
+            if shape_radius(shape, param, clip, big, clip + len) < small {
+                lo = clip
+            } else {
+                hi = clip
+            }
         }
         let clip = 0.5 * (lo + hi);
         return shape_radius(shape, param, clip + x, big, clip + len);
@@ -313,7 +337,9 @@ fn transition_radius(shape: &str, param: f64, clipped: bool, x: f64, len: f64, r
 // ------------------------------------------------------------ walk
 
 fn text(el: &Element, name: &str) -> Option<String> {
-    el.child(name).map(|c| c.text.trim().to_string()).filter(|s| !s.is_empty())
+    el.child(name)
+        .map(|c| c.text.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn flag(el: &Element, name: &str) -> bool {
@@ -326,8 +352,17 @@ fn name_of(el: &Element) -> String {
 
 fn color_of(el: &Element) -> Option<String> {
     let p = el.child("appearance")?.child("paint")?;
-    let c = |k: &str| p.attr(k).and_then(|v| v.parse::<f64>().ok()).map(|v| v.clamp(0.0, 255.0).round() as u8);
-    Some(format!("#{:02x}{:02x}{:02x}", c("red")?, c("green")?, c("blue")?))
+    let c = |k: &str| {
+        p.attr(k)
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|v| v.clamp(0.0, 255.0).round() as u8)
+    };
+    Some(format!(
+        "#{:02x}{:02x}{:02x}",
+        c("red")?,
+        c("green")?,
+        c("blue")?
+    ))
 }
 
 /// A numeric child; a bare `auto` (or nothing) takes `fallback`.
@@ -362,7 +397,10 @@ fn internal_role(el: &Element) -> String {
     let n = name_of(el).to_ascii_lowercase();
     if el.child("motormount").is_some() {
         "motor_mount"
-    } else if ["tank", "oxidi", "n2o", "nitrous"].iter().any(|k| n.contains(k)) {
+    } else if ["tank", "oxidi", "n2o", "nitrous"]
+        .iter()
+        .any(|k| n.contains(k))
+    {
         "tank"
     } else {
         match el.name.as_str() {
@@ -405,7 +443,10 @@ impl Walk {
         let param = el.num("shapeparameter");
         let (r0, r1) = match kind {
             "nosecone" => (0.0, num_or(el, "aftradius", ref_r)),
-            "transition" => (num_or(el, "foreradius", fore_r), num_or(el, "aftradius", fore_r)),
+            "transition" => (
+                num_or(el, "foreradius", fore_r),
+                num_or(el, "aftradius", fore_r),
+            ),
             _ => {
                 let r = num_or(el, "radius", fore_r);
                 (r, r)
@@ -448,7 +489,11 @@ impl Walk {
         self.sections.push(Section {
             name: name_of(el),
             kind: kind.into(),
-            role: if kind == "transition" && r1 < r0 && len > 0.02 { "boattail".into() } else { section_role(el, kind, has_mount) },
+            role: if kind == "transition" && r1 < r0 && len > 0.02 {
+                "boattail".into()
+            } else {
+                section_role(el, kind, has_mount)
+            },
             x0_m: x,
             x1_m: x + len,
             r0_m: r0,
@@ -464,7 +509,15 @@ impl Walk {
         r1
     }
 
-    fn children(&mut self, el: &Element, start: f64, len: f64, inner_r: f64, body_r: f64, section: usize) {
+    fn children(
+        &mut self,
+        el: &Element,
+        start: f64,
+        len: f64,
+        inner_r: f64,
+        body_r: f64,
+        section: usize,
+    ) {
         let mut after = start;
         for c in el.subcomponents() {
             let clen = ork::length_of(c);
@@ -530,14 +583,25 @@ impl Walk {
                     thickness_m: el.num("thickness").unwrap_or(0.003),
                     cross_section: text(el, "crosssection").unwrap_or_else(|| "square".into()),
                     cant_deg: el.num("cant").unwrap_or(0.0),
-                    angle_offset_deg: el.num("angleoffset").or_else(|| el.num("rotation")).unwrap_or(0.0),
-                    planform: vec![[0.0, 0.0], [round(sweep), round(span)], [round(sweep + tip), round(span)], [round(root), 0.0]],
+                    angle_offset_deg: el
+                        .num("angleoffset")
+                        .or_else(|| el.num("rotation"))
+                        .unwrap_or(0.0),
+                    planform: vec![
+                        [0.0, 0.0],
+                        [round(sweep), round(span)],
+                        [round(sweep + tip), round(span)],
+                        [round(root), 0.0],
+                    ],
                     material: text(el, "material"),
                     color: color_of(el),
                 });
             }
             "ellipticalfinset" | "freeformfinset" | "tubefinset" => {
-                self.warnings.push(format!("{}: {kind} is not drawn (trapezoidal fins only).", name_of(el)));
+                self.warnings.push(format!(
+                    "{}: {kind} is not drawn (trapezoidal fins only).",
+                    name_of(el)
+                ));
             }
             "parachute" | "streamer" => {
                 let event = text(el, "deployevent").unwrap_or_else(|| "ejection".into());
@@ -551,7 +615,11 @@ impl Walk {
                         packed_radius_m: el.num("packedradius").unwrap_or(inner_r),
                         diameter_m: el.num("diameter").unwrap_or(0.0),
                         cd: el.num("cd"),
-                        deploy_altitude_m: if event == "altitude" { el.num("deployaltitude") } else { None },
+                        deploy_altitude_m: if event == "altitude" {
+                            el.num("deployaltitude")
+                        } else {
+                            None
+                        },
                         deploy_event: event,
                         deploy_delay_s: el.num("deploydelay"),
                         line_length_m: el.num("linelength"),
@@ -561,9 +629,19 @@ impl Walk {
                     section,
                 ));
             }
-            "railbutton" | "launchlug" => self.rail_guides.push(Point { name: name_of(el), x_m: x + len / 2.0 }),
-            "masscomponent" if lower.contains("rail button") || lower.contains("launch lug") || lower.contains("rail guide") => {
-                self.rail_guides.push(Point { name: name_of(el), x_m: x + len / 2.0 })
+            "railbutton" | "launchlug" => self.rail_guides.push(Point {
+                name: name_of(el),
+                x_m: x + len / 2.0,
+            }),
+            "masscomponent"
+                if lower.contains("rail button")
+                    || lower.contains("launch lug")
+                    || lower.contains("rail guide") =>
+            {
+                self.rail_guides.push(Point {
+                    name: name_of(el),
+                    x_m: x + len / 2.0,
+                })
             }
             _ => self.children(el, x, len, inner_r, body_r, section),
         }
@@ -571,13 +649,20 @@ impl Walk {
 }
 
 fn has_motor_mount(el: &Element) -> bool {
-    el.subcomponents().iter().any(|c| c.child("motormount").is_some() || has_motor_mount(c))
+    el.subcomponents()
+        .iter()
+        .any(|c| c.child("motormount").is_some() || has_motor_mount(c))
 }
 
 fn path(points: &[[f64; 2]]) -> String {
     let mut out = String::new();
     for (i, p) in points.iter().enumerate() {
-        out.push_str(&format!("{}{} {}", if i == 0 { "M" } else { "L" }, round(p[0]), round(p[1])));
+        out.push_str(&format!(
+            "{}{} {}",
+            if i == 0 { "M" } else { "L" },
+            round(p[0]),
+            round(p[1])
+        ));
     }
     out.push('Z');
     out
@@ -589,8 +674,14 @@ pub fn generate(bytes: &[u8], kind: &str, file: &str) -> Result<Geometry, String
     if root.name != "openrocket" {
         return Err("Not an OpenRocket file (no <openrocket> root).".into());
     }
-    let rocket = root.child("rocket").ok_or("The OpenRocket file has no <rocket>.")?;
-    let stages: Vec<&Element> = rocket.subcomponents().iter().filter(|s| s.name == "stage").collect();
+    let rocket = root
+        .child("rocket")
+        .ok_or("The OpenRocket file has no <rocket>.")?;
+    let stages: Vec<&Element> = rocket
+        .subcomponents()
+        .iter()
+        .filter(|s| s.name == "stage")
+        .collect();
     if stages.is_empty() {
         return Err("The OpenRocket file has no stages.".into());
     }
@@ -601,7 +692,8 @@ pub fn generate(bytes: &[u8], kind: &str, file: &str) -> Result<Geometry, String
         .fold(0.0_f64, f64::max);
     let mut w = Walk::default();
     if stages.len() > 1 {
-        w.warnings.push(format!("{} stages: drawn as one vehicle.", stages.len()));
+        w.warnings
+            .push(format!("{} stages: drawn as one vehicle.", stages.len()));
     }
     let (mut x, mut fore_r) = (0.0, ref_r);
     for s in &stages {
@@ -610,7 +702,10 @@ pub fn generate(bytes: &[u8], kind: &str, file: &str) -> Result<Geometry, String
                 fore_r = w.outer(c, x, fore_r, ref_r);
                 x += ork::length_of(c);
             } else {
-                w.warnings.push(format!("{}: a pod or unknown outer component is not drawn.", name_of(c)));
+                w.warnings.push(format!(
+                    "{}: a pod or unknown outer component is not drawn.",
+                    name_of(c)
+                ));
             }
         }
     }
@@ -618,7 +713,11 @@ pub fn generate(bytes: &[u8], kind: &str, file: &str) -> Result<Geometry, String
     if length <= 0.1 || w.profile.len() < 2 {
         return Err("The OpenRocket rocket has no length.".into());
     }
-    let body_r = w.sections.iter().map(|s| s.r0_m.max(s.r1_m)).fold(0.0_f64, f64::max);
+    let body_r = w
+        .sections
+        .iter()
+        .map(|s| s.r0_m.max(s.r1_m))
+        .fold(0.0_f64, f64::max);
 
     // Separations: a recovery device deploys through the nearer end of its section.
     let mut separations: Vec<Separation> = Vec::new();
@@ -632,12 +731,24 @@ pub fn generate(bytes: &[u8], kind: &str, file: &str) -> Result<Geometry, String
         let mid = 0.5 * (r.x0_m + r.x1_m);
         let at_aft = mid > 0.5 * (s.x0_m + s.x1_m) || si == 0;
         let sx = if at_aft { s.x1_m } else { s.x0_m };
-        let (fore, aft) = if at_aft { (si, si + 1) } else { (si.saturating_sub(1), si) };
+        let (fore, aft) = if at_aft {
+            (si, si + 1)
+        } else {
+            (si.saturating_sub(1), si)
+        };
         if !separations.iter().any(|p| (p.x_m - sx).abs() < 1e-6) && aft < w.sections.len() {
-            separations.push(Separation { x_m: sx, fore: w.sections[fore].name.clone(), aft: w.sections[aft].name.clone() });
+            separations.push(Separation {
+                x_m: sx,
+                fore: w.sections[fore].name.clone(),
+                aft: w.sections[aft].name.clone(),
+            });
         }
         r.separation_x_m = sx;
-        r.role = if !drogue_taken { "drogue".into() } else { "main".into() };
+        r.role = if !drogue_taken {
+            "drogue".into()
+        } else {
+            "main".into()
+        };
         drogue_taken = true;
         recovery.push(r);
     }
@@ -647,22 +758,43 @@ pub fn generate(bytes: &[u8], kind: &str, file: &str) -> Result<Geometry, String
         .sections
         .iter()
         .filter(|s| s.role == "tank")
-        .map(|s| Tank { name: s.name.clone(), external: true, x0_m: s.x0_m, x1_m: s.x1_m, radius_m: s.r0_m.max(s.r1_m) })
-        .chain(w.internals.iter().filter(|i| i.role == "tank").map(|i| Tank {
-            name: i.name.clone(),
-            external: false,
-            x0_m: i.x0_m,
-            x1_m: i.x1_m,
-            radius_m: i.outer_radius_m,
-        }))
+        .map(|s| Tank {
+            name: s.name.clone(),
+            external: true,
+            x0_m: s.x0_m,
+            x1_m: s.x1_m,
+            radius_m: s.r0_m.max(s.r1_m),
+        })
+        .chain(
+            w.internals
+                .iter()
+                .filter(|i| i.role == "tank")
+                .map(|i| Tank {
+                    name: i.name.clone(),
+                    external: false,
+                    x0_m: i.x0_m,
+                    x1_m: i.x1_m,
+                    radius_m: i.outer_radius_m,
+                }),
+        )
         .collect();
 
-    let mount = w.internals.iter().find(|i| i.role == "motor_mount").cloned();
+    let mount = w
+        .internals
+        .iter()
+        .find(|i| i.role == "motor_mount")
+        .cloned();
     let aft_r = w.profile.last().map(|p| p[1]).unwrap_or(body_r);
     let nozzle = mount.as_ref().map(|m| {
         let exit = (0.78 * m.inner_radius_m).min(aft_r.max(m.inner_radius_m * 0.5));
         let exit_x = m.x1_m.max(length - 0.005).min(length + 0.05);
-        Nozzle { x_m: exit_x, exit_radius_m: exit, throat_radius_m: exit * 0.45, length_m: (2.2 * exit).min(m.x1_m - m.x0_m), estimated: true }
+        Nozzle {
+            x_m: exit_x,
+            exit_radius_m: exit,
+            throat_radius_m: exit * 0.45,
+            length_m: (2.2 * exit).min(m.x1_m - m.x0_m),
+            estimated: true,
+        }
     });
 
     // Named parts (the renderer's animation and highlight contract).
@@ -673,35 +805,89 @@ pub fn generate(bytes: &[u8], kind: &str, file: &str) -> Result<Geometry, String
         .iter()
         .filter(|i| i.role == "coupler" && i.x0_m < split && i.x1_m > split)
         .map(|i| (i.x0_m, i.x1_m))
-        .fold(None, |a: Option<(f64, f64)>, b| Some(a.map_or(b, |a| (a.0.min(b.0), a.1.max(b.1)))))
+        .fold(None, |a: Option<(f64, f64)>, b| {
+            Some(a.map_or(b, |a| (a.0.min(b.0), a.1.max(b.1))))
+        })
         .unwrap_or((split - 0.03, split + 0.03));
     let mut parts = vec![
-        Part { name: "stage-1".into(), x0_m: 0.0, x1_m: length },
-        Part { name: "nose".into(), x0_m: 0.0, x1_m: nose_len },
-        Part { name: "airframe-upper".into(), x0_m: nose_len, x1_m: split },
-        Part { name: "airframe-join".into(), x0_m: join.0, x1_m: join.1 },
-        Part { name: "airframe-lower".into(), x0_m: split, x1_m: length },
+        Part {
+            name: "stage-1".into(),
+            x0_m: 0.0,
+            x1_m: length,
+        },
+        Part {
+            name: "nose".into(),
+            x0_m: 0.0,
+            x1_m: nose_len,
+        },
+        Part {
+            name: "airframe-upper".into(),
+            x0_m: nose_len,
+            x1_m: split,
+        },
+        Part {
+            name: "airframe-join".into(),
+            x0_m: join.0,
+            x1_m: join.1,
+        },
+        Part {
+            name: "airframe-lower".into(),
+            x0_m: split,
+            x1_m: length,
+        },
     ];
     if let Some(m) = &mount {
-        parts.push(Part { name: "gimbal-pivot".into(), x0_m: m.x0_m, x1_m: m.x0_m });
-        parts.push(Part { name: "engine".into(), x0_m: m.x0_m, x1_m: m.x1_m });
+        parts.push(Part {
+            name: "gimbal-pivot".into(),
+            x0_m: m.x0_m,
+            x1_m: m.x0_m,
+        });
+        parts.push(Part {
+            name: "engine".into(),
+            x0_m: m.x0_m,
+            x1_m: m.x1_m,
+        });
     }
     if let Some(n) = &nozzle {
-        parts.push(Part { name: "motor-flame".into(), x0_m: n.x_m, x1_m: n.x_m });
+        parts.push(Part {
+            name: "motor-flame".into(),
+            x0_m: n.x_m,
+            x1_m: n.x_m,
+        });
     }
-    for (k, f) in w.fins.iter().take(1).flat_map(|f| (0..f.count).map(move |k| (k, f))) {
-        parts.push(Part { name: format!("fin-pivot-{k}"), x0_m: f.x_m, x1_m: f.x_m + f.root_chord_m });
+    for (k, f) in w
+        .fins
+        .iter()
+        .take(1)
+        .flat_map(|f| (0..f.count).map(move |k| (k, f)))
+    {
+        parts.push(Part {
+            name: format!("fin-pivot-{k}"),
+            x0_m: f.x_m,
+            x1_m: f.x_m + f.root_chord_m,
+        });
     }
     for r in &recovery {
         let name = format!("{}-parachute", r.role);
         if !parts.iter().any(|p| p.name == name) {
-            parts.push(Part { name, x0_m: r.separation_x_m, x1_m: r.separation_x_m });
+            parts.push(Part {
+                name,
+                x0_m: r.separation_x_m,
+                x1_m: r.separation_x_m,
+            });
         }
     }
 
     // CG and CP from the planner's import (the same stage overrides and Barrowman CP).
-    let (cg, cp, cal) = match ork::import(bytes, &crate::apogee_planner::flight::Config::reference().vehicle) {
-        Ok(i) => (Some(i.cg_from_nose_m), Some(i.cp_from_nose_m), Some((i.cp_from_nose_m - i.cg_from_nose_m) / (2.0 * body_r.max(1e-6)))),
+    let (cg, cp, cal) = match ork::import(
+        bytes,
+        &crate::apogee_planner::flight::Config::reference().vehicle,
+    ) {
+        Ok(i) => (
+            Some(i.cg_from_nose_m),
+            Some(i.cp_from_nose_m),
+            Some((i.cp_from_nose_m - i.cg_from_nose_m) / (2.0 * body_r.max(1e-6))),
+        ),
         Err(e) => {
             w.warnings.push(format!("CG/CP unavailable: {e}"));
             (None, None, None)
@@ -714,11 +900,16 @@ pub fn generate(bytes: &[u8], kind: &str, file: &str) -> Result<Geometry, String
     let mut fins_path = String::new();
     let mut span = 2.0 * body_r;
     for f in &w.fins {
-        let pts: Vec<[f64; 2]> = f.planform.iter().map(|p| [f.x_m + p[0], f.root_radius_m + p[1]]).collect();
+        let pts: Vec<[f64; 2]> = f
+            .planform
+            .iter()
+            .map(|p| [f.x_m + p[0], f.root_radius_m + p[1]])
+            .collect();
         span = span.max(2.0 * (f.root_radius_m + f.span_m));
         // The first fin up, the others projected at their angles.
         for k in 0..f.count {
-            let a = (f.angle_offset_deg.to_radians()) + std::f64::consts::TAU * k as f64 / f.count as f64;
+            let a = (f.angle_offset_deg.to_radians())
+                + std::f64::consts::TAU * k as f64 / f.count as f64;
             let c = a.cos();
             if c.abs() < 1e-3 {
                 continue;
@@ -729,7 +920,12 @@ pub fn generate(bytes: &[u8], kind: &str, file: &str) -> Result<Geometry, String
     }
     let half = 0.5 * span;
     let svg = Svg {
-        view_box: [0.0, round(-half), round(length.max(nozzle.as_ref().map_or(0.0, |n| n.x_m))), round(span)],
+        view_box: [
+            0.0,
+            round(-half),
+            round(length.max(nozzle.as_ref().map_or(0.0, |n| n.x_m))),
+            round(span),
+        ],
         body: path(&outline),
         fins: fins_path,
     };
@@ -779,13 +975,25 @@ pub fn default_geometry() -> &'static Arc<Geometry> {
     static DEFAULT: OnceLock<Arc<Geometry>> = OnceLock::new();
     DEFAULT.get_or_init(|| {
         if let Some(path) = std::env::var_os("GS_VEHICLE_ORK") {
-            let file = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| generate(&b, "env", &file)) {
+            let file = std::path::Path::new(&path)
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_default();
+            match std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| generate(&b, "env", &file))
+            {
                 Ok(g) => return Arc::new(g),
-                Err(e) => log::warn!("GS_VEHICLE_ORK {}: {e}; using the built-in {DEFAULT_ORK_NAME}.", path.to_string_lossy()),
+                Err(e) => log::warn!(
+                    "GS_VEHICLE_ORK {}: {e}; using the built-in {DEFAULT_ORK_NAME}.",
+                    path.to_string_lossy()
+                ),
             }
         }
-        Arc::new(generate(DEFAULT_ORK, "default", DEFAULT_ORK_NAME).expect("the built-in .ork generates"))
+        Arc::new(
+            generate(DEFAULT_ORK, "default", DEFAULT_ORK_NAME)
+                .expect("the built-in .ork generates"),
+        )
     })
 }
 
@@ -800,10 +1008,21 @@ async fn get_geometry(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
     }
     let g = current(&state);
     let etag = format!("\"{}\"", g.source.hash);
-    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        == Some(etag.as_str())
+    {
         return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
     }
-    ([(header::CACHE_CONTROL, "no-cache".to_string()), (header::ETAG, etag)], Json(g.as_ref().clone())).into_response()
+    (
+        [
+            (header::CACHE_CONTROL, "no-cache".to_string()),
+            (header::ETAG, etag),
+        ],
+        Json(g.as_ref().clone()),
+    )
+        .into_response()
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -825,7 +1044,16 @@ mod tests {
         assert_eq!((g.schema.as_str(), g.version), (SCHEMA, VERSION));
         assert_eq!(g.source.rocket, "SWEET_V6");
         // Sum of the outer components: nose 0.5334 + tubes and transitions.
-        let sum = 0.5334 + 0.3857625 + 0.5588 + 0.57785 + 0.6969125 + 0.00254 + 0.8128 + 0.00254 + 0.66675 + 0.149225;
+        let sum = 0.5334
+            + 0.3857625
+            + 0.5588
+            + 0.57785
+            + 0.6969125
+            + 0.00254
+            + 0.8128
+            + 0.00254
+            + 0.66675
+            + 0.149225;
         near(g.length_m, sum, 1e-4, "length");
         near(g.length_m / 0.3048, 14.4, 0.05, "about 15 ft");
         near(g.diameter_m, 2.0 * 0.078232, 1e-5, "6.16 in body");
@@ -842,15 +1070,31 @@ mod tests {
         near(f.sweep_m, 0.08255, 1e-9, "sweep");
         near(f.thickness_m, 0.006604, 1e-9, "fin thickness");
         // Bottom of the lower body tube, 25.4 mm up, root chord ahead of that.
-        let lbt = g.sections.iter().find(|s| s.name == "Lower Body Tube").unwrap();
+        let lbt = g
+            .sections
+            .iter()
+            .find(|s| s.name == "Lower Body Tube")
+            .unwrap();
         near(f.x_m, lbt.x1_m - 0.0254 - 0.250825, 1e-6, "fin position");
         assert_eq!(lbt.role, "motor");
-        let ox = g.sections.iter().find(|s| s.name == "Oxidizer Tank").unwrap();
+        let ox = g
+            .sections
+            .iter()
+            .find(|s| s.name == "Oxidizer Tank")
+            .unwrap();
         assert_eq!(ox.role, "tank");
         near(ox.x1_m - ox.x0_m, 0.8128, 1e-9, "ox tank length");
         near(ox.r0_m, 0.0762, 1e-9, "ox tank radius");
-        assert!(g.tanks.iter().any(|t| t.name == "Oxidizer Tank" && t.external));
-        let cc = g.internals.iter().find(|i| i.name == "Combustion Chamber").unwrap();
+        assert!(
+            g.tanks
+                .iter()
+                .any(|t| t.name == "Oxidizer Tank" && t.external)
+        );
+        let cc = g
+            .internals
+            .iter()
+            .find(|i| i.name == "Combustion Chamber")
+            .unwrap();
         assert_eq!(cc.role, "motor_mount");
         near(cc.x1_m - cc.x0_m, 0.720725, 1e-9, "chamber length");
         near(cc.outer_radius_m, 0.0507, 1e-9, "chamber radius");
@@ -860,7 +1104,11 @@ mod tests {
         near(m.diameter_m, 0.101, 1e-9, "motor diameter");
         near(m.length_m, 1.73, 1e-9, "motor length");
         // Both chutes pack at the aft end of the recovery tube and leave through its aft joint.
-        let rt = g.sections.iter().find(|s| s.name == "Recovery Tube").unwrap();
+        let rt = g
+            .sections
+            .iter()
+            .find(|s| s.name == "Recovery Tube")
+            .unwrap();
         assert_eq!(rt.role, "recovery");
         assert_eq!(g.separations.len(), 1);
         near(g.separations[0].x_m, rt.x1_m, 1e-9, "separation");
@@ -869,19 +1117,53 @@ mod tests {
         assert_eq!(drogue.name, "Reefed Parachute");
         near(drogue.diameter_m, 1.778, 1e-9, "reefed canopy");
         near(main.diameter_m, 3.556, 1e-9, "main canopy");
-        near(main.deploy_altitude_m.unwrap(), 457.2, 1e-6, "main altitude");
+        near(
+            main.deploy_altitude_m.unwrap(),
+            457.2,
+            1e-6,
+            "main altitude",
+        );
         assert_eq!(g.rail_guides.len(), 2);
         // The stage CG override (2.667 m) and a stable CP behind it.
         near(g.cg_m.unwrap(), 2.667, 1e-3, "CG override");
         assert!(g.cp_m.unwrap() > g.cg_m.unwrap());
-        assert_eq!(g.sections.iter().filter(|s| s.color.as_deref() == Some("#0000ff")).count(), 5);
+        assert_eq!(
+            g.sections
+                .iter()
+                .filter(|s| s.color.as_deref() == Some("#0000ff"))
+                .count(),
+            5
+        );
         assert_eq!(g.sections.last().unwrap().role, "boattail");
         // The profile starts at the tip and ends at the boattail's aft radius.
         assert_eq!(g.profile[0], [0.0, 0.0]);
-        near(g.profile.last().unwrap()[0], g.length_m, 1e-5, "profile end");
-        near(g.profile.last().unwrap()[1], 0.053975, 1e-5, "boattail aft radius");
+        near(
+            g.profile.last().unwrap()[0],
+            g.length_m,
+            1e-5,
+            "profile end",
+        );
+        near(
+            g.profile.last().unwrap()[1],
+            0.053975,
+            1e-5,
+            "boattail aft radius",
+        );
         near(g.span_m, 2.0 * (0.078232 + 0.174625), 1e-5, "span");
-        for name in ["stage-1", "nose", "airframe-upper", "airframe-join", "airframe-lower", "engine", "gimbal-pivot", "motor-flame", "fin-pivot-0", "fin-pivot-2", "drogue-parachute", "main-parachute"] {
+        for name in [
+            "stage-1",
+            "nose",
+            "airframe-upper",
+            "airframe-join",
+            "airframe-lower",
+            "engine",
+            "gimbal-pivot",
+            "motor-flame",
+            "fin-pivot-0",
+            "fin-pivot-2",
+            "drogue-parachute",
+            "main-parachute",
+        ] {
             assert!(g.parts.iter().any(|p| p.name == name), "{name}");
         }
         assert!(g.svg.body.starts_with("M0 0L"));
@@ -889,19 +1171,45 @@ mod tests {
 
     #[test]
     fn haack_and_ogive_shapes_end_at_the_base_radius() {
-        for (shape, p) in [("haack", 0.0), ("haack", 1.0 / 3.0), ("ogive", 1.0), ("ogive", 0.5), ("ellipsoid", 0.0), ("power", 0.5), ("parabolic", 1.0), ("conical", 0.0)] {
+        for (shape, p) in [
+            ("haack", 0.0),
+            ("haack", 1.0 / 3.0),
+            ("ogive", 1.0),
+            ("ogive", 0.5),
+            ("ellipsoid", 0.0),
+            ("power", 0.5),
+            ("parabolic", 1.0),
+            ("conical", 0.0),
+        ] {
             near(shape_radius(shape, p, 0.0, 0.08, 0.5), 0.0, 1e-9, shape);
             near(shape_radius(shape, p, 0.5, 0.08, 0.5), 0.08, 1e-6, shape);
             assert!(shape_radius(shape, p, 0.25, 0.08, 0.5) > 0.0);
         }
         // A clipped transition still meets both radii.
-        near(transition_radius("haack", 0.0, true, 0.0, 0.15, 0.078, 0.054), 0.078, 1e-6, "fore");
-        near(transition_radius("haack", 0.0, true, 0.15, 0.15, 0.078, 0.054), 0.054, 1e-6, "aft");
+        near(
+            transition_radius("haack", 0.0, true, 0.0, 0.15, 0.078, 0.054),
+            0.078,
+            1e-6,
+            "fore",
+        );
+        near(
+            transition_radius("haack", 0.0, true, 0.15, 0.15, 0.078, 0.054),
+            0.054,
+            1e-6,
+            "aft",
+        );
     }
 
     #[test]
     fn bad_files_are_refused() {
         assert!(generate(b"<notrocket/>", "import", "x.ork").is_err());
-        assert!(generate(b"<openrocket><rocket><subcomponents></subcomponents></rocket></openrocket>", "import", "x.ork").is_err());
+        assert!(
+            generate(
+                b"<openrocket><rocket><subcomponents></subcomponents></rocket></openrocket>",
+                "import",
+                "x.ork"
+            )
+            .is_err()
+        );
     }
 }

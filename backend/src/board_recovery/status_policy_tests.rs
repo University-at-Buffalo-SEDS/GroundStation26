@@ -80,7 +80,13 @@ async fn actual_get_primary_operator_has_exact_mode_policy_vocabulary() {
     assert_eq!(value["clock"]["network_utc_available"], false);
     assert_eq!(value["mode_capability"]["runtime_switch_supported"], true);
     assert_eq!(value["mode_capability"]["requires_restart"], json!([]));
-    assert_eq!(value["mode_capability"]["supported_modes"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        value["mode_capability"]["supported_modes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
     assert_eq!(
         value["reset_startup_policy"]["mode"],
         value["mode_capability"]["current"]
@@ -492,7 +498,9 @@ async fn stale_commissioning_identity_allows_only_prepare_not_actual_recovery_pr
 /// AV-bay board has reported since the pause.
 #[tokio::test]
 async fn background_av_bay_queries_pause_while_the_av_bay_path_is_degraded() {
-    let _relaying = RELAYING_FLAG.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _relaying = RELAYING_FLAG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fixture = tests::http_fixture().await;
     let state = fixture.state.clone();
     let mut refresh = ReadonlyQueryRefresh::default();
@@ -504,43 +512,78 @@ async fn background_av_bay_queries_pause_while_the_av_bay_path_is_degraded() {
     };
     // One background FC query unanswered past its retry window is a lost
     // frame on a ~5% loss link, not a degraded path: no pause.
-    state.board_recovery.inner.lock().unwrap().queries[1] =
-        Some(Query { abort_revision: 0, nonce: 9, sent: Stamp::now() - query_retry() - Duration::from_millis(100), received: false });
+    state.board_recovery.inner.lock().unwrap().queries[1] = Some(Query {
+        abort_revision: 0,
+        nonce: 9,
+        sent: Stamp::now() - query_retry() - Duration::from_millis(100),
+        received: false,
+    });
     refresh.update_av_bay_pause(&state, Stamp::now());
-    assert_eq!(state.board_recovery.av_bay_pause_reason(), None, "one lost query does not pause");
+    assert_eq!(
+        state.board_recovery.av_bay_pause_reason(),
+        None,
+        "one lost query does not pause"
+    );
     // The third unanswered query in a row does.
     refresh.misses[1] = AV_BAY_PAUSE_MISSES - 1;
     refresh.update_av_bay_pause(&state, Stamp::now());
-    assert_eq!(state.board_recovery.av_bay_pause_reason(), Some("an AV-bay status query went unanswered"));
-    assert!(!refresh.request(&state, Board::FlightComputer), "no background AV-bay query while paused");
+    assert_eq!(
+        state.board_recovery.av_bay_pause_reason(),
+        Some("an AV-bay status query went unanswered")
+    );
+    assert!(
+        !refresh.request(&state, Board::FlightComputer),
+        "no background AV-bay query while paused"
+    );
     // Status reports right away do not end the pause: the lost query's retry
     // span must run out first, or the refresh flaps (deploy-hitl: ten
     // pause/resume pairs in 60 s, resuming 0.25 s after pausing).
     std::thread::sleep(Duration::from_millis(5));
     seen(&state);
     refresh.update_av_bay_pause(&state, Stamp::now());
-    assert!(state.board_recovery.av_bay_pause_reason().is_some(), "no resume within the minimum pause");
+    assert!(
+        state.board_recovery.av_bay_pause_reason().is_some(),
+        "no resume within the minimum pause"
+    );
     // After the minimum pause, reports from every AV-bay board since the
     // pause prove the link: resume.
-    refresh.av_bay_paused_since = refresh.av_bay_paused_since.map(|since| since - av_bay_min_pause());
+    refresh.av_bay_paused_since = refresh
+        .av_bay_paused_since
+        .map(|since| since - av_bay_min_pause());
     seen(&state);
     refresh.update_av_bay_pause(&state, Stamp::now());
-    assert_eq!(state.board_recovery.av_bay_pause_reason(), None, "resumed after the minimum pause and status reports");
+    assert_eq!(
+        state.board_recovery.av_bay_pause_reason(),
+        None,
+        "resumed after the minimum pause and status reports"
+    );
     // The primary relies on the RRLS relay: paused even with fresh reports,
     // until the direct path is back and the boards have reported again.
     crate::rrls::set_primary_relaying_for_test(true);
     refresh.update_av_bay_pause(&state, Stamp::now());
-    assert_eq!(state.board_recovery.av_bay_pause_reason(), Some("the AV bay is reached through the RRLS relay"));
+    assert_eq!(
+        state.board_recovery.av_bay_pause_reason(),
+        Some("the AV bay is reached through the RRLS relay")
+    );
     std::thread::sleep(Duration::from_millis(5));
     seen(&state);
     refresh.update_av_bay_pause(&state, Stamp::now());
-    assert!(state.board_recovery.av_bay_pause_reason().is_some(), "still relaying");
+    assert!(
+        state.board_recovery.av_bay_pause_reason().is_some(),
+        "still relaying"
+    );
     crate::rrls::set_primary_relaying_for_test(false);
     std::thread::sleep(Duration::from_millis(5));
-    refresh.av_bay_paused_since = refresh.av_bay_paused_since.map(|since| since - av_bay_min_pause());
+    refresh.av_bay_paused_since = refresh
+        .av_bay_paused_since
+        .map(|since| since - av_bay_min_pause());
     seen(&state);
     refresh.update_av_bay_pause(&state, Stamp::now());
-    assert_eq!(state.board_recovery.av_bay_pause_reason(), None, "direct path back and reported");
+    assert_eq!(
+        state.board_recovery.av_bay_pause_reason(),
+        None,
+        "direct path back and reported"
+    );
 }
 
 /// A powered-off AV-bay board must not hold the pause: on the bench with PB
@@ -549,7 +592,9 @@ async fn background_av_bay_queries_pause_while_the_av_bay_path_is_degraded() {
 async fn an_av_bay_pause_resumes_without_a_board_that_was_already_off() {
     // Test fire tracks no AV-bay board; see the test below.
     crate::mode_suite!(Normal, Hitl, Testing);
-    let _relaying = RELAYING_FLAG.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _relaying = RELAYING_FLAG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fixture = tests::http_fixture().await;
     let state = fixture.state.clone();
     let mut refresh = ReadonlyQueryRefresh::default();
@@ -564,7 +609,10 @@ async fn an_av_bay_pause_resumes_without_a_board_that_was_already_off() {
     let ago = |age: Duration| std::time::Instant::now().checked_sub(age);
     {
         let mut status = state.board_status.lock().unwrap();
-        status.get_mut(&Board::PowerBoard).unwrap().last_seen_instant = ago(AV_BAY_OFFLINE * 3);
+        status
+            .get_mut(&Board::PowerBoard)
+            .unwrap()
+            .last_seen_instant = ago(AV_BAY_OFFLINE * 3);
         for board in [Board::RFBoard, Board::FlightComputer] {
             status.get_mut(&board).unwrap().last_seen_instant = ago(av_bay_min_pause() * 2);
         }
@@ -573,15 +621,24 @@ async fn an_av_bay_pause_resumes_without_a_board_that_was_already_off() {
     refresh.update_av_bay_pause(&state, Stamp::now());
     assert!(state.board_recovery.av_bay_pause_reason().is_some());
     crate::rrls::set_primary_relaying_for_test(false);
-    refresh.av_bay_paused_since = refresh.av_bay_paused_since.map(|since| since - av_bay_min_pause());
+    refresh.av_bay_paused_since = refresh
+        .av_bay_paused_since
+        .map(|since| since - av_bay_min_pause());
     // FC has not reported since the pause: still paused.
     std::thread::sleep(Duration::from_millis(5));
     seen(&state, &[Board::RFBoard]);
     refresh.update_av_bay_pause(&state, Stamp::now());
-    assert!(state.board_recovery.av_bay_pause_reason().is_some(), "a board present before the pause is waited for");
+    assert!(
+        state.board_recovery.av_bay_pause_reason().is_some(),
+        "a board present before the pause is waited for"
+    );
     seen(&state, &[Board::FlightComputer]);
     refresh.update_av_bay_pause(&state, Stamp::now());
-    assert_eq!(state.board_recovery.av_bay_pause_reason(), None, "the powered-off PB is not waited for");
+    assert_eq!(
+        state.board_recovery.av_bay_pause_reason(),
+        None,
+        "the powered-off PB is not waited for"
+    );
 }
 
 /// Test fire tracks no AV-bay board (mode scope 0x78), so no report can end
@@ -590,7 +647,9 @@ async fn an_av_bay_pause_resumes_without_a_board_that_was_already_off() {
 #[tokio::test]
 async fn a_test_fire_av_bay_pause_resumes_after_the_minimum_pause() {
     crate::mode_suite!(TestFire);
-    let _relaying = RELAYING_FLAG.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _relaying = RELAYING_FLAG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fixture = tests::http_fixture().await;
     let state = fixture.state.clone();
     let mut refresh = ReadonlyQueryRefresh::default();
@@ -599,10 +658,19 @@ async fn a_test_fire_av_bay_pause_resumes_after_the_minimum_pause() {
     assert!(state.board_recovery.av_bay_pause_reason().is_some());
     crate::rrls::set_primary_relaying_for_test(false);
     refresh.update_av_bay_pause(&state, Stamp::now());
-    assert!(state.board_recovery.av_bay_pause_reason().is_some(), "the minimum pause still holds");
-    refresh.av_bay_paused_since = refresh.av_bay_paused_since.map(|since| since - av_bay_min_pause());
+    assert!(
+        state.board_recovery.av_bay_pause_reason().is_some(),
+        "the minimum pause still holds"
+    );
+    refresh.av_bay_paused_since = refresh
+        .av_bay_paused_since
+        .map(|since| since - av_bay_min_pause());
     refresh.update_av_bay_pause(&state, Stamp::now());
-    assert_eq!(state.board_recovery.av_bay_pause_reason(), None, "no AV-bay report to wait for in test fire");
+    assert_eq!(
+        state.board_recovery.av_bay_pause_reason(),
+        None,
+        "no AV-bay report to wait for in test fire"
+    );
 }
 
 /// deploy-normal (GS eadd886): two background AV-bay queries ran back to back
@@ -614,24 +682,38 @@ async fn a_test_fire_av_bay_pause_resumes_after_the_minimum_pause() {
 async fn background_refresh_keeps_one_av_bay_query_in_the_ordered_stream() {
     // Another test sets the process-wide "primary relaying" flag, which
     // pauses background AV-bay queries.
-    let _relaying = RELAYING_FLAG.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _relaying = RELAYING_FLAG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fixture = tests::http_fixture().await;
     let state = fixture.state.clone();
-    let host = Arc::new(sedsnet::router::Router::new(sedsnet::router::RouterConfig::new([]).with_sender("GS")));
+    let host = Arc::new(sedsnet::router::Router::new(
+        sedsnet::router::RouterConfig::new([]).with_sender("GS"),
+    ));
     assert!(state.topology_router.set(host.clone()).is_ok());
-    let opts = sedsnet::router::RouterSideOptions { reliable_enabled: true, ..Default::default() };
+    let opts = sedsnet::router::RouterSideOptions {
+        reliable_enabled: true,
+        ..Default::default()
+    };
     // The radio takes every frame and nothing answers yet.
     let radio = host.add_side_packed_with_options("rocket_comms", |_| Ok(()), opts);
     for board in [Board::RFBoard, Board::FlightComputer, Board::PowerBoard] {
         let announce = sedsnet::discovery::build_discovery_announce(
-            board.sender_id(), 1, &[crate::telemetry_schema::endpoint(endpoint(board))]).unwrap();
+            board.sender_id(),
+            1,
+            &[crate::telemetry_schema::endpoint(endpoint(board))],
+        )
+        .unwrap();
         host.rx_from_side(&announce, radio).unwrap();
     }
     let mut service = crate::telemetry_task::RouterServiceForTest::default();
     service.pump(&host);
     let asked = |state: &Arc<AppState>| {
         let inner = state.board_recovery.inner.lock().unwrap();
-        AV_BAY_INDICES.iter().filter(|&&at| inner.queries[at].is_some()).count()
+        AV_BAY_INDICES
+            .iter()
+            .filter(|&&at| inner.queries[at].is_some())
+            .count()
     };
     let mut refresh = ReadonlyQueryRefresh::default();
     for _ in 0..6 {
@@ -648,8 +730,15 @@ async fn background_refresh_keeps_one_av_bay_query_in_the_ordered_stream() {
         assert_eq!(asked(&state), 0);
         return;
     }
-    assert!(abort_confirm::av_bay_query_in_flight(&host), "the first AV-bay query is in flight");
-    assert_eq!(asked(&state), 1, "no second AV-bay query queued behind the first");
+    assert!(
+        abort_confirm::av_bay_query_in_flight(&host),
+        "the first AV-bay query is in flight"
+    );
+    assert_eq!(
+        asked(&state),
+        1,
+        "no second AV-bay query queued behind the first"
+    );
 }
 
 /// C-hitl-0495e79 cycle 2: Reset all's prepare asked PB for a fresh readback
@@ -660,28 +749,51 @@ async fn background_refresh_keeps_one_av_bay_query_in_the_ordered_stream() {
 /// background refresh leaves every query slot alone.
 #[tokio::test]
 async fn the_background_refresh_never_touches_a_prepares_query() {
-    let _relaying = RELAYING_FLAG.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _relaying = RELAYING_FLAG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fixture = tests::http_fixture().await;
     let state = fixture.state.clone();
-    let host = Arc::new(sedsnet::router::Router::new(sedsnet::router::RouterConfig::new([]).with_sender("GS")));
+    let host = Arc::new(sedsnet::router::Router::new(
+        sedsnet::router::RouterConfig::new([]).with_sender("GS"),
+    ));
     assert!(state.topology_router.set(host).is_ok());
     let pb = index(Board::PowerBoard).unwrap();
     let mut refresh = ReadonlyQueryRefresh::default();
     // Paused long enough to resume, and every AV-bay board reported since.
-    refresh.av_bay_paused_since = Some(WallInstant::now() - av_bay_min_pause() - Duration::from_secs(1));
-    *state.board_recovery.av_bay_paused.lock().unwrap() = Some("an AV-bay status query went unanswered");
+    refresh.av_bay_paused_since =
+        Some(WallInstant::now() - av_bay_min_pause() - Duration::from_secs(1));
+    *state.board_recovery.av_bay_paused.lock().unwrap() =
+        Some("an AV-bay status query went unanswered");
     for board in [Board::RFBoard, Board::FlightComputer, Board::PowerBoard] {
-        state.board_status.lock().unwrap().get_mut(&board).unwrap().last_seen_instant = Some(std::time::Instant::now());
+        state
+            .board_status
+            .lock()
+            .unwrap()
+            .get_mut(&board)
+            .unwrap()
+            .last_seen_instant = Some(std::time::Instant::now());
     }
     // The prepare's PB query, unanswered past the background retry age.
-    let prepare = Query { abort_revision: 0, nonce: 77, sent: Stamp::now() - query_retry() - Duration::from_millis(500), received: false };
+    let prepare = Query {
+        abort_revision: 0,
+        nonce: 77,
+        sent: Stamp::now() - query_retry() - Duration::from_millis(500),
+        received: false,
+    };
     state.board_recovery.inner.lock().unwrap().queries[pb] = Some(prepare.clone());
     let refreshing = coordinator::PrepareQueries::begin(&state);
     let _ = refresh.poll(&state);
-    let kept = state.board_recovery.inner.lock().unwrap().queries[pb].as_ref().map(|query| query.nonce);
+    let kept = state.board_recovery.inner.lock().unwrap().queries[pb]
+        .as_ref()
+        .map(|query| query.nonce);
     assert_eq!(kept, Some(77), "the prepare's query stays in its slot");
     drop(refreshing);
     // Afterwards the resume may clear a query that really was lost.
     let _ = refresh.poll(&state);
-    assert!(state.board_recovery.inner.lock().unwrap().queries[pb].as_ref().is_none_or(|query| query.nonce != 77));
+    assert!(
+        state.board_recovery.inner.lock().unwrap().queries[pb]
+            .as_ref()
+            .is_none_or(|query| query.nonce != 77)
+    );
 }

@@ -90,7 +90,10 @@ pub(crate) fn free_disk(_: &std::path::Path) -> std::io::Result<u64> {
         "SD recovery disk preflight is unavailable on this backend platform",
     ))
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 fn effective_limit(root: &std::path::Path, source: &std::path::Path) -> Result<u64, Response> {
     let free = free_disk(root).map_err(|_| {
         (
@@ -117,7 +120,10 @@ fn effective_limit(root: &std::path::Path, source: &std::path::Path) -> Result<u
     }
     Ok(limit)
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 pub(crate) async fn admin(state: &Arc<AppState>, headers: &HeaderMap) -> Result<(), Response> {
     let p = crate::web::authorize_headers(state, headers, Permission::ViewData).await?;
     if p.anonymous || !p.roles.contains(&StreamRole::Admin) {
@@ -129,7 +135,10 @@ pub(crate) async fn admin(state: &Arc<AppState>, headers: &HeaderMap) -> Result<
     }
     Ok(())
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 fn stage(root: &std::path::Path, token: &str) -> Result<std::path::PathBuf, Response> {
     if token.is_empty() || token.len() > 40 || !token.bytes().all(|b| b.is_ascii_digit()) {
         return Err(StatusCode::BAD_REQUEST.into_response());
@@ -164,7 +173,10 @@ pub async fn init(
         )
             .into_response();
     }
-    if matches!(crate::recording_store::RecordingId::parse(&id), Some(crate::recording_store::RecordingId::Segment(_))) {
+    if matches!(
+        crate::recording_store::RecordingId::parse(&id),
+        Some(crate::recording_store::RecordingId::Segment(_))
+    ) {
         return (
             StatusCode::CONFLICT,
             "SD recovery attaches to an event capture or legacy recording. Save a manual capture covering this time, then import into it.",
@@ -208,20 +220,21 @@ pub async fn init(
                 .file_name()
                 .to_string_lossy()
                 .starts_with(".sd-import-")
-                && let Ok(meta) = entry.metadata() {
-                    if meta.is_dir()
-                        && !entry.file_type().map_or(true, |t| t.is_symlink())
-                        && meta
-                            .modified()
-                            .ok()
-                            .and_then(|t| t.elapsed().ok())
-                            .is_some_and(|d| d > Duration::from_secs(24 * 3600))
-                    {
-                        let _ = std::fs::remove_dir_all(entry.path());
-                    } else {
-                        pending += 1;
-                    }
+                && let Ok(meta) = entry.metadata()
+            {
+                if meta.is_dir()
+                    && !entry.file_type().map_or(true, |t| t.is_symlink())
+                    && meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|d| d > Duration::from_secs(24 * 3600))
+                {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                } else {
+                    pending += 1;
                 }
+            }
         }
     }
     if pending >= 8 {
@@ -248,7 +261,10 @@ pub async fn init(
     guard.0 = std::path::PathBuf::new();
     Json(serde_json::json!({"upload_id":token,"max_bytes":maximum,"max_database_bytes":disk_limit()})).into_response()
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn stage_metadata(
     directory: &std::path::Path,
     id: &str,
@@ -285,7 +301,10 @@ pub async fn cancel(
     )
     .await
     {
-        Ok(source) => source.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| crate::recording_export::directory(&state)),
+        Ok(source) => source
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| crate::recording_export::directory(&state)),
         Err(_) => crate::recording_export::directory(&state),
     };
     let directory = match stage(&stage_root, &token) {
@@ -296,9 +315,10 @@ pub async fn cancel(
         return e;
     }
     if let Ok(mut active) = cancellations().lock()
-        && let Some(signal) = active.remove(&token) {
-            let _ = signal.send(());
-        }
+        && let Some(signal) = active.remove(&token)
+    {
+        let _ = signal.send(());
+    }
     match tokio::fs::remove_dir_all(directory).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -307,7 +327,10 @@ pub async fn cancel(
         Err(_) => StatusCode::CONFLICT.into_response(),
     }
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn copy_stream<W: tokio::io::AsyncWrite + Unpin>(
     body: axum::body::Body,
     file: &mut W,
@@ -338,13 +361,14 @@ async fn copy_stream<W: tokio::io::AsyncWrite + Unpin>(
         if let Some(path) = disk_path
             && (count < chunk.len() as u64 + 1
                 || count / (4 * 1024 * 1024) != (count - chunk.len() as u64) / (4 * 1024 * 1024))
-            && free_disk(path).map_or(true, |free| free < reserve_bytes()) {
-                    return Err((
-                        StatusCode::INSUFFICIENT_STORAGE,
-                        "Disk reserve reached; staging data removed",
-                    )
-                        .into_response());
-            }
+            && free_disk(path).map_or(true, |free| free < reserve_bytes())
+        {
+            return Err((
+                StatusCode::INSUFFICIENT_STORAGE,
+                "Disk reserve reached; staging data removed",
+            )
+                .into_response());
+        }
         file.write_all(&chunk).await.map_err(|_| {
             (
                 StatusCode::INSUFFICIENT_STORAGE,
@@ -565,9 +589,14 @@ pub async fn upload(
     {
         let data_root = crate::recording_export::directory(&state);
         let csv = csv_path.clone();
-        let name = metadata["filename"].as_str().unwrap_or("source.csv").to_owned();
+        let name = metadata["filename"]
+            .as_str()
+            .unwrap_or("source.csv")
+            .to_owned();
         let _ = tokio::task::spawn_blocking(move || {
-            if let Err(error) = crate::recording_store::board_sd::offer_file(&data_root, &csv, &name, "sd_import") {
+            if let Err(error) =
+                crate::recording_store::board_sd::offer_file(&data_root, &csv, &name, "sd_import")
+            {
                 log::warn!("board SD {name}: could not attach to its launch capture: {error}");
             }
         })
@@ -578,7 +607,9 @@ pub async fn upload(
     let final_path = source.parent().unwrap().join(&output_name);
     // Beside a legacy file this is a legacy id; inside an event capture folder
     // it is that capture's attachment (board SD data attached to the capture).
-    let Some(output_id) = crate::recording_store::RecordingId::parse(&id).and_then(|parsed| parsed.sibling(&output_name)) else {
+    let Some(output_id) = crate::recording_store::RecordingId::parse(&id)
+        .and_then(|parsed| parsed.sibling(&output_name))
+    else {
         return StatusCode::CONFLICT.into_response();
     };
     let request = serde_json::json!({"source":source,"output":output,"csv_path":csv_path,"manifest":metadata["manifest"],"max_bytes":maximum,"max_database_bytes":disk_limit().min(free_disk(source.parent().unwrap()).unwrap_or(0).saturating_sub(reserve_bytes())),"minimum_free_bytes":reserve_bytes()});
@@ -1142,8 +1173,15 @@ mod portable_disk_budget_tests {
 #[cfg(test)]
 mod resolved_view_tests {
     async fn db_with(create: &str) -> sqlx::SqlitePool {
-        let db = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(create.to_owned())).execute(&db).await.unwrap();
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(create.to_owned()))
+            .execute(&db)
+            .await
+            .unwrap();
         db
     }
 
@@ -1152,13 +1190,26 @@ mod resolved_view_tests {
         let db = db_with("CREATE TABLE sd_replay_telemetry(id INTEGER PRIMARY KEY,timestamp_ms INTEGER NOT NULL,source_timestamp_ms INTEGER,data_type TEXT NOT NULL,sender_id TEXT,values_json TEXT,payload_json TEXT,provenance_json TEXT NOT NULL,over_range INTEGER)").await;
         sqlx::query("INSERT INTO sd_replay_telemetry VALUES(1,5,5,'KG1000','DAQ','[null]',NULL,'{}',4294967297)").execute(&db).await.unwrap();
         super::activate_resolved(&db).await.unwrap();
-        let got: (String, Option<i64>) = sqlx::query_as("SELECT values_json,over_range FROM telemetry").fetch_one(&db).await.unwrap();
+        let got: (String, Option<i64>) =
+            sqlx::query_as("SELECT values_json,over_range FROM telemetry")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(got, ("[null]".into(), Some(1 | 1 << 32)));
 
         let old = db_with("CREATE TABLE sd_replay_telemetry(id INTEGER PRIMARY KEY,timestamp_ms INTEGER NOT NULL,source_timestamp_ms INTEGER,data_type TEXT NOT NULL,sender_id TEXT,values_json TEXT,payload_json TEXT,provenance_json TEXT NOT NULL)").await;
-        sqlx::query("INSERT INTO sd_replay_telemetry VALUES(1,5,5,'KG1000','DAQ','[1.5]',NULL,'{}')").execute(&old).await.unwrap();
+        sqlx::query(
+            "INSERT INTO sd_replay_telemetry VALUES(1,5,5,'KG1000','DAQ','[1.5]',NULL,'{}')",
+        )
+        .execute(&old)
+        .await
+        .unwrap();
         super::activate_resolved(&old).await.unwrap();
-        let got: (String, Option<i64>) = sqlx::query_as("SELECT values_json,over_range FROM telemetry").fetch_one(&old).await.unwrap();
+        let got: (String, Option<i64>) =
+            sqlx::query_as("SELECT values_json,over_range FROM telemetry")
+                .fetch_one(&old)
+                .await
+                .unwrap();
         assert_eq!(got, ("[1.5]".into(), None));
     }
 }

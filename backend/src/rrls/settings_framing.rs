@@ -304,10 +304,13 @@ impl State {
             .checked_add(fragments(length).checked_mul(OUTER + FRAGMENT_HEADER + 16)?)?
             .checked_add(PROBE_CHARGE)?;
         (own as u64 * 1000)
-                .div_ceil(own_bytes_s)
-                .checked_add((OFFER_CHARGE as u64 * 1000).div_ceil(peer_bytes_s))
+            .div_ceil(own_bytes_s)
+            .checked_add((OFFER_CHARGE as u64 * 1000).div_ceil(peer_bytes_s))
     }
-    #[expect(clippy::too_many_arguments, reason = "Original parent owner, mesh lifetime and independent own and peer capacities remain explicit")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Original parent owner, mesh lifetime and independent own and peer capacities remain explicit"
+    )]
     pub fn admit(
         &mut self,
         inner: &[u8],
@@ -599,12 +602,13 @@ impl State {
     }
     pub fn note_accepted_prefix(&mut self, owner: OwnerId, accepted: usize, action: Action) {
         if accepted > 0
-            && let Some(tx) = self.tx.as_mut().filter(|t| t.owner == owner) {
-                tx.started = true;
-                if action == Action::Probe {
-                    tx.probe_frozen = true;
-                }
+            && let Some(tx) = self.tx.as_mut().filter(|t| t.owner == owner)
+        {
+            tx.started = true;
+            if action == Action::Probe {
+                tx.probe_frozen = true;
             }
+        }
     }
     pub fn retire(&mut self, owner: OwnerId) {
         if self.owns(owner) {
@@ -900,19 +904,40 @@ mod tests {
         for len in [100, 363, WHOLE_MAX - OUTER] {
             let data = vec![7u8; len];
             assert_eq!(
-                sender.admit(&data, OwnerId::of(&data), 0, 30_000, context(0, 1_000_000), 480, 1400),
+                sender.admit(
+                    &data,
+                    OwnerId::of(&data),
+                    0,
+                    30_000,
+                    context(0, 1_000_000),
+                    480,
+                    1400
+                ),
                 Admission::Legacy,
                 "{len} B"
             );
-            assert!(!sender.owns(OwnerId::of(&data)), "no framing owner, no probe");
+            assert!(
+                !sender.owns(OwnerId::of(&data)),
+                "no framing owner, no probe"
+            );
         }
         let large = vec![7u8; WHOLE_MAX - OUTER + 1];
         assert_eq!(
-            sender.admit(&large, OwnerId::of(&large), 0, 30_000, context(0, 1_000_000), 4_800, 14_000),
+            sender.admit(
+                &large,
+                OwnerId::of(&large),
+                0,
+                30_000,
+                context(0, 1_000_000),
+                4_800,
+                14_000
+            ),
             Admission::Fragmented
         );
         // The wire protocol a mixed-build peer sees is unchanged.
-        let p = sender.physical(&large, OwnerId::of(&large), context(1, 1_000_000)).unwrap();
+        let p = sender
+            .physical(&large, OwnerId::of(&large), context(1, 1_000_000))
+            .unwrap();
         assert_eq!(p.action, Action::Probe);
         assert_eq!((p.body.len(), p.body[44]), (47, QUANTUM as u8));
     }

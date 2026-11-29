@@ -1,5 +1,5 @@
 //! Restore expiring endpoint advertisements without probing command endpoints.
-use super::{BOARDS, AppState, Duration, Instant};
+use super::{AppState, BOARDS, Duration, Instant};
 
 const REFRESH_BEFORE_MS: u64 = 6_000;
 const REQUEST_INTERVAL: Duration = Duration::from_secs(5);
@@ -31,15 +31,19 @@ impl DiscoveryRefresh {
             return false;
         }
         let topology = router.export_topology();
-        let health = state.network_health.lock().unwrap()
+        let health = state
+            .network_health
+            .lock()
+            .unwrap()
             .snapshot(now, crate::runtime_mode::is_test_fire());
         let needed = BOARDS.iter().any(|&board| {
-            let connected = health.iter().any(|row| {
-                row.sender_id == board.sender_id() && row.healthy
-            });
-            connected && advertisement_needs_refresh(
-                crate::board_recovery::endpoint_advertisement_age(state, board, &topology),
-            )
+            let connected = health
+                .iter()
+                .any(|row| row.sender_id == board.sender_id() && row.healthy);
+            connected
+                && advertisement_needs_refresh(crate::board_recovery::endpoint_advertisement_age(
+                    state, board, &topology,
+                ))
         });
         if !needed {
             return false;
@@ -72,18 +76,37 @@ mod tests {
         let mut fixture = crate::actuator_plumbing::http_tests::Fixture::new().await;
         let mut refresh = DiscoveryRefresh::default();
         let start = Instant::now();
-        assert!(!refresh.poll_at(&fixture.state, start), "unseen peers must not cause discovery traffic");
+        assert!(
+            !refresh.poll_at(&fixture.state, start),
+            "unseen peers must not cause discovery traffic"
+        );
         // A seen peer with no current endpoint advertisement cannot be queried
         // through a made-up legacy endpoint. Ask the SDK for topology instead.
-        fixture.state.network_health.lock().unwrap().observe("VB", start, 100);
+        fixture
+            .state
+            .network_health
+            .lock()
+            .unwrap()
+            .observe("VB", start, 100);
         assert!(refresh.poll_at(&fixture.state, start));
         assert!(!refresh.poll_at(&fixture.state, start + Duration::from_millis(4_999)));
         fixture.pump();
         let stats = fixture.host.export_runtime_stats();
-        assert!(stats.sides.iter().flat_map(|side| side.data_types.iter()).any(|ty| {
-            ty.data_type == sedsnet::config::DataType::DiscoveryTopologyRequest && ty.tx_packets > 0
-        }), "the actual SDK must emit its built-in topology request");
+        assert!(
+            stats
+                .sides
+                .iter()
+                .flat_map(|side| side.data_types.iter())
+                .any(|ty| {
+                    ty.data_type == sedsnet::config::DataType::DiscoveryTopologyRequest
+                        && ty.tx_packets > 0
+                }),
+            "the actual SDK must emit its built-in topology request"
+        );
         assert!(fixture.cmd_rx.as_mut().unwrap().try_recv().is_err());
-        assert!(!refresh.poll_at(&fixture.state, start + Duration::from_secs(30)), "disconnected peers do not trigger indefinite probes");
+        assert!(
+            !refresh.poll_at(&fixture.state, start + Duration::from_secs(30)),
+            "disconnected peers do not trigger indefinite probes"
+        );
     }
 }

@@ -270,16 +270,40 @@ mod tests {
     }
     #[test]
     fn the_air_turn_period_is_declared_in_the_budget_tuple() {
-        let mut v: serde_json::Value = serde_json::from_slice(include_bytes!("../../comms/rfd-profile.json")).unwrap();
+        let mut v: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../../comms/rfd-profile.json")).unwrap();
         v["transport"]["turn_period_ms"] = serde_json::json!(200);
         let p = Profile::parse(&serde_json::to_vec(&v).unwrap()).unwrap();
-        assert_eq!(p.recovery_budget_tuple().unwrap().flags, crate::rrls::budget_negotiation::Profile::TURN_CADENCE);
+        assert_eq!(
+            p.recovery_budget_tuple().unwrap().flags,
+            crate::rrls::budget_negotiation::Profile::TURN_CADENCE
+        );
         v["transport"]["turn_period_ms"] = serde_json::json!(0);
-        assert_eq!(Profile::parse(&serde_json::to_vec(&v).unwrap()).unwrap().recovery_budget_tuple().unwrap().flags, 0);
+        assert_eq!(
+            Profile::parse(&serde_json::to_vec(&v).unwrap())
+                .unwrap()
+                .recovery_budget_tuple()
+                .unwrap()
+                .flags,
+            0
+        );
         v["transport"]["turn_period_ms"] = serde_json::json!(50);
-        assert!(Profile::parse(&serde_json::to_vec(&v).unwrap()).is_err(), "a turn shorter than 100 ms is refused");
-        v["transport"].as_object_mut().unwrap().remove("turn_period_ms");
-        assert_eq!(Profile::parse(&serde_json::to_vec(&v).unwrap()).unwrap().transport.turn_period_ms, 0, "absent means off");
+        assert!(
+            Profile::parse(&serde_json::to_vec(&v).unwrap()).is_err(),
+            "a turn shorter than 100 ms is refused"
+        );
+        v["transport"]
+            .as_object_mut()
+            .unwrap()
+            .remove("turn_period_ms");
+        assert_eq!(
+            Profile::parse(&serde_json::to_vec(&v).unwrap())
+                .unwrap()
+                .transport
+                .turn_period_ms,
+            0,
+            "absent means off"
+        );
     }
     #[test]
     fn shared_profile_preserves_raw_frame_boundaries_and_bounded_capacity() {
@@ -330,7 +354,10 @@ mod tests {
         ))
         .unwrap();
         assert!(!p.is_embedded_default());
-        assert_eq!((p.modem.broadcast_retries, p.modem.serial_break_ms), (0, 20));
+        assert_eq!(
+            (p.modem.broadcast_retries, p.modem.serial_break_ms),
+            (0, 20)
+        );
         // It keeps its own transport tuple (55 ms gap, shares); GS and RRLS
         // that select it negotiate the recovery budget with that tuple.
         assert_eq!(p.transport.packet_gap_ms, 55);

@@ -311,6 +311,10 @@ mod tests {
 pub(crate) struct NativeOutbox(Outbox);
 #[cfg(all(test, target_os = "linux"))]
 impl NativeOutbox {
-    pub(crate) fn offer(&mut self,class:Class,wire:&[u8])->bool{self.0.offer(class,wire)}
-    pub(crate) fn flush(&mut self,mesh:&crate::rrls::Shared,now:u64){self.0.flush_mesh(mesh,now)}
+    pub(crate) fn offer(&mut self, class: Class, wire: &[u8]) -> bool {
+        self.0.offer(class, wire)
+    }
+    pub(crate) fn flush(&mut self, mesh: &crate::rrls::Shared, now: u64) {
+        self.0.flush_mesh(mesh, now)
+    }
 }

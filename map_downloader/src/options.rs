@@ -136,18 +136,63 @@ mod tests {
     fn terrain_flag_requires_the_direct_bundle() {
         let p = parse(&["--terrain"]).unwrap();
         assert!(p.terrain && !p.test);
-        assert!(p.validate(crate::profile::Profile::GroundStation, 12, true, true, true).is_ok());
-        assert!(p.validate(crate::profile::Profile::GroundStation, 12, true, false, false).is_err());
+        assert!(
+            p.validate(crate::profile::Profile::GroundStation, 12, true, true, true)
+                .is_ok()
+        );
+        assert!(
+            p.validate(
+                crate::profile::Profile::GroundStation,
+                12,
+                true,
+                false,
+                false
+            )
+            .is_err()
+        );
         let probe = parse(&["--test", "--terrain"]).unwrap();
-        assert!(probe.validate(crate::profile::Profile::GroundStation, 12, true, false, false).is_ok());
+        assert!(
+            probe
+                .validate(
+                    crate::profile::Profile::GroundStation,
+                    12,
+                    true,
+                    false,
+                    false
+                )
+                .is_ok()
+        );
     }
     #[test]
     fn buildings_flag_runs_alone_into_its_bundle() {
         let p = parse(&["--buildings"]).unwrap();
         assert!(p.buildings && !p.terrain);
-        assert!(p.validate(crate::profile::Profile::Rrls, 17, true, true, true).is_ok());
-        assert!(p.validate(crate::profile::Profile::GroundStation, 17, true, false, false).is_err());
-        assert!(parse(&["--test", "--buildings"]).unwrap().validate(crate::profile::Profile::GroundStation, 17, true, false, false).is_ok());
+        assert!(
+            p.validate(crate::profile::Profile::Rrls, 17, true, true, true)
+                .is_ok()
+        );
+        assert!(
+            p.validate(
+                crate::profile::Profile::GroundStation,
+                17,
+                true,
+                false,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            parse(&["--test", "--buildings"])
+                .unwrap()
+                .validate(
+                    crate::profile::Profile::GroundStation,
+                    17,
+                    true,
+                    false,
+                    false
+                )
+                .is_ok()
+        );
         assert!(parse(&["--buildings", "--terrain"]).is_err());
         assert!(parse(&["--buildings", "--repair-tile", "0/0/0"]).is_err());
     }

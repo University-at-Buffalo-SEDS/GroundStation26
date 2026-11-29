@@ -232,7 +232,9 @@ fn fresh(source: Stamp, now: u64) -> bool {
         Some(router) if router.network_time_epoch() != source.epoch => {
             crate::network_stamp::is_fresh_on(router, source, FRESH_MS, 0)
         }
-        _ => now.checked_sub(source.ms as u64).is_some_and(|age| age <= FRESH_MS),
+        _ => now
+            .checked_sub(source.ms as u64)
+            .is_some_and(|age| age <= FRESH_MS),
     }
 }
 /// The epoch a station command stamped now carries (the station router's).
@@ -304,7 +306,10 @@ impl Node {
         Stamp::new(self.floor_epoch, self.floor.min(i64::MAX as u64) as i64)
     }
     fn attempted_stamp(&self) -> Stamp {
-        Stamp::new(self.attempted_epoch, self.attempted.min(i64::MAX as u64) as i64)
+        Stamp::new(
+            self.attempted_epoch,
+            self.attempted.min(i64::MAX as u64) as i64,
+        )
     }
 }
 #[derive(Debug)]
@@ -363,7 +368,7 @@ impl Owner {
                 completed: false,
                 completed_epoch: 0,
                 launched: false,
-                accepted_launch:false,
+                accepted_launch: false,
                 query: None,
                 last: None,
                 born: Instant::now(),
@@ -374,7 +379,11 @@ impl Owner {
     /// cannot erase an unclean/closed/pending host hold or an observed board Abort.
     #[cfg(test)]
     pub(crate) fn initialize(&mut self, hold_mask: u8, abort_mask: u8, floor: u64) {
-        self.initialize_at(hold_mask, abort_mask, Stamp::new(0, floor.min(i64::MAX as u64) as i64));
+        self.initialize_at(
+            hold_mask,
+            abort_mask,
+            Stamp::new(0, floor.min(i64::MAX as u64) as i64),
+        );
     }
     fn initialize_at(&mut self, hold_mask: u8, abort_mask: u8, floor: Stamp) {
         if self.initialized {
@@ -397,12 +406,21 @@ impl Owner {
                     },
                 )
             };
-            (node.floor, node.floor_epoch) =
-                if floor.ms == i64::MAX { (0, 0) } else { (floor.ms.max(0) as u64, floor.epoch) };
+            (node.floor, node.floor_epoch) = if floor.ms == i64::MAX {
+                (0, 0)
+            } else {
+                (floor.ms.max(0) as u64, floor.epoch)
+            };
         }
         self.initialized = true;
     }
-    pub(crate) fn initialize_boot(&mut self, hold: u8, actual_abort: u8, unknown: u8, floor: Stamp) {
+    pub(crate) fn initialize_boot(
+        &mut self,
+        hold: u8,
+        actual_abort: u8,
+        unknown: u8,
+        floor: Stamp,
+    ) {
         if self.initialized {
             return;
         }
@@ -446,7 +464,7 @@ impl Owner {
             node.completed_epoch = 0;
             node.last = None;
             node.launched = false;
-            node.accepted_launch=false;
+            node.accepted_launch = false;
             node.state = if node.aborted {
                 Some(15)
             } else if node.blocked {
@@ -466,7 +484,7 @@ impl Owner {
     pub(crate) fn manual_stop(&mut self, board: Board) {
         let abort_utc = self.original_event_stamp();
         let n = &mut self.nodes[at(board)];
-        n.accepted_launch=false;
+        n.accepted_launch = false;
         n.blocked = true;
         n.aborted = true;
         n.abort_utc = abort_utc;
@@ -483,7 +501,11 @@ impl Owner {
     }
     /// A station command stamped `source` in the station's current epoch.
     pub(crate) fn source_allowed(&self, board: Board, source: u64, now: u64) -> bool {
-        self.source_allowed_at(board, Stamp::new(station_epoch(), source.min(i64::MAX as u64) as i64), now)
+        self.source_allowed_at(
+            board,
+            Stamp::new(station_epoch(), source.min(i64::MAX as u64) as i64),
+            now,
+        )
     }
     fn source_allowed_at(&self, board: Board, source: Stamp, now: u64) -> bool {
         let n = &self.nodes[at(board)];
@@ -559,7 +581,9 @@ impl Owner {
         // revoke an already accepted Launch/igniter owner. Query remains read-only.
         // ManualStop independently retires this RAM owner; historical launched
         // stays latched until a later verified Recovery completes.
-        if n.accepted_launch {return response(4);}
+        if n.accepted_launch {
+            return response(4);
+        }
         if let Some(old) = &n.last
             && old.nonce == nonce
             && old.issuer == issuer
@@ -736,7 +760,9 @@ impl Owner {
             return Decision::none();
         };
         let raw = packet.payload()[0];
-        if kind==Kind::Actuator && raw==14 && n.accepted_launch {return Decision::none();}
+        if kind == Kind::Actuator && raw == 14 && n.accepted_launch {
+            return Decision::none();
+        }
         // Tank overpressure abort (automatic origin only): AB Abort safe state
         // before Launch, Startup included; ignored from Launch onward.
         if kind == Kind::Actuator && raw == crate::gse::overpressure::AB_ABORT_PAYLOAD {
@@ -786,8 +812,18 @@ impl Owner {
     }
     #[cfg(test)]
     pub(crate) fn report_is_old(&self, origin: ReportOrigin, source: u64) -> bool {
-        let stamp = Stamp::new(self.nodes[at(origin.board)].floor_epoch, source.min(i64::MAX as u64) as i64);
-        self.report_is_old_at(origin, if source == u64::MAX { Stamp::new(u16::MAX, i64::MAX) } else { stamp })
+        let stamp = Stamp::new(
+            self.nodes[at(origin.board)].floor_epoch,
+            source.min(i64::MAX as u64) as i64,
+        );
+        self.report_is_old_at(
+            origin,
+            if source == u64::MAX {
+                Stamp::new(u16::MAX, i64::MAX)
+            } else {
+                stamp
+            },
+        )
     }
     /// A report stamped `source` predates the completed recovery floor.
     pub(crate) fn report_is_old_at(&self, origin: ReportOrigin, source: Stamp) -> bool {
@@ -817,7 +853,8 @@ impl Owner {
     }
     pub(crate) fn ticket_current(&self, board: Board, intent: &Intent, now: u64) -> bool {
         let n = &self.nodes[at(board)];
-        !n.accepted_launch && fresh(intent.stamp(), now)
+        !n.accepted_launch
+            && fresh(intent.stamp(), now)
             && n.boot == intent.boot
             && n.epoch == intent.epoch
             && n.last.as_ref().is_some_and(|v| {
@@ -826,7 +863,8 @@ impl Owner {
     }
     pub(crate) fn finish(&mut self, board: Board, intent: &Intent, now: u64) -> Reply {
         let n = &mut self.nodes[at(board)];
-        let valid = !n.accepted_launch && fresh(intent.stamp(), now)
+        let valid = !n.accepted_launch
+            && fresh(intent.stamp(), now)
             && n.boot == intent.boot
             && n.epoch == intent.epoch
             && n.last.as_ref().is_some_and(|v| {
@@ -847,7 +885,7 @@ impl Owner {
             // Same verified ticket/epoch/freshness and actual safe owner apply.
             // Query, Pending, failure and a raced Stop never reach this clear.
             n.launched = false;
-            n.accepted_launch=false;
+            n.accepted_launch = false;
             n.floor = intent.source;
             n.floor_epoch = intent.source_epoch;
             n.completed = true;

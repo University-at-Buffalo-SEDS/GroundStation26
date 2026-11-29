@@ -1,9 +1,12 @@
 //! Receiver-owned host queue drain prerequisite. It never clears SDK work,
 //! reopens admission, advances an epoch, or certifies board/proxy quiescence.
 use crate::{state::AppState, types::TelemetryCommand};
-use std::sync::{Mutex, atomic::{AtomicU64, Ordering}};
-pub(crate) mod safe_manual;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 pub(crate) mod manual_origin;
+pub(crate) mod safe_manual;
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Clone, Copy, Debug)]
@@ -55,38 +58,78 @@ impl Default for Control {
 impl Control {
     /// Expiry means unknown, never completed. Only a fresh positive board
     /// observation owns the temporary manual fill-system exclusion.
-    pub(crate) fn fill_launch_activity(&self)->Option<bool> {
-        let lease=self.fill_launch_lease.load(Ordering::Acquire);
-        let now=u64::try_from(self.fill_launch_clock.elapsed().as_millis()).ok()?;
-        (lease!=0 && now<=lease>>1).then_some(lease&1!=0)
+    pub(crate) fn fill_launch_activity(&self) -> Option<bool> {
+        let lease = self.fill_launch_lease.load(Ordering::Acquire);
+        let now = u64::try_from(self.fill_launch_clock.elapsed().as_millis()).ok()?;
+        (lease != 0 && now <= lease >> 1).then_some(lease & 1 != 0)
     }
-    pub(crate) fn fill_launch_active(&self)->bool {self.fill_launch_activity()==Some(true)}
-    pub(crate) fn observe_fill_launch_active(&self,active:bool,source_ms:i64,packet_id:u64,receipt:crate::gse::ValveReceipt)->bool {
-        let Some(now)=receipt.monotonic_at.checked_duration_since(self.fill_launch_clock).and_then(|d|u64::try_from(d.as_millis()).ok()) else {return false;};
-        let mut history=self.fill_launch_history.lock().unwrap();
-        let mut candidate=history.0;
-        let Some(at)=candidate.admit(crate::network_stamp::Stamp::new(receipt.source_epoch,source_ms),receipt.network_ms,now,active,packet_id,history.1) else {return false;};
-        let processing=u64::try_from(self.fill_launch_clock.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if !processing.checked_sub(at).is_some_and(|age|age<=2000) {return false;}
+    pub(crate) fn fill_launch_active(&self) -> bool {
+        self.fill_launch_activity() == Some(true)
+    }
+    pub(crate) fn observe_fill_launch_active(
+        &self,
+        active: bool,
+        source_ms: i64,
+        packet_id: u64,
+        receipt: crate::gse::ValveReceipt,
+    ) -> bool {
+        let Some(now) = receipt
+            .monotonic_at
+            .checked_duration_since(self.fill_launch_clock)
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+        else {
+            return false;
+        };
+        let mut history = self.fill_launch_history.lock().unwrap();
+        let mut candidate = history.0;
+        let Some(at) = candidate.admit(
+            crate::network_stamp::Stamp::new(receipt.source_epoch, source_ms),
+            receipt.network_ms,
+            now,
+            active,
+            packet_id,
+            history.1,
+        ) else {
+            return false;
+        };
+        let processing =
+            u64::try_from(self.fill_launch_clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if !processing.checked_sub(at).is_some_and(|age| age <= 2000) {
+            return false;
+        }
         // Original source/receipt age counts against the lease. Re-reading,
         // processing a duplicate, or a policy refresh cannot renew it.
-        let Some(lease)=at.checked_add(5000).and_then(|until|until.checked_mul(2)) else {return false;};
-        *history=(candidate,Some(at));
-        self.fill_launch_lease.store(lease|u64::from(active),Ordering::Release);
+        let Some(lease) = at.checked_add(5000).and_then(|until| until.checked_mul(2)) else {
+            return false;
+        };
+        *history = (candidate, Some(at));
+        self.fill_launch_lease
+            .store(lease | u64::from(active), Ordering::Release);
         true
     }
 
-    pub(crate) fn relief_epoch(&self) -> u64 { self.relief_epoch.load(Ordering::Acquire) }
+    pub(crate) fn relief_epoch(&self) -> u64 {
+        self.relief_epoch.load(Ordering::Acquire)
+    }
     // Called only under the dispatch owner. Exhaustion permanently refuses renewal.
     pub(crate) fn advance_relief_epoch(&self, expected: u64) -> bool {
-        expected.checked_add(1).is_some_and(|next| self.relief_epoch.compare_exchange(expected, next, Ordering::AcqRel, Ordering::Acquire).is_ok())
+        expected.checked_add(1).is_some_and(|next| {
+            self.relief_epoch
+                .compare_exchange(expected, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        })
     }
     /// Undo [`Self::advance_relief_epoch`] for an offer the SDK never admitted
     /// (its core was held), so the same intent can be offered again. Called
     /// only under the dispatch owner that advanced it.
     pub(crate) fn restore_relief_epoch(&self, expected: u64) {
         if let Some(next) = expected.checked_add(1) {
-            let _ = self.relief_epoch.compare_exchange(next, expected, Ordering::AcqRel, Ordering::Acquire);
+            let _ = self.relief_epoch.compare_exchange(
+                next,
+                expected,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
         }
     }
     pub(crate) fn take_receiver(&self) -> Option<mpsc::Receiver<Request>> {
@@ -146,7 +189,8 @@ pub(crate) fn serve(
     // successful receipt requires the same fence at coordinator finalization;
     // an older tagged producer may enqueue after this bounded snapshot.
     let _ = request.reply.send(result);
-}/// File-mutating regressions always own their process configuration. They must
+}
+/// File-mutating regressions always own their process configuration. They must
 /// be safe under plain `cargo test`, without editing operator files or changing
 /// process-global environment while unrelated tests run.
 #[cfg(test)]
@@ -158,15 +202,20 @@ pub(crate) fn isolated_case_with_capture_clock(module: &str, name: &str) -> bool
     isolated_case_inner(module, name, true, None)
 }
 #[cfg(test)]
-pub(crate) fn isolated_simulated_case(module:&str,name:&str)->bool {
-    isolated_case_inner(module,name,false,Some(true))
+pub(crate) fn isolated_simulated_case(module: &str, name: &str) -> bool {
+    isolated_case_inner(module, name, false, Some(true))
 }
 #[cfg(test)]
 pub(crate) fn isolated_native_case(module: &str, name: &str) -> bool {
-    isolated_case_inner(module,name,false,Some(false))
+    isolated_case_inner(module, name, false, Some(false))
 }
 #[cfg(test)]
-fn isolated_case_inner(module: &str, name: &str, capture_clock: bool, simulated:Option<bool>) -> bool {
+fn isolated_case_inner(
+    module: &str,
+    name: &str,
+    capture_clock: bool,
+    simulated: Option<bool>,
+) -> bool {
     let module = module.split_once("::").map_or(module, |(_, path)| path);
     let case = format!("{module}::{name}");
     if std::env::var("GS_RECOVERY_ISOLATED_CASE").as_deref() == Ok(case.as_str()) {
@@ -235,7 +284,9 @@ fn isolated_case_inner(module: &str, name: &str, capture_clock: bool, simulated:
             "GS_STATION_PAIRING_FILE",
             directory.join("absent-pairing.json"),
         );
-    if let Some(simulated)=simulated { command.env("GS_SIM_MODE", if simulated {"1"} else {"0"}); }
+    if let Some(simulated) = simulated {
+        command.env("GS_SIM_MODE", if simulated { "1" } else { "0" });
+    }
     for (key, path) in [
         ("GS_LOADCELL_CALIBRATION_PATH", "loadcell.json"),
         ("GS_NETWORK_VARIABLE_CACHE", "variables.json"),
@@ -258,7 +309,9 @@ fn isolated_case_inner(module: &str, name: &str, capture_clock: bool, simulated:
     if capture_clock {
         let clock = directory.join("capture-clock");
         std::fs::write(&clock, "100000").unwrap();
-        command.env("GS_SIM_CLOCK_FILE", clock).env("GS_SIM_NETWORK_EPOCH_MS", "1767225600000");
+        command
+            .env("GS_SIM_CLOCK_FILE", clock)
+            .env("GS_SIM_NETWORK_EPOCH_MS", "1767225600000");
     }
     let output = command.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -277,8 +330,6 @@ fn isolated_case_inner(module: &str, name: &str, capture_clock: bool, simulated:
     }
     true
 }
-
-
 
 #[cfg(test)]
 mod tests {
@@ -560,50 +611,109 @@ mod fill_launch_lease_tests {
     use super::*;
     #[tokio::test]
     async fn expired_actual_active_status_releases_manual_policy_without_resetting_launch() {
-        let mut state=crate::state::tests::test_app_state().await;
-        state.action_policy.lock().unwrap().software_buttons_enabled=true;
-        state.launch_history.lock().unwrap().inhibit_automatic_actions().unwrap();
+        let mut state = crate::state::tests::test_app_state().await;
+        state.action_policy.lock().unwrap().software_buttons_enabled = true;
+        state
+            .launch_history
+            .lock()
+            .unwrap()
+            .inhibit_automatic_actions()
+            .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        let packet=sedsnet::packet::Packet::new(crate::telemetry_schema::data_type("UMBILICAL_STATUS"),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")],"VB",
-            crate::telemetry_task::get_current_timestamp_ms(),std::sync::Arc::from(&[6,1][..])).unwrap();
-        crate::telemetry_task::apply_umbilical_status_at_ingress(&state,&packet);
-        assert_eq!(state.operator_queue.fill_launch_activity(),Some(true));
+        let packet = sedsnet::packet::Packet::new(
+            crate::telemetry_schema::data_type("UMBILICAL_STATUS"),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "VB",
+            crate::telemetry_task::get_current_timestamp_ms(),
+            std::sync::Arc::from(&[6, 1][..]),
+        )
+        .unwrap();
+        crate::telemetry_task::apply_umbilical_status_at_ingress(&state, &packet);
+        assert_eq!(state.operator_queue.fill_launch_activity(), Some(true));
         assert!(!state.is_command_allowed(&TelemetryCommand::NitrogenClose));
-        let clock=state.launch_history.lock().unwrap().snapshot();
-        let raw=state.operator_queue.fill_launch_lease.load(Ordering::Acquire);
-        let app=std::sync::Arc::get_mut(&mut state).expect("isolated state has no background owner");
-        std::sync::Arc::get_mut(&mut app.operator_queue).expect("isolated control has no background owner").fill_launch_clock-=std::time::Duration::from_secs(6);
-        assert_eq!(state.operator_queue.fill_launch_activity(),None);
+        let clock = state.launch_history.lock().unwrap().snapshot();
+        let raw = state
+            .operator_queue
+            .fill_launch_lease
+            .load(Ordering::Acquire);
+        let app =
+            std::sync::Arc::get_mut(&mut state).expect("isolated state has no background owner");
+        std::sync::Arc::get_mut(&mut app.operator_queue)
+            .expect("isolated control has no background owner")
+            .fill_launch_clock -= std::time::Duration::from_secs(6);
+        assert_eq!(state.operator_queue.fill_launch_activity(), None);
         assert!(state.is_command_allowed(&TelemetryCommand::NitrogenClose));
-        assert_eq!(state.operator_queue.fill_launch_lease.load(Ordering::Acquire),raw);
-        let history=state.launch_history.lock().unwrap();
-        assert_eq!(history.snapshot(),clock,"expiry cannot reset the launch clock or history");
-        assert!(history.automatic_actions_inhibited(),"retained launch protocol remains independent");
+        assert_eq!(
+            state
+                .operator_queue
+                .fill_launch_lease
+                .load(Ordering::Acquire),
+            raw
+        );
+        let history = state.launch_history.lock().unwrap();
+        assert_eq!(
+            history.snapshot(),
+            clock,
+            "expiry cannot reset the launch clock or history"
+        );
+        assert!(
+            history.automatic_actions_inhibited(),
+            "retained launch protocol remains independent"
+        );
     }
 
     #[test]
     fn active_fill_lease_expires_to_unknown_without_completion_or_replay_floor_reset() {
-        let mut control=Control::default();
-        let source=1_793_563_200_000_i64;
-        let receipt=crate::gse::ValveReceipt {source_epoch: 0, network_ms:source,monotonic_at:std::time::Instant::now(),simulation_ms:None};
-        assert!(control.observe_fill_launch_active(true,source,41,receipt));
-        assert_eq!(control.fill_launch_activity(),Some(true));
-        let retained_lease=control.fill_launch_lease.load(Ordering::Acquire);
-        let retained_floor=*control.fill_launch_history.lock().unwrap();
+        let mut control = Control::default();
+        let source = 1_793_563_200_000_i64;
+        let receipt = crate::gse::ValveReceipt {
+            source_epoch: 0,
+            network_ms: source,
+            monotonic_at: std::time::Instant::now(),
+            simulation_ms: None,
+        };
+        assert!(control.observe_fill_launch_active(true, source, 41, receipt));
+        assert_eq!(control.fill_launch_activity(), Some(true));
+        let retained_lease = control.fill_launch_lease.load(Ordering::Acquire);
+        let retained_floor = *control.fill_launch_history.lock().unwrap();
         // Advance only this isolated control's elapsed monotonic clock. Keep
         // the reported wire value, source UTC, packet identity and floor.
-        control.fill_launch_clock-=std::time::Duration::from_secs(6);
-        assert_eq!(control.fill_launch_activity(),None);
-        assert!(!control.fill_launch_active(),"unknown activity must not indefinitely lock manual controls");
-        assert_eq!(control.fill_launch_lease.load(Ordering::Acquire),retained_lease);
-        assert_eq!(*control.fill_launch_history.lock().unwrap(),retained_floor);
-        assert_eq!(retained_lease&1,1,"expiry did not manufacture an inactive report");
-        let late=crate::gse::ValveReceipt {monotonic_at:std::time::Instant::now(),..receipt};
-        assert!(!control.observe_fill_launch_active(false,source-1,42,late));
-        assert_eq!(control.fill_launch_activity(),None);
-        assert!(!control.observe_fill_launch_active(true,source,41,late),"a retransmission cannot renew the expired lease");
-        assert!(control.observe_fill_launch_active(false,source+1,43,crate::gse::ValveReceipt{source_epoch: 0, network_ms:source+1,..late}));
-        assert_eq!(control.fill_launch_activity(),Some(false));
+        control.fill_launch_clock -= std::time::Duration::from_secs(6);
+        assert_eq!(control.fill_launch_activity(), None);
+        assert!(
+            !control.fill_launch_active(),
+            "unknown activity must not indefinitely lock manual controls"
+        );
+        assert_eq!(
+            control.fill_launch_lease.load(Ordering::Acquire),
+            retained_lease
+        );
+        assert_eq!(*control.fill_launch_history.lock().unwrap(), retained_floor);
+        assert_eq!(
+            retained_lease & 1,
+            1,
+            "expiry did not manufacture an inactive report"
+        );
+        let late = crate::gse::ValveReceipt {
+            monotonic_at: std::time::Instant::now(),
+            ..receipt
+        };
+        assert!(!control.observe_fill_launch_active(false, source - 1, 42, late));
+        assert_eq!(control.fill_launch_activity(), None);
+        assert!(
+            !control.observe_fill_launch_active(true, source, 41, late),
+            "a retransmission cannot renew the expired lease"
+        );
+        assert!(control.observe_fill_launch_active(
+            false,
+            source + 1,
+            43,
+            crate::gse::ValveReceipt {
+                source_epoch: 0,
+                network_ms: source + 1,
+                ..late
+            }
+        ));
+        assert_eq!(control.fill_launch_activity(), Some(false));
     }
 }

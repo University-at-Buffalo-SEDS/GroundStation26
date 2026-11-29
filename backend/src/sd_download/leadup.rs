@@ -97,7 +97,11 @@ fn daq_board() -> String {
 }
 
 fn board_of(name: &str) -> Board {
-    if name == "FC" { Board::FlightComputer } else { Board::DaqBoard }
+    if name == "FC" {
+        Board::FlightComputer
+    } else {
+        Board::DaqBoard
+    }
 }
 
 fn dir(root: &FsPath, board: &str) -> PathBuf {
@@ -140,8 +144,16 @@ pub(crate) fn enqueue(root: &FsPath, folder: &FsPath, launch_file: &str, first_r
 }
 
 /// Queue the lead-up fetch for `board`'s launch file attached to `folder`.
-pub(crate) fn enqueue_board(root: &FsPath, board: &str, folder: &FsPath, launch_file: &str, first_row_ms: i64) {
-    let Ok(capture) = folder.strip_prefix(root) else { return };
+pub(crate) fn enqueue_board(
+    root: &FsPath,
+    board: &str,
+    folder: &FsPath,
+    launch_file: &str,
+    first_row_ms: i64,
+) {
+    let Ok(capture) = folder.strip_prefix(root) else {
+        return;
+    };
     let _guard = JOBS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut jobs = load_board(root, board);
     if jobs.iter().any(|j| j.launch_file == launch_file) {
@@ -167,7 +179,9 @@ pub(crate) fn pending(root: &FsPath) -> bool {
 /// A DAQ lead-up job is reading the card right now (not merely waiting).
 pub(crate) fn transferring(root: &FsPath) -> bool {
     RUNNING.load(Ordering::Acquire)
-        && load(root).iter().any(|j| !j.done && matches!(j.phase.as_str(), "searching" | "fetching" | "downloading"))
+        && load(root).iter().any(|j| {
+            !j.done && matches!(j.phase.as_str(), "searching" | "fetching" | "downloading")
+        })
 }
 
 /// Some reason while command traffic was seen within [`QUIET_AFTER_COMMAND`].
@@ -232,13 +246,33 @@ struct Source<'a> {
 
 impl Source<'_> {
     /// `[offset, offset + length)` of the file (shorter at its end).
-    async fn range(&mut self, offset: u64, length: u64, gate: &Gate) -> Result<Vec<u8>, StreamError> {
-        read_range(self.stream, &self.req, offset, length, gate).await.map(|(bytes, _)| bytes)
+    async fn range(
+        &mut self,
+        offset: u64,
+        length: u64,
+        gate: &Gate,
+    ) -> Result<Vec<u8>, StreamError> {
+        read_range(self.stream, &self.req, offset, length, gate)
+            .await
+            .map(|(bytes, _)| bytes)
     }
 }
 
-fn request(root: &FsPath, board: Board, dir_name: &str, name: &str, params: &Params) -> Option<TransferRequest> {
-    let mut req = TransferRequest::new(0, board, dir_index(board, dir_name)?, name, root.join("sd-downloads"), params.rate);
+fn request(
+    root: &FsPath,
+    board: Board,
+    dir_name: &str,
+    name: &str,
+    params: &Params,
+) -> Option<TransferRequest> {
+    let mut req = TransferRequest::new(
+        0,
+        board,
+        dir_index(board, dir_name)?,
+        name,
+        root.join("sd-downloads"),
+        params.rate,
+    );
     req.profile = params.profile;
     Some(req)
 }
@@ -260,7 +294,12 @@ pub(crate) struct Params {
 
 impl Params {
     fn daq() -> Self {
-        Self { rate: rate(), whole_file_bytes: small_file_bytes(), bytes_per_ms: 110, profile: Profile::WIRED }
+        Self {
+            rate: rate(),
+            whole_file_bytes: small_file_bytes(),
+            bytes_per_ms: 110,
+            profile: Profile::WIRED,
+        }
     }
 }
 
@@ -280,7 +319,9 @@ pub(crate) async fn run(state: Arc<AppState>) {
     let gate = quiet_gate(&state);
     let deadline = Instant::now() + Duration::from_secs(6 * 3600);
     while Instant::now() < deadline {
-        let Some(job) = load(&root).into_iter().find(|j| !j.done) else { return };
+        let Some(job) = load(&root).into_iter().find(|j| !j.done) else {
+            return;
+        };
         if let Some(reason) = gate() {
             update(&root, "DAQ", &job.launch_file, |j| {
                 j.phase = "paused".into();
@@ -289,7 +330,9 @@ pub(crate) async fn run(state: Arc<AppState>) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
-        let Some(router) = state.topology_router.get().cloned() else { return };
+        let Some(router) = state.topology_router.get().cloned() else {
+            return;
+        };
         match step(&MANAGER, &root, router, &job, &gate).await {
             Ok(()) => {}
             Err(StreamError::Gate(reason)) => {
@@ -332,7 +375,11 @@ pub(crate) async fn step(
 fn lead_up_candidates(board: Board, files: &[RemoteFile], to_ms: i64) -> Vec<RemoteFile> {
     use crate::recording_store::board_sd::classify_name;
     if board != Board::FlightComputer {
-        return files.iter().filter(|f| f.dir != "LAUNCH" && f.size > 0).cloned().collect();
+        return files
+            .iter()
+            .filter(|f| f.dir != "LAUNCH" && f.size > 0)
+            .cloned()
+            .collect();
     }
     let mut out: Vec<(i64, usize, RemoteFile)> = files
         .iter()
@@ -378,11 +425,23 @@ pub(crate) async fn step_with(
         let listing = refresh_listing(manager, router.clone(), board, gate.clone())
             .await
             .map_err(StreamError::Other)?;
-        let mut stream = BoardStream::open(manager, router.clone(), board, gate, &AtomicBool::new(false)).await?;
+        let mut stream = BoardStream::open(
+            manager,
+            router.clone(),
+            board,
+            gate,
+            &AtomicBool::new(false),
+        )
+        .await?;
         let mut best: Option<(i64, RemoteFile)> = None;
         for file in lead_up_candidates(board, &listing.files, job.to_ms).iter() {
-            let Some(req) = request(root, board, &file.dir, &file.name, &params) else { continue };
-            let mut source = Source { stream: &mut stream, req };
+            let Some(req) = request(root, board, &file.dir, &file.name, &params) else {
+                continue;
+            };
+            let mut source = Source {
+                stream: &mut stream,
+                req,
+            };
             // The last kilobyte (to the end of the file as it is now).
             let tail = file.size.saturating_sub(2 * BLOCK_BYTES);
             let bytes = source.range(tail, 0, gate).await?;
@@ -400,7 +459,8 @@ pub(crate) async fn step_with(
             update(root, &board_name, &job.launch_file, |j| {
                 j.done = true;
                 j.phase = "unavailable".into();
-                j.message = format!("no {label} session file on the card covers the minute before launch");
+                j.message =
+                    format!("no {label} session file on the card covers the minute before launch");
             });
             return Ok(());
         };
@@ -413,7 +473,9 @@ pub(crate) async fn step_with(
         job.source_dir = Some(file.dir);
         job.source_size = file.size;
     }
-    let (Some(name), Some(dir_name)) = (job.source.clone(), job.source_dir.clone()) else { return Ok(()) };
+    let (Some(name), Some(dir_name)) = (job.source.clone(), job.source_dir.clone()) else {
+        return Ok(());
+    };
     if job.source_size <= params.whole_file_bytes {
         // Small: the whole file, kept; the normal download path attaches it
         // (and its lead-up) to the capture when complete.
@@ -422,27 +484,47 @@ pub(crate) async fn step_with(
             j.message = format!("downloading the whole {} ({} bytes)", name, j.source_size);
         });
         let downloads = root.join("sd-downloads");
-        let started = start_job_at(manager, router, board, &dir_name, &name, downloads.clone(), gate.clone(), params.rate)
-            .map_err(StreamError::Gate)?;
+        let started = start_job_at(
+            manager,
+            router,
+            board,
+            &dir_name,
+            &name,
+            downloads.clone(),
+            gate.clone(),
+            params.rate,
+        )
+        .map_err(StreamError::Gate)?;
         while manager.get(started.id).is_some_and(|s| s.phase.is_active()) {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         let complete = completed_file(&downloads, label, &dir_name, &name);
         if complete.is_none() {
-            return Err(StreamError::Gate("the whole-file download did not finish".into()));
+            return Err(StreamError::Gate(
+                "the whole-file download did not finish".into(),
+            ));
         }
         finish(root, &job, &folder, complete.as_deref(), None)
     } else {
-        fetch_window(manager, root, router, &job, &folder, &name, &dir_name, gate, params).await
+        fetch_window(
+            manager, root, router, &job, &folder, &name, &dir_name, gate, params,
+        )
+        .await
     }
 }
 
 fn part_paths(root: &FsPath, board: &str, launch_file: &str) -> (PathBuf, PathBuf) {
     let base = dir(root, board).join(launch_file);
-    (base.with_extension("header"), base.with_extension("window.part"))
+    (
+        base.with_extension("header"),
+        base.with_extension("window.part"),
+    )
 }
 
-#[expect(clippy::too_many_arguments, reason = "one job's owned transfer context")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one job's owned transfer context"
+)]
 async fn fetch_window(
     manager: &'static Manager,
     root: &FsPath,
@@ -456,9 +538,14 @@ async fn fetch_window(
 ) -> Result<(), StreamError> {
     let board_name = job.board.as_str();
     let board = board_of(board_name);
-    let mut stream = BoardStream::open(manager, router, board, gate, &AtomicBool::new(false)).await?;
-    let req = request(root, board, dir_name, name, &params).ok_or_else(|| StreamError::Other("bad SD folder".into()))?;
-    let mut source = Source { stream: &mut stream, req };
+    let mut stream =
+        BoardStream::open(manager, router, board, gate, &AtomicBool::new(false)).await?;
+    let req = request(root, board, dir_name, name, &params)
+        .ok_or_else(|| StreamError::Other("bad SD folder".into()))?;
+    let mut source = Source {
+        stream: &mut stream,
+        req,
+    };
     let (header_path, part_path) = part_paths(root, board_name, &job.launch_file);
     std::fs::create_dir_all(dir(root, board_name)).map_err(|e| e.to_string())?;
     // The CSV header and calibration lines that precede the first row.
@@ -470,7 +557,11 @@ async fn fetch_window(
             if !line.ends_with('\n') {
                 break;
             }
-            if board_sd::network_time(line.trim_end()).is_some() || (!line.starts_with('#') && !line.starts_with("timestamp_ms") && !line.trim().is_empty()) {
+            if board_sd::network_time(line.trim_end()).is_some()
+                || (!line.starts_with('#')
+                    && !line.starts_with("timestamp_ms")
+                    && !line.trim().is_empty())
+            {
                 break;
             }
             header.push_str(line);
@@ -497,7 +588,9 @@ async fn fetch_window(
                     None => hi = mid,
                 }
             }
-            update(root, board_name, &job.launch_file, |j| j.start_offset = Some(lo));
+            update(root, board_name, &job.launch_file, |j| {
+                j.start_offset = Some(lo)
+            });
             lo
         }
     };
@@ -505,7 +598,12 @@ async fn fetch_window(
     let mut have = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
     if have != job.fetched {
         have = have.min(job.fetched);
-        let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&part_path).map_err(|e| e.to_string())?;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&part_path)
+            .map_err(|e| e.to_string())?;
         file.set_len(have).map_err(|e| e.to_string())?;
     }
     let mut out = tokio::fs::OpenOptions::new()
@@ -518,7 +616,9 @@ async fn fetch_window(
     // Stream from the kept offset until a row at or after the window end.
     let never = AtomicBool::new(false);
     let req = &source.req;
-    if let Some(mut fetch) = Fetch::open(&mut *source.stream, req, start + have, 0, gate, &never).await? {
+    if let Some(mut fetch) =
+        Fetch::open(&mut *source.stream, req, start + have, 0, gate, &never).await?
+    {
         loop {
             let bytes = match fetch.next().await {
                 Ok(Some(bytes)) => bytes,
@@ -553,13 +653,28 @@ async fn fetch_window(
     {
         let mut file = std::fs::File::create(&assembled).map_err(|e| e.to_string())?;
         use std::io::Write;
-        file.write_all(&std::fs::read(&header_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        file.write_all(&std::fs::read(&header_path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
         // Drop the partial first line of a mid-file start.
         let window = std::fs::read(&part_path).map_err(|e| e.to_string())?;
-        let body = if start == 0 { &window[..] } else { window.iter().position(|b| *b == b'\n').map(|i| &window[i + 1..]).unwrap_or(&[]) };
+        let body = if start == 0 {
+            &window[..]
+        } else {
+            window
+                .iter()
+                .position(|b| *b == b'\n')
+                .map(|i| &window[i + 1..])
+                .unwrap_or(&[])
+        };
         file.write_all(body).map_err(|e| e.to_string())?;
     }
-    let result = finish(root, job, folder, Some(&assembled), Some((&header_path, &part_path)));
+    let result = finish(
+        root,
+        job,
+        folder,
+        Some(&assembled),
+        Some((&header_path, &part_path)),
+    );
     let _ = std::fs::remove_file(&assembled);
     result
 }
@@ -573,8 +688,15 @@ fn finish(
     scratch: Option<(&FsPath, &FsPath)>,
 ) -> Result<(), StreamError> {
     let rows = match source {
-        Some(path) => board_sd::cut_lead_up(folder, &job.board, &job.launch_file, path, job.from_ms, job.to_ms)
-            .map_err(|e| StreamError::Other(e.to_string()))?,
+        Some(path) => board_sd::cut_lead_up(
+            folder,
+            &job.board,
+            &job.launch_file,
+            path,
+            job.from_ms,
+            job.to_ms,
+        )
+        .map_err(|e| StreamError::Other(e.to_string()))?,
         None => 0,
     };
     if let Some((header, part)) = scratch {

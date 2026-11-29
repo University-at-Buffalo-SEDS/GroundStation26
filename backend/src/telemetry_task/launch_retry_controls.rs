@@ -3,7 +3,9 @@ use sedsnet::router::{EndpointHandler, RouterConfig, RouterSideOptions};
 use std::sync::{OnceLock, atomic::Ordering};
 
 fn isolated_child() -> bool {
-    isolated_child_named("telemetry_task::tests::launch_retry_controls::actual_launch_retry_preserves_originals_stop_and_terminal_prefixes")
+    isolated_child_named(
+        "telemetry_task::tests::launch_retry_controls::actual_launch_retry_preserves_originals_stop_and_terminal_prefixes",
+    )
 }
 fn isolated_child_named(name: &str) -> bool {
     const CHILD: &str = "GS_LAUNCH_RETRY_CONTROL_CHILD";
@@ -41,8 +43,15 @@ fn isolated_child_named(name: &str) -> bool {
     let out = root.0.join("stdout.log");
     let err = root.0.join("stderr.log");
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name_arg, "--nocapture", "--include-ignored", "--test-threads=1"])
-        .env(CHILD, "1").env("GS_SIM_MODE","0")
+        .args([
+            "--exact",
+            name_arg,
+            "--nocapture",
+            "--include-ignored",
+            "--test-threads=1",
+        ])
+        .env(CHILD, "1")
+        .env("GS_SIM_MODE", "0")
         .env("TMPDIR", &root.0)
         .env("TMP", &root.0)
         .env("TEMP", &root.0)
@@ -125,7 +134,7 @@ struct Rig {
     wire: Arc<Mutex<Vec<Packet>>>,
     delivered: Arc<Mutex<Vec<Packet>>>,
     _db: mpsc::Receiver<DbQueueItem>,
-    actual_pair:crate::ignition_pair::fixture::Peers,
+    actual_pair: crate::ignition_pair::fixture::Peers,
 }
 impl Rig {
     async fn new() -> Self {
@@ -135,12 +144,15 @@ impl Rig {
         let owner = Arc::as_ptr(&state) as usize;
         let start = std::time::Instant::now();
         let host = Arc::new(Router::new_with_clock(
-            RouterConfig::new([crate::ignition_pair::fixture::handler(&state,|_|Ok(()))]).with_sender("GS"),
+            RouterConfig::new([crate::ignition_pair::fixture::handler(&state, |_| Ok(()))])
+                .with_sender("GS"),
             Box::new(move || {
                 crate::gse::nonwaiting_admission_tests::clock_pause(owner);
                 let elapsed = start.elapsed();
                 crate::gse::nonwaiting_admission_tests::record_holder_clock_return(
-                    owner, start + elapsed, elapsed.as_millis() as u64,
+                    owner,
+                    start + elapsed,
+                    elapsed.as_millis() as u64,
                 );
                 elapsed.as_millis() as u64
             }),
@@ -160,10 +172,18 @@ impl Rig {
             ),
             ("VB", vec![crate::telemetry_schema::endpoint("VALVE_BOARD")]),
         ] {
-            let response_owner=Arc::new(OnceLock::<std::sync::Weak<Router>>::new());
-            let reply_owner=response_owner.clone();
-            let recovery=crate::telemetry_schema::endpoint(if name=="FC"{"BOARD_RECOVERY_FC"}else{"BOARD_RECOVERY_VB"});
-            let board=if name=="FC"{Board::FlightComputer}else{Board::ValveBoard};
+            let response_owner = Arc::new(OnceLock::<std::sync::Weak<Router>>::new());
+            let reply_owner = response_owner.clone();
+            let recovery = crate::telemetry_schema::endpoint(if name == "FC" {
+                "BOARD_RECOVERY_FC"
+            } else {
+                "BOARD_RECOVERY_VB"
+            });
+            let board = if name == "FC" {
+                Board::FlightComputer
+            } else {
+                Board::ValveBoard
+            };
             let mut handlers = endpoints
                 .into_iter()
                 .map(|ep| {
@@ -174,10 +194,13 @@ impl Rig {
                     })
                 })
                 .collect::<Vec<_>>();
-            handlers.push(EndpointHandler::new_packet_handler(recovery,move|packet|{
-                let peer=reply_owner.get().unwrap().upgrade().unwrap();
-                peer.tx_queue(crate::ignition_pair::fixture::query_reply(board,packet)?)
-            }));
+            handlers.push(EndpointHandler::new_packet_handler(
+                recovery,
+                move |packet| {
+                    let peer = reply_owner.get().unwrap().upgrade().unwrap();
+                    peer.tx_queue(crate::ignition_pair::fixture::query_reply(board, packet)?)
+                },
+            ));
             let peer = Arc::new(Router::new(RouterConfig::new(handlers).with_sender(name)));
             response_owner.set(Arc::downgrade(&peer)).unwrap();
             let host_side = Arc::new(OnceLock::new());
@@ -215,7 +238,11 @@ impl Rig {
             peer.announce_discovery().unwrap();
             peers.push(peer);
         }
-        let actual_pair=crate::ignition_pair::fixture::Peers::attach(&state,host.clone(),&[Board::FlightComputer,Board::ValveBoard]);
+        let actual_pair = crate::ignition_pair::fixture::Peers::attach(
+            &state,
+            host.clone(),
+            &[Board::FlightComputer, Board::ValveBoard],
+        );
         let mut rig = Self {
             actual_pair,
             state,
@@ -225,11 +252,29 @@ impl Rig {
             delivered,
             _db: rx,
         };
-        tokio::time::timeout(Duration::from_secs(2),async {loop {rig.pump();if crate::ignition_pair::require_routes(&rig.state).is_ok(){break;}tokio::time::sleep(Duration::from_millis(2)).await;}}).await.expect("same custom-clock Router command peer observation");
-        let host=rig.host.clone();let peer_routers=rig.peers.clone();
-        rig.actual_pair.refresh_with(&rig.state,move||{
-            for _ in 0..32 {host.process_all_queues_with_timeout(0).unwrap();for peer in &peer_routers{peer.process_all_queues_with_timeout(0).unwrap();}}
-        }).await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                rig.pump();
+                if crate::ignition_pair::require_routes(&rig.state).is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("same custom-clock Router command peer observation");
+        let host = rig.host.clone();
+        let peer_routers = rig.peers.clone();
+        rig.actual_pair
+            .refresh_with(&rig.state, move || {
+                for _ in 0..32 {
+                    host.process_all_queues_with_timeout(0).unwrap();
+                    for peer in &peer_routers {
+                        peer.process_all_queues_with_timeout(0).unwrap();
+                    }
+                }
+            })
+            .await;
         rig.pump();
         rig
     }
@@ -283,11 +328,11 @@ async fn actual_busy(kind: &str) {
     let (tx, rx) = std::sync::mpsc::channel();
     let caller_trace = trace.clone();
     let caller = std::thread::spawn(move || {
-        let result = crate::gse::queue_admitted_launch_packets(
-            &state, &router, ticket, packets,
+        let result = crate::gse::queue_admitted_launch_packets(&state, &router, ticket, packets);
+        caller_trace.mark(
+            crate::gse::nonwaiting_admission_tests::TraceEvent::CallerReturned,
+            result.as_ref().map_or(u64::MAX, |n| *n as u64),
         );
-        caller_trace.mark(crate::gse::nonwaiting_admission_tests::TraceEvent::CallerReturned,
-            result.as_ref().map_or(u64::MAX, |n| *n as u64));
         tx.send(result).unwrap();
     });
     pause.prepared.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -396,7 +441,10 @@ async fn actual_busy(kind: &str) {
             // Launch with "accepted 0/N" and left it inhibited, needing manual
             // recovery), inside the bounded wait for the core.
             std::thread::sleep(Duration::from_millis(300));
-            assert!(rx.try_recv().is_err(), "a zero-owner Launch waits out the held core");
+            assert!(
+                rx.try_recv().is_err(),
+                "a zero-owner Launch waits out the held core"
+            );
             pause.release();
             rx.recv_timeout(Duration::from_secs(5)).unwrap()
         }
@@ -423,7 +471,10 @@ async fn actual_busy(kind: &str) {
     if kind == "transient" || kind == "held_past_old_window" {
         // Read/format only AFTER the original holder and caller joins and
         // inhibition assertion. No SDK/state owner is held by the ledger.
-        let error = result.as_ref().err().map(|text| text.chars().take(512).collect::<String>());
+        let error = result
+            .as_ref()
+            .err()
+            .map(|text| text.chars().take(512).collect::<String>());
         let context = serde_json::json!({
             "kind":kind,"expected_originals":expected,"sdk_calls":calls,
             "result_ok_count":result.as_ref().ok(),"error_preview":error,
@@ -437,7 +488,9 @@ async fn actual_busy(kind: &str) {
         if encoded.len() <= 32_768 {
             eprintln!("LAUNCH_TRANSIENT_TIMELINE_DIAGNOSTIC {encoded}");
         } else {
-            eprintln!("LAUNCH_TRANSIENT_TIMELINE_DIAGNOSTIC format_cap_exceeded=true context_not_emitted=true");
+            eprintln!(
+                "LAUNCH_TRANSIENT_TIMELINE_DIAGNOSTIC format_cap_exceeded=true context_not_emitted=true"
+            );
         }
         assert_eq!(result.unwrap(), expected);
         assert!(
@@ -503,14 +556,14 @@ async fn queue_policy(case: &str) {
     let state = test_app_state(tx).await;
     let memory = sedsnet::config::RuntimeMemoryConfig::new(1_048_576, 8, 1, 1.0).unwrap();
     let host = Arc::new(Router::new(
-        RouterConfig::new([crate::ignition_pair::fixture::handler(&state,|_|Ok(()))])
+        RouterConfig::new([crate::ignition_pair::fixture::handler(&state, |_| Ok(()))])
             .with_sender("GS")
             .with_memory_config(memory)
             .unwrap(),
     ));
     refresh_host_network_time(&host, get_current_timestamp_ms());
     state.topology_router.set(host.clone()).unwrap();
-    let _actual_pair=crate::ignition_pair::fixture::Peers::warm(&state,host.clone()).await;
+    let _actual_pair = crate::ignition_pair::fixture::Peers::warm(&state, host.clone()).await;
     let ticket = crate::gse::inhibit_automatic_actions_for_launch(&state).unwrap();
     if case == "capacity" {
         let ep = sedsnet::config::register_endpoint_with_description(
@@ -567,8 +620,8 @@ async fn queue_policy(case: &str) {
     let result = worker.join().unwrap();
     // Offers refused only for CoreBusy (a Core shared with the fixture) are
     // retried by design; the capacity contract is about the other offers.
-    let calls = pause.launch_calls.load(Ordering::Relaxed)
-        - pause.launch_busy.load(Ordering::Relaxed);
+    let calls =
+        pause.launch_calls.load(Ordering::Relaxed) - pause.launch_busy.load(Ordering::Relaxed);
     drop(pause);
     match case {
         "capacity" => {
@@ -589,7 +642,11 @@ async fn queue_policy(case: &str) {
                     && error.contains("priority queue saturated"),
                 "{error}"
             );
-            assert_eq!(state.manual_abort_intent.epoch(), 1, "the Abort was requested");
+            assert_eq!(
+                state.manual_abort_intent.epoch(),
+                1,
+                "the Abort was requested"
+            );
             assert_eq!(calls, 2);
             assert_eq!(host.export_runtime_stats().queues.tx_len, 1);
             assert!(
@@ -626,7 +683,13 @@ async fn actual_launch_retry_preserves_originals_stop_and_terminal_prefixes() {
     if isolated_child() {
         return;
     }
-    for case in ["transient", "held_past_old_window", "permanent", "stop", "new_fc16"] {
+    for case in [
+        "transient",
+        "held_past_old_window",
+        "permanent",
+        "stop",
+        "new_fc16",
+    ] {
         actual_busy(case).await;
     }
     for case in ["capacity", "partial", "empty"] {
@@ -642,7 +705,9 @@ async fn actual_launch_retry_preserves_originals_stop_and_terminal_prefixes() {
 /// published locally and a warning names the late failure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_launch_refused_after_full_sdk_admission_must_not_leave_the_valve_board_launching() {
-    if isolated_child_named("telemetry_task::tests::launch_retry_controls::a_launch_refused_after_full_sdk_admission_must_not_leave_the_valve_board_launching") {
+    if isolated_child_named(
+        "telemetry_task::tests::launch_retry_controls::a_launch_refused_after_full_sdk_admission_must_not_leave_the_valve_board_launching",
+    ) {
         return;
     }
     if crate::runtime_mode::is_hitl() {
@@ -652,33 +717,70 @@ async fn a_launch_refused_after_full_sdk_admission_must_not_leave_the_valve_boar
     let mut rig = Rig::new().await;
     let ticket = rig.ticket();
     crate::gse::nonwaiting_admission_tests::set_after_admission(&rig.state, |state| {
-        state.operator_admission_barrier.fetch_add(1, Ordering::AcqRel);
+        state
+            .operator_admission_barrier
+            .fetch_add(1, Ordering::AcqRel);
     });
     let packets = vec![
-        controller_packet(&rig.host, crate::telemetry_schema::data_type("FLIGHT_COMMAND"), &[1]).unwrap(),
-        controller_packet(&rig.host, crate::telemetry_schema::data_type("VALVE_COMMAND"), &[6]).unwrap(),
+        controller_packet(
+            &rig.host,
+            crate::telemetry_schema::data_type("FLIGHT_COMMAND"),
+            &[1],
+        )
+        .unwrap(),
+        controller_packet(
+            &rig.host,
+            crate::telemetry_schema::data_type("VALVE_COMMAND"),
+            &[6],
+        )
+        .unwrap(),
     ];
     let sequence_id = packets[1].packet_id();
     let (state, router) = (rig.state.clone(), rig.host.clone());
-    let result = std::thread::spawn(move || crate::gse::queue_admitted_launch_packets(&state, &router, ticket, packets))
-        .join()
-        .unwrap();
-    rig.state.operator_admission_barrier.fetch_sub(1, Ordering::AcqRel);
+    let result = std::thread::spawn(move || {
+        crate::gse::queue_admitted_launch_packets(&state, &router, ticket, packets)
+    })
+    .join()
+    .unwrap();
+    rig.state
+        .operator_admission_barrier
+        .fetch_sub(1, Ordering::AcqRel);
     rig.pump();
-    let sequence_delivered = rig.delivered.lock().unwrap().iter().any(|p| p.packet_id() == sequence_id);
-    let abort_sent = rig.wire.lock().unwrap().iter()
+    let sequence_delivered = rig
+        .delivered
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|p| p.packet_id() == sequence_id);
+    let abort_sent = rig
+        .wire
+        .lock()
+        .unwrap()
+        .iter()
         .any(|p| p.data_type() == crate::telemetry_schema::types::ABORT);
-    let station_launch = rig.state.local_flight_state_snapshot() == crate::types::FlightState::Launch;
-    eprintln!("LAUNCH_SPLIT result={result:?} valve_sequence_delivered={sequence_delivered} abort_sent={abort_sent} station_launch={station_launch}");
+    let station_launch =
+        rig.state.local_flight_state_snapshot() == crate::types::FlightState::Launch;
+    eprintln!(
+        "LAUNCH_SPLIT result={result:?} valve_sequence_delivered={sequence_delivered} abort_sent={abort_sent} station_launch={station_launch}"
+    );
     assert!(
         !(sequence_delivered && result.is_err() && !station_launch && !abort_sent),
         "split state: the Valve Board received its Sequence, the station refused the Launch ({result:?}), shows {:?} and sent no Abort",
         rig.state.local_flight_state_snapshot()
     );
-    assert!(sequence_delivered && station_launch && result.is_ok(), "the station stands behind the admitted Launch: {result:?}");
     assert!(
-        rig.state.notifications_snapshot().iter().any(|n| n.message.contains("Launch sent to every board and published here, but recovery admission had closed")),
-        "the late failure is named: {:?}", rig.state.notifications_snapshot()
+        sequence_delivered && station_launch && result.is_ok(),
+        "the station stands behind the admitted Launch: {result:?}"
+    );
+    assert!(
+        rig.state
+            .notifications_snapshot()
+            .iter()
+            .any(|n| n.message.contains(
+                "Launch sent to every board and published here, but recovery admission had closed"
+            )),
+        "the late failure is named: {:?}",
+        rig.state.notifications_snapshot()
     );
     rig.state.request_shutdown();
 }

@@ -44,7 +44,8 @@ async fn an_abort_in_rf_burst_takes_its_flight_state_along() {
     const NAME: &str = "telemetry_task::radio_io::abort_state_worker_tests::an_abort_in_rf_burst_takes_its_flight_state_along";
     const CHILD: &str = "GS_ABORT_STATE_WORKER_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let dir = std::env::temp_dir().join(format!("gs-abort-state-worker-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("gs-abort-state-worker-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("clock"), "30000").unwrap();
         let variant = std::env::var("GS_ABORT_STATE_VARIANT").unwrap_or_else(|_| "urgent".into());
@@ -104,13 +105,21 @@ async fn an_abort_in_rf_burst_takes_its_flight_state_along() {
     let (side, tracker) = router
         .add_side_packed_leased_with_priority_and_options(
             "rocket_comms",
-            move |lease, priority| queue_budget.try_send_leased_tracked(&sender, priority, lease, &side_activity),
-            RouterSideOptions { reliable_enabled: false, ..Default::default() }
-                .with_small_packet_transport(192),
+            move |lease, priority| {
+                queue_budget.try_send_leased_tracked(&sender, priority, lease, &side_activity)
+            },
+            RouterSideOptions {
+                reliable_enabled: false,
+                ..Default::default()
+            }
+            .with_small_packet_transport(192),
             RetryTrackerLimits::default(),
         )
         .unwrap();
-    let mesh = Arc::new(Mutex::new(crate::rrls::Mesh::new(crate::rrls::Role::Primary, 42)));
+    let mesh = Arc::new(Mutex::new(crate::rrls::Mesh::new(
+        crate::rrls::Role::Primary,
+        42,
+    )));
     let (mut peer, port) = serialport::TTYPort::pair().unwrap();
     peer.set_timeout(Duration::from_millis(1)).unwrap();
     let mut rx = crate::comms::UartComms::test_mesh_pty(port, mesh.clone());
@@ -162,17 +171,31 @@ async fn an_abort_in_rf_burst_takes_its_flight_state_along() {
         set_now(ms);
         if in_burst(ms) {
             crate::comms::note_air_rx_now();
-            mesh.lock().unwrap().incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", ms);
+            mesh.lock()
+                .unwrap()
+                .incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", ms);
         }
         if let Some(k) = aborts.iter().position(|t| *t == ms) {
             // As the station: set_network_variable (sent at once, or queued
             // while another thread is in side TX), then the ABORT queued and
             // the SDK flushed for 3 ms.
             let stamp = 1_767_225_600_000 + k as u64;
-            let state = Packet::new(crate::telemetry_schema::data_type("FLIGHT_STATE"),
-                &[crate::telemetry_schema::endpoint("FLIGHT_STATE")], "GS", stamp, Arc::from([if k % 2 == 0 { 15u8 } else { 1u8 }])).unwrap();
-            let abort = Packet::new(crate::telemetry_schema::data_type("ABORT"),
-                &[crate::telemetry_schema::endpoint("ABORT")], "GS", stamp, Arc::from(&b"SEDS_MANUAL_ABORT_V1:K"[..])).unwrap();
+            let state = Packet::new(
+                crate::telemetry_schema::data_type("FLIGHT_STATE"),
+                &[crate::telemetry_schema::endpoint("FLIGHT_STATE")],
+                "GS",
+                stamp,
+                Arc::from([if k % 2 == 0 { 15u8 } else { 1u8 }]),
+            )
+            .unwrap();
+            let abort = Packet::new(
+                crate::telemetry_schema::data_type("ABORT"),
+                &[crate::telemetry_schema::endpoint("ABORT")],
+                "GS",
+                stamp,
+                Arc::from(&b"SEDS_MANUAL_ABORT_V1:K"[..]),
+            )
+            .unwrap();
             if k % 2 == 0 {
                 ids.push((ms, abort.packet_id(), state.packet_id()));
                 router.set_network_variable(state).unwrap();
@@ -186,7 +209,11 @@ async fn an_abort_in_rf_burst_takes_its_flight_state_along() {
         // Ordinary station telemetry keeps the router's side busy, as the
         // router worker does on the station.
         if ms % 20 == 0 {
-            let _ = router.tx_queue(pack("BATTERY_VOLTAGE", "GROUND_STATION", &12.5f32.to_le_bytes()));
+            let _ = router.tx_queue(pack(
+                "BATTERY_VOLTAGE",
+                "GROUND_STATION",
+                &12.5f32.to_le_bytes(),
+            ));
         }
         // Only the RX-driven router pass dispatches: the station's router
         // worker runs when it receives (RF's burst), not on a timer.
@@ -221,7 +248,13 @@ async fn an_abort_in_rf_burst_takes_its_flight_state_along() {
     }
     println!("ABORT_STATE_WORKER (press, abort_after_ms, state_lag_ms) {lags:?}");
     for (at, abort_after, lag) in &lags {
-        assert!(*abort_after <= 6, "the ABORT pressed at {at} went {abort_after} ms later");
-        assert!(*lag <= 5, "FLIGHT_STATE=15 of the Abort at {at} left {lag} ms after its ABORT: {lags:?}");
+        assert!(
+            *abort_after <= 6,
+            "the ABORT pressed at {at} went {abort_after} ms later"
+        );
+        assert!(
+            *lag <= 5,
+            "FLIGHT_STATE=15 of the Abort at {at} left {lag} ms after its ABORT: {lags:?}"
+        );
     }
 }

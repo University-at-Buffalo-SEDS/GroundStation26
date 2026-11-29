@@ -84,10 +84,7 @@ pub(crate) fn validate_startup() -> anyhow::Result<()> {
     }
     Ok(())
 }
-fn validate_isolation(
-    root: &Path,
-    get: impl Fn(&str) -> Option<PathBuf>,
-) -> anyhow::Result<()> {
+fn validate_isolation(root: &Path, get: impl Fn(&str) -> Option<PathBuf>) -> anyhow::Result<()> {
     for (key, relative) in ISOLATED {
         ensure!(
             get(key).as_deref() == Some(root.join(relative).as_path()),
@@ -116,7 +113,10 @@ pub(crate) fn write_pairing(root: &Path) -> anyhow::Result<()> {
             "signing_seed_file": "signing.seed",
             "peers": [{"id": peer, "role": peer_role, "urls": []}],
         });
-        write_private(&dir.join("pairing.json"), &serde_json::to_vec_pretty(&config)?)?;
+        write_private(
+            &dir.join("pairing.json"),
+            &serde_json::to_vec_pretty(&config)?,
+        )?;
     }
     Ok(())
 }
@@ -193,10 +193,12 @@ impl SimulatedPrimary {
         let transport = self.mesh.command_proxy_transport(now);
         self.proxy.connect(transport);
         while let Some(frame) = self.mesh.take_command_proxy() {
-            if let Some(reply) =
-                self.proxy
-                    .receive(&self.pairing, transport, crate::station_mode::local_mode(), &frame)
-                && self.pending_proxy.len() < MAX_PENDING_PROXY_REPLIES
+            if let Some(reply) = self.proxy.receive(
+                &self.pairing,
+                transport,
+                crate::station_mode::local_mode(),
+                &frame,
+            ) && self.pending_proxy.len() < MAX_PENDING_PROXY_REPLIES
             {
                 self.pending_proxy.push_back(reply);
             }
@@ -239,7 +241,11 @@ fn telemetry() -> Vec<Vec<u8>> {
     use crate::types::Board;
     let now = crate::telemetry_task::get_current_timestamp_ms();
     let floats = |values: &[f32]| -> std::sync::Arc<[u8]> {
-        values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>().into()
+        values
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>()
+            .into()
     };
     [
         (
@@ -276,7 +282,11 @@ fn encode_frame(frame: &Outgoing) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(len + 4);
-    out.extend_from_slice(if frame.command { &SYNC_COMMAND } else { &SYNC_DATA });
+    out.extend_from_slice(if frame.command {
+        &SYNC_COMMAND
+    } else {
+        &SYNC_DATA
+    });
     out.extend_from_slice(&(len as u16).to_le_bytes());
     out.extend_from_slice(&frame.bytes);
     Some(out)
@@ -289,7 +299,11 @@ fn take_frame(buffer: &mut Vec<u8>) -> Option<(bool, Vec<u8>)> {
             .position(|w| w == SYNC_DATA || w == SYNC_COMMAND || w == SYNC_ASCII);
         match start {
             None => {
-                let keep = usize::from(buffer.last().is_some_and(|b| [0xA5, 0xA6, 0xA7].contains(b)));
+                let keep = usize::from(
+                    buffer
+                        .last()
+                        .is_some_and(|b| [0xA5, 0xA6, 0xA7].contains(b)),
+                );
                 buffer.drain(..buffer.len() - keep);
                 return None;
             }
@@ -372,7 +386,9 @@ mod pty {
             return Err(std::io::Error::last_os_error());
         }
         // SAFETY: ttyname returned a NUL-terminated string valid until the next call.
-        let path = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned();
+        let path = unsafe { std::ffi::CStr::from_ptr(name) }
+            .to_string_lossy()
+            .into_owned();
         Ok(Pty {
             master,
             _slave: slave,
@@ -420,7 +436,10 @@ fn run(mut master: std::fs::File, mut primary: SimulatedPrimary) {
                 match master.write(&bytes[written..]) {
                     Ok(n) => written += n,
                     Err(error)
-                        if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::WouldBlock | ErrorKind::Interrupted
+                        ) =>
                     {
                         std::thread::sleep(std::time::Duration::from_millis(2));
                     }
@@ -466,7 +485,9 @@ pub(crate) fn comms_links() -> anyhow::Result<CommsLinksConfig> {
         };
         Ok(CommsLinksConfig {
             version: CommsLinksConfig::default().version,
-            av_bay: CommsLinkConfig::Serial { serial: serial(port) },
+            av_bay: CommsLinkConfig::Serial {
+                serial: serial(port),
+            },
             fill_box: CommsLinkConfig::Serial {
                 serial: serial("unused".into()),
             },
@@ -480,7 +501,8 @@ pub(crate) fn comms_links() -> anyhow::Result<CommsLinksConfig> {
 mod tests {
     use super::*;
     fn root() -> PathBuf {
-        let root = std::env::temp_dir().join(format!("gs-rrls-sim-{:032x}", rand::random::<u128>()));
+        let root =
+            std::env::temp_dir().join(format!("gs-rrls-sim-{:032x}", rand::random::<u128>()));
         std::fs::create_dir_all(&root).unwrap();
         root
     }
@@ -580,7 +602,13 @@ mod tests {
         assert_eq!(take_frame(&mut buffer), None);
         buffer.extend(&tail[5..]);
         assert_eq!(take_frame(&mut buffer), Some((true, b"RRhealth".to_vec())));
-        assert!(encode_frame(&Outgoing { command: true, bytes: vec![] }).is_none());
+        assert!(
+            encode_frame(&Outgoing {
+                command: true,
+                bytes: vec![]
+            })
+            .is_none()
+        );
     }
 
     #[test]
@@ -591,7 +619,10 @@ mod tests {
         let mut rr = Mesh::new(Role::Rrls, 9);
         assert!(rr.operating_mode_session(0).is_none());
         let data = deliver(&mut rr, gs.step(0, []), 0);
-        assert!(rr.operating_mode_session(0).is_some(), "HEALTH opens the primary session");
+        assert!(
+            rr.operating_mode_session(0).is_some(),
+            "HEALTH opens the primary session"
+        );
         assert!(rr.settings_available(0));
         let types: Vec<_> = data
             .iter()
@@ -655,7 +686,11 @@ mod tests {
         let gs = primary(&root);
         let pty = pty::open().unwrap();
         assert!(pty.path.starts_with("/dev/pts/"), "{}", pty.path);
-        let pty::Pty { master, _slave, path } = pty;
+        let pty::Pty {
+            master,
+            _slave,
+            path,
+        } = pty;
         std::thread::spawn(move || {
             let _slave = _slave;
             run(master, gs)
@@ -671,7 +706,10 @@ mod tests {
         let started = std::time::Instant::now();
         // The pseudo-terminal is blocking for this reader; HEALTH arrives
         // every tick, so each read returns promptly.
-        while rr.operating_mode_session(started.elapsed().as_millis() as u64).is_none() {
+        while rr
+            .operating_mode_session(started.elapsed().as_millis() as u64)
+            .is_none()
+        {
             assert!(started.elapsed() < std::time::Duration::from_secs(10));
             let n = port.read(&mut scratch).unwrap();
             buffer.extend_from_slice(&scratch[..n]);

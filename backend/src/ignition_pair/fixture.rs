@@ -241,7 +241,17 @@ impl Peers {
         fixture
     }
     pub(crate) async fn warm_pair_only(state: &Arc<AppState>, host: Arc<Router>) -> Self {
-        let mut fixture = Self::attach(state, host, &[Board::FlightComputer,Board::RFBoard,Board::PowerBoard,Board::GatewayBoard,Board::DaqBoard]);
+        let mut fixture = Self::attach(
+            state,
+            host,
+            &[
+                Board::FlightComputer,
+                Board::RFBoard,
+                Board::PowerBoard,
+                Board::GatewayBoard,
+                Board::DaqBoard,
+            ],
+        );
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 fixture.pump();
@@ -253,16 +263,28 @@ impl Peers {
         })
         .await
         .expect("actual command peers must be discovered on exact enqueue Router");
-        fixture.refresh_boards_with(state,&[Board::ActuatorBoard,Board::ValveBoard],||{}).await;
+        fixture
+            .refresh_boards_with(state, &[Board::ActuatorBoard, Board::ValveBoard], || {})
+            .await;
         // No background queue worker remains: original enqueue/prompt-return tests
         // retain exclusive control of processing after this drained warmup.
         fixture.pump();
         fixture
     }
-    pub(crate) fn pending_transport_wires(&self)->Vec<Vec<u8>> {
+    pub(crate) fn pending_transport_wires(&self) -> Vec<Vec<u8>> {
         // Snapshot actual enqueue Router side callbacks without advancing any
         // peer, ACK, retry or application effect after the original offer.
-        self.peers.iter().flat_map(|peer|peer.to_peer.lock().unwrap().iter().cloned().collect::<Vec<_>>()).collect()
+        self.peers
+            .iter()
+            .flat_map(|peer| {
+                peer.to_peer
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
     pub(crate) fn pump(&mut self) {
         for _ in 0..20 {
@@ -330,31 +352,54 @@ impl Peers {
             }
         }
     }
-    pub(crate) async fn refresh(&mut self,state:&Arc<AppState>){
-        self.refresh_with(state,||{}).await;
+    pub(crate) async fn refresh(&mut self, state: &Arc<AppState>) {
+        self.refresh_with(state, || {}).await;
     }
     /// Serial QUERY ownership works with the unchanged one-entry TX policy.
     /// Other explicit fixture transports may pump alongside this peer cohort.
-    pub(crate) async fn refresh_with(&mut self,state:&Arc<AppState>,other:impl FnMut()){
-        self.refresh_boards_with(state,&crate::board_abort::BOARDS,other).await;
+    pub(crate) async fn refresh_with(&mut self, state: &Arc<AppState>, other: impl FnMut()) {
+        self.refresh_boards_with(state, &crate::board_abort::BOARDS, other)
+            .await;
     }
-    async fn refresh_boards_with(&mut self,state:&Arc<AppState>,boards:&[Board],mut other:impl FnMut()){
+    async fn refresh_boards_with(
+        &mut self,
+        state: &Arc<AppState>,
+        boards: &[Board],
+        mut other: impl FnMut(),
+    ) {
         for board in boards.iter().copied() {
-            other();self.pump();
+            other();
+            self.pump();
             // Same admission as the operator Query route: an offer the SDK refused
             // only because the router worker held its core is retried briefly.
-            assert_eq!(crate::board_recovery::operator_board_query(state,board).await.status(),axum::http::StatusCode::OK,"actual nonce QUERY must be admitted");
-            let nonce=crate::board_recovery::query_nonce_for_test(state,board).expect("admitted QUERY installs actual correlation");
+            assert_eq!(
+                crate::board_recovery::operator_board_query(state, board)
+                    .await
+                    .status(),
+                axum::http::StatusCode::OK,
+                "actual nonce QUERY must be admitted"
+            );
+            let nonce = crate::board_recovery::query_nonce_for_test(state, board)
+                .expect("admitted QUERY installs actual correlation");
             tokio::time::timeout(Duration::from_secs(2),async {loop{
                 other();self.pump();
                 if crate::board_recovery::query_reply_current_for_test(state,board,nonce){break;}
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }}).await.expect("this board's current nonce must receive a fresh correlated SDK reply before next QUERY");
         }
-        tokio::time::timeout(Duration::from_secs(2),async{loop{
-            other();self.pump();
-            if state.board_abort.ignition_pair_current()&&crate::ignition_pair::require_routes(state).is_ok(){break;}
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }}).await.expect("actual current pair and route observation after sequential QUERY cohort");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                other();
+                self.pump();
+                if state.board_abort.ignition_pair_current()
+                    && crate::ignition_pair::require_routes(state).is_ok()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("actual current pair and route observation after sequential QUERY cohort");
     }
 }

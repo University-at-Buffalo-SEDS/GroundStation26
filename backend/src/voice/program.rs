@@ -174,7 +174,10 @@ mod tests {
         let (_denied, error) = sign_in(&format!("ws://{addr}/commentary"), "audio-viewer").await;
         assert_eq!(error["type"], "error");
         let (_monitor, denied) = sign_in(&format!("ws://{addr}/crew"), "audio-producer").await;
-        assert_eq!(denied["type"], "error", "Stream management cannot grant voice chat access");
+        assert_eq!(
+            denied["type"], "error",
+            "Stream management cannot grant voice chat access"
+        );
         no_crew_audio(&mut crew).await;
         assert!(
             !state

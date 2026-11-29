@@ -32,7 +32,10 @@ pub fn vapour_pressure_psig(t_c: f64) -> f64 {
 pub fn liquid_density(t_c: f64) -> f64 {
     let tau = 1.0 - reduced(t_c);
     let b = [1.72328, -0.83950, 0.51060, -0.10412];
-    let s = b[0] * tau.powf(1.0 / 3.0) + b[1] * tau.powf(2.0 / 3.0) + b[2] * tau + b[3] * tau.powf(4.0 / 3.0);
+    let s = b[0] * tau.powf(1.0 / 3.0)
+        + b[1] * tau.powf(2.0 / 3.0)
+        + b[2] * tau
+        + b[3] * tau.powf(4.0 / 3.0);
     RHO_CRIT * s.exp()
 }
 
@@ -87,7 +90,12 @@ pub const SELF_PRESSURISED_FACTOR: f64 = 0.85;
 /// Mean tank pressure (Pa abs) over the liquid phase for a tank at `t_c` holding
 /// `mass_kg`, supercharged with nitrogen to `supercharge_psig` (below the vapour
 /// pressure means no nitrogen).
-pub fn mean_liquid_phase_pressure_pa(volume_l: f64, mass_kg: f64, t_c: f64, supercharge_psig: f64) -> f64 {
+pub fn mean_liquid_phase_pressure_pa(
+    volume_l: f64,
+    mass_kg: f64,
+    t_c: f64,
+    supercharge_psig: f64,
+) -> f64 {
     let pv = vapour_pressure_pa(t_c);
     let p0 = (supercharge_psig + ATM_PSI) * PA_PER_PSI;
     let base = SELF_PRESSURISED_FACTOR * pv;
@@ -113,10 +121,22 @@ mod tests {
     #[test]
     fn properties_match_published_values() {
         // NIST webbook / ESDU 91022: 20 °C: 5.06 MPa, 786 kg/m³ liquid, 159 kg/m³ vapour; 0 °C: 3.13 MPa.
-        assert!((vapour_pressure_pa(20.0) / 1e6 - 5.06).abs() < 0.03, "{}", vapour_pressure_pa(20.0));
-        assert!((vapour_pressure_pa(0.0) / 1e6 - 3.13).abs() < 0.04, "{}", vapour_pressure_pa(0.0));
+        assert!(
+            (vapour_pressure_pa(20.0) / 1e6 - 5.06).abs() < 0.03,
+            "{}",
+            vapour_pressure_pa(20.0)
+        );
+        assert!(
+            (vapour_pressure_pa(0.0) / 1e6 - 3.13).abs() < 0.04,
+            "{}",
+            vapour_pressure_pa(0.0)
+        );
         assert!((liquid_density(20.0) - 786.0).abs() < 5.0);
-        assert!((vapour_density(20.0) - 159.0).abs() < 8.0, "{}", vapour_density(20.0));
+        assert!(
+            (vapour_density(20.0) - 159.0).abs() < 8.0,
+            "{}",
+            vapour_density(20.0)
+        );
         // The 2026-11-16 tank started at 404 psig: N2O at about -3 °C.
         let t = saturation_temperature_c((404.0 + ATM_PSI) * PA_PER_PSI);
         assert!((-5.0..-1.0).contains(&t), "{t}");
@@ -128,7 +148,10 @@ mod tests {
         let v = crate::apogee_planner::DEFAULT_TANK_VOLUME_L;
         let m = max_fill_kg(v, 0.15, 20.0);
         assert!((m - 10.97).abs() < 0.05, "{m}");
-        assert!(max_fill_kg(v, 0.15, 30.0) < m, "warmer liquid is less dense");
+        assert!(
+            max_fill_kg(v, 0.15, 30.0) < m,
+            "warmer liquid is less dense"
+        );
         assert!((ullage(v, m, 20.0) - 0.15).abs() < 1e-6);
     }
 

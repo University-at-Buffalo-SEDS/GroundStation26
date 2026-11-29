@@ -80,10 +80,12 @@ async fn actual_http_retained_stop_then_actual_refresh_cannot_publish_idle() {
     let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
     let old_packet = fixture.host.get_cached_network_variable(ty).unwrap();
     let old = old_packet.as_ref().map(|p| p.packet_id());
-    let before_packet = old_packet.as_ref().map(|packet| serde_json::json!({
-        "id":packet.packet_id(),"sourceUTC":packet.timestamp(),
-        "sender":packet.sender(),"type":packet.data_type().as_u32(),"payload":packet.payload()
-    }));
+    let before_packet = old_packet.as_ref().map(|packet| {
+        serde_json::json!({
+            "id":packet.packet_id(),"sourceUTC":packet.timestamp(),
+            "sender":packet.sender(),"type":packet.data_type().as_u32(),"payload":packet.payload()
+        })
+    });
     let request_started = std::time::Instant::now();
     // A hang guard, not a latency budget: the Abort request never waits on the
     // SDK or a held lock, so it answers at once on an idle host, but a loaded
@@ -102,7 +104,9 @@ async fn actual_http_retained_stop_then_actual_refresh_cannot_publish_idle() {
     if response.is_err() {
         // The ORIGINAL bound already elapsed and dropped the owned HTTP
         // future. Observe only; no second auth/command, await or SDK cache read.
-        let current_state = state.state.try_lock()
+        let current_state = state
+            .state
+            .try_lock()
             .map(|value| format!("{value:?}"))
             .unwrap_or_else(|error| format!("unavailable:{error:?}"));
         let diagnostic = serde_json::json!({

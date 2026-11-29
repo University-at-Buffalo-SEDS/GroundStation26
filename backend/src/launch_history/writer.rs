@@ -170,10 +170,20 @@ impl Writer {
     /// never with another lock; a try-lock here refused a recovery whenever
     /// the writer thread was recording a finished save.
     pub(super) fn try_quiescent_through(&self, ticket: u64) -> Result<bool> {
-        let state = self.inner.state.lock().map_err(|_| anyhow!("Launch writer busy"))?;
-        if state.next != ticket { return Err(anyhow!("Launch journal prefix changed")); }
-        if state.writing || state.snapshot.is_some() { return Ok(false); }
-        if state.written >= ticket { return Ok(true); }
+        let state = self
+            .inner
+            .state
+            .lock()
+            .map_err(|_| anyhow!("Launch writer busy"))?;
+        if state.next != ticket {
+            return Err(anyhow!("Launch journal prefix changed"));
+        }
+        if state.writing || state.snapshot.is_some() {
+            return Ok(false);
+        }
+        if state.written >= ticket {
+            return Ok(true);
+        }
         Err(anyhow!("Launch journal prefix is not durably complete"))
     }
     pub(super) fn quiescent_through(&self, ticket: u64) -> Result<bool> {
@@ -225,7 +235,10 @@ mod tests {
     /// for those field updates instead of refusing as "busy".
     #[test]
     fn the_prefix_check_waits_for_the_writer_bookkeeping() {
-        let path = std::env::temp_dir().join(format!("gs-writer-test-{:032x}.json", rand::random::<u128>()));
+        let path = std::env::temp_dir().join(format!(
+            "gs-writer-test-{:032x}.json",
+            rand::random::<u128>()
+        ));
         let writer = Writer::start(path.clone(), false).unwrap();
         let (held, holding) = std::sync::mpsc::channel();
         let inner = writer.inner.clone();
@@ -236,7 +249,10 @@ mod tests {
             drop(state);
         });
         holding.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(writer.try_quiescent_through(0).unwrap(), "nothing pending: quiescent");
+        assert!(
+            writer.try_quiescent_through(0).unwrap(),
+            "nothing pending: quiescent"
+        );
         holder.join().unwrap();
         drop(writer);
         let _ = std::fs::remove_file(path);

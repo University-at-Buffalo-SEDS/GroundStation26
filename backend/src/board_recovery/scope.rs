@@ -37,11 +37,15 @@ fn launch_proof_mask(state: &AppState) -> u8 {
     {
         let inner = state.board_recovery.inner.lock().unwrap();
         let actuator_launch = inner.values[index(Board::ActuatorBoard).unwrap()]
-            .as_ref().is_some_and(|row| row.value.state == Some(crate::types::FlightState::Launch as u8));
-        return crate::board_abort::present_mask(state) & ((1 << index(Board::ValveBoard).unwrap())
-            | if actuator_launch || crate::ignition_pair::proof_enforced(state) {
-                1 << index(Board::ActuatorBoard).unwrap()
-            } else { 0 });
+            .as_ref()
+            .is_some_and(|row| row.value.state == Some(crate::types::FlightState::Launch as u8));
+        return crate::board_abort::present_mask(state)
+            & ((1 << index(Board::ValveBoard).unwrap())
+                | if actuator_launch || crate::ignition_pair::proof_enforced(state) {
+                    1 << index(Board::ActuatorBoard).unwrap()
+                } else {
+                    0
+                });
     }
     let _ = state;
     0
@@ -57,13 +61,20 @@ impl PublicationLaunchProof<'_> {
         if !crate::runtime_mode::is_hitl() || self.host != crate::types::FlightState::Launch {
             return 0;
         }
-        let inner = self.readbacks.as_ref().expect("Launch proof owner pre-acquired");
+        let inner = self
+            .readbacks
+            .as_ref()
+            .expect("Launch proof owner pre-acquired");
         let actuator_launch = inner.values[index(Board::ActuatorBoard).unwrap()]
-            .as_ref().is_some_and(|row| row.value.state == Some(crate::types::FlightState::Launch as u8));
-        crate::board_abort::present_mask(state) & ((1 << index(Board::ValveBoard).unwrap())
-            | if actuator_launch || crate::ignition_pair::proof_enforced(state) {
-                1 << index(Board::ActuatorBoard).unwrap()
-            } else { 0 })
+            .as_ref()
+            .is_some_and(|row| row.value.state == Some(crate::types::FlightState::Launch as u8));
+        crate::board_abort::present_mask(state)
+            & ((1 << index(Board::ValveBoard).unwrap())
+                | if actuator_launch || crate::ignition_pair::proof_enforced(state) {
+                    1 << index(Board::ActuatorBoard).unwrap()
+                } else {
+                    0
+                })
     }
 }
 impl Selection {
@@ -106,8 +117,12 @@ impl Selection {
         // AV bay in test fire) is not carried: it can never read back and
         // would hold the station closed for good. A board actually reporting
         // Abort is still reset whatever the mode.
-        let targets = selected_mask(present & scope, actual & state.board_abort.launch_abort_mask(state), pending & scope, explicit)
-            | launch_proof_mask(state);
+        let targets = selected_mask(
+            present & scope,
+            actual & state.board_abort.launch_abort_mask(state),
+            pending & scope,
+            explicit,
+        ) | launch_proof_mask(state);
         Ok(Self {
             context,
             required,
@@ -147,11 +162,18 @@ impl Selection {
         state: &'a AppState,
         host: crate::types::FlightState,
     ) -> Result<PublicationLaunchProof<'a>, &'static str> {
-        let readbacks = if crate::runtime_mode::is_hitl() && host == crate::types::FlightState::Launch {
-            Some(state.board_recovery.inner.try_lock().map_err(|_| "Launch readback owner busy")?)
-        } else {
-            None
-        };
+        let readbacks =
+            if crate::runtime_mode::is_hitl() && host == crate::types::FlightState::Launch {
+                Some(
+                    state
+                        .board_recovery
+                        .inner
+                        .try_lock()
+                        .map_err(|_| "Launch readback owner busy")?,
+                )
+            } else {
+                None
+            };
         Ok(PublicationLaunchProof { host, readbacks })
     }
     pub(crate) fn with_current_publication<T>(
@@ -238,12 +260,17 @@ mod actual_policy_tests {
         let state = crate::state::tests::test_app_state().await;
         assert!(Selection::capture(&state, &[]).unwrap().boards().is_empty());
         seen(&state, &[Board::ValveBoard]);
-        assert_eq!(Selection::capture(&state, &[]).unwrap().boards(), vec![Board::ValveBoard]);
+        assert_eq!(
+            Selection::capture(&state, &[]).unwrap().boards(),
+            vec![Board::ValveBoard]
+        );
     }
     #[test]
     fn base_policy_is_mode_fixed_not_link_or_layout_derived() {
         use crate::station_mode::Mode::*;
-        for mode in [Normal, TestFire, Hitl, Testing] { assert_eq!(base_mask(mode), 0); }
+        for mode in [Normal, TestFire, Hitl, Testing] {
+            assert_eq!(base_mask(mode), 0);
+        }
         assert_eq!(mode_scope(Normal), 0x7f);
         assert_eq!(mode_scope(TestFire), 0x78);
         assert_eq!(mode_scope(Hitl), 0x7f);
@@ -267,11 +294,24 @@ mod actual_policy_tests {
             })
         };
         held_rx.recv().unwrap();
-        assert_eq!(selection.current(&state), Err(REGISTER_BUSY), "the plain check refuses at once");
-        assert_eq!(selection.current_waiting(&state).await, Ok(()), "the step check waits it out");
+        assert_eq!(
+            selection.current(&state),
+            Err(REGISTER_BUSY),
+            "the plain check refuses at once"
+        );
+        assert_eq!(
+            selection.current_waiting(&state).await,
+            Ok(()),
+            "the step check waits it out"
+        );
         holder.join().unwrap();
-        state.board_abort.observe_abort(Board::RFBoard, std::time::Instant::now(), 100);
-        assert!(selection.current_waiting(&state).await.is_err(), "a changed policy still fails");
+        state
+            .board_abort
+            .observe_abort(Board::RFBoard, std::time::Instant::now(), 100);
+        assert!(
+            selection.current_waiting(&state).await.is_err(),
+            "a changed policy still fails"
+        );
     }
     #[tokio::test]
     async fn actual_abort_and_explicit_optional_are_mandatory_without_unknown_roster() {
@@ -314,7 +354,10 @@ mod actual_policy_tests {
         state.toggle_hitl_safety_interlock(3);
         assert!(selection.current(&state).is_err());
         let selection = Selection::capture(&state, &[]).unwrap();
-        assert_eq!(selection.boards(), vec![Board::ActuatorBoard, Board::ValveBoard]);
+        assert_eq!(
+            selection.boards(),
+            vec![Board::ActuatorBoard, Board::ValveBoard]
+        );
     }
     #[tokio::test]
     async fn launch_reset_keeps_observed_actuator_even_after_its_proof_expires() {
@@ -326,16 +369,39 @@ mod actual_policy_tests {
         let at = Stamp::now();
         let mut old = at;
         old.wall -= Duration::from_secs(60);
-        state.board_recovery.inner.lock().unwrap().values[index(Board::ActuatorBoard).unwrap()] = Some(Observation {
-            received: old, observed_after: old,
-            value: Readback { result: 0, state: Some(crate::types::FlightState::Launch as u8),
-                flags: 0x3c, nonce: 1, boot: 1, epoch: 1, uptime: 1, outputs: 0, issuer: 1 },
-        });
+        state.board_recovery.inner.lock().unwrap().values[index(Board::ActuatorBoard).unwrap()] =
+            Some(Observation {
+                received: old,
+                observed_after: old,
+                value: Readback {
+                    result: 0,
+                    state: Some(crate::types::FlightState::Launch as u8),
+                    flags: 0x3c,
+                    nonce: 1,
+                    boot: 1,
+                    epoch: 1,
+                    uptime: 1,
+                    outputs: 0,
+                    issuer: 1,
+                },
+            });
         seen(&state, &[Board::ActuatorBoard]);
-        assert!(before.current(&state).is_err(), "new participation cannot escape frozen scope");
+        assert!(
+            before.current(&state).is_err(),
+            "new participation cannot escape frozen scope"
+        );
         let after = Selection::capture(&state, &[]).unwrap();
-        assert_eq!(after.boards(), vec![Board::ActuatorBoard, Board::ValveBoard]);
-        assert!(!state.board_recovery.inner.lock().unwrap().values[index(Board::ActuatorBoard).unwrap()].as_ref().unwrap().fresh(at));
+        assert_eq!(
+            after.boards(),
+            vec![Board::ActuatorBoard, Board::ValveBoard]
+        );
+        assert!(
+            !state.board_recovery.inner.lock().unwrap().values
+                [index(Board::ActuatorBoard).unwrap()]
+            .as_ref()
+            .unwrap()
+            .fresh(at)
+        );
     }
     #[tokio::test]
     async fn empty_hitl_is_explicit_host_only_and_policy_aba_retires_original_intent() {
@@ -355,9 +421,19 @@ mod actual_policy_tests {
         let selection = Selection::capture(&state, &[]).unwrap();
         let host = state.state.lock().unwrap();
         let proof = selection.hold_for_publication(&state, *host).unwrap();
-        assert!(selection.with_current_publication(&state, &proof, || Ok(())).is_ok());
+        assert!(
+            selection
+                .with_current_publication(&state, &proof, || Ok(()))
+                .is_ok()
+        );
         state.toggle_hitl_safety_interlock(3);
-        assert!(selection.with_current_publication(&state, &proof, || -> Result<(), &'static str> { panic!("changed context cannot publish") }).is_err());
+        assert!(
+            selection
+                .with_current_publication(&state, &proof, || -> Result<(), &'static str> {
+                    panic!("changed context cannot publish")
+                })
+                .is_err()
+        );
     }
     #[tokio::test]
     async fn publication_retains_launch_readbacks_and_refuses_new_actuator_participation() {
@@ -368,16 +444,35 @@ mod actual_policy_tests {
         let selection = Selection::capture(&state, &[]).unwrap();
         assert_eq!(selection.boards(), vec![Board::ValveBoard]);
         let at = Stamp::now();
-        state.board_recovery.inner.lock().unwrap().values[index(Board::ActuatorBoard).unwrap()] = Some(Observation {
-            received: at, observed_after: at,
-            value: Readback { result: 0, state: Some(crate::types::FlightState::Launch as u8),
-                flags: 0x3c, nonce: 1, boot: 1, epoch: 1, uptime: 1, outputs: 0, issuer: 1 },
-        });
+        state.board_recovery.inner.lock().unwrap().values[index(Board::ActuatorBoard).unwrap()] =
+            Some(Observation {
+                received: at,
+                observed_after: at,
+                value: Readback {
+                    result: 0,
+                    state: Some(crate::types::FlightState::Launch as u8),
+                    flags: 0x3c,
+                    nonce: 1,
+                    boot: 1,
+                    epoch: 1,
+                    uptime: 1,
+                    outputs: 0,
+                    issuer: 1,
+                },
+            });
         seen(&state, &[Board::ActuatorBoard]);
         let host = state.state.lock().unwrap();
         let proof = selection.hold_for_publication(&state, *host).unwrap();
-        assert!(state.board_recovery.inner.try_lock().is_err(), "readback owner remains held through publication");
-        assert!(selection.with_current_publication(&state, &proof, || -> Result<(), &'static str> { panic!("new AB owner cannot be omitted") }).is_err());
+        assert!(
+            state.board_recovery.inner.try_lock().is_err(),
+            "readback owner remains held through publication"
+        );
+        assert!(
+            selection
+                .with_current_publication(&state, &proof, || -> Result<(), &'static str> {
+                    panic!("new AB owner cannot be omitted")
+                })
+                .is_err()
+        );
     }
-
 }

@@ -194,10 +194,19 @@ mod tests {
         let mut cfg = LoadcellCalibrationFile::default();
         normalize_calibration(&mut cfg);
         let ch1 = cfg.extra_channels.get_mut("ch1").unwrap();
-        ch1.linear = ChannelLinear { m: Some(1234.5), b: Some(-12.0) };
-        ch1.fit = Some(FitMeta { fit_type: Some("linear".into()), ..FitMeta::default() });
+        ch1.linear = ChannelLinear {
+            m: Some(1234.5),
+            b: Some(-12.0),
+        };
+        ch1.fit = Some(FitMeta {
+            fit_type: Some("linear".into()),
+            ..FitMeta::default()
+        });
         ch1.zero_raw = Some(volts(150_000, 2.4));
-        ch1.points = vec![CalibrationPoint { expected: 100.0, raw: volts(600_000, 2.4) }];
+        ch1.points = vec![CalibrationPoint {
+            expected: 100.0,
+            raw: volts(600_000, 2.4),
+        }];
         ch1.fitted_mcp_vref_v = Some(2.4);
         let kg50 = cfg.extra_channels.get_mut("kg50").unwrap();
         kg50.fit = Some(FitMeta {
@@ -248,8 +257,14 @@ mod tests {
         for sensor in ["KG1000", "KG50"] {
             for code in [-300_000, 0, 41_000, 650_000, 2_000_000] {
                 for temperature in [10.0, 25.0, 41.0] {
-                    let (a, b) = (kg(&before, sensor, code, temperature), kg(&after, sensor, code, temperature));
-                    assert!(close(a, b, 2e-5), "{sensor} code {code} at {temperature} C: {a} vs {b}");
+                    let (a, b) = (
+                        kg(&before, sensor, code, temperature),
+                        kg(&after, sensor, code, temperature),
+                    );
+                    assert!(
+                        close(a, b, 2e-5),
+                        "{sensor} code {code} at {temperature} C: {a} vs {b}"
+                    );
                 }
             }
         }
@@ -262,7 +277,10 @@ mod tests {
         let r = 2.2_f64 / 2.4;
         let m = after.extra_channels["ch1"].linear.m.unwrap() as f64;
         assert!((m - 1234.5 / r).abs() < 1e-3);
-        assert_eq!(after.ch1.m, after.extra_channels["ch1"].linear.m, "legacy mirror follows");
+        assert_eq!(
+            after.ch1.m, after.extra_channels["ch1"].linear.m,
+            "legacy mirror follows"
+        );
         let fit = after.extra_channels["kg50"].fit.clone().unwrap();
         assert!((fit.a.unwrap() as f64 - 3.0 / r.powi(4)).abs() < 1e-5);
         assert!((fit.d.unwrap() as f64 - 40.0 / r).abs() < 1e-4);
@@ -274,12 +292,24 @@ mod tests {
         // And back: the original within float rounding.
         let mut back = after.clone();
         set_reference(&mut back, 2.4).unwrap();
-        assert!(close(back.extra_channels["ch1"].linear.m.unwrap(), 1234.5, 1e-6));
+        assert!(close(
+            back.extra_channels["ch1"].linear.m.unwrap(),
+            1234.5,
+            1e-6
+        ));
         // The coefficients the DAQ is sent move the same way.
         let sent_before = kg50_daq_coefficients(&before).unwrap();
         let sent_after = kg50_daq_coefficients(&after).unwrap();
-        assert!(close(sent_after[1], (sent_before[1] as f64 / r) as f32, 1e-6));
-        assert!(close(sent_after[5], (sent_before[5] as f64 * r) as f32, 1e-6));
+        assert!(close(
+            sent_after[1],
+            (sent_before[1] as f64 / r) as f32,
+            1e-6
+        ));
+        assert!(close(
+            sent_after[5],
+            (sent_before[5] as f64 * r) as f32,
+            1e-6
+        ));
         assert!(close(sent_after[6], sent_before[6], 1e-5), "tare is kg");
     }
 
@@ -288,15 +318,25 @@ mod tests {
         let mut cfg = fitted_file();
         switch_kg50_input(&mut cfg, Kg50Input::P6Differential);
         let p6 = cfg.extra_channels.entry("kg50".into()).or_default();
-        p6.linear = ChannelLinear { m: Some(500.0), b: Some(0.0) };
-        p6.fit = Some(FitMeta { fit_type: Some("linear".into()), ..FitMeta::default() });
+        p6.linear = ChannelLinear {
+            m: Some(500.0),
+            b: Some(0.0),
+        };
+        p6.fit = Some(FitMeta {
+            fit_type: Some("linear".into()),
+            ..FitMeta::default()
+        });
         p6.fitted_mcp_vref_v = Some(2.4);
         switch_kg50_input(&mut cfg, Kg50Input::Amp2);
         set_reference(&mut cfg, 2.2).unwrap();
         switch_kg50_input(&mut cfg, Kg50Input::P6Differential);
         let p6 = &cfg.extra_channels["kg50"];
         assert_eq!(p6.fitted_mcp_vref_v, Some(2.2));
-        assert!(close(p6.linear.m.unwrap(), (500.0 / (2.2_f64 / 2.4)) as f32, 1e-6));
+        assert!(close(
+            p6.linear.m.unwrap(),
+            (500.0 / (2.2_f64 / 2.4)) as f32,
+            1e-6
+        ));
     }
 
     #[test]
@@ -306,15 +346,26 @@ mod tests {
         let mut cfg: LoadcellCalibrationFile = serde_json::from_str(json).unwrap();
         assert_eq!(cfg.extra_channels["ch1"].fitted_mcp_vref_v, Some(2.4));
         normalize_calibration(&mut cfg);
-        assert!(close(cfg.extra_channels["ch1"].linear.m.unwrap(), (100.0 / (2.2_f64 / 2.4)) as f32, 1e-6));
-        assert!(close(cfg.thermal["KG1000"].raw_per_c, (0.001 * (2.2_f64 / 2.4)) as f32, 1e-6));
+        assert!(close(
+            cfg.extra_channels["ch1"].linear.m.unwrap(),
+            (100.0 / (2.2_f64 / 2.4)) as f32,
+            1e-6
+        ));
+        assert!(close(
+            cfg.thermal["KG1000"].raw_per_c,
+            (0.001 * (2.2_f64 / 2.4)) as f32,
+            1e-6
+        ));
         // Normalizing again changes nothing.
         let again = {
             let mut c = cfg.clone();
             normalize_calibration(&mut c);
             c
         };
-        assert_eq!(again.extra_channels["ch1"].linear.m, cfg.extra_channels["ch1"].linear.m);
+        assert_eq!(
+            again.extra_channels["ch1"].linear.m,
+            cfg.extra_channels["ch1"].linear.m
+        );
         let older: LoadcellCalibrationFile = serde_json::from_str(r#"{"version":2}"#).unwrap();
         assert_eq!(older.mcp_vref_v, NOMINAL_MCP_VREF_V);
     }
@@ -338,8 +389,7 @@ mod tests {
         assert_eq!(loaded.mcp_vref_v, 2.2);
         assert_eq!(loaded.mcp_vref_note, cfg.mcp_vref_note);
         assert_eq!(
-            loaded.extra_channels["ch1"].linear.m,
-            cfg.extra_channels["ch1"].linear.m,
+            loaded.extra_channels["ch1"].linear.m, cfg.extra_channels["ch1"].linear.m,
             "loading a converted file does not convert it again"
         );
         // A hand-edited out-of-range value falls back to the nominal reference.
@@ -361,8 +411,14 @@ mod tests {
         }))
         .unwrap();
         incoming.kg50_input = cfg.kg50_input;
-        let merged = merge_channel_update(&cfg, &CalibrationUpdate::based_on(&cfg, "ch1", incoming)).unwrap();
-        assert_eq!(merged.extra_channels["ch1"].linear.m, Some(900.0), "not reinterpreted");
+        let merged =
+            merge_channel_update(&cfg, &CalibrationUpdate::based_on(&cfg, "ch1", incoming))
+                .unwrap();
+        assert_eq!(
+            merged.extra_channels["ch1"].linear.m,
+            Some(900.0),
+            "not reinterpreted"
+        );
         assert_eq!(merged.extra_channels["ch1"].fitted_mcp_vref_v, Some(2.2));
     }
 
@@ -374,7 +430,10 @@ mod tests {
         assert_eq!(loadcell_rail_limits_for(&cfg, "KG1000").unwrap().1, 2.2);
         assert_eq!(loadcell_rail_limits_for(&cfg, "KG50"), Some((-2.2, 2.2)));
         cfg.kg50_input = Kg50Input::P6Differential;
-        assert_eq!(loadcell_rail_limits_for(&cfg, "kg50"), Some((-2.2 / 16.0, 2.2 / 16.0)));
+        assert_eq!(
+            loadcell_rail_limits_for(&cfg, "kg50"),
+            Some((-2.2 / 16.0, 2.2 / 16.0))
+        );
         assert!(loadcell_volts_at_rail_for(&cfg, "kg50", 0.14));
         assert!(!loadcell_volts_at_rail_for(&cfg, "kg50", 0.13));
     }

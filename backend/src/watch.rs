@@ -49,7 +49,10 @@ pub const WATCH_SAFE_OVERRIDES: &[&str] = &[];
 pub fn excluded_reason(cmd: &str) -> Option<&'static str> {
     use crate::sequences::{ControlSection, control_section};
     match cmd {
-        "Launch" | "GroundStationLaunch" | "ResetLaunchLatch" | "TogglePhysicalLaunchMode"
+        "Launch"
+        | "GroundStationLaunch"
+        | "ResetLaunchLatch"
+        | "TogglePhysicalLaunchMode"
         | "ToggleLaunchInterlock" => {
             return Some("Launch-class actions are not offered on the watch.");
         }
@@ -59,7 +62,9 @@ pub fn excluded_reason(cmd: &str) -> Option<&'static str> {
         // An HTTP action with its own confirmation flow, not /api/command.
         "RecoverStation" => return Some("Recover station needs the full app."),
         // Ticketed, typed confirmation in the full app (POST /api/igt/...).
-        "IgtEnter" | "IgtLivePyro" => return Some("Ground-test entry and live pyro need the full app."),
+        "IgtEnter" | "IgtLivePyro" => {
+            return Some("Ground-test entry and live pyro need the full app.");
+        }
         "RadioRejectTest" => return Some("The radio test needs the full app."),
         _ => {}
     }
@@ -128,8 +133,8 @@ fn query_token(query: Option<&str>) -> Option<String> {
 
 /// Router layer: confines watch tokens to [`watch_token_allowed`].
 pub async fn scope_watch_tokens(request: Request, next: Next) -> Response {
-    let header_token = bearer_token_from_headers(request.headers())
-        .is_some_and(crate::auth::is_watch_token);
+    let header_token =
+        bearer_token_from_headers(request.headers()).is_some_and(crate::auth::is_watch_token);
     let query_watch = query_token(request.uri().query())
         .as_deref()
         .is_some_and(crate::auth::is_watch_token);
@@ -228,7 +233,11 @@ async fn revoke_tokens(
         Ok(principal) => principal,
         Err(response) => return response,
     };
-    let Some(username) = principal.username.as_deref().filter(|_| !principal.anonymous) else {
+    let Some(username) = principal
+        .username
+        .as_deref()
+        .filter(|_| !principal.anonymous)
+    else {
         return (StatusCode::FORBIDDEN, "sign in to manage watch tokens").into_response();
     };
     let request = body.map(|Json(r)| r).unwrap_or_default();
@@ -292,7 +301,12 @@ pub struct DashboardDefault {
 /// flight), flight and propulsion otherwise.
 pub fn dashboard_items(test_fire: bool) -> Vec<&'static str> {
     if test_fire {
-        vec!["tank_pressure", "chamber_pressure", "loadcell_mass", "fill_percent"]
+        vec![
+            "tank_pressure",
+            "chamber_pressure",
+            "loadcell_mass",
+            "fill_percent",
+        ]
     } else {
         vec!["altitude", "velocity", "tank_pressure", "loadcell_mass"]
     }
@@ -315,7 +329,12 @@ pub fn action_catalog(
     layout: &[LayoutAction],
     dashboard_items: Vec<&'static str>,
 ) -> ActionCatalog {
-    let position = |cmd: &str| layout.iter().position(|(c, _, _)| c == cmd).unwrap_or(usize::MAX);
+    let position = |cmd: &str| {
+        layout
+            .iter()
+            .position(|(c, _, _)| c == cmd)
+            .unwrap_or(usize::MAX)
+    };
     let mut ordered: Vec<&str> = commands.to_vec();
     // Stable: same-position (unlisted) commands keep catalog order.
     ordered.sort_by_key(|cmd| position(cmd));
@@ -338,7 +357,10 @@ pub fn action_catalog(
         let entry = layout.iter().find(|(c, _, _)| c == cmd);
         actions.push(CatalogAction {
             cmd: cmd.to_string(),
-            label: entry.map(|(_, label, _)| label.clone()).filter(|l| !l.trim().is_empty()).unwrap_or_else(|| cmd.to_string()),
+            label: entry
+                .map(|(_, label, _)| label.clone())
+                .filter(|l| !l.trim().is_empty())
+                .unwrap_or_else(|| cmd.to_string()),
             section: crate::sequences::control_section(cmd),
             abort: cmd == "Abort",
             watch_safe: WATCH_SAFE_OVERRIDES.contains(&cmd),
@@ -502,7 +524,11 @@ const ITEMS: &[ItemDef] = &[
             channels: &[
                 ("ASCENT_STATE", None, 4),
                 ("DESCENT_STATE", None, 2),
-                ("BAROMETER_DATA", None, crate::telemetry_schema::baro::ALTITUDE_M),
+                (
+                    "BAROMETER_DATA",
+                    None,
+                    crate::telemetry_schema::baro::ALTITUDE_M,
+                ),
             ],
             quantity: Quantity::Length,
             precision: 0,
@@ -713,7 +739,10 @@ type Channel = (String, Option<String>, usize);
 
 /// A telemetry item's channels: the layout's binding for its id, else the
 /// built-in ones. `None` for an item that is not telemetry.
-fn item_channels(def: &ItemDef, bindings: &[crate::layout::WatchItemBinding]) -> Option<Vec<Channel>> {
+fn item_channels(
+    def: &ItemDef,
+    bindings: &[crate::layout::WatchItemBinding],
+) -> Option<Vec<Channel>> {
     let Source::Telemetry { channels, .. } = def.source else {
         return None;
     };
@@ -732,7 +761,11 @@ fn item_channels(def: &ItemDef, bindings: &[crate::layout::WatchItemBinding]) ->
 
 /// Every channel any item reads.
 fn wanted_channels(bindings: &[crate::layout::WatchItemBinding]) -> Vec<Channel> {
-    let mut wanted: Vec<Channel> = ITEMS.iter().filter_map(|item| item_channels(item, bindings)).flatten().collect();
+    let mut wanted: Vec<Channel> = ITEMS
+        .iter()
+        .filter_map(|item| item_channels(item, bindings))
+        .flatten()
+        .collect();
     wanted.sort();
     wanted.dedup();
     wanted
@@ -785,7 +818,10 @@ fn unknown(label: &'static str) -> ItemValue {
 }
 
 fn valid_lat_lon(lat: f64, lon: f64) -> bool {
-    lat.is_finite() && lon.is_finite() && (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)
+    lat.is_finite()
+        && lon.is_finite()
+        && (-90.0..=90.0).contains(&lat)
+        && (-180.0..=180.0).contains(&lon)
 }
 
 fn targets(input: &Inputs<'_>) -> Vec<Target> {
@@ -826,11 +862,18 @@ fn targets(input: &Inputs<'_>) -> Vec<Target> {
 fn newest_telemetry_ms(input: &Inputs<'_>) -> Option<i64> {
     wanted_channels(input.bindings)
         .iter()
-        .filter_map(|(dt, sender, index)| (input.telemetry)(dt, sender.as_deref(), *index).map(|(_, t)| t))
+        .filter_map(|(dt, sender, index)| {
+            (input.telemetry)(dt, sender.as_deref(), *index).map(|(_, t)| t)
+        })
         .max()
 }
 
-fn item_value(def: &ItemDef, input: &Inputs<'_>, telemetry_age: Option<i64>, rocket: Option<&Target>) -> ItemValue {
+fn item_value(
+    def: &ItemDef,
+    input: &Inputs<'_>,
+    telemetry_age: Option<i64>,
+    rocket: Option<&Target>,
+) -> ItemValue {
     match def.source {
         Source::FlightState if input.flight_state.is_empty() => unknown(def.label),
         Source::FlightState => ItemValue {
@@ -901,7 +944,14 @@ fn item_value(def: &ItemDef, input: &Inputs<'_>, telemetry_age: Option<i64>, roc
             let stale = age > stale_after_ms;
             ItemValue {
                 label: def.label,
-                text: fmt_number(value, if quantity == Quantity::Count { 0 } else { precision }),
+                text: fmt_number(
+                    value,
+                    if quantity == Quantity::Count {
+                        0
+                    } else {
+                        precision
+                    },
+                ),
                 value: Some(value),
                 unit,
                 age_ms: Some(age),
@@ -954,10 +1004,15 @@ struct StatusQuery {
 fn launch_clock(msg: &crate::telemetry_db::LaunchClockMsg, now_ms: i64) -> Option<Clock> {
     use crate::telemetry_db::LaunchClockKind;
     Some(match msg.kind {
-        LaunchClockKind::Idle => Clock { kind: "idle", ms: 0 },
+        LaunchClockKind::Idle => Clock {
+            kind: "idle",
+            ms: 0,
+        },
         LaunchClockKind::TMinus => {
             let remaining = match (msg.anchor_timestamp_ms, msg.duration_ms) {
-                (Some(anchor), Some(duration)) => duration.saturating_sub(now_ms.saturating_sub(anchor)),
+                (Some(anchor), Some(duration)) => {
+                    duration.saturating_sub(now_ms.saturating_sub(anchor))
+                }
                 (Some(anchor), None) => anchor.saturating_sub(now_ms),
                 (None, Some(duration)) => duration,
                 (None, None) => return None,
@@ -1043,7 +1098,9 @@ async fn get_status(
         let list = state.board_status_snapshot(now_ms.max(0) as u64).boards;
         (!list.is_empty()).then(|| (list.iter().filter(|b| b.seen).count(), list.len()))
     };
-    let bindings = crate::layout::load_layout().map(|layout| layout.watch_items).unwrap_or_default();
+    let bindings = crate::layout::load_layout()
+        .map(|layout| layout.watch_items)
+        .unwrap_or_default();
     let values = latest_values(&state.recent_telemetry_cache.lock().unwrap(), &bindings);
     let telemetry = move |dt: &str, sender: Option<&str>, index: usize| {
         values
@@ -1060,7 +1117,9 @@ async fn get_status(
         .unwrap_or("")
         .split(',')
         .map(str::trim)
-        .filter(|cmd| !cmd.is_empty() && command_watch_eligible(cmd) && principal.allows_command_name(cmd))
+        .filter(|cmd| {
+            !cmd.is_empty() && command_watch_eligible(cmd) && principal.allows_command_name(cmd)
+        })
         .take(crate::auth::MAX_WATCH_COMMANDS)
         .map(|cmd| (cmd.to_string(), action_state(cmd, &policy)))
         .collect();
@@ -1158,12 +1217,17 @@ mod tests {
         }
     }
 
-    fn base_input<'a>(telemetry: &'a dyn Fn(&str, Option<&str>, usize) -> Option<(f64, i64)>) -> Inputs<'a> {
+    fn base_input<'a>(
+        telemetry: &'a dyn Fn(&str, Option<&str>, usize) -> Option<(f64, i64)>,
+    ) -> Inputs<'a> {
         Inputs {
             now_ms: 100_000,
             rrls: false,
             flight_state: "In flight · Descent".into(),
-            clock: Some(Clock { kind: "tplus", ms: 83_000 }),
+            clock: Some(Clock {
+                kind: "tplus",
+                ms: 83_000,
+            }),
             boards: Some((5, 6)),
             telemetry,
             fixes: [None, None, None],
@@ -1193,11 +1257,23 @@ mod tests {
             "ToggleButtonInterlock",
             "NotACommand",
         ] {
-            assert!(!command_watch_eligible(cmd), "{cmd} must not be watch-eligible");
+            assert!(
+                !command_watch_eligible(cmd),
+                "{cmd} must not be watch-eligible"
+            );
             assert!(excluded_reason(cmd).is_some());
         }
-        for cmd in ["Abort", "Dump", "Nitrogen", "ToggleFlightBuzzer", "ResetTClock"] {
-            assert!(command_watch_eligible(cmd), "{cmd} should be watch-eligible");
+        for cmd in [
+            "Abort",
+            "Dump",
+            "Nitrogen",
+            "ToggleFlightBuzzer",
+            "ResetTClock",
+        ] {
+            assert!(
+                command_watch_eligible(cmd),
+                "{cmd} should be watch-eligible"
+            );
         }
         // Nothing is marked watch-safe by default.
         assert!(WATCH_SAFE_OVERRIDES.is_empty());
@@ -1217,9 +1293,16 @@ mod tests {
             message: "Opens the dump valve.".into(),
             button: "Dump".into(),
         };
-        let layout: Vec<LayoutAction> = vec![("Dump".into(), "Dump valve".into(), Some(confirm.clone()))];
+        let layout: Vec<LayoutAction> =
+            vec![("Dump".into(), "Dump valve".into(), Some(confirm.clone()))];
         let commands = ["Abort", "Dump", "Launch", "Nitrogen", "Igniter"];
-        let catalog = action_catalog(&commands, |cmd| cmd != "Nitrogen", &policy, &layout, dashboard_items(false));
+        let catalog = action_catalog(
+            &commands,
+            |cmd| cmd != "Nitrogen",
+            &policy,
+            &layout,
+            dashboard_items(false),
+        );
         let cmds: Vec<_> = catalog.actions.iter().map(|a| a.cmd.as_str()).collect();
         // Layout order first (Dump), then the rest in catalog order.
         assert_eq!(cmds, vec!["Dump", "Abort"]);
@@ -1228,14 +1311,24 @@ mod tests {
         assert_eq!(dump.confirm.as_ref(), Some(&confirm));
         assert!(!dump.enabled);
         assert_eq!(dump.reason.as_deref(), Some("Fill in progress."));
-        assert!(catalog.actions[1].abort && catalog.actions[1].enabled && catalog.actions[1].confirm.is_none());
+        assert!(
+            catalog.actions[1].abort
+                && catalog.actions[1].enabled
+                && catalog.actions[1].confirm.is_none()
+        );
         let excluded: Vec<_> = catalog.excluded.iter().map(|a| a.cmd.as_str()).collect();
         assert_eq!(excluded, vec!["Launch", "Igniter"]);
         assert_eq!(catalog.max_per_page, 2);
         assert_eq!(catalog.dashboard.actions, vec!["Abort"]);
         assert_eq!(catalog.dashboard.items, dashboard_items(false));
         // Abort not permitted: no default dashboard action.
-        let none = action_catalog(&commands, |cmd| cmd != "Abort", &policy, &[], dashboard_items(true));
+        let none = action_catalog(
+            &commands,
+            |cmd| cmd != "Abort",
+            &policy,
+            &[],
+            dashboard_items(true),
+        );
         assert!(none.dashboard.actions.is_empty());
     }
 
@@ -1255,7 +1348,13 @@ mod tests {
         for control in &mut policy.controls {
             control.enabled = false;
         }
-        assert_eq!(action_state("Abort", &policy), ActionState { enabled: true, reason: None });
+        assert_eq!(
+            action_state("Abort", &policy),
+            ActionState {
+                enabled: true,
+                reason: None
+            }
+        );
         let dump = action_state("Dump", &policy);
         assert!(!dump.enabled && dump.reason.is_some());
         assert_eq!(
@@ -1306,7 +1405,10 @@ mod tests {
         assert_eq!(value["items"]["tank_pressure"]["stale"], true);
         assert_eq!(value["items"]["tank_pressure"]["level"], "warn");
         assert_eq!(value["items"]["t_clock"]["text"], "T+ 01:23");
-        assert_eq!(value["items"]["flight_state"]["text"], "In flight · Descent");
+        assert_eq!(
+            value["items"]["flight_state"]["text"],
+            "In flight · Descent"
+        );
         assert_eq!(value["items"]["boards"]["text"], "5/6");
         assert_eq!(value["items"]["boards"]["level"], "warn");
         assert_eq!(value["items"]["station_link"]["text"], "OK · 0s");
@@ -1337,15 +1439,32 @@ mod tests {
     #[test]
     fn shipped_layouts_bind_the_built_in_watch_channels() {
         let built_in = wanted_channels(&[]);
-        for file in ["layout/layout.json", "layout/layout_hitl.json", "layout/layout_test_fire.json"] {
+        for file in [
+            "layout/layout.json",
+            "layout/layout_hitl.json",
+            "layout/layout_test_fire.json",
+        ] {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
-            let layout: crate::layout::LayoutConfig = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let layout: crate::layout::LayoutConfig =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             assert!(!layout.watch_items.is_empty(), "{file}");
             for item in ITEMS {
-                assert_eq!(item_channels(item, &layout.watch_items), item_channels(item, &[]), "{file}: {}", item.id);
+                assert_eq!(
+                    item_channels(item, &layout.watch_items),
+                    item_channels(item, &[]),
+                    "{file}: {}",
+                    item.id
+                );
             }
             assert_eq!(wanted_channels(&layout.watch_items), built_in, "{file}");
-            assert_eq!(item_channels(ITEMS.iter().find(|i| i.id == "av_battery").unwrap(), &layout.watch_items).unwrap()[0], ("BATTERY_VOLTAGE".into(), Some("PB".into()), 0));
+            assert_eq!(
+                item_channels(
+                    ITEMS.iter().find(|i| i.id == "av_battery").unwrap(),
+                    &layout.watch_items
+                )
+                .unwrap()[0],
+                ("BATTERY_VOLTAGE".into(), Some("PB".into()), 0)
+            );
         }
     }
 
@@ -1354,7 +1473,11 @@ mod tests {
     fn a_layout_binding_replaces_an_items_channels() {
         let bindings = vec![crate::layout::WatchItemBinding {
             id: "tank_pressure".into(),
-            channels: vec![crate::layout::WatchChannel { data_type: "LOX_TANK_PSI".into(), sender_id: Some("EB".into()), index: 1 }],
+            channels: vec![crate::layout::WatchChannel {
+                data_type: "LOX_TANK_PSI".into(),
+                sender_id: Some("EB".into()),
+                index: 1,
+            }],
         }];
         let telemetry = |dt: &str, sender: Option<&str>, index: usize| match (dt, sender, index) {
             ("LOX_TANK_PSI", Some("EB"), 1) => Some((431.0, 99_900)),
@@ -1364,7 +1487,11 @@ mod tests {
         let mut input = base_input(&telemetry);
         input.bindings = &bindings;
         assert_eq!(build_status(&input).items["tank_pressure"].text, "431");
-        assert!(wanted_channels(&bindings).contains(&("LOX_TANK_PSI".into(), Some("EB".into()), 1)));
+        assert!(wanted_channels(&bindings).contains(&(
+            "LOX_TANK_PSI".into(),
+            Some("EB".into()),
+            1
+        )));
         assert!(!wanted_channels(&bindings).contains(&("OX_TANK_PRESSURE".into(), None, 0)));
         input.bindings = &[];
         assert_eq!(build_status(&input).items["tank_pressure"].text, "812");
@@ -1378,9 +1505,20 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                "flight_state", "t_clock", "altitude", "velocity", "gps_altitude", "gps_sats",
-                "rocket_fix_age", "tank_pressure", "chamber_pressure", "loadcell_mass",
-                "fill_percent", "station_link", "boards", "av_battery"
+                "flight_state",
+                "t_clock",
+                "altitude",
+                "velocity",
+                "gps_altitude",
+                "gps_sats",
+                "rocket_fix_age",
+                "tank_pressure",
+                "chamber_pressure",
+                "loadcell_mass",
+                "fill_percent",
+                "station_link",
+                "boards",
+                "av_battery"
             ]
         );
     }
@@ -1393,45 +1531,83 @@ mod tests {
             anchor_timestamp_ms: anchor,
             duration_ms: duration,
         };
-        assert_eq!(launch_clock(&msg(LaunchClockKind::Idle, None, None), 0), Some(Clock { kind: "idle", ms: 0 }));
         assert_eq!(
-            launch_clock(&msg(LaunchClockKind::TMinus, Some(1_000), Some(10_000)), 4_000),
-            Some(Clock { kind: "tminus", ms: 7_000 })
+            launch_clock(&msg(LaunchClockKind::Idle, None, None), 0),
+            Some(Clock {
+                kind: "idle",
+                ms: 0
+            })
         );
         assert_eq!(
-            launch_clock(&msg(LaunchClockKind::TMinus, Some(1_000), Some(10_000)), 40_000),
-            Some(Clock { kind: "tminus", ms: 0 })
+            launch_clock(
+                &msg(LaunchClockKind::TMinus, Some(1_000), Some(10_000)),
+                4_000
+            ),
+            Some(Clock {
+                kind: "tminus",
+                ms: 7_000
+            })
         );
-        assert_eq!(launch_clock(&msg(LaunchClockKind::TMinus, None, None), 0), None);
+        assert_eq!(
+            launch_clock(
+                &msg(LaunchClockKind::TMinus, Some(1_000), Some(10_000)),
+                40_000
+            ),
+            Some(Clock {
+                kind: "tminus",
+                ms: 0
+            })
+        );
+        assert_eq!(
+            launch_clock(&msg(LaunchClockKind::TMinus, None, None), 0),
+            None
+        );
         assert_eq!(
             launch_clock(&msg(LaunchClockKind::TPlus, Some(1_000), None), 5_000),
-            Some(Clock { kind: "tplus", ms: 4_000 })
+            Some(Clock {
+                kind: "tplus",
+                ms: 4_000
+            })
         );
         assert_eq!(
             launch_clock(&msg(LaunchClockKind::TPlus, None, Some(2_500)), 5_000),
-            Some(Clock { kind: "tplus", ms: 2_500 })
+            Some(Clock {
+                kind: "tplus",
+                ms: 2_500
+            })
         );
     }
 
     #[test]
     fn latest_values_pick_newest_row_per_channel() {
-        let row = |ts, dt: &str, sender: &str, values: Vec<Option<f32>>| crate::types::TelemetryRow {
-            timestamp_ms: ts,
-            data_type: dt.into(),
-            sender_id: sender.into(),
-            values, over_range: 0, over_range_low: 0,
-        };
+        let row =
+            |ts, dt: &str, sender: &str, values: Vec<Option<f32>>| crate::types::TelemetryRow {
+                timestamp_ms: ts,
+                data_type: dt.into(),
+                sender_id: sender.into(),
+                values,
+                over_range: 0,
+                over_range_low: 0,
+            };
         let rows: std::collections::VecDeque<_> = vec![
             row(1, "OX_TANK_PRESSURE", "VB", vec![Some(10.0)]),
             row(2, "BATTERY_VOLTAGE", "XX", vec![Some(9.0)]),
             row(3, "OX_TANK_PRESSURE", "VB", vec![Some(20.0)]),
             row(4, "BATTERY_VOLTAGE", "PB", vec![Some(15.5)]),
-            row(5, "DESCENT_STATE", "FC", vec![None, None, Some(100.0), None]),
+            row(
+                5,
+                "DESCENT_STATE",
+                "FC",
+                vec![None, None, Some(100.0), None],
+            ),
         ]
         .into();
         let found = latest_values(&rows, &[]);
         assert_eq!(found[&("OX_TANK_PRESSURE".into(), None, 0)], (20.0, 3));
-        assert_eq!(found[&("BATTERY_VOLTAGE".into(), Some("PB".into()), 0)], (15.5, 4));
+        assert_eq!(
+            found[&("BATTERY_VOLTAGE".into(), Some("PB".into()), 0)],
+            (15.5, 4)
+        );
         assert_eq!(found[&("DESCENT_STATE".into(), None, 2)], (100.0, 5));
         assert!(!found.contains_key(&("DESCENT_STATE".into(), None, 3)));
     }
@@ -1475,13 +1651,19 @@ mod tests {
             .route("/ws", get(|| async { "reached" }))
             .route("/tiles/{z}/{x}/{y}", get(|| async { "tile" }))
             .route("/tiles/{z}/{x}/{y}/extra", get(|| async { "reached" }))
-            .route(VOICE_STATUS_PATH, get(|| async { "reached" }).post(|| async { "reached" }))
+            .route(
+                VOICE_STATUS_PATH,
+                get(|| async { "reached" }).post(|| async { "reached" }),
+            )
             .route(VOICE_WS_PATH, get(|| async { "reached" }))
             .route("/api/voice/ws/extra", get(|| async { "reached" }))
             .route("/radio", get(|| async { "reached" }))
             .route("/api/program/commentary/ws", get(|| async { "reached" }))
             .route("/api/live_streams/control", post(|| async { "reached" }))
-            .route("/api/media-assets/program/audio", get(|| async { "reached" }))
+            .route(
+                "/api/media-assets/program/audio",
+                get(|| async { "reached" }),
+            )
             .merge(routes())
             .layer(axum::middleware::from_fn(scope_watch_tokens))
             .with_state(state.clone());
@@ -1508,11 +1690,18 @@ mod tests {
         .unwrap();
         let response = app.clone().oneshot(request).await.unwrap();
         let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
         (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    async fn issue(app: &axum::Router, parent: &str, device: &str, commands: &[&str]) -> WatchTokenGrant {
+    async fn issue(
+        app: &axum::Router,
+        parent: &str,
+        device: &str,
+        commands: &[&str],
+    ) -> WatchTokenGrant {
         let (status, body) = call(
             app,
             "POST",
@@ -1567,7 +1756,10 @@ mod tests {
         // Without the account permission the request is narrowed to no voice.
         let operator = issue_voice(&app, "operator-phone", "phone-o").await;
         assert!(!operator.voice);
-        assert!(matches!(voice(operator.token.clone()).await, Err(AuthFailure::Forbidden(_))));
+        assert!(matches!(
+            voice(operator.token.clone()).await,
+            Err(AuthFailure::Forbidden(_))
+        ));
         // Not asked for: not granted, even for a speaker.
         let quiet = issue(&app, "speaker-phone", "phone-q", &[]).await;
         assert!(!quiet.voice);
@@ -1581,14 +1773,22 @@ mod tests {
         assert!(!principal.permissions.set_system_time && !principal.calibration_access.view);
         assert!(!principal.can_manage_stream());
         assert!(matches!(
-            state.auth.authorize_token(&state.auth_db, Some(&speaker.token), Permission::SendCommands).await,
+            state
+                .auth
+                .authorize_token(
+                    &state.auth_db,
+                    Some(&speaker.token),
+                    Permission::SendCommands
+                )
+                .await,
             Err(AuthFailure::Forbidden(_))
         ));
         // Administrators inherit voice.
         assert!(issue_voice(&app, "admin-phone", "phone-a").await.voice);
         // Revoking the account's permission stops the existing token at once.
         let users: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(root.0.join("auth.json")).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(root.0.join("auth.json")).unwrap())
+                .unwrap();
         let mut revoked = users.clone();
         for user in revoked["users"].as_array_mut().unwrap() {
             if user["username"] == "speaker" {
@@ -1596,12 +1796,18 @@ mod tests {
             }
         }
         std::fs::write(root.0.join("auth.json"), revoked.to_string()).unwrap();
-        assert!(matches!(voice(speaker.token.clone()).await, Err(AuthFailure::Forbidden(_))));
+        assert!(matches!(
+            voice(speaker.token.clone()).await,
+            Err(AuthFailure::Forbidden(_))
+        ));
         std::fs::write(root.0.join("auth.json"), users.to_string()).unwrap();
         assert!(voice(speaker.token.clone()).await.is_ok());
         // The grant does not widen the router scope beyond the voice endpoints.
         let token = Some(speaker.token.as_str());
-        assert_eq!(call(&app, "GET", "/api/voice/status", token, None).await.0, StatusCode::OK);
+        assert_eq!(
+            call(&app, "GET", "/api/voice/status", token, None).await.0,
+            StatusCode::OK
+        );
         for (method, uri) in [
             ("GET", "/radio"),
             ("GET", "/api/program/commentary/ws"),
@@ -1611,14 +1817,24 @@ mod tests {
             ("GET", "/api/voice/ws/extra"),
             ("GET", "/api/recent"),
         ] {
-            assert_eq!(call(&app, method, uri, token, None).await.0, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert_eq!(
+                call(&app, method, uri, token, None).await.0,
+                StatusCode::FORBIDDEN,
+                "{method} {uri}"
+            );
         }
     }
 
     #[tokio::test]
     async fn token_scope_excludes_launch_pyro_and_unpermitted_commands() {
         let (_root, state, app) = fixture().await;
-        let grant = issue(&app, "operator-phone", "phone-1", &["Abort", "Dump", "Launch", "Igniter", "Nitrogen", "Dump"]).await;
+        let grant = issue(
+            &app,
+            "operator-phone",
+            "phone-1",
+            &["Abort", "Dump", "Launch", "Igniter", "Nitrogen", "Dump"],
+        )
+        .await;
         assert!(grant.token.starts_with("gsw1."));
         // Launch/Igniter are never watch-eligible; Nitrogen is not in the
         // account's command list; duplicates collapse.
@@ -1679,7 +1895,14 @@ mod tests {
         let (_root, _state, app) = fixture().await;
         let grant = issue(&app, "operator-phone", "phone-1", &["Abort"]).await;
         let token = Some(grant.token.as_str());
-        let (status, body) = call(&app, "GET", "/api/watch/status?units=imperial&actions=Abort,Launch,Dump", token, None).await;
+        let (status, body) = call(
+            &app,
+            "GET",
+            "/api/watch/status?units=imperial&actions=Abort,Launch,Dump",
+            token,
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["v"], 1);
@@ -1689,27 +1912,57 @@ mod tests {
         assert!(value["actions"].get("Launch").is_none());
         assert!(value["actions"].get("Dump").is_none());
         assert!(body.len() < 8 * 1024);
-        assert_eq!(call(&app, "POST", "/api/command", token, Some(serde_json::json!("Abort"))).await.0, StatusCode::OK);
+        assert_eq!(
+            call(
+                &app,
+                "POST",
+                "/api/command",
+                token,
+                Some(serde_json::json!("Abort"))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
         for (method, uri) in [
             ("GET", "/api/recent"),
             ("GET", "/api/action_policy"),
             ("GET", ACTIONS_PATH),
             ("GET", "/api/command"),
         ] {
-            assert_eq!(call(&app, method, uri, token, None).await.0, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert_eq!(
+                call(&app, method, uri, token, None).await.0,
+                StatusCode::FORBIDDEN,
+                "{method} {uri}"
+            );
         }
         // A watch token can never mint or revoke tokens.
         assert_eq!(
-            call(&app, "POST", "/api/auth/watch-token", token, Some(serde_json::json!({"device_id":"x"}))).await.0,
+            call(
+                &app,
+                "POST",
+                "/api/auth/watch-token",
+                token,
+                Some(serde_json::json!({"device_id":"x"}))
+            )
+            .await
+            .0,
             StatusCode::FORBIDDEN
         );
         // WebSocket tokens travel in the query string.
         let ws = format!("/ws?token={}", grant.token);
-        assert_eq!(call(&app, "GET", &ws, None, None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            call(&app, "GET", &ws, None, None).await.0,
+            StatusCode::FORBIDDEN
+        );
         // Map tiles are read-only and allowed (the compass map background);
         // nothing else under /tiles and no other method.
         for uri in ["/tiles/15/9204/12054.jpg", "/tiles/3/1/2"] {
-            assert_eq!(call(&app, "GET", uri, token, None).await, (StatusCode::OK, "tile".into()), "{uri}");
+            assert_eq!(
+                call(&app, "GET", uri, token, None).await,
+                (StatusCode::OK, "tile".into()),
+                "{uri}"
+            );
         }
         for (method, uri) in [
             ("GET", "/tiles/15/9204/12054/extra"),
@@ -1717,13 +1970,31 @@ mod tests {
             ("POST", "/tiles/15/9204/12054.jpg"),
             ("GET", "/tiles/15/9204/12054.jpg/../../api/recent"),
         ] {
-            assert_eq!(call(&app, method, uri, token, None).await.0, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert_eq!(
+                call(&app, method, uri, token, None).await.0,
+                StatusCode::FORBIDDEN,
+                "{method} {uri}"
+            );
         }
         let tile_ws = format!("/tiles/1/1/1?token={}", grant.token);
-        assert_eq!(call(&app, "GET", &tile_ws, None, None).await.0, StatusCode::FORBIDDEN, "query tokens stay refused");
+        assert_eq!(
+            call(&app, "GET", &tile_ws, None, None).await.0,
+            StatusCode::FORBIDDEN,
+            "query tokens stay refused"
+        );
         // A phone session is not affected.
-        assert_eq!(call(&app, "GET", "/api/recent", Some("operator-phone"), None).await.0, StatusCode::OK);
-        assert_eq!(call(&app, "GET", ACTIONS_PATH, Some("operator-phone"), None).await.0, StatusCode::OK);
+        assert_eq!(
+            call(&app, "GET", "/api/recent", Some("operator-phone"), None)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&app, "GET", ACTIONS_PATH, Some("operator-phone"), None)
+                .await
+                .0,
+            StatusCode::OK
+        );
     }
 
     #[tokio::test]
@@ -1746,19 +2017,41 @@ mod tests {
         assert!(authorized(second.token.clone()).await);
         // Explicit revoke of one device.
         let other = issue(&app, "operator-phone-2", "phone-2", &[]).await;
-        let (status, body) = call(&app, "POST", "/api/auth/watch-token/revoke", Some("operator-phone"),
-            Some(serde_json::json!({"device_id":"phone-1"}))).await;
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/api/auth/watch-token/revoke",
+            Some("operator-phone"),
+            Some(serde_json::json!({"device_id":"phone-1"})),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body.contains("\"revoked\":1"));
         assert!(!authorized(second.token.clone()).await);
         assert!(authorized(other.token.clone()).await);
         // Signing out the phone session that issued it revokes it.
         let third = issue(&app, "operator-phone", "phone-1", &["Abort"]).await;
-        assert_eq!(call(&app, "POST", "/api/auth/logout", Some("operator-phone"), None).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(
+            call(
+                &app,
+                "POST",
+                "/api/auth/logout",
+                Some("operator-phone"),
+                None
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
         assert!(!authorized(third.token.clone()).await);
         assert!(authorized(other.token.clone()).await);
         // The watch can sign itself out.
-        assert_eq!(call(&app, "POST", "/api/auth/logout", Some(&other.token), None).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(
+            call(&app, "POST", "/api/auth/logout", Some(&other.token), None)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
         assert!(!authorized(other.token).await);
         // Disabling the account stops a live token at once.
         let fourth = issue(&app, "operator-phone-2", "phone-2", &["Abort"]).await;
@@ -1772,16 +2065,39 @@ mod tests {
     async fn anonymous_and_invalid_requests_cannot_get_tokens() {
         let (_root, _state, app) = fixture().await;
         assert_eq!(
-            call(&app, "POST", "/api/auth/watch-token", None, Some(serde_json::json!({"device_id":"x"}))).await.0,
+            call(
+                &app,
+                "POST",
+                "/api/auth/watch-token",
+                None,
+                Some(serde_json::json!({"device_id":"x"}))
+            )
+            .await
+            .0,
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
-            call(&app, "POST", "/api/auth/watch-token", Some("operator-phone"),
-                Some(serde_json::json!({"device_id":"bad id!"}))).await.0,
+            call(
+                &app,
+                "POST",
+                "/api/auth/watch-token",
+                Some("operator-phone"),
+                Some(serde_json::json!({"device_id":"bad id!"}))
+            )
+            .await
+            .0,
             StatusCode::FORBIDDEN
         );
         assert_eq!(
-            call(&app, "GET", STATUS_PATH, Some("gsw1.not-a-real-token"), None).await.0,
+            call(
+                &app,
+                "GET",
+                STATUS_PATH,
+                Some("gsw1.not-a-real-token"),
+                None
+            )
+            .await
+            .0,
             StatusCode::UNAUTHORIZED
         );
     }
@@ -1797,11 +2113,32 @@ mod tests {
             .route("/api/command", post(crate::web::send_command_entry))
             .layer(axum::middleware::from_fn(scope_watch_tokens))
             .with_state(state.clone());
-        let (status, body) = call(&real, "POST", "/api/command", Some(&grant.token), Some(serde_json::json!("Abort"))).await;
+        let (status, body) = call(
+            &real,
+            "POST",
+            "/api/command",
+            Some(&grant.token),
+            Some(serde_json::json!("Abort")),
+        )
+        .await;
         assert!(status.is_success(), "{status} {body}");
-        let (status, body) = call(&real, "POST", "/api/command", Some(&grant.token), Some(serde_json::json!("Dump"))).await;
+        let (status, body) = call(
+            &real,
+            "POST",
+            "/api/command",
+            Some(&grant.token),
+            Some(serde_json::json!("Dump")),
+        )
+        .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        let (status, _) = call(&real, "POST", "/api/command", Some(&grant.token), Some(serde_json::json!("Launch"))).await;
+        let (status, _) = call(
+            &real,
+            "POST",
+            "/api/command",
+            Some(&grant.token),
+            Some(serde_json::json!("Launch")),
+        )
+        .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 }

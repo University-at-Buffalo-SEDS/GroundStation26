@@ -32,7 +32,10 @@ pub(crate) struct Hold {
 
 /// An ingress refusal that admitted nothing and passes: try again later.
 pub(crate) fn transient(error: &TelemetryError) -> bool {
-    matches!(error, TelemetryError::Io("rx queue busy" | "shared priority queue saturated"))
+    matches!(
+        error,
+        TelemetryError::Io("rx queue busy" | "shared priority queue saturated")
+    )
 }
 
 /// Whether a received frame (or any record of a wire bundle) is Abort traffic.
@@ -60,7 +63,10 @@ impl Hold {
     /// Offers the held frames, oldest first, until one is refused as busy.
     /// A frame refused for any other reason is dropped (as before: it would
     /// never be taken) and its error returned after the pass.
-    fn drain(&mut self, enqueue: &mut dyn FnMut(&[u8], Option<u64>) -> Result<(), TelemetryError>) -> Result<(), TelemetryError> {
+    fn drain(
+        &mut self,
+        enqueue: &mut dyn FnMut(&[u8], Option<u64>) -> Result<(), TelemetryError>,
+    ) -> Result<(), TelemetryError> {
         let mut failure = Ok(());
         while let Some(front) = self.frames.front() {
             match enqueue(&front.bytes, front.rx_ns) {
@@ -92,7 +98,11 @@ impl Hold {
             }
             // Abort traffic is kept even past the bound (a handful at most).
         }
-        self.frames.push_back(Held { bytes: bytes.to_vec(), rx_ns, abort });
+        self.frames.push_back(Held {
+            bytes: bytes.to_vec(),
+            rx_ns,
+            abort,
+        });
     }
 
     /// One received frame: the held ones go first, then this one; any the
@@ -118,7 +128,10 @@ impl Hold {
     }
 
     /// A pass with no new frame: offer what is held.
-    pub(crate) fn pass(&mut self, enqueue: &mut dyn FnMut(&[u8], Option<u64>) -> Result<(), TelemetryError>) -> Result<(), TelemetryError> {
+    pub(crate) fn pass(
+        &mut self,
+        enqueue: &mut dyn FnMut(&[u8], Option<u64>) -> Result<(), TelemetryError>,
+    ) -> Result<(), TelemetryError> {
         self.drain(enqueue)
     }
 }
@@ -126,7 +139,10 @@ impl Hold {
 /// The hold of each (router, side). An emptied hold is removed.
 static HOLDS: Mutex<Option<HashMap<(usize, RouterSideId), Hold>>> = Mutex::new(None);
 
-fn enqueue_on(router: &Router, side: RouterSideId) -> impl FnMut(&[u8], Option<u64>) -> Result<(), TelemetryError> + '_ {
+fn enqueue_on(
+    router: &Router,
+    side: RouterSideId,
+) -> impl FnMut(&[u8], Option<u64>) -> Result<(), TelemetryError> + '_ {
     move |bytes, rx_ns| match rx_ns {
         Some(rx_ns) => router.rx_packed_queue_from_side_at(bytes, side, rx_ns),
         None => router.rx_packed_queue_from_side(bytes, side),
@@ -135,7 +151,9 @@ fn enqueue_on(router: &Router, side: RouterSideId) -> impl FnMut(&[u8], Option<u
 
 fn with_hold<T>(router: &Router, side: RouterSideId, f: impl FnOnce(&mut Hold) -> T) -> T {
     let key = (router as *const Router as usize, side);
-    let mut holds = HOLDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut holds = HOLDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let map = holds.get_or_insert_with(HashMap::new);
     let hold = map.entry(key).or_default();
     let result = f(hold);
@@ -147,7 +165,12 @@ fn with_hold<T>(router: &Router, side: RouterSideId, f: impl FnOnce(&mut Hold) -
 
 /// Queues a received frame on `side`, keeping it (and its receive stamp) for
 /// the next pass if the ingress queue is busy or full. Never waits.
-pub(crate) fn queue(router: &Router, side: RouterSideId, bytes: &[u8], rx_ns: Option<u64>) -> Result<(), TelemetryError> {
+pub(crate) fn queue(
+    router: &Router,
+    side: RouterSideId,
+    bytes: &[u8],
+    rx_ns: Option<u64>,
+) -> Result<(), TelemetryError> {
     let mut enqueue = enqueue_on(router, side);
     with_hold(router, side, |hold| hold.offer(bytes, rx_ns, &mut enqueue))
 }
@@ -218,9 +241,16 @@ mod tests {
     /// order with frames received after it; no offer ever waits.
     #[test]
     fn a_frame_refused_as_busy_is_delivered_later_in_order() {
-        let (a, b, c) = (frame("BATTERY_VOLTAGE", &[1, 0, 0, 0], 1), frame("BATTERY_VOLTAGE", &[2, 0, 0, 0], 2), frame("BATTERY_VOLTAGE", &[3, 0, 0, 0], 3));
+        let (a, b, c) = (
+            frame("BATTERY_VOLTAGE", &[1, 0, 0, 0], 1),
+            frame("BATTERY_VOLTAGE", &[2, 0, 0, 0], 2),
+            frame("BATTERY_VOLTAGE", &[3, 0, 0, 0], 3),
+        );
         let mut hold = Hold::default();
-        let mut queue = Queue { busy: 1, taken: Vec::new() };
+        let mut queue = Queue {
+            busy: 1,
+            taken: Vec::new(),
+        };
         let started = std::time::Instant::now();
         hold.offer(&a, None, &mut queue.enqueue()).unwrap();
         assert_eq!(hold.len(), 1, "busy: kept, not dropped");
@@ -229,13 +259,24 @@ mod tests {
         hold.offer(&b, None, &mut queue.enqueue()).unwrap();
         assert_eq!(hold.len(), 2, "a later frame waits behind the held one");
         hold.offer(&c, None, &mut queue.enqueue()).unwrap();
-        assert_eq!(queue.taken, vec![a.clone(), b.clone(), c.clone()], "in order");
+        assert_eq!(
+            queue.taken,
+            vec![a.clone(), b.clone(), c.clone()],
+            "in order"
+        );
         assert_eq!(hold.len(), 0);
         queue.busy = 1;
         hold.offer(&a, None, &mut queue.enqueue()).unwrap();
         hold.pass(&mut queue.enqueue()).unwrap();
-        assert_eq!(queue.taken.len(), 4, "a pass with no new frame delivers the held one");
-        assert!(started.elapsed() < std::time::Duration::from_millis(500), "no offer waits");
+        assert_eq!(
+            queue.taken.len(),
+            4,
+            "a pass with no new frame delivers the held one"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "no offer waits"
+        );
     }
 
     /// Full: the oldest ordinary frame goes, Abort traffic never does.
@@ -247,28 +288,56 @@ mod tests {
         let ordinary = |i: u32| frame("BATTERY_VOLTAGE", &i.to_le_bytes(), 10 + u64::from(i));
         assert!(!is_abort_traffic(&ordinary(0)));
         let mut hold = Hold::default();
-        let mut queue = Queue { busy: usize::MAX, taken: Vec::new() };
+        let mut queue = Queue {
+            busy: usize::MAX,
+            taken: Vec::new(),
+        };
         hold.offer(&abort, None, &mut queue.enqueue()).unwrap();
         for i in 0..HOLD_FRAMES as u32 {
-            hold.offer(&ordinary(i), None, &mut queue.enqueue()).unwrap();
+            hold.offer(&ordinary(i), None, &mut queue.enqueue())
+                .unwrap();
         }
         assert_eq!(hold.len(), HOLD_FRAMES, "bounded");
         assert_eq!(hold.dropped, 1);
-        assert!(hold.frames.iter().any(|h| h.bytes == abort), "the Abort is kept");
-        assert!(!hold.frames.iter().any(|h| h.bytes == ordinary(0)), "the oldest ordinary frame went");
-        hold.offer(&aborted_state, None, &mut queue.enqueue()).unwrap();
-        assert!(hold.frames.iter().any(|h| h.bytes == aborted_state), "Abort traffic is never dropped");
+        assert!(
+            hold.frames.iter().any(|h| h.bytes == abort),
+            "the Abort is kept"
+        );
+        assert!(
+            !hold.frames.iter().any(|h| h.bytes == ordinary(0)),
+            "the oldest ordinary frame went"
+        );
+        hold.offer(&aborted_state, None, &mut queue.enqueue())
+            .unwrap();
+        assert!(
+            hold.frames.iter().any(|h| h.bytes == aborted_state),
+            "Abort traffic is never dropped"
+        );
         // A hold of nothing but Abort traffic keeps it all, even past the bound.
         let mut full = Hold::default();
         for i in 0..HOLD_FRAMES as u64 + 2 {
-            full.offer(&frame("ABORT", b"SEDS_MANUAL_ABORT_V1:T", 100 + i), None, &mut queue.enqueue()).unwrap();
+            full.offer(
+                &frame("ABORT", b"SEDS_MANUAL_ABORT_V1:T", 100 + i),
+                None,
+                &mut queue.enqueue(),
+            )
+            .unwrap();
         }
         assert_eq!(full.len(), HOLD_FRAMES + 2);
-        full.offer(&ordinary(99), None, &mut queue.enqueue()).unwrap();
-        assert_eq!(full.len(), HOLD_FRAMES + 2, "the ordinary frame is the one dropped");
+        full.offer(&ordinary(99), None, &mut queue.enqueue())
+            .unwrap();
+        assert_eq!(
+            full.len(),
+            HOLD_FRAMES + 2,
+            "the ordinary frame is the one dropped"
+        );
         queue.busy = 0;
         hold.pass(&mut queue.enqueue()).unwrap();
-        assert_eq!(queue.taken.first(), Some(&abort), "held frames leave oldest first");
+        assert_eq!(
+            queue.taken.first(),
+            Some(&abort),
+            "held frames leave oldest first"
+        );
     }
 
     /// Through the real SDK with a free ingress queue: the frame is taken at
@@ -282,6 +351,12 @@ mod tests {
         queue(&router, side, &bytes, None).unwrap();
         pass(&router, side).unwrap();
         let key = (&router as *const Router as usize, side);
-        assert!(!HOLDS.lock().unwrap().as_ref().is_some_and(|m| m.contains_key(&key)));
+        assert!(
+            !HOLDS
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|m| m.contains_key(&key))
+        );
     }
 }

@@ -54,7 +54,9 @@ pub(crate) fn base_url_for(layer: Layer) -> &'static str {
 /// ArcGIS `/{z}/{y}/{x}` order.
 pub(crate) fn tile_url(base: &str, z: u32, x: u32, y: u32) -> String {
     if base.contains("{z}") {
-        base.replace("{z}", &z.to_string()).replace("{x}", &x.to_string()).replace("{y}", &y.to_string())
+        base.replace("{z}", &z.to_string())
+            .replace("{x}", &x.to_string())
+            .replace("{y}", &y.to_string())
     } else {
         format!("{base}/{z}/{y}/{x}")
     }
@@ -129,8 +131,12 @@ pub(crate) fn bounds_for(layer: Layer, profile: Profile, z: u32) -> &'static [Bo
 pub(crate) fn default_bounds_for(layer: Layer, profile: Profile, z: u32) -> &'static [Bounds] {
     match (layer, profile) {
         (Layer::Imagery, _) | (Layer::Terrain, Profile::Rrls) => profile.default_bounds(z),
-        (Layer::Terrain, Profile::GroundStation) if z <= TERRAIN_BASE_COVERAGE_MAX_ZOOM => &[crate::NA_BOUNDS],
-        (Layer::Terrain, Profile::GroundStation) => profile.default_bounds(crate::BASE_COVERAGE_MAX_ZOOM + 1),
+        (Layer::Terrain, Profile::GroundStation) if z <= TERRAIN_BASE_COVERAGE_MAX_ZOOM => {
+            &[crate::NA_BOUNDS]
+        }
+        (Layer::Terrain, Profile::GroundStation) => {
+            profile.default_bounds(crate::BASE_COVERAGE_MAX_ZOOM + 1)
+        }
     }
 }
 
@@ -154,10 +160,16 @@ pub(crate) fn terrain_bounds(profile: Profile, z: u32) -> &'static [Bounds] {
 /// MAP_TERRAIN_MAX_ZOOM (default 12, at most 15).
 pub(crate) fn terrain_max_zoom(value: Option<&str>) -> Result<u32> {
     let z = match value {
-        Some(raw) => raw.trim().parse::<u32>().map_err(|_| anyhow::anyhow!("MAP_TERRAIN_MAX_ZOOM must be a number"))?,
+        Some(raw) => raw
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| anyhow::anyhow!("MAP_TERRAIN_MAX_ZOOM must be a number"))?,
         None => DEFAULT_TERRAIN_MAX_ZOOM,
     };
-    ensure!(z <= TERRAIN_MAX_NATIVE_ZOOM, "MAP_TERRAIN_MAX_ZOOM must be 0..={TERRAIN_MAX_NATIVE_ZOOM} (Terrarium's deepest zoom)");
+    ensure!(
+        z <= TERRAIN_MAX_NATIVE_ZOOM,
+        "MAP_TERRAIN_MAX_ZOOM must be 0..={TERRAIN_MAX_NATIVE_ZOOM} (Terrarium's deepest zoom)"
+    );
     Ok(z)
 }
 
@@ -185,19 +197,34 @@ mod tests {
 
     #[test]
     fn urls_follow_each_source_order() {
-        assert_eq!(tile_url(TERRAIN_BASE_URL, 12, 811, 1663), "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/12/811/1663.png");
-        assert_eq!(tile_url("https://example.test/tile", 3, 1, 2), "https://example.test/tile/3/2/1");
+        assert_eq!(
+            tile_url(TERRAIN_BASE_URL, 12, 811, 1663),
+            "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/12/811/1663.png"
+        );
+        assert_eq!(
+            tile_url("https://example.test/tile", 3, 1, 2),
+            "https://example.test/tile/3/2/1"
+        );
     }
 
     #[test]
     fn terrain_covers_north_america_coarsely_and_detail_regions_deeply() {
-        assert_eq!(terrain_bounds(Profile::GroundStation, 6), &[crate::NA_BOUNDS]);
+        assert_eq!(
+            terrain_bounds(Profile::GroundStation, 6),
+            &[crate::NA_BOUNDS]
+        );
         let deep = terrain_bounds(Profile::GroundStation, 7);
         assert!(!deep.contains(&crate::NA_BOUNDS));
         // The West Texas launch site is covered at the default depth.
         let (lon, lat) = (-102.046, 31.758);
-        assert!(deep.iter().any(|b| lon >= b.0 && lon <= b.2 && lat >= b.1 && lat <= b.3));
-        assert_eq!(terrain_bounds(Profile::Rrls, 12), crate::profile::RRLS_BOUNDS);
+        assert!(
+            deep.iter()
+                .any(|b| lon >= b.0 && lon <= b.2 && lat >= b.1 && lat <= b.3)
+        );
+        assert_eq!(
+            terrain_bounds(Profile::Rrls, 12),
+            crate::profile::RRLS_BOUNDS
+        );
         // A bounded plan: well under the imagery's millions of tiles.
         let tiles = planned_terrain_tiles(Profile::GroundStation, DEFAULT_TERRAIN_MAX_ZOOM);
         assert!(tiles > 1_000 && tiles < 20_000, "{tiles}");

@@ -3,11 +3,11 @@
 //! and confirmation of the CRC-32 the DAQ computed. The state machine is pure
 //! (time and status in, messages out) so it is tested against a lossy DAQ
 //! model; `run` drives it on the network.
+use super::waveform;
 use super::wire::{
     CHUNK_SAMPLES, TABLE_BAD_LENGTH, TABLE_BAD_SAMPLE, TABLE_CRC_ERROR, TABLE_LOADING, TABLE_READY,
     TableMsg, TableOp, TableStatus,
 };
-use super::waveform;
 use serde::Serialize;
 use std::time::{Duration, Instant};
 
@@ -101,7 +101,8 @@ impl Uploader {
         Vec::new()
     }
     fn due(&self, now: Instant, every: Duration) -> bool {
-        self.last_tx.is_none_or(|t| now.saturating_duration_since(t) >= every)
+        self.last_tx
+            .is_none_or(|t| now.saturating_duration_since(t) >= every)
     }
 
     /// One step. `status` is the latest table block with the time it was
@@ -109,18 +110,23 @@ impl Uploader {
     /// an answer to it. Returns the messages to send now, in order.
     pub fn step(&mut self, now: Instant, status: Option<(TableStatus, Instant)>) -> Vec<TableMsg> {
         let fresh = status.filter(|(_, at)| self.last_tx.is_none_or(|tx| *at > tx));
-        let ours = fresh.map(|(s, _)| s).filter(|s| s.upload_id == self.upload_id);
+        let ours = fresh
+            .map(|(s, _)| s)
+            .filter(|s| s.upload_id == self.upload_id);
         let elapsed = now.saturating_duration_since(self.phase_since);
         let out = match self.phase {
             Phase::Done | Phase::Failed => return Vec::new(),
             Phase::Begin => {
                 if let Some(s) = ours {
                     if s.state == TABLE_BAD_LENGTH {
-                        return self.fail(format!("The DAQ refused a {}-sample table.", self.len()));
+                        return self
+                            .fail(format!("The DAQ refused a {}-sample table.", self.len()));
                     }
-                    if s.state == TABLE_LOADING && s.len == self.len() && s.expected_crc == self.crc {
+                    if s.state == TABLE_LOADING && s.len == self.len() && s.expected_crc == self.crc
+                    {
                         self.enter(Phase::Data, now);
-                        let all: Vec<TableMsg> = (0..self.chunk_count()).map(|k| self.chunk(k)).collect();
+                        let all: Vec<TableMsg> =
+                            (0..self.chunk_count()).map(|k| self.chunk(k)).collect();
                         self.enter(Phase::Repair, now);
                         self.last_tx = Some(now);
                         return all;
@@ -245,7 +251,10 @@ mod tests {
         fn rx(&mut self, m: &TableMsg) {
             match m.op {
                 TableOp::Begin => {
-                    if self.t.state == TABLE_LOADING && self.t.upload_id == m.upload_id && self.t.len == m.index {
+                    if self.t.state == TABLE_LOADING
+                        && self.t.upload_id == m.upload_id
+                        && self.t.len == m.index
+                    {
                         return;
                     }
                     let bad = m.index < 16 || m.index > 512 || m.index % 2 != 0;
@@ -271,20 +280,36 @@ mod tests {
                     self.t.chunks |= 1 << (at / 32);
                 }
                 TableOp::Commit => {
-                    if self.t.state == TABLE_LOADING && m.upload_id == self.t.upload_id && self.t.chunks == self.full() {
+                    if self.t.state == TABLE_LOADING
+                        && m.upload_id == self.t.upload_id
+                        && self.t.chunks == self.full()
+                    {
                         self.t.state = TABLE_VERIFYING;
                         self.t.crc = waveform::shape_crc(&self.buf[..usize::from(self.t.len)]);
-                        self.t.state = if self.t.crc == self.t.expected_crc { TABLE_READY } else { TABLE_CRC_ERROR };
+                        self.t.state = if self.t.crc == self.t.expected_crc {
+                            TABLE_READY
+                        } else {
+                            TABLE_CRC_ERROR
+                        };
                     }
                 }
-                TableOp::Clear => self.t = TableStatus { state: TABLE_EMPTY, ..TableStatus::default() },
+                TableOp::Clear => {
+                    self.t = TableStatus {
+                        state: TABLE_EMPTY,
+                        ..TableStatus::default()
+                    }
+                }
             }
         }
     }
 
     /// Runs an upload; `drop(i)` loses the i-th message, `corrupt` flips one
     /// stored code after the data phase.
-    fn simulate(codes: Vec<i16>, mut drop: impl FnMut(usize, &TableMsg) -> bool, corrupt: bool) -> (Uploader, Daq, usize) {
+    fn simulate(
+        codes: Vec<i16>,
+        mut drop: impl FnMut(usize, &TableMsg) -> bool,
+        corrupt: bool,
+    ) -> (Uploader, Daq, usize) {
         let start = Instant::now();
         let mut up = Uploader::new(0xABCD, codes, start);
         let mut daq = Daq::new();
@@ -313,7 +338,9 @@ mod tests {
     }
 
     fn codes(n: usize) -> Vec<i16> {
-        (0..n).map(|i| (-32767 + ((i * 997) % 65535) as i32) as i16).collect()
+        (0..n)
+            .map(|i| (-32767 + ((i * 997) % 65535) as i32) as i16)
+            .collect()
     }
 
     #[test]
@@ -325,7 +352,10 @@ mod tests {
         assert_eq!(&daq.buf[..500], &up.codes[..]);
         // BEGIN + 16 chunks + COMMIT.
         assert_eq!(sent, 18);
-        assert_eq!((up.repair_rounds, up.resent_chunks, up.chunks_confirmed), (0, 0, 16));
+        assert_eq!(
+            (up.repair_rounds, up.resent_chunks, up.chunks_confirmed),
+            (0, 0, 16)
+        );
     }
 
     #[test]
@@ -391,7 +421,11 @@ mod tests {
         let (up, _, _) = simulate(bad, |_, _| false, false);
         assert!(up.error.unwrap().contains("-1..1"));
         // Chunks never get through: bounded resends, then failure.
-        let (up, _, _) = simulate(codes(64), |_, m| m.op == TableOp::Data && m.index == 32, false);
+        let (up, _, _) = simulate(
+            codes(64),
+            |_, m| m.op == TableOp::Data && m.index == 32,
+            false,
+        );
         assert_eq!(up.phase, Phase::Failed);
         assert!(up.error.unwrap().contains("still missing"));
     }
@@ -403,10 +437,25 @@ mod tests {
         let begin = up.step(start, None);
         assert_eq!(begin.len(), 1);
         // A LOADING status for our id received before BEGIN went out is ignored.
-        let early = TableStatus { state: TABLE_LOADING, len: 64, upload_id: 5, expected_crc: up.crc, ..Default::default() };
-        assert!(up.step(start + Duration::from_millis(10), Some((early, start - Duration::from_millis(1)))).is_empty());
+        let early = TableStatus {
+            state: TABLE_LOADING,
+            len: 64,
+            upload_id: 5,
+            expected_crc: up.crc,
+            ..Default::default()
+        };
+        assert!(
+            up.step(
+                start + Duration::from_millis(10),
+                Some((early, start - Duration::from_millis(1)))
+            )
+            .is_empty()
+        );
         assert_eq!(up.phase, Phase::Begin);
-        let data = up.step(start + Duration::from_millis(20), Some((early, start + Duration::from_millis(15))));
+        let data = up.step(
+            start + Duration::from_millis(20),
+            Some((early, start + Duration::from_millis(15))),
+        );
         assert_eq!(data.len(), 2);
         assert_eq!(up.phase, Phase::Repair);
     }

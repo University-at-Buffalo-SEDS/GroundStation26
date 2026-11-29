@@ -1,7 +1,7 @@
 //! Fill mass and supercharge pressure for a target apogee
 //! (docs/apogee-planner.md section 4). Policy: fill first, then pressure.
-use super::flight::{fly, Config, Environment, FlightResult};
-use super::motor::{motor_for_fill, physics_motor_for_fill, MotorFit, PhysicsMotor};
+use super::flight::{Config, Environment, FlightResult, fly};
+use super::motor::{MotorFit, PhysicsMotor, motor_for_fill, physics_motor_for_fill};
 use super::n2o;
 use super::weather::Snapshot;
 use serde::{Deserialize, Serialize};
@@ -76,12 +76,29 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn fly(&mut self, fill: f64, psi: f64, impulse_factor: f64, env: Option<&Environment>, tank_c: Option<f64>) -> (FlightResult, f64, f64) {
+    fn fly(
+        &mut self,
+        fill: f64,
+        psi: f64,
+        impulse_factor: f64,
+        env: Option<&Environment>,
+        tank_c: Option<f64>,
+    ) -> (FlightResult, f64, f64) {
         let i = self.input;
         let tc = tank_c.unwrap_or(i.tank_c);
         let m = match &i.physics {
-            Some(pm) => physics_motor_for_fill(&i.cfg, pm, fill, tc, psi, i.tank_volume_l, impulse_factor),
-            None => motor_for_fill(&i.cfg, &i.fit, fill, tc, psi, i.tank_volume_l, impulse_factor),
+            Some(pm) => {
+                physics_motor_for_fill(&i.cfg, pm, fill, tc, psi, i.tank_volume_l, impulse_factor)
+            }
+            None => motor_for_fill(
+                &i.cfg,
+                &i.fit,
+                fill,
+                tc,
+                psi,
+                i.tank_volume_l,
+                impulse_factor,
+            ),
         };
         self.flights += 1;
         let r = fly(&i.cfg, env.unwrap_or(&self.env), &m.motor, i.dt);
@@ -91,7 +108,14 @@ impl Ctx<'_> {
         self.fly(fill, psi, 1.0, None, None).0.apogee_m
     }
     /// x in [lo, hi] with apogee(x) = target, apogee increasing in x.
-    fn bisect(&mut self, lo: f64, hi: f64, target: f64, f: &dyn Fn(&mut Self, f64) -> f64, tol: f64) -> f64 {
+    fn bisect(
+        &mut self,
+        lo: f64,
+        hi: f64,
+        target: f64,
+        f: &dyn Fn(&mut Self, f64) -> f64,
+        tol: f64,
+    ) -> f64 {
         let (mut lo, mut hi) = (lo, hi);
         for _ in 0..40 {
             if hi - lo <= tol {
@@ -115,7 +139,9 @@ fn round_to(x: f64, step: f64) -> f64 {
 pub fn limits(input: &Input) -> Limits {
     let warm = input.tank_c + WARM_MARGIN_C;
     Limits {
-        max_fill_kg: (n2o::max_fill_kg(input.tank_volume_l, input.min_ullage, warm) / FILL_STEP_KG).floor() * FILL_STEP_KG,
+        max_fill_kg: (n2o::max_fill_kg(input.tank_volume_l, input.min_ullage, warm) / FILL_STEP_KG)
+            .floor()
+            * FILL_STEP_KG,
         min_fill_kg: input.min_fill_kg,
         max_supercharge_psi: input.max_supercharge_psi,
         vapour_pressure_psi: n2o::vapour_pressure_psig(input.tank_c),
@@ -124,8 +150,15 @@ pub fn limits(input: &Input) -> Limits {
 }
 
 pub fn solve(input: &Input) -> Solution {
-    let env = input.weather.environment(input.cfg.environment.wind_shear_exponent, input.cfg.environment.wind_profile_cap);
-    let mut cx = Ctx { input, env, flights: 0 };
+    let env = input.weather.environment(
+        input.cfg.environment.wind_shear_exponent,
+        input.cfg.environment.wind_profile_cap,
+    );
+    let mut cx = Ctx {
+        input,
+        env,
+        flights: 0,
+    };
     let lim = limits(input);
     let mut warnings = Vec::new();
     let pv = lim.vapour_pressure_psi;
@@ -133,7 +166,10 @@ pub fn solve(input: &Input) -> Solution {
     let max_sc = lim.max_supercharge_psi;
     let mut nominal = input.nominal_supercharge_psi.min(max_sc);
     if input.nominal_supercharge_psi > max_sc {
-        warnings.push(format!("Nominal supercharge {:.0} psi is above the {:.0} psi limit: using the limit.", input.nominal_supercharge_psi, max_sc));
+        warnings.push(format!(
+            "Nominal supercharge {:.0} psi is above the {:.0} psi limit: using the limit.",
+            input.nominal_supercharge_psi, max_sc
+        ));
     }
     if nominal < pv {
         warnings.push(format!(
@@ -192,13 +228,23 @@ pub fn solve(input: &Input) -> Solution {
     let psi = round_to(psi, PRESSURE_STEP_PSI).min(max_sc);
     let (r, impulse, sigma_rel) = cx.fly(fill, psi, 1.0, None, None);
     // Reach: max fill at max pressure, min fill unsupercharged.
-    let max_reach = if status == "unreachable_high" && (fill - max_fill).abs() < 1e-9 && (psi - max_sc).abs() < 1e-9 { r.apogee_m } else { cx.apogee(max_fill, max_sc.max(nominal)) };
+    let max_reach = if status == "unreachable_high"
+        && (fill - max_fill).abs() < 1e-9
+        && (psi - max_sc).abs() < 1e-9
+    {
+        r.apogee_m
+    } else {
+        cx.apogee(max_fill, max_sc.max(nominal))
+    };
     let min_reach = cx.apogee(min_fill, p_low.min(max_sc));
     // Band: one-at-a-time ±1σ.
     let (sig_t, sig_w) = input.weather.sigmas(input.launch_ms);
     let mut var = 0.0;
     let hi = cx.fly(fill, psi, 1.0 + sigma_rel, None, None).0.apogee_m;
-    let lo = cx.fly(fill, psi, (1.0 - sigma_rel).max(0.05), None, None).0.apogee_m;
+    let lo = cx
+        .fly(fill, psi, (1.0 - sigma_rel).max(0.05), None, None)
+        .0
+        .apogee_m;
     var += ((hi - lo) / 2.0).powi(2);
     let ws = input.weather.wind_mps.max(0.5);
     let env_hi = cx.env.wind.scaled((ws + sig_w) / ws);
@@ -214,15 +260,27 @@ pub fn solve(input: &Input) -> Solution {
     warm.surface_temp_c += sig_t;
     let mut cold = input.weather.clone();
     cold.surface_temp_c -= sig_t;
-    let (shear, capv) = (input.cfg.environment.wind_shear_exponent, input.cfg.environment.wind_profile_cap);
+    let (shear, capv) = (
+        input.cfg.environment.wind_shear_exponent,
+        input.cfg.environment.wind_profile_cap,
+    );
     let ew = warm.environment(shear, capv);
     let ec = cold.environment(shear, capv);
-    let t1 = cx.fly(fill, psi, 1.0, Some(&ew), Some(input.tank_c + sig_t)).0.apogee_m;
-    let t2 = cx.fly(fill, psi, 1.0, Some(&ec), Some(input.tank_c - sig_t)).0.apogee_m;
+    let t1 = cx
+        .fly(fill, psi, 1.0, Some(&ew), Some(input.tank_c + sig_t))
+        .0
+        .apogee_m;
+    let t2 = cx
+        .fly(fill, psi, 1.0, Some(&ec), Some(input.tank_c - sig_t))
+        .0
+        .apogee_m;
     var += ((t1 - t2) / 2.0).powi(2);
     let sigma = var.sqrt();
     if r.rail_exit_mps < MIN_RAIL_EXIT_MPS {
-        warnings.push(format!("Rail exit {:.1} m/s is below the {MIN_RAIL_EXIT_MPS} m/s minimum.", r.rail_exit_mps));
+        warnings.push(format!(
+            "Rail exit {:.1} m/s is below the {MIN_RAIL_EXIT_MPS} m/s minimum.",
+            r.rail_exit_mps
+        ));
     }
     if r.liftoff_s <= 0.0 {
         warnings.push("The motor does not lift the vehicle off the rail.".into());
@@ -239,7 +297,10 @@ pub fn solve(input: &Input) -> Solution {
         _ => {}
     }
     if (r.apogee_m - input.target_m).abs() > sigma.max(30.0) && status == "ok" {
-        warnings.push(format!("Rounded plan predicts {:.0} m for a {:.0} m target.", r.apogee_m, input.target_m));
+        warnings.push(format!(
+            "Rounded plan predicts {:.0} m for a {:.0} m target.",
+            r.apogee_m, input.target_m
+        ));
     }
     Solution {
         status: status.into(),

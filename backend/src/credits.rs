@@ -49,10 +49,38 @@ pub fn credits() -> Vec<Credit> {
             url: Some(crate::buildings::SOURCE_URL),
             license: Some(crate::buildings::LICENSE),
         },
-        Credit { id: "tokio", kind: "software", name: "Tokio", text: "Tokio asynchronous runtime", url: Some("https://tokio.rs"), license: Some("MIT") },
-        Credit { id: "axum", kind: "software", name: "Axum", text: "Axum web framework", url: Some("https://github.com/tokio-rs/axum"), license: Some("MIT") },
-        Credit { id: "sqlx", kind: "software", name: "SQLx", text: "SQLx database toolkit", url: Some("https://github.com/launchbadge/sqlx"), license: Some("MIT or Apache-2.0") },
-        Credit { id: "sqlite", kind: "software", name: "SQLite", text: "SQLite database engine", url: Some("https://sqlite.org/copyright.html"), license: Some("Public domain") },
+        Credit {
+            id: "tokio",
+            kind: "software",
+            name: "Tokio",
+            text: "Tokio asynchronous runtime",
+            url: Some("https://tokio.rs"),
+            license: Some("MIT"),
+        },
+        Credit {
+            id: "axum",
+            kind: "software",
+            name: "Axum",
+            text: "Axum web framework",
+            url: Some("https://github.com/tokio-rs/axum"),
+            license: Some("MIT"),
+        },
+        Credit {
+            id: "sqlx",
+            kind: "software",
+            name: "SQLx",
+            text: "SQLx database toolkit",
+            url: Some("https://github.com/launchbadge/sqlx"),
+            license: Some("MIT or Apache-2.0"),
+        },
+        Credit {
+            id: "sqlite",
+            kind: "software",
+            name: "SQLite",
+            text: "SQLite database engine",
+            url: Some("https://sqlite.org/copyright.html"),
+            license: Some("Public domain"),
+        },
     ]
 }
 
@@ -61,7 +89,16 @@ pub(crate) fn document() -> Value {
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/api/credits", get(|| async { ([(header::CACHE_CONTROL, "public, max-age=3600")], Json(document())).into_response() }))
+    Router::new().route(
+        "/api/credits",
+        get(|| async {
+            (
+                [(header::CACHE_CONTROL, "public, max-age=3600")],
+                Json(document()),
+            )
+                .into_response()
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -75,7 +112,12 @@ mod tests {
             assert_eq!(c["kind"], "map_data");
             assert!(!c["text"].as_str().unwrap().is_empty() && c["url"].is_string());
         }
-        assert!(list.iter().any(|c| c["text"].as_str().unwrap().contains("© OpenStreetMap contributors")));
+        assert!(list.iter().any(|c| {
+            c["text"]
+                .as_str()
+                .unwrap()
+                .contains("© OpenStreetMap contributors")
+        }));
         assert!(list.iter().any(|c| c["kind"] == "software"));
     }
 }

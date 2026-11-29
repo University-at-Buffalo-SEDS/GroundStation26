@@ -1,16 +1,16 @@
 use crate::rocket_commands::{ActuatorBoardCommands, ValveBoardCommands};
 pub(crate) mod auto_vent;
 pub(crate) mod cold_flow;
+pub(crate) mod mode_switch;
 pub(crate) mod overpressure;
 #[cfg(test)]
 mod overpressure_tests;
 pub(crate) mod progress;
 mod turbocharge;
-pub(crate) mod mode_switch;
+use crate::network_stamp::Stamp;
 #[cfg(all(test, feature = "firmware_sim"))]
 pub(crate) use turbocharge::mass_ingress_snapshot;
 pub(crate) use turbocharge::{mass_calibration_signature, observe_valve_pressure_ingress};
-use crate::network_stamp::Stamp;
 mod automatic_abort;
 mod owner;
 pub use owner::Owner;
@@ -18,18 +18,18 @@ pub use owner::Owner;
 mod rrls_http_tests;
 // Verified recovery coordinator uses the same bounded owner primitives.
 pub(crate) mod reset_generation;
-#[cfg(test)]
-pub(crate) use automatic_abort::{claim_automatic_abort, claim_automatic_abort_for_generation, tests::lock_free_for_callback};
 pub(crate) use automatic_abort::{
-    AutomaticAbortClaim, Decision as AbortDecision, ModeSwitchHold, decide_automatic_abort, decide_liveness_abort,
-    hold_for_mode_switch,
-    send_claimed as send_automatic_abort,
+    AutomaticAbortClaim, Decision as AbortDecision, ModeSwitchHold, decide_automatic_abort,
+    decide_liveness_abort, hold_for_mode_switch, send_claimed as send_automatic_abort,
+};
+#[cfg(test)]
+pub(crate) use automatic_abort::{
+    claim_automatic_abort, claim_automatic_abort_for_generation, tests::lock_free_for_callback,
 };
 mod operational_policy;
 use operational_policy::*;
-mod operational;
 mod launch_undo;
-pub(crate) use launch_undo::{LaunchAttempt, UNDONE_MESSAGE as LAUNCH_UNDONE_MESSAGE, undo_unsent_launch};
+mod operational;
 use crate::{
     auth::Permission,
     sequences::{ActionControl, ActionPolicyMsg, BlinkMode},
@@ -48,6 +48,9 @@ use gse_sequence::{
     qd_wait::{QdStatus, QdWait},
     qualification::{Fault, Milestone},
 };
+pub(crate) use launch_undo::{
+    LaunchAttempt, UNDONE_MESSAGE as LAUNCH_UNDONE_MESSAGE, undo_unsent_launch,
+};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -60,7 +63,9 @@ static DISPATCH_GATE: crate::unpin::Mutex<()> = crate::unpin::Mutex::new(());
 /// held it leaves nothing inconsistent; poisoning must never stop a later
 /// Stop, Abort or ordinary dispatch.
 fn dispatch_gate() -> std::sync::MutexGuard<'static, ()> {
-    DISPATCH_GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    DISPATCH_GATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 /// Nonwaiting form: None only while another owner holds the gate. A poisoned
 /// gate counts as acquired, never as Busy.
@@ -88,7 +93,10 @@ const ACTIONS: [(&str, Action); 5] = [
 fn completion_valve_snapshot(input: Inputs) -> [Option<bool>; 5] {
     input.valves.map(|value| {
         value
-            .filter(|value| value.at_ms <= input.now_ms && input.now_ms - value.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS)
+            .filter(|value| {
+                value.at_ms <= input.now_ms
+                    && input.now_ms - value.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS
+            })
             .map(|value| value.open)
     })
 }
@@ -190,8 +198,8 @@ pub struct Runtime {
     pub engine: Engine,
     progress: crate::sequence_progress_stage::Stage,
     progress_admission: Option<LaunchAdmission>,
-    progress_fill_target_kg:Option<f32>,
-    cold_flow:Option<cold_flow::Session>,
+    progress_fill_target_kg: Option<f32>,
+    cold_flow: Option<cold_flow::Session>,
     /// Operational qualification runtime; untouched (default) in HITL.
     operational: operational::Operational,
     clock: Instant,
@@ -235,8 +243,8 @@ impl Default for Runtime {
             engine: station_engine(),
             progress: Default::default(),
             progress_admission: None,
-            progress_fill_target_kg:None,
-            cold_flow:None,
+            progress_fill_target_kg: None,
+            cold_flow: None,
             operational: Default::default(),
             clock: Instant::now(),
             #[cfg(test)]
@@ -349,7 +357,9 @@ impl Runtime {
     /// Retire transient automation ownership after a Stop-authoritative event.
     /// Keep fault/evidence/history and real abort-worker leases unchanged.
     fn retire_automation_owner_for_stop(&mut self) {
-        if let Some(mut controller) = self.fill_trim.take() { controller.cancel(); }
+        if let Some(mut controller) = self.fill_trim.take() {
+            controller.cancel();
+        }
         if !crate::runtime_mode::is_hitl() {
             self.operational.running = false;
             self.operational.target_reached = None;
@@ -410,7 +420,9 @@ impl Runtime {
     /// procedure. Retain it as pending until the operator returns to Idle and
     /// explicitly clears qualification. Never clear evidence automatically.
     pub fn calibration_import_allowed(&self) -> bool {
-        if cold_flow::runtime_active(self) { return false; }
+        if cold_flow::runtime_active(self) {
+            return false;
+        }
         if crate::runtime_mode::is_hitl() {
             false
         } else {
@@ -636,10 +648,10 @@ impl Runtime {
         }
     }
     fn input(&self, prelaunch: bool, interlock: bool) -> Inputs {
-        self.input_at(self.now(),prelaunch,interlock)
+        self.input_at(self.now(), prelaunch, interlock)
     }
     /// Pure copy shared with presentation; the caller supplies the already sampled clock.
-    fn input_at(&self,now_ms:u64,prelaunch:bool,interlock:bool)->Inputs {
+    fn input_at(&self, now_ms: u64, prelaunch: bool, interlock: bool) -> Inputs {
         Inputs {
             now_ms,
             pressure: if self.turbo_inventory_pending
@@ -661,7 +673,8 @@ fn prelaunch(state: &AppState) -> bool {
     prelaunch_flight_state(*state.state.lock().unwrap())
 }
 pub(crate) fn prelaunch_flight_state(state: FlightState) -> bool {
-    if crate::runtime_mode::is_hitl() && matches!(state, FlightState::Startup | FlightState::Armed) {
+    if crate::runtime_mode::is_hitl() && matches!(state, FlightState::Startup | FlightState::Armed)
+    {
         return true;
     }
     matches!(
@@ -824,7 +837,9 @@ fn pilot_clock_allowed(engine_active: bool, fire_committed: bool, hitl_mode: boo
 }
 pub(crate) fn pilot_report_can_advance_launch_clock(state: &AppState) -> bool {
     let runtime = state.gse.lock().unwrap();
-    if cold_flow::runtime_active(&runtime){return false;}
+    if cold_flow::runtime_active(&runtime) {
+        return false;
+    }
     let hitl = crate::runtime_mode::is_hitl();
     let fire_committed = !hitl
         && runtime.operational.saved.qualification.stage()
@@ -859,8 +874,10 @@ pub fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool>
     if let Some(allowed) = overpressure::command_allowed(&state.gse.lock().unwrap(), cmd) {
         return Some(allowed);
     }
-    if matches!(crate::sequences::command_name(cmd), "Launch" | "GroundStationLaunch" | "IgniterSequence")
-        && turbocharge_active_nowait(state)
+    if matches!(
+        crate::sequences::command_name(cmd),
+        "Launch" | "GroundStationLaunch" | "IgniterSequence"
+    ) && turbocharge_active_nowait(state)
     {
         return Some(false);
     }
@@ -868,11 +885,20 @@ pub fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool>
     if cold_flow_active && !cold_flow::manual_handoff(cmd) {
         // An owned cold-flow run excludes competing automation, not unrelated
         // operator controls. Physical manual controls retire that run below.
-        if action(cmd).is_some() || matches!(cmd, TelemetryCommand::Launch | TelemetryCommand::Turbocharge)
+        if action(cmd).is_some()
+            || matches!(
+                cmd,
+                TelemetryCommand::Launch | TelemetryCommand::Turbocharge
+            )
             || crate::sequences::command_name(cmd) == "GroundStationLaunch"
             || crate::sequences::command_name(cmd) == "IgniterSequence"
         {
-            return Some(matches!(cmd,TelemetryCommand::CancelFill|TelemetryCommand::PauseFill|TelemetryCommand::Abort));
+            return Some(matches!(
+                cmd,
+                TelemetryCommand::CancelFill
+                    | TelemetryCommand::PauseFill
+                    | TelemetryCommand::Abort
+            ));
         }
     }
     if matches!(cmd, TelemetryCommand::PauseFill) && state.gse.lock().unwrap().turbocharge.is_some()
@@ -970,21 +996,27 @@ fn supply_refusal(state: &AppState, rt: &Runtime, cmd: &TelemetryCommand) -> Opt
 }
 fn supply_refusal_at(rt: &Runtime, now: u64, cmd: &TelemetryCommand) -> Option<&'static str> {
     let closed = |index: usize| {
-        rt.valves[index].is_some_and(|v| !v.open && v.at_ms <= now && now - v.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS)
+        rt.valves[index].is_some_and(|v| {
+            !v.open && v.at_ms <= now && now - v.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS
+        })
     };
     match cmd {
         TelemetryCommand::Nitrogen if !rt.valves[3].is_some_and(|v| v.open) => {
             if rt.engine.nitrous_session() {
-                Some("Supply interlock: a nitrous fill session is active, so Nitrogen stays closed.")
+                Some(
+                    "Supply interlock: a nitrous fill session is active, so Nitrogen stays closed.",
+                )
             } else if !closed(4) {
-                Some("Supply interlock: Nitrous must read closed within the last 2 s before Nitrogen opens (no fresh Valve Board report).")
+                Some(
+                    "Supply interlock: Nitrous must read closed within the last 2 s before Nitrogen opens (no fresh Valve Board report).",
+                )
             } else {
                 None
             }
         }
-        TelemetryCommand::Nitrous if !rt.valves[4].is_some_and(|v| v.open) && !closed(3) => {
-            Some("Supply interlock: Nitrogen must read closed within the last 2 s before Nitrous opens (no fresh Valve Board report).")
-        }
+        TelemetryCommand::Nitrous if !rt.valves[4].is_some_and(|v| v.open) && !closed(3) => Some(
+            "Supply interlock: Nitrogen must read closed within the last 2 s before Nitrous opens (no fresh Valve Board report).",
+        ),
         _ => None,
     }
 }
@@ -1009,8 +1041,13 @@ pub fn command_refusal_reason(state: &AppState, cmd: &TelemetryCommand) -> Optio
     if cold_flow_active && !cold_flow::manual_handoff(cmd) {
         return Some("Auto Cold Flow owns the GSE; pause, cancel or abort it first.".into());
     }
-    if !crate::runtime_mode::is_hitl() && rt.operational.saved.qualification.fault().is_some() && valve_command(cmd) {
-        return Some("A GSE qualification fault is latched; only closing commands are available.".into());
+    if !crate::runtime_mode::is_hitl()
+        && rt.operational.saved.qualification.fault().is_some()
+        && valve_command(cmd)
+    {
+        return Some(
+            "A GSE qualification fault is latched; only closing commands are available.".into(),
+        );
     }
     if matches!(
         crate::sequences::command_name(cmd),
@@ -1060,10 +1097,18 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
         disabled_reason: (!turbo_enabled).then(|| {
             turbocharge::configuration_reason(&rt)
                 .map(str::to_owned)
-                .or_else(|| rt.engine.refusal_reason(Action::StartFill, input).filter(|_| !input.prelaunch || !input.interlock))
-                .unwrap_or_else(|| "Turbocharge runs only during a fill, after the nitrogen test passes.".into())
+                .or_else(|| {
+                    rt.engine
+                        .refusal_reason(Action::StartFill, input)
+                        .filter(|_| !input.prelaunch || !input.interlock)
+                })
+                .unwrap_or_else(|| {
+                    "Turbocharge runs only during a fill, after the nitrogen test passes.".into()
+                })
         }),
-        requested: None, network_note: None, progress: None,
+        requested: None,
+        network_note: None,
+        progress: None,
         cmd: "Turbocharge".into(),
         enabled: turbo_enabled,
         blink: BlinkMode::None,
@@ -1092,7 +1137,11 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
                 "Not available at this step of the operational sequence.".into()
             }))
         };
-        policy.controls.push(ActionControl { disabled_reason: reason, requested: None, network_note: None, progress: None,
+        policy.controls.push(ActionControl {
+            disabled_reason: reason,
+            requested: None,
+            network_note: None,
+            progress: None,
             cmd: cmd.into(),
             enabled,
             blink: BlinkMode::None,
@@ -1108,7 +1157,11 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
         policy
             .controls
             .retain(|c| c.cmd != "ToggleGroundStationControl");
-        policy.controls.push(ActionControl { disabled_reason: None, requested: None, network_note: None, progress: None,
+        policy.controls.push(ActionControl {
+            disabled_reason: None,
+            requested: None,
+            network_note: None,
+            progress: None,
             cmd: "ToggleGroundStationControl".into(),
             enabled: true,
             blink: BlinkMode::None,
@@ -1147,7 +1200,11 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
                             rt.operational.qd.status(rt.now()),
                             QdStatus::NotStarted | QdStatus::AckTimedOut
                         ));
-                control.disabled_reason = if control.enabled { None } else { mass_reason.clone() };
+                control.disabled_reason = if control.enabled {
+                    None
+                } else {
+                    mass_reason.clone()
+                };
                 control.blink = if rt.operational.qd.queued() {
                     BlinkMode::Fast
                 } else {
@@ -1268,8 +1325,13 @@ pub(crate) fn handle_command_with_origins(
     launch_revision: Option<u64>,
 ) -> bool {
     let automatic_observation = crate::automatic_flight_state::Observation::begin(state);
-    if cold_flow::active(state) && matches!(cmd,TelemetryCommand::CancelFill|TelemetryCommand::PauseFill) {
-        cold_flow::cancel_or_park_current(state,matches!(cmd,TelemetryCommand::PauseFill));
+    if cold_flow::active(state)
+        && matches!(
+            cmd,
+            TelemetryCommand::CancelFill | TelemetryCommand::PauseFill
+        )
+    {
+        cold_flow::cancel_or_park_current(state, matches!(cmd, TelemetryCommand::PauseFill));
         return true;
     }
     let handled = {
@@ -1312,11 +1374,16 @@ fn classify_fill_for_recording_under_gate(
     if preparation {
         origin.remaining()?;
     }
-    if state.operator_admission_barrier.load(std::sync::atomic::Ordering::Acquire) != 0
+    if state
+        .operator_admission_barrier
+        .load(std::sync::atomic::Ordering::Acquire)
+        != 0
         || with_stop_admission(state, origin.ticket(), || ()).is_err()
-    { return Err(Error::Stale); }
+    {
+        return Err(Error::Stale);
+    }
     match manual_stop_state(state) {
-        CurrentState::Current => {},
+        CurrentState::Current => {}
         CurrentState::PendingBusy => return Err(Error::PendingBusy),
         CurrentState::Invalid => return Err(Error::Stale),
     }
@@ -1386,9 +1453,11 @@ pub(crate) fn apply_recorded_fill(
         }
         *state.fill_recording.continuation.lock().unwrap() = Some(prepared.clone());
     }
-    if !state.fill_recording.current(&prepared.receipt) { return Err(Error::Stale); }
+    if !state.fill_recording.current(&prepared.receipt) {
+        return Err(Error::Stale);
+    }
     match prepared.origin.ram_current(state) {
-        CurrentState::Current => {},
+        CurrentState::Current => {}
         CurrentState::PendingBusy => return Err(Error::PendingBusy),
         CurrentState::Invalid => return Err(Error::Stale),
     }
@@ -1442,17 +1511,24 @@ pub(crate) fn consume_fill_noop(state: &Arc<AppState>, cmd: &TelemetryCommand) -
         return false;
     }
     let input = rt.input(is_prelaunch, interlock(state, &policy));
-    if rt.ground_station_control && rt.valve_pressure.is_some_and(|p| {
-        p.value >= targets.target_pressure_psi
-            && p.at_ms <= input.now_ms
-            && input.now_ms - p.at_ms <= 2000
-    }) {
+    if rt.ground_station_control
+        && rt.valve_pressure.is_some_and(|p| {
+            p.value >= targets.target_pressure_psi
+                && p.at_ms <= input.now_ms
+                && input.now_ms - p.at_ms <= 2000
+        })
+    {
         return false;
     }
-    if !matches!(rt.engine.fill_resume_required(input, rt.fresh_mass(input.now_ms), targets.target_mass_kg), Ok(false)) {
+    if !matches!(
+        rt.engine
+            .fill_resume_required(input, rt.fresh_mass(input.now_ms), targets.target_mass_kg),
+        Ok(false)
+    ) {
         return false;
     }
-    rt.engine.status.message = "Fill unchanged: weight is within 0.2 kg of the configured target or above it".into();
+    rt.engine.status.message =
+        "Fill unchanged: weight is within 0.2 kg of the configured target or above it".into();
     true
 }
 
@@ -1483,7 +1559,9 @@ fn handle_command_inner(
         // early return; this emits no outputs or additional Abort packets.
         state.gse.lock().unwrap().retire_automation_owner_for_stop();
     }
-    if cold_flow::handle_under_dispatch(state,cmd){return true;}
+    if cold_flow::handle_under_dispatch(state, cmd) {
+        return true;
+    }
     if matches!(cmd, TelemetryCommand::Turbocharge) {
         turbocharge::request(state);
         return true;
@@ -1519,13 +1597,20 @@ fn handle_command_inner(
     {
         return true;
     }
-    if crate::runtime_mode::is_hitl() && matches!(cmd, TelemetryCommand::ToggleGroundStationControl) {
+    if crate::runtime_mode::is_hitl() && matches!(cmd, TelemetryCommand::ToggleGroundStationControl)
+    {
         let enabled = {
             let mut rt = state.gse.lock().unwrap();
             rt.ground_station_control = !rt.ground_station_control;
-            state.phase_control_selected.store(rt.ground_station_control,std::sync::atomic::Ordering::Release);
+            state.phase_control_selected.store(
+                rt.ground_station_control,
+                std::sync::atomic::Ordering::Release,
+            );
             rt.phase_control_revision = rt.phase_control_revision.saturating_add(1);
-            state.phase_control_revision.store(rt.phase_control_revision,std::sync::atomic::Ordering::Release);
+            state.phase_control_revision.store(
+                rt.phase_control_revision,
+                std::sync::atomic::Ordering::Release,
+            );
             if !rt.ground_station_control && rt.fill_trim.is_some() {
                 rt.cancel_automation_for_manual();
                 rt.engine.status.message =
@@ -1550,8 +1635,12 @@ fn handle_command_inner(
         let is_prelaunch = prelaunch(state);
         let policy = state.action_policy_snapshot();
         let nitrous_target = state.fill_targets_snapshot().nitrous.target_pressure_psi;
-        let progress_mass_target=state.fill_targets_snapshot().nitrous.target_mass_kg;
-        let fill_retirement = if action == Action::StartFill { fill_resume_retirement(state) } else { Ok(false) };
+        let progress_mass_target = state.fill_targets_snapshot().nitrous.target_mass_kg;
+        let fill_retirement = if action == Action::StartFill {
+            fill_resume_retirement(state)
+        } else {
+            Ok(false)
+        };
         let fill_waits = fill_retirement != Ok(false);
         let fill_waits_busy = fill_retirement.is_err();
         let result = {
@@ -1593,7 +1682,12 @@ fn handle_command_inner(
                 && fill_resume_candidate(&rt, input, progress_mass_target)
             {
                 // A held SDK core decided nothing; the operator's Resume retries.
-                Err(if fill_waits_busy { ROUTER_CORE_BUSY } else { RETIREMENT_PENDING }.into())
+                Err(if fill_waits_busy {
+                    ROUTER_CORE_BUSY
+                } else {
+                    RETIREMENT_PENDING
+                }
+                .into())
             } else {
                 let previous_phase = rt.engine.status.phase;
                 let resuming_fill = previous_phase == Phase::Paused
@@ -1648,19 +1742,20 @@ fn handle_command_inner(
                     rt.operational.run_generation = rt.operational.saved.qualification.generation();
                     rt.operational.target_reached = None;
                     if action == Action::StartFill
-                        && let Err(error) = rt.operational.begin_fill() {
-                            rt.operational.running = false;
-                            return {
-                                let effects = pause_for_failure(
-                                    &mut rt,
-                                    input,
-                                    &format!("Fill stage could not be saved: {error}"),
-                                );
-                                drop(rt);
-                                apply(state, effects);
-                                true
-                            };
-                        }
+                        && let Err(error) = rt.operational.begin_fill()
+                    {
+                        rt.operational.running = false;
+                        return {
+                            let effects = pause_for_failure(
+                                &mut rt,
+                                input,
+                                &format!("Fill stage could not be saved: {error}"),
+                            );
+                            drop(rt);
+                            apply(state, effects);
+                            true
+                        };
+                    }
                 }
                 result
             }
@@ -1723,8 +1818,10 @@ fn fill_resume_awaits_retirement(state: &AppState) -> bool {
 /// Whether `command_allowed` refused only because a StartFill resume probe
 /// found the SDK core held (nothing decided).
 pub(crate) fn command_gate_core_busy(state: &AppState, cmd: &TelemetryCommand) -> bool {
-    matches!(cmd, TelemetryCommand::StartFill | TelemetryCommand::FillWithRecording { .. })
-        && fill_resume_retirement(state).is_err()
+    matches!(
+        cmd,
+        TelemetryCommand::StartFill | TelemetryCommand::FillWithRecording { .. }
+    ) && fill_resume_retirement(state).is_err()
 }
 /// Probes the SDK only when a StartFill would actually resume a paused fill.
 /// Err while the SDK core was held (nothing decided).
@@ -1762,13 +1859,20 @@ pub(super) fn commands_retired(state: &AppState) -> bool {
 }
 /// Err only while another thread holds the SDK core: nothing was decided, so
 /// an operator Resume may check again instead of reporting delivery pending.
-pub(super) fn try_commands_retired(state: &AppState) -> Result<bool, sedsnet::router::TryPendingTypeError> {
+pub(super) fn try_commands_retired(
+    state: &AppState,
+) -> Result<bool, sedsnet::router::TryPendingTypeError> {
     // Same as `manual_stop_pending`, but a held core is reported, not waited on.
     if manual_stop_ram_pending(state) {
         return Ok(false);
     }
-    let Some(router) = state.topology_router.get() else { return Ok(false); };
-    if crate::abort_retirement::try_has_pending_reliable_tx_type(router, crate::telemetry_schema::data_type("ABORT"))? {
+    let Some(router) = state.topology_router.get() else {
+        return Ok(false);
+    };
+    if crate::abort_retirement::try_has_pending_reliable_tx_type(
+        router,
+        crate::telemetry_schema::data_type("ABORT"),
+    )? {
         return Ok(false);
     }
     for name in ["VALVE_COMMAND", "ACTUATOR_COMMAND"] {
@@ -1811,7 +1915,10 @@ pub(super) fn resume_test_under_dispatch(state: &Arc<AppState>) -> Result<(), St
         let input = rt.input(is_prelaunch, interlock(state, &policy));
         let effects = rt.engine.resume_test(input)?;
         rt.manual_control = false;
-        rt.progress_observe(input, crate::sequence_progress_projection::Cause::ResumeAccepted);
+        rt.progress_observe(
+            input,
+            crate::sequence_progress_projection::Cause::ResumeAccepted,
+        );
         if !crate::runtime_mode::is_hitl() {
             rt.operational.running = true;
             rt.operational.target_reached = None;
@@ -1890,7 +1997,8 @@ pub(crate) fn start_fill_after_automatic_zero(state: &Arc<AppState>, generation:
 
 /// Times an automatic supply close waited for an undecided boundary (tests).
 #[cfg(test)]
-pub(crate) static SUPPLY_CLOSE_WAITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static SUPPLY_CLOSE_WAITS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 pub(crate) fn queue_automatic_supply_close(
     state: &Arc<AppState>,
     router: &sedsnet::router::Router,
@@ -1979,7 +2087,8 @@ pub(crate) fn pause_fill_for_recoverable_fault_for_generation(
             let interlock = interlock(state, &policy);
             let effects = {
                 let mut rt = state.gse.lock().unwrap();
-                let active = rt.engine.active() || rt.fill_trim.is_some() || rt.turbocharge.is_some();
+                let active =
+                    rt.engine.active() || rt.fill_trim.is_some() || rt.turbocharge.is_some();
                 active.then(|| {
                     let input = rt.input(true, interlock);
                     pause_for_failure(&mut rt, input, reason)
@@ -2006,8 +2115,10 @@ pub fn tick(state: &Arc<AppState>, interlock: bool) {
     }
     let automatic_observation = crate::automatic_flight_state::Observation::begin(state);
     if cold_flow::active(state) {
-        let Some(_claim)=claim_operator_dispatch(state,automatic_generation(state))else{return;};
-        cold_flow::tick(state,interlock);
+        let Some(_claim) = claim_operator_dispatch(state, automatic_generation(state)) else {
+            return;
+        };
+        cold_flow::tick(state, interlock);
         progress::flush(state);
         return;
     }
@@ -2091,7 +2202,7 @@ fn tick_inner(state: &Arc<AppState>, interlock: bool) {
                 // Every other trim failure pauses closed for the operator.
                 pause_for_failure(&mut rt, input, &message)
             } else if update.completed {
-                let inventory_retired=turbocharge::liquid_inventory_requalified(&mut rt);
+                let inventory_retired = turbocharge::liquid_inventory_requalified(&mut rt);
                 if let Err(error) = inventory_retired {
                     rt.engine.status.message = format!(
                         "Fill closed; old Turbocharge inventory record could not be retired: {error}"
@@ -2222,7 +2333,6 @@ fn tick_inner(state: &Arc<AppState>, interlock: bool) {
         }
     };
     apply(state, effects);
-
 }
 
 /// The existing five-valve hardware cluster can be switched as one group.
@@ -2408,8 +2518,13 @@ pub(super) const KEPT_CONFIG_KEYS: [&str; 6] = [
     "launch_mass_min_kg",
     "launch_mass_max_kg",
 ];
-pub(super) fn config_from_request(current: &Config, mut body: serde_json::Value) -> Result<Config, String> {
-    let object = body.as_object_mut().ok_or("GSE configuration must be an object")?;
+pub(super) fn config_from_request(
+    current: &Config,
+    mut body: serde_json::Value,
+) -> Result<Config, String> {
+    let object = body
+        .as_object_mut()
+        .ok_or("GSE configuration must be an object")?;
     let saved = serde_json::to_value(current).map_err(|e| e.to_string())?;
     for key in KEPT_CONFIG_KEYS {
         if !object.contains_key(key) {
@@ -2459,8 +2574,8 @@ async fn save_config(
         // Only an inert target-only edit with the COMPLETE original evidence
         // context still current bypasses the old invalidation behavior. This is
         // inactive settings work, never a sequence/report/control callback.
-        let inert_cold = turbocharge::only_cold_target_changed(&rt.engine.config,&config)
-            && turbocharge::evidence_context_current(&state,&rt);
+        let inert_cold = turbocharge::only_cold_target_changed(&rt.engine.config, &config)
+            && turbocharge::evidence_context_current(&state, &rt);
         if !inert_cold {
             invalidate_changed_configuration(&mut rt, &config)
                 .map_err(|error| (StatusCode::CONFLICT, error))?;
@@ -2559,14 +2674,18 @@ fn status_value(state: &Arc<AppState>) -> Option<serde_json::Value> {
         .network_health
         .lock()
         .unwrap()
-        .connected_for(crate::types::Board::ValveBoard.sender_id(), std::time::Instant::now())
+        .connected_for(
+            crate::types::Board::ValveBoard.sender_id(),
+            std::time::Instant::now(),
+        )
         .is_some();
     overpressure::decorate_status(&state.gse.lock().unwrap(), vb_connected, &mut response);
     auto_vent::decorate_status(&state.gse.lock().unwrap(), &mut response);
     response["valve_reports"] = serde_json::to_value(crate::valve_report_health::status(&state))
         .expect("valve report health serializable");
-    response["sequence_progress"]=progress::envelope(&state);
-    response["cold_flow"]=serde_json::to_value(cold_flow::status(&state)).expect("Cold-flow status serializable");
+    response["sequence_progress"] = progress::envelope(&state);
+    response["cold_flow"] =
+        serde_json::to_value(cold_flow::status(&state)).expect("Cold-flow status serializable");
     Some(response)
 }
 
@@ -2586,15 +2705,42 @@ mod tests {
         let mut rt = Runtime::default();
         rt.engine.config.maximum_zero_offset_psi = Some(8.0);
         let now = rt.now();
-        rt.pressure = Some(Sample { value: 3.0, at_ms: now });
+        rt.pressure = Some(Sample {
+            value: 3.0,
+            at_ms: now,
+        });
         let valve = |open| Some(ValveState { open, at_ms: now });
-        rt.valves = [valve(false), valve(false), valve(false), valve(true), valve(false)];
-        assert!(hitl_nitrogen_override_blocker(&rt, true, now).unwrap().contains("supply valves"));
+        rt.valves = [
+            valve(false),
+            valve(false),
+            valve(false),
+            valve(true),
+            valve(false),
+        ];
+        assert!(
+            hitl_nitrogen_override_blocker(&rt, true, now)
+                .unwrap()
+                .contains("supply valves")
+        );
         rt.valves[3] = valve(false);
-        assert!(hitl_nitrogen_override_blocker(&rt, false, now).unwrap().contains("interlock"));
-        rt.pressure = Some(Sample { value: 40.0, at_ms: now });
-        assert!(hitl_nitrogen_override_blocker(&rt, true, now).unwrap().contains("empty-tank limit"));
-        rt.pressure = Some(Sample { value: 3.0, at_ms: now });
+        assert!(
+            hitl_nitrogen_override_blocker(&rt, false, now)
+                .unwrap()
+                .contains("interlock")
+        );
+        rt.pressure = Some(Sample {
+            value: 40.0,
+            at_ms: now,
+        });
+        assert!(
+            hitl_nitrogen_override_blocker(&rt, true, now)
+                .unwrap()
+                .contains("empty-tank limit")
+        );
+        rt.pressure = Some(Sample {
+            value: 3.0,
+            at_ms: now,
+        });
         assert_eq!(hitl_nitrogen_override_blocker(&rt, true, now), None);
     }
     #[test]
@@ -2604,15 +2750,35 @@ mod tests {
         let now = 10_000;
         let valve = |open, at_ms| Some(ValveState { open, at_ms });
         // Nitrogen closed but its report is 6 s old: Nitrous may not open.
-        rt.valves = [None, None, None, valve(false, now - 6_000), valve(false, now)];
-        assert!(supply_refusal_at(&rt, now, &TelemetryCommand::Nitrous).unwrap().contains("Nitrogen must read closed"));
+        rt.valves = [
+            None,
+            None,
+            None,
+            valve(false, now - 6_000),
+            valve(false, now),
+        ];
+        assert!(
+            supply_refusal_at(&rt, now, &TelemetryCommand::Nitrous)
+                .unwrap()
+                .contains("Nitrogen must read closed")
+        );
         // A fresh closed Nitrogen admits it; closes are never refused.
         rt.valves[3] = valve(false, now - 500);
-        assert_eq!(supply_refusal_at(&rt, now, &TelemetryCommand::Nitrous), None);
-        assert_eq!(supply_refusal_at(&rt, now, &TelemetryCommand::NitrousClose), None);
+        assert_eq!(
+            supply_refusal_at(&rt, now, &TelemetryCommand::Nitrous),
+            None
+        );
+        assert_eq!(
+            supply_refusal_at(&rt, now, &TelemetryCommand::NitrousClose),
+            None
+        );
         // Nitrogen needs a fresh closed Nitrous.
         rt.valves[4] = None;
-        assert!(supply_refusal_at(&rt, now, &TelemetryCommand::Nitrogen).unwrap().contains("Nitrous must read closed"));
+        assert!(
+            supply_refusal_at(&rt, now, &TelemetryCommand::Nitrogen)
+                .unwrap()
+                .contains("Nitrous must read closed")
+        );
     }
     #[test]
     fn completion_valve_snapshot_retains_only_fresh_actual_open_and_closed() {
@@ -2621,16 +2787,31 @@ mod tests {
             now_ms: 8000,
             pressure: None,
             valves: [
-                Some(ValveState { open: true, at_ms: 7999 }),
-                Some(ValveState { open: false, at_ms: 3000 }),
+                Some(ValveState {
+                    open: true,
+                    at_ms: 7999,
+                }),
+                Some(ValveState {
+                    open: false,
+                    at_ms: 3000,
+                }),
                 None,
-                Some(ValveState { open: false, at_ms: 2999 }),
-                Some(ValveState { open: false, at_ms: 8001 }),
+                Some(ValveState {
+                    open: false,
+                    at_ms: 2999,
+                }),
+                Some(ValveState {
+                    open: false,
+                    at_ms: 8001,
+                }),
             ],
             prelaunch: false,
             interlock: false,
         };
-        assert_eq!(completion_valve_snapshot(input), [Some(true), Some(false), None, None, None]);
+        assert_eq!(
+            completion_valve_snapshot(input),
+            [Some(true), Some(false), None, None, None]
+        );
     }
     #[test]
     fn template_switch_waits_for_local_reset_receipts() {
@@ -2780,7 +2961,12 @@ mod tests {
         assert_eq!(previous, Some(Stamp::new(4, after)));
         // A late pre-step copy: 900 ms old by its own time base, yet older.
         assert_eq!(
-            source_sample_at(Some(Stamp::new(3, utc + 50)), utc + 950, 6100, &mut previous),
+            source_sample_at(
+                Some(Stamp::new(3, utc + 50)),
+                utc + 950,
+                6100,
+                &mut previous
+            ),
             None
         );
     }
@@ -2883,7 +3069,11 @@ mod tests {
             .unwrap()
             .cached_managed_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
             .expect("reconnecting nodes keep the station's Aborted value");
-        assert_eq!(cached.payload(), &[FlightState::Aborted as u8], "no FLIGHT_STATE other than Aborted until Reset");
+        assert_eq!(
+            cached.payload(),
+            &[FlightState::Aborted as u8],
+            "no FLIGHT_STATE other than Aborted until Reset"
+        );
         assert_eq!(state.local_flight_state_snapshot(), FlightState::Aborted);
         // The persisted default store is process-global and other parallel
         // tests legitimately update it through their independent AppStates.
@@ -2921,12 +3111,18 @@ mod tests {
         );
         state.topology_router.set(router).unwrap();
         *state.state.lock().unwrap() = FlightState::Aborted;
-        let path = std::env::temp_dir().join(format!("gs-clear-abort-busy-{}.json", rand::random::<u64>()));
+        let path = std::env::temp_dir().join(format!(
+            "gs-clear-abort-busy-{}.json",
+            rand::random::<u64>()
+        ));
         state.gse.lock().unwrap().operational.path = Some(path.clone());
         let held = core.hold();
         assert_eq!(
             clear_ground_abort(&state),
-            Err((StatusCode::SERVICE_UNAVAILABLE, ROUTER_CORE_BUSY.to_string())),
+            Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                ROUTER_CORE_BUSY.to_string()
+            )),
             "a held core decides nothing; it is never a pending Abort"
         );
         assert_eq!(state.local_flight_state_snapshot(), FlightState::Aborted);
@@ -2970,11 +3166,18 @@ mod tests {
     pub(super) async fn button_test_state_observed(
         observer: Option<FillRecordingTestObserver>,
     ) -> (Arc<AppState>, TestCommands, Arc<sedsnet::router::Router>) {
-        button_test_state_with(observer, |config| Arc::new(sedsnet::router::Router::new(config))).await
+        button_test_state_with(observer, |config| {
+            Arc::new(sedsnet::router::Router::new(config))
+        })
+        .await
     }
     /// The same station, with a host router whose SDK core a test can hold.
-    pub(super) async fn button_test_state_holdable()
-    -> (Arc<AppState>, TestCommands, Arc<sedsnet::router::Router>, crate::core_busy::hold::Holdable) {
+    pub(super) async fn button_test_state_holdable() -> (
+        Arc<AppState>,
+        TestCommands,
+        Arc<sedsnet::router::Router>,
+        crate::core_busy::hold::Holdable,
+    ) {
         let mut core = None;
         let (state, sent, peer) = button_test_state_with(None, |config| {
             let (router, holdable) = crate::core_busy::hold::router(config);
@@ -3258,14 +3461,23 @@ mod tests {
         {
             let rt = state.gse.lock().unwrap();
             let now = rt.now();
-            assert!(rt.valves.iter().all(|value| value.is_some_and(|value|
-                !value.open && value.at_ms <= now && now - value.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS)),
-                "trim completion requires all five fresh actual closed reports: {:?}", rt.valves);
+            assert!(
+                rt.valves
+                    .iter()
+                    .all(|value| value.is_some_and(|value| !value.open
+                        && value.at_ms <= now
+                        && now - value.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS)),
+                "trim completion requires all five fresh actual closed reports: {:?}",
+                rt.valves
+            );
         }
         let completed_status = state.gse.lock().unwrap().engine.status.clone();
         let completed_snapshot = serde_json::to_value(completed_status).unwrap();
-        assert_eq!(completed_snapshot["valves"], serde_json::json!([false, false, false, false, false]),
-            "completion snapshot must immediately reflect actual closed reports");
+        assert_eq!(
+            completed_snapshot["valves"],
+            serde_json::json!([false, false, false, false, false]),
+            "completion snapshot must immediately reflect actual closed reports"
+        );
         let completed_commands = sent.lock().unwrap().clone();
         {
             let mut rt = state.gse.lock().unwrap();
@@ -3274,7 +3486,11 @@ mod tests {
         tick(&state, true);
         pump_test_link(&state, &peer);
         assert_eq!(state.gse.lock().unwrap().engine.status.phase, Phase::Paused);
-        assert_eq!(*sent.lock().unwrap(), completed_commands, "weight loss cannot auto-resume fill");
+        assert_eq!(
+            *sent.lock().unwrap(),
+            completed_commands,
+            "weight loss cannot auto-resume fill"
+        );
     }
 
     #[tokio::test]
@@ -3389,12 +3605,12 @@ mod tests {
         }
         if crate::runtime_mode::is_hitl() {
             for (_, action) in ACTIONS {
-            let rt = Runtime::default();
-            assert!(!sequence_button_enabled(
-                &rt.engine,
-                action,
-                rt.input(false, true)
-            ));
+                let rt = Runtime::default();
+                assert!(!sequence_button_enabled(
+                    &rt.engine,
+                    action,
+                    rt.input(false, true)
+                ));
             }
         }
     }
@@ -3465,7 +3681,9 @@ mod tests {
 pub fn report_safety(state: &Arc<AppState>) {
     // Its typed controller checks fresh PT/outputs on the existing GSE tick.
     // Paused here is a proxy, never proof of a nitrous-fill session.
-    if cold_flow::active(state){return;}
+    if cold_flow::active(state) {
+        return;
+    }
     if !crate::runtime_mode::is_hitl() {
         let _claim = {
             let _dispatch = dispatch_gate();
@@ -3478,7 +3696,7 @@ pub fn report_safety(state: &Arc<AppState>) {
             claim
         };
         flush_effects(state);
-    progress::flush(state);
+        progress::flush(state);
     }
 }
 /// A retraction report counts only when stamped after the QD dispatch, both
@@ -3543,11 +3761,14 @@ pub(crate) fn operator_work_block_reason(state: &AppState) -> Option<String> {
         if cold_flow::runtime_active(&rt) {
             return Some("Cold flow is running; stop it first.".into());
         }
-        if !crate::runtime_mode::is_hitl() && (rt.operational.running || state.gse.abort.in_flight()) {
+        if !crate::runtime_mode::is_hitl()
+            && (rt.operational.running || state.gse.abort.in_flight())
+        {
             return Some("An operation or automatic abort is still running.".into());
         }
     }
-    if state.manual_abort_intent.pending_epoch().is_some() || state.deferred_abort.manual_pending() {
+    if state.manual_abort_intent.pending_epoch().is_some() || state.deferred_abort.manual_pending()
+    {
         return Some("A manual Abort is still being delivered.".into());
     }
     None
@@ -3559,10 +3780,22 @@ pub(crate) fn operator_reset_block_reason(state: &AppState) -> Option<String> {
     let Some(router) = state.topology_router.get() else {
         return Some("The hardware network router is not running.".into());
     };
-    for name in ["ABORT", "VALVE_COMMAND", "ACTUATOR_COMMAND", "FLIGHT_COMMAND"] {
-        match crate::abort_retirement::try_has_pending_reliable_tx_type(router, crate::telemetry_schema::data_type(name)) {
+    for name in [
+        "ABORT",
+        "VALVE_COMMAND",
+        "ACTUATOR_COMMAND",
+        "FLIGHT_COMMAND",
+    ] {
+        match crate::abort_retirement::try_has_pending_reliable_tx_type(
+            router,
+            crate::telemetry_schema::data_type(name),
+        ) {
             Ok(false) => {}
-            Ok(true) => return Some(format!("A {name} is still waiting for a board acknowledgement; wait for it to finish or time out.")),
+            Ok(true) => {
+                return Some(format!(
+                    "A {name} is still waiting for a board acknowledgement; wait for it to finish or time out."
+                ));
+            }
             Err(_) => return Some(ROUTER_CORE_BUSY.into()),
         }
     }
@@ -3573,7 +3806,10 @@ pub(crate) fn operator_reset_block_reason(state: &AppState) -> Option<String> {
 /// the tank. Resync never clears an Abort while this holds.
 // Safety catalog (About safety): board-resync. Keep backend/src/safety_catalog_rules.rs in step.
 #[cfg(test)]
-pub(crate) fn set_overpressure_latch_for_test(state: &AppState, latch: Option<overpressure::Latch>) {
+pub(crate) fn set_overpressure_latch_for_test(
+    state: &AppState,
+    latch: Option<overpressure::Latch>,
+) {
     state.gse.overpressure.lock().latch = latch;
 }
 pub(crate) fn overpressure_holds_abort(state: &AppState) -> bool {
@@ -3589,10 +3825,19 @@ pub(crate) fn try_operator_reset_host_idle(
     if !operator_reset_host_idle_ram(state) {
         return Ok(false);
     }
-    let Some(router) = state.topology_router.get() else { return Ok(false); };
-    for name in ["ABORT", "VALVE_COMMAND", "ACTUATOR_COMMAND", "FLIGHT_COMMAND"] {
+    let Some(router) = state.topology_router.get() else {
+        return Ok(false);
+    };
+    for name in [
+        "ABORT",
+        "VALVE_COMMAND",
+        "ACTUATOR_COMMAND",
+        "FLIGHT_COMMAND",
+    ] {
         if crate::abort_retirement::try_has_pending_reliable_tx_type(
-            router, crate::telemetry_schema::data_type(name))? {
+            router,
+            crate::telemetry_schema::data_type(name),
+        )? {
             return Ok(false);
         }
     }
@@ -3605,7 +3850,9 @@ pub(crate) fn operator_reset_host_idle_ram(state: &AppState) -> bool {
         if engine_blocks_operator_reset(&rt) || cold_flow::runtime_active(&rt) {
             return false;
         }
-        if !crate::runtime_mode::is_hitl() && (rt.operational.running || state.gse.abort.in_flight()) {
+        if !crate::runtime_mode::is_hitl()
+            && (rt.operational.running || state.gse.abort.in_flight())
+        {
             return false;
         }
     }
@@ -3666,13 +3913,18 @@ pub(crate) fn undeliverable_after() -> std::time::Duration {
 }
 // First-seen times only: still valid if a panic interrupts an update, so a
 // poisoned lock is taken over instead of failing Clear GSE abort.
-static DELIVERY_FIRST_SEEN: std::sync::Mutex<Option<std::collections::HashMap<(usize, u64), std::time::Instant>>> = std::sync::Mutex::new(None);
+static DELIVERY_FIRST_SEEN: std::sync::Mutex<
+    Option<std::collections::HashMap<(usize, u64), std::time::Instant>>,
+> = std::sync::Mutex::new(None);
 /// The pending reliable frames of these types that are still in their normal
 /// delivery window: outstanding less than undeliverable_after(), judged both by
 /// when the station first saw them pending and by their retry count, and not
 /// waiting behind a predecessor. Returns their packet ids.
 #[cfg(test)]
-pub(crate) fn commands_still_in_delivery(router: &sedsnet::router::Router, kinds: &[sedsnet::config::DataType]) -> Vec<u64> {
+pub(crate) fn commands_still_in_delivery(
+    router: &sedsnet::router::Router,
+    kinds: &[sedsnet::config::DataType],
+) -> Vec<u64> {
     // A held SDK core counts as still queued: never report delivery done.
     delivery_ids(router, kinds, true).unwrap_or_default()
 }
@@ -3702,36 +3954,55 @@ fn delivery_ids(
     let rows = router.export_reliable_pending_stats();
     let now = std::time::Instant::now();
     let window = crate::sim_freshness::wall(undeliverable_after());
-    let retry_ms = u64::from(sedsnet::config::runtime_tuning_config().reliable_retransmit_ms.max(1));
+    let retry_ms = u64::from(
+        sedsnet::config::runtime_tuning_config()
+            .reliable_retransmit_ms
+            .max(1),
+    );
     // Pending in the SDK but not yet a tracked delivery (still queued, or no
     // advertised destination yet): tracked per type under a synthetic key.
-    let queued = kinds.iter().zip(pending)
+    let queued = kinds
+        .iter()
+        .zip(pending)
         .filter(|(kind, pending)| *pending && !rows.iter().any(|row| row.data_type == **kind))
         .map(|(kind, _)| (1u64 << 63) | u64::from(kind.as_u32()))
         .collect::<Vec<_>>();
-    let mut seen = DELIVERY_FIRST_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut seen = DELIVERY_FIRST_SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let seen = seen.get_or_insert_with(Default::default);
     let owner = router as *const sedsnet::router::Router as usize;
-    seen.retain(|(router_id, id), _| *router_id != owner || queued.contains(id) || rows.iter().any(|row| row.packet_id == *id));
-    let mut fresh = queued.into_iter()
+    seen.retain(|(router_id, id), _| {
+        *router_id != owner || queued.contains(id) || rows.iter().any(|row| row.packet_id == *id)
+    });
+    let mut fresh = queued
+        .into_iter()
         .filter(|key| now.duration_since(*seen.entry((owner, *key)).or_insert(now)) < window)
         .collect::<Vec<_>>();
-    fresh.extend(rows.iter()
-        .filter(|row| kinds.contains(&row.data_type) && !row.waiting_for_predecessor)
-        // A retired automatic ABORT is never sent again: it holds nothing.
-        .filter(|row| !crate::abort_retirement::is_retired(router, row.packet_id))
-        .filter(|row| {
-            let first = *seen.entry((owner, row.packet_id)).or_insert(now);
-            now.duration_since(first) < window
-                && u64::from(row.retries).saturating_mul(retry_ms) < window.as_millis() as u64
-        })
-        .map(|row| row.packet_id));
+    fresh.extend(
+        rows.iter()
+            .filter(|row| kinds.contains(&row.data_type) && !row.waiting_for_predecessor)
+            // A retired automatic ABORT is never sent again: it holds nothing.
+            .filter(|row| !crate::abort_retirement::is_retired(router, row.packet_id))
+            .filter(|row| {
+                let first = *seen.entry((owner, row.packet_id)).or_insert(now);
+                now.duration_since(first) < window
+                    && u64::from(row.retries).saturating_mul(retry_ms) < window.as_millis() as u64
+            })
+            .map(|row| row.packet_id),
+    );
     Ok(fresh)
 }
 #[cfg(test)]
 pub(crate) fn age_delivery_tracking_for_test(by: std::time::Duration) {
-    if let Some(seen) = DELIVERY_FIRST_SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
-        for first in seen.values_mut() { *first = first.checked_sub(by).unwrap_or(*first); }
+    if let Some(seen) = DELIVERY_FIRST_SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        for first in seen.values_mut() {
+            *first = first.checked_sub(by).unwrap_or(*first);
+        }
     }
 }
 /// An ABORT still in its normal delivery window, or a controller frame still
@@ -3751,7 +4022,8 @@ fn clear_blocked_by_abort_delivery(
         return Ok(false);
     }
     Ok(state.has_pending_umbilical_control_tx()
-        || !try_commands_still_in_delivery(router, &[crate::telemetry_schema::data_type("ABORT")])?.is_empty())
+        || !try_commands_still_in_delivery(router, &[crate::telemetry_schema::data_type("ABORT")])?
+            .is_empty())
 }
 /// Refusal for an operator action whose router check found the SDK core
 /// held: nothing was changed, so the same action may be tried again.
@@ -3772,7 +4044,11 @@ pub(crate) fn mode_switch_block_reason(state: &AppState) -> Option<&'static str>
     }
     drop(rt);
     // The switch replaces the qualification the abort is latched in.
-    state.gse.abort.in_flight().then_some("an automatic abort, or its clear, is being recorded")
+    state
+        .gse
+        .abort
+        .in_flight()
+        .then_some("an automatic abort, or its clear, is being recorded")
 }
 /// Operator recovery only: never dispatch a valve, ignition or launch command.
 fn clear_ground_abort(state: &Arc<AppState>) -> Result<(), (StatusCode, String)> {
@@ -3820,7 +4096,12 @@ fn clear_ground_abort(state: &Arc<AppState>) -> Result<(), (StatusCode, String)>
         StatusCode::SERVICE_UNAVAILABLE,
         "Network is not initialized".into(),
     ))?;
-    let busy = || (StatusCode::SERVICE_UNAVAILABLE, ROUTER_CORE_BUSY.to_string());
+    let busy = || {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            ROUTER_CORE_BUSY.to_string(),
+        )
+    };
     if clear_blocked_by_abort_delivery(state, router).map_err(|_| busy())? {
         return Err((
             StatusCode::CONFLICT,
@@ -3915,7 +4196,11 @@ fn clear_ground_abort(state: &Arc<AppState>) -> Result<(), (StatusCode, String)>
     let retired = crate::abort_retirement::retire_on_operator_clear(state, router);
     if undelivered_abort
         && (retired == 0
-            || crate::abort_retirement::try_has_pending_reliable_tx_type(router, crate::telemetry_schema::data_type("ABORT")).unwrap_or(true))
+            || crate::abort_retirement::try_has_pending_reliable_tx_type(
+                router,
+                crate::telemetry_schema::data_type("ABORT"),
+            )
+            .unwrap_or(true))
     {
         state.add_notification(UNDELIVERED_ABORT_AFTER_CLEAR);
     }
@@ -3949,7 +4234,9 @@ fn clear_refused_busy(error: &(StatusCode, String)) -> bool {
 }
 /// Clear GSE abort for an operator: a held SDK core decided nothing, so the
 /// whole check-and-clear runs again, briefly, with no guard held between.
-async fn clear_ground_abort_waiting_out_core(state: &Arc<AppState>) -> Result<(), (StatusCode, String)> {
+async fn clear_ground_abort_waiting_out_core(
+    state: &Arc<AppState>,
+) -> Result<(), (StatusCode, String)> {
     crate::core_busy::retry(|| clear_ground_abort(state), clear_refused_busy).await
 }
 
@@ -4170,7 +4457,9 @@ fn apply_cold_flow_override(
         .pressure
         .is_some_and(|p| p.at_ms <= now && now - p.at_ms <= 2000 && baseline.is_zero(p.value))
         || ![3, 4].into_iter().all(|i| {
-            rt.valves[i].is_some_and(|v| !v.open && v.at_ms <= now && now - v.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS)
+            rt.valves[i].is_some_and(|v| {
+                !v.open && v.at_ms <= now && now - v.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS
+            })
         })
     {
         return Err(
@@ -4199,7 +4488,11 @@ fn apply_cold_flow_override(
 /// sequence, interlock, fresh pressure and both supplies confirmed closed.
 /// Without a self-test baseline the current pressure becomes the empty-tank
 /// baseline, within the configured zero offset the self-test enforces.
-fn apply_hitl_nitrogen_override(state: &AppState, operator: &str, reason: &str) -> Result<(), String> {
+fn apply_hitl_nitrogen_override(
+    state: &AppState,
+    operator: &str,
+    reason: &str,
+) -> Result<(), String> {
     let interlocked = interlock(state, &state.action_policy_snapshot());
     let mut rt = state.gse.lock().unwrap();
     let now = rt.now();
@@ -4208,7 +4501,11 @@ fn apply_hitl_nitrogen_override(state: &AppState, operator: &str, reason: &str) 
     let baseline = match rt.engine.status.baseline.clone() {
         Some(baseline) => baseline,
         None => {
-            let bound = rt.engine.config.maximum_zero_offset_psi.expect("checked above");
+            let bound = rt
+                .engine
+                .config
+                .maximum_zero_offset_psi
+                .expect("checked above");
             gse_sequence::Baseline {
                 average_psi: pressure,
                 min_psi: pressure,
@@ -4238,13 +4535,23 @@ fn hitl_nitrogen_override_blocker(rt: &Runtime, interlocked: bool, now: u64) -> 
     if !interlocked {
         return Some("Enable the key/software interlock first".into());
     }
-    let Some(pressure) = rt.pressure.filter(|p| p.at_ms <= now && now - p.at_ms <= 2000) else {
+    let Some(pressure) = rt
+        .pressure
+        .filter(|p| p.at_ms <= now && now - p.at_ms <= 2000)
+    else {
         return Some("A fresh tank pressure reading is required".into());
     };
-    if ![3, 4].into_iter().all(|i| rt.valves[i].is_some_and(|v| !v.open && v.at_ms <= now && now - v.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS)) {
+    if ![3, 4].into_iter().all(|i| {
+        rt.valves[i].is_some_and(|v| {
+            !v.open && v.at_ms <= now && now - v.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS
+        })
+    }) {
         return Some("Both supply valves must report closed".into());
     }
-    match (&rt.engine.status.baseline, rt.engine.config.maximum_zero_offset_psi) {
+    match (
+        &rt.engine.status.baseline,
+        rt.engine.config.maximum_zero_offset_psi,
+    ) {
         (Some(baseline), _) if !baseline.is_zero(pressure.value) => Some(format!(
             "Tank reads {:.1} psi, outside its empty-tank baseline; vent before filling",
             pressure.value
@@ -4320,7 +4627,8 @@ pub(crate) fn launch_journal_block(history: &crate::launch_history::Store) -> Op
         None
     }
 }
-pub(crate) const TURBOCHARGE_UNFINISHED_MESSAGE: &str = "Turbocharge must finish or be cancelled before firing.";
+pub(crate) const TURBOCHARGE_UNFINISHED_MESSAGE: &str =
+    "Turbocharge must finish or be cancelled before firing.";
 /// Turbocharge is a pre-fire operation. Busy reads as unfinished so contention
 /// cannot admit a fire; presentation callers use `turbocharge_active_nowait`.
 fn turbocharge_active(rt: &Runtime) -> bool {
@@ -4335,7 +4643,10 @@ pub(crate) fn with_command_gate<R>(f: impl FnOnce() -> R) -> R {
 /// A running or paused sequence that "launch sequence only" disables, by
 /// operator name. `all_engine` covers the self-test, nitrogen test and fill
 /// (disabled only in HITL); Turbocharge and Auto Cold Flow always count.
-pub(crate) fn running_disabled_sequence(state: &AppState, all_engine: bool) -> Option<&'static str> {
+pub(crate) fn running_disabled_sequence(
+    state: &AppState,
+    all_engine: bool,
+) -> Option<&'static str> {
     let zero_then_fill = state.fill_recording.continuation.lock().unwrap().is_some();
     let rt = state.gse.lock().unwrap();
     if cold_flow::runtime_active(&rt) {
@@ -4367,7 +4678,10 @@ pub(crate) fn turbocharge_active_now(state: &AppState) -> bool {
     turbocharge_active(&state.gse.lock().unwrap())
 }
 pub(crate) fn turbocharge_active_nowait(state: &AppState) -> bool {
-    state.gse.try_lock().map_or(true, |rt| turbocharge_active(&rt))
+    state
+        .gse
+        .try_lock()
+        .map_or(true, |rt| turbocharge_active(&rt))
 }
 /// Whether turbocharge is active, waiting out a GSE lock that is only busy
 /// for the shared core-busy retry window. `Err` means the lock stayed busy,
@@ -4436,22 +4750,43 @@ fn launch_preparation_gate(
     }
 }
 
-pub(crate) fn operator_phase_mode(state:&AppState)->Option<(bool,u64)> {
-    state.gse.try_lock().ok().map(|rt|(rt.ground_station_control,rt.phase_control_revision))
+pub(crate) fn operator_phase_mode(state: &AppState) -> Option<(bool, u64)> {
+    state
+        .gse
+        .try_lock()
+        .ok()
+        .map(|rt| (rt.ground_station_control, rt.phase_control_revision))
 }
-pub(crate) fn operator_phase_public_context(state:&AppState)->Option<(bool,u64,bool)> {
-    state.gse.try_lock().ok().map(|runtime|(runtime.ground_station_control,runtime.phase_control_revision,runtime.cold_flow.is_none()))
+pub(crate) fn operator_phase_public_context(state: &AppState) -> Option<(bool, u64, bool)> {
+    state.gse.try_lock().ok().map(|runtime| {
+        (
+            runtime.ground_station_control,
+            runtime.phase_control_revision,
+            runtime.cold_flow.is_none(),
+        )
+    })
 }
-pub(crate) fn operator_phase_runtime_available(state:&AppState)->bool {
-    operator_phase_runtime_context(state)==Some(true)
+pub(crate) fn operator_phase_runtime_available(state: &AppState) -> bool {
+    operator_phase_runtime_context(state) == Some(true)
 }
 /// None while another owner holds the runtime.
-pub(crate) fn operator_phase_runtime_context(state:&AppState)->Option<bool> {
-    state.gse.try_lock().ok().map(|runtime|runtime.cold_flow.is_none())
+pub(crate) fn operator_phase_runtime_context(state: &AppState) -> Option<bool> {
+    state
+        .gse
+        .try_lock()
+        .ok()
+        .map(|runtime| runtime.cold_flow.is_none())
 }
-pub(crate) fn operator_phase_ticket(state:&AppState,token:crate::operator_queue::Token)->LaunchAdmission {
-    LaunchAdmission {board_abort_revision:state.board_abort.abort_revision(),generation:token.generation,
-        manual_epoch:token.manual_epoch,observed_manual_epoch:token.observed_manual_epoch}
+pub(crate) fn operator_phase_ticket(
+    state: &AppState,
+    token: crate::operator_queue::Token,
+) -> LaunchAdmission {
+    LaunchAdmission {
+        board_abort_revision: state.board_abort.abort_revision(),
+        generation: token.generation,
+        manual_epoch: token.manual_epoch,
+        observed_manual_epoch: token.observed_manual_epoch,
+    }
 }
 /// Why an operator phase step was not admitted. `Busy` admitted nothing (a
 /// held SDK core or a momentarily held phase owner), so the same step may be
@@ -4463,11 +4798,15 @@ pub(crate) enum PhaseRefusal {
 }
 impl std::fmt::Display for PhaseRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self { Self::Busy(text) | Self::Refused(text) => f.write_str(text) }
+        match self {
+            Self::Busy(text) | Self::Refused(text) => f.write_str(text),
+        }
     }
 }
 impl From<PhaseRefusal> for String {
-    fn from(value: PhaseRefusal) -> Self { value.to_string() }
+    fn from(value: PhaseRefusal) -> Self {
+        value.to_string()
+    }
 }
 pub(crate) fn commit_operator_phase(
     state: &AppState,
@@ -4478,39 +4817,75 @@ pub(crate) fn commit_operator_phase(
     let dispatch = dispatch_gate();
     if !crate::operator_phase::button_allowed(state)
         || !crate::operator_phase::controls_allowed(state)
-    { return Err(refused("Phase authority changed; request a new phase step.")); }
+    {
+        return Err(refused(
+            "Phase authority changed; request a new phase step.",
+        ));
+    }
     match intent.admission(state) {
         crate::operator_phase::Admission::Valid => {}
-        crate::operator_phase::Admission::Busy => return Err(PhaseRefusal::Busy("Phase authority check busy".into())),
-        crate::operator_phase::Admission::Invalid => return Err(refused("Phase authority changed; request a new phase step.")),
+        crate::operator_phase::Admission::Busy => {
+            return Err(PhaseRefusal::Busy("Phase authority check busy".into()));
+        }
+        crate::operator_phase::Admission::Invalid => {
+            return Err(refused(
+                "Phase authority changed; request a new phase step.",
+            ));
+        }
     }
     let (expected, target, revision, local) = intent.context();
-    let target = target.ok_or_else(|| refused("Use the explicit Fire/Abort/reset action at this boundary."))?;
-    let runtime = state.gse.try_lock().map_err(|_| PhaseRefusal::Busy("Phase controller busy".into()))?;
+    let target = target
+        .ok_or_else(|| refused("Use the explicit Fire/Abort/reset action at this boundary."))?;
+    let runtime = state
+        .gse
+        .try_lock()
+        .map_err(|_| PhaseRefusal::Busy("Phase controller busy".into()))?;
     if !local || runtime.phase_control_revision != revision || !runtime.ground_station_control {
         return Err(refused("Phase authority changed"));
     }
-    let mut current = state.state.try_lock().map_err(|_| PhaseRefusal::Busy("Phase state busy".into()))?;
-    if *current != expected { return Err(refused("Global phase changed; request a new phase step")); }
-    let router = state.topology_router.get().ok_or_else(|| refused("Phase router unavailable"))?;
+    let mut current = state
+        .state
+        .try_lock()
+        .map_err(|_| PhaseRefusal::Busy("Phase state busy".into()))?;
+    if *current != expected {
+        return Err(refused("Global phase changed; request a new phase step"));
+    }
+    let router = state
+        .topology_router
+        .get()
+        .ok_or_else(|| refused("Phase router unavailable"))?;
     // Same Stop -> board-Abort -> SDK Core.try/Schema.try order as automatic
     // phase publication. Preparation, allocation and retirement stay outside.
     let admitted = with_stop_admission(state, intent.ticket(), || {
-        state.board_abort.try_admit_automatic_prelaunch(intent.ticket().board_abort_revision, || {
-            router.try_commit_network_variable_batch_unless_pending_type(
-                prepared, crate::telemetry_schema::types::ABORT,
-            )?;
-            *current = target;
-            Ok::<(), sedsnet::router::TryManagedBatchError>(())
-        })
+        state.board_abort.try_admit_automatic_prelaunch(
+            intent.ticket().board_abort_revision,
+            || {
+                router.try_commit_network_variable_batch_unless_pending_type(
+                    prepared,
+                    crate::telemetry_schema::types::ABORT,
+                )?;
+                *current = target;
+                Ok::<(), sedsnet::router::TryManagedBatchError>(())
+            },
+        )
     });
-    drop(current); drop(runtime); drop(dispatch);
-    match admitted.map_err(refused)?.map_err(|_| refused("Stop or board context changed"))? {
+    drop(current);
+    drop(runtime);
+    drop(dispatch);
+    match admitted
+        .map_err(refused)?
+        .map_err(|_| refused("Stop or board context changed"))?
+    {
         Ok(()) => Ok(()),
-        Err(error @ (sedsnet::router::TryManagedBatchError::CoreBusy
-            | sedsnet::router::TryManagedBatchError::SchemaBusy)) =>
-            Err(PhaseRefusal::Busy(format!("Phase update was not admitted: {error:?}"))),
-        Err(error) => Err(refused(&format!("Phase update was not admitted: {error:?}"))),
+        Err(
+            error @ (sedsnet::router::TryManagedBatchError::CoreBusy
+            | sedsnet::router::TryManagedBatchError::SchemaBusy),
+        ) => Err(PhaseRefusal::Busy(format!(
+            "Phase update was not admitted: {error:?}"
+        ))),
+        Err(error) => Err(refused(&format!(
+            "Phase update was not admitted: {error:?}"
+        ))),
     }
 }
 
@@ -4540,7 +4915,9 @@ impl LaunchAdmission {
         // Capture Stop first: a concurrent Stop cannot become a fresh epoch
         // between validating an older launch revision and taking its ticket.
         let mut ticket = pressed.unwrap_or_else(|| Self::capture(state));
-        if !ticket.trackable() {return Err("Stop epoch exhausted; unsafe launch admission refused".into());}
+        if !ticket.trackable() {
+            return Err("Stop epoch exhausted; unsafe launch admission refused".into());
+        }
         let revision = crate::board_abort::validate_launch_revision(state, revision)?;
         ticket.board_abort_revision = revision;
         Ok(ticket)
@@ -4554,7 +4931,9 @@ impl LaunchAdmission {
             && !manual_stop_pending(state)
     }
     pub(crate) fn automatic_board_context_current(self, state: &AppState) -> bool {
-        state.board_abort.automatic_revision_current(self.board_abort_revision)
+        state
+            .board_abort
+            .automatic_revision_current(self.board_abort_revision)
     }
     pub(crate) fn original_ownership(self) -> (u64, u64, u64) {
         (
@@ -4599,7 +4978,10 @@ pub(crate) fn manual_stop_state(state: &AppState) -> CurrentState {
         return CurrentState::Current;
     };
     // Generated identity only: no schema lookup/init under application guards.
-    match crate::abort_retirement::try_has_pending_reliable_tx_type(router, crate::telemetry_schema::types::ABORT) {
+    match crate::abort_retirement::try_has_pending_reliable_tx_type(
+        router,
+        crate::telemetry_schema::types::ABORT,
+    ) {
         Ok(false) => CurrentState::Current,
         Ok(true) => CurrentState::Invalid,
         Err(sedsnet::router::TryPendingTypeError::CoreBusy) => CurrentState::PendingBusy,
@@ -4608,7 +4990,10 @@ pub(crate) fn manual_stop_state(state: &AppState) -> CurrentState {
 pub(crate) fn manual_stop_pending(state: &AppState) -> bool {
     manual_stop_ram_pending(state)
         || state.topology_router.get().is_some_and(|router| {
-            crate::abort_retirement::has_pending_reliable_tx_type(router, crate::telemetry_schema::data_type("ABORT"))
+            crate::abort_retirement::has_pending_reliable_tx_type(
+                router,
+                crate::telemetry_schema::data_type("ABORT"),
+            )
         })
 }
 // Safety catalog (About safety): manual-stop. Keep backend/src/safety_catalog_rules.rs in step.
@@ -4655,7 +5040,11 @@ pub(crate) fn manual_stop_safing(state: &AppState) -> Result<usize, String> {
     };
     let mut queued = 0;
     for (index, open) in gse_sequence::RELIEVED.into_iter().enumerate() {
-        let kind = crate::telemetry_schema::data_type(if index < 3 { "VALVE_COMMAND" } else { "ACTUATOR_COMMAND" });
+        let kind = crate::telemetry_schema::data_type(if index < 3 {
+            "VALVE_COMMAND"
+        } else {
+            "ACTUATOR_COMMAND"
+        });
         let payload = [if open { OPEN[index] } else { CLOSE[index] } | 0x80];
         // Only the hardware abort-safe directions: these pass every fence.
         if !abort_safe_control(kind, &payload) {
@@ -4669,7 +5058,10 @@ pub(crate) fn manual_stop_safing(state: &AppState) -> Result<usize, String> {
             Ok(false) => {}
             Err(error) => {
                 let _ = crate::telemetry_task::dispatch_abort_tx(router);
-                return Err(format!("{} not queued: {error:?}", ["Pilot", "Vent", "Dump", "Nitrogen", "Nitrous"][index]));
+                return Err(format!(
+                    "{} not queued: {error:?}",
+                    ["Pilot", "Vent", "Dump", "Nitrogen", "Nitrous"][index]
+                ));
             }
         }
     }
@@ -4716,11 +5108,15 @@ pub(crate) fn with_fill_recording_publication(
     use crate::fill_recording::Error;
     let _dispatch = dispatch_gate();
     origin.remaining()?;
-    if state.operator_admission_barrier.load(std::sync::atomic::Ordering::Acquire) != 0 {
+    if state
+        .operator_admission_barrier
+        .load(std::sync::atomic::Ordering::Acquire)
+        != 0
+    {
         return Err(Error::Stale);
     }
     match manual_stop_state(state) {
-        CurrentState::Current => {},
+        CurrentState::Current => {}
         CurrentState::PendingBusy => return Err(Error::PendingBusy),
         CurrentState::Invalid => return Err(Error::Stale),
     }
@@ -4729,8 +5125,12 @@ pub(crate) fn with_fill_recording_publication(
 }
 pub(crate) fn fill_origin_current(state: &AppState, ticket: LaunchAdmission) -> CurrentState {
     let _dispatch = dispatch_gate();
-    if state.operator_admission_barrier.load(std::sync::atomic::Ordering::Acquire) != 0
-        || with_stop_admission(state, ticket, || ()).is_err() {
+    if state
+        .operator_admission_barrier
+        .load(std::sync::atomic::Ordering::Acquire)
+        != 0
+        || with_stop_admission(state, ticket, || ()).is_err()
+    {
         return CurrentState::Invalid;
     }
     manual_stop_state(state)
@@ -4799,7 +5199,9 @@ pub(crate) fn with_prepared_motion_admission<T>(
         return Err("Manual Stop is pending; plumbing admission refused");
     }
     #[cfg(test)]
-    if first_attempt { nonwaiting_admission_tests::after_prepared(state); }
+    if first_attempt {
+        nonwaiting_admission_tests::after_prepared(state);
+    }
     with_stop_admission(state, ticket, admit)
 }
 #[cfg(test)]
@@ -4873,7 +5275,9 @@ pub(crate) fn queue_controller_with_launch_revision(
     };
     let pair_command = crate::ignition_pair::packet_requires_pair(kind, payload);
     let pair_required = pair_command && crate::ignition_pair::proof_enforced(state);
-    if pair_command && !crate::ignition_pair::same_router(state,router) { return Ok(false); }
+    if pair_command && !crate::ignition_pair::same_router(state, router) {
+        return Ok(false);
+    }
     let packet = crate::telemetry_task::controller_packet(router, kind, payload)?;
     // Only the explicit hardware abort-safe directions bypass the fence.
     if abort_safe_control(kind, payload) {
@@ -4884,48 +5288,65 @@ pub(crate) fn queue_controller_with_launch_revision(
         return Ok(false);
     }
     #[cfg(test)]
-    nonwaiting_admission_tests::after_prepared_packet(state,&packet);
-    let started=Instant::now();
+    nonwaiting_admission_tests::after_prepared_packet(state, &packet);
+    let started = Instant::now();
     loop {
-        if state.abort_indicator_latched() {return Ok(false);}
+        if state.abort_indicator_latched() {
+            return Ok(false);
+        }
         let route_token = if pair_required {
             if !state.board_abort.ignition_pair_current() {
-                state.board_abort.request_queries(crate::board_abort::required_mask(state)
-                    | crate::ignition_pair::REQUIRED_MASK);
+                state.board_abort.request_queries(
+                    crate::board_abort::required_mask(state) | crate::ignition_pair::REQUIRED_MASK,
+                );
                 return Ok(false);
             }
-            Some(crate::ignition_pair::capture_route_token(state).map_err(sedsnet::TelemetryError::Io)?)
-        } else { None };
-    let attempt_packet=packet.clone();
-    let offer = || {
-        if let Some(token)=route_token {
-            crate::ignition_pair::validate_route_token(state,token).map_err(sedsnet::TelemetryError::Io)?;
-        }
-        router.try_tx_queue(attempt_packet)
-    };
-    let result = if crate::board_abort::controller_can_launch(kind, payload) {
-        state
-            .board_abort
-            .admit_launch(
-                state,
-                crate::board_abort::required_mask(state)
-                    | if pair_required { crate::ignition_pair::REQUIRED_MASK } else { 0 },
-                ticket.board_abort_revision,
-                || with_stop_admission(state, ticket, offer),
+            Some(
+                crate::ignition_pair::capture_route_token(state)
+                    .map_err(sedsnet::TelemetryError::Io)?,
             )
-            .and_then(|v| v.map_err(|error| error.to_string()))
-    } else if pair_command {
-        with_stop_admission(state, ticket, || {
-            state.board_abort.admit_ignition(ticket.board_abort_revision, pair_required,
-                offer)
-        }).and_then(|result| result).map_err(str::to_string)
-    } else {
-        with_stop_admission(state, ticket, offer)
-            .map_err(|error| error.to_string())
-    };
-    match result {
-        Ok(Err(sedsnet::TelemetryError::Io("router core busy")))
-            if admission_window_elapsed(state, started)<std::time::Duration::from_millis(100)=>{
+        } else {
+            None
+        };
+        let attempt_packet = packet.clone();
+        let offer = || {
+            if let Some(token) = route_token {
+                crate::ignition_pair::validate_route_token(state, token)
+                    .map_err(sedsnet::TelemetryError::Io)?;
+            }
+            router.try_tx_queue(attempt_packet)
+        };
+        let result = if crate::board_abort::controller_can_launch(kind, payload) {
+            state
+                .board_abort
+                .admit_launch(
+                    state,
+                    crate::board_abort::required_mask(state)
+                        | if pair_required {
+                            crate::ignition_pair::REQUIRED_MASK
+                        } else {
+                            0
+                        },
+                    ticket.board_abort_revision,
+                    || with_stop_admission(state, ticket, offer),
+                )
+                .and_then(|v| v.map_err(|error| error.to_string()))
+        } else if pair_command {
+            with_stop_admission(state, ticket, || {
+                state
+                    .board_abort
+                    .admit_ignition(ticket.board_abort_revision, pair_required, offer)
+            })
+            .and_then(|result| result)
+            .map_err(str::to_string)
+        } else {
+            with_stop_admission(state, ticket, offer).map_err(|error| error.to_string())
+        };
+        match result {
+            Ok(Err(sedsnet::TelemetryError::Io("router core busy")))
+                if admission_window_elapsed(state, started)
+                    < std::time::Duration::from_millis(100) =>
+            {
                 #[cfg(test)]
                 nonwaiting_admission_tests::core_busy_refused(state);
                 #[cfg(test)]
@@ -4934,14 +5355,16 @@ pub(crate) fn queue_controller_with_launch_revision(
                 // retry this exact original packet/ticket, never a new intent.
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-        Ok(result)=>return result.map(|()|{
-            if kind == crate::telemetry_schema::data_type("FLIGHT_COMMAND") {
-                crate::operator_command_resend::note_queued(router, packet.packet_id());
+            Ok(result) => {
+                return result.map(|()| {
+                    if kind == crate::telemetry_schema::data_type("FLIGHT_COMMAND") {
+                        crate::operator_command_resend::note_queued(router, packet.packet_id());
+                    }
+                    true
+                });
             }
-            true
-        }),
-        Err(_)=>return Ok(false),
-    }
+            Err(_) => return Ok(false),
+        }
     }
 }
 
@@ -4952,7 +5375,12 @@ fn with_stop_admission<T>(
     ticket: LaunchAdmission,
     admit: impl FnOnce() -> T,
 ) -> Result<T, &'static str> {
-    if state.shutdown_requested.load(std::sync::atomic::Ordering::Acquire) { return Err("Ground station is shutting down"); }
+    if state
+        .shutdown_requested
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err("Ground station is shutting down");
+    }
     if !ticket.trackable() {
         return Err("Stop epoch exhausted; unsafe control/launch admission refused");
     }
@@ -4965,8 +5393,16 @@ fn with_stop_admission<T>(
             state
                 .deferred_abort
                 .admit_if_no_manual_since(ticket.observed_manual_epoch, || {
-                    if state.shutdown_requested.load(std::sync::atomic::Ordering::Acquire) { None } else { Some(admit()) }
-                }).flatten()
+                    if state
+                        .shutdown_requested
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        None
+                    } else {
+                        Some(admit())
+                    }
+                })
+                .flatten()
         })
         .flatten()
         .ok_or("Manual Abort invalidated launch admission; no launch effect was admitted")
@@ -4978,21 +5414,34 @@ const OTHER_ROUTER_REFUSAL: &str = "Ignition route observation belongs to a diff
 /// Boards whose fresh state Launch admission requires: the mode's boards and,
 /// for a batch that ignites with the proof enforced, the ignition pair.
 fn launch_proof_boards(state: &AppState, pair: bool) -> u8 {
-    crate::board_abort::required_mask(state) | if pair { crate::ignition_pair::REQUIRED_MASK } else { 0 }
+    crate::board_abort::required_mask(state)
+        | if pair {
+            crate::ignition_pair::REQUIRED_MASK
+        } else {
+            0
+        }
 }
 /// The ignition pair's proof, still fresh `ahead` from now.
 fn launch_pair_proof(state: &AppState, ahead: std::time::Duration) -> Result<(), String> {
-    if state.board_abort.launch_pair_current_ahead(crate::ignition_pair::REQUIRED_MASK, ahead) {
+    if state
+        .board_abort
+        .launch_pair_current_ahead(crate::ignition_pair::REQUIRED_MASK, ahead)
+    {
         return Ok(());
     }
-    state.board_abort.request_queries(launch_proof_boards(state, true));
+    state
+        .board_abort
+        .request_queries(launch_proof_boards(state, true));
     Err(crate::ignition_pair::PAIR_PROOF_REFUSAL.into())
 }
 
 /// Up-front refusals for a Launch press: what `queue_admitted_launch_packets`
 /// would refuse once the intent is saved and Launch locked. Checked before
 /// anything is saved or prepared; every one is checked again at SDK admission.
-pub(crate) fn launch_preflight(state: &AppState, router: &sedsnet::router::Router) -> Result<(), String> {
+pub(crate) fn launch_preflight(
+    state: &AppState,
+    router: &sedsnet::router::Router,
+) -> Result<(), String> {
     simulated_launch_preflight(state)?;
     if !crate::ignition_pair::same_router(state, router) {
         return Err(OTHER_ROUTER_REFUSAL.into());
@@ -5024,8 +5473,17 @@ fn admit_launch_intent(state: &AppState, ticket: LaunchAdmission) -> Result<(), 
     let pair = crate::ignition_pair::proof_enforced(state);
     let ahead = crate::ignition_pair::LAUNCH_COMMIT_ALLOWANCE;
     state.board_abort.admit_launch_ahead(
-        state, launch_proof_boards(state, pair), ticket.board_abort_revision, ahead, || ())?;
-    if pair { launch_pair_proof(state, ahead) } else { Ok(()) }
+        state,
+        launch_proof_boards(state, pair),
+        ticket.board_abort_revision,
+        ahead,
+        || (),
+    )?;
+    if pair {
+        launch_pair_proof(state, ahead)
+    } else {
+        Ok(())
+    }
 }
 
 fn with_launch_admission<T>(
@@ -5040,16 +5498,20 @@ fn with_launch_admission<T>(
     let route_token = if require_fresh_pair {
         launch_pair_proof(state, std::time::Duration::ZERO)?;
         Some(crate::ignition_pair::capture_route_token(state).map_err(str::to_string)?)
-    } else { None };
+    } else {
+        None
+    };
     let _dispatch = dispatch_gate();
-    if cold_flow::active(state){return Err(COLD_FLOW_LAUNCH_REFUSAL.into());}
+    if cold_flow::active(state) {
+        return Err(COLD_FLOW_LAUNCH_REFUSAL.into());
+    }
     with_stop_admission(state, ticket, || ()).map_err(str::to_string)?;
     let required = launch_proof_boards(state, require_fresh_pair);
     state
         .board_abort
         .admit_launch(state, required, ticket.board_abort_revision, || {
-            if let Some(token)=route_token {
-                crate::ignition_pair::validate_route_token(state,token)?;
+            if let Some(token) = route_token {
+                crate::ignition_pair::validate_route_token(state, token)?;
             }
             with_stop_admission(state, ticket, admit)
         })
@@ -5064,7 +5526,8 @@ pub(crate) fn queue_admitted_launch_packets(
     ticket: LaunchAdmission,
     packets: Vec<sedsnet::packet::Packet>,
 ) -> Result<usize, String> {
-    queue_admitted_launch_packets_counted(state, router, ticket, packets).map_err(|error| error.message)
+    queue_admitted_launch_packets_counted(state, router, ticket, packets)
+        .map_err(|error| error.message)
 }
 
 /// A Launch that did not go out whole: how many of its packets the SDK took
@@ -5076,7 +5539,10 @@ pub(crate) struct LaunchQueueError {
 }
 impl LaunchQueueError {
     fn none_taken(message: impl Into<String>) -> Self {
-        Self { admitted: 0, message: message.into() }
+        Self {
+            admitted: 0,
+            message: message.into(),
+        }
     }
 }
 
@@ -5099,7 +5565,9 @@ pub(crate) fn queue_admitted_launch_packets_counted(
     } else {
         Some(
             crate::network_variables::prepare_launch_state(router).map_err(|e| {
-                LaunchQueueError::none_taken(format!("Launch preparation failed with no SDK launch admitted: {e}"))
+                LaunchQueueError::none_taken(format!(
+                    "Launch preparation failed with no SDK launch admitted: {e}"
+                ))
             })?,
         )
     };
@@ -5142,7 +5610,8 @@ pub(crate) fn queue_prepared_launch_packets(
     packets: Vec<sedsnet::packet::Packet>,
     prepared: Option<crate::network_variables::PreparedLaunchState>,
 ) -> Result<usize, String> {
-    queue_prepared_launch_packets_counted(state, router, ticket, packets, prepared).map_err(|error| error.message)
+    queue_prepared_launch_packets_counted(state, router, ticket, packets, prepared)
+        .map_err(|error| error.message)
 }
 
 pub(crate) fn queue_prepared_launch_packets_counted(
@@ -5155,13 +5624,15 @@ pub(crate) fn queue_prepared_launch_packets_counted(
     if let Some(prepared) = &prepared {
         packets.insert(0, prepared.packet.clone());
     }
-    let ignition_pair_required = packets.iter().any(|packet|
-        crate::ignition_pair::packet_requires_pair(packet.data_type(), packet.payload()));
-    if ignition_pair_required && !crate::ignition_pair::same_router(state,router) {
+    let ignition_pair_required = packets.iter().any(|packet| {
+        crate::ignition_pair::packet_requires_pair(packet.data_type(), packet.payload())
+    });
+    if ignition_pair_required && !crate::ignition_pair::same_router(state, router) {
         return Err(LaunchQueueError::none_taken(OTHER_ROUTER_REFUSAL));
     }
     let total = packets.len();
-    #[cfg(test)] nonwaiting_admission_tests::record_launch_packets(state,&packets);
+    #[cfg(test)]
+    nonwaiting_admission_tests::record_launch_packets(state, &packets);
     #[cfg(test)]
     nonwaiting_admission_tests::after_prepared(state);
     // A NEW retry window for this one prepared Launch, not an ingress TTL.
@@ -5197,8 +5668,15 @@ pub(crate) fn queue_prepared_launch_packets_counted(
     let mut admitted_prefix = 0usize;
     let suffix_retry = true;
     let result = loop {
-        if first_sdk_attempt.is_some_and(|at| admission_window_elapsed(state, at) >= retry_window(admitted_prefix)) {
-            break Err((admitted_prefix, last_zero_busy.take().expect("retry follows a real zero-owner CoreBusy")));
+        if first_sdk_attempt
+            .is_some_and(|at| admission_window_elapsed(state, at) >= retry_window(admitted_prefix))
+        {
+            break Err((
+                admitted_prefix,
+                last_zero_busy
+                    .take()
+                    .expect("retry follows a real zero-owner CoreBusy"),
+            ));
         }
         if last_zero_busy.is_some() && admitted_prefix == 0 {
             // A zero-owner refusal must not outlive a newly retained controller
@@ -5210,14 +5688,23 @@ pub(crate) fn queue_prepared_launch_packets_counted(
             // existing configured names once, outside all application guards,
             // and only when a real zero-owner Busy made a retry necessary.
             let controller_types = retry_controller_types.get_or_insert_with(|| {
-                ["ABORT", "VALVE_COMMAND", "ACTUATOR_COMMAND", "FLIGHT_COMMAND"]
-                    .map(crate::telemetry_schema::data_type)
+                [
+                    "ABORT",
+                    "VALVE_COMMAND",
+                    "ACTUATOR_COMMAND",
+                    "FLIGHT_COMMAND",
+                ]
+                .map(crate::telemetry_schema::data_type)
             });
             for kind in controller_types.iter().copied() {
                 match crate::abort_retirement::try_has_pending_reliable_tx_type(router, kind) {
                     Ok(false) => {}
                     Ok(true) if crate::runtime_mode::is_hitl() => {}
-                    Ok(true) => return Err(LaunchQueueError::none_taken("Controller command delivery is pending; launch was not dispatched")),
+                    Ok(true) => {
+                        return Err(LaunchQueueError::none_taken(
+                            "Controller command delivery is pending; launch was not dispatched",
+                        ));
+                    }
                     Err(sedsnet::router::TryPendingTypeError::CoreBusy) => {
                         inspection_busy = true;
                         break;
@@ -5229,25 +5716,38 @@ pub(crate) fn queue_prepared_launch_packets_counted(
                 continue;
             }
         }
-        let mut attempt_packets = packets[admitted_prefix..].iter().cloned().map(Some).collect::<Vec<_>>();
+        let mut attempt_packets = packets[admitted_prefix..]
+            .iter()
+            .cloned()
+            .map(Some)
+            .collect::<Vec<_>>();
         let guarded = with_launch_admission(state, ticket, ignition_pair_required, || {
             let mut accepted = 0;
             for slot in &mut attempt_packets {
                 // A guard may have waited. No retry call starts after this
                 // window; after a non-busy refusal, preserve legacy behavior.
                 if accepted == 0
-                    && first_sdk_attempt.is_some_and(|at| admission_window_elapsed(state, at) >= retry_window(admitted_prefix))
+                    && first_sdk_attempt.is_some_and(|at| {
+                        admission_window_elapsed(state, at) >= retry_window(admitted_prefix)
+                    })
                 {
                     return QueueAttempt::WindowExpired;
                 }
                 let packet = slot.take().expect("each attempt packet is consumed once");
                 first_sdk_attempt.get_or_insert_with(Instant::now);
-                #[cfg(test)] nonwaiting_admission_tests::record_launch_sdk_call(state, first_sdk_attempt);
+                #[cfg(test)]
+                nonwaiting_admission_tests::record_launch_sdk_call(state, first_sdk_attempt);
                 if let Err(error) = router.try_tx_queue(packet) {
-                    #[cfg(test)] nonwaiting_admission_tests::record_launch_sdk_return(state, accepted, Some(&error));
+                    #[cfg(test)]
+                    nonwaiting_admission_tests::record_launch_sdk_return(
+                        state,
+                        accepted,
+                        Some(&error),
+                    );
                     return QueueAttempt::Completed(Err((accepted, error)));
                 }
-                #[cfg(test)] nonwaiting_admission_tests::record_launch_sdk_return(state, accepted, None);
+                #[cfg(test)]
+                nonwaiting_admission_tests::record_launch_sdk_return(state, accepted, None);
                 accepted += 1;
             }
             QueueAttempt::Completed(Ok(accepted))
@@ -5257,7 +5757,12 @@ pub(crate) fn queue_prepared_launch_packets_counted(
         drop(attempt_packets);
         let attempt = match guarded {
             Ok(QueueAttempt::WindowExpired) => {
-                break Err((admitted_prefix, last_zero_busy.take().expect("expired retry retains its actual refusal")));
+                break Err((
+                    admitted_prefix,
+                    last_zero_busy
+                        .take()
+                        .expect("expired retry retains its actual refusal"),
+                ));
             }
             Ok(QueueAttempt::Completed(attempt)) => attempt
                 .map(|n| admitted_prefix + n)
@@ -5265,24 +5770,33 @@ pub(crate) fn queue_prepared_launch_packets_counted(
             // A refused suffix re-admission (new Abort, Stop, stale proof)
             // still reports the packets the SDK already owns.
             Err(message) if admitted_prefix > 0 => {
-                log::warn!("Launch suffix re-admission refused after {admitted_prefix}/{total} packets: {message}");
-                break Err((admitted_prefix, sedsnet::TelemetryError::Io(
-                    "launch suffix re-admission refused")));
+                log::warn!(
+                    "Launch suffix re-admission refused after {admitted_prefix}/{total} packets: {message}"
+                );
+                break Err((
+                    admitted_prefix,
+                    sedsnet::TelemetryError::Io("launch suffix re-admission refused"),
+                ));
             }
             Err(message) => return Err(LaunchQueueError::none_taken(message)),
         };
         match attempt {
             Err((0, error @ sedsnet::TelemetryError::Io("router core busy"))) => {
-                #[cfg(test)] nonwaiting_admission_tests::core_busy_refused(state);
-                #[cfg(test)] nonwaiting_admission_tests::launch_retry_boundary(state);
+                #[cfg(test)]
+                nonwaiting_admission_tests::core_busy_refused(state);
+                #[cfg(test)]
+                nonwaiting_admission_tests::launch_retry_boundary(state);
                 last_zero_busy = Some(error);
                 // All admission guards have returned. Keep the same ticket,
                 // vector, IDs, UTC and optional PreparedLaunchState; never
                 // reprepare or rerun an accepted prefix as a new intention.
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            Err((owned, error @ sedsnet::TelemetryError::Io("router core busy"))) if suffix_retry => {
-                #[cfg(test)] nonwaiting_admission_tests::core_busy_refused(state);
+            Err((owned, error @ sedsnet::TelemetryError::Io("router core busy")))
+                if suffix_retry =>
+            {
+                #[cfg(test)]
+                nonwaiting_admission_tests::core_busy_refused(state);
                 admitted_prefix = owned;
                 last_zero_busy = Some(error);
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -5309,12 +5823,17 @@ pub(crate) fn queue_prepared_launch_packets_counted(
             Err((_, error)) => format!("{error:?}"),
             Ok(_) => unreachable!("a partial admission is an error"),
         };
-        let reason = format!("Launch only partly delivered ({accepted}/{total}): aborted so every board agrees");
+        let reason = format!(
+            "Launch only partly delivered ({accepted}/{total}): aborted so every board agrees"
+        );
         if state.manual_abort_intent.epoch() == ticket.manual_epoch {
             state.manual_abort_intent.request();
         }
         log::error!("{reason} (the rest was refused: {cause})");
-        return Err(LaunchQueueError { admitted: accepted, message: format!("{reason} (the rest was refused: {cause})") });
+        return Err(LaunchQueueError {
+            admitted: accepted,
+            message: format!("{reason} (the rest was refused: {cause})"),
+        });
     }
     #[cfg(test)]
     if accepted == total {
@@ -5326,7 +5845,10 @@ pub(crate) fn queue_prepared_launch_packets_counted(
         // behind the Launch; only a newer Stop or Abort (which the boards
         // also get, and which wins) keeps it from publishing Launch locally.
         crate::network_variables::note_admitted_launch();
-        let admitted = |message: String| LaunchQueueError { admitted: accepted, message };
+        let admitted = |message: String| LaunchQueueError {
+            admitted: accepted,
+            message,
+        };
         let mut late = Vec::new();
         // The local publication is decided and shown under the dispatch gate,
         // as before: a Stop or Abort pressed before this point refuses it;
@@ -5343,16 +5865,24 @@ pub(crate) fn queue_prepared_launch_packets_counted(
             // the boards got every packet: this publication still runs, as work
             // already in flight that the barrier's owner waits out. The
             // generation is current (checked just above, under this gate).
-            let claim = claim_operator_dispatch_under_gate(state,ticket.generation).or_else(|| {
-                late.push("recovery admission had closed before its local publication".to_string());
-                claim_operator_inflight(state)
-            });
+            let claim =
+                claim_operator_dispatch_under_gate(state, ticket.generation).or_else(|| {
+                    late.push(
+                        "recovery admission had closed before its local publication".to_string(),
+                    );
+                    claim_operator_inflight(state)
+                });
             // Moved inside the Stop boundary: an Abort is published without the
             // dispatch gate, and one pressed after this check must end Aborted.
             let previous = with_stop_admission(state,ticket,||state.move_local_flight_state(FlightState::Launch)).map_err(|e|admitted(format!("SDK admitted {accepted}/{total} Launch packets, newer Stop prevents local Launch publication: {e}")))?;
             let ((), held) = AppState::deferring_daq_launch_clock(|| {
                 if let Some(previous) = previous {
-                    state.observe_local_flight_state_change(previous, FlightState::Launch, claim.as_ref(), false);
+                    state.observe_local_flight_state_change(
+                        previous,
+                        FlightState::Launch,
+                        claim.as_ref(),
+                        false,
+                    );
                 }
             });
             (claim, held)
@@ -5378,14 +5908,19 @@ pub(crate) fn queue_prepared_launch_packets_counted(
                 // A newer Stop or Abort saved its FLIGHT_STATE first: it wins
                 // (the station is, or is about to be, Aborted).
                 with_stop_admission(state,ticket,||()).map_err(|stop|admitted(format!("SDK admitted {accepted}/{total} Launch packets, newer Stop prevents the Launch FLIGHT_STATE save: {stop}")))?;
-                late.push(format!("a newer FLIGHT_STATE was saved before its own and is kept ({e:#})"));
+                late.push(format!(
+                    "a newer FLIGHT_STATE was saved before its own and is kept ({e:#})"
+                ));
             }
             Err(crate::network_variables::AdmittedLaunchCommitError::NotSaved(e)) => {
                 late.push(format!("its FLIGHT_STATE could not be saved ({e:#})"));
             }
         }
         if !late.is_empty() {
-            let warning = format!("Launch sent to every board and published here, but {}", late.join("; and "));
+            let warning = format!(
+                "Launch sent to every board and published here, but {}",
+                late.join("; and ")
+            );
             log::error!("{warning}");
             crate::web::emit_notification_warning(state, warning);
         }
@@ -5393,13 +5928,14 @@ pub(crate) fn queue_prepared_launch_packets_counted(
     result.map_err(|(accepted,error)|LaunchQueueError { admitted: accepted, message: format!("Launch SDK admission accepted {accepted}/{total} packets: {error}{LAUNCH_STAYS_INHIBITED}") })
 }
 /// How a refused Launch's report ends when its records are kept.
-pub(crate) const LAUNCH_STAYS_INHIBITED: &str = "; launch remains inhibited, explicit manual recovery required";
+pub(crate) const LAUNCH_STAYS_INHIBITED: &str =
+    "; launch remains inhibited, explicit manual recovery required";
 
 /// Testing mode only (the old testing build was the only one with it).
 pub(crate) fn admit_simulated_retraction_stamped(
     state: &AppState,
     origin: Option<crate::actuator_plumbing::MotionOrigin>,
-    effect: impl FnOnce(u64,u64) -> bool,
+    effect: impl FnOnce(u64, u64) -> bool,
 ) -> Result<(), String> {
     if !crate::runtime_mode::is_testing() {
         return Err(crate::runtime_mode::unavailable("Modeled retraction"));
@@ -5411,12 +5947,13 @@ pub(crate) fn admit_simulated_retraction_stamped(
         .ok_or("Testing telemetry router unavailable")?;
     // Sampling/validation is outside the shared admission boundary.
     let source = crate::actuator_plumbing::validated_motion_stamp(state, router, origin)?;
-    let observed_utc=crate::system_clock::required_control_network_utc_ms(router).map_err(|_|"Testing canonical UTC unavailable")?;
+    let observed_utc = crate::system_clock::required_control_network_utc_ms(router)
+        .map_err(|_| "Testing canonical UTC unavailable")?;
     let _dispatch = dispatch_gate();
     let mut accepted = false;
     state.board_abort.change_launch_context_if(|| {
         with_stop_admission(state, ticket, || {
-            accepted = effect(source,observed_utc);
+            accepted = effect(source, observed_utc);
             accepted && crate::actuator_plumbing::record_modeled_retraction(state, source, ticket)
         })
         .unwrap_or(false)
@@ -5471,7 +6008,8 @@ pub(crate) fn inhibit_automatic_actions_for_pressed_launch(
     launch_revision: Option<u64>,
     pressed: Option<LaunchAdmission>,
 ) -> Result<LaunchAdmission, String> {
-    record_inhibition_for_pressed_launch(state, launch_revision, pressed).map(|attempt| attempt.ticket)
+    record_inhibition_for_pressed_launch(state, launch_revision, pressed)
+        .map(|attempt| attempt.ticket)
 }
 
 /// `inhibit_automatic_actions_for_pressed_launch`, returning what it
@@ -5486,9 +6024,14 @@ pub(crate) fn record_inhibition_for_pressed_launch(
     if !ticket.trackable() {
         return Err("Stop epoch exhausted; launch was not admitted".into());
     }
-    let controller_types=["ABORT","VALVE_COMMAND","ACTUATOR_COMMAND","FLIGHT_COMMAND"]
-        .map(crate::telemetry_schema::data_type);
-    let _dispatch=launch_preparation_gate(state,ticket,&controller_types)?;
+    let controller_types = [
+        "ABORT",
+        "VALVE_COMMAND",
+        "ACTUATOR_COMMAND",
+        "FLIGHT_COMMAND",
+    ]
+    .map(crate::telemetry_schema::data_type);
+    let _dispatch = launch_preparation_gate(state, ticket, &controller_types)?;
     admit_launch_intent(state, ticket)?;
     const ABORT_PENDING: &str = "Automatic abort is pending; launch was not dispatched";
     // Declared before the runtime guard: released after it.
@@ -5543,7 +6086,8 @@ pub(crate) fn commit_fire_intent_for_pressed_launch(
     launch_revision: Option<u64>,
     pressed: Option<LaunchAdmission>,
 ) -> Result<LaunchAdmission, String> {
-    record_fire_intent_for_pressed_launch(state, launch_revision, pressed).map(|attempt| attempt.ticket)
+    record_fire_intent_for_pressed_launch(state, launch_revision, pressed)
+        .map(|attempt| attempt.ticket)
 }
 
 /// `commit_fire_intent_for_pressed_launch`, returning what it recorded so
@@ -5558,9 +6102,14 @@ pub(crate) fn record_fire_intent_for_pressed_launch(
     if !ticket.trackable() {
         return Err("Stop epoch exhausted; launch was not admitted".into());
     }
-    let controller_types=["ABORT","VALVE_COMMAND","ACTUATOR_COMMAND","FLIGHT_COMMAND"]
-        .map(crate::telemetry_schema::data_type);
-    let _dispatch=launch_preparation_gate(state,ticket,&controller_types)?;
+    let controller_types = [
+        "ABORT",
+        "VALVE_COMMAND",
+        "ACTUATOR_COMMAND",
+        "FLIGHT_COMMAND",
+    ]
+    .map(crate::telemetry_schema::data_type);
+    let _dispatch = launch_preparation_gate(state, ticket, &controller_types)?;
     admit_launch_intent(state, ticket)?;
     let _clock_claim = claim_operator_dispatch_under_gate(state, ticket.generation)
         .ok_or_else(|| "Recovery admission is closed; Fire was not admitted".to_string())?;
@@ -5611,9 +6160,13 @@ pub(crate) fn record_fire_intent_for_pressed_launch(
     let checklist_result = rt.operational.flush_checklists();
     drop(rt);
     // Actual Launch publication follows final SDK admission, never preparation.
-    checklist_result.map(|()| LaunchAttempt::fired(ticket, journal_mark, fire, prior_claimed)).map_err(|error| {
-        format!("Fire intent saved, but checklist update failed; manual recovery required: {error}")
-    })
+    checklist_result
+        .map(|()| LaunchAttempt::fired(ticket, journal_mark, fire, prior_claimed))
+        .map_err(|error| {
+            format!(
+                "Fire intent saved, but checklist update failed; manual recovery required: {error}"
+            )
+        })
 }
 
 #[cfg(test)]
@@ -5627,10 +6180,12 @@ pub(crate) fn commit_fire_intent(state: &Arc<AppState>) -> Result<LaunchAdmissio
 /// Modeled prerequisite for older unit fixtures. Actual nonce-correlated SDK
 /// readback and restart/missing-proof refusal are covered by coordinator tests.
 #[cfg(test)]
-pub(crate) fn qualified_launch_proofs_for_test(state:&AppState) {
+pub(crate) fn qualified_launch_proofs_for_test(state: &AppState) {
     for board in crate::board_abort::BOARDS {
-        let at=Instant::now();
-        state.board_abort.observe_status(board,42,8,1,Some(1),false,true,at,0,at,1);
+        let at = Instant::now();
+        state
+            .board_abort
+            .observe_status(board, 42, 8, 1, Some(1), false, true, at, 0, at, 1);
     }
 }
 #[cfg(test)]
@@ -5638,14 +6193,21 @@ pub(crate) fn armed_fixture_for_test(
     state: &Arc<AppState>,
     router: &Arc<sedsnet::router::Router>,
 ) -> std::path::PathBuf {
-    armed_fixture_network_for_test(state,router,true)
+    armed_fixture_network_for_test(state, router, true)
 }
 #[cfg(test)]
-pub(crate) fn armed_fixture_with_real_pair_for_test(state:&Arc<AppState>,router:&Arc<sedsnet::router::Router>)->std::path::PathBuf {
-    armed_fixture_network_for_test(state,router,false)
+pub(crate) fn armed_fixture_with_real_pair_for_test(
+    state: &Arc<AppState>,
+    router: &Arc<sedsnet::router::Router>,
+) -> std::path::PathBuf {
+    armed_fixture_network_for_test(state, router, false)
 }
 #[cfg(test)]
-fn armed_fixture_network_for_test(state:&Arc<AppState>,router:&Arc<sedsnet::router::Router>,modeled_network:bool)->std::path::PathBuf {
+fn armed_fixture_network_for_test(
+    state: &Arc<AppState>,
+    router: &Arc<sedsnet::router::Router>,
+    modeled_network: bool,
+) -> std::path::PathBuf {
     use crate::types::Board;
     crate::telemetry_task::refresh_host_network_time(
         router,
@@ -5653,16 +6215,16 @@ fn armed_fixture_network_for_test(state:&Arc<AppState>,router:&Arc<sedsnet::rout
     );
     state.set_local_flight_state(FlightState::Armed);
     if modeled_network {
-    let side = router.add_side_packed("test_fixture_other_boards", |_| Ok(()));
-    let mut endpoints = vec![crate::telemetry_schema::endpoint("ACTUATOR_BOARD")];
-    if !crate::runtime_mode::is_test_fire() {
-        endpoints.push(crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"));
-    }
-    let announce = sedsnet::discovery::build_discovery_announce("GB", 123, &endpoints).unwrap();
-    router
-        .rx_packed_from_side(&sedsnet::wire_format::pack_packet(&announce), side)
-        .unwrap();
-    router.process_all_queues_with_timeout(0).unwrap();
+        let side = router.add_side_packed("test_fixture_other_boards", |_| Ok(()));
+        let mut endpoints = vec![crate::telemetry_schema::endpoint("ACTUATOR_BOARD")];
+        if !crate::runtime_mode::is_test_fire() {
+            endpoints.push(crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"));
+        }
+        let announce = sedsnet::discovery::build_discovery_announce("GB", 123, &endpoints).unwrap();
+        router
+            .rx_packed_from_side(&sedsnet::wire_format::pack_packet(&announce), side)
+            .unwrap();
+        router.process_all_queues_with_timeout(0).unwrap();
     }
     if state.topology_router.get().is_none() {
         state.topology_router.set(router.clone()).unwrap();
@@ -5673,7 +6235,9 @@ fn armed_fixture_network_for_test(state:&Arc<AppState>,router:&Arc<sedsnet::rout
         Board::ActuatorBoard,
         Board::DaqBoard,
     ] {
-        if !modeled_network&&matches!(board,Board::ActuatorBoard|Board::ValveBoard){continue;}
+        if !modeled_network && matches!(board, Board::ActuatorBoard | Board::ValveBoard) {
+            continue;
+        }
         state.mark_board_seen(
             board.sender_id(),
             crate::telemetry_task::get_current_timestamp_ms(),
@@ -5685,7 +6249,9 @@ fn armed_fixture_network_for_test(state:&Arc<AppState>,router:&Arc<sedsnet::rout
             timestamp_ms: crate::telemetry_task::get_current_timestamp_ms() as i64,
             data_type: "GPS_DATA".into(),
             sender_id: "RF".into(),
-            values: vec![Some(43.0), Some(-78.0), Some(150.0)], over_range: 0, over_range_low: 0,
+            values: vec![Some(43.0), Some(-78.0), Some(150.0)],
+            over_range: 0,
+            over_range_low: 0,
         });
         // An integrated ground test launches on the FC's ground test Ready.
         crate::igt::ready_for_test(state);
@@ -5737,12 +6303,17 @@ fn armed_fixture_network_for_test(state:&Arc<AppState>,router:&Arc<sedsnet::rout
     state.set_action_policy(policy);
     // Return a fresh MODELED prerequisite after unrelated setup completes.
     // This is the fixture's one original seed, never a post-intent refresh.
-    if modeled_network {qualified_launch_proofs_for_test(state);} else {
+    if modeled_network {
+        qualified_launch_proofs_for_test(state);
+    } else {
         // Explicit MODELED GB/DAQ operational prerequisites only. AB/VB are
         // proved by genuine same-Router QUERY replies in the caller. There is
         // no FC/AV-bay presence, fake ACTUATOR announcement or AB/VB proof seed.
-        for board in [Board::GatewayBoard,Board::DaqBoard]{
-            let at=Instant::now();state.board_abort.observe_status(board,42,8,1,Some(1),false,true,at,0,at,1);
+        for board in [Board::GatewayBoard, Board::DaqBoard] {
+            let at = Instant::now();
+            state
+                .board_abort
+                .observe_status(board, 42, 8, 1, Some(1), false, true, at, 0, at, 1);
         }
     }
     path
@@ -5930,14 +6501,38 @@ pub(crate) fn record_operator_command_with_launch_origin(
     duplicate_window_ms: u64,
     launch_revision: Option<u64>,
 ) -> Result<OperatorCommandAdmission, String> {
-    record_operator_command_with_recovery_origin(state,generation,command,now_ms,duplicate_window_ms,launch_revision,&mut None)
+    record_operator_command_with_recovery_origin(
+        state,
+        generation,
+        command,
+        now_ms,
+        duplicate_window_ms,
+        launch_revision,
+        &mut None,
+    )
 }
 #[cfg(test)]
 pub(crate) fn record_operator_command_with_recovery_origin(
-    state:&AppState, generation:u64, command:&TelemetryCommand, now_ms:u64,
-    duplicate_window_ms:u64, launch_revision:Option<u64>, recovery_origin:&mut Option<crate::operator_queue::manual_origin::Origin>,
-)->Result<OperatorCommandAdmission,String> {
-    record_operator_command_with_recovery_origin_diagnostic(state,generation,command,now_ms,duplicate_window_ms,launch_revision,RecoveryAdmissionDiagnostic { origin: recovery_origin, rejection: &mut None })
+    state: &AppState,
+    generation: u64,
+    command: &TelemetryCommand,
+    now_ms: u64,
+    duplicate_window_ms: u64,
+    launch_revision: Option<u64>,
+    recovery_origin: &mut Option<crate::operator_queue::manual_origin::Origin>,
+) -> Result<OperatorCommandAdmission, String> {
+    record_operator_command_with_recovery_origin_diagnostic(
+        state,
+        generation,
+        command,
+        now_ms,
+        duplicate_window_ms,
+        launch_revision,
+        RecoveryAdmissionDiagnostic {
+            origin: recovery_origin,
+            rejection: &mut None,
+        },
+    )
 }
 /// Borrow the original recovery claim and its rejection output together;
 /// neither field captures a replacement command origin.
@@ -5946,31 +6541,68 @@ pub(crate) struct RecoveryAdmissionDiagnostic<'a> {
     pub rejection: &'a mut Option<crate::operator_queue::manual_origin::Rejection>,
 }
 pub(crate) fn record_operator_command_with_recovery_origin_diagnostic(
-    state:&AppState, generation:u64, command:&TelemetryCommand, now_ms:u64,
-    duplicate_window_ms:u64, launch_revision:Option<u64>, diagnostic:RecoveryAdmissionDiagnostic<'_>,
-)->Result<OperatorCommandAdmission,String> {
-    let RecoveryAdmissionDiagnostic { origin: recovery_origin, rejection } = diagnostic;
+    state: &AppState,
+    generation: u64,
+    command: &TelemetryCommand,
+    now_ms: u64,
+    duplicate_window_ms: u64,
+    launch_revision: Option<u64>,
+    diagnostic: RecoveryAdmissionDiagnostic<'_>,
+) -> Result<OperatorCommandAdmission, String> {
+    let RecoveryAdmissionDiagnostic {
+        origin: recovery_origin,
+        rejection,
+    } = diagnostic;
     let _dispatch = dispatch_gate();
     // A second copy must not spend a relief epoch then disappear as Duplicate:
     // that would invalidate the only queued real command. Check duplicates
     // under the same owner/generation/Stop/deadline context, without mutation.
-    if generation==automatic_generation(state) && recovery_origin.as_ref().is_some_and(|origin|origin.same_command_context(state,command))
-        && state.software_command_is_duplicate(command,now_ms,duplicate_window_ms) {
+    if generation == automatic_generation(state)
+        && recovery_origin
+            .as_ref()
+            .is_some_and(|origin| origin.same_command_context(state, command))
+        && state.software_command_is_duplicate(command, now_ms, duplicate_window_ms)
+    {
         return Ok(OperatorCommandAdmission::Duplicate);
     }
-    let recovery_current = recovery_origin.as_ref().is_some_and(|origin| origin.admits(state,command));
-    if state.shutdown_requested.load(std::sync::atomic::Ordering::Acquire) || generation != automatic_generation(state)
-        || (state.operator_admission_barrier.load(std::sync::atomic::Ordering::Acquire) != 0 && !recovery_current)
+    let recovery_current = recovery_origin
+        .as_ref()
+        .is_some_and(|origin| origin.admits(state, command));
+    if state
+        .shutdown_requested
+        .load(std::sync::atomic::Ordering::Acquire)
+        || generation != automatic_generation(state)
+        || (state
+            .operator_admission_barrier
+            .load(std::sync::atomic::Ordering::Acquire)
+            != 0
+            && !recovery_current)
     {
         use crate::operator_queue::manual_origin::Rejection;
-        *rejection=Some(if state.shutdown_requested.load(std::sync::atomic::Ordering::Acquire) {Rejection::Shutdown}
-            else if generation==0 {Rejection::MissingOrigin}
-            else if generation!=automatic_generation(state) {Rejection::ResetChanged}
-            else {recovery_origin.as_ref().map_or(Rejection::MissingOrigin,|origin|origin.rejection(state))});
+        *rejection = Some(
+            if state
+                .shutdown_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                Rejection::Shutdown
+            } else if generation == 0 {
+                Rejection::MissingOrigin
+            } else if generation != automatic_generation(state) {
+                Rejection::ResetChanged
+            } else {
+                recovery_origin
+                    .as_ref()
+                    .map_or(Rejection::MissingOrigin, |origin| origin.rejection(state))
+            },
+        );
         return Ok(OperatorCommandAdmission::Stale);
     }
-    if let Some(origin)=recovery_origin.as_mut()
-        && (!recovery_current || !origin.admit(state)) {*rejection=Some(origin.rejection(state));return Ok(OperatorCommandAdmission::Stale);}
+    if let Some(origin) = recovery_origin.as_mut()
+        && (!recovery_current || !origin.admit(state))
+    {
+        *rejection = Some(origin.rejection(state));
+        return Ok(OperatorCommandAdmission::Stale);
+    }
     let record = || {
         if state.record_software_command_if_fresh(command, now_ms, duplicate_window_ms) {
             OperatorCommandAdmission::Fresh
@@ -5978,7 +6610,9 @@ pub(crate) fn record_operator_command_with_recovery_origin_diagnostic(
             OperatorCommandAdmission::Duplicate
         }
     };
-    if crate::operator_phase::is_local(command) || !crate::board_abort::launch_command(crate::sequences::command_name(command)) {
+    if crate::operator_phase::is_local(command)
+        || !crate::board_abort::launch_command(crate::sequences::command_name(command))
+    {
         return Ok(record());
     }
     let revision = crate::board_abort::validate_launch_revision(state, launch_revision)?;
@@ -6051,7 +6685,12 @@ mod operator_admission_tests {
     async fn hitl_board_proof_optional_actual_sdk_launch_absent_boards_and_known_abort_always_blocks()
      {
         crate::mode_suite!(Hitl);
-        if crate::operator_queue::isolated_native_case(module_path!(),"hitl_board_proof_optional_actual_sdk_launch_absent_boards_and_known_abort_always_blocks"){return;}
+        if crate::operator_queue::isolated_native_case(
+            module_path!(),
+            "hitl_board_proof_optional_actual_sdk_launch_absent_boards_and_known_abort_always_blocks",
+        ) {
+            return;
+        }
         use std::sync::atomic::{AtomicUsize, Ordering};
         let state = crate::state::tests::test_app_state().await;
         state.av_bay_comms_connected.store(true, Ordering::Relaxed);
@@ -6060,7 +6699,7 @@ mod operator_admission_tests {
         let received = owners.clone();
         let router = Arc::new(sedsnet::router::Router::new(
             sedsnet::router::RouterConfig::new([
-                crate::ignition_pair::fixture::handler(&state, |_|Ok(())),
+                crate::ignition_pair::fixture::handler(&state, |_| Ok(())),
                 sedsnet::router::EndpointHandler::new_packet_handler(
                     crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"),
                     move |packet| {
@@ -6087,16 +6726,21 @@ mod operator_admission_tests {
         // With the HITL proof interlock disabled, absent board proof is optional.
         // Verify an actual SDK owner and callback, not merely queue acceptance.
         let missing = crate::board_abort::capture_launch_revision_named(&state, "Launch");
-        assert!(queue_controller_with_launch_revision(&state,&router,kind,&payload,missing).unwrap());
+        assert!(
+            queue_controller_with_launch_revision(&state, &router, kind, &payload, missing)
+                .unwrap()
+        );
         assert!(router.has_pending_reliable_tx_type(kind));
         router.process_all_queues_with_timeout(0).unwrap();
-        assert_eq!(owners.load(Ordering::SeqCst),1);
+        assert_eq!(owners.load(Ordering::SeqCst), 1);
         // Genuine queried AB/VB peers on this exact Arc Router; all other five
         // boards stay absent. No synthetic proof mask or board-status seed.
-        let _actual_pair=crate::ignition_pair::fixture::Peers::warm_pair_only(&state,router.clone()).await;
-        let(aborted,proven)=state.board_abort.masks();
-        assert_eq!(aborted,0);assert_eq!(proven,crate::ignition_pair::REQUIRED_MASK);
-        assert_eq!(crate::board_abort::required_mask(&state),0);
+        let _actual_pair =
+            crate::ignition_pair::fixture::Peers::warm_pair_only(&state, router.clone()).await;
+        let (aborted, proven) = state.board_abort.masks();
+        assert_eq!(aborted, 0);
+        assert_eq!(proven, crate::ignition_pair::REQUIRED_MASK);
+        assert_eq!(crate::board_abort::required_mask(&state), 0);
         let old = crate::board_abort::capture_launch_revision_named(&state, "Launch");
         assert!(
             queue_controller_with_launch_revision(&state, &router, kind, &payload, old).unwrap()
@@ -6260,10 +6904,13 @@ impl Drop for OperatorDispatchClaim {
 /// Capture before authentication/IO awaits; closed admission has no origin.
 pub(crate) fn capture_operator_origin(state: &AppState) -> Option<u64> {
     let _dispatch = dispatch_gate();
-    (!state.shutdown_requested.load(std::sync::atomic::Ordering::Acquire) && state
-        .operator_admission_barrier
+    (!state
+        .shutdown_requested
         .load(std::sync::atomic::Ordering::Acquire)
-        == 0)
+        && state
+            .operator_admission_barrier
+            .load(std::sync::atomic::Ordering::Acquire)
+            == 0)
         .then(|| automatic_generation(state))
 }
 pub(crate) fn claim_operator_dispatch(
@@ -6278,10 +6925,14 @@ pub(crate) fn claim_operator_dispatch(
 /// barrier; here the count is raised first and the barrier read after it, and
 /// `close_operator_admission` closes the barrier before anyone reads the count,
 /// so one of the two always sees the other.
-pub(crate) fn claim_abort_dispatch(state: &AppState, generation: u64) -> Option<OperatorDispatchClaim> {
+pub(crate) fn claim_abort_dispatch(
+    state: &AppState,
+    generation: u64,
+) -> Option<OperatorDispatchClaim> {
     use std::sync::atomic::Ordering;
     let open = || {
-        generation == automatic_generation(state) && state.operator_admission_barrier.load(Ordering::SeqCst) == 0
+        generation == automatic_generation(state)
+            && state.operator_admission_barrier.load(Ordering::SeqCst) == 0
     };
     if !open() {
         return None;
@@ -6373,37 +7024,66 @@ pub(crate) fn admit_safe_manual_unless_unadmitted<T>(
 ) -> Option<(T, OperatorDispatchClaim)> {
     use std::sync::atomic::Ordering;
     let _dispatch = dispatch_gate();
-    if !intent.current(state) || state.operator_queue.fill_launch_active() || !state.action_policy.lock().unwrap().software_buttons_enabled {
+    if !intent.current(state)
+        || state.operator_queue.fill_launch_active()
+        || !state.action_policy.lock().unwrap().software_buttons_enabled
+    {
         return None;
     }
     let token = intent.token();
-    state.manual_abort_intent.admit_safe_if_epoch_unchanged(token.manual_epoch, || {
-        state.deferred_abort.admit_safe_if_epoch_unchanged(token.observed_manual_epoch, || {
-            let count = &state.operator_dispatch_inflight;
-            let mut current = count.load(Ordering::Acquire);
-            loop {
-                match count.compare_exchange_weak(current, current.checked_add(1)?, Ordering::AcqRel, Ordering::Acquire) {
-                    Ok(_) => break,
-                    Err(observed) => current = observed,
-                }
-            }
-            let claim = OperatorDispatchClaim(count.clone());
-            if !state.operator_queue.advance_relief_epoch(token.relief_epoch) { return None; }
-            let result = offer();
-            if unadmitted(&result) {
-                state.operator_queue.restore_relief_epoch(token.relief_epoch);
-            }
-            Some((result, claim))
-        }).flatten()
-    }).flatten()
+    state
+        .manual_abort_intent
+        .admit_safe_if_epoch_unchanged(token.manual_epoch, || {
+            state
+                .deferred_abort
+                .admit_safe_if_epoch_unchanged(token.observed_manual_epoch, || {
+                    let count = &state.operator_dispatch_inflight;
+                    let mut current = count.load(Ordering::Acquire);
+                    loop {
+                        match count.compare_exchange_weak(
+                            current,
+                            current.checked_add(1)?,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        ) {
+                            Ok(_) => break,
+                            Err(observed) => current = observed,
+                        }
+                    }
+                    let claim = OperatorDispatchClaim(count.clone());
+                    if !state
+                        .operator_queue
+                        .advance_relief_epoch(token.relief_epoch)
+                    {
+                        return None;
+                    }
+                    let result = offer();
+                    if unadmitted(&result) {
+                        state
+                            .operator_queue
+                            .restore_relief_epoch(token.relief_epoch);
+                    }
+                    Some((result, claim))
+                })
+                .flatten()
+        })
+        .flatten()
 }
 
-pub(crate) fn claim_manual_dispatch(state:&AppState,generation:u64,origin:Option<crate::operator_queue::manual_origin::Origin>)->Option<OperatorDispatchClaim> {
-    let _dispatch=dispatch_gate();
-    if let Some(origin)=origin {
-        if origin.generation()!=generation || !origin.dispatched(state) {return None;}
+pub(crate) fn claim_manual_dispatch(
+    state: &AppState,
+    generation: u64,
+    origin: Option<crate::operator_queue::manual_origin::Origin>,
+) -> Option<OperatorDispatchClaim> {
+    let _dispatch = dispatch_gate();
+    if let Some(origin) = origin {
+        if origin.generation() != generation || !origin.dispatched(state) {
+            return None;
+        }
         claim_operator_inflight(state)
-    } else {claim_operator_dispatch_under_gate(state,generation)}
+    } else {
+        claim_operator_dispatch_under_gate(state, generation)
+    }
 }
 
 /// The SDK callback never takes these locks. Marked automatic observations must
@@ -6417,7 +7097,10 @@ pub(crate) fn commit_local_manual_stop(
 ) -> bool {
     if matches!(receipt.generation(), 0 | u64::MAX)
         || receipt.epoch() != claim.epoch()
-        || state.shutdown_requested.load(std::sync::atomic::Ordering::Acquire) {
+        || state
+            .shutdown_requested
+            .load(std::sync::atomic::Ordering::Acquire)
+    {
         return false;
     }
     // Never the dispatch gate: it is held across disk writes. The Stop owner's
@@ -6425,23 +7108,24 @@ pub(crate) fn commit_local_manual_stop(
     // state, clears the latch or advances the generation does so inside
     // `admit_if_unchanged`, which refuses while this Abort is published.
     loop {
-        let committed = claim.with_current_publication(&state.manual_abort_intent, receipt.wire(), || {
-            if receipt.generation() != automatic_generation(state) {
-                return Some(false);
-            }
-            // Phase admission holds the flight state and then takes the Stop
-            // owner's lock, so it is only tried here.
-            let mut current = match state.state.try_lock() {
-                Ok(current) => current,
-                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => return None,
-            };
-            *current = FlightState::Aborted;
-            state.clear_launch_sequence_command_pending();
-            state.launch_mode_gate.clear_sent();
-            state.set_abort_indicator_latched(true);
-            Some(true)
-        });
+        let committed =
+            claim.with_current_publication(&state.manual_abort_intent, receipt.wire(), || {
+                if receipt.generation() != automatic_generation(state) {
+                    return Some(false);
+                }
+                // Phase admission holds the flight state and then takes the Stop
+                // owner's lock, so it is only tried here.
+                let mut current = match state.state.try_lock() {
+                    Ok(current) => current,
+                    Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => return None,
+                };
+                *current = FlightState::Aborted;
+                state.clear_launch_sequence_command_pending();
+                state.launch_mode_gate.clear_sent();
+                state.set_abort_indicator_latched(true);
+                Some(true)
+            });
         match committed {
             None => return false,
             Some(Some(committed)) => return committed,
@@ -6455,7 +7139,11 @@ pub(crate) fn commit_local_manual_stop(
 /// recovery admission are ordered against it by the observation inbox
 /// (`admit_if_no_manual_since`). An automatic one passes the abort boundary;
 /// None while a Launch is being saved, which decides whether it counts.
-pub(crate) fn accept_observed_abort(state: &AppState, automatic: bool, generation: u64) -> Option<bool> {
+pub(crate) fn accept_observed_abort(
+    state: &AppState,
+    automatic: bool,
+    generation: u64,
+) -> Option<bool> {
     let latch = || {
         state.clear_launch_sequence_command_pending();
         state.launch_mode_gate.clear_sent();
@@ -6497,11 +7185,14 @@ pub(crate) fn station_recovery_work_block_reason(state: &AppState) -> Option<Str
                 return Some("An operation or automatic abort is still running.".into());
             }
             if rt.operational.saved.automatic_abort_claimed {
-                return Some("The GSE automatic abort is still latched; use Clear GSE abort first.".into());
+                return Some(
+                    "The GSE automatic abort is still latched; use Clear GSE abort first.".into(),
+                );
             }
         }
     }
-    if state.manual_abort_intent.pending_epoch().is_some() || state.deferred_abort.manual_pending() {
+    if state.manual_abort_intent.pending_epoch().is_some() || state.deferred_abort.manual_pending()
+    {
         return Some("A manual Abort is still being delivered.".into());
     }
     None
@@ -6539,10 +7230,16 @@ pub(crate) fn commit_station_recovery(
     next: FlightState,
 ) -> Result<Option<FlightState>, &'static str> {
     let _dispatch = dispatch_gate();
-    if state.shutdown_requested.load(std::sync::atomic::Ordering::Acquire) {
+    if state
+        .shutdown_requested
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
         return Err("The ground station is shutting down.");
     }
-    if state.operator_admission_barrier.load(std::sync::atomic::Ordering::Acquire) != 0
+    if state
+        .operator_admission_barrier
+        .load(std::sync::atomic::Ordering::Acquire)
+        != 0
         || basis.generation != automatic_generation(state)
     {
         return Err("A board recovery or reset started; check the station and try again.");
@@ -6605,8 +7302,8 @@ mod recovery_generation_tests {
                 crate::telemetry_task::command_at_dispatch(
                     &state,
                     crate::types::TelemetryCommand::QueuedOperator {
-            launch_hold: None,
-            recovery_origin: None,
+                        launch_hold: None,
+                        recovery_origin: None,
                         launch_revision: None,
                         plumbing_origin: None,
                         generation: first,
@@ -6738,18 +7435,23 @@ mod final_launch_admission_tests {
     }
     #[tokio::test]
     async fn board_abort_queued_launch_origin_cannot_refresh_after_abort_and_fresh_clear() {
-        if crate::operator_queue::isolated_native_case(module_path!(),"board_abort_queued_launch_origin_cannot_refresh_after_abort_and_fresh_clear"){return;}
+        if crate::operator_queue::isolated_native_case(
+            module_path!(),
+            "board_abort_queued_launch_origin_cannot_refresh_after_abort_and_fresh_clear",
+        ) {
+            return;
+        }
         let state = crate::state::tests::test_app_state().await;
         let received = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let capture = received.clone();
-        let router = Arc::new(clocked_router(RouterConfig::new([crate::ignition_pair::fixture::handler(
-            &state,
-            move |_| {
+        let router = Arc::new(clocked_router(RouterConfig::new([
+            crate::ignition_pair::fixture::handler(&state, move |_| {
                 capture.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
-            },
-        )])));
-        let mut actual_peers = crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await;
+            }),
+        ])));
+        let mut actual_peers =
+            crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await;
         let revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
         let generation = automatic_generation(&state);
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
@@ -6792,18 +7494,23 @@ mod final_launch_admission_tests {
     }
     #[tokio::test]
     async fn board_abort_queued_launch_origin_cannot_refresh_after_stop_without_board_abort() {
-        if crate::operator_queue::isolated_native_case(module_path!(),"board_abort_queued_launch_origin_cannot_refresh_after_stop_without_board_abort"){return;}
+        if crate::operator_queue::isolated_native_case(
+            module_path!(),
+            "board_abort_queued_launch_origin_cannot_refresh_after_stop_without_board_abort",
+        ) {
+            return;
+        }
         let state = crate::state::tests::test_app_state().await;
         let received = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let capture = received.clone();
-        let router = Arc::new(clocked_router(RouterConfig::new([crate::ignition_pair::fixture::handler(
-            &state,
-            move |_| {
+        let router = Arc::new(clocked_router(RouterConfig::new([
+            crate::ignition_pair::fixture::handler(&state, move |_| {
                 capture.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
-            },
-        )])));
-        let _actual_peers = crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await;
+            }),
+        ])));
+        let _actual_peers =
+            crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await;
         let revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
         let generation = automatic_generation(&state);
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
@@ -6903,15 +7610,27 @@ mod final_launch_admission_tests {
     fn launch_without_network_time_is_refused_up_front() {
         use crate::station_mode::Mode;
         let untimed = Router::new(RouterConfig::new([]));
-        for mode in [Mode::Normal, Mode::TestFire, Mode::IntegratedGroundTest, Mode::Hitl] {
+        for mode in [
+            Mode::Normal,
+            Mode::TestFire,
+            Mode::IntegratedGroundTest,
+            Mode::Hitl,
+        ] {
             let _mode = crate::runtime_mode::test_support::thread_mode(mode);
             let refused = launch_network_time(&untimed);
             if mode == Mode::Hitl {
                 assert_eq!(refused, Ok(()));
             } else {
-                assert!(refused.unwrap_err().contains("network UTC is not available"));
+                assert!(
+                    refused
+                        .unwrap_err()
+                        .contains("network UTC is not available")
+                );
             }
-            assert_eq!(launch_network_time(&clocked_router(RouterConfig::new([]))), Ok(()));
+            assert_eq!(
+                launch_network_time(&clocked_router(RouterConfig::new([]))),
+                Ok(())
+            );
         }
     }
     /// HITL "no way out" paths: none of these can veto a fresh press when no
@@ -6924,23 +7643,45 @@ mod final_launch_admission_tests {
         stopped.topology_router.set(router.clone()).unwrap();
         stopped.set_abort_indicator_latched(true);
         let revision = crate::board_abort::capture_launch_revision_named(&stopped, "Launch");
-        assert!(inhibit_automatic_actions_for_launch_revision(&stopped, revision).is_ok(),
-            "a Stop that never reached an absent board must not hold a fresh press");
+        assert!(
+            inhibit_automatic_actions_for_launch_revision(&stopped, revision).is_ok(),
+            "a Stop that never reached an absent board must not hold a fresh press"
+        );
         let state = crate::state::tests::test_app_state().await;
         let router = Arc::new(clocked_router(RouterConfig::new([])));
         state.topology_router.set(router.clone()).unwrap();
-        for name in ["ABORT", "VALVE_COMMAND", "ACTUATOR_COMMAND", "FLIGHT_COMMAND"] {
+        for name in [
+            "ABORT",
+            "VALVE_COMMAND",
+            "ACTUATOR_COMMAND",
+            "FLIGHT_COMMAND",
+        ] {
             let kind = crate::telemetry_schema::data_type(name);
             let payload: &[u8] = if name == "ABORT" { b"manual" } else { b"\x00" };
-            router.tx_queue(Packet::new(kind, &[match name {
-                "VALVE_COMMAND" => crate::telemetry_schema::endpoint("VALVE_BOARD"),
-                "ACTUATOR_COMMAND" => crate::telemetry_schema::endpoint("ACTUATOR_BOARD"),
-                _ => crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"),
-            }], "GS", 100, Arc::from(payload)).unwrap()).unwrap();
+            router
+                .tx_queue(
+                    Packet::new(
+                        kind,
+                        &[match name {
+                            "VALVE_COMMAND" => crate::telemetry_schema::endpoint("VALVE_BOARD"),
+                            "ACTUATOR_COMMAND" => {
+                                crate::telemetry_schema::endpoint("ACTUATOR_BOARD")
+                            }
+                            _ => crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"),
+                        }],
+                        "GS",
+                        100,
+                        Arc::from(payload),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
         }
         let revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
-        assert!(inhibit_automatic_actions_for_launch_revision(&state, revision).is_ok(),
-            "commands retained for absent boards must not hold a fresh press");
+        assert!(
+            inhibit_automatic_actions_for_launch_revision(&state, revision).is_ok(),
+            "commands retained for absent boards must not hold a fresh press"
+        );
     }
     /// Only the dedicated reset unlocks Launch; a T-clock reset must not.
     #[tokio::test]
@@ -6949,10 +7690,18 @@ mod final_launch_admission_tests {
         let router = Arc::new(clocked_router(RouterConfig::new([])));
         state.topology_router.set(router.clone()).unwrap();
         crate::gse::qualified_launch_proofs_for_test(&state);
-        state.launch_history.lock().unwrap().inhibit_automatic_actions().unwrap();
+        state
+            .launch_history
+            .lock()
+            .unwrap()
+            .inhibit_automatic_actions()
+            .unwrap();
         state.reset_launch_clock();
         let revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
-        assert_eq!(inhibit_automatic_actions_for_launch_revision(&state, revision).unwrap_err(), LAUNCH_LOCKED_MESSAGE);
+        assert_eq!(
+            inhibit_automatic_actions_for_launch_revision(&state, revision).unwrap_err(),
+            LAUNCH_LOCKED_MESSAGE
+        );
     }
     /// Turbocharge is pre-fire: it must be finished or cancelled before Launch.
     #[tokio::test]
@@ -6962,9 +7711,15 @@ mod final_launch_admission_tests {
         state.topology_router.set(router.clone()).unwrap();
         crate::gse::qualified_launch_proofs_for_test(&state);
         state.gse.lock().unwrap().engine.status.phase = Phase::Turbocharge;
-        assert_eq!(command_allowed(&state, &TelemetryCommand::Launch), Some(false));
+        assert_eq!(
+            command_allowed(&state, &TelemetryCommand::Launch),
+            Some(false)
+        );
         let revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
-        assert_eq!(inhibit_automatic_actions_for_launch_revision(&state, revision).unwrap_err(), TURBOCHARGE_UNFINISHED_MESSAGE);
+        assert_eq!(
+            inhibit_automatic_actions_for_launch_revision(&state, revision).unwrap_err(),
+            TURBOCHARGE_UNFINISHED_MESSAGE
+        );
         state.gse.lock().unwrap().engine.status.phase = Phase::Idle;
         let revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
         assert!(inhibit_automatic_actions_for_launch_revision(&state, revision).is_ok());
@@ -6979,7 +7734,9 @@ mod final_launch_admission_tests {
         let revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
         let ticket = inhibit_automatic_actions_for_launch_revision(&state, revision).unwrap();
         let _ = state.manual_abort_intent.request();
-        assert!(queue_admitted_launch_packets(&state, &router, ticket, vec![launch_packet()]).is_err());
+        assert!(
+            queue_admitted_launch_packets(&state, &router, ticket, vec![launch_packet()]).is_err()
+        );
     }
     #[tokio::test]
     async fn retained_or_deferred_manual_abort_blocks_launch_before_sdk_admission() {
@@ -6998,12 +7755,26 @@ mod final_launch_admission_tests {
             }
             let error = inhibit_automatic_actions_for_launch(&state).unwrap_err();
             eprintln!("STOP_PREPARATION_REFUSAL deferred={deferred} error={error}");
-            assert_eq!(error, "Manual Abort invalidated launch admission; no launch effect was admitted");
+            assert_eq!(
+                error,
+                "Manual Abort invalidated launch admission; no launch effect was admitted"
+            );
             if !crate::runtime_mode::is_hitl() {
-                assert_eq!(commit_fire_intent(&state).unwrap_err(), "Manual Abort invalidated launch admission; no launch effect was admitted");
+                assert_eq!(
+                    commit_fire_intent(&state).unwrap_err(),
+                    "Manual Abort invalidated launch admission; no launch effect was admitted"
+                );
             }
-            for kind in ["ABORT", "FLIGHT_COMMAND", "VALVE_COMMAND", "ACTUATOR_COMMAND"] {
-                assert!(!router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type(kind)), "Stop refusal must create no SDK owner: {kind}");
+            for kind in [
+                "ABORT",
+                "FLIGHT_COMMAND",
+                "VALVE_COMMAND",
+                "ACTUATOR_COMMAND",
+            ] {
+                assert!(
+                    !router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type(kind)),
+                    "Stop refusal must create no SDK owner: {kind}"
+                );
             }
             assert!(
                 !state
@@ -7101,19 +7872,24 @@ mod final_launch_admission_tests {
     }
     #[tokio::test]
     async fn final_sdk_queue_never_executes_local_callbacks_or_flushes_under_intent_lock() {
-        if crate::operator_queue::isolated_native_case(module_path!(),"final_sdk_queue_never_executes_local_callbacks_or_flushes_under_intent_lock"){return;}
+        if crate::operator_queue::isolated_native_case(
+            module_path!(),
+            "final_sdk_queue_never_executes_local_callbacks_or_flushes_under_intent_lock",
+        ) {
+            return;
+        }
         use std::sync::atomic::{AtomicUsize, Ordering};
         let state = crate::state::tests::test_app_state().await;
         let local = Arc::new(AtomicUsize::new(0));
         let seen = local.clone();
-        let router = Arc::new(clocked_router(RouterConfig::new([crate::ignition_pair::fixture::handler(
-            &state,
-            move |_| {
+        let router = Arc::new(clocked_router(RouterConfig::new([
+            crate::ignition_pair::fixture::handler(&state, move |_| {
                 seen.fetch_add(1, Ordering::SeqCst);
                 Ok(())
-            },
-        )])));
-        let _actual_peers = crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await;
+            }),
+        ])));
+        let _actual_peers =
+            crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await;
         let ticket = inhibit_automatic_actions_for_launch(&state).unwrap();
         assert_eq!(
             queue_admitted_launch_packets(&state, &router, ticket, vec![launch_packet()]).unwrap(),
@@ -7159,68 +7935,183 @@ mod final_launch_admission_tests {
         // the admission integration, which now requires genuine same-router
         // discovery and queried board proof before any original offer.
         let make_router = |budget: usize| {
-            let memory = sedsnet::config::RuntimeMemoryConfig::new(budget,1,budget.min(128),1.25).unwrap();
+            let memory =
+                sedsnet::config::RuntimeMemoryConfig::new(budget, 1, budget.min(128), 1.25)
+                    .unwrap();
             clocked_router(RouterConfig::new([]).with_memory_config(memory).unwrap())
         };
-        let fits=|budget|make_router(budget).tx_queue(launch_packet()).is_ok();
-        let(mut lower,mut upper)=(16usize,16usize);
-        while !fits(upper){lower=upper;upper*=2;assert!(upper<=1_048_576,"bounded fixture must admit one owner");}
-        while upper-lower>1{let middle=lower+(upper-lower)/2;if fits(middle){upper=middle}else{lower=middle}}
-        let valve=||Packet::new(crate::telemetry_schema::data_type("VALVE_COMMAND"),&[crate::telemetry_schema::endpoint("GROUND_STATION"),crate::telemetry_schema::endpoint("VALVE_BOARD")],"GS",100,Arc::from(&[crate::rocket_commands::ValveBoardCommands::Sequence as u8][..])).unwrap();
-        let mut bare_partial=false;
-        for budget in upper..upper+256 {let router=make_router(budget);if router.try_tx_queue(launch_packet()).is_ok()&&router.try_tx_queue(valve()).is_err(){
-            assert!(router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type("FLIGHT_COMMAND")));
-            assert!(!router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type("VALVE_COMMAND")));bare_partial=true;break;
-        }}
-        assert!(bare_partial,"the original bare SDK partial boundary remains exercised independently");
-        let bare_zero=make_router(16);assert!(bare_zero.try_tx_queue(launch_packet()).is_err());assert!(!bare_zero.has_pending_reliable_tx_type(crate::telemetry_schema::data_type("FLIGHT_COMMAND")));
-        let mut partial_seen=false;
+        let fits = |budget| make_router(budget).tx_queue(launch_packet()).is_ok();
+        let (mut lower, mut upper) = (16usize, 16usize);
+        while !fits(upper) {
+            lower = upper;
+            upper *= 2;
+            assert!(upper <= 1_048_576, "bounded fixture must admit one owner");
+        }
+        while upper - lower > 1 {
+            let middle = lower + (upper - lower) / 2;
+            if fits(middle) {
+                upper = middle
+            } else {
+                lower = middle
+            }
+        }
+        let valve = || {
+            Packet::new(
+                crate::telemetry_schema::data_type("VALVE_COMMAND"),
+                &[
+                    crate::telemetry_schema::endpoint("GROUND_STATION"),
+                    crate::telemetry_schema::endpoint("VALVE_BOARD"),
+                ],
+                "GS",
+                100,
+                Arc::from(&[crate::rocket_commands::ValveBoardCommands::Sequence as u8][..]),
+            )
+            .unwrap()
+        };
+        let mut bare_partial = false;
+        for budget in upper..upper + 256 {
+            let router = make_router(budget);
+            if router.try_tx_queue(launch_packet()).is_ok() && router.try_tx_queue(valve()).is_err()
+            {
+                assert!(
+                    router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type(
+                        "FLIGHT_COMMAND"
+                    ))
+                );
+                assert!(
+                    !router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type(
+                        "VALVE_COMMAND"
+                    ))
+                );
+                bare_partial = true;
+                break;
+            }
+        }
+        assert!(
+            bare_partial,
+            "the original bare SDK partial boundary remains exercised independently"
+        );
+        let bare_zero = make_router(16);
+        assert!(bare_zero.try_tx_queue(launch_packet()).is_err());
+        assert!(
+            !bare_zero
+                .has_pending_reliable_tx_type(crate::telemetry_schema::data_type("FLIGHT_COMMAND"))
+        );
+        let mut partial_seen = false;
         // Budgets just above the measured warm-up floor, which grows with the
         // registered GS schema; never hard-coded.
-        let floor=crate::ignition_pair::constrained_fixture::warm_floor().await;
+        let floor = crate::ignition_pair::constrained_fixture::warm_floor().await;
         for budget in crate::ignition_pair::constrained_fixture::budgets_above_floor(floor) {
-            let mut scene=crate::ignition_pair::constrained_fixture::Scene::new(budget).await;
-            scene.warm().await.unwrap();scene.preload_readonly_gps_pressure();
-            assert!(scene.scope_current(),"pair and required scope must remain current at original offer");
-            let state=&scene.state;let router=&scene.host;
-            let ticket=inhibit_automatic_actions_for_launch(state).unwrap();
-            if let Err(message)=queue_prepared_launch_packets(state,router,ticket,vec![launch_packet(),valve()],None)
-                && message.contains("partly delivered (1/2)") {
+            let mut scene = crate::ignition_pair::constrained_fixture::Scene::new(budget).await;
+            scene.warm().await.unwrap();
+            scene.preload_readonly_gps_pressure();
+            assert!(
+                scene.scope_current(),
+                "pair and required scope must remain current at original offer"
+            );
+            let state = &scene.state;
+            let router = &scene.host;
+            let ticket = inhibit_automatic_actions_for_launch(state).unwrap();
+            if let Err(message) = queue_prepared_launch_packets(
+                state,
+                router,
+                ticket,
+                vec![launch_packet(), valve()],
+                None,
+            ) && message.contains("partly delivered (1/2)")
+            {
                 // The rest was refused for good: the station aborts so every
                 // board agrees (launch-partial-delivery-abort), and reports
                 // the ownership truthfully.
-                assert!(message.contains("Launch only partly delivered (1/2): aborted so every board agrees"), "{message}");
-                assert!(router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type("FLIGHT_COMMAND")));
-                assert!(!router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type("VALVE_COMMAND")));
-                assert!(state.launch_history.lock().unwrap().automatic_actions_inhibited());
-                assert_eq!(state.manual_abort_intent.epoch(),1,"a partial delivery requests the Abort");
-                partial_seen=true;
+                assert!(
+                    message.contains(
+                        "Launch only partly delivered (1/2): aborted so every board agrees"
+                    ),
+                    "{message}"
+                );
+                assert!(
+                    router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type(
+                        "FLIGHT_COMMAND"
+                    ))
+                );
+                assert!(
+                    !router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type(
+                        "VALVE_COMMAND"
+                    ))
+                );
+                assert!(
+                    state
+                        .launch_history
+                        .lock()
+                        .unwrap()
+                        .automatic_actions_inhibited()
+                );
+                assert_eq!(
+                    state.manual_abort_intent.epoch(),
+                    1,
+                    "a partial delivery requests the Abort"
+                );
+                partial_seen = true;
             }
-            scene.state.request_shutdown();scene.state.telemetry_db_pool().close().await;scene.state.auth_db.close().await;
-            if partial_seen{break;}
+            scene.state.request_shutdown();
+            scene.state.telemetry_db_pool().close().await;
+            scene.state.auth_db.close().await;
+            if partial_seen {
+                break;
+            }
         }
-        assert!(partial_seen,"actual SDK must retain the first admitted owner when second admission fails");
+        assert!(
+            partial_seen,
+            "actual SDK must retain the first admitted owner when second admission fails"
+        );
         // Additional readonly Ordered QUERY pressure is an actual retained
         // SDK owner; fresh proof remains valid and no queue is processed.
         // The first budget above the floor that still admits the QUERY owner
         // on top of the GPS pressure.
-        let mut queried=None;
+        let mut queried = None;
         for budget in crate::ignition_pair::constrained_fixture::budgets_above_floor(floor) {
-            let mut scene=crate::ignition_pair::constrained_fixture::Scene::new(budget).await;
-            scene.warm().await.unwrap();scene.preload_readonly_gps_pressure();
-            if scene.preload_readonly_query(crate::types::Board::RFBoard) {queried=Some(scene);break;}
+            let mut scene = crate::ignition_pair::constrained_fixture::Scene::new(budget).await;
+            scene.warm().await.unwrap();
+            scene.preload_readonly_gps_pressure();
+            if scene.preload_readonly_query(crate::types::Board::RFBoard) {
+                queried = Some(scene);
+                break;
+            }
             scene.close().await;
         }
-        let scene=queried.expect("a readonly QUERY owner must fit above the warm-up floor");
-        let state=&scene.state;let ticket=inhibit_automatic_actions_for_launch(state).unwrap();
-        let refused=queue_prepared_launch_packets(state,&scene.host,ticket,vec![launch_packet()],None).unwrap_err();
-        assert!(refused.contains("accepted 0/1"));assert!(refused.contains("queue saturated"));
-        assert!(!scene.host.has_pending_reliable_tx_type(crate::telemetry_schema::data_type("FLIGHT_COMMAND")));
-        assert!(!scene.host.has_pending_reliable_tx_type(crate::telemetry_schema::data_type("VALVE_COMMAND")));
-        assert!(state.launch_history.lock().unwrap().automatic_actions_inhibited());
-        assert_eq!(state.manual_abort_intent.epoch(),0,"queue refusal never automatically Aborts");
-        scene.state.request_shutdown();scene.state.telemetry_db_pool().close().await;scene.state.auth_db.close().await;
-
+        let scene = queried.expect("a readonly QUERY owner must fit above the warm-up floor");
+        let state = &scene.state;
+        let ticket = inhibit_automatic_actions_for_launch(state).unwrap();
+        let refused =
+            queue_prepared_launch_packets(state, &scene.host, ticket, vec![launch_packet()], None)
+                .unwrap_err();
+        assert!(refused.contains("accepted 0/1"));
+        assert!(refused.contains("queue saturated"));
+        assert!(
+            !scene
+                .host
+                .has_pending_reliable_tx_type(crate::telemetry_schema::data_type("FLIGHT_COMMAND"))
+        );
+        assert!(
+            !scene
+                .host
+                .has_pending_reliable_tx_type(crate::telemetry_schema::data_type("VALVE_COMMAND"))
+        );
+        assert!(
+            state
+                .launch_history
+                .lock()
+                .unwrap()
+                .automatic_actions_inhibited()
+        );
+        assert_eq!(
+            state.manual_abort_intent.epoch(),
+            0,
+            "queue refusal never automatically Aborts"
+        );
+        scene.state.request_shutdown();
+        scene.state.telemetry_db_pool().close().await;
+        scene.state.auth_db.close().await;
     }
 }
 
@@ -7314,10 +8205,18 @@ mod retained_stop_fence_tests {
     }
     #[tokio::test]
     async fn declined_testing_model_never_falls_through_and_sticky_inhibit_survives_visual_idle() {
-        if crate::operator_queue::isolated_native_case(module_path!(),"declined_testing_model_never_falls_through_and_sticky_inhibit_survives_visual_idle"){return;}
+        if crate::operator_queue::isolated_native_case(
+            module_path!(),
+            "declined_testing_model_never_falls_through_and_sticky_inhibit_survives_visual_idle",
+        ) {
+            return;
+        }
         let state = crate::state::tests::test_app_state().await;
-        let router=Arc::new(Router::new(RouterConfig::new([crate::ignition_pair::fixture::handler(&state,|_|Ok(()))]).with_sender("GS")));
-        let _actual_peers=crate::ignition_pair::fixture::Peers::warm(&state,router).await;
+        let router = Arc::new(Router::new(
+            RouterConfig::new([crate::ignition_pair::fixture::handler(&state, |_| Ok(()))])
+                .with_sender("GS"),
+        ));
+        let _actual_peers = crate::ignition_pair::fixture::Peers::warm(&state, router).await;
         let ticket = inhibit_automatic_actions_for_launch(&state).unwrap();
         assert!(
             admit_simulated_launch(&state, ticket, || false)
@@ -7372,7 +8271,8 @@ mod explicit_fc_stop_tests {
         }
         for forbidden in [1u8, 12, 13, 16, 17, 33, 0x90] {
             assert!(
-                !queue_controller_with_stop_fence(&state, &router, kind.clone(), &[forbidden]).unwrap()
+                !queue_controller_with_stop_fence(&state, &router, kind.clone(), &[forbidden])
+                    .unwrap()
             );
         }
         router.process_all_queues_with_timeout(0).unwrap();
@@ -7518,8 +8418,8 @@ mod recovery_quiescence_tests {
             .unwrap();
         commands
             .try_send(TelemetryCommand::QueuedOperator {
-            launch_hold: None,
-            recovery_origin: None,
+                launch_hold: None,
+                recovery_origin: None,
                 launch_revision: None,
                 generation: old + 1,
                 command: Box::new(TelemetryCommand::Postinit),
@@ -7859,33 +8759,57 @@ pub(crate) fn try_commit_automatic_idle(
     if original.generation != automatic_generation(state)
         || state.operator_admission_barrier.load(Ordering::Acquire) != 0
         || state.shutdown_requested.load(Ordering::Acquire)
-        || manual_stop_ram_pending(state) { return Err(Error::Retired); }
+        || manual_stop_ram_pending(state)
+    {
+        return Err(Error::Retired);
+    }
     // A retained/admitted Launch intent can precede the visible phase update.
     // Ordinary lamp/Tclock resets cannot re-enable automatic readiness.
     let history = state.launch_history.try_lock().map_err(|_| Error::Busy)?;
-    if history.automatic_actions_inhibited() || state.launch_indicator_latched()
-        || state.launch_sequence_command_pending.load(Ordering::Acquire) { return Err(Error::Retired); }
+    if history.automatic_actions_inhibited()
+        || state.launch_indicator_latched()
+        || state
+            .launch_sequence_command_pending
+            .load(Ordering::Acquire)
+    {
+        return Err(Error::Retired);
+    }
     let mut variables = crate::network_variables::try_automatic_idle_store().ok_or(Error::Busy)?;
-    if !variables.matches(original.store) { return Err(Error::StoreChanged); }
+    if !variables.matches(original.store) {
+        return Err(Error::StoreChanged);
+    }
     let mut current = state.state.try_lock().map_err(|_| Error::Busy)?;
-    if *current != FlightState::Startup { return Err(Error::StateChanged); }
-    let mut policy = state.sequence_policy_state.try_lock().map_err(|_| Error::Busy)?;
+    if *current != FlightState::Startup {
+        return Err(Error::StateChanged);
+    }
+    let mut policy = state
+        .sequence_policy_state
+        .try_lock()
+        .map_err(|_| Error::Busy)?;
     let mut model = model.try_guard().ok_or(Error::Busy)?;
     let router = state.topology_router.get().ok_or(Error::Retired)?;
     with_stop_admission(state, original.ticket, || {
-        state.board_abort.try_admit_automatic_prelaunch(original.ticket.board_abort_revision, || {
-        router.try_commit_network_variable_batch_unless_pending_type(prepared, crate::telemetry_schema::types::ABORT)
-            .map_err(Error::Sdk)?;
-        *current = FlightState::Idle;
-        *policy = crate::sequences::SequencePolicyState::default();
-        variables.admitted(identity);
-        model.admitted();
-        Ok(())
-        }).map_err(|error| match error {
-            crate::board_abort::AutomaticAdmissionError::Busy => Error::Busy,
-            _ => Error::Retired,
-        })?
-    }).map_err(|_| Error::Retired)?
+        state
+            .board_abort
+            .try_admit_automatic_prelaunch(original.ticket.board_abort_revision, || {
+                router
+                    .try_commit_network_variable_batch_unless_pending_type(
+                        prepared,
+                        crate::telemetry_schema::types::ABORT,
+                    )
+                    .map_err(Error::Sdk)?;
+                *current = FlightState::Idle;
+                *policy = crate::sequences::SequencePolicyState::default();
+                variables.admitted(identity);
+                model.admitted();
+                Ok(())
+            })
+            .map_err(|error| match error {
+                crate::board_abort::AutomaticAdmissionError::Busy => Error::Busy,
+                _ => Error::Retired,
+            })?
+    })
+    .map_err(|_| Error::Retired)?
 }
 
 /// One original automatic scalar publication. Provider/codec/file work and all
@@ -7902,61 +8826,102 @@ pub(crate) fn try_commit_automatic_phase(
     let original = proposal.original;
     if !(1..=6).contains(&(proposal.target as u8))
         || identity.phase != proposal.target as u8
-        || identity.original.generation != original.generation { return Err(Error::Ineligible); }
+        || identity.original.generation != original.generation
+    {
+        return Err(Error::Ineligible);
+    }
     let _dispatch = try_dispatch_gate().ok_or(Error::Busy)?;
     if original.generation != automatic_generation(state)
         || state.operator_admission_barrier.load(Ordering::Acquire) != 0
         || state.shutdown_requested.load(Ordering::Acquire)
-        || manual_stop_ram_pending(state) || crate::rrls::is_rrls()
-        || crate::runtime_mode::is_hitl() { return Err(Error::Retired); }
+        || manual_stop_ram_pending(state)
+        || crate::rrls::is_rrls()
+        || crate::runtime_mode::is_hitl()
+    {
+        return Err(Error::Retired);
+    }
     let runtime = state.gse.try_lock().map_err(|_| Error::Busy)?;
     // HITL returned above.
     let eligible = match proposal.cause {
-        Cause::Readiness => !crate::runtime_mode::is_test_fire()
-            && original.expected == FlightState::Startup && proposal.target == FlightState::Idle,
+        Cause::Readiness => {
+            !crate::runtime_mode::is_test_fire()
+                && original.expected == FlightState::Startup
+                && proposal.target == FlightState::Idle
+        }
         Cause::LegacySequence { .. } => !runtime.engine.claimed && !runtime.manual_control,
-        Cause::QualifiedArmed { qualification_generation } => {
+        Cause::QualifiedArmed {
+            qualification_generation,
+        } => {
             !crate::runtime_mode::is_test_fire()
                 && proposal.target == FlightState::Armed
                 && runtime.operational.saved.qualification.generation() == qualification_generation
-                && runtime.operational.saved.qualification.stage() == gse_sequence::qualification::MissionStage::Armed
+                && runtime.operational.saved.qualification.stage()
+                    == gse_sequence::qualification::MissionStage::Armed
                 && runtime.operational.persist_error.is_none()
                 && runtime.operational.saved.pending_checklists.is_empty()
-                && matches!(runtime.engine.status.phase, Phase::Paused | Phase::Passed | Phase::Idle)
+                && matches!(
+                    runtime.engine.status.phase,
+                    Phase::Paused | Phase::Passed | Phase::Idle
+                )
         }
     };
-    if !eligible { return Err(Error::Ineligible); }
+    if !eligible {
+        return Err(Error::Ineligible);
+    }
     let history = state.launch_history.try_lock().map_err(|_| Error::Busy)?;
-    if history.automatic_actions_inhibited() || state.launch_indicator_latched()
-        || state.launch_sequence_command_pending.load(Ordering::Acquire) { return Err(Error::Retired); }
+    if history.automatic_actions_inhibited()
+        || state.launch_indicator_latched()
+        || state
+            .launch_sequence_command_pending
+            .load(Ordering::Acquire)
+    {
+        return Err(Error::Retired);
+    }
     let mut variables = crate::network_variables::try_automatic_idle_store().ok_or(Error::Busy)?;
-    if !variables.matches_phase(original.store) { return Err(Error::StoreChanged); }
+    if !variables.matches_phase(original.store) {
+        return Err(Error::StoreChanged);
+    }
     let mut current = state.state.try_lock().map_err(|_| Error::Busy)?;
-    if *current != original.expected || (*current as u8) > FlightState::Armed as u8 { return Err(Error::StateChanged); }
-    let mut policy = state.sequence_policy_state.try_lock().map_err(|_| Error::Busy)?;
-    if *policy != original.policy { return Err(Error::PolicyChanged); }
+    if *current != original.expected || (*current as u8) > FlightState::Armed as u8 {
+        return Err(Error::StateChanged);
+    }
+    let mut policy = state
+        .sequence_policy_state
+        .try_lock()
+        .map_err(|_| Error::Busy)?;
+    if *policy != original.policy {
+        return Err(Error::PolicyChanged);
+    }
     let mut model = model.try_guard().ok_or(Error::Busy)?;
     let router = state.topology_router.get().ok_or(Error::Retired)?;
     with_stop_admission(state, original.ticket, || {
-        state.board_abort.try_admit_automatic_prelaunch(original.ticket.board_abort_revision, || {
-        router.try_commit_network_variable_batch_unless_pending_type(prepared, crate::telemetry_schema::types::ABORT)
-            .map_err(Error::Sdk)?;
-        // All remaining operations are infallible scalar assignments. The
-        // physical desired JSON and every clock/session remain untouched.
-        *current = proposal.target;
-        match proposal.cause {
-            Cause::LegacySequence { next_policy } => *policy = next_policy,
-            Cause::Readiness => (),
-            Cause::QualifiedArmed { .. } => (),
-        }
-        variables.admitted_phase(identity);
-        model.admitted();
-        Ok(())
-        }).map_err(|error| match error {
-            crate::board_abort::AutomaticAdmissionError::Busy => Error::Busy,
-            _ => Error::Retired,
-        })?
-    }).map_err(|_| Error::Retired)?
+        state
+            .board_abort
+            .try_admit_automatic_prelaunch(original.ticket.board_abort_revision, || {
+                router
+                    .try_commit_network_variable_batch_unless_pending_type(
+                        prepared,
+                        crate::telemetry_schema::types::ABORT,
+                    )
+                    .map_err(Error::Sdk)?;
+                // All remaining operations are infallible scalar assignments. The
+                // physical desired JSON and every clock/session remain untouched.
+                *current = proposal.target;
+                match proposal.cause {
+                    Cause::LegacySequence { next_policy } => *policy = next_policy,
+                    Cause::Readiness => (),
+                    Cause::QualifiedArmed { .. } => (),
+                }
+                variables.admitted_phase(identity);
+                model.admitted();
+                Ok(())
+            })
+            .map_err(|error| match error {
+                crate::board_abort::AutomaticAdmissionError::Busy => Error::Busy,
+                _ => Error::Retired,
+            })?
+    })
+    .map_err(|_| Error::Retired)?
 }
 
 /// Sequence metadata is not a new phase/command. Preserve its original finite
@@ -7968,41 +8933,74 @@ pub(crate) fn try_commit_automatic_policy(
     expected: crate::sequences::SequencePolicyState,
     next: crate::sequences::SequencePolicyState,
 ) {
-    let Some(_dispatch) = try_dispatch_gate() else { return; };
-    if state.operator_admission_barrier.load(std::sync::atomic::Ordering::Acquire) != 0
-        || manual_stop_state(state) != CurrentState::Current { return; }
-    let Ok(history) = state.launch_history.try_lock() else { return; };
-    if history.automatic_actions_inhibited() { return; }
-    let Ok(current) = state.state.try_lock() else { return; };
-    if *current != expected_state { return; }
-    let Ok(mut policy) = state.sequence_policy_state.try_lock() else { return; };
-    if *policy != expected { return; }
+    let Some(_dispatch) = try_dispatch_gate() else {
+        return;
+    };
+    if state
+        .operator_admission_barrier
+        .load(std::sync::atomic::Ordering::Acquire)
+        != 0
+        || manual_stop_state(state) != CurrentState::Current
+    {
+        return;
+    }
+    let Ok(history) = state.launch_history.try_lock() else {
+        return;
+    };
+    if history.automatic_actions_inhibited() {
+        return;
+    }
+    let Ok(current) = state.state.try_lock() else {
+        return;
+    };
+    if *current != expected_state {
+        return;
+    }
+    let Ok(mut policy) = state.sequence_policy_state.try_lock() else {
+        return;
+    };
+    if *policy != expected {
+        return;
+    }
     let _ = with_stop_admission(state, ticket, || {
-        state.board_abort.try_admit_automatic_prelaunch(ticket.board_abort_revision, || { *policy = next; })
+        state
+            .board_abort
+            .try_admit_automatic_prelaunch(ticket.board_abort_revision, || {
+                *policy = next;
+            })
     });
 }
 
 #[cfg(test)]
-mod local_stop_priority_tests { include!("gse/local_stop_priority_tests.rs"); }
+mod local_stop_priority_tests {
+    include!("gse/local_stop_priority_tests.rs");
+}
 #[cfg(test)]
 #[path = "gse/manual_stop_safing_tests.rs"]
 mod manual_stop_safing_tests;
 
 #[cfg(test)]
-mod sequence_access_tests { include!("gse/sequence_access_tests.rs"); }
+mod sequence_access_tests {
+    include!("gse/sequence_access_tests.rs");
+}
 
 #[cfg(test)]
-pub(crate) fn native_owned_startup_prime(state:&Arc<AppState>) -> serde_json::Value {
-    for now in [10000,12000] {
-        {let mut rt=state.gse.lock().unwrap();rt.test_now_ms=Some(now);
-         rt.engine.config.maximum_zero_offset_psi=Some(5.0);rt.observe_pressure(Some(0.0));}
-        tick(state,true);
+pub(crate) fn native_owned_startup_prime(state: &Arc<AppState>) -> serde_json::Value {
+    for now in [10000, 12000] {
+        {
+            let mut rt = state.gse.lock().unwrap();
+            rt.test_now_ms = Some(now);
+            rt.engine.config.maximum_zero_offset_psi = Some(5.0);
+            rt.observe_pressure(Some(0.0));
+        }
+        tick(state, true);
     }
     native_owned_startup_snapshot(state)
 }
 #[cfg(test)]
-pub(crate) fn native_owned_startup_snapshot(state:&AppState) -> serde_json::Value {
-    let rt=state.gse.lock().unwrap();serde_json::json!({"phase":format!("{:?}",rt.engine.status.phase),
+pub(crate) fn native_owned_startup_snapshot(state: &AppState) -> serde_json::Value {
+    let rt = state.gse.lock().unwrap();
+    serde_json::json!({"phase":format!("{:?}",rt.engine.status.phase),
         "active":rt.engine.active(),"operational_running":rt.operational.running,
         "startup_configured":rt.operational.startup_configured,"topology_healthy":rt.operational.topology_healthy,
         "topology_stable":rt.operational.topology_stable,"fault":format!("{:?}",rt.operational.saved.qualification.fault())})
@@ -8016,15 +9014,40 @@ mod undeliverable_command_tests {
     use super::*;
     use std::sync::Arc;
     fn stalled_router() -> Arc<sedsnet::router::Router> {
-        let router = sedsnet::router::Router::new(sedsnet::router::RouterConfig::new([]).with_sender("GS"));
-        let opts = sedsnet::router::RouterSideOptions { reliable_enabled: true, ..Default::default() };
-        let radio = router.add_side_packed_with_options("rocket_comms", |_| Err(sedsnet::TelemetryError::Io("side tx busy")), opts);
-        let announce = sedsnet::discovery::build_discovery_announce("FC", 1,
-            &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"), crate::telemetry_schema::endpoint("ABORT")]).unwrap();
+        let router =
+            sedsnet::router::Router::new(sedsnet::router::RouterConfig::new([]).with_sender("GS"));
+        let opts = sedsnet::router::RouterSideOptions {
+            reliable_enabled: true,
+            ..Default::default()
+        };
+        let radio = router.add_side_packed_with_options(
+            "rocket_comms",
+            |_| Err(sedsnet::TelemetryError::Io("side tx busy")),
+            opts,
+        );
+        let announce = sedsnet::discovery::build_discovery_announce(
+            "FC",
+            1,
+            &[
+                crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"),
+                crate::telemetry_schema::endpoint("ABORT"),
+            ],
+        )
+        .unwrap();
         router.rx_from_side(&announce, radio).unwrap();
         router.process_all_queues_with_timeout(0).unwrap();
-        router.tx_queue(sedsnet::packet::Packet::new(crate::telemetry_schema::data_type("ABORT"),
-            &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")], "GS", 1, Arc::from(&b"SEDS_MANUAL_ABORT_V1:"[..])).unwrap()).unwrap();
+        router
+            .tx_queue(
+                sedsnet::packet::Packet::new(
+                    crate::telemetry_schema::data_type("ABORT"),
+                    &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")],
+                    "GS",
+                    1,
+                    Arc::from(&b"SEDS_MANUAL_ABORT_V1:"[..]),
+                )
+                .unwrap(),
+            )
+            .unwrap();
         let _ = router.process_all_queues_with_timeout(0);
         Arc::new(router)
     }
@@ -8036,7 +9059,8 @@ mod undeliverable_command_tests {
     #[tokio::test]
     async fn an_undeliverable_abort_stops_holding_clear_and_mode_switch_after_its_window() {
         crate::telemetry_schema::initialize().unwrap();
-        let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Normal);
+        let _mode =
+            crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Normal);
         let state = crate::state::tests::test_app_state().await;
         let router = stalled_router();
         state.topology_router.set(router.clone()).unwrap();
@@ -8048,15 +9072,35 @@ mod undeliverable_command_tests {
         assert_eq!(mode_switch_block_reason(&state), None);
         // Outstanding past the window: neither holds, though the SDK still owns
         // it (the old rule, which refused for as long as it was pending).
-        age_delivery_tracking_for_test(undeliverable_after() + std::time::Duration::from_millis(100));
-        assert!(router.has_pending_reliable_tx_type(abort), "the old rule would still refuse");
+        age_delivery_tracking_for_test(
+            undeliverable_after() + std::time::Duration::from_millis(100),
+        );
+        assert!(
+            router.has_pending_reliable_tx_type(abort),
+            "the old rule would still refuse"
+        );
         assert_eq!(clear_blocked_by_abort_delivery(&state, &router), Ok(false));
         assert_eq!(mode_switch_block_reason(&state), None);
         // A controller frame still being written on the umbilical holds both.
-        let bytes = sedsnet::wire_format::pack_packet(&sedsnet::packet::Packet::new(crate::telemetry_schema::data_type("VALVE_COMMAND"),
-            &[crate::telemetry_schema::endpoint("VALVE_BOARD")], "GS", 3, Arc::from(&b"\x00"[..])).unwrap()).to_vec();
+        let bytes = sedsnet::wire_format::pack_packet(
+            &sedsnet::packet::Packet::new(
+                crate::telemetry_schema::data_type("VALVE_COMMAND"),
+                &[crate::telemetry_schema::endpoint("VALVE_BOARD")],
+                "GS",
+                3,
+                Arc::from(&b"\x00"[..]),
+            )
+            .unwrap(),
+        )
+        .to_vec();
         let mut held = None;
-        state.transport_tx_activity.try_enqueue_owned(true, bytes, |b| { held = Some(b); Ok(()) }).unwrap();
+        state
+            .transport_tx_activity
+            .try_enqueue_owned(true, bytes, |b| {
+                held = Some(b);
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(clear_blocked_by_abort_delivery(&state, &router), Ok(true));
         assert_eq!(mode_switch_block_reason(&state), None);
         state.transport_tx_activity.complete_frame(&held.unwrap());
@@ -8064,7 +9108,10 @@ mod undeliverable_command_tests {
         drop(_mode);
         let _hitl = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
         let fresh = stalled_router();
-        assert!(!commands_still_in_delivery(&fresh, &[abort]).is_empty(), "a new ABORT is in its window");
+        assert!(
+            !commands_still_in_delivery(&fresh, &[abort]).is_empty(),
+            "a new ABORT is in its window"
+        );
         assert_eq!(clear_blocked_by_abort_delivery(&state, &fresh), Ok(false));
         state.request_shutdown();
     }

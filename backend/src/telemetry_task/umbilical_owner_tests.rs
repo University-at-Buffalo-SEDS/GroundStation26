@@ -362,9 +362,10 @@ async fn hitl_ingress_owner_red_wrong_board_status_cannot_mint_valve_or_qd_confi
                 ingress_state.canonical_network_sender_id(packet.sender()),
             ));
             if packet.data_type() == crate::telemetry_schema::data_type("UMBILICAL_STATUS")
-                && let Some(row) = apply_umbilical_status_at_ingress(&ingress_state, packet) {
-                    ingress_state.cache_recent_telemetry(row);
-                }
+                && let Some(row) = apply_umbilical_status_at_ingress(&ingress_state, packet)
+            {
+                ingress_state.cache_recent_telemetry(row);
+            }
             Ok(())
         },
     );

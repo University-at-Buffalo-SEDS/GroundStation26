@@ -260,7 +260,10 @@ fn check_ox_tank_pressure(pkt: &sedsnet::packet::Packet, warnings: &mut HashSet<
 /// holds this lock across its disk write, and a slow disk must not hold up the
 /// safety loop. While the lock is busy (or poisoned) the last answer stands.
 fn launch_attempted_now(state: &AppState, last: bool) -> bool {
-    state.launch_history.try_lock().map_or(last, |history| history.launch_locked())
+    state
+        .launch_history
+        .try_lock()
+        .map_or(last, |history| history.launch_locked())
 }
 
 fn check_gyro_thresholds(values: &[f32], warnings: &mut HashSet<&'static str>) {
@@ -327,7 +330,12 @@ fn vehicle_checks_on_pad(current: FlightState, launch_attempted: bool) -> bool {
 
 /// Testing: publish the station's Startup FLIGHT_STATE once every board is
 /// seen, when this station has written no FLIGHT_STATE yet.
-pub(crate) fn testing_startup_due(testing: bool, current: FlightState, all_boards_seen: bool, own_published: bool) -> bool {
+pub(crate) fn testing_startup_due(
+    testing: bool,
+    current: FlightState,
+    all_boards_seen: bool,
+    own_published: bool,
+) -> bool {
     testing && current == FlightState::Startup && all_boards_seen && !own_published
 }
 
@@ -442,14 +450,21 @@ const MAX_CYCLES_BEHIND: usize = 120;
 type RequiredBoards = Arc<std::sync::Mutex<Option<Vec<Board>>>>;
 
 fn required_boards(state: &AppState) -> Vec<Board> {
-    Board::ALL.iter().copied().filter(|board| state.board_required_for_progression(*board)).collect()
+    Board::ALL
+        .iter()
+        .copied()
+        .filter(|board| state.board_required_for_progression(*board))
+        .collect()
 }
 
 /// Ends the abort watch when the safety loop does.
 struct WatchStop(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
 impl WatchStop {
     fn new() -> Self {
-        Self(Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())))
+        Self(Arc::new((
+            std::sync::Mutex::new(false),
+            std::sync::Condvar::new(),
+        )))
     }
 }
 impl Drop for WatchStop {
@@ -478,8 +493,13 @@ async fn safety_loop(
     let behind = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let stop = WatchStop::new();
     let watch = {
-        let (state, router, required, stop, behind) =
-            (state.clone(), router.clone(), required.clone(), stop.0.clone(), behind.clone());
+        let (state, router, required, stop, behind) = (
+            state.clone(),
+            router.clone(),
+            required.clone(),
+            stop.0.clone(),
+            behind.clone(),
+        );
         crate::runtime_mode::spawn_thread("safety_abort", move || {
             abort_watch(&state, &router, token, &required, &stop, &behind, &findings)
         })
@@ -511,7 +531,12 @@ async fn safety_loop(
         };
         // Local state (warning cooldowns) belongs to the mode it was built
         // under; a switch starts a fresh run.
-        if !token.is_current() && !matches!(finding, Finding::Aborted(..) | Finding::Ended(SafetyExit::Claimed)) {
+        if !token.is_current()
+            && !matches!(
+                finding,
+                Finding::Aborted(..) | Finding::Ended(SafetyExit::Claimed)
+            )
+        {
             return SafetyExit::ModeChanged;
         }
         match finding {
@@ -527,9 +552,17 @@ async fn safety_loop(
                 if !token.is_current() {
                     return SafetyExit::ModeChanged;
                 }
-                crate::gse::pause_fill_for_recoverable_fault(state, "board reported an unclassified error");
+                crate::gse::pause_fill_for_recoverable_fault(
+                    state,
+                    "board reported an unclassified error",
+                );
             }
-            Finding::Packets { now_ms, packets, vehicle_on_pad, generic_error } => {
+            Finding::Packets {
+                now_ms,
+                packets,
+                vehicle_on_pad,
+                generic_error,
+            } => {
                 behind.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                 let mut cycle_warnings: HashSet<&'static str> = HashSet::new();
                 if generic_error {
@@ -551,13 +584,26 @@ async fn safety_loop(
                     }
                 }
             }
-            Finding::Boards { now_ms, evidence, warnings, log_only } => {
+            Finding::Boards {
+                now_ms,
+                evidence,
+                warnings,
+                log_only,
+            } => {
                 // This original finite owner precedes every status/layout/provider wait.
                 // Losing eligibility affects only automatic publication, never health
                 // observation or independent manual/automatic emergency supervision.
-                let automatic_observation = crate::automatic_flight_state::Observation::begin(state);
+                let automatic_observation =
+                    crate::automatic_flight_state::Observation::begin(state);
                 #[cfg(all(test, not(feature = "firmware_sim")))]
-                crate::normal_publication_probe::n6_record(state, match automatic_observation.as_ref() { None => 0, Some(o) if o.captured().is_none() => 1, Some(_) => 2 });
+                crate::normal_publication_probe::n6_record(
+                    state,
+                    match automatic_observation.as_ref() {
+                        None => 0,
+                        Some(o) if o.captured().is_none() => 1,
+                        Some(_) => 2,
+                    },
+                );
                 let current_state = { *state.state.lock().unwrap() };
                 // Decide the required set before taking the status table: in HITL the
                 // requirement itself reads board presence from that table.
@@ -565,14 +611,29 @@ async fn safety_loop(
                 *required.lock().unwrap() = Some(boards.clone());
                 let all_boards_seen = {
                     let board_status = state.board_status.lock().unwrap();
-                    boards.iter().all(|board| board_status.get(board).and_then(|s| s.last_seen_ms).is_some())
+                    boards.iter().all(|board| {
+                        board_status
+                            .get(board)
+                            .and_then(|s| s.last_seen_ms)
+                            .is_some()
+                    })
                 };
 
                 for evidence in evidence {
-                    crate::alert_condition_runtime::observe(state,evidence.key,evidence.state,evidence.message,now_ms as i64);
+                    crate::alert_condition_runtime::observe(
+                        state,
+                        evidence.key,
+                        evidence.state,
+                        evidence.message,
+                        now_ms as i64,
+                    );
                 }
-                for (warning,key) in warnings {
-                    crate::web::emit_warning_linked(state,warning,state.alert_conditions.current_link(key));
+                for (warning, key) in warnings {
+                    crate::web::emit_warning_linked(
+                        state,
+                        warning,
+                        state.alert_conditions.current_link(key),
+                    );
                 }
                 for warning in log_only {
                     emit_warning_db_only(state, warning);
@@ -586,19 +647,30 @@ async fn safety_loop(
                     && all_boards_seen
                     && !crate::runtime_mode::is_hitl()
                     && !crate::runtime_mode::is_test_fire()
-                    && *state.state.lock().unwrap() == FlightState::Startup {
-                        #[cfg(all(test, not(feature = "firmware_sim")))]
-                        crate::normal_publication_probe::point(state, crate::normal_publication_probe::Site::SafetyReady, current_state as u8).await;
-                        if let Some(original) = automatic_observation.as_ref().and_then(|o| o.captured())
-                            && original.expected == current_state
-                            && let Some(proposal) = original.proposal(FlightState::Idle, crate::automatic_flight_state::Cause::Readiness) {
-                            let _admission = crate::runtime_mode::admission();
-                            if !token.is_current() {
-                                return SafetyExit::ModeChanged;
-                            }
-                            crate::automatic_flight_state::publish(state, proposal);
+                    && *state.state.lock().unwrap() == FlightState::Startup
+                {
+                    #[cfg(all(test, not(feature = "firmware_sim")))]
+                    crate::normal_publication_probe::point(
+                        state,
+                        crate::normal_publication_probe::Site::SafetyReady,
+                        current_state as u8,
+                    )
+                    .await;
+                    if let Some(original) =
+                        automatic_observation.as_ref().and_then(|o| o.captured())
+                        && original.expected == current_state
+                        && let Some(proposal) = original.proposal(
+                            FlightState::Idle,
+                            crate::automatic_flight_state::Cause::Readiness,
+                        )
+                    {
+                        let _admission = crate::runtime_mode::admission();
+                        if !token.is_current() {
+                            return SafetyExit::ModeChanged;
                         }
+                        crate::automatic_flight_state::publish(state, proposal);
                     }
+                }
 
                 // Testing has no automatic flight-state authority (no Readiness Idle),
                 // and a fresh station has no retained FLIGHT_STATE to publish, so the
@@ -609,16 +681,28 @@ async fn safety_loop(
                         crate::runtime_mode::is_testing(),
                         current_state,
                         all_boards_seen,
-                        router.own_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE")).is_some(),
+                        router
+                            .own_network_variable(crate::telemetry_schema::data_type(
+                                "FLIGHT_STATE",
+                            ))
+                            .is_some(),
                     )
                 {
-                    match crate::network_variables::set_flight_state_control_stamped(router, FlightState::Startup as u8) {
-                        Ok(()) => log::info!("Testing: published the station's Startup FLIGHT_STATE for the boards"),
+                    match crate::network_variables::set_flight_state_control_stamped(
+                        router,
+                        FlightState::Startup as u8,
+                    ) {
+                        Ok(()) => log::info!(
+                            "Testing: published the station's Startup FLIGHT_STATE for the boards"
+                        ),
                         // retried every pass until the network clock is set (once at boot): log it once
                         Err(err) => {
-                            static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                            static WARNED: std::sync::atomic::AtomicBool =
+                                std::sync::atomic::AtomicBool::new(false);
                             if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                                log::info!("Testing: the Startup FLIGHT_STATE waits for network time: {err}");
+                                log::info!(
+                                    "Testing: the Startup FLIGHT_STATE waits for network time: {err}"
+                                );
                             }
                         }
                     }
@@ -635,7 +719,9 @@ async fn safety_loop(
                             state,
                             "Warning: No telemetry packets received for 10 seconds!",
                         );
-                        gs_debug_println!("Safety: No telemetry packets received for >=10 seconds!");
+                        gs_debug_println!(
+                            "Safety: No telemetry packets received for >=10 seconds!"
+                        );
                         last_no_packet_warning_ms = now_ms;
                     }
                 } else {
@@ -668,7 +754,10 @@ fn abort_watch(
     loop {
         {
             let stopped = stop.0.lock().unwrap();
-            let (stopped, _) = stop.1.wait_timeout_while(stopped, Duration::from_millis(500), |stopped| !*stopped).unwrap();
+            let (stopped, _) = stop
+                .1
+                .wait_timeout_while(stopped, Duration::from_millis(500), |stopped| !*stopped)
+                .unwrap();
             if *stopped {
                 return;
             }
@@ -706,7 +795,7 @@ fn abort_watch(
         let model_now_ms = crate::simulation_clock_ms();
         let sim_mode = crate::flight_sim::sim_mode_enabled();
         let mut board_warnings = Vec::new();
-        let mut condition_evidence=Vec::new();
+        let mut condition_evidence = Vec::new();
         let mut board_log_only = Vec::new();
         let required = required.lock().unwrap().clone();
         if let Some(required) = required {
@@ -715,10 +804,22 @@ fn abort_watch(
                 if !required.contains(board) {
                     // Disabling a requirement never clears a condition. A real
                     // fresh observation from this same optional board can.
-                    if !sim_mode && status.last_seen_ms.is_some() && safety_liveness_age_ms(now_ms,status.last_seen_ms,model_now_ms,status.last_seen_model_ms).is_some_and(|age|age<=BOARD_TIMEOUT_MS)
-                        && let Some(key)=crate::alert_conditions::BoardKey::from_sender(board.sender_id())
-                        && let Some(evidence)=crate::alert_condition_producers::board_liveness(key,true,false)
-                    {condition_evidence.push(evidence);}
+                    if !sim_mode
+                        && status.last_seen_ms.is_some()
+                        && safety_liveness_age_ms(
+                            now_ms,
+                            status.last_seen_ms,
+                            model_now_ms,
+                            status.last_seen_model_ms,
+                        )
+                        .is_some_and(|age| age <= BOARD_TIMEOUT_MS)
+                        && let Some(key) =
+                            crate::alert_conditions::BoardKey::from_sender(board.sender_id())
+                        && let Some(evidence) =
+                            crate::alert_condition_producers::board_liveness(key, true, false)
+                    {
+                        condition_evidence.push(evidence);
+                    }
                     status.warned = false;
                     continue;
                 }
@@ -735,9 +836,20 @@ fn abort_watch(
                     status.last_seen_model_ms,
                 );
                 let offline = liveness_age_ms.is_none_or(|age| age > BOARD_TIMEOUT_MS);
-                if let Some(key)=crate::alert_conditions::BoardKey::from_sender(board.sender_id()) {
-                    let eligible=offline && !is_av_bay_board(*board) && !suppress_disconnect_warnings && current_state!=FlightState::Startup && on_ground;
-                    if let Some(evidence)=crate::alert_condition_producers::board_liveness(key,!offline && status.last_seen_ms.is_some(),eligible) {condition_evidence.push(evidence);}
+                if let Some(key) = crate::alert_conditions::BoardKey::from_sender(board.sender_id())
+                {
+                    let eligible = offline
+                        && !is_av_bay_board(*board)
+                        && !suppress_disconnect_warnings
+                        && current_state != FlightState::Startup
+                        && on_ground;
+                    if let Some(evidence) = crate::alert_condition_producers::board_liveness(
+                        key,
+                        !offline && status.last_seen_ms.is_some(),
+                        eligible,
+                    ) {
+                        condition_evidence.push(evidence);
+                    }
                 }
                 let is_ground_board = matches!(
                     board,
@@ -761,7 +873,14 @@ fn abort_watch(
                         );
                         if current_state != FlightState::Startup {
                             if on_ground {
-                                if let Some(key)=crate::alert_conditions::BoardKey::from_sender(board.sender_id()) {board_warnings.push((msg,crate::alert_conditions::Key::BoardOffline(key)));}
+                                if let Some(key) = crate::alert_conditions::BoardKey::from_sender(
+                                    board.sender_id(),
+                                ) {
+                                    board_warnings.push((
+                                        msg,
+                                        crate::alert_conditions::Key::BoardOffline(key),
+                                    ));
+                                }
                             } else {
                                 board_log_only.push(msg);
                             }
@@ -780,30 +899,32 @@ fn abort_watch(
                         && !in_flight_ignored_board
                         && let Some(last_seen_ms) = status.last_seen_ms
                         && let Some(offline_ms) = liveness_age_ms
-                        && offline_ms >= BOARD_OFFLINE_ABORT_TRIGGER_MS && pending_abort.is_none() {
-                            let reason = SafetyAbortReason::BoardOffline {
-                                board: board.sender_id(),
-                                selected_state: current_state,
-                                selected_wall_ms: now_ms,
-                                last_observation_wall_ms: last_seen_ms,
-                                observation_wall_age_ms: now_ms.saturating_sub(last_seen_ms),
-                                decision_clock_basis: if model_now_ms.is_some() {
-                                    "model"
-                                } else {
-                                    "wall"
-                                },
-                                decision_age_ms: offline_ms,
-                                selected_model_ms: model_now_ms,
-                                last_observation_model_ms: status.last_seen_model_ms,
-                                observation_instant_age_ms: status.last_seen_instant.map(|seen| {
-                                    seen.elapsed().as_millis().min(u64::MAX as u128) as u64
-                                }),
-                                offline_detection_threshold_ms: BOARD_TIMEOUT_MS,
-                                abort_trigger_threshold_ms: BOARD_OFFLINE_ABORT_TRIGGER_MS,
-                            };
-                            record_first_abort_reason(&mut first_abort_reason, reason.clone());
-                            pending_abort = Some(reason);
-                        }
+                        && offline_ms >= BOARD_OFFLINE_ABORT_TRIGGER_MS
+                        && pending_abort.is_none()
+                    {
+                        let reason = SafetyAbortReason::BoardOffline {
+                            board: board.sender_id(),
+                            selected_state: current_state,
+                            selected_wall_ms: now_ms,
+                            last_observation_wall_ms: last_seen_ms,
+                            observation_wall_age_ms: now_ms.saturating_sub(last_seen_ms),
+                            decision_clock_basis: if model_now_ms.is_some() {
+                                "model"
+                            } else {
+                                "wall"
+                            },
+                            decision_age_ms: offline_ms,
+                            selected_model_ms: model_now_ms,
+                            last_observation_model_ms: status.last_seen_model_ms,
+                            observation_instant_age_ms: status.last_seen_instant.map(|seen| {
+                                seen.elapsed().as_millis().min(u64::MAX as u128) as u64
+                            }),
+                            offline_detection_threshold_ms: BOARD_TIMEOUT_MS,
+                            abort_trigger_threshold_ms: BOARD_OFFLINE_ABORT_TRIGGER_MS,
+                        };
+                        record_first_abort_reason(&mut first_abort_reason, reason.clone());
+                        pending_abort = Some(reason);
+                    }
                 } else {
                     status.warned = false;
                 }
@@ -836,7 +957,9 @@ fn abort_watch(
             generic_error = true;
             // The board's own error report is shown in every phase; only
             // on the pad may it pause the fill (never an action in flight).
-            if vehicle_on_pad && !matches!(pending_abort, Some(SafetyAbortReason::GenericError { .. })) {
+            if vehicle_on_pad
+                && !matches!(pending_abort, Some(SafetyAbortReason::GenericError { .. }))
+            {
                 let reason = SafetyAbortReason::GenericError {
                     sender: state.canonical_network_sender_id(pkt.sender()),
                     packet_id: pkt.packet_id(),
@@ -848,7 +971,8 @@ fn abort_watch(
                 pending_abort = Some(reason);
             }
         }
-        let reporting = behind.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < MAX_CYCLES_BEHIND;
+        let reporting =
+            behind.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < MAX_CYCLES_BEHIND;
         report(Finding::Packets {
             now_ms,
             packets: if reporting { packets } else { Vec::new() },
@@ -876,7 +1000,11 @@ fn abort_watch(
             }
         }
         #[cfg(test)]
-        state.gse.abort.cycles.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        state
+            .gse
+            .abort
+            .cycles
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
 
@@ -914,11 +1042,9 @@ fn value_range_warnings(
 
                 // Latitude (x)
                 if let Some(lat) = values.first()
-                    && ((GPS_LATITUDE_MIN_THRESHOLD > *lat)
-                        || (*lat > GPS_LATITUDE_MAX_THRESHOLD))
+                    && ((GPS_LATITUDE_MIN_THRESHOLD > *lat) || (*lat > GPS_LATITUDE_MAX_THRESHOLD))
                 {
-                    warnings
-                        .insert("Critical: GPS latitude out of bounds (Texas check)!");
+                    warnings.insert("Critical: GPS latitude out of bounds (Texas check)!");
                 }
 
                 // Longitude (y)
@@ -926,8 +1052,7 @@ fn value_range_warnings(
                     && ((GPS_LONGITUDE_MIN_THRESHOLD > *lon)
                         || (*lon > GPS_LONGITUDE_MAX_THRESHOLD))
                 {
-                    warnings
-                        .insert("Critical: GPS longitude out of bounds (Texas check)!");
+                    warnings.insert("Critical: GPS longitude out of bounds (Texas check)!");
                 }
             }
         }
@@ -990,10 +1115,17 @@ fn cycle_packets(state: &AppState) -> Vec<sedsnet::packet::Packet> {
     let mut packets = state.safety_tap.lock().unwrap().take();
     let rb = state.ring_buffer.lock().unwrap();
     let len = rb.len();
-    packets.extend(rb.recent(len).into_iter().rev().map(|received| match received {
-        crate::ring_buffer::ReceivedPacket::Telemetry { packet, .. }
-        | crate::ring_buffer::ReceivedPacket::AppliedStatus { packet, .. } => packet.clone(),
-    }));
+    packets.extend(
+        rb.recent(len)
+            .into_iter()
+            .rev()
+            .map(|received| match received {
+                crate::ring_buffer::ReceivedPacket::Telemetry { packet, .. }
+                | crate::ring_buffer::ReceivedPacket::AppliedStatus { packet, .. } => {
+                    packet.clone()
+                }
+            }),
+    );
     packets
 }
 
@@ -1003,7 +1135,8 @@ pub(crate) fn dispatch_safety_abort(state: &Arc<AppState>, router: &Arc<Router>)
     let Some(claim) = crate::gse::claim_automatic_abort(state) else {
         return false;
     };
-    let cause = crate::abort_retirement::AbortCause::Unknown("Safety Task Abort Command Issued".into());
+    let cause =
+        crate::abort_retirement::AbortCause::Unknown("Safety Task Abort Command Issued".into());
     let _ = send_safety_abort(state, router, &claim, cause);
     drop(claim);
     crate::sequences::refresh_action_policy_now(state);
@@ -1034,7 +1167,9 @@ fn dispatch_safety_abort_reason(
         crate::gse::AbortDecision::Startup(stage) => {
             return SafetyDispatch::StartupLivenessCancelled(stage);
         }
-        crate::gse::AbortDecision::LaunchSaving | crate::gse::AbortDecision::Busy | crate::gse::AbortDecision::Unavailable => {
+        crate::gse::AbortDecision::LaunchSaving
+        | crate::gse::AbortDecision::Busy
+        | crate::gse::AbortDecision::Unavailable => {
             return SafetyDispatch::Unavailable;
         }
     };
@@ -1055,7 +1190,13 @@ fn send_safety_abort(
     claim: &crate::gse::AutomaticAbortClaim,
     cause: crate::abort_retirement::AbortCause,
 ) -> AbortSent {
-    match crate::gse::send_automatic_abort(state, router, claim, "Safety Task Abort Command Issued", cause) {
+    match crate::gse::send_automatic_abort(
+        state,
+        router,
+        claim,
+        "Safety Task Abort Command Issued",
+        cause,
+    ) {
         Ok(()) => AbortSent::Accepted,
         Err(error) => AbortSent::Failed(error),
     }
@@ -1071,7 +1212,9 @@ fn report_abort(state: &Arc<AppState>, reason: &SafetyAbortReason, sent: &AbortS
         }
     }
     match sent {
-        AbortSent::Accepted => gs_debug_println!("Safety task: Abort command accepted for delivery"),
+        AbortSent::Accepted => {
+            gs_debug_println!("Safety task: Abort command accepted for delivery")
+        }
         AbortSent::Failed(error) => {
             log::error!("failed to queue automatic abort; GSE abort remains latched: {error:?}")
         }
@@ -1109,23 +1252,71 @@ mod tests {
         };
         for on_pad in [true, false] {
             assert!(run(f32_packet("ACCEL_DATA", "FC", &[9.81, 0.0, 0.0]), on_pad).is_empty());
-            assert!(run(f32_packet("ACCEL_DATA", "FC", &[300.0, -50.0, 500.0]), on_pad).is_empty());
-            assert!(run(f32_packet("IMU_DATA", "FC", &[9.81, 3.0, 3.0, 0.0, 0.0, 0.0]), on_pad).is_empty());
+            assert!(
+                run(
+                    f32_packet("ACCEL_DATA", "FC", &[300.0, -50.0, 500.0]),
+                    on_pad
+                )
+                .is_empty()
+            );
+            assert!(
+                run(
+                    f32_packet("IMU_DATA", "FC", &[9.81, 3.0, 3.0, 0.0, 0.0, 0.0]),
+                    on_pad
+                )
+                .is_empty()
+            );
         }
         let faults: [(&str, &str, &[f32], &'static str); 6] = [
-            ("GYRO_DATA", "FC", &[90.0, 0.0, 0.0], "Critical: Gyro X threshold exceeded!"),
-            ("IMU_DATA", "FC", &[9.81, 0.0, 0.0, 0.0, 0.0, 900.0], "Critical: Gyro Z threshold exceeded!"),
-            ("BAROMETER_DATA", "FC", &[0.0, 20_000.0, 20.0], "Critical: Barometer pressure threshold exceeded!"),
-            ("GPS_DATA", "RF", &[0.0, -102.0, 0.0], "Critical: GPS latitude out of bounds (Texas check)!"),
-            ("ASCENT_STATE", "FC", &[f32::NAN, 0.0, 0.0, 0.0, 0.0, 0.0], "Critical: Kalman filter state out of range!"),
-            ("DESCENT_STATE", "FC", &[9_000.0, 0.0, 0.0, 0.0], "Critical: Kalman filter state out of range!"),
+            (
+                "GYRO_DATA",
+                "FC",
+                &[90.0, 0.0, 0.0],
+                "Critical: Gyro X threshold exceeded!",
+            ),
+            (
+                "IMU_DATA",
+                "FC",
+                &[9.81, 0.0, 0.0, 0.0, 0.0, 900.0],
+                "Critical: Gyro Z threshold exceeded!",
+            ),
+            (
+                "BAROMETER_DATA",
+                "FC",
+                &[0.0, 20_000.0, 20.0],
+                "Critical: Barometer pressure threshold exceeded!",
+            ),
+            (
+                "GPS_DATA",
+                "RF",
+                &[0.0, -102.0, 0.0],
+                "Critical: GPS latitude out of bounds (Texas check)!",
+            ),
+            (
+                "ASCENT_STATE",
+                "FC",
+                &[f32::NAN, 0.0, 0.0, 0.0, 0.0, 0.0],
+                "Critical: Kalman filter state out of range!",
+            ),
+            (
+                "DESCENT_STATE",
+                "FC",
+                &[9_000.0, 0.0, 0.0, 0.0],
+                "Critical: Kalman filter state out of range!",
+            ),
         ];
         for (data_type, sender, values, warning) in faults {
             // HITL bench positions are not checked against the launch site.
             if data_type != "GPS_DATA" || !crate::runtime_mode::is_hitl() {
-                assert_eq!(run(f32_packet(data_type, sender, values), true), HashSet::from([warning]));
+                assert_eq!(
+                    run(f32_packet(data_type, sender, values), true),
+                    HashSet::from([warning])
+                );
             }
-            assert!(run(f32_packet(data_type, sender, values), false).is_empty(), "{data_type}");
+            assert!(
+                run(f32_packet(data_type, sender, values), false).is_empty(),
+                "{data_type}"
+            );
         }
     }
 
@@ -1140,30 +1331,56 @@ mod tests {
             warnings
         };
         let pb_low = || f32_packet("BATTERY_VOLTAGE", "PB", &[5.6]);
-        assert_eq!(run(pb_low(), true), HashSet::from(["Critical: PB battery voltage out of range!"]));
+        assert_eq!(
+            run(pb_low(), true),
+            HashSet::from(["Critical: PB battery voltage out of range!"])
+        );
         assert!(run(pb_low(), false).is_empty());
         // A full 4S pack (16.8 V) is in range: the maximum is 16.85 V.
         assert!(run(f32_packet("BATTERY_VOLTAGE", "VB", &[16.8]), true).is_empty());
         assert!(!battery_voltage_out_of_range("VB", 16.85));
         assert!(battery_voltage_out_of_range("VB", 16.9));
         let vb_amps = || f32_packet("BATTERY_CURRENT", "VB", &[60.0]);
-        assert_eq!(run(vb_amps(), true), HashSet::from([BATTERY_CURRENT_WARNING]));
+        assert_eq!(
+            run(vb_amps(), true),
+            HashSet::from([BATTERY_CURRENT_WARNING])
+        );
         assert!(run(vb_amps(), false).is_empty());
         assert_eq!(
             run(f32_packet("BATTERY_CURRENT", "GB", &[60.0]), false),
             HashSet::from([BATTERY_CURRENT_WARNING])
         );
         let tank = || f32_packet("OX_TANK_PRESSURE", "VB", &[3_500.0]);
-        assert_eq!(run(tank(), true), HashSet::from(["Critical: Ox tank pressure out of range!"]));
+        assert_eq!(
+            run(tank(), true),
+            HashSet::from(["Critical: Ox tank pressure out of range!"])
+        );
         assert!(run(tank(), false).is_empty());
     }
 
     #[test]
     fn vehicle_checks_stop_at_launch() {
         use FlightState as S;
-        let pad = [S::Startup, S::Idle, S::PreFill, S::FillTest, S::NitrogenFill, S::NitrousFill, S::Armed, S::Aborted];
+        let pad = [
+            S::Startup,
+            S::Idle,
+            S::PreFill,
+            S::FillTest,
+            S::NitrogenFill,
+            S::NitrousFill,
+            S::Armed,
+            S::Aborted,
+        ];
         let flight = [
-            S::Launch, S::Ascent, S::Coast, S::Apogee, S::Descent, S::Reefing, S::InFlight, S::Landed, S::Recovery,
+            S::Launch,
+            S::Ascent,
+            S::Coast,
+            S::Apogee,
+            S::Descent,
+            S::Reefing,
+            S::InFlight,
+            S::Landed,
+            S::Recovery,
         ];
         for s in pad {
             assert!(vehicle_checks_on_pad(s, false), "{s:?}");
@@ -1184,7 +1401,12 @@ mod tests {
         let state = crate::state::tests::test_app_state().await;
         let attempted = || state.launch_history.lock().unwrap().launch_locked();
         assert!(vehicle_checks_on_pad(FlightState::Aborted, attempted()));
-        state.launch_history.lock().unwrap().inhibit_automatic_actions().unwrap();
+        state
+            .launch_history
+            .lock()
+            .unwrap()
+            .inhibit_automatic_actions()
+            .unwrap();
         assert!(!vehicle_checks_on_pad(FlightState::Aborted, attempted()));
     }
 
@@ -1198,7 +1420,12 @@ mod tests {
         assert!(launch_attempted_now(&state, true));
         assert!(!launch_attempted_now(&state, false));
         drop(held);
-        state.launch_history.lock().unwrap().inhibit_automatic_actions().unwrap();
+        state
+            .launch_history
+            .lock()
+            .unwrap()
+            .inhibit_automatic_actions()
+            .unwrap();
         assert!(launch_attempted_now(&state, false));
     }
 
@@ -1224,13 +1451,24 @@ mod tests {
         // the ingest takes the first one before the safety cycle runs
         let taken = state.ring_buffer.lock().unwrap().pop_oldest().unwrap();
         state.safety_tap.lock().unwrap().record(&taken);
-        let senders = |packets: Vec<sedsnet::packet::Packet>| packets.iter().map(|p| p.sender().to_string()).collect::<Vec<_>>();
+        let senders = |packets: Vec<sedsnet::packet::Packet>| {
+            packets
+                .iter()
+                .map(|p| p.sender().to_string())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(senders(cycle_packets(&state)), ["PB", "GB"]);
         let volts = state.safety_tap.lock().unwrap().take();
         assert!(volts.is_empty(), "the tap is drained by the cycle");
         assert!(battery_voltage_out_of_range("PB", 5.6));
-        assert_eq!(battery_voltage_warning("PB"), "Critical: PB battery voltage out of range!");
-        assert_eq!(battery_voltage_warning("VB"), "Critical: VB battery voltage out of range!");
+        assert_eq!(
+            battery_voltage_warning("PB"),
+            "Critical: PB battery voltage out of range!"
+        );
+        assert_eq!(
+            battery_voltage_warning("VB"),
+            "Critical: VB battery voltage out of range!"
+        );
         // the still-queued packet is seen again once the ingest takes it; nothing else repeats
         let taken = state.ring_buffer.lock().unwrap().pop_oldest().unwrap();
         state.safety_tap.lock().unwrap().record(&taken);
@@ -1338,7 +1576,8 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(crate::ring_buffer::ReceivedPacket::Telemetry {
-                    packet: packet("FLIGHT_STATE"), ingress_generation: crate::gse::automatic_generation(&state),
+                    packet: packet("FLIGHT_STATE"),
+                    ingress_generation: crate::gse::automatic_generation(&state),
                 });
         }
         if generic && !transition_startup {
@@ -1347,7 +1586,8 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(crate::ring_buffer::ReceivedPacket::Telemetry {
-                    packet: packet("GENERIC_ERROR"), ingress_generation: crate::gse::automatic_generation(&state),
+                    packet: packet("GENERIC_ERROR"),
+                    ingress_generation: crate::gse::automatic_generation(&state),
                 });
         }
         let mut statuses = state.board_status_tx.subscribe();
@@ -1364,7 +1604,10 @@ mod tests {
                     .recv_timeout(Duration::from_secs(3))
                     .unwrap_or(false)
                 {
-                    ring.push(crate::ring_buffer::ReceivedPacket::Telemetry { packet: generic_packet, ingress_generation });
+                    ring.push(crate::ring_buffer::ReceivedPacket::Telemetry {
+                        packet: generic_packet,
+                        ingress_generation,
+                    });
                 }
             });
             ready_rx.await.unwrap();
@@ -1428,10 +1671,22 @@ mod tests {
     #[test]
     fn testing_declares_startup_once_to_the_boards() {
         assert!(testing_startup_due(true, FlightState::Startup, true, false));
-        assert!(!testing_startup_due(true, FlightState::Startup, true, true), "already published");
-        assert!(!testing_startup_due(true, FlightState::Startup, false, false), "boards not all seen");
-        assert!(!testing_startup_due(true, FlightState::Idle, true, false), "only Startup");
-        assert!(!testing_startup_due(false, FlightState::Startup, true, false), "Normal publishes Readiness Idle itself");
+        assert!(
+            !testing_startup_due(true, FlightState::Startup, true, true),
+            "already published"
+        );
+        assert!(
+            !testing_startup_due(true, FlightState::Startup, false, false),
+            "boards not all seen"
+        );
+        assert!(
+            !testing_startup_due(true, FlightState::Idle, true, false),
+            "only Startup"
+        );
+        assert!(
+            !testing_startup_due(false, FlightState::Startup, true, false),
+            "Normal publishes Readiness Idle itself"
+        );
     }
 
     #[test]
@@ -1441,7 +1696,10 @@ mod tests {
             let stage = crate::types::u8_to_flight_state(wire).unwrap();
             // Startup only is exempt; Aborted and post-Launch states are
             // excluded by the caller's detailed-state suppression.
-            assert_eq!(liveness_abort_allowed_in_state(stage), (1..=6).contains(&wire) || wire == 15);
+            assert_eq!(
+                liveness_abort_allowed_in_state(stage),
+                (1..=6).contains(&wire) || wire == 15
+            );
         }
         // Preserve both existing thresholds; actual selection still requires
         // the outer age >12s gate before the >=6s abort-trigger check.
@@ -1638,10 +1896,16 @@ mod ox_tank_pressure_tests {
     fn ox_tank_pressure_rule_fires_on_current_and_legacy_wire_ids() {
         for name in ["OX_TANK_PRESSURE", "FUEL_TANK_PRESSURE"] {
             let high = packet(name, OX_TANK_PRESSURE_MAX_THRESHOLD + 1.0);
-            assert!(crate::telemetry_schema::is_ox_tank_pressure(high.data_type()), "{name}");
+            assert!(
+                crate::telemetry_schema::is_ox_tank_pressure(high.data_type()),
+                "{name}"
+            );
             let mut warnings = HashSet::new();
             check_ox_tank_pressure(&high, &mut warnings);
-            assert!(warnings.contains("Critical: Ox tank pressure out of range!"), "{name}");
+            assert!(
+                warnings.contains("Critical: Ox tank pressure out of range!"),
+                "{name}"
+            );
 
             let mut warnings = HashSet::new();
             check_ox_tank_pressure(&packet(name, 500.0), &mut warnings);

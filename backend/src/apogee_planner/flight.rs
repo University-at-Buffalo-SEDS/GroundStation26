@@ -76,17 +76,37 @@ pub struct LaunchCfg {
 /// rail plus the aerodynamic normal force of the cross-flow (the CNa force of the free flight, capped
 /// at 15 deg), as a magnitude. Mirrored in tools/flight_profile/flightsim.py `rail_normal_accel` and
 /// FirmwareSimulator native_plant.rs.
-pub fn rail_normal_accel(rail_dir: [f64; 3], g: f64, vair: [f64; 3], qd: f64, aref: f64, cna: f64, mass: f64) -> f64 {
+pub fn rail_normal_accel(
+    rail_dir: [f64; 3],
+    g: f64,
+    vair: [f64; 3],
+    qd: f64,
+    aref: f64,
+    cna: f64,
+    mass: f64,
+) -> f64 {
     let gpar = -g * rail_dir[2];
-    let mut load = [-gpar * rail_dir[0], -gpar * rail_dir[1], -g - gpar * rail_dir[2]];
+    let mut load = [
+        -gpar * rail_dir[0],
+        -gpar * rail_dir[1],
+        -g - gpar * rail_dir[2],
+    ];
     let vmag = norm(vair);
     if vmag > 0.5 {
         let vh = [vair[0] / vmag, vair[1] / vmag, vair[2] / vmag];
         let du = dot(rail_dir, vh);
-        let nperp = [rail_dir[0] - du * vh[0], rail_dir[1] - du * vh[1], rail_dir[2] - du * vh[2]];
+        let nperp = [
+            rail_dir[0] - du * vh[0],
+            rail_dir[1] - du * vh[1],
+            rail_dir[2] - du * vh[2],
+        ];
         let sin_a = norm(nperp);
         let lim = 15.0_f64.to_radians().sin();
-        let ks = if sin_a > lim { (lim / sin_a).min(1.0) } else { 1.0 };
+        let ks = if sin_a > lim {
+            (lim / sin_a).min(1.0)
+        } else {
+            1.0
+        };
         let fa = [0, 1, 2].map(|i| qd * aref * cna * nperp[i] * ks / mass);
         let fa_par = dot(fa, rail_dir);
         for i in 0..3 {
@@ -230,7 +250,13 @@ pub fn wind_vector(speed: f64, from_deg: f64) -> (f64, f64) {
 
 impl WindProfile {
     pub fn power_law(surface_mps: f64, from_deg: f64, shear_exp: f64, cap: f64) -> Self {
-        Self { surface_mps, from_deg, shear_exp, cap, levels: Vec::new() }
+        Self {
+            surface_mps,
+            from_deg,
+            shear_exp,
+            cap,
+            levels: Vec::new(),
+        }
     }
     pub fn at(&self, h_agl: f64) -> (f64, f64) {
         let (e, n) = wind_vector(self.surface_mps, self.from_deg);
@@ -297,7 +323,12 @@ impl Environment {
             site_lat_deg: e.site_lat_deg,
             temp_offset_k: e.temp_offset_k,
             p_sl_pa: 101325.0,
-            wind: WindProfile::power_law(e.wind_mps, e.wind_from_deg, e.wind_shear_exponent, e.wind_profile_cap),
+            wind: WindProfile::power_law(
+                e.wind_mps,
+                e.wind_from_deg,
+                e.wind_shear_exponent,
+                e.wind_profile_cap,
+            ),
         }
     }
 }
@@ -345,15 +376,41 @@ pub fn parse_curve(csv: &str) -> (Vec<f64>, Vec<f64>) {
 }
 
 impl Motor {
-    pub fn new(t: Vec<f64>, f: Vec<f64>, prop_kg: f64, exit_d: f64, osc_amp: f64, osc_hz: f64) -> Self {
-        let mut m = Self { t, f, prop_kg, exit_d, osc_amp, osc_hz, impulse: 0.0, cum: Vec::new(), prop_curve: Vec::new(), exit_area_m2: 0.0, pa_ref: 0.0 };
+    pub fn new(
+        t: Vec<f64>,
+        f: Vec<f64>,
+        prop_kg: f64,
+        exit_d: f64,
+        osc_amp: f64,
+        osc_hz: f64,
+    ) -> Self {
+        let mut m = Self {
+            t,
+            f,
+            prop_kg,
+            exit_d,
+            osc_amp,
+            osc_hz,
+            impulse: 0.0,
+            cum: Vec::new(),
+            prop_curve: Vec::new(),
+            exit_area_m2: 0.0,
+            pa_ref: 0.0,
+        };
         m.integrate();
         m
     }
     /// The motor exactly as `flightsim.Motor.load` builds it from `cfg.motor`.
     pub fn from_config(cfg: &MotorCfg, csv: &str) -> Self {
         let (t, f) = parse_curve(csv);
-        let mut m = Self::new(t, f, cfg.propellant_mass_kg, cfg.nozzle_exit_diameter_m, cfg.oscillation_amplitude, cfg.oscillation_hz);
+        let mut m = Self::new(
+            t,
+            f,
+            cfg.propellant_mass_kg,
+            cfg.nozzle_exit_diameter_m,
+            cfg.oscillation_amplitude,
+            cfg.oscillation_hz,
+        );
         if let Some(target) = cfg.total_impulse_ns.filter(|x| *x > 0.0) {
             let k = target / m.impulse;
             let e = cfg.impulse_scaling_thrust_exponent;
@@ -366,7 +423,14 @@ impl Motor {
     }
     /// The same motor with every thrust sample times `k` (time base, propellant and nozzle unchanged).
     pub fn thrust_scaled(&self, k: f64) -> Self {
-        let mut m = Self::new(self.t.clone(), self.f.iter().map(|x| x * k).collect(), self.prop_kg, self.exit_d, self.osc_amp, self.osc_hz);
+        let mut m = Self::new(
+            self.t.clone(),
+            self.f.iter().map(|x| x * k).collect(),
+            self.prop_kg,
+            self.exit_d,
+            self.osc_amp,
+            self.osc_hz,
+        );
         m.prop_curve = self.prop_curve.clone();
         m.exit_area_m2 = self.exit_area_m2;
         m.pa_ref = self.pa_ref;
@@ -386,7 +450,8 @@ impl Motor {
     fn integrate(&mut self) {
         self.cum = vec![0.0];
         for i in 1..self.t.len() {
-            let c = self.cum[i - 1] + 0.5 * (self.f[i] + self.f[i - 1]) * (self.t[i] - self.t[i - 1]);
+            let c =
+                self.cum[i - 1] + 0.5 * (self.f[i] + self.f[i - 1]) * (self.t[i] - self.t[i - 1]);
             self.cum.push(c);
         }
         self.impulse = *self.cum.last().unwrap_or(&0.0);
@@ -414,7 +479,11 @@ impl Motor {
     /// Thrust at ambient pressure `p_air` (the altitude term applies to a physics motor only).
     pub fn thrust_at(&self, tb: f64, p_air: f64) -> f64 {
         let f = self.thrust(tb);
-        if f > 0.0 && self.exit_area_m2 > 0.0 { (f + (self.pa_ref - p_air) * self.exit_area_m2).max(0.0) } else { f }
+        if f > 0.0 && self.exit_area_m2 > 0.0 {
+            (f + (self.pa_ref - p_air) * self.exit_area_m2).max(0.0)
+        } else {
+            f
+        }
     }
     /// Propellant left (physics motor).
     pub fn prop_left(&self, tb: f64) -> f64 {
@@ -438,7 +507,8 @@ impl Motor {
         }
         let i = self.index(tb);
         let k = (tb - self.t[i]) / (self.t[i + 1] - self.t[i]);
-        let part = self.cum[i] + (self.f[i] + 0.5 * (self.f[i + 1] - self.f[i]) * k) * (tb - self.t[i]);
+        let part =
+            self.cum[i] + (self.f[i] + 0.5 * (self.f[i + 1] - self.f[i]) * k) * (tb - self.t[i]);
         part / self.impulse
     }
 }
@@ -490,22 +560,43 @@ impl Aero {
         }
     }
     fn base(m: f64) -> f64 {
-        if m < 1.0 { 0.12 + 0.13 * m * m } else { 0.25 / m }
+        if m < 1.0 {
+            0.12 + 0.13 * m * m
+        } else {
+            0.25 / m
+        }
     }
     fn cd(&self, mach: f64, re: f64, thrusting: bool) -> f64 {
         let re = re.max(1e4);
         let cf_t = 1.0 / (1.50 * re.ln() - 5.6).powi(2);
         let cf_r = 0.032 * (self.rough / self.l).powf(0.2);
         let mut cf = cf_t.max(cf_r);
-        cf *= if mach < 1.0 { 1.0 - 0.1 * mach * mach } else { 1.0 / (1.0 + 0.15 * mach * mach).powf(0.58) };
-        let friction = cf * ((1.0 + 1.0 / (2.0 * self.fineness)) * self.s_body + (1.0 + 2.0 * self.fin_tc) * self.s_fins) / self.aref;
-        let base = Self::base(mach) * if thrusting { (self.base_frac - self.exit_frac).max(0.0) } else { self.base_frac };
+        cf *= if mach < 1.0 {
+            1.0 - 0.1 * mach * mach
+        } else {
+            1.0 / (1.0 + 0.15 * mach * mach).powf(0.58)
+        };
+        let friction = cf
+            * ((1.0 + 1.0 / (2.0 * self.fineness)) * self.s_body
+                + (1.0 + 2.0 * self.fin_tc) * self.s_fins)
+            / self.aref;
+        let base = Self::base(mach)
+            * if thrusting {
+                (self.base_frac - self.exit_frac).max(0.0)
+            } else {
+                self.base_frac
+            };
         let m = mach.min(0.9);
         let fin_le = ((1.0 - m * m).powf(-0.417) - 1.0) * self.fin_front;
         let fin_te = Self::base(mach) * self.fin_front;
         let x = (mach - self.m_crit) / 0.25;
         let xc = x.min(1.0);
-        let wave = self.wave_peak * if x <= 0.0 { 0.0 } else { xc * xc * (3.0 - 2.0 * xc) };
+        let wave = self.wave_peak
+            * if x <= 0.0 {
+                0.0
+            } else {
+                xc * xc * (3.0 - 2.0 * xc)
+            };
         self.cd_scale * (friction * self.k_prot + base + fin_le + fin_te + wave + self.cd_extra)
     }
 }
@@ -544,7 +635,11 @@ fn q_axis_angle(axis: V3, ang: f64) -> Q {
     [(ang / 2.0).cos(), axis[0] * s, axis[1] * s, axis[2] * s]
 }
 fn cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -554,7 +649,11 @@ fn norm(a: V3) -> f64 {
 }
 fn unit(a: V3) -> V3 {
     let n = norm(a);
-    if n > 1e-12 { [a[0] / n, a[1] / n, a[2] / n] } else { [0.0, 0.0, 1.0] }
+    if n > 1e-12 {
+        [a[0] / n, a[1] / n, a[2] / n]
+    } else {
+        [0.0, 0.0, 1.0]
+    }
 }
 
 // ------------------------------------------------------------ flight
@@ -611,7 +710,11 @@ pub struct Trace {
 
 impl Trace {
     pub fn new(ascent_every_s: f64, descent_every_s: f64) -> Self {
-        Self { ascent_every_s, descent_every_s, ..Default::default() }
+        Self {
+            ascent_every_s,
+            descent_every_s,
+            ..Default::default()
+        }
     }
 }
 
@@ -622,12 +725,27 @@ pub fn fly(cfg: &Config, env: &Environment, motor: &Motor, dt: f64) -> FlightRes
 
 /// `fly`, recording the trajectory into `trace` when given. The numbers are
 /// the same with or without a trace.
-pub fn fly_traced(cfg: &Config, env: &Environment, motor: &Motor, dt: f64, mut trace: Option<&mut Trace>) -> FlightResult {
+pub fn fly_traced(
+    cfg: &Config,
+    env: &Environment,
+    motor: &Motor,
+    dt: f64,
+    mut trace: Option<&mut Trace>,
+) -> FlightResult {
     let v = &cfg.vehicle;
     let aero = Aero::new(v, &cfg.aero, motor.exit_d);
-    let (site, lat, dtk, psl) = (env.site_msl_m, env.site_lat_deg, env.temp_offset_k, env.p_sl_pa);
+    let (site, lat, dtk, psl) = (
+        env.site_msl_m,
+        env.site_lat_deg,
+        env.temp_offset_k,
+        env.p_sl_pa,
+    );
     let m_dry = v.dry_mass_kg;
-    let resid = if motor.prop_curve.is_empty() { motor.prop_kg * cfg.motor.residual_fraction } else { motor.prop_curve[motor.prop_curve.len() - 1] };
+    let resid = if motor.prop_curve.is_empty() {
+        motor.prop_kg * cfg.motor.residual_fraction
+    } else {
+        motor.prop_curve[motor.prop_curve.len() - 1]
+    };
     let m_burn = motor.prop_kg - resid;
     let l = v.length_m;
     let aref = aero.aref;
@@ -635,8 +753,15 @@ pub fn fly_traced(cfg: &Config, env: &Environment, motor: &Motor, dt: f64, mut t
     let lau = &cfg.launch;
     let (tilt, az) = (lau.tilt_deg.to_radians(), lau.azimuth_deg.to_radians());
     let rail_dir = [tilt.sin() * az.sin(), tilt.sin() * az.cos(), tilt.cos()];
-    let mut q: Q = if tilt != 0.0 { q_axis_angle(cross([0.0, 0.0, 1.0], rail_dir), tilt) } else { [1.0, 0.0, 0.0, 0.0] };
-    q = qnorm(qmul(q, q_axis_angle([0.0, 0.0, 1.0], cfg.attitude.pad_roll_deg.to_radians())));
+    let mut q: Q = if tilt != 0.0 {
+        q_axis_angle(cross([0.0, 0.0, 1.0], rail_dir), tilt)
+    } else {
+        [1.0, 0.0, 0.0, 0.0]
+    };
+    q = qnorm(qmul(
+        q,
+        q_axis_angle([0.0, 0.0, 1.0], cfg.attitude.pad_roll_deg.to_radians()),
+    ));
     let roll_sign = if v.roll_direction == "ccw" { 1.0 } else { -1.0 };
     let mut pos: V3 = [0.0; 3];
     let mut vel: V3 = [0.0; 3];
@@ -647,7 +772,9 @@ pub fn fly_traced(cfg: &Config, env: &Environment, motor: &Motor, dt: f64, mut t
     let mut t = 0.0_f64;
     let mut res = FlightResult::default();
     let mut step = 0u64;
-    let every = trace.as_ref().map_or(0, |tr| ((tr.ascent_every_s / dt).round() as u64).max(1));
+    let every = trace
+        .as_ref()
+        .map_or(0, |tr| ((tr.ascent_every_s / dt).round() as u64).max(1));
     if let Some(tr) = trace.as_deref_mut() {
         tr.events.push(("ignition", 0.0, pos));
     }
@@ -660,7 +787,13 @@ pub fn fly_traced(cfg: &Config, env: &Environment, motor: &Motor, dt: f64, mut t
                 Phase::Rail | Phase::Boost => "boost",
                 Phase::Coast => "coast",
             };
-            tr.points.push(TracePoint { t, pos, vel, q: Some(q), phase: label });
+            tr.points.push(TracePoint {
+                t,
+                pos,
+                vel,
+                q: Some(q),
+                phase: label,
+            });
         }
         let h = pos[2];
         let (_, p_air, rho, a_snd, mu) = atmosphere(site + h.max(0.0), dtk, psl);
@@ -668,7 +801,11 @@ pub fn fly_traced(cfg: &Config, env: &Environment, motor: &Motor, dt: f64, mut t
         let gvec = [0.0, 0.0, -g];
         let tb = t;
         let thrust = motor.thrust_at(tb, p_air);
-        let mass = if motor.prop_curve.is_empty() { m_dry + resid + m_burn * (1.0 - motor.burnt_fraction(tb)) } else { m_dry + motor.prop_left(tb) };
+        let mass = if motor.prop_curve.is_empty() {
+            m_dry + resid + m_burn * (1.0 - motor.burnt_fraction(tb))
+        } else {
+            m_dry + motor.prop_left(tb)
+        };
         let (we, wn) = env.wind.at(h);
         let vair = [vel[0] - we, vel[1] - wn, vel[2]];
         let vmag = norm(vair);
@@ -697,7 +834,11 @@ pub fn fly_traced(cfg: &Config, env: &Environment, motor: &Motor, dt: f64, mut t
             if sp <= 0.0 && along < 0.0 {
                 along = 0.0;
             }
-            acc = [along * rail_dir[0], along * rail_dir[1], along * rail_dir[2]];
+            acc = [
+                along * rail_dir[0],
+                along * rail_dir[1],
+                along * rail_dir[2],
+            ];
             s_rail += sp * dt;
             if s_rail >= lau.rail_length_m {
                 phase = Phase::Boost;
@@ -719,12 +860,20 @@ pub fn fly_traced(cfg: &Config, env: &Environment, motor: &Motor, dt: f64, mut t
             let vh = if vmag > 0.5 { unit(vair) } else { u };
             let re = rho * vmag.max(0.1) * l / mu;
             let cd = aero.cd(mach, re, thrusting);
-            let drag = [-qd * aref * cd * vh[0], -qd * aref * cd * vh[1], -qd * aref * cd * vh[2]];
+            let drag = [
+                -qd * aref * cd * vh[0],
+                -qd * aref * cd * vh[1],
+                -qd * aref * cd * vh[2],
+            ];
             let du = dot(u, vh);
             let nperp = [u[0] - du * vh[0], u[1] - du * vh[1], u[2] - du * vh[2]];
             let sin_a = norm(nperp);
             let lim = 15.0_f64.to_radians().sin();
-            let ks = if sin_a > lim { (lim / sin_a).min(1.0) } else { 1.0 };
+            let ks = if sin_a > lim {
+                (lim / sin_a).min(1.0)
+            } else {
+                1.0
+            };
             for i in 0..3 {
                 let normal = qd * aref * cna * nperp[i] * ks;
                 acc[i] = (thrust * u[i] + drag[i] + normal) / mass + gvec[i];
@@ -743,7 +892,13 @@ pub fn fly_traced(cfg: &Config, env: &Environment, motor: &Motor, dt: f64, mut t
                 res.apogee_m = h;
                 res.apogee_en_m = (pos[0], pos[1]);
                 if let Some(tr) = trace.as_deref_mut() {
-                    tr.points.push(TracePoint { t, pos, vel, q: Some(q), phase: "coast" });
+                    tr.points.push(TracePoint {
+                        t,
+                        pos,
+                        vel,
+                        q: Some(q),
+                        phase: "coast",
+                    });
                     tr.events.push(("apogee", t, pos));
                 }
                 break;
@@ -760,7 +915,11 @@ pub fn fly_traced(cfg: &Config, env: &Environment, motor: &Motor, dt: f64, mut t
             }
         }
         let un = qrot(q, [0.0, 0.0, 1.0]);
-        let omega = [om[0] + p_roll * un[0], om[1] + p_roll * un[1], om[2] + p_roll * un[2]];
+        let omega = [
+            om[0] + p_roll * un[0],
+            om[1] + p_roll * un[1],
+            om[2] + p_roll * un[2],
+        ];
         if phase != Phase::Pad {
             let wn = norm(omega);
             if wn > 0.0 {
@@ -807,7 +966,10 @@ pub struct DescentScale {
 
 impl Default for DescentScale {
     fn default() -> Self {
-        Self { drogue_rate: 1.0, main_rate: 1.0 }
+        Self {
+            drogue_rate: 1.0,
+            main_rate: 1.0,
+        }
     }
 }
 
@@ -823,7 +985,14 @@ pub struct DescentEnd {
 
 /// Terminal-velocity descent under the drogue then the main, drifting with the
 /// wind. The drogue delay coasts at the start height with the wind there.
-pub fn descend(cfg: &Config, env: &Environment, start: DescentStart, scale: DescentScale, dt: f64, mut trace: Option<&mut Trace>) -> DescentEnd {
+pub fn descend(
+    cfg: &Config,
+    env: &Environment,
+    start: DescentStart,
+    scale: DescentScale,
+    dt: f64,
+    mut trace: Option<&mut Trace>,
+) -> DescentEnd {
     let r = &cfg.recovery;
     let (site, dtk, psl) = (env.site_msl_m, env.temp_offset_k, env.p_sl_pa);
     let rho_ref = atmosphere(site + r.drogue_rate_ref_alt_agl_m, dtk, psl).2;
@@ -838,7 +1007,13 @@ pub fn descend(cfg: &Config, env: &Environment, start: DescentStart, scale: Desc
             let off = tr.t_offset;
             for i in 0..k {
                 let x = delay * i as f64 / k as f64;
-                tr.points.push(TracePoint { t: off + t + x, pos: [e + we * x, n + wn * x, h], vel: [we, wn, 0.0], q: None, phase: "coast" });
+                tr.points.push(TracePoint {
+                    t: off + t + x,
+                    pos: [e + we * x, n + wn * x, h],
+                    vel: [we, wn, 0.0],
+                    q: None,
+                    phase: "coast",
+                });
             }
         }
         e += we * delay;
@@ -850,7 +1025,9 @@ pub fn descend(cfg: &Config, env: &Environment, start: DescentStart, scale: Desc
     {
         tr.events.push(("drogue", tr.t_offset + t, [e, n, h]));
     }
-    let every = trace.as_ref().map_or(0, |tr| ((tr.descent_every_s / dt).round() as u64).max(1));
+    let every = trace
+        .as_ref()
+        .map_or(0, |tr| ((tr.descent_every_s / dt).round() as u64).max(1));
     let mut step = 0u64;
     while h > 0.0 && t < 3600.0 {
         let rho = atmosphere(site + h, dtk, psl).2;
@@ -871,7 +1048,13 @@ pub fn descend(cfg: &Config, env: &Environment, start: DescentStart, scale: Desc
         if let Some(tr) = trace.as_deref_mut()
             && step % every == 0
         {
-            tr.points.push(TracePoint { t: tr.t_offset + t, pos: [e, n, h], vel: [we, wn, -rate], q: None, phase: if opened { "main" } else { "drogue" } });
+            tr.points.push(TracePoint {
+                t: tr.t_offset + t,
+                pos: [e, n, h],
+                vel: [we, wn, -rate],
+                q: None,
+                phase: if opened { "main" } else { "drogue" },
+            });
         }
         e += we * dt;
         n += wn * dt;
@@ -880,7 +1063,13 @@ pub fn descend(cfg: &Config, env: &Environment, start: DescentStart, scale: Desc
         step += 1;
     }
     if let Some(tr) = trace.as_deref_mut() {
-        tr.points.push(TracePoint { t: tr.t_offset + t, pos: [e, n, 0.0], vel: [0.0; 3], q: None, phase: "landed" });
+        tr.points.push(TracePoint {
+            t: tr.t_offset + t,
+            pos: [e, n, 0.0],
+            vel: [0.0; 3],
+            q: None,
+            phase: "landed",
+        });
         tr.events.push(("landing", tr.t_offset + t, [e, n, 0.0]));
     }
     DescentEnd { e, n, t, main_s }
@@ -909,12 +1098,21 @@ fn descent(cfg: &Config, env: &Environment, res: &mut FlightResult, mut trace: O
 /// Unpowered point-mass coast (drag along the airflow, the vehicle's Cd build-up)
 /// from an ENU state (`pos[2]` AGL) until the vertical speed reaches zero
 /// (apogee) or `max_s` passes. Returns the state there and the time taken.
-pub fn coast_to_apogee(cfg: &Config, env: &Environment, mass: f64, pos: V3, vel: V3, dt: f64, max_s: f64) -> (V3, V3, f64) {
+pub fn coast_to_apogee(
+    cfg: &Config,
+    env: &Environment,
+    mass: f64,
+    pos: V3,
+    vel: V3,
+    dt: f64,
+    max_s: f64,
+) -> (V3, V3, f64) {
     let aero = Aero::new(&cfg.vehicle, &cfg.aero, cfg.motor.nozzle_exit_diameter_m);
     let (mut p, mut v, mut t) = (pos, vel, 0.0);
     while v[2] > 0.0 && t < max_s {
         let h = p[2];
-        let (_, _, rho, a_snd, mu) = atmosphere(env.site_msl_m + h.max(0.0), env.temp_offset_k, env.p_sl_pa);
+        let (_, _, rho, a_snd, mu) =
+            atmosphere(env.site_msl_m + h.max(0.0), env.temp_offset_k, env.p_sl_pa);
         let g = gravity(env.site_lat_deg, env.site_msl_m + h);
         let (we, wn) = env.wind.at(h);
         let vair = [v[0] - we, v[1] - wn, v[2]];
