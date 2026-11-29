@@ -60,6 +60,21 @@ pub(crate) fn tile_url(base: &str, z: u32, x: u32, y: u32) -> String {
     }
 }
 
+/// The legacy tile directory (beside the bundle) and its file extension.
+pub(crate) fn tile_dir_for(layer: Layer) -> &'static str {
+    match layer {
+        Layer::Imagery => "tiles",
+        Layer::Terrain => "terrain",
+    }
+}
+
+pub(crate) fn tile_ext_for(layer: Layer) -> &'static str {
+    match layer {
+        Layer::Imagery => crate::TILE_EXT,
+        Layer::Terrain => "png",
+    }
+}
+
 /// The phase name in the progress display.
 pub(crate) fn phase_name(layer: Layer) -> &'static str {
     match layer {
