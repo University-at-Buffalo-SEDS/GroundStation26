@@ -6,6 +6,7 @@ pub(super) async fn handle_ws(
     socket: WebSocket,
     state: Arc<AppState>,
     token: Option<String>,
+    principal: crate::auth::AuthPrincipal,
     connection: crate::control_ingress::Lease,
 ) {
     // Subscribe to all three broadcast channels
@@ -64,6 +65,14 @@ pub(super) async fn handle_ws(
 
     // Task: collect, batch, and enqueue outbound messages.
     let send_task = async move {
+        // Pushed status routes: the snapshot (this session's capability and
+        // every body it may read) goes first, then changes as they happen.
+        let resource_hub = state_for_send.resource_push.clone();
+        let (resource_snapshot, mut resources) =
+            resource_hub.connect(&state_for_send, &principal).await;
+        if ws_out_tx.send(resource_snapshot).await.is_err() {
+            return;
+        }
         let notification_history = state_for_send.notifications_snapshot();
         let mut last_notification_id = notification_history.iter().map(|n| n.id).max().unwrap_or(0);
         let initial_notifications =
@@ -264,6 +273,15 @@ pub(super) async fn handle_ws(
 
         loop {
             tokio::select! {
+
+                texts = resources.recv() => {
+                    let Some(texts) = texts else { break };
+                    for text in texts {
+                        if ws_out_tx.send(text.to_string()).await.is_err() {
+                            return;
+                        }
+                    }
+                }
 
                 recv = warnings_rx.recv() => {
                     match recv {

@@ -20,7 +20,7 @@ pub(super) async fn ws_handler(
     let Some(lease) = state.control_ingress.connection() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "Control ingress is closed").into_response();
     };
-    let _principal = match state
+    let principal = match state
         .auth
         .authorize_token(&state.auth_db, query.token.as_deref(), Permission::ViewData)
         .await
@@ -35,7 +35,7 @@ pub(super) async fn ws_handler(
         lease.finish();
         return (StatusCode::SERVICE_UNAVAILABLE, "Control ingress is closed").into_response();
     }
-    ws.on_upgrade(move |socket| handle_ws(socket, state, query.token, lease))
+    ws.on_upgrade(move |socket| handle_ws(socket, state, query.token, principal, lease))
 }
 /// Shape of commands sent from the frontend over WebSocket:
 /// { "cmd": "Arm" } or { "cmd": "Disarm" }

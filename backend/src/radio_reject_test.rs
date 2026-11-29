@@ -838,6 +838,11 @@ fn primary_view_json(v: &PrimaryView) -> Option<Value> {
     }))
 }
 
+/// The `GET` reply body for `principal` (also pushed over `/ws`).
+pub(crate) fn status_for(principal: &crate::auth::AuthPrincipal, state: &AppState) -> Value {
+    status_json(Some(&Actor::of(principal)), state)
+}
+
 fn status_json(actor: Option<&Actor>, state: &AppState) -> Value {
     let rrls = crate::rrls::is_rrls();
     let radio = radio_available();

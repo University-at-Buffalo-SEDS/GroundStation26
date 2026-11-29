@@ -44,6 +44,10 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     {
         return error;
     }
+    status_response(&state)
+}
+/// The `GET /api/recovery` reply (also pushed over `/ws`).
+pub(crate) fn status_response(state: &AppState) -> Response {
     let station = station();
     let history = state.launch_history.lock().unwrap();
     Json(Status {
