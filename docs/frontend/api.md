@@ -1,11 +1,12 @@
 # Frontend API Contract
 
-The UI repository's `docs/backend-contract.md` is the complete list of what
-the frontend calls and expects: every route and WebSocket message, the minimum
-backend, degradation rules, the hard-coding audit, the offline replay file
-format and the on-device demo station. Its `tests/test_backend_contract_docs.py`
-fails when the UI requests an undocumented route. This page adds
-backend-side detail.
+The UI repository's `docs/backend-contract.md` and `docs/building-a-backend.md`
+are the authoritative description of what the frontend calls and expects:
+every route and WebSocket message, the minimum backend, degradation rules, the
+hard-coding audit, the offline replay file format and the on-device demo
+station. Its `tests/test_backend_contract_docs.py` fails when the UI requests an
+undocumented route. Where this page and those documents disagree, they win;
+this page only adds backend-side detail.
 
 ## Camera archives and voice chat
 
@@ -259,7 +260,7 @@ Shape:
 
 Frontend expectations:
 
-- `board` names must deserialize to the shared enum.
+- `board` is a board name string; the UI does not restrict it to a fixed set.
 - `age_ms` is already backend-computed freshness, not frontend-local RTT.
 
 ### `GET /api/layout`
@@ -271,22 +272,32 @@ Purpose:
 
 Expected response:
 
-- JSON matching `frontend/src/telemetry_dashboard/layout.rs`.
+- JSON matching the UI repository's `src/telemetry_dashboard/layout.rs`.
 
 Critical expectations:
 
-- `main_tabs` may only contain known IDs:
+- `main_tabs` may only contain IDs the UI knows (any other ID fails layout validation):
     - `state`
     - `connection-status`
     - `map`
     - `actions`
+    - `firmware-update`
     - `calibration`
+    - `mission`
+    - `crew-voice`
+    - `stream-manager`
+    - `my-dashboard`
+    - `media`
+    - `live-stream`
+    - `vehicle`
+    - `messages`
     - `notifications`
     - `warnings`
     - `errors`
     - `data`
-    - `network-topology`
     - `detailed`
+    - `network-topology`
+- Do not list `checklists` or `data-export`: the UI adds those tabs itself and rejects them in `main_tabs`.
 - Tab IDs must be unique.
 - `actions_tab.actions` order is authoritative and must be rendered in-order by the frontend.
 - Action layout entries may include:
