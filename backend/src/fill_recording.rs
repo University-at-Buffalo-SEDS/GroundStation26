@@ -33,7 +33,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Stale => "Fill recording preparation expired or was retired; press Fill again",
-            Self::PendingBusy => "Network admission is temporarily busy; the original Fill owner is retained",
+            Self::PendingBusy => {
+                "Network admission is temporarily busy; the original Fill owner is retained"
+            }
             Self::Unauthorized => "Fill authority is no longer current",
             Self::Busy => "A Fill recording preparation is already pending",
             Self::Unavailable => "Recording owner is unavailable; Fill was not started",
@@ -139,7 +141,9 @@ impl Origin {
         self.alive.store(false, Ordering::Release);
     }
     pub(crate) fn ram_current(&self, state: &AppState) -> crate::gse::CurrentState {
-        if self.live().is_err() { return crate::gse::CurrentState::Invalid; }
+        if self.live().is_err() {
+            return crate::gse::CurrentState::Invalid;
+        }
         crate::gse::fill_origin_current(state, self.captured.ticket)
     }
     pub(crate) async fn authorize(
@@ -161,12 +165,20 @@ impl Origin {
                         slice = Instant::now();
                     }
                 }
-                result => { result?; self.remaining()?; return Ok(()); }
+                result => {
+                    result?;
+                    self.remaining()?;
+                    return Ok(());
+                }
             }
         }
     }
     /// One actor attempt; Busy is a resumable owner state, never invalidation.
-    pub(crate) async fn authorize_once(&self, state: &AppState, command: &'static str) -> Result<(), Error> {
+    pub(crate) async fn authorize_once(
+        &self,
+        state: &AppState,
+        command: &'static str,
+    ) -> Result<(), Error> {
         self.remaining()?;
         self.authorize_inner(state, command, false).await?;
         self.remaining()?;
@@ -190,12 +202,13 @@ impl Origin {
     ) -> Result<(), Error> {
         self.live()?;
         match self.ram_current(state) {
-            crate::gse::CurrentState::Current => {},
+            crate::gse::CurrentState::Current => {}
             crate::gse::CurrentState::PendingBusy => return Err(Error::PendingBusy),
             crate::gse::CurrentState::Invalid => return Err(Error::Stale),
         }
-        #[cfg(test)] if command=="AutoColdFlow" && !accepted {
-            coldflow_test_hooks::pause(state,coldflow_test_hooks::Stage::OriginCurrent);
+        #[cfg(test)]
+        if command == "AutoColdFlow" && !accepted {
+            coldflow_test_hooks::pause(state, coldflow_test_hooks::Stage::OriginCurrent);
         }
         let allowed = match &self.authority {
             Authority::Session {
@@ -205,13 +218,15 @@ impl Origin {
             } => {
                 if !accepted {
                     match admission_current() {
-                        crate::gse::CurrentState::Current => {},
+                        crate::gse::CurrentState::Current => {}
                         crate::gse::CurrentState::PendingBusy => return Err(Error::PendingBusy),
                         crate::gse::CurrentState::Invalid => return Err(Error::Stale),
                     }
                 }
                 #[cfg(test)]
-                if accepted { crate::auto_zero::deadline_tests::accepted_auth_started(state); }
+                if accepted {
+                    crate::auto_zero::deadline_tests::accepted_auth_started(state);
+                }
                 let allowed = state
                     .auth
                     .authorize_token(&state.auth_db, token.as_deref(), Permission::SendCommands)
@@ -221,11 +236,15 @@ impl Origin {
                             && p.permissions.send_commands
                             && p.allows_command_name(command)
                     });
-                allowed && (accepted || match admission_current() {
-                    crate::gse::CurrentState::Current => true,
-                    crate::gse::CurrentState::PendingBusy => return Err(Error::PendingBusy),
-                    crate::gse::CurrentState::Invalid => false,
-                })
+                allowed
+                    && (accepted
+                        || match admission_current() {
+                            crate::gse::CurrentState::Current => true,
+                            crate::gse::CurrentState::PendingBusy => {
+                                return Err(Error::PendingBusy);
+                            }
+                            crate::gse::CurrentState::Invalid => false,
+                        })
             }
             Authority::Physical { current } => current(),
             Authority::Proxy {
@@ -358,7 +377,9 @@ impl Runtime {
         self.ready.load(Ordering::SeqCst)
     }
     #[cfg(test)]
-    pub(crate) fn next_instance_for_test(&self) -> u64 { self.next_instance.load(Ordering::SeqCst) }
+    pub(crate) fn next_instance_for_test(&self) -> u64 {
+        self.next_instance.load(Ordering::SeqCst)
+    }
 }
 
 pub(crate) struct EnsureRequest {
@@ -410,16 +431,26 @@ pub(crate) struct Publication {
 }
 impl Publication {
     pub(crate) fn new(request: Arc<EnsureRequest>, instance: u64) -> Self {
-        Self { request, instance, applied: false }
+        Self {
+            request,
+            instance,
+            applied: false,
+        }
     }
     pub(crate) fn apply(&mut self, state: &AppState) -> Result<(), Error> {
-        if self.applied { return Err(Error::Unavailable); }
-        if !self.request.pending() { return Err(Error::Stale); }
+        if self.applied {
+            return Err(Error::Unavailable);
+        }
+        if !self.request.pending() {
+            return Err(Error::Stale);
+        }
         state.fill_recording.publish_under_dispatch(self.instance);
         self.applied = true;
         Ok(())
     }
-    pub(crate) fn applied(&self) -> bool { self.applied }
+    pub(crate) fn applied(&self) -> bool {
+        self.applied
+    }
 }
 
 /// The initial recording wait is bounded by the ORIGINAL pre-auth deadline.
@@ -493,7 +524,10 @@ pub(crate) async fn start(state: Arc<AppState>, origin: Arc<Origin>) -> Result<(
                     slice = Instant::now();
                 }
             }
-            result => { result?; break; }
+            result => {
+                result?;
+                break;
+            }
         }
     }
     cancellation.transfer();
@@ -581,13 +615,13 @@ pub(crate) fn dispatch_queued(
     let crate::types::TelemetryCommand::FillWithRecording { origin } = command.as_ref() else {
         return false;
     };
-    let Some(_claim) = crate::gse::claim_manual_dispatch(state, *generation, *recovery_origin) else {
+    let Some(_claim) = crate::gse::claim_manual_dispatch(state, *generation, *recovery_origin)
+    else {
         return true;
     };
     spawn(state.clone(), origin.clone());
     true
 }
-
 
 /// Deterministic preparation pauses exist only in the native regression build.
 /// Every callsite is outside App/SDK/dispatch guards; no trace/policy is shipped.

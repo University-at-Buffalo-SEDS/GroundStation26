@@ -34,15 +34,32 @@ struct FireUndo {
 }
 impl LaunchAttempt {
     pub(super) fn inhibited(ticket: LaunchAdmission, journal_mark: u64) -> Self {
-        Self { ticket, journal_mark, fire: None }
+        Self {
+            ticket,
+            journal_mark,
+            fire: None,
+        }
     }
-    pub(super) fn fired(ticket: LaunchAdmission, journal_mark: u64, record: FireRecord, prior_claimed: bool) -> Self {
-        Self { ticket, journal_mark, fire: Some(FireUndo { record, prior_claimed }) }
+    pub(super) fn fired(
+        ticket: LaunchAdmission,
+        journal_mark: u64,
+        record: FireRecord,
+        prior_claimed: bool,
+    ) -> Self {
+        Self {
+            ticket,
+            journal_mark,
+            fire: Some(FireUndo {
+                record,
+                prior_claimed,
+            }),
+        }
     }
 }
 
 /// What the operator sees when a refused Launch was undone.
-pub(crate) const UNDONE_MESSAGE: &str = "Launch refused, nothing was sent; Launch is available again";
+pub(crate) const UNDONE_MESSAGE: &str =
+    "Launch refused, nothing was sent; Launch is available again";
 
 /// Undo `attempt` after its Launch ended with no packet taken. `refusal` is
 /// that outcome; `packets` how many the Launch had. Ok: Launch is available
@@ -56,7 +73,10 @@ pub(crate) fn undo_unsent_launch(
 ) -> Result<(), String> {
     if refusal.admitted != 0 {
         // A board may have it: never undone (partial or late-failure handling).
-        return Err(format!("{}/{packets} of its packets were taken", refusal.admitted));
+        return Err(format!(
+            "{}/{packets} of its packets were taken",
+            refusal.admitted
+        ));
     }
     still_current(state, attempt.ticket)?;
     if let Some(fire) = &attempt.fire {
@@ -142,11 +162,16 @@ fn undo_fire(state: &Arc<AppState>, fire: &FireUndo) -> Result<(), String> {
         state,
         |operational| {
             let saved = &operational.saved;
-            Ok(saved.pending_checklists.iter().any(|event| event.id == restore.id).then(|| {
-                let mut next = saved.clone();
-                next.pending_checklists.retain(|event| event.id != restore.id);
-                next
-            }))
+            Ok(saved
+                .pending_checklists
+                .iter()
+                .any(|event| event.id == restore.id)
+                .then(|| {
+                    let mut next = saved.clone();
+                    next.pending_checklists
+                        .retain(|event| event.id != restore.id);
+                    next
+                }))
         },
         |_| {},
     )
@@ -172,7 +197,11 @@ fn write_outside_lock(
                 let Some(next) = build(&rt.operational)? else {
                     return Ok(());
                 };
-                let path = rt.operational.path.clone().ok_or("Qualification storage is not initialized")?;
+                let path = rt
+                    .operational
+                    .path
+                    .clone()
+                    .ok_or("Qualification storage is not initialized")?;
                 (next, path, rt.operational.writes)
             };
             written = true;
@@ -180,8 +209,9 @@ fn write_outside_lock(
             let bytes = serde_json::to_vec(&next).map_err(|error| error.to_string())?;
             let mut rt = state.gse.lock().unwrap();
             let unchanged = rt.operational.writes == writes
-                && build(&rt.operational)?
-                    .is_some_and(|again| serde_json::to_vec(&again).is_ok_and(|again| again == bytes));
+                && build(&rt.operational)?.is_some_and(|again| {
+                    serde_json::to_vec(&again).is_ok_and(|again| again == bytes)
+                });
             if unchanged {
                 rt.operational.saved = next;
                 rt.operational.writes += 1;
@@ -198,7 +228,9 @@ fn write_outside_lock(
         // every ordinary qualification write is).
         let mut rt = state.gse.lock().unwrap();
         if let Err(error) = rt.operational.persist() {
-            log::error!("Qualification record could not be restored after a failed Launch undo: {error}");
+            log::error!(
+                "Qualification record could not be restored after a failed Launch undo: {error}"
+            );
         }
     }
     result

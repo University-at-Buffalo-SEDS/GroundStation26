@@ -303,8 +303,11 @@ fn endpoint(board: Board) -> &'static str {
 fn targeted_recovery_state(board: Board) -> Option<u8> {
     match board {
         Board::ActuatorBoard | Board::ValveBoard => Some(1),
-        Board::FlightComputer | Board::RFBoard | Board::PowerBoard
-        | Board::GatewayBoard | Board::DaqBoard => Some(0),
+        Board::FlightComputer
+        | Board::RFBoard
+        | Board::PowerBoard
+        | Board::GatewayBoard
+        | Board::DaqBoard => Some(0),
         Board::GroundStation => None,
     }
 }
@@ -324,13 +327,18 @@ fn resync_board(board: Board) -> bool {
 pub(crate) fn latched_launch_boards(state: &AppState) -> Vec<&'static str> {
     use crate::types::NetworkFlightState as N;
     let inner = state.board_recovery.inner.lock().unwrap();
-    BOARDS.iter().zip(inner.values.iter())
+    BOARDS
+        .iter()
+        .zip(inner.values.iter())
         .filter(|(board, _)| resync_board(**board))
         .filter_map(|(board, value)| {
             let row = &value.as_ref()?.value;
             (row.flags & STATE_VALID != 0
-                && matches!(network_state(row.state).and_then(N::from_u8), Some(N::Launch | N::InFlight | N::Landed)))
-                .then(|| board.sender_id())
+                && matches!(
+                    network_state(row.state).and_then(N::from_u8),
+                    Some(N::Launch | N::InFlight | N::Landed)
+                ))
+            .then(|| board.sender_id())
         })
         .collect()
 }
@@ -342,8 +350,15 @@ pub(crate) fn observe_board_state_for_test(state: &AppState, board: Board, netwo
         received: now,
         observed_after: now,
         value: Readback {
-            result: 0, state: Some(network_state), flags: STATE_VALID, nonce: 1,
-            boot: 1, epoch: 1, uptime: 1, outputs: 0, issuer: 1,
+            result: 0,
+            state: Some(network_state),
+            flags: STATE_VALID,
+            nonce: 1,
+            boot: 1,
+            epoch: 1,
+            uptime: 1,
+            outputs: 0,
+            issuer: 1,
         },
     });
 }
@@ -359,17 +374,22 @@ pub(crate) fn observe_board_state_for_test(state: &AppState, board: Board, netwo
 pub(crate) fn resync_target(state: crate::types::FlightState) -> Option<u8> {
     use crate::types::FlightState as F;
     // The network value: every fill sub-phase resyncs a board to Fill.
-    (matches!(state, F::PreFill | F::FillTest | F::NitrogenFill | F::NitrousFill | F::Armed | F::Landed)
-        || matches!(state, F::Startup | F::Idle) && !crate::runtime_mode::is_test_fire())
-        .then_some(state.network() as u8)
+    (matches!(
+        state,
+        F::PreFill | F::FillTest | F::NitrogenFill | F::NitrousFill | F::Armed | F::Landed
+    ) || matches!(state, F::Startup | F::Idle) && !crate::runtime_mode::is_test_fire())
+    .then_some(state.network() as u8)
 }
 fn phase_label(state: u8) -> String {
-    crate::types::NetworkFlightState::from_u8(state).map_or_else(|| "Unknown".into(), |value| value.label().into())
+    crate::types::NetworkFlightState::from_u8(state)
+        .map_or_else(|| "Unknown".into(), |value| value.label().into())
 }
 /// A board readback state as the network value (old AB/VB firmware still
 /// reports its fill sub-phase).
 fn network_state(state: Option<u8>) -> Option<u8> {
-    state.and_then(crate::types::u8_to_flight_state).map(|value| value.network() as u8)
+    state
+        .and_then(crate::types::u8_to_flight_state)
+        .map(|value| value.network() as u8)
 }
 /// Why the FC readback rules out the reset to Startup from any state, or None.
 fn fc_reset_board_block_reason(row: Option<&Readback>) -> Option<String> {
@@ -391,7 +411,9 @@ fn fc_reset_board_block_reason(row: Option<&Readback>) -> Option<String> {
 fn board_state_label(board: Board, state: Option<u8>) -> String {
     match state.and_then(crate::types::u8_to_flight_state) {
         None => "Unknown".into(),
-        Some(value) if board == Board::FlightComputer => crate::mission_phase::detailed_label(value).into(),
+        Some(value) if board == Board::FlightComputer => {
+            crate::mission_phase::detailed_label(value).into()
+        }
         Some(value) => value.network().label().into(),
     }
 }
@@ -419,7 +441,11 @@ pub(crate) fn resync_work_block_reason(state: &AppState) -> Option<String> {
 }
 /// Plain-language reason this board cannot be resynced, from its last readback.
 /// PREPARE repeats every check against a fresh dedicated query.
-fn resync_board_block_reason(board: Board, row: Option<&Readback>, target: Option<u8>) -> Option<String> {
+fn resync_board_block_reason(
+    board: Board,
+    row: Option<&Readback>,
+    target: Option<u8>,
+) -> Option<String> {
     let Some(row) = row else {
         return Some("No board readback yet. Query the board first.".into());
     };
@@ -435,8 +461,14 @@ fn resync_board_block_reason(board: Board, row: Option<&Readback>, target: Optio
     if !resync_outputs_ready(board, row, target) {
         return Some("Resync never moves outputs, and this board's outputs do not read safe. Use Review recovery or Reset all boards.".into());
     }
-    if let Some(phase) = target && network_state(row.state) == Some(phase) && row.flags & 1 == 0 {
-        return Some(format!("The board already matches the station ({}).", phase_label(phase)));
+    if let Some(phase) = target
+        && network_state(row.state) == Some(phase)
+        && row.flags & 1 == 0
+    {
+        return Some(format!(
+            "The board already matches the station ({}).",
+            phase_label(phase)
+        ));
     }
     None
 }
@@ -635,22 +667,30 @@ fn observe_abort_push(state: &AppState, board: Board, push: Readback) -> Result<
         .get()
         .is_some_and(|router| endpoint_verified(state, board, &router.export_topology()));
     if !verified {
-        log::info!("{} Abort push taken before its topology route is fresh", board.sender_id());
+        log::info!(
+            "{} Abort push taken before its topology route is fresh",
+            board.sender_id()
+        );
     }
     let at = index(board).unwrap();
     {
         let mut inner = state.board_recovery.inner.lock().unwrap();
         let order = (push.epoch, push.uptime);
-        let replay = inner.pushed[at].is_some_and(|(boot, epoch, uptime)| boot == push.boot && order <= (epoch, uptime))
-            || inner.values[at]
-                .as_ref()
-                .is_some_and(|row| row.value.boot == push.boot && order < (row.value.epoch, row.value.uptime));
+        let replay = inner.pushed[at]
+            .is_some_and(|(boot, epoch, uptime)| boot == push.boot && order <= (epoch, uptime))
+            || inner.values[at].as_ref().is_some_and(|row| {
+                row.value.boot == push.boot && order < (row.value.epoch, row.value.uptime)
+            });
         if replay {
             return Err("Replayed Abort push for an epoch already seen (ignored)");
         }
         inner.pushed[at] = Some((push.boot, push.epoch, push.uptime));
     }
-    log::warn!("{} pushed its Abort latch (epoch {})", board.sender_id(), push.epoch);
+    log::warn!(
+        "{} pushed its Abort latch (epoch {})",
+        board.sender_id(),
+        push.epoch
+    );
     state.board_abort.observe_abort(
         board,
         std::time::Instant::now(),
@@ -682,7 +722,10 @@ pub(crate) fn observe(state: &AppState, packet: &Packet) -> Result<(), &'static 
     {
         return Err("Metadata node advertised physical manual Stop capability");
     }
-    if value.flags & RESYNC_IMPLEMENTATION != 0 && !resync_board(board) && board != Board::FlightComputer {
+    if value.flags & RESYNC_IMPLEMENTATION != 0
+        && !resync_board(board)
+        && board != Board::FlightComputer
+    {
         return Err("Board advertised Resync without a resync owner");
     }
 
@@ -695,35 +738,58 @@ pub(crate) fn observe(state: &AppState, packet: &Packet) -> Result<(), &'static 
     }
     let now = Stamp::now();
     let mut inner = state.board_recovery.inner.lock().unwrap();
-    let live = |query: &Query| query.nonce == value.nonce
-        && now.checked_duration_since(query.sent).is_some_and(|age| age <= QUERY_TTL);
+    let live = |query: &Query| {
+        query.nonce == value.nonce
+            && now
+                .checked_duration_since(query.sent)
+                .is_some_and(|age| age <= QUERY_TTL)
+    };
     let current_matches = inner.queries[at].as_ref().is_some_and(live);
     // The reply to the query a re-query superseded still counts while the
     // current query is unanswered: same issuer, its own nonce and its own
     // (older) send time, so it never claims fresher state than it carries.
     let previous_matches = !current_matches
-        && inner.queries[at].as_ref().is_some_and(|query| !query.received)
+        && inner.queries[at]
+            .as_ref()
+            .is_some_and(|query| !query.received)
         && inner.previous[at].as_ref().is_some_and(live);
     if inner.queries[at].is_none() {
         return Err("Unsolicited recovery status");
     }
     if !current_matches && !previous_matches {
-        return Err("Ignored a late reply to an expired or superseded board query (harmless). Query the board again, or open Review recovery, which takes its own fresh query.");
+        return Err(
+            "Ignored a late reply to an expired or superseded board query (harmless). Query the board again, or open Review recovery, which takes its own fresh query.",
+        );
     }
-    let received = if previous_matches { &inner.previous } else { &inner.queries }[at].as_ref().unwrap().received;
+    let received = if previous_matches {
+        &inner.previous
+    } else {
+        &inner.queries
+    }[at]
+        .as_ref()
+        .unwrap()
+        .received;
     if received {
         return Ok(());
     } // Duplicate replies do not slide freshness.
     // PENDING is an interim wire result, not a completed correlated query.
     // Preserve the last confirmed presentation but never renew its proof age.
     if value.result == 1 {
-        if inner.values[at].as_ref().is_some_and(|old|
-            old.value.boot != value.boot || old.value.epoch != value.epoch) {
+        if inner.values[at]
+            .as_ref()
+            .is_some_and(|old| old.value.boot != value.boot || old.value.epoch != value.epoch)
+        {
             inner.values[at] = None;
         }
         return Ok(());
     }
-    let query = if previous_matches { &mut inner.previous } else { &mut inner.queries }[at].as_mut().unwrap();
+    let query = if previous_matches {
+        &mut inner.previous
+    } else {
+        &mut inner.queries
+    }[at]
+        .as_mut()
+        .unwrap();
     query.received = true;
     let observed_after = query.sent;
     let abort_revision = query.abort_revision;
@@ -736,9 +802,15 @@ pub(crate) fn observe(state: &AppState, packet: &Packet) -> Result<(), &'static 
     drop(inner);
     // The FC's readback carries its detailed phase (Ascent..Recovery): the
     // only place the GS learns it under the state-split contract.
-    if board == Board::FlightComputer && let Some(phase) = accepted.state {
-        crate::fc_phase::observe(state, phase, crate::fc_phase::Source::FcStateReport,
-            crate::telemetry_task::get_current_timestamp_ms() as i64);
+    if board == Board::FlightComputer
+        && let Some(phase) = accepted.state
+    {
+        crate::fc_phase::observe(
+            state,
+            phase,
+            crate::fc_phase::Source::FcStateReport,
+            crate::telemetry_task::get_current_timestamp_ms() as i64,
+        );
     }
     state.board_abort.observe_status(
         board,
@@ -759,16 +831,50 @@ pub(crate) fn observe(state: &AppState, packet: &Packet) -> Result<(), &'static 
 }
 /// Last board-reported output registers for presentation only. No lease or
 /// command capability is granted by connectivity or this retained readback.
-pub(crate) fn sequence_board_display(state:&AppState)->std::collections::BTreeMap<String,crate::sequence_progress_service::BoardDisplay> {
-    let health=state.network_health.lock().unwrap().snapshot(WallInstant::now(),crate::runtime_mode::is_test_fire());
-    let now=Stamp::now();
-    let inner=state.board_recovery.inner.lock().unwrap();
-    [Board::ActuatorBoard,Board::ValveBoard].into_iter().map(|board| {
-        let connected=health.iter().any(|row|row.sender_id==board.sender_id()&&row.healthy);
-        let value=inner.values[index(board).unwrap()].as_ref().map(|row|&row.value)
-            .filter(|row|connected&&row.result==0&&row.boot!=0&&row.boot!=u64::MAX&&row.epoch!=0&&row.state.is_some()&&row.flags&OUTPUTS_VALID!=0&&query_domain_consistent(board,row));
-        (board.sender_id().to_owned(),crate::sequence_progress_service::BoardDisplay {connected,known:value.is_some(),boot:value.map(|row|format!("{:016x}",row.boot)),epoch:value.map(|row|row.epoch),outputs:value.map(|row|row.outputs),outputs_age_ms:value.and_then(|_|inner.values[index(board).unwrap()].as_ref()).map(|row|row.age(now).as_millis().min(u64::MAX as u128)as u64)})
-    }).collect()
+pub(crate) fn sequence_board_display(
+    state: &AppState,
+) -> std::collections::BTreeMap<String, crate::sequence_progress_service::BoardDisplay> {
+    let health = state
+        .network_health
+        .lock()
+        .unwrap()
+        .snapshot(WallInstant::now(), crate::runtime_mode::is_test_fire());
+    let now = Stamp::now();
+    let inner = state.board_recovery.inner.lock().unwrap();
+    [Board::ActuatorBoard, Board::ValveBoard]
+        .into_iter()
+        .map(|board| {
+            let connected = health
+                .iter()
+                .any(|row| row.sender_id == board.sender_id() && row.healthy);
+            let value = inner.values[index(board).unwrap()]
+                .as_ref()
+                .map(|row| &row.value)
+                .filter(|row| {
+                    connected
+                        && row.result == 0
+                        && row.boot != 0
+                        && row.boot != u64::MAX
+                        && row.epoch != 0
+                        && row.state.is_some()
+                        && row.flags & OUTPUTS_VALID != 0
+                        && query_domain_consistent(board, row)
+                });
+            (
+                board.sender_id().to_owned(),
+                crate::sequence_progress_service::BoardDisplay {
+                    connected,
+                    known: value.is_some(),
+                    boot: value.map(|row| format!("{:016x}", row.boot)),
+                    epoch: value.map(|row| row.epoch),
+                    outputs: value.map(|row| row.outputs),
+                    outputs_age_ms: value
+                        .and_then(|_| inner.values[index(board).unwrap()].as_ref())
+                        .map(|row| row.age(now).as_millis().min(u64::MAX as u128) as u64),
+                },
+            )
+        })
+        .collect()
 }
 /// A semantic rejection is not application confirmation. ACK/drop data status
 /// instead of trapping later valid ordered replies behind an obsolete context.
@@ -843,10 +949,19 @@ pub(crate) fn routes() -> axum::Router<Arc<AppState>> {
         .route("/api/board-recovery/query", post(query))
         .route("/api/board-recovery/prepare", post(coordinator::prepare))
         .route("/api/board-recovery/confirm", post(coordinator::confirm))
-        .route("/api/board-recovery/finish-without-absent", post(coordinator::finish_without_absent))
-        .route(coordinator::station_recover::PATH, post(coordinator::station_recover::recover_station))
+        .route(
+            "/api/board-recovery/finish-without-absent",
+            post(coordinator::finish_without_absent),
+        )
+        .route(
+            coordinator::station_recover::PATH,
+            post(coordinator::station_recover::recover_station),
+        )
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 fn primary_only() -> Result<(), Response> {
     if crate::rrls::is_rrls() {
         Err(error(
@@ -920,7 +1035,11 @@ pub(crate) fn actuator_configuration_proof(state: &AppState) -> Option<ActuatorI
     {
         return None;
     }
-    Some(ActuatorIdleProof { boot: value.boot, epoch: value.epoch, outputs: value.outputs })
+    Some(ActuatorIdleProof {
+        boot: value.boot,
+        epoch: value.epoch,
+        outputs: value.outputs,
+    })
 }
 /// A board's fresh correlated readback that needs no further recovery: not
 /// aborted, in Startup or Idle, with safe commanded outputs (or no physical
@@ -938,7 +1057,9 @@ fn readback_healthy_idle(board: Board, observation: &Observation, now: Stamp) ->
         && row.epoch < u32::MAX - 1
         && query_domain_consistent(board, row)
         && match safe_output_mask(board) {
-            Some(mask) => row.flags & (OUTPUTS_VALID | 2) == OUTPUTS_VALID | 2 && row.outputs == mask,
+            Some(mask) => {
+                row.flags & (OUTPUTS_VALID | 2) == OUTPUTS_VALID | 2 && row.outputs == mask
+            }
             None => true,
         }
 }
@@ -957,7 +1078,9 @@ fn pending_target_satisfied(
     endpoint_verified: bool,
     now: Stamp,
 ) -> bool {
-    let Some(observation) = observation else { return false; };
+    let Some(observation) = observation else {
+        return false;
+    };
     endpoint_verified
         && target.board == board.sender_id()
         && target.kind == crate::launch_history::RecoveryIntentKind::Normal
@@ -991,36 +1114,63 @@ fn pending_blockers_from(
     expected: u8,
     mut satisfied: impl FnMut(usize, Board, &crate::launch_history::RecoveryTarget) -> bool,
 ) -> PendingBlockers {
-    targets.iter().fold(PendingBlockers::default(), |mut out, target| {
-        let Some((at, board)) = BOARDS.iter().enumerate().find(|(_, b)| b.sender_id() == target.board) else {
-            out.unsatisfied |= 0x80;
-            return out;
-        };
-        if expected & (1 << at) != 0 && !satisfied(at, *board, target) {
-            out.unsatisfied |= 1 << at;
-            if present & (1 << at) == 0 {
-                out.absent |= 1 << at;
+    targets
+        .iter()
+        .fold(PendingBlockers::default(), |mut out, target| {
+            let Some((at, board)) = BOARDS
+                .iter()
+                .enumerate()
+                .find(|(_, b)| b.sender_id() == target.board)
+            else {
+                out.unsatisfied |= 0x80;
+                return out;
+            };
+            if expected & (1 << at) != 0 && !satisfied(at, *board, target) {
+                out.unsatisfied |= 1 << at;
+                if present & (1 << at) == 0 {
+                    out.absent |= 1 << at;
+                }
             }
-        }
-        out
-    })
+            out
+        })
 }
 pub(crate) fn pending_blockers(state: &AppState) -> PendingBlockers {
-    let Some(pending) = state.launch_history.lock().unwrap().recovery_pending().filter(|p| !p.published) else {
+    let Some(pending) = state
+        .launch_history
+        .lock()
+        .unwrap()
+        .recovery_pending()
+        .filter(|p| !p.published)
+    else {
         return PendingBlockers::default();
     };
     let present = crate::board_abort::present_mask(state);
-    let topology = state.topology_router.get().map(|router| router.export_topology());
+    let topology = state
+        .topology_router
+        .get()
+        .map(|router| router.export_topology());
     let now = Stamp::now();
     let inner = state.board_recovery.inner.lock().unwrap();
-    pending_blockers_from(&pending.targets, present, expected_boards(), |at, board, target| {
-        let verified = topology.as_ref().is_some_and(|topology| endpoint_verified(state, board, topology));
-        pending_target_satisfied(board, target, inner.values[at].as_ref(), verified, now)
-    })
+    pending_blockers_from(
+        &pending.targets,
+        present,
+        expected_boards(),
+        |at, board, target| {
+            let verified = topology
+                .as_ref()
+                .is_some_and(|topology| endpoint_verified(state, board, topology));
+            pending_target_satisfied(board, target, inner.values[at].as_ref(), verified, now)
+        },
+    )
 }
 /// Labels of the boards in `mask`.
 pub(crate) fn board_names(mask: u8) -> Vec<&'static str> {
-    BOARDS.iter().enumerate().filter(|(at, _)| mask & (1 << at) != 0).map(|(_, b)| b.sender_id()).collect()
+    BOARDS
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| mask & (1 << at) != 0)
+        .map(|(_, b)| b.sender_id())
+        .collect()
 }
 /// Boards of the durable unpublished pending recovery that still need it.
 pub(crate) fn unsatisfied_pending_mask(state: &AppState) -> u8 {
@@ -1032,7 +1182,11 @@ pub(crate) fn unsatisfied_pending_mask(state: &AppState) -> u8 {
 const LAUNCH_LOCK_SETTLE: Duration = Duration::from_secs(10);
 /// Present required boards must all read back healthy, and at least one board
 /// must be present: an empty network never unlocks Launch.
-fn launch_lock_release_ready(station_ready: bool, required_present: u8, healthy_after_lock: u8) -> bool {
+fn launch_lock_release_ready(
+    station_ready: bool,
+    required_present: u8,
+    healthy_after_lock: u8,
+) -> bool {
     station_ready && required_present != 0 && required_present & !healthy_after_lock == 0
 }
 /// Release the post-attempt launch lock once every present required board has
@@ -1049,25 +1203,35 @@ pub(crate) fn try_release_launch_lock(state: &Arc<AppState>) -> bool {
         return false;
     }
     let locked_at = {
-        let Ok(history) = state.launch_history.try_lock() else { return false; };
+        let Ok(history) = state.launch_history.try_lock() else {
+            return false;
+        };
         if !history.launch_locked() && !history.automatic_actions_inhibited() {
             return false;
         }
-        if history.recovery_pending().is_some_and(|pending| !pending.published) {
+        if history
+            .recovery_pending()
+            .is_some_and(|pending| !pending.published)
+        {
             return false;
         }
         history.launch_locked_at()
     };
-    let station_ready = matches!(state.local_flight_state_snapshot(),
-            crate::types::FlightState::Startup | crate::types::FlightState::Idle)
-        && !state.launch_sequence_command_pending.load(Ordering::Acquire)
+    let station_ready = matches!(
+        state.local_flight_state_snapshot(),
+        crate::types::FlightState::Startup | crate::types::FlightState::Idle
+    ) && !state
+        .launch_sequence_command_pending
+        .load(Ordering::Acquire)
         && state.operator_admission_barrier.load(Ordering::Acquire) == 0
         && coordinator::readonly_query_idle(state)
         && crate::board_abort::blocked_message(state).is_none();
     if !station_ready {
         return false;
     }
-    let Some(router) = state.topology_router.get() else { return false; };
+    let Some(router) = state.topology_router.get() else {
+        return false;
+    };
     let topology = router.export_topology();
     let required = crate::board_recovery::scope::mode_scope(crate::station_mode::local_mode())
         & crate::board_abort::present_mask(state);
@@ -1075,11 +1239,15 @@ pub(crate) fn try_release_launch_lock(state: &Arc<AppState>) -> bool {
     // HITL locks Launch only while a board reports Abort (station_ready above).
     // Absent, unreachable or not-yet-read-back boards do not hold it.
     let hitl = crate::station_mode::local_mode() == crate::station_mode::Mode::Hitl;
-    let healthy = if hitl { required } else {
+    let healthy = if hitl {
+        required
+    } else {
         let inner = state.board_recovery.inner.lock().unwrap();
         BOARDS.iter().enumerate().fold(0u8, |mask, (at, board)| {
             let ok = inner.values[at].as_ref().is_some_and(|row| {
-                row.observed_after.wall.checked_duration_since(locked_at)
+                row.observed_after
+                    .wall
+                    .checked_duration_since(locked_at)
                     .is_some_and(|after| after >= LAUNCH_LOCK_SETTLE)
                     && readback_healthy_idle(*board, row, now)
             }) && endpoint_verified(state, *board, &topology);
@@ -1090,23 +1258,37 @@ pub(crate) fn try_release_launch_lock(state: &Arc<AppState>) -> bool {
         return false;
     }
     let released = {
-        let Ok(mut history) = state.launch_history.try_lock() else { return false; };
+        let Ok(mut history) = state.launch_history.try_lock() else {
+            return false;
+        };
         // Recheck under the owner: a new attempt moves the lock start forward.
-        if history.launch_locked_at() != locked_at { return false; }
+        if history.launch_locked_at() != locked_at {
+            return false;
+        }
         history.release_launch_lock().unwrap_or(false)
     };
     if released {
         state.set_launch_indicator_latched(false);
-        state.add_notification("Launch unlocked: every board on the network reads back healthy in Startup or Idle.".to_string());
+        state.add_notification(
+            "Launch unlocked: every board on the network reads back healthy in Startup or Idle."
+                .to_string(),
+        );
         crate::sequences::refresh_action_policy_now(state);
         state.broadcast_action_policy_snapshot();
     }
     released
 }
-fn recovery_requirement_reason(actual_abort: bool, unfinished_target: bool) -> Option<&'static str> {
-    if actual_abort { Some("abort_latched") }
-    else if unfinished_target { Some("unfinished_recovery") }
-    else { None }
+fn recovery_requirement_reason(
+    actual_abort: bool,
+    unfinished_target: bool,
+) -> Option<&'static str> {
+    if actual_abort {
+        Some("abort_latched")
+    } else if unfinished_target {
+        Some("unfinished_recovery")
+    } else {
+        None
+    }
 }
 pub(crate) async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let principal =
@@ -1143,10 +1325,13 @@ pub(crate) async fn get_status(State(state): State<Arc<AppState>>, headers: Head
     // Descriptive compiled policy only, never a grant or a board proof.
     // PREPARE captures actual Abort/retained/optional union independently.
     let reset_startup_policy = primary.then(|| {
-        let mode=crate::station_mode::local_mode();
-        let mask=scope::base_mask(mode);
-        let base=BOARDS.iter().enumerate().filter_map(|(i,board)|
-            (mask & (1 << i) != 0).then_some(board.sender_id())).collect::<Vec<_>>();
+        let mode = crate::station_mode::local_mode();
+        let mask = scope::base_mask(mode);
+        let base = BOARDS
+            .iter()
+            .enumerate()
+            .filter_map(|(i, board)| (mask & (1 << i) != 0).then_some(board.sender_id()))
+            .collect::<Vec<_>>();
         json!({"version":1,"global_startup_best_effort":true,"mode":mode,
             "base_required_boards":base,"optional_proofs":true})
     });
@@ -1178,15 +1363,29 @@ pub(crate) async fn get_status(State(state): State<Arc<AppState>>, headers: Head
         format!("Review recovery needs the station in Startup, Idle or Aborted (now {:?}). Use Reset all boards, or Resync an Actuator or Valve Board.", state.local_flight_state_snapshot())
     });
     let reset_startup_blocked = (!can_reset_startup).then(|| {
-        if !primary { return "Only the primary ground station can reset boards.".to_string(); }
-        if principal.anonymous { return "Sign in to reset boards.".to_string(); }
-        if !principal.permissions.send_commands { return "Your account cannot send commands.".to_string(); }
-        if !network_utc_available { return "Network time is not available yet.".to_string(); }
-        if !state.launch_history.lock().unwrap().recovery_available() {
-            return "Launch history storage is unavailable, so a reset cannot be recorded.".to_string();
+        if !primary {
+            return "Only the primary ground station can reset boards.".to_string();
         }
-        if let Some(reason) = crate::gse::operator_reset_block_reason(&state) { return reason; }
-        format!("Reset is not allowed in the current station state ({:?}).", state.local_flight_state_snapshot())
+        if principal.anonymous {
+            return "Sign in to reset boards.".to_string();
+        }
+        if !principal.permissions.send_commands {
+            return "Your account cannot send commands.".to_string();
+        }
+        if !network_utc_available {
+            return "Network time is not available yet.".to_string();
+        }
+        if !state.launch_history.lock().unwrap().recovery_available() {
+            return "Launch history storage is unavailable, so a reset cannot be recorded."
+                .to_string();
+        }
+        if let Some(reason) = crate::gse::operator_reset_block_reason(&state) {
+            return reason;
+        }
+        format!(
+            "Reset is not allowed in the current station state ({:?}).",
+            state.local_flight_state_snapshot()
+        )
     });
     // Descriptive only. PREPARE and CONFIRM recheck all of this against a fresh
     // dedicated query and the frozen station phase.
@@ -1216,20 +1415,40 @@ pub(crate) async fn get_status(State(state): State<Arc<AppState>>, headers: Head
     let unsatisfied_pending = unsatisfied_pending_mask(&state);
     let av_bay_paused = state.board_recovery.av_bay_pause_reason();
     // FC reset to Startup from any state: station-level part of its reason.
-    let fc_reset_capable = primary && network_utc_available && !principal.anonymous && principal.permissions.send_commands;
-    let fc_reset_blocked: Option<String> = if !primary { Some("Only the primary ground station can reset boards.".into()) }
-        else if principal.anonymous { Some("Sign in to reset boards.".into()) }
-        else if !principal.permissions.send_commands { Some("Your account cannot send commands.".into()) }
-        else if !network_utc_available { Some("Network time is not available yet.".into()) }
-        else if !state.launch_history.lock().unwrap().recovery_available() { Some("Launch history storage is unavailable, so a reset cannot be recorded.".into()) }
-        else if state.board_recovery.coordinator.busy() { Some("Another recovery is in progress.".into()) }
-        else { coordinator::fc_reset_host_block_reason(&state, true) };
+    let fc_reset_capable = primary
+        && network_utc_available
+        && !principal.anonymous
+        && principal.permissions.send_commands;
+    let fc_reset_blocked: Option<String> = if !primary {
+        Some("Only the primary ground station can reset boards.".into())
+    } else if principal.anonymous {
+        Some("Sign in to reset boards.".into())
+    } else if !principal.permissions.send_commands {
+        Some("Your account cannot send commands.".into())
+    } else if !network_utc_available {
+        Some("Network time is not available yet.".into())
+    } else if !state.launch_history.lock().unwrap().recovery_available() {
+        Some("Launch history storage is unavailable, so a reset cannot be recorded.".into())
+    } else if state.board_recovery.coordinator.busy() {
+        Some("Another recovery is in progress.".into())
+    } else {
+        coordinator::fc_reset_host_block_reason(&state, true)
+    };
     // Recover station: the station-level part (authority) first, then its own checks.
-    let station_recovery_blocked: Option<String> = if !coordinator::station_recover::latched(&state) { coordinator::station_recover::block_reason(&state, false) }
-        else if !primary { Some("Only the primary ground station can recover the station.".into()) }
-        else if principal.anonymous || !principal.permissions.send_commands { Some("Sign in with an account that can send commands to recover the station.".into()) }
-        else { coordinator::station_recover::block_reason(&state, true) };
-    let drogue_seen = crate::recovery_events::already_deployed(&state, crate::recovery_events::Deployment::Drogue);
+    let station_recovery_blocked: Option<String> = if !coordinator::station_recover::latched(&state)
+    {
+        coordinator::station_recover::block_reason(&state, false)
+    } else if !primary {
+        Some("Only the primary ground station can recover the station.".into())
+    } else if principal.anonymous || !principal.permissions.send_commands {
+        Some("Sign in with an account that can send commands to recover the station.".into())
+    } else {
+        coordinator::station_recover::block_reason(&state, true)
+    };
+    let drogue_seen = crate::recovery_events::already_deployed(
+        &state,
+        crate::recovery_events::Deployment::Drogue,
+    );
     let boards=BOARDS.iter().enumerate().map(|(at,&board)| {
         // A pending target that a fresh verified readback shows healthy no
         // longer needs recovery; only the unsatisfied ones are shown.
@@ -1370,7 +1589,11 @@ impl ReadonlyQueryRefresh {
             })
     }
     fn record_response(&mut self, at: usize, now: WallInstant, response: &Response) -> bool {
-        if response.extensions().get::<QueryAdmissionCoreBusy>().is_some() {
+        if response
+            .extensions()
+            .get::<QueryAdmissionCoreBusy>()
+            .is_some()
+        {
             // The SDK accepted no owner. Bound attempts without consuming the
             // two-second network budget for an observation that was never sent.
             self.core_busy_last[at] = Some(now);
@@ -1386,15 +1609,23 @@ impl ReadonlyQueryRefresh {
             return false;
         };
         let now = WallInstant::now();
-        if !self.due(at, now) || (self.av_bay_paused_since.is_some() && AV_BAY_INDICES.contains(&at)) {
+        if !self.due(at, now)
+            || (self.av_bay_paused_since.is_some() && AV_BAY_INDICES.contains(&at))
+        {
             return false;
         }
         // Never replace a query still awaiting its reply (for example the one
         // a recovery PREPARE is waiting on); it answers the same demand.
         let stamp = Stamp::now();
-        if state.board_recovery.inner.lock().unwrap().queries[at].as_ref().is_some_and(|query| {
-            !query.received && stamp.checked_duration_since(query.sent).is_none_or(|age| age <= query_retry())
-        }) {
+        if state.board_recovery.inner.lock().unwrap().queries[at]
+            .as_ref()
+            .is_some_and(|query| {
+                !query.received
+                    && stamp
+                        .checked_duration_since(query.sent)
+                        .is_none_or(|age| age <= query_retry())
+            })
+        {
             return false;
         }
         let previous = state.board_recovery.inner.lock().unwrap().queries[at].clone();
@@ -1430,7 +1661,10 @@ impl ReadonlyQueryRefresh {
             AV_BAY_INDICES.iter().any(|&at| {
                 misses[at].saturating_add(1) >= AV_BAY_PAUSE_MISSES
                     && inner.queries[at].as_ref().is_some_and(|query| {
-                        !query.received && now.checked_duration_since(query.sent).is_some_and(|age| age > query_retry())
+                        !query.received
+                            && now
+                                .checked_duration_since(query.sent)
+                                .is_some_and(|age| age > query_retry())
                     })
             })
         };
@@ -1441,11 +1675,19 @@ impl ReadonlyQueryRefresh {
                 } else {
                     "an AV-bay status query went unanswered"
                 };
-                log::warn!("AV-bay background status queries paused: {reason}; rows show status reports until the link is healthy");
+                log::warn!(
+                    "AV-bay background status queries paused: {reason}; rows show status reports until the link is healthy"
+                );
                 self.av_bay_paused_since = Some(now.wall);
                 *state.board_recovery.av_bay_paused.lock().unwrap() = Some(reason);
             }
-            Some(since) if !relaying && now.wall.checked_duration_since(since).is_some_and(|paused| paused >= av_bay_min_pause()) => {
+            Some(since)
+                if !relaying
+                    && now
+                        .wall
+                        .checked_duration_since(since)
+                        .is_some_and(|paused| paused >= av_bay_min_pause()) =>
+            {
                 // Every AV-bay board this mode tracks that was on the network
                 // before the pause must have reported since, and at least one
                 // did. A board already silent then (powered off) is not
@@ -1456,15 +1698,27 @@ impl ReadonlyQueryRefresh {
                 // Test fire tracks no AV-bay board (mode scope 0x78): there is
                 // no report to wait for, so the minimum pause alone resumes.
                 let tracked = AV_BAY_INDICES.iter().any(|&at| scope & (1 << at) != 0);
-                let reported = !tracked || state.board_status.try_lock().ok().is_some_and(|status| {
-                    let seen: Vec<_> = AV_BAY_INDICES.iter().filter(|&&at| scope & (1 << at) != 0)
-                        .filter_map(|&at| status.get(&BOARDS[at]).and_then(|row| row.last_seen_instant))
-                        .filter(|seen| seen.checked_duration_since(present_after).is_some())
-                        .collect();
-                    !seen.is_empty() && seen.iter().all(|seen| seen.checked_duration_since(since).is_some())
-                });
+                let reported = !tracked
+                    || state.board_status.try_lock().ok().is_some_and(|status| {
+                        let seen: Vec<_> = AV_BAY_INDICES
+                            .iter()
+                            .filter(|&&at| scope & (1 << at) != 0)
+                            .filter_map(|&at| {
+                                status
+                                    .get(&BOARDS[at])
+                                    .and_then(|row| row.last_seen_instant)
+                            })
+                            .filter(|seen| seen.checked_duration_since(present_after).is_some())
+                            .collect();
+                        !seen.is_empty()
+                            && seen
+                                .iter()
+                                .all(|seen| seen.checked_duration_since(since).is_some())
+                    });
                 if reported {
-                    log::info!("AV-bay background status queries resumed: the direct path is back and every AV-bay board reported since the pause");
+                    log::info!(
+                        "AV-bay background status queries resumed: the direct path is back and every AV-bay board reported since the pause"
+                    );
                     self.av_bay_paused_since = None;
                     for at in AV_BAY_INDICES {
                         self.misses[at] = 0;
@@ -1472,7 +1726,10 @@ impl ReadonlyQueryRefresh {
                     // A query lost while paused must not re-pause at once.
                     let mut inner = state.board_recovery.inner.lock().unwrap();
                     for at in AV_BAY_INDICES {
-                        if inner.queries[at].as_ref().is_some_and(|query| !query.received) {
+                        if inner.queries[at]
+                            .as_ref()
+                            .is_some_and(|query| !query.received)
+                        {
                             inner.queries[at] = None;
                         }
                     }
@@ -1521,19 +1778,32 @@ impl ReadonlyQueryRefresh {
                 // A board network health marks unhealthy is still asked, at a
                 // slower cadence, so one that comes back becomes fresh without
                 // an operator Query.
-                scope & (1 << at) != 0 && !link_held(at, av_bay_held) && core_busy_last[at].is_none_or(|busy| now.wall.checked_duration_since(busy)
-                    .is_some_and(|age| age >= Duration::from_millis(250))) && readonly_query_candidate(
-                    true,
-                    endpoint_verified(state, board, &topology),
-                    inner.values[at].as_ref(),
-                    inner.queries[at].as_ref(),
-                    now,
-                ) && readonly_query_due_for(last[at], now.wall, seen)
+                scope & (1 << at) != 0
+                    && !link_held(at, av_bay_held)
+                    && core_busy_last[at].is_none_or(|busy| {
+                        now.wall
+                            .checked_duration_since(busy)
+                            .is_some_and(|age| age >= Duration::from_millis(250))
+                    })
+                    && readonly_query_candidate(
+                        true,
+                        endpoint_verified(state, board, &topology),
+                        inner.values[at].as_ref(),
+                        inner.queries[at].as_ref(),
+                        now,
+                    )
+                    && readonly_query_due_for(last[at], now.wall, seen)
                     && readonly_backoff_due(
                         last[at],
                         now.wall,
-                        effective_readonly_misses(at, seen,
-                            inner.queries[at].as_ref().is_some_and(|query| query.received), misses[at]),
+                        effective_readonly_misses(
+                            at,
+                            seen,
+                            inner.queries[at]
+                                .as_ref()
+                                .is_some_and(|query| query.received),
+                            misses[at],
+                        ),
                     )
             })
         };
@@ -1571,7 +1841,9 @@ fn pick_per_link(cursor: &mut [usize; 2], eligible: impl Fn(usize) -> bool) -> V
     let mut picks = Vec::new();
     for (group, members) in LINK_GROUPS.iter().enumerate() {
         let start = cursor[group] % members.len();
-        if let Some(offset) = (0..members.len()).find(|offset| eligible(members[(start + offset) % members.len()])) {
+        if let Some(offset) =
+            (0..members.len()).find(|offset| eligible(members[(start + offset) % members.len()]))
+        {
             picks.push(members[(start + offset) % members.len()]);
             cursor[group] = (start + offset + 1) % members.len();
         }
@@ -1590,7 +1862,10 @@ fn readonly_backoff_due(last: Option<WallInstant>, now: WallInstant, misses: u8)
         .saturating_mul(1u32 << u32::from(misses.min(8) - 1))
         .min(READONLY_BACKOFF_MAX);
     let wait = crate::sim_freshness::wall(wait);
-    last.is_none_or(|last| now.checked_duration_since(last).is_some_and(|age| age >= wait))
+    last.is_none_or(|last| {
+        now.checked_duration_since(last)
+            .is_some_and(|age| age >= wait)
+    })
 }
 /// Misses that count toward the backoff. A reply ends the backoff at once.
 /// The backoff protects a failing radio link. The umbilical is a wired
@@ -1599,7 +1874,11 @@ fn readonly_backoff_due(last: Option<WallInstant>, now: WallInstant, misses: u8)
 /// an umbilical board network health shows alive is asked at the normal
 /// cadence.
 fn effective_readonly_misses(at: usize, healthy: bool, received: bool, misses: u8) -> u8 {
-    if received || (healthy && LINK_GROUPS[1].contains(&at)) { 0 } else { misses }
+    if received || (healthy && LINK_GROUPS[1].contains(&at)) {
+        0
+    } else {
+        misses
+    }
 }
 /// Whether this board's link takes no new background query now.
 fn link_held(at: usize, av_bay_held: bool) -> bool {
@@ -1618,7 +1897,10 @@ fn readonly_query_due_for(last: Option<WallInstant>, now: WallInstant, healthy: 
     if healthy {
         return readonly_query_due(last, now);
     }
-    last.is_none_or(|last| now.checked_duration_since(last).is_some_and(|age| age >= UNHEALTHY_REQUERY))
+    last.is_none_or(|last| {
+        now.checked_duration_since(last)
+            .is_some_and(|age| age >= UNHEALTHY_REQUERY)
+    })
 }
 fn readonly_query_due(last: Option<WallInstant>, now: WallInstant) -> bool {
     last.is_none_or(|last| {
@@ -1637,8 +1919,10 @@ fn readonly_query_candidate(
         && verified
         && row.is_none_or(|row| row.age(now) >= Duration::from_secs(2))
         && !query.is_some_and(|query| {
-            !query.received && now.checked_duration_since(query.sent)
-                .is_none_or(|age| age <= query_retry())
+            !query.received
+                && now
+                    .checked_duration_since(query.sent)
+                    .is_none_or(|age| age <= query_retry())
         })
 }
 
@@ -1678,7 +1962,15 @@ pub(crate) async fn operator_board_query(state: &Arc<AppState>, board: Board) ->
     crate::core_busy::retry(
         || {
             let response = request_board_query(state, board);
-            if response.extensions().get::<QueryAdmissionCoreBusy>().is_some() { Err(response) } else { Ok(response) }
+            if response
+                .extensions()
+                .get::<QueryAdmissionCoreBusy>()
+                .is_some()
+            {
+                Err(response)
+            } else {
+                Ok(response)
+            }
         },
         |_| true,
     )
@@ -1710,8 +2002,12 @@ pub(crate) fn request_board_query(state: &Arc<AppState>, board: Board) -> Respon
 #[cfg(test)]
 pub(crate) fn hold_unanswered_query_for_test(state: &AppState, board: Board) {
     let at = index(board).unwrap();
-    state.board_recovery.inner.lock().unwrap().queries[at] =
-        Some(Query { abort_revision: 0, nonce: 1, sent: Stamp::now(), received: false });
+    state.board_recovery.inner.lock().unwrap().queries[at] = Some(Query {
+        abort_revision: 0,
+        nonce: 1,
+        sent: Stamp::now(),
+        received: false,
+    });
 }
 /// A fresh query even while an older one is unanswered; the older query's
 /// reply still counts. Used for prompt Abort readback (`abort_confirm`).
@@ -1862,20 +2158,25 @@ fn send_board_query(state: &Arc<AppState>, board: Board, mode: QueryMode) -> Res
 }
 /// Seal new recovery proposals/confirmation atomically before extracting its
 /// cancellation-independent owner. Main must await outside coordinator locks.
-pub(crate) fn seal_shutdown_and_take_owner(state: &AppState) -> Option<tokio::task::JoinHandle<()>> {
-    state.board_recovery.coordinator.seal_shutdown_and_take_owner()
+pub(crate) fn seal_shutdown_and_take_owner(
+    state: &AppState,
+) -> Option<tokio::task::JoinHandle<()>> {
+    state
+        .board_recovery
+        .coordinator
+        .seal_shutdown_and_take_owner()
 }
 pub(crate) fn shutdown_clean_eligible(state: &AppState) -> bool {
     state.board_recovery.coordinator.shutdown_clean_eligible()
 }
 
-
-
 /// The SDK packet carrying the recovery query `nonce` to `board`, if it is
 /// that board's current query.
 pub(super) fn query_packet(state: &AppState, board: Board, nonce: u64) -> Option<u64> {
     let inner = state.board_recovery.inner.lock().unwrap();
-    inner.query_packets[index(board)?].filter(|(n, _)| *n == nonce).map(|(_, id)| id)
+    inner.query_packets[index(board)?]
+        .filter(|(n, _)| *n == nonce)
+        .map(|(_, id)| id)
 }
 pub(super) fn note_query_packet(state: &AppState, board: Board, nonce: u64, packet_id: u64) {
     if let Some(at) = index(board) {
@@ -1885,15 +2186,25 @@ pub(super) fn note_query_packet(state: &AppState, board: Board, nonce: u64, pack
 
 /// Read-only test observation of the actual production nonce/correlation owner.
 #[cfg(test)]
-pub(crate) fn query_nonce_for_test(state:&AppState,board:Board)->Option<u64>{
-    state.board_recovery.inner.lock().unwrap().queries[index(board)?].as_ref().map(|query|query.nonce)
+pub(crate) fn query_nonce_for_test(state: &AppState, board: Board) -> Option<u64> {
+    state.board_recovery.inner.lock().unwrap().queries[index(board)?]
+        .as_ref()
+        .map(|query| query.nonce)
 }
 #[cfg(test)]
-pub(crate) fn query_reply_current_for_test(state:&AppState,board:Board,nonce:u64)->bool{
-    let Some(at)=index(board)else{return false;};
-    let inner=state.board_recovery.inner.lock().unwrap();
-    let(Some(query),Some(row))=(&inner.queries[at],&inner.values[at])else{return false;};
-    query.nonce==nonce&&query.received&&row.value.nonce==nonce&&row.value.result==0&&row.fresh(Stamp::now())
+pub(crate) fn query_reply_current_for_test(state: &AppState, board: Board, nonce: u64) -> bool {
+    let Some(at) = index(board) else {
+        return false;
+    };
+    let inner = state.board_recovery.inner.lock().unwrap();
+    let (Some(query), Some(row)) = (&inner.queries[at], &inner.values[at]) else {
+        return false;
+    };
+    query.nonce == nonce
+        && query.received
+        && row.value.nonce == nonce
+        && row.value.result == 0
+        && row.fresh(Stamp::now())
 }
 
 #[cfg(test)]
@@ -1903,7 +2214,7 @@ mod brr_unordered_tests;
 #[path = "board_recovery/testing_model_tests.rs"]
 mod testing_model_tests;
 #[cfg(test)]
-pub(crate) use testing_model_tests::{ReadyIgnitionFixture,ready_ignition_fixture_for_test};
+pub(crate) use testing_model_tests::{ReadyIgnitionFixture, ready_ignition_fixture_for_test};
 
 #[cfg(test)]
 mod tests {
@@ -2365,9 +2676,19 @@ mod tests {
             .find(|row| row["id"] == "AB")
             .unwrap();
         let remaining = board["readback_valid_for_ms"].as_u64().unwrap();
-        assert!(remaining > 0 && remaining <= READBACK_TTL.as_millis() as u64 - 100, "query age, not fresh receipt, spends the server lease");
-        assert!(body["boards"].as_array().unwrap().iter()
-            .find(|row| row["id"] == "RF").unwrap()["readback_valid_for_ms"].is_null());
+        assert!(
+            remaining > 0 && remaining <= READBACK_TTL.as_millis() as u64 - 100,
+            "query age, not fresh receipt, spends the server lease"
+        );
+        assert!(
+            body["boards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == "RF")
+                .unwrap()["readback_valid_for_ms"]
+                .is_null()
+        );
         assert_eq!(board["capabilities"]["hardened_transport"], true);
         assert_eq!(board["capabilities"]["known_utc_manual_stop"], true);
         for capability in ["recover", "resync", "reset_startup"] {
@@ -2480,12 +2801,19 @@ mod tests {
         wrong[32] ^= 1;
         assert!(observe(&state, &status_packet("AB", wrong)).is_err());
         assert!(state.board_recovery.inner.lock().unwrap().values[at].is_none());
-        let mut pending = status_wire(&state,7); pending[1]=1;
-        observe(&state,&status_packet("AB",pending)).unwrap();
+        let mut pending = status_wire(&state, 7);
+        pending[1] = 1;
+        observe(&state, &status_packet("AB", pending)).unwrap();
         {
-            let inner=state.board_recovery.inner.lock().unwrap();
-            assert!(!inner.queries[at].as_ref().unwrap().received,"Interim PENDING cannot finish QUERY");
-            assert!(inner.values[at].is_none(),"PENDING is not a confirmed state");
+            let inner = state.board_recovery.inner.lock().unwrap();
+            assert!(
+                !inner.queries[at].as_ref().unwrap().received,
+                "Interim PENDING cannot finish QUERY"
+            );
+            assert!(
+                inner.values[at].is_none(),
+                "PENDING is not a confirmed state"
+            );
         }
         observe(&state, &packet).unwrap();
         let first = state.board_recovery.inner.lock().unwrap().values[at]
@@ -2502,17 +2830,30 @@ mod tests {
             "Duplicate status must not slide freshness"
         );
         state.board_recovery.inner.lock().unwrap().queries[at] = Some(Query {
-            abort_revision:0,nonce:8,sent:Stamp::now(),received:false,
+            abort_revision: 0,
+            nonce: 8,
+            sent: Stamp::now(),
+            received: false,
         });
-        let mut pending=status_wire(&state,8);pending[1]=1;
-        observe(&state,&status_packet("AB",pending)).unwrap();
+        let mut pending = status_wire(&state, 8);
+        pending[1] = 1;
+        observe(&state, &status_packet("AB", pending)).unwrap();
         {
-            let inner=state.board_recovery.inner.lock().unwrap();
-            assert_eq!(inner.values[at].as_ref().unwrap().received,first,"PENDING neither erases nor refreshes prior confirmed proof");
+            let inner = state.board_recovery.inner.lock().unwrap();
+            assert_eq!(
+                inner.values[at].as_ref().unwrap().received,
+                first,
+                "PENDING neither erases nor refreshes prior confirmed proof"
+            );
             assert!(!inner.queries[at].as_ref().unwrap().received);
         }
-        observe(&state,&status_packet("AB",status_wire(&state,8))).unwrap();
-        assert!(state.board_recovery.inner.lock().unwrap().queries[at].as_ref().unwrap().received);
+        observe(&state, &status_packet("AB", status_wire(&state, 8))).unwrap();
+        assert!(
+            state.board_recovery.inner.lock().unwrap().queries[at]
+                .as_ref()
+                .unwrap()
+                .received
+        );
         state.board_recovery.inner.lock().unwrap().queries[at] = Some(Query {
             abort_revision: 0,
             nonce: 9,
@@ -2523,26 +2864,50 @@ mod tests {
     }
     #[tokio::test]
     async fn connected_board_display_never_renews_mutating_proof_or_accepts_pending_identity() {
-        let state=crate::state::tests::test_app_state().await;
-        let at=index(Board::ActuatorBoard).unwrap();
-        state.network_health.lock().unwrap().observe("AB",WallInstant::now(),100);
-        state.board_recovery.inner.lock().unwrap().queries[at]=Some(Query{abort_revision:0,nonce:71,sent:Stamp::now(),received:false});
-        observe(&state,&status_packet("AB",status_wire(&state,71))).unwrap();
+        let state = crate::state::tests::test_app_state().await;
+        let at = index(Board::ActuatorBoard).unwrap();
+        state
+            .network_health
+            .lock()
+            .unwrap()
+            .observe("AB", WallInstant::now(), 100);
+        state.board_recovery.inner.lock().unwrap().queries[at] = Some(Query {
+            abort_revision: 0,
+            nonce: 71,
+            sent: Stamp::now(),
+            received: false,
+        });
+        observe(&state, &status_packet("AB", status_wire(&state, 71))).unwrap();
         {
-            let mut inner=state.board_recovery.inner.lock().unwrap();
-            let row=inner.values[at].as_mut().unwrap();row.observed_after=Stamp::now()-Duration::from_secs(30);
+            let mut inner = state.board_recovery.inner.lock().unwrap();
+            let row = inner.values[at].as_mut().unwrap();
+            row.observed_after = Stamp::now() - Duration::from_secs(30);
             assert!(!row.fresh(Stamp::now()));
         }
-        let display=sequence_board_display(&state);
-        assert!(display["AB"].connected&&display["AB"].known);
-        assert_eq!(display["AB"].outputs,Some(0));
-        assert!(display["AB"].outputs_age_ms.is_some_and(|age|age>=30000),"display retains the ORIGINAL QUERY stamp instead of making old registers look new");
+        let display = sequence_board_display(&state);
+        assert!(display["AB"].connected && display["AB"].known);
+        assert_eq!(display["AB"].outputs, Some(0));
+        assert!(
+            display["AB"].outputs_age_ms.is_some_and(|age| age >= 30000),
+            "display retains the ORIGINAL QUERY stamp instead of making old registers look new"
+        );
         assert!(!display["VB"].known);
-        let json=serde_json::to_value(display).unwrap();assert_eq!(json["AB"]["boot"],"0000000000000002");
-        state.board_recovery.inner.lock().unwrap().queries[at]=Some(Query{abort_revision:0,nonce:72,sent:Stamp::now(),received:false});
-        let mut pending=status_wire(&state,72);pending[1]=1;pending[12..20].copy_from_slice(&4u64.to_le_bytes());
-        observe(&state,&status_packet("AB",pending)).unwrap();
-        assert!(!sequence_board_display(&state)["AB"].known,"new boot invalidates retained presentation immediately");
+        let json = serde_json::to_value(display).unwrap();
+        assert_eq!(json["AB"]["boot"], "0000000000000002");
+        state.board_recovery.inner.lock().unwrap().queries[at] = Some(Query {
+            abort_revision: 0,
+            nonce: 72,
+            sent: Stamp::now(),
+            received: false,
+        });
+        let mut pending = status_wire(&state, 72);
+        pending[1] = 1;
+        pending[12..20].copy_from_slice(&4u64.to_le_bytes());
+        observe(&state, &status_packet("AB", pending)).unwrap();
+        assert!(
+            !sequence_board_display(&state)["AB"].known,
+            "new boot invalidates retained presentation immediately"
+        );
         assert!(state.board_recovery.inner.lock().unwrap().values[at].is_none());
     }
     #[tokio::test]
@@ -2683,16 +3048,57 @@ mod tests {
             received: start,
             observed_after: start,
         };
-        let answered = Query { abort_revision: 0, nonce: 44, sent: start, received: true };
-        let pending = Query { received: false, ..answered.clone() };
+        let answered = Query {
+            abort_revision: 0,
+            nonce: 44,
+            sent: start,
+            received: true,
+        };
+        let pending = Query {
+            received: false,
+            ..answered.clone()
+        };
         let at = start + Duration::from_secs(2);
         assert!(row.fresh(at));
-        assert!(readonly_query_candidate(true, true, Some(&row), Some(&answered), at));
-        assert!(!readonly_query_candidate(true, true, Some(&row), Some(&pending), at));
-        assert!(!readonly_query_candidate(false, true, Some(&row), Some(&answered), at));
-        assert!(!readonly_query_candidate(true, false, Some(&row), Some(&answered), at));
-        assert!(!readonly_query_candidate(true, true, Some(&row), Some(&answered), start + Duration::from_millis(1_999)));
-        assert!(!readonly_query_due(Some(start.wall), start.wall + Duration::from_millis(1_999)));
+        assert!(readonly_query_candidate(
+            true,
+            true,
+            Some(&row),
+            Some(&answered),
+            at
+        ));
+        assert!(!readonly_query_candidate(
+            true,
+            true,
+            Some(&row),
+            Some(&pending),
+            at
+        ));
+        assert!(!readonly_query_candidate(
+            false,
+            true,
+            Some(&row),
+            Some(&answered),
+            at
+        ));
+        assert!(!readonly_query_candidate(
+            true,
+            false,
+            Some(&row),
+            Some(&answered),
+            at
+        ));
+        assert!(!readonly_query_candidate(
+            true,
+            true,
+            Some(&row),
+            Some(&answered),
+            start + Duration::from_millis(1_999)
+        ));
+        assert!(!readonly_query_due(
+            Some(start.wall),
+            start.wall + Duration::from_millis(1_999)
+        ));
         assert!(readonly_query_due(Some(start.wall), at.wall));
         assert!(row.fresh(start + Duration::from_secs(15)));
         assert!(!row.fresh(start + Duration::from_millis(15_001)));
@@ -2779,23 +3185,58 @@ mod tests {
 mod final_clock_freshness_tests {
     use super::*;
     fn observation(at: Stamp) -> Observation {
-        Observation { received: at, observed_after: at, value: Readback {
-            result:0,state:Some(0),flags:0x2c,nonce:1,boot:2,epoch:3,
-            uptime:4,outputs:0,issuer:5,
-        } }
+        Observation {
+            received: at,
+            observed_after: at,
+            value: Readback {
+                result: 0,
+                state: Some(0),
+                flags: 0x2c,
+                nonce: 1,
+                boot: 2,
+                epoch: 3,
+                uptime: 4,
+                outputs: 0,
+                issuer: 5,
+            },
+        }
     }
     #[test]
     fn readback_freshness_preserves_paused_model_and_rejects_domain_loss() {
-        let wall=WallInstant::now();
-        let at=Stamp {wall:wall-Duration::from_secs(60),model_ms:Some(1000)};
-        let row=observation(at);
-        assert!(row.fresh(Stamp {wall,model_ms:Some(1000)}));
-        assert!(row.fresh(Stamp {wall,model_ms:Some(16000)}));
-        assert!(!row.fresh(Stamp {wall,model_ms:Some(16001)}));
-        assert!(!row.fresh(Stamp {wall,model_ms:Some(999)}));
-        assert!(!row.fresh(Stamp {wall,model_ms:None}));
-        let wall_row=observation(Stamp {wall:wall-Duration::from_secs(16),model_ms:None});
-        assert!(!wall_row.fresh(Stamp {wall,model_ms:None}));
+        let wall = WallInstant::now();
+        let at = Stamp {
+            wall: wall - Duration::from_secs(60),
+            model_ms: Some(1000),
+        };
+        let row = observation(at);
+        assert!(row.fresh(Stamp {
+            wall,
+            model_ms: Some(1000)
+        }));
+        assert!(row.fresh(Stamp {
+            wall,
+            model_ms: Some(16000)
+        }));
+        assert!(!row.fresh(Stamp {
+            wall,
+            model_ms: Some(16001)
+        }));
+        assert!(!row.fresh(Stamp {
+            wall,
+            model_ms: Some(999)
+        }));
+        assert!(!row.fresh(Stamp {
+            wall,
+            model_ms: None
+        }));
+        let wall_row = observation(Stamp {
+            wall: wall - Duration::from_secs(16),
+            model_ms: None,
+        });
+        assert!(!wall_row.fresh(Stamp {
+            wall,
+            model_ms: None
+        }));
     }
 }
 
@@ -2810,27 +3251,56 @@ mod recovery_requirement_tests {
     async fn recovery_needed_http_uses_actual_board_authority_not_other_cached_rows() {
         let fixture = super::tests::http_fixture().await;
         let state = fixture.state.clone();
-        state.board_abort.observe_abort(Board::ValveBoard, WallInstant::now(), 100);
+        state
+            .board_abort
+            .observe_abort(Board::ValveBoard, WallInstant::now(), 100);
         *state.state.lock().unwrap() = crate::types::FlightState::Launch;
-        let now=Stamp::now();
-        state.board_recovery.inner.lock().unwrap().values[index(Board::ActuatorBoard).unwrap()] = Some(Observation {
-            received:now, observed_after:now,
-            value:Readback {result:0,state:Some(15),flags:0x3d,nonce:1,boot:1,epoch:1,uptime:1,outputs:0,issuer:1}
-        });
-        let response = super::tests::http(state.clone(), "GET", "/api/board-recovery/status", Some("viewer"), Value::Null).await;
+        let now = Stamp::now();
+        state.board_recovery.inner.lock().unwrap().values[index(Board::ActuatorBoard).unwrap()] =
+            Some(Observation {
+                received: now,
+                observed_after: now,
+                value: Readback {
+                    result: 0,
+                    state: Some(15),
+                    flags: 0x3d,
+                    nonce: 1,
+                    boot: 1,
+                    epoch: 1,
+                    uptime: 1,
+                    outputs: 0,
+                    issuer: 1,
+                },
+            });
+        let response = super::tests::http(
+            state.clone(),
+            "GET",
+            "/api/board-recovery/status",
+            Some("viewer"),
+            Value::Null,
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes=axum::body::to_bytes(response.into_body(),1024*1024).await.unwrap();
-        let body:Value=serde_json::from_slice(&bytes).unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
         for board in body["boards"].as_array().unwrap() {
-            if board["id"]=="VB" {
-                assert_eq!(board["recovery_required"],true);
-                assert_eq!(board["recovery_reason"],"abort_latched");
+            if board["id"] == "VB" {
+                assert_eq!(board["recovery_required"], true);
+                assert_eq!(board["recovery_reason"], "abort_latched");
             } else {
-                assert_eq!(board["recovery_required"],false,"unrelated cached Abort/state/health cannot mark another board");
+                assert_eq!(
+                    board["recovery_required"], false,
+                    "unrelated cached Abort/state/health cannot mark another board"
+                );
                 assert!(board["recovery_reason"].is_null());
             }
         }
-        assert!(state.topology_router.get().is_none(),"read-only badge metadata never installs a transport or sends commands");
+        assert!(
+            state.topology_router.get().is_none(),
+            "read-only badge metadata never installs a transport or sends commands"
+        );
     }
 }
 #[cfg(test)]
@@ -2842,7 +3312,10 @@ mod per_link_poll_tests {
     fn each_link_gets_its_own_turn_every_pass() {
         let mut cursor = [0, 0];
         // RF and AB due: both are asked in the same pass.
-        assert_eq!(pick_per_link(&mut cursor, |at| at == 0 || at == 3), vec![0, 3]);
+        assert_eq!(
+            pick_per_link(&mut cursor, |at| at == 0 || at == 3),
+            vec![0, 3]
+        );
         // Only fill boards due (the radio side is busy or cooling): the fill
         // side still advances through VB, GB, DAQ in turn.
         assert_eq!(pick_per_link(&mut cursor, |at| at >= 3), vec![4]);
@@ -2857,9 +3330,21 @@ mod per_link_poll_tests {
     fn an_unhealthy_board_is_re_queried_at_a_slower_cadence() {
         let start = WallInstant::now();
         assert!(readonly_query_due_for(None, start, false));
-        assert!(!readonly_query_due_for(Some(start), start + Duration::from_secs(9), false));
-        assert!(readonly_query_due_for(Some(start), start + UNHEALTHY_REQUERY, false));
-        assert!(readonly_query_due_for(Some(start), start + Duration::from_secs(2), true));
+        assert!(!readonly_query_due_for(
+            Some(start),
+            start + Duration::from_secs(9),
+            false
+        ));
+        assert!(readonly_query_due_for(
+            Some(start),
+            start + UNHEALTHY_REQUERY,
+            false
+        ));
+        assert!(readonly_query_due_for(
+            Some(start),
+            start + Duration::from_secs(2),
+            true
+        ));
     }
 }
 #[cfg(test)]
@@ -2867,14 +3352,23 @@ mod slow_link_freshness_tests {
     use super::*;
     fn status(state: &AppState, sender: &str, nonce: u64) -> Packet {
         let mut wire = [0u8; 40];
-        wire[0] = 1; wire[2] = 1; wire[3] = 0x3e;
+        wire[0] = 1;
+        wire[2] = 1;
+        wire[3] = 0x3e;
         wire[4..12].copy_from_slice(&nonce.to_le_bytes());
         wire[12..20].copy_from_slice(&42u64.to_le_bytes());
         wire[20..24].copy_from_slice(&9u32.to_le_bytes());
         wire[28..32].copy_from_slice(&6u32.to_le_bytes());
-        wire[32..40].copy_from_slice(&issuer(&state.board_recovery.identity.unwrap()).to_le_bytes());
-        Packet::new(crate::telemetry_schema::data_type(STATUS_TYPE),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")], sender, 1, Arc::from(wire)).unwrap()
+        wire[32..40]
+            .copy_from_slice(&issuer(&state.board_recovery.identity.unwrap()).to_le_bytes());
+        Packet::new(
+            crate::telemetry_schema::data_type(STATUS_TYPE),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            sender,
+            1,
+            Arc::from(wire),
+        )
+        .unwrap()
     }
     /// Bench fault: replies arrive a few seconds late, after the next
     /// background re-query, so every reply named a superseded nonce and was
@@ -2891,27 +3385,69 @@ mod slow_link_freshness_tests {
         let old_sent = Stamp::now() - Duration::from_secs(4);
         {
             let mut inner = state.board_recovery.inner.lock().unwrap();
-            inner.previous[at] = Some(Query { abort_revision: revision, nonce: 1, sent: old_sent, received: false });
-            inner.queries[at] = Some(Query { abort_revision: revision, nonce: 2, sent: Stamp::now(), received: false });
+            inner.previous[at] = Some(Query {
+                abort_revision: revision,
+                nonce: 1,
+                sent: old_sent,
+                received: false,
+            });
+            inner.queries[at] = Some(Query {
+                abort_revision: revision,
+                nonce: 2,
+                sent: Stamp::now(),
+                received: false,
+            });
         }
-        assert_eq!(observe(&state, &status(&state, "VB", 1)), Ok(()), "the superseded query's late reply counts");
+        assert_eq!(
+            observe(&state, &status(&state, "VB", 1)),
+            Ok(()),
+            "the superseded query's late reply counts"
+        );
         {
             let inner = state.board_recovery.inner.lock().unwrap();
             let row = inner.values[at].as_ref().unwrap();
             assert_eq!(row.value.nonce, 1);
-            assert!(row.observed_after == old_sent, "proof dates from the old query's send time");
-            assert!(!inner.queries[at].as_ref().unwrap().received, "the current query is still pending");
+            assert!(
+                row.observed_after == old_sent,
+                "proof dates from the old query's send time"
+            );
+            assert!(
+                !inner.queries[at].as_ref().unwrap().received,
+                "the current query is still pending"
+            );
         }
-        assert!(state.board_abort.masks().1 & (1 << crate::board_abort::BOARDS.iter().position(|b| *b == board).unwrap()) != 0,
-            "a 4 s old proof is still within the launch proof window");
+        assert!(
+            state.board_abort.masks().1
+                & (1 << crate::board_abort::BOARDS
+                    .iter()
+                    .position(|b| *b == board)
+                    .unwrap())
+                != 0,
+            "a 4 s old proof is still within the launch proof window"
+        );
         // A duplicate of the old reply never slides freshness; the current reply also counts.
         assert_eq!(observe(&state, &status(&state, "VB", 1)), Ok(()));
         assert_eq!(observe(&state, &status(&state, "VB", 2)), Ok(()));
-        assert_eq!(state.board_recovery.inner.lock().unwrap().values[at].as_ref().unwrap().value.nonce, 2);
+        assert_eq!(
+            state.board_recovery.inner.lock().unwrap().values[at]
+                .as_ref()
+                .unwrap()
+                .value
+                .nonce,
+            2
+        );
         // Once the current query is answered, an older reply is never taken.
-        state.board_recovery.inner.lock().unwrap().previous[at] = Some(Query { abort_revision: revision, nonce: 3, sent: old_sent, received: false });
+        state.board_recovery.inner.lock().unwrap().previous[at] = Some(Query {
+            abort_revision: revision,
+            nonce: 3,
+            sent: old_sent,
+            received: false,
+        });
         assert!(observe(&state, &status(&state, "VB", 3)).is_err());
-        assert!(observe(&state, &status(&state, "VB", 99)).is_err(), "an unknown nonce is rejected");
+        assert!(
+            observe(&state, &status(&state, "VB", 99)).is_err(),
+            "an unknown nonce is rejected"
+        );
     }
     /// A board whose reply was lost is asked again well inside the launch
     /// proof window, instead of after the whole QUERY_TTL.
@@ -2927,16 +3463,34 @@ mod slow_link_freshness_tests {
         // No unanswered queries: the normal two-second cadence.
         assert!(readonly_backoff_due(Some(start), at(2), 0));
         for (misses, wait) in [(1u8, 3u64), (2, 6), (3, 12), (4, 24), (5, 30), (9, 30)] {
-            assert!(!readonly_backoff_due(Some(start), at(wait) - Duration::from_millis(1), misses), "{misses}");
-            assert!(readonly_backoff_due(Some(start), at(wait), misses), "{misses}");
+            assert!(
+                !readonly_backoff_due(Some(start), at(wait) - Duration::from_millis(1), misses),
+                "{misses}"
+            );
+            assert!(
+                readonly_backoff_due(Some(start), at(wait), misses),
+                "{misses}"
+            );
         }
         let sent = Stamp::now();
-        let pending = Query { abort_revision: 0, nonce: 1, sent, received: false };
-        let answered = Query { received: true, ..pending };
+        let pending = Query {
+            abort_revision: 0,
+            nonce: 1,
+            sent,
+            received: false,
+        };
+        let answered = Query {
+            received: true,
+            ..pending
+        };
         assert_eq!(next_readonly_misses(Some(&pending), 0), 1);
         assert_eq!(next_readonly_misses(Some(&pending), 3), 4);
         assert_eq!(next_readonly_misses(Some(&pending), 200), 200, "bounded");
-        assert_eq!(next_readonly_misses(Some(&answered), 4), 0, "a reply resets it");
+        assert_eq!(
+            next_readonly_misses(Some(&answered), 4),
+            0,
+            "a reply resets it"
+        );
         assert_eq!(next_readonly_misses(None, 4), 0);
     }
     /// accept3-hitl (fadfdbc): VB/GB/DAQ background queries queued behind an
@@ -2955,7 +3509,11 @@ mod slow_link_freshness_tests {
         for at in 0..3 {
             assert_eq!(effective_readonly_misses(at, true, false, 4), 4, "{at}");
         }
-        assert_eq!(effective_readonly_misses(0, true, true, 4), 0, "a reply resets it");
+        assert_eq!(
+            effective_readonly_misses(0, true, true, 4),
+            0,
+            "a reply resets it"
+        );
     }
     #[test]
     fn only_the_av_bay_link_is_held_after_an_abort() {
@@ -2979,83 +3537,243 @@ mod launch_lock_release_tests {
         Observation {
             received: now,
             observed_after: now,
-            value: Readback { result: 0, state: Some(state), flags, nonce: 9, boot: 42, epoch, uptime: 1,
-                outputs: safe_output_mask(board).unwrap_or(0), issuer: 1 },
+            value: Readback {
+                result: 0,
+                state: Some(state),
+                flags,
+                nonce: 9,
+                boot: 42,
+                epoch,
+                uptime: 1,
+                outputs: safe_output_mask(board).unwrap_or(0),
+                issuer: 1,
+            },
         }
     }
     const PHYSICAL_OK: u8 = 0x04 | 0x20 | STATE_VALID | OUTPUTS_VALID | 2;
     const METADATA_OK: u8 = 0x04 | 0x20 | STATE_VALID;
     fn target(board: Board, epoch: u32) -> crate::launch_history::RecoveryTarget {
         crate::launch_history::RecoveryTarget {
-            board: board.sender_id().into(), desired: 0, boot: 42, epoch,
-            intent: crate::launch_history::RecoveryIntent { body: [0; 32], source_utc_ms: 1,
-                backend: "0".repeat(32), principal_context: "0".repeat(32), source_epoch: 0 },
+            board: board.sender_id().into(),
+            desired: 0,
+            boot: 42,
+            epoch,
+            intent: crate::launch_history::RecoveryIntent {
+                body: [0; 32],
+                source_utc_ms: 1,
+                backend: "0".repeat(32),
+                principal_context: "0".repeat(32),
+                source_epoch: 0,
+            },
             kind: crate::launch_history::RecoveryIntentKind::Normal,
-            original_first: None, uncertain_first: None,
+            original_first: None,
+            uncertain_first: None,
         }
     }
     #[test]
     fn healthy_idle_needs_no_abort_startup_or_idle_and_safe_outputs() {
         let now = Stamp::now();
-        assert!(readback_healthy_idle(Board::ActuatorBoard, &row(Board::ActuatorBoard, 0, PHYSICAL_OK, 3), now));
-        assert!(readback_healthy_idle(Board::ValveBoard, &row(Board::ValveBoard, 1, PHYSICAL_OK, 3), now));
-        assert!(readback_healthy_idle(Board::DaqBoard, &row(Board::DaqBoard, 1, METADATA_OK, 3), now));
-        assert!(!readback_healthy_idle(Board::ActuatorBoard, &row(Board::ActuatorBoard, 0, PHYSICAL_OK | 1, 3), now), "aborted");
-        assert!(!readback_healthy_idle(Board::ActuatorBoard, &row(Board::ActuatorBoard, 7, PHYSICAL_OK, 3), now), "Launch state");
-        assert!(!readback_healthy_idle(Board::ActuatorBoard, &row(Board::ActuatorBoard, 0, PHYSICAL_OK & !2, 3), now), "unsafe outputs");
+        assert!(readback_healthy_idle(
+            Board::ActuatorBoard,
+            &row(Board::ActuatorBoard, 0, PHYSICAL_OK, 3),
+            now
+        ));
+        assert!(readback_healthy_idle(
+            Board::ValveBoard,
+            &row(Board::ValveBoard, 1, PHYSICAL_OK, 3),
+            now
+        ));
+        assert!(readback_healthy_idle(
+            Board::DaqBoard,
+            &row(Board::DaqBoard, 1, METADATA_OK, 3),
+            now
+        ));
+        assert!(
+            !readback_healthy_idle(
+                Board::ActuatorBoard,
+                &row(Board::ActuatorBoard, 0, PHYSICAL_OK | 1, 3),
+                now
+            ),
+            "aborted"
+        );
+        assert!(
+            !readback_healthy_idle(
+                Board::ActuatorBoard,
+                &row(Board::ActuatorBoard, 7, PHYSICAL_OK, 3),
+                now
+            ),
+            "Launch state"
+        );
+        assert!(
+            !readback_healthy_idle(
+                Board::ActuatorBoard,
+                &row(Board::ActuatorBoard, 0, PHYSICAL_OK & !2, 3),
+                now
+            ),
+            "unsafe outputs"
+        );
         let mut unsafe_outputs = row(Board::ValveBoard, 1, PHYSICAL_OK, 3);
         unsafe_outputs.value.outputs = 1;
-        assert!(!readback_healthy_idle(Board::ValveBoard, &unsafe_outputs, now));
-        assert!(!readback_healthy_idle(Board::ActuatorBoard, &row(Board::ActuatorBoard, 0, PHYSICAL_OK, 3), now + READBACK_TTL + Duration::from_millis(1)), "stale");
+        assert!(!readback_healthy_idle(
+            Board::ValveBoard,
+            &unsafe_outputs,
+            now
+        ));
+        assert!(
+            !readback_healthy_idle(
+                Board::ActuatorBoard,
+                &row(Board::ActuatorBoard, 0, PHYSICAL_OK, 3),
+                now + READBACK_TTL + Duration::from_millis(1)
+            ),
+            "stale"
+        );
     }
     #[test]
     fn pending_target_is_satisfied_only_by_a_fresh_healthy_readback() {
         let now = Stamp::now();
         let ab = Board::ActuatorBoard;
-        assert!(pending_target_satisfied(ab, &target(ab, 3), Some(&row(ab, 0, PHYSICAL_OK, 3)), true, now), "same epoch");
-        assert!(pending_target_satisfied(ab, &target(ab, 3), Some(&row(ab, 1, PHYSICAL_OK, 4)), true, now), "newer epoch");
-        assert!(!pending_target_satisfied(ab, &target(ab, 4), Some(&row(ab, 0, PHYSICAL_OK, 3)), true, now), "older epoch");
-        assert!(!pending_target_satisfied(ab, &target(ab, 3), Some(&row(ab, 0, PHYSICAL_OK | 1, 3)), true, now), "aborted");
-        assert!(!pending_target_satisfied(ab, &target(ab, 3), Some(&row(ab, 0, PHYSICAL_OK, 3)), false, now), "endpoint unverified");
-        assert!(!pending_target_satisfied(ab, &target(ab, 3), None, true, now), "no readback");
+        assert!(
+            pending_target_satisfied(
+                ab,
+                &target(ab, 3),
+                Some(&row(ab, 0, PHYSICAL_OK, 3)),
+                true,
+                now
+            ),
+            "same epoch"
+        );
+        assert!(
+            pending_target_satisfied(
+                ab,
+                &target(ab, 3),
+                Some(&row(ab, 1, PHYSICAL_OK, 4)),
+                true,
+                now
+            ),
+            "newer epoch"
+        );
+        assert!(
+            !pending_target_satisfied(
+                ab,
+                &target(ab, 4),
+                Some(&row(ab, 0, PHYSICAL_OK, 3)),
+                true,
+                now
+            ),
+            "older epoch"
+        );
+        assert!(
+            !pending_target_satisfied(
+                ab,
+                &target(ab, 3),
+                Some(&row(ab, 0, PHYSICAL_OK | 1, 3)),
+                true,
+                now
+            ),
+            "aborted"
+        );
+        assert!(
+            !pending_target_satisfied(
+                ab,
+                &target(ab, 3),
+                Some(&row(ab, 0, PHYSICAL_OK, 3)),
+                false,
+                now
+            ),
+            "endpoint unverified"
+        );
+        assert!(
+            !pending_target_satisfied(ab, &target(ab, 3), None, true, now),
+            "no readback"
+        );
         let mut rebooted = row(ab, 0, PHYSICAL_OK, 3);
         rebooted.value.boot = 43;
-        assert!(pending_target_satisfied(ab, &target(ab, 3), Some(&rebooted), true, now), "power-cycled board back healthy");
+        assert!(
+            pending_target_satisfied(ab, &target(ab, 3), Some(&rebooted), true, now),
+            "power-cycled board back healthy"
+        );
         let mut rebooted_low_epoch = row(ab, 0, PHYSICAL_OK, 1);
         rebooted_low_epoch.value.boot = 43;
-        assert!(pending_target_satisfied(ab, &target(ab, 3), Some(&rebooted_low_epoch), true, now), "new boot restarts its epoch");
+        assert!(
+            pending_target_satisfied(ab, &target(ab, 3), Some(&rebooted_low_epoch), true, now),
+            "new boot restarts its epoch"
+        );
         let mut rebooted_aborted = row(ab, 0, PHYSICAL_OK | 1, 3);
         rebooted_aborted.value.boot = 43;
-        assert!(!pending_target_satisfied(ab, &target(ab, 3), Some(&rebooted_aborted), true, now), "power-cycled but aborted");
+        assert!(
+            !pending_target_satisfied(ab, &target(ab, 3), Some(&rebooted_aborted), true, now),
+            "power-cycled but aborted"
+        );
         let mut rebooted_unsafe = row(ab, 0, PHYSICAL_OK & !2, 3);
         rebooted_unsafe.value.boot = 43;
-        assert!(!pending_target_satisfied(ab, &target(ab, 3), Some(&rebooted_unsafe), true, now), "power-cycled, unsafe outputs");
+        assert!(
+            !pending_target_satisfied(ab, &target(ab, 3), Some(&rebooted_unsafe), true, now),
+            "power-cycled, unsafe outputs"
+        );
         let mut first = target(ab, 3);
         first.kind = crate::launch_history::RecoveryIntentKind::First;
-        assert!(!pending_target_satisfied(ab, &first, Some(&row(ab, 0, PHYSICAL_OK, 3)), true, now), "commissioning uncertainty");
-        assert!(!pending_target_satisfied(Board::ValveBoard, &target(ab, 3), Some(&row(Board::ValveBoard, 0, PHYSICAL_OK, 3)), true, now), "other board");
+        assert!(
+            !pending_target_satisfied(ab, &first, Some(&row(ab, 0, PHYSICAL_OK, 3)), true, now),
+            "commissioning uncertainty"
+        );
+        assert!(
+            !pending_target_satisfied(
+                Board::ValveBoard,
+                &target(ab, 3),
+                Some(&row(Board::ValveBoard, 0, PHYSICAL_OK, 3)),
+                true,
+                now
+            ),
+            "other board"
+        );
     }
     #[test]
     fn pending_blockers_ignore_unexpected_boards_and_name_absent_ones() {
         let ab = index(Board::ActuatorBoard).unwrap();
         let vb = index(Board::ValveBoard).unwrap();
         let fc = index(Board::FlightComputer).unwrap();
-        let targets = [target(Board::ActuatorBoard, 3), target(Board::ValveBoard, 3), target(Board::FlightComputer, 3)];
+        let targets = [
+            target(Board::ActuatorBoard, 3),
+            target(Board::ValveBoard, 3),
+            target(Board::FlightComputer, 3),
+        ];
         let test_fire = scope::mode_scope(crate::station_mode::Mode::TestFire);
         let hitl = scope::mode_scope(crate::station_mode::Mode::Hitl);
         // Test fire never expects the AV bay: an unreadable FC target does not block.
-        let out = pending_blockers_from(&targets, 1 << ab | 1 << vb, test_fire, |at, _, _| at != fc);
+        let out =
+            pending_blockers_from(&targets, 1 << ab | 1 << vb, test_fire, |at, _, _| at != fc);
         assert_eq!(out, PendingBlockers::default());
         // HITL expects the FC: absent and unsatisfied, it blocks and is named absent.
         let out = pending_blockers_from(&targets, 1 << ab | 1 << vb, hitl, |at, _, _| at != fc);
-        assert_eq!(out, PendingBlockers { unsatisfied: 1 << fc, absent: 1 << fc });
+        assert_eq!(
+            out,
+            PendingBlockers {
+                unsatisfied: 1 << fc,
+                absent: 1 << fc
+            }
+        );
         // A present unsatisfied board is never reported absent.
         let out = pending_blockers_from(&targets, 1 << ab | 1 << vb, hitl, |at, _, _| at == ab);
-        assert_eq!(out, PendingBlockers { unsatisfied: 1 << vb | 1 << fc, absent: 1 << fc });
+        assert_eq!(
+            out,
+            PendingBlockers {
+                unsatisfied: 1 << vb | 1 << fc,
+                absent: 1 << fc
+            }
+        );
         let mut unknown = target(Board::ActuatorBoard, 3);
         unknown.board = "XX".into();
-        assert_eq!(pending_blockers_from(&[unknown], 0x7f, hitl, |_, _, _| true).unsatisfied, 0x80);
-        assert_eq!(board_names(1 << fc | 1 << vb), vec![Board::FlightComputer.sender_id(), Board::ValveBoard.sender_id()]);
+        assert_eq!(
+            pending_blockers_from(&[unknown], 0x7f, hitl, |_, _, _| true).unsatisfied,
+            0x80
+        );
+        assert_eq!(
+            board_names(1 << fc | 1 << vb),
+            vec![
+                Board::FlightComputer.sender_id(),
+                Board::ValveBoard.sender_id()
+            ]
+        );
     }
     #[test]
     fn launch_lock_releases_only_when_every_present_required_board_is_healthy() {
@@ -3063,17 +3781,37 @@ mod launch_lock_release_tests {
         let vb = 1 << index(Board::ValveBoard).unwrap();
         let daq = 1 << index(Board::DaqBoard).unwrap();
         assert!(launch_lock_release_ready(true, ab | vb, ab | vb));
-        assert!(launch_lock_release_ready(true, ab | vb, ab | vb | daq), "a missing board does not block");
-        assert!(!launch_lock_release_ready(true, ab | vb, ab), "an aborted or unproven board blocks");
-        assert!(!launch_lock_release_ready(true, 0, 0), "an empty network never unlocks Launch");
-        assert!(!launch_lock_release_ready(false, ab, ab), "station not in Startup/Idle or a board Abort/missed reset");
+        assert!(
+            launch_lock_release_ready(true, ab | vb, ab | vb | daq),
+            "a missing board does not block"
+        );
+        assert!(
+            !launch_lock_release_ready(true, ab | vb, ab),
+            "an aborted or unproven board blocks"
+        );
+        assert!(
+            !launch_lock_release_ready(true, 0, 0),
+            "an empty network never unlocks Launch"
+        );
+        assert!(
+            !launch_lock_release_ready(false, ab, ab),
+            "station not in Startup/Idle or a board Abort/missed reset"
+        );
     }
     #[tokio::test]
     async fn tclock_reset_alone_never_releases_and_an_aborted_board_still_blocks() {
         let state = crate::state::tests::test_app_state().await;
-        state.launch_history.lock().unwrap().inhibit_automatic_actions().unwrap();
+        state
+            .launch_history
+            .lock()
+            .unwrap()
+            .inhibit_automatic_actions()
+            .unwrap();
         state.try_reset_launch_clock().ok();
-        assert!(!try_release_launch_lock(&state), "no fresh board proof: a T-clock reset cannot unlock");
+        assert!(
+            !try_release_launch_lock(&state),
+            "no fresh board proof: a T-clock reset cannot unlock"
+        );
         assert!(state.launch_history.lock().unwrap().launch_locked());
         // A board readback that reports Abort is never healthy.
         state.board_recovery.inner.lock().unwrap().values[index(Board::ActuatorBoard).unwrap()] =
@@ -3106,12 +3844,18 @@ mod abort_push_tests {
     }
     async fn verified_ab() -> Arc<AppState> {
         let state = crate::state::tests::test_app_state().await;
-        let host = Arc::new(sedsnet::router::Router::new(sedsnet::router::RouterConfig::new([]).with_sender("GS")));
+        let host = Arc::new(sedsnet::router::Router::new(
+            sedsnet::router::RouterConfig::new([]).with_sender("GS"),
+        ));
         let side = host.add_side_packed("umbilical", |_| Ok(()));
         for board in [Board::ActuatorBoard, Board::ValveBoard] {
             host.rx_from_side(
                 &sedsnet::discovery::build_discovery_announce(
-                    board.sender_id(), 1, &[crate::telemetry_schema::endpoint(endpoint(board))]).unwrap(),
+                    board.sender_id(),
+                    1,
+                    &[crate::telemetry_schema::endpoint(endpoint(board))],
+                )
+                .unwrap(),
                 side,
             )
             .unwrap();
@@ -3126,7 +3870,11 @@ mod abort_push_tests {
         let state = verified_ab().await;
         assert_eq!(state.board_abort.masks().0 & (1 << AB), 0);
         observe(&state, &push(1, 9, 1_000)).unwrap();
-        assert_ne!(state.board_abort.masks().0 & (1 << AB), 0, "AB reads Aborted from its push");
+        assert_ne!(
+            state.board_abort.masks().0 & (1 << AB),
+            0,
+            "AB reads Aborted from its push"
+        );
     }
 
     #[tokio::test]
@@ -3137,14 +3885,29 @@ mod abort_push_tests {
         assert!(inner.values[AB].is_none(), "no readback row from a push");
         assert!(inner.queries[AB].is_none(), "no query answered by a push");
         drop(inner);
-        assert_eq!(state.board_abort.masks().1 & (1 << AB), 0, "no launch proof");
-        assert!(!state.board_abort.ignition_pair_current(), "no ignition-pair proof");
+        assert_eq!(
+            state.board_abort.masks().1 & (1 << AB),
+            0,
+            "no launch proof"
+        );
+        assert!(
+            !state.board_abort.ignition_pair_current(),
+            "no ignition-pair proof"
+        );
         // A push with the latch flag that also claims healthy outputs and a
         // clear state is still only an Abort raise.
-        let mut wire = push(1 | 4 | OUTPUTS_VALID | 2, 10, 2_000).payload().to_vec();
+        let mut wire = push(1 | 4 | OUTPUTS_VALID | 2, 10, 2_000)
+            .payload()
+            .to_vec();
         wire[2] = crate::types::FlightState::Idle as u8;
-        let packet = Packet::new(crate::telemetry_schema::data_type(STATUS_TYPE),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")], "AB", 124, Arc::from(wire)).unwrap();
+        let packet = Packet::new(
+            crate::telemetry_schema::data_type(STATUS_TYPE),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "AB",
+            124,
+            Arc::from(wire),
+        )
+        .unwrap();
         observe(&state, &packet).unwrap();
         assert!(state.board_recovery.inner.lock().unwrap().values[AB].is_none());
         assert_eq!(state.board_abort.masks().1 & (1 << AB), 0);
@@ -3156,18 +3919,43 @@ mod abort_push_tests {
         let state = verified_ab().await;
         observe(&state, &push(1, 9, 1_000)).unwrap();
         let revision = state.board_abort.abort_revision();
-        assert!(observe(&state, &push(1, 9, 1_000)).is_err(), "the same push again");
-        assert!(observe(&state, &push(1, 8, 5_000)).is_err(), "an older epoch");
-        assert!(observe(&state, &push(1, 9, 900)).is_err(), "earlier in the same epoch");
-        assert_eq!(state.board_abort.abort_revision(), revision, "a replay raises nothing");
+        assert!(
+            observe(&state, &push(1, 9, 1_000)).is_err(),
+            "the same push again"
+        );
+        assert!(
+            observe(&state, &push(1, 8, 5_000)).is_err(),
+            "an older epoch"
+        );
+        assert!(
+            observe(&state, &push(1, 9, 900)).is_err(),
+            "earlier in the same epoch"
+        );
+        assert_eq!(
+            state.board_abort.abort_revision(),
+            revision,
+            "a replay raises nothing"
+        );
         // Older than the board's latest readback (taken after a recovery).
         state.board_recovery.inner.lock().unwrap().values[AB] = Some(Observation {
-            value: Readback { result: 0, state: Some(1), flags: STATE_VALID, nonce: 5, boot: 2, epoch: 11,
-                uptime: 9_000, outputs: 0, issuer: 1 },
+            value: Readback {
+                result: 0,
+                state: Some(1),
+                flags: STATE_VALID,
+                nonce: 5,
+                boot: 2,
+                epoch: 11,
+                uptime: 9_000,
+                outputs: 0,
+                issuer: 1,
+            },
             received: Stamp::now(),
             observed_after: Stamp::now(),
         });
-        assert!(observe(&state, &push(1, 10, 8_000)).is_err(), "older than the latest readback");
+        assert!(
+            observe(&state, &push(1, 10, 8_000)).is_err(),
+            "older than the latest readback"
+        );
         assert_eq!(state.board_abort.abort_revision(), revision);
         // A later latch is a new Abort.
         observe(&state, &push(1, 11, 9_500)).unwrap();
@@ -3201,22 +3989,44 @@ mod abort_push_tests {
         const PB: usize = 2;
         let mut wire = push(1, 9, 1_000).payload().to_vec();
         wire[20] = 9;
-        let pb = Packet::new(crate::telemetry_schema::data_type(STATUS_TYPE),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")], "PB", 125, Arc::from(wire.clone())).unwrap();
+        let pb = Packet::new(
+            crate::telemetry_schema::data_type(STATUS_TYPE),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "PB",
+            125,
+            Arc::from(wire.clone()),
+        )
+        .unwrap();
         assert_eq!(state.board_abort.masks().0 & (1 << PB), 0);
         observe(&state, &pb).unwrap();
-        assert_ne!(state.board_abort.masks().0 & (1 << PB), 0, "PB is shown Aborted from its push at once");
+        assert_ne!(
+            state.board_abort.masks().0 & (1 << PB),
+            0,
+            "PB is shown Aborted from its push at once"
+        );
         // Never a clear, and a push without the latch flag raises nothing.
         let mut clear = wire.clone();
         clear[3] &= !1;
         clear[24..28].copy_from_slice(&2_000u32.to_le_bytes());
-        let pb_clear = Packet::new(crate::telemetry_schema::data_type(STATUS_TYPE),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")], "PB", 126, Arc::from(clear)).unwrap();
+        let pb_clear = Packet::new(
+            crate::telemetry_schema::data_type(STATUS_TYPE),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "PB",
+            126,
+            Arc::from(clear),
+        )
+        .unwrap();
         assert!(observe(&state, &pb_clear).is_err());
         assert_ne!(state.board_abort.masks().0 & (1 << PB), 0, "still Aborted");
         // An unknown sender is never a board.
-        let stranger = Packet::new(crate::telemetry_schema::data_type(STATUS_TYPE),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")], "XYZ", 127, Arc::from(wire)).unwrap();
+        let stranger = Packet::new(
+            crate::telemetry_schema::data_type(STATUS_TYPE),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "XYZ",
+            127,
+            Arc::from(wire),
+        )
+        .unwrap();
         assert!(observe(&state, &stranger).is_err());
     }
 }

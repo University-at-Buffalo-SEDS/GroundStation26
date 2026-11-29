@@ -206,7 +206,15 @@ impl Data<'_> {
         } else {
             (0, 0, &p[DATA_HEADER..])
         };
-        Some(Data { xfer: p[1], flags, seq: u16_at(p, 3), block: u32_at(p, 5), raw_len, crc, body })
+        Some(Data {
+            xfer: p[1],
+            flags,
+            seq: u16_at(p, 3),
+            block: u32_at(p, 5),
+            raw_len,
+            crc,
+            body,
+        })
     }
 }
 
@@ -256,12 +264,21 @@ pub(crate) fn crc32(bytes: &[u8]) -> u32 {
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
-    ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().try_into().expect("32 bytes")
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .try_into()
+        .expect("32 bytes")
 }
 
 /// Rate in B/s -> the 16-byte wire unit (at least 1 unless 0).
 pub(crate) fn rate_units(bytes_per_sec: u64) -> u16 {
-    if bytes_per_sec == 0 { 0 } else { bytes_per_sec.div_ceil(RATE_UNIT).clamp(1, u64::from(u16::MAX)) as u16 }
+    if bytes_per_sec == 0 {
+        0
+    } else {
+        bytes_per_sec
+            .div_ceil(RATE_UNIT)
+            .clamp(1, u64::from(u16::MAX)) as u16
+    }
 }
 
 // ---------------------------------------------------------- GS receiver
@@ -377,7 +394,16 @@ impl Receiver {
             // Already handed out (a resent or overlapping block).
             return out;
         }
-        self.pieces.insert(seq, Piece { flags: d.flags, block: d.block, raw_len: d.raw_len, crc: d.crc, body: d.body.to_vec() });
+        self.pieces.insert(
+            seq,
+            Piece {
+                flags: d.flags,
+                block: d.block,
+                raw_len: d.raw_len,
+                crc: d.crc,
+                body: d.body.to_vec(),
+            },
+        );
         if let Some(result) = self.try_block(seq) {
             match result {
                 Ok(()) => out.block_done = true,
@@ -401,18 +427,23 @@ impl Receiver {
         let mut last = seq;
         while self.pieces[&last].flags & DATA_LAST == 0 {
             let next = last + 1;
-            if self.pieces.get(&next)?.block != block || self.pieces[&next].flags & DATA_FIRST != 0 {
+            if self.pieces.get(&next)?.block != block || self.pieces[&next].flags & DATA_FIRST != 0
+            {
                 return None;
             }
             last = next;
         }
-        let parts: Vec<Piece> = (first..=last).filter_map(|s| self.pieces.remove(&s)).collect();
+        let parts: Vec<Piece> = (first..=last)
+            .filter_map(|s| self.pieces.remove(&s))
+            .collect();
         let tail = parts.last().expect("one piece");
         let (flags, raw_len, crc) = (tail.flags, tail.raw_len as usize, tail.crc);
         let offset = u64::from(block);
         let body: Vec<u8> = parts.iter().flat_map(|p| p.body.iter().copied()).collect();
         let decoded = decode_body(&body, flags, raw_len);
-        let ok = decoded.as_ref().is_some_and(|raw| raw.len() == raw_len && crc32(raw) == crc)
+        let ok = decoded
+            .as_ref()
+            .is_some_and(|raw| raw.len() == raw_len && crc32(raw) == crc)
             && raw_len > 0
             && offset + raw_len as u64 <= self.range_end;
         if !ok {
@@ -453,7 +484,13 @@ impl Receiver {
         for seq in self.received.range(self.una + 1..self.una + 33) {
             bitmap |= 1 << (seq - self.una - 1);
         }
-        Ack { xfer: self.xfer, una: self.una as u16, bitmap, rate, window }
+        Ack {
+            xfer: self.xfer,
+            una: self.una as u16,
+            bitmap,
+            rate,
+            window,
+        }
     }
 }
 
@@ -469,7 +506,11 @@ fn decode_body(body: &[u8], flags: u8, raw_len: usize) -> Option<Vec<u8>> {
     } else {
         body
     };
-    if flags & DATA_SDX != 0 { sdx::decode_block(body, raw_len).ok() } else { Some(body.to_vec()) }
+    if flags & DATA_SDX != 0 {
+        sdx::decode_block(body, raw_len).ok()
+    } else {
+        Some(body.to_vec())
+    }
 }
 
 // ------------------------------------------------------------ board side
@@ -562,9 +603,20 @@ const SESSION_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl Session {
     /// Answers an OPEN; a session when the range is non-empty.
-    pub(crate) fn open(req: &Open, snap: Snapshot, opts: &ServeOptions, corrupt: bool, now: Instant) -> (OpenAnswer, Option<Self>) {
+    pub(crate) fn open(
+        req: &Open,
+        snap: Snapshot,
+        opts: &ServeOptions,
+        corrupt: bool,
+        now: Instant,
+    ) -> (OpenAnswer, Option<Self>) {
         let size = snap.bytes.len();
-        let mut answer = OpenAnswer { xfer: req.xfer, size: size as u32, offset: req.offset, ..OpenAnswer::default() };
+        let mut answer = OpenAnswer {
+            xfer: req.xfer,
+            size: size as u32,
+            offset: req.offset,
+            ..OpenAnswer::default()
+        };
         let offset = req.offset as usize;
         if offset > size {
             answer.status = STATUS_BAD_OFFSET;
@@ -574,15 +626,24 @@ impl Session {
             answer.status = STATUS_END;
             return (answer, None);
         }
-        if !(1..=32).contains(&req.window) || !(1..=64).contains(&req.block_kib) || usize::from(req.msg) <= DATA_HEADER_MAX {
+        if !(1..=32).contains(&req.window)
+            || !(1..=64).contains(&req.block_kib)
+            || usize::from(req.msg) <= DATA_HEADER_MAX
+        {
             answer.status = STATUS_BAD_MESSAGE;
             return (answer, None);
         }
-        let end = if req.length == 0 { size } else { size.min(offset + req.length as usize) };
+        let end = if req.length == 0 {
+            size
+        } else {
+            size.min(offset + req.length as usize)
+        };
         let msg = req.msg.min(opts.max_msg);
         let sdx = req.flags & OPEN_SDX != 0;
         let zstd = sdx && opts.zstd && req.flags & OPEN_ZSTD != 0;
-        answer.flags = u8::from(sdx) * OPEN_SDX | u8::from(zstd) * OPEN_ZSTD | u8::from(snap.growing) * OPEN_GROWING;
+        answer.flags = u8::from(sdx) * OPEN_SDX
+            | u8::from(zstd) * OPEN_ZSTD
+            | u8::from(snap.growing) * OPEN_GROWING;
         answer.length = (end - offset) as u32;
         answer.msg = msg;
         answer.block_kib = req.block_kib;
@@ -643,13 +704,19 @@ impl Session {
         }
         // Gaps below a received message were lost.
         if let Some(h) = highest {
-            let missing: Vec<u64> = self.unacked.range(..h).filter(|(_, s)| s.last_sent.is_some()).map(|(seq, _)| *seq).collect();
+            let missing: Vec<u64> = self
+                .unacked
+                .range(..h)
+                .filter(|(_, s)| s.last_sent.is_some())
+                .map(|(seq, _)| *seq)
+                .collect();
             self.resend.extend(missing);
         }
     }
 
     pub(crate) fn finished(&self, now: Instant) -> bool {
-        (self.cursor >= self.end && self.unacked.is_empty()) || now.duration_since(self.last_ack) >= SESSION_TIMEOUT
+        (self.cursor >= self.end && self.unacked.is_empty())
+            || now.duration_since(self.last_ack) >= SESSION_TIMEOUT
     }
 
     /// DATA messages due now.
@@ -663,15 +730,25 @@ impl Session {
         }
         self.tokens = (self.tokens + dt * self.rate as f64).min(self.msg as f64);
         if !self.unacked.is_empty() && now.duration_since(self.last_progress) >= STALL_RESEND {
-            let seqs: Vec<u64> = self.unacked.iter().filter(|(_, s)| s.last_sent.is_some()).map(|(seq, _)| *seq).collect();
+            let seqs: Vec<u64> = self
+                .unacked
+                .iter()
+                .filter(|(_, s)| s.last_sent.is_some())
+                .map(|(seq, _)| *seq)
+                .collect();
             self.resend.extend(seqs);
             self.last_progress = now;
         }
         while self.tokens >= 0.0 {
-            if self.last_send.is_some_and(|t| now.duration_since(t) < self.min_gap) {
+            if self
+                .last_send
+                .is_some_and(|t| now.duration_since(t) < self.min_gap)
+            {
                 break;
             }
-            let Some(seq) = self.next_to_send(now) else { break };
+            let Some(seq) = self.next_to_send(now) else {
+                break;
+            };
             let sent = self.unacked.get_mut(&seq).expect("message");
             sent.last_sent = Some(now);
             self.tokens -= sent.bytes.len() as f64;
@@ -683,7 +760,10 @@ impl Session {
 
     fn next_to_send(&mut self, now: Instant) -> Option<u64> {
         let due = self.resend.iter().copied().find(|seq| {
-            self.unacked.get(seq).is_some_and(|s| s.last_sent.is_none_or(|t| now.duration_since(t) >= RESEND_HOLD))
+            self.unacked.get(seq).is_some_and(|s| {
+                s.last_sent
+                    .is_none_or(|t| now.duration_since(t) >= RESEND_HOLD)
+            })
         });
         if let Some(seq) = due {
             self.resend.remove(&seq);
@@ -704,7 +784,9 @@ impl Session {
     fn cut_block(&mut self) {
         let start = self.cursor;
         let slice = &self.data[start..self.end];
-        let (used, mut body) = if self.sdx { sdx::Encoder::encode_block(slice, self.block_bytes) } else {
+        let (used, mut body) = if self.sdx {
+            sdx::Encoder::encode_block(slice, self.block_bytes)
+        } else {
             let used = slice.len().min(self.block_bytes);
             (used, slice[..used].to_vec())
         };
@@ -735,8 +817,23 @@ impl Session {
                     flags |= DATA_END;
                 }
             }
-            let bytes = Data { xfer: self.xfer, flags, seq: self.next_seq as u16, block: start as u32, raw_len: used as u32, crc, body: chunk }.encode();
-            self.unacked.insert(self.next_seq, Sent { bytes, last_sent: None });
+            let bytes = Data {
+                xfer: self.xfer,
+                flags,
+                seq: self.next_seq as u16,
+                block: start as u32,
+                raw_len: used as u32,
+                crc,
+                body: chunk,
+            }
+            .encode();
+            self.unacked.insert(
+                self.next_seq,
+                Sent {
+                    bytes,
+                    last_sent: None,
+                },
+            );
             self.next_seq += 1;
         }
     }
@@ -744,7 +841,13 @@ impl Session {
 
 /// Serves a [`Catalog`] on a P2P stream port: LIST, OPEN/ACK/DATA, HASH,
 /// CANCEL and the catalog's own requests. `peer` restricts it to one host.
-pub(crate) fn serve(router: &Arc<Router>, port: u16, catalog: Arc<dyn Catalog>, opts: ServeOptions, peer: Option<&'static str>) -> Result<(), String> {
+pub(crate) fn serve(
+    router: &Arc<Router>,
+    port: u16,
+    catalog: Arc<dyn Catalog>,
+    opts: ServeOptions,
+    peer: Option<&'static str>,
+) -> Result<(), String> {
     type Sessions = Arc<Mutex<HashMap<P2pStreamId, Session>>>;
     let sessions: Sessions = Arc::default();
     let reply = router.clone();
@@ -753,7 +856,10 @@ pub(crate) fn serve(router: &Arc<Router>, port: u16, catalog: Arc<dyn Catalog>, 
     router
         .bind_p2p_stream_port(port, move |event| {
             let mut sessions = handler_sessions.lock().unwrap_or_else(|e| e.into_inner());
-            if matches!(event.kind, P2pStreamEventKind::Closed | P2pStreamEventKind::Reset) {
+            if matches!(
+                event.kind,
+                P2pStreamEventKind::Closed | P2pStreamEventKind::Reset
+            ) {
                 sessions.remove(&event.stream_id);
                 return Ok(());
             }
@@ -775,7 +881,17 @@ pub(crate) fn serve(router: &Arc<Router>, port: u16, catalog: Arc<dyn Catalog>, 
                 OP_LIST if p.len() == 4 => {
                     let index = u16::from_le_bytes([p[2], p[3]]);
                     let entry = catalog.list(p[1], index);
-                    let mut f = vec![OP_LIST | RESPONSE, if entry.is_some() { STATUS_OK } else { STATUS_END }, p[1], p[2], p[3]];
+                    let mut f = vec![
+                        OP_LIST | RESPONSE,
+                        if entry.is_some() {
+                            STATUS_OK
+                        } else {
+                            STATUS_END
+                        },
+                        p[1],
+                        p[2],
+                        p[3],
+                    ];
                     let (name, size, open) = entry.unwrap_or_default();
                     f.extend_from_slice(&(size as u32).to_le_bytes());
                     f.extend_from_slice(&[u8::from(open), name.len() as u8, 0]);
@@ -788,19 +904,40 @@ pub(crate) fn serve(router: &Arc<Router>, port: u16, catalog: Arc<dyn Catalog>, 
                         sessions.remove(&event.stream_id);
                         match catalog.file(open.dir, &open.name) {
                             Ok(snap) => {
-                                let (answer, session) = Session::open(&open, snap, &opts, catalog.corrupt_next_block(), now);
+                                let (answer, session) = Session::open(
+                                    &open,
+                                    snap,
+                                    &opts,
+                                    catalog.corrupt_next_block(),
+                                    now,
+                                );
                                 if let Some(session) = session {
                                     sessions.insert(event.stream_id, session);
                                 }
                                 Some(answer.encode())
                             }
-                            Err(status) => Some(OpenAnswer { status, xfer: open.xfer, ..OpenAnswer::default() }.encode()),
+                            Err(status) => Some(
+                                OpenAnswer {
+                                    status,
+                                    xfer: open.xfer,
+                                    ..OpenAnswer::default()
+                                }
+                                .encode(),
+                            ),
                         }
                     }
-                    None => Some(OpenAnswer { status: STATUS_BAD_MESSAGE, ..OpenAnswer::default() }.encode()),
+                    None => Some(
+                        OpenAnswer {
+                            status: STATUS_BAD_MESSAGE,
+                            ..OpenAnswer::default()
+                        }
+                        .encode(),
+                    ),
                 },
                 OP_ACK => {
-                    if let (Some(ack), Some(session)) = (Ack::decode(p), sessions.get_mut(&event.stream_id)) {
+                    if let (Some(ack), Some(session)) =
+                        (Ack::decode(p), sessions.get_mut(&event.stream_id))
+                    {
                         catalog.on_ack(&ack);
                         session.on_ack(&ack, now);
                     }
@@ -809,11 +946,26 @@ pub(crate) fn serve(router: &Arc<Router>, port: u16, catalog: Arc<dyn Catalog>, 
                 OP_HASH if p.len() >= 3 && p.len() == 3 + usize::from(p[2]) => {
                     let name = std::str::from_utf8(&p[3..]).unwrap_or("");
                     let answer = if sessions.contains_key(&event.stream_id) {
-                        HashAnswer { status: STATUS_BUSY, flags: 0, size: 0, sha256: [0; 32] }
+                        HashAnswer {
+                            status: STATUS_BUSY,
+                            flags: 0,
+                            size: 0,
+                            sha256: [0; 32],
+                        }
                     } else {
                         match catalog.hash(p[1], name) {
-                            Ok((size, sha256, growing)) => HashAnswer { status: STATUS_OK, flags: if growing { OPEN_GROWING } else { 0 }, size: size as u32, sha256 },
-                            Err(status) => HashAnswer { status, flags: 0, size: 0, sha256: [0; 32] },
+                            Ok((size, sha256, growing)) => HashAnswer {
+                                status: STATUS_OK,
+                                flags: if growing { OPEN_GROWING } else { 0 },
+                                size: size as u32,
+                                sha256,
+                            },
+                            Err(status) => HashAnswer {
+                                status,
+                                flags: 0,
+                                size: 0,
+                                sha256: [0; 32],
+                            },
                         }
                     };
                     Some(answer.encode())
@@ -823,7 +975,9 @@ pub(crate) fn serve(router: &Arc<Router>, port: u16, catalog: Arc<dyn Catalog>, 
                     catalog.on_cancel();
                     Some(vec![OP_CANCEL | RESPONSE, STATUS_OK])
                 }
-                _ => catalog.other(p).or_else(|| Some(vec![p[0] | RESPONSE, STATUS_BAD_MESSAGE])),
+                _ => catalog
+                    .other(p)
+                    .or_else(|| Some(vec![p[0] | RESPONSE, STATUS_BAD_MESSAGE])),
             };
             drop(sessions);
             if let Some(answer) = answer {
@@ -842,7 +996,11 @@ pub(crate) fn serve(router: &Arc<Router>, port: u16, catalog: Arc<dyn Catalog>, 
                 let now = Instant::now();
                 let mut sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
                 sessions.retain(|_, s| !s.finished(now));
-                let due = sessions.iter_mut().map(|(id, s)| (*id, s.poll(now))).filter(|(_, m)| !m.is_empty()).collect();
+                let due = sessions
+                    .iter_mut()
+                    .map(|(id, s)| (*id, s.poll(now)))
+                    .filter(|(_, m)| !m.is_empty())
+                    .collect();
                 for s in sessions.values_mut() {
                     raw += std::mem::take(&mut s.fresh_raw);
                 }

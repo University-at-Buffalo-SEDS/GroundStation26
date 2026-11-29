@@ -62,7 +62,10 @@ fn clients(p: &Pairing, r: &Pairing, view: Transport) -> (Runtime, Runtime, Tran
     rr.receive(r, rv, Mode::Normal, &reply).unwrap();
     (primary, rr, rv)
 }
-#[expect(clippy::too_many_arguments, reason = "Fixture independently controls primary and recovery identities, sessions and operation")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Fixture independently controls primary and recovery identities, sessions and operation"
+)]
 fn request(
     p: &Pairing,
     r: &Pairing,
@@ -487,7 +490,11 @@ async fn recovery_websocket_policy_uses_primary_projection_and_new_signed_observ
         station_recovery: None,
         key_enabled: true,
         software_buttons_enabled: true,
-        controls: vec![crate::sequences::ActionControl { disabled_reason: None, requested: None, network_note: None, progress: None,
+        controls: vec![crate::sequences::ActionControl {
+            disabled_reason: None,
+            requested: None,
+            network_note: None,
+            progress: None,
             cmd: "ToggleAvBayUnderglow".into(),
             enabled: true,
             blink: crate::sequences::BlinkMode::None,
@@ -1061,7 +1068,14 @@ async fn proxied_clear_gse_abort_runs_the_local_endpoint_checks_at_the_primary()
         return;
     }
     assert_eq!(permission_name("ClearGseAbort"), "ValveSelfTest");
-    assert!(supported_commands_mask() & (1 << command_catalog().iter().position(|n| *n == "ClearGseAbort").unwrap()) != 0);
+    assert!(
+        supported_commands_mask()
+            & (1 << command_catalog()
+                .iter()
+                .position(|n| *n == "ClearGseAbort")
+                .unwrap())
+            != 0
+    );
     let (root, p, r) = super::tests::fixtures();
     let mesh = configure();
     let pv = {
@@ -1074,7 +1088,10 @@ async fn proxied_clear_gse_abort_runs_the_local_endpoint_checks_at_the_primary()
     // Without the command the local endpoint checks, the primary refuses.
     user(&state.auth, true, false, false, &["Pilot"]);
     let denied = request(&p, &r, &mut primary, &rr, pv, rv, 1, clear.clone());
-    assert_eq!(execute_primary(state.clone(), &denied).await, Outcome::Denied);
+    assert_eq!(
+        execute_primary(state.clone(), &denied).await,
+        Outcome::Denied
+    );
     // With it, the same "not aborted" refusal as the local endpoint.
     user(&state.auth, true, false, false, &["ValveSelfTest"]);
     let idle = request(&p, &r, &mut primary, &rr, pv, rv, 2, clear.clone());
@@ -1082,9 +1099,13 @@ async fn proxied_clear_gse_abort_runs_the_local_endpoint_checks_at_the_primary()
     assert_eq!(
         crate::gse::clear_abort_for_proxy(
             &state,
-            &state.auth.paired_proxy_actor("operator", Permission::SendCommands).unwrap(),
+            &state
+                .auth
+                .paired_proxy_actor("operator", Permission::SendCommands)
+                .unwrap(),
             crate::gse::capture_operator_origin(&state).unwrap_or(0),
-        ).await,
+        )
+        .await,
         axum::http::StatusCode::CONFLICT
     );
     state.request_shutdown();
@@ -1104,9 +1125,11 @@ async fn proxied_launch_is_refused_like_local_launch_while_a_board_reports_abort
         .paired_proxy_actor("operator", Permission::SendCommands)
         .unwrap();
     let revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
-    state
-        .board_abort
-        .observe_abort(crate::types::Board::ValveBoard, std::time::Instant::now(), 100);
+    state.board_abort.observe_abort(
+        crate::types::Board::ValveBoard,
+        std::time::Instant::now(),
+        100,
+    );
     assert!(crate::board_abort::blocked_message(&state).is_some());
     let proxied = crate::web::dispatch_proxied_command(
         state.clone(),
@@ -1126,7 +1149,10 @@ async fn proxied_launch_is_refused_like_local_launch_while_a_board_reports_abort
     .await;
     assert_eq!(proxied.0, axum::http::StatusCode::CONFLICT, "{}", proxied.1);
     assert_eq!(proxied, local);
-    assert!(rx.try_recv().is_err(), "no Launch reaches the command queue");
+    assert!(
+        rx.try_recv().is_err(),
+        "no Launch reaches the command queue"
+    );
     state.request_shutdown();
 }
 
@@ -1150,12 +1176,22 @@ async fn rrls_operator_abort_is_forwarded_to_the_primary_at_once_and_replaces_a_
         mesh.incoming(true, &health, now);
     }
     let state = crate::recording_export::tests::export_state(&root.0, false).await;
-    user(&state.auth, true, false, false, &["ToggleAvBayUnderglow", "Abort"]);
+    user(
+        &state.auth,
+        true,
+        false,
+        false,
+        &["ToggleAvBayUnderglow", "Abort"],
+    );
     sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES ('fixture-token','operator','password',1,1,'[]',0,9223372036854775807)")
         .execute(&state.auth_db).await.unwrap();
     let principal = state
         .auth
-        .authorize_token(&state.auth_db, Some("fixture-token"), Permission::SendCommands)
+        .authorize_token(
+            &state.auth_db,
+            Some("fixture-token"),
+            Permission::SendCommands,
+        )
         .await
         .unwrap();
     {
@@ -1167,18 +1203,28 @@ async fn rrls_operator_abort_is_forwarded_to_the_primary_at_once_and_replaces_a_
     }
     // An ordinary command is already waiting for the primary.
     assert_eq!(
-        submit(&state, &principal, Some("fixture-token"), Operation::Command("ToggleAvBayUnderglow".into()))
-            .await
-            .status(),
+        submit(
+            &state,
+            &principal,
+            Some("fixture-token"),
+            Operation::Command("ToggleAvBayUnderglow".into())
+        )
+        .await
+        .status(),
         StatusCode::ACCEPTED
     );
     let ordinary = status().pending.unwrap().request_id;
     // The RRLS operator presses Abort: the local stop is retained AND the Abort
     // goes to the primary right away, ahead of (replacing) the ordinary request.
     assert_eq!(
-        submit(&state, &principal, Some("fixture-token"), Operation::Command("Abort".into()))
-            .await
-            .status(),
+        submit(
+            &state,
+            &principal,
+            Some("fixture-token"),
+            Operation::Command("Abort".into())
+        )
+        .await
+        .status(),
         StatusCode::ACCEPTED
     );
     assert!(state.manual_abort_intent.pending_epoch().is_some());
@@ -1198,9 +1244,14 @@ async fn rrls_operator_abort_is_forwarded_to_the_primary_at_once_and_replaces_a_
     }
     // A second press while the Abort is still pending keeps that one request.
     assert_eq!(
-        submit(&state, &principal, Some("fixture-token"), Operation::Command("Abort".into()))
-            .await
-            .status(),
+        submit(
+            &state,
+            &principal,
+            Some("fixture-token"),
+            Operation::Command("Abort".into())
+        )
+        .await
+        .status(),
         StatusCode::ACCEPTED
     );
     assert_eq!(status().pending.unwrap().request_id, pending.request_id);
@@ -1232,14 +1283,35 @@ async fn a_paired_abort_is_admitted_after_the_primary_renewed_its_boot() {
     // A Reset all renews the primary's control boot; the RRLS still holds the old one.
     let mut primary = Runtime::new(Role::Primary);
     primary.connect(Some(pv));
-    assert_ne!(primary.boot, rr.capability.as_ref().unwrap().0, "the RRLS's capability names the old boot");
+    assert_ne!(
+        primary.boot,
+        rr.capability.as_ref().unwrap().0,
+        "the RRLS's capability names the old boot"
+    );
     let seal = |id: u8, name: &str| {
-        rr.request(&r, rv, crate::station_mode::local_mode(), [id; 16], "operator".into(), Operation::Command(name.into()))
-            .unwrap()
+        rr.request(
+            &r,
+            rv,
+            crate::station_mode::local_mode(),
+            [id; 16],
+            "operator".into(),
+            Operation::Command(name.into()),
+        )
+        .unwrap()
     };
-    let toggle = primary.receive(&p, pv, crate::station_mode::local_mode(), &seal(1, "ToggleAvBayUnderglow"));
-    assert!(toggle.is_err(), "an ordinary request still needs the current boot");
-    let Ok(Received::Execute(abort)) = primary.receive(&p, pv, crate::station_mode::local_mode(), &seal(2, "Abort")) else {
+    let toggle = primary.receive(
+        &p,
+        pv,
+        crate::station_mode::local_mode(),
+        &seal(1, "ToggleAvBayUnderglow"),
+    );
+    assert!(
+        toggle.is_err(),
+        "an ordinary request still needs the current boot"
+    );
+    let Ok(Received::Execute(abort)) =
+        primary.receive(&p, pv, crate::station_mode::local_mode(), &seal(2, "Abort"))
+    else {
         panic!("a paired Abort is admitted across the boot change")
     };
     let mut state = crate::recording_export::tests::export_state(&root.0, false).await;
@@ -1247,9 +1319,15 @@ async fn a_paired_abort_is_admitted_after_the_primary_renewed_its_boot() {
     Arc::get_mut(&mut state).unwrap().cmd_tx = tx;
     user(&state.auth, true, false, false, &["Abort"]);
     let before = state.manual_abort_intent.epoch();
-    assert_eq!(execute_primary(state.clone(), &abort).await, Outcome::Queued);
-    assert!(state.manual_abort_intent.pending_epoch().is_some() || state.manual_abort_intent.epoch() > before,
-        "the primary retained the manual stop");
+    assert_eq!(
+        execute_primary(state.clone(), &abort).await,
+        Outcome::Queued
+    );
+    assert!(
+        state.manual_abort_intent.pending_epoch().is_some()
+            || state.manual_abort_intent.epoch() > before,
+        "the primary retained the manual stop"
+    );
 }
 
 /// Each copy of an RRLS request is sealed afresh with its current HEALTH
@@ -1258,7 +1336,10 @@ async fn a_paired_abort_is_admitted_after_the_primary_renewed_its_boot() {
 /// request ID with different contents is still refused.
 #[test]
 fn a_resealed_copy_is_the_same_request_and_runs_once() {
-    if !child("command_proxy::handler_tests::a_resealed_copy_is_the_same_request_and_runs_once", "primary") {
+    if !child(
+        "command_proxy::handler_tests::a_resealed_copy_is_the_same_request_and_runs_once",
+        "primary",
+    ) {
         return;
     }
     let (_root, p, r) = super::tests::fixtures();
@@ -1269,18 +1350,36 @@ fn a_resealed_copy_is_the_same_request_and_runs_once() {
     };
     let (mut primary, rr, rv) = clients(&p, &r, pv);
     let seal = |sequence_back: u32, name: &str| {
-        let view = Transport { sequence: rv.sequence.wrapping_sub(sequence_back), ..rv };
-        rr.request(&r, view, crate::station_mode::local_mode(), [9; 16], "operator".into(), Operation::Command(name.into()))
-            .unwrap()
+        let view = Transport {
+            sequence: rv.sequence.wrapping_sub(sequence_back),
+            ..rv
+        };
+        rr.request(
+            &r,
+            view,
+            crate::station_mode::local_mode(),
+            [9; 16],
+            "operator".into(),
+            Operation::Command(name.into()),
+        )
+        .unwrap()
     };
     let mode = crate::station_mode::local_mode();
-    assert!(matches!(primary.receive(&p, pv, mode, &seal(2, "ToggleAvBayUnderglow")), Ok(Received::Execute(_))));
+    assert!(matches!(
+        primary.receive(&p, pv, mode, &seal(2, "ToggleAvBayUnderglow")),
+        Ok(Received::Execute(_))
+    ));
     assert!(
-        matches!(primary.receive(&p, pv, mode, &seal(0, "ToggleAvBayUnderglow")), Ok(Received::Pending | Received::Reply(_))),
+        matches!(
+            primary.receive(&p, pv, mode, &seal(0, "ToggleAvBayUnderglow")),
+            Ok(Received::Pending | Received::Reply(_))
+        ),
         "a fresher copy of the same request is not executed again"
     );
     assert!(
-        primary.receive(&p, pv, mode, &seal(0, "ToggleFlightBuzzer")).is_err(),
+        primary
+            .receive(&p, pv, mode, &seal(0, "ToggleFlightBuzzer"))
+            .is_err(),
         "the same request ID with different contents is refused"
     );
 }

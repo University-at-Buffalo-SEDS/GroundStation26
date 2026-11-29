@@ -68,7 +68,10 @@ impl Channel {
             },
         );
         assert_eq!(capacity.airtime_config(), (t.usable_air_bps, share_percent));
-        assert_eq!(capacity.packetization(), (t.packet_burst_ms, t.packet_gap_ms));
+        assert_eq!(
+            capacity.packetization(),
+            (t.packet_burst_ms, t.packet_gap_ms)
+        );
         (
             Self {
                 budget: Arc::new(TxQueueBudget::new_radio(2048, 256)),
@@ -801,17 +804,25 @@ impl OwnerHarness {
             written: Vec::new(),
         };
         let ty = h.ty;
-        let warmed = h.run(60_000, |_| false, |_, _| Back::Deliver, |h| {
-            h.gs.export_topology()
-                .routes
-                .iter()
-                .any(|r| r.reachable_network_variables.contains(&ty))
-                && h.outbound.idle()
-                && h.returning.idle()
-                && !h.gs.has_queued_work()
-                && !h.rf.has_queued_work()
-        });
-        assert!(warmed, "real discovery must converge before the owner scene");
+        let warmed = h.run(
+            60_000,
+            |_| false,
+            |_, _| Back::Deliver,
+            |h| {
+                h.gs.export_topology()
+                    .routes
+                    .iter()
+                    .any(|r| r.reachable_network_variables.contains(&ty))
+                    && h.outbound.idle()
+                    && h.returning.idle()
+                    && !h.gs.has_queued_work()
+                    && !h.rf.has_queued_work()
+            },
+        );
+        assert!(
+            warmed,
+            "real discovery must converge before the owner scene"
+        );
         h
     }
 
@@ -862,8 +873,14 @@ impl OwnerHarness {
             if self.next_report != 0 && self.now >= self.next_report {
                 self.rf
                     .try_tx_queue(
-                        Packet::new(self.status, &[self.station], "RF", self.now, Arc::from([1u8]))
-                            .unwrap(),
+                        Packet::new(
+                            self.status,
+                            &[self.station],
+                            "RF",
+                            self.now,
+                            Arc::from([1u8]),
+                        )
+                        .unwrap(),
                     )
                     .unwrap();
                 self.next_report = self.now + OWNER_REPORT_PERIOD_MS;
@@ -877,7 +894,9 @@ impl OwnerHarness {
                 if drop_out(&body) {
                     continue;
                 }
-                self.rf.rx_packed_queue_from_side(&body, self.rf_side).unwrap();
+                self.rf
+                    .rx_packed_queue_from_side(&body, self.rf_side)
+                    .unwrap();
             }
             let mut released = Vec::new();
             for body in std::mem::take(&mut self.held) {
@@ -893,7 +912,9 @@ impl OwnerHarness {
                 }
             }
             for body in released {
-                self.gs.rx_packed_queue_from_side(&body, self.gs_side).unwrap();
+                self.gs
+                    .rx_packed_queue_from_side(&body, self.gs_side)
+                    .unwrap();
             }
             crate::network_variables::reconcile_network_outputs(
                 &self.gs,
@@ -910,10 +931,12 @@ impl OwnerHarness {
 
     fn confirm_on(&mut self) {
         crate::network_variables::set_underglow(&self.gs, true).unwrap();
-        let ok = self.run(3000, |_| false, |_, _| Back::Deliver, |h| {
-            h.view().confirmed == Some(true)
-                && h.gs.export_reliable_pending_stats().is_empty()
-        });
+        let ok = self.run(
+            3000,
+            |_| false,
+            |_, _| Back::Deliver,
+            |h| h.view().confirmed == Some(true) && h.gs.export_reliable_pending_stats().is_empty(),
+        );
         assert!(ok, "a delivered On must become network-confirmed");
         assert_eq!(self.rf_value.load(Ordering::SeqCst), 1);
     }
@@ -943,7 +966,10 @@ fn owner_confirmation_case(case: &str) {
                     }
                 },
                 |h| {
-                    if h.gs.export_reliable_pending_stats().iter().any(|p| p.packet_id == first)
+                    if h.gs
+                        .export_reliable_pending_stats()
+                        .iter()
+                        .any(|p| p.packet_id == first)
                         && h.view().confirmed.is_some()
                     {
                         claimed_while_outstanding = true;
@@ -986,10 +1012,16 @@ fn owner_confirmation_case(case: &str) {
                 |_, _| Back::Deliver,
                 |h| {
                     h.off_copies().len() >= 2
-                        && h.gs.export_reliable_pending_stats().iter().all(|p| p.data_type != ty)
+                        && h.gs
+                            .export_reliable_pending_stats()
+                            .iter()
+                            .all(|p| p.data_type != ty)
                 },
             );
-            assert!(both_lost, "original and republished Off both reach exhaustion");
+            assert!(
+                both_lost,
+                "original and republished Off both reach exhaustion"
+            );
             assert_eq!(h.rf_value.load(Ordering::SeqCst), 1, "RF never saw Off");
             assert_eq!(h.view().confirmed, None, "GS must not claim Off");
             assert!(!h.view().requested);
@@ -999,9 +1031,12 @@ fn owner_confirmation_case(case: &str) {
             // again instead of flipping the stored desired value to On.
             let before = h.written.len();
             assert!(!crate::network_variables::toggle_underglow(&h.gs).unwrap());
-            let ok = h.run(4000, |_| false, |_, _| Back::Deliver, |h| {
-                h.view().confirmed == Some(false)
-            });
+            let ok = h.run(
+                4000,
+                |_| false,
+                |_, _| Back::Deliver,
+                |h| h.view().confirmed == Some(false),
+            );
             assert!(ok, "the press after loss delivers Off and confirms it");
             assert_eq!(h.rf_value.load(Ordering::SeqCst), 0);
             assert!(
@@ -1018,7 +1053,10 @@ fn owner_confirmation_case(case: &str) {
                 |_, _| Back::Deliver,
                 |h| {
                     h.off_copies().len() >= 2
-                        && h.gs.export_reliable_pending_stats().iter().all(|p| p.data_type != ty)
+                        && h.gs
+                            .export_reliable_pending_stats()
+                            .iter()
+                            .all(|p| p.data_type != ty)
                 },
             );
             assert!(both_lost);
@@ -1027,21 +1065,34 @@ fn owner_confirmation_case(case: &str) {
             // No owner traffic: GS stays quiet rather than retrying forever.
             let quiet_from = h.written.len();
             h.run(15_000, |_| false, |_, _| Back::Deliver, |_| false);
-            assert_eq!(h.written.len(), quiet_from, "no republish without an owner report");
+            assert_eq!(
+                h.written.len(),
+                quiet_from,
+                "no republish without an owner report"
+            );
             assert_eq!(h.view().confirmed, None);
             // The next RF report re-publishes desired Off.
             h.next_report = h.now;
-            let ok = h.run(4000, |_| false, |_, _| Back::Deliver, |h| {
-                h.view().confirmed == Some(false)
-            });
-            assert!(ok, "the next owner report republishes and confirms desired Off");
+            let ok = h.run(
+                4000,
+                |_| false,
+                |_, _| Back::Deliver,
+                |h| h.view().confirmed == Some(false),
+            );
+            assert!(
+                ok,
+                "the next owner report republishes and confirms desired Off"
+            );
             assert!(h.off_copies().len() > lost);
             assert_eq!(h.rf_value.load(Ordering::SeqCst), 0);
         }
         other => panic!("unknown case {other}"),
     }
     let applied = h.rf_applied.lock().unwrap();
-    assert!(applied.iter().filter(|(_, v)| *v == 1).count() == 1, "RF applied On exactly once: {applied:?}");
+    assert!(
+        applied.iter().filter(|(_, v)| *v == 1).count() == 1,
+        "RF applied On exactly once: {applied:?}"
+    );
 }
 
 fn owner_confirmation_test(name: &str, case: &str) {

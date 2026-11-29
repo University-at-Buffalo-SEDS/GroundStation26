@@ -135,18 +135,18 @@ fn identity(config: &Config) -> Result<(PathBuf, PathBuf)> {
         .and_then(|bytes| serde_json::from_slice::<Identity>(&bytes).ok());
     if let (Some(saved), Ok(bytes)) = (saved, std::fs::read(&cert))
         && key.is_file()
-            && saved.names == config.names
-            && saved.renew_at > now.unix_timestamp()
-            && saved.certificate_hash == hash(&bytes)
-            && std::fs::read(&key).is_ok_and(|bytes| saved.key_hash == hash(&bytes))
+        && saved.names == config.names
+        && saved.renew_at > now.unix_timestamp()
+        && saved.certificate_hash == hash(&bytes)
+        && std::fs::read(&key).is_ok_and(|bytes| saved.key_hash == hash(&bytes))
+    {
+        #[cfg(unix)]
         {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
-            }
-            return Ok((cert, key));
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
         }
+        return Ok((cert, key));
+    }
     let mut params = rcgen::CertificateParams::new(config.names.clone())?;
     params.not_before = now - time::Duration::days(1);
     params.not_after = now + time::Duration::days(397);
@@ -235,7 +235,9 @@ pub async fn serve(app: Router, config: Config, shutdown: impl Future<Output = (
         None
     } else {
         Some(DiscoveryGuard(tokio::spawn(async move {
-            if let Err(error) = crate::station_pairing::serve_discovery(pairing, scheme, address).await {
+            if let Err(error) =
+                crate::station_pairing::serve_discovery(pairing, scheme, address).await
+            {
                 log::warn!("station LAN discovery unavailable: {error}");
             }
         })))

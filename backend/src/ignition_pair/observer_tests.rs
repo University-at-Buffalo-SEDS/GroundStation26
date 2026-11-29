@@ -56,7 +56,9 @@ fn completed(owner: &Observer) {
 /// is dropped. The tests in this file therefore run one at a time.
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 fn causal_export_change(reconnect: bool) {
     let (router, side) = actual_peer_router();

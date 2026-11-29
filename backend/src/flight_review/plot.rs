@@ -46,12 +46,22 @@ fn tick_step(span: f64, n: f64) -> f64 {
 
 fn fmt_tick(v: f64, step: f64) -> String {
     let v = if v.abs() < step * 1e-6 { 0.0 } else { v };
-    let decimals = if step >= 1.0 { 0 } else { (-step.log10().floor()) as usize };
+    let decimals = if step >= 1.0 {
+        0
+    } else {
+        (-step.log10().floor()) as usize
+    };
     format!("{v:.decimals$}")
 }
 
 /// Vertical markers: (x, label).
-pub(crate) fn chart(title: &str, x_label: &str, y_label: &str, lines: &[Line<'_>], markers: &[(f64, String)]) -> String {
+pub(crate) fn chart(
+    title: &str,
+    x_label: &str,
+    y_label: &str,
+    lines: &[Line<'_>],
+    markers: &[(f64, String)],
+) -> String {
     let (w, h) = (900.0, 420.0);
     let (left, right, top, bottom) = (78.0, 20.0, 44.0, 64.0);
     let (pw, ph) = (w - left - right, h - top - bottom);
@@ -156,7 +166,11 @@ pub(crate) fn chart(title: &str, x_label: &str, y_label: &str, lines: &[Line<'_>
         s += &format!(
             "<polyline fill=\"none\" stroke=\"{}\" stroke-width=\"2\"{} points=\"{}\"/>\n",
             line.color,
-            if line.dashed { " stroke-dasharray=\"7 4\"" } else { "" },
+            if line.dashed {
+                " stroke-dasharray=\"7 4\""
+            } else {
+                ""
+            },
             pts.join(" ")
         );
     }
@@ -171,7 +185,11 @@ pub(crate) fn chart(title: &str, x_label: &str, y_label: &str, lines: &[Line<'_>
             lx + 22.0,
             ly - 4.0,
             line.color,
-            if line.dashed { " stroke-dasharray=\"5 3\"" } else { "" },
+            if line.dashed {
+                " stroke-dasharray=\"5 3\""
+            } else {
+                ""
+            },
             lx + 28.0,
             escape(line.label)
         );

@@ -40,7 +40,6 @@ impl Pause {
         assert_eq!(installed.key, self.key);
         installed.gate.expire_request.store(true, Ordering::Release);
     }
-
 }
 impl Drop for Pause {
     fn drop(&mut self) {

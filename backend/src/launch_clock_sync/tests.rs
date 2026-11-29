@@ -6,7 +6,9 @@ use crate::telemetry_db::{LaunchClockKind, LaunchClockMsg};
 /// one test's reset or intent never lands in another's.
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn active() -> ClockRecord {

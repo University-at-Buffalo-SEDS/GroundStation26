@@ -169,7 +169,9 @@ fn parse_num(t: &[u8]) -> Option<Num> {
             return None;
         }
         b0 |= (x as u8) << 3;
-        exp = t[e0..i].iter().fold(0i64, |a, c| a * 10 + i64::from(c - b'0'));
+        exp = t[e0..i]
+            .iter()
+            .fold(0i64, |a, c| a * 10 + i64::from(c - b'0'));
         if eneg {
             exp = -exp;
         }
@@ -177,7 +179,12 @@ fn parse_num(t: &[u8]) -> Option<Num> {
     if i != n {
         return None;
     }
-    let num = Num { b0, b1: (nint | nfrac << 4) as u8, exp, v: if neg { -v } else { v } };
+    let num = Num {
+        b0,
+        b1: (nint | nfrac << 4) as u8,
+        exp,
+        v: if neg { -v } else { v },
+    };
     let mut back = Vec::with_capacity(n);
     (fmt_num(&num, &mut back).is_some() && back == t).then_some(num)
 }
@@ -222,7 +229,8 @@ fn delta(prev: &Num, num: &Num) -> Option<u64> {
             return None;
         }
         let m = num.exp.min(prev.exp);
-        let d = i128::from(num.v) * POW10[(num.exp - m) as usize] - i128::from(prev.v) * POW10[(prev.exp - m) as usize];
+        let d = i128::from(num.v) * POW10[(num.exp - m) as usize]
+            - i128::from(prev.v) * POW10[(prev.exp - m) as usize];
         if d.unsigned_abs() >= 1 << 59 {
             return None;
         }
@@ -268,7 +276,11 @@ impl<'a> Reader<'a> {
     }
     fn bytes(&mut self, n: u64) -> Result<&'a [u8]> {
         let n = usize::try_from(n).map_err(|_| Error("length"))?;
-        let end = self.pos.checked_add(n).filter(|e| *e <= self.buf.len()).ok_or(Error("truncated"))?;
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|e| *e <= self.buf.len())
+            .ok_or(Error("truncated"))?;
         let s = &self.buf[self.pos..end];
         self.pos = end;
         Ok(s)
@@ -293,7 +305,11 @@ pub fn decode_block(body: &[u8], max_out: usize) -> Result<Vec<u8>> {
     let mut ctx: HashMap<Key, Ctx> = HashMap::new();
     let mut r = Reader { buf: body, pos: 0 };
     let room = |out: &Vec<u8>, n: usize| {
-        if out.len().saturating_add(n) > max_out { Err(Error("block longer than its raw length")) } else { Ok(()) }
+        if out.len().saturating_add(n) > max_out {
+            Err(Error("block longer than its raw length"))
+        } else {
+            Ok(())
+        }
     };
     while r.pos < body.len() {
         let tag = r.byte()?;
@@ -324,7 +340,11 @@ pub fn decode_block(body: &[u8], max_out: usize) -> Result<Vec<u8>> {
                         return Err(Error("op count"));
                     }
                     let packed = r.bytes(count.div_ceil(2) as u64)?;
-                    let ops: Vec<u8> = packed.iter().flat_map(|b| [b & 15, b >> 4]).take(count).collect();
+                    let ops: Vec<u8> = packed
+                        .iter()
+                        .flat_map(|b| [b & 15, b >> 4])
+                        .take(count)
+                        .collect();
                     ops_last[lid] = Some(ops.clone());
                     ops
                 };
@@ -412,33 +432,59 @@ fn decode_row(
     Ok(())
 }
 
-fn decode_token(r: &mut Reader<'_>, out: &mut Vec<u8>, ctx: &mut HashMap<Key, Ctx>, key: Key, op: u8) -> Result<()> {
+fn decode_token(
+    r: &mut Reader<'_>,
+    out: &mut Vec<u8>,
+    ctx: &mut HashMap<Key, Ctx>,
+    key: Key,
+    op: u8,
+) -> Result<()> {
     let num = match op {
         OP_SAME => {
             out.extend_from_slice(&ctx.get(&key).ok_or(Error("SAME without context"))?.text);
             return Ok(());
         }
         OP_DELTA => {
-            let prev = ctx.get(&key).and_then(|c| c.num).ok_or(Error("DELTA without a number"))?;
+            let prev = ctx
+                .get(&key)
+                .and_then(|c| c.num)
+                .ok_or(Error("DELTA without a number"))?;
             apply_delta(&prev, r.varint()?)?
         }
         OP_NUM => {
             let (b0, b1) = (r.byte()?, r.byte()?);
             let exp = if b0 & 1 != 0 { unzz(r.varint()?) } else { 0 };
-            Num { b0, b1, exp, v: unzz(r.varint()?) }
+            Num {
+                b0,
+                b1,
+                exp,
+                v: unzz(r.varint()?),
+            }
         }
         OP_TEXT => {
             let n = r.varint()?;
             let text = r.bytes(n)?;
             out.extend_from_slice(text);
-            ctx.insert(key, Ctx { text: text.to_vec(), num: None });
+            ctx.insert(
+                key,
+                Ctx {
+                    text: text.to_vec(),
+                    num: None,
+                },
+            );
             return Ok(());
         }
         _ => return Err(Error("bad op")),
     };
     let start = out.len();
     fmt_num(&num, out).ok_or(Error("bad number"))?;
-    ctx.insert(key, Ctx { text: out[start..].to_vec(), num: Some(num) });
+    ctx.insert(
+        key,
+        Ctx {
+            text: out[start..].to_vec(),
+            num: Some(num),
+        },
+    );
     Ok(())
 }
 
@@ -457,7 +503,11 @@ struct Field {
 /// quotes or line breaks. Returns the fields and the bytes consumed.
 fn split_row(d: &[u8]) -> Option<([Field; FIELDS], usize)> {
     let len = d.len();
-    let mut f = [Field { start: 0, end: 0, quoted: false }; FIELDS];
+    let mut f = [Field {
+        start: 0,
+        end: 0,
+        quoted: false,
+    }; FIELDS];
     let mut i = 0;
     for (k, field) in f.iter_mut().enumerate() {
         let start = i;
@@ -476,20 +526,30 @@ fn split_row(d: &[u8]) -> Option<([Field; FIELDS], usize)> {
                 }
                 break;
             }
-            *field = Field { start: start + 1, end: i, quoted: true };
+            *field = Field {
+                start: start + 1,
+                end: i,
+                quoted: true,
+            };
             i += 1;
         } else {
             while i < len && !matches!(d[i], b',' | b'\r' | b'\n' | b'"') {
                 i += 1;
             }
-            *field = Field { start, end: i, quoted: false };
+            *field = Field {
+                start,
+                end: i,
+                quoted: false,
+            };
         }
         if i >= len {
             return None;
         }
         match d[i] {
             b',' if k + 1 < FIELDS => i += 1,
-            b'\r' if k + 1 == FIELDS && i + 1 < len && d[i + 1] == b'\n' => return Some((f, i + 2)),
+            b'\r' if k + 1 == FIELDS && i + 1 < len && d[i + 1] == b'\n' => {
+                return Some((f, i + 2));
+            }
             _ => return None,
         }
     }
@@ -529,7 +589,10 @@ impl Encoder {
                 pos += used;
                 continue;
             }
-            let line = data[pos..].iter().position(|b| *b == b'\n').map_or(data.len(), |i| pos + i + 1);
+            let line = data[pos..]
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(data.len(), |i| pos + i + 1);
             raw_from.get_or_insert(pos);
             pos = line;
         }
@@ -574,7 +637,11 @@ impl Encoder {
                 continue;
             }
             if !x.quoted {
-                ops.push(if text.is_empty() { OP_EMPTY } else { self.token((lid as u8, k as u8, 0), text, &mut pay) });
+                ops.push(if text.is_empty() {
+                    OP_EMPTY
+                } else {
+                    self.token((lid as u8, k as u8, 0), text, &mut pay)
+                });
                 continue;
             }
             let vec = !text.is_empty()
@@ -599,7 +666,10 @@ impl Encoder {
         out.push(TAG_ROW + 2 * lid as u8 + u8::from(same));
         if !same {
             put_varint(&mut out, ops.len() as u64);
-            out.extend(ops.chunks(2).map(|c| c[0] | c.get(1).copied().unwrap_or(0) << 4));
+            out.extend(
+                ops.chunks(2)
+                    .map(|c| c[0] | c.get(1).copied().unwrap_or(0) << 4),
+            );
             self.ops_last[lid] = Some(ops);
         }
         out.extend_from_slice(&pay);
@@ -615,7 +685,13 @@ impl Encoder {
         let Some(num) = parse_num(t) else {
             put_varint(pay, t.len() as u64);
             pay.extend_from_slice(t);
-            self.ctx.insert(key, Ctx { text: t.to_vec(), num: None });
+            self.ctx.insert(
+                key,
+                Ctx {
+                    text: t.to_vec(),
+                    num: None,
+                },
+            );
             return OP_TEXT;
         };
         let op = match prev.and_then(|c| c.num).and_then(|p| delta(&p, &num)) {
@@ -632,7 +708,13 @@ impl Encoder {
                 OP_NUM
             }
         };
-        self.ctx.insert(key, Ctx { text: t.to_vec(), num: Some(num) });
+        self.ctx.insert(
+            key,
+            Ctx {
+                text: t.to_vec(),
+                num: Some(num),
+            },
+        );
         op
     }
 }

@@ -1,24 +1,37 @@
 use super::*;
 use crate::apogee_planner::weather::{ManualWeather, Site};
 
-const SITE: Site = Site { lat_deg: 31.758, lon_deg: -102.046, alt_msl_m: 890.016 };
+const SITE: Site = Site {
+    lat_deg: 31.758,
+    lon_deg: -102.046,
+    alt_msl_m: 890.016,
+};
 
 /// The nominal_10k mock flight's GPS track: (t s, lat, lon, alt MSL).
 fn mock_gps() -> Vec<(f64, f64, f64, f64)> {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../test-data/igt/nominal_10k/IGT/GPS0.CSV"))
-        .unwrap()
-        .lines()
-        .skip(1)
-        .map(|l| {
-            let v: Vec<f64> = l.split(',').map(|x| x.parse().unwrap()).collect();
-            (v[0] / 1000.0, v[1], v[2], v[3])
-        })
-        .collect()
+    std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../test-data/igt/nominal_10k/IGT/GPS0.CSV"
+    ))
+    .unwrap()
+    .lines()
+    .skip(1)
+    .map(|l| {
+        let v: Vec<f64> = l.split(',').map(|x| x.parse().unwrap()).collect();
+        (v[0] / 1000.0, v[1], v[2], v[3])
+    })
+    .collect()
 }
 
 fn mock_model() -> Model {
     // The mock flight's weather (summary.json): 4 m/s from 300°, 30 °C at the pad.
-    let w = ManualWeather { surface_temp_c: 30.0, wind_mps: 4.0, wind_from_deg: 300.0, gust_mps: 1.0, ..Default::default() };
+    let w = ManualWeather {
+        surface_temp_c: 30.0,
+        wind_mps: 4.0,
+        wind_from_deg: 300.0,
+        gust_mps: 1.0,
+        ..Default::default()
+    };
     Model::from_weather(&w.snapshot(SITE, 0, 0), SITE)
 }
 
@@ -64,8 +77,18 @@ fn signal_cuts_on_the_mock_flight_predict_the_landing() {
     let gps = mock_gps();
     let m = mock_model();
     let land = gps_at(&gps, 206.0);
-    println!("cut s | phase   | landing error m | 95% ellipse m | +20 s position error m | in 95% area");
-    for (cut, max_err) in [(25.0, 400.0), (36.0, 300.0), (45.0, 250.0), (80.0, 200.0), (120.0, 150.0), (145.0, 80.0), (180.0, 60.0)] {
+    println!(
+        "cut s | phase   | landing error m | 95% ellipse m | +20 s position error m | in 95% area"
+    );
+    for (cut, max_err) in [
+        (25.0, 400.0),
+        (36.0, 300.0),
+        (45.0, 250.0),
+        (80.0, 200.0),
+        (120.0, 150.0),
+        (145.0, 80.0),
+        (180.0, 60.0),
+    ] {
         let fix = fix_at(&gps, cut, &m.origin);
         let phase = mock_phase(cut);
         let started = std::time::Instant::now();
@@ -85,12 +108,18 @@ fn signal_cuts_on_the_mock_flight_predict_the_landing() {
         let inside = (x / el.semi_major_m).powi(2) + (y / el.semi_minor_m.max(0.5)).powi(2) <= 1.0;
         println!(
             "{cut:5.0} | {:7} | {err:15.0} | {:6.0} x {:4.0} | {now_err:22.0} | {inside}  ({cpu:?})",
-            format!("{phase:?}").to_lowercase().replace("some(", "").replace(')', ""),
+            format!("{phase:?}")
+                .to_lowercase()
+                .replace("some(", "")
+                .replace(')', ""),
             el.semi_major_m,
             el.semi_minor_m
         );
         assert!(err < max_err, "cut at {cut} s: landing error {err:.0} m");
-        assert!(now_err < 150.0, "cut at {cut} s: position error {now_err:.0} m 20 s later");
+        assert!(
+            now_err < 150.0,
+            "cut at {cut} s: position error {now_err:.0} m 20 s later"
+        );
     }
 }
 
@@ -99,8 +128,12 @@ fn uncertainty_grows_with_time_since_the_fix() {
     let gps = mock_gps();
     let m = mock_model();
     let fix = fix_at(&gps, 60.0, &m.origin);
-    let a = predict(&m, &fix, Some(Phase::Drogue), 5.0, SAMPLES, 1).now_ellipse.unwrap();
-    let b = predict(&m, &fix, Some(Phase::Drogue), 60.0, SAMPLES, 1).now_ellipse.unwrap();
+    let a = predict(&m, &fix, Some(Phase::Drogue), 5.0, SAMPLES, 1)
+        .now_ellipse
+        .unwrap();
+    let b = predict(&m, &fix, Some(Phase::Drogue), 60.0, SAMPLES, 1)
+        .now_ellipse
+        .unwrap();
     assert!(b.semi_major_m > 2.0 * a.semi_major_m, "{a:?} {b:?}");
     // After the landing the position stops at the landing point.
     let p = predict(&m, &fix, Some(Phase::Drogue), 2000.0, 0, 1);
@@ -112,9 +145,22 @@ fn uncertainty_grows_with_time_since_the_fix() {
 #[test]
 fn a_climbing_fix_coasts_to_apogee_first() {
     let m = mock_model();
-    let fix = LastFix { t_ms: 0, lat_deg: SITE.lat_deg, lon_deg: SITE.lon_deg, alt_msl_m: SITE.alt_msl_m + 1500.0, ve_mps: Some(0.0), vn_mps: Some(0.0), vu_mps: Some(150.0), source: None };
+    let fix = LastFix {
+        t_ms: 0,
+        lat_deg: SITE.lat_deg,
+        lon_deg: SITE.lon_deg,
+        alt_msl_m: SITE.alt_msl_m + 1500.0,
+        ve_mps: Some(0.0),
+        vn_mps: Some(0.0),
+        vu_mps: Some(150.0),
+        source: None,
+    };
     let p = predict(&m, &fix, Some(Phase::Coast), 5.0, 0, 1);
-    assert!(p.now_enu[2] > 1500.0 + 400.0, "still climbing: {:?}", p.now_enu);
+    assert!(
+        p.now_enu[2] > 1500.0 + 400.0,
+        "still climbing: {:?}",
+        p.now_enu
+    );
     let top = p.path.iter().map(|x| x.1[2]).fold(0.0, f64::max);
     assert!(top > 2300.0 && top < 3200.0, "{top}");
     assert_eq!(p.path.first().unwrap().0, "coast");
@@ -131,9 +177,19 @@ fn the_route_view_has_the_overlay() {
     let ov = &v["overlay"];
     assert_eq!(ov["kind"], "los_prediction");
     assert_eq!(ov["label"], LABEL);
-    let kinds: Vec<&str> = ov["markers"].as_array().unwrap().iter().map(|m| m["kind"].as_str().unwrap()).collect();
+    let kinds: Vec<&str> = ov["markers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["kind"].as_str().unwrap())
+        .collect();
     assert_eq!(kinds, ["last_fix", "predicted_position", "landing"]);
-    let areas: Vec<&str> = ov["areas"].as_array().unwrap().iter().map(|a| a["kind"].as_str().unwrap()).collect();
+    let areas: Vec<&str> = ov["areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["kind"].as_str().unwrap())
+        .collect();
     assert_eq!(areas, ["position_uncertainty", "landing_ellipse"]);
     assert_eq!(ov["tracks"][0]["phase"], "drogue");
     assert!(v["from_station"]["distance_m"].as_f64().unwrap() > 100.0);
@@ -143,15 +199,30 @@ fn the_route_view_has_the_overlay() {
 
 #[test]
 fn the_last_fix_velocity_comes_from_the_track() {
-    let o = Origin { lat_deg: SITE.lat_deg, lon_deg: SITE.lon_deg, alt_msl_m: SITE.alt_msl_m };
+    let o = Origin {
+        lat_deg: SITE.lat_deg,
+        lon_deg: SITE.lon_deg,
+        alt_msl_m: SITE.alt_msl_m,
+    };
     let mut fixes = VecDeque::new();
     for k in 0..=30 {
         let t = k as f64 * 0.1;
         let (lat, lon) = o.lat_lon(4.0 * t, -2.0 * t);
-        fixes.push_back(Gps { t_ms: (t * 1000.0) as i64, lat, lon, alt: 2000.0 - 25.0 * t, rf: false });
+        fixes.push_back(Gps {
+            t_ms: (t * 1000.0) as i64,
+            lat,
+            lon,
+            alt: 2000.0 - 25.0 * t,
+            rf: false,
+        });
     }
     let f = last_fix(&fixes, &o).unwrap();
-    assert!((f.ve_mps.unwrap() - 4.0).abs() < 0.05 && (f.vn_mps.unwrap() + 2.0).abs() < 0.05 && (f.vu_mps.unwrap() + 25.0).abs() < 0.05, "{f:?}");
+    assert!(
+        (f.ve_mps.unwrap() - 4.0).abs() < 0.05
+            && (f.vn_mps.unwrap() + 2.0).abs() < 0.05
+            && (f.vu_mps.unwrap() + 25.0).abs() < 0.05,
+        "{f:?}"
+    );
     assert_eq!(f.t_ms, 3000);
 }
 
@@ -175,7 +246,12 @@ async fn live_loss_and_return_of_signal() {
     // The track up to 100 s, received 20 s ago.
     let base = now - 20_000 - 100_000;
     for g in gps.iter().filter(|g| g.0 >= 90.0 && g.0 <= 100.0) {
-        let row = TelemetryRow::marked(base + (g.0 * 1000.0) as i64, "GPS_DATA".into(), "FC".into(), vec![Some(g.1 as f32), Some(g.2 as f32), Some(g.3 as f32)]);
+        let row = TelemetryRow::marked(
+            base + (g.0 * 1000.0) as i64,
+            "GPS_DATA".into(),
+            "FC".into(),
+            vec![Some(g.1 as f32), Some(g.2 as f32), Some(g.3 as f32)],
+        );
         observe_row(&row);
     }
     tick(&state);
@@ -190,7 +266,16 @@ async fn live_loss_and_return_of_signal() {
     assert_eq!(search["target"]["source"], "los_prediction", "{search}");
     // Signal back: a fix at the true position 20 s after the last one.
     let truth = gps_at(&gps, 120.0);
-    observe_row(&TelemetryRow::marked(now, "GPS_DATA".into(), "FC".into(), vec![Some(truth.1 as f32), Some(truth.2 as f32), Some(truth.3 as f32)]));
+    observe_row(&TelemetryRow::marked(
+        now,
+        "GPS_DATA".into(),
+        "FC".into(),
+        vec![
+            Some(truth.1 as f32),
+            Some(truth.2 as f32),
+            Some(truth.3 as f32),
+        ],
+    ));
     tick(&state);
     let v = view(&state);
     assert_eq!(v["state"], "resolved", "{v}");

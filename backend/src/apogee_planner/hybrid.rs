@@ -37,17 +37,22 @@ fn tr(t: f64) -> f64 {
 pub fn psat(t: f64) -> f64 {
     let tr = tr(t);
     let x = 1.0 - tr;
-    PC_CRIT * ((-6.71893 * x + 1.35966 * x.powf(1.5) - 1.3779 * x.powf(2.5) - 4.051 * x.powi(5)) / tr).exp()
+    PC_CRIT
+        * ((-6.71893 * x + 1.35966 * x.powf(1.5) - 1.3779 * x.powf(2.5) - 4.051 * x.powi(5)) / tr)
+            .exp()
 }
 
 pub fn rho_l(t: f64) -> f64 {
     let x = 1.0 - tr(t);
-    RHOC * (1.72328 * x.powf(1.0 / 3.0) - 0.83950 * x.powf(2.0 / 3.0) + 0.51060 * x - 0.10412 * x.powf(4.0 / 3.0)).exp()
+    RHOC * (1.72328 * x.powf(1.0 / 3.0) - 0.83950 * x.powf(2.0 / 3.0) + 0.51060 * x
+        - 0.10412 * x.powf(4.0 / 3.0))
+    .exp()
 }
 
 pub fn rho_v(t: f64) -> f64 {
     let y = 1.0 / tr(t) - 1.0;
-    RHOC * (-1.00900 * y.powf(1.0 / 3.0) - 6.28792 * y.powf(2.0 / 3.0) + 7.50332 * y - 7.90463 * y.powf(4.0 / 3.0)
+    RHOC * (-1.00900 * y.powf(1.0 / 3.0) - 6.28792 * y.powf(2.0 / 3.0) + 7.50332 * y
+        - 7.90463 * y.powf(4.0 / 3.0)
         + 0.629427 * y.powf(5.0 / 3.0))
     .exp()
 }
@@ -55,12 +60,16 @@ pub fn rho_v(t: f64) -> f64 {
 /// Saturated liquid enthalpy, J/kg (ESDU 91022 reference state).
 pub fn h_l(t: f64) -> f64 {
     let x = 1.0 - tr(t);
-    (-200.0 + 116.043 * x.powf(1.0 / 3.0) - 917.225 * x.powf(2.0 / 3.0) + 794.779 * x - 589.587 * x.powf(4.0 / 3.0)) * 1000.0
+    (-200.0 + 116.043 * x.powf(1.0 / 3.0) - 917.225 * x.powf(2.0 / 3.0) + 794.779 * x
+        - 589.587 * x.powf(4.0 / 3.0))
+        * 1000.0
 }
 
 pub fn h_v(t: f64) -> f64 {
     let x = 1.0 - tr(t);
-    (-200.0 + 440.055 * x.powf(1.0 / 3.0) - 459.701 * x.powf(2.0 / 3.0) + 434.081 * x - 485.338 * x.powf(4.0 / 3.0)) * 1000.0
+    (-200.0 + 440.055 * x.powf(1.0 / 3.0) - 459.701 * x.powf(2.0 / 3.0) + 434.081 * x
+        - 485.338 * x.powf(4.0 / 3.0))
+        * 1000.0
 }
 
 pub fn latent(t: f64) -> f64 {
@@ -147,7 +156,11 @@ pub fn hem_flux(t1: f64, p1: f64, t2: f64) -> f64 {
     let h2 = h_l(t2) + x * latent(t2);
     let rho2 = 1.0 / (x / rho_v(t2) + (1.0 - x) / rho_l(t2));
     let dh = h1 - h2;
-    if dh > 0.0 { rho2 * (2.0 * dh).sqrt() } else { 0.0 }
+    if dh > 0.0 {
+        rho2 * (2.0 * dh).sqrt()
+    } else {
+        0.0
+    }
 }
 
 /// (critical HEM flux, downstream saturation temperature at the choke).
@@ -190,7 +203,11 @@ pub fn dyer_flux(t1: f64, p1: f64, p2: f64, choke: (f64, f64)) -> f64 {
         return spi;
     }
     let (g_crit, t_choke) = choke;
-    let hem = if p2 <= psat(t_choke) { g_crit } else { hem_flux(t1, p1, tsat(p2)) };
+    let hem = if p2 <= psat(t_choke) {
+        g_crit
+    } else {
+        hem_flux(t1, p1, tsat(p2))
+    };
     let k = ((p1 - p2) / (pv - p2)).sqrt();
     k / (1.0 + k) * spi + 1.0 / (1.0 + k) * hem
 }
@@ -219,14 +236,19 @@ pub struct CeaTable {
 }
 
 fn floats(v: &Value) -> Vec<f64> {
-    v.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default()
+    v.as_array()
+        .map(|a| a.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default()
 }
 
 impl CeaTable {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let axes = [
-            floats(&v["pc_pa"]).iter().map(|p| p.ln()).collect::<Vec<f64>>(),
+            floats(&v["pc_pa"])
+                .iter()
+                .map(|p| p.ln())
+                .collect::<Vec<f64>>(),
             floats(&v["of"]),
             floats(&v["h_cal_mol"]),
             floats(&v["abs_fraction"]),
@@ -237,7 +259,12 @@ impl CeaTable {
         }
         let total = n.iter().product::<usize>();
         let f = &v["fields"];
-        let fields = [floats(&f["cstar"]), floats(&f["gamma"]), floats(&f["cf_vac"]), floats(&f["pe_pc"])];
+        let fields = [
+            floats(&f["cstar"]),
+            floats(&f["gamma"]),
+            floats(&f["cf_vac"]),
+            floats(&f["pe_pc"]),
+        ];
         if fields.iter().any(|x| x.len() != total) {
             return Err("CEA table field size".into());
         }
@@ -251,7 +278,10 @@ impl CeaTable {
 
     fn cell(axis: &[f64], x: f64) -> (usize, f64) {
         let x = x.clamp(axis[0], axis[axis.len() - 1]);
-        let i = axis.partition_point(|a| *a <= x).saturating_sub(1).min(axis.len() - 2);
+        let i = axis
+            .partition_point(|a| *a <= x)
+            .saturating_sub(1)
+            .min(axis.len() - 2);
         (i, (x - axis[i]) / (axis[i + 1] - axis[i]))
     }
 
@@ -297,7 +327,12 @@ fn h_ig_298() -> f64 {
     static H: OnceLock<f64> = OnceLock::new();
     *H.get_or_init(|| {
         let n = 200;
-        let dh: f64 = (0..n).map(|i| cp_ig(T_MIN + (298.15 - T_MIN) * (i as f64 + 0.5) / n as f64)).sum::<f64>() * (298.15 - T_MIN) / n as f64 / N2O_M;
+        let dh: f64 = (0..n)
+            .map(|i| cp_ig(T_MIN + (298.15 - T_MIN) * (i as f64 + 0.5) / n as f64))
+            .sum::<f64>()
+            * (298.15 - T_MIN)
+            / n as f64
+            / N2O_M;
         h_v(T_MIN) + dh
     })
 }
@@ -334,7 +369,14 @@ pub fn exit_pressure_ratio(g: f64, eps: f64) -> f64 {
 
 /// (C_F, effective exit area ratio) of an ideal-gamma nozzle: momentum term x eta_nozzle plus the exit pressure
 /// term; Summerfield separation where the wall pressure falls below `sep_ratio` x ambient.
-pub fn thrust_coefficient(g: f64, eps: f64, pc: f64, pa: f64, eta_nozzle: f64, sep_ratio: f64) -> (f64, f64) {
+pub fn thrust_coefficient(
+    g: f64,
+    eps: f64,
+    pc: f64,
+    pa: f64,
+    eta_nozzle: f64,
+    sep_ratio: f64,
+) -> (f64, f64) {
     if pc <= pa {
         return (0.0, eps);
     }
@@ -360,7 +402,15 @@ pub fn thrust_coefficient(g: f64, eps: f64, pc: f64, pa: f64, eta_nozzle: f64, s
 
 /// C_F at ambient: the CEA vacuum C_F and exit pressure while the nozzle flows full, the ideal-gamma Summerfield
 /// model when it separates.
-pub fn nozzle_cf(cea_cf_vac: f64, cea_pe_pc: f64, gamma: f64, eps: f64, pc: f64, pa: f64, eta_nozzle: f64) -> f64 {
+pub fn nozzle_cf(
+    cea_cf_vac: f64,
+    cea_pe_pc: f64,
+    gamma: f64,
+    eps: f64,
+    pc: f64,
+    pa: f64,
+    eta_nozzle: f64,
+) -> f64 {
     if pc <= pa {
         return 0.0;
     }
@@ -391,21 +441,43 @@ pub struct GrainCfg {
 
 impl GrainCfg {
     pub fn from_spec(spec: &Value, name: &str) -> Result<Self, String> {
-        let g = spec["grains"].get(name).ok_or_else(|| format!("no grain {name}"))?;
+        let g = spec["grains"]
+            .get(name)
+            .ok_or_else(|| format!("no grain {name}"))?;
         let num = |k: &str| entry(&g[k]).ok_or_else(|| format!("grain {name} lacks {k}"));
-        let shape = g["port_shape"].get("value").and_then(Value::as_str).or_else(|| g["port_shape"].as_str()).unwrap_or("circular");
+        let shape = g["port_shape"]
+            .get("value")
+            .and_then(Value::as_str)
+            .or_else(|| g["port_shape"].as_str())
+            .unwrap_or("circular");
         let star = shape == "star";
         Ok(Self {
-            star_points: if star { num("star_points")? as usize } else { 0 },
+            star_points: if star {
+                num("star_points")? as usize
+            } else {
+                0
+            },
             port_d_m: if star { 0.0 } else { num("port_d_m")? },
             star_tip_radius_m: if star { num("star_tip_radius_m")? } else { 0.0 },
-            star_root_radius_m: if star { num("star_root_radius_m")? } else { 0.0 },
-            star_tip_fillet_m: if star { entry(&g["star_tip_fillet_m"]).unwrap_or(0.0) } else { 0.0 },
+            star_root_radius_m: if star {
+                num("star_root_radius_m")?
+            } else {
+                0.0
+            },
+            star_tip_fillet_m: if star {
+                entry(&g["star_tip_fillet_m"]).unwrap_or(0.0)
+            } else {
+                0.0
+            },
             grain_length_m: num("grain_length_m")?,
             grain_od_m: num("grain_od_m")?,
             paraffin_rho: num("paraffin_rho")?,
             abs_rho: num("abs_rho")?,
-            abs_profile: g["abs_profile"].get("value").and_then(Value::as_str).or_else(|| g["abs_profile"].as_str()) == Some("gyroid_print"),
+            abs_profile: g["abs_profile"]
+                .get("value")
+                .and_then(Value::as_str)
+                .or_else(|| g["abs_profile"].as_str())
+                == Some("gyroid_print"),
         })
     }
 }
@@ -420,7 +492,10 @@ pub struct AbsProfile {
 impl AbsProfile {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let p = Self { edges: floats(&v["r_edges_m"]), share: floats(&v["abs_share"]) };
+        let p = Self {
+            edges: floats(&v["r_edges_m"]),
+            share: floats(&v["abs_share"]),
+        };
         if p.edges.len() != p.share.len() + 1 || p.share.is_empty() {
             return Err("ABS profile shape".into());
         }
@@ -464,13 +539,25 @@ pub const GRAIN_N_THETA: usize = 240;
 impl Grain {
     pub fn new(cfg: &GrainCfg, profile: Option<&AbsProfile>) -> Self {
         let r_out = cfg.grain_od_m / 2.0;
-        let r_min = if cfg.star_points == 0 { cfg.port_d_m / 2.0 } else { cfg.star_root_radius_m };
+        let r_min = if cfg.star_points == 0 {
+            cfg.port_d_m / 2.0
+        } else {
+            cfg.star_root_radius_m
+        };
         let mut g = Self {
             cfg: cfg.clone(),
             r_out,
             w_max: r_out - r_min,
-            w_tip: r_out - if cfg.star_points == 0 { cfg.port_d_m / 2.0 } else { cfg.star_tip_radius_m },
-            core: (cfg.star_tip_radius_m - cfg.star_tip_fillet_m, cfg.star_root_radius_m),
+            w_tip: r_out
+                - if cfg.star_points == 0 {
+                    cfg.port_d_m / 2.0
+                } else {
+                    cfg.star_tip_radius_m
+                },
+            core: (
+                cfg.star_tip_radius_m - cfg.star_tip_fillet_m,
+                cfg.star_root_radius_m,
+            ),
             wall: Vec::new(),
             area: Vec::new(),
             perim: Vec::new(),
@@ -548,17 +635,41 @@ impl Grain {
 
     fn tabulate(&mut self, profile: Option<&AbsProfile>) {
         let n_w = GRAIN_N_W;
-        let ws: Vec<f64> = (0..=n_w).map(|i| self.w_max * i as f64 / n_w as f64).collect();
+        let ws: Vec<f64> = (0..=n_w)
+            .map(|i| self.w_max * i as f64 / n_w as f64)
+            .collect();
         let thetas: Vec<f64> = if self.cfg.star_points == 0 {
             vec![0.0]
         } else {
             let half = std::f64::consts::PI / self.cfg.star_points as f64;
-            (0..GRAIN_N_THETA).map(|j| half * (j as f64 + 0.5) / GRAIN_N_THETA as f64).collect()
+            (0..GRAIN_N_THETA)
+                .map(|j| half * (j as f64 + 0.5) / GRAIN_N_THETA as f64)
+                .collect()
         };
-        let radii: Vec<Vec<f64>> = ws.iter().map(|w| thetas.iter().map(|th| self.boundary_r(*th, *w).min(self.r_out)).collect()).collect();
+        let radii: Vec<Vec<f64>> = ws
+            .iter()
+            .map(|w| {
+                thetas
+                    .iter()
+                    .map(|th| self.boundary_r(*th, *w).min(self.r_out))
+                    .collect()
+            })
+            .collect();
         let dth = 2.0 * std::f64::consts::PI / thetas.len() as f64;
-        self.area = radii.iter().map(|row| 0.5 * row.iter().map(|r| r * r).sum::<f64>() * dth).collect();
-        self.wall = ws.iter().map(|w| thetas.iter().filter(|th| self.boundary_r(**th, *w) >= self.r_out).count() as f64 / thetas.len() as f64).collect();
+        self.area = radii
+            .iter()
+            .map(|row| 0.5 * row.iter().map(|r| r * r).sum::<f64>() * dth)
+            .collect();
+        self.wall = ws
+            .iter()
+            .map(|w| {
+                thetas
+                    .iter()
+                    .filter(|th| self.boundary_r(**th, *w) >= self.r_out)
+                    .count() as f64
+                    / thetas.len() as f64
+            })
+            .collect();
         // ABS share at distance d_in from the initial port outline and d_out from the OD: the print's inner wall
         // follows the port outline, its outer wall the OD, the gyroid fills between (the Python `abs_share`).
         let r_out = self.r_out;
@@ -567,7 +678,11 @@ impl Grain {
                 .map(|p| {
                     let (r0, r1) = (p.edges[0], p.edges[p.edges.len() - 1]);
                     let half = 0.5 * (r1 - r0);
-                    if d_in <= d_out { p.at(r0 + d_in.min(half)) } else { p.at(r1 - d_out.min(half)) }
+                    if d_in <= d_out {
+                        p.at(r0 + d_in.min(half))
+                    } else {
+                        p.at(r1 - d_out.min(half))
+                    }
                 })
                 .unwrap_or(0.0)
         };
@@ -597,9 +712,23 @@ impl Grain {
                 (self.area[b] - self.area[a]) / (ws[b] - ws[a])
             })
             .collect();
-        let (l, rp, ra) = (self.cfg.grain_length_m, self.cfg.paraffin_rho, self.cfg.abs_rho);
-        self.shell_mass = self.abs_shell.iter().enumerate().map(|(i, f)| l * (self.area[i + 1] - self.area[i]) * (rp * (1.0 - f) + ra * f)).collect();
-        self.abs_mass = self.abs_shell.iter().enumerate().map(|(i, f)| l * (self.area[i + 1] - self.area[i]) * ra * f).sum();
+        let (l, rp, ra) = (
+            self.cfg.grain_length_m,
+            self.cfg.paraffin_rho,
+            self.cfg.abs_rho,
+        );
+        self.shell_mass = self
+            .abs_shell
+            .iter()
+            .enumerate()
+            .map(|(i, f)| l * (self.area[i + 1] - self.area[i]) * (rp * (1.0 - f) + ra * f))
+            .collect();
+        self.abs_mass = self
+            .abs_shell
+            .iter()
+            .enumerate()
+            .map(|(i, f)| l * (self.area[i + 1] - self.area[i]) * ra * f)
+            .sum();
         self.mass = self.shell_mass.iter().sum();
     }
 
@@ -673,16 +802,41 @@ pub struct Params {
 }
 
 fn entry(v: &Value) -> Option<f64> {
-    v.as_f64().or_else(|| v.get("value").and_then(Value::as_f64))
+    v.as_f64()
+        .or_else(|| v.get("value").and_then(Value::as_f64))
 }
 
 impl Params {
     /// Every numeric name the spec may set (the grain is separate).
     pub const NAMES: [&'static str; 28] = [
-        "tank_volume_l", "tank_id_m", "tank_wall_kg", "wall_cp", "valve_cd", "valve_area_m2", "injector_holes", "injector_hole_d_m",
-        "injector_cd", "throat_d_m", "exit_d_m", "throat_erosion_m_per_s", "paraffin_a", "paraffin_n", "abs_a", "abs_n",
-        "tank_aft_from_nozzle_exit_m", "grain_aft_from_nozzle_exit_m", "test_ambient_pa", "eta_cstar", "eta_nozzle", "wall_coupling",
-        "fill_scale", "vapour_cd_scale", "regression_scale", "ignition_delay_s", "end_dp_pa", "max_burn_s",
+        "tank_volume_l",
+        "tank_id_m",
+        "tank_wall_kg",
+        "wall_cp",
+        "valve_cd",
+        "valve_area_m2",
+        "injector_holes",
+        "injector_hole_d_m",
+        "injector_cd",
+        "throat_d_m",
+        "exit_d_m",
+        "throat_erosion_m_per_s",
+        "paraffin_a",
+        "paraffin_n",
+        "abs_a",
+        "abs_n",
+        "tank_aft_from_nozzle_exit_m",
+        "grain_aft_from_nozzle_exit_m",
+        "test_ambient_pa",
+        "eta_cstar",
+        "eta_nozzle",
+        "wall_coupling",
+        "fill_scale",
+        "vapour_cd_scale",
+        "regression_scale",
+        "ignition_delay_s",
+        "end_dp_pa",
+        "max_burn_s",
     ];
 
     fn slot(&mut self, name: &str) -> Option<&mut f64> {
@@ -736,13 +890,38 @@ impl Params {
 
     /// From the spec JSON with the named grain (None = the flight grain); `calibrated` = false gives the priors.
     pub fn from_spec(spec: &Value, grain: Option<&str>, calibrated: bool) -> Result<Self, String> {
-        let gname = grain.or_else(|| spec["flight_grain"].as_str()).ok_or("spec lacks flight_grain")?;
+        let gname = grain
+            .or_else(|| spec["flight_grain"].as_str())
+            .ok_or("spec lacks flight_grain")?;
         let mut p = Self {
-            tank_volume_l: 0.0, tank_id_m: 0.0, tank_wall_kg: 0.0, wall_cp: 0.0, valve_cd: 0.0, valve_area_m2: 0.0, injector_holes: 0.0,
-            injector_hole_d_m: 0.0, injector_cd: 0.0, throat_d_m: 0.0, exit_d_m: 0.0, throat_erosion_m_per_s: 0.0, paraffin_a: 0.0,
-            paraffin_n: 0.0, abs_a: 0.0, abs_n: 0.0, tank_aft_from_nozzle_exit_m: 0.0, grain_aft_from_nozzle_exit_m: 0.0,
-            test_ambient_pa: ATM, eta_cstar: 0.0, eta_nozzle: 0.0, wall_coupling: 0.0, fill_scale: 1.0, vapour_cd_scale: 1.0,
-            regression_scale: 1.0, ignition_delay_s: 0.0, end_dp_pa: PSI, max_burn_s: 20.0,
+            tank_volume_l: 0.0,
+            tank_id_m: 0.0,
+            tank_wall_kg: 0.0,
+            wall_cp: 0.0,
+            valve_cd: 0.0,
+            valve_area_m2: 0.0,
+            injector_holes: 0.0,
+            injector_hole_d_m: 0.0,
+            injector_cd: 0.0,
+            throat_d_m: 0.0,
+            exit_d_m: 0.0,
+            throat_erosion_m_per_s: 0.0,
+            paraffin_a: 0.0,
+            paraffin_n: 0.0,
+            abs_a: 0.0,
+            abs_n: 0.0,
+            tank_aft_from_nozzle_exit_m: 0.0,
+            grain_aft_from_nozzle_exit_m: 0.0,
+            test_ambient_pa: ATM,
+            eta_cstar: 0.0,
+            eta_nozzle: 0.0,
+            wall_coupling: 0.0,
+            fill_scale: 1.0,
+            vapour_cd_scale: 1.0,
+            regression_scale: 1.0,
+            ignition_delay_s: 0.0,
+            end_dp_pa: PSI,
+            max_burn_s: 20.0,
             grain: GrainCfg::from_spec(spec, gname)?,
         };
         let mut seen = std::collections::HashSet::new();
@@ -764,7 +943,11 @@ impl Params {
                 }
             }
         }
-        let missing: Vec<&str> = Self::NAMES.iter().copied().filter(|n| !seen.contains(*n)).collect();
+        let missing: Vec<&str> = Self::NAMES
+            .iter()
+            .copied()
+            .filter(|n| !seen.contains(*n))
+            .collect();
         if !missing.is_empty() {
             return Err(format!("hybrid motor spec lacks {}", missing.join(", ")));
         }
@@ -774,9 +957,14 @@ impl Params {
 
 /// Prior (value, 1-sigma) of a spec entry (sigma defaults to 30 %).
 pub fn prior(spec: &Value, name: &str) -> Option<(f64, f64)> {
-    let node = spec["geometry"].get(name).or_else(|| spec["model"].get(name))?;
+    let node = spec["geometry"]
+        .get(name)
+        .or_else(|| spec["model"].get(name))?;
     let v = node.get("value")?.as_f64()?;
-    Some((v, node.get("sigma").and_then(Value::as_f64).unwrap_or(0.3 * v)))
+    Some((
+        v,
+        node.get("sigma").and_then(Value::as_f64).unwrap_or(0.3 * v),
+    ))
 }
 
 /// The tables a burn needs, with a cache of tabulated grains.
@@ -789,14 +977,25 @@ pub struct ModelData {
 
 impl ModelData {
     pub fn new(cea: CeaTable, abs_profile: AbsProfile) -> Self {
-        Self { cea, abs_profile, grains: std::sync::Mutex::new(Vec::new()) }
+        Self {
+            cea,
+            abs_profile,
+            grains: std::sync::Mutex::new(Vec::new()),
+        }
     }
     pub fn grain(&self, cfg: &GrainCfg) -> std::sync::Arc<Grain> {
         let mut cache = self.grains.lock().unwrap();
         if let Some((_, g)) = cache.iter().find(|(c, _)| c == cfg) {
             return g.clone();
         }
-        let g = std::sync::Arc::new(Grain::new(cfg, if cfg.abs_profile { Some(&self.abs_profile) } else { None }));
+        let g = std::sync::Arc::new(Grain::new(
+            cfg,
+            if cfg.abs_profile {
+                Some(&self.abs_profile)
+            } else {
+                None
+            },
+        ));
         cache.push((cfg.clone(), g.clone()));
         if cache.len() > 16 {
             cache.remove(0);
@@ -852,7 +1051,14 @@ pub struct Motor {
 type Row = Option<[f64; 4]>;
 
 impl Motor {
-    pub fn new(p: &Params, data: &ModelData, fill_kg: f64, tank_c: f64, supercharge_psig: f64, ambient_pa: f64) -> Self {
+    pub fn new(
+        p: &Params,
+        data: &ModelData,
+        fill_kg: f64,
+        tank_c: f64,
+        supercharge_psig: f64,
+        ambient_pa: f64,
+    ) -> Self {
         let grain = data.grain(&p.grain);
         let mut m = Self {
             p: p.clone(),
@@ -903,7 +1109,8 @@ impl Motor {
     }
 
     fn heat_capacity_liquid(&self) -> f64 {
-        self.liquid_volume() * rho_l(self.temp) * cp_l(self.temp) + self.p.tank_wall_kg * self.p.wall_cp * self.p.wall_coupling
+        self.liquid_volume() * rho_l(self.temp) * cp_l(self.temp)
+            + self.p.tank_wall_kg * self.p.wall_cp * self.p.wall_coupling
     }
 
     /// (N2O, N2) flow (kg/s) into a chamber at `pc`.
@@ -952,11 +1159,27 @@ impl Motor {
         let g = &self.grain.cfg;
         let dens = g.paraffin_rho * (1.0 - f) + g.abs_rho * f;
         let mdot = dens * perim * g.grain_length_m * rdot;
-        (mdot, if dens > 0.0 { g.abs_rho * f / dens } else { 0.0 }, rdot)
+        (
+            mdot,
+            if dens > 0.0 {
+                g.abs_rho * f / dens
+            } else {
+                0.0
+            },
+            rdot,
+        )
     }
 
     /// (required chamber pressure, O/F, CEA row).
-    fn chamber(&self, cea: &CeaTable, mdot_ox: f64, fr: (f64, f64, f64), mdot_n2: f64, pc: f64, h_ox: f64) -> (f64, f64, Row) {
+    fn chamber(
+        &self,
+        cea: &CeaTable,
+        mdot_ox: f64,
+        fr: (f64, f64, f64),
+        mdot_n2: f64,
+        pc: f64,
+        h_ox: f64,
+    ) -> (f64, f64, Row) {
         let (mf, wabs, _) = fr;
         if mdot_ox <= 0.0 {
             return (0.0, 0.0, None);
@@ -974,7 +1197,15 @@ impl Motor {
 
     pub fn step(&mut self, data: &ModelData, dt: f64, ambient_pa: f64) -> Sample {
         let p = self.p.clone();
-        let mut out = Sample { t: self.t, p_tank: self.tank_pressure(), t_tank: self.temp, m_n2o: self.m, m_n2: self.mn, web: self.w, ..Default::default() };
+        let mut out = Sample {
+            t: self.t,
+            p_tank: self.tank_pressure(),
+            t_tank: self.temp,
+            m_n2o: self.m,
+            m_n2: self.mn,
+            web: self.w,
+            ..Default::default()
+        };
         if self.done {
             out.pc = ambient_pa;
             self.t += dt;
@@ -983,14 +1214,26 @@ impl Motor {
         let liquid = self.liquid_volume() > 0.0;
         let pt = out.p_tank;
         let lit = self.t >= p.ignition_delay_s;
-        let choke = if liquid { hem_choke(self.temp, pt) } else { (0.0, 0.0) };
+        let choke = if liquid {
+            hem_choke(self.temp, pt)
+        } else {
+            (0.0, 0.0)
+        };
         let h_ox = n2o_enthalpy_cal_mol(self.temp, liquid);
         type Info = (f64, f64, (f64, f64, f64), f64, Row);
         let cea = &data.cea;
         let residual = |s: &Self, pc: f64| -> (f64, Info) {
             let (n2o, n2) = s.ox_flow(pc, liquid, choke);
-            let fr = if lit { s.fuel_rates(n2o) } else { (0.0, 0.0, 0.0) };
-            let (need, of, row) = if lit { s.chamber(cea, n2o, fr, n2, pc, h_ox) } else { (ambient_pa, 0.0, None) };
+            let fr = if lit {
+                s.fuel_rates(n2o)
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+            let (need, of, row) = if lit {
+                s.chamber(cea, n2o, fr, n2, pc, h_ox)
+            } else {
+                (ambient_pa, 0.0, None)
+            };
             (need - pc, (n2o, n2, fr, of, row))
         };
         let (mut lo, mut hi) = (ambient_pa, pt.max(ambient_pa));
@@ -1036,8 +1279,17 @@ impl Motor {
         let mut thrust = 0.0;
         if lit && pc > ambient_pa {
             if let Some(row) = row {
-                let cf = nozzle_cf(row[2], row[3], row[1], self.eps, pc, ambient_pa, p.eta_nozzle);
-                thrust = (cf * pc * std::f64::consts::PI / 4.0 * self.throat_d * self.throat_d).max(0.0);
+                let cf = nozzle_cf(
+                    row[2],
+                    row[3],
+                    row[1],
+                    self.eps,
+                    pc,
+                    ambient_pa,
+                    p.eta_nozzle,
+                );
+                thrust =
+                    (cf * pc * std::f64::consts::PI / 4.0 * self.throat_d * self.throat_d).max(0.0);
             }
         }
         out.thrust = thrust;
@@ -1053,11 +1305,13 @@ impl Motor {
             let vap_before = self.m - self.liquid_volume() * rho_l(self.temp);
             self.m -= n2o * dt;
             let vap_after = self.m - self.liquid_volume() * rho_l(self.temp);
-            self.temp -= (vap_after - vap_before) * latent(self.temp) / self.heat_capacity_liquid().max(1.0);
+            self.temp -=
+                (vap_after - vap_before) * latent(self.temp) / self.heat_capacity_liquid().max(1.0);
         } else {
             let cv_n2o = R_N2O / (GAMMA_N2O_VAPOUR - 1.0);
             let cv_n2 = R_N2 / (GAMMA_N2 - 1.0);
-            let c = self.m * cv_n2o + self.mn * cv_n2 + p.tank_wall_kg * p.wall_cp * p.wall_coupling;
+            let c =
+                self.m * cv_n2o + self.mn * cv_n2 + p.tank_wall_kg * p.wall_cp * p.wall_coupling;
             self.temp += -(R_N2O * n2o + R_N2 * n2) * self.temp * dt / c.max(1e-6);
             self.m -= n2o * dt;
             self.mn -= n2 * dt;
@@ -1095,7 +1349,11 @@ impl Motor {
         let mf = self.fuel0 - self.fuel_burned;
         let xf = p.grain_aft_from_nozzle_exit_m + self.grain.cfg.grain_length_m / 2.0;
         let tot = ml + mg + mf;
-        if tot > 0.0 { (ml * xl + mg * xg + mf * xf) / tot } else { xf }
+        if tot > 0.0 {
+            (ml * xl + mg * xg + mf * xf) / tot
+        } else {
+            xf
+        }
     }
 
     pub fn prop_left(&self) -> f64 {
@@ -1143,12 +1401,23 @@ impl Burn {
         self.samples.iter().map(|s| s.thrust).collect()
     }
     pub fn tank_psig(&self) -> Vec<f64> {
-        self.samples.iter().map(|s| s.p_tank / PSI - 14.696).collect()
+        self.samples
+            .iter()
+            .map(|s| s.p_tank / PSI - 14.696)
+            .collect()
     }
 }
 
 /// Runs a burn to the end (the Python `simulate`, constant ambient).
-pub fn simulate(p: &Params, data: &ModelData, fill_kg: f64, tank_c: f64, supercharge_psig: f64, ambient_pa: f64, dt: f64) -> Burn {
+pub fn simulate(
+    p: &Params,
+    data: &ModelData,
+    fill_kg: f64,
+    tank_c: f64,
+    supercharge_psig: f64,
+    ambient_pa: f64,
+    dt: f64,
+) -> Burn {
     let mut m = Motor::new(p, data, fill_kg, tank_c, supercharge_psig, ambient_pa);
     let mut b = Burn::default();
     let mut liquid_end = None;
@@ -1170,11 +1439,26 @@ pub fn simulate(p: &Params, data: &ModelData, fill_kg: f64, tank_c: f64, superch
     b.prop_left.push(m.prop_left());
     b.cg_from_aft.push(m.prop_cg());
     let s = &b.samples;
-    let imp: f64 = s.windows(2).map(|w| 0.5 * (w[0].thrust + w[1].thrust) * (w[1].t - w[0].t)).sum();
+    let imp: f64 = s
+        .windows(2)
+        .map(|w| 0.5 * (w[0].thrust + w[1].thrust) * (w[1].t - w[0].t))
+        .sum();
     let peak = s.iter().map(|x| x.thrust).fold(0.0, f64::max);
-    let on = s.iter().find(|x| x.thrust >= 0.05 * peak).map(|x| x.t).unwrap_or(0.0);
-    let off = s.iter().rev().find(|x| x.thrust >= 0.05 * peak).map(|x| x.t).unwrap_or(0.0);
-    let tip = s.iter().find(|x| x.web >= m.grain.w_tip - 1e-12).map(|x| x.t);
+    let on = s
+        .iter()
+        .find(|x| x.thrust >= 0.05 * peak)
+        .map(|x| x.t)
+        .unwrap_or(0.0);
+    let off = s
+        .iter()
+        .rev()
+        .find(|x| x.thrust >= 0.05 * peak)
+        .map(|x| x.t)
+        .unwrap_or(0.0);
+    let tip = s
+        .iter()
+        .find(|x| x.web >= m.grain.w_tip - 1e-12)
+        .map(|x| x.t);
     b.summary = Summary {
         tip_burnthrough_s: tip.unwrap_or(-1.0),
         liner_exposed_s: tip.map(|t| (off - t).max(0.0)).unwrap_or(0.0),
@@ -1190,10 +1474,18 @@ pub fn simulate(p: &Params, data: &ModelData, fill_kg: f64, tank_c: f64, superch
         fuel_used_kg: m.fuel_burned,
         abs_used_kg: m.abs_burned,
         fuel_initial_kg: m.fuel0,
-        mean_of: if m.fuel_burned > 0.0 { m.ox_out / m.fuel_burned } else { 0.0 },
+        mean_of: if m.fuel_burned > 0.0 {
+            m.ox_out / m.fuel_burned
+        } else {
+            0.0
+        },
         web_burned_m: m.w,
         peak_pc_pa: s.iter().map(|x| x.pc).fold(0.0, f64::max),
-        isp_s: if m.ox_out > 0.0 { imp / ((m.ox_out + m.fuel_burned) * G0) } else { 0.0 },
+        isp_s: if m.ox_out > 0.0 {
+            imp / ((m.ox_out + m.fuel_burned) * G0)
+        } else {
+            0.0
+        },
     };
     b
 }
@@ -1204,7 +1496,14 @@ pub fn simulate(p: &Params, data: &ModelData, fill_kg: f64, tank_c: f64, superch
 pub fn ox_flow_at(p: &Params, data: &ModelData, tank_pa: f64, sat_pa: f64, ambient_pa: f64) -> f64 {
     let temp = tsat(sat_pa.max(psat(T_MIN) * 1.01));
     let cap = (rho_l(temp) * 0.5 + rho_v(temp) * 0.5) * p.tank_volume_l / 1000.0;
-    let mut m = Motor::new(p, data, cap / p.fill_scale.max(1e-6), temp - 273.15, 0.0, ambient_pa);
+    let mut m = Motor::new(
+        p,
+        data,
+        cap / p.fill_scale.max(1e-6),
+        temp - 273.15,
+        0.0,
+        ambient_pa,
+    );
     m.mn = (tank_pa - psat(temp)).max(0.0) * m.ullage() / (R_N2 * temp);
     m.t = p.ignition_delay_s;
     m.step(data, 1e-3, ambient_pa).mdot_ox
@@ -1221,7 +1520,10 @@ pub fn interp(ts: &[f64], ys: &[f64], t: f64) -> f64 {
     if t >= ts[ts.len() - 1] {
         return ys[ys.len() - 1];
     }
-    let i = ts.partition_point(|x| *x <= t).saturating_sub(1).min(ts.len() - 2);
+    let i = ts
+        .partition_point(|x| *x <= t)
+        .saturating_sub(1)
+        .min(ts.len() - 2);
     let k = (t - ts[i]) / (ts[i + 1] - ts[i]);
     ys[i] + (ys[i + 1] - ys[i]) * k
 }
@@ -1278,7 +1580,9 @@ pub fn calibrated(grain: Option<&str>) -> Params {
 
 /// The grain the archive's fires burned unless their record says otherwise.
 pub fn fire_grain() -> &'static str {
-    spec()["fire_grain_default"].as_str().unwrap_or("cylindrical_preset")
+    spec()["fire_grain_default"]
+        .as_str()
+        .unwrap_or("cylindrical_preset")
 }
 
 #[cfg(test)]
@@ -1287,7 +1591,11 @@ mod tests {
 
     fn close(a: f64, b: f64, rel: f64, what: &str) {
         let tol = rel * b.abs().max(1e-9);
-        assert!((a - b).abs() <= tol.max(1e-9), "{what}: {a} vs {b} (rel {})", (a - b) / b.abs().max(1e-12));
+        assert!(
+            (a - b).abs() <= tol.max(1e-9),
+            "{what}: {a} vs {b} (rel {})",
+            (a - b) / b.abs().max(1e-12)
+        );
     }
 
     fn vectors() -> Value {
@@ -1308,7 +1616,12 @@ mod tests {
         close(tsat(psat(280.0)), 280.0, 1e-6, "tsat inverts psat");
         assert!(s_v(270.0) > s_l(270.0));
         // The CEA surface's liquid-N2O enthalpy axis spans about -14..+30 C (16036..17169 cal/mol).
-        close(n2o_enthalpy_cal_mol(293.15, true), 16860.0, 0.005, "liquid enthalpy at 20 C");
+        close(
+            n2o_enthalpy_cal_mol(293.15, true),
+            16860.0,
+            0.005,
+            "liquid enthalpy at 20 C",
+        );
         assert!(n2o_enthalpy_cal_mol(293.15, false) > 18400.0);
     }
 
@@ -1317,27 +1630,64 @@ mod tests {
         let v = vectors();
         for x in v["properties"].as_array().unwrap() {
             let t = x["t"].as_f64().unwrap();
-            for (name, f) in [("psat", psat as fn(f64) -> f64), ("rho_l", rho_l), ("rho_v", rho_v), ("h_l", h_l), ("h_v", h_v), ("s_l", s_l), ("cp_l", cp_l)] {
+            for (name, f) in [
+                ("psat", psat as fn(f64) -> f64),
+                ("rho_l", rho_l),
+                ("rho_v", rho_v),
+                ("h_l", h_l),
+                ("h_v", h_v),
+                ("s_l", s_l),
+                ("cp_l", cp_l),
+            ] {
                 close(f(t), x[name].as_f64().unwrap(), 1e-9, name);
             }
         }
         for x in v["tsat"].as_array().unwrap() {
-            close(tsat(x["p"].as_f64().unwrap()), x["t"].as_f64().unwrap(), 1e-9, "tsat");
+            close(
+                tsat(x["p"].as_f64().unwrap()),
+                x["t"].as_f64().unwrap(),
+                1e-9,
+                "tsat",
+            );
         }
         for x in v["enthalpy"].as_array().unwrap() {
             let t = x["t"].as_f64().unwrap();
-            close(n2o_enthalpy_cal_mol(t, true), x["liquid"].as_f64().unwrap(), 1e-9, "h liquid");
-            close(n2o_enthalpy_cal_mol(t, false), x["vapour"].as_f64().unwrap(), 1e-9, "h vapour");
+            close(
+                n2o_enthalpy_cal_mol(t, true),
+                x["liquid"].as_f64().unwrap(),
+                1e-9,
+                "h liquid",
+            );
+            close(
+                n2o_enthalpy_cal_mol(t, false),
+                x["vapour"].as_f64().unwrap(),
+                1e-9,
+                "h vapour",
+            );
         }
         for x in v["injector"].as_array().unwrap() {
-            let (t1, p1, p2) = (x["t1"].as_f64().unwrap(), x["p1"].as_f64().unwrap(), x["p2"].as_f64().unwrap());
+            let (t1, p1, p2) = (
+                x["t1"].as_f64().unwrap(),
+                x["p1"].as_f64().unwrap(),
+                x["p2"].as_f64().unwrap(),
+            );
             let ch = hem_choke(t1, p1);
             close(ch.0, x["choke_flux"].as_f64().unwrap(), 1e-8, "choke flux");
             close(ch.1, x["choke_t"].as_f64().unwrap(), 1e-8, "choke t");
-            close(dyer_flux(t1, p1, p2, ch), x["dyer_flux"].as_f64().unwrap(), 1e-8, "dyer");
+            close(
+                dyer_flux(t1, p1, p2, ch),
+                x["dyer_flux"].as_f64().unwrap(),
+                1e-8,
+                "dyer",
+            );
         }
         for x in v["gas"].as_array().unwrap() {
-            let f = gas_flux(x["p1"].as_f64().unwrap(), x["rho1"].as_f64().unwrap(), x["gamma"].as_f64().unwrap(), x["p2"].as_f64().unwrap());
+            let f = gas_flux(
+                x["p1"].as_f64().unwrap(),
+                x["rho1"].as_f64().unwrap(),
+                x["gamma"].as_f64().unwrap(),
+                x["p2"].as_f64().unwrap(),
+            );
             close(f, x["flux"].as_f64().unwrap(), 1e-9, "gas flux");
         }
         for x in v["cea"].as_array().unwrap() {
@@ -1352,23 +1702,63 @@ mod tests {
             let (cf, e) = thrust_coefficient(f("gamma"), f("eps"), f("pc"), f("pa"), f("eta"), 0.4);
             close(cf, f("cf"), 1e-8, "cf");
             close(e, f("eps_eff"), 1e-8, "eps_eff");
-            close(exit_pressure_ratio(f("gamma"), f("eps")), f("pe_over_pc"), 1e-8, "pe/pc");
-            close(nozzle_cf(1.55, 0.06, f("gamma"), f("eps"), f("pc"), f("pa"), f("eta")), f("cea_cf_with_1p55_0p06"), 1e-8, "cea cf");
+            close(
+                exit_pressure_ratio(f("gamma"), f("eps")),
+                f("pe_over_pc"),
+                1e-8,
+                "pe/pc",
+            );
+            close(
+                nozzle_cf(1.55, 0.06, f("gamma"), f("eps"), f("pc"), f("pa"), f("eta")),
+                f("cea_cf_with_1p55_0p06"),
+                1e-8,
+                "cea cf",
+            );
         }
         for g in v["grains"].as_array().unwrap() {
             let name = g["name"].as_str().unwrap();
             let gr = data().grain(&GrainCfg::from_spec(spec(), name).unwrap());
             close(gr.w_max, g["w_max"].as_f64().unwrap(), 1e-9, "w_max");
             close(gr.mass, g["mass"].as_f64().unwrap(), 1e-8, "grain mass");
-            close(gr.abs_mass, g["abs_mass"].as_f64().unwrap(), 1e-8, "abs mass");
+            close(
+                gr.abs_mass,
+                g["abs_mass"].as_f64().unwrap(),
+                1e-8,
+                "abs mass",
+            );
             for x in g["at"].as_array().unwrap() {
                 let w = x["w"].as_f64().unwrap();
                 let (a, p, f) = gr.at(w);
-                close(a, x["area"].as_f64().unwrap(), 1e-8, &format!("{name} area w={w}"));
-                close(p + 1e-12, x["perim"].as_f64().unwrap() + 1e-12, 1e-7, &format!("{name} perimeter w={w}"));
-                close(f + 1e-12, x["abs_share"].as_f64().unwrap() + 1e-12, 1e-8, &format!("{name} abs w={w}"));
-                close(gr.mass_burned(w), x["mass_burned"].as_f64().unwrap(), 1e-8, "mass burned");
-                close(gr.wall_fraction(w) + 1e-12, x["liner_exposed"].as_f64().unwrap() + 1e-12, 1e-9, "liner exposed");
+                close(
+                    a,
+                    x["area"].as_f64().unwrap(),
+                    1e-8,
+                    &format!("{name} area w={w}"),
+                );
+                close(
+                    p + 1e-12,
+                    x["perim"].as_f64().unwrap() + 1e-12,
+                    1e-7,
+                    &format!("{name} perimeter w={w}"),
+                );
+                close(
+                    f + 1e-12,
+                    x["abs_share"].as_f64().unwrap() + 1e-12,
+                    1e-8,
+                    &format!("{name} abs w={w}"),
+                );
+                close(
+                    gr.mass_burned(w),
+                    x["mass_burned"].as_f64().unwrap(),
+                    1e-8,
+                    "mass burned",
+                );
+                close(
+                    gr.wall_fraction(w) + 1e-12,
+                    x["liner_exposed"].as_f64().unwrap() + 1e-12,
+                    1e-9,
+                    "liner exposed",
+                );
             }
         }
     }
@@ -1393,30 +1783,87 @@ mod tests {
             let name = b["name"].as_str().unwrap();
             let p = calibrated(Some(b["grain"].as_str().unwrap()));
             let f = |k: &str| b[k].as_f64().unwrap();
-            let m = Motor::new(&p, data(), f("fill_kg"), f("tank_c"), f("supercharge_psig"), f("ambient_pa"));
+            let m = Motor::new(
+                &p,
+                data(),
+                f("fill_kg"),
+                f("tank_c"),
+                f("supercharge_psig"),
+                f("ambient_pa"),
+            );
             close(m.mn + 1e-30, f("initial_n2_kg") + 1e-30, 1e-9, "initial N2");
             let fr = m.fuel_rates(1.5);
-            let want: Vec<f64> = b["fuel_rates_at_1p5kgs"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+            let want: Vec<f64> = b["fuel_rates_at_1p5kgs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_f64().unwrap())
+                .collect();
             for (a, w) in [fr.0, fr.1, fr.2].iter().zip(&want) {
                 close(*a + 1e-30, *w + 1e-30, 1e-9, "fuel rates");
             }
-            let burn = simulate(&p, data(), f("fill_kg"), f("tank_c"), f("supercharge_psig"), f("ambient_pa"), f("dt"));
+            let burn = simulate(
+                &p,
+                data(),
+                f("fill_kg"),
+                f("tank_c"),
+                f("supercharge_psig"),
+                f("ambient_pa"),
+                f("dt"),
+            );
             let s = &b["summary"];
             let sm = &burn.summary;
-            for (k, mine) in [("impulse_ns", sm.impulse_ns), ("peak_thrust_n", sm.peak_thrust_n), ("burn_time_s", sm.burn_time_s), ("end_s", sm.end_s),
-                ("liquid_end_s", sm.liquid_end_s), ("ox_used_kg", sm.ox_used_kg), ("fuel_used_kg", sm.fuel_used_kg), ("abs_used_kg", sm.abs_used_kg),
-                ("peak_pc_pa", sm.peak_pc_pa), ("isp_s", sm.isp_s), ("web_burned_m", sm.web_burned_m), ("tip_burnthrough_s", sm.tip_burnthrough_s + 10.0),
-                ("liner_exposed_s", sm.liner_exposed_s + 10.0), ("sliver_kg", sm.sliver_kg)] {
-                let want = s[k].as_f64().unwrap() + if k.starts_with("tip_") || k.starts_with("liner_exposed_s") { 10.0 } else { 0.0 };
+            for (k, mine) in [
+                ("impulse_ns", sm.impulse_ns),
+                ("peak_thrust_n", sm.peak_thrust_n),
+                ("burn_time_s", sm.burn_time_s),
+                ("end_s", sm.end_s),
+                ("liquid_end_s", sm.liquid_end_s),
+                ("ox_used_kg", sm.ox_used_kg),
+                ("fuel_used_kg", sm.fuel_used_kg),
+                ("abs_used_kg", sm.abs_used_kg),
+                ("peak_pc_pa", sm.peak_pc_pa),
+                ("isp_s", sm.isp_s),
+                ("web_burned_m", sm.web_burned_m),
+                ("tip_burnthrough_s", sm.tip_burnthrough_s + 10.0),
+                ("liner_exposed_s", sm.liner_exposed_s + 10.0),
+                ("sliver_kg", sm.sliver_kg),
+            ] {
+                let want = s[k].as_f64().unwrap()
+                    + if k.starts_with("tip_") || k.starts_with("liner_exposed_s") {
+                        10.0
+                    } else {
+                        0.0
+                    };
                 close(mine, want, 1e-6, &format!("{name} {k}"));
             }
             for x in b["samples"].as_array().unwrap() {
                 let t = x["t"].as_f64().unwrap();
-                let i = burn.samples.iter().enumerate().min_by(|a, b| (a.1.t - t).abs().total_cmp(&(b.1.t - t).abs())).unwrap().0;
+                let i = burn
+                    .samples
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| (a.1.t - t).abs().total_cmp(&(b.1.t - t).abs()))
+                    .unwrap()
+                    .0;
                 let o = &burn.samples[i];
-                for (k, mine) in [("thrust", o.thrust), ("pc", o.pc), ("p_tank", o.p_tank), ("t_tank", o.t_tank), ("mdot_ox", o.mdot_ox),
-                    ("abs_frac", o.abs_frac), ("web", o.web), ("prop_left", burn.prop_left[i]), ("cg", burn.cg_from_aft[i])] {
-                    close(mine + 1e-12, x[k].as_f64().unwrap() + 1e-12, 1e-6, &format!("{name} t={t} {k}"));
+                for (k, mine) in [
+                    ("thrust", o.thrust),
+                    ("pc", o.pc),
+                    ("p_tank", o.p_tank),
+                    ("t_tank", o.t_tank),
+                    ("mdot_ox", o.mdot_ox),
+                    ("abs_frac", o.abs_frac),
+                    ("web", o.web),
+                    ("prop_left", burn.prop_left[i]),
+                    ("cg", burn.cg_from_aft[i]),
+                ] {
+                    close(
+                        mine + 1e-12,
+                        x[k].as_f64().unwrap() + 1e-12,
+                        1e-6,
+                        &format!("{name} t={t} {k}"),
+                    );
                 }
             }
         }
@@ -1430,7 +1877,12 @@ mod tests {
         let b = simulate(&p, data(), 5.65, tank_c, 0.0, p.test_ambient_pa, 0.01);
         close(b.summary.impulse_ns, 9192.0, 0.08, "impulse");
         close(b.summary.burn_time_s, 5.65, 0.15, "burn time");
-        close(b.summary.liquid_end_s, 3.0, 0.15, "liquid phase (tank-pressure knee)");
+        close(
+            b.summary.liquid_end_s,
+            3.0,
+            0.15,
+            "liquid phase (tank-pressure knee)",
+        );
         let csv = include_str!("model/testfire_20261116.csv");
         let (mt, mf): (Vec<f64>, Vec<f64>) = csv
             .lines()
@@ -1454,9 +1906,16 @@ mod tests {
     #[test]
     fn thrust_rises_with_altitude_and_warm_tanks_burn_harder() {
         let p = calibrated(None);
-        let sea = simulate(&p, data(), 7.0, 15.0, 0.0, ATM, 0.01).summary.impulse_ns;
-        let high = simulate(&p, data(), 7.0, 15.0, 0.0, 30_000.0, 0.01).summary.impulse_ns;
-        assert!(high > sea, "less back pressure, more thrust: {high} vs {sea}");
+        let sea = simulate(&p, data(), 7.0, 15.0, 0.0, ATM, 0.01)
+            .summary
+            .impulse_ns;
+        let high = simulate(&p, data(), 7.0, 15.0, 0.0, 30_000.0, 0.01)
+            .summary
+            .impulse_ns;
+        assert!(
+            high > sea,
+            "less back pressure, more thrust: {high} vs {sea}"
+        );
         let cold = simulate(&p, data(), 7.0, 0.0, 0.0, ATM, 0.01).summary;
         let warm = simulate(&p, data(), 7.0, 25.0, 0.0, ATM, 0.01).summary;
         assert!(warm.peak_thrust_n > cold.peak_thrust_n);
@@ -1470,17 +1929,41 @@ mod tests {
         let r0 = cfg.port_d_m / 2.0;
         for w in [0.0, 0.003, 0.009, 0.0165] {
             let (a, p, _) = g.at(w);
-            close(a, std::f64::consts::PI * (r0 + w).powi(2), 1e-5, "circle area (linear between table nodes)");
-            close(p, 2.0 * std::f64::consts::PI * (r0 + w), 0.01, "circle perimeter");
+            close(
+                a,
+                std::f64::consts::PI * (r0 + w).powi(2),
+                1e-5,
+                "circle area (linear between table nodes)",
+            );
+            close(
+                p,
+                2.0 * std::f64::consts::PI * (r0 + w),
+                0.01,
+                "circle perimeter",
+            );
         }
         // the whole annulus burns, and the perimeter is zero once the port reaches the OD
-        close(g.mass, cfg.paraffin_rho * std::f64::consts::PI * (g.r_out.powi(2) - r0 * r0) * cfg.grain_length_m, 1e-9, "fuel mass");
+        close(
+            g.mass,
+            cfg.paraffin_rho
+                * std::f64::consts::PI
+                * (g.r_out.powi(2) - r0 * r0)
+                * cfg.grain_length_m,
+            1e-9,
+            "fuel mass",
+        );
         assert_eq!(g.at(g.w_max + 1e-6).1, 0.0);
     }
 
     /// Brute-force reference: area of {points within w of the star polygon} inside the OD, on a fine grid.
     fn raster_area(cfg: &GrainCfg, w: f64) -> f64 {
-        let g = Grain::new(&GrainCfg { star_tip_fillet_m: 0.0, ..cfg.clone() }, None);
+        let g = Grain::new(
+            &GrainCfg {
+                star_tip_fillet_m: 0.0,
+                ..cfg.clone()
+            },
+            None,
+        );
         let r_out = cfg.grain_od_m / 2.0;
         let n = 900;
         let h = 2.0 * r_out / n as f64;
@@ -1514,21 +1997,50 @@ mod tests {
         let (n, rt, rr) = (5.0, 0.03, 0.018);
         let half = std::f64::consts::PI / n;
         // initial polygon: area N rt rr sin(pi/N), perimeter 2N x side
-        close(g.at(0.0).0, n * rt * rr * half.sin(), 2e-3, "star area at w=0");
+        close(
+            g.at(0.0).0,
+            n * rt * rr * half.sin(),
+            2e-3,
+            "star area at w=0",
+        );
         let side = (rt * rt + rr * rr - 2.0 * rt * rr * half.cos()).sqrt();
         close(g.perim[0], 2.0 * n * side, 0.03, "star perimeter at w=0");
         // offsets: points burning out, the near-circular port, the sliver against the OD
         for w in [0.004, 0.012, 0.02] {
-            close(g.at(w).0, raster_area(&cfg, w), 0.01, &format!("star area at w={w}"));
+            close(
+                g.at(w).0,
+                raster_area(&cfg, w),
+                0.01,
+                &format!("star area at w={w}"),
+            );
         }
         // the perimeter is dA/dw (check against the reference's slope)
         let (w1, w2) = (0.006, 0.008);
-        close(g.at(0.007).1, (raster_area(&cfg, w2) - raster_area(&cfg, w1)) / (w2 - w1), 0.04, "perimeter = dA/dw");
+        close(
+            g.at(0.007).1,
+            (raster_area(&cfg, w2) - raster_area(&cfg, w1)) / (w2 - w1),
+            0.04,
+            "perimeter = dA/dw",
+        );
         // at the end the port fills the OD and the perimeter vanishes
-        close(g.at(g.w_max - 1e-9).0, std::f64::consts::PI * g.r_out * g.r_out, 1e-3, "burnout area");
-        assert!(g.at(0.95 * g.w_max).1 < 0.3 * g.perim[0], "sliver: the perimeter collapses at the end");
+        close(
+            g.at(g.w_max - 1e-9).0,
+            std::f64::consts::PI * g.r_out * g.r_out,
+            1e-3,
+            "burnout area",
+        );
+        assert!(
+            g.at(0.95 * g.w_max).1 < 0.3 * g.perim[0],
+            "sliver: the perimeter collapses at the end"
+        );
         // fillets keep the tip and root radii
-        let fil = Grain::new(&GrainCfg { star_tip_fillet_m: 0.002, ..cfg.clone() }, None);
+        let fil = Grain::new(
+            &GrainCfg {
+                star_tip_fillet_m: 0.002,
+                ..cfg.clone()
+            },
+            None,
+        );
         close(fil.boundary_r(0.0, 0.0), rt, 1e-6, "filleted tip radius");
         close(fil.boundary_r(half, 0.0), rr, 1e-6, "filleted root radius");
         assert!(fil.at(0.0).0 < g.at(0.0).0 + 1e-12 || fil.at(0.0).0 > 0.0);
@@ -1542,12 +2054,32 @@ mod tests {
         let g = 1.5 / a_port;
         let (mdot, wabs, rdot) = m.fuel_rates(1.5);
         let f = m.grain.at(0.0).2;
-        close(rdot, (1.0 - f) * p.paraffin_a * g.powf(p.paraffin_n) + f * p.abs_a * g.powf(p.abs_n), 1e-12, "rdot");
+        close(
+            rdot,
+            (1.0 - f) * p.paraffin_a * g.powf(p.paraffin_n) + f * p.abs_a * g.powf(p.abs_n),
+            1e-12,
+            "rdot",
+        );
         let dens = p.grain.paraffin_rho * (1.0 - f) + p.grain.abs_rho * f;
-        close(mdot, dens * std::f64::consts::PI * p.grain.port_d_m * p.grain.grain_length_m * rdot, 5e-3, "fuel flow (tabulated perimeter)");
-        close(wabs, p.grain.abs_rho * f / dens, 1e-12, "ABS share of the fuel");
+        close(
+            mdot,
+            dens * std::f64::consts::PI * p.grain.port_d_m * p.grain.grain_length_m * rdot,
+            5e-3,
+            "fuel flow (tabulated perimeter)",
+        );
+        close(
+            wabs,
+            p.grain.abs_rho * f / dens,
+            1e-12,
+            "ABS share of the fuel",
+        );
         // ideal vacuum Cf at gamma 1.2, eps 4.9 is about 1.66 (Sutton & Biblarz fig. 3-7)
-        close(thrust_coefficient(1.2, 4.9, 2.5e6, 1.0, 1.0, 0.4).0, 1.66, 0.02, "vacuum Cf");
+        close(
+            thrust_coefficient(1.2, 4.9, 2.5e6, 1.0, 1.0, 0.4).0,
+            1.66,
+            0.02,
+            "vacuum Cf",
+        );
         // CEA: paraffin/N2O c* peaks near O/F 7-8 at about 1600 m/s; ABS lowers it a little
         let liquid = n2o_enthalpy_cal_mol(293.15, true);
         let c_par = data().cea.lookup(7.0, 3.4e6, liquid, 0.0)[0];

@@ -81,7 +81,12 @@ pub(crate) fn age_on(router: &Router, stamp: Stamp) -> NetworkStampAge {
 
 /// Whether `stamp` is at most `max_age_ms` old and at most `max_ahead_ms`
 /// ahead on `router`'s network clock (`Router::network_stamp_is_fresh`).
-pub(crate) fn is_fresh_on(router: &Router, stamp: Stamp, max_age_ms: u64, max_ahead_ms: u64) -> bool {
+pub(crate) fn is_fresh_on(
+    router: &Router,
+    stamp: Stamp,
+    max_age_ms: u64,
+    max_ahead_ms: u64,
+) -> bool {
     age_on(router, stamp).is_fresh(max_age_ms, max_ahead_ms)
 }
 
@@ -111,9 +116,9 @@ pub(crate) fn receipt_ms_on(router: Option<&Router>, stamp: Stamp, fallback: i64
     }
     match age_on(router, stamp) {
         NetworkStampAge::Age(age) => stamp.ms.saturating_add(age),
-        NetworkStampAge::NewerEpoch { since_ms } => {
-            stamp.ms.saturating_add(i64::try_from(since_ms).unwrap_or(i64::MAX))
-        }
+        NetworkStampAge::NewerEpoch { since_ms } => stamp
+            .ms
+            .saturating_add(i64::try_from(since_ms).unwrap_or(i64::MAX)),
         NetworkStampAge::OlderEpoch => stamp.ms.saturating_add(STALE_AGE_MS),
         NetworkStampAge::NoTime => fallback,
     }
@@ -191,12 +196,19 @@ mod tests {
             set(&router, (now + delta) as u64);
             assert!(router.network_time_epoch() > epoch, "{delta}: stepped");
             let receipt = receipt_ms_on(Some(&router), pre, 0);
-            assert!((receipt - pre.ms - 300).abs() <= 2, "{delta}: age {}", receipt - pre.ms);
+            assert!(
+                (receipt - pre.ms - 300).abs() <= 2,
+                "{delta}: age {}",
+                receipt - pre.ms
+            );
             assert!(is_fresh_on(&router, pre, 2_000, 100));
             let (ms, epoch) = router.network_time_ms_with_epoch().unwrap();
             let post = Stamp::new(epoch, ms as i64 - 50);
             assert_eq!(receipt_ms_on(Some(&router), post, 0) - post.ms, 50);
-            assert!(post > pre, "{delta}: the post-step report orders after the pre-step one");
+            assert!(
+                post > pre,
+                "{delta}: the post-step report orders after the pre-step one"
+            );
         }
     }
 
@@ -232,7 +244,10 @@ mod tests {
             );
 
             let receipt = receipt_ms_on(Some(&router), pre_step, 0);
-            assert!((receipt - pre_step.ms - 6_000).abs() <= 2, "{delta}: aged 6 s");
+            assert!(
+                (receipt - pre_step.ms - 6_000).abs() <= 2,
+                "{delta}: aged 6 s"
+            );
             assert!(crate::gse::source_age_for_test(pre_step, receipt).is_none());
             assert_eq!(
                 crate::valve_report_health::classify_refusal(pre_step.ms, receipt),
@@ -249,8 +264,16 @@ mod tests {
     fn untranslatable_or_unknown_stamps() {
         let clock = Arc::new(AtomicU64::new(10_000));
         let router = station(&clock);
-        assert_eq!(receipt_ms_on(Some(&router), Stamp::raw(1_800_000_000_000), 77), 77, "no time");
-        assert_eq!(receipt_ms_on(None, Stamp::raw(1_800_000_000_000), 77), 77, "no router");
+        assert_eq!(
+            receipt_ms_on(Some(&router), Stamp::raw(1_800_000_000_000), 77),
+            77,
+            "no time"
+        );
+        assert_eq!(
+            receipt_ms_on(None, Stamp::raw(1_800_000_000_000), 77),
+            77,
+            "no router"
+        );
         router.set_timesync_steps_allowed(true);
         set(&router, 1_800_000_000_000);
         // Five steps: epoch 0 is no longer remembered.

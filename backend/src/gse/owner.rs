@@ -45,16 +45,17 @@ impl Owner {
     pub(crate) fn try_lock(&self) -> TryLockResult<Guard<'_>> {
         match self.runtime.try_lock() {
             Ok(runtime) => Ok(self.entered(runtime)),
-            Err(TryLockError::Poisoned(poisoned)) => {
-                Err(TryLockError::Poisoned(PoisonError::new(self.entered(poisoned.into_inner()))))
-            }
+            Err(TryLockError::Poisoned(poisoned)) => Err(TryLockError::Poisoned(PoisonError::new(
+                self.entered(poisoned.into_inner()),
+            ))),
             Err(TryLockError::WouldBlock) => Err(TryLockError::WouldBlock),
         }
     }
     /// Whether an engine sequence (not a ColdFlow session, which handles its
     /// own Abort) owned the fill-side valves when the lock was last released.
     pub(crate) fn sequence_owned_valves(&self) -> bool {
-        self.sequence_owns_valves.load(std::sync::atomic::Ordering::Acquire)
+        self.sequence_owns_valves
+            .load(std::sync::atomic::Ordering::Acquire)
     }
     #[cfg(test)]
     pub(crate) fn abort_watch_cycles_for_test(&self) -> usize {
@@ -63,7 +64,10 @@ impl Owner {
     fn entered<'a>(&'a self, mut runtime: MutexGuard<'a, Runtime>) -> Guard<'a> {
         self.overpressure.adopt(&mut runtime);
         self.abort.adopt(&mut runtime);
-        Guard { runtime, owner: self }
+        Guard {
+            runtime,
+            owner: self,
+        }
     }
 }
 impl Default for Owner {

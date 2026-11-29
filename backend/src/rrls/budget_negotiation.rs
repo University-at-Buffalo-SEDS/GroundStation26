@@ -75,18 +75,28 @@ impl Profile {
             return None;
         }
         if !self.valid() {
-            return Some(format!("peer tuple is invalid or uses unknown flags 0x{:02x}", self.flags));
+            return Some(format!(
+                "peer tuple is invalid or uses unknown flags 0x{:02x}",
+                self.flags
+            ));
         }
         let peer_turns = self.flags & Self::TURN_CADENCE != 0;
         let own_turns = expected.flags & Self::TURN_CADENCE != 0;
-        if peer_turns != own_turns && (Self { flags: expected.flags, ..self }) == expected {
+        if peer_turns != own_turns
+            && (Self {
+                flags: expected.flags,
+                ..self
+            }) == expected
+        {
             return Some(if own_turns {
                 "peer does not declare the air turn cadence (flags bit 3): its firmware or profile predates turn-taking; ship GS, RRLS and RF together".into()
             } else {
                 "peer declares the air turn cadence (flags bit 3) and this station does not: ship GS, RRLS and RF together".into()
             });
         }
-        Some(format!("peer tuple {self:?} differs from expected {expected:?}"))
+        Some(format!(
+            "peer tuple {self:?} differs from expected {expected:?}"
+        ))
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,7 +259,9 @@ pub(crate) fn log_profile_mismatch(reason: &str) {
     static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if last.as_deref() != Some(reason) {
-        log::warn!("RF recovery profile does not match this station's; using the conservative relay share: {reason}");
+        log::warn!(
+            "RF recovery profile does not match this station's; using the conservative relay share: {reason}"
+        );
         *last = Some(reason.to_string());
     }
 }
@@ -1191,7 +1203,13 @@ mod tests {
         );
         let mut p = Primary::new(7, shares, Profile::MATCHED).unwrap();
         assert_eq!(p.share(0), 15);
-        p.health_issued(Health { seq: 1, direct: true }, 100);
+        p.health_issued(
+            Health {
+                seq: 1,
+                direct: true,
+            },
+            100,
+        );
         // Relay absent: the revoke handshake never completes.
         assert!(p.start_revoke(n(4), 100).is_some());
         let mut seq = 2;
@@ -1205,7 +1223,13 @@ mod tests {
         // A lost direct link restarts the wait.
         assert!(p.health_issued(Health { seq, direct: false }, 50_000));
         assert_eq!(p.share(50_001), 15);
-        assert!(p.health_issued(Health { seq: seq + 1, direct: true }, 51_000));
+        assert!(p.health_issued(
+            Health {
+                seq: seq + 1,
+                direct: true
+            },
+            51_000
+        ));
         assert_eq!(p.share(51_000 + NO_RELAY_DIRECT_MS - 1), 15);
         assert_eq!(p.share(51_000 + NO_RELAY_DIRECT_MS), 25);
         // An RRLS appears: back to 15 until the normal handshake confirms.
@@ -1248,14 +1272,17 @@ mod tests {
                 0xEE, 1, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 241, 234, 253, 247
             ]
         );
-        assert_eq!(super::super::decode(&query).map(|(kind, _)| kind), Some(RF_KIND));
+        assert_eq!(
+            super::super::decode(&query).map(|(kind, _)| kind),
+            Some(RF_KIND)
+        );
         assert_eq!(crc(&query[..19]), u32le(&query[19..]).unwrap());
         let good = reply(n(2), Profile::MATCHED);
         assert_eq!(
             good,
             [
-                0xEE, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 194, 1, 0, 0, 125, 0,
-                0, 35, 16, 0, 100, 0, 55, 0, 0, 149, 176, 245, 252
+                0xEE, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 194, 1, 0, 0, 125,
+                0, 0, 35, 16, 0, 100, 0, 55, 0, 0, 149, 176, 245, 252
             ]
         );
         assert_eq!(rf_profile(&good, n(2)), Some(Profile::MATCHED));
@@ -1277,19 +1304,37 @@ mod tests {
         // Bit 3 declares the air turn cadence: tuples match with or without it,
         // a mismatch names the cause, and bits 0-2 (flow control, LoRa
         // scheduler, UART format) still disqualify it.
-        let turns = Profile { flags: Profile::TURN_CADENCE, ..Profile::MATCHED };
+        let turns = Profile {
+            flags: Profile::TURN_CADENCE,
+            ..Profile::MATCHED
+        };
         assert!(turns.valid() && turns.matches(turns));
         assert_eq!(rf_profile(&reply(n(2), turns), n(2)), Some(turns));
         assert!(Profile::MATCHED.matches(Profile::MATCHED));
         assert!(!Profile::MATCHED.matches(turns));
         let old_peer = Profile::MATCHED.mismatch_reason(turns).unwrap();
-        assert!(old_peer.contains("does not declare the air turn cadence") && old_peer.contains("predates"), "{old_peer}");
+        assert!(
+            old_peer.contains("does not declare the air turn cadence")
+                && old_peer.contains("predates"),
+            "{old_peer}"
+        );
         let newer_peer = turns.mismatch_reason(Profile::MATCHED).unwrap();
         assert!(newer_peer.contains("this station does not"), "{newer_peer}");
-        assert!(Profile { flags: 2, ..Profile::MATCHED }.mismatch_reason(turns).unwrap().contains("unknown flags"));
+        assert!(
+            Profile {
+                flags: 2,
+                ..Profile::MATCHED
+            }
+            .mismatch_reason(turns)
+            .unwrap()
+            .contains("unknown flags")
+        );
         assert!(turns.mismatch_reason(turns).is_none());
         for bad in [1u8, 2, 4] {
-            let with_bad = Profile { flags: Profile::TURN_CADENCE | bad, ..Profile::MATCHED };
+            let with_bad = Profile {
+                flags: Profile::TURN_CADENCE | bad,
+                ..Profile::MATCHED
+            };
             assert!(!with_bad.matches(turns) && !with_bad.valid());
         }
         let observed = Profile {

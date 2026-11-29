@@ -38,7 +38,10 @@ fn fc_statuses_after_lost_ack() -> Vec<Vec<u8>> {
         .with_sender("GS"),
         clock(&now),
     ));
-    let fc = Arc::new(Router::new_with_clock(RouterConfig::new([]).with_sender("FC"), clock(&now)));
+    let fc = Arc::new(Router::new_with_clock(
+        RouterConfig::new([]).with_sender("FC"),
+        clock(&now),
+    ));
     let link: crate::comms_config::CommsLinkConfig = serde_json::from_value(
         serde_json::json!({"interface": "serial", "port": "/dev/test-radio", "protocol": "raw_uart"}),
     )
@@ -46,9 +49,23 @@ fn fc_statuses_after_lost_ack() -> Vec<Vec<u8>> {
     let opts = crate::rocket_router_side_options(&link, false);
     let (up, back): (Wire, Wire) = Default::default();
     let u = up.clone();
-    let gs_side = gs.add_side_packed_with_options("rocket_comms", move |b| { u.lock().unwrap().push(b.to_vec()); Ok(()) }, opts.clone());
+    let gs_side = gs.add_side_packed_with_options(
+        "rocket_comms",
+        move |b| {
+            u.lock().unwrap().push(b.to_vec());
+            Ok(())
+        },
+        opts.clone(),
+    );
     let b = back.clone();
-    let fc_side = fc.add_side_packed_with_options("radio", move |x| { b.lock().unwrap().push(x.to_vec()); Ok(()) }, opts);
+    let fc_side = fc.add_side_packed_with_options(
+        "radio",
+        move |x| {
+            b.lock().unwrap().push(x.to_vec());
+            Ok(())
+        },
+        opts,
+    );
     let drop_back = Arc::new(AtomicBool::new(false));
     let pump = |steps: usize| {
         for _ in 0..steps {
@@ -100,7 +117,10 @@ fn fc_statuses_after_lost_ack() -> Vec<Vec<u8>> {
 fn an_abort_push_does_not_wait_for_an_earlier_status_ack() {
     let got = fc_statuses_after_lost_ack();
     let firsts: Vec<u8> = got.iter().map(|p| p[0]).collect();
-    assert!(firsts.contains(&1), "the reply reached the station: {firsts:?}");
+    assert!(
+        firsts.contains(&1),
+        "the reply reached the station: {firsts:?}"
+    );
     assert!(
         firsts.contains(&2),
         "the Abort push reached the station within 200 ms although the earlier reply is unACKed: {firsts:?}"

@@ -215,12 +215,10 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, ExprError> {
                 }
             }
             let text: String = chars[start..i].iter().collect();
-            let value: f64 = text
-                .parse()
-                .map_err(|_| ExprError {
-                    message: format!("{text:?} is not a number"),
-                    position: Some(start),
-                })?;
+            let value: f64 = text.parse().map_err(|_| ExprError {
+                message: format!("{text:?} is not a number"),
+                position: Some(start),
+            })?;
             if !value.is_finite() {
                 return err(format!("{text} is too large"), start);
             }
@@ -591,7 +589,10 @@ mod tests {
         assert!((val("cos(tau)") - 1.0).abs() < 1e-15);
         assert!((val("log(e)") - 1.0).abs() < 1e-15);
         assert_eq!(val("log10(1000)"), 3.0);
-        assert_eq!(val("sqrt(16) + abs(-2) + floor(2.7) + ceil(2.1) + round(2.5)"), 4.0 + 2.0 + 2.0 + 3.0 + 3.0);
+        assert_eq!(
+            val("sqrt(16) + abs(-2) + floor(2.7) + ceil(2.1) + round(2.5)"),
+            4.0 + 2.0 + 2.0 + 3.0 + 3.0
+        );
         assert_eq!(val("min(3, 1, 2) + max(3, 1, 2)"), 4.0);
         assert_eq!(val("clamp(5, 0, 1) + clamp(-5, 0, 1)"), 1.0);
         assert_eq!(val("sign(-3) + sign(0) + sign(2)"), 0.0);
@@ -608,13 +609,25 @@ mod tests {
             freq: 0.5,
             rate: 4.0,
         };
-        assert_eq!(at("t + n + N + x + T + f + fs", v), 0.25 + 3.0 + 8.0 + 0.375 + 2.0 + 0.5 + 4.0);
+        assert_eq!(
+            at("t + n + N + x + T + f + fs", v),
+            0.25 + 3.0 + 8.0 + 0.375 + 2.0 + 0.5 + 4.0
+        );
         // The operator's example.
         let e = Expr::parse("0.5 + 0.4*sin(2*pi*50*t) + 0.1*sign(sin(2*pi*5*t))").unwrap();
-        let y = e.eval(&Vars { t: 0.005, ..Vars::default() });
+        let y = e.eval(&Vars {
+            t: 0.005,
+            ..Vars::default()
+        });
         assert!((y - (0.5 + 0.4 + 0.1)).abs() < 1e-12);
-        let y = e.eval(&Vars { t: 0.115, ..Vars::default() });
-        assert!((y - (0.5 + 0.4 * (2.0 * std::f64::consts::PI * 50.0 * 0.115).sin() - 0.1)).abs() < 1e-12);
+        let y = e.eval(&Vars {
+            t: 0.115,
+            ..Vars::default()
+        });
+        assert!(
+            (y - (0.5 + 0.4 * (2.0 * std::f64::consts::PI * 50.0 * 0.115).sin() - 0.1)).abs()
+                < 1e-12
+        );
         assert!(!e.is_constant() && e.uses_time());
         assert!(Expr::parse("2*pi").unwrap().is_constant());
         assert!(!Expr::parse("sin(2*pi*x) + n/N").unwrap().uses_time());

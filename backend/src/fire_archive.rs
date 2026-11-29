@@ -133,7 +133,12 @@ fn save_record(data: &Path, record: &FireRecord, curve: Option<&str>) -> std::io
     save_record_with_tank(data, record, curve, None)
 }
 
-fn save_record_with_tank(data: &Path, record: &FireRecord, curve: Option<&str>, tank: Option<&str>) -> std::io::Result<()> {
+fn save_record_with_tank(
+    data: &Path,
+    record: &FireRecord,
+    curve: Option<&str>,
+    tank: Option<&str>,
+) -> std::io::Result<()> {
     let folder = archive_dir(data).join(&record.id);
     std::fs::create_dir_all(&folder)?;
     if let Some(curve) = curve {
@@ -432,8 +437,13 @@ pub(crate) fn apply_patch(
         finite(v, n).map_err(bad)?;
     }
     if let Some(g) = &patch.grain {
-        if crate::apogee_planner::hybrid::spec()["grains"].get(g.as_str()).is_none() {
-            return Err(bad(format!("unknown grain {g} (see tools/flight_profile/motors/hybrid_motor.json grains)")));
+        if crate::apogee_planner::hybrid::spec()["grains"]
+            .get(g.as_str())
+            .is_none()
+        {
+            return Err(bad(format!(
+                "unknown grain {g} (see tools/flight_profile/motors/hybrid_motor.json grains)"
+            )));
         }
     }
     let mut changes = Vec::new();
@@ -657,10 +667,12 @@ async fn get_thrust(
         return response;
     }
     let data = data_dir(&state);
-    match tokio::task::spawn_blocking(move || curve(&data, &id).map(|c| (c, tank_curve(&data, &id).unwrap_or_default())))
-        .await
-        .ok()
-        .flatten()
+    match tokio::task::spawn_blocking(move || {
+        curve(&data, &id).map(|c| (c, tank_curve(&data, &id).unwrap_or_default()))
+    })
+    .await
+    .ok()
+    .flatten()
     {
         Some(c) => Json(json!({ "curve": c.0, "tank": c.1 })).into_response(),
         None => error(StatusCode::NOT_FOUND, "No thrust curve for that fire."),

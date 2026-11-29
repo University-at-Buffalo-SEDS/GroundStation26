@@ -13,13 +13,16 @@ pub(crate) struct Zip {
 impl Zip {
     /// `now_ms`: the entries' modification time (UTC).
     pub(crate) fn new(now_ms: i64) -> Self {
-        let at = time::OffsetDateTime::from_unix_timestamp(now_ms.div_euclid(1000)).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+        let at = time::OffsetDateTime::from_unix_timestamp(now_ms.div_euclid(1000))
+            .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
         let year = (at.year() - 1980).clamp(0, 127) as u16;
         Self {
             out: Vec::new(),
             central: Vec::new(),
             entries: 0,
-            dos_time: ((at.hour() as u16) << 11) | ((at.minute() as u16) << 5) | (at.second() as u16 / 2),
+            dos_time: ((at.hour() as u16) << 11)
+                | ((at.minute() as u16) << 5)
+                | (at.second() as u16 / 2),
             dos_date: (year << 9) | ((u8::from(at.month()) as u16) << 5) | at.day() as u16,
         }
     }
@@ -36,7 +39,8 @@ impl Zip {
 
     fn add_entry(&mut self, name: &str, data: &[u8], deflate: bool) {
         let compressed = if deflate {
-            let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            let mut encoder =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
             let _ = encoder.write_all(data);
             encoder.finish().unwrap_or_default()
         } else {
@@ -105,21 +109,31 @@ impl Zip {
 pub(crate) fn read(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     use std::io::Read;
     let u16_at = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]) as usize;
-    let u32_at = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as usize;
+    let u32_at = |i: usize| {
+        u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as usize
+    };
     let end = bytes.len() - 22;
     assert_eq!(u32_at(end), 0x0605_4b50);
     let (count, mut at) = (u16_at(end + 10), u32_at(end + 16));
     let mut out = Vec::new();
     for _ in 0..count {
         assert_eq!(u32_at(at), 0x0201_4b50);
-        let (method, crc, csize, name_len, offset) = (u16_at(at + 10), u32_at(at + 16), u32_at(at + 20), u16_at(at + 28), u32_at(at + 42));
+        let (method, crc, csize, name_len, offset) = (
+            u16_at(at + 10),
+            u32_at(at + 16),
+            u32_at(at + 20),
+            u16_at(at + 28),
+            u32_at(at + 42),
+        );
         let name = String::from_utf8(bytes[at + 46..at + 46 + name_len].to_vec()).unwrap();
         let local_name = u16_at(offset + 26);
         let start = offset + 30 + local_name + u16_at(offset + 28);
         let body = &bytes[start..start + csize];
         let data = if method == 8 {
             let mut d = Vec::new();
-            flate2::read::DeflateDecoder::new(body).read_to_end(&mut d).unwrap();
+            flate2::read::DeflateDecoder::new(body)
+                .read_to_end(&mut d)
+                .unwrap();
             d
         } else {
             body.to_vec()

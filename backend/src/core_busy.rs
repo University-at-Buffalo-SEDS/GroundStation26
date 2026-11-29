@@ -20,7 +20,8 @@ pub(crate) fn retry_blocking<T, E>(
         match attempt() {
             Err(error) if busy(&error) && std::time::Instant::now() < deadline => {
                 std::thread::sleep(
-                    CORE_BUSY_RETRY_PAUSE.min(deadline.saturating_duration_since(std::time::Instant::now())),
+                    CORE_BUSY_RETRY_PAUSE
+                        .min(deadline.saturating_duration_since(std::time::Instant::now())),
                 );
             }
             result => return result,
@@ -94,7 +95,10 @@ pub(crate) mod hold {
         let gate = Arc::new(Gate::default());
         let router = Arc::new(Router::new_with_clock(
             config,
-            Box::new(HoldClock { start: Instant::now(), gate: gate.clone() }),
+            Box::new(HoldClock {
+                start: Instant::now(),
+                gate: gate.clone(),
+            }),
         ));
         (router.clone(), Holdable { router, gate })
     }
@@ -142,7 +146,10 @@ pub(crate) mod hold {
                 ),
                 "the real SDK core must be held"
             );
-            Held { gate: self.gate.clone(), thread: Some(thread) }
+            Held {
+                gate: self.gate.clone(),
+                thread: Some(thread),
+            }
         }
     }
     impl Held {
@@ -159,7 +166,10 @@ pub(crate) mod hold {
         /// paused (`tokio::time::pause`, current-thread runtime) the release
         /// lands at a fixed point of an async waiter's retry window, which is
         /// measured on the same clock, however loaded the host is.
-        pub(crate) fn release_after_on_tokio_clock(self, delay: Duration) -> tokio::task::JoinHandle<()> {
+        pub(crate) fn release_after_on_tokio_clock(
+            self,
+            delay: Duration,
+        ) -> tokio::task::JoinHandle<()> {
             tokio::spawn(async move {
                 tokio::time::sleep(delay).await;
                 drop(self);
@@ -168,7 +178,11 @@ pub(crate) mod hold {
     }
     impl Drop for Held {
         fn drop(&mut self) {
-            *self.gate.released.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            *self
+                .gate
+                .released
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
             self.gate.changed.notify_all();
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
@@ -183,14 +197,33 @@ mod tests {
     #[test]
     fn retries_only_busy_and_only_inside_the_window() {
         let mut calls = 0;
-        let result: Result<u8, &str> = retry_blocking(|| { calls += 1; if calls < 3 { Err("busy") } else { Ok(7) } }, |e| *e == "busy");
+        let result: Result<u8, &str> = retry_blocking(
+            || {
+                calls += 1;
+                if calls < 3 { Err("busy") } else { Ok(7) }
+            },
+            |e| *e == "busy",
+        );
         assert_eq!((result, calls), (Ok(7), 3));
         let mut calls = 0;
-        let result: Result<u8, &str> = retry_blocking(|| { calls += 1; Err("refused") }, |e| *e == "busy");
-        assert_eq!((result, calls), (Err("refused"), 1), "a real refusal is never retried");
+        let result: Result<u8, &str> = retry_blocking(
+            || {
+                calls += 1;
+                Err("refused")
+            },
+            |e| *e == "busy",
+        );
+        assert_eq!(
+            (result, calls),
+            (Err("refused"), 1),
+            "a real refusal is never retried"
+        );
         let started = std::time::Instant::now();
         let result: Result<u8, &str> = retry_blocking(|| Err("busy"), |e| *e == "busy");
         assert_eq!(result, Err("busy"));
-        assert!(started.elapsed() >= CORE_BUSY_RETRY_WINDOW && started.elapsed() < CORE_BUSY_RETRY_WINDOW * 3);
+        assert!(
+            started.elapsed() >= CORE_BUSY_RETRY_WINDOW
+                && started.elapsed() < CORE_BUSY_RETRY_WINDOW * 3
+        );
     }
 }

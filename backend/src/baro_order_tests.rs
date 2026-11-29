@@ -63,7 +63,12 @@ fn flight_maxima_takes_barometer_altitude() {
         timestamp_ms: 1_000,
         data_type: "BAROMETER_DATA".into(),
         sender_id: "FC".into(),
-        values: fc_frame([ALT_M, PRESSURE_PA, TEMP_C]).into_iter().map(Some).collect(), over_range: 0, over_range_low: 0,
+        values: fc_frame([ALT_M, PRESSURE_PA, TEMP_C])
+            .into_iter()
+            .map(Some)
+            .collect(),
+        over_range: 0,
+        over_range_low: 0,
     };
     let samples = crate::flight_maxima::samples(&row);
     assert_eq!(samples.len(), 1);
@@ -73,8 +78,9 @@ fn flight_maxima_takes_barometer_altitude() {
 
 #[test]
 fn fc_estimator_reference_reads_the_same_order() {
-    let reference = crate::fc_estimator::reference_pressure(&fc_frame([ALT_M, PRESSURE_PA, TEMP_C]))
-        .expect("plausible sample");
+    let reference =
+        crate::fc_estimator::reference_pressure(&fc_frame([ALT_M, PRESSURE_PA, TEMP_C]))
+            .expect("plausible sample");
     // 123.4 m above the reference: about 1.47 kPa more than the reading.
     assert!((100_100.0..100_400.0).contains(&reference), "{reference}");
 }
@@ -98,7 +104,8 @@ fn layouts_label_barometer_channels_in_fc_order() {
     fn walk(v: &serde_json::Value, out: &mut Vec<(String, usize)>) {
         match v {
             serde_json::Value::Object(map) => {
-                let baro = |key: &str| map.get(key).and_then(|v| v.as_str()) == Some("BAROMETER_DATA");
+                let baro =
+                    |key: &str| map.get(key).and_then(|v| v.as_str()) == Some("BAROMETER_DATA");
                 if baro("id")
                     && let Some(channels) = map.get("channels").and_then(|c| c.as_array())
                 {
@@ -109,10 +116,16 @@ fn layouts_label_barometer_channels_in_fc_order() {
                 if baro("data_type") {
                     if let Some(items) = map.get("items").and_then(|c| c.as_array()) {
                         for item in items {
-                            out.push((item["label"].as_str().unwrap().to_owned(), item["index"].as_u64().unwrap() as usize));
+                            out.push((
+                                item["label"].as_str().unwrap().to_owned(),
+                                item["index"].as_u64().unwrap() as usize,
+                            ));
                         }
                     }
-                    if let (Some(label), Some(index)) = (map.get("label").and_then(|l| l.as_str()), map.get("index").and_then(|i| i.as_u64())) {
+                    if let (Some(label), Some(index)) = (
+                        map.get("label").and_then(|l| l.as_str()),
+                        map.get("index").and_then(|i| i.as_u64()),
+                    ) {
                         out.push((label.to_owned(), index as usize));
                     }
                 }
@@ -129,11 +142,17 @@ fn layouts_label_barometer_channels_in_fc_order() {
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let layout: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let layout: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let mut labels = Vec::new();
         walk(&layout, &mut labels);
         for (label, index) in labels {
-            assert_eq!(values[index], expected(&label), "{} {label:?} index {index}", path.display());
+            assert_eq!(
+                values[index],
+                expected(&label),
+                "{} {label:?} index {index}",
+                path.display()
+            );
             checked += 1;
         }
     }

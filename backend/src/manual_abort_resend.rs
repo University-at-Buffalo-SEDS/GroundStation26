@@ -56,7 +56,9 @@ const UNROUTED_INJECT_MS: u64 = 1_000;
 /// whether anything was written.
 pub(crate) fn inject_abort_on_radio(router: &Router, wire: WirePolicy) -> bool {
     let guard = RADIO_INJECTOR.lock().unwrap();
-    let Some(inject) = guard.as_ref() else { return false };
+    let Some(inject) = guard.as_ref() else {
+        return false;
+    };
     let mut wrote = false;
     if let Ok(packet) = crate::telemetry_task::manual_abort_packet(router, wire) {
         wrote |= inject(sedsnet::wire_format::pack_packet(&packet).to_vec());
@@ -83,7 +85,9 @@ fn board_mask(router: &Router, owners: &[u64]) -> u8 {
 /// never acknowledged this station's own Aborted value.
 pub(crate) fn note_flight_state_exhausted(router: &Router, gone: &[(u64, Vec<u64>)]) {
     let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
-    let Some(own) = router.own_network_variable(ty) else { return };
+    let Some(own) = router.own_network_variable(ty) else {
+        return;
+    };
     if own.payload() != [crate::types::NetworkFlightState::Aborted as u8] {
         return;
     }
@@ -203,7 +207,9 @@ const UNROUTED_RESEND_MS: u64 = 1_000;
 fn av_bay_sides(router: &Router) -> Vec<String> {
     let ttl = sedsnet::discovery::DISCOVERY_ROUTE_TTL_MS;
     let av_bay = |sender: &str| {
-        crate::board_abort::BOARDS[..3].iter().any(|board| board.sender_id() == sender)
+        crate::board_abort::BOARDS[..3]
+            .iter()
+            .any(|board| board.sender_id() == sender)
     };
     router
         .export_topology()
@@ -211,7 +217,10 @@ fn av_bay_sides(router: &Router) -> Vec<String> {
         .into_iter()
         .filter(|route| {
             route.age_ms <= ttl
-                && route.announcers.iter().any(|peer| peer.age_ms <= ttl && av_bay(&peer.sender_id))
+                && route
+                    .announcers
+                    .iter()
+                    .any(|peer| peer.age_ms <= ttl && av_bay(&peer.sender_id))
         })
         .map(|route| route.side_name)
         .collect()
@@ -269,7 +278,11 @@ pub(crate) fn send_mark(router: &Router) -> SendMark {
 
 #[cfg(test)]
 pub(crate) fn send_mark_routed_for_test() -> SendMark {
-    SendMark { av_bay_routed: true, routed_boards: AV_BAY_MASK, ..SendMark::default() }
+    SendMark {
+        av_bay_routed: true,
+        routed_boards: AV_BAY_MASK,
+        ..SendMark::default()
+    }
 }
 
 /// AV-bay boards (BOARDS mask) the router has a fresh discovery route to,
@@ -279,13 +292,31 @@ pub(crate) fn send_mark_routed_for_test() -> SendMark {
 /// to FC only, and RF and PB never got its Aborted FLIGHT_STATE).
 pub(crate) fn routed_av_bay_boards(router: &Router) -> u8 {
     let ttl = sedsnet::discovery::DISCOVERY_ROUTE_TTL_MS;
-    let index = |sender: &str| crate::board_abort::BOARDS[..3].iter().position(|board| board.sender_id() == sender);
-    router.export_topology().routes.iter().filter(|route| route.age_ms <= ttl).fold(0u8, |mask, route| {
-        route.announcers.iter().filter(|peer| peer.age_ms <= ttl).fold(mask, |mask, peer| {
-            let Some(own) = index(&peer.sender_id) else { return mask };
-            peer.routers.iter().filter_map(|node| index(&node.sender_id)).fold(mask | (1 << own), |mask, i| mask | (1 << i))
+    let index = |sender: &str| {
+        crate::board_abort::BOARDS[..3]
+            .iter()
+            .position(|board| board.sender_id() == sender)
+    };
+    router
+        .export_topology()
+        .routes
+        .iter()
+        .filter(|route| route.age_ms <= ttl)
+        .fold(0u8, |mask, route| {
+            route
+                .announcers
+                .iter()
+                .filter(|peer| peer.age_ms <= ttl)
+                .fold(mask, |mask, peer| {
+                    let Some(own) = index(&peer.sender_id) else {
+                        return mask;
+                    };
+                    peer.routers
+                        .iter()
+                        .filter_map(|node| index(&node.sender_id))
+                        .fold(mask | (1 << own), |mask, i| mask | (1 << i))
+                })
         })
-    })
 }
 
 /// Whether a side that reaches the AV bay transmitted an ABORT since `mark`.
@@ -293,18 +324,39 @@ fn sent_toward_av_bay(router: &Router, mark: &SendMark) -> bool {
     let sides = av_bay_sides(router);
     abort_tx_by_side(router).into_iter().any(|(side, sent)| {
         sides.contains(&side)
-            && sent > mark.abort_tx.iter().find(|(name, _)| *name == side).map_or(0, |(_, n)| *n)
+            && sent
+                > mark
+                    .abort_tx
+                    .iter()
+                    .find(|(name, _)| *name == side)
+                    .map_or(0, |(_, n)| *n)
     })
 }
 
 impl AbortResend {
     /// The SDK accepted the operator Abort `epoch` with `wire`; `mark` was
     /// taken just before it was sent.
-    pub(crate) fn arm(&self, epoch: u64, wire: WirePolicy, recovery: Option<String>, mark: SendMark) {
+    pub(crate) fn arm(
+        &self,
+        epoch: u64,
+        wire: WirePolicy,
+        recovery: Option<String>,
+        mark: SendMark,
+    ) {
         *self.armed.lock().unwrap() = Some(Armed {
-            epoch, wire, recovery, last_sent_ms: None, resends: 0, adopt_recovery: false, in_flight: None,
-            unrouted: !mark.av_bay_routed, verify: Some(None), flight_state_owed: !mark.av_bay_routed,
-            unaddressed: AV_BAY_MASK & !mark.routed_boards, flight_state_sent_ms: None, mark,
+            epoch,
+            wire,
+            recovery,
+            last_sent_ms: None,
+            resends: 0,
+            adopt_recovery: false,
+            in_flight: None,
+            unrouted: !mark.av_bay_routed,
+            verify: Some(None),
+            flight_state_owed: !mark.av_bay_routed,
+            unaddressed: AV_BAY_MASK & !mark.routed_boards,
+            flight_state_sent_ms: None,
+            mark,
             last_topology_request_ms: None,
             unrouted_reported: false,
             injected_ms: None,
@@ -318,7 +370,10 @@ impl AbortResend {
         let taken = self.armed.lock().unwrap().take();
         if let Some(armed) = taken {
             if armed.resends > 0 {
-                log::info!("operator Abort re-send paused after {} re-send(s): {why}", armed.resends);
+                log::info!(
+                    "operator Abort re-send paused after {} re-send(s): {why}",
+                    armed.resends
+                );
             }
             *self.suspended.lock().unwrap() = Some(armed);
         }
@@ -327,7 +382,9 @@ impl AbortResend {
     /// newer operator Abort armed meanwhile is kept instead. The next pass
     /// stops it again if the station has left Aborted or the boards read back.
     pub(crate) fn resume(&self) {
-        let Some(mut armed) = self.suspended.lock().unwrap().take() else { return };
+        let Some(mut armed) = self.suspended.lock().unwrap().take() else {
+            return;
+        };
         let mut current = self.armed.lock().unwrap();
         if current.is_none() {
             // The recovery identity seen then is gone; adopt the current one.
@@ -339,7 +396,11 @@ impl AbortResend {
     }
     /// Re-sends so far for the current operator Abort, while still active.
     pub(crate) fn active_resends(&self) -> Option<u32> {
-        self.armed.lock().unwrap().as_ref().map(|armed| armed.resends)
+        self.armed
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|armed| armed.resends)
     }
     /// One pass. Sends at most one ABORT, only when none is in flight and at
     /// least one retry interval after the last. Returns the boards still owed
@@ -353,12 +414,20 @@ impl AbortResend {
             armed.adopt_recovery = false;
         }
         let unheard = seen.unheard & AV_BAY_MASK;
-        if seen.epoch != armed.epoch || !seen.station_aborted || seen.recovery != armed.recovery || owed | unheard == 0 {
+        if seen.epoch != armed.epoch
+            || !seen.station_aborted
+            || seen.recovery != armed.recovery
+            || owed | unheard == 0
+        {
             if armed.resends > 0 {
                 log::info!(
                     "operator Abort re-send stopped after {} re-send(s): {}",
                     armed.resends,
-                    if owed == 0 { "every AV-bay board reads Aborted" } else { "recovery started or the station left Aborted" }
+                    if owed == 0 {
+                        "every AV-bay board reads Aborted"
+                    } else {
+                        "recovery started or the station left Aborted"
+                    }
                 );
             }
             *guard = None;
@@ -389,7 +458,11 @@ impl AbortResend {
         // here: a present board still not reading Aborted one delivery span
         // plus a readback round after the last send is sent it again.
         let sent_at = *armed.flight_state_sent_ms.get_or_insert(seen.now_ms);
-        let unconfirmed = if seen.now_ms.saturating_sub(sent_at) >= readback_resend_ms() { owed } else { 0 };
+        let unconfirmed = if seen.now_ms.saturating_sub(sent_at) >= readback_resend_ms() {
+            owed
+        } else {
+            0
+        };
         if (armed.flight_state_owed || lost != 0 || unconfirmed != 0) && !armed.unrouted {
             match crate::network_variables::resend_aborted_flight_state(router) {
                 Ok(true) => {
@@ -397,11 +470,19 @@ impl AbortResend {
                     armed.flight_state_sent_ms = Some(seen.now_ms);
                     FLIGHT_STATE_UNACKED.fetch_and(!unacked, Ordering::AcqRel);
                     if lost != 0 {
-                        log::warn!("Aborted FLIGHT_STATE re-sent: {} never acknowledged it", board_names(lost));
+                        log::warn!(
+                            "Aborted FLIGHT_STATE re-sent: {} never acknowledged it",
+                            board_names(lost)
+                        );
                     } else if unconfirmed != 0 {
-                        log::warn!("Aborted FLIGHT_STATE re-sent: {} still does not read Aborted", board_names(unconfirmed));
+                        log::warn!(
+                            "Aborted FLIGHT_STATE re-sent: {} still does not read Aborted",
+                            board_names(unconfirmed)
+                        );
                     } else {
-                        log::warn!("Aborted FLIGHT_STATE re-sent: the AV bay is routed again after the operator Abort was held");
+                        log::warn!(
+                            "Aborted FLIGHT_STATE re-sent: the AV bay is routed again after the operator Abort was held"
+                        );
                     }
                 }
                 Ok(false) => {}
@@ -412,7 +493,13 @@ impl AbortResend {
     }
 
     /// The ABORT part of `step`.
-    fn step_abort(armed: &mut Armed, router: &Router, seen: &Observation, owed: u8, unheard: u8) -> Option<u8> {
+    fn step_abort(
+        armed: &mut Armed,
+        router: &Router,
+        seen: &Observation,
+        owed: u8,
+        unheard: u8,
+    ) -> Option<u8> {
         // An Abort is never held for want of a route: an owed AV-bay board
         // without one gets the ABORT and the Aborted FLIGHT_STATE straight on
         // the radio now and every UNROUTED_INJECT_MS, and topology is asked
@@ -421,7 +508,9 @@ impl AbortResend {
             & (armed.unaddressed | if armed.unrouted { AV_BAY_MASK } else { 0 })
             & !routed_av_bay_boards(router);
         if without_route != 0
-            && armed.injected_ms.is_none_or(|last| seen.now_ms.saturating_sub(last) >= UNROUTED_INJECT_MS)
+            && armed
+                .injected_ms
+                .is_none_or(|last| seen.now_ms.saturating_sub(last) >= UNROUTED_INJECT_MS)
         {
             armed.injected_ms = Some(seen.now_ms);
             if inject_abort_on_radio(router, armed.wire) {
@@ -439,10 +528,20 @@ impl AbortResend {
         let abort_rows: Vec<(u8, u32)> = rows
             .iter()
             .filter(|row| row.data_type == abort)
-            .map(|row| (board_mask(router, &row.pending_destinations) & AV_BAY_MASK, row.retries))
+            .map(|row| {
+                (
+                    board_mask(router, &row.pending_destinations) & AV_BAY_MASK,
+                    row.retries,
+                )
+            })
             .collect();
-        let pending = abort_rows.iter().copied().max_by_key(|(_, retries)| *retries);
-        if let Some(sent) = Self::send_to_unaddressed(armed, router, seen, owed | unheard, &abort_rows) {
+        let pending = abort_rows
+            .iter()
+            .copied()
+            .max_by_key(|(_, retries)| *retries);
+        if let Some(sent) =
+            Self::send_to_unaddressed(armed, router, seen, owed | unheard, &abort_rows)
+        {
             return Some(sent);
         }
         // Did the last send go toward the AV bay? The SDK sends ABORT only
@@ -483,15 +582,21 @@ impl AbortResend {
         // acknowledged it. One the AV bay acknowledged is never re-sent:
         // a late readback is not a lost Abort.
         let max_retries = sedsnet::config::runtime_tuning_config().reliable_max_retries;
-        let exhausted = armed
-            .in_flight
-            .take()
-            .is_some_and(|(boards, retries)| boards & owed != 0 && retries.saturating_add(3) >= max_retries);
+        let exhausted = armed.in_flight.take().is_some_and(|(boards, retries)| {
+            boards & owed != 0 && retries.saturating_add(3) >= max_retries
+        });
         if !exhausted {
             return None;
         }
-        let retry_ms = u64::from(sedsnet::config::runtime_tuning_config().reliable_retransmit_ms.max(1));
-        if armed.last_sent_ms.is_some_and(|last| seen.now_ms.saturating_sub(last) < retry_ms) {
+        let retry_ms = u64::from(
+            sedsnet::config::runtime_tuning_config()
+                .reliable_retransmit_ms
+                .max(1),
+        );
+        if armed
+            .last_sent_ms
+            .is_some_and(|last| seen.now_ms.saturating_sub(last) < retry_ms)
+        {
             return None;
         }
         match crate::telemetry_task::queue_manual_abort_wire_receipted(router, armed.wire) {
@@ -515,12 +620,22 @@ impl AbortResend {
     /// own when it was sent): once it is routed, send the ABORT again and the
     /// Aborted FLIGHT_STATE after it. It ends like every other re-send: the
     /// board reads Aborted, the station leaves Aborted, or a newer Abort.
-    fn send_to_unaddressed(armed: &mut Armed, router: &Router, seen: &Observation, owed: u8, abort_rows: &[(u8, u32)]) -> Option<u8> {
+    fn send_to_unaddressed(
+        armed: &mut Armed,
+        router: &Router,
+        seen: &Observation,
+        owed: u8,
+        abort_rows: &[(u8, u32)],
+    ) -> Option<u8> {
         // A board a pending ABORT names was addressed after all.
-        armed.unaddressed &= !abort_rows.iter().fold(0u8, |mask, (boards, _)| mask | boards);
+        armed.unaddressed &= !abort_rows
+            .iter()
+            .fold(0u8, |mask, (boards, _)| mask | boards);
         let ready = armed.unaddressed & owed & routed_av_bay_boards(router);
         if ready == 0
-            || armed.last_sent_ms.is_some_and(|last| seen.now_ms.saturating_sub(last) < UNROUTED_RESEND_MS)
+            || armed
+                .last_sent_ms
+                .is_some_and(|last| seen.now_ms.saturating_sub(last) < UNROUTED_RESEND_MS)
         {
             return None;
         }
@@ -549,9 +664,17 @@ impl AbortResend {
     /// have been routed there. Send one as soon as the router has an AV-bay
     /// route; until then ask for topology so the route comes back sooner, and
     /// return None so the ordinary exhausted-retry rule still applies.
-    fn send_when_routed(armed: &mut Armed, router: &Router, seen: &Observation, owed: u8) -> Option<Option<u8>> {
+    fn send_when_routed(
+        armed: &mut Armed,
+        router: &Router,
+        seen: &Observation,
+        owed: u8,
+    ) -> Option<Option<u8>> {
         if !av_bay_abort_route(router) {
-            if armed.last_topology_request_ms.is_none_or(|last| seen.now_ms.saturating_sub(last) >= TOPOLOGY_REQUEST_MS) {
+            if armed
+                .last_topology_request_ms
+                .is_none_or(|last| seen.now_ms.saturating_sub(last) >= TOPOLOGY_REQUEST_MS)
+            {
                 armed.last_topology_request_ms = Some(seen.now_ms);
                 if let Err(error) = router.request_topology() {
                     log::warn!("operator Abort topology request refused: {error}");
@@ -567,7 +690,9 @@ impl AbortResend {
             return None;
         }
         if armed.verify.is_some()
-            || armed.last_sent_ms.is_some_and(|last| seen.now_ms.saturating_sub(last) < UNROUTED_RESEND_MS)
+            || armed
+                .last_sent_ms
+                .is_some_and(|last| seen.now_ms.saturating_sub(last) < UNROUTED_RESEND_MS)
         {
             return Some(None);
         }
@@ -581,7 +706,10 @@ impl AbortResend {
                 armed.in_flight = None;
                 armed.resends = armed.resends.saturating_add(1);
                 armed.last_sent_ms = Some(seen.now_ms);
-                log::warn!("operator Abort re-sent ({}): the AV bay has a route and has not been sent this Abort", armed.resends);
+                log::warn!(
+                    "operator Abort re-sent ({}): the AV bay has a route and has not been sent this Abort",
+                    armed.resends
+                );
                 Some(Some(owed))
             }
             Err(error) => {
@@ -629,7 +757,8 @@ pub(crate) async fn service(
         if !service_runs() || state.abort_resend.active_resends().is_none() {
             continue;
         }
-        let now_ms = crate::simulation_clock_ms().unwrap_or_else(|| start.elapsed().as_millis() as u64);
+        let now_ms =
+            crate::simulation_clock_ms().unwrap_or_else(|| start.elapsed().as_millis() as u64);
         if let Some(seen) = observe(&state, now_ms) {
             state.abort_resend.step(&router, seen);
         }

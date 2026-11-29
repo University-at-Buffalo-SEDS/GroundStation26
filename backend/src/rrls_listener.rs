@@ -90,7 +90,10 @@ impl Latest {
 pub(crate) fn forwardable(packet: &Packet) -> bool {
     sedsnet::is_reliable_type(packet.data_type())
         && display_type(packet.data_type().as_str().as_ref())
-        && !matches!(crate::types::canonical_sender_id(packet.sender()), "GS" | "RRLS")
+        && !matches!(
+            crate::types::canonical_sender_id(packet.sender()),
+            "GS" | "RRLS"
+        )
 }
 
 fn ingest(state: &Arc<AppState>, latest: &Mutex<Latest>, packet: &Packet) {
@@ -171,13 +174,25 @@ mod tests {
         let mut latest = Latest::default();
         use crate::network_stamp::Stamp;
         assert!(latest.admit("PB", 1, Stamp::raw(1000), 7));
-        assert!(!latest.admit("PB", 1, Stamp::raw(1000), 7), "a retransmission is shown once");
-        assert!(!latest.admit("PB", 1, Stamp::raw(999), 8), "an older frame never overwrites a newer one");
+        assert!(
+            !latest.admit("PB", 1, Stamp::raw(1000), 7),
+            "a retransmission is shown once"
+        );
+        assert!(
+            !latest.admit("PB", 1, Stamp::raw(999), 8),
+            "an older frame never overwrites a newer one"
+        );
         assert!(latest.admit("PB", 1, Stamp::raw(1001), 9));
         assert!(latest.admit("FC", 1, Stamp::raw(10), 1), "per sender");
         assert!(latest.admit("PB", 2, Stamp::raw(10), 2), "per type");
-        assert!(latest.admit("PB", 1, Stamp::new(1, 1), 10), "a newer epoch after a step back");
-        assert!(!latest.admit("PB", 1, Stamp::raw(1002), 11), "a pre-step copy stays older");
+        assert!(
+            latest.admit("PB", 1, Stamp::new(1, 1), 10),
+            "a newer epoch after a step back"
+        );
+        assert!(
+            !latest.admit("PB", 1, Stamp::raw(1002), 11),
+            "a pre-step copy stays older"
+        );
     }
 
     #[test]
@@ -192,7 +207,12 @@ mod tests {
         ] {
             assert!(!display_type(name), "{name}");
         }
-        for name in ["BATTERY_VOLTAGE", "BATTERY_CURRENT", "BOARD_STATE_STATUS", "WARNING"] {
+        for name in [
+            "BATTERY_VOLTAGE",
+            "BATTERY_CURRENT",
+            "BOARD_STATE_STATUS",
+            "WARNING",
+        ] {
             assert!(display_type(name), "{name}");
         }
     }
@@ -210,8 +230,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(forwardable(&battery), sedsnet::is_reliable_type(ty));
-        assert!(sedsnet::is_reliable_type(ty), "battery is addressed reliable data");
+        assert!(
+            sedsnet::is_reliable_type(ty),
+            "battery is addressed reliable data"
+        );
         let imu = crate::telemetry_schema::data_type("IMU_DATA");
-        assert!(!sedsnet::is_reliable_type(imu), "untargeted data reaches the RRLS router itself");
+        assert!(
+            !sedsnet::is_reliable_type(imu),
+            "untargeted data reaches the RRLS router itself"
+        );
     }
 }

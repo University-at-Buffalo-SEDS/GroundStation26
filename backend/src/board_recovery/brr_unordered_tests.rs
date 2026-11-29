@@ -35,15 +35,31 @@ fn second_request_delay(first: Board, second: Board, run: Duration) -> (Option<u
     crate::telemetry_schema::initialize().unwrap();
     let host = Arc::new(Router::new(RouterConfig::new([]).with_sender("GS")));
     crate::telemetry_task::refresh_host_network_time(&host, crate::get_current_timestamp_ms());
-    let counter = |board: Board, got: Arc<AtomicUsize>| Arc::new(Router::new(
-        RouterConfig::new([EndpointHandler::new_packet_handler(
-            crate::telemetry_schema::endpoint(endpoint(board)),
-            move |_| { got.fetch_add(1, Ordering::SeqCst); Ok(()) },
-        )]).with_sender(board.sender_id())));
+    let counter = |board: Board, got: Arc<AtomicUsize>| {
+        Arc::new(Router::new(
+            RouterConfig::new([EndpointHandler::new_packet_handler(
+                crate::telemetry_schema::endpoint(endpoint(board)),
+                move |_| {
+                    got.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+            )])
+            .with_sender(board.sender_id()),
+        ))
+    };
     let (a_got, b_got) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let (a, b) = (counter(first, a_got.clone()), counter(second, b_got.clone()));
+    let (a, b) = (
+        counter(first, a_got.clone()),
+        counter(second, b_got.clone()),
+    );
     let wires: Vec<Arc<std::sync::Mutex<Vec<Vec<u8>>>>> = (0..4).map(|_| Arc::default()).collect();
-    let tap = |w: &Arc<std::sync::Mutex<Vec<Vec<u8>>>>| { let w = w.clone(); move |bytes: &[u8]| { w.lock().unwrap().push(bytes.to_vec()); Ok(()) } };
+    let tap = |w: &Arc<std::sync::Mutex<Vec<Vec<u8>>>>| {
+        let w = w.clone();
+        move |bytes: &[u8]| {
+            w.lock().unwrap().push(bytes.to_vec());
+            Ok(())
+        }
+    };
     host.add_side_packed("first", tap(&wires[0]));
     a.add_side_packed("up", tap(&wires[1]));
     host.add_side_packed("second", tap(&wires[2]));
@@ -51,26 +67,44 @@ fn second_request_delay(first: Board, second: Board, run: Duration) -> (Option<u
     let lossy = AtomicBool::new(false);
     let pump = || {
         let _ = host.process_all_queues_with_timeout(0);
-        for f in std::mem::take(&mut *wires[0].lock().unwrap()) { let _ = a.rx_packed_from_side(&f, 0); }
-        for f in std::mem::take(&mut *wires[2].lock().unwrap()) { let _ = b.rx_packed_from_side(&f, 0); }
+        for f in std::mem::take(&mut *wires[0].lock().unwrap()) {
+            let _ = a.rx_packed_from_side(&f, 0);
+        }
+        for f in std::mem::take(&mut *wires[2].lock().unwrap()) {
+            let _ = b.rx_packed_from_side(&f, 0);
+        }
         let _ = a.process_all_queues_with_timeout(0);
         let _ = b.process_all_queues_with_timeout(0);
-        for f in std::mem::take(&mut *wires[1].lock().unwrap()) { if !lossy.load(Ordering::SeqCst) { let _ = host.rx_packed_from_side(&f, 0); } }
-        for f in std::mem::take(&mut *wires[3].lock().unwrap()) { let _ = host.rx_packed_from_side(&f, 1); }
+        for f in std::mem::take(&mut *wires[1].lock().unwrap()) {
+            if !lossy.load(Ordering::SeqCst) {
+                let _ = host.rx_packed_from_side(&f, 0);
+            }
+        }
+        for f in std::mem::take(&mut *wires[3].lock().unwrap()) {
+            let _ = host.rx_packed_from_side(&f, 1);
+        }
     };
     a.announce_discovery().unwrap();
     b.announce_discovery().unwrap();
     host.announce_discovery().unwrap();
-    for _ in 0..50 { pump(); std::thread::sleep(Duration::from_millis(1)); }
+    for _ in 0..50 {
+        pump();
+        std::thread::sleep(Duration::from_millis(1));
+    }
     lossy.store(true, Ordering::SeqCst);
     host.tx_queue(request(&host, first, 1)).unwrap();
-    for _ in 0..10 { pump(); std::thread::sleep(Duration::from_millis(2)); }
+    for _ in 0..10 {
+        pump();
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let start = WallInstant::now();
     host.tx_queue(request(&host, second, 2)).unwrap();
     let mut at = None;
     while start.elapsed() < run && at.is_none() {
         pump();
-        if b_got.load(Ordering::SeqCst) > 0 { at = Some(start.elapsed().as_millis()); }
+        if b_got.load(Ordering::SeqCst) > 0 {
+            at = Some(start.elapsed().as_millis());
+        }
         std::thread::sleep(Duration::from_millis(2));
     }
     (at, a_got.load(Ordering::SeqCst))
@@ -84,7 +118,10 @@ fn a_pb_recover_is_not_held_or_cancelled_behind_an_exhausting_rf_request() {
     let _tuning = crate::network_delivery_tuning_for_test();
     let (at, rf) = second_request_delay(Board::RFBoard, Board::PowerBoard, Duration::from_secs(8));
     eprintln!("BRR_UNORDERED pb_at={at:?} rf_got={rf}");
-    assert!(rf >= 1, "the RF Board got its request; only its receipts were lost");
+    assert!(
+        rf >= 1,
+        "the RF Board got its request; only its receipts were lost"
+    );
     let at = at.expect("the PB request reached the Power Board");
     assert!(at < 1000, "PB request delivered after {at} ms");
 }
@@ -94,7 +131,11 @@ fn a_pb_recover_is_not_held_or_cancelled_behind_an_exhausting_rf_request() {
 #[test]
 fn an_fc_readback_query_is_not_held_behind_an_in_flight_background_query() {
     let _tuning = crate::network_delivery_tuning_for_test();
-    let (at, rf) = second_request_delay(Board::RFBoard, Board::FlightComputer, Duration::from_secs(8));
+    let (at, rf) = second_request_delay(
+        Board::RFBoard,
+        Board::FlightComputer,
+        Duration::from_secs(8),
+    );
     eprintln!("BRR_UNORDERED fc_at={at:?} rf_got={rf}");
     assert!(rf >= 1);
     let at = at.expect("the FC query reached the FC");
@@ -105,7 +146,13 @@ fn an_fc_readback_query_is_not_held_behind_an_in_flight_background_query() {
 #[test]
 fn board_recovery_request_is_unordered_in_the_station_schema() {
     crate::telemetry_schema::initialize().unwrap();
-    let config: serde_json::Value = serde_json::from_str(include_str!("../../config/telemetry_config.json")).unwrap();
-    let brr = config["types"].as_array().unwrap().iter().find(|t| t["name"] == QUERY_TYPE).unwrap();
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../../config/telemetry_config.json")).unwrap();
+    let brr = config["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == QUERY_TYPE)
+        .unwrap();
     assert_eq!(brr["reliable"], "Unordered");
 }

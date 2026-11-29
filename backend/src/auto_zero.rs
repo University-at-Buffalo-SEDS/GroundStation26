@@ -36,7 +36,10 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { enabled: true, before_launch: false }
+        Self {
+            enabled: true,
+            before_launch: false,
+        }
     }
 }
 /// Partial operator update; an omitted field keeps its saved value.
@@ -55,7 +58,10 @@ impl Settings {
 }
 impl From<Settings> for SettingsUpdate {
     fn from(settings: Settings) -> Self {
-        Self { enabled: Some(settings.enabled), before_launch: Some(settings.before_launch) }
+        Self {
+            enabled: Some(settings.enabled),
+            before_launch: Some(settings.before_launch),
+        }
     }
 }
 
@@ -99,12 +105,18 @@ impl Runtime {
             .get_or_insert_with(|| match std::fs::read(path()) {
                 Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
                     log::error!("Invalid automatic-zero settings: {e}; automatic zero disabled");
-                    Settings { enabled: false, before_launch: false }
+                    Settings {
+                        enabled: false,
+                        before_launch: false,
+                    }
                 }),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
                 Err(e) => {
                     log::error!("Reading automatic-zero settings: {e}");
-                    Settings { enabled: false, before_launch: false }
+                    Settings {
+                        enabled: false,
+                        before_launch: false,
+                    }
                 }
             })
     }
@@ -166,7 +178,10 @@ impl Runtime {
     #[cfg(test)]
     pub fn testing(enabled: bool) -> Self {
         Self {
-            settings: Some(Settings { enabled, before_launch: false }),
+            settings: Some(Settings {
+                enabled,
+                before_launch: false,
+            }),
             ..Self::default()
         }
     }
@@ -191,20 +206,36 @@ impl Runtime {
     fn invalidate_sample_eligibility(&mut self) {
         // Keep raw/ID/clock diagnostics, but never count these receipts again.
         // Raw telemetry and SD/recording rows are untouched by this capture policy.
-        for sample in self.kg50.iter_mut().chain(self.kg1000.iter_mut()) { sample.at.invalidate(); }
+        for sample in self.kg50.iter_mut().chain(self.kg1000.iter_mut()) {
+            sample.at.invalidate();
+        }
     }
     fn observe_sample(&mut self, sensor: &str, raw: f32, packet_id: Option<u64>) {
         // ±Inf is the DAQ's over-range marker: kept in the window so it blocks
         // the zero (stable_count), never averaged.
-        if raw.is_nan() || !matches!(sensor, "KG50" | "KG1000") { return; }
+        if raw.is_nan() || !matches!(sensor, "KG50" | "KG1000") {
+            return;
+        }
         self.observe_captured(sensor, raw, packet_id, CaptureClock::now());
     }
-    fn observe_captured(&mut self, sensor: &str, raw: f32, packet_id: Option<u64>, at: CaptureClock) {
-        if raw.is_nan() || !matches!(sensor, "KG50" | "KG1000") { return; }
-        let changed = self.last_capture_clock.is_some_and(|previous| !previous.same_domain(at));
+    fn observe_captured(
+        &mut self,
+        sensor: &str,
+        raw: f32,
+        packet_id: Option<u64>,
+        at: CaptureClock,
+    ) {
+        if raw.is_nan() || !matches!(sensor, "KG50" | "KG1000") {
+            return;
+        }
+        let changed = self
+            .last_capture_clock
+            .is_some_and(|previous| !previous.same_domain(at));
         if !at.is_valid() || changed {
             self.invalidate_sample_eligibility();
-            if self.pending { self.cancel(); }
+            if self.pending {
+                self.cancel();
+            }
         }
         self.last_capture_clock = Some(at);
         let samples = match sensor {
@@ -217,11 +248,7 @@ impl Runtime {
         if packet_id.is_some() && samples.iter().any(|sample| sample.packet_id == packet_id) {
             return;
         }
-        samples.push_back(Sample {
-            at,
-            raw,
-            packet_id,
-        });
+        samples.push_back(Sample { at, raw, packet_id });
         while samples.len() > COUNT {
             samples.pop_front();
         }
@@ -313,7 +340,6 @@ pub fn launch(state: &Arc<AppState>) {
     begin(state, "KG1000", false);
 }
 
-
 #[cfg(test)]
 type CommitSaveHook = (usize, Box<dyn FnOnce() + Send>);
 #[cfg(test)]
@@ -348,25 +374,46 @@ enum TareCommitError {
     PublishedUncertain(String),
 }
 impl From<String> for TareCommitError {
-    fn from(message: String) -> Self { Self::NotPublished(message) }
+    fn from(message: String) -> Self {
+        Self::NotPublished(message)
+    }
 }
 impl From<&str> for TareCommitError {
-    fn from(message: &str) -> Self { Self::NotPublished(message.into()) }
+    fn from(message: &str) -> Self {
+        Self::NotPublished(message.into())
+    }
 }
 impl std::fmt::Display for TareCommitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self { Self::NotPublished(message) | Self::PublishedUncertain(message) => f.write_str(message) }
+        match self {
+            Self::NotPublished(message) | Self::PublishedUncertain(message) => f.write_str(message),
+        }
     }
 }
 /// Existing direct guard fixtures admit a fresh capture at this test boundary.
 /// Production always supplies the ORIGINAL begin() clock to the captured path.
 #[cfg(test)]
 fn commit_tare(
-    state: &AppState, cfg: &loadcell::LoadcellCalibrationFile,
-    sensor: &str, token: u64, arm_generation: u64, raw: f32,
+    state: &AppState,
+    cfg: &loadcell::LoadcellCalibrationFile,
+    sensor: &str,
+    token: u64,
+    arm_generation: u64,
+    raw: f32,
 ) -> Result<(), String> {
-    commit_tare_captured(state, cfg, sensor, token, arm_generation, raw, CaptureBudget { start: CaptureClock::now(), window: WINDOW })
-        .map_err(|error| error.to_string())
+    commit_tare_captured(
+        state,
+        cfg,
+        sensor,
+        token,
+        arm_generation,
+        raw,
+        CaptureBudget {
+            start: CaptureClock::now(),
+            window: WINDOW,
+        },
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn commit_tare_captured(
@@ -378,7 +425,10 @@ fn commit_tare_captured(
     raw: f32,
     budget: CaptureBudget,
 ) -> Result<(), TareCommitError> {
-    let CaptureBudget { start: original_capture, window } = budget;
+    let CaptureBudget {
+        start: original_capture,
+        window,
+    } = budget;
     if !original_capture.within(window) {
         return Err("Original automatic-zero capture deadline expired or its clock changed".into());
     }
@@ -389,7 +439,9 @@ fn commit_tare_captured(
         return Err("Automatic zero cancelled by manual Stop".into());
     }
     if !original_capture.within(window) {
-        return Err("Original automatic-zero capture deadline expired while checking admission".into());
+        return Err(
+            "Original automatic-zero capture deadline expired while checking admission".into(),
+        );
     }
     // Lock order: zero Runtime -> calibration. No DISPATCH/GSE acquisition or
     // SDK calls while these locks are held. Verified reset must cancel and
@@ -420,15 +472,20 @@ fn commit_tare_captured(
     // EXISTING zero/calibration persistence locks, never DISPATCH/Stop/GSE.
     // The final guard executes immediately before atomic file replacement.
     let saved = loadcell::save_guarded(&mut updated, |_| {
-        if original_capture.within(window) { Ok(()) }
-        else { Err("Original automatic-zero deadline expired before calibration replacement".into()) }
+        if original_capture.within(window) {
+            Ok(())
+        } else {
+            Err("Original automatic-zero deadline expired before calibration replacement".into())
+        }
     })?;
     // A successful rename is actual publication, even if directory fsync
     // finishes after the deadline. Mirror that truth rather than fake rollback.
     *current = updated;
     match saved {
         loadcell::GuardedSaveOutcome::Durable => Ok(()),
-        loadcell::GuardedSaveOutcome::PublishedUncertain(error) => Err(TareCommitError::PublishedUncertain(error)),
+        loadcell::GuardedSaveOutcome::PublishedUncertain(error) => {
+            Err(TareCommitError::PublishedUncertain(error))
+        }
     }
 }
 
@@ -453,9 +510,15 @@ fn begin(state: &Arc<AppState>, sensor: &'static str, fill: bool) -> bool {
         if matches!(arm_generation, 0 | u64::MAX) || stop_pending {
             return true;
         }
-        if !start.is_valid() || rt.last_capture_clock.is_some_and(|previous| !previous.same_domain(start)) {
+        if !start.is_valid()
+            || rt
+                .last_capture_clock
+                .is_some_and(|previous| !previous.same_domain(start))
+        {
             rt.invalidate_sample_eligibility();
-            if rt.pending { rt.cancel(); }
+            if rt.pending {
+                rt.cancel();
+            }
         }
         rt.last_capture_clock = Some(start);
         if rt.pending {
@@ -470,9 +533,9 @@ fn begin(state: &Arc<AppState>, sensor: &'static str, fill: bool) -> bool {
             } else {
                 &rt.kg1000
             };
-            let fresh = history
-                .back()
-                .is_some_and(|v| start.at_or_after(v.at) && start.duration_since(v.at) < Duration::from_millis(250));
+            let fresh = history.back().is_some_and(|v| {
+                start.at_or_after(v.at) && start.duration_since(v.at) < Duration::from_millis(250)
+            });
             if fresh && matches!(stable(&recent, &cfg, sensor), Ok((_, true))) {
                 return false;
             }
@@ -493,7 +556,9 @@ fn begin(state: &Arc<AppState>, sensor: &'static str, fill: bool) -> bool {
                 .zero_generation
                 .store(rt.generation, std::sync::atomic::Ordering::Release);
             Some(prepared)
-        } else { None };
+        } else {
+            None
+        };
         rt.pending = true;
         rt.fill_pending = fill;
         (rt.generation, original_continuation)
@@ -554,12 +619,20 @@ fn begin(state: &Arc<AppState>, sensor: &'static str, fill: bool) -> bool {
         if fill {
             let mut slice = std::time::Instant::now();
             let authorization = loop {
-                if !start.within(WINDOW) { break Err(crate::fill_recording::Error::Stale); }
-                let outcome = crate::fill_recording::authorize_zero_continuation(&state, arm_generation).await;
-                if !start.within(WINDOW) { break Err(crate::fill_recording::Error::Stale); }
+                if !start.within(WINDOW) {
+                    break Err(crate::fill_recording::Error::Stale);
+                }
+                let outcome =
+                    crate::fill_recording::authorize_zero_continuation(&state, arm_generation)
+                        .await;
+                if !start.within(WINDOW) {
+                    break Err(crate::fill_recording::Error::Stale);
+                }
                 match outcome {
                     Err(crate::fill_recording::Error::PendingBusy) => {
-                        let Some(remaining) = WINDOW.checked_sub(start.elapsed()).filter(|v| !v.is_zero()) else {
+                        let Some(remaining) =
+                            WINDOW.checked_sub(start.elapsed()).filter(|v| !v.is_zero())
+                        else {
                             break Err(crate::fill_recording::Error::Stale);
                         };
                         // Keep the SAME accepted continuation and its original
@@ -575,14 +648,30 @@ fn begin(state: &Arc<AppState>, sensor: &'static str, fill: bool) -> bool {
             };
             if let Err(error) = authorization {
                 let mut rt = state.auto_zero.lock().unwrap();
-                if rt.generation == token { rt.cancel(); }
+                if rt.generation == token {
+                    rt.cancel();
+                }
                 drop(rt);
                 crate::fill_recording::notify_failure(&state, &error);
                 return;
             }
         }
-        let result = result.map_err(TareCommitError::NotPublished)
-            .and_then(|raw| commit_tare_captured(&state, &cfg, sensor, token, arm_generation, raw, CaptureBudget { start, window: WINDOW }));
+        let result = result
+            .map_err(TareCommitError::NotPublished)
+            .and_then(|raw| {
+                commit_tare_captured(
+                    &state,
+                    &cfg,
+                    sensor,
+                    token,
+                    arm_generation,
+                    raw,
+                    CaptureBudget {
+                        start,
+                        window: WINDOW,
+                    },
+                )
+            });
         {
             let mut rt = state.auto_zero.lock().unwrap();
             if rt.generation != token {
@@ -592,8 +681,11 @@ fn begin(state: &Arc<AppState>, sensor: &'static str, fill: bool) -> bool {
                 rt.cancel();
                 return;
             }
-            if result.is_err() { rt.cancel(); }
-            else { rt.pending = false; }
+            if result.is_err() {
+                rt.cancel();
+            } else {
+                rt.pending = false;
+            }
         }
         if crate::gse::automatic_generation(&state) != arm_generation
             || crate::gse::manual_stop_pending(&state)
@@ -626,12 +718,19 @@ fn begin(state: &Arc<AppState>, sensor: &'static str, fill: bool) -> bool {
                             if current.as_ref().is_some_and(|owner| {
                                 Arc::ptr_eq(owner, original)
                                     && owner.origin.generation() == arm_generation
-                                    && owner.zero_generation.load(std::sync::atomic::Ordering::Acquire) == token
+                                    && owner
+                                        .zero_generation
+                                        .load(std::sync::atomic::Ordering::Acquire)
+                                        == token
                             }) {
                                 current.take()
-                            } else { None }
+                            } else {
+                                None
+                            }
                         };
-                        if let Some(removed) = removed { removed.origin.retire(); }
+                        if let Some(removed) = removed {
+                            removed.origin.retire();
+                        }
                     }
                     state.add_notification(format!(
                         "Zero saved locally, but DAQ calibration sync failed: {e}. Fill was not started."
@@ -683,10 +782,7 @@ pub(crate) async fn verify_paused_capture_cancellation_and_shutdown(state: &Arc<
     state.request_shutdown();
     tokio::time::sleep(Duration::from_millis(25)).await;
     assert!(!state.auto_zero.lock().unwrap().pending());
-
 }
-
-
 
 #[cfg(test)]
 mod tests {
@@ -887,13 +983,19 @@ mod tests {
             let need_ms = sample_count(sensor) as u64 * 1_000 / hz;
             assert!(need_ms <= CAPTURE_MS, "{sensor}: {need_ms} ms");
             assert!(need_ms + TRANSPORT_MARGIN_MS <= WINDOW.as_millis() as u64);
-            assert!(sample_count(sensor) >= 100, "{sensor}: enough samples for the 5 % tails");
+            assert!(
+                sample_count(sensor) >= 100,
+                "{sensor}: enough samples for the 5 % tails"
+            );
         }
         // the KG50 judges exactly its own sample count
         let mut cfg = config();
         cfg.extra_channels.insert(
             "kg50".into(),
-            loadcell::GenericCalibrationChannel { linear: cfg.ch1.clone(), ..Default::default() },
+            loadcell::GenericCalibrationChannel {
+                linear: cfg.ch1.clone(),
+                ..Default::default()
+            },
         );
         assert!(stable(&vec![0.3; KG50_COUNT], &cfg, "KG50").unwrap().1);
         assert!(stable(&vec![0.3; COUNT], &cfg, "KG50").is_err());
@@ -920,11 +1022,27 @@ mod tests {
         ));
         let path = dir.join("auto_zero.json");
         let mut rt = Runtime::testing(true);
-        rt.configure_at(Settings { enabled: false, before_launch: false }, &path).unwrap();
+        rt.configure_at(
+            Settings {
+                enabled: false,
+                before_launch: false,
+            },
+            &path,
+        )
+        .unwrap();
         let loaded: Settings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(!loaded.enabled);
         rt.pending = true;
-        assert!(rt.configure_at(Settings { enabled: true, before_launch: false }, &path).is_err());
+        assert!(
+            rt.configure_at(
+                Settings {
+                    enabled: true,
+                    before_launch: false
+                },
+                &path
+            )
+            .is_err()
+        );
         let loaded: Settings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(!loaded.enabled);
         std::fs::remove_file(&path).unwrap();

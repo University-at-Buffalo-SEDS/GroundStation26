@@ -93,7 +93,6 @@ fn equal_clock_multisensor_polls_cannot_advance_tank_physics() {
 
 #[test]
 fn a_delayed_command_cannot_backfill_flow_before_model_receipt() {
-
     crate::mode_suite!(Testing);
     crate::telemetry_schema::initialize().unwrap();
     let mut m = FlightSimState::new();

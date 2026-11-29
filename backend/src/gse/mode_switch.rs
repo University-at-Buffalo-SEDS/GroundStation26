@@ -47,7 +47,8 @@ fn reset_phase_control_locked(state: &AppState, rt: &mut Runtime) {
     state
         .phase_control_selected
         .store(true, std::sync::atomic::Ordering::Release);
-    state
-        .phase_control_revision
-        .store(rt.phase_control_revision, std::sync::atomic::Ordering::Release);
+    state.phase_control_revision.store(
+        rt.phase_control_revision,
+        std::sync::atomic::Ordering::Release,
+    );
 }

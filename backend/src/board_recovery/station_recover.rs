@@ -65,7 +65,9 @@ fn board_block_reason(state: &AppState) -> Option<String> {
             continue;
         }
         // A board with no recovery readback is held only by its Abort row above.
-        let Some(observation) = inner.values[at].as_ref() else { continue };
+        let Some(observation) = inner.values[at].as_ref() else {
+            continue;
+        };
         let row = &observation.value;
         if row.flags & 1 != 0 || row.state == Some(crate::types::FlightState::Aborted as u8) {
             return Some(format!(
@@ -108,10 +110,19 @@ pub(crate) fn block_reason(state: &AppState, router: bool) -> Option<String> {
     match state.board_recovery.coordinator.0.try_lock() {
         Ok(control) => {
             if control.preparing != 0
-                || control.ticket.as_ref().is_some_and(|ticket| ticket.created.elapsed() < CONFIRM_TTL)
-                || control.operation.as_ref().is_some_and(|value| value["completed"] == false)
+                || control
+                    .ticket
+                    .as_ref()
+                    .is_some_and(|ticket| ticket.created.elapsed() < CONFIRM_TTL)
+                || control
+                    .operation
+                    .as_ref()
+                    .is_some_and(|value| value["completed"] == false)
             {
-                return Some("A board recovery is being prepared or is running; wait for it to finish.".into());
+                return Some(
+                    "A board recovery is being prepared or is running; wait for it to finish."
+                        .into(),
+                );
             }
         }
         Err(_) => return Some("Board recovery is busy; try again in a moment.".into()),
@@ -121,9 +132,14 @@ pub(crate) fn block_reason(state: &AppState, router: bool) -> Option<String> {
             return Some("The launch journal is busy; try again in a moment.".into());
         };
         if !history.recovery_available() {
-            return Some("Launch history storage is unavailable, so the recovery cannot be recorded.".into());
+            return Some(
+                "Launch history storage is unavailable, so the recovery cannot be recorded.".into(),
+            );
         }
-        if history.recovery_pending().is_some_and(|pending| !pending.published) {
+        if history
+            .recovery_pending()
+            .is_some_and(|pending| !pending.published)
+        {
             drop(history);
             let blockers = pending_blockers(state);
             return Some(if blockers.unsatisfied & 0x7f != 0 {
@@ -137,12 +153,16 @@ pub(crate) fn block_reason(state: &AppState, router: bool) -> Option<String> {
         }
     }
     if state.operator_admission_barrier.load(Ordering::Acquire) != 0 {
-        return Some("Station commands are closed by an unfinished board recovery; finish it first.".into());
+        return Some(
+            "Station commands are closed by an unfinished board recovery; finish it first.".into(),
+        );
     }
     let current = state.local_flight_state_snapshot();
     if !matches!(
         current,
-        crate::types::FlightState::Aborted | crate::types::FlightState::Startup | crate::types::FlightState::Idle
+        crate::types::FlightState::Aborted
+            | crate::types::FlightState::Startup
+            | crate::types::FlightState::Idle
     ) {
         return Some(format!(
             "The station is in {}; Recover station needs it Aborted, Startup or Idle. Use Reset all boards.",
@@ -157,7 +177,9 @@ pub(crate) fn block_reason(state: &AppState, router: bool) -> Option<String> {
             return Some("The hardware network router is not running.".into());
         };
         if crate::system_clock::required_control_network_utc_ms(router).is_err() {
-            return Some("Network time is not available yet; wait for the boards' time sync.".into());
+            return Some(
+                "Network time is not available yet; wait for the boards' time sync.".into(),
+            );
         }
         // An Abort, valve, actuator or flight command still owed to a board.
         if let Some(reason) = crate::gse::operator_reset_block_reason(state) {
@@ -187,7 +209,11 @@ pub(crate) struct Request {
 }
 
 fn refuse(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({"error":"recover_station_refused","message":message}))).into_response()
+    (
+        status,
+        Json(json!({"error":"recover_station_refused","message":message})),
+    )
+        .into_response()
 }
 
 /// POST /api/board-recovery/recover-station {"confirm":true}. Same authority as
@@ -199,22 +225,33 @@ pub(crate) async fn recover_station(
 ) -> Response {
     // Captured before authentication can wait; closed admission has none.
     let generation = crate::gse::capture_operator_origin(&state);
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
+            Ok(principal) => principal,
+            Err(response) => return response,
+        };
     if let Err(response) = primary_only() {
         return response;
     }
     if principal.anonymous || !principal.permissions.send_commands {
-        return refuse(StatusCode::FORBIDDEN, "Sign in with an account that can send commands to recover the station.");
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "Sign in with an account that can send commands to recover the station.",
+        );
     }
     if !request.confirm {
-        return refuse(StatusCode::BAD_REQUEST, "Confirm recovering the station; no board is reset.");
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "Confirm recovering the station; no board is reset.",
+        );
     }
-    let claim = generation.and_then(|generation| crate::gse::claim_operator_dispatch(&state, generation));
+    let claim =
+        generation.and_then(|generation| crate::gse::claim_operator_dispatch(&state, generation));
     let Some(claim) = claim else {
-        return refuse(StatusCode::CONFLICT, &admission_closed_message(&state, "Recover station"));
+        return refuse(
+            StatusCode::CONFLICT,
+            &admission_closed_message(&state, "Recover station"),
+        );
     };
     let actor = principal.username.clone().unwrap_or_default();
     // A held SDK core decided nothing: check again, briefly.
@@ -242,7 +279,10 @@ fn run(
     let router = state
         .topology_router
         .get()
-        .ok_or((StatusCode::SERVICE_UNAVAILABLE, "The hardware network router is not running.".to_string()))?
+        .ok_or((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The hardware network router is not running.".to_string(),
+        ))?
         .clone();
     let next = target_state();
     // A PREPARE that slips in after the check above closes host admission only
@@ -258,9 +298,16 @@ fn run(
         from_state: moved.map(|from| format!("{from:?}")),
         to_state: moved.map(|_| format!("{next:?}")),
     };
-    if let Err(error) = state.launch_history.lock().unwrap().record_station_recovery(record) {
+    if let Err(error) = state
+        .launch_history
+        .lock()
+        .unwrap()
+        .record_station_recovery(record)
+    {
         log::error!("Recording Recover station by {actor} failed: {error:#}");
-        state.add_notification(format!("Station recovered, but the launch journal could not record it: {error}"));
+        state.add_notification(format!(
+            "Station recovered, but the launch journal could not record it: {error}"
+        ));
     }
     let mut published = true;
     if let Some(from) = moved {

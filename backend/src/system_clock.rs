@@ -72,10 +72,13 @@ pub(crate) fn control_packet_timestamp_ms(router: &sedsnet::router::Router) -> u
 
 /// [`control_packet_timestamp_ms`] with its epoch: the wall-clock fallback is
 /// labelled with the router's current epoch, as the router stamps it.
-pub(crate) fn control_packet_stamp(router: &sedsnet::router::Router) -> crate::network_stamp::Stamp {
+pub(crate) fn control_packet_stamp(
+    router: &sedsnet::router::Router,
+) -> crate::network_stamp::Stamp {
     required_control_network_stamp(router).unwrap_or_else(|_| {
         if crate::rrls::is_rrls() {
-            static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            static WARNED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
             if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 log::warn!("RRLS control stamped with the host wall clock: no network UTC yet");
             }
@@ -547,7 +550,13 @@ mod network_tests {
                 tx.lock().unwrap().push(bytes.to_vec());
                 Ok(())
             });
-            Self { clock, gs, board, sides: (gs_side, board_side), wires }
+            Self {
+                clock,
+                gs,
+                board,
+                sides: (gs_side, board_side),
+                wires,
+            }
         }
 
         /// Advances `ms` in 1 ms ticks; a frame arrives on the next tick.
@@ -586,7 +595,10 @@ mod network_tests {
         super::admit_network_utc(&router, base + 1_000 + 500).unwrap();
         assert_eq!(router.timesync_status().unwrap().steps, steps);
         let now = router.network_time_ms().unwrap();
-        assert!((base as u64 + 1000..base as u64 + 1010).contains(&now), "{now}");
+        assert!(
+            (base as u64 + 1000..base as u64 + 1010).contains(&now),
+            "{now}"
+        );
     }
 
     /// The test-fire fault: the station network clock 3.8 h off (either way).
@@ -602,23 +614,41 @@ mod network_tests {
             super::admit_network_utc(&pair.gs, 1_800_000_000_000).unwrap();
             pair.run(5_000);
             let (board_ms, board_epoch) = pair.board.network_time_ms_with_epoch().unwrap();
-            assert!((board_ms as i64 - pair.utc()).abs() < 50, "board locked first");
+            assert!(
+                (board_ms as i64 - pair.utc()).abs() < 50,
+                "board locked first"
+            );
             let target = pair.utc() + offset;
             let epoch = pair.gs.network_time_epoch();
             super::admit_network_utc(&pair.gs, target).unwrap();
             let status = pair.gs.timesync_status().unwrap();
             assert!(status.epoch > epoch, "{offset}: stepped into a new epoch");
-            assert!((pair.utc() - target).abs() <= 5, "{offset}: read the operator's UTC at once");
+            assert!(
+                (pair.utc() - target).abs() <= 5,
+                "{offset}: read the operator's UTC at once"
+            );
             // The report the board stamped just before the step is 0 s old,
             // not 3.8 h stale or 4 h ahead.
-            assert!(pair.gs.network_stamp_is_fresh(board_epoch, board_ms, 2_000, 100));
+            assert!(
+                pair.gs
+                    .network_stamp_is_fresh(board_epoch, board_ms, 2_000, 100)
+            );
             pair.run(2_000);
             let (ms, board_epoch) = pair.board.network_time_ms_with_epoch().unwrap();
-            assert_eq!(board_epoch, status.epoch, "{offset}: board adopted the epoch");
-            assert!((ms as i64 - pair.utc()).abs() < 50, "{offset}: board follows");
+            assert_eq!(
+                board_epoch, status.epoch,
+                "{offset}: board adopted the epoch"
+            );
+            assert!(
+                (ms as i64 - pair.utc()).abs() < 50,
+                "{offset}: board follows"
+            );
             assert!(pair.gs.network_stamp_is_fresh(board_epoch, ms, 2_000, 100));
             let (gs_ms, gs_epoch) = pair.gs.network_time_ms_with_epoch().unwrap();
-            assert!(pair.board.network_stamp_is_fresh(gs_epoch, gs_ms, 15_000, 1_000));
+            assert!(
+                pair.board
+                    .network_stamp_is_fresh(gs_epoch, gs_ms, 15_000, 1_000)
+            );
         }
     }
 
@@ -629,7 +659,8 @@ mod network_tests {
         let pair = Pair::new();
         super::admit_network_utc(&pair.gs, 1_800_000_000_000).unwrap();
         pair.run(3_000);
-        pair.gs.set_timesync_steps_allowed(crate::absolute_time::may_step(6, true));
+        pair.gs
+            .set_timesync_steps_allowed(crate::absolute_time::may_step(6, true));
         let steps = pair.gs.timesync_status().unwrap().steps;
         let before = pair.utc();
         super::admit_network_utc(&pair.gs, before + 13_700_000).unwrap();
@@ -637,8 +668,12 @@ mod network_tests {
         let status = pair.gs.timesync_status().unwrap();
         assert_eq!(status.steps, steps, "no step while Armed");
         assert!(!status.steps_allowed);
-        assert!((pair.utc() - (before + 1_000)).abs() < 5, "slewed, not stepped");
-        pair.gs.set_timesync_steps_allowed(crate::absolute_time::may_step(1, true));
+        assert!(
+            (pair.utc() - (before + 1_000)).abs() < 5,
+            "slewed, not stepped"
+        );
+        pair.gs
+            .set_timesync_steps_allowed(crate::absolute_time::may_step(1, true));
         let target = pair.utc() + 13_700_000;
         super::admit_network_utc(&pair.gs, target).unwrap();
         assert!(pair.gs.timesync_status().unwrap().steps > steps);
@@ -656,13 +691,19 @@ mod network_tests {
         super::select_client_network_source(&router, 1_800_000_000_000).unwrap();
         assert!(super::client_source_selected(&router));
         super::select_host_network_source(&router, 1_800_000_000_000).unwrap();
-        assert!(!super::client_source_selected(&router), "the host refresh feeds again");
+        assert!(
+            !super::client_source_selected(&router),
+            "the host refresh feeds again"
+        );
         // While the step policy allows it (flight state and board locks are
         // process-wide here), the next host reading steps the clock to it.
         router.set_timesync_steps_allowed(true);
         super::admit_network_utc(&router, 1_900_000_000_000).unwrap();
         let actual = router.network_time_ms().unwrap();
-        assert!((1_900_000_000_000..1_900_000_001_000).contains(&actual), "{actual}");
+        assert!(
+            (1_900_000_000_000..1_900_000_001_000).contains(&actual),
+            "{actual}"
+        );
     }
 
     #[test]
@@ -695,7 +736,13 @@ where
     ))
 }
 
-#[cfg_attr(all(target_os = "linux", target_pointer_width = "64"), expect(clippy::useless_conversion, reason = "Keep fallible time_t conversion for 32-bit Linux timestamp range rejection"))]
+#[cfg_attr(
+    all(target_os = "linux", target_pointer_width = "64"),
+    expect(
+        clippy::useless_conversion,
+        reason = "Keep fallible time_t conversion for 32-bit Linux timestamp range rejection"
+    )
+)]
 async fn set_os_time(utc_ms: i64) -> Result<(), String> {
     time_argument(utc_ms).map_err(str::to_string)?;
     if let Some(reason) = os_clock_unavailable_reason() {
@@ -980,14 +1027,19 @@ mod tests {
     #[tokio::test]
     async fn flight_sim_refuses_actual_os_setter_before_platform_or_privilege_checks() {
         if crate::flight_sim_runtime::enabled() {
-            let error=super::set_os_time(1_800_000_000_000).await.expect_err("FlightSim must never call clock_settime");
-            assert!(error.contains("isolated FlightSim"),"{error}");
+            let error = super::set_os_time(1_800_000_000_000)
+                .await
+                .expect_err("FlightSim must never call clock_settime");
+            assert!(error.contains("isolated FlightSim"), "{error}");
             return;
         }
         let output=std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact","system_clock::tests::flight_sim_refuses_actual_os_setter_before_platform_or_privilege_checks","--nocapture"])
             .env("GS_EXECUTION_MODE","flight_sim").output().unwrap();
-        assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
-
 }

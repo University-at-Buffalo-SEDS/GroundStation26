@@ -248,7 +248,10 @@ mod tests {
     const R: Duration = Duration::from_millis(250);
 
     fn sighting(c: &mut Confirmation, retries: u32, at: Instant) {
-        assert_eq!(c.observe(Some(retries), false, at, 0, R, 17, true), Step::Idle);
+        assert_eq!(
+            c.observe(Some(retries), false, at, 0, R, 17, true),
+            Step::Idle
+        );
     }
 
     #[test]
@@ -259,7 +262,10 @@ mod tests {
         c.published(7, false, t, true);
         assert_eq!(c.shown(false), None);
         sighting(&mut c, 3, t);
-        assert_eq!(c.observe(None, false, t + R / 4, 0, R, 17, true), Step::Changed);
+        assert_eq!(
+            c.observe(None, false, t + R / 4, 0, R, 17, true),
+            Step::Changed
+        );
         assert_eq!(c.shown(false), Some(false));
         assert!(c.readback_seen());
         assert!(!c.needs_attention());
@@ -271,7 +277,10 @@ mod tests {
         let mut c = Confirmation::default();
         c.published(7, true, t, true);
         assert_eq!(c.observe(Some(3), false, t, 0, R, 17, false), Step::Idle);
-        assert_eq!(c.observe(None, false, t + R / 4, 0, R, 17, false), Step::Changed);
+        assert_eq!(
+            c.observe(None, false, t + R / 4, 0, R, 17, false),
+            Step::Changed
+        );
         assert_eq!(c.shown(true), None, "delivered, not read back");
         assert!(!c.needs_attention(), "delivered: no republish");
         assert_eq!(c.network_value(true, true, t + R), Step::Changed);
@@ -303,7 +312,10 @@ mod tests {
         let mut c = Confirmation::default();
         c.published(7, true, t, true);
         sighting(&mut c, 0, t);
-        assert_eq!(c.observe(None, false, t + R, 0, R, 17, true), Step::Republish);
+        assert_eq!(
+            c.observe(None, false, t + R, 0, R, 17, true),
+            Step::Republish
+        );
         assert_eq!(c.shown(true), None);
     }
 
@@ -337,7 +349,10 @@ mod tests {
         let mut c = Confirmation::default();
         c.published(1, true, t, true);
         assert_eq!(c.observe(None, true, t + R, 0, R, 17, true), Step::Idle);
-        assert_eq!(c.observe(None, true, t + R * 30, 0, R, 17, true), Step::Republish);
+        assert_eq!(
+            c.observe(None, true, t + R * 30, 0, R, 17, true),
+            Step::Republish
+        );
     }
 
     #[test]

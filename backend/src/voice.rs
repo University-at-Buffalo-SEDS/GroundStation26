@@ -57,7 +57,9 @@ pub(crate) enum Codec {
 fn opus_encoder() -> Option<opus::Encoder> {
     let mut encoder =
         opus::Encoder::new(16_000, opus::Channels::Mono, opus::Application::Voip).ok()?;
-    encoder.set_bitrate(opus::Bitrate::Bits(OPUS_BITRATE)).ok()?;
+    encoder
+        .set_bitrate(opus::Bitrate::Bits(OPUS_BITRATE))
+        .ok()?;
     Some(encoder)
 }
 
@@ -128,7 +130,15 @@ impl VoiceHub {
         self.history.lock().await.commentary_enabled
     }
     async fn capture(&self, speaker: u32, pcm: &[u8]) {
-        recorder::submit(if speaker == RADIO_SPEAKER { "radio" } else { "crew" }, speaker, pcm);
+        recorder::submit(
+            if speaker == RADIO_SPEAKER {
+                "radio"
+            } else {
+                "crew"
+            },
+            speaker,
+            pcm,
+        );
         self.capture_source(speaker, pcm, false).await;
     }
     async fn capture_program(&self, speaker: u32, pcm: &[u8]) {
@@ -273,8 +283,11 @@ fn fan_out(
     speaker_opus: Option<&[u8]>,
     encoder: &mut Option<opus::Encoder>,
 ) {
-    let held: std::collections::BTreeSet<u32> =
-        peers.iter().filter(|(_, p)| p.held).map(|(id, _)| *id).collect();
+    let held: std::collections::BTreeSet<u32> = peers
+        .iter()
+        .filter(|(_, p)| p.held)
+        .map(|(id, _)| *id)
+        .collect();
     let mut pcm_packet: Option<Message> = None;
     let mut opus_packet: Option<Option<Message>> = None;
     for (id, peer) in peers {
@@ -437,7 +450,13 @@ fn routes_with_limits(
                         tokio::time::sleep(Duration::from_millis(20)).await;
                     }
                     let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
-                    fan_out(&*state.peers.lock().await, &radio, &bytes, None, &mut encoder);
+                    fan_out(
+                        &*state.peers.lock().await,
+                        &radio,
+                        &bytes,
+                        None,
+                        &mut encoder,
+                    );
                     state.hub.capture(RADIO_SPEAKER, &bytes).await;
                 }
             }
@@ -582,12 +601,7 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
         .authorize_token(&state.app.auth_db, Some(&token), Permission::ViewData)
         .await
     {
-        Ok(p)
-            if !p.anonymous
-                && p.permissions.allows(Permission::VoiceTransmit) =>
-        {
-            p
-        }
+        Ok(p) if !p.anonymous && p.permissions.allows(Permission::VoiceTransmit) => p,
         _ => {
             reject(
                 &mut socket,
@@ -636,7 +650,10 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
         peers.insert(
             id,
             Peer {
-                name: principal.username.clone().unwrap_or_else(|| "Participant".into()),
+                name: principal
+                    .username
+                    .clone()
+                    .unwrap_or_else(|| "Participant".into()),
                 wants_since: None,
                 on_air_since: None,
                 priority,
@@ -980,7 +997,9 @@ mod tests {
 
     use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message as WsMessage;
-    type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+    type Ws = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
 
     fn sine_frame(index: usize, hz: f32) -> Vec<i16> {
         (0..FRAME_SAMPLES)
@@ -1025,7 +1044,11 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        for (token, name) in [("ada-phone", "ada"), ("bob-laptop", "bob"), ("carl-phone", "carl")] {
+        for (token, name) in [
+            ("ada-phone", "ada"),
+            ("bob-laptop", "bob"),
+            ("carl-phone", "carl"),
+        ] {
             sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,1,0,9999999999999)")
                 .bind(token).bind(name).execute(&app.auth_db).await.unwrap();
         }
@@ -1037,10 +1060,20 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        Station { _root: root, app, hub, address }
+        Station {
+            _root: root,
+            app,
+            hub,
+            address,
+        }
     }
 
-    async fn watch_token(station: &Station, parent: &str, device: &str, voice: bool) -> crate::auth::WatchTokenGrant {
+    async fn watch_token(
+        station: &Station,
+        parent: &str,
+        device: &str,
+        voice: bool,
+    ) -> crate::auth::WatchTokenGrant {
         let principal = station
             .app
             .auth
@@ -1050,7 +1083,15 @@ mod tests {
         station
             .app
             .auth
-            .issue_watch_token(&station.app.auth_db, parent, &principal, device, &[], voice, |_| false)
+            .issue_watch_token(
+                &station.app.auth_db,
+                parent,
+                &principal,
+                device,
+                &[],
+                voice,
+                |_| false,
+            )
             .await
             .unwrap()
     }
@@ -1063,7 +1104,9 @@ mod tests {
     }
 
     async fn send_json(ws: &mut Ws, value: serde_json::Value) {
-        ws.send(WsMessage::Text(value.to_string().into())).await.unwrap();
+        ws.send(WsMessage::Text(value.to_string().into()))
+            .await
+            .unwrap();
     }
 
     /// Next text message of `kind`, skipping everything else.
@@ -1092,7 +1135,10 @@ mod tests {
         let deadline = tokio::time::Instant::now() + window;
         while let Ok(Some(Ok(message))) = tokio::time::timeout_at(deadline, ws.next()).await {
             if let WsMessage::Binary(bytes) = message {
-                out.push((u32::from_le_bytes(bytes[..4].try_into().unwrap()), bytes[4..].to_vec()));
+                out.push((
+                    u32::from_le_bytes(bytes[..4].try_into().unwrap()),
+                    bytes[4..].to_vec(),
+                ));
             }
         }
         out
@@ -1100,7 +1146,11 @@ mod tests {
 
     async fn join(station: &Station, token: &str, codec: &str) -> (Ws, u32) {
         let mut ws = connect(station, "/api/voice/ws").await;
-        send_json(&mut ws, serde_json::json!({"type":"auth","token":token,"codec":codec})).await;
+        send_json(
+            &mut ws,
+            serde_json::json!({"type":"auth","token":token,"codec":codec}),
+        )
+        .await;
         let joined = next_text(&mut ws, "joined").await;
         assert_eq!(joined["codec"], codec);
         (ws, joined["id"].as_u64().unwrap() as u32)
@@ -1109,7 +1159,10 @@ mod tests {
     async fn rejection(station: &Station, path: &str, token: &str) -> String {
         let mut ws = connect(station, path).await;
         send_json(&mut ws, serde_json::json!({"type":"auth","token":token})).await;
-        next_text(&mut ws, "error").await["message"].as_str().unwrap().to_string()
+        next_text(&mut ws, "error").await["message"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 
     #[tokio::test]
@@ -1125,33 +1178,67 @@ mod tests {
             let peers = roster["peers"].as_array().unwrap();
             if let Some(p) = peers.iter().find(|p| p["id"] == wrist_id) {
                 assert_eq!(p["device"], "watch");
-                assert!(peers.iter().any(|p| p["id"] == bob_id && p["device"] == "web"));
+                assert!(
+                    peers
+                        .iter()
+                        .any(|p| p["id"] == bob_id && p["device"] == "web")
+                );
                 break;
             }
         }
 
         // Fake watch: Opus 16 kHz mono, one packet per 20 ms frame.
-        let mut encoder = opus::Encoder::new(16_000, opus::Channels::Mono, opus::Application::Voip).unwrap();
-        send_json(&mut wrist, serde_json::json!({"type":"transmitting","enabled":true})).await;
+        let mut encoder =
+            opus::Encoder::new(16_000, opus::Channels::Mono, opus::Application::Voip).unwrap();
+        send_json(
+            &mut wrist,
+            serde_json::json!({"type":"transmitting","enabled":true}),
+        )
+        .await;
         next_text(&mut bob, "roster").await;
         for i in 0..20 {
             let mut packet = [0u8; MAX_OPUS_BYTES];
             let n = encoder.encode(&sine_frame(i, 440.0), &mut packet).unwrap();
-            wrist.send(WsMessage::Binary(packet[..n].to_vec().into())).await.unwrap();
+            wrist
+                .send(WsMessage::Binary(packet[..n].to_vec().into()))
+                .await
+                .unwrap();
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         // The browser gets the decoded audio as PCM16 under the watch's id.
         let heard = frames_within(&mut bob, Duration::from_millis(600)).await;
         assert!(heard.len() >= 10, "{} frames", heard.len());
-        assert!(heard.iter().all(|(id, pcm)| *id == wrist_id && pcm.len() == FRAME_BYTES));
-        assert!(rms(&heard.last().unwrap().1) > 1_000.0, "decoded speech is not silence");
+        assert!(
+            heard
+                .iter()
+                .all(|(id, pcm)| *id == wrist_id && pcm.len() == FRAME_BYTES)
+        );
+        assert!(
+            rms(&heard.last().unwrap().1) > 1_000.0,
+            "decoded speech is not silence"
+        );
         // Watch audio enters the same capture pipeline as browser audio.
-        assert!(station.hub.history.lock().await.frames.iter().any(|f| f.speaker == wrist_id));
+        assert!(
+            station
+                .hub
+                .history
+                .lock()
+                .await
+                .frames
+                .iter()
+                .any(|f| f.speaker == wrist_id)
+        );
 
         // The browser talks; the watch receives Opus it can decode.
-        send_json(&mut bob, serde_json::json!({"type":"transmitting","enabled":true})).await;
+        send_json(
+            &mut bob,
+            serde_json::json!({"type":"transmitting","enabled":true}),
+        )
+        .await;
         for i in 0..20 {
-            bob.send(WsMessage::Binary(pcm_bytes(&sine_frame(i, 300.0)).into())).await.unwrap();
+            bob.send(WsMessage::Binary(pcm_bytes(&sine_frame(i, 300.0)).into()))
+                .await
+                .unwrap();
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let heard = frames_within(&mut wrist, Duration::from_millis(600)).await;
@@ -1162,14 +1249,18 @@ mod tests {
             assert_eq!(*id, bob_id);
             assert!(packet.len() < 200, "Opus, not PCM ({} B)", packet.len());
             let mut out = [0i16; FRAME_SAMPLES];
-            assert_eq!(decoder.decode(packet, &mut out, false).unwrap(), FRAME_SAMPLES);
+            assert_eq!(
+                decoder.decode(packet, &mut out, false).unwrap(),
+                FRAME_SAMPLES
+            );
             last = pcm_bytes(&out);
         }
         assert!(rms(&last) > 1_000.0);
     }
 
     #[tokio::test]
-    async fn a_phone_and_its_watch_never_hear_each_other_and_the_phone_pauses_while_the_watch_has_voice() {
+    async fn a_phone_and_its_watch_never_hear_each_other_and_the_phone_pauses_while_the_watch_has_voice()
+     {
         let station = station().await;
         let watch = watch_token(&station, "ada-phone", "ada-watch", true).await;
         let (mut phone, phone_id) = join(&station, "ada-phone", "pcm16").await;
@@ -1181,38 +1272,95 @@ mod tests {
         assert_eq!(handoff["by"], "watch");
 
         // Bob talks: the watch hears him, the held phone plays nothing.
-        send_json(&mut bob, serde_json::json!({"type":"transmitting","enabled":true})).await;
+        send_json(
+            &mut bob,
+            serde_json::json!({"type":"transmitting","enabled":true}),
+        )
+        .await;
         for i in 0..8 {
-            bob.send(WsMessage::Binary(pcm_bytes(&sine_frame(i, 300.0)).into())).await.unwrap();
+            bob.send(WsMessage::Binary(pcm_bytes(&sine_frame(i, 300.0)).into()))
+                .await
+                .unwrap();
         }
-        assert!(frames_within(&mut wrist, Duration::from_millis(400)).await.iter().any(|(id, _)| *id == bob_id));
-        assert!(frames_within(&mut phone, Duration::from_millis(200)).await.is_empty());
-        send_json(&mut bob, serde_json::json!({"type":"transmitting","enabled":false})).await;
+        assert!(
+            frames_within(&mut wrist, Duration::from_millis(400))
+                .await
+                .iter()
+                .any(|(id, _)| *id == bob_id)
+        );
+        assert!(
+            frames_within(&mut phone, Duration::from_millis(200))
+                .await
+                .is_empty()
+        );
+        send_json(
+            &mut bob,
+            serde_json::json!({"type":"transmitting","enabled":false}),
+        )
+        .await;
 
         // The held phone cannot transmit; it is reminded why.
-        send_json(&mut phone, serde_json::json!({"type":"transmitting","enabled":true})).await;
+        send_json(
+            &mut phone,
+            serde_json::json!({"type":"transmitting","enabled":true}),
+        )
+        .await;
         assert_eq!(next_text(&mut phone, "handoff").await["held"], true);
         for i in 0..8 {
-            phone.send(WsMessage::Binary(pcm_bytes(&sine_frame(i, 500.0)).into())).await.unwrap();
+            phone
+                .send(WsMessage::Binary(pcm_bytes(&sine_frame(i, 500.0)).into()))
+                .await
+                .unwrap();
         }
-        assert!(!frames_within(&mut bob, Duration::from_millis(300)).await.iter().any(|(id, _)| *id == phone_id));
+        assert!(
+            !frames_within(&mut bob, Duration::from_millis(300))
+                .await
+                .iter()
+                .any(|(id, _)| *id == phone_id)
+        );
 
         // The watch yields: the phone resumes listening, but the pair still
         // never hear each other.
-        send_json(&mut wrist, serde_json::json!({"type":"active","enabled":false})).await;
+        send_json(
+            &mut wrist,
+            serde_json::json!({"type":"active","enabled":false}),
+        )
+        .await;
         assert_eq!(next_text(&mut phone, "handoff").await["held"], false);
-        let mut encoder = opus::Encoder::new(16_000, opus::Channels::Mono, opus::Application::Voip).unwrap();
-        send_json(&mut wrist, serde_json::json!({"type":"transmitting","enabled":true})).await;
+        let mut encoder =
+            opus::Encoder::new(16_000, opus::Channels::Mono, opus::Application::Voip).unwrap();
+        send_json(
+            &mut wrist,
+            serde_json::json!({"type":"transmitting","enabled":true}),
+        )
+        .await;
         for i in 0..8 {
             let mut packet = [0u8; MAX_OPUS_BYTES];
             let n = encoder.encode(&sine_frame(i, 440.0), &mut packet).unwrap();
-            wrist.send(WsMessage::Binary(packet[..n].to_vec().into())).await.unwrap();
+            wrist
+                .send(WsMessage::Binary(packet[..n].to_vec().into()))
+                .await
+                .unwrap();
         }
-        assert!(frames_within(&mut bob, Duration::from_millis(400)).await.iter().any(|(id, _)| *id == wrist_id));
-        assert!(!frames_within(&mut phone, Duration::from_millis(200)).await.iter().any(|(id, _)| *id == wrist_id));
+        assert!(
+            frames_within(&mut bob, Duration::from_millis(400))
+                .await
+                .iter()
+                .any(|(id, _)| *id == wrist_id)
+        );
+        assert!(
+            !frames_within(&mut phone, Duration::from_millis(200))
+                .await
+                .iter()
+                .any(|(id, _)| *id == wrist_id)
+        );
 
         // Claiming again holds the phone again; leaving releases it.
-        send_json(&mut wrist, serde_json::json!({"type":"active","enabled":true})).await;
+        send_json(
+            &mut wrist,
+            serde_json::json!({"type":"active","enabled":true}),
+        )
+        .await;
         assert_eq!(next_text(&mut phone, "handoff").await["held"], true);
         wrist.close(None).await.unwrap();
         assert_eq!(next_text(&mut phone, "handoff").await["held"], false);
@@ -1224,18 +1372,37 @@ mod tests {
         // A watch token issued without voice cannot join.
         let quiet = watch_token(&station, "ada-phone", "ada-watch", false).await;
         assert!(!quiet.voice);
-        assert!(rejection(&station, "/api/voice/ws", &quiet.token).await.contains("voice_transmit"));
+        assert!(
+            rejection(&station, "/api/voice/ws", &quiet.token)
+                .await
+                .contains("voice_transmit")
+        );
         // An account without voice permission never gets the grant.
         let carl = watch_token(&station, "carl-phone", "carl-watch", true).await;
         assert!(!carl.voice);
-        assert!(rejection(&station, "/api/voice/ws", &carl.token).await.contains("voice_transmit"));
+        assert!(
+            rejection(&station, "/api/voice/ws", &carl.token)
+                .await
+                .contains("voice_transmit")
+        );
         // A voice watch token never reaches the audience commentary socket.
         let voice = watch_token(&station, "ada-phone", "ada-watch-2", true).await;
-        assert!(rejection(&station, "/api/program/commentary/ws", &voice.token).await.contains("Sign in"));
+        assert!(
+            rejection(&station, "/api/program/commentary/ws", &voice.token)
+                .await
+                .contains("Sign in")
+        );
         // Malformed Opus disconnects the sender.
         let (mut wrist, _) = join(&station, &voice.token, "opus").await;
-        send_json(&mut wrist, serde_json::json!({"type":"transmitting","enabled":true})).await;
-        wrist.send(WsMessage::Binary(vec![0u8; MAX_OPUS_BYTES + 1].into())).await.unwrap();
+        send_json(
+            &mut wrist,
+            serde_json::json!({"type":"transmitting","enabled":true}),
+        )
+        .await;
+        wrist
+            .send(WsMessage::Binary(vec![0u8; MAX_OPUS_BYTES + 1].into()))
+            .await
+            .unwrap();
         let closed = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 match wrist.next().await {
@@ -1269,7 +1436,11 @@ mod tests {
             station
                 .app
                 .auth
-                .authorize_token(&station.app.auth_db, Some(&voice.token), Permission::VoiceTransmit)
+                .authorize_token(
+                    &station.app.auth_db,
+                    Some(&voice.token),
+                    Permission::VoiceTransmit
+                )
                 .await
                 .is_err()
         );
@@ -1282,28 +1453,43 @@ mod tests {
         let packet = opus_encode(&mut encoder, &pcm).unwrap();
         assert!(!packet.is_empty() && packet.len() <= MAX_OPUS_BYTES);
         let mut decoder = opus::Decoder::new(16_000, opus::Channels::Mono).unwrap();
-        assert_eq!(opus_decode(&mut decoder, &packet).unwrap().len(), FRAME_BYTES);
+        assert_eq!(
+            opus_decode(&mut decoder, &packet).unwrap().len(),
+            FRAME_BYTES
+        );
         assert!(opus_decode(&mut decoder, &[]).is_none());
         assert!(opus_decode(&mut decoder, &[0u8; MAX_OPUS_BYTES + 1]).is_none());
         // A 40 ms packet is not one 20 ms frame.
-        let mut long = opus::Encoder::new(16_000, opus::Channels::Mono, opus::Application::Voip).unwrap();
+        let mut long =
+            opus::Encoder::new(16_000, opus::Channels::Mono, opus::Application::Voip).unwrap();
         let samples: Vec<i16> = [sine_frame(0, 440.0), sine_frame(1, 440.0)].concat();
         let mut out = [0u8; MAX_OPUS_BYTES];
         let n = long.encode(&samples, &mut out).unwrap();
         assert!(opus_decode(&mut decoder, &out[..n]).is_none());
         // Server frames: four-byte little-endian sender id, then the payload.
-        let Message::Binary(bytes) = framed(0x0102_0304, &[9, 8]) else { panic!() };
+        let Message::Binary(bytes) = framed(0x0102_0304, &[9, 8]) else {
+            panic!()
+        };
         assert_eq!(&bytes[..], &[4, 3, 2, 1, 9, 8]);
         // `codec` is optional in `auth`; browsers keep sending PCM16.
         assert!(matches!(
             serde_json::from_str::<Control>(r#"{"type":"auth","token":"t"}"#),
-            Ok(Control::Auth { codec: Codec::Pcm16, .. })
+            Ok(Control::Auth {
+                codec: Codec::Pcm16,
+                ..
+            })
         ));
         assert!(matches!(
             serde_json::from_str::<Control>(r#"{"type":"auth","token":"t","codec":"opus"}"#),
-            Ok(Control::Auth { codec: Codec::Opus, .. })
+            Ok(Control::Auth {
+                codec: Codec::Opus,
+                ..
+            })
         ));
-        assert!(serde_json::from_str::<Control>(r#"{"type":"auth","token":"t","codec":"mp3"}"#).is_err());
+        assert!(
+            serde_json::from_str::<Control>(r#"{"type":"auth","token":"t","codec":"mp3"}"#)
+                .is_err()
+        );
         assert!(matches!(
             serde_json::from_str::<Control>(r#"{"type":"active","enabled":false}"#),
             Ok(Control::Active { enabled: false })
@@ -1337,7 +1523,12 @@ mod tests {
     /// station runs on its own four-thread runtime (a Raspberry Pi 5 has four
     /// cores) whose threads are named `gs-voice-srv`, so its CPU time can be
     /// measured apart from the bots.
-    async fn crowd(bots: usize, admin: Option<usize>, limits: floor::Limits, dedicated: bool) -> Crowd {
+    async fn crowd(
+        bots: usize,
+        admin: Option<usize>,
+        limits: floor::Limits,
+        dedicated: bool,
+    ) -> Crowd {
         use crate::recording_export::tests::{TestDirectory, export_state};
         let root = TestDirectory::new();
         let app = export_state(&root.0, true).await;
@@ -1349,21 +1540,28 @@ mod tests {
                     "permissions":{"view_data":true,"voice_transmit":true}})
             })
             .collect();
-        std::fs::write(root.0.join("auth.json"), serde_json::json!({ "users": users }).to_string()).unwrap();
+        std::fs::write(
+            root.0.join("auth.json"),
+            serde_json::json!({ "users": users }).to_string(),
+        )
+        .unwrap();
         for i in 0..bots {
             sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)")
                 .bind(format!("bot{i}-token")).bind(format!("bot{i}")).execute(&app.auth_db).await.unwrap();
         }
-        let router = routes_with_limits(app.clone(), Arc::new(VoiceHub::default()), limits).with_state(app);
+        let router =
+            routes_with_limits(app.clone(), Arc::new(VoiceHub::default()), limits).with_state(app);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let serve = async move {
             // TCP_NODELAY like the station's servers (`web_server::serve`).
             use axum::serve::ListenerExt;
-            let listener = tokio::net::TcpListener::from_std(listener).unwrap().tap_io(|tcp| {
-                let _ = tcp.set_nodelay(true);
-            });
+            let listener = tokio::net::TcpListener::from_std(listener)
+                .unwrap()
+                .tap_io(|tcp| {
+                    let _ = tcp.set_nodelay(true);
+                });
             axum::serve(listener, router).await.unwrap();
         };
         if dedicated {
@@ -1380,16 +1578,31 @@ mod tests {
         } else {
             tokio::spawn(serve);
         }
-        Crowd { _root: root, address }
+        Crowd {
+            _root: root,
+            address,
+        }
     }
 
-    async fn join_at(address: std::net::SocketAddr, token: &str, codec: &str) -> Result<(Ws, u32, serde_json::Value), String> {
+    async fn join_at(
+        address: std::net::SocketAddr,
+        token: &str,
+        codec: &str,
+    ) -> Result<(Ws, u32, serde_json::Value), String> {
         // Browsers disable Nagle on WebSockets; so do the bots.
-        let mut ws = tokio_tungstenite::connect_async_with_config(format!("ws://{address}/api/voice/ws"), None, true)
-            .await
-            .unwrap()
-            .0;
-        send_json(&mut ws, serde_json::json!({"type":"auth","token":token,"codec":codec})).await;
+        let mut ws = tokio_tungstenite::connect_async_with_config(
+            format!("ws://{address}/api/voice/ws"),
+            None,
+            true,
+        )
+        .await
+        .unwrap()
+        .0;
+        send_json(
+            &mut ws,
+            serde_json::json!({"type":"auth","token":token,"codec":codec}),
+        )
+        .await;
         let reply = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 match ws.next().await {
@@ -1414,36 +1627,54 @@ mod tests {
     }
 
     async fn talk(ws: &mut Ws, enabled: bool) {
-        send_json(ws, serde_json::json!({"type":"transmitting","enabled":enabled})).await;
+        send_json(
+            ws,
+            serde_json::json!({"type":"transmitting","enabled":enabled}),
+        )
+        .await;
     }
 
     async fn tone(ws: &mut Ws, frames: usize) {
         for i in 0..frames {
-            ws.send(WsMessage::Binary(pcm_bytes(&sine_frame(i, 300.0)).into())).await.unwrap();
+            ws.send(WsMessage::Binary(pcm_bytes(&sine_frame(i, 300.0)).into()))
+                .await
+                .unwrap();
         }
     }
 
     #[tokio::test]
     async fn the_channel_cap_and_talk_floor_hold_for_thirty_two_participants() {
-        let limits = floor::Limits { max_participants: 32, max_talkers: 4 };
+        let limits = floor::Limits {
+            max_participants: 32,
+            max_talkers: 4,
+        };
         let crowd = crowd(33, Some(31), limits, false).await;
         let mut bots = Vec::new();
         for i in 0..32 {
             let codec = if i % 4 == 3 { "opus" } else { "pcm16" };
-            let (ws, id, joined) = join_at(crowd.address, &format!("bot{i}-token"), codec).await.unwrap();
+            let (ws, id, joined) = join_at(crowd.address, &format!("bot{i}-token"), codec)
+                .await
+                .unwrap();
             assert_eq!(joined["max_participants"], 32);
             assert_eq!(joined["max_talkers"], 4);
             bots.push((ws, id));
         }
         // The 33rd is refused with a retryable "full" (watch `voiceRetryable`).
-        let refused = join_at(crowd.address, "bot32-token", "pcm16").await.err().unwrap();
+        let refused = join_at(crowd.address, "bot32-token", "pcm16")
+            .await
+            .err()
+            .unwrap();
         assert_eq!(refused, "Voice channel is full (32 participants)");
 
         // Bots 0..8 ask in order: four go on air, four wait.
         for i in 0..8 {
             talk(&mut bots[i].0, true).await;
             let floor = next_text(&mut bots[i].0, "floor").await;
-            assert_eq!(floor["state"], if i < 4 { "on_air" } else { "waiting" }, "bot{i}");
+            assert_eq!(
+                floor["state"],
+                if i < 4 { "on_air" } else { "waiting" },
+                "bot{i}"
+            );
             assert_eq!(floor["max_talkers"], 4);
         }
         let roster = loop {
@@ -1454,7 +1685,11 @@ mod tests {
             }
         };
         assert_eq!(roster.len(), 32);
-        let on_air: Vec<u32> = roster.iter().filter(|p| p["transmitting"] == true).map(|p| p["id"].as_u64().unwrap() as u32).collect();
+        let on_air: Vec<u32> = roster
+            .iter()
+            .filter(|p| p["transmitting"] == true)
+            .map(|p| p["id"].as_u64().unwrap() as u32)
+            .collect();
         assert_eq!(on_air, (0..4).map(|i| bots[i].1).collect::<Vec<_>>());
 
         // A waiting bot's audio is not forwarded; on-air audio is.
@@ -1534,7 +1769,11 @@ mod tests {
     /// Server thread CPU time: the dedicated runtime and SQLite workers.
     fn server_cpu_ns() -> u64 {
         let mut total = 0;
-        for task in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+        for task in std::fs::read_dir("/proc/self/task")
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let comm = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
             if comm.starts_with("gs-voice-srv") || comm.starts_with("sqlx-sqlite") {
                 total += std::fs::read_to_string(task.path().join("schedstat"))
@@ -1578,7 +1817,10 @@ mod tests {
                 Err(_) => report.refused += 1,
             }
         }
-        if join_at(address, &format!("bot{bots}-token"), "pcm16").await.is_err() {
+        if join_at(address, &format!("bot{bots}-token"), "pcm16")
+            .await
+            .is_err()
+        {
             report.refused += 1;
         }
         let cpu_start = server_cpu_ns();
@@ -1601,14 +1843,18 @@ mod tests {
                                 WsMessage::Binary(b) => {
                                     frames += 1;
                                     bytes += b.len() as u64;
-                                    if b.len() == 4 + FRAME_BYTES && u64::from_le_bytes(b[12..20].try_into().unwrap()) == LOAD_MAGIC {
+                                    if b.len() == 4 + FRAME_BYTES
+                                        && u64::from_le_bytes(b[12..20].try_into().unwrap())
+                                            == LOAD_MAGIC
+                                    {
                                         let sent = u64::from_le_bytes(b[4..12].try_into().unwrap());
                                         let now = epoch.elapsed().as_micros() as u64;
                                         latency.push(now.saturating_sub(sent) as f64 / 1e3);
                                     }
                                 }
                                 WsMessage::Text(raw) => {
-                                    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+                                    let v: serde_json::Value =
+                                        serde_json::from_str(&raw).unwrap_or_default();
                                     if v["type"] == "floor" {
                                         let air = v["state"] == "on_air";
                                         on_air.store(air, Ordering::SeqCst);
@@ -1617,7 +1863,9 @@ mod tests {
                                         }
                                     }
                                     if v["type"] == "roster" {
-                                        let n = v["peers"].as_array().map_or(0, |p| p.iter().filter(|p| p["transmitting"] == true).count());
+                                        let n = v["peers"].as_array().map_or(0, |p| {
+                                            p.iter().filter(|p| p["transmitting"] == true).count()
+                                        });
                                         max_on_air.fetch_max(n, Ordering::SeqCst);
                                     }
                                 }
@@ -1630,8 +1878,16 @@ mod tests {
                         (latency, frames, bytes)
                     })
                 };
-                sink.send(WsMessage::Text(serde_json::json!({"type":"transmitting","enabled":true}).to_string().into())).await.unwrap();
-                let mut encoder = opus::Encoder::new(16_000, opus::Channels::Mono, opus::Application::Voip).unwrap();
+                sink.send(WsMessage::Text(
+                    serde_json::json!({"type":"transmitting","enabled":true})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+                let mut encoder =
+                    opus::Encoder::new(16_000, opus::Channels::Mono, opus::Application::Voip)
+                        .unwrap();
                 let mut tick = tokio::time::interval(Duration::from_millis(20));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 let mut index = 0;
@@ -1655,7 +1911,8 @@ mod tests {
                         out[..n].to_vec()
                     } else {
                         let mut pcm = pcm_bytes(&samples);
-                        pcm[0..8].copy_from_slice(&(epoch.elapsed().as_micros() as u64).to_le_bytes());
+                        pcm[0..8]
+                            .copy_from_slice(&(epoch.elapsed().as_micros() as u64).to_le_bytes());
                         pcm[8..16].copy_from_slice(&LOAD_MAGIC.to_le_bytes());
                         pcm
                     };
@@ -1665,7 +1922,11 @@ mod tests {
                 }
                 stop.store(true, Ordering::SeqCst);
                 let _ = sink.close().await;
-                tokio::time::timeout(Duration::from_secs(5), reader).await.ok().and_then(Result::ok).unwrap_or_default()
+                tokio::time::timeout(Duration::from_secs(5), reader)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default()
             }));
         }
         for task in tasks {
@@ -1682,7 +1943,12 @@ mod tests {
         report.left_cleanly = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let Ok((mut ws, _, _)) = join_at(address, "bot0-token", "pcm16").await {
-                    if next_text(&mut ws, "roster").await["peers"].as_array().unwrap().len() == 1 {
+                    if next_text(&mut ws, "roster").await["peers"]
+                        .as_array()
+                        .unwrap()
+                        .len()
+                        == 1
+                    {
                         return true;
                     }
                 }
@@ -1700,10 +1966,23 @@ mod tests {
             "voice load [{label}] bots={bots} cap={}/{} joined={} refused={} join_max={:.1}ms seconds={:.2} \
              server_cpu={:.3}s ({:.1}% of one core) latency p50={:.1}ms p99={:.1}ms max={:.1}ms \
              frames={} egress={:.2}Mbit/s (~{:.0}kbit/s per listener) max_on_air={} ever_on_air={} left_cleanly={}",
-            limits.max_participants, limits.max_talkers, r.joined, r.refused, r.join_ms_max, r.seconds,
-            r.server_cpu_s, 100.0 * r.server_cpu_s / r.seconds, r.percentile(0.5), r.percentile(0.99),
-            r.percentile(1.0), r.frames_received, r.bytes_received as f64 * 8.0 / r.seconds / 1e6,
-            r.bytes_received as f64 * 8.0 / r.seconds / 1e3 / listeners, r.max_on_air_seen, r.ever_on_air, r.left_cleanly,
+            limits.max_participants,
+            limits.max_talkers,
+            r.joined,
+            r.refused,
+            r.join_ms_max,
+            r.seconds,
+            r.server_cpu_s,
+            100.0 * r.server_cpu_s / r.seconds,
+            r.percentile(0.5),
+            r.percentile(0.99),
+            r.percentile(1.0),
+            r.frames_received,
+            r.bytes_received as f64 * 8.0 / r.seconds / 1e6,
+            r.bytes_received as f64 * 8.0 / r.seconds / 1e3 / listeners,
+            r.max_on_air_seen,
+            r.ever_on_air,
+            r.left_cleanly,
         );
     }
 
@@ -1715,17 +1994,28 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore]
     async fn thirty_two_bots_join_talk_and_leave_within_the_caps() {
-        let limits = floor::Limits { max_participants: 32, max_talkers: 4 };
+        let limits = floor::Limits {
+            max_participants: 32,
+            max_talkers: 4,
+        };
         let r = voice_load(32, limits, 4.0).await;
         print_load("suite", 32, limits, &r);
         assert_eq!(r.joined, 32);
         assert_eq!(r.refused, 1, "the 33rd is refused");
         assert!(r.max_on_air_seen <= 4 && r.max_on_air_seen >= 1, "{r:?}");
-        assert!((8..=12).contains(&r.ever_on_air), "waiters took over when talkers left: {}", r.ever_on_air);
+        assert!(
+            (8..=12).contains(&r.ever_on_air),
+            "waiters took over when talkers left: {}",
+            r.ever_on_air
+        );
         assert!(r.left_cleanly);
         // 28+ listeners × ~4 talkers × 50 frames/s × 4 s, with generous slack
         // for a loaded test machine.
-        assert!(r.frames_received > 28 * 4 * 50, "{} frames", r.frames_received);
+        assert!(
+            r.frames_received > 28 * 4 * 50,
+            "{} frames",
+            r.frames_received
+        );
         assert!(r.percentile(0.99) < 500.0, "p99 {} ms", r.percentile(0.99));
     }
 
@@ -1735,7 +2025,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
     #[ignore]
     async fn voice_load_report() {
-        let read = |name: &str, default: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
+        let read = |name: &str, default: f64| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(default)
+        };
         let bots = read("VOICE_LOAD_BOTS", 32.0) as usize;
         let limits = floor::Limits {
             max_participants: bots,

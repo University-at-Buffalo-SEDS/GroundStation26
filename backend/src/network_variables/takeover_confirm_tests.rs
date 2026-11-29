@@ -67,7 +67,9 @@ impl Takeover {
         reconcile_network_outputs(&self.rrls, [0; 2], || Some(()));
     }
     fn owed(&self, data_type: &str) -> Vec<u64> {
-        self.rrls.export_reliable_pending_stats().into_iter()
+        self.rrls
+            .export_reliable_pending_stats()
+            .into_iter()
             .filter(|row| row.data_type == crate::telemetry_schema::data_type(data_type))
             .flat_map(|row| row.pending_destinations)
             .collect()
@@ -84,7 +86,12 @@ fn takeover() -> Takeover {
     let node = |name: &str, endpoint: Option<&str>| {
         let clock = now.clone();
         let handlers: Vec<EndpointHandler> = endpoint
-            .map(|endpoint| EndpointHandler::new_packet_handler(crate::telemetry_schema::endpoint(endpoint), |_| Ok(())))
+            .map(|endpoint| {
+                EndpointHandler::new_packet_handler(
+                    crate::telemetry_schema::endpoint(endpoint),
+                    |_| Ok(()),
+                )
+            })
             .into_iter()
             .collect();
         let router = Arc::new(Router::new_with_clock(
@@ -92,21 +99,38 @@ fn takeover() -> Takeover {
             Box::new(move || clock.load(Ordering::Relaxed)),
         ));
         for ty in [UNDERGLOW_TYPE, FLIGHT_BUZZER_TYPE] {
-            router.enable_network_variable(crate::telemetry_schema::data_type(ty), NetworkVariablePermissions::READ_ONLY).unwrap();
+            router
+                .enable_network_variable(
+                    crate::telemetry_schema::data_type(ty),
+                    NetworkVariablePermissions::READ_ONLY,
+                )
+                .unwrap();
         }
         router
     };
     let rrls = Arc::new(Router::new_with_clock(
         RouterConfig::new([]).with_sender("RRLS"),
-        Box::new({ let clock = now.clone(); move || clock.load(Ordering::Relaxed) }),
+        Box::new({
+            let clock = now.clone();
+            move || clock.load(Ordering::Relaxed)
+        }),
     ));
     initialize(&rrls).unwrap();
     let rf = node("RF", Some("AV_BAY_UNDERGLOW_OWNER"));
     let fc = node("FC", Some("FLIGHT_CONTROLLER"));
     let gs = node("GS", None);
     let in_air = Arc::new(Mutex::new(Vec::new()));
-    let (holding, gs_up) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)));
-    let (air, hold, gs_ok, bay, to_gs) = (in_air.clone(), holding.clone(), gs_up.clone(), vec![rf.clone(), fc.clone()], gs.clone());
+    let (holding, gs_up) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(true)),
+    );
+    let (air, hold, gs_ok, bay, to_gs) = (
+        in_air.clone(),
+        holding.clone(),
+        gs_up.clone(),
+        vec![rf.clone(), fc.clone()],
+        gs.clone(),
+    );
     rrls.add_side_packed("rocket_comms", move |bytes| {
         if hold.load(Ordering::Relaxed) {
             air.lock().unwrap().push(bytes.to_vec());
@@ -123,7 +147,11 @@ fn takeover() -> Takeover {
     for (peer, up) in [(&rf, None), (&fc, None), (&gs, Some(gs_up.clone()))] {
         let back = rrls.clone();
         peer.add_side_packed("RRLS", move |bytes| {
-            if up.as_ref().is_none_or(|up| up.load(Ordering::Relaxed)) { back.rx_packed_from_side(bytes, 0) } else { Ok(()) }
+            if up.as_ref().is_none_or(|up| up.load(Ordering::Relaxed)) {
+                back.rx_packed_from_side(bytes, 0)
+            } else {
+                Ok(())
+            }
         });
     }
     for router in [&rf, &fc, &gs, &rrls] {
@@ -140,12 +168,18 @@ fn takeover() -> Takeover {
     crate::rrls::set_takeover_for_test(true);
     takeover_changed(&rrls, true).unwrap();
     std::mem::forget(gs);
-    Takeover { rrls, bay: vec![rf, fc], in_air }
+    Takeover {
+        rrls,
+        bay: vec![rf, fc],
+        in_air,
+    }
 }
 
 #[test]
 fn a_takeover_press_confirms_once_rf_reads_it_back_while_the_primary_is_still_listed() {
-    if rrls_child("a_takeover_press_confirms_once_rf_reads_it_back_while_the_primary_is_still_listed") {
+    if rrls_child(
+        "a_takeover_press_confirms_once_rf_reads_it_back_while_the_primary_is_still_listed",
+    ) {
         return;
     }
     let bay = takeover();
@@ -155,8 +189,15 @@ fn a_takeover_press_confirms_once_rf_reads_it_back_while_the_primary_is_still_li
     owed.sort_unstable();
     let mut boards = vec![hash("RF"), hash("FC")];
     boards.sort_unstable();
-    assert_eq!(owed, boards, "owed to the AV bay only, not to the out-of-range primary");
-    assert_eq!(network_output_view(NetworkOutput::Underglow).confirmed, None, "nothing read back yet");
+    assert_eq!(
+        owed, boards,
+        "owed to the AV bay only, not to the out-of-range primary"
+    );
+    assert_eq!(
+        network_output_view(NetworkOutput::Underglow).confirmed,
+        None,
+        "nothing read back yet"
+    );
     bay.deliver();
     bay.reconcile();
     assert_eq!(
@@ -177,7 +218,10 @@ fn a_buzzer_receipt_without_a_readback_stays_unconfirmed() {
     assert!(!bay.owed(FLIGHT_BUZZER_TYPE).contains(&hash("GS")));
     bay.deliver();
     bay.reconcile();
-    assert!(bay.owed(FLIGHT_BUZZER_TYPE).is_empty(), "the FC acknowledged it");
+    assert!(
+        bay.owed(FLIGHT_BUZZER_TYPE).is_empty(),
+        "the FC acknowledged it"
+    );
     assert_eq!(
         network_output_view(NetworkOutput::FlightBuzzer).confirmed,
         None,
@@ -187,7 +231,10 @@ fn a_buzzer_receipt_without_a_readback_stays_unconfirmed() {
     let mut words = vec![0u32; 24];
     words[14] = (FC_OUTPUTS_TAG << 16) | 2 | 8;
     observe_fc_health_outputs(&words);
-    assert_eq!(network_output_view(NetworkOutput::FlightBuzzer).confirmed, Some(true));
+    assert_eq!(
+        network_output_view(NetworkOutput::FlightBuzzer).confirmed,
+        Some(true)
+    );
 }
 
 /// Handing back, the RRLS leaves the network as a station at once: the AV
@@ -200,21 +247,41 @@ fn handing_back_sends_a_discovery_leave_the_av_bay_acts_on() {
     }
     let bay = takeover();
     let rf = bay.bay[0].clone();
-    let knows_rrls = |rf: &Router| rf.export_topology().routes.iter()
-        .any(|route| route.announcers.iter().any(|a| a.sender_id == "RRLS"));
-    assert!(knows_rrls(&rf), "the RRLS is a known station during the takeover");
+    let knows_rrls = |rf: &Router| {
+        rf.export_topology()
+            .routes
+            .iter()
+            .any(|route| route.announcers.iter().any(|a| a.sender_id == "RRLS"))
+    };
+    assert!(
+        knows_rrls(&rf),
+        "the RRLS is a known station during the takeover"
+    );
     crate::rrls::set_takeover_for_test(false);
     bay.in_air.lock().unwrap().clear();
     takeover_changed(&bay.rrls, false).unwrap();
     bay.rrls.process_all_queues().unwrap();
     // What the hand-back grace lets on the air (rrls::Mesh::local_tx):
     // acknowledgements and the discovery leave, nothing else.
-    let on_air: Vec<Vec<u8>> = bay.in_air.lock().unwrap().drain(..)
-        .filter(|bytes| sedsnet::wire_format::peek_frame_info_unchecked(bytes).is_ok_and(|info| {
-            matches!(info.envelope.ty, sedsnet::config::DataType::ReliableAck | sedsnet::config::DataType::DiscoveryLeave)
-        }))
+    let on_air: Vec<Vec<u8>> = bay
+        .in_air
+        .lock()
+        .unwrap()
+        .drain(..)
+        .filter(|bytes| {
+            sedsnet::wire_format::peek_frame_info_unchecked(bytes).is_ok_and(|info| {
+                matches!(
+                    info.envelope.ty,
+                    sedsnet::config::DataType::ReliableAck
+                        | sedsnet::config::DataType::DiscoveryLeave
+                )
+            })
+        })
         .collect();
-    assert!(!on_air.is_empty(), "the hand-back put a discovery leave on the air");
+    assert!(
+        !on_air.is_empty(),
+        "the hand-back put a discovery leave on the air"
+    );
     for bytes in on_air {
         rf.rx_packed_from_side(&bytes, 0).unwrap();
     }

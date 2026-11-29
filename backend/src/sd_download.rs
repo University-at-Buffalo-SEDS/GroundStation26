@@ -41,7 +41,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
 pub const SD_FILE_STREAM_PORT: u16 = 4511;
-use xfer::{OP_CANCEL, OP_CONFIRM, OP_LIST, RESPONSE as RESPONSE_FLAG, STATUS_BUSY, STATUS_END, STATUS_OK};
+use xfer::{
+    OP_CANCEL, OP_CONFIRM, OP_LIST, RESPONSE as RESPONSE_FLAG, STATUS_BUSY, STATUS_END, STATUS_OK,
+};
 const STATUS_BAD_MESSAGE: u8 = 1;
 const STATUS_BAD_STATE: u8 = 2;
 const LIST_HEADER: usize = 12;
@@ -199,7 +201,9 @@ fn status_text(status: u8) -> &'static str {
     match status {
         0 => "ok",
         1 => "bad message",
-        2 => "board refused: not in an SD download state (DAQ: Idle/Landed/Recovery without launch logging; FC: Landed/Recovery)",
+        2 => {
+            "board refused: not in an SD download state (DAQ: Idle/Landed/Recovery without launch logging; FC: Landed/Recovery)"
+        }
         3 => "board busy",
         4 => "file not found on SD card",
         5 => "SD read error",
@@ -438,7 +442,15 @@ impl BoardStream {
         gate: &Gate,
         cancel: &AtomicBool,
     ) -> Result<Self, StreamError> {
-        Self::open_peer(manager, router, board.sender_id(), SD_FILE_STREAM_PORT, gate, cancel).await
+        Self::open_peer(
+            manager,
+            router,
+            board.sender_id(),
+            SD_FILE_STREAM_PORT,
+            gate,
+            cancel,
+        )
+        .await
     }
 
     /// A stream to any SD file service (a board on 4511, the RRLS relay
@@ -591,17 +603,22 @@ impl BoardStream {
                 return Ok(None);
             }
             match tokio::time::timeout(deadline - now, self.rx.recv()).await {
-                Ok(Some(event)) if event.stream_id == self.stream && event.peer == self.board => match event.kind {
-                    P2pStreamEventKind::Data => {
-                        self.note_answer(&event.payload);
-                        return Ok(Some(event.payload));
+                Ok(Some(event)) if event.stream_id == self.stream && event.peer == self.board => {
+                    match event.kind {
+                        P2pStreamEventKind::Data => {
+                            self.note_answer(&event.payload);
+                            return Ok(Some(event.payload));
+                        }
+                        P2pStreamEventKind::Closed | P2pStreamEventKind::Reset => {
+                            self.open = false;
+                            return Err(StreamError::Other(format!(
+                                "{} closed the SD stream (state change or reboot)",
+                                self.board
+                            )));
+                        }
+                        _ => {}
                     }
-                    P2pStreamEventKind::Closed | P2pStreamEventKind::Reset => {
-                        self.open = false;
-                        return Err(StreamError::Other(format!("{} closed the SD stream (state change or reboot)", self.board)));
-                    }
-                    _ => {}
-                },
+                }
                 Ok(Some(_)) => {}
                 Err(_) => return Ok(None),
                 Ok(None) => return Err(StreamError::Other("SD stream channel closed".into())),
@@ -632,7 +649,12 @@ impl BoardStream {
     /// order: a frame refused by a busy side is queued for retry and the next
     /// one can go out ahead of it. A request that must reach the board after
     /// a CANCEL is sent only once the CANCEL has been answered.
-    async fn settle_cancels(&mut self, deadline: Instant, gate: &Gate, cancel: &AtomicBool) -> Result<(), StreamError> {
+    async fn settle_cancels(
+        &mut self,
+        deadline: Instant,
+        gate: &Gate,
+        cancel: &AtomicBool,
+    ) -> Result<(), StreamError> {
         while self.unanswered_cancels > 0 {
             match self.next_frame(deadline, gate, cancel).await {
                 Ok(_) => {}
@@ -676,7 +698,14 @@ async fn list_on_stream(
     gate: &Gate,
     cancel: &AtomicBool,
 ) -> Result<Vec<RemoteFile>, StreamError> {
-    list_dirs(stream, directories(board), board == Board::FlightComputer, gate, cancel).await
+    list_dirs(
+        stream,
+        directories(board),
+        board == Board::FlightComputer,
+        gate,
+        cancel,
+    )
+    .await
 }
 
 async fn list_dirs(
@@ -691,7 +720,8 @@ async fn list_dirs(
         // The FC lists only `irec*.csv`; anything else is ignored.
         let keep = |name: &str| {
             !fc_names_only
-                || crate::recording_store::board_sd::classify_name(name).is_some_and(|(b, _)| b == "FC")
+                || crate::recording_store::board_sd::classify_name(name)
+                    .is_some_and(|(b, _)| b == "FC")
         };
         match list_dir(stream, dir as u8, dir_name, keep, gate, cancel).await? {
             Some(entries) => files.extend(entries),
@@ -719,7 +749,9 @@ async fn list_dir(
         let deadline = Instant::now() + RESPONSE_TIMEOUT;
         let frame = loop {
             match stream.next_frame(deadline, gate, cancel).await {
-                Ok(Frame::List(frame)) if frame.status != STATUS_OK || (frame.dir == dir && frame.index == index) => {
+                Ok(Frame::List(frame))
+                    if frame.status != STATUS_OK || (frame.dir == dir && frame.index == index) =>
+                {
                     break Ok(frame);
                 }
                 Ok(_) => {}
@@ -805,8 +837,14 @@ pub(crate) async fn fc_igt_dataset(
     if let Some(reason) = gate() {
         return Err(StreamError::Gate(reason));
     }
-    if manager.listing_busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-        return Err(StreamError::Other("SD file listing is already active".into()));
+    if manager
+        .listing_busy
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(StreamError::Other(
+            "SD file listing is already active".into(),
+        ));
     }
     struct Busy(&'static Manager);
     impl Drop for Busy {
@@ -816,14 +854,31 @@ pub(crate) async fn fc_igt_dataset(
     }
     let _busy = Busy(manager);
     let never = AtomicBool::new(false);
-    let mut stream = BoardStream::open(manager, router, Board::FlightComputer, &gate, &never).await?;
+    let mut stream =
+        BoardStream::open(manager, router, Board::FlightComputer, &gate, &never).await?;
     let result = async {
-        let Some(files) = list_dir(&mut stream, FC_IGT_DIR, "IGT", igt_dataset_name, &gate, &never).await? else {
+        let Some(files) = list_dir(
+            &mut stream,
+            FC_IGT_DIR,
+            "IGT",
+            igt_dataset_name,
+            &gate,
+            &never,
+        )
+        .await?
+        else {
             return Ok(None);
         };
         let mut dataset = Vec::with_capacity(files.len());
         for file in files {
-            let req = TransferRequest::new(0, Board::FlightComputer, FC_IGT_DIR, &file.name, PathBuf::new(), xfer::RATE_UNIT);
+            let req = TransferRequest::new(
+                0,
+                Board::FlightComputer,
+                FC_IGT_DIR,
+                &file.name,
+                PathBuf::new(),
+                xfer::RATE_UNIT,
+            );
             let answer = board_hash(&mut stream, &req, &gate, &never).await?;
             dataset.push(IgtDatasetFile {
                 name: file.name,
@@ -944,12 +999,24 @@ impl Profile {
     /// reliable in SEDSnet, so each unacknowledged DATA message (~520 B with
     /// its SEDSnet overhead) stays in the FC router's 8 KiB queue budget
     /// until acknowledged; 6 keep the transfer near 3 KB of it.
-    pub(crate) const RADIO: Self = Self { msg: RADIO_MSG_BYTES, window: 6, zstd: false };
+    pub(crate) const RADIO: Self = Self {
+        msg: RADIO_MSG_BYTES,
+        window: 6,
+        zstd: false,
+    };
     /// FC on a wire: the FC answers at most 512-byte messages; 8 of them
     /// stay within the same queue budget.
-    pub(crate) const FC_WIRED: Self = Self { msg: WIRED_MSG_BYTES, window: 8, zstd: false };
+    pub(crate) const FC_WIRED: Self = Self {
+        msg: WIRED_MSG_BYTES,
+        window: 8,
+        zstd: false,
+    };
     /// DAQ (fill link): 1 KiB messages, 16 in flight.
-    pub(crate) const WIRED: Self = Self { msg: WIRED_MSG_BYTES, window: 16, zstd: false };
+    pub(crate) const WIRED: Self = Self {
+        msg: WIRED_MSG_BYTES,
+        window: 16,
+        zstd: false,
+    };
 }
 
 /// A pacing rate that may change during the transfer (FC adaptive rate).
@@ -1001,7 +1068,10 @@ impl TransferRequest {
     }
 
     fn rate(&self, losses: u32) -> u64 {
-        self.rate_fn.as_ref().map_or(self.max_bps, |f| f(losses)).max(xfer::RATE_UNIT)
+        self.rate_fn
+            .as_ref()
+            .map_or(self.max_bps, |f| f(losses))
+            .max(xfer::RATE_UNIT)
     }
 }
 
@@ -1051,7 +1121,8 @@ async fn send_open(
     gate: &Gate,
     cancel: &AtomicBool,
 ) -> Result<xfer::OpenAnswer, StreamError> {
-    let offset32 = u32::try_from(offset).map_err(|_| "file offset exceeds protocol limit".to_string())?;
+    let offset32 =
+        u32::try_from(offset).map_err(|_| "file offset exceeds protocol limit".to_string())?;
     let length32 = u32::try_from(length).map_err(|_| "range exceeds protocol limit".to_string())?;
     let mut attempts = 0u32;
     let mut busy = 0u32;
@@ -1072,7 +1143,9 @@ async fn send_open(
         let deadline = Instant::now() + timing::OPEN_RETRY;
         let answer = loop {
             match stream.next_frame(deadline, gate, cancel).await {
-                Ok(Frame::Open(a)) if a.xfer == open.xfer || a.status != STATUS_OK => break Some(a),
+                Ok(Frame::Open(a)) if a.xfer == open.xfer || a.status != STATUS_OK => {
+                    break Some(a);
+                }
                 Ok(_) => {}
                 Err(StreamError::Other(e)) if e.starts_with("timed out") => break None,
                 Err(e) => return Err(e),
@@ -1081,7 +1154,10 @@ async fn send_open(
         let Some(answer) = answer else {
             attempts += 1;
             if attempts > MAX_RETRIES {
-                return Err(StreamError::Other(format!("timed out waiting for {} to open {}", stream.board, req.name)));
+                return Err(StreamError::Other(format!(
+                    "timed out waiting for {} to open {}",
+                    stream.board, req.name
+                )));
             }
             continue;
         };
@@ -1094,7 +1170,9 @@ async fn send_open(
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            STATUS_BAD_STATE => return Err(StreamError::Gate(status_text(STATUS_BAD_STATE).into())),
+            STATUS_BAD_STATE => {
+                return Err(StreamError::Gate(status_text(STATUS_BAD_STATE).into()));
+            }
             other => return Err(StreamError::Other(status_text(other).into())),
         }
     }
@@ -1172,7 +1250,11 @@ impl<'a> Fetch<'a> {
     }
 
     fn send_ack(&mut self) -> Result<(), StreamError> {
-        let rate = if self.paused.is_some() { 0 } else { xfer::rate_units(self.rate) };
+        let rate = if self.paused.is_some() {
+            0
+        } else {
+            xfer::rate_units(self.rate)
+        };
         let ack = self.rx.ack(rate, self.window);
         self.stream.send(&ack.encode())?;
         self.last_ack = Instant::now();
@@ -1186,8 +1268,21 @@ impl<'a> Fetch<'a> {
     async fn reopen(&mut self) -> Result<(), StreamError> {
         let at = self.rx.committed;
         let length = self.rx.range_end - at;
-        let answer = send_open(self.stream, self.req, at, length, self.rate, self.gate, self.cancel).await?;
-        let end = if answer.status == STATUS_END { at } else { u64::from(answer.offset) + u64::from(answer.length) };
+        let answer = send_open(
+            self.stream,
+            self.req,
+            at,
+            length,
+            self.rate,
+            self.gate,
+            self.cancel,
+        )
+        .await?;
+        let end = if answer.status == STATUS_END {
+            at
+        } else {
+            u64::from(answer.offset) + u64::from(answer.length)
+        };
         self.rx.restart(answer.xfer, end.min(self.rx.range_end));
         self.size = u64::from(answer.size);
         self.last_fresh = Instant::now();
@@ -1211,7 +1306,10 @@ impl<'a> Fetch<'a> {
                 continue;
             }
             let now = Instant::now();
-            if self.gate_at.is_none_or(|at| now.duration_since(at) >= GATE_POLL) {
+            if self
+                .gate_at
+                .is_none_or(|at| now.duration_since(at) >= GATE_POLL)
+            {
                 self.gate_at = Some(now);
                 self.gate_reason = (self.gate)();
             }
@@ -1264,7 +1362,10 @@ impl<'a> Fetch<'a> {
                 if now.duration_since(self.last_fresh) >= timing::STALL {
                     self.stalls += 1;
                     if self.stalls > MAX_RETRIES {
-                        return Err(StreamError::Other(format!("timed out waiting for {}", self.stream.board)));
+                        return Err(StreamError::Other(format!(
+                            "timed out waiting for {}",
+                            self.stream.board
+                        )));
                     }
                     self.reopen().await?;
                     continue;
@@ -1284,7 +1385,9 @@ impl<'a> Fetch<'a> {
                 Some(event) => event,
                 None => continue,
             };
-            let Some(data) = xfer::Data::decode(&event) else { continue };
+            let Some(data) = xfer::Data::decode(&event) else {
+                continue;
+            };
             let arrival = self.rx.on_data(&data);
             if arrival.fresh {
                 self.new_since_ack += 1;
@@ -1348,7 +1451,12 @@ pub(crate) async fn read_range(
 /// and the board starts over: with a CANCEL on every retry a file that takes
 /// longer than HASH_RETRY to hash never verified, and DAQ-Board's abandoned
 /// hash also left its request slot BUSY ("SHA-256 refused: board busy").
-async fn board_hash(stream: &mut BoardStream, req: &TransferRequest, gate: &Gate, cancel: &AtomicBool) -> Result<xfer::HashAnswer, StreamError> {
+async fn board_hash(
+    stream: &mut BoardStream,
+    req: &TransferRequest,
+    gate: &Gate,
+    cancel: &AtomicBool,
+) -> Result<xfer::HashAnswer, StreamError> {
     let deadline = Instant::now() + HASH_TIMEOUT;
     let mut cancel_first = true;
     let mut busy_since: Option<Instant> = None;
@@ -1357,7 +1465,13 @@ async fn board_hash(stream: &mut BoardStream, req: &TransferRequest, gate: &Gate
             stream.send(&[OP_CANCEL])?;
         }
         // A HASH that overtook the CANCEL would have its hash abandoned by it.
-        stream.settle_cancels((Instant::now() + timing::OPEN_RETRY).min(deadline), gate, cancel).await?;
+        stream
+            .settle_cancels(
+                (Instant::now() + timing::OPEN_RETRY).min(deadline),
+                gate,
+                cancel,
+            )
+            .await?;
         stream.send(&xfer::encode_hash(req.dir, &req.name))?;
         let retry = (Instant::now() + timing::HASH_RETRY).min(deadline);
         let answer = loop {
@@ -1378,9 +1492,22 @@ async fn board_hash(stream: &mut BoardStream, req: &TransferRequest, gate: &Gate
                 }
                 tokio::time::sleep(timing::HASH_BUSY_POLL).await;
             }
-            Some(a) if a.status == STATUS_BAD_STATE => return Err(StreamError::Gate(status_text(a.status).into())),
-            Some(a) => return Err(StreamError::Other(format!("SHA-256 of {} refused: {}", req.name, status_text(a.status)))),
-            None if Instant::now() >= deadline => return Err(StreamError::Other(format!("timed out waiting for the SHA-256 of {}", req.name))),
+            Some(a) if a.status == STATUS_BAD_STATE => {
+                return Err(StreamError::Gate(status_text(a.status).into()));
+            }
+            Some(a) => {
+                return Err(StreamError::Other(format!(
+                    "SHA-256 of {} refused: {}",
+                    req.name,
+                    status_text(a.status)
+                )));
+            }
+            None if Instant::now() >= deadline => {
+                return Err(StreamError::Other(format!(
+                    "timed out waiting for the SHA-256 of {}",
+                    req.name
+                )));
+            }
             None => {}
         }
     }
@@ -1424,7 +1551,9 @@ async fn transfer(
         .map_err(|e| format!("cannot create download folder: {e}"))?;
     // A finished copy of a file that was still being written is refreshed by
     // resuming after its last byte (the tail check below still applies).
-    if tokio::fs::metadata(&part_path).await.is_err() && tokio::fs::metadata(&final_path).await.is_ok() {
+    if tokio::fs::metadata(&part_path).await.is_err()
+        && tokio::fs::metadata(&final_path).await.is_ok()
+    {
         tokio::fs::rename(&final_path, &part_path)
             .await
             .map_err(|e| format!("cannot reopen finished copy: {e}"))?;
@@ -1435,10 +1564,16 @@ async fn transfer(
     };
     manager.update(req.id, |s| {
         s.phase = Phase::Connecting;
-        s.message = format!("connecting to {}", req.peer.map_or(req.board.sender_id(), |p| p.0));
+        s.message = format!(
+            "connecting to {}",
+            req.peer.map_or(req.board.sender_id(), |p| p.0)
+        );
     });
-    let (host, service_port) = req.peer.unwrap_or((req.board.sender_id(), SD_FILE_STREAM_PORT));
-    let mut stream = BoardStream::open_peer(manager, router, host, service_port, gate, cancel).await?;
+    let (host, service_port) = req
+        .peer
+        .unwrap_or((req.board.sender_id(), SD_FILE_STREAM_PORT));
+    let mut stream =
+        BoardStream::open_peer(manager, router, host, service_port, gate, cancel).await?;
 
     // Resume check: our last bytes must still match the card, else the card
     // was replaced or rewritten and we restart from zero.
@@ -1451,8 +1586,12 @@ async fn transfer(
             let mut file = tokio::fs::File::open(&part_path)
                 .await
                 .map_err(|e| format!("cannot reopen partial file: {e}"))?;
-            file.seek(std::io::SeekFrom::Start(check)).await.map_err(|e| e.to_string())?;
-            file.read_exact(&mut local).await.map_err(|e| e.to_string())?;
+            file.seek(std::io::SeekFrom::Start(check))
+                .await
+                .map_err(|e| e.to_string())?;
+            file.read_exact(&mut local)
+                .await
+                .map_err(|e| e.to_string())?;
         }
         if remote != local {
             have = 0;
@@ -1464,7 +1603,11 @@ async fn transfer(
         s.phase = Phase::Transferring;
         s.resumed_from = resumed_from;
         s.bytes_done = resumed_from;
-        s.message = if resumed_from > 0 { format!("resuming at {resumed_from} bytes") } else { "transferring".into() };
+        s.message = if resumed_from > 0 {
+            format!("resuming at {resumed_from} bytes")
+        } else {
+            "transferring".into()
+        };
     });
     let started = Instant::now();
     let mut received = 0_u64;
@@ -1490,7 +1633,9 @@ async fn transfer(
                         return Err(error);
                     }
                 };
-                file.write_all(&bytes).await.map_err(|e| format!("cannot write download: {e}"))?;
+                file.write_all(&bytes)
+                    .await
+                    .map_err(|e| format!("cannot write download: {e}"))?;
                 have += bytes.len() as u64;
                 received += bytes.len() as u64;
                 let elapsed = started.elapsed().as_secs_f64().max(0.001);
@@ -1532,11 +1677,18 @@ async fn transfer(
             break;
         }
         hash_mismatches += 1;
-        log::warn!("{} SD {}: SHA-256 differs from the card ({have} of {size} bytes); fetching it again", req.board.sender_id(), req.name);
+        log::warn!(
+            "{} SD {}: SHA-256 differs from the card ({have} of {size} bytes); fetching it again",
+            req.board.sender_id(),
+            req.name
+        );
         let _ = tokio::fs::remove_file(&part_path).await;
         have = 0;
         if hash_mismatches >= 2 {
-            return Err(StreamError::Other(format!("{}: the copy's SHA-256 differs from the card's", req.name)));
+            return Err(StreamError::Other(format!(
+                "{}: the copy's SHA-256 differs from the card's",
+                req.name
+            )));
         }
     }
     stream.finish(false);
@@ -1556,7 +1708,12 @@ async fn transfer(
     {
         let name = req.name.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            if let Err(error) = crate::recording_store::board_sd::offer_file(&data_root, &final_path, &name, "network_download") {
+            if let Err(error) = crate::recording_store::board_sd::offer_file(
+                &data_root,
+                &final_path,
+                &name,
+                "network_download",
+            ) {
                 log::warn!("board SD {name}: could not attach to its launch capture: {error}");
             }
         })
@@ -1605,13 +1762,17 @@ pub(crate) async fn fetch_launch_files(state: Arc<AppState>) {
             break;
         }
         if Instant::now() >= deadline {
-            log::warn!("DAQ launch files were not fetched: downloads stayed unavailable for an hour");
+            log::warn!(
+                "DAQ launch files were not fetched: downloads stayed unavailable for an hour"
+            );
             return;
         }
         // Start as soon as the station is safe (the burn report waits on it).
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    let Some(router) = state.topology_router.get().cloned() else { return };
+    let Some(router) = state.topology_router.get().cloned() else {
+        return;
+    };
     // A listing that times out (the DAQ busy closing its launch file, a lost answer) is retried a few times: the
     // burn report's final version depends on it. Not indefinitely: the FC SD collection waits behind this fetch,
     // and a DAQ that refuses its SD stream (its flight state not Idle, Landed or Recovery) never answers.
@@ -1620,12 +1781,20 @@ pub(crate) async fn fetch_launch_files(state: Arc<AppState>) {
         attempts += 1;
         match refresh_listing(&MANAGER, router.clone(), Board::DaqBoard, app_gate(&state)).await {
             Ok(listing) => break listing,
-            Err(error) if attempts < LAUNCH_LIST_ATTEMPTS && Instant::now() + LAUNCH_LIST_RETRY < deadline => {
-                log::warn!("DAQ launch files: listing failed: {error}; retrying in {} s", LAUNCH_LIST_RETRY.as_secs());
+            Err(error)
+                if attempts < LAUNCH_LIST_ATTEMPTS
+                    && Instant::now() + LAUNCH_LIST_RETRY < deadline =>
+            {
+                log::warn!(
+                    "DAQ launch files: listing failed: {error}; retrying in {} s",
+                    LAUNCH_LIST_RETRY.as_secs()
+                );
                 tokio::time::sleep(LAUNCH_LIST_RETRY).await;
                 while station_gate(&state).is_some() || MANAGER.active() {
                     if Instant::now() >= deadline {
-                        log::warn!("DAQ launch files were not fetched: downloads stayed unavailable for an hour");
+                        log::warn!(
+                            "DAQ launch files were not fetched: downloads stayed unavailable for an hour"
+                        );
                         return;
                     }
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1641,23 +1810,41 @@ pub(crate) async fn fetch_launch_files(state: Arc<AppState>) {
     if std::fs::create_dir_all(&root).is_err() {
         return;
     }
-    for file in listing.files.iter().filter(|f| f.dir == "LAUNCH" && !f.open) {
+    for file in listing
+        .files
+        .iter()
+        .filter(|f| f.dir == "LAUNCH" && !f.open)
+    {
         let local = completed_file(&root, "DAQ", "LAUNCH", &file.name);
-        if local.as_ref().is_some_and(|p| std::fs::metadata(p).is_ok_and(|m| m.len() >= file.size)) {
+        if local
+            .as_ref()
+            .is_some_and(|p| std::fs::metadata(p).is_ok_and(|m| m.len() >= file.size))
+        {
             continue;
         }
         if disk_ok(&root, file.size.saturating_add(64 * 1024 * 1024)).is_err() {
             log::warn!("DAQ launch files: not enough free disk for {}", file.name);
             return;
         }
-        let job = match start_job(&MANAGER, router.clone(), Board::DaqBoard, "LAUNCH", &file.name, root.clone(), app_gate(&state)) {
+        let job = match start_job(
+            &MANAGER,
+            router.clone(),
+            Board::DaqBoard,
+            "LAUNCH",
+            &file.name,
+            root.clone(),
+            app_gate(&state),
+        ) {
             Ok(job) => job,
             Err(error) => {
                 log::warn!("DAQ launch file {}: {error}", file.name);
                 return;
             }
         };
-        log::info!("fetching DAQ launch file {} for its launch capture", file.name);
+        log::info!(
+            "fetching DAQ launch file {} for its launch capture",
+            file.name
+        );
         while MANAGER.get(job.id).is_some_and(|s| s.phase.is_active()) {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -1700,10 +1887,22 @@ fn start_job(
     root: PathBuf,
     gate: Gate,
 ) -> Result<JobStatus, String> {
-    start_job_at(manager, router, board, dir, name, root, gate, max_bytes_per_second())
+    start_job_at(
+        manager,
+        router,
+        board,
+        dir,
+        name,
+        root,
+        gate,
+        max_bytes_per_second(),
+    )
 }
 
-#[expect(clippy::too_many_arguments, reason = "one job's owned transfer context")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one job's owned transfer context"
+)]
 fn start_job_at(
     manager: &'static Manager,
     router: Arc<Router>,

@@ -511,11 +511,17 @@ fn status_view(state: &AppState) -> StatusView {
                 phase_deg: f64::from(ch.phase_q16) * 360.0 / 65536.0,
                 duty_pct: (ch.waveform == Waveform::Square as u8)
                     .then(|| f64::from(ch.duty_q16) * 100.0 / 65536.0),
-                ramp_down: ch.waveform == Waveform::Sawtooth as u8 && ch.flags & wire::FLAG_RAMP_DOWN != 0,
-                log_sweep: ch.waveform == Waveform::Chirp as u8 && ch.flags & wire::FLAG_LOG_SWEEP != 0,
+                ramp_down: ch.waveform == Waveform::Sawtooth as u8
+                    && ch.flags & wire::FLAG_RAMP_DOWN != 0,
+                log_sweep: ch.waveform == Waveform::Chirp as u8
+                    && ch.flags & wire::FLAG_LOG_SWEEP != 0,
                 table_len: ch.table_len,
                 table_crc: hex(ch.table_crc),
-                table_crc_ok: ch.active.then(|| expected_crc(&ch, &shape)).flatten().map(|c| c == ch.table_crc),
+                table_crc_ok: ch
+                    .active
+                    .then(|| expected_crc(&ch, &shape))
+                    .flatten()
+                    .map(|c| c == ch.table_crc),
             }
         })
         .collect::<Vec<_>>();
@@ -570,7 +576,9 @@ fn expected_crc(ch: &wire::ChannelStatus, shape: &Option<(u32, Vec<i16>)>) -> Op
     if ch.waveform != Waveform::Arbitrary as u8 {
         return waveform::expected_status_crc(ch);
     }
-    let (_, shape) = shape.as_ref().filter(|(_, s)| s.len() == usize::from(ch.table_len))?;
+    let (_, shape) = shape
+        .as_ref()
+        .filter(|(_, s)| s.len() == usize::from(ch.table_len))?;
     let params = waveform::Params::from_status(ch)?;
     waveform::fill_shape(&params, shape).map(|t| waveform::crc32(&t))
 }
@@ -929,10 +937,19 @@ pub(crate) async fn post_sweep(
             let start = request.start_hz.unwrap_or(top / 50.0);
             let stop = request.stop_hz.unwrap_or(top);
             if !(start > 0.0 && stop > start && stop <= waveform::FREQ_MAX_HZ) {
-                return json_error(StatusCode::BAD_REQUEST, "Frequency response needs 0 < start_hz < stop_hz <= 10000.");
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "Frequency response needs 0 < start_hz < stop_hz <= 10000.",
+                );
             }
             if levels.len() < 2 {
-                return json_error(StatusCode::BAD_REQUEST, format!("{} has no usable DAC range with this attenuator.", target.label));
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "{} has no usable DAC range with this attenuator.",
+                        target.label
+                    ),
+                );
             }
             let (lo, hi) = (levels[0], levels[levels.len() - 1]);
             Some(sweep::Response {
@@ -942,7 +959,10 @@ pub(crate) async fn post_sweep(
             })
         }
         Some(other) => {
-            return json_error(StatusCode::BAD_REQUEST, format!("Unknown sweep preset {other:?}; use linearity or frequency_response."));
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                format!("Unknown sweep preset {other:?}; use linearity or frequency_response."),
+            );
         }
     };
     if levels.len() < 2 {
@@ -973,7 +993,9 @@ pub(crate) async fn post_sweep(
         inner.sweep = sweep::Ctl {
             state: sweep::State::Running,
             step: 0,
-            steps: response.as_ref().map_or(levels.len(), |r| r.frequencies_hz.len()),
+            steps: response
+                .as_ref()
+                .map_or(levels.len(), |r| r.frequencies_hz.len()),
             message: None,
             report: None,
             cancel: Some(cancel.clone()),
@@ -1066,21 +1088,29 @@ fn post_arbitrary(state: &Arc<AppState>, request: ConfigRequest) -> Response {
     }
     if let Some(refusal) = super::enable_refusal(
         state.local_flight_state_snapshot(),
-        super::daq_status(state, Instant::now()).as_ref().map(|(s, a)| (s, *a)),
+        super::daq_status(state, Instant::now())
+            .as_ref()
+            .map(|(s, a)| (s, *a)),
     ) {
         return error_response(refusal_error(refusal));
     }
     if crate::gse::capture_operator_origin(state).is_none() {
         return error_response((
             StatusCode::CONFLICT,
-            crate::board_recovery::coordinator::admission_closed_message(state, "Driving the DAQ DAC"),
+            crate::board_recovery::coordinator::admission_closed_message(
+                state,
+                "Driving the DAQ DAC",
+            ),
         ));
     }
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut inner = state.daq_dac.inner.lock().unwrap();
         if inner.upload.state == UploadState::Running {
-            return json_error(StatusCode::CONFLICT, "A DAC shape upload is already running.");
+            return json_error(
+                StatusCode::CONFLICT,
+                "A DAC shape upload is already running.",
+            );
         }
         inner.upload = UploadCtl {
             state: UploadState::Running,
@@ -1126,11 +1156,20 @@ fn upload_finish(state: &AppState, outcome: Result<String, String>) {
     }
 }
 
-async fn run_upload(state: Arc<AppState>, request: ConfigRequest, table: CustomTable, cancel: Arc<AtomicBool>) {
+async fn run_upload(
+    state: Arc<AppState>,
+    request: ConfigRequest,
+    table: CustomTable,
+    cancel: Arc<AtomicBool>,
+) {
     let Some(router) = state.topology_router.get() else {
         return upload_finish(&state, Err("DAQ network router is unavailable.".into()));
     };
-    let mut up = Uploader::new(rand::random::<u32>() | 1, table.shape.clone(), Instant::now());
+    let mut up = Uploader::new(
+        rand::random::<u32>() | 1,
+        table.shape.clone(),
+        Instant::now(),
+    );
     loop {
         if cancel.load(Ordering::Acquire) {
             return upload_finish(&state, Err("Upload cancelled.".into()));
@@ -1144,7 +1183,8 @@ async fn run_upload(state: Arc<AppState>, request: ConfigRequest, table: CustomT
             return upload_finish(&state, Err(format!("Upload stopped: {}", refusal.message)));
         }
         let table_status = status.and_then(|(s, age)| {
-            now.checked_sub(Duration::from_millis(age)).map(|at| (s.table, at))
+            now.checked_sub(Duration::from_millis(age))
+                .map(|at| (s.table, at))
         });
         let messages = up.step(now, table_status);
         for (i, message) in messages.iter().enumerate() {
@@ -1216,15 +1256,20 @@ struct PreviewView {
 
 /// What a configuration will play, without sending anything: the exact
 /// table, achieved frequency, CRC and warnings.
-pub(super) fn preview(state: Option<&AppState>, request: &ConfigRequest) -> Result<serde_json::Value, ApiError> {
+pub(super) fn preview(
+    state: Option<&AppState>,
+    request: &ConfigRequest,
+) -> Result<serde_json::Value, ApiError> {
     let mut warnings = Vec::new();
-    let (command, clamped, plan, shape, upload_needed) = if request.waveform == Waveform::Arbitrary {
+    let (command, clamped, plan, shape, upload_needed) = if request.waveform == Waveform::Arbitrary
+    {
         let source = request
             .custom
             .as_ref()
             .ok_or_else(|| bad_request("An arbitrary waveform needs a custom source.".into()))?;
         let on_daq = state.and_then(verified_shape);
-        let table = custom::build(source, request.frequency_hz, on_daq.map(|t| t.len)).map_err(bad_request)?;
+        let table = custom::build(source, request.frequency_hz, on_daq.map(|t| t.len))
+            .map_err(bad_request)?;
         warnings.extend(table.warnings.iter().cloned());
         let mut r = request.clone();
         r.frequency_hz = Some(table.frequency_hz);
@@ -1235,7 +1280,13 @@ pub(super) fn preview(state: Option<&AppState>, request: &ConfigRequest) -> Resu
         if table.depends_on_frequency {
             warnings.push("The expression uses t (or T, f, fs), so its shape changes with the frequency; a frequency change re-samples and re-uploads it.".into());
         }
-        (command, clamped, plan, Some((table.shape_crc, table.shape)), Some(needed))
+        (
+            command,
+            clamped,
+            plan,
+            Some((table.shape_crc, table.shape)),
+            Some(needed),
+        )
     } else {
         let (command, clamped) = super::plan_command(request, 1).map_err(bad_request)?;
         let plan = waveform::plan(&command)
@@ -1264,7 +1315,11 @@ pub(super) fn preview(state: Option<&AppState>, request: &ConfigRequest) -> Resu
         ));
     }
     let duty = (w == Waveform::Square).then(|| {
-        let high = plan.table.iter().filter(|c| **c > waveform::volts_to_code(f64::from(command.offset_v))).count();
+        let high = plan
+            .table
+            .iter()
+            .filter(|c| **c > waveform::volts_to_code(f64::from(command.offset_v)))
+            .count();
         high as f64 * 100.0 / f64::from(plan.samples)
     });
     let view = PreviewView {

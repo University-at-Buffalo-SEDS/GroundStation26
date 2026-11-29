@@ -51,7 +51,10 @@ impl RecordedReplayPlan {
     }
 }
 
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 pub(super) async fn validate_plan(
     state: &MediaState,
     plan: &mut RecordedReplayPlan,
@@ -138,7 +141,10 @@ pub(super) fn routes() -> Router<Arc<MediaState>> {
 fn no_store(value: impl Serialize) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn selected(state: &MediaState) -> ApiResult<(RecordedReplayPlan, serde_json::Value)> {
     let presentation = contract::read_presentation(state).await?;
     let plan = presentation
@@ -161,7 +167,10 @@ async fn selected(state: &MediaState) -> ApiResult<(RecordedReplayPlan, serde_js
     // separately normalizes model URLs into narrow media capabilities.
     Ok((plan, config))
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn page(
     State(state): State<Arc<MediaState>>,
     Query(query): Query<contract::MediaQuery>,
@@ -185,7 +194,10 @@ async fn page(
     )
         .into_response())
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn player_asset() -> ApiResult<Response> {
     let bytes = gs_browser_assets::asset_bytes("SAVED_REPLAY_PLAYER_JS")
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Replay player asset unavailable"))?;
@@ -193,7 +205,10 @@ async fn player_asset() -> ApiResult<Response> {
 }
 /// Expand only the selected saved flight, at most once per five seconds for all
 /// viewers together. Never silently jump into a later flight in the same file.
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn refresh_saved(state: &Arc<MediaState>) -> ApiResult<()> {
     let presentation = contract::read_presentation(state).await?;
     let Some(plan) = presentation.broadcast.recorded_replay else {
@@ -253,7 +268,10 @@ async fn refresh_saved(state: &Arc<MediaState>) -> ApiResult<()> {
     ));
     Ok(())
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn scene_state(
     State(state): State<Arc<MediaState>>,
     Query(query): Query<contract::MediaQuery>,
@@ -279,9 +297,11 @@ fn requested_types(config: &serde_json::Value) -> Vec<String> {
         match value {
             serde_json::Value::Object(values) => {
                 if let Some(ty) = values.get("data_type").and_then(|v| v.as_str())
-                    && !ty.is_empty() && ty.len() <= 128 {
-                        out.insert(ty.to_owned());
-                    }
+                    && !ty.is_empty()
+                    && ty.len() <= 128
+                {
+                    out.insert(ty.to_owned());
+                }
                 for value in values.values() {
                     visit(value, out);
                 }
@@ -297,7 +317,10 @@ fn requested_types(config: &serde_json::Value) -> Vec<String> {
     visit(config, &mut types);
     types.into_iter().collect()
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn window(
     State(state): State<Arc<MediaState>>,
     Query(query): Query<contract::MediaQuery>,
@@ -346,7 +369,10 @@ struct TrajectoryQuery {
     recording_id: String,
     upper_id: i64,
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn trajectory(
     State(state): State<Arc<MediaState>>,
     Query(query): Query<contract::MediaQuery>,
@@ -363,9 +389,11 @@ async fn trajectory(
     }
     let mut cache = state.recorded_vehicle_cache.lock().await;
     if let Some((id, upper, value)) = &cache.track
-        && id == &plan.recording_id && *upper == plan.upper_id {
-            return Ok(no_store(value.clone()));
-        }
+        && id == &plan.recording_id
+        && *upper == plan.upper_id
+    {
+        return Ok(no_store(value.clone()));
+    }
     let value = recording_replay::saved_trajectory(&state.app, &plan.recording_id, plan.upper_id)
         .await
         .map_err(|_| {

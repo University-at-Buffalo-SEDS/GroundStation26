@@ -883,9 +883,10 @@ async fn queued_revoke_follows_completed_health_before_startup_controls() {
                     _ => body.as_slice(),
                 };
                 if let Ok(id) = serialize::packet_id_from_wire(inner)
-                    && command_ids.contains(&id) {
-                        command_writes.push((id, now));
-                    }
+                    && command_ids.contains(&id)
+                {
+                    command_writes.push((id, now));
+                }
                 toward_relay.push_back((now + 64, command, body));
             }
         }

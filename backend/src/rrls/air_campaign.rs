@@ -24,7 +24,10 @@ struct Driver {
 type Drivers = Arc<Mutex<[Driver; 3]>>;
 static FIFO_REJECT_LOGGED: AtomicU64 = AtomicU64::new(0);
 
-#[expect(clippy::too_many_arguments, reason = "Fixture independently controls node, wire time, metadata owner and mesh admission")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Fixture independently controls node, wire time, metadata owner and mesh admission"
+)]
 fn driver_send(
     air: &Arc<Mutex<SharedAir>>,
     drivers: &Drivers,
@@ -47,7 +50,10 @@ fn driver_send(
         None,
     )
 }
-#[expect(clippy::too_many_arguments, reason = "Fixture preserves independently controlled node, time and peer-pair ownership evidence")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Fixture preserves independently controlled node, time and peer-pair ownership evidence"
+)]
 fn driver_send_with_pair(
     air: &Arc<Mutex<SharedAir>>,
     drivers: &Drivers,
@@ -71,15 +77,16 @@ fn driver_send_with_pair(
     // RTS/CTS is disabled in the captured profile. The modem can drop a frame
     // after the UART accepted it; the SDK must recover using its actual ACKs.
     if let Err(bytes) = air.lock().unwrap().submit(node, bytes)
-        && FIFO_REJECT_LOGGED.fetch_add(1, Ordering::Relaxed) < 16 {
-            let kind = sedsnet::wire_format::peek_frame_info(&bytes[4..])
-                .ok()
-                .map(|frame| frame.envelope.ty.as_u32());
-            eprintln!(
-                "RFD_FIFO_REFUSAL node={node} virtual_ms={now} bytes={} type={kind:?}",
-                bytes.len()
-            );
-        }
+        && FIFO_REJECT_LOGGED.fetch_add(1, Ordering::Relaxed) < 16
+    {
+        let kind = sedsnet::wire_format::peek_frame_info(&bytes[4..])
+            .ok()
+            .map(|frame| frame.envelope.ty.as_u32());
+        eprintln!(
+            "RFD_FIFO_REFUSAL node={node} virtual_ms={now} bytes={} type={kind:?}",
+            bytes.len()
+        );
+    }
     driver[node].wire.committed(now, length, 115_200);
     if let Some((lengths, _)) = pair {
         driver[node].capacity.committed_command_batch(
@@ -185,9 +192,9 @@ fn flush_mesh(
         )
         .is_ok();
         if accepted {
-            drivers.lock().unwrap()[node].capacity.note_successful_ordinary_service(
-                transmission.successful_ordinary_service_bytes(),
-            );
+            drivers.lock().unwrap()[node]
+                .capacity
+                .note_successful_ordinary_service(transmission.successful_ordinary_service_bytes());
         }
         mesh.lock()
             .unwrap()
@@ -375,17 +382,19 @@ fn run_case(mode: ReliableMode, fifo: usize, overhead_bits: u32, duration: u64) 
                         mesh.incoming(command, data, now)
                     };
                     if let Some(frame) = delivered
-                        && !frame.command {
-                            gs.rx_packed_from_side(&frame.bytes, gs_side).unwrap();
-                        }
+                        && !frame.command
+                    {
+                        gs.rx_packed_from_side(&frame.bytes, gs_side).unwrap();
+                    }
                 } else if node == 2 {
                     recovery.lock().unwrap().incoming(command, data, now);
                 } else if command {
                     // The actual RF firmware unwraps these before SEDSnet RX.
                     if let Some((kind, data)) = decode(data)
-                        && kind == AV_BAY_DATA {
-                            rf.rx_packed_from_side(data, rf_side).unwrap();
-                        }
+                        && kind == AV_BAY_DATA
+                    {
+                        rf.rx_packed_from_side(data, rf_side).unwrap();
+                    }
                 }
             }
         }
@@ -572,14 +581,20 @@ impl CampaignCapture {
             }
             let _ = send.send(captured);
         });
-        Self { done, worker, total }
+        Self {
+            done,
+            worker,
+            total,
+        }
     }
 
     fn finish(self) -> CampaignCapturedStream {
         // This exact child branch never spawns another process: after reaping
         // it, both sole pipe writers are closed. Still bound EOF/join failures
         // instead of turning an unexpected inherited writer into a test hang.
-        let mut captured = self.done.recv_timeout(std::time::Duration::from_secs(2))
+        let mut captured = self
+            .done
+            .recv_timeout(std::time::Duration::from_secs(2))
             .unwrap_or_else(|error| CampaignCapturedStream {
                 bytes: Vec::new(),
                 total_bytes: self.total.load(Ordering::Relaxed),
@@ -596,7 +611,8 @@ impl CampaignCapture {
                 captured.error = Some("stream capture worker panicked".into());
             }
         } else {
-            captured.error = Some("stream capture worker did not terminate within join bound".into());
+            captured.error =
+                Some("stream capture worker did not terminate within join bound".into());
         }
         captured
     }
@@ -623,9 +639,15 @@ fn finite_three_radio_mesh_recovers_actual_reliable_commands_and_receipts() {
         let mut failure = None;
         loop {
             match child.try_wait() {
-                Ok(Some(done)) => { status = Some(done); break; }
+                Ok(Some(done)) => {
+                    status = Some(done);
+                    break;
+                }
                 Ok(None) => {}
-                Err(error) => { failure = Some(format!("child wait failed: {error}")); break; }
+                Err(error) => {
+                    failure = Some(format!("child wait failed: {error}"));
+                    break;
+                }
             }
             if capture_fault.load(Ordering::Relaxed) {
                 failure = Some("child output capture failed or exceeded 1 MiB per stream".into());
@@ -647,13 +669,21 @@ fn finite_three_radio_mesh_recovers_actual_reliable_commands_and_receipts() {
             let reap_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while std::time::Instant::now() < reap_deadline {
                 match child.try_wait() {
-                    Ok(Some(done)) => { status = Some(done); break; }
+                    Ok(Some(done)) => {
+                        status = Some(done);
+                        break;
+                    }
                     Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
-                    Err(error) => { failure = Some(format!("child reap failed: {error}")); break; }
+                    Err(error) => {
+                        failure = Some(format!("child reap failed: {error}"));
+                        break;
+                    }
                 }
             }
             if status.is_none() {
-                failure = Some(format!("child was not reaped within cleanup bound; kill error: {kill_error:?}"));
+                failure = Some(format!(
+                    "child was not reaped within cleanup bound; kill error: {kill_error:?}"
+                ));
             }
         }
         let stdout = stdout.finish();
@@ -664,13 +694,26 @@ fn finite_three_radio_mesh_recovers_actual_reliable_commands_and_receipts() {
         // child failure or cleanup failure; never discard them before panic.
         println!("{text}");
         eprintln!("{errors}");
-        eprintln!("RFD_REFERENCE_CAPTURE wall_ms={} child_status={status:?} stdout_bytes={} stderr_bytes={} stdout_error={:?} stderr_error={:?} failure={failure:?}",
-            started.elapsed().as_millis(), stdout.total_bytes, stderr.total_bytes, stdout.error, stderr.error);
-        assert!(failure.is_none() && !capture_fault.load(Ordering::Relaxed)
-            && stdout.error.is_none() && stderr.error.is_none(),
-            "shared-air campaign capture/deadline/cleanup failed: {failure:?}; stdout={:?}; stderr={:?}", stdout.error, stderr.error);
+        eprintln!(
+            "RFD_REFERENCE_CAPTURE wall_ms={} child_status={status:?} stdout_bytes={} stderr_bytes={} stdout_error={:?} stderr_error={:?} failure={failure:?}",
+            started.elapsed().as_millis(),
+            stdout.total_bytes,
+            stderr.total_bytes,
+            stdout.error,
+            stderr.error
+        );
         assert!(
-            status.is_some_and(|status| status.success()) && text.contains("RFD_REFERENCE_DONE profiles=6"),
+            failure.is_none()
+                && !capture_fault.load(Ordering::Relaxed)
+                && stdout.error.is_none()
+                && stderr.error.is_none(),
+            "shared-air campaign capture/deadline/cleanup failed: {failure:?}; stdout={:?}; stderr={:?}",
+            stdout.error,
+            stderr.error
+        );
+        assert!(
+            status.is_some_and(|status| status.success())
+                && text.contains("RFD_REFERENCE_DONE profiles=6"),
             "shared-air campaign failed: {text}\n{errors}"
         );
         return;

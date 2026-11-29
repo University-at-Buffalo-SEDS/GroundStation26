@@ -96,7 +96,11 @@ impl Fixture {
 async fn press(state: Arc<AppState>, token: Option<&str>) -> (StatusCode, String) {
     press_command(state, token, "StartFill").await
 }
-async fn press_command(state: Arc<AppState>, token: Option<&str>, command: &str) -> (StatusCode, String) {
+async fn press_command(
+    state: Arc<AppState>,
+    token: Option<&str>,
+    command: &str,
+) -> (StatusCode, String) {
     let app = crate::web::router(state, "unused-fixture-video-password".into());
     let mut request = Request::builder()
         .method("POST")
@@ -202,22 +206,41 @@ async fn actual_http_full_noop_logs_without_run_tare_data_reset_or_valve_effects
 }
 #[tokio::test]
 async fn actual_http_invalid_fill_limits_preserve_mode_policy_and_have_no_effects() {
-    if crate::operator_queue::isolated_case(module_path!(),
-        "actual_http_invalid_fill_limits_preserve_mode_policy_and_have_no_effects") {
+    if crate::operator_queue::isolated_case(
+        module_path!(),
+        "actual_http_invalid_fill_limits_preserve_mode_policy_and_have_no_effects",
+    ) {
         return;
     }
     let f = Fixture::new_phase(false, gse_sequence::Phase::Passed).await;
-    f.state.gse.lock().unwrap().engine.config.maximum_zero_offset_psi = None;
+    f.state
+        .gse
+        .lock()
+        .unwrap()
+        .engine
+        .config
+        .maximum_zero_offset_psi = None;
     let progress = crate::gse::fill_recording_progress_snapshot(&f.state);
-    let zero = f.state.auto_zero.lock().unwrap().capture_identity_for_test();
+    let zero = f
+        .state
+        .auto_zero
+        .lock()
+        .unwrap()
+        .capture_identity_for_test();
     let calibration = serde_json::to_value(&*f.state.loadcell_calibration.lock().unwrap()).unwrap();
     let generation = crate::gse::automatic_generation(&f.state);
     let result = press(f.state.clone(), Some("fill-token")).await;
     if crate::runtime_mode::is_hitl() {
         assert_eq!(result.0, StatusCode::CONFLICT, "{}", result.1);
         let error: serde_json::Value = serde_json::from_str(&result.1).unwrap();
-        assert_eq!(error["message"], "Set the maximum acceptable empty-tank PT offset");
-        assert_eq!(error["reason"]["validation"], "Set the maximum acceptable empty-tank PT offset");
+        assert_eq!(
+            error["message"],
+            "Set the maximum acceptable empty-tank PT offset"
+        );
+        assert_eq!(
+            error["reason"]["validation"],
+            "Set the maximum acceptable empty-tank PT offset"
+        );
         assert!(!result.1.contains("expired"));
     } else {
         // The ordinary action-policy gate rejects this setup first and names
@@ -233,10 +256,26 @@ async fn actual_http_invalid_fill_limits_preserve_mode_policy_and_have_no_effect
     assert!(f.sent.lock().unwrap().is_empty());
     assert!(f.observed.lock().unwrap().is_empty());
     assert_eq!(f.state.fill_recording.ready_instance(), 0);
-    assert_eq!(f.state.recording_status_snapshot().mode, RecordingModeWire::Idle);
-    assert_eq!(crate::gse::fill_recording_progress_snapshot(&f.state), progress);
-    assert_eq!(f.state.auto_zero.lock().unwrap().capture_identity_for_test(), zero);
-    assert_eq!(serde_json::to_value(&*f.state.loadcell_calibration.lock().unwrap()).unwrap(), calibration);
+    assert_eq!(
+        f.state.recording_status_snapshot().mode,
+        RecordingModeWire::Idle
+    );
+    assert_eq!(
+        crate::gse::fill_recording_progress_snapshot(&f.state),
+        progress
+    );
+    assert_eq!(
+        f.state
+            .auto_zero
+            .lock()
+            .unwrap()
+            .capture_identity_for_test(),
+        zero
+    );
+    assert_eq!(
+        serde_json::to_value(&*f.state.loadcell_calibration.lock().unwrap()).unwrap(),
+        calibration
+    );
     assert_eq!(crate::gse::automatic_generation(&f.state), generation);
 }
 
@@ -263,7 +302,10 @@ async fn actual_http_denied_and_stop_during_open_never_publish_recording_or_outp
     release.send(()).unwrap();
     let result = pending.await.unwrap();
     assert!(!result.0.is_success(), "{}", result.1);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&result.1).unwrap()["reason"], "stale");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result.1).unwrap()["reason"],
+        "stale"
+    );
     f.pump();
     assert!(f.files().is_empty());
     assert_eq!(f.state.fill_recording.ready_instance(), 0);
@@ -437,7 +479,10 @@ async fn actual_http_five_second_pre_auth_deadline_is_not_renewed_after_auth() {
     release.send(()).unwrap();
     let result = pending.await.unwrap();
     assert_eq!(result.0, StatusCode::CONFLICT, "{}", result.1);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&result.1).unwrap()["reason"], "stale");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result.1).unwrap()["reason"],
+        "stale"
+    );
     assert!(f.files().is_empty());
     f.pump();
     assert!(f.sent.lock().unwrap().is_empty());
@@ -786,13 +831,28 @@ async fn actual_http_valve_self_test_is_refused_until_isolation_is_confirmed() {
         return;
     }
     let mut f = Fixture::new_phase(false, gse_sequence::Phase::Idle).await;
-    assert!(!f.state.gse.lock().unwrap().engine.config.dry_self_test_confirmed);
+    assert!(
+        !f.state
+            .gse
+            .lock()
+            .unwrap()
+            .engine
+            .config
+            .dry_self_test_confirmed
+    );
     crate::sequences::refresh_action_policy_projection(&f.state);
     let result = press_command(f.state.clone(), Some("fill-token"), "ValveSelfTest").await;
     assert_eq!(result.0, StatusCode::FORBIDDEN, "{}", result.1);
-    assert!(result.1.contains("Unlock dry valve self-test"), "{}", result.1);
+    assert!(
+        result.1.contains("Unlock dry valve self-test"),
+        "{}",
+        result.1
+    );
     assert!(f._commands.try_recv().is_err(), "nothing was queued");
     f.pump();
     assert!(f.sent.lock().unwrap().is_empty());
-    assert_eq!(f.state.gse.lock().unwrap().engine.status.phase, gse_sequence::Phase::Idle);
+    assert_eq!(
+        f.state.gse.lock().unwrap().engine.status.phase,
+        gse_sequence::Phase::Idle
+    );
 }

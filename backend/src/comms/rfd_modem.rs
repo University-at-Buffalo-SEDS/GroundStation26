@@ -173,11 +173,24 @@ impl Plan {
                 link(5, &["GLOBAL_RETRIES"], n(p.broadcast_retries)),
                 fix(
                     6,
-                    &["SER_BREAK_DETECT_MS", "SER_BREAK_DETECT", "SERIAL_BREAK", "SER_BRK_DETMS"],
+                    &[
+                        "SER_BREAK_DETECT_MS",
+                        "SER_BREAK_DETECT",
+                        "SERIAL_BREAK",
+                        "SER_BRK_DETMS",
+                    ],
                     n(p.serial_break_ms),
                 ),
-                link(7, &["TXENCAP", "TX_ENCAP", "TX_ENCAP_METHOD"], n(p.tx_encapsulation)),
-                link(8, &["RXENCAP", "RX_ENCAP", "RX_ENCAP_METHOD"], n(p.rx_encapsulation)),
+                link(
+                    7,
+                    &["TXENCAP", "TX_ENCAP", "TX_ENCAP_METHOD"],
+                    n(p.tx_encapsulation),
+                ),
+                link(
+                    8,
+                    &["RXENCAP", "RX_ENCAP", "RX_ENCAP_METHOD"],
+                    n(p.rx_encapsulation),
+                ),
                 info(9, &["NETID", "NET_ID"]),
                 info(10, &["NODEID", "NODE_ID"]),
                 fix(11, &["DESTID", "DEST_ID"], Some(BROADCAST_DESTID)),
@@ -668,7 +681,9 @@ fn map_source(identity: Option<&str>, snap: &Snapshot, plan: &Plan) -> MapSource
     let fixed = plan.regs.iter().filter(|e| e.policy == Policy::Fix);
     // Every writable register must be found by its own name somewhere in ATI5.
     let all_named = fixed.clone().all(|e| {
-        snap.named.iter().any(|(_, name, _)| names_match(name, e.names))
+        snap.named
+            .iter()
+            .any(|(_, name, _)| names_match(name, e.names))
     });
     if all_named {
         return MapSource::Ati5Names;
@@ -714,7 +729,11 @@ fn map_source(identity: Option<&str>, snap: &Snapshot, plan: &Plan) -> MapSource
 
 /// The register the modem itself names as `e`, else the documented number.
 fn resolve(e: &Expect, snap: &Snapshot) -> (u8, Option<String>, Option<i64>) {
-    if let Some((n, name, value)) = snap.named.iter().find(|(_, name, _)| names_match(name, e.names)) {
+    if let Some((n, name, value)) = snap
+        .named
+        .iter()
+        .find(|(_, name, _)| names_match(name, e.names))
+    {
         return (*n, Some(name.clone()), Some(*value));
     }
     snap.values
@@ -829,7 +848,8 @@ pub(crate) fn run_reset(io: &mut dyn ModemIo, timing: Timing, gate: Gate<'_>) ->
     let result = (|| -> Result<(), Abort> {
         if !d.enter_command_mode()? {
             report.outcome = Outcome::NoResponse;
-            report.summary = "modem did not enter command mode; the serial port was closed and reopened".into();
+            report.summary =
+                "modem did not enter command mode; the serial port was closed and reopened".into();
             if d.saw_plus_ok {
                 d.exit_command_mode(&mut report);
             }
@@ -846,7 +866,9 @@ pub(crate) fn run_reset(io: &mut dyn ModemIo, timing: Timing, gate: Gate<'_>) ->
         report.rebooted = true;
         report.data_mode = DataMode::Rebooted;
         report.outcome = Outcome::Reset;
-        report.summary = "modem rebooted with ATZ (settings reloaded from EEPROM) and the serial port reopened".into();
+        report.summary =
+            "modem rebooted with ATZ (settings reloaded from EEPROM) and the serial port reopened"
+                .into();
         Ok(())
     })();
     if let Err(abort) = result {
@@ -1050,12 +1072,22 @@ fn forwarding_has_entries(lines: &[String]) -> bool {
     let arrow = lines.iter().any(|line| line.contains("->"));
     if arrow {
         return lines.iter().any(|line| {
-            line.split(',').filter_map(|entry| {
-                let (_, pair) = entry.split_once(':')?;
-                let (src, dst) = pair.split_once("->")?;
-                let digits = |s: &str| s.trim().chars().take_while(char::is_ascii_digit).collect::<String>();
-                Some((digits(src).parse::<u32>().ok()?, digits(dst).parse::<u32>().ok()?))
-            }).any(|(src, dst)| src != 0 || dst != 0)
+            line.split(',')
+                .filter_map(|entry| {
+                    let (_, pair) = entry.split_once(':')?;
+                    let (src, dst) = pair.split_once("->")?;
+                    let digits = |s: &str| {
+                        s.trim()
+                            .chars()
+                            .take_while(char::is_ascii_digit)
+                            .collect::<String>()
+                    };
+                    Some((
+                        digits(src).parse::<u32>().ok()?,
+                        digits(dst).parse::<u32>().ok()?,
+                    ))
+                })
+                .any(|(src, dst)| src != 0 || dst != 0)
         });
     }
     // Manual: "AT+Fx=Src,Dst". Any pair other than 0,0 is an entry.
@@ -1215,7 +1247,11 @@ fn store(report: Report) {
         let line = if report.mode == Mode::Reset {
             format!(
                 "Radio reset {}: {}",
-                if passed { "succeeded" } else { "needs attention" },
+                if passed {
+                    "succeeded"
+                } else {
+                    "needs attention"
+                },
                 report.summary
             )
         } else {
@@ -1244,7 +1280,11 @@ pub(crate) fn configured_mode() -> Mode {
     {
         return mode;
     }
-    default_mode(crate::runtime_mode::is_testing(), cfg!(feature = "firmware_sim"), simulated_modem())
+    default_mode(
+        crate::runtime_mode::is_testing(),
+        cfg!(feature = "firmware_sim"),
+        simulated_modem(),
+    )
 }
 
 /// Follows the station mode in force. The startup check still runs once per
@@ -1275,13 +1315,19 @@ fn raw_radio(link: &CommsLinkConfig) -> Option<&SerialLinkConfig> {
 
 fn plan_for(serial: &SerialLinkConfig) -> Option<Plan> {
     let profile = super::rfd_profile::active()?;
-    Some(plan_for_profile_with_flow(profile, serial.hardware_flow_control))
+    Some(plan_for_profile_with_flow(
+        profile,
+        serial.hardware_flow_control,
+    ))
 }
 #[cfg(test)]
 pub(crate) fn plan_for_profile(profile: &super::rfd_profile::Profile) -> Plan {
     plan_for_profile_with_flow(profile, false)
 }
-fn plan_for_profile_with_flow(profile: &super::rfd_profile::Profile, hardware_flow_control: bool) -> Plan {
+fn plan_for_profile_with_flow(
+    profile: &super::rfd_profile::Profile,
+    hardware_flow_control: bool,
+) -> Plan {
     Plan::new(profile.modem_values(hardware_flow_control, rolled_out(profile)))
 }
 
@@ -1335,7 +1381,10 @@ pub(crate) fn before_av_bay_open(link: &CommsLinkConfig) {
             Report::skipped(Trigger::Startup, mode, "simulated serial link")
         }
         Some(_) if gate().is_err() => {
-            GLOBAL.lock().unwrap_or_else(|e| e.into_inner()).startup_deferred = true;
+            GLOBAL
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .startup_deferred = true;
             Report::skipped(
                 Trigger::Startup,
                 mode,
@@ -1574,7 +1623,8 @@ pub(crate) fn decode_rf_status(words: &[u32]) -> Option<RfModemStatus> {
     let saved = flags & RF_FLAG_SAVED != 0;
     // A verified boot that hears no radio frame within 60 s erases its
     // marker and turns pending on the same boot; pending wins.
-    let verified = !pending && !gate && flags & RF_FLAG_VERIFIED != 0 && outcome == Outcome::Skipped;
+    let verified =
+        !pending && !gate && flags & RF_FLAG_VERIFIED != 0 && outcome == Outcome::Skipped;
     let summary = if pending {
         "RF modem check pending: RF checks its modem at boot, before it joins the network (older RF firmware waits for Startup or Idle)".to_string()
     } else {
@@ -1638,22 +1688,37 @@ pub(crate) fn decode_rf_status(words: &[u32]) -> Option<RfModemStatus> {
 /// Every broadcast packet holds the air for 1 + S5 copies, so pacing for the
 /// profile's S5=1 while the modems still use 10 overruns them about 5.5x.
 pub(crate) fn link_global_retries() -> Option<u16> {
-    let rf = RF_BOARD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|seen| {
-        (unix_ms().saturating_sub(seen.status.received_unix_ms) <= 120_000)
-            .then_some(seen.status.global_retries)
-            .flatten()
-    });
-    let own = GLOBAL.lock().unwrap_or_else(|e| e.into_inner()).report.as_ref().and_then(|report| {
-        let written = report
-            .writes
-            .iter()
-            .find(|w| w.number == 5)
-            .filter(|_| report.outcome == Outcome::Applied)
-            .map(|w| w.to);
-        written
-            .or_else(|| report.registers.iter().find(|r| r.number == 5).and_then(|r| r.observed))
-            .and_then(|v| u16::try_from(v).ok())
-    });
+    let rf = RF_BOARD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|seen| {
+            (unix_ms().saturating_sub(seen.status.received_unix_ms) <= 120_000)
+                .then_some(seen.status.global_retries)
+                .flatten()
+        });
+    let own = GLOBAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .report
+        .as_ref()
+        .and_then(|report| {
+            let written = report
+                .writes
+                .iter()
+                .find(|w| w.number == 5)
+                .filter(|_| report.outcome == Outcome::Applied)
+                .map(|w| w.to);
+            written
+                .or_else(|| {
+                    report
+                        .registers
+                        .iter()
+                        .find(|r| r.number == 5)
+                        .and_then(|r| r.observed)
+                })
+                .and_then(|v| u16::try_from(v).ok())
+        });
     rf.into_iter().chain(own).max()
 }
 
@@ -1672,7 +1737,11 @@ pub(crate) fn pacing_global_retries() -> u16 {
 /// what the air carries with `global_retries` copies, or None when the
 /// profile's pacing already fits. 94% of the modem rate leaves room for the
 /// modem's own framing.
-pub(crate) fn link_share_cap_percent(modem_air_bps: u64, usable_air_bps: u64, global_retries: u16) -> Option<u8> {
+pub(crate) fn link_share_cap_percent(
+    modem_air_bps: u64,
+    usable_air_bps: u64,
+    global_retries: u16,
+) -> Option<u8> {
     let carried = modem_air_bps * 94 / 100 / (1 + u64::from(global_retries));
     (carried < usable_air_bps).then(|| (carried * 100 / usable_air_bps.max(1)).clamp(1, 100) as u8)
 }

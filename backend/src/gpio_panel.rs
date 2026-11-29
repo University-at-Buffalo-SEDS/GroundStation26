@@ -82,8 +82,10 @@ pub fn setup_gpio_panel(state: Arc<AppState>) -> Result<(), Box<dyn std::error::
 
     // Inputs (buttons). The abort input's bias is written explicitly and the
     // log reports the bias read back from the pad, not the intent.
-    let mut abort_monitor =
-        AbortInputMonitor::new(abort_input::ABORT_INPUT_BIAS, abort_input::ABORT_ACTIVE_HIGH);
+    let mut abort_monitor = AbortInputMonitor::new(
+        abort_input::ABORT_INPUT_BIAS,
+        abort_input::ABORT_ACTIVE_HIGH,
+    );
     let abort_line = GpioLine {
         gpio: &gpio,
         pin: ABORT_PIN,
@@ -136,7 +138,7 @@ fn setup_callbacks(
     let debounce = Duration::from_millis(50);
 
     let abort_intent = state.manual_abort_intent.clone();
-    let abort_ingress=state.control_ingress.clone();
+    let abort_ingress = state.control_ingress.clone();
     gpio.setup_callback_input_pin(ABORT_PIN, Trigger::RisingEdge, debounce, move |is_high| {
         log::info!("GPIO abort button interrupt on BCM GPIO {ABORT_PIN}: is_high={is_high}");
         if !is_high {
@@ -144,7 +146,7 @@ fn setup_callbacks(
             return;
         }
 
-        let _=abort_ingress.run_sync(|| dispatch_gpio_abort(&abort_intent,"interrupt"));
+        let _ = abort_ingress.run_sync(|| dispatch_gpio_abort(&abort_intent, "interrupt"));
     })?;
 
     let allowed_launch = allowed.clone();
@@ -160,7 +162,7 @@ fn setup_callbacks(
         let generation = crate::gse::capture_operator_origin(&state_launch).unwrap_or(0);
         let launch_revision =
             crate::board_abort::capture_launch_revision(&state_launch, &TelemetryCommand::Launch);
-        let cold_edge=crate::gse::cold_flow::panel_edge(&state_launch,generation);
+        let cold_edge = crate::gse::cold_flow::panel_edge(&state_launch, generation);
         if cold_edge.is_none() && !allowed_launch.lock().unwrap().launch {
             return;
         }
@@ -190,8 +192,8 @@ fn setup_callbacks(
             );
             return;
         }
-        if let Some(edge)=cold_edge {
-            let _=queue_cold_flow_panel_edge(&tx_launch,edge);
+        if let Some(edge) = cold_edge {
+            let _ = queue_cold_flow_panel_edge(&tx_launch, edge);
             return;
         }
         let launch_command = if crate::runtime_mode::is_hitl() {
@@ -415,7 +417,10 @@ fn dispatch_gpio_abort(
 
 /// Shared by the real callback and its native command-spy fixture. No hardware
 /// operations or fallback command are performed by this edge sender.
-#[expect(clippy::result_large_err, reason = "Retain the original rejected command without allocating during control-queue backpressure")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Retain the original rejected command without allocating during control-queue backpressure"
+)]
 pub(crate) fn queue_cold_flow_panel_edge(
     tx: &mpsc::Sender<TelemetryCommand>,
     edge: crate::gse::cold_flow::PanelIntent,
@@ -426,7 +431,10 @@ pub(crate) fn queue_cold_flow_panel_edge(
         awaiting_at_edge: edge.awaiting_at_edge,
     })
 }
-#[expect(clippy::result_large_err, reason = "Retain the original rejected command without allocating during control-queue backpressure")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Retain the original rejected command without allocating during control-queue backpressure"
+)]
 fn queue_gpio_command(
     tx: &mpsc::Sender<TelemetryCommand>,
     generation: u64,
@@ -1170,7 +1178,11 @@ mod panel_control_tests {
         let buttons: [(u8, Gate, TelemetryCommand); 4] = [
             (PILOT_VALVE_PIN, |a| a.pilot, TelemetryCommand::Pilot),
             (DUMP_PIN, |a| a.dump, TelemetryCommand::Dump),
-            (NORMALLY_OPEN_PIN, |a| a.normally_open, TelemetryCommand::NormallyOpen),
+            (
+                NORMALLY_OPEN_PIN,
+                |a| a.normally_open,
+                TelemetryCommand::NormallyOpen,
+            ),
             (IGNITER_PIN, |a| a.igniter, TelemetryCommand::Igniter),
         ];
         for (pin, gate, cmd) in buttons {
@@ -1213,14 +1225,20 @@ mod panel_control_tests {
 
         // Station default (grouped): sequences.
         press_all(&gpio);
-        assert_eq!(sent(&mut rx), ["ValveSelfTest", "CancelFill", "PauseFill", "Igniter"]);
+        assert_eq!(
+            sent(&mut rx),
+            ["ValveSelfTest", "CancelFill", "PauseFill", "Igniter"]
+        );
         set(&state, Some(PanelMode::Valves), None).unwrap();
         press_all(&gpio);
         assert_eq!(sent(&mut rx), ["Pilot", "Dump", "NormallyOpen", "Igniter"]);
         state.gse.lock().unwrap().engine.config.grouped_panel = false;
         set(&state, Some(PanelMode::Sequences), None).unwrap();
         press_all(&gpio);
-        assert_eq!(sent(&mut rx), ["ValveSelfTest", "CancelFill", "PauseFill", "Igniter"]);
+        assert_eq!(
+            sent(&mut rx),
+            ["ValveSelfTest", "CancelFill", "PauseFill", "Igniter"]
+        );
 
         // The action-policy gate still decides: a closed gate sends nothing.
         *allowed.lock().unwrap() = AllowedActions::default();
@@ -1248,7 +1266,11 @@ mod panel_control_tests {
             let allowed = allowed_from_policy(&state, &policy);
             let self_test = control("ValveSelfTest");
             // The Pilot button's gate is exactly the ValveSelfTest control.
-            assert_eq!(allowed.pilot, self_test.as_ref().is_some_and(|c| c.enabled), "{mode:?}");
+            assert_eq!(
+                allowed.pilot,
+                self_test.as_ref().is_some_and(|c| c.enabled),
+                "{mode:?}"
+            );
             if mode == crate::station_mode::Mode::Hitl && launch_only {
                 let self_test = self_test.expect("ValveSelfTest control is published");
                 assert!(!self_test.enabled);
@@ -1257,7 +1279,10 @@ mod panel_control_tests {
                     Some(crate::sequence_access::DISABLED_REASON)
                 );
                 assert!(!allowed.pilot && !allowed.nitrogen && !allowed.nitrous);
-                assert_eq!(led_for(&state, &policy, "Pilot", 0), LED_DISABLED_BRIGHTNESS);
+                assert_eq!(
+                    led_for(&state, &policy, "Pilot", 0),
+                    LED_DISABLED_BRIGHTNESS
+                );
                 // A press is refused; it does not fall back to the Pilot valve.
                 let gpio = crate::gpio::GpioPins::new_isolated();
                 let (tx, mut rx) = mpsc::channel(4);

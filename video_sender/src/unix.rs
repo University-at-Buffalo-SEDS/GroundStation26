@@ -556,7 +556,10 @@ fn describe_request(host: &str, port: u16, username: &str, password: &str, id: &
 /// account read a path only once an operator has started that camera.
 fn started_from_status(line: &str) -> Result<bool> {
     let mut parts = line.split_whitespace();
-    ensure!(parts.next().is_some_and(|v| v.starts_with("RTSP/")), "not an RTSP receiver");
+    ensure!(
+        parts.next().is_some_and(|v| v.starts_with("RTSP/")),
+        "not an RTSP receiver"
+    );
     match parts.next().and_then(|code| code.parse::<u16>().ok()) {
         // Started: the stream is not published yet (404) or already is (200).
         Some(200 | 404) => Ok(true),
@@ -568,14 +571,23 @@ fn started_from_status(line: &str) -> Result<bool> {
 
 /// Asks before opening the camera, so a stopped stream neither captures nor
 /// sends anything. The station refuses publishing anyway until started.
-async fn station_started(host: String, port: u16, username: String, password: String, id: String) -> Result<bool> {
+async fn station_started(
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+    id: String,
+) -> Result<bool> {
     tokio::time::timeout(Duration::from_secs(8), async move {
         let mut socket = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
         socket
             .write_all(describe_request(&host, port, &username, &password, &id).as_bytes())
             .await?;
         let mut line = String::new();
-        BufReader::new(&mut socket).take(256).read_line(&mut line).await?;
+        BufReader::new(&mut socket)
+            .take(256)
+            .read_line(&mut line)
+            .await?;
         started_from_status(&line)
     })
     .await
@@ -972,7 +984,10 @@ async fn run(path: PathBuf, socket_path: PathBuf) -> Result<()> {
                     }
                     Some(Ok(false)) => {
                         if status.state != OFF {
-                            eprintln!("stream {}: off until started from the Ground Station", stream.id);
+                            eprintln!(
+                                "stream {}: off until started from the Ground Station",
+                                stream.id
+                            );
                         }
                         status.state = OFF.into();
                         retry.insert(stream.id.clone(), Instant::now() + Duration::from_secs(3));
@@ -995,7 +1010,10 @@ async fn run(path: PathBuf, socket_path: PathBuf) -> Result<()> {
                             }
                             Err(err) => {
                                 eprintln!("stream {}: {err}; retrying", stream.id);
-                                retry.insert(stream.id.clone(), Instant::now() + Duration::from_secs(3));
+                                retry.insert(
+                                    stream.id.clone(),
+                                    Instant::now() + Duration::from_secs(3),
+                                );
                                 status.state = "retrying".into();
                             }
                         }
@@ -1138,11 +1156,25 @@ mod tests {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = vec![0; 512];
                 let n = socket.read(&mut request).await.unwrap();
-                assert!(String::from_utf8_lossy(&request[..n]).starts_with("DESCRIBE rtsp://127.0.0.1:"));
-                socket.write_all(format!("{answer}\r\nCSeq: 1\r\n\r\n").as_bytes()).await.unwrap();
+                assert!(
+                    String::from_utf8_lossy(&request[..n])
+                        .starts_with("DESCRIBE rtsp://127.0.0.1:")
+                );
+                socket
+                    .write_all(format!("{answer}\r\nCSeq: 1\r\n\r\n").as_bytes())
+                    .await
+                    .unwrap();
             }
         });
-        let probe = || station_started("127.0.0.1".into(), port, "camera".into(), "pw".into(), "front".into());
+        let probe = || {
+            station_started(
+                "127.0.0.1".into(),
+                port,
+                "camera".into(),
+                "pw".into(),
+                "front".into(),
+            )
+        };
         assert!(!probe().await.unwrap(), "stopped at the station");
         assert!(probe().await.unwrap(), "started at the station");
         server.await.unwrap();

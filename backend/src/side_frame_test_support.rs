@@ -45,15 +45,29 @@ pub(crate) fn side_frame(kind: u8, body: &[u8]) -> Vec<u8> {
             // CRC32 covers it); opaque test bytes are kept as they are.
             let canonical = rest.len() > 4
                 && crc32fast::hash(&rest[..rest.len() - 4]).to_le_bytes() == rest[rest.len() - 4..];
-            out.extend_from_slice(if canonical { &rest[..rest.len() - 4] } else { rest });
+            out.extend_from_slice(if canonical {
+                &rest[..rest.len() - 4]
+            } else {
+                rest
+            });
         }
         3 => {
-            let transfer = body.get(..4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
-            let index = body.get(4..6).map_or(0, |b| u16::from_le_bytes(b.try_into().unwrap()));
-            let total = body.get(6..8).map_or(1, |b| u16::from_le_bytes(b.try_into().unwrap())).max(1);
+            let transfer = body
+                .get(..4)
+                .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+            let index = body
+                .get(4..6)
+                .map_or(0, |b| u16::from_le_bytes(b.try_into().unwrap()));
+            let total = body
+                .get(6..8)
+                .map_or(1, |b| u16::from_le_bytes(b.try_into().unwrap()))
+                .max(1);
             out.push(0x61);
             out.extend_from_slice(&((transfer as u16).max(1)).to_le_bytes());
-            uleb(u64::from(total) * (u64::from(total) - 1) / 2 + u64::from(index), &mut out);
+            uleb(
+                u64::from(total) * (u64::from(total) - 1) / 2 + u64::from(index),
+                &mut out,
+            );
             out.extend_from_slice(body.get(8..).unwrap_or(&[]));
         }
         _ => {

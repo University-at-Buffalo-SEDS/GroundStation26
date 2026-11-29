@@ -21,21 +21,34 @@ pub(super) struct Rolling {
 impl Rolling {
     /// Opens the ring: recovers segment journals, resumes pending captures,
     /// and opens a fresh segment for this run.
-    pub(super) async fn start(state: &Arc<AppState>, root: PathBuf) -> (Self, Option<ActiveRecording>) {
+    pub(super) async fn start(
+        state: &Arc<AppState>,
+        root: PathBuf,
+    ) -> (Self, Option<ActiveRecording>) {
         let dir = recording_store::rolling_dir(&root);
         if let Err(error) = std::fs::create_dir_all(&dir)
             .and_then(|_| std::fs::create_dir_all(recording_store::events_dir(&root)))
         {
-            emit_warning(state, format!("Could not create the rolling recording folders: {error}"));
+            emit_warning(
+                state,
+                format!("Could not create the rolling recording folders: {error}"),
+            );
         }
         if let Err(error) = crate::telemetry_db::recover_sqlite_sidecars_in_dir(&dir).await {
             log::warn!("rolling segment recovery: {error}");
         }
-        state.recording_store.set_settings(recording_store::load_settings(&root));
+        state
+            .recording_store
+            .set_settings(recording_store::load_settings(&root));
         let pending = recording_store::load_pending(&root);
         if !pending.is_empty() {
-            let last = last_data_ms(&dir).await.unwrap_or_else(|| get_current_timestamp_ms() as i64);
-            log::info!("resuming {} pending event capture(s) after restart", pending.len());
+            let last = last_data_ms(&dir)
+                .await
+                .unwrap_or_else(|| get_current_timestamp_ms() as i64);
+            log::info!(
+                "resuming {} pending event capture(s) after restart",
+                pending.len()
+            );
             state.recording_store.restore(pending, last);
             // State-keyed captures continue only while that state still holds.
             let code = state.local_flight_state_snapshot() as i64;
@@ -62,12 +75,18 @@ impl Rolling {
                     log::error!("failed to write segment start rows: {err}");
                 }
                 state.replace_telemetry_db(pool.clone(), path.clone());
-                state.set_recording_status(RecordingStatusMsg::new(RecordingModeWire::Recording, Some(path.clone())));
+                state.set_recording_status(RecordingStatusMsg::new(
+                    RecordingModeWire::Recording,
+                    Some(path.clone()),
+                ));
                 log::info!("rolling recording segment opened db={path}");
                 Some(ActiveRecording { pool, path })
             }
             Err(err) => {
-                emit_warning(state, format!("Failed to open a rolling recording segment: {err}"));
+                emit_warning(
+                    state,
+                    format!("Failed to open a rolling recording segment: {err}"),
+                );
                 None
             }
         }
@@ -76,8 +95,13 @@ impl Rolling {
     /// Calibration carry-forward and event triggers for every accepted write.
     pub(super) fn observe(&mut self, state: &AppState, write: &DbWrite) {
         match write {
-            DbWrite::Calibration { sender_id, sensor_id, .. } => {
-                self.calibration.insert((sender_id.clone(), sensor_id.clone()), write.clone());
+            DbWrite::Calibration {
+                sender_id,
+                sensor_id,
+                ..
+            } => {
+                self.calibration
+                    .insert((sender_id.clone(), sensor_id.clone()), write.clone());
             }
             DbWrite::FlightState { state_code, .. } => {
                 recording_store::observe_flight_state(state, *state_code);
@@ -88,7 +112,11 @@ impl Rolling {
 
     /// Closes the current segment and opens the next. The fill-recording
     /// instance stays published: the recording never stopped.
-    pub(super) async fn rotate(&mut self, state: &Arc<AppState>, active: &mut Option<ActiveRecording>) {
+    pub(super) async fn rotate(
+        &mut self,
+        state: &Arc<AppState>,
+        active: &mut Option<ActiveRecording>,
+    ) {
         let Some(next) = self.open_segment(state).await else {
             return;
         };

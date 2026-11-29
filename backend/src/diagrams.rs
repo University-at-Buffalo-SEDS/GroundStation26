@@ -112,11 +112,23 @@ pub fn load(dir: &Path) -> Reply {
         .collect();
     files.sort();
     for path in files {
-        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let stem = path
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let parsed = std::fs::metadata(&path)
             .map_err(|e| e.to_string())
-            .and_then(|m| if m.len() > MAX_FILE_BYTES { Err("file too large".into()) } else { Ok(()) })
+            .and_then(|m| {
+                if m.len() > MAX_FILE_BYTES {
+                    Err("file too large".into())
+                } else {
+                    Ok(())
+                }
+            })
             .and_then(|()| std::fs::read(&path).map_err(|e| e.to_string()))
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string()))
             .map(|mut value| {
@@ -137,7 +149,9 @@ async fn get_diagrams(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
         return response;
     }
     let dir = diagrams_dir();
-    let reply = tokio::task::spawn_blocking(move || load(&dir)).await.unwrap_or_default();
+    let reply = tokio::task::spawn_blocking(move || load(&dir))
+        .await
+        .unwrap_or_default();
     Json(reply).into_response()
 }
 
@@ -200,12 +214,19 @@ pub fn legacy_view(id: &str) -> Option<&'static str> {
 pub fn scene_topology(scene: &str) -> Option<Value> {
     let id = scene.strip_prefix("diagram-")?;
     let id = if id == "mode" {
-        crate::layout::load_layout().ok().and_then(|l| l.live_diagram)?
+        crate::layout::load_layout()
+            .ok()
+            .and_then(|l| l.live_diagram)?
     } else {
         id.to_string()
     };
     let diagrams = load(&diagrams_dir()).diagrams;
-    let find = |id: &str| diagrams.iter().find(|d| d["id"].as_str() == Some(id)).cloned();
+    let find = |id: &str| {
+        diagrams
+            .iter()
+            .find(|d| d["id"].as_str() == Some(id))
+            .cloned()
+    };
     find(&id).or_else(|| legacy_view(&id).and_then(find))
 }
 
@@ -218,17 +239,36 @@ pub fn is_scene(scene: &str) -> bool {
 /// Drogue/main text, the same rule as the dashboard
 /// (frontend `live_diagrams::pyro_text`): deployment from the FC phase, armed
 /// from the network flight state, DRY-RUN from the ground-test report.
-pub fn pyro_text(main: bool, flight_state: &str, fc_phase: Option<&str>, dry_run: Option<bool>) -> String {
+pub fn pyro_text(
+    main: bool,
+    flight_state: &str,
+    fc_phase: Option<&str>,
+    dry_run: Option<bool>,
+) -> String {
     let phase = fc_phase.unwrap_or("");
-    let fired_phases: &[&str] = if main { &["Reef", "Landed", "Recovery"] } else { &["Descent", "Reef", "Landed", "Recovery"] };
+    let fired_phases: &[&str] = if main {
+        &["Reef", "Landed", "Recovery"]
+    } else {
+        &["Descent", "Reef", "Landed", "Recovery"]
+    };
     let base = if fired_phases.iter().any(|p| phase.contains(p)) {
-        format!("Fired (FC phase {})", phase.trim_end_matches(" (SIMULATED)"))
-    } else if matches!(flight_state, "Launch" | "Ascent" | "Coast" | "Apogee" | "Descent" | "InFlight" | "Reefing") {
+        format!(
+            "Fired (FC phase {})",
+            phase.trim_end_matches(" (SIMULATED)")
+        )
+    } else if matches!(
+        flight_state,
+        "Launch" | "Ascent" | "Coast" | "Apogee" | "Descent" | "InFlight" | "Reefing"
+    ) {
         "Armed by the FC in flight".into()
     } else {
         "Safe (FC arms after Launch)".into()
     };
-    if dry_run == Some(true) { format!("{base} · DRY-RUN") } else { base }
+    if dry_run == Some(true) {
+        format!("{base} · DRY-RUN")
+    } else {
+        base
+    }
 }
 
 /// The diagram inputs captured into each programme snapshot (only while a
@@ -242,13 +282,18 @@ pub fn program_inputs(app: &AppState, now: u64) -> Value {
         let mut seen = BTreeSet::new();
         let cache = app.recent_telemetry_cache.lock().unwrap();
         for row in cache.iter().rev() {
-            let Some(age) = u64::try_from(row.timestamp_ms).ok().and_then(|at| now.checked_sub(at)) else {
+            let Some(age) = u64::try_from(row.timestamp_ms)
+                .ok()
+                .and_then(|at| now.checked_sub(at))
+            else {
                 continue;
             };
             if age > 120_000 {
                 break;
             }
-            if types.contains(&row.data_type) && seen.insert((row.data_type.clone(), row.sender_id.clone())) {
+            if types.contains(&row.data_type)
+                && seen.insert((row.data_type.clone(), row.sender_id.clone()))
+            {
                 let mut entry = serde_json::json!({"t": row.data_type, "s": row.sender_id, "v": row.values, "age_ms": age});
                 // ADC over range: value i is null in "v" and bit i set here
                 // (same masks as TelemetryRow over_range/over_range_low).
@@ -283,11 +328,21 @@ pub fn program_inputs(app: &AppState, now: u64) -> Value {
     let wire = crate::web::FlightStateWire::new(*app.state.lock().unwrap(), app);
     let network = format!("{:?}", wire.state);
     let fc_phase = wire.fc_phase.as_ref().map(|p| {
-        if wire.simulated { format!("{} (SIMULATED)", p.label) } else { p.label.clone() }
+        if wire.simulated {
+            format!("{} (SIMULATED)", p.label)
+        } else {
+            p.label.clone()
+        }
     });
     let igt = app.igt.status();
     let igt_active = igt.igt_active;
-    let dry = |main: bool| (igt.supported && igt_active).then_some(if main { igt.main_dry_run } else { igt.drogue_dry_run });
+    let dry = |main: bool| {
+        (igt.supported && igt_active).then_some(if main {
+            igt.main_dry_run
+        } else {
+            igt.drogue_dry_run
+        })
+    };
     let estimator = app.fc_estimator.snapshot();
     let provenance = if crate::raw_stream::station_simulated() {
         "SIMULATED".to_string()
@@ -336,17 +391,29 @@ mod tests {
     fn scene_names_and_pyro_text() {
         assert!(is_scene("diagram-fill") && is_scene("diagram-av_bay"));
         assert!(!is_scene("diagram-") && !is_scene("diagram-../x") && !is_scene("fill"));
-        assert_eq!(scene_topology("diagram-test_fire").unwrap()["id"], "test_fire");
+        assert_eq!(
+            scene_topology("diagram-test_fire").unwrap()["id"],
+            "test_fire"
+        );
         // Saved scenes of the old per-system set show their successors.
-        assert_eq!(scene_topology("diagram-stand").unwrap()["id"], "ground_test");
+        assert_eq!(
+            scene_topology("diagram-stand").unwrap()["id"],
+            "ground_test"
+        );
         assert_eq!(scene_topology("diagram-fill").unwrap()["id"], "flight");
         assert_eq!(scene_topology("diagram-av_bay").unwrap()["id"], "flight");
         // "mode" follows the station's mode.
         let mode = crate::layout::load_layout().unwrap().live_diagram.unwrap();
         assert_eq!(scene_topology("diagram-mode").unwrap()["id"], mode.as_str());
         assert!(scene_topology("diagram-missing").is_none());
-        assert_eq!(pyro_text(false, "Fill", None, None), "Safe (FC arms after Launch)");
-        assert_eq!(pyro_text(true, "InFlight", Some("Reefing (SIMULATED)"), Some(true)), "Fired (FC phase Reefing) · DRY-RUN");
+        assert_eq!(
+            pyro_text(false, "Fill", None, None),
+            "Safe (FC arms after Launch)"
+        );
+        assert_eq!(
+            pyro_text(true, "InFlight", Some("Reefing (SIMULATED)"), Some(true)),
+            "Fired (FC phase Reefing) · DRY-RUN"
+        );
         assert!(referenced_types().contains("VALVE_STATE"));
     }
 
@@ -354,12 +421,18 @@ mod tests {
     async fn program_inputs_carry_the_latest_referenced_rows_with_ages_and_statuses() {
         let state = crate::state::tests::test_app_state().await;
         let now = crate::telemetry_task::get_current_timestamp_ms();
-        for (data_type, at) in [("VALVE_STATE", now - 3_000), ("VALVE_STATE", now - 1_000), ("NOT_IN_A_DIAGRAM", now)] {
+        for (data_type, at) in [
+            ("VALVE_STATE", now - 3_000),
+            ("VALVE_STATE", now - 1_000),
+            ("NOT_IN_A_DIAGRAM", now),
+        ] {
             state.cache_recent_telemetry(crate::types::TelemetryRow {
                 timestamp_ms: at as i64,
                 data_type: data_type.into(),
                 sender_id: "VB".into(),
-                values: vec![Some(1.0), Some(0.0)], over_range: 0, over_range_low: 0,
+                values: vec![Some(1.0), Some(0.0)],
+                over_range: 0,
+                over_range_low: 0,
             });
         }
         // An over-range chamber PT reaches the diagram as OVR, not a number.
@@ -371,14 +444,29 @@ mod tests {
         ));
         let inputs = program_inputs(&state, now);
         let rows = inputs["rows"].as_array().unwrap();
-        let chamber = rows.iter().find(|r| r["t"] == "COMBUSTION_CHAMBER_PRESSURE").expect("chamber row");
-        assert_eq!((chamber["v"].clone(), chamber["over_range"].clone()), (serde_json::json!([null]), serde_json::json!(1)));
+        let chamber = rows
+            .iter()
+            .find(|r| r["t"] == "COMBUSTION_CHAMBER_PRESSURE")
+            .expect("chamber row");
+        assert_eq!(
+            (chamber["v"].clone(), chamber["over_range"].clone()),
+            (serde_json::json!([null]), serde_json::json!(1))
+        );
         assert!(chamber.get("over_range_low").is_none());
-        let rows: Vec<_> = rows.iter().filter(|r| r["t"] != "COMBUSTION_CHAMBER_PRESSURE").collect();
+        let rows: Vec<_> = rows
+            .iter()
+            .filter(|r| r["t"] != "COMBUSTION_CHAMBER_PRESSURE")
+            .collect();
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0]["t"], "VALVE_STATE");
         assert_eq!(rows[0]["age_ms"], 1_000, "the newest row wins");
-        for key in ["flight_state", "pyro_drogue", "pyro_main", "provenance", "topology"] {
+        for key in [
+            "flight_state",
+            "pyro_drogue",
+            "pyro_main",
+            "provenance",
+            "topology",
+        ] {
             assert!(!inputs["status"][key].is_null(), "{key}");
         }
         // The integrated ground test status follows the station mode.
@@ -389,7 +477,11 @@ mod tests {
     fn shipped_topologies_load_without_errors() {
         let reply = load(&diagrams_dir());
         assert!(reply.errors.is_empty(), "{:?}", reply.errors);
-        let ids: Vec<&str> = reply.diagrams.iter().filter_map(|d| d["id"].as_str()).collect();
+        let ids: Vec<&str> = reply
+            .diagrams
+            .iter()
+            .filter_map(|d| d["id"].as_str())
+            .collect();
         assert_eq!(ids, ["flight", "ground_test", "network", "test_fire"]);
     }
 
@@ -400,29 +492,97 @@ mod tests {
     #[test]
     fn mode_views_carry_their_systems() {
         let reply = load(&diagrams_dir());
-        let view = |id: &str| reply.diagrams.iter().find(|d| d["id"] == id).unwrap().clone();
+        let view = |id: &str| {
+            reply
+                .diagrams
+                .iter()
+                .find(|d| d["id"] == id)
+                .unwrap()
+                .clone()
+        };
         let all_ids = |v: &Value| -> BTreeSet<String> {
-            ["nodes", "valves", "edges", "readings"].iter().flat_map(|l| ids(v, l)).map(str::to_owned).collect()
+            ["nodes", "valves", "edges", "readings"]
+                .iter()
+                .flat_map(|l| ids(v, l))
+                .map(str::to_owned)
+                .collect()
         };
         let types = |v: &Value| -> BTreeSet<String> {
-            v["readings"].as_array().unwrap().iter().filter_map(|r| r["value"]["telemetry"].as_str().map(str::to_owned)).collect()
+            v["readings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|r| r["value"]["telemetry"].as_str().map(str::to_owned))
+                .collect()
         };
         let (flight, test_fire, ground) = (view("flight"), view("test_fire"), view("ground_test"));
         for v in [&flight, &test_fire, &ground] {
-            for id in ["tank", "qd", "nitrogen", "nitrous", "vent", "dump", "main", "fill_line", "tank_pt", "fill_mass", "kg50"] {
+            for id in [
+                "tank",
+                "qd",
+                "nitrogen",
+                "nitrous",
+                "vent",
+                "dump",
+                "main",
+                "fill_line",
+                "tank_pt",
+                "fill_mass",
+                "kg50",
+            ] {
                 assert!(all_ids(v).contains(id), "{}: {id}", v["id"]);
             }
-            assert_eq!(v["valves"], flight["valves"], "{}: the same valves", v["id"]);
+            assert_eq!(
+                v["valves"], flight["valves"],
+                "{}: the same valves",
+                v["id"]
+            );
         }
         let tf = all_ids(&test_fire);
-        assert!(["kg1000", "chamber_pt", "thrust"].iter().all(|id| tf.contains(*id)));
-        assert!(["fc", "pb", "rf", "av_can"].iter().all(|id| !tf.contains(*id)), "no AV bay on the stand");
-        assert!(types(&test_fire).is_superset(&BTreeSet::from(["LOADCELL_WEIGHT_KG".into(), "LOADCELL_50_WEIGHT_KG".into(), "COMBUSTION_CHAMBER_PRESSURE".into()])));
+        assert!(
+            ["kg1000", "chamber_pt", "thrust"]
+                .iter()
+                .all(|id| tf.contains(*id))
+        );
+        assert!(
+            ["fc", "pb", "rf", "av_can"]
+                .iter()
+                .all(|id| !tf.contains(*id)),
+            "no AV bay on the stand"
+        );
+        assert!(types(&test_fire).is_superset(&BTreeSet::from([
+            "LOADCELL_WEIGHT_KG".into(),
+            "LOADCELL_50_WEIGHT_KG".into(),
+            "COMBUSTION_CHAMBER_PRESSURE".into()
+        ])));
         let fl = all_ids(&flight);
-        assert!(["fc", "pb", "rf", "av_can", "rf_gs", "pyro_drogue", "motor_kg50"].iter().all(|id| fl.contains(*id)));
-        assert!(!types(&flight).contains("LOADCELL_WEIGHT_KG") && !types(&flight).contains("COMBUSTION_CHAMBER_PRESSURE"));
-        assert!(tf.iter().all(|id| all_ids(&ground).contains(id)), "the ground test keeps the stand");
-        let rocket = ground["frames"].as_array().unwrap().iter().find(|f| f["vehicle"].is_object()).unwrap();
+        assert!(
+            [
+                "fc",
+                "pb",
+                "rf",
+                "av_can",
+                "rf_gs",
+                "pyro_drogue",
+                "motor_kg50"
+            ]
+            .iter()
+            .all(|id| fl.contains(*id))
+        );
+        assert!(
+            !types(&flight).contains("LOADCELL_WEIGHT_KG")
+                && !types(&flight).contains("COMBUSTION_CHAMBER_PRESSURE")
+        );
+        assert!(
+            tf.iter().all(|id| all_ids(&ground).contains(id)),
+            "the ground test keeps the stand"
+        );
+        let rocket = ground["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["vehicle"].is_object())
+            .unwrap();
         assert_eq!(rocket["when"], "igt");
     }
 
@@ -430,10 +590,16 @@ mod tests {
     fn broken_references_and_mismatched_ids_are_reported_not_served() {
         let dir = std::env::temp_dir().join(format!("gs26-diagrams-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let fill: Value = serde_json::from_slice(&std::fs::read(diagrams_dir().join("flight.json")).unwrap()).unwrap();
+        let fill: Value =
+            serde_json::from_slice(&std::fs::read(diagrams_dir().join("flight.json")).unwrap())
+                .unwrap();
         let mut broken = fill.clone();
         broken["edges"][0]["through"] = serde_json::json!(["nope"]);
-        std::fs::write(dir.join("flight.json"), serde_json::to_vec(&broken).unwrap()).unwrap();
+        std::fs::write(
+            dir.join("flight.json"),
+            serde_json::to_vec(&broken).unwrap(),
+        )
+        .unwrap();
         std::fs::write(dir.join("renamed.json"), serde_json::to_vec(&fill).unwrap()).unwrap();
         std::fs::write(dir.join("garbage.json"), b"{").unwrap();
         let reply = load(&dir);
@@ -442,6 +608,10 @@ mod tests {
         let errors: Vec<&str> = reply.errors.iter().map(|e| e.error.as_str()).collect();
         assert_eq!(reply.errors.len(), 3, "{errors:?}");
         assert!(errors.iter().any(|e| e.contains("unknown valve `nope`")));
-        assert!(errors.iter().any(|e| e.contains("id must equal the file name `renamed`")));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("id must equal the file name `renamed`"))
+        );
     }
 }

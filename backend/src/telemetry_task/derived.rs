@@ -291,8 +291,10 @@ fn update_vehicle_speed_state(
             }
         }
         dt if dt == &*crate::telemetry_schema::data_type("BAROMETER_DATA").as_str() => {
-            if let Some(altitude_m) =
-                values.get(crate::telemetry_schema::baro::ALTITUDE_M).copied().flatten()
+            if let Some(altitude_m) = values
+                .get(crate::telemetry_schema::baro::ALTITUDE_M)
+                .copied()
+                .flatten()
                 && altitude_m.is_finite()
             {
                 (
@@ -582,7 +584,9 @@ pub(super) async fn emit_derived_battery_rows(
                 timestamp_ms: ts_ms,
                 data_type,
                 sender_id: sender_id.to_string(),
-                values, over_range: 0, over_range_low: 0,
+                values,
+                over_range: 0,
+                over_range_low: 0,
             };
             crate::telemetry_provenance::note(
                 &row,
@@ -640,17 +644,25 @@ pub(super) fn prepare_derived_loadcell_rows(
     // filters and zero/noise captures see no sample, and the operator alert
     // comes from DAQ_INPUT_HEALTH (daq_input_health.rs).
     if sample.raw_value.is_infinite() {
-        let _ = state.loadcell_processing.filter(&cfg, sample.sender_id, calibration_sensor_id, sample.ts_ms, f32::NAN);
-        state.loadcell_processing.observe_source(crate::loadcell_zero::SourceSample {
-            sender: sample.sender_id,
-            sensor: calibration_sensor_id,
-            timestamp_ms: sample.ts_ms,
-            source_timestamp_ms: sample.source_timestamp_ms,
-            source_epoch: sample.receipt.source_epoch,
-            received_network_ms: sample.receipt.network_ms,
-            raw: sample.raw_value,
-            temperature,
-        });
+        let _ = state.loadcell_processing.filter(
+            &cfg,
+            sample.sender_id,
+            calibration_sensor_id,
+            sample.ts_ms,
+            f32::NAN,
+        );
+        state
+            .loadcell_processing
+            .observe_source(crate::loadcell_zero::SourceSample {
+                sender: sample.sender_id,
+                sensor: calibration_sensor_id,
+                timestamp_ms: sample.ts_ms,
+                source_timestamp_ms: sample.source_timestamp_ms,
+                source_epoch: sample.receipt.source_epoch,
+                received_network_ms: sample.receipt.network_ms,
+                raw: sample.raw_value,
+                temperature,
+            });
         let is_fill_source = calibration_sensor_id == fill_source.sensor();
         if is_fill_source && sample.sender_id == crate::types::Board::DaqBoard.sender_id() {
             *state.latest_fill_mass_kg.lock().unwrap() = None;
@@ -683,17 +695,19 @@ pub(super) fn prepare_derived_loadcell_rows(
     ) {
         crate::web::emit_warning(state, message);
     }
-    state.loadcell_processing.observe_source(crate::loadcell_zero::SourceSample {
-        sender: sample.sender_id,
-        sensor: calibration_sensor_id,
-        timestamp_ms: sample.ts_ms,
-        source_timestamp_ms: sample.source_timestamp_ms,
-        source_epoch: sample.receipt.source_epoch,
-        received_network_ms: sample.receipt.network_ms,
-        // A zero/noise capture must reject clipped samples, never average them.
-        raw: if railed { f32::NAN } else { sample.raw_value },
-        temperature,
-    });
+    state
+        .loadcell_processing
+        .observe_source(crate::loadcell_zero::SourceSample {
+            sender: sample.sender_id,
+            sensor: calibration_sensor_id,
+            timestamp_ms: sample.ts_ms,
+            source_timestamp_ms: sample.source_timestamp_ms,
+            source_epoch: sample.receipt.source_epoch,
+            received_network_ms: sample.receipt.network_ms,
+            // A zero/noise capture must reject clipped samples, never average them.
+            raw: if railed { f32::NAN } else { sample.raw_value },
+            temperature,
+        });
     if railed {
         let _ = state.loadcell_processing.filter(
             &cfg,
@@ -820,7 +834,10 @@ pub(super) fn prepare_derived_loadcell_rows(
 
 /// Rows published for a clipped load-cell sample: the weight (and fill
 /// percentage, when this sensor drives fill) is explicitly invalid.
-fn railed_loadcell_rows(sensor: &str, is_fill_source: bool) -> Vec<(&'static str, Vec<Option<f32>>)> {
+fn railed_loadcell_rows(
+    sensor: &str,
+    is_fill_source: bool,
+) -> Vec<(&'static str, Vec<Option<f32>>)> {
     let kind = if sensor == loadcell::RAW_LOADCELL_DATA_TYPE_1000KG {
         loadcell::DERIVED_WEIGHT_DATA_TYPE
     } else {
@@ -854,9 +871,9 @@ impl LoadcellRailLatch {
             return false;
         }
         self.railed = true;
-        let due = self
-            .last_alert_ms
-            .is_none_or(|last| now_ms.saturating_sub(last) >= LOADCELL_RAIL_ALERT_HOLDOFF_MS || now_ms < last);
+        let due = self.last_alert_ms.is_none_or(|last| {
+            now_ms.saturating_sub(last) >= LOADCELL_RAIL_ALERT_HOLDOFF_MS || now_ms < last
+        });
         if due {
             self.last_alert_ms = Some(now_ms);
         }
@@ -900,9 +917,9 @@ pub(super) fn claim_daq_rail_alert(sender: &str, sensor: &str, now_ms: i64) -> b
         .lock()
         .unwrap();
     let latch = latches.entry(format!("{sender}:{sensor}")).or_default();
-    let recent = latch
-        .last_alert_ms
-        .is_some_and(|last| now_ms >= last && now_ms.saturating_sub(last) < LOADCELL_RAIL_ALERT_HOLDOFF_MS);
+    let recent = latch.last_alert_ms.is_some_and(|last| {
+        now_ms >= last && now_ms.saturating_sub(last) < LOADCELL_RAIL_ALERT_HOLDOFF_MS
+    });
     if latch.railed || recent {
         return false;
     }
@@ -911,7 +928,11 @@ pub(super) fn claim_daq_rail_alert(sender: &str, sensor: &str, now_ms: i64) -> b
 }
 
 pub(super) fn loadcell_rail_warning(sensor: &str, raw: f32) -> String {
-    let label = if sensor == loadcell::RAW_LOADCELL_DATA_TYPE_1000KG { "1000 kg" } else { "50 kg" };
+    let label = if sensor == loadcell::RAW_LOADCELL_DATA_TYPE_1000KG {
+        "1000 kg"
+    } else {
+        "50 kg"
+    };
     format!(
         "{label} load cell input is at its ADC/amplifier rail ({raw} V); weight is shown as invalid until it returns to range. Check the load cell wiring and DAQ supply."
     )
@@ -947,7 +968,12 @@ pub(super) async fn emit_derived_loadcell_rows(
             .await;
         }
 
-        let row = TelemetryRow::marked(sample.ts_ms, data_type.to_string(), sample.sender_id.to_string(), values);
+        let row = TelemetryRow::marked(
+            sample.ts_ms,
+            data_type.to_string(),
+            sample.sender_id.to_string(),
+            values,
+        );
         crate::telemetry_provenance::note(
             &row,
             sample.source_timestamp_ms.and_then(|source| {
@@ -1033,7 +1059,9 @@ pub(super) async fn emit_derived_vehicle_speed_row(
         timestamp_ms: ts_ms,
         data_type: VEHICLE_SPEED_DATA_TYPE.to_string(),
         sender_id: String::new(),
-        values, over_range: 0, over_range_low: 0,
+        values,
+        over_range: 0,
+        over_range_low: 0,
     };
     crate::telemetry_provenance::note(
         &row,
@@ -1072,7 +1100,9 @@ pub(super) fn f32_values_from_payload_bytes(bytes: &[u8]) -> Option<Vec<Option<f
 
     Some(
         bytes
-            .as_chunks::<{ size_of::<f32>() }>().0.iter()
+            .as_chunks::<{ size_of::<f32>() }>()
+            .0
+            .iter()
             .map(|chunk| {
                 let value = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                 value.is_finite().then_some(value)
@@ -1098,11 +1128,19 @@ pub(super) fn telemetry_f32_values(pkt: &Packet) -> Option<Vec<Option<f32>>> {
 
 /// Like [`telemetry_f32_values`], but a DAQ over-range type keeps its ±Inf
 /// over-range markers (crate::over_range); NaN is still "no data".
-pub(super) fn telemetry_f32_values_marked(pkt: &Packet, sender_id: &str) -> Option<Vec<Option<f32>>> {
+pub(super) fn telemetry_f32_values_marked(
+    pkt: &Packet,
+    sender_id: &str,
+) -> Option<Vec<Option<f32>>> {
     if !crate::over_range::daq_type_carries_markers(sender_id, &pkt.data_type().as_str()) {
         return telemetry_f32_values(pkt);
     }
-    pkt.data_as_f32().ok().map(|values| values.into_iter().map(|v| (!v.is_nan()).then_some(v)).collect())
+    pkt.data_as_f32().ok().map(|values| {
+        values
+            .into_iter()
+            .map(|v| (!v.is_nan()).then_some(v))
+            .collect()
+    })
 }
 
 type TelemetryValues = Vec<Option<f32>>;
@@ -1149,7 +1187,10 @@ fn chamber_pressure_rows(
     }
     // CH6 over range (±Inf from the DAQ in psig and/or volts): every chamber
     // row derived from it is over range too, never a number.
-    let marker = [values[1], values[2]].into_iter().flatten().find(|x| x.is_infinite());
+    let marker = [values[1], values[2]]
+        .into_iter()
+        .flatten()
+        .find(|x| x.is_infinite());
     if let Some(marker) = marker {
         rows.push(("COMBUSTION_CHAMBER_PRESSURE".into(), vec![Some(marker)]));
         let volts = values[2].filter(|x| x.is_infinite()).unwrap_or(marker);
@@ -1178,7 +1219,7 @@ fn chamber_pressure_rows(
 
 #[cfg(test)]
 mod chamber_pressure_tests {
-    use super::{chamber_pressure_rows, CHAMBER_PT_INSTALLED_DATA_TYPE};
+    use super::{CHAMBER_PT_INSTALLED_DATA_TYPE, chamber_pressure_rows};
     #[test]
     fn combined_preserves_loadcell_and_valid_zero_pressure() {
         let rows = chamber_pressure_rows("DAQ", &[Some(-0.125), Some(0.0), Some(0.0)], true);
@@ -1203,12 +1244,24 @@ mod chamber_pressure_tests {
         // No PT on P4 (2026-11-16): the open input reads about 0 V.
         let rows = chamber_pressure_rows("DAQ", &[Some(0.209), Some(1.6), Some(0.008)], false);
         let get = |kind: &str| rows.iter().find(|(k, _)| k == kind).map(|(_, v)| v.clone());
-        assert_eq!(get("COMBUSTION_CHAMBER_PRESSURE"), Some(vec![None]), "no 0 psig");
+        assert_eq!(
+            get("COMBUSTION_CHAMBER_PRESSURE"),
+            Some(vec![None]),
+            "no 0 psig"
+        );
         assert_eq!(get("COMBUSTION_CHAMBER_RANGE_STATUS"), Some(vec![None]));
         assert_eq!(get("COMBUSTION_CHAMBER_VOLTAGE"), None);
         assert_eq!(get(CHAMBER_PT_INSTALLED_DATA_TYPE), Some(vec![Some(0.0)]));
-        assert_eq!(get("KG1000"), Some(vec![Some(0.209)]), "the load cell is unaffected");
-        assert_eq!(get("DAQ_LOADCELL_CHAMBER"), Some(vec![Some(0.209), Some(1.6), Some(0.008)]), "raw kept");
+        assert_eq!(
+            get("KG1000"),
+            Some(vec![Some(0.209)]),
+            "the load cell is unaffected"
+        );
+        assert_eq!(
+            get("DAQ_LOADCELL_CHAMBER"),
+            Some(vec![Some(0.209), Some(1.6), Some(0.008)]),
+            "raw kept"
+        );
         let rows = chamber_pressure_rows("DAQ", &[Some(0.209), Some(1.6), Some(0.008)], true);
         let get = |kind: &str| rows.iter().find(|(k, _)| k == kind).map(|(_, v)| v.clone());
         assert_eq!(get("COMBUSTION_CHAMBER_PRESSURE"), Some(vec![Some(1.6)]));
@@ -1233,7 +1286,8 @@ mod chamber_pressure_tests {
     #[test]
     fn conditioned_zero_does_not_hide_raw_electrical_range_faults() {
         for raw_voltage in [-0.03, 5.01] {
-            let rows = chamber_pressure_rows("DAQ", &[Some(1.25), Some(0.0), Some(raw_voltage)], true);
+            let rows =
+                chamber_pressure_rows("DAQ", &[Some(1.25), Some(0.0), Some(raw_voltage)], true);
             assert!(
                 rows.iter()
                     .any(|(kind, values)| kind == "COMBUSTION_CHAMBER_PRESSURE"
@@ -1256,8 +1310,11 @@ mod chamber_pressure_tests {
     #[test]
     fn source_pressure_is_forwarded_without_a_second_cutoff_or_offset() {
         for (pressure, raw_voltage) in [(3.0, 0.015), (0.0, 0.0224), (4.5, 0.0225), (500.0, 2.5)] {
-            let rows =
-                chamber_pressure_rows("DAQ", &[Some(1.25), Some(pressure), Some(raw_voltage)], true);
+            let rows = chamber_pressure_rows(
+                "DAQ",
+                &[Some(1.25), Some(pressure), Some(raw_voltage)],
+                true,
+            );
             // Historical/older-source readings stay as recorded; conditioning
             // belongs to the DAQ firmware and is not silently applied twice.
             assert_eq!(
@@ -1294,27 +1351,60 @@ mod chamber_pressure_tests {
     #[test]
     fn over_range_chamber_and_loadcell_publish_markers_never_numbers() {
         // CH6 above +full scale: the DAQ publishes +Inf psig and +Inf V.
-        let rows = chamber_pressure_rows("DAQ", &[Some(1.25), Some(f32::INFINITY), Some(f32::INFINITY)], true);
+        let rows = chamber_pressure_rows(
+            "DAQ",
+            &[Some(1.25), Some(f32::INFINITY), Some(f32::INFINITY)],
+            true,
+        );
         let get = |kind: &str| rows.iter().find(|(k, _)| k == kind).map(|(_, v)| v.clone());
-        assert_eq!(get("COMBUSTION_CHAMBER_PRESSURE"), Some(vec![Some(f32::INFINITY)]));
-        assert_eq!(get("COMBUSTION_CHAMBER_VOLTAGE"), Some(vec![Some(f32::INFINITY)]));
-        assert_eq!(get("COMBUSTION_CHAMBER_RANGE_STATUS"), Some(vec![Some(f32::INFINITY)]));
+        assert_eq!(
+            get("COMBUSTION_CHAMBER_PRESSURE"),
+            Some(vec![Some(f32::INFINITY)])
+        );
+        assert_eq!(
+            get("COMBUSTION_CHAMBER_VOLTAGE"),
+            Some(vec![Some(f32::INFINITY)])
+        );
+        assert_eq!(
+            get("COMBUSTION_CHAMBER_RANGE_STATUS"),
+            Some(vec![Some(f32::INFINITY)])
+        );
         assert_eq!(get("KG1000"), Some(vec![Some(1.25)]));
         // KG1000 below -full scale with a valid chamber.
-        let rows = chamber_pressure_rows("DAQ", &[Some(f32::NEG_INFINITY), Some(500.0), Some(2.5)], true);
+        let rows = chamber_pressure_rows(
+            "DAQ",
+            &[Some(f32::NEG_INFINITY), Some(500.0), Some(2.5)],
+            true,
+        );
         let get = |kind: &str| rows.iter().find(|(k, _)| k == kind).map(|(_, v)| v.clone());
         assert_eq!(get("KG1000"), Some(vec![Some(f32::NEG_INFINITY)]));
         assert_eq!(get("COMBUSTION_CHAMBER_PRESSURE"), Some(vec![Some(500.0)]));
         // The markers become None plus over-range bits in the published row.
-        let row = crate::types::TelemetryRow::marked(1, "KG1000".into(), "DAQ".into(), get("KG1000").unwrap());
-        assert_eq!((row.values.clone(), row.over_range, row.over_range_low), (vec![None], 1, 1));
+        let row = crate::types::TelemetryRow::marked(
+            1,
+            "KG1000".into(),
+            "DAQ".into(),
+            get("KG1000").unwrap(),
+        );
+        assert_eq!(
+            (row.values.clone(), row.over_range, row.over_range_low),
+            (vec![None], 1, 1)
+        );
         let json = serde_json::to_value(&row).unwrap();
         assert_eq!(json["values"], serde_json::json!([null]));
-        assert_eq!((json["over_range"].as_u64(), json["over_range_low"].as_u64()), (Some(1), Some(1)));
-        let plain = crate::types::TelemetryRow::marked(1, "KG1000".into(), "DAQ".into(), vec![Some(1.0)]);
+        assert_eq!(
+            (json["over_range"].as_u64(), json["over_range_low"].as_u64()),
+            (Some(1), Some(1))
+        );
+        let plain =
+            crate::types::TelemetryRow::marked(1, "KG1000".into(), "DAQ".into(), vec![Some(1.0)]);
         let json = serde_json::to_value(&plain).unwrap();
-        assert!(json.get("over_range").is_none() && json.get("over_range_low").is_none(), "omitted when 0");
-        let back: crate::types::TelemetryRow = serde_json::from_value(serde_json::to_value(&row).unwrap()).unwrap();
+        assert!(
+            json.get("over_range").is_none() && json.get("over_range_low").is_none(),
+            "omitted when 0"
+        );
+        let back: crate::types::TelemetryRow =
+            serde_json::from_value(serde_json::to_value(&row).unwrap()).unwrap();
         assert_eq!((back.over_range, back.over_range_low), (1, 1));
     }
 
@@ -1335,7 +1425,11 @@ pub(super) fn telemetry_rows_from_packet_values(
     mut values: Vec<Option<f32>>,
 ) -> Vec<(String, Vec<Option<f32>>)> {
     if &*pkt.data_type().as_str() == "DAQ_LOADCELL_CHAMBER" {
-        let installed = state.loadcell_calibration.lock().unwrap().chamber_pt_installed;
+        let installed = state
+            .loadcell_calibration
+            .lock()
+            .unwrap()
+            .chamber_pt_installed;
         return chamber_pressure_rows(sender_id, &values, installed);
     }
     if matches!(&*pkt.data_type().as_str(), "KG50" | "DAQ_KG50_SELECTED") {
@@ -1440,7 +1534,11 @@ pub(super) async fn handle_gps_satellite_count_packet(
     let count = pkt.data_as_u8().ok().and_then(|v| v.first().copied())?;
     let ts_ms = get_current_timestamp_ms() as i64;
     let sender_id = state.canonical_network_sender_id(pkt.sender());
-    crate::antenna::observe_source_satellites(&sender_id, count, crate::network_stamp::Stamp::of(pkt));
+    crate::antenna::observe_source_satellites(
+        &sender_id,
+        count,
+        crate::network_stamp::Stamp::of(pkt),
+    );
 
     {
         let mut sats = state.latest_gps_satellites_by_sender.lock().unwrap();
@@ -1469,7 +1567,9 @@ pub(super) async fn handle_gps_satellite_count_packet(
         timestamp_ms: ts_ms,
         data_type: GPS_SATELLITES_DATA_TYPE.to_string(),
         sender_id,
-        values, over_range: 0, over_range_low: 0,
+        values,
+        over_range: 0,
+        over_range_low: 0,
     })
 }
 
@@ -1565,9 +1665,19 @@ mod invalid_analog_tests {
     fn vehicle_speed_reads_barometer_altitude_in_fc_order() {
         let mut state = SpeedEstimatorState::default();
         let baro = crate::telemetry_schema::data_type("BAROMETER_DATA").as_str();
-        update_vehicle_speed_state(&mut state, &baro, 1000, &[Some(100.0), Some(100_000.0), Some(21.5)]);
-        let speed = update_vehicle_speed_state(&mut state, &baro, 1200, &[Some(104.0), Some(99_950.0), Some(21.5)])
-            .expect("two altitude samples give a speed");
+        update_vehicle_speed_state(
+            &mut state,
+            &baro,
+            1000,
+            &[Some(100.0), Some(100_000.0), Some(21.5)],
+        );
+        let speed = update_vehicle_speed_state(
+            &mut state,
+            &baro,
+            1200,
+            &[Some(104.0), Some(99_950.0), Some(21.5)],
+        )
+        .expect("two altitude samples give a speed");
         assert!(speed > 1.0, "{speed}");
     }
     #[test]
@@ -1632,24 +1742,39 @@ mod loadcell_rail_tests {
         assert!(observe_loadcell_rail("KG1000", sender, true, 1_000, 3.375).is_some());
         assert!(!claim_daq_rail_alert(sender, "KG1000", 2_000), "railed now");
         assert!(observe_loadcell_rail("KG1000", sender, false, 3_000, 0.2).is_none());
-        assert!(!claim_daq_rail_alert(sender, "KG1000", 20_000), "within 30 s of the live alert");
+        assert!(
+            !claim_daq_rail_alert(sender, "KG1000", 20_000),
+            "within 30 s of the live alert"
+        );
         // A brief rail the stream missed: the DAQ report alerts once, and
         // holds off the next live-sample alert.
         assert!(claim_daq_rail_alert(sender, "KG1000", 40_000));
         assert!(!claim_daq_rail_alert(sender, "KG1000", 41_000));
         assert!(observe_loadcell_rail("KG1000", sender, true, 45_000, 3.375).is_none());
-        assert!(claim_daq_rail_alert(sender, "KG50", 45_000), "each load cell separately");
+        assert!(
+            claim_daq_rail_alert(sender, "KG50", 45_000),
+            "each load cell separately"
+        );
     }
 
     #[test]
     fn rail_alert_fires_once_per_episode_with_holdoff() {
         let mut latch = LoadcellRailLatch::default();
         assert!(latch.observe(true, 1_000));
-        assert!(!latch.observe(true, 1_100), "continuing episode is not re-alerted");
+        assert!(
+            !latch.observe(true, 1_100),
+            "continuing episode is not re-alerted"
+        );
         assert!(!latch.observe(false, 1_200));
-        assert!(!latch.observe(true, 1_300), "flapping inside the holdoff stays quiet");
+        assert!(
+            !latch.observe(true, 1_300),
+            "flapping inside the holdoff stays quiet"
+        );
         assert!(!latch.observe(false, 40_000));
-        assert!(latch.observe(true, 40_100), "a new episode after the holdoff alerts");
+        assert!(
+            latch.observe(true, 40_100),
+            "a new episode after the holdoff alerts"
+        );
     }
 
     #[test]

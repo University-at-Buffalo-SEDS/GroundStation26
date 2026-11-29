@@ -66,7 +66,13 @@ pub(crate) fn active(state: &AppState) -> bool {
         .is_some_and(Session::active)
 }
 fn pending_plan(state: &AppState) -> bool {
-    state.gse.lock().unwrap().cold_flow.as_ref().is_some_and(|s| s.pending.is_some())
+    state
+        .gse
+        .lock()
+        .unwrap()
+        .cold_flow
+        .as_ref()
+        .is_some_and(|s| s.pending.is_some())
 }
 pub(super) fn desired(rt: &Runtime) -> Option<[bool; 5]> {
     rt.cold_flow
@@ -96,9 +102,16 @@ fn start_target(rt: &Runtime, input: Inputs) -> Option<f32> {
         + rt.engine.config.nitrogen_target_psi();
     let held = input
         .pressure
-        .filter(|p| p.value.is_finite() && p.at_ms <= input.now_ms && input.now_ms - p.at_ms <= 2000)
+        .filter(|p| {
+            p.value.is_finite() && p.at_ms <= input.now_ms && input.now_ms - p.at_ms <= 2000
+        })
         .map(|p| p.value)?;
-    let target = rt.engine.config.cold_flow_target_psi.map_or(top, |t| t.min(top)).min(held);
+    let target = rt
+        .engine
+        .config
+        .cold_flow_target_psi
+        .map_or(top, |t| t.min(top))
+        .min(held);
     (target > 0.0).then_some(target)
 }
 /// Complete the held nitrogen-test run before Cold flow claims the valves.
@@ -160,7 +173,10 @@ fn same(a: LaunchAdmission, b: LaunchAdmission) -> bool {
 }
 fn ownership_state(state: &AppState, ticket: LaunchAdmission) -> CurrentState {
     if !same(ticket, LaunchAdmission::capture(state))
-        || state.operator_admission_barrier.load(std::sync::atomic::Ordering::Acquire) != 0
+        || state
+            .operator_admission_barrier
+            .load(std::sync::atomic::Ordering::Acquire)
+            != 0
     {
         return CurrentState::Invalid;
     }
@@ -170,18 +186,32 @@ fn ownership_state(state: &AppState, ticket: LaunchAdmission) -> CurrentState {
 }
 fn ground_permitted(state: &AppState) -> bool {
     prelaunch(state)
-        && !state.launch_history.lock().unwrap().automatic_actions_inhibited()
+        && !state
+            .launch_history
+            .lock()
+            .unwrap()
+            .automatic_actions_inhibited()
 }
 /// The specific reason `permitted` is false, in operator words.
 fn admission_block_reason(state: &AppState, ticket: LaunchAdmission) -> Option<&'static str> {
     if !prelaunch(state) {
         return Some("The vehicle is not in a prelaunch state");
     }
-    if state.launch_history.lock().unwrap().automatic_actions_inhibited() {
-        return Some("Automatic actions are inhibited after a Launch; reset the boards to re-enable them");
+    if state
+        .launch_history
+        .lock()
+        .unwrap()
+        .automatic_actions_inhibited()
+    {
+        return Some(
+            "Automatic actions are inhibited after a Launch; reset the boards to re-enable them",
+        );
     }
     if !same(ticket, LaunchAdmission::capture(state))
-        || state.operator_admission_barrier.load(std::sync::atomic::Ordering::Acquire) != 0
+        || state
+            .operator_admission_barrier
+            .load(std::sync::atomic::Ordering::Acquire)
+            != 0
     {
         return Some("A board recovery or reset is in progress; try again when it finishes");
     }
@@ -220,7 +250,10 @@ fn observe(rt: &mut Runtime, input: Inputs) {
     // Cold flow owns the engine as Paused; once it ends the engine is free.
     // A later sequence the operator started is never overwritten.
     if cold.phase == ColdPhase::Cancelled
-        && matches!(rt.engine.status.phase, Phase::Paused | Phase::Cancelled | Phase::Passed)
+        && matches!(
+            rt.engine.status.phase,
+            Phase::Paused | Phase::Cancelled | Phase::Passed
+        )
     {
         end_engine_after_cold_flow(rt);
     }
@@ -280,9 +313,11 @@ fn retain_busy(state: &Arc<AppState>, mut plan: Plan, recover: bool) -> bool {
     plan.deferred = true;
     let _dispatch = dispatch_gate();
     let mut rt = state.gse.lock().unwrap();
-    if let Some(session) = rt.cold_flow.as_mut().filter(|s| {
-        s.key == plan.key && s.revision == plan.revision && !s.retired
-    }) {
+    if let Some(session) = rt
+        .cold_flow
+        .as_mut()
+        .filter(|s| s.key == plan.key && s.revision == plan.revision && !s.retired)
+    {
         if let Some(snapshot) = plan.release_rollback.take() {
             // Explicit PILOT release never becomes an autonomous retry. Only
             // this still-unadmitted release may restore its own bounded state;
@@ -305,24 +340,38 @@ fn retain_busy(state: &Arc<AppState>, mut plan: Plan, recover: bool) -> bool {
 /// the earlier sample that originally constructed its packet. Closure attempts
 /// remain available with invalid pressure; relief requires fresh source/PILOT
 /// closure just as the controller's existing next_checked boundary does.
-fn deferred_open_current(rt: &Runtime, state: &AppState, simulation: Option<u64>, index: usize) -> bool {
-    let Some(session) = rt.cold_flow.as_ref() else { return false; };
+fn deferred_open_current(
+    rt: &Runtime,
+    state: &AppState,
+    simulation: Option<u64>,
+    index: usize,
+) -> bool {
+    let Some(session) = rt.cold_flow.as_ref() else {
+        return false;
+    };
     let policy = state.action_policy_snapshot();
     let input = input(rt, state, simulation, interlock(state, &policy));
-    if !input.prelaunch { return false; }
+    if !input.prelaunch {
+        return false;
+    }
     let o = session.controller.observation();
     session.controller.opening_readbacks_current(input, index)
         && (!matches!(index, 0 | 3)
-            || (input.interlock && input.pressure.is_some_and(|p| {
-                p.value.is_finite() && p.value < o.ceiling_psi
-                    && (index != 3 || p.value < o.target_psi)
-                    && p.at_ms <= input.now_ms && input.now_ms - p.at_ms <= 2000
-            })))
-
+            || (input.interlock
+                && input.pressure.is_some_and(|p| {
+                    p.value.is_finite()
+                        && p.value < o.ceiling_psi
+                        && (index != 3 || p.value < o.target_psi)
+                        && p.at_ms <= input.now_ms
+                        && input.now_ms - p.at_ms <= 2000
+                })))
 }
 fn retryable_queue_error(error: sedsnet::router::TryQueuedPacketError) -> bool {
-    matches!(error, sedsnet::router::TryQueuedPacketError::CoreBusy
-        | sedsnet::router::TryQueuedPacketError::SchemaBusy)
+    matches!(
+        error,
+        sedsnet::router::TryQueuedPacketError::CoreBusy
+            | sedsnet::router::TryQueuedPacketError::SchemaBusy
+    )
 }
 fn apply_bounded(state: &Arc<AppState>, mut plan: Plan, recover: bool) -> bool {
     while let Some(&(index, open)) = plan.effects.valves.get(plan.next_effect) {
@@ -345,7 +394,9 @@ fn apply_bounded(state: &Arc<AppState>, mut plan: Plan, recover: bool) -> bool {
                 "ACTUATOR_COMMAND"
             });
             match crate::telemetry_task::controller_packet(
-                router, kind, &[(if open { OPEN[index] } else { CLOSE[index] }) | 0x80],
+                router,
+                kind,
+                &[(if open { OPEN[index] } else { CLOSE[index] }) | 0x80],
             ) {
                 Ok(packet) => plan.packet = Some(packet),
                 Err(_) => {
@@ -362,7 +413,11 @@ fn apply_bounded(state: &Arc<AppState>, mut plan: Plan, recover: bool) -> bool {
         let mut prepared = match router.prepare_tx_queue(plan.packet.take().unwrap()) {
             Ok(prepared) => prepared,
             Err(failure) => {
-                #[cfg(test)] eprintln!("COLD_FLOW_DIAGNOSTIC prepare index={index} error={:?}", failure.error);
+                #[cfg(test)]
+                eprintln!(
+                    "COLD_FLOW_DIAGNOSTIC prepare index={index} error={:?}",
+                    failure.error
+                );
                 plan.failed = true;
                 plan.next_effect += 1;
                 drop(failure);
@@ -374,15 +429,23 @@ fn apply_bounded(state: &Arc<AppState>, mut plan: Plan, recover: bool) -> bool {
             let _dispatch = dispatch_gate();
             let valid = {
                 let rt = state.gse.lock().unwrap();
-                rt.cold_flow.as_ref().is_some_and(|s| {
-                    s.key == plan.key && s.revision == plan.revision && !s.retired
-                }) && (!open || !plan.deferred || deferred_open_current(&rt, state, simulation, index))
+                rt.cold_flow
+                    .as_ref()
+                    .is_some_and(|s| s.key == plan.key && s.revision == plan.revision && !s.retired)
+                    && (!open
+                        || !plan.deferred
+                        || deferred_open_current(&rt, state, simulation, index))
             };
             let ownership = ownership_state(state, plan.ticket);
-            if !valid || ownership == CurrentState::Invalid
-                || plan.initial_recording.as_ref().is_some_and(|r| !state.fill_recording.current(r))
+            if !valid
+                || ownership == CurrentState::Invalid
+                || plan
+                    .initial_recording
+                    .as_ref()
+                    .is_some_and(|r| !state.fill_recording.current(r))
                 || (open && !ground_permitted(state))
-                || (open && matches!(index, 0 | 3 | 4)
+                || (open
+                    && matches!(index, 0 | 3 | 4)
                     && !interlock(state, &state.action_policy_snapshot()))
             {
                 Err(false)
@@ -391,7 +454,8 @@ fn apply_bounded(state: &Arc<AppState>, mut plan: Plan, recover: bool) -> bool {
             } else {
                 match with_stop_admission(state, plan.ticket, || {
                     router.try_tx_queue_unless_pending_reliable_type(
-                        &mut prepared, crate::telemetry_schema::types::ABORT,
+                        &mut prepared,
+                        crate::telemetry_schema::types::ABORT,
                     )
                 }) {
                     Ok(Ok(())) => Ok(()),
@@ -408,9 +472,11 @@ fn apply_bounded(state: &Arc<AppState>, mut plan: Plan, recover: bool) -> bool {
             }
             Ok(()) => state.set_pending_umbilical_valve_state(KEYS[index], open),
             Err(false) => {
-                log::warn!("Cold flow output admission unavailable: index={index} open={open}; confirmation remains incomplete");
+                log::warn!(
+                    "Cold flow output admission unavailable: index={index} open={open}; confirmation remains incomplete"
+                );
                 plan.failed = true;
-            },
+            }
         }
         plan.packet = None;
         plan.next_effect += 1;
@@ -420,16 +486,32 @@ fn apply_bounded(state: &Arc<AppState>, mut plan: Plan, recover: bool) -> bool {
             let _dispatch = dispatch_gate();
             let mut rt = state.gse.lock().unwrap();
             if rt.cold_flow.as_ref().is_some_and(|s| {
-                s.key == plan.key && s.revision == plan.revision && !s.retired
-                    && !matches!(s.controller.observation().phase,
-                        ColdPhase::PauseClosing | ColdPhase::ParkedUnverified | ColdPhase::Paused
-                            | ColdPhase::CancelClosing | ColdPhase::CancelRelieving)
+                s.key == plan.key
+                    && s.revision == plan.revision
+                    && !s.retired
+                    && !matches!(
+                        s.controller.observation().phase,
+                        ColdPhase::PauseClosing
+                            | ColdPhase::ParkedUnverified
+                            | ColdPhase::Paused
+                            | ColdPhase::CancelClosing
+                            | ColdPhase::CancelRelieving
+                    )
             }) {
-                let effects = rt.cold_flow.as_mut().unwrap().controller.park_for_transport(plan.input.now_ms);
+                let effects = rt
+                    .cold_flow
+                    .as_mut()
+                    .unwrap()
+                    .controller
+                    .park_for_transport(plan.input.now_ms);
                 make_plan(&mut rt, effects, plan.input)
-            } else { None }
+            } else {
+                None
+            }
         };
-        if let Some(closure) = closure { apply_bounded(state, closure, false); }
+        if let Some(closure) = closure {
+            apply_bounded(state, closure, false);
+        }
     }
     if let Some(router) = state.topology_router.get() {
         crate::telemetry_task::flush_command_tx(router, "Auto Cold Flow");
@@ -447,7 +529,11 @@ async fn perform_waiting_out_core(
     requested: LaunchAdmission,
     request: Request,
 ) -> Result<(), &'static str> {
-    crate::core_busy::retry(|| perform(state, key, requested, request), |error| *error == ADMISSION_BUSY).await
+    crate::core_busy::retry(
+        || perform(state, key, requested, request),
+        |error| *error == ADMISSION_BUSY,
+    )
+    .await
 }
 fn perform(
     state: &Arc<AppState>,
@@ -461,13 +547,19 @@ fn perform(
         let _dispatch = dispatch_gate();
         match ownership_state(state, requested) {
             CurrentState::PendingBusy => return Err(ADMISSION_BUSY),
-            CurrentState::Invalid => return Err("Cold-flow admission changed or Stop/Launch is active"),
+            CurrentState::Invalid => {
+                return Err("Cold-flow admission changed or Stop/Launch is active");
+            }
             CurrentState::Current => {}
         }
         if !ground_permitted(state) {
             return Err("Cold-flow admission changed or Stop/Launch is active");
         }
-        let retired = if matches!(request, Request::Resume) { super::try_commands_retired(state) } else { Ok(false) };
+        let retired = if matches!(request, Request::Resume) {
+            super::try_commands_retired(state)
+        } else {
+            Ok(false)
+        };
         let mut rt = state.gse.lock().unwrap();
         let input = input(&rt, state, simulation, interlock(state, &policy));
         let session = rt
@@ -478,7 +570,8 @@ fn perform(
         if !same(session.ticket, requested) {
             return Err("Cold-flow original admission is stale");
         }
-        let release_rollback = matches!(request, Request::Release).then(|| session.controller.clone());
+        let release_rollback =
+            matches!(request, Request::Release).then(|| session.controller.clone());
         let effects = match request {
             Request::Release => session.controller.release(input)?,
             Request::Cancel => {
@@ -490,17 +583,15 @@ fn perform(
                 }
                 session.controller.cancel(input.now_ms)
             }
-            Request::Park => {
-                match session.controller.observation().phase {
-                    ColdPhase::CancelClosing | ColdPhase::CancelRelieving | ColdPhase::Cancelled => {
-                        return Err("Cold-flow cancellation already pending or complete");
-                    }
-                    ColdPhase::PauseClosing | ColdPhase::ParkedUnverified | ColdPhase::Paused => {
-                        return Err("Cold flow is already paused");
-                    }
-                    _ => session.controller.park(input.now_ms),
+            Request::Park => match session.controller.observation().phase {
+                ColdPhase::CancelClosing | ColdPhase::CancelRelieving | ColdPhase::Cancelled => {
+                    return Err("Cold-flow cancellation already pending or complete");
                 }
-            }
+                ColdPhase::PauseClosing | ColdPhase::ParkedUnverified | ColdPhase::Paused => {
+                    return Err("Cold flow is already paused");
+                }
+                _ => session.controller.park(input.now_ms),
+            },
             Request::Resume => {
                 if session.pending.is_some() || retired == Ok(false) {
                     return Err(super::RETIREMENT_PENDING);
@@ -522,7 +613,9 @@ fn perform(
     }
     // Policy refresh can inspect SDK topology. A retained Busy owner must
     // return now; the ordinary periodic refresh owns its later observation.
-    if !pending_plan(state) { crate::sequences::refresh_action_policy_now(state); }
+    if !pending_plan(state) {
+        crate::sequences::refresh_action_policy_now(state);
+    }
     Ok(())
 }
 fn reply(result: Result<(), &'static str>, key: RunKey) -> Response {
@@ -569,10 +662,15 @@ pub(super) fn status(state: &AppState) -> Status {
                 && !rt.operational.saved.automatic_abort_claimed
                 && rt.operational.saved.qualification.fault().is_none());
         (
-            start_target(&rt, input(&rt, state, simulation, interlock(state, &policy))),
+            start_target(
+                &rt,
+                input(&rt, state, simulation, interlock(state, &policy)),
+            ),
             rt.engine.config.pressure_ceiling_psi,
             input(&rt, state, simulation, interlock(state, &policy)),
-            (rt.engine.active() && !hold_handoff(&rt)) || rt.fill_trim.is_some() || rt.turbocharge.is_some(),
+            (rt.engine.active() && !hold_handoff(&rt))
+                || rt.fill_trim.is_some()
+                || rt.turbocharge.is_some(),
             ready,
             rt.cold_flow
                 .as_ref()
@@ -607,7 +705,11 @@ pub(super) fn status(state: &AppState) -> Status {
         version: 1,
         target_psi: target,
         start_available: reason.is_empty(),
-        valid_for_ms: if reason.is_empty() { gse_sequence::cold_flow::start_input_valid_for_ms(source) } else { 0 },
+        valid_for_ms: if reason.is_empty() {
+            gse_sequence::cold_flow::start_input_valid_for_ms(source)
+        } else {
+            0
+        },
         backend_instance: state.sequence_progress.backend_instance(),
         reset_epoch: format!("{:016x}", ticket.generation),
         reason,
@@ -655,7 +757,9 @@ fn recording_preflight(
     let policy = state.action_policy_snapshot();
     let _dispatch = dispatch_gate();
     if crate::sequence_access::disabled_command(state, "AutoColdFlow") {
-        return Err(PreparationError::Invalid(crate::sequence_access::DISABLED_REASON));
+        return Err(PreparationError::Invalid(
+            crate::sequence_access::DISABLED_REASON,
+        ));
     }
     preparation_ownership(state, requested)?;
     if matches!(
@@ -683,11 +787,11 @@ fn recording_preflight(
     }
     if !crate::runtime_mode::is_hitl()
         && (rt.operational.running
-        || rt.operational.saved.automatic_abort_claimed
-        || rt.operational.saved.qualification.fault().is_some()
-        || !rt.operational.startup_configured
-        || !rt.operational.topology_stable
-        || rt.operational.persist_error.is_some())
+            || rt.operational.saved.automatic_abort_claimed
+            || rt.operational.saved.qualification.fault().is_some()
+            || !rt.operational.startup_configured
+            || !rt.operational.topology_stable
+            || rt.operational.persist_error.is_some())
     {
         return Err(PreparationError::Invalid(
             "Cold flow requires current ground safety readiness",
@@ -800,7 +904,9 @@ async fn start(
                 ));
             }
             if crate::sequence_access::disabled_command(&state, "AutoColdFlow") {
-                return Err(PreparationError::Invalid(crate::sequence_access::DISABLED_REASON));
+                return Err(PreparationError::Invalid(
+                    crate::sequence_access::DISABLED_REASON,
+                ));
             }
             preparation_ownership(&state, requested)?;
             if matches!(
@@ -829,11 +935,11 @@ async fn start(
             }
             if !crate::runtime_mode::is_hitl()
                 && (rt.operational.running
-                || rt.operational.saved.automatic_abort_claimed
-                || rt.operational.saved.qualification.fault().is_some()
-                || !rt.operational.startup_configured
-                || !rt.operational.topology_stable
-                || rt.operational.persist_error.is_some())
+                    || rt.operational.saved.automatic_abort_claimed
+                    || rt.operational.saved.qualification.fault().is_some()
+                    || !rt.operational.startup_configured
+                    || !rt.operational.topology_stable
+                    || rt.operational.persist_error.is_some())
             {
                 return Err(PreparationError::Invalid(
                     "Cold flow requires current ground safety readiness",
@@ -975,7 +1081,10 @@ pub(super) async fn cancel_authenticated(
     let Some(_claim) = claim_operator_dispatch(state, ticket.generation) else {
         return StatusCode::CONFLICT.into_response();
     };
-    reply(perform_waiting_out_core(state, &key, ticket, Request::Cancel).await, key)
+    reply(
+        perform_waiting_out_core(state, &key, ticket, Request::Cancel).await,
+        key,
+    )
 }
 pub(super) async fn park_authenticated(
     state: &Arc<AppState>,
@@ -985,7 +1094,10 @@ pub(super) async fn park_authenticated(
     let Some(_claim) = claim_operator_dispatch(state, ticket.generation) else {
         return StatusCode::CONFLICT.into_response();
     };
-    reply(perform_waiting_out_core(state, &key, ticket, Request::Park).await, key)
+    reply(
+        perform_waiting_out_core(state, &key, ticket, Request::Park).await,
+        key,
+    )
 }
 pub(super) async fn resume_authenticated(
     state: &Arc<AppState>,
@@ -995,7 +1107,10 @@ pub(super) async fn resume_authenticated(
     let Some(_claim) = claim_operator_dispatch(state, ticket.generation) else {
         return StatusCode::CONFLICT.into_response();
     };
-    reply(perform_waiting_out_core(state, &key, ticket, Request::Resume).await, key)
+    reply(
+        perform_waiting_out_core(state, &key, ticket, Request::Resume).await,
+        key,
+    )
 }
 /// Live Pause/Resume/Cancel admission for the owned cold-flow run.
 pub(super) fn controls(
@@ -1005,7 +1120,14 @@ pub(super) fn controls(
 ) -> Option<crate::sequence_progress::RunControls> {
     use crate::sequence_progress::Gate;
     let simulation = crate::simulation_clock_ms();
-    let ticket = state.gse.lock().unwrap().cold_flow.as_ref().filter(|s| s.active())?.ticket;
+    let ticket = state
+        .gse
+        .lock()
+        .unwrap()
+        .cold_flow
+        .as_ref()
+        .filter(|s| s.active())?
+        .ticket;
     let owned = permitted(state, ticket);
     let retired = commands_retired(state);
     let rt = state.gse.lock().unwrap();
@@ -1098,7 +1220,10 @@ pub(crate) async fn dispatch_panel(state: &Arc<AppState>, intent: PanelIntent) {
     let Some(_claim) = claim_operator_dispatch(state, intent.generation) else {
         return;
     };
-    if perform_waiting_out_core(state, &intent.key, ticket, Request::Release).await.is_ok() {
+    if perform_waiting_out_core(state, &intent.key, ticket, Request::Release)
+        .await
+        .is_ok()
+    {
         audit_admission("physical_panel_release", &intent.key, &principal);
     }
     // Every path ends here. There is NO normal Launch fallback.
@@ -1116,7 +1241,9 @@ pub(super) fn tick(state: &Arc<AppState>, is_interlocked: bool) -> bool {
             session.ticket
         };
         let current = ownership_state(state, ticket);
-        if current == CurrentState::PendingBusy { return true; }
+        if current == CurrentState::PendingBusy {
+            return true;
+        }
         let retired = commands_retired(state);
         let mut rt = state.gse.lock().unwrap();
         let input = input(&rt, state, simulation, is_interlocked);
@@ -1141,7 +1268,10 @@ pub(super) fn tick(state: &Arc<AppState>, is_interlocked: bool) -> bool {
             Some(pending)
         } else {
             let effects = rt.cold_flow.as_mut().unwrap().controller.tick(input);
-            make_plan(&mut rt, effects, input).map(|plan| PendingPlan { plan, recover: true })
+            make_plan(&mut rt, effects, input).map(|plan| PendingPlan {
+                plan,
+                recover: true,
+            })
         }
     };
     if let Some(pending) = plan {
@@ -1157,13 +1287,18 @@ pub(super) fn cancel_or_park_current(state: &Arc<AppState>, park: bool) {
             .filter(|s| s.active())
             .map(|s| (s.key.clone(), s.ticket))
     };
-    let Some((key, ticket)) = current else { return; };
+    let Some((key, ticket)) = current else {
+        return;
+    };
     let request = if park { Request::Park } else { Request::Cancel };
     let report = move |state: &AppState, reason: &str| {
-        crate::web::emit_notification_warning(state, format!(
-            "Cold-flow {} was not applied: {reason}",
-            if park { "pause" } else { "cancel" },
-        ));
+        crate::web::emit_notification_warning(
+            state,
+            format!(
+                "Cold-flow {} was not applied: {reason}",
+                if park { "pause" } else { "cancel" },
+            ),
+        );
     };
     match perform(state, &key, ticket, request) {
         Ok(()) => {}
@@ -1174,7 +1309,9 @@ pub(super) fn cancel_or_park_current(state: &Arc<AppState>, park: bool) {
             Ok(runtime) => {
                 let state = state.clone();
                 runtime.spawn(async move {
-                    if let Err(reason) = perform_waiting_out_core(&state, &key, ticket, request).await {
+                    if let Err(reason) =
+                        perform_waiting_out_core(&state, &key, ticket, request).await
+                    {
                         report(&state, reason);
                     }
                 });
@@ -1192,7 +1329,11 @@ pub(super) fn cancel_or_park_current(state: &Arc<AppState>, park: bool) {
     }
 }
 pub(super) fn manual_handoff(cmd: &TelemetryCommand) -> bool {
-    super::valve_command(cmd) || matches!(cmd, TelemetryCommand::Igniter | TelemetryCommand::RetractPlumbing)
+    super::valve_command(cmd)
+        || matches!(
+            cmd,
+            TelemetryCommand::Igniter | TelemetryCommand::RetractPlumbing
+        )
 }
 pub(super) fn handle_under_dispatch(state: &Arc<AppState>, cmd: &TelemetryCommand) -> bool {
     if !active(state) {
@@ -1224,7 +1365,10 @@ pub(super) fn handle_under_dispatch(state: &Arc<AppState>, cmd: &TelemetryComman
     // Only competing automation belongs to this controller. Utilities, lights
     // and other operator commands keep their normal dispatch path.
     super::action(cmd).is_some()
-        || matches!(cmd, TelemetryCommand::Launch | TelemetryCommand::Turbocharge)
+        || matches!(
+            cmd,
+            TelemetryCommand::Launch | TelemetryCommand::Turbocharge
+        )
         || crate::sequences::command_name(cmd) == "GroundStationLaunch"
         || crate::sequences::command_name(cmd) == "IgniterSequence"
 }

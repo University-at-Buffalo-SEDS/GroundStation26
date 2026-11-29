@@ -105,22 +105,37 @@ pub(crate) struct LocalStopAdmission {
     timestamp: u64,
 }
 impl LocalStopAdmission {
-    pub(crate) fn generation(&self) -> u64 { self.generation }
-    pub(crate) fn epoch(&self) -> u64 { self.epoch }
-    pub(crate) fn wire(&self) -> WirePolicy { self.wire }
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+    pub(crate) fn wire(&self) -> WirePolicy {
+        self.wire
+    }
     /// This station's own original: the primary's, or an RRLS's while its
     /// takeover makes it the AV bay's station (it then writes the Aborted
     /// FLIGHT_STATE itself; RF and PB take an Abort only from that).
     fn is_primary_original(&self, state: &AppState, router: &Router) -> bool {
         let own_station = if crate::rrls::is_rrls() {
-            crate::rrls::takeover_active() && state.canonical_network_sender_id(&self.sender) == "RRLS"
+            crate::rrls::takeover_active()
+                && state.canonical_network_sender_id(&self.sender) == "RRLS"
         } else {
-            state.board_from_network_sender(&self.sender) == Some(crate::types::Board::GroundStation)
+            state.board_from_network_sender(&self.sender)
+                == Some(crate::types::Board::GroundStation)
         };
         own_station
             && self.router == router as *const Router as usize
-            && state.topology_router.get().is_some_and(|owner| std::ptr::eq(owner.as_ref(), router))
-            && self.timestamp == match self.wire { WirePolicy::Untimed => 0, WirePolicy::KnownUtc(original) => original.ms as u64 }
+            && state
+                .topology_router
+                .get()
+                .is_some_and(|owner| std::ptr::eq(owner.as_ref(), router))
+            && self.timestamp
+                == match self.wire {
+                    WirePolicy::Untimed => 0,
+                    WirePolicy::KnownUtc(original) => original.ms as u64,
+                }
     }
 }
 /// What a published Abort still has to record. Writing it may wait on a disk.
@@ -143,7 +158,9 @@ pub(crate) fn publish_local_claim_unrecorded(
     claim: &mut Claim,
     published: impl FnOnce(&Claim),
 ) -> sedsnet::TelemetryResult<Option<Published>> {
-    let Some(receipt) = publish_claim_receipt(state, router, claim)? else { return Ok(None); };
+    let Some(receipt) = publish_claim_receipt(state, router, claim)? else {
+        return Ok(None);
+    };
     // Transmit only: received packets are the router worker's, and their
     // handlers wait on station state.
     let flush_error = crate::telemetry_task::dispatch_abort_tx(router).err();
@@ -155,7 +172,11 @@ pub(crate) fn publish_local_claim_unrecorded(
         let _ = crate::telemetry_task::dispatch_abort_tx(router);
         state.show_local_manual_stop();
     }
-    Ok(Some(Published { receipt, flush_error, flight_state }))
+    Ok(Some(Published {
+        receipt,
+        flush_error,
+        flight_state,
+    }))
 }
 impl Published {
     /// Everything the station keeps or shows of this Abort.
@@ -165,8 +186,12 @@ impl Published {
         }
         if let Some(flight_state) = self.flight_state {
             state.record_local_manual_stop(flight_state);
-            log::debug!("local Manual Stop host admission packet={} epoch={} source_utc={}",
-                self.receipt.packet_id, self.receipt.epoch, self.receipt.timestamp);
+            log::debug!(
+                "local Manual Stop host admission packet={} epoch={} source_utc={}",
+                self.receipt.packet_id,
+                self.receipt.epoch,
+                self.receipt.timestamp
+            );
         }
     }
 }
@@ -176,7 +201,9 @@ pub(crate) fn publish_local_claim(
     router: &Router,
     claim: &mut Claim,
 ) -> sedsnet::TelemetryResult<bool> {
-    let Some(published) = publish_local_claim_unrecorded(state, router, claim, |_| {})? else { return Ok(false); };
+    let Some(published) = publish_local_claim_unrecorded(state, router, claim, |_| {})? else {
+        return Ok(false);
+    };
     published.record(state);
     Ok(true)
 }
@@ -213,9 +240,17 @@ fn publish_claim_receipt(
         };
         wire
     };
-    let (packet_id, sender, timestamp) = crate::telemetry_task::queue_manual_abort_wire_receipted(router, wire)?;
-    Ok(Some(LocalStopAdmission { generation, epoch: claim.epoch(), wire,
-        router: router as *const Router as usize, packet_id, sender, timestamp }))
+    let (packet_id, sender, timestamp) =
+        crate::telemetry_task::queue_manual_abort_wire_receipted(router, wire)?;
+    Ok(Some(LocalStopAdmission {
+        generation,
+        epoch: claim.epoch(),
+        wire,
+        router: router as *const Router as usize,
+        packet_id,
+        sender,
+        timestamp,
+    }))
 }
 struct Reservation(Arc<AppState>);
 impl Drop for Reservation {
@@ -257,7 +292,9 @@ pub(crate) async fn refresh(state: &Arc<AppState>, router: &Arc<Router>) {
     // A ceiling is an upper bound, NEVER an occurrence/packet timestamp.
     let Some(ceiling) = crate::system_clock::required_control_network_stamp(router)
         .ok()
-        .map(|actual| crate::network_stamp::Stamp::new(actual.epoch, actual.ms.saturating_add(2000)))
+        .map(|actual| {
+            crate::network_stamp::Stamp::new(actual.epoch, actual.ms.saturating_add(2000))
+        })
     else {
         return;
     };
@@ -358,7 +395,9 @@ pub(crate) async fn before_prepare(state: &Arc<AppState>) -> Result<(), &'static
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
-pub(crate) fn retained_bound(state: &AppState) -> Result<crate::network_stamp::Stamp, &'static str> {
+pub(crate) fn retained_bound(
+    state: &AppState,
+) -> Result<crate::network_stamp::Stamp, &'static str> {
     let ceiling = state
         .launch_history
         .try_lock()
@@ -373,6 +412,10 @@ pub(crate) fn retained_bound(state: &AppState) -> Result<crate::network_stamp::S
 }
 
 #[cfg(test)]
-mod local_stop_sdk_tests { include!("local_stop_sdk_tests.rs"); }
+mod local_stop_sdk_tests {
+    include!("local_stop_sdk_tests.rs");
+}
 #[cfg(test)]
-mod rrls_takeover_abort_tests { include!("rrls_takeover_abort_tests.rs"); }
+mod rrls_takeover_abort_tests {
+    include!("rrls_takeover_abort_tests.rs");
+}

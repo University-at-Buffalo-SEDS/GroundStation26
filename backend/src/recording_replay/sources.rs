@@ -54,7 +54,8 @@ impl Source {
     pub(crate) fn parse(id: &str) -> Option<Self> {
         if let Some(rest) = id.strip_prefix("range.") {
             let (a, b) = rest.split_once('.')?;
-            let digits = |s: &str| !s.is_empty() && s.len() <= 16 && s.bytes().all(|c| c.is_ascii_digit());
+            let digits =
+                |s: &str| !s.is_empty() && s.len() <= 16 && s.bytes().all(|c| c.is_ascii_digit());
             if !digits(a) || !digits(b) {
                 return None;
             }
@@ -62,7 +63,11 @@ impl Source {
             return (end_ms > start_ms).then_some(Self::Range { start_ms, end_ms });
         }
         let capture = |rest: &str| {
-            matches!(RecordingId::parse(rest), Some(RecordingId::Event { file: None, .. })).then(|| rest.to_owned())
+            matches!(
+                RecordingId::parse(rest),
+                Some(RecordingId::Event { file: None, .. })
+            )
+            .then(|| rest.to_owned())
         };
         if let Some(rest) = id.strip_prefix("merge-sd.") {
             return capture(rest).map(Self::MergeSd);
@@ -73,7 +78,9 @@ impl Source {
         if let Some(rest) = id.strip_prefix("fire.") {
             let ok = !rest.is_empty()
                 && rest.len() <= 96
-                && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
             return ok.then(|| Self::Fire(rest.to_owned()));
         }
         RecordingId::parse(id).map(|_| Self::File(id.to_owned()))
@@ -98,7 +105,9 @@ impl Source {
     pub(crate) fn capture_id(&self) -> Option<String> {
         match self {
             Self::File(id) => match RecordingId::parse(id)? {
-                RecordingId::Event { kind, folder, .. } => Some(RecordingId::event_id(kind, &folder)),
+                RecordingId::Event { kind, folder, .. } => {
+                    Some(RecordingId::event_id(kind, &folder))
+                }
                 _ => None,
             },
             Self::MergeSd(id) | Self::SdOnly(id) => Some(id.clone()),
@@ -109,7 +118,9 @@ impl Source {
 
 /// The capture folder of a capture id, resolved through the guarded lookup.
 pub(crate) async fn capture_folder(root: &Path, capture_id: &str) -> Option<PathBuf> {
-    let path = crate::recording_export::recording_path(root, capture_id).await.ok()?;
+    let path = crate::recording_export::recording_path(root, capture_id)
+        .await
+        .ok()?;
     path.parent().map(Path::to_path_buf)
 }
 
@@ -128,10 +139,17 @@ async fn open_file(root: &Path, id: &str) -> Result<SqlitePool, StatusCode> {
     let path = crate::recording_export::recording_path(root, id).await?;
     let db = SqlitePoolOptions::new()
         .max_connections(1)
-        .connect_with(SqliteConnectOptions::new().filename(path).read_only(true).create_if_missing(false))
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(path)
+                .read_only(true)
+                .create_if_missing(false),
+        )
         .await
         .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-    crate::recording_sd::activate_resolved(&db).await.map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    crate::recording_sd::activate_resolved(&db)
+        .await
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     Ok(db)
 }
 
@@ -156,7 +174,11 @@ async fn cached(root: &Path, id: &str, source: &Source) -> Result<SqlitePool, St
         cache.sort_by_key(|e| e.used);
         cache.remove(0);
     }
-    cache.push(Entry { key, pool: pool.clone(), used: Instant::now() });
+    cache.push(Entry {
+        key,
+        pool: pool.clone(),
+        used: Instant::now(),
+    });
     Ok(pool)
 }
 
@@ -216,7 +238,8 @@ async fn build_range(root: &Path, start: i64, end: i64) -> anyhow::Result<Sqlite
         return Err(SourceError::Invalid.into());
     }
     let rolling = recording_store::rolling_dir(root);
-    let segments = recording_store::segments_for_window(&recording_store::scan_segments(&rolling), start, end);
+    let segments =
+        recording_store::segments_for_window(&recording_store::scan_segments(&rolling), start, end);
     if segments.is_empty() {
         return Err(SourceError::NotFound.into());
     }
@@ -229,17 +252,23 @@ async fn build_range(root: &Path, start: i64, end: i64) -> anyhow::Result<Sqlite
 }
 
 async fn attach(db: &SqlitePool, path: &Path) -> Result<(), sqlx::Error> {
-    sqlx::query("ATTACH DATABASE ? AS src").bind(path.to_string_lossy().into_owned()).execute(db).await.map(|_| ())
+    sqlx::query("ATTACH DATABASE ? AS src")
+        .bind(path.to_string_lossy().into_owned())
+        .execute(db)
+        .await
+        .map(|_| ())
 }
 async fn detach(db: &SqlitePool) {
     let _ = sqlx::query("DETACH DATABASE src").execute(db).await;
 }
 async fn src_has(db: &SqlitePool, table: &str) -> bool {
-    sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM src.sqlite_master WHERE type='table' AND name=?")
-        .bind(table)
-        .fetch_one(db)
-        .await
-        .unwrap_or(0)
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM src.sqlite_master WHERE type='table' AND name=?",
+    )
+    .bind(table)
+    .fetch_one(db)
+    .await
+    .unwrap_or(0)
         > 0
 }
 
@@ -300,7 +329,10 @@ pub(crate) struct OverRangeRecords {
 impl OverRangeRecords {
     /// Adds the `v=ovr` entries of one `# seds-sd-records,...` line.
     pub(crate) fn add_records_line(&mut self, line: &str) {
-        let Some(rest) = line.trim_end_matches(['\r', '\n']).strip_prefix("# seds-sd-records,") else {
+        let Some(rest) = line
+            .trim_end_matches(['\r', '\n'])
+            .strip_prefix("# seds-sd-records,")
+        else {
             return;
         };
         for entry in rest.split(',') {
@@ -317,14 +349,21 @@ impl OverRangeRecords {
         }
     }
     fn declares(&self, sensor: &str) -> bool {
-        self.exact.iter().any(|l| l == sensor) || self.prefixes.iter().any(|p| sensor.starts_with(p.as_str()))
+        self.exact.iter().any(|l| l == sensor)
+            || self.prefixes.iter().any(|p| sensor.starts_with(p.as_str()))
     }
 }
 
 fn sd_type_name(board: &str, sensor: &str) -> String {
     let clean: String = sensor
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
         .take(64)
         .collect();
     format!("{board}_SD_{clean}")
@@ -345,7 +384,11 @@ pub(crate) fn sd_row(board: &str, line: &str) -> Option<Result<SdRow, ()>> {
 /// records: a flagged row is the over-range marker and its numbers (the
 /// invalid linear conversion, calibrated `inf`) are never read; an in-range
 /// row of such a record reads `calibrated_value`.
-pub(crate) fn sd_row_with(board: &str, line: &str, over_range: &OverRangeRecords) -> Option<Result<SdRow, ()>> {
+pub(crate) fn sd_row_with(
+    board: &str,
+    line: &str,
+    over_range: &OverRangeRecords,
+) -> Option<Result<SdRow, ()>> {
     if line.is_empty() || line.starts_with('#') || line.starts_with("timestamp_ms") {
         return None;
     }
@@ -366,7 +409,13 @@ pub(crate) fn sd_row_with(board: &str, line: &str, over_range: &OverRangeRecords
             .take(64)
             .collect()
     };
-    let channel = (board == "DAQ").then(|| Channel::ALL.into_iter().find(|c| c.daq_sensors().contains(&sensor))).flatten();
+    let channel = (board == "DAQ")
+        .then(|| {
+            Channel::ALL
+                .into_iter()
+                .find(|c| c.daq_sensors().contains(&sensor))
+        })
+        .flatten();
     let flagged = over_range.declares(sensor);
     let values = match fields[3].trim() {
         _ if !flagged => None,
@@ -395,12 +444,21 @@ pub(crate) fn sd_row_with(board: &str, line: &str, over_range: &OverRangeRecords
         Some(c) => c.gs_type().0.to_owned(),
         None => sd_type_name(board, sensor),
     };
-    Some(Ok(SdRow { timestamp_ms, data_type, sender_id: sd_sender(board), values }))
+    Some(Ok(SdRow {
+        timestamp_ms,
+        data_type,
+        sender_id: sd_sender(board),
+        values,
+    }))
 }
 
 /// Network-time rows of one board SD file, and how many data rows were on the
 /// board's local clock (not alignable, skipped).
-pub(crate) fn read_sd_file(board: &str, path: &Path, limit: usize) -> anyhow::Result<(Vec<SdRow>, u64)> {
+pub(crate) fn read_sd_file(
+    board: &str,
+    path: &Path,
+    limit: usize,
+) -> anyhow::Result<(Vec<SdRow>, u64)> {
     let reader = BufReader::new(std::fs::File::open(path)?);
     let (mut rows, mut local) = (Vec::new(), 0u64);
     let mut over_range = OverRangeRecords::default();
@@ -449,7 +507,11 @@ pub(crate) fn attached_sd_files(capture_db: &Path) -> Vec<(String, String, PathB
     };
     let mut out = Vec::new();
     for entry in &manifest.board_sd {
-        for name in entry.lead_up_file.iter().chain(std::iter::once(&entry.file)) {
+        for name in entry
+            .lead_up_file
+            .iter()
+            .chain(std::iter::once(&entry.file))
+        {
             if let Some(path) = board_sd::attached_path(capture_db, &entry.board, name) {
                 out.push((entry.board.clone(), name.clone(), path));
             }
@@ -458,8 +520,15 @@ pub(crate) fn attached_sd_files(capture_db: &Path) -> Vec<(String, String, PathB
     out
 }
 
-async fn build_capture(root: &Path, capture: &str, rows: bool, sd: bool) -> anyhow::Result<SqlitePool> {
-    let path = crate::recording_export::recording_path(root, capture).await.map_err(|_| SourceError::NotFound)?;
+async fn build_capture(
+    root: &Path,
+    capture: &str,
+    rows: bool,
+    sd: bool,
+) -> anyhow::Result<SqlitePool> {
+    let path = crate::recording_export::recording_path(root, capture)
+        .await
+        .map_err(|_| SourceError::NotFound)?;
     let db = memory_db().await?;
     copy_capture(&db, &path, rows).await?;
     if sd {
@@ -487,10 +556,15 @@ pub(crate) const THRUST_TYPE: &str = "BURN_REPORT_THRUST";
 /// The thrust curve's time zero (network ms) for a fire archive entry: its
 /// burn report's ignition reference, else midnight UTC of its date.
 pub(crate) fn fire_t0(root: &Path, record: &crate::fire_archive::FireRecord) -> i64 {
-    if let Some(report) = record.burn_report_id.as_deref().and_then(|id| crate::burn_report::find(root, id)) {
+    if let Some(report) = record
+        .burn_report_id
+        .as_deref()
+        .and_then(|id| crate::burn_report::find(root, id))
+    {
         return report.ignition_ms;
     }
-    static FORMAT: &[time::format_description::FormatItem<'static>] = time::macros::format_description!("[year]-[month]-[day]");
+    static FORMAT: &[time::format_description::FormatItem<'static>] =
+        time::macros::format_description!("[year]-[month]-[day]");
     time::Date::parse(&record.date, FORMAT)
         .map(|d| d.midnight().assume_utc().unix_timestamp() * 1000)
         .unwrap_or(0)
@@ -499,8 +573,13 @@ pub(crate) fn fire_t0(root: &Path, record: &crate::fire_archive::FireRecord) -> 
 async fn build_fire(root: &Path, id: &str) -> anyhow::Result<SqlitePool> {
     let record = crate::fire_archive::get(root, id).ok_or(SourceError::NotFound)?;
     if let Some(capture) = record.capture_id.as_deref()
-        && matches!(RecordingId::parse(capture), Some(RecordingId::Event { file: None, .. }))
-        && crate::recording_export::recording_path(root, capture).await.is_ok()
+        && matches!(
+            RecordingId::parse(capture),
+            Some(RecordingId::Event { file: None, .. })
+        )
+        && crate::recording_export::recording_path(root, capture)
+            .await
+            .is_ok()
     {
         return build_capture(root, capture, true, true).await;
     }
@@ -513,7 +592,10 @@ async fn build_fire(root: &Path, id: &str) -> anyhow::Result<SqlitePool> {
     // A fire is a stand burn: test fire unless the archive says simulated.
     let mode = serde_json::json!({"mode": "test_fire", "igt_active": false, "source": "fire_archive",
         "provenance": if record.simulated { "simulated" } else { "hardware" }});
-    let first = curve.first().map(|p| t0 + (p[0] * 1000.0) as i64).unwrap_or(t0);
+    let first = curve
+        .first()
+        .map(|p| t0 + (p[0] * 1000.0) as i64)
+        .unwrap_or(t0);
     sqlx::query("INSERT INTO telemetry(timestamp_ms,data_type,sender_id,payload_json) VALUES(?,'GS_STATION_MODE','GS',?)")
         .bind(first.min(t0))
         .bind(mode.to_string())
@@ -556,32 +638,84 @@ mod sd_row_tests {
     #[test]
     fn v4_over_range_flag_is_a_marker_never_a_number() {
         let mut ovr = OverRangeRecords::default();
-        ovr.add_records_line("# seds-sd-records,input_voltage_v:a=code:r=V:c=V,vdda_v:a=code:r=V:c=V\r");
+        ovr.add_records_line(
+            "# seds-sd-records,input_voltage_v:a=code:r=V:c=V,vdda_v:a=code:r=V:c=V\r",
+        );
         ovr.add_records_line(V4_RECORDS);
         let row = |line: &str| match sd_row_with("DAQ", line, &ovr) {
             Some(Ok(row)) => Some(row.values),
             _ => None,
         };
         // In range: the calibrated value, as in v3.
-        assert_eq!(row("1800000000000,5,kg1000_v,,123,0.5,250,network,,,5000,1000000,1"), Some(vec![250.0]));
-        assert_eq!(row("1800000000000,5,kg1000_v,1,9000000,2.57,inf,network,,,5000,1000000,2"), Some(vec![f32::INFINITY]));
-        assert_eq!(row("1800000000000,5,kg1000_v,-1,-9000000,-2.57,-inf,network,,,5000,1000000,3"), Some(vec![f32::NEG_INFINITY]));
-        assert_eq!(row("1800000000000,5,kg1000_v,2,9000000,2.57,inf,network,,,5000,1000000,4"), None, "bad flag");
+        assert_eq!(
+            row("1800000000000,5,kg1000_v,,123,0.5,250,network,,,5000,1000000,1"),
+            Some(vec![250.0])
+        );
+        assert_eq!(
+            row("1800000000000,5,kg1000_v,1,9000000,2.57,inf,network,,,5000,1000000,2"),
+            Some(vec![f32::INFINITY])
+        );
+        assert_eq!(
+            row("1800000000000,5,kg1000_v,-1,-9000000,-2.57,-inf,network,,,5000,1000000,3"),
+            Some(vec![f32::NEG_INFINITY])
+        );
+        assert_eq!(
+            row("1800000000000,5,kg1000_v,2,9000000,2.57,inf,network,,,5000,1000000,4"),
+            None,
+            "bad flag"
+        );
         // vdda_v is its own series.
-        let vdda = sd_row_with("DAQ", "1800000000000,5,vdda_v,,1497,3.301,3.301,network,,,5,1000,5", &ovr);
+        let vdda = sd_row_with(
+            "DAQ",
+            "1800000000000,5,vdda_v,,1497,3.301,3.301,network,,,5,1000,5",
+            &ovr,
+        );
         assert_eq!(vdda.unwrap().unwrap().data_type, "DAQ_SD_VDDA_V");
         // v3 (no v=ovr): the value column is read as before.
-        assert_eq!(sd_row("DAQ", "1800000000000,5,kg1000_v,1,9000000,2.57,inf,network,,,5000,1000000,2").unwrap().unwrap().values, vec![1.0]);
+        assert_eq!(
+            sd_row(
+                "DAQ",
+                "1800000000000,5,kg1000_v,1,9000000,2.57,inf,network,,,5000,1000000,2"
+            )
+            .unwrap()
+            .unwrap()
+            .values,
+            vec![1.0]
+        );
     }
 
     #[tokio::test]
     async fn over_range_rows_store_null_and_the_packed_column() {
         let db = memory_db().await.unwrap();
-        let row = |values: Vec<f32>| SdRow { timestamp_ms: 1, data_type: "DAQ_SD_KG1000_V".into(), sender_id: "DAQ_SD".into(), values };
-        insert_sd_rows(&db, &[row(vec![2.5]), row(vec![f32::INFINITY]), row(vec![f32::NEG_INFINITY])]).await.unwrap();
+        let row = |values: Vec<f32>| SdRow {
+            timestamp_ms: 1,
+            data_type: "DAQ_SD_KG1000_V".into(),
+            sender_id: "DAQ_SD".into(),
+            values,
+        };
+        insert_sd_rows(
+            &db,
+            &[
+                row(vec![2.5]),
+                row(vec![f32::INFINITY]),
+                row(vec![f32::NEG_INFINITY]),
+            ],
+        )
+        .await
+        .unwrap();
         let stored: Vec<(String, Option<i64>)> =
-            sqlx::query_as("SELECT values_json,over_range FROM telemetry ORDER BY id").fetch_all(&db).await.unwrap();
-        assert_eq!(stored, vec![("[2.5]".into(), None), ("[null]".into(), Some(1)), ("[null]".into(), Some(1 | 1 << 32))]);
+            sqlx::query_as("SELECT values_json,over_range FROM telemetry ORDER BY id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored,
+            vec![
+                ("[2.5]".into(), None),
+                ("[null]".into(), Some(1)),
+                ("[null]".into(), Some(1 | 1 << 32))
+            ]
+        );
     }
 
     #[tokio::test]

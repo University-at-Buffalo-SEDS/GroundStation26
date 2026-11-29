@@ -27,7 +27,8 @@ impl Cameras {
     /// A path may receive video: started by an operator, or a transcoded copy
     /// of a started camera.
     pub(super) fn is_running(&self, path: &str) -> bool {
-        self.running.contains(path.strip_prefix("transcoded-").unwrap_or(path))
+        self.running
+            .contains(path.strip_prefix("transcoded-").unwrap_or(path))
     }
     pub(super) fn start(&mut self, id: &str) {
         self.refused.remove(id);
@@ -41,7 +42,8 @@ impl Cameras {
         if !valid_id(path) || path.starts_with("browser-") || path.starts_with("transcoded-") {
             return;
         }
-        self.refused.retain(|_, seen| now.duration_since(*seen) < REMEMBER);
+        self.refused
+            .retain(|_, seen| now.duration_since(*seen) < REMEMBER);
         if self.refused.len() < MAX_REMEMBERED || self.refused.contains_key(path) {
             self.refused.insert(path.to_owned(), now);
         }
@@ -57,7 +59,9 @@ impl Cameras {
             .chain(
                 self.refused
                     .iter()
-                    .filter(|(id, seen)| now.duration_since(**seen) < REMEMBER && !self.running.contains(*id))
+                    .filter(|(id, seen)| {
+                        now.duration_since(**seen) < REMEMBER && !self.running.contains(*id)
+                    })
                     .map(|(id, _)| (id.clone(), false)),
             )
             .collect();
@@ -68,7 +72,10 @@ impl Cameras {
 
 pub(super) fn routes() -> Router<Arc<MediaState>> {
     Router::new()
-        .route("/api/video/relay-auth", post(relay_auth).layer(DefaultBodyLimit::max(8 * 1024)))
+        .route(
+            "/api/video/relay-auth",
+            post(relay_auth).layer(DefaultBodyLimit::max(8 * 1024)),
+        )
         .route("/api/video/streams/{id}/start", post(start))
         .route("/api/video/streams/{id}/stop", post(stop))
 }
@@ -86,7 +93,11 @@ struct RelayRequest {
 }
 
 fn same_secret(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 /// The relay's authentication hook. Credentials are the relay password the
@@ -121,23 +132,36 @@ async fn relay_auth(
     }
 }
 
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn manager(state: &MediaState, headers: &HeaderMap) -> ApiResult<()> {
-    let principal = crate::web::authorize_headers(&state.app, headers, Permission::ViewData).await?;
+    let principal =
+        crate::web::authorize_headers(&state.app, headers, Permission::ViewData).await?;
     if principal.can_manage_stream() {
         Ok(())
     } else {
-        Err(error(StatusCode::FORBIDDEN, "Stream-manager access required"))
+        Err(error(
+            StatusCode::FORBIDDEN,
+            "Stream-manager access required",
+        ))
     }
 }
 
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 fn camera_id(id: &str) -> ApiResult<String> {
     check_id(id)?;
     Ok(id.strip_prefix("transcoded-").unwrap_or(id).to_owned())
 }
 
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn start(
     State(state): State<Arc<MediaState>>,
     Path(id): Path<String>,
@@ -155,7 +179,10 @@ async fn start(
     Ok(axum::Json(serde_json::json!({"id": id, "running": true})))
 }
 
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn stop(
     State(state): State<Arc<MediaState>>,
     Path(id): Path<String>,
@@ -167,7 +194,10 @@ async fn stop(
     if id.starts_with("browser-") {
         let removed = {
             let mut publishers = state.publishers.lock().await;
-            publishers.iter().position(|p| p.id == id).map(|index| publishers.remove(index))
+            publishers
+                .iter()
+                .position(|p| p.id == id)
+                .map(|index| publishers.remove(index))
         };
         if let Some(publisher) = removed {
             publishing::close(&state, &publisher).await;
@@ -231,12 +261,18 @@ mod tests {
         ]})).unwrap()).unwrap();
         let mut app = crate::state::tests::test_app_state().await;
         Arc::get_mut(&mut app).unwrap().auth = Arc::new(crate::auth::AuthManager::new(users_path));
-        crate::ensure_auth_sessions_table(&app.auth_db).await.unwrap();
+        crate::ensure_auth_sessions_table(&app.auth_db)
+            .await
+            .unwrap();
         for name in ["producer", "viewer"] {
             sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,'[]',0,9999999999999)")
                 .bind(format!("test-{name}")).bind(name).execute(&app.auth_db).await.unwrap();
         }
-        let mut state = media_state(app, "secret".into(), Arc::new(crate::voice::VoiceHub::default()));
+        let mut state = media_state(
+            app,
+            "secret".into(),
+            Arc::new(crate::voice::VoiceHub::default()),
+        );
         state.api_url = api_url;
         state.models = dir.join("models");
         state.recordings = dir.join("video");
@@ -244,21 +280,35 @@ mod tests {
     }
 
     fn hook(user: &str, password: &str, action: &str, path: &str) -> RelayRequest {
-        RelayRequest { user: user.into(), password: password.into(), action: action.into(), path: path.into() }
+        RelayRequest {
+            user: user.into(),
+            password: password.into(),
+            action: action.into(),
+            path: path.into(),
+        }
     }
 
-    async fn call(app: &Router, uri: &str, user: Option<&str>, body: Option<serde_json::Value>) -> (StatusCode, String) {
+    async fn call(
+        app: &Router,
+        uri: &str,
+        user: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, String) {
         let mut request = axum::http::Request::post(uri);
         if let Some(user) = user {
             request = request.header(header::AUTHORIZATION, format!("Bearer test-{user}"));
         }
         let request = match body {
-            Some(body) => request.header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())),
+            Some(body) => request
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string())),
             None => request.body(Body::empty()),
         };
         let response = app.clone().oneshot(request.unwrap()).await.unwrap();
         let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
         (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
@@ -269,17 +319,38 @@ mod tests {
         assert!(state.cameras.lock().unwrap().running.is_empty());
         // Discovery: a sender probing and an FFmpeg publisher are both refused
         // and the camera is listed as stopped.
-        assert!(!relay_decision(&state, &hook("camera", "secret", "read", "pad")));
-        assert!(!relay_decision(&state, &hook("camera", "secret", "publish", "pad")));
-        assert_eq!(state.cameras.lock().unwrap().idle(Instant::now()), vec![("pad".to_owned(), false)]);
+        assert!(!relay_decision(
+            &state,
+            &hook("camera", "secret", "read", "pad")
+        ));
+        assert!(!relay_decision(
+            &state,
+            &hook("camera", "secret", "publish", "pad")
+        ));
+        assert_eq!(
+            state.cameras.lock().unwrap().idle(Instant::now()),
+            vec![("pad".to_owned(), false)]
+        );
         // Viewing is a groundstation read; it never starts the camera.
-        assert!(relay_decision(&state, &hook("groundstation", "secret", "read", "pad")));
+        assert!(relay_decision(
+            &state,
+            &hook("groundstation", "secret", "read", "pad")
+        ));
         assert!(!state.cameras.lock().unwrap().is_running("pad"));
         // Wrong or missing credentials never list or allow anything.
-        assert!(!relay_decision(&state, &hook("camera", "wrong", "publish", "ghost")));
+        assert!(!relay_decision(
+            &state,
+            &hook("camera", "wrong", "publish", "ghost")
+        ));
         assert!(!relay_decision(&state, &hook("", "", "publish", "ghost")));
-        assert!(!relay_decision(&state, &hook("groundstation", "secret", "publish", "pad")));
-        assert!(!relay_decision(&state, &hook("groundstation", "secret", "metrics", "")));
+        assert!(!relay_decision(
+            &state,
+            &hook("groundstation", "secret", "publish", "pad")
+        ));
+        assert!(!relay_decision(
+            &state,
+            &hook("groundstation", "secret", "metrics", "")
+        ));
         assert_eq!(state.cameras.lock().unwrap().idle(Instant::now()).len(), 1);
 
         let app: Router = routes().with_state(state.clone());
@@ -287,30 +358,93 @@ mod tests {
             Some(serde_json::json!({"user":"camera","password":"secret","action":"publish","path":"pad","protocol":"rtsp"}))).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         // Start/stop are stream-manager controls (anonymous viewers are refused).
-        assert_eq!(call(&app, "/api/video/streams/pad/start", None, None).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&app, "/api/video/streams/pad/start", Some("viewer"), None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            call(&app, "/api/video/streams/pad/start", None, None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(&app, "/api/video/streams/pad/start", Some("viewer"), None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
         assert!(!state.cameras.lock().unwrap().is_running("pad"));
-        let (status, body) = call(&app, "/api/video/streams/pad/start", Some("producer"), None).await;
+        let (status, body) =
+            call(&app, "/api/video/streams/pad/start", Some("producer"), None).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap(), serde_json::json!({"id":"pad","running":true}));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"id":"pad","running":true})
+        );
         let (status, _) = call(&app, "/api/video/relay-auth", None,
             Some(serde_json::json!({"user":"camera","password":"secret","action":"publish","path":"pad","protocol":"rtsp"}))).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        assert!(relay_decision(&state, &hook("camera", "secret", "publish", "transcoded-pad")));
-        assert!(!relay_decision(&state, &hook("camera", "secret", "publish", "side")));
-        assert_eq!(call(&app, "/api/video/streams/browser-ab/start", Some("producer"), None).await.0, StatusCode::CONFLICT);
-        assert_eq!(call(&app, "/api/video/streams/..%2Fx/start", Some("producer"), None).await.0, StatusCode::BAD_REQUEST);
-        assert_eq!(call(&app, "/api/video/streams/pad/stop", Some("viewer"), None).await.0, StatusCode::FORBIDDEN);
-        let (status, body) = call(&app, "/api/video/streams/transcoded-pad/stop", Some("producer"), None).await;
+        assert!(relay_decision(
+            &state,
+            &hook("camera", "secret", "publish", "transcoded-pad")
+        ));
+        assert!(!relay_decision(
+            &state,
+            &hook("camera", "secret", "publish", "side")
+        ));
+        assert_eq!(
+            call(
+                &app,
+                "/api/video/streams/browser-ab/start",
+                Some("producer"),
+                None
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            call(
+                &app,
+                "/api/video/streams/..%2Fx/start",
+                Some("producer"),
+                None
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            call(&app, "/api/video/streams/pad/stop", Some("viewer"), None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, body) = call(
+            &app,
+            "/api/video/streams/transcoded-pad/stop",
+            Some("producer"),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["running"], false);
-        assert!(!relay_decision(&state, &hook("camera", "secret", "publish", "pad")));
-        assert!(!relay_decision(&state, &hook("camera", "secret", "publish", "transcoded-pad")));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["running"],
+            false
+        );
+        assert!(!relay_decision(
+            &state,
+            &hook("camera", "secret", "publish", "pad")
+        ));
+        assert!(!relay_decision(
+            &state,
+            &hook("camera", "secret", "publish", "transcoded-pad")
+        ));
 
         // A restart builds a new media state: every camera is stopped again.
         state.cameras.lock().unwrap().start("pad");
         let (restarted, restarted_dir) = fixture("http://127.0.0.1:9".into()).await;
-        assert!(!relay_decision(&restarted, &hook("camera", "secret", "publish", "pad")));
+        assert!(!relay_decision(
+            &restarted,
+            &hook("camera", "secret", "publish", "pad")
+        ));
         std::fs::remove_dir_all(dir).unwrap();
         std::fs::remove_dir_all(restarted_dir).unwrap();
     }
@@ -318,10 +452,20 @@ mod tests {
     #[tokio::test]
     async fn an_empty_relay_password_fails_closed() {
         let (state, dir) = fixture("http://127.0.0.1:9".into()).await;
-        let open = media_state(state.app.clone(), String::new(), Arc::new(crate::voice::VoiceHub::default()));
+        let open = media_state(
+            state.app.clone(),
+            String::new(),
+            Arc::new(crate::voice::VoiceHub::default()),
+        );
         open.cameras.lock().unwrap().start("pad");
-        assert!(!relay_decision(&open, &hook("camera", "", "publish", "pad")));
-        assert!(!relay_decision(&open, &hook("groundstation", "", "api", "")));
+        assert!(!relay_decision(
+            &open,
+            &hook("camera", "", "publish", "pad")
+        ));
+        assert!(!relay_decision(
+            &open,
+            &hook("groundstation", "", "api", "")
+        ));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -352,12 +496,26 @@ mod tests {
         let (state, dir) = fixture(format!("http://{address}")).await;
         state.cameras.lock().unwrap().start("pad");
         state.cameras.lock().unwrap().start("side");
-        assert!(!relay_decision(&state, &hook("camera", "secret", "read", "aft")));
+        assert!(!relay_decision(
+            &state,
+            &hook("camera", "secret", "read", "aft")
+        ));
         let streams = fetch_streams(&state).await.unwrap().0;
-        let summary: Vec<_> = streams.iter().map(|s| (s.id.as_str(), s.live, s.running)).collect();
-        assert_eq!(summary, vec![("pad", true, true), ("aft", false, false), ("side", false, true)]);
+        let summary: Vec<_> = streams
+            .iter()
+            .map(|s| (s.id.as_str(), s.live, s.running))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("pad", true, true),
+                ("aft", false, false),
+                ("side", false, true)
+            ]
+        );
         let app: Router = routes().with_state(state.clone());
-        let (status, body) = call(&app, "/api/video/streams/pad/stop", Some("producer"), None).await;
+        let (status, body) =
+            call(&app, "/api/video/streams/pad/stop", Some("producer"), None).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(*kicked.lock().unwrap(), vec!["0a1b-2c".to_owned()]);
         let streams = fetch_streams(&state).await.unwrap().0;

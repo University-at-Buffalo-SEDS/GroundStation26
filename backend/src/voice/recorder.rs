@@ -37,7 +37,9 @@ const HEADER: usize = 44;
 
 /// Where voice bursts are written, when the deployment enabled recording.
 pub(crate) fn directory() -> Option<PathBuf> {
-    std::env::var_os("GS_VOICE_RECORDINGS_DIR").filter(|d| !d.is_empty()).map(PathBuf::from)
+    std::env::var_os("GS_VOICE_RECORDINGS_DIR")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
 }
 
 struct Frame {
@@ -52,16 +54,31 @@ static RECORDER: OnceLock<Option<SyncSender<Frame>>> = OnceLock::new();
 fn start() -> Option<SyncSender<Frame>> {
     let dir = directory()?;
     let (tx, rx) = sync_channel(QUEUE);
-    std::thread::Builder::new().name("voice-recorder".into()).spawn(move || run(&dir, rx)).ok()?;
-    log::info!("voice chat recording on: {}", directory().unwrap_or_default().display());
+    std::thread::Builder::new()
+        .name("voice-recorder".into())
+        .spawn(move || run(&dir, rx))
+        .ok()?;
+    log::info!(
+        "voice chat recording on: {}",
+        directory().unwrap_or_default().display()
+    );
     Some(tx)
 }
 
 /// One relayed 20 ms frame (`stream` "crew" or "radio"). Never blocks.
 pub(super) fn submit(stream: &'static str, speaker: u32, pcm: &[u8]) {
-    let Some(tx) = RECORDER.get_or_init(start).as_ref() else { return };
-    let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-    let _ = tx.try_send(Frame { stream, speaker, at_ms, pcm: pcm.to_vec() });
+    let Some(tx) = RECORDER.get_or_init(start).as_ref() else {
+        return;
+    };
+    let at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let _ = tx.try_send(Frame {
+        stream,
+        speaker,
+        at_ms,
+        pcm: pcm.to_vec(),
+    });
 }
 
 /// The 44-byte header of a PCM16 mono WAV holding `data` bytes.
@@ -90,7 +107,8 @@ pub(crate) fn duration_ms(file_bytes: u64) -> i64 {
 /// `<start_ms>-<speaker>.wav` -> start_ms.
 pub(crate) fn start_of(file: &str) -> Option<i64> {
     let (start, speaker) = file.strip_suffix(".wav")?.split_once('-')?;
-    (!speaker.is_empty() && speaker.bytes().all(|b| b.is_ascii_digit()) && start.len() <= 16).then_some(())?;
+    (!speaker.is_empty() && speaker.bytes().all(|b| b.is_ascii_digit()) && start.len() <= 16)
+        .then_some(())?;
     start.parse().ok()
 }
 
@@ -110,7 +128,12 @@ impl Burst {
         // Sizes are patched on close; a station stopped mid-burst leaves a
         // header that claims the largest size, which players read to the end.
         file.write_all(&wav_header(u32::MAX - 36))?;
-        Ok(Self { file, start_ms: frame.at_ms, end_ms: frame.at_ms, data: 0 })
+        Ok(Self {
+            file,
+            start_ms: frame.at_ms,
+            end_ms: frame.at_ms,
+            data: 0,
+        })
     }
     fn write(&mut self, frame: &Frame) -> std::io::Result<()> {
         // Arrival jitter of a frame or two is not a pause.
@@ -126,7 +149,10 @@ impl Burst {
         Ok(())
     }
     fn close(mut self) {
-        let _ = self.file.seek(SeekFrom::Start(0)).and_then(|_| self.file.write_all(&wav_header(self.data)));
+        let _ = self
+            .file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| self.file.write_all(&wav_header(self.data)));
         let _ = self.file.flush();
     }
 }
@@ -141,7 +167,11 @@ fn run(dir: &Path, rx: Receiver<Frame>) {
             Err(RecvTimeoutError::Disconnected) => break,
         };
         let now = frame.as_ref().map_or_else(
-            || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
+            || {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64)
+            },
             |f| f.at_ms,
         );
         let ended: Vec<_> = bursts
@@ -189,7 +219,12 @@ mod tests {
             let dir = dir.clone();
             std::thread::spawn(move || run(&dir, rx))
         };
-        let frame = |at_ms: i64| Frame { stream: "crew", speaker: 7, at_ms, pcm: vec![1u8; 640] };
+        let frame = |at_ms: i64| Frame {
+            stream: "crew",
+            speaker: 7,
+            at_ms,
+            pcm: vec![1u8; 640],
+        };
         // 1 s of speech, a 200 ms pause (kept as silence), 1 s more, then a new burst.
         for i in 0..50 {
             tx.send(frame(1_000_000 + i * 20)).unwrap();

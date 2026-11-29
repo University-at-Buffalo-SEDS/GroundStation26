@@ -3,7 +3,12 @@
 // models firmware RESET_STARTUP_ANY (bit 7 on the FC, operation 3); it is not
 // MCU firmware.
 fn fc_reset_model(f: &Fixture) -> Arc<Mutex<Model>> {
-    f.models.iter().find(|(b, _)| *b == Board::FlightComputer).unwrap().1.clone()
+    f.models
+        .iter()
+        .find(|(b, _)| *b == Board::FlightComputer)
+        .unwrap()
+        .1
+        .clone()
 }
 async fn fc_reset_prepare_raw(f: &Fixture) -> (StatusCode, Value) {
     let state = f.state();
@@ -22,13 +27,24 @@ async fn fc_reset_prepare_raw(f: &Fixture) -> (StatusCode, Value) {
 }
 async fn fc_reset_status(f: &Fixture) -> Value {
     body(
-        super::super::tests::http(f.state(), "GET", "/api/board-recovery/status", Some("operator"), json!({}))
-            .await,
+        super::super::tests::http(
+            f.state(),
+            "GET",
+            "/api/board-recovery/status",
+            Some("operator"),
+            json!({}),
+        )
+        .await,
     )
     .await
 }
 fn fc_reset_row(status: &Value) -> &Value {
-    status["boards"].as_array().unwrap().iter().find(|row| row["id"] == "FC").unwrap()
+    status["boards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "FC")
+        .unwrap()
 }
 
 /// The FC is in Descent after the operator's Deploy. The station resets it to
@@ -56,8 +72,14 @@ async fn fc_reset_from_descent_needs_no_abort_and_touches_only_the_fc() {
     assert_eq!(status["flight_state_label"], "In flight");
     let row = fc_reset_row(&status);
     assert_eq!(row["abort_latched"], false, "{status}");
-    assert_eq!(row["capabilities"]["reset_startup_any_state"], true, "{status}");
-    assert!(row["reset_startup_any_state_blocked_reason"].is_null(), "{status}");
+    assert_eq!(
+        row["capabilities"]["reset_startup_any_state"], true,
+        "{status}"
+    );
+    assert!(
+        row["reset_startup_any_state_blocked_reason"].is_null(),
+        "{status}"
+    );
     assert_eq!(row["state_label"], "Descent");
     assert_eq!(row["fc_phase"]["label"], "Descent", "{status}");
     assert_eq!(
@@ -67,9 +89,27 @@ async fn fc_reset_from_descent_needs_no_abort_and_touches_only_the_fc() {
     let ticket = f.prepare("reset_fc_startup", Some("FC")).await;
     assert_eq!(ticket["confirmation"], "RESET FC TO STARTUP");
     assert_eq!(ticket["targets"], json!(["FC"]));
-    assert!(ticket["summary"].as_str().unwrap().contains("deployment history is kept"), "{ticket}");
-    assert!(ticket["summary"].as_str().unwrap().contains("never fires a pyro"), "{ticket}");
-    assert!(ticket["reset_fc_startup_warning"].as_str().unwrap().starts_with("FC in Descent"), "{ticket}");
+    assert!(
+        ticket["summary"]
+            .as_str()
+            .unwrap()
+            .contains("deployment history is kept"),
+        "{ticket}"
+    );
+    assert!(
+        ticket["summary"]
+            .as_str()
+            .unwrap()
+            .contains("never fires a pyro"),
+        "{ticket}"
+    );
+    assert!(
+        ticket["reset_fc_startup_warning"]
+            .as_str()
+            .unwrap()
+            .starts_with("FC in Descent"),
+        "{ticket}"
+    );
     assert_eq!(f.confirm(&ticket).await.status(), StatusCode::OK);
     let op = f.terminal().await;
     assert_eq!(op["success"], true, "{op}");
@@ -80,15 +120,26 @@ async fn fc_reset_from_descent_needs_no_abort_and_touches_only_the_fc() {
             assert_eq!((m.state, m.epoch, m.applied), (0, 9, 1));
             assert!(!writes.is_empty());
             for request in writes {
-                assert_eq!(&request.payload()[..4], &[1, 3, 0, 0], "operation 3 to Startup only");
+                assert_eq!(
+                    &request.payload()[..4],
+                    &[1, 3, 0, 0],
+                    "operation 3 to Startup only"
+                );
             }
         } else {
             assert!(writes.is_empty(), "{board:?} must not be touched");
         }
     }
-    assert_eq!(state.local_flight_state_snapshot(), crate::types::FlightState::InFlight,
-        "an FC-only reset never changes the station's phase");
-    assert_eq!(crate::network_variables::flight_state(), desired_before, "no FLIGHT_STATE broadcast");
+    assert_eq!(
+        state.local_flight_state_snapshot(),
+        crate::types::FlightState::InFlight,
+        "an FC-only reset never changes the station's phase"
+    );
+    assert_eq!(
+        crate::network_variables::flight_state(),
+        desired_before,
+        "no FLIGHT_STATE broadcast"
+    );
     let after = fc_reset_status(&f).await;
     let row = fc_reset_row(&after);
     assert_eq!(row["state"], 0, "{after}");
@@ -114,12 +165,29 @@ async fn fc_reset_refuses_while_a_pyro_pulse_runs() {
     }
     f.query(Board::FlightComputer).await;
     let row = fc_reset_row(&fc_reset_status(&f).await).clone();
-    assert_eq!(row["capabilities"]["reset_startup_any_state"], false, "{row}");
-    assert_eq!(row["reset_startup_any_state_blocked_reason"], "A deploy is in progress; wait for it to finish.");
+    assert_eq!(
+        row["capabilities"]["reset_startup_any_state"], false,
+        "{row}"
+    );
+    assert_eq!(
+        row["reset_startup_any_state_blocked_reason"],
+        "A deploy is in progress; wait for it to finish."
+    );
     let (status, value) = fc_reset_prepare_raw(&f).await;
     assert_eq!(status, StatusCode::CONFLICT, "{value}");
-    assert!(value.to_string().contains("A deploy is in progress"), "{value}");
-    assert!(!model.lock().unwrap().requests.iter().any(|p| p.payload()[1] != 0), "no write reached the FC");
+    assert!(
+        value.to_string().contains("A deploy is in progress"),
+        "{value}"
+    );
+    assert!(
+        !model
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .any(|p| p.payload()[1] != 0),
+        "no write reached the FC"
+    );
 }
 
 /// An operator Deploy pressed less than three seconds ago counts as in
@@ -137,12 +205,23 @@ async fn fc_reset_refuses_right_after_an_operator_deploy() {
     let router = state.topology_router.get().unwrap().clone();
     crate::operator_command_resend::note_deploy_for_test(&router, 1, Duration::from_millis(100));
     let row = fc_reset_row(&fc_reset_status(&f).await).clone();
-    assert_eq!(row["reset_startup_any_state_blocked_reason"], "A deploy is in progress; wait for it to finish.", "{row}");
+    assert_eq!(
+        row["reset_startup_any_state_blocked_reason"],
+        "A deploy is in progress; wait for it to finish.",
+        "{row}"
+    );
     let (status, value) = fc_reset_prepare_raw(&f).await;
     assert_eq!(status, StatusCode::CONFLICT, "{value}");
-    crate::operator_command_resend::note_deploy_for_test(&router, 1, crate::operator_command_resend::DEPLOY_SETTLE);
+    crate::operator_command_resend::note_deploy_for_test(
+        &router,
+        1,
+        crate::operator_command_resend::DEPLOY_SETTLE,
+    );
     let row = fc_reset_row(&fc_reset_status(&f).await).clone();
-    assert!(row["reset_startup_any_state_blocked_reason"].is_null(), "{row}");
+    assert!(
+        row["reset_startup_any_state_blocked_reason"].is_null(),
+        "{row}"
+    );
 }
 
 /// Old FC firmware does not advertise bit 7: no operation 3 is ever offered.
@@ -156,8 +235,10 @@ async fn fc_reset_needs_firmware_that_advertises_it() {
     f.query(Board::FlightComputer).await;
     let row = fc_reset_row(&fc_reset_status(&f).await).clone();
     assert_eq!(row["capabilities"]["reset_startup_any_state"], false);
-    assert_eq!(row["reset_startup_any_state_blocked_reason"],
-        "This flight computer firmware does not support reset from any state.");
+    assert_eq!(
+        row["reset_startup_any_state_blocked_reason"],
+        "This flight computer firmware does not support reset from any state."
+    );
     let (status, _) = fc_reset_prepare_raw(&f).await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
@@ -177,14 +258,26 @@ async fn every_disabled_recovery_capability_has_a_short_reason() {
     assert_eq!(status["flight_state"], 2, "{status}");
     assert_eq!(status["fill_phase"], "NitrousFill");
     for row in status["boards"].as_array().unwrap() {
-        for key in ["query", "recover", "prepare_recover", "resync", "reset_startup_any_state"] {
+        for key in [
+            "query",
+            "recover",
+            "prepare_recover",
+            "resync",
+            "reset_startup_any_state",
+        ] {
             let enabled = row["capabilities"][key].as_bool().unwrap();
             let reason = &row["blocked_reasons"][key];
             if enabled {
                 assert!(reason.is_null(), "{} {key}: {row}", row["id"]);
             } else {
-                let text = reason.as_str().unwrap_or_else(|| panic!("{} {key} has no reason: {row}", row["id"]));
-                assert!(!text.is_empty() && text.len() <= 200, "{} {key}: {text}", row["id"]);
+                let text = reason
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{} {key} has no reason: {row}", row["id"]));
+                assert!(
+                    !text.is_empty() && text.len() <= 200,
+                    "{} {key}: {text}",
+                    row["id"]
+                );
             }
         }
     }
@@ -196,19 +289,40 @@ async fn every_disabled_recovery_capability_has_a_short_reason() {
 fn fc_reset_policy_for_every_fc_phase() {
     use crate::types::FlightState as F;
     for phase in [F::Startup, F::Armed, F::Landed, F::Recovery, F::Aborted] {
-        assert_eq!(fc_reset_any_state_policy(Some(phase), false), FcResetPolicy::Allowed { warning: None }, "{phase:?}");
-    }
-    for phase in [F::Launch, F::Ascent, F::Coast, F::Apogee, F::Descent, F::Reefing, F::InFlight] {
-        let label = crate::mission_phase::detailed_label(phase);
         assert_eq!(
             fc_reset_any_state_policy(Some(phase), false),
-            FcResetPolicy::Allowed { warning: Some(format!(
-                "FC in {label}: after reset the FC will NOT deploy automatically; only manual Deploy/Expand.")) },
+            FcResetPolicy::Allowed { warning: None },
             "{phase:?}"
         );
     }
-    assert_eq!(fc_reset_any_state_policy(None, false), FcResetPolicy::Allowed { warning: None });
-    assert!(!FC_RESET_REFUSE_BEFORE_AUTOMATIC_DEPLOY, "the contract default allows every phase");
+    for phase in [
+        F::Launch,
+        F::Ascent,
+        F::Coast,
+        F::Apogee,
+        F::Descent,
+        F::Reefing,
+        F::InFlight,
+    ] {
+        let label = crate::mission_phase::detailed_label(phase);
+        assert_eq!(
+            fc_reset_any_state_policy(Some(phase), false),
+            FcResetPolicy::Allowed {
+                warning: Some(format!(
+                    "FC in {label}: after reset the FC will NOT deploy automatically; only manual Deploy/Expand."
+                ))
+            },
+            "{phase:?}"
+        );
+    }
+    assert_eq!(
+        fc_reset_any_state_policy(None, false),
+        FcResetPolicy::Allowed { warning: None }
+    );
+    assert!(
+        !FC_RESET_REFUSE_BEFORE_AUTOMATIC_DEPLOY,
+        "the contract default allows every phase"
+    );
 }
 
 /// Bench, 2026-11-11 (HITL): after an operator deploy the FC reports Descent.
@@ -233,16 +347,29 @@ async fn hitl_reset_all_resets_an_fc_left_in_descent_with_operation_3() {
         f.query(board).await;
     }
     let ticket = f.prepare("reset_startup", None).await;
-    assert!(ticket["summary"].as_str().unwrap().contains("flight computer is reset from Descent"), "{ticket}");
+    assert!(
+        ticket["summary"]
+            .as_str()
+            .unwrap()
+            .contains("flight computer is reset from Descent"),
+        "{ticket}"
+    );
     assert_eq!(f.confirm(&ticket).await.status(), StatusCode::OK);
     let op = f.terminal().await;
     assert_eq!(op["success"], true, "{op}");
     let m = model.lock().unwrap();
     assert_eq!(m.state, 0, "FC back in Startup");
     let writes: Vec<_> = m.requests.iter().filter(|p| p.payload()[1] != 0).collect();
-    assert!(!writes.is_empty() && writes.iter().all(|p| p.payload()[1] == 3), "FC gets operation 3 only");
+    assert!(
+        !writes.is_empty() && writes.iter().all(|p| p.payload()[1] == 3),
+        "FC gets operation 3 only"
+    );
     drop(m);
-    assert_eq!(state.local_flight_state_snapshot(), crate::types::FlightState::Idle, "station Idle after the HITL reset");
+    assert_eq!(
+        state.local_flight_state_snapshot(),
+        crate::types::FlightState::Idle,
+        "station Idle after the HITL reset"
+    );
 }
 
 /// The same HITL Reset all refuses, with the reason, while a pulse runs.
@@ -271,5 +398,8 @@ async fn hitl_reset_all_refuses_while_the_fc_pulses() {
             "reset_epoch":format!("{:016x}",crate::gse::automatic_generation(&state))})).await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let value = body(response).await;
-    assert!(value.to_string().contains("A deploy is in progress"), "{value}");
+    assert!(
+        value.to_string().contains("A deploy is in progress"),
+        "{value}"
+    );
 }

@@ -32,7 +32,11 @@ pub(crate) const RESEND: Duration = Duration::from_secs(10);
 /// Echo comparison tolerance, on the float32 values both sides use.
 const TOLERANCE: f64 = 1e-5;
 /// The FC's compiled `LAUNCH_SITE_*` (FlightComputer26 fcconfig.h).
-pub(crate) const COMPILED_DEFAULT: Site = Site { lat_deg: 31.758, lon_deg: -102.046, alt_msl_m: 890.016 };
+pub(crate) const COMPILED_DEFAULT: Site = Site {
+    lat_deg: 31.758,
+    lon_deg: -102.046,
+    alt_msl_m: 890.016,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,7 +49,8 @@ pub struct Site {
 impl Site {
     /// The FC's acceptance limits (doc section 6.1b).
     fn validate(&self) -> Result<(), String> {
-        let finite = self.lat_deg.is_finite() && self.lon_deg.is_finite() && self.alt_msl_m.is_finite();
+        let finite =
+            self.lat_deg.is_finite() && self.lon_deg.is_finite() && self.alt_msl_m.is_finite();
         if !finite {
             return Err("Launch site values must be finite numbers.".into());
         }
@@ -59,15 +64,25 @@ impl Site {
     }
     /// The float32 payload sent to the FC.
     pub(crate) fn payload(&self) -> Vec<u8> {
-        [self.lat_deg as f32, self.lon_deg as f32, self.alt_msl_m as f32]
-            .iter()
-            .flat_map(|value| value.to_le_bytes())
-            .collect()
+        [
+            self.lat_deg as f32,
+            self.lon_deg as f32,
+            self.alt_msl_m as f32,
+        ]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
     }
     fn from_values(values: &[Option<f32>]) -> Option<Self> {
         match values {
-            [Some(lat), Some(lon), Some(alt)] if lat.is_finite() && lon.is_finite() && alt.is_finite() => {
-                Some(Self { lat_deg: f64::from(*lat), lon_deg: f64::from(*lon), alt_msl_m: f64::from(*alt) })
+            [Some(lat), Some(lon), Some(alt)]
+                if lat.is_finite() && lon.is_finite() && alt.is_finite() =>
+            {
+                Some(Self {
+                    lat_deg: f64::from(*lat),
+                    lon_deg: f64::from(*lon),
+                    alt_msl_m: f64::from(*alt),
+                })
             }
             _ => None,
         }
@@ -75,7 +90,9 @@ impl Site {
     /// Equal as the FC holds them (float32), within the tolerance.
     pub(crate) fn matches(&self, other: &Site) -> bool {
         let same = |a: f64, b: f64| (f64::from(a as f32) - f64::from(b as f32)).abs() <= TOLERANCE;
-        same(self.lat_deg, other.lat_deg) && same(self.lon_deg, other.lon_deg) && same(self.alt_msl_m, other.alt_msl_m)
+        same(self.lat_deg, other.lat_deg)
+            && same(self.lon_deg, other.lon_deg)
+            && same(self.alt_msl_m, other.alt_msl_m)
     }
 }
 
@@ -155,7 +172,9 @@ pub(crate) fn observe_echo(state: &AppState, values: &[Option<f32>]) {
 fn launched(state: &AppState) -> bool {
     use std::sync::atomic::Ordering;
     state.launch_indicator_latched()
-        || state.launch_sequence_command_pending.load(Ordering::Acquire)
+        || state
+            .launch_sequence_command_pending
+            .load(Ordering::Acquire)
         || (state.local_flight_state_snapshot() as u8) >= FlightState::Launch as u8
             && state.local_flight_state_snapshot() != FlightState::Aborted
 }
@@ -166,11 +185,16 @@ fn due(inner: &mut Inner, now: Instant, launched: bool) -> Option<Site> {
     if inner.fc_uptime_ms.is_none() || launched {
         return None;
     }
-    if inner.fc_reported.is_some_and(|reported| reported.matches(&site)) {
+    if inner
+        .fc_reported
+        .is_some_and(|reported| reported.matches(&site))
+    {
         inner.due = false;
         return None;
     }
-    let periodic = inner.last_sent.is_none_or(|at| now.saturating_duration_since(at) >= RESEND);
+    let periodic = inner
+        .last_sent
+        .is_none_or(|at| now.saturating_duration_since(at) >= RESEND);
     if !(inner.due || periodic) {
         return None;
     }
@@ -180,7 +204,10 @@ fn due(inner: &mut Inner, now: Instant, launched: bool) -> Option<Site> {
 }
 
 fn send(state: &AppState, site: &Site) -> Result<(), String> {
-    let router = state.topology_router.get().ok_or("The station network is not running.")?;
+    let router = state
+        .topology_router
+        .get()
+        .ok_or("The station network is not running.")?;
     let queued = crate::gse::queue_controller_with_stop_fence(
         state,
         router,
@@ -224,7 +251,9 @@ pub(crate) fn configured(state: &AppState) -> Option<Site> {
 pub(crate) fn view(state: &AppState) -> serde_json::Value {
     let inner = tracker(state).inner.lock().unwrap();
     let target = inner.configured.unwrap_or(COMPILED_DEFAULT);
-    let confirmed = inner.fc_reported.is_some_and(|reported| reported.matches(&target));
+    let confirmed = inner
+        .fc_reported
+        .is_some_and(|reported| reported.matches(&target));
     json!({
         "configured": inner.configured,
         "compiled_default": COMPILED_DEFAULT,
@@ -248,10 +277,16 @@ pub(crate) fn update(
     body: &[u8],
 ) -> Result<serde_json::Value, (StatusCode, String)> {
     if principal.anonymous || !principal.is_admin() {
-        return Err((StatusCode::FORBIDDEN, "Only an administrator may set the launch site.".into()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Only an administrator may set the launch site.".into(),
+        ));
     }
     if crate::rrls::is_rrls() {
-        return Err((StatusCode::FORBIDDEN, "The launch site is set only on the primary GroundStation.".into()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "The launch site is set only on the primary GroundStation.".into(),
+        ));
     }
     let bad = || {
         (
@@ -263,7 +298,8 @@ pub(crate) fn update(
         Request::Reset { reset: true } => None,
         Request::Reset { reset: false } => return Err(bad()),
         Request::Set(site) => {
-            site.validate().map_err(|error| (StatusCode::BAD_REQUEST, error))?;
+            site.validate()
+                .map_err(|error| (StatusCode::BAD_REQUEST, error))?;
             Some(site)
         }
     };
@@ -271,7 +307,10 @@ pub(crate) fn update(
         let mut inner = tracker(state).inner.lock().unwrap();
         if let Some(dir) = &inner.data_dir {
             save(dir, site).map_err(|error| {
-                (StatusCode::INTERNAL_SERVER_ERROR, format!("The launch site was not saved: {error}"))
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("The launch site was not saved: {error}"),
+                )
             })?;
         }
         inner.configured = site;
@@ -294,27 +333,41 @@ pub(crate) fn update(
 }
 
 async fn get_site(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return response;
     }
-    ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(view(&state))).into_response()
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(view(&state)),
+    )
+        .into_response()
 }
 
 async fn put_site(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(principal) => principal,
+            Err(response) => return response,
+        };
     // Sending may wait out a briefly held SDK core.
     match tokio::task::spawn_blocking(move || update(&state, &principal, &body)).await {
         Ok(Ok(view)) => Json(view).into_response(),
         Ok(Err((status, error))) => (status, Json(json!({"error": error}))).into_response(),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "Launch site update failed."}))).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "Launch site update failed."})),
+        )
+            .into_response(),
     }
 }
 
 pub(crate) fn routes() -> axum::Router<Arc<AppState>> {
-    axum::Router::new().route("/api/fc/launch-site", axum::routing::get(get_site).put(put_site))
+    axum::Router::new().route(
+        "/api/fc/launch-site",
+        axum::routing::get(get_site).put(put_site),
+    )
 }
 
 #[cfg(test)]

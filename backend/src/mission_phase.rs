@@ -342,9 +342,16 @@ impl MissionPhaseMsg {
     /// "Landed") when it says more than the phase label.
     pub fn with_fc_phase(mut self, fc: Option<crate::fc_phase::FcPhaseDto>) -> Self {
         if matches!(self.phase, MissionPhase::InFlight | MissionPhase::Landed)
-            && matches!(self.detailed, NetworkFlightState::InFlight | NetworkFlightState::Landed)
+            && matches!(
+                self.detailed,
+                NetworkFlightState::InFlight | NetworkFlightState::Landed
+            )
         {
-            if let Some(label) = fc.as_ref().map(|p| p.label.clone()).filter(|l| l != self.phase.label()) {
+            if let Some(label) = fc
+                .as_ref()
+                .map(|p| p.label.clone())
+                .filter(|l| l != self.phase.label())
+            {
                 self.detail = Some(match self.detail.take() {
                     Some(detail) => format!("{detail} · {label}"),
                     None => label,
@@ -452,7 +459,11 @@ pub fn refresh(state: &crate::state::AppState) -> MissionPhaseMsg {
         } else {
             now_ms as i64
         };
-        let next = MissionPhaseMsg { since_ms, ..primary }.with_fc_phase(state.fc_phase.dto(now_ms));
+        let next = MissionPhaseMsg {
+            since_ms,
+            ..primary
+        }
+        .with_fc_phase(state.fc_phase.dto(now_ms));
         if !next.same_as(&current) {
             CHANNEL.send_replace(next.clone());
         }
@@ -465,8 +476,11 @@ pub fn refresh(state: &crate::state::AppState) -> MissionPhaseMsg {
     } else {
         crate::telemetry_task::get_current_timestamp_ms() as i64
     };
-    let mut next = MissionPhaseMsg::from_inputs(&inputs, since_ms)
-        .with_fc_phase(state.fc_phase.dto(crate::telemetry_task::get_current_timestamp_ms()));
+    let mut next = MissionPhaseMsg::from_inputs(&inputs, since_ms).with_fc_phase(
+        state
+            .fc_phase
+            .dto(crate::telemetry_task::get_current_timestamp_ms()),
+    );
     next.simulated = flight_simulated(state);
     if next.comms_loss_landed && !current.comms_loss_landed {
         let text = "FC contact lost for 2.5 min after T+5 min; marking Landed.";
@@ -531,12 +545,22 @@ mod state_split_tests {
     use super::*;
 
     fn flight(detailed: FlightState) -> PhaseInputs {
-        PhaseInputs { mode: PhaseMode::Flight, detailed, required_boards_seen: true,
-            fill_activity: false, previous: None, fc_contact_lost: false }
+        PhaseInputs {
+            mode: PhaseMode::Flight,
+            detailed,
+            required_boards_seen: true,
+            fill_activity: false,
+            previous: None,
+            fc_contact_lost: false,
+        }
     }
     fn fc(value: FlightState) -> crate::fc_phase::FcPhaseDto {
-        crate::fc_phase::FcPhaseDto { value: value as u8, label: detailed_label(value).into(),
-            source: crate::fc_phase::Source::FcStateReport, age_ms: 0 }
+        crate::fc_phase::FcPhaseDto {
+            value: value as u8,
+            label: detailed_label(value).into(),
+            source: crate::fc_phase::Source::FcStateReport,
+            age_ms: 0,
+        }
     }
 
     /// The message carries the network value; the fill sub-phase and the FC's
@@ -550,7 +574,10 @@ mod state_split_tests {
         assert_eq!(fill.fill_phase_label.as_deref(), Some("Nitrous fill"));
         let flying = MissionPhaseMsg::from_inputs(&flight(FlightState::InFlight), 1)
             .with_fc_phase(Some(fc(FlightState::Descent)));
-        assert_eq!((flying.phase, flying.detailed), (MissionPhase::InFlight, NetworkFlightState::InFlight));
+        assert_eq!(
+            (flying.phase, flying.detailed),
+            (MissionPhase::InFlight, NetworkFlightState::InFlight)
+        );
         assert_eq!(flying.detail.as_deref(), Some("Descent"));
         assert_eq!(flying.label, "In flight");
         assert_eq!(flying.fill_phase, None);
@@ -563,7 +590,10 @@ mod state_split_tests {
         assert_eq!(landed.detail.as_deref(), Some("Recovery"));
         let mut aged = flying.clone();
         aged.fc_phase.as_mut().unwrap().age_ms = 900;
-        assert!(aged.same_as(&flying), "the FC phase's age alone never republishes");
+        assert!(
+            aged.same_as(&flying),
+            "the FC phase's age alone never republishes"
+        );
     }
 }
 
@@ -603,7 +633,9 @@ mod tests {
                 S::Idle => P::Idle,
                 S::PreFill | S::FillTest | S::NitrogenFill | S::NitrousFill | S::Armed => P::Fill,
                 S::Launch => P::Launch,
-                S::Ascent | S::Coast | S::Apogee | S::Descent | S::Reefing | S::InFlight => P::InFlight,
+                S::Ascent | S::Coast | S::Apogee | S::Descent | S::Reefing | S::InFlight => {
+                    P::InFlight
+                }
                 S::Landed | S::Recovery => P::Landed,
                 S::Aborted => aborted_phase,
             },

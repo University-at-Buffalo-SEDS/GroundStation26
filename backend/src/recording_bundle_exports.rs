@@ -27,14 +27,26 @@ use crate::state::AppState;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-pub(crate) async fn entries(state: &Arc<AppState>, id: &str, now_ms: i64) -> Vec<(String, Vec<u8>, &'static str)> {
+pub(crate) async fn entries(
+    state: &Arc<AppState>,
+    id: &str,
+    now_ms: i64,
+) -> Vec<(String, Vec<u8>, &'static str)> {
     let pretty = |value: &Value| serde_json::to_vec_pretty(value).unwrap_or_default();
-    let mut out = vec![("config/report_context.json".to_owned(), pretty(&crate::recording_report::context()), "application/json")];
+    let mut out = vec![(
+        "config/report_context.json".to_owned(),
+        pretty(&crate::recording_report::context()),
+        "application/json",
+    )];
     let root = crate::recording_export::directory(state);
     if let Ok(path) = crate::recording_export::recording_path(&root, id).await
         && let Some(history) = crate::recording_report::calibration_history(&path).await
     {
-        out.push(("derived/calibration_history.json".to_owned(), pretty(&history), "application/json"));
+        out.push((
+            "derived/calibration_history.json".to_owned(),
+            pretty(&history),
+            "application/json",
+        ));
     }
     let mut index = serde_json::Map::new();
     for export in crate::flight_review::bundle_exports(state, id, now_ms).await {
@@ -45,7 +57,11 @@ pub(crate) async fn entries(state: &Arc<AppState>, id: &str, now_ms: i64) -> Vec
         );
         out.push((path, export.bytes, "application/zip"));
     }
-    out.push(("exports/index.json".to_owned(), pretty(&Value::Object(index)), "application/json"));
+    out.push((
+        "exports/index.json".to_owned(),
+        pretty(&Value::Object(index)),
+        "application/json",
+    ));
     out.extend(crate::flight_review::offline::bundle_entries(state, id).await);
     out
 }
@@ -57,12 +73,26 @@ const MAX_REPORT_BUDGET_MB: u32 = 64;
 /// at a fixed time is reproducible, within `max_mb` MiB together. A report
 /// the worker cannot make (no openpyxl/matplotlib, a PDF beyond its sample
 /// limit) or that does not fit is left out and `exports/reports.json` says why.
-pub(crate) async fn reports(state: &Arc<AppState>, id: &str, now_ms: i64, max_mb: Option<u32>) -> Vec<(String, Vec<u8>, &'static str)> {
-    let budget = (max_mb.unwrap_or(DEFAULT_REPORT_BUDGET_MB).min(MAX_REPORT_BUDGET_MB) as usize) << 20;
+pub(crate) async fn reports(
+    state: &Arc<AppState>,
+    id: &str,
+    now_ms: i64,
+    max_mb: Option<u32>,
+) -> Vec<(String, Vec<u8>, &'static str)> {
+    let budget = (max_mb
+        .unwrap_or(DEFAULT_REPORT_BUDGET_MB)
+        .min(MAX_REPORT_BUDGET_MB) as usize)
+        << 20;
     let mut used = 0usize;
     let mut out = Vec::new();
     let mut index = serde_json::Map::new();
-    for (format, media_type) in [("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"), ("pdf", "application/pdf")] {
+    for (format, media_type) in [
+        (
+            "xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        ("pdf", "application/pdf"),
+    ] {
         let entry = match crate::recording_report::standard(state, id, format, now_ms).await {
             Ok(bytes) if used + bytes.len() <= budget => {
                 used += bytes.len();
@@ -71,12 +101,18 @@ pub(crate) async fn reports(state: &Arc<AppState>, id: &str, now_ms: i64, max_mb
                 out.push((path, bytes, media_type));
                 entry
             }
-            Ok(bytes) => json!({"skipped": format!("{} bytes exceed the report budget of {budget} bytes", bytes.len())}),
+            Ok(bytes) => {
+                json!({"skipped": format!("{} bytes exceed the report budget of {budget} bytes", bytes.len())})
+            }
             Err((status, message)) => json!({"skipped": message, "status": status.as_u16()}),
         };
         index.insert(format.to_owned(), entry);
     }
-    out.push(("exports/reports.json".to_owned(), serde_json::to_vec_pretty(&Value::Object(index)).unwrap_or_default(), "application/json"));
+    out.push((
+        "exports/reports.json".to_owned(),
+        serde_json::to_vec_pretty(&Value::Object(index)).unwrap_or_default(),
+        "application/json",
+    ));
     out
 }
 
@@ -86,7 +122,9 @@ pub(crate) fn flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
     match text.to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" | "on" => Ok(true),
         "false" | "0" | "no" | "off" | "" => Ok(false),
-        other => Err(serde::de::Error::custom(format!("expected true or false, not {other:?}"))),
+        other => Err(serde::de::Error::custom(format!(
+            "expected true or false, not {other:?}"
+        ))),
     }
 }
 
@@ -94,10 +132,24 @@ pub(crate) fn flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
 mod tests {
     #[test]
     fn report_option_parses_as_a_query_flag() {
-        for (query, expected) in [("reports=true", true), ("reports=1", true), ("reports=false", false), ("tiles=true", false)] {
-            let parse = |query: &str| axum::extract::Query::<crate::recording_bundle::Options>::try_from_uri(&format!("/x?{query}").parse().unwrap());
+        for (query, expected) in [
+            ("reports=true", true),
+            ("reports=1", true),
+            ("reports=false", false),
+            ("tiles=true", false),
+        ] {
+            let parse = |query: &str| {
+                axum::extract::Query::<crate::recording_bundle::Options>::try_from_uri(
+                    &format!("/x?{query}").parse().unwrap(),
+                )
+            };
             assert_eq!(parse(query).unwrap().reports, expected, "{query}");
         }
-        assert!(axum::extract::Query::<crate::recording_bundle::Options>::try_from_uri(&"/x?reports=maybe".parse().unwrap()).is_err());
+        assert!(
+            axum::extract::Query::<crate::recording_bundle::Options>::try_from_uri(
+                &"/x?reports=maybe".parse().unwrap()
+            )
+            .is_err()
+        );
     }
 }

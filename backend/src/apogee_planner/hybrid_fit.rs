@@ -23,7 +23,12 @@ use crate::fire_archive::FitInput;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
-pub const FIT_PARAMS: [&str; 4] = ["injector_cd", "eta_cstar", "vapour_cd_scale", "wall_coupling"];
+pub const FIT_PARAMS: [&str; 4] = [
+    "injector_cd",
+    "eta_cstar",
+    "vapour_cd_scale",
+    "wall_coupling",
+];
 const THRUST_SIGMA_N: f64 = 150.0;
 const THRUST_SIGMA_REL: f64 = 0.05;
 const TANK_SIGMA_PSI: f64 = 10.0;
@@ -51,10 +56,16 @@ pub struct FireData {
 }
 
 /// The Python `fire_conditions`: saturated at the ignition tank pressure unless a supercharge is recorded.
-pub fn conditions(tank_psi: Option<f64>, supercharge_psi: Option<f64>, ambient_c: Option<f64>) -> (f64, f64) {
+pub fn conditions(
+    tank_psi: Option<f64>,
+    supercharge_psi: Option<f64>,
+    ambient_c: Option<f64>,
+) -> (f64, f64) {
     let sc = supercharge_psi.unwrap_or(0.0);
     match tank_psi {
-        Some(p) if sc <= 0.0 || ambient_c.is_none() => (hybrid::tsat((p + 14.696) * hybrid::PSI) - 273.15, 0.0),
+        Some(p) if sc <= 0.0 || ambient_c.is_none() => {
+            (hybrid::tsat((p + 14.696) * hybrid::PSI) - 273.15, 0.0)
+        }
         _ => (ambient_c.unwrap_or(15.0), sc),
     }
 }
@@ -65,7 +76,11 @@ pub fn fire_data(inputs: &[FitInput]) -> Vec<FireData> {
         .filter(|f| f.thrust.len() >= 5 && f.fill_kg > 0.1 && f.impulse_ns > 0.0)
         .map(|f| {
             let (tank_c, sc) = conditions(f.tank_psi_at_ignition, f.supercharge_psi, f.ambient_c);
-            let grain = f.grain.clone().filter(|g| hybrid::spec()["grains"].get(g.as_str()).is_some()).unwrap_or_else(|| hybrid::fire_grain().to_string());
+            let grain = f
+                .grain
+                .clone()
+                .filter(|g| hybrid::spec()["grains"].get(g.as_str()).is_some())
+                .unwrap_or_else(|| hybrid::fire_grain().to_string());
             FireData {
                 id: f.id.clone(),
                 fill_kg: f.fill_kg,
@@ -73,7 +88,11 @@ pub fn fire_data(inputs: &[FitInput]) -> Vec<FireData> {
                 supercharge_psig: sc,
                 grain,
                 impulse_ns: f.impulse_ns,
-                impulse_sigma_ns: if f.impulse_sigma_ns > 0.0 { f.impulse_sigma_ns } else { 0.1 * f.impulse_ns },
+                impulse_sigma_ns: if f.impulse_sigma_ns > 0.0 {
+                    f.impulse_sigma_ns
+                } else {
+                    0.1 * f.impulse_ns
+                },
                 thrust: f.thrust.clone(),
                 tank: f.tank.clone(),
                 fuel_used_kg: f.fuel_used_kg,
@@ -105,10 +124,22 @@ fn with_grain(p: &Params, grain: &str) -> Params {
 /// The fire's residuals (hybrid_calibrate.fire_residuals) and its burn.
 pub fn fire_residuals(p: &Params, f: &FireData) -> (Vec<f64>, hybrid::Burn) {
     let p = with_grain(p, &f.grain);
-    let b = hybrid::simulate(&p, hybrid::data(), f.fill_kg, f.tank_c, f.supercharge_psig, p.test_ambient_pa, DT);
+    let b = hybrid::simulate(
+        &p,
+        hybrid::data(),
+        f.fill_kg,
+        f.tank_c,
+        f.supercharge_psig,
+        p.test_ambient_pa,
+        DT,
+    );
     let t = b.times();
     let thrust = b.thrust();
-    let tank: Vec<f64> = b.samples.iter().map(|s| s.p_tank / hybrid::PSI - 14.696).collect();
+    let tank: Vec<f64> = b
+        .samples
+        .iter()
+        .map(|s| s.p_tank / hybrid::PSI - 14.696)
+        .collect();
     let mut r = Vec::new();
     for [tm, fm] in subsample(&f.thrust, THRUST_FROM_S, CURVE_STEP_S) {
         r.push((hybrid::interp(&t, &thrust, tm) - fm) / (THRUST_SIGMA_N + THRUST_SIGMA_REL * fm));
@@ -170,9 +201,15 @@ fn names(fires: &[FireData]) -> Vec<&'static str> {
 
 fn solve(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
     let n = b.len();
-    let mut m: Vec<Vec<f64>> = a.iter().zip(b).map(|(r, bi)| r.iter().copied().chain([*bi]).collect()).collect();
+    let mut m: Vec<Vec<f64>> = a
+        .iter()
+        .zip(b)
+        .map(|(r, bi)| r.iter().copied().chain([*bi]).collect())
+        .collect();
     for c in 0..n {
-        let piv = (c..n).max_by(|i, j| m[*i][c].abs().total_cmp(&m[*j][c].abs())).unwrap();
+        let piv = (c..n)
+            .max_by(|i, j| m[*i][c].abs().total_cmp(&m[*j][c].abs()))
+            .unwrap();
         m.swap(c, piv);
         if m[c][c].abs() < 1e-300 {
             continue;
@@ -187,7 +224,11 @@ fn solve(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
     let mut x = vec![0.0; n];
     for i in (0..n).rev() {
         let s: f64 = (i + 1..n).map(|j| m[i][j] * x[j]).sum();
-        x[i] = if m[i][i].abs() > 1e-300 { (m[i][n] - s) / m[i][i] } else { 0.0 };
+        x[i] = if m[i][i].abs() > 1e-300 {
+            (m[i][n] - s) / m[i][i]
+        } else {
+            0.0
+        };
     }
     x
 }
@@ -224,11 +265,18 @@ pub fn fit(fires: &[FireData]) -> Option<PhysicsFit> {
         for ((x, (mu, s)), _) in th.iter().zip(&priors).zip(&keys) {
             r.push((x - mu) / s);
         }
-        let eta = keys.iter().position(|k| *k == "eta_cstar").map(|i| th[i].exp()).unwrap_or(0.0);
+        let eta = keys
+            .iter()
+            .position(|k| *k == "eta_cstar")
+            .map(|i| th[i].exp())
+            .unwrap_or(0.0);
         r.push((eta - ETA_CSTAR_MAX).max(0.0) / ETA_BARRIER);
         r
     };
-    let mut th: Vec<f64> = keys.iter().map(|k| start.get(k).unwrap_or(1.0).max(1e-9).ln()).collect();
+    let mut th: Vec<f64> = keys
+        .iter()
+        .map(|k| start.get(k).unwrap_or(1.0).max(1e-9).ln())
+        .collect();
     let mut r = fun(&th);
     let mut cost: f64 = r.iter().map(|x| x * x).sum();
     let mut lam = 1e-2;
@@ -243,11 +291,25 @@ pub fn fit(fires: &[FireData]) -> Option<PhysicsFit> {
                 fun(&t2).iter().zip(&r).map(|(b, a)| (b - a) / h).collect()
             })
             .collect();
-        jtj = (0..n).map(|i| (0..n).map(|j| jac[i].iter().zip(&jac[j]).map(|(a, b)| a * b).sum()).collect()).collect();
-        let jtr: Vec<f64> = (0..n).map(|i| jac[i].iter().zip(&r).map(|(a, b)| a * b).sum()).collect();
+        jtj = (0..n)
+            .map(|i| {
+                (0..n)
+                    .map(|j| jac[i].iter().zip(&jac[j]).map(|(a, b)| a * b).sum())
+                    .collect()
+            })
+            .collect();
+        let jtr: Vec<f64> = (0..n)
+            .map(|i| jac[i].iter().zip(&r).map(|(a, b)| a * b).sum())
+            .collect();
         let mut improved = false;
         for _ in 0..8 {
-            let a: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| jtj[i][j] + if i == j { lam * jtj[i][i] } else { 0.0 }).collect()).collect();
+            let a: Vec<Vec<f64>> = (0..n)
+                .map(|i| {
+                    (0..n)
+                        .map(|j| jtj[i][j] + if i == j { lam * jtj[i][i] } else { 0.0 })
+                        .collect()
+                })
+                .collect();
             let step = solve(&a, &jtr.iter().map(|x| -x).collect::<Vec<_>>());
             let t2: Vec<f64> = th.iter().zip(&step).map(|(a, b)| a + b).collect();
             let r2 = fun(&t2);
@@ -269,7 +331,16 @@ pub fn fit(fires: &[FireData]) -> Option<PhysicsFit> {
     let ndata = r.len() - n - 1;
     let chi2: f64 = r[..ndata].iter().map(|x| x * x).sum();
     let red = chi2 / (ndata.saturating_sub(n)).max(1) as f64;
-    let cov: Vec<Vec<f64>> = (0..n).map(|j| solve(&jtj, &(0..n).map(|i| if i == j { 1.0 } else { 0.0 }).collect::<Vec<_>>())).collect();
+    let cov: Vec<Vec<f64>> = (0..n)
+        .map(|j| {
+            solve(
+                &jtj,
+                &(0..n)
+                    .map(|i| if i == j { 1.0 } else { 0.0 })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
     let p = params_for(&th);
     let quality = fires
         .iter()
@@ -279,9 +350,20 @@ pub fn fit(fires: &[FireData]) -> Option<PhysicsFit> {
             let thrust = b.thrust();
             let tank = b.tank_psig();
             let pts = subsample(&f.thrust, THRUST_FROM_S, CURVE_STEP_S);
-            let rms = (pts.iter().map(|[tm, fm]| (hybrid::interp(&t, &thrust, *tm) - fm).powi(2)).sum::<f64>() / pts.len().max(1) as f64).sqrt();
+            let rms = (pts
+                .iter()
+                .map(|[tm, fm]| (hybrid::interp(&t, &thrust, *tm) - fm).powi(2))
+                .sum::<f64>()
+                / pts.len().max(1) as f64)
+                .sqrt();
             let tp = subsample(&f.tank, 0.0, CURVE_STEP_S);
-            let trms = (!tp.is_empty()).then(|| (tp.iter().map(|[tm, pm]| (hybrid::interp(&t, &tank, *tm) - pm).powi(2)).sum::<f64>() / tp.len() as f64).sqrt());
+            let trms = (!tp.is_empty()).then(|| {
+                (tp.iter()
+                    .map(|[tm, pm]| (hybrid::interp(&t, &tank, *tm) - pm).powi(2))
+                    .sum::<f64>()
+                    / tp.len() as f64)
+                    .sqrt()
+            });
             FireQuality {
                 fire: f.id.clone(),
                 grain: f.grain.clone(),
@@ -294,11 +376,22 @@ pub fn fit(fires: &[FireData]) -> Option<PhysicsFit> {
             }
         })
         .collect();
-    let w: f64 = fires.iter().map(|f| (f.impulse_ns / f.impulse_sigma_ns).powi(2)).sum();
+    let w: f64 = fires
+        .iter()
+        .map(|f| (f.impulse_ns / f.impulse_sigma_ns).powi(2))
+        .sum();
     Some(PhysicsFit {
         source: "station".into(),
-        values: keys.iter().zip(&th).map(|(k, x)| (k.to_string(), x.exp())).collect(),
-        sigma_rel: keys.iter().enumerate().map(|(i, k)| (k.to_string(), (cov[i][i] * red.max(1.0)).max(0.0).sqrt())).collect(),
+        values: keys
+            .iter()
+            .zip(&th)
+            .map(|(k, x)| (k.to_string(), x.exp()))
+            .collect(),
+        sigma_rel: keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (k.to_string(), (cov[i][i] * red.max(1.0)).max(0.0).sqrt()))
+            .collect(),
         reduced_chi2: red,
         fire_ids: fires.iter().map(|f| f.id.clone()).collect(),
         quality,
@@ -309,8 +402,21 @@ pub fn fit(fires: &[FireData]) -> Option<PhysicsFit> {
 /// The spec's shipped calibration (no usable fire in the archive).
 pub fn spec_fit() -> PhysicsFit {
     let c = &hybrid::spec()["calibrated"];
-    let values = c["values"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect()).unwrap_or_default();
-    PhysicsFit { source: "spec".into(), values, impulse_sigma_rel: 0.1, reduced_chi2: c["reduced_chi2"].as_f64().unwrap_or(0.0), ..Default::default() }
+    let values = c["values"]
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_f64()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    PhysicsFit {
+        source: "spec".into(),
+        values,
+        impulse_sigma_rel: 0.1,
+        reduced_chi2: c["reduced_chi2"].as_f64().unwrap_or(0.0),
+        ..Default::default()
+    }
 }
 
 /// The fit for these fires, cached on their contents (a fit costs a few hundred burns).
@@ -318,7 +424,12 @@ pub fn cached_fit(inputs: &[FitInput]) -> PhysicsFit {
     static CACHE: Mutex<Option<(String, PhysicsFit)>> = Mutex::new(None);
     let fires = fire_data(inputs);
     let key = format!("{:?}", fires);
-    let key = format!("{:x}", key.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3)));
+    let key = format!(
+        "{:x}",
+        key.bytes()
+            .fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b))
+                .wrapping_mul(0x100000001b3))
+    );
     if let Some((k, f)) = CACHE.lock().unwrap().as_ref() {
         if *k == key {
             return f.clone();
@@ -375,7 +486,9 @@ pub struct Gp {
 
 impl Gp {
     fn k(&self, a: &[f64; 4], b: &[f64; 4]) -> f64 {
-        let d: f64 = (0..4).map(|i| ((a[i] - b[i]) / self.hyper.length_scales[i]).powi(2)).sum();
+        let d: f64 = (0..4)
+            .map(|i| ((a[i] - b[i]) / self.hyper.length_scales[i]).powi(2))
+            .sum();
         self.hyper.signal_sigma.powi(2) * (-0.5 * d).exp()
     }
 
@@ -384,9 +497,16 @@ impl Gp {
         if points.len() < MIN_RESIDUAL_FIRES {
             return None;
         }
-        let mut gp = Self { hyper, x: points.iter().map(|p| p.0).collect(), alpha: Vec::new(), chol: Vec::new() };
+        let mut gp = Self {
+            hyper,
+            x: points.iter().map(|p| p.0).collect(),
+            alpha: Vec::new(),
+            chol: Vec::new(),
+        };
         let n = points.len();
-        let mut k: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| gp.k(&gp.x[i], &gp.x[j])).collect()).collect();
+        let mut k: Vec<Vec<f64>> = (0..n)
+            .map(|i| (0..n).map(|j| gp.k(&gp.x[i], &gp.x[j])).collect())
+            .collect();
         for (i, p) in points.iter().enumerate() {
             k[i][i] += p.2 + gp.hyper.noise_floor.powi(2);
         }
@@ -452,8 +572,15 @@ pub fn residual(fit: &PhysicsFit, fires: &[FireData], hyper: ResidualHyper) -> O
         .iter()
         .map(|f| {
             let (_, b) = fire_residuals(&p, f);
-            let area0 = hybrid::data().grain(&with_grain(&p, &f.grain).grain).at(0.0).0;
-            (features(f.fill_kg, f.supercharge_psig, f.tank_c, area0), (f.impulse_ns / b.summary.impulse_ns).ln(), (f.impulse_sigma_ns / f.impulse_ns).powi(2))
+            let area0 = hybrid::data()
+                .grain(&with_grain(&p, &f.grain).grain)
+                .at(0.0)
+                .0;
+            (
+                features(f.fill_kg, f.supercharge_psig, f.tank_c, area0),
+                (f.impulse_ns / b.summary.impulse_ns).ln(),
+                (f.impulse_sigma_ns / f.impulse_ns).powi(2),
+            )
         })
         .collect();
     Gp::fit(hyper, &points)
@@ -484,11 +611,17 @@ mod tests {
         let spec = &hybrid::spec()["calibrated"]["values"];
         for (k, v) in &f.values {
             let want = spec[k].as_f64().unwrap();
-            assert!((v / want - 1.0).abs() < 0.05, "{k}: station {v} vs hybrid_calibrate.py {want}");
+            assert!(
+                (v / want - 1.0).abs() < 0.05,
+                "{k}: station {v} vs hybrid_calibrate.py {want}"
+            );
         }
         let q = &f.quality[0];
         assert!(q.impulse_error_pct.abs() < 8.0, "{q:?}");
-        assert!(q.thrust_rms_n < 320.0 && q.tank_rms_psi.unwrap() < 10.0, "{q:?}");
+        assert!(
+            q.thrust_rms_n < 320.0 && q.tank_rms_psi.unwrap() < 10.0,
+            "{q:?}"
+        );
     }
 
     #[test]
@@ -514,7 +647,10 @@ mod tests {
         let area0 = hybrid::data().grain(&p.grain).at(0.0).0;
         let (m, v) = gp.predict(&features(6.0, 0.0, 0.0, area0));
         assert!(m > 0.03 && m < 0.12, "learns most of the +10 %: {m}");
-        assert!(v < ResidualHyper::default().signal_sigma.powi(2), "and is surer near the data: {v}");
+        assert!(
+            v < ResidualHyper::default().signal_sigma.powi(2),
+            "and is surer near the data: {v}"
+        );
         let (_, far) = gp.predict(&features(6.0, 900.0, 30.0, area0));
         assert!(far > v, "less sure far from the fires");
     }

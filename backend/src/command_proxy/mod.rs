@@ -90,7 +90,13 @@ fn observe_refresh_due(
 }
 /// An unanswered refresh copy is sent again, with a fresh nonce, after its
 /// own delay; at most REFRESH_RETRIES times per refresh.
-fn refresh_retry_due(now: u64, copies: u8, sent: Option<(u64, u64)>, link_idle_direct: bool, idle: bool) -> bool {
+fn refresh_retry_due(
+    now: u64,
+    copies: u8,
+    sent: Option<(u64, u64)>,
+    link_idle_direct: bool,
+    idle: bool,
+) -> bool {
     link_idle_direct
         && idle
         && (1..=REFRESH_RETRIES).contains(&copies)
@@ -110,7 +116,11 @@ const REQUEST_COPIES: u8 = 5;
 /// HEALTH sequence it sealed that copy with.
 fn request_content(envelope: &wire::Envelope) -> [u8; 16] {
     wire::contract_digest(
-        format!("{}|{}|{:?}|{:?}", envelope.issuer, envelope.session, envelope.boot, envelope.message).as_bytes(),
+        format!(
+            "{}|{}|{:?}|{:?}",
+            envelope.issuer, envelope.session, envelope.boot, envelope.message
+        )
+        .as_bytes(),
     )
 }
 /// Whether the RRLS sends another copy of a pending request first sealed at
@@ -151,7 +161,8 @@ impl Transport {
     }
 }
 fn note_rejected_frame(role: Role, reason: &str) {
-    static LAST: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+    static LAST: std::sync::Mutex<Vec<(String, std::time::Instant)>> =
+        std::sync::Mutex::new(Vec::new());
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     last.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(10));
     if last.iter().any(|(seen, _)| seen == reason) || last.len() >= 16 {
@@ -382,7 +393,10 @@ impl Runtime {
     ) -> Result<Vec<u8>> {
         self.request_with_plumbing_origin(pairing, transport, mode, request, actor, operation, None)
     }
-    #[expect(clippy::too_many_arguments, reason = "Session, actor, operation and original plumbing evidence remain independent")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Session, actor, operation and original plumbing evidence remain independent"
+    )]
     pub(crate) fn request_with_plumbing_origin(
         &self,
         pairing: &Pairing,
@@ -404,7 +418,10 @@ impl Runtime {
             None,
         )
     }
-    #[expect(clippy::too_many_arguments, reason = "Session, actor, operation and original plumbing and launch evidence remain independent")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Session, actor, operation and original plumbing and launch evidence remain independent"
+    )]
     pub(crate) fn request_with_origins(
         &self,
         pairing: &Pairing,
@@ -705,8 +722,20 @@ mod observe_refresh_tests {
         assert!(observe_refresh_due(0, None, true, true, p));
         assert!(!observe_refresh_due(0, None, false, true, p));
         assert!(!observe_refresh_due(0, None, true, false, p));
-        assert!(!observe_refresh_due(OBSERVE_REFRESH_MS - 1, Some(0), true, true, p));
-        assert!(observe_refresh_due(OBSERVE_REFRESH_MS, Some(0), true, true, p));
+        assert!(!observe_refresh_due(
+            OBSERVE_REFRESH_MS - 1,
+            Some(0),
+            true,
+            true,
+            p
+        ));
+        assert!(observe_refresh_due(
+            OBSERVE_REFRESH_MS,
+            Some(0),
+            true,
+            true,
+            p
+        ));
         // A clock that moved backwards restarts the period instead of stalling.
         assert!(observe_refresh_due(5, Some(10), true, true, p));
         // Worst case: no reply is ever heard, so one copy at most every
@@ -716,7 +745,10 @@ mod observe_refresh_tests {
         // stays under a tenth of the shipped profile's 30 kbit/s usable air.
         // An RRLS that hears replies sends one query per 10 s.
         let worst_bytes_per_s = 2 * (MAX_WIRE as u64 + 16) * 1000 / (REFRESH_REPLY_MS + 200);
-        assert!(worst_bytes_per_s <= 30_000 / 8 / 10, "{worst_bytes_per_s} B/s");
+        assert!(
+            worst_bytes_per_s <= 30_000 / 8 / 10,
+            "{worst_bytes_per_s} B/s"
+        );
     }
     /// Bench 2026-11-11 (rrls-txgap-ROOTCAUSE.md): the idle refresh was one
     /// unacknowledged frame every 10 s, and 79% of them were lost on the
@@ -726,18 +758,60 @@ mod observe_refresh_tests {
         // Retries: copies 1..=3 may be followed by another, after its delay.
         let delay = refresh_retry_delay();
         assert!((REFRESH_REPLY_MS + 200..=REFRESH_REPLY_MS + 700).contains(&delay));
-        assert!(!refresh_retry_due(1_000 + delay - 1, 1, Some((1_000, delay)), true, true));
-        assert!(refresh_retry_due(1_000 + delay, 1, Some((1_000, delay)), true, true));
-        assert!(refresh_retry_due(1_000 + delay, 3, Some((1_000, delay)), true, true));
-        assert!(!refresh_retry_due(1_000 + delay, 4, Some((1_000, delay)), true, true), "three retries");
-        assert!(!refresh_retry_due(1_000 + delay, 0, Some((1_000, delay)), true, true), "answered");
-        assert!(!refresh_retry_due(1_000 + delay, 1, Some((1_000, delay)), false, true), "relaying");
-        assert!(!refresh_retry_due(1_000 + delay, 1, Some((1_000, delay)), true, false), "busy");
+        assert!(!refresh_retry_due(
+            1_000 + delay - 1,
+            1,
+            Some((1_000, delay)),
+            true,
+            true
+        ));
+        assert!(refresh_retry_due(
+            1_000 + delay,
+            1,
+            Some((1_000, delay)),
+            true,
+            true
+        ));
+        assert!(refresh_retry_due(
+            1_000 + delay,
+            3,
+            Some((1_000, delay)),
+            true,
+            true
+        ));
+        assert!(
+            !refresh_retry_due(1_000 + delay, 4, Some((1_000, delay)), true, true),
+            "three retries"
+        );
+        assert!(
+            !refresh_retry_due(1_000 + delay, 0, Some((1_000, delay)), true, true),
+            "answered"
+        );
+        assert!(
+            !refresh_retry_due(1_000 + delay, 1, Some((1_000, delay)), false, true),
+            "relaying"
+        );
+        assert!(
+            !refresh_retry_due(1_000 + delay, 1, Some((1_000, delay)), true, false),
+            "busy"
+        );
         // Period: 10 s while an exchange was verified in the last 10 s, else 5 s.
-        assert_eq!(observe_refresh_period(20_000, Some(15_000)), OBSERVE_REFRESH_MS);
-        assert_eq!(observe_refresh_period(20_000, Some(10_000)), REFRESH_STALE_PERIOD_MS);
-        assert_eq!(observe_refresh_period(20_000, None), REFRESH_STALE_PERIOD_MS);
-        assert_eq!(observe_refresh_period(20_000, Some(30_000)), REFRESH_STALE_PERIOD_MS);
+        assert_eq!(
+            observe_refresh_period(20_000, Some(15_000)),
+            OBSERVE_REFRESH_MS
+        );
+        assert_eq!(
+            observe_refresh_period(20_000, Some(10_000)),
+            REFRESH_STALE_PERIOD_MS
+        );
+        assert_eq!(
+            observe_refresh_period(20_000, None),
+            REFRESH_STALE_PERIOD_MS
+        );
+        assert_eq!(
+            observe_refresh_period(20_000, Some(30_000)),
+            REFRESH_STALE_PERIOD_MS
+        );
         // With the reply window, a stale RRLS still sends within the primary's
         // 15 s Offline threshold several times over.
         assert!(REFRESH_STALE_PERIOD_MS + REFRESH_REPLY_MS + 700 < 15_000 / 2);
@@ -749,7 +823,10 @@ mod observe_refresh_tests {
             let base = DISCOVERY_STEPS_MS[usize::from(step).min(4)];
             for _ in 0..50 {
                 let delay = discovery_delay(step);
-                assert!(delay >= base * 7 / 10 && delay <= base * 13 / 10, "step {step}: {delay}");
+                assert!(
+                    delay >= base * 7 / 10 && delay <= base * 13 / 10,
+                    "step {step}: {delay}"
+                );
                 assert!(delay <= 8_000 * 13 / 10, "never silent past 8 s + 30%");
             }
             assert!(base >= previous, "backs off");
@@ -769,7 +846,9 @@ mod observe_refresh_tests {
             }
         }
         // All copies fit in the 4-period window (HEALTH every 500 ms).
-        assert!(u64::from(REQUEST_COPIES - 1) * REQUEST_RESEND_MS <= u64::from(SEQUENCE_WINDOW) * 500);
+        assert!(
+            u64::from(REQUEST_COPIES - 1) * REQUEST_RESEND_MS <= u64::from(SEQUENCE_WINDOW) * 500
+        );
     }
 }
 
@@ -842,22 +921,51 @@ mod tests {
         let (_root, p, r) = fixtures();
         let mut primary = Runtime::new(Role::Primary);
         let mut rr = Runtime::new(Role::Rrls);
-        let sealed = Transport { session: 7, sequence: 20 };
-        primary.connect(Some(Transport { session: 7, sequence: 21 }));
+        let sealed = Transport {
+            session: 7,
+            sequence: 20,
+        };
+        primary.connect(Some(Transport {
+            session: 7,
+            sequence: 21,
+        }));
         rr.connect(Some(sealed));
         let query = rr.query(&r, sealed).unwrap();
-        let Received::Reply(reply) = primary.receive(&p, Transport { session: 7, sequence: 21 }, Mode::Hitl, &query).unwrap() else {
+        let Received::Reply(reply) = primary
+            .receive(
+                &p,
+                Transport {
+                    session: 7,
+                    sequence: 21,
+                },
+                Mode::Hitl,
+                &query,
+            )
+            .unwrap()
+        else {
             panic!("capability reply")
         };
         // Past the late bound the reply is refused even though it matches.
-        let too_late = Transport { session: 7, sequence: 20 + LATE_REPLY_WINDOW + 1 };
+        let too_late = Transport {
+            session: 7,
+            sequence: 20 + LATE_REPLY_WINDOW + 1,
+        };
         assert!(rr.receive(&r, too_late, Mode::Normal, &reply).is_err());
         // Beyond the 4-period window but within the query's timeout: accepted.
-        let later = Transport { session: 7, sequence: 20 + SEQUENCE_WINDOW + 2 };
-        assert!(matches!(rr.receive(&r, later, Mode::Normal, &reply).unwrap(), Received::Capability { .. }));
+        let later = Transport {
+            session: 7,
+            sequence: 20 + SEQUENCE_WINDOW + 2,
+        };
+        assert!(matches!(
+            rr.receive(&r, later, Mode::Normal, &reply).unwrap(),
+            Received::Capability { .. }
+        ));
         // Replayed once the query is answered: dropped without effect (it
         // refreshes nothing; the RRLS's repeated query draws such copies).
-        assert!(matches!(rr.receive(&r, later, Mode::Normal, &reply).unwrap(), Received::Pending));
+        assert!(matches!(
+            rr.receive(&r, later, Mode::Normal, &reply).unwrap(),
+            Received::Pending
+        ));
     }
     #[test]
     fn a_late_reply_that_is_not_the_rrls_own_outstanding_exchange_is_rejected() {
@@ -866,24 +974,65 @@ mod tests {
         let mut other = Runtime::new(Role::Rrls);
         other.connect(Some(rview));
         let foreign = other.query(&r, rview).unwrap();
-        let Received::Reply(foreign_reply) = primary.receive(&p, pview, Mode::Hitl, &foreign).unwrap() else {
+        let Received::Reply(foreign_reply) =
+            primary.receive(&p, pview, Mode::Hitl, &foreign).unwrap()
+        else {
             panic!("capability reply")
         };
         let _ = rr.query(&r, rview).unwrap();
-        let late = Transport { sequence: rview.sequence + SEQUENCE_WINDOW + 2, ..rview };
-        assert!(rr.receive(&r, late, Mode::Normal, &foreign_reply).is_err(), "unmatched nonce");
+        let late = Transport {
+            sequence: rview.sequence + SEQUENCE_WINDOW + 2,
+            ..rview
+        };
+        assert!(
+            rr.receive(&r, late, Mode::Normal, &foreign_reply).is_err(),
+            "unmatched nonce"
+        );
         // A command result for this RRLS's own request, delayed past the window:
         // accepted once; a replay, or a result for another request, is not.
         rr.query = None;
-        let request = rr.request(&r, rview, Mode::Hitl, [5; 16], "operator".into(), Operation::Command("Pilot".into())).unwrap();
-        let Received::Execute(work) = primary.receive(&p, pview, Mode::Hitl, &request).unwrap() else { panic!("execute") };
+        let request = rr
+            .request(
+                &r,
+                rview,
+                Mode::Hitl,
+                [5; 16],
+                "operator".into(),
+                Operation::Command("Pilot".into()),
+            )
+            .unwrap();
+        let Received::Execute(work) = primary.receive(&p, pview, Mode::Hitl, &request).unwrap()
+        else {
+            panic!("execute")
+        };
         let result = primary.finish(&p, work, Outcome::Queued).unwrap();
-        assert!(matches!(rr.receive(&r, late, Mode::Normal, &result).unwrap(), Received::Result { .. }));
-        assert!(rr.receive(&r, late, Mode::Normal, &result).is_err(), "replayed result");
-        let _ = rr.request(&r, rview, Mode::Hitl, [6; 16], "operator".into(), Operation::Command("Pilot".into())).unwrap();
-        assert!(rr.receive(&r, late, Mode::Normal, &result).is_err(), "result for another request");
+        assert!(matches!(
+            rr.receive(&r, late, Mode::Normal, &result).unwrap(),
+            Received::Result { .. }
+        ));
+        assert!(
+            rr.receive(&r, late, Mode::Normal, &result).is_err(),
+            "replayed result"
+        );
+        let _ = rr
+            .request(
+                &r,
+                rview,
+                Mode::Hitl,
+                [6; 16],
+                "operator".into(),
+                Operation::Command("Pilot".into()),
+            )
+            .unwrap();
+        assert!(
+            rr.receive(&r, late, Mode::Normal, &result).is_err(),
+            "result for another request"
+        );
         // Within the normal window replies keep their existing behaviour.
-        assert!(matches!(rr.receive(&r, rview, Mode::Normal, &result).unwrap(), Received::Result { .. }));
+        assert!(matches!(
+            rr.receive(&r, rview, Mode::Normal, &result).unwrap(),
+            Received::Result { .. }
+        ));
     }
     /// Bench 2026-11-17 (relay mode): repeated underglow toggles from the RRLS
     /// reached the boards, yet each ended "outcome unknown ... Primary
@@ -900,7 +1049,14 @@ mod tests {
         let mut rrls_mesh = Mesh::new(MeshRole::Rrls, 2);
         rr.query = None;
         let request = rr
-            .request(&r, rview, Mode::Hitl, [9; 16], "operator".into(), Operation::Command("ToggleAvBayUnderglow".into()))
+            .request(
+                &r,
+                rview,
+                Mode::Hitl,
+                [9; 16],
+                "operator".into(),
+                Operation::Command("ToggleAvBayUnderglow".into()),
+            )
             .unwrap();
         // RRLS -> primary.
         assert!(rrls_mesh.queue_command_proxy(&request, 0));
@@ -909,7 +1065,8 @@ mod tests {
         rrls_mesh.finish_transmission(tx, true);
         primary_mesh.incoming(true, &wire, 100);
         let bytes = primary_mesh.take_command_proxy().unwrap();
-        let Received::Execute(work) = primary.receive(&p, pview, Mode::Hitl, &bytes).unwrap() else {
+        let Received::Execute(work) = primary.receive(&p, pview, Mode::Hitl, &bytes).unwrap()
+        else {
             panic!("execute")
         };
         let result = primary.finish(&p, work, Outcome::Queued).unwrap();
@@ -923,10 +1080,16 @@ mod tests {
         // Primary -> RRLS: the RRLS gets its signed result.
         rrls_mesh.incoming(true, &wire, 1_300);
         let bytes = rrls_mesh.take_command_proxy().unwrap();
-        let late = Transport { sequence: rview.sequence + 3, ..rview };
+        let late = Transport {
+            sequence: rview.sequence + 3,
+            ..rview
+        };
         assert!(matches!(
             rr.receive(&r, late, Mode::Normal, &bytes).unwrap(),
-            Received::Result { outcome: Outcome::Queued, .. }
+            Received::Result {
+                outcome: Outcome::Queued,
+                ..
+            }
         ));
     }
     /// Bench 2026-11-10: the RRLS re-sent its unanswered query each period and
@@ -937,29 +1100,80 @@ mod tests {
         let (_root, p, r) = fixtures();
         let mut primary = Runtime::new(Role::Primary);
         let mut rr = Runtime::new(Role::Rrls);
-        let rview = Transport { session: 7, sequence: 20 };
-        let pview = Transport { session: 7, sequence: 21 };
+        let rview = Transport {
+            session: 7,
+            sequence: 20,
+        };
+        let pview = Transport {
+            session: 7,
+            sequence: 21,
+        };
         primary.connect(Some(pview));
         rr.connect(Some(rview));
         let first = rr.query(&r, rview).unwrap();
-        let again = rr.query(&r, Transport { session: 7, sequence: 21 }).unwrap();
+        let again = rr
+            .query(
+                &r,
+                Transport {
+                    session: 7,
+                    sequence: 21,
+                },
+            )
+            .unwrap();
         let Received::Reply(reply) = primary.receive(&p, pview, Mode::Hitl, &first).unwrap() else {
             panic!("capability reply")
         };
-        let Received::Reply(copy) = primary.receive(&p, Transport { session: 7, sequence: 22 }, Mode::Hitl, &again).unwrap() else {
+        let Received::Reply(copy) = primary
+            .receive(
+                &p,
+                Transport {
+                    session: 7,
+                    sequence: 22,
+                },
+                Mode::Hitl,
+                &again,
+            )
+            .unwrap()
+        else {
             panic!("second capability reply")
         };
-        assert!(matches!(rr.receive(&r, rview, Mode::Normal, &reply).unwrap(), Received::Capability { .. }));
+        assert!(matches!(
+            rr.receive(&r, rview, Mode::Normal, &reply).unwrap(),
+            Received::Capability { .. }
+        ));
         // Arriving after the sequence window, too.
-        let later = Transport { session: 7, sequence: 40 };
-        assert!(matches!(rr.receive(&r, later, Mode::Normal, &copy).unwrap(), Received::Pending));
-        assert!(matches!(rr.receive(&r, later, Mode::Normal, &reply).unwrap(), Received::Pending));
+        let later = Transport {
+            session: 7,
+            sequence: 40,
+        };
+        assert!(matches!(
+            rr.receive(&r, later, Mode::Normal, &copy).unwrap(),
+            Received::Pending
+        ));
+        assert!(matches!(
+            rr.receive(&r, later, Mode::Normal, &reply).unwrap(),
+            Received::Pending
+        ));
         // A new query is still answered normally.
         let next = rr.query(&r, later).unwrap();
-        let Received::Reply(fresh) = primary.receive(&p, Transport { session: 7, sequence: 41 }, Mode::Hitl, &next).unwrap() else {
+        let Received::Reply(fresh) = primary
+            .receive(
+                &p,
+                Transport {
+                    session: 7,
+                    sequence: 41,
+                },
+                Mode::Hitl,
+                &next,
+            )
+            .unwrap()
+        else {
             panic!("fresh capability reply")
         };
-        assert!(matches!(rr.receive(&r, later, Mode::Normal, &fresh).unwrap(), Received::Capability { .. }));
+        assert!(matches!(
+            rr.receive(&r, later, Mode::Normal, &fresh).unwrap(),
+            Received::Capability { .. }
+        ));
     }
     /// Native pyro_paths/rrls_relay (2026-11-23): the primary queued an RRLS
     /// toggle, but the RRLS had already sealed and sent its next copy when the
@@ -971,20 +1185,56 @@ mod tests {
         let (_root, p, r, mut primary, mut rr, pview, rview) = connected();
         let id = [9; 16];
         let operation = Operation::Command("ToggleAvBayUnderglow".into());
-        let first = rr.request(&r, rview, Mode::Hitl, id, "operator".into(), operation.clone()).unwrap();
-        let next_view = Transport { sequence: rview.sequence + 1, ..rview };
-        let second = rr.request(&r, next_view, Mode::Hitl, id, "operator".into(), operation.clone()).unwrap();
-        assert_ne!(wire::contract_digest(&first), wire::contract_digest(&second), "each copy is sealed afresh");
-        let Received::Execute(work) = primary.receive(&p, pview, Mode::Hitl, &first).unwrap() else {
+        let first = rr
+            .request(
+                &r,
+                rview,
+                Mode::Hitl,
+                id,
+                "operator".into(),
+                operation.clone(),
+            )
+            .unwrap();
+        let next_view = Transport {
+            sequence: rview.sequence + 1,
+            ..rview
+        };
+        let second = rr
+            .request(
+                &r,
+                next_view,
+                Mode::Hitl,
+                id,
+                "operator".into(),
+                operation.clone(),
+            )
+            .unwrap();
+        assert_ne!(
+            wire::contract_digest(&first),
+            wire::contract_digest(&second),
+            "each copy is sealed afresh"
+        );
+        let Received::Execute(work) = primary.receive(&p, pview, Mode::Hitl, &first).unwrap()
+        else {
             panic!("the first copy runs")
         };
         let reply = primary.finish(&p, work, Outcome::Queued).unwrap();
-        let later = Transport { sequence: pview.sequence + 1, ..pview };
-        let Received::Reply(replayed) = primary.receive(&p, later, Mode::Hitl, &second).unwrap() else {
+        let later = Transport {
+            sequence: pview.sequence + 1,
+            ..pview
+        };
+        let Received::Reply(replayed) = primary.receive(&p, later, Mode::Hitl, &second).unwrap()
+        else {
             panic!("the second copy gets the cached result")
         };
         assert_eq!(replayed, reply);
-        let Received::Result { request, digest, outcome, .. } = rr.receive(&r, next_view, Mode::Normal, &reply).unwrap() else {
+        let Received::Result {
+            request,
+            digest,
+            outcome,
+            ..
+        } = rr.receive(&r, next_view, Mode::Normal, &reply).unwrap()
+        else {
             panic!("result")
         };
         assert_eq!(outcome, Outcome::Queued);
@@ -998,12 +1248,19 @@ mod tests {
             session: rview.session,
             sequence: rview.sequence,
             wire: Some(second.clone()),
-            copy_digests: vec![wire::contract_digest(&first), wire::contract_digest(&second)],
+            copy_digests: vec![
+                wire::contract_digest(&first),
+                wire::contract_digest(&second),
+            ],
             last_sent: Some(450),
             attempts: 2,
             created_at: 0,
         };
-        assert_ne!(digest, wire::contract_digest(&second), "the result names the executed copy, not the latest");
+        assert_ne!(
+            digest,
+            wire::contract_digest(&second),
+            "the result names the executed copy, not the latest"
+        );
         assert!(result_answers(&pending, request, &digest));
         // Another request's result, or a digest this RRLS never sent, does not.
         assert!(!result_answers(&pending, [8; 16], &digest));
@@ -1016,18 +1273,35 @@ mod tests {
         let mut rr = Runtime::new(Role::Rrls);
         // Last HEALTH heard was 20, 4 s ago: the RRLS estimates 26 (650 ms
         // periods) while the primary has actually reached 28.
-        let rview = Transport { session: 7, sequence: 26 };
-        let pview = Transport { session: 7, sequence: 28 };
+        let rview = Transport {
+            session: 7,
+            sequence: 26,
+        };
+        let pview = Transport {
+            session: 7,
+            sequence: 28,
+        };
         primary.connect(Some(pview));
         rr.connect(Some(rview));
         let query = rr.query(&r, rview).unwrap();
         let Received::Reply(reply) = primary.receive(&p, pview, Mode::Hitl, &query).unwrap() else {
             panic!("capability reply")
         };
-        assert!(matches!(rr.receive(&r, rview, Mode::Normal, &reply).unwrap(), Received::Capability { .. }));
+        assert!(matches!(
+            rr.receive(&r, rview, Mode::Normal, &reply).unwrap(),
+            Received::Capability { .. }
+        ));
         // Freshness is unchanged: the unextrapolated view (8 periods behind)
         // is still refused by the primary.
-        let stale = rr.query(&r, Transport { session: 7, sequence: 20 }).unwrap();
+        let stale = rr
+            .query(
+                &r,
+                Transport {
+                    session: 7,
+                    sequence: 20,
+                },
+            )
+            .unwrap();
         assert!(primary.receive(&p, pview, Mode::Hitl, &stale).is_err());
     }
     #[test]
@@ -1045,7 +1319,8 @@ mod tests {
             .unwrap();
         if !crate::runtime_mode::is_hitl() {
             assert!(
-                serde_json::from_str::<crate::types::TelemetryCommand>("\"DeployParachute\"").is_err(),
+                serde_json::from_str::<crate::types::TelemetryCommand>("\"DeployParachute\"")
+                    .is_err(),
                 "normal RRLS must not need a local HITL command variant"
             );
         }
@@ -1214,7 +1489,14 @@ mod tests {
         let held = rr.capability.expect("capability");
         // Request sealed and lost on the air: nothing came back.
         let _lost = rr
-            .request(&r, rview, Mode::Hitl, [8; 16], "operator".into(), Operation::Command("Pilot".into()))
+            .request(
+                &r,
+                rview,
+                Mode::Hitl,
+                [8; 16],
+                "operator".into(),
+                Operation::Command("Pilot".into()),
+            )
             .unwrap();
         // HEALTH unheard past PROXY_LEASE_MS, then heard again: same session.
         rr.connect(None);
@@ -1222,20 +1504,46 @@ mod tests {
         rr.connect(Some(rview));
         assert_eq!(rr.capability, Some(held), "same primary session keeps it");
         let next = rr
-            .request(&r, rview, Mode::Hitl, [9; 16], "operator".into(), Operation::Command("Pilot".into()))
+            .request(
+                &r,
+                rview,
+                Mode::Hitl,
+                [9; 16],
+                "operator".into(),
+                Operation::Command("Pilot".into()),
+            )
             .unwrap();
-        assert!(matches!(primary.receive(&p, pview, Mode::Hitl, &next).unwrap(), Received::Execute(_)));
+        assert!(matches!(
+            primary.receive(&p, pview, Mode::Hitl, &next).unwrap(),
+            Received::Execute(_)
+        ));
         // Freshness is still enforced on the restored capability.
         let stale = rr
-            .request(&r, Transport { sequence: 10, ..rview }, Mode::Hitl, [10; 16], "operator".into(), Operation::Command("Pilot".into()))
+            .request(
+                &r,
+                Transport {
+                    sequence: 10,
+                    ..rview
+                },
+                Mode::Hitl,
+                [10; 16],
+                "operator".into(),
+                Operation::Command("Pilot".into()),
+            )
             .unwrap();
         assert!(primary.receive(&p, pview, Mode::Hitl, &stale).is_err());
         // A new primary session (the primary restarted) never inherits it.
         rr.connect(None);
-        rr.connect(Some(Transport { session: 8, ..rview }));
+        rr.connect(Some(Transport {
+            session: 8,
+            ..rview
+        }));
         assert!(rr.capability.is_none());
         rr.connect(Some(rview));
-        assert!(rr.capability.is_none(), "dropped once another session was seen");
+        assert!(
+            rr.capability.is_none(),
+            "dropped once another session was seen"
+        );
         // Past its time-to-live a kept capability is not restored, even for
         // the same session.
         let (_root, _p, _r, _primary, mut rr, _pview, rview) = connected();
@@ -1251,7 +1559,14 @@ mod tests {
         primary.connect(None);
         primary.connect(Some(pview));
         let refused = rr
-            .request(&r, rview, Mode::Hitl, [11; 16], "operator".into(), Operation::Command("Pilot".into()))
+            .request(
+                &r,
+                rview,
+                Mode::Hitl,
+                [11; 16],
+                "operator".into(),
+                Operation::Command("Pilot".into()),
+            )
             .unwrap();
         assert!(primary.receive(&p, pview, Mode::Hitl, &refused).is_err());
         rr.query = None;
@@ -1259,7 +1574,10 @@ mod tests {
         let Received::Reply(reply) = primary.receive(&p, pview, Mode::Hitl, &query).unwrap() else {
             panic!("capability reply")
         };
-        assert!(matches!(rr.receive(&r, rview, Mode::Normal, &reply).unwrap(), Received::Capability { .. }));
+        assert!(matches!(
+            rr.receive(&r, rview, Mode::Normal, &reply).unwrap(),
+            Received::Capability { .. }
+        ));
         assert_ne!(rr.capability.unwrap().0, old);
     }
     /// The RRLS sends up to REQUEST_COPIES copies of one sealed request. The
@@ -1269,18 +1587,33 @@ mod tests {
     /// pyro, Abort and every other proxied command alike.
     #[test]
     fn every_copy_of_a_request_executes_at_most_once() {
-        for command in ["DeployParachute", "ExpandParachute", "Pilot", "ToggleAvBayUnderglow"] {
+        for command in [
+            "DeployParachute",
+            "ExpandParachute",
+            "Pilot",
+            "ToggleAvBayUnderglow",
+        ] {
             let (_root, p, r, mut primary, rr, pview, rview) = connected();
             let id = nonce();
             let request = rr
-                .request(&r, rview, Mode::Hitl, id, "operator".into(), Operation::Command(command.into()))
+                .request(
+                    &r,
+                    rview,
+                    Mode::Hitl,
+                    id,
+                    "operator".into(),
+                    Operation::Command(command.into()),
+                )
                 .unwrap();
             let mut executions = 0;
             let mut work = None;
             // Copies spread over the whole freshness window, some before and
             // some after the primary finished the first.
             for copy in 0..REQUEST_COPIES {
-                let view = Transport { sequence: pview.sequence + u32::from(copy) / 2, ..pview };
+                let view = Transport {
+                    sequence: pview.sequence + u32::from(copy) / 2,
+                    ..pview
+                };
                 match primary.receive(&p, view, Mode::Hitl, &request).unwrap() {
                     Received::Execute(w) => {
                         executions += 1;
@@ -1290,13 +1623,21 @@ mod tests {
                     _ => panic!("unexpected"),
                 }
                 if copy == 1 {
-                    primary.finish(&p, work.take().unwrap(), Outcome::Queued).unwrap();
+                    primary
+                        .finish(&p, work.take().unwrap(), Outcome::Queued)
+                        .unwrap();
                 }
             }
             assert_eq!(executions, 1, "{command}");
             // A copy past the freshness window is refused, not executed.
-            let late = Transport { sequence: pview.sequence + SEQUENCE_WINDOW, ..pview };
-            assert!(!matches!(primary.receive(&p, late, Mode::Hitl, &request), Ok(Received::Execute(_))));
+            let late = Transport {
+                sequence: pview.sequence + SEQUENCE_WINDOW,
+                ..pview
+            };
+            assert!(!matches!(
+                primary.receive(&p, late, Mode::Hitl, &request),
+                Ok(Received::Execute(_))
+            ));
         }
     }
     #[test]
@@ -1308,14 +1649,19 @@ mod tests {
             phase: "unknown",
             primary_accepted: false,
             device_confirmed: false,
-            error: Some("Primary response was not confirmed; inspect actual state before retrying.".into()),
+            error: Some(
+                "Primary response was not confirmed; inspect actual state before retrying.".into(),
+            ),
         });
         let mut last = unknown.clone();
         upgrade_late_result(&mut last, [0x5b; 16], &Outcome::Queued);
         assert_eq!(last.as_ref().unwrap().phase, "unknown");
         upgrade_late_result(&mut last, id, &Outcome::Queued);
         let accepted = last.clone().unwrap();
-        assert_eq!((accepted.phase, accepted.primary_accepted, accepted.error), ("accepted_by_primary", true, None));
+        assert_eq!(
+            (accepted.phase, accepted.primary_accepted, accepted.error),
+            ("accepted_by_primary", true, None)
+        );
         // Only an "unknown" status is rewritten.
         upgrade_late_result(&mut last, id, &Outcome::Busy);
         assert_eq!(last.as_ref().unwrap().phase, "accepted_by_primary");
@@ -1382,9 +1728,14 @@ pub(crate) fn wire_boundary(bytes: &[u8]) -> Option<u64> {
 pub(crate) fn takeover_operation(name: &str) -> bool {
     matches!(
         name,
-        "DeployParachute" | "ExpandParachute"
-            | "ReinitSensors" | "ReinitBarometer" | "ReinitIMU" | "DisableIMU"
-            | "ToggleAvBayUnderglow" | "ToggleFlightBuzzer"
+        "DeployParachute"
+            | "ExpandParachute"
+            | "ReinitSensors"
+            | "ReinitBarometer"
+            | "ReinitIMU"
+            | "DisableIMU"
+            | "ToggleAvBayUnderglow"
+            | "ToggleFlightBuzzer"
     )
 }
 /// The RRLS runs `name` itself: always for local operations, and for AV-bay
@@ -1393,10 +1744,7 @@ pub(crate) fn rrls_runs_locally(name: &str) -> bool {
     local_operation(name) || (crate::rrls::takeover_active() && takeover_operation(name))
 }
 pub(crate) fn local_operation(name: &str) -> bool {
-    matches!(
-        name,
-        "ResetTClock"
-    )
+    matches!(name, "ResetTClock")
 }
 #[cfg(test)]
 #[derive(Default)]
@@ -1438,14 +1786,16 @@ async fn execute_primary_inner(
         let manual_stop = matches!(&request.operation, Operation::Command(name) if name == "Abort");
         mesh.command_proxy_transport(mesh.now())
             .is_some_and(|view| view.accepts(&request.envelope, true))
-            && (manual_stop || matches!(request.envelope.message,Message::Request{mode,..} if mode==crate::station_mode::local_mode()))
+            && (manual_stop
+                || matches!(request.envelope.message,Message::Request{mode,..} if mode==crate::station_mode::local_mode()))
     }
     let fill_captured =
         matches!(&request.operation, Operation::Command(name) if name == "StartFill")
             .then(|| crate::fill_recording::Captured::capture(&state));
     // Same origin capture as the local clear-abort endpoint, before auth can wait.
-    let clear_abort_origin = matches!(&request.operation, Operation::Command(name) if name == "ClearGseAbort")
-        .then(|| crate::gse::capture_operator_origin(&state).unwrap_or(0));
+    let clear_abort_origin =
+        matches!(&request.operation, Operation::Command(name) if name == "ClearGseAbort")
+            .then(|| crate::gse::capture_operator_origin(&state).unwrap_or(0));
     // Preserve the signed remote source time and snapshot the local mode revision
     // before actor/config authentication can wait across a drive change.
     let plumbing_origin = request
@@ -1491,64 +1841,64 @@ async fn execute_primary_inner(
             if let Some(origin) = clear_abort_origin {
                 crate::gse::clear_abort_for_proxy(&state, &principal, origin).await
             } else {
-            let Ok(command) = serde_json::from_value::<crate::types::TelemetryCommand>(
-                serde_json::Value::String(name.clone()),
-            ) else {
-                return Outcome::Invalid;
-            };
-            let command = if let Some(captured) = fill_captured {
-                let initial = request.clone();
-                let accepted = request.clone();
-                let authority = crate::fill_recording::Authority::Proxy {
-                    actor: request.actor.clone(),
-                    admission_current: Arc::new(move || {
-                        live(&initial)
-                            && initial
-                                .admission
-                                .request_allowed(initial.envelope.boot, false)
-                    }),
-                    session_current: Arc::new(move || {
-                        if !accepted
-                            .admission
-                            .request_allowed(accepted.envelope.boot, false)
-                        {
-                            return false;
-                        }
-                        let Some(mesh) = crate::rrls::settings_transport() else {
-                            return false;
-                        };
-                        let mesh = mesh.lock().unwrap();
-                        mesh.command_proxy_transport(mesh.now())
-                            .is_some_and(|view| view.session == accepted.envelope.session)
-                            && matches!(accepted.envelope.message, Message::Request { mode, .. } if mode == crate::station_mode::local_mode())
-                    }),
+                let Ok(command) = serde_json::from_value::<crate::types::TelemetryCommand>(
+                    serde_json::Value::String(name.clone()),
+                ) else {
+                    return Outcome::Invalid;
                 };
-                crate::types::TelemetryCommand::FillWithRecording {
-                    origin: captured.bind(authority, Some(&principal)),
+                let command = if let Some(captured) = fill_captured {
+                    let initial = request.clone();
+                    let accepted = request.clone();
+                    let authority = crate::fill_recording::Authority::Proxy {
+                        actor: request.actor.clone(),
+                        admission_current: Arc::new(move || {
+                            live(&initial)
+                                && initial
+                                    .admission
+                                    .request_allowed(initial.envelope.boot, false)
+                        }),
+                        session_current: Arc::new(move || {
+                            if !accepted
+                                .admission
+                                .request_allowed(accepted.envelope.boot, false)
+                            {
+                                return false;
+                            }
+                            let Some(mesh) = crate::rrls::settings_transport() else {
+                                return false;
+                            };
+                            let mesh = mesh.lock().unwrap();
+                            mesh.command_proxy_transport(mesh.now())
+                                .is_some_and(|view| view.session == accepted.envelope.session)
+                                && matches!(accepted.envelope.message, Message::Request { mode, .. } if mode == crate::station_mode::local_mode())
+                        }),
+                    };
+                    crate::types::TelemetryCommand::FillWithRecording {
+                        origin: captured.bind(authority, Some(&principal)),
+                    }
+                } else {
+                    command
+                };
+                if name == "RetractPlumbing" {
+                    crate::web::dispatch_proxied_command_with_origin(
+                        state,
+                        principal,
+                        command,
+                        plumbing_origin,
+                        request.launch_revision,
+                    )
+                    .await
+                    .0
+                } else {
+                    crate::web::dispatch_proxied_command(
+                        state,
+                        principal,
+                        command,
+                        request.launch_revision,
+                    )
+                    .await
+                    .0
                 }
-            } else {
-                command
-            };
-            if name == "RetractPlumbing" {
-                crate::web::dispatch_proxied_command_with_origin(
-                    state,
-                    principal,
-                    command,
-                    plumbing_origin,
-                    request.launch_revision,
-                )
-                .await
-                .0
-            } else {
-                crate::web::dispatch_proxied_command(
-                    state,
-                    principal,
-                    command,
-                    request.launch_revision,
-                )
-                .await
-                .0
-            }
             }
         }
         Operation::NetworkUtc(utc) => {
@@ -1640,7 +1990,10 @@ struct Pending {
 fn result_answers(pending: &Pending, request: [u8; 16], digest: &[u8; 16]) -> bool {
     pending.id == request
         && (pending.copy_digests.contains(digest)
-            || pending.wire.as_ref().is_some_and(|wire| wire::contract_digest(wire) == *digest))
+            || pending
+                .wire
+                .as_ref()
+                .is_some_and(|wire| wire::contract_digest(wire) == *digest))
 }
 #[derive(Default)]
 struct Broker {
@@ -1680,8 +2033,11 @@ pub(crate) fn status() -> Status {
     let mut status = broker().lock().unwrap().status.clone();
     if crate::rrls::is_rrls() && crate::rrls::takeover_active() {
         status.takeover = true;
-        status.takeover_commands = crate::sequences::all_command_names().into_iter()
-            .filter(|name| takeover_operation(name)).map(String::from).collect();
+        status.takeover_commands = crate::sequences::all_command_names()
+            .into_iter()
+            .filter(|name| takeover_operation(name))
+            .map(String::from)
+            .collect();
         status.reason = if crate::rrls::handback_waiting() {
             "RRLS takeover: GS heard, but it has no route to the AV bay yet, so this RRLS keeps commanding the AV bay directly. Authority returns to the primary once it reaches the AV bay.".into()
         } else {
@@ -1813,7 +2169,8 @@ pub(crate) async fn submit_with_origins(
     // applies its own devices' lock when it admits the forwarded command.
     if crate::rrls::is_rrls()
         && let Operation::Command(name) = &operation
-        && let Some(message) = crate::proximity_lock::rrls_forward_refusal(state, name, principal.username.as_deref())
+        && let Some(message) =
+            crate::proximity_lock::rrls_forward_refusal(state, name, principal.username.as_deref())
     {
         return (StatusCode::CONFLICT, message).into_response();
     }
@@ -1864,13 +2221,13 @@ async fn submit_with_origins_inner(
         && (!wire::valid_command(name)
             || local_operation(name)
             || !principal.allows_command_name(permission_name(name)))
-        {
-            return (
-                StatusCode::FORBIDDEN,
-                "Command is not available through the primary proxy.",
-            )
-                .into_response();
-        }
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            "Command is not available through the primary proxy.",
+        )
+            .into_response();
+    }
     let Some(token) = token.filter(|value| !value.is_empty() && value.len() <= 8192) else {
         return (StatusCode::UNAUTHORIZED, "Authenticated session required.").into_response();
     };
@@ -1897,9 +2254,10 @@ async fn submit_with_origins_inner(
         return (StatusCode::FORBIDDEN, "A named operator is required.").into_response();
     };
     if let Operation::Command(name) = &operation
-        && !fresh.allows_command_name(permission_name(name)) {
-            return (StatusCode::FORBIDDEN, "Command permission was revoked.").into_response();
-        }
+        && !fresh.allows_command_name(permission_name(name))
+    {
+        return (StatusCode::FORBIDDEN, "Command permission was revoked.").into_response();
+    }
     if matches!(&operation, Operation::Command(name) if name == "Abort") {
         // Direct path first: a listening RRLS may put this Abort on the radio itself.
         if let Some(mesh) = crate::rrls::settings_transport() {
@@ -1920,7 +2278,10 @@ async fn submit_with_origins_inner(
         let mut broker = broker().lock().unwrap();
         let forwarded = match view {
             Some((created_at, view)) if broker.status.available => {
-                let already = broker.pending.as_ref().is_some_and(|pending| pending.operation == operation);
+                let already = broker
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.operation == operation);
                 if !already {
                     if let Some(previous) = broker.pending.take() {
                         broker.status.last = Some(RequestStatus {
@@ -2033,13 +2394,13 @@ async fn submit_with_origins_inner(
             .supported_commands
             .iter()
             .any(|supported| supported == name)
-        {
-            return (
-                StatusCode::BAD_REQUEST,
-                "Command is unsupported by the connected primary build.",
-            )
-                .into_response();
-        }
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Command is unsupported by the connected primary build.",
+        )
+            .into_response();
+    }
     if let Some(pending) = &broker.pending {
         if pending.actor.eq_ignore_ascii_case(actor) && pending.operation == operation {
             return (StatusCode::ACCEPTED, Json(broker.status.clone())).into_response();
@@ -2145,10 +2506,11 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
             .operator_admission_barrier
             .load(std::sync::atomic::Ordering::Acquire)
             != 0
-        && let Err(error) = runtime.admission.begin() {
-            log::error!("Restored recovery proxy closure failed: {error}");
-            return None;
-        }
+        && let Err(error) = runtime.admission.begin()
+    {
+        log::error!("Restored recovery proxy closure failed: {error}");
+        return None;
+    }
     if runtime.peer(&pairing).is_err() {
         let mut broker = broker().lock().unwrap();
         broker.status.paired = true;
@@ -2157,7 +2519,11 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
     }
     let mut shutdown = state.shutdown_subscribe();
     Some(tokio::spawn(async move {
-        let mut retained = if role == Role::Rrls { Some(retained_config::Worker::open(pairing.clone())) } else { None };
+        let mut retained = if role == Role::Rrls {
+            Some(retained_config::Worker::open(pairing.clone()))
+        } else {
+            None
+        };
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(20));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut outbox = VecDeque::<([u8; 16], Vec<u8>)>::new();
@@ -2186,7 +2552,9 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
 
         loop {
             tokio::select! {_=shutdown.recv()=>break,_=tick.tick()=>{}}
-            if let Some(retained) = &mut retained {retained.service().await;}
+            if let Some(retained) = &mut retained {
+                retained.service().await;
+            }
             let (now, view, frames) = {
                 let mut mesh = mesh.lock().unwrap();
                 let now = mesh.now();
@@ -2270,11 +2638,9 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
                         if runtime.take_readiness_demand()
                             && let Err(error) =
                                 crate::board_abort::request_paired_readiness_queries(&state)
-                            {
-                                log::debug!(
-                                    "Read-only readiness demand could not be queued: {error}"
-                                );
-                            }
+                        {
+                            log::debug!("Read-only readiness demand could not be queued: {error}");
+                        }
                         if outbox.len() < 4 {
                             outbox.push_back((runtime.boot, bytes));
                         }
@@ -2292,9 +2658,10 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
                             outcome
                         );
                         if let Ok(reply) = runtime.finish(&pairing, request, outcome)
-                            && outbox.len() < 4 {
-                                outbox.push_back((runtime.boot, reply));
-                            }
+                            && outbox.len() < 4
+                        {
+                            outbox.push_back((runtime.boot, reply));
+                        }
                     }
                     Ok(Received::Capability {
                         boot,
@@ -2359,7 +2726,9 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
                         observation,
                     }) => {
                         last_exchange = Some(now);
-                        if unconfirmed.as_ref().is_some_and(|(id, digests)| *id == request && digests.contains(&digest)) {
+                        if unconfirmed.as_ref().is_some_and(|(id, digests)| {
+                            *id == request && digests.contains(&digest)
+                        }) {
                             unconfirmed = None;
                             note_late_result(request, &outcome);
                         }
@@ -2418,15 +2787,16 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
             }
             if role == Role::Rrls {
                 if readiness_reply.is_none()
-                    && let Some(request) = broker().lock().unwrap().readiness_request.take() {
-                        readiness_reply = Some(request);
-                        readiness_started = Some(std::time::Instant::now());
-                        readiness_phase = 1;
-                        runtime.query = None;
-                        query_attempts = 0;
-                        last_query = None;
-                        query_created_at = None;
-                    }
+                    && let Some(request) = broker().lock().unwrap().readiness_request.take()
+                {
+                    readiness_reply = Some(request);
+                    readiness_started = Some(std::time::Instant::now());
+                    readiness_phase = 1;
+                    runtime.query = None;
+                    query_attempts = 0;
+                    last_query = None;
+                    query_created_at = None;
+                }
                 if readiness_reply.is_some()
                     && readiness_started
                         .is_some_and(|at| at.elapsed() >= std::time::Duration::from_secs(4))
@@ -2489,19 +2859,21 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
                     } else {
                         runtime.query(&pairing, view)
                     }
-                        && mesh.lock().unwrap().queue_command_proxy(&query, now) {
-                            query_created_at.get_or_insert(now);
-                            query_attempts += 1;
-                            last_query = Some(now);
-                        }
+                    && mesh.lock().unwrap().queue_command_proxy(&query, now)
+                {
+                    query_created_at.get_or_insert(now);
+                    query_attempts += 1;
+                    last_query = Some(now);
+                }
                 if !readiness_query
                     && runtime.capability.is_none()
                     && readiness_phase != 2
                     && next_discovery.is_none_or(|at| now >= at)
                 {
-                    if query_created_at
-                        .is_some_and(|created| now.checked_sub(created).is_none_or(|age| age >= DISCOVERY_NONCE_MS))
-                    {
+                    if query_created_at.is_some_and(|created| {
+                        now.checked_sub(created)
+                            .is_none_or(|age| age >= DISCOVERY_NONCE_MS)
+                    }) {
                         runtime.query = None;
                         query_created_at = None;
                     }
@@ -2520,13 +2892,22 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
                     && last_query != Some(now)
                     && broker().lock().unwrap().pending.is_none();
                 let link_idle_direct = mesh.lock().unwrap().observation_refresh_allowed(now);
-                let retry = refresh_retry_due(now, refresh_copies, refresh_sent, link_idle_direct, idle);
+                let retry =
+                    refresh_retry_due(now, refresh_copies, refresh_sent, link_idle_direct, idle);
                 // A new refresh waits for the previous copy's reply window, so
                 // retries and the next period never send back to back.
                 let period = observe_refresh_period(now, last_exchange);
                 if retry
-                    || (observe_refresh_due(now, last_observe_refresh, link_idle_direct, idle, period)
-                        && refresh_sent.is_none_or(|(at, _)| now.checked_sub(at).is_none_or(|age| age >= REFRESH_REPLY_MS)))
+                    || (observe_refresh_due(
+                        now,
+                        last_observe_refresh,
+                        link_idle_direct,
+                        idle,
+                        period,
+                    ) && refresh_sent.is_none_or(|(at, _)| {
+                        now.checked_sub(at)
+                            .is_none_or(|age| age >= REFRESH_REPLY_MS)
+                    }))
                 {
                     // Fresh nonce: an unanswered earlier query cannot be replayed.
                     runtime.query = None;
@@ -2580,12 +2961,14 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
                             // signed result, and a changed boot or mode arrives in
                             // its next Capability. Re-verify now, and let a late
                             // signed result still report this request's outcome.
-                            unconfirmed = (!pending.copy_digests.is_empty()).then(|| (pending.id, pending.copy_digests.clone()));
+                            unconfirmed = (!pending.copy_digests.is_empty())
+                                .then(|| (pending.id, pending.copy_digests.clone()));
                             last_observe_refresh = None;
                             refresh_copies = 0;
                             refresh_sent = None;
                         }
-                    } else if let Some(copy_sequence) = request_copy_sequence(pending.sequence, view.sequence, pending.attempts)
+                    } else if let Some(copy_sequence) =
+                        request_copy_sequence(pending.sequence, view.sequence, pending.attempts)
                         && pending.last_sent.is_none_or(|last| {
                             now >= last
                                 && now - last >= request_resend_delay(&pending.id, pending.attempts)
@@ -2691,9 +3074,10 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
                 outbox.retain(|(created_boot, _)| *created_boot == boot);
             }
             if let Some((_, bytes)) = outbox.front()
-                && mesh.lock().unwrap().queue_command_proxy(bytes, now) {
-                    outbox.pop_front();
-                }
+                && mesh.lock().unwrap().queue_command_proxy(bytes, now)
+            {
+                outbox.pop_front();
+            }
         }
         invalidate_presentation(&state);
         let id = broker()
@@ -2710,7 +3094,9 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
                 Some("Station shut down before primary confirmation.".into()),
             );
         }
-        if let Some(retained) = retained {retained.shutdown().await;}
+        if let Some(retained) = retained {
+            retained.shutdown().await;
+        }
     }))
 }
 

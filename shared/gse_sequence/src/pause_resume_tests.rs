@@ -33,7 +33,11 @@ impl Rig {
         }
     }
     fn input(&self) -> Inputs {
-        let at = if self.report_fresh { self.now } else { self.now.saturating_sub(5000) };
+        let at = if self.report_fresh {
+            self.now
+        } else {
+            self.now.saturating_sub(5000)
+        };
         Inputs {
             now_ms: self.now,
             pressure: Some(Sample {
@@ -81,17 +85,28 @@ impl Rig {
             {
                 return;
             }
-            assert_ne!(self.engine.status.phase, Phase::Fault, "{:?}", self.engine.status);
+            assert_ne!(
+                self.engine.status.phase,
+                Phase::Fault,
+                "{:?}",
+                self.engine.status
+            );
             self.tick();
         }
         panic!("did not reach {phase:?}: {:?}", self.engine.status);
     }
     fn until_raising(&mut self, step: usize) {
         for _ in 0..2000 {
-            if self.engine.status.phase == Phase::Raising && self.engine.nitrogen_step_index == step {
+            if self.engine.status.phase == Phase::Raising && self.engine.nitrogen_step_index == step
+            {
                 return;
             }
-            assert_ne!(self.engine.status.phase, Phase::Fault, "{:?}", self.engine.status);
+            assert_ne!(
+                self.engine.status.phase,
+                Phase::Fault,
+                "{:?}",
+                self.engine.status
+            );
             self.tick();
         }
         panic!("did not raise step {step}: {:?}", self.engine.status);
@@ -105,7 +120,10 @@ impl Rig {
         // Supplies close before any relief valve moves.
         let first: Vec<_> = self.trace.iter().take(2).map(|(i, _)| *i).collect();
         assert!(first.iter().all(|i| *i >= 3) || self.trace.len() < 2);
-        assert!(self.trace.iter().all(|(_, open)| !open), "pause never opens");
+        assert!(
+            self.trace.iter().all(|(_, open)| !open),
+            "pause never opens"
+        );
     }
 }
 
@@ -127,7 +145,10 @@ fn every_test_phase_can_pause_and_fill_cannot_start_from_a_paused_test() {
     ] {
         let mut rig = Rig::new();
         rig.engine.status.phase = phase;
-        assert!(rig.engine.allows(Action::PauseFill, rig.input()), "{phase:?}");
+        assert!(
+            rig.engine.allows(Action::PauseFill, rig.input()),
+            "{phase:?}"
+        );
     }
     let mut rig = Rig::new();
     rig.request(Action::NitrogenTest);
@@ -176,7 +197,11 @@ fn valve_self_test_resumes_at_the_current_valve_without_retesting_earlier_valves
         assert_ne!(rig.engine.status.phase, Phase::Fault);
         rig.tick();
     }
-    assert_eq!(moved, vec![2, 3, 4], "resume re-tests the current valve onward");
+    assert_eq!(
+        moved,
+        vec![2, 3, 4],
+        "resume re-tests the current valve onward"
+    );
     assert_eq!(rig.valves, RELIEVED);
     assert_eq!(rig.engine.status.phase, Phase::Idle);
     assert!(rig.engine.paused_test().is_none());
@@ -198,7 +223,10 @@ fn nitrogen_resume_restarts_the_current_step_and_its_hold_timer() {
     rig.resume();
     rig.until(Phase::Raising);
     assert_eq!(rig.engine.nitrogen_step_index, 1, "same step resumes");
-    assert!(rig.valves[3], "nitrogen reopens only after closures are confirmed");
+    assert!(
+        rig.valves[3],
+        "nitrogen reopens only after closures are confirmed"
+    );
     rig.pressure = 102.0;
     rig.until(Phase::Holding);
     let hold_started = rig.engine.phase_since;
@@ -283,7 +311,11 @@ fn resume_requires_fresh_closed_reports_interlocks_and_pressure_and_cancel_relie
     assert!(rig.engine.resume_test_check(rig.input()).is_err());
     rig.pressure = 30.0;
     assert!(rig.engine.resume_test_check(rig.input()).is_ok());
-    assert_eq!(rig.engine.status.phase, Phase::Paused, "refusals change nothing");
+    assert_eq!(
+        rig.engine.status.phase,
+        Phase::Paused,
+        "refusals change nothing"
+    );
     rig.request(Action::CancelFill);
     rig.until(Phase::Cancelled);
     assert_eq!(rig.valves, RELIEVED);

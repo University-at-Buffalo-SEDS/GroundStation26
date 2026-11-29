@@ -53,7 +53,10 @@ fn gate(state: &AppState, mass: Option<Sample>) -> bool {
 
 fn at(state: &AppState, value: f32, age_ms: u64) -> Option<Sample> {
     let now = state.gse.lock().unwrap().now();
-    Some(Sample { value, at_ms: now - age_ms })
+    Some(Sample {
+        value,
+        at_ms: now - age_ms,
+    })
 }
 
 #[tokio::test]
@@ -84,9 +87,16 @@ async fn launch_and_retraction_accept_the_absolute_window_for_any_target() {
             {
                 let mut rt = state.gse.lock().unwrap();
                 rt.operational.saved.fill_target_kg = Some(target);
-                rt.operational.saved.qualification.invalidate_fill().unwrap();
+                rt.operational
+                    .saved
+                    .qualification
+                    .invalidate_fill()
+                    .unwrap();
             }
-            assert!(!gate(&state, sample), "the FillTarget milestone is required");
+            assert!(
+                !gate(&state, sample),
+                "the FillTarget milestone is required"
+            );
             let _ = std::fs::remove_file(path);
         }
     }
@@ -127,22 +137,39 @@ async fn a_launch_refused_for_mass_names_the_window_and_the_mass() {
             let mut policy = state.action_policy_snapshot();
             decorate_policy(&state, &mut policy);
             for cmd in [TelemetryCommand::Launch, TelemetryCommand::RetractPlumbing] {
-                assert_eq!(command_refusal_reason(&state, &cmd).as_deref(), Some(reason.as_str()), "{mode:?} {cmd:?}");
+                assert_eq!(
+                    command_refusal_reason(&state, &cmd).as_deref(),
+                    Some(reason.as_str()),
+                    "{mode:?} {cmd:?}"
+                );
                 let name = crate::sequences::command_name(&cmd);
                 let control = policy.controls.iter().find(|c| c.cmd == name).unwrap();
                 assert!(!control.enabled);
-                assert_eq!(control.disabled_reason.as_deref(), Some(reason.as_str()), "{mode:?} {name}");
+                assert_eq!(
+                    control.disabled_reason.as_deref(),
+                    Some(reason.as_str()),
+                    "{mode:?} {name}"
+                );
             }
             // Inside the window the mass is not named (nothing else blocks here).
             let sample = at(&state, target, 0);
             assert!(gate(&state, sample));
             let mut policy = state.action_policy_snapshot();
             decorate_policy(&state, &mut policy);
-            assert!(policy.controls.iter().filter(|c| c.cmd == "Launch" || c.cmd == "RetractPlumbing").all(|c| c.disabled_reason.is_none()));
+            assert!(
+                policy
+                    .controls
+                    .iter()
+                    .filter(|c| c.cmd == "Launch" || c.cmd == "RetractPlumbing")
+                    .all(|c| c.disabled_reason.is_none())
+            );
             // A stale mass refuses without claiming a mass value.
             let sample = at(&state, mass * f32::signum(target), 2_001);
             assert!(!gate(&state, sample));
-            assert_eq!(launch_mass_refusal(&state, &state.gse.lock().unwrap()), None);
+            assert_eq!(
+                launch_mass_refusal(&state, &state.gse.lock().unwrap()),
+                None
+            );
             let _ = std::fs::remove_file(path);
         }
     }
@@ -160,8 +187,16 @@ async fn hitl_skips_the_window_with_the_rest_of_the_operational_launch_gate() {
         decorate_policy(state, &mut policy);
         [TelemetryCommand::Launch, TelemetryCommand::RetractPlumbing].map(|cmd| {
             let name = crate::sequences::command_name(&cmd);
-            let control = policy.controls.iter().find(|c| c.cmd == name).map(|c| (c.enabled, c.disabled_reason.clone()));
-            (command_allowed(state, &cmd), state.is_command_allowed(&cmd), control)
+            let control = policy
+                .controls
+                .iter()
+                .find(|c| c.cmd == name)
+                .map(|c| (c.enabled, c.disabled_reason.clone()));
+            (
+                command_allowed(state, &cmd),
+                state.is_command_allowed(&cmd),
+                control,
+            )
         })
     };
     let sample = at(&state, 8.0, 0);
@@ -171,7 +206,10 @@ async fn hitl_skips_the_window_with_the_rest_of_the_operational_launch_gate() {
         let sample = at(&state, mass, 0);
         state.gse.lock().unwrap().mass = sample;
         assert_eq!(view(&state), inside, "{mass}");
-        assert_eq!(launch_mass_refusal(&state, &state.gse.lock().unwrap()), None);
+        assert_eq!(
+            launch_mass_refusal(&state, &state.gse.lock().unwrap()),
+            None
+        );
     }
     let _ = std::fs::remove_file(path);
     drop(_mode);

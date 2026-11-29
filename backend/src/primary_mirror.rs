@@ -14,7 +14,7 @@ const LEN: usize = 57;
 const BOARD_LEN: usize = 75;
 const ORIGIN_LEN: usize = 83;
 const SAFETY_LEN: usize = 87;
-const PROOF_POLICY_LEN:usize=88;
+const PROOF_POLICY_LEN: usize = 88;
 /// One more byte: the primary's network-variable view of underglow and the
 /// buzzer (request, confirmation, any readback), which only it can know.
 const NETVAR_LEN: usize = 89;
@@ -81,7 +81,7 @@ struct Observation {
     board_guard: Option<(u8, u8, u8, [u16; 7])>,
     launch_revision: Option<u64>,
     safety: Option<(u8, u8, u16)>,
-    board_proof_policy:Option<bool>,
+    board_proof_policy: Option<bool>,
     board_proof_test_fire: bool,
     netvar: Option<u8>,
 }
@@ -166,8 +166,10 @@ impl Observation {
                 if let Some((policy, phase, remaining)) = self.safety {
                     out.extend([policy, phase]);
                     out.extend(remaining.to_le_bytes());
-                    if let Some(enforced)=self.board_proof_policy {
-                        out.push(2|u8::from(enforced)|(u8::from(self.board_proof_test_fire)<<2));
+                    if let Some(enforced) = self.board_proof_policy {
+                        out.push(
+                            2 | u8::from(enforced) | (u8::from(self.board_proof_test_fire) << 2),
+                        );
                         if let Some(netvar) = self.netvar {
                             out.push(netvar);
                         }
@@ -178,8 +180,10 @@ impl Observation {
         out
     }
     fn decode(bytes: &[u8]) -> Option<Self> {
-        if !matches!(bytes.len(), LEN | BOARD_LEN | ORIGIN_LEN | SAFETY_LEN | PROOF_POLICY_LEN | NETVAR_LEN)
-            || bytes[0] != VERSION
+        if !matches!(
+            bytes.len(),
+            LEN | BOARD_LEN | ORIGIN_LEN | SAFETY_LEN | PROOF_POLICY_LEN | NETVAR_LEN
+        ) || bytes[0] != VERSION
             || bytes[1] & !31 != 0
             || bytes[26] & !31 != 0
             || bytes[27] & !31 != 0
@@ -195,7 +199,7 @@ impl Observation {
             && (bytes[57]
                 != match bytes.len() {
                     NETVAR_LEN => 6,
-                    PROOF_POLICY_LEN=>5,
+                    PROOF_POLICY_LEN => 5,
                     SAFETY_LEN => 4,
                     ORIGIN_LEN => 3,
                     _ => 2,
@@ -221,7 +225,11 @@ impl Observation {
                 return None;
             }
         }
-        if bytes.len()>=PROOF_POLICY_LEN && (bytes[87]&!7!=0 ||bytes[87]&5!=0&&bytes[87]&2==0) {return None;}
+        if bytes.len() >= PROOF_POLICY_LEN
+            && (bytes[87] & !7 != 0 || bytes[87] & 5 != 0 && bytes[87] & 2 == 0)
+        {
+            return None;
+        }
         if bytes.len() == NETVAR_LEN && (bytes[87] & 2 == 0 || !netvar_valid(bytes[88])) {
             return None;
         }
@@ -256,8 +264,9 @@ impl Observation {
             launch_revision: (bytes.len() >= ORIGIN_LEN)
                 .then(|| u64::from_le_bytes(bytes[75..83].try_into().unwrap())),
             safety: (bytes.len() >= SAFETY_LEN).then(|| (bytes[83], bytes[84], word(85))),
-            board_proof_policy:(bytes.len()>=PROOF_POLICY_LEN&&bytes[87]&2!=0).then(||bytes[87]&1!=0),
-            board_proof_test_fire: bytes.len()>=PROOF_POLICY_LEN&&bytes[87]&4!=0,
+            board_proof_policy: (bytes.len() >= PROOF_POLICY_LEN && bytes[87] & 2 != 0)
+                .then(|| bytes[87] & 1 != 0),
+            board_proof_test_fire: bytes.len() >= PROOF_POLICY_LEN && bytes[87] & 4 != 0,
             netvar: (bytes.len() == NETVAR_LEN).then(|| bytes[88]),
         })
     }
@@ -278,9 +287,11 @@ fn netvar_byte(views: [crate::network_variables::NetworkOutputView; 2]) -> u8 {
 /// Primary: its underglow/buzzer view as the observation carries it, for the
 /// station-state broadcast.
 pub(crate) fn primary_netvar_byte() -> u8 {
-    netvar_byte(NETVAR_OUTPUTS.map(|cmd| {
-        crate::sequences::network_output_view(cmd).expect("network-variable output")
-    }))
+    netvar_byte(
+        NETVAR_OUTPUTS.map(|cmd| {
+            crate::sequences::network_output_view(cmd).expect("network-variable output")
+        }),
+    )
 }
 fn netvar_view(byte: u8, index: usize) -> crate::network_variables::NetworkOutputView {
     let bits = byte >> (3 * index);
@@ -292,7 +303,10 @@ fn netvar_view(byte: u8, index: usize) -> crate::network_variables::NetworkOutpu
     }
 }
 /// Configuration projection only; never freshness, proof or execution authority.
-pub(crate) fn configuration_policy(bytes: &[u8], mode: crate::station_mode::Mode) -> Option<crate::command_proxy::retained_config::Policy> {
+pub(crate) fn configuration_policy(
+    bytes: &[u8],
+    mode: crate::station_mode::Mode,
+) -> Option<crate::command_proxy::retained_config::Policy> {
     let observation = Observation::decode(bytes)?;
     let revision = observation.launch_revision.filter(|v| *v != u64::MAX)?;
     let mut policies = [None; 4];
@@ -304,7 +318,13 @@ pub(crate) fn configuration_policy(bytes: &[u8], mode: crate::station_mode::Mode
         }
     }
     policies[3] = observation.board_proof_policy;
-    Some(crate::command_proxy::retained_config::Policy {settings:policies,source_revision:revision,signed_test_fire_scope:observation.board_proof_policy.map(|_|observation.board_proof_test_fire)})
+    Some(crate::command_proxy::retained_config::Policy {
+        settings: policies,
+        source_revision: revision,
+        signed_test_fire_scope: observation
+            .board_proof_policy
+            .map(|_| observation.board_proof_test_fire),
+    })
 }
 
 pub fn encode_control_observation(state: &AppState, max_bytes: usize) -> Vec<u8> {
@@ -368,7 +388,8 @@ pub fn encode_control_observation(state: &AppState, max_bytes: usize) -> Vec<u8>
             };
             (policy, phase, remaining)
         }),
-        board_proof_policy:(max_bytes>=PROOF_POLICY_LEN).then(||state.board_state_proof_enforced()),
+        board_proof_policy: (max_bytes >= PROOF_POLICY_LEN)
+            .then(|| state.board_state_proof_enforced()),
         board_proof_test_fire: crate::runtime_mode::is_test_fire(),
         netvar: (max_bytes >= NETVAR_LEN).then(|| {
             netvar_byte(NETVAR_OUTPUTS.map(|cmd| {
@@ -397,7 +418,11 @@ pub fn encode_control_observation(state: &AppState, max_bytes: usize) -> Vec<u8>
         for (i, value) in runtime.mirror_valves().into_iter().enumerate() {
             if let Some((open, source_age)) = value {
                 let key = [0, 1, 2, 9, 10][i];
-                let barrier = command_barrier().lock().unwrap().get(&owner(state)).copied();
+                let barrier = command_barrier()
+                    .lock()
+                    .unwrap()
+                    .get(&owner(state))
+                    .copied();
                 if barrier.is_some_and(|at| !state.umbilical_report_after(key, at)) {
                     continue;
                 }
@@ -550,18 +575,24 @@ fn accept_control_observation_inner(
                     session,
                 })
         });
-    cache().lock().unwrap().insert(owner(state), Received {
-        observation,
-        launch_origin,
-        at: Instant::now(),
-        transit_ms: roundtrip_upper_bound_ms,
-    });
+    cache().lock().unwrap().insert(
+        owner(state),
+        Received {
+            observation,
+            launch_origin,
+            at: Instant::now(),
+            transit_ms: roundtrip_upper_bound_ms,
+        },
+    );
     true
 }
 pub fn note_command_outcome(state: &AppState) {
     // Primary HTTP/channel admission can precede the command worker's pending mark.
     // Require a NEW actual board report; neither admission nor target values qualify.
-    command_barrier().lock().unwrap().insert(owner(state), Instant::now());
+    command_barrier()
+        .lock()
+        .unwrap()
+        .insert(owner(state), Instant::now());
 }
 pub fn invalidate_control_observation(state: &AppState) {
     cache().lock().unwrap().remove(&owner(state));
@@ -570,7 +601,10 @@ fn with_received<T>(state: &AppState, f: impl FnOnce(&Observation, u64) -> T) ->
     with_received_at(state, |r, elapsed, _| f(r, elapsed))
 }
 /// As `with_received`, with the instant the observation was accepted.
-fn with_received_at<T>(state: &AppState, f: impl FnOnce(&Observation, u64, Instant) -> T) -> Option<T> {
+fn with_received_at<T>(
+    state: &AppState,
+    f: impl FnOnce(&Observation, u64, Instant) -> T,
+) -> Option<T> {
     let guard = cache().lock().unwrap();
     let r = guard.get(&owner(state))?;
     Some(f(
@@ -585,15 +619,18 @@ pub(crate) fn legacy_observation(bytes: &[u8]) -> Vec<u8> {
         observation.board_guard = None;
         observation.launch_revision = None;
         observation.safety = None;
-        observation.board_proof_policy=None;
+        observation.board_proof_policy = None;
         observation.encode()
     } else {
         bytes.to_vec()
     }
 }
 pub(crate) fn observation_has_board_guard(bytes: &[u8]) -> bool {
-    Observation::decode(bytes).is_some_and(|observation| observation.board_guard.is_some()
-        &&observation.launch_revision.is_some()&&observation.board_proof_policy.is_some())
+    Observation::decode(bytes).is_some_and(|observation| {
+        observation.board_guard.is_some()
+            && observation.launch_revision.is_some()
+            && observation.board_proof_policy.is_some()
+    })
 }
 /// Current authenticated primary policy only. Unknown/legacy/stale must never
 /// be replaced with this RRLS executable's locally compiled policy.
@@ -603,9 +640,12 @@ pub(crate) fn board_state_proof_policy(state: &AppState) -> Option<bool> {
     if received.launch_origin.is_none() {
         return None;
     }
-    let elapsed = received.transit_ms.saturating_add(
-        received.at.elapsed().as_millis().min(u64::MAX as u128) as u64);
-    (elapsed <= SOURCE_FRESH_MS).then_some(received.observation.board_proof_policy).flatten()
+    let elapsed = received
+        .transit_ms
+        .saturating_add(received.at.elapsed().as_millis().min(u64::MAX as u128) as u64);
+    (elapsed <= SOURCE_FRESH_MS)
+        .then_some(received.observation.board_proof_policy)
+        .flatten()
 }
 /// Signed primary compile scope; the Mode::Hitl label alone does not reveal
 /// whether that primary is a TestFire build. Zero means explicitly optional.
@@ -615,9 +655,12 @@ pub(crate) fn board_history_required_scope(state: &AppState) -> Option<u8> {
     if received.launch_origin.is_none() {
         return None;
     }
-    let elapsed = received.transit_ms.saturating_add(
-        received.at.elapsed().as_millis().min(u64::MAX as u128) as u64);
-    if elapsed > SOURCE_FRESH_MS { return None; }
+    let elapsed = received
+        .transit_ms
+        .saturating_add(received.at.elapsed().as_millis().min(u64::MAX as u128) as u64);
+    if elapsed > SOURCE_FRESH_MS {
+        return None;
+    }
     Some(match received.observation.board_proof_policy? {
         false => 0,
         true if received.observation.board_proof_test_fire => 0x78,
@@ -633,9 +676,9 @@ pub(crate) fn board_required_state_mask(state: &AppState) -> Option<u8> {
     if received.launch_origin.is_none() {
         return None;
     }
-    let elapsed = received.transit_ms.saturating_add(
-        received.at.elapsed().as_millis().min(u64::MAX as u128) as u64,
-    );
+    let elapsed = received
+        .transit_ms
+        .saturating_add(received.at.elapsed().as_millis().min(u64::MAX as u128) as u64);
     if elapsed > SOURCE_FRESH_MS {
         return None;
     }
@@ -652,34 +695,51 @@ pub(crate) fn capture_launch_origin(state: &AppState) -> Option<LaunchOrigin> {
     // Copy immutable authenticated context, then release CACHE before touching
     // the board register. Board guards may sample CACHE while holding that
     // register, so the opposing nesting would deadlock an RRLS Launch.
-    let (origin,observation,at,transit_ms) = {
-        let cache=cache().lock().unwrap();
-        let received=cache.get(&owner(state))?;
-        let origin=received.launch_origin?;
+    let (origin, observation, at, transit_ms) = {
+        let cache = cache().lock().unwrap();
+        let received = cache.get(&owner(state))?;
+        let origin = received.launch_origin?;
         received.observation.board_proof_policy?;
-        let elapsed=received.transit_ms.saturating_add(received.at.elapsed().as_millis().min(u64::MAX as u128) as u64);
-        let (active,required,proven,ages)=received.observation.board_guard?;
-        if elapsed>SOURCE_FRESH_MS || active!=0 || required & !proven != 0
-            || !(0..7).all(|i| required & (1<<i)==0 || aged(ages[i],elapsed).is_some_and(|age| age<=2000)) {
+        let elapsed = received
+            .transit_ms
+            .saturating_add(received.at.elapsed().as_millis().min(u64::MAX as u128) as u64);
+        let (active, required, proven, ages) = received.observation.board_guard?;
+        if elapsed > SOURCE_FRESH_MS
+            || active != 0
+            || required & !proven != 0
+            || !(0..7).all(|i| {
+                required & (1 << i) == 0 || aged(ages[i], elapsed).is_some_and(|age| age <= 2000)
+            })
+        {
             return None;
         }
-        (origin,received.observation.clone(),received.at,received.transit_ms)
+        (
+            origin,
+            received.observation.clone(),
+            received.at,
+            received.transit_ms,
+        )
     };
-    let local_revision=state.board_abort.abort_revision();
-    if crate::board_abort::blocked_message(state).is_some() { return None; }
+    let local_revision = state.board_abort.abort_revision();
+    if crate::board_abort::blocked_message(state).is_some() {
+        return None;
+    }
     // Recheck the SAME authenticated source/boot/session/policy context after
     // the board lookup. An intervening cache replacement is not a new ticket.
     {
-        let cache=cache().lock().unwrap();
-        let current=cache.get(&owner(state))?;
-        if current.at!=at
-            || current.transit_ms!=transit_ms || current.launch_origin!=Some(origin)
-            || current.observation!=observation
-            || transit_ms.saturating_add(at.elapsed().as_millis().min(u64::MAX as u128) as u64)>SOURCE_FRESH_MS {
+        let cache = cache().lock().unwrap();
+        let current = cache.get(&owner(state))?;
+        if current.at != at
+            || current.transit_ms != transit_ms
+            || current.launch_origin != Some(origin)
+            || current.observation != observation
+            || transit_ms.saturating_add(at.elapsed().as_millis().min(u64::MAX as u128) as u64)
+                > SOURCE_FRESH_MS
+        {
             return None;
         }
     }
-    (state.board_abort.abort_revision()==local_revision).then_some(origin)
+    (state.board_abort.abort_revision() == local_revision).then_some(origin)
 }
 
 pub(crate) fn launch_provenance_current(state: &AppState) -> bool {
@@ -723,7 +783,7 @@ pub fn action_policy(state: &AppState) -> Option<ActionPolicyMsg> {
                 .enumerate()
                 .map(|(i, name)| {
                     let actuated = match *name {
-                        "ToggleBoardStateProofInterlock"=>r.board_proof_policy.filter(|_|fresh),
+                        "ToggleBoardStateProofInterlock" => r.board_proof_policy.filter(|_| fresh),
                         "TogglePlumbingDelayInterlock"
                         | "ToggleChecklistInterlock"
                         | "ToggleSupplyInterlock" => {
@@ -747,23 +807,32 @@ pub fn action_policy(state: &AppState) -> Option<ActionPolicyMsg> {
                     // network confirmation, as fresh as the action enables,
                     // updated by the writes and readbacks the RRLS relays or
                     // hears after it (relayed_outputs).
-                    let netvar = NETVAR_OUTPUTS.iter().position(|cmd| cmd == name).and_then(|index| {
-                        relayed_outputs::view(
-                            index,
-                            r.netvar.filter(|_| fresh).map(|byte| netvar_view(byte, index)),
-                            received_at,
-                        )
-                    });
+                    let netvar =
+                        NETVAR_OUTPUTS
+                            .iter()
+                            .position(|cmd| cmd == name)
+                            .and_then(|index| {
+                                relayed_outputs::view(
+                                    index,
+                                    r.netvar
+                                        .filter(|_| fresh)
+                                        .map(|byte| netvar_view(byte, index)),
+                                    received_at,
+                                )
+                            });
                     let actuated = match netvar {
                         Some(view) => view.confirmed,
                         None => actuated,
                     };
-                    ActionControl { disabled_reason: None, requested: netvar.map(|view| view.requested),
+                    ActionControl {
+                        disabled_reason: None,
+                        requested: netvar.map(|view| view.requested),
                         network_note: netvar.and_then(crate::sequences::network_output_note),
                         progress: None,
                         cmd: (*name).into(),
                         enabled: fresh
-                            && (*name!="ToggleBoardStateProofInterlock"||r.board_proof_policy.is_some())
+                            && (*name != "ToggleBoardStateProofInterlock"
+                                || r.board_proof_policy.is_some())
                             && r.enabled & (1 << i) != 0
                             && (!crate::board_abort::launch_command(name)
                                 || launch_provenance
@@ -793,7 +862,8 @@ pub fn action_policy(state: &AppState) -> Option<ActionPolicyMsg> {
                 .collect(),
         }
     })
-}pub fn project_board_status(
+}
+pub fn project_board_status(
     state: &AppState,
     out: &mut crate::types::BoardStatusMsg,
     wall_ms: u64,
@@ -959,7 +1029,6 @@ pub fn gse_status(state: &AppState) -> Option<serde_json::Value> {
     }).flatten()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -981,8 +1050,8 @@ mod tests {
             board_guard: None,
             launch_revision: None,
             safety: None,
-            board_proof_policy:None,
-            board_proof_test_fire:false,
+            board_proof_policy: None,
+            board_proof_test_fire: false,
             netvar: None,
         }
     }
@@ -991,7 +1060,9 @@ mod tests {
         let value = example();
         let bytes = value.encode();
         assert_eq!(bytes.len(), LEN);
-        const { assert!(LEN <= 96); }
+        const {
+            assert!(LEN <= 96);
+        }
         assert_eq!(Observation::decode(&bytes), Some(value));
         for len in 0..LEN {
             assert!(Observation::decode(&bytes[..len]).is_none());
@@ -1062,7 +1133,10 @@ mod tests {
         value.safety = Some((0b111101, 4, 45));
         let old87 = value.encode();
         assert_eq!(old87.len(), 87);
-        assert_eq!(Observation::decode(&old87).unwrap().board_proof_policy, None);
+        assert_eq!(
+            Observation::decode(&old87).unwrap().board_proof_policy,
+            None
+        );
         for enabled in [false, true] {
             value.board_proof_policy = Some(enabled);
             let bytes = value.encode();
@@ -1076,7 +1150,10 @@ mod tests {
                 let mut scoped = value.clone();
                 scoped.board_proof_test_fire = test_fire;
                 let scoped_bytes = scoped.encode();
-                assert_eq!(scoped_bytes[87], 2 | u8::from(enabled) | (u8::from(test_fire) << 2));
+                assert_eq!(
+                    scoped_bytes[87],
+                    2 | u8::from(enabled) | (u8::from(test_fire) << 2)
+                );
                 assert_eq!(Observation::decode(&scoped_bytes), Some(scoped));
             }
             for bad in [1, 4, 5, 8, 128, 255] {
@@ -1086,7 +1163,10 @@ mod tests {
             }
             let mut unknown = bytes.clone();
             unknown[87] = 0;
-            assert_eq!(Observation::decode(&unknown).unwrap().board_proof_policy, None);
+            assert_eq!(
+                Observation::decode(&unknown).unwrap().board_proof_policy,
+                None
+            );
             let mut too_long = bytes;
             too_long.push(0);
             assert!(Observation::decode(&too_long).is_none());
@@ -1099,21 +1179,50 @@ mod tests {
         value.board_guard = Some((0, 0, 0, [UNKNOWN; 7]));
         value.launch_revision = Some(8);
         value.safety = Some((0b111101, 4, 45));
-        for (enforced, test_fire, expected) in [(true,false,0x7f),(true,true,0x78),(false,false,0),(false,true,0)] {
+        for (enforced, test_fire, expected) in [
+            (true, false, 0x7f),
+            (true, true, 0x78),
+            (false, false, 0),
+            (false, true, 0),
+        ] {
             value.board_proof_policy = Some(enforced);
             value.board_proof_test_fire = test_fire;
-            assert!(accept_control_observation_with_context(&state, &value.encode(), 0, [9;16], 23));
+            assert!(accept_control_observation_with_context(
+                &state,
+                &value.encode(),
+                0,
+                [9; 16],
+                23
+            ));
             assert_eq!(board_state_proof_policy(&state), Some(enforced));
             assert_eq!(board_history_required_scope(&state), Some(expected));
-            assert!(accept_control_observation_with_context(&state, &value.encode(), SOURCE_FRESH_MS+1, [9;16], 23));
+            assert!(accept_control_observation_with_context(
+                &state,
+                &value.encode(),
+                SOURCE_FRESH_MS + 1,
+                [9; 16],
+                23
+            ));
             assert_eq!(board_history_required_scope(&state), None);
-            assert!(accept_control_observation_with_context(&state, &value.encode(), 0, [0;16], 23));
+            assert!(accept_control_observation_with_context(
+                &state,
+                &value.encode(),
+                0,
+                [0; 16],
+                23
+            ));
             assert_eq!(board_history_required_scope(&state), None);
         }
         value.board_proof_policy = None;
         value.board_proof_test_fire = false;
         assert_eq!(value.encode().len(), 87);
-        assert!(accept_control_observation_with_context(&state, &value.encode(), 0, [9;16], 23));
+        assert!(accept_control_observation_with_context(
+            &state,
+            &value.encode(),
+            0,
+            [9; 16],
+            23
+        ));
         assert_eq!(board_history_required_scope(&state), None);
         invalidate_control_observation(&state);
         assert_eq!(board_history_required_scope(&state), None);
@@ -1184,8 +1293,16 @@ mod tests {
         let old88 = value.encode();
         assert_eq!(old88.len(), 88);
         let byte = netvar_byte([
-            V { requested: true, confirmed: Some(true), readback_seen: true },
-            V { requested: false, confirmed: None, readback_seen: false },
+            V {
+                requested: true,
+                confirmed: Some(true),
+                readback_seen: true,
+            },
+            V {
+                requested: false,
+                confirmed: None,
+                readback_seen: false,
+            },
         ]);
         assert_eq!(byte, 0b000_111);
         value.netvar = Some(byte);
@@ -1204,11 +1321,22 @@ mod tests {
         too_long.push(0);
         assert!(Observation::decode(&too_long).is_none());
         // A confirmation the primary has not seen is never synthesized.
-        assert_eq!(netvar_byte([V { requested: true, confirmed: None, readback_seen: true }; 2]), 0b101_101);
+        assert_eq!(
+            netvar_byte(
+                [V {
+                    requested: true,
+                    confirmed: None,
+                    readback_seen: true
+                }; 2]
+            ),
+            0b101_101
+        );
     }
     #[tokio::test]
     async fn rrls_rows_show_the_primarys_network_variable_state() {
-        let _serial = relayed_outputs::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _serial = relayed_outputs::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         relayed_outputs::reset_for_test();
         let state = crate::state::tests::test_app_state().await;
         let mut value = example();
@@ -1229,17 +1357,34 @@ mod tests {
         value.netvar = Some(0b000_111);
         assert!(accept_control_observation(&state, &value.encode(), 10));
         let policy = action_policy(&state).unwrap();
-        assert_eq!(row(&policy, "ToggleAvBayUnderglow"), (Some(true), Some(true), None));
+        assert_eq!(
+            row(&policy, "ToggleAvBayUnderglow"),
+            (Some(true), Some(true), None)
+        );
         assert_eq!(
             row(&policy, "ToggleFlightBuzzer"),
-            (Some(false), None, Some(crate::sequences::WAITING_FOR_NETWORK.to_string()))
+            (
+                Some(false),
+                None,
+                Some(crate::sequences::WAITING_FOR_NETWORK.to_string())
+            )
         );
         // A stale observation shows no confirmation, like every other row.
-        assert!(accept_control_observation(&state, &value.encode(), POLICY_FRESH_MS + 100));
+        assert!(accept_control_observation(
+            &state,
+            &value.encode(),
+            POLICY_FRESH_MS + 100
+        ));
         let policy = action_policy(&state).unwrap();
         assert_eq!(row(&policy, "ToggleAvBayUnderglow"), (None, None, None));
     }
-    fn relayed(ty: &str, endpoint: &str, sender: &str, timestamp: u64, payload: Vec<u8>) -> sedsnet::packet::Packet {
+    fn relayed(
+        ty: &str,
+        endpoint: &str,
+        sender: &str,
+        timestamp: u64,
+        payload: Vec<u8>,
+    ) -> sedsnet::packet::Packet {
         crate::telemetry_schema::initialize().unwrap();
         sedsnet::packet::Packet::new(
             crate::telemetry_schema::data_type(ty),
@@ -1267,7 +1412,9 @@ mod tests {
     /// update the rows as they pass, and a newer observation still wins.
     #[tokio::test]
     async fn a_relaying_rrls_shows_a_toggle_from_the_frames_it_relays() {
-        let _serial = relayed_outputs::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _serial = relayed_outputs::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         relayed_outputs::reset_for_test();
         let state = crate::state::tests::test_app_state().await;
         let mut value = example();
@@ -1288,14 +1435,26 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(2));
         let gs = crate::types::Board::GroundStation.sender_id();
         // The primary's write On crosses the relay: requested On, unconfirmed.
-        let on = relayed("AV_BAY_UNDERGLOW", "AV_BAY_UNDERGLOW_OWNER", gs, 1_000, vec![1]);
+        let on = relayed(
+            "AV_BAY_UNDERGLOW",
+            "AV_BAY_UNDERGLOW_OWNER",
+            gs,
+            1_000,
+            vec![1],
+        );
         relayed_outputs::observe_packet_for_test(&on, std::time::Instant::now());
         assert_eq!(row("ToggleAvBayUnderglow"), (Some(true), None));
         // The FC's BOARD_HEALTH readback On: confirmed.
         relayed_outputs::readback_for_test(0, true, std::time::Instant::now());
         assert_eq!(row("ToggleAvBayUnderglow"), (Some(true), Some(true)));
         // Off: the owner's acknowledgement of the write is its readback.
-        let off = relayed("AV_BAY_UNDERGLOW", "AV_BAY_UNDERGLOW_OWNER", gs, 2_000, vec![0]);
+        let off = relayed(
+            "AV_BAY_UNDERGLOW",
+            "AV_BAY_UNDERGLOW_OWNER",
+            gs,
+            2_000,
+            vec![0],
+        );
         relayed_outputs::observe_packet_for_test(&off, std::time::Instant::now());
         assert_eq!(row("ToggleAvBayUnderglow"), (Some(false), None));
         let receipt = ack("RF", 2_001, off.packet_id());
@@ -1319,7 +1478,9 @@ mod tests {
     /// own view of both rows within a second, and a newer source still wins.
     #[tokio::test]
     async fn an_rrls_shows_a_toggle_from_the_primarys_station_state_broadcast() {
-        let _serial = relayed_outputs::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _serial = relayed_outputs::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         relayed_outputs::reset_for_test();
         let state = crate::state::tests::test_app_state().await;
         let mut value = example();
@@ -1350,7 +1511,13 @@ mod tests {
         // A relayed write after it (Off) is newer still.
         std::thread::sleep(std::time::Duration::from_millis(2));
         let gs = crate::types::Board::GroundStation.sender_id();
-        let off = relayed("AV_BAY_UNDERGLOW", "AV_BAY_UNDERGLOW_OWNER", gs, 5_000, vec![0]);
+        let off = relayed(
+            "AV_BAY_UNDERGLOW",
+            "AV_BAY_UNDERGLOW_OWNER",
+            gs,
+            5_000,
+            vec![0],
+        );
         relayed_outputs::observe_packet_for_test(&off, std::time::Instant::now());
         assert_eq!(row("ToggleAvBayUnderglow"), (Some(false), None));
         // A newer observation wins over both.
@@ -1364,7 +1531,9 @@ mod tests {
     async fn delayed_source_reports_expire_without_confirming_command_intent() {
         // The relayed underglow/buzzer rows are process-wide; other tests
         // write them. Expired controls must show no actuation of their own.
-        let _serial = relayed_outputs::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _serial = relayed_outputs::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         relayed_outputs::reset_for_test();
         let state = crate::state::tests::test_app_state().await;
         let mut snapshot = example();
@@ -1429,10 +1598,24 @@ mod tests {
         // and so does an observation one refresh old (between refreshes).
         assert!(accept_control_observation(&state, &snapshot.encode(), 3000));
         assert!(action_policy(&state).unwrap().software_buttons_enabled);
-        assert!(accept_control_observation(&state, &snapshot.encode(), crate::command_proxy::OBSERVE_REFRESH_MS + 3000));
-        assert_eq!(action_policy(&state).unwrap().software_buttons_enabled, snapshot.flags & 2 != 0);
-        assert!(snapshot.flags & 2 != 0, "fixture has software buttons enabled");
-        assert!(accept_control_observation(&state, &snapshot.encode(), POLICY_FRESH_MS + 100));
+        assert!(accept_control_observation(
+            &state,
+            &snapshot.encode(),
+            crate::command_proxy::OBSERVE_REFRESH_MS + 3000
+        ));
+        assert_eq!(
+            action_policy(&state).unwrap().software_buttons_enabled,
+            snapshot.flags & 2 != 0
+        );
+        assert!(
+            snapshot.flags & 2 != 0,
+            "fixture has software buttons enabled"
+        );
+        assert!(accept_control_observation(
+            &state,
+            &snapshot.encode(),
+            POLICY_FRESH_MS + 100
+        ));
         let expired = action_policy(&state).unwrap();
         assert!(
             gse_status(&state).is_none(),

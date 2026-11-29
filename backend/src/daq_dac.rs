@@ -110,7 +110,9 @@ pub(crate) fn plan_command(
     }
     let w = request.waveform;
     if w == Waveform::Arbitrary {
-        return Err("An arbitrary waveform needs a custom table (expression, values or WAV).".into());
+        return Err(
+            "An arbitrary waveform needs a custom table (expression, values or WAV).".into(),
+        );
     }
     if request.custom.is_some() {
         return Err(format!("A {} wave takes no custom table.", w.name()));
@@ -197,7 +199,8 @@ pub(crate) fn plan_command(
     let square = w == Waveform::Square;
     let duty_q16 = if square {
         let pct = clamp(request.duty_pct.unwrap_or(50.0), 1.0, 99.0, "duty", true);
-        ((pct / 100.0 * 65536.0).round() as u16).clamp(waveform::DUTY_MIN_Q16, waveform::DUTY_MAX_Q16)
+        ((pct / 100.0 * 65536.0).round() as u16)
+            .clamp(waveform::DUTY_MIN_Q16, waveform::DUTY_MAX_Q16)
     } else {
         0
     };
@@ -209,7 +212,13 @@ pub(crate) fn plan_command(
         if stop <= 0.0 {
             return Err("Stop frequency must be a positive number of hertz.".into());
         }
-        clamp(stop, waveform::FREQ_MIN_HZ, waveform::FREQ_MAX_HZ, "frequency", true)
+        clamp(
+            stop,
+            waveform::FREQ_MIN_HZ,
+            waveform::FREQ_MAX_HZ,
+            "frequency",
+            true,
+        )
     } else {
         0.0
     };
@@ -232,7 +241,8 @@ pub(crate) fn plan_command(
         _ => 0,
     };
     // Exactly the DAQ's float clamp, so it applies these values unchanged.
-    let (offset_f, amplitude_f) = waveform::clamp_pin(offset as f32, amplitude as f32, w != Waveform::Dc);
+    let (offset_f, amplitude_f) =
+        waveform::clamp_pin(offset as f32, amplitude as f32, w != Waveform::Dc);
     Ok((
         Command {
             channel: request.channel,
@@ -241,7 +251,11 @@ pub(crate) fn plan_command(
             flags,
             amplitude_v: amplitude_f,
             offset_v: offset_f,
-            frequency_hz: if uses_frequency { frequency as f32 } else { 0.0 },
+            frequency_hz: if uses_frequency {
+                frequency as f32
+            } else {
+                0.0
+            },
             frequency_stop_hz: stop as f32,
             steps: if staircase { steps as u16 } else { 0 },
             lease_ms: LEASE_MS,
@@ -276,7 +290,8 @@ pub(crate) fn plan_arbitrary(
     command.waveform = Waveform::Arbitrary;
     command.table_len = table.samples;
     command.table_crc = table.shape_crc;
-    let top = ((waveform::UPDATE_MAX_HZ / f64::from(table.samples)) as f32).min(waveform::FREQ_MAX_HZ as f32);
+    let top = ((waveform::UPDATE_MAX_HZ / f64::from(table.samples)) as f32)
+        .min(waveform::FREQ_MAX_HZ as f32);
     if command.frequency_hz > top {
         command.frequency_hz = top;
         clamped.push("frequency");

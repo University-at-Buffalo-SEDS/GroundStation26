@@ -94,7 +94,9 @@ fn telemetry(data_type: &str, sender: &str, ts: i64, values: Vec<Option<f32>>) -
         timestamp_ms: ts,
         data_type: data_type.into(),
         sender_id: sender.into(),
-        values, over_range: 0, over_range_low: 0,
+        values,
+        over_range: 0,
+        over_range_low: 0,
     }
 }
 

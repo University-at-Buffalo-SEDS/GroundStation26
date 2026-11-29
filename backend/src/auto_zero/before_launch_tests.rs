@@ -30,7 +30,11 @@ fn sample_count_follows_measured_rate_with_a_100_sample_floor() {
 fn rate_is_measured_from_recent_live_samples_only() {
     let base = CaptureClock::now();
     let samples: VecDeque<Sample> = (0..41)
-        .map(|i| Sample { at: base.later(Duration::from_millis(25 * i)), raw: 0.0, packet_id: None })
+        .map(|i| Sample {
+            at: base.later(Duration::from_millis(25 * i)),
+            raw: 0.0,
+            packet_id: None,
+        })
         .collect();
     let now = base.later(Duration::from_millis(1_010));
     let rate = measured_rate_hz(&samples, now).unwrap();
@@ -48,13 +52,19 @@ fn rate_is_measured_from_recent_live_samples_only() {
 
 #[test]
 fn hundred_sample_capture_keeps_the_same_stability_check() {
-    assert!(stable_count(&[0.2; MIN_SAMPLES], &config(), SENSOR, MIN_SAMPLES).unwrap().1);
+    assert!(
+        stable_count(&[0.2; MIN_SAMPLES], &config(), SENSOR, MIN_SAMPLES)
+            .unwrap()
+            .1
+    );
     let mut outliers = vec![0.2; MIN_SAMPLES];
     outliers[0] = 900.0;
     outliers[1] = -900.0;
     let (raw, _) = stable_count(&outliers, &config(), SENSOR, MIN_SAMPLES).unwrap();
     assert!((raw - 0.2).abs() < 0.001);
-    let moving: Vec<f32> = (0..MIN_SAMPLES).map(|i| if i % 2 == 0 { -0.7 } else { 0.7 }).collect();
+    let moving: Vec<f32> = (0..MIN_SAMPLES)
+        .map(|i| if i % 2 == 0 { -0.7 } else { 0.7 })
+        .collect();
     assert!(stable_count(&moving, &config(), SENSOR, MIN_SAMPLES).is_err());
     assert!(stable_count(&[2.0; MIN_SAMPLES], &config(), SENSOR, MIN_SAMPLES).is_err());
     assert!(stable_count(&[0.0; MIN_SAMPLES - 1], &config(), SENSOR, MIN_SAMPLES).is_err());
@@ -74,13 +84,19 @@ fn launch_setting_is_opt_in_and_off_keeps_the_saved_wire() {
     let old: Settings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
     assert!(old.enabled && !old.before_launch);
     assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"enabled":true}"#);
-    let on = old.updated(SettingsUpdate { enabled: None, before_launch: Some(true) });
+    let on = old.updated(SettingsUpdate {
+        enabled: None,
+        before_launch: Some(true),
+    });
     assert!(on.enabled && on.before_launch);
     assert_eq!(
         serde_json::to_string(&on).unwrap(),
         r#"{"enabled":true,"before_launch":true}"#
     );
     // An older client that only knows the fill setting keeps the launch one.
-    let fill_off = on.updated(SettingsUpdate { enabled: Some(false), before_launch: None });
+    let fill_off = on.updated(SettingsUpdate {
+        enabled: Some(false),
+        before_launch: None,
+    });
     assert!(!fill_off.enabled && fill_off.before_launch);
 }

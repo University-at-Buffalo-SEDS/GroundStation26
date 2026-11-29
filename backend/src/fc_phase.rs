@@ -61,7 +61,11 @@ impl Tracker {
             (Some(prev), FlightState::InFlight) if prev.is_in_flight() => prev,
             _ => next,
         };
-        *slot = Some(Observation { phase, source, received_ms: now_ms });
+        *slot = Some(Observation {
+            phase,
+            source,
+            received_ms: now_ms,
+        });
         (previous != Some(phase)).then_some(previous).flatten()
     }
 }
@@ -70,7 +74,10 @@ impl Tracker {
 fn fc_state(value: u8) -> Option<FlightState> {
     use FlightState as F;
     crate::types::u8_to_flight_state(value).filter(|state| {
-        !matches!(state, F::Idle | F::PreFill | F::FillTest | F::NitrogenFill | F::NitrousFill)
+        !matches!(
+            state,
+            F::Idle | F::PreFill | F::FillTest | F::NitrogenFill | F::NitrousFill
+        )
     })
 }
 
@@ -95,7 +102,9 @@ pub fn observe(state: &crate::state::AppState, value: u8, source: Source, event_
         crate::flight_review::fc_phase_changed(state, current.phase, source, event_ms);
     }
     if before != state.fc_phase.snapshot().map(|seen| seen.phase) {
-        let _ = state.state_tx.send(crate::web::FlightStateMsg { state: state.local_flight_state_snapshot() });
+        let _ = state.state_tx.send(crate::web::FlightStateMsg {
+            state: state.local_flight_state_snapshot(),
+        });
     }
 }
 
@@ -108,13 +117,25 @@ mod tests {
     fn a_bare_in_flight_keeps_the_detailed_phase_and_labels_follow_it() {
         let tracker = Tracker::default();
         assert_eq!(tracker.record(F::Launch, Source::FcFlightState, 1), None);
-        assert_eq!(tracker.record(F::InFlight, Source::FcFlightState, 2), Some(F::Launch));
+        assert_eq!(
+            tracker.record(F::InFlight, Source::FcFlightState, 2),
+            Some(F::Launch)
+        );
         assert_eq!(tracker.snapshot().unwrap().phase, F::InFlight);
-        assert_eq!(tracker.record(F::Descent, Source::FcStateReport, 3), Some(F::InFlight));
+        assert_eq!(
+            tracker.record(F::Descent, Source::FcStateReport, 3),
+            Some(F::InFlight)
+        );
         assert_eq!(tracker.record(F::InFlight, Source::FcFlightState, 4), None);
         let dto = tracker.dto(10).unwrap();
-        assert_eq!((dto.value, dto.label.as_str(), dto.age_ms), (11, "Descent", 6));
-        assert_eq!(tracker.record(F::Landed, Source::FcFlightState, 5), Some(F::Descent));
+        assert_eq!(
+            (dto.value, dto.label.as_str(), dto.age_ms),
+            (11, "Descent", 6)
+        );
+        assert_eq!(
+            tracker.record(F::Landed, Source::FcFlightState, 5),
+            Some(F::Descent)
+        );
     }
 
     #[test]
@@ -133,12 +154,24 @@ mod tests {
         observe(&state, F::Launch as u8, Source::FcFlightState, 1_000);
         observe(&state, F::InFlight as u8, Source::FcFlightState, 2_000);
         observe(&state, F::Apogee as u8, Source::FcStateReport, 3_000);
-        assert!(!crate::recovery_events::already_deployed(&state, crate::recovery_events::Deployment::Drogue));
+        assert!(!crate::recovery_events::already_deployed(
+            &state,
+            crate::recovery_events::Deployment::Drogue
+        ));
         observe(&state, F::Descent as u8, Source::FcStateReport, 4_000);
-        assert!(crate::recovery_events::already_deployed(&state, crate::recovery_events::Deployment::Drogue));
+        assert!(crate::recovery_events::already_deployed(
+            &state,
+            crate::recovery_events::Deployment::Drogue
+        ));
         observe(&state, F::InFlight as u8, Source::FcFlightState, 5_000);
-        assert!(!crate::recovery_events::already_deployed(&state, crate::recovery_events::Deployment::Main));
+        assert!(!crate::recovery_events::already_deployed(
+            &state,
+            crate::recovery_events::Deployment::Main
+        ));
         observe(&state, F::Reefing as u8, Source::FcStateReport, 6_000);
-        assert!(crate::recovery_events::already_deployed(&state, crate::recovery_events::Deployment::Main));
+        assert!(crate::recovery_events::already_deployed(
+            &state,
+            crate::recovery_events::Deployment::Main
+        ));
     }
 }

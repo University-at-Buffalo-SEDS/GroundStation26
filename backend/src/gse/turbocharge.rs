@@ -15,7 +15,10 @@ pub(crate) fn observe_valve_pressure_ingress(
     {
         return;
     }
-    let Some((_, values)) = rows.iter().find(|(kind, _)| kind == crate::telemetry_schema::OX_TANK_PRESSURE) else {
+    let Some((_, values)) = rows
+        .iter()
+        .find(|(kind, _)| kind == crate::telemetry_schema::OX_TANK_PRESSURE)
+    else {
         return;
     };
     let value = values
@@ -142,10 +145,8 @@ fn capture_binding(
 ) {
     let configured = state.fill_targets.lock().unwrap().clone();
     let calibration = state.loadcell_calibration.lock().unwrap().clone();
-    let targets = crate::flight_sim::effective_fill_targets(
-        configured,
-        *state.state.lock().unwrap(),
-    );
+    let targets =
+        crate::flight_sim::effective_fill_targets(configured, *state.state.lock().unwrap());
     let signature = mass_calibration_signature(&calibration);
     let binding = serde_json::json!({"config":config_for_binding(&rt.engine.config),"targets":targets,"calibration":calibration,
         "pressure_source":"VB/OX_TANK_PRESSURE/firmware_psi","pressure_capture_epoch":rt.valve_pressure_epoch,"mass_capture_epoch":rt.mass_source_epoch,"routes":route_binding(state)});
@@ -223,20 +224,20 @@ fn prerequisites(state: &AppState, rt: &Runtime, input: Inputs) -> bool {
     }
     if !crate::runtime_mode::is_hitl()
         && (!rt.operational.topology_stable
-        || !rt.operational.startup_configured
-        || !rt.operational.saved.pending_checklists.is_empty()
-        || !crate::checklists::paired::qualification_allowed(
-            rt.operational.saved.checklist_digest.as_deref(),
-            rt.operational.has_checklist_evidence(),
-        )
-        || rt.operational.persist_error.is_some()
-        || !rt
-            .operational
-            .saved
-            .qualification
-            .completed(Milestone::FillTarget)
-        || rt.operational.saved.qualification.fault().is_some()
-        || rt.operational.saved.automatic_abort_claimed)
+            || !rt.operational.startup_configured
+            || !rt.operational.saved.pending_checklists.is_empty()
+            || !crate::checklists::paired::qualification_allowed(
+                rt.operational.saved.checklist_digest.as_deref(),
+                rt.operational.has_checklist_evidence(),
+            )
+            || rt.operational.persist_error.is_some()
+            || !rt
+                .operational
+                .saved
+                .qualification
+                .completed(Milestone::FillTarget)
+            || rt.operational.saved.qualification.fault().is_some()
+            || rt.operational.saved.automatic_abort_claimed)
     {
         return false;
     }
@@ -247,7 +248,9 @@ pub(super) fn configuration_reason(rt: &Runtime) -> Option<&'static str> {
     if rt.engine.config.turbocharge_max_added_mass_kg.is_none() {
         Some("Configure maximum added nitrogen mass before Turbocharge")
     } else if rt.turbo_inventory_pending && rt.turbo_evidence.is_none() {
-        Some("Interrupted nitrogen accounting requires a verified liquid fill or explicit reset/requalification")
+        Some(
+            "Interrupted nitrogen accounting requires a verified liquid fill or explicit reset/requalification",
+        )
     } else {
         None
     }
@@ -729,8 +732,9 @@ pub(super) fn accepts_mass(state: &AppState, rt: &Runtime, mass: Sample) -> bool
         && rt.valve_pressure.is_some_and(|p| {
             p.at_ms <= rt.now()
                 && rt.now() - p.at_ms <= 2000
-                && p.value >= state.fill_targets_snapshot().nitrous.target_pressure_psi
-                    - rt.engine.config.turbocharge_pressure_deadband_psi
+                && p.value
+                    >= state.fill_targets_snapshot().nitrous.target_pressure_psi
+                        - rt.engine.config.turbocharge_pressure_deadband_psi
         })
         && rt.valves.iter().all(|v| {
             v.is_some_and(|v| !v.open && v.at_ms <= rt.now() && rt.now() - v.at_ms <= 2000)
@@ -853,7 +857,8 @@ mod tests {
         let clock = Instant::now();
         let source = 1_793_472_388_379;
         let receipt = ValveReceipt {
-            source_epoch: 0, network_ms: source,
+            source_epoch: 0,
+            network_ms: source,
             monotonic_at: clock + std::time::Duration::from_millis(1000),
             simulation_ms: None,
         };
@@ -882,7 +887,8 @@ mod tests {
             rows,
             source_ms,
             ValveReceipt {
-                source_epoch: 0, network_ms: receipt_ms,
+                source_epoch: 0,
+                network_ms: receipt_ms,
                 monotonic_at: Instant::now(),
                 simulation_ms: crate::simulation_clock_ms(),
             },
@@ -964,14 +970,20 @@ mod tests {
         actual_router_sequence_case(false, true).await;
     }
     async fn actual_router_sequence_case(stop_before_completion: bool, missing_pressure: bool) {
-        actual_router_inventory_case(stop_before_completion, missing_pressure, 8.5, 745.0, 0.0).await;
+        actual_router_inventory_case(stop_before_completion, missing_pressure, 8.5, 745.0, 0.0)
+            .await;
     }
     #[tokio::test]
     async fn near_full_paused_fill_noop_then_actual_turbo_settles_and_qualifies_launch() {
         actual_router_inventory_case(false, false, 8.0, 750.0, 0.1).await;
     }
-    async fn actual_router_inventory_case(stop_before_completion: bool, missing_pressure: bool,
-        target_mass: f32, target_pressure: f32, inventory_loss: f32) {
+    async fn actual_router_inventory_case(
+        stop_before_completion: bool,
+        missing_pressure: bool,
+        target_mass: f32,
+        target_pressure: f32,
+        inventory_loss: f32,
+    ) {
         let (state, sent, peer) = super::super::tests::button_test_state().await;
         // This fixture exercises configured targets, without a simulation-only
         // calibration full-mass override changing the original inventory goal.
@@ -1034,7 +1046,9 @@ mod tests {
                 rt.engine.nitrous_session(),
                 "exercise real retained nitrous inventory safety"
             );
-            if inventory_loss > 0.0 { rt.observe_pressure(Some(100.0)); }
+            if inventory_loss > 0.0 {
+                rt.observe_pressure(Some(100.0));
+            }
             rt.observe_mass(Some(inventory));
             rt.mass_calibration = Some(calibration);
             rt.valve_pressure = Some(Sample {
@@ -1068,7 +1082,10 @@ mod tests {
         }
         if inventory_loss > 0.0 {
             let generation = super::super::automatic_generation(&state);
-            assert!(super::super::consume_fill_noop(&state, &TelemetryCommand::StartFill));
+            assert!(super::super::consume_fill_noop(
+                &state,
+                &TelemetryCommand::StartFill
+            ));
             assert!(handle_command(&state, &TelemetryCommand::StartFill));
             super::super::tests::pump_test_link(&state, &peer);
             assert!(sent.lock().unwrap().is_empty());
@@ -1324,8 +1341,10 @@ mod tests {
             assert!((evidence.before_mass.value - inventory).abs() < 0.0001);
             assert!((evidence.added_mass_kg - 0.2).abs() < 0.0001);
             if crate::runtime_mode::is_test_fire() {
-                assert!(super::super::operational_launch_allowed(&state, &rt),
-                    "actual settled inventory, closed reports and raw750psi must satisfy the TestFire launch gate");
+                assert!(
+                    super::super::operational_launch_allowed(&state, &rt),
+                    "actual settled inventory, closed reports and raw750psi must satisfy the TestFire launch gate"
+                );
             }
         }
         if inventory_loss > 0.0 {
@@ -1334,18 +1353,30 @@ mod tests {
             let anchor = rt.turbo_evidence.as_ref().unwrap().before_mass.value;
             let band = rt.engine.config.turbocharge_pressure_deadband_psi;
             for pressure in [target_pressure, target_pressure - band] {
-                rt.valve_pressure = Some(Sample { value: pressure, ..original });
+                rt.valve_pressure = Some(Sample {
+                    value: pressure,
+                    ..original
+                });
                 assert!(accepts_mass(&state, &rt, rt.fresh_mass(rt.now()).unwrap()));
             }
-            rt.valve_pressure = Some(Sample { value: target_pressure - band - 0.125, ..original });
+            rt.valve_pressure = Some(Sample {
+                value: target_pressure - band - 0.125,
+                ..original
+            });
             assert!(!accepts_mass(&state, &rt, rt.fresh_mass(rt.now()).unwrap()));
             if crate::runtime_mode::is_test_fire() {
                 assert!(!super::super::operational_launch_allowed(&state, &rt));
             }
-            assert_eq!(rt.turbo_evidence.as_ref().unwrap().before_mass.value, anchor);
+            assert_eq!(
+                rt.turbo_evidence.as_ref().unwrap().before_mass.value,
+                anchor
+            );
             // Even a mass still in the liquid-only ready band cannot bypass existing Turbo pressure authority.
             let original_mass = rt.mass.unwrap();
-            rt.mass = Some(Sample { value: target_mass + 0.04, ..original_mass });
+            rt.mass = Some(Sample {
+                value: target_mass + 0.04,
+                ..original_mass
+            });
             let pending = rt.turbo_inventory_pending;
             rt.turbo_inventory_pending = false;
             if crate::runtime_mode::is_test_fire() {
@@ -1355,10 +1386,21 @@ mod tests {
             rt.mass = Some(original_mass);
             let previous = rt.turbo_evidence.as_ref().unwrap();
             let (repeat, _) = Controller::start_with_inventory(
-                &rt.engine.config, target_mass, target_pressure,
-                Inputs { now_ms: rt.now(), pressure: rt.valve_pressure, valves: rt.valves,
-                    prelaunch: true, interlock: true }, rt.mass, context(&state, &rt), Some(previous),
-            ).unwrap();
+                &rt.engine.config,
+                target_mass,
+                target_pressure,
+                Inputs {
+                    now_ms: rt.now(),
+                    pressure: rt.valve_pressure,
+                    valves: rt.valves,
+                    prelaunch: true,
+                    interlock: true,
+                },
+                rt.mass,
+                context(&state, &rt),
+                Some(previous),
+            )
+            .unwrap();
             assert_eq!(repeat.inventory_anchor().value, anchor);
             rt.valve_pressure = Some(original);
         }
@@ -1407,7 +1449,10 @@ mod tests {
             crate::types::Board::ActuatorBoard,
             crate::types::Board::DaqBoard,
         ] {
-            state.mark_board_seen(b.sender_id(), crate::telemetry_task::get_current_timestamp_ms());
+            state.mark_board_seen(
+                b.sender_id(),
+                crate::telemetry_task::get_current_timestamp_ms(),
+            );
         }
         let path =
             std::env::temp_dir().join(format!("turbo-late-report-{}.json", rand::random::<u128>()));
@@ -1431,7 +1476,10 @@ mod tests {
             });
             let seed = Inputs {
                 now_ms: rt.now(),
-                pressure: Some(Sample { value: 0.0, at_ms: rt.now() }),
+                pressure: Some(Sample {
+                    value: 0.0,
+                    at_ms: rt.now(),
+                }),
                 valves: [None; 5],
                 prelaunch: true,
                 interlock: true,
@@ -1441,14 +1489,25 @@ mod tests {
             rt.engine.status.phase = Phase::Paused;
             rt.observe_mass(Some(8.5));
             rt.mass_calibration = Some(calibration);
-            rt.valve_pressure = Some(Sample { value: 100.0, at_ms: rt.now() });
+            rt.valve_pressure = Some(Sample {
+                value: 100.0,
+                at_ms: rt.now(),
+            });
             if !crate::runtime_mode::is_hitl() {
                 rt.operational.path = Some(path.clone());
                 rt.operational.topology_stable = true;
                 rt.operational.startup_configured = true;
                 rt.operational.saved.baseline = rt.engine.status.baseline.clone();
-                for milestone in [Milestone::SelfTest, Milestone::NitrogenTest, Milestone::FillTarget] {
-                    rt.operational.saved.qualification.complete(milestone, 0).unwrap();
+                for milestone in [
+                    Milestone::SelfTest,
+                    Milestone::NitrogenTest,
+                    Milestone::FillTarget,
+                ] {
+                    rt.operational
+                        .saved
+                        .qualification
+                        .complete(milestone, 0)
+                        .unwrap();
                 }
                 rt.operational.saved.fill_target_kg = Some(8.5);
             }
@@ -1505,8 +1564,11 @@ mod tests {
                 rt.mass_calibration = Some(calibration);
                 // A non-safety cancel cause: raw valve-board pressure goes
                 // missing right after the Nitrogen-open command.
-                rt.valve_pressure = (!nitrogen_commanded_open || late_report_delivered)
-                    .then_some(Sample { value: 100.0, at_ms: rt.now() });
+                rt.valve_pressure =
+                    (!nitrogen_commanded_open || late_report_delivered).then_some(Sample {
+                        value: 100.0,
+                        at_ms: rt.now(),
+                    });
                 rt.engine.status.phase
             };
             let _ = phase;
@@ -1514,7 +1576,12 @@ mod tests {
             super::super::tick(&state, true);
             flush_effects(&state);
             let rt = state.gse.lock().unwrap();
-            assert_ne!(rt.engine.status.phase, Phase::Fault, "{}", rt.engine.status.message);
+            assert_ne!(
+                rt.engine.status.phase,
+                Phase::Fault,
+                "{}",
+                rt.engine.status.message
+            );
             if !crate::runtime_mode::is_hitl() {
                 assert_eq!(rt.operational.saved.qualification.fault(), None);
             }
@@ -1526,7 +1593,12 @@ mod tests {
         assert!(!relief_commanded, "no vent or dump may be commanded");
         {
             let rt = state.gse.lock().unwrap();
-            assert_eq!(rt.engine.status.phase, Phase::Paused, "{}", rt.engine.status.message);
+            assert_eq!(
+                rt.engine.status.phase,
+                Phase::Paused,
+                "{}",
+                rt.engine.status.message
+            );
             assert!(rt.engine.failure().is_some());
             assert!(rt.valves.iter().all(|v| v.is_some_and(|v| !v.open)));
             if !crate::runtime_mode::is_hitl() {

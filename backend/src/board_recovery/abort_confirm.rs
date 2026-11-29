@@ -102,11 +102,17 @@ impl AbortConfirmRefresh {
     /// Abort readback.
     pub(crate) fn active(&mut self) -> bool {
         let now = Stamp::now();
-        let expired = |from: Stamp, window: Duration| now.checked_duration_since(from).is_none_or(|age| age >= window);
+        let expired = |from: Stamp, window: Duration| {
+            now.checked_duration_since(from)
+                .is_none_or(|age| age >= window)
+        };
         if self.owed == 0
             || self.since.is_some_and(|since| {
                 expired(since, confirm_window_max())
-                    || (expired(since, CONFIRM_WINDOW) && self.av_bay_head.is_none_or(|head| expired(head, CONFIRM_WINDOW)))
+                    || (expired(since, CONFIRM_WINDOW)
+                        && self
+                            .av_bay_head
+                            .is_none_or(|head| expired(head, CONFIRM_WINDOW)))
             })
         {
             self.since = None;
@@ -117,7 +123,12 @@ impl AbortConfirmRefresh {
     /// Ask the umbilical boards that still owe an Abort readback. Returns the
     /// mask (BOARDS order) of boards a query went to.
     pub(crate) fn poll(&mut self, state: &Arc<AppState>) -> u8 {
-        if self.since.is_some() && state.topology_router.get().is_some_and(|router| av_bay_query_in_flight(router)) {
+        if self.since.is_some()
+            && state
+                .topology_router
+                .get()
+                .is_some_and(|router| av_bay_query_in_flight(router))
+        {
             self.av_bay_head = Some(Stamp::now());
         }
         if !self.active() || crate::rrls::is_rrls() {
@@ -135,10 +146,16 @@ impl AbortConfirmRefresh {
         let generation = query_stream_generation();
         let due = {
             let inner = state.board_recovery.inner.lock().unwrap();
-            UMBILICAL.into_iter()
+            UMBILICAL
+                .into_iter()
                 .filter(|&at| {
                     self.owed & (1 << at) != 0
-                        && confirm_query_due(inner.queries[at].as_ref(), since, now, self.asked_generation[at] != generation)
+                        && confirm_query_due(
+                            inner.queries[at].as_ref(),
+                            since,
+                            now,
+                            self.asked_generation[at] != generation,
+                        )
                 })
                 .collect::<Vec<_>>()
         };
@@ -156,7 +173,8 @@ impl AbortConfirmRefresh {
         let now = Stamp::now();
         if self.av_bay_owed == 0
             || self.av_bay_since.is_some_and(|since| {
-                now.checked_duration_since(since).is_none_or(|age| age >= AV_BAY_CONFIRM_WINDOW)
+                now.checked_duration_since(since)
+                    .is_none_or(|age| age >= AV_BAY_CONFIRM_WINDOW)
             })
         {
             self.av_bay_since = None;
@@ -177,10 +195,14 @@ impl AbortConfirmRefresh {
         if !active || crate::rrls::is_rrls() {
             return 0;
         }
-        let Some(since) = self.av_bay_since else { return 0 };
+        let Some(since) = self.av_bay_since else {
+            return 0;
+        };
         // The umbilical readback goes first (an AV-bay query ahead of it would
         // hold it in the one ordered stream) until AV_BAY_EARLY has passed.
-        let early = Stamp::now().checked_duration_since(since).is_some_and(|age| age >= AV_BAY_EARLY);
+        let early = Stamp::now()
+            .checked_duration_since(since)
+            .is_some_and(|age| age >= AV_BAY_EARLY);
         if self.active() && !early {
             return 0;
         }
@@ -208,7 +230,9 @@ impl AbortConfirmRefresh {
                     && inner.queries[at].as_ref().is_some_and(|query| {
                         query.sent.checked_duration_since(since).is_some()
                             && !query.received
-                            && now.checked_duration_since(query.sent).is_none_or(|age| age < CONFIRM_LOST)
+                            && now
+                                .checked_duration_since(query.sent)
+                                .is_none_or(|age| age < CONFIRM_LOST)
                     })
             })
         };
@@ -266,7 +290,8 @@ fn abort_read_back_since(state: &AppState, since: Stamp) -> u8 {
     inner.values.iter().enumerate().fold(0, |mask, (at, row)| {
         let read_back = row.as_ref().is_some_and(|row| {
             row.observed_after.checked_duration_since(since).is_some()
-                && (row.value.flags & 1 != 0 || row.value.state == Some(crate::types::FlightState::Aborted as u8))
+                && (row.value.flags & 1 != 0
+                    || row.value.state == Some(crate::types::FlightState::Aborted as u8))
         });
         if read_back { mask | (1 << at) } else { mask }
     })
@@ -278,20 +303,35 @@ pub(crate) fn av_bay_query_in_flight(router: &sedsnet::router::Router) -> bool {
     router.export_reliable_pending_stats().iter().any(|row| {
         row.data_type == ty
             && row.pending_destinations.iter().any(|owner| {
-                coordinator::pending_destination_board(router, *owner)
-                    .is_some_and(|board| matches!(board, Board::RFBoard | Board::FlightComputer | Board::PowerBoard))
+                coordinator::pending_destination_board(router, *owner).is_some_and(|board| {
+                    matches!(
+                        board,
+                        Board::RFBoard | Board::FlightComputer | Board::PowerBoard
+                    )
+                })
             })
     })
 }
 /// Whether a board needs a prompt query now, given its latest query.
 /// `retired_since_asked`: a BOARD_RECOVERY_REQUEST head gave up after this
 /// board's prompt query was asked, and dropped the queued tail with it.
-fn confirm_query_due(query: Option<&Query>, since: Stamp, now: Stamp, retired_since_asked: bool) -> bool {
+fn confirm_query_due(
+    query: Option<&Query>,
+    since: Stamp,
+    now: Stamp,
+    retired_since_asked: bool,
+) -> bool {
     query_due(query, since, now, retired_since_asked, CONFIRM_REQUERY)
 }
 /// `confirm_query_due` with the re-ask delay after a reply that did not show
 /// the Abort as a parameter.
-fn query_due(query: Option<&Query>, since: Stamp, now: Stamp, retired_since_asked: bool, requery: Duration) -> bool {
+fn query_due(
+    query: Option<&Query>,
+    since: Stamp,
+    now: Stamp,
+    retired_since_asked: bool,
+    requery: Duration,
+) -> bool {
     match query {
         // Asked since the Abort: wait for the reply, then ask again shortly
         // after a reply that did not show the Abort, or once the query is
@@ -319,22 +359,25 @@ mod tests {
     /// (for a query sent now) and its Abort.
     fn read_back_aborted(state: &AppState, board: Board) {
         let now = Stamp::now();
-        state.board_recovery.inner.lock().unwrap().values[index(board).unwrap()] = Some(Observation {
-            value: Readback {
-                result: 0,
-                state: Some(crate::types::FlightState::Aborted as u8),
-                flags: 0x2d,
-                nonce: 1,
-                boot: 2,
-                epoch: 3,
-                uptime: 4,
-                outputs: 0,
-                issuer: 5,
-            },
-            received: now,
-            observed_after: now,
-        });
-        state.board_abort.observe_abort(board, std::time::Instant::now(), 1);
+        state.board_recovery.inner.lock().unwrap().values[index(board).unwrap()] =
+            Some(Observation {
+                value: Readback {
+                    result: 0,
+                    state: Some(crate::types::FlightState::Aborted as u8),
+                    flags: 0x2d,
+                    nonce: 1,
+                    boot: 2,
+                    epoch: 3,
+                    uptime: 4,
+                    outputs: 0,
+                    issuer: 5,
+                },
+                received: now,
+                observed_after: now,
+            });
+        state
+            .board_abort
+            .observe_abort(board, std::time::Instant::now(), 1);
     }
 
     /// An AV-bay head that starts 2.5 s after the press and lives the whole
@@ -349,7 +392,10 @@ mod tests {
         let press = Stamp::now();
         let retired = Duration::from_millis(2_500) + span;
         let now = retired + CONFIRM_WINDOW - Duration::from_millis(200);
-        assert!(now > Duration::from_secs(10), "the case the old cap cut off");
+        assert!(
+            now > Duration::from_secs(10),
+            "the case the old cap cut off"
+        );
         refresh.since = Some(press - now);
         refresh.av_bay_head = Some(press - (now - retired));
         assert!(refresh.active(), "within 3 s of the head's retirement");
@@ -365,21 +411,56 @@ mod tests {
     fn a_board_is_asked_once_per_reply_until_it_reads_aborted() {
         let since = Stamp::now();
         let at = |ms: u64| since + Duration::from_millis(ms);
-        let query = |sent: Stamp, received: bool| Query { abort_revision: 0, nonce: 1, sent, received };
+        let query = |sent: Stamp, received: bool| Query {
+            abort_revision: 0,
+            nonce: 1,
+            sent,
+            received,
+        };
         // Nothing asked since the Abort: ask now, even if an older background
         // query is still unanswered.
         assert!(confirm_query_due(None, since, at(0), false));
-        assert!(confirm_query_due(Some(&query(since - Duration::from_millis(500), false)), since, at(0), false));
-        assert!(confirm_query_due(Some(&query(since - Duration::from_millis(500), true)), since, at(0), false));
+        assert!(confirm_query_due(
+            Some(&query(since - Duration::from_millis(500), false)),
+            since,
+            at(0),
+            false
+        ));
+        assert!(confirm_query_due(
+            Some(&query(since - Duration::from_millis(500), true)),
+            since,
+            at(0),
+            false
+        ));
         // One prompt query in flight at a time.
-        assert!(!confirm_query_due(Some(&query(at(10), false)), since, at(2_000), false));
+        assert!(!confirm_query_due(
+            Some(&query(at(10), false)),
+            since,
+            at(2_000),
+            false
+        ));
         // Unanswered past CONFIRM_LOST: dropped with the ordered stream's tail
         // behind an AV-bay query that gave up. Ask again.
-        assert!(confirm_query_due(Some(&query(at(10), false)), since, at(10) + CONFIRM_LOST, false));
+        assert!(confirm_query_due(
+            Some(&query(at(10), false)),
+            since,
+            at(10) + CONFIRM_LOST,
+            false
+        ));
         // It answered without the Abort (an Aborted reply sets the board's
         // Abort row and stops the asking): ask again shortly after.
-        assert!(!confirm_query_due(Some(&query(at(10), true)), since, at(200), false));
-        assert!(confirm_query_due(Some(&query(at(10), true)), since, at(10) + CONFIRM_REQUERY, false));
+        assert!(!confirm_query_due(
+            Some(&query(at(10), true)),
+            since,
+            at(200),
+            false
+        ));
+        assert!(confirm_query_due(
+            Some(&query(at(10), true)),
+            since,
+            at(10) + CONFIRM_REQUERY,
+            false
+        ));
     }
 
     /// Each radio query holds the one ordered stream: an AV-bay board that
@@ -389,11 +470,40 @@ mod tests {
     fn an_av_bay_board_answering_without_the_abort_is_asked_again_after_two_seconds() {
         let since = Stamp::now();
         let at = |ms: u64| since + Duration::from_millis(ms);
-        let query = |sent: Stamp, received: bool| Query { abort_revision: 0, nonce: 1, sent, received };
-        assert!(!query_due(Some(&query(at(10), true)), since, at(10) + CONFIRM_REQUERY, false, AV_BAY_REQUERY));
-        assert!(query_due(Some(&query(at(10), true)), since, at(10) + AV_BAY_REQUERY, false, AV_BAY_REQUERY));
-        assert!(query_due(Some(&query(at(10), false)), since, at(20), true, AV_BAY_REQUERY));
-        assert!(query_due(Some(&query(at(10), false)), since, at(10) + CONFIRM_LOST, false, AV_BAY_REQUERY));
+        let query = |sent: Stamp, received: bool| Query {
+            abort_revision: 0,
+            nonce: 1,
+            sent,
+            received,
+        };
+        assert!(!query_due(
+            Some(&query(at(10), true)),
+            since,
+            at(10) + CONFIRM_REQUERY,
+            false,
+            AV_BAY_REQUERY
+        ));
+        assert!(query_due(
+            Some(&query(at(10), true)),
+            since,
+            at(10) + AV_BAY_REQUERY,
+            false,
+            AV_BAY_REQUERY
+        ));
+        assert!(query_due(
+            Some(&query(at(10), false)),
+            since,
+            at(20),
+            true,
+            AV_BAY_REQUERY
+        ));
+        assert!(query_due(
+            Some(&query(at(10), false)),
+            since,
+            at(10) + CONFIRM_LOST,
+            false,
+            AV_BAY_REQUERY
+        ));
     }
 
     /// accept-hitl and hitl-abort runs: AB/VB/GB/DAQ latched within one probe
@@ -405,43 +515,92 @@ mod tests {
         let state = fixture.state.clone();
         let host = Arc::new(Router::new(RouterConfig::new([]).with_sender("GS")));
         assert!(state.topology_router.set(host.clone()).is_ok());
-        let side = host.add_side_packed_with_options("umbilical", |_| Ok(()),
-            RouterSideOptions { reliable_enabled: true, ..Default::default() });
+        let side = host.add_side_packed_with_options(
+            "umbilical",
+            |_| Ok(()),
+            RouterSideOptions {
+                reliable_enabled: true,
+                ..Default::default()
+            },
+        );
         for board in BOARDS {
             let announce = sedsnet::discovery::build_discovery_announce(
-                board.sender_id(), 1, &[crate::telemetry_schema::endpoint(endpoint(board))]).unwrap();
+                board.sender_id(),
+                1,
+                &[crate::telemetry_schema::endpoint(endpoint(board))],
+            )
+            .unwrap();
             host.rx_from_side(&announce, side).unwrap();
-            state.board_status.lock().unwrap().get_mut(&board).unwrap().last_seen_instant = Some(std::time::Instant::now());
+            state
+                .board_status
+                .lock()
+                .unwrap()
+                .get_mut(&board)
+                .unwrap()
+                .last_seen_instant = Some(std::time::Instant::now());
         }
         let topology = host.export_topology();
-        assert!(BOARDS.iter().all(|board| endpoint_verified(&state, *board, &topology)));
+        assert!(
+            BOARDS
+                .iter()
+                .all(|board| endpoint_verified(&state, *board, &topology))
+        );
         // VB has a background query still waiting (it answers the same
         // demand, but it was sent before the Abort and cannot show it); AB
         // already reads Aborted.
         let old = Stamp::now() - Duration::from_millis(500);
-        state.board_recovery.inner.lock().unwrap().queries[4] = Some(Query { abort_revision: 0, nonce: 7, sent: old, received: false });
+        state.board_recovery.inner.lock().unwrap().queries[4] = Some(Query {
+            abort_revision: 0,
+            nonce: 7,
+            sent: old,
+            received: false,
+        });
         let mut confirm = AbortConfirmRefresh::default();
         assert_eq!(confirm.poll(&state), 0, "no Abort, no prompt queries");
         confirm.start();
         read_back_aborted(&state, Board::ActuatorBoard);
         assert!(confirm.active());
-        assert_eq!(confirm.poll(&state), 0b111_0000, "VB, GB and DAQ at once; AB already reads Aborted; no AV-bay board");
+        assert_eq!(
+            confirm.poll(&state),
+            0b111_0000,
+            "VB, GB and DAQ at once; AB already reads Aborted; no AV-bay board"
+        );
         {
             let inner = state.board_recovery.inner.lock().unwrap();
             for at in [4, 5, 6] {
                 let query = inner.queries[at].as_ref().unwrap();
-                assert!(!query.received && query.sent.checked_duration_since(old).is_some_and(|age| age >= Duration::from_millis(500)));
+                assert!(
+                    !query.received
+                        && query
+                            .sent
+                            .checked_duration_since(old)
+                            .is_some_and(|age| age >= Duration::from_millis(500))
+                );
             }
-            assert_eq!(inner.previous[4].as_ref().map(|query| query.nonce), Some(7), "the superseded query's reply still counts");
+            assert_eq!(
+                inner.previous[4].as_ref().map(|query| query.nonce),
+                Some(7),
+                "the superseded query's reply still counts"
+            );
             assert!(inner.queries[0..4].iter().all(Option::is_none));
         }
-        assert_eq!(confirm.poll(&state), 0, "one prompt query per board in flight");
-        assert!(confirm.active(), "readback still owed: AV-bay background queries stay held");
+        assert_eq!(
+            confirm.poll(&state),
+            0,
+            "one prompt query per board in flight"
+        );
+        assert!(
+            confirm.active(),
+            "readback still owed: AV-bay background queries stay held"
+        );
         for board in [Board::ValveBoard, Board::GatewayBoard, Board::DaqBoard] {
             read_back_aborted(&state, board);
         }
         assert_eq!(confirm.poll(&state), 0);
-        assert!(!confirm.active(), "every umbilical board reads Aborted: the window closes early");
+        assert!(
+            !confirm.active(),
+            "every umbilical board reads Aborted: the window closes early"
+        );
     }
 
     /// pyroF (relay): RF's Abort readback took 19.7 s. RF reports its state
@@ -455,24 +614,50 @@ mod tests {
         let state = fixture.state.clone();
         let host = Arc::new(Router::new(RouterConfig::new([]).with_sender("GS")));
         assert!(state.topology_router.set(host.clone()).is_ok());
-        let opts = RouterSideOptions { reliable_enabled: true, ..Default::default() };
+        let opts = RouterSideOptions {
+            reliable_enabled: true,
+            ..Default::default()
+        };
         let radio = host.add_side_packed_with_options("rocket_comms", |_| Ok(()), opts.clone());
         let umbilical = host.add_side_packed_with_options("umbilical_comms", |_| Ok(()), opts);
         for board in BOARDS {
-            let side = if UMBILICAL.contains(&index(board).unwrap()) { umbilical } else { radio };
+            let side = if UMBILICAL.contains(&index(board).unwrap()) {
+                umbilical
+            } else {
+                radio
+            };
             let announce = sedsnet::discovery::build_discovery_announce(
-                board.sender_id(), 1, &[crate::telemetry_schema::endpoint(endpoint(board))]).unwrap();
+                board.sender_id(),
+                1,
+                &[crate::telemetry_schema::endpoint(endpoint(board))],
+            )
+            .unwrap();
             host.rx_from_side(&announce, side).unwrap();
-            state.board_status.lock().unwrap().get_mut(&board).unwrap().last_seen_instant = Some(std::time::Instant::now());
+            state
+                .board_status
+                .lock()
+                .unwrap()
+                .get_mut(&board)
+                .unwrap()
+                .last_seen_instant = Some(std::time::Instant::now());
         }
         let mut service = crate::telemetry_task::RouterServiceForTest::default();
         service.pump(&host);
         let mut confirm = AbortConfirmRefresh::default();
         confirm.start();
-        assert_eq!(confirm.poll_av_bay(&state), 0, "umbilical readback goes first");
+        assert_eq!(
+            confirm.poll_av_bay(&state),
+            0,
+            "umbilical readback goes first"
+        );
         if scope::mode_scope(crate::station_mode::local_mode()) & 0b111 == 0 {
             // Test fire tracks no AV bay: nothing is owed there.
-            for board in [Board::ActuatorBoard, Board::ValveBoard, Board::GatewayBoard, Board::DaqBoard] {
+            for board in [
+                Board::ActuatorBoard,
+                Board::ValveBoard,
+                Board::GatewayBoard,
+                Board::DaqBoard,
+            ] {
                 read_back_aborted(&state, board);
             }
             let _ = confirm.poll(&state);
@@ -481,7 +666,12 @@ mod tests {
             return;
         }
         assert_eq!(confirm.poll(&state), 0b111_1000);
-        for board in [Board::ActuatorBoard, Board::ValveBoard, Board::GatewayBoard, Board::DaqBoard] {
+        for board in [
+            Board::ActuatorBoard,
+            Board::ValveBoard,
+            Board::GatewayBoard,
+            Board::DaqBoard,
+        ] {
             read_back_aborted(&state, board);
         }
         let _ = confirm.poll(&state);
@@ -490,7 +680,11 @@ mod tests {
         assert_eq!(confirm.poll_av_bay(&state), 0b010, "FC first");
         service.pump(&host);
         assert!(av_bay_query_in_flight(&host));
-        assert_eq!(confirm.poll_av_bay(&state), 0, "one AV-bay query in flight at a time");
+        assert_eq!(
+            confirm.poll_av_bay(&state),
+            0,
+            "one AV-bay query in flight at a time"
+        );
         // FC reads Aborted and its query is answered: PB next, then RF.
         read_back_aborted(&state, Board::FlightComputer);
         let mut next = Vec::new();
@@ -527,15 +721,32 @@ mod tests {
         }
         let host = Arc::new(Router::new(RouterConfig::new([]).with_sender("GS")));
         assert!(state.topology_router.set(host.clone()).is_ok());
-        let opts = RouterSideOptions { reliable_enabled: true, ..Default::default() };
+        let opts = RouterSideOptions {
+            reliable_enabled: true,
+            ..Default::default()
+        };
         let radio = host.add_side_packed_with_options("rocket_comms", |_| Ok(()), opts.clone());
         let umbilical = host.add_side_packed_with_options("umbilical_comms", |_| Ok(()), opts);
         for board in BOARDS {
-            let side = if UMBILICAL.contains(&index(board).unwrap()) { umbilical } else { radio };
+            let side = if UMBILICAL.contains(&index(board).unwrap()) {
+                umbilical
+            } else {
+                radio
+            };
             let announce = sedsnet::discovery::build_discovery_announce(
-                board.sender_id(), 1, &[crate::telemetry_schema::endpoint(endpoint(board))]).unwrap();
+                board.sender_id(),
+                1,
+                &[crate::telemetry_schema::endpoint(endpoint(board))],
+            )
+            .unwrap();
             host.rx_from_side(&announce, side).unwrap();
-            state.board_status.lock().unwrap().get_mut(&board).unwrap().last_seen_instant = Some(std::time::Instant::now());
+            state
+                .board_status
+                .lock()
+                .unwrap()
+                .get_mut(&board)
+                .unwrap()
+                .last_seen_instant = Some(std::time::Instant::now());
         }
         let mut service = crate::telemetry_task::RouterServiceForTest::default();
         service.pump(&host);
@@ -543,16 +754,34 @@ mod tests {
         confirm.start();
         // Every board pushes its latch: all are shown Aborted, none has read back.
         for board in BOARDS {
-            state.board_abort.observe_abort(board, std::time::Instant::now(), 1);
+            state
+                .board_abort
+                .observe_abort(board, std::time::Instant::now(), 1);
         }
-        assert_eq!(state.board_abort.masks().0, 0b111_1111, "every board is shown Aborted");
-        assert_eq!(confirm.poll(&state), 0b111_1000, "the umbilical boards are still asked for readback");
-        for board in [Board::ActuatorBoard, Board::ValveBoard, Board::GatewayBoard, Board::DaqBoard] {
+        assert_eq!(
+            state.board_abort.masks().0,
+            0b111_1111,
+            "every board is shown Aborted"
+        );
+        assert_eq!(
+            confirm.poll(&state),
+            0b111_1000,
+            "the umbilical boards are still asked for readback"
+        );
+        for board in [
+            Board::ActuatorBoard,
+            Board::ValveBoard,
+            Board::GatewayBoard,
+            Board::DaqBoard,
+        ] {
             read_back_aborted(&state, board);
         }
         let _ = confirm.poll(&state);
         assert!(!confirm.active(), "umbilical readback is in");
-        assert!(confirm.av_bay_active(), "the AV bay still owes readback although it is shown Aborted");
+        assert!(
+            confirm.av_bay_active(),
+            "the AV bay still owes readback although it is shown Aborted"
+        );
         let mut asked = Vec::new();
         for board in [Board::FlightComputer, Board::PowerBoard, Board::RFBoard] {
             let start = std::time::Instant::now();
@@ -569,7 +798,10 @@ mod tests {
         }
         assert_eq!(asked, [0b010, 0b100, 0b001], "FC, PB, then RF");
         assert_eq!(confirm.poll_av_bay(&state), 0);
-        assert!(!confirm.av_bay_active(), "every AV-bay board has read back Aborted");
+        assert!(
+            !confirm.av_bay_active(),
+            "every AV-bay board has read back Aborted"
+        );
     }
 
     /// Review of 925b07a: a silent FC (unreachable over the relay) comes due
@@ -588,15 +820,32 @@ mod tests {
         }
         let host = Arc::new(Router::new(RouterConfig::new([]).with_sender("GS")));
         assert!(state.topology_router.set(host.clone()).is_ok());
-        let opts = RouterSideOptions { reliable_enabled: true, ..Default::default() };
+        let opts = RouterSideOptions {
+            reliable_enabled: true,
+            ..Default::default()
+        };
         let radio = host.add_side_packed_with_options("rocket_comms", |_| Ok(()), opts.clone());
         let umbilical = host.add_side_packed_with_options("umbilical_comms", |_| Ok(()), opts);
         for board in BOARDS {
-            let side = if UMBILICAL.contains(&index(board).unwrap()) { umbilical } else { radio };
+            let side = if UMBILICAL.contains(&index(board).unwrap()) {
+                umbilical
+            } else {
+                radio
+            };
             let announce = sedsnet::discovery::build_discovery_announce(
-                board.sender_id(), 1, &[crate::telemetry_schema::endpoint(endpoint(board))]).unwrap();
+                board.sender_id(),
+                1,
+                &[crate::telemetry_schema::endpoint(endpoint(board))],
+            )
+            .unwrap();
             host.rx_from_side(&announce, side).unwrap();
-            state.board_status.lock().unwrap().get_mut(&board).unwrap().last_seen_instant = Some(std::time::Instant::now());
+            state
+                .board_status
+                .lock()
+                .unwrap()
+                .get_mut(&board)
+                .unwrap()
+                .last_seen_instant = Some(std::time::Instant::now());
         }
         let mut service = crate::telemetry_task::RouterServiceForTest::default();
         service.pump(&host);
@@ -604,13 +853,28 @@ mod tests {
         confirm.start();
         // The umbilical boards have not answered yet: their readback window is open.
         assert_eq!(confirm.poll(&state), 0b111_1000);
-        assert_eq!(confirm.poll_av_bay(&state), 0, "umbilical readback goes first");
-        assert!(crate::comms::abort_readback_active(), "the AV-bay readback is Abort-critical while it runs");
+        assert_eq!(
+            confirm.poll_av_bay(&state),
+            0,
+            "umbilical readback goes first"
+        );
+        assert!(
+            crate::comms::abort_readback_active(),
+            "the AV-bay readback is Abort-critical while it runs"
+        );
         confirm.backdate(Duration::from_millis(1400));
-        assert_eq!(confirm.poll_av_bay(&state), 0, "1.4 s: still the umbilical readback's turn");
+        assert_eq!(
+            confirm.poll_av_bay(&state),
+            0,
+            "1.4 s: still the umbilical readback's turn"
+        );
         confirm.backdate(Duration::from_millis(100));
         assert!(confirm.active(), "the umbilical readback is still owed");
-        assert_eq!(confirm.poll_av_bay(&state), 0b010, "1.5 s: FC, not yet shown Aborted, is asked");
+        assert_eq!(
+            confirm.poll_av_bay(&state),
+            0b010,
+            "1.5 s: FC, not yet shown Aborted, is asked"
+        );
     }
 
     /// Round fullnet win-range cycle 1: an AV-bay background query (to RF) was
@@ -628,35 +892,77 @@ mod tests {
         }
         let host = Arc::new(Router::new(RouterConfig::new([]).with_sender("GS")));
         assert!(state.topology_router.set(host.clone()).is_ok());
-        let opts = RouterSideOptions { reliable_enabled: true, ..Default::default() };
+        let opts = RouterSideOptions {
+            reliable_enabled: true,
+            ..Default::default()
+        };
         // The radio takes every frame and nothing comes back.
         let radio = host.add_side_packed_with_options("rocket_comms", |_| Ok(()), opts.clone());
         let umbilical = host.add_side_packed_with_options("umbilical_comms", |_| Ok(()), opts);
         for board in BOARDS {
-            let side = if UMBILICAL.contains(&index(board).unwrap()) { umbilical } else { radio };
+            let side = if UMBILICAL.contains(&index(board).unwrap()) {
+                umbilical
+            } else {
+                radio
+            };
             let announce = sedsnet::discovery::build_discovery_announce(
-                board.sender_id(), 1, &[crate::telemetry_schema::endpoint(endpoint(board))]).unwrap();
+                board.sender_id(),
+                1,
+                &[crate::telemetry_schema::endpoint(endpoint(board))],
+            )
+            .unwrap();
             host.rx_from_side(&announce, side).unwrap();
-            state.board_status.lock().unwrap().get_mut(&board).unwrap().last_seen_instant = Some(std::time::Instant::now());
+            state
+                .board_status
+                .lock()
+                .unwrap()
+                .get_mut(&board)
+                .unwrap()
+                .last_seen_instant = Some(std::time::Instant::now());
         }
         let mut service = crate::telemetry_task::RouterServiceForTest::default();
         service.pump(&host);
         // The background query to RF, sent before the press, still awaits its receipt.
         let recovery_request = crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST");
-        host.tx_queue(Packet::new(recovery_request,
-            &[crate::telemetry_schema::endpoint(endpoint(Board::RFBoard))], "GS", 1, Arc::from(&[0u8; 32][..])).unwrap()).unwrap();
+        host.tx_queue(
+            Packet::new(
+                recovery_request,
+                &[crate::telemetry_schema::endpoint(endpoint(Board::RFBoard))],
+                "GS",
+                1,
+                Arc::from(&[0u8; 32][..]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         service.pump(&host);
-        assert!(av_bay_query_in_flight(&host), "the background RF query is in flight");
+        assert!(
+            av_bay_query_in_flight(&host),
+            "the background RF query is in flight"
+        );
         let mut confirm = AbortConfirmRefresh::default();
         confirm.start();
-        for board in [Board::ActuatorBoard, Board::ValveBoard, Board::GatewayBoard, Board::DaqBoard] {
+        for board in [
+            Board::ActuatorBoard,
+            Board::ValveBoard,
+            Board::GatewayBoard,
+            Board::DaqBoard,
+        ] {
             read_back_aborted(&state, board);
         }
         let _ = confirm.poll(&state);
         confirm.backdate(AV_BAY_EARLY);
-        assert_eq!(confirm.poll_av_bay(&state), 0b010, "FC is asked although RF's background query is in flight");
+        assert_eq!(
+            confirm.poll_av_bay(&state),
+            0b010,
+            "FC is asked although RF's background query is in flight"
+        );
         service.pump(&host);
-        assert_eq!(confirm.poll_av_bay(&state), 0, "FC's readback query is in flight: one at a time");
+        assert_eq!(
+            confirm.poll_av_bay(&state),
+            0,
+            "FC's readback query is in flight: one at a time"
+        );
     }
 
     #[tokio::test]
@@ -666,21 +972,37 @@ mod tests {
         let state = fixture.state.clone();
         let host = Arc::new(Router::new(RouterConfig::new([]).with_sender("GS")));
         assert!(state.topology_router.set(host.clone()).is_ok());
-        let opts = RouterSideOptions { reliable_enabled: true, ..Default::default() };
+        let opts = RouterSideOptions {
+            reliable_enabled: true,
+            ..Default::default()
+        };
         // The radio takes every frame and nothing comes back.
         let radio = host.add_side_packed_with_options("rocket_comms", |_| Ok(()), opts.clone());
         let umbilical = host.add_side_packed_with_options("umbilical_comms", |_| Ok(()), opts);
         for board in BOARDS {
-            let side = if UMBILICAL.contains(&index(board).unwrap()) { umbilical } else { radio };
+            let side = if UMBILICAL.contains(&index(board).unwrap()) {
+                umbilical
+            } else {
+                radio
+            };
             let announce = sedsnet::discovery::build_discovery_announce(
-                board.sender_id(), 1, &[crate::telemetry_schema::endpoint(endpoint(board))]).unwrap();
+                board.sender_id(),
+                1,
+                &[crate::telemetry_schema::endpoint(endpoint(board))],
+            )
+            .unwrap();
             host.rx_from_side(&announce, side).unwrap();
         }
         let mut service = crate::telemetry_task::RouterServiceForTest::default();
         service.pump(&host);
         let mut confirm = AbortConfirmRefresh::default();
         confirm.start();
-        for board in [Board::ActuatorBoard, Board::ValveBoard, Board::GatewayBoard, Board::DaqBoard] {
+        for board in [
+            Board::ActuatorBoard,
+            Board::ValveBoard,
+            Board::GatewayBoard,
+            Board::DaqBoard,
+        ] {
             read_back_aborted(&state, board);
         }
         if scope::mode_scope(crate::station_mode::local_mode()) & 0b111 == 0 {
@@ -690,9 +1012,17 @@ mod tests {
         }
         let announce = |host: &Router| {
             for board in BOARDS {
-                let side = if UMBILICAL.contains(&index(board).unwrap()) { umbilical } else { radio };
+                let side = if UMBILICAL.contains(&index(board).unwrap()) {
+                    umbilical
+                } else {
+                    radio
+                };
                 let announce = sedsnet::discovery::build_discovery_announce(
-                    board.sender_id(), 1, &[crate::telemetry_schema::endpoint(endpoint(board))]).unwrap();
+                    board.sender_id(),
+                    1,
+                    &[crate::telemetry_schema::endpoint(endpoint(board))],
+                )
+                .unwrap();
                 host.rx_from_side(&announce, side).unwrap();
             }
         };
@@ -708,7 +1038,13 @@ mod tests {
             }
             service.pump(&host);
             for board in BOARDS {
-                state.board_status.lock().unwrap().get_mut(&board).unwrap().last_seen_instant = Some(std::time::Instant::now());
+                state
+                    .board_status
+                    .lock()
+                    .unwrap()
+                    .get_mut(&board)
+                    .unwrap()
+                    .last_seen_instant = Some(std::time::Instant::now());
             }
             let _ = confirm.poll(&state);
             let sent = confirm.poll_av_bay(&state);
@@ -719,7 +1055,11 @@ mod tests {
             asked |= sent;
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(asked & 0b111, 0b111, "FC, PB and RF are all asked: {order:?}");
+        assert_eq!(
+            asked & 0b111,
+            0b111,
+            "FC, PB and RF are all asked: {order:?}"
+        );
     }
 
     /// A local Abort clears the AV-bay read-only backoff, so background
@@ -742,31 +1082,72 @@ mod tests {
         let state = fixture.state.clone();
         let host = Arc::new(Router::new(RouterConfig::new([]).with_sender("GS")));
         assert!(state.topology_router.set(host.clone()).is_ok());
-        let opts = RouterSideOptions { reliable_enabled: true, ..Default::default() };
+        let opts = RouterSideOptions {
+            reliable_enabled: true,
+            ..Default::default()
+        };
         // The radio never takes a frame; the umbilical is fine.
-        let radio = host.add_side_packed_with_options("rocket_comms", |_| Err(sedsnet::TelemetryError::Io("side tx busy")), opts.clone());
+        let radio = host.add_side_packed_with_options(
+            "rocket_comms",
+            |_| Err(sedsnet::TelemetryError::Io("side tx busy")),
+            opts.clone(),
+        );
         let _umbilical = host.add_side_packed_with_options("umbilical_comms", |_| Ok(()), opts);
         let announce = sedsnet::discovery::build_discovery_announce(
-            "FC", 1, &[crate::telemetry_schema::endpoint(endpoint(Board::FlightComputer))]).unwrap();
+            "FC",
+            1,
+            &[crate::telemetry_schema::endpoint(endpoint(
+                Board::FlightComputer,
+            ))],
+        )
+        .unwrap();
         host.rx_from_side(&announce, radio).unwrap();
         host.process_all_queues_with_timeout(0).unwrap();
-        host.tx_queue(sedsnet::packet::Packet::new(
-            crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST"),
-            &[crate::telemetry_schema::endpoint(endpoint(Board::FlightComputer))], "GS", 1, Arc::from(&[0u8; 32][..])).unwrap()).unwrap();
+        host.tx_queue(
+            sedsnet::packet::Packet::new(
+                crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST"),
+                &[crate::telemetry_schema::endpoint(endpoint(
+                    Board::FlightComputer,
+                ))],
+                "GS",
+                1,
+                Arc::from(&[0u8; 32][..]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         let _ = host.process_all_queues_with_timeout(0);
-        assert!(av_bay_query_in_flight(&host), "the FC query holds the ordered stream");
+        assert!(
+            av_bay_query_in_flight(&host),
+            "the FC query holds the ordered stream"
+        );
         for board in BOARDS {
-            state.board_status.lock().unwrap().get_mut(&board).unwrap().last_seen_instant = Some(std::time::Instant::now());
+            state
+                .board_status
+                .lock()
+                .unwrap()
+                .get_mut(&board)
+                .unwrap()
+                .last_seen_instant = Some(std::time::Instant::now());
         }
         let mut confirm = AbortConfirmRefresh::default();
         confirm.start();
         let _ = confirm.poll(&state);
         tokio::time::sleep(CONFIRM_WINDOW + Duration::from_millis(300)).await;
         for board in BOARDS {
-            state.board_status.lock().unwrap().get_mut(&board).unwrap().last_seen_instant = Some(std::time::Instant::now());
+            state
+                .board_status
+                .lock()
+                .unwrap()
+                .get_mut(&board)
+                .unwrap()
+                .last_seen_instant = Some(std::time::Instant::now());
         }
         let _ = confirm.poll(&state);
-        assert!(confirm.active(), "still open past {CONFIRM_WINDOW:?} while the AV-bay query is in flight");
+        assert!(
+            confirm.active(),
+            "still open past {CONFIRM_WINDOW:?} while the AV-bay query is in flight"
+        );
     }
 
     /// deploy-relaycut (GS eadd886): an RF query waiting on the cut radio held
@@ -782,35 +1163,74 @@ mod tests {
         let state = fixture.state.clone();
         let host = Arc::new(Router::new(RouterConfig::new([]).with_sender("GS")));
         assert!(state.topology_router.set(host.clone()).is_ok());
-        let opts = RouterSideOptions { reliable_enabled: true, ..Default::default() };
+        let opts = RouterSideOptions {
+            reliable_enabled: true,
+            ..Default::default()
+        };
         // The radio takes every frame and nothing comes back (the cut).
         let radio = host.add_side_packed_with_options("rocket_comms", |_| Ok(()), opts.clone());
         let recovery_request = crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST");
         let umbilical_queries = Arc::new(std::sync::Mutex::new(Vec::<std::time::Instant>::new()));
         let seen = umbilical_queries.clone();
-        let umbilical = host.add_side_packed_with_options("umbilical_comms", move |bytes| {
-            if sedsnet::wire_format::peek_frame_info_unchecked(bytes).is_ok_and(|info| info.envelope.ty == recovery_request) {
-                seen.lock().unwrap().push(std::time::Instant::now());
-            }
-            Ok(())
-        }, opts);
+        let umbilical = host.add_side_packed_with_options(
+            "umbilical_comms",
+            move |bytes| {
+                if sedsnet::wire_format::peek_frame_info_unchecked(bytes)
+                    .is_ok_and(|info| info.envelope.ty == recovery_request)
+                {
+                    seen.lock().unwrap().push(std::time::Instant::now());
+                }
+                Ok(())
+            },
+            opts,
+        );
         for board in BOARDS {
-            let side = if UMBILICAL.contains(&index(board).unwrap()) { umbilical } else { radio };
+            let side = if UMBILICAL.contains(&index(board).unwrap()) {
+                umbilical
+            } else {
+                radio
+            };
             let announce = sedsnet::discovery::build_discovery_announce(
-                board.sender_id(), 1, &[crate::telemetry_schema::endpoint(endpoint(board))]).unwrap();
+                board.sender_id(),
+                1,
+                &[crate::telemetry_schema::endpoint(endpoint(board))],
+            )
+            .unwrap();
             host.rx_from_side(&announce, side).unwrap();
-            state.board_status.lock().unwrap().get_mut(&board).unwrap().last_seen_instant = Some(std::time::Instant::now());
+            state
+                .board_status
+                .lock()
+                .unwrap()
+                .get_mut(&board)
+                .unwrap()
+                .last_seen_instant = Some(std::time::Instant::now());
         }
         let mut service = crate::telemetry_task::RouterServiceForTest::default();
         service.pump(&host);
         // The RF query is in flight when the Abort goes.
-        host.tx_queue(Packet::new(recovery_request,
-            &[crate::telemetry_schema::endpoint(endpoint(Board::RFBoard))], "GS", 1, Arc::from(&[0u8; 32][..])).unwrap()).unwrap();
+        host.tx_queue(
+            Packet::new(
+                recovery_request,
+                &[crate::telemetry_schema::endpoint(endpoint(Board::RFBoard))],
+                "GS",
+                1,
+                Arc::from(&[0u8; 32][..]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         service.pump(&host);
-        assert!(av_bay_query_in_flight(&host), "the RF query is in flight (nothing comes back)");
+        assert!(
+            av_bay_query_in_flight(&host),
+            "the RF query is in flight (nothing comes back)"
+        );
         let mut confirm = AbortConfirmRefresh::default();
         confirm.start();
-        assert_ne!(confirm.poll(&state), 0, "the umbilical boards are asked at once");
+        assert_ne!(
+            confirm.poll(&state),
+            0,
+            "the umbilical boards are asked at once"
+        );
         // One router pass has a wall-clock TX budget, so a loaded host may put
         // only some of the queries on the wire per pass. Pass until they are
         // all out: a query held behind the RF one (never answered) would
@@ -822,8 +1242,18 @@ mod tests {
             }
         }
         let sent = umbilical_queries.lock().unwrap().len();
-        eprintln!("UNORDERED_CONFIRM umbilical_queries_sent={sent} rf_in_flight={}", av_bay_query_in_flight(&host));
-        assert!(av_bay_query_in_flight(&host), "the RF query is still in flight");
-        assert_eq!(sent, UMBILICAL.len(), "every umbilical confirm query is on the wire, not behind the RF query");
+        eprintln!(
+            "UNORDERED_CONFIRM umbilical_queries_sent={sent} rf_in_flight={}",
+            av_bay_query_in_flight(&host)
+        );
+        assert!(
+            av_bay_query_in_flight(&host),
+            "the RF query is still in flight"
+        );
+        assert_eq!(
+            sent,
+            UMBILICAL.len(),
+            "every umbilical confirm query is on the wire, not behind the RF query"
+        );
     }
 }

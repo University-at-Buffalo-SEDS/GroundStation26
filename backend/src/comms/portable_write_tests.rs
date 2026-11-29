@@ -236,13 +236,21 @@ fn partial_uart_write_waits_and_resumes_instead_of_leaving_a_prefix() {
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd};
     let mut fds = [0; 2];
-    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
+    assert_eq!(
+        unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) },
+        0
+    );
     let mut reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
     let writer = unsafe { std::fs::File::from_raw_fd(fds[1]) };
     unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 65536) };
     let capacity = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) } as usize;
     // The kernel buffer is nearly full; the reader (the UART) drains it 30 ms later.
-    super::write_all_fd_with_poll(writer.as_raw_fd(), &vec![0u8; capacity - 5000], super::UART_TX_POLL_TIMEOUT).unwrap();
+    super::write_all_fd_with_poll(
+        writer.as_raw_fd(),
+        &vec![0u8; capacity - 5000],
+        super::UART_TX_POLL_TIMEOUT,
+    )
+    .unwrap();
     let drain = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(30));
         let mut all = Vec::new();
@@ -260,9 +268,17 @@ fn partial_uart_write_waits_and_resumes_instead_of_leaving_a_prefix() {
     // Larger than PIPE_BUF so the pipe, like a tty, accepts a partial write.
     let frame: Vec<u8> = (0..20000u32).map(|n| n as u8).collect();
     let mut accepted = 0;
-    let result = super::write_all_fd_with_poll_counted(writer.as_raw_fd(), &frame, super::UART_TX_POLL_TIMEOUT, &mut accepted);
+    let result = super::write_all_fd_with_poll_counted(
+        writer.as_raw_fd(),
+        &frame,
+        super::UART_TX_POLL_TIMEOUT,
+        &mut accepted,
+    );
     drop(writer);
     let received = drain.join().unwrap();
-    assert!(result.is_ok(), "a started frame is finished, not abandoned: {result:?} after {accepted} bytes");
+    assert!(
+        result.is_ok(),
+        "a started frame is finished, not abandoned: {result:?} after {accepted} bytes"
+    );
     assert_eq!(&received[capacity - 5000..], &frame[..]);
 }

@@ -32,7 +32,11 @@ fn same_user(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 /// A short, secret-free description of what an account edit changed.
-fn describe_change(before: Option<&auth::UserRecord>, after: &auth::UserRecord, password_reset: bool) -> String {
+fn describe_change(
+    before: Option<&auth::UserRecord>,
+    after: &auth::UserRecord,
+    password_reset: bool,
+) -> String {
     let Some(before) = before else {
         return format!(
             "created with roles {:?}{}",
@@ -45,9 +49,16 @@ fn describe_change(before: Option<&auth::UserRecord>, after: &auth::UserRecord, 
         changes.push(format!("roles {:?} -> {:?}", before.roles, after.roles));
     }
     for permission in Permission::ALL {
-        let (old, new) = (before.permissions.flag(*permission), after.permissions.flag(*permission));
+        let (old, new) = (
+            before.permissions.flag(*permission),
+            after.permissions.flag(*permission),
+        );
         if old != new {
-            changes.push(format!("{} {}", permission.field_name(), if new { "granted" } else { "revoked" }));
+            changes.push(format!(
+                "{} {}",
+                permission.field_name(),
+                if new { "granted" } else { "revoked" }
+            ));
         }
     }
     if before.command_access != after.command_access {
@@ -57,7 +68,14 @@ fn describe_change(before: Option<&auth::UserRecord>, after: &auth::UserRecord, 
         changes.push("calibration access changed".into());
     }
     if before.disabled != after.disabled {
-        changes.push(if after.disabled { "disabled" } else { "enabled" }.into());
+        changes.push(
+            if after.disabled {
+                "disabled"
+            } else {
+                "enabled"
+            }
+            .into(),
+        );
     }
     if password_reset {
         changes.push("password reset".into());
@@ -93,7 +111,10 @@ impl From<auth::UserRecord> for Account {
         }
     }
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 pub(crate) async fn administrator(
     state: &Arc<AppState>,
     headers: &HeaderMap,
@@ -251,7 +272,11 @@ async fn save_user_inner(
             password,
         };
         let result = Account::from(user.clone());
-        let change = describe_change(existing.map(|i| &config.users[i]), &user, password_reset && existing.is_some());
+        let change = describe_change(
+            existing.map(|i| &config.users[i]),
+            &user,
+            password_reset && existing.is_some(),
+        );
         if let Some(index) = existing {
             config.users[index] = user;
         } else {
@@ -637,7 +662,9 @@ mod tests {
         delete_user(
             State(state.clone()),
             headers,
-            Json(DeleteRequest { username: username.into() }),
+            Json(DeleteRequest {
+                username: username.into(),
+            }),
         )
         .await
         .status()
@@ -664,7 +691,12 @@ mod tests {
                 .await
                 .unwrap_or_else(|_| panic!("admin lacks {permission:?}"));
             assert_eq!(principal.permissions, Permissions::all());
-            for command in ["FirmwareUpdate", "RetractPlumbing", "StreamControl", "Abort"] {
+            for command in [
+                "FirmwareUpdate",
+                "RetractPlumbing",
+                "StreamControl",
+                "Abort",
+            ] {
                 assert!(principal.allows_command_name(command), "{command}");
             }
             assert!(principal.can_manage_stream() && principal.can_publish_camera());
@@ -681,17 +713,41 @@ mod tests {
     #[tokio::test]
     async fn session_status_rejects_a_presented_invalid_token_but_allows_anonymous() {
         let (_root, state, _headers) = fixture("admin").await;
-        let stale = state.auth.session_status(&state.auth_db, Some("no-such-token")).await;
-        assert!(matches!(stale, Err(crate::auth::AuthFailure::Unauthorized(_))));
+        let stale = state
+            .auth
+            .session_status(&state.auth_db, Some("no-such-token"))
+            .await;
+        assert!(matches!(
+            stale,
+            Err(crate::auth::AuthFailure::Unauthorized(_))
+        ));
         for absent in [None, Some(""), Some("   ")] {
-            assert!(state.auth.session_status(&state.auth_db, absent).await.is_ok(), "{absent:?}");
+            assert!(
+                state
+                    .auth
+                    .session_status(&state.auth_db, absent)
+                    .await
+                    .is_ok(),
+                "{absent:?}"
+            );
         }
     }
     #[tokio::test]
     async fn admin_can_delete_another_account_and_its_sessions_end() {
         let (_root, state, headers) = fixture("admin").await;
-        assert_eq!(delete(&state, headers.clone(), "OPERATOR").await, StatusCode::OK);
-        assert!(state.auth.load_users_file().unwrap().users.iter().all(|u| u.username != "operator"));
+        assert_eq!(
+            delete(&state, headers.clone(), "OPERATOR").await,
+            StatusCode::OK
+        );
+        assert!(
+            state
+                .auth
+                .load_users_file()
+                .unwrap()
+                .users
+                .iter()
+                .all(|u| u.username != "operator")
+        );
         assert!(
             state
                 .auth
@@ -699,12 +755,18 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(delete(&state, headers, "operator").await, StatusCode::NOT_FOUND);
+        assert_eq!(
+            delete(&state, headers, "operator").await,
+            StatusCode::NOT_FOUND
+        );
     }
     #[tokio::test]
     async fn admin_cannot_delete_self_or_the_last_admin() {
         let (_root, state, headers) = fixture("admin").await;
-        assert_eq!(delete(&state, headers.clone(), "Administrator").await, StatusCode::CONFLICT);
+        assert_eq!(
+            delete(&state, headers.clone(), "Administrator").await,
+            StatusCode::CONFLICT
+        );
         assert_eq!(state.auth.load_users_file().unwrap().users.len(), 2);
         // With a second admin, one admin may delete the other.
         state
@@ -715,7 +777,10 @@ mod tests {
             })
             .unwrap();
         let mut operator = HeaderMap::new();
-        operator.insert(axum::http::header::AUTHORIZATION, "Bearer operator-test".parse().unwrap());
+        operator.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer operator-test".parse().unwrap(),
+        );
         state
             .auth
             .update_users(|config| {
@@ -727,13 +792,21 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(delete(&state, operator.clone(), "administrator").await, StatusCode::OK);
+        assert_eq!(
+            delete(&state, operator.clone(), "administrator").await,
+            StatusCode::OK
+        );
         // The remaining (last) admin can neither be demoted nor deleted.
-        assert_eq!(delete(&state, operator.clone(), "operator").await, StatusCode::CONFLICT);
+        assert_eq!(
+            delete(&state, operator.clone(), "operator").await,
+            StatusCode::CONFLICT
+        );
         let mut last = Account::from(state.auth.load_users_file().unwrap().users.remove(0));
         last.roles.clear();
         assert_eq!(
-            save_user(State(state.clone()), operator, Json(last)).await.status(),
+            save_user(State(state.clone()), operator, Json(last))
+                .await
+                .status(),
             StatusCode::CONFLICT
         );
     }
@@ -741,8 +814,14 @@ mod tests {
     async fn non_admins_cannot_delete_accounts() {
         let (_root, state, _) = fixture("stream_admin").await;
         let mut operator = HeaderMap::new();
-        operator.insert(axum::http::header::AUTHORIZATION, "Bearer operator-test".parse().unwrap());
-        assert_eq!(delete(&state, operator, "administrator").await, StatusCode::FORBIDDEN);
+        operator.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer operator-test".parse().unwrap(),
+        );
+        assert_eq!(
+            delete(&state, operator, "administrator").await,
+            StatusCode::FORBIDDEN
+        );
         assert_eq!(state.auth.load_users_file().unwrap().users.len(), 2);
     }
     #[tokio::test]
@@ -752,6 +831,10 @@ mod tests {
         account.roles = vec![StreamRole::StreamAdmin];
         let response = save_user(State(state.clone()), headers, Json(account)).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
-        assert!(state.auth.load_users_file().unwrap().users[0].roles.contains(&StreamRole::Admin));
+        assert!(
+            state.auth.load_users_file().unwrap().users[0]
+                .roles
+                .contains(&StreamRole::Admin)
+        );
     }
 }

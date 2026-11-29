@@ -66,7 +66,11 @@ impl Limits {
                 .unwrap_or(default)
                 .clamp(low, high)
         };
-        let max_participants = read(participants, DEFAULT_MAX_PARTICIPANTS, MAX_PARTICIPANTS_RANGE);
+        let max_participants = read(
+            participants,
+            DEFAULT_MAX_PARTICIPANTS,
+            MAX_PARTICIPANTS_RANGE,
+        );
         let max_talkers =
             read(talkers, DEFAULT_MAX_TALKERS, MAX_TALKERS_RANGE).min(max_participants);
         Self {
@@ -180,7 +184,13 @@ pub(crate) fn rms(pcm: &[u8]) -> f64 {
 mod tests {
     use super::*;
 
-    fn c(id: u32, wants: Option<u64>, on_air: Option<u64>, priority: bool, quiet_ms: u64) -> Candidate {
+    fn c(
+        id: u32,
+        wants: Option<u64>,
+        on_air: Option<u64>,
+        priority: bool,
+        quiet_ms: u64,
+    ) -> Candidate {
         Candidate {
             id,
             wants_since: wants,
@@ -195,13 +205,43 @@ mod tests {
 
     #[test]
     fn limits_default_clamp_and_parse() {
-        assert_eq!(Limits::parse(None, None), Limits { max_participants: 32, max_talkers: 4 });
+        assert_eq!(
+            Limits::parse(None, None),
+            Limits {
+                max_participants: 32,
+                max_talkers: 4
+            }
+        );
         assert_eq!(Limits::default(), Limits::parse(Some(""), Some("x")));
-        assert_eq!(Limits::parse(Some(" 48 "), Some("3")), Limits { max_participants: 48, max_talkers: 3 });
-        assert_eq!(Limits::parse(Some("1"), Some("0")), Limits { max_participants: 2, max_talkers: 1 });
-        assert_eq!(Limits::parse(Some("100000"), Some("99")), Limits { max_participants: 128, max_talkers: 8 });
+        assert_eq!(
+            Limits::parse(Some(" 48 "), Some("3")),
+            Limits {
+                max_participants: 48,
+                max_talkers: 3
+            }
+        );
+        assert_eq!(
+            Limits::parse(Some("1"), Some("0")),
+            Limits {
+                max_participants: 2,
+                max_talkers: 1
+            }
+        );
+        assert_eq!(
+            Limits::parse(Some("100000"), Some("99")),
+            Limits {
+                max_participants: 128,
+                max_talkers: 8
+            }
+        );
         // The talker cap never exceeds the participant cap.
-        assert_eq!(Limits::parse(Some("2"), Some("8")), Limits { max_participants: 2, max_talkers: 2 });
+        assert_eq!(
+            Limits::parse(Some("2"), Some("8")),
+            Limits {
+                max_participants: 2,
+                max_talkers: 2
+            }
+        );
     }
 
     #[test]
@@ -218,7 +258,11 @@ mod tests {
         assert_eq!(ids(&floor.on_air), vec![2, 4, 5]);
         assert!(floor.displaced.is_empty());
         // Nobody wants the floor: nobody is on air.
-        assert!(select(&[c(1, None, Some(1), false, 0)], 3, QUIET_YIELD_MS).on_air.is_empty());
+        assert!(
+            select(&[c(1, None, Some(1), false, 0)], 3, QUIET_YIELD_MS)
+                .on_air
+                .is_empty()
+        );
     }
 
     #[test]
@@ -301,7 +345,10 @@ mod tests {
         assert_eq!(ids(&floor.on_air), vec![1, 2]);
         assert!(floor.displaced.is_empty());
         // An ordinary waiter never overrides.
-        let ordinary = [c(1, Some(1), Some(1), false, 0), c(2, Some(2), None, false, 0)];
+        let ordinary = [
+            c(1, Some(1), Some(1), false, 0),
+            c(2, Some(2), None, false, 0),
+        ];
         assert_eq!(ids(&select(&ordinary, 1, QUIET_YIELD_MS).on_air), vec![1]);
     }
 
@@ -334,7 +381,9 @@ mod tests {
             .flat_map(|i| (((i as f64 / 16.0).sin() * 9000.0) as i16).to_le_bytes())
             .collect();
         assert!(rms(&tone) > QUIET_RMS * 10.0);
-        let hiss: Vec<u8> = (0..320).flat_map(|i| (((i % 7) as i16 - 3) * 20).to_le_bytes()).collect();
+        let hiss: Vec<u8> = (0..320)
+            .flat_map(|i| (((i % 7) as i16 - 3) * 20).to_le_bytes())
+            .collect();
         assert!(rms(&hiss) < QUIET_RMS);
     }
 }

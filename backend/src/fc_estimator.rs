@@ -114,8 +114,10 @@ pub struct BaroRef {
 /// measured from. `None` for an implausible sample.
 pub fn reference_pressure(values: &[f32]) -> Option<f64> {
     use crate::telemetry_schema::baro;
-    let (alt, pressure) =
-        (f64::from(*values.get(baro::ALTITUDE_M)?), f64::from(*values.get(baro::PRESSURE_PA)?));
+    let (alt, pressure) = (
+        f64::from(*values.get(baro::ALTITUDE_M)?),
+        f64::from(*values.get(baro::PRESSURE_PA)?),
+    );
     if !(30_000.0..=125_000.0).contains(&pressure) || !(-1_000.0..=10_000.0).contains(&alt) {
         return None;
     }
@@ -126,7 +128,9 @@ pub fn reference_pressure(values: &[f32]) -> Option<f64> {
         return None;
     }
     let reference = ISA_P0 * base.powf(1.0 / ISA_EXP);
-    (60_000.0..=125_000.0).contains(&reference).then_some(reference)
+    (60_000.0..=125_000.0)
+        .contains(&reference)
+        .then_some(reference)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -204,7 +208,8 @@ pub enum Origin {
 
 /// The FC's own flight states (FlightComputer26 `fcstructs.h`).
 const FC_STATES: [&str; 11] = [
-    "Startup", "Postinit", "Armed", "Launch", "Ascent", "Coast", "Apogee", "Descent", "Reefing", "Landed", "Recovery",
+    "Startup", "Postinit", "Armed", "Launch", "Ascent", "Coast", "Apogee", "Descent", "Reefing",
+    "Landed", "Recovery",
 ];
 
 /// One decoded FC report.
@@ -230,7 +235,9 @@ impl Report {
     pub fn since_start(&self) -> Option<Duration> {
         let start = self.start_tick?;
         let ticks = (self.uptime_tick as u32).wrapping_sub(start);
-        Some(Duration::from_secs_f64(f64::from(ticks) / f64::from(self.frequency_hz)))
+        Some(Duration::from_secs_f64(
+            f64::from(ticks) / f64::from(self.frequency_hz),
+        ))
     }
 }
 
@@ -249,7 +256,12 @@ fn start_tick(word15: u32, uptime_low: u32) -> Option<u32> {
 /// The estimator words of an FC BOARD_HEALTH; `None` for older firmware or
 /// another board's use of words 13/15.
 pub fn decode(words: &[u32]) -> Option<Report> {
-    if words.len() != 24 || words[0] != 1 || words[4] == 0 || words[1] & (4 | 64) != 0 || words[13] >> 24 != TAG {
+    if words.len() != 24
+        || words[0] != 1
+        || words[4] == 0
+        || words[1] & (4 | 64) != 0
+        || words[13] >> 24 != TAG
+    {
         return None;
     }
     let baro = words[15] >> 18;
@@ -372,14 +384,22 @@ pub struct Status {
 
 /// Adds the FC's SD and Kalman lines to its card in the network health
 /// section (the FC's row of `NetworkTopologyMsg.health`).
-pub(crate) fn project_network_health(state: &crate::state::AppState, rows: &mut [crate::types::NetworkBoardHealthEntry]) {
+pub(crate) fn project_network_health(
+    state: &crate::state::AppState,
+    rows: &mut [crate::types::NetworkBoardHealthEntry],
+) {
     let fc = crate::types::Board::FlightComputer.sender_id();
-    let Some(row) = rows.iter_mut().find(|row| crate::types::canonical_sender_id(&row.sender_id) == fc) else {
+    let Some(row) = rows
+        .iter_mut()
+        .find(|row| crate::types::canonical_sender_id(&row.sender_id) == fc)
+    else {
         return;
     };
-    row.health_lines.retain(|line| line.key != "sd" && line.key != "kalman");
+    row.health_lines
+        .retain(|line| line.key != "sd" && line.key != "kalman");
     row.health_lines.push(crate::igt::fc_sd::health_line(state));
-    row.health_lines.push(health_line(&state.fc_estimator.status(Instant::now())));
+    row.health_lines
+        .push(health_line(&state.fc_estimator.status(Instant::now())));
 }
 
 /// The Kalman line of the FC's card in the network health section: the
@@ -404,7 +424,11 @@ pub(crate) fn health_line(status: &Status) -> crate::types::BackendHealthLine {
                 None => "start unknown",
             };
             let phase = status.phase.map_or("", Phase::label);
-            line("Running", "healthy", format!("{state} · {origin} · filter {phase}"))
+            line(
+                "Running",
+                "healthy",
+                format!("{state} · {origin} · filter {phase}"),
+            )
         }
         Some(Mode::Armed) => line("Armed", "healthy", format!("{state}: starts at Launch")),
         Some(Mode::Stopped) => line(
@@ -412,7 +436,11 @@ pub(crate) fn health_line(status: &Status) -> crate::types::BackendHealthLine {
             "warning",
             format!("{state}: stopped (Kalman stop, break-up abort or Stop)"),
         ),
-        Some(Mode::Disabled) => line("Disabled", "neutral", format!("{state}: not ready (needs Postinit, or held)")),
+        Some(Mode::Disabled) => line(
+            "Disabled",
+            "neutral",
+            format!("{state}: not ready (needs Postinit, or held)"),
+        ),
     }
 }
 
@@ -440,7 +468,10 @@ pub struct Tracker {
 
 impl Default for Tracker {
     fn default() -> Self {
-        Self { inner: Mutex::new(Inner::default()), tx: watch::channel(Status::default()).0 }
+        Self {
+            inner: Mutex::new(Inner::default()),
+            tx: watch::channel(Status::default()).0,
+        }
     }
 }
 
@@ -486,13 +517,23 @@ impl Tracker {
     }
 
     /// One FC BOARD_HEALTH report. Returns the notices to raise.
-    pub fn observe(&self, words: &[u32], now: Instant, network_ms: Option<u64>, ctx: Context) -> Vec<Notice> {
+    pub fn observe(
+        &self,
+        words: &[u32],
+        now: Instant,
+        network_ms: Option<u64>,
+        ctx: Context,
+    ) -> Vec<Notice> {
         let Some(report) = decode(words) else {
             return Vec::new();
         };
         let mut inner = self.inner.lock().unwrap();
         inner.not_expected = !ctx.expected;
-        let seen = Seen { report, at: now, network_ms };
+        let seen = Seen {
+            report,
+            at: now,
+            network_ms,
+        };
         let previous = inner.last.replace(seen);
         let mut cycling = None;
         if let Some(previous) = previous
@@ -500,13 +541,18 @@ impl Tracker {
             && report.uptime_tick > previous.report.uptime_tick
         {
             let span = Duration::from_secs_f64(
-                (report.uptime_tick - previous.report.uptime_tick) as f64 / f64::from(report.frequency_hz),
+                (report.uptime_tick - previous.report.uptime_tick) as f64
+                    / f64::from(report.frequency_hz),
             );
             let advanced = report.cycles.wrapping_sub(previous.report.cycles) & CYCLE_MASK;
             if span >= Duration::from_millis(500) {
                 inner.rate_hz = Some(f64::from(advanced) / seconds(span));
             }
-            if report.phase.running() && previous.report.phase.running() && report.start_tick == previous.report.start_tick && span >= STALL_SPAN {
+            if report.phase.running()
+                && previous.report.phase.running()
+                && report.start_tick == previous.report.start_tick
+                && span >= STALL_SPAN
+            {
                 cycling = Some(advanced != 0);
             }
         }
@@ -517,7 +563,10 @@ impl Tracker {
             inner.stalled = false;
             inner.rate_hz = None;
         }
-        if report.phase.running() && report.start_tick.is_some() && inner.notified_start != report.start_tick {
+        if report.phase.running()
+            && report.start_tick.is_some()
+            && inner.notified_start != report.start_tick
+        {
             inner.notified_start = report.start_tick;
             inner.warned_fault = None;
             inner.stalled = false;
@@ -591,13 +640,20 @@ impl Tracker {
 
     pub fn status(&self, now: Instant) -> Status {
         let inner = self.inner.lock().unwrap();
-        let fresh = inner.last.filter(|seen| now.saturating_duration_since(seen.at) <= REPORT_FRESH);
+        let fresh = inner
+            .last
+            .filter(|seen| now.saturating_duration_since(seen.at) <= REPORT_FRESH);
         let phase = inner.last.map(|seen| seen.report.phase);
-        let waited = inner.launch.map(|launch| now.saturating_duration_since(launch));
-        let no_start = waited.is_some_and(|w| w >= START_TIMEOUT) && !phase.is_some_and(Phase::started);
+        let waited = inner
+            .launch
+            .map(|launch| now.saturating_duration_since(launch));
+        let no_start =
+            waited.is_some_and(|w| w >= START_TIMEOUT) && !phase.is_some_and(Phase::started);
         let state = if inner.not_expected {
             "not_expected"
-        } else if fresh.is_some_and(|seen| seen.report.phase.faulted()) || (inner.stalled && fresh.is_some()) {
+        } else if fresh.is_some_and(|seen| seen.report.phase.faulted())
+            || (inner.stalled && fresh.is_some())
+        {
             "faulted"
         } else if fresh.is_some_and(|seen| seen.report.phase.running()) {
             "running"
@@ -606,13 +662,17 @@ impl Tracker {
         } else {
             "unknown"
         };
-        let started = fresh.filter(|seen| seen.report.start_tick.is_some() && seen.report.phase.started());
+        let started =
+            fresh.filter(|seen| seen.report.start_tick.is_some() && seen.report.phase.started());
         let warning = if inner.not_expected {
             None
         } else if let Some(seen) = fresh.filter(|seen| seen.report.phase.faulted()) {
             Some(fault_text(seen.report.phase))
         } else if inner.stalled && fresh.is_some() {
-            Some("FC flight estimator stalled: its Kalman filter cycle count has stopped advancing.".into())
+            Some(
+                "FC flight estimator stalled: its Kalman filter cycle count has stopped advancing."
+                    .into(),
+            )
         } else if no_start {
             Some(format!(
                 "FC flight estimator not running {:.1} s after Launch.",
@@ -635,14 +695,28 @@ impl Tracker {
                 parts.push("Baro ref".to_string());
             }
             let saturated = b.shift_pa.unsigned_abs() >= 2047;
-            parts.push(format!("drift {}{:+.1} hPa", if saturated { "beyond " } else { "" }, f64::from(b.shift_pa) / 100.0));
+            parts.push(format!(
+                "drift {}{:+.1} hPa",
+                if saturated { "beyond " } else { "" },
+                f64::from(b.shift_pa) / 100.0
+            ));
             parts.push(b.mode.label().to_string());
             parts.join(" · ")
         });
         let label = match state {
             "running" => format!("FC estimator: {}", phase.map_or("running", Phase::label)),
-            "faulted" => format!("FC estimator: faulted ({})", if inner.stalled && !phase.is_some_and(Phase::faulted) { "stalled" } else { phase.map_or("faulted", Phase::label) }),
-            "not_running" => format!("FC estimator: not running{}", phase.map_or(String::new(), |p| format!(" ({})", p.label()))),
+            "faulted" => format!(
+                "FC estimator: faulted ({})",
+                if inner.stalled && !phase.is_some_and(Phase::faulted) {
+                    "stalled"
+                } else {
+                    phase.map_or("faulted", Phase::label)
+                }
+            ),
+            "not_running" => format!(
+                "FC estimator: not running{}",
+                phase.map_or(String::new(), |p| format!(" ({})", p.label()))
+            ),
             "not_expected" => "FC estimator: no FC in this configuration".into(),
             _ => "FC estimator: no report".into(),
         };
@@ -666,9 +740,14 @@ impl Tracker {
                 })
             }),
             started_network_ms: started.and_then(|seen| {
-                Some(seen.network_ms?.checked_sub(seen.report.since_start()?.as_millis() as u64)?)
+                Some(
+                    seen.network_ms?
+                        .checked_sub(seen.report.since_start()?.as_millis() as u64)?,
+                )
             }),
-            report_age_ms: inner.last.map(|seen| now.saturating_duration_since(seen.at).as_millis() as u64),
+            report_age_ms: inner
+                .last
+                .map(|seen| now.saturating_duration_since(seen.at).as_millis() as u64),
             launch_seen: inner.launch.is_some(),
             expected: !inner.not_expected,
             stalled: inner.stalled,
@@ -694,7 +773,11 @@ impl Tracker {
         let news = !self.tx.borrow().same_kind(&status);
         {
             let mut inner = self.inner.lock().unwrap();
-            if !news && inner.published_at.is_some_and(|at| now.saturating_duration_since(at) < PUBLISH_EVERY) {
+            if !news
+                && inner
+                    .published_at
+                    .is_some_and(|at| now.saturating_duration_since(at) < PUBLISH_EVERY)
+            {
                 return None;
             }
             inner.published_at = Some(now);
@@ -720,7 +803,9 @@ fn fc_expected(state: &crate::state::AppState) -> bool {
     match *cached {
         Some((at, expected)) if at.elapsed() < Duration::from_secs(10) => expected,
         _ => {
-            let expected = state.layout_expected_boards().contains(&crate::types::Board::FlightComputer);
+            let expected = state
+                .layout_expected_boards()
+                .contains(&crate::types::Board::FlightComputer);
             *cached = Some((Instant::now(), expected));
             expected
         }
@@ -735,7 +820,18 @@ pub(crate) fn fc_expected_for_test(state: &crate::state::AppState) -> bool {
 fn launched(state: &crate::state::AppState) -> bool {
     use crate::types::FlightState as F;
     let flying = |s: F| {
-        matches!(s, F::Launch | F::Ascent | F::Coast | F::Apogee | F::Descent | F::Reefing | F::Landed | F::Recovery | F::InFlight)
+        matches!(
+            s,
+            F::Launch
+                | F::Ascent
+                | F::Coast
+                | F::Apogee
+                | F::Descent
+                | F::Reefing
+                | F::Landed
+                | F::Recovery
+                | F::InFlight
+        )
     };
     if flying(state.local_flight_state_snapshot()) {
         return true;
@@ -751,7 +847,11 @@ fn launched(state: &crate::state::AppState) -> bool {
 fn raise(state: &crate::state::AppState, notices: Vec<Notice>) {
     let simulated = crate::igt::igt_active(state) && state.igt.simulated();
     for notice in notices {
-        let notice = if simulated { simulated_input(notice) } else { notice };
+        let notice = if simulated {
+            simulated_input(notice)
+        } else {
+            notice
+        };
         match notice {
             Notice::Info(text) => {
                 log::info!("{text}");
@@ -781,16 +881,18 @@ fn publish(state: &crate::state::AppState, now: Instant) {
         return;
     };
     // Recorded on every change in kind; the raw BOARD_HEALTH is recorded too.
-    let _ = state.db_queue_tx.try_send(crate::telemetry_db::DbQueueItem::Write(
-        crate::telemetry_db::DbWrite::Telemetry {
-            timestamp_ms: crate::telemetry_task::get_current_timestamp_ms() as i64,
-            source_timestamp_ms: None,
-            data_type: "GS_FC_ESTIMATOR".into(),
-            sender_id: "GS".into(),
-            values_json: None,
-            payload_json: serde_json::to_string(&status).unwrap_or_default(),
-        },
-    ));
+    let _ = state
+        .db_queue_tx
+        .try_send(crate::telemetry_db::DbQueueItem::Write(
+            crate::telemetry_db::DbWrite::Telemetry {
+                timestamp_ms: crate::telemetry_task::get_current_timestamp_ms() as i64,
+                source_timestamp_ms: None,
+                data_type: "GS_FC_ESTIMATOR".into(),
+                sender_id: "GS".into(),
+                values_json: None,
+                payload_json: serde_json::to_string(&status).unwrap_or_default(),
+            },
+        ));
 }
 
 /// An FC BAROMETER_DATA sample arrived.
@@ -799,12 +901,19 @@ pub(crate) fn observe_barometer(state: &crate::state::AppState, values: &[f32]) 
 }
 
 /// An FC BOARD_HEALTH report arrived (`network_ms`: its SEDSnet stamp).
-pub(crate) fn observe_health(state: &crate::state::AppState, words: &[u32], network_ms: Option<u64>) {
+pub(crate) fn observe_health(
+    state: &crate::state::AppState,
+    words: &[u32],
+    network_ms: Option<u64>,
+) {
     if decode(words).is_none() {
         return;
     }
     let now = Instant::now();
-    let ctx = Context { launched: launched(state), expected: fc_expected(state) };
+    let ctx = Context {
+        launched: launched(state),
+        expected: fc_expected(state),
+    };
     // Launch seen first, so a report right after it measures T+ from it.
     let mut notices = state.fc_estimator.tick(now, ctx);
     notices.extend(state.fc_estimator.observe(words, now, network_ms, ctx));
@@ -815,7 +924,13 @@ pub(crate) fn observe_health(state: &crate::state::AppState, words: &[u32], netw
 /// Every 250 ms and on each flight-state change (mission_phase service).
 pub(crate) fn tick(state: &crate::state::AppState) {
     let now = Instant::now();
-    let notices = state.fc_estimator.tick(now, Context { launched: launched(state), expected: fc_expected(state) });
+    let notices = state.fc_estimator.tick(
+        now,
+        Context {
+            launched: launched(state),
+            expected: fc_expected(state),
+        },
+    );
     raise(state, notices);
     publish(state, now);
     crate::igt::tick(state);

@@ -36,7 +36,11 @@ pub enum PanelMode {
 }
 impl PanelMode {
     fn from_grouped(grouped: bool) -> Self {
-        if grouped { PanelMode::Sequences } else { PanelMode::Valves }
+        if grouped {
+            PanelMode::Sequences
+        } else {
+            PanelMode::Valves
+        }
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -56,21 +60,72 @@ pub struct DualButton {
     pub sequence_label: &'static str,
 }
 pub const DUAL_BUTTONS: [DualButton; 5] = [
-    DualButton { physical: "Pilot", pin: crate::gpio_panel::PILOT_VALVE_PIN, valve: "Pilot", valve_label: "Pilot valve", sequence: "ValveSelfTest", sequence_label: "Valve self-test" },
-    DualButton { physical: "Vent", pin: crate::gpio_panel::NORMALLY_OPEN_PIN, valve: "NormallyOpen", valve_label: "Vent (normally open) valve", sequence: "PauseFill", sequence_label: "Pause fill" },
-    DualButton { physical: "Dump", pin: crate::gpio_panel::DUMP_PIN, valve: "Dump", valve_label: "Dump valve", sequence: "CancelFill", sequence_label: "Cancel fill" },
-    DualButton { physical: "Nitrogen", pin: crate::gpio_panel::NITROGEN_TANK_VALVE_PIN, valve: "Nitrogen", valve_label: "Nitrogen valve", sequence: "NitrogenTest", sequence_label: "Nitrogen test" },
-    DualButton { physical: "Nitrous", pin: crate::gpio_panel::NITROUS_TANK_VALVE_PIN, valve: "Nitrous", valve_label: "Nitrous valve", sequence: "StartFill", sequence_label: "Start fill (with recording)" },
+    DualButton {
+        physical: "Pilot",
+        pin: crate::gpio_panel::PILOT_VALVE_PIN,
+        valve: "Pilot",
+        valve_label: "Pilot valve",
+        sequence: "ValveSelfTest",
+        sequence_label: "Valve self-test",
+    },
+    DualButton {
+        physical: "Vent",
+        pin: crate::gpio_panel::NORMALLY_OPEN_PIN,
+        valve: "NormallyOpen",
+        valve_label: "Vent (normally open) valve",
+        sequence: "PauseFill",
+        sequence_label: "Pause fill",
+    },
+    DualButton {
+        physical: "Dump",
+        pin: crate::gpio_panel::DUMP_PIN,
+        valve: "Dump",
+        valve_label: "Dump valve",
+        sequence: "CancelFill",
+        sequence_label: "Cancel fill",
+    },
+    DualButton {
+        physical: "Nitrogen",
+        pin: crate::gpio_panel::NITROGEN_TANK_VALVE_PIN,
+        valve: "Nitrogen",
+        valve_label: "Nitrogen valve",
+        sequence: "NitrogenTest",
+        sequence_label: "Nitrogen test",
+    },
+    DualButton {
+        physical: "Nitrous",
+        pin: crate::gpio_panel::NITROUS_TANK_VALVE_PIN,
+        valve: "Nitrous",
+        valve_label: "Nitrous valve",
+        sequence: "StartFill",
+        sequence_label: "Start fill (with recording)",
+    },
 ];
 /// Panel inputs whose meaning never changes.
 pub const FIXED_INPUTS: [(&str, u8, &str); 7] = [
-    ("Abort", crate::gpio_panel::ABORT_PIN, "Abort (supervised hardware input)"),
+    (
+        "Abort",
+        crate::gpio_panel::ABORT_PIN,
+        "Abort (supervised hardware input)",
+    ),
     ("Launch", crate::gpio_panel::LAUNCH_PIN, "Launch"),
     ("Igniter", crate::gpio_panel::IGNITER_PIN, "Igniter"),
     ("QD", crate::gpio_panel::RETRACT_PIN, "QD retract"),
-    ("Launch arm", crate::gpio_panel::LAUNCH_ARM_PIN, "Launch arm switch"),
-    ("All-buttons enable", crate::gpio_panel::ALL_BUTTONS_ENABLE_PIN, "All-buttons enable switch"),
-    ("Warning ack", crate::gpio_panel::WARNING_ACK_PIN, "Acknowledge warnings"),
+    (
+        "Launch arm",
+        crate::gpio_panel::LAUNCH_ARM_PIN,
+        "Launch arm switch",
+    ),
+    (
+        "All-buttons enable",
+        crate::gpio_panel::ALL_BUTTONS_ENABLE_PIN,
+        "All-buttons enable switch",
+    ),
+    (
+        "Warning ack",
+        crate::gpio_panel::WARNING_ACK_PIN,
+        "Acknowledge warnings",
+    ),
 ];
 
 /// The physical-button translation for a mode.
@@ -136,7 +191,10 @@ pub fn restore(state: &AppState) {
         Err(_) => return,
     };
     if let Some(mode) = saved.panel_mode {
-        log::info!("Physical panel buttons set by administrator: {}", mode.label());
+        log::info!(
+            "Physical panel buttons set by administrator: {}",
+            mode.label()
+        );
     }
     *state.panel_control.updated.lock().unwrap() = (saved.updated_by, saved.updated_at_ms);
     *state.panel_control.choice.lock().unwrap() = saved.panel_mode;
@@ -148,8 +206,11 @@ fn persist(state: &AppState, saved: &Saved) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension("upload");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(saved).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(saved).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     std::fs::rename(tmp, path).map_err(|e| e.to_string())
 }
 
@@ -190,7 +251,10 @@ pub fn change_block_reason(state: &AppState) -> Option<String> {
             crate::telemetry_db::LaunchClockKind::TMinus
         )
     {
-        return Some("A launch is in progress. Change the panel buttons only while the station is idle.".into());
+        return Some(
+            "A launch is in progress. Change the panel buttons only while the station is idle."
+                .into(),
+        );
     }
     None
 }
@@ -216,7 +280,10 @@ pub(crate) fn set(
             updated_at_ms: Some(crate::telemetry_task::get_current_timestamp_ms() as i64),
         };
         persist(state, &saved).map_err(|error| {
-            (StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot save the setting: {error}"))
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Cannot save the setting: {error}"),
+            )
         })?;
         *state.panel_control.updated.lock().unwrap() = (saved.updated_by, saved.updated_at_ms);
         *state.panel_control.choice.lock().unwrap() = mode;
@@ -357,19 +424,30 @@ pub(crate) fn press_test(gpio: &crate::gpio::GpioPins, available: bool) -> Press
     let inputs = DUAL_BUTTONS
         .iter()
         .map(|b| (b.physical, b.pin))
-        .chain(FIXED_INPUTS.iter().map(|(physical, pin, _)| (*physical, *pin)))
+        .chain(
+            FIXED_INPUTS
+                .iter()
+                .map(|(physical, pin, _)| (*physical, *pin)),
+        )
         .map(|(physical, pin)| PressInput {
             physical: physical.into(),
             pin,
             pressed: gpio.read_input_pin(pin).ok(),
         })
         .collect();
-    PressTest { gpio_available: true, message: None, inputs }
+    PressTest {
+        gpio_available: true,
+        message: None,
+        inputs,
+    }
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/admin/physical-panel", get(get_status).post(post_status))
+        .route(
+            "/api/admin/physical-panel",
+            get(get_status).post(post_status),
+        )
         .route("/api/admin/physical-panel/press-test", get(get_press_test))
 }
 async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {

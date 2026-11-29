@@ -28,7 +28,9 @@ fn pending(board: &str, operation: u8, desired: u8, boot: u64) -> RecoveryPendin
                 body,
                 source_utc_ms: 100,
                 backend,
-                principal_context: "a".repeat(32), source_epoch: 0 },
+                principal_context: "a".repeat(32),
+                source_epoch: 0,
+            },
             kind: RecoveryIntentKind::Normal,
             original_first: None,
             uncertain_first: None,
@@ -43,13 +45,27 @@ fn pending(board: &str, operation: u8, desired: u8, boot: u64) -> RecoveryPendin
 fn resync_intent_is_journaled_only_for_ab_vb_fill_phases_and_armed() {
     for board in ["AB", "VB"] {
         for phase in 0..=6 {
-            assert!(pending(board, 2, phase, 42).validate().is_ok(), "{board} {phase}");
-            if phase > 1 { assert!(pending(board, 1, phase, 42).validate().is_err(), "RECOVER {board} {phase}"); }
+            assert!(
+                pending(board, 2, phase, 42).validate().is_ok(),
+                "{board} {phase}"
+            );
+            if phase > 1 {
+                assert!(
+                    pending(board, 1, phase, 42).validate().is_err(),
+                    "RECOVER {board} {phase}"
+                );
+            }
         }
         for phase in [7, 8, 13, 14, 15] {
-            assert!(pending(board, 2, phase, 42).validate().is_err(), "{board} {phase}");
+            assert!(
+                pending(board, 2, phase, 42).validate().is_err(),
+                "{board} {phase}"
+            );
         }
-        assert!(pending(board, 2, 5, u64::MAX).validate().is_err(), "no commissioning resync");
+        assert!(
+            pending(board, 2, 5, u64::MAX).validate().is_err(),
+            "no commissioning resync"
+        );
         assert!(pending(board, 3, 5, 42).validate().is_err());
     }
     for board in ["FC", "RF", "PB", "GB", "DAQ"] {

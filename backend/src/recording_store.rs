@@ -239,12 +239,20 @@ impl Settings {
         self.ring_budget_mb = self.ring_budget_mb.clamp(256, 1024 * 1024);
         self.segment_mb = self.segment_mb.clamp(8, 1024).min(self.ring_budget_mb / 4);
         self.critical_free_mb = self.critical_free_mb.clamp(64, 1024 * 1024);
-        self.warn_free_mb = self.warn_free_mb.clamp(self.critical_free_mb, 4 * 1024 * 1024);
+        self.warn_free_mb = self
+            .warn_free_mb
+            .clamp(self.critical_free_mb, 4 * 1024 * 1024);
         // The ring stops before captures could push the disk into a warning.
-        self.reserve_free_mb = self.reserve_free_mb.clamp(self.warn_free_mb, 4 * 1024 * 1024);
-        self.events.retain(|kind, _| EventKind::CAPTURED.contains(kind));
+        self.reserve_free_mb = self
+            .reserve_free_mb
+            .clamp(self.warn_free_mb, 4 * 1024 * 1024);
+        self.events
+            .retain(|kind, _| EventKind::CAPTURED.contains(kind));
         for kind in EventKind::CAPTURED {
-            let policy = self.events.entry(kind).or_insert_with(|| kind.default_policy());
+            let policy = self
+                .events
+                .entry(kind)
+                .or_insert_with(|| kind.default_policy());
             policy.pre_roll_s = policy.pre_roll_s.min(4 * 3600);
             policy.post_roll_s = policy.post_roll_s.min(4 * 3600);
             policy.max_duration_s = policy.max_duration_s.clamp(60, 24 * 3600);
@@ -252,7 +260,10 @@ impl Settings {
         self
     }
     pub fn policy(&self, kind: EventKind) -> EventPolicy {
-        self.events.get(&kind).copied().unwrap_or_else(|| kind.default_policy())
+        self.events
+            .get(&kind)
+            .copied()
+            .unwrap_or_else(|| kind.default_policy())
     }
     pub fn ring_budget_bytes(&self) -> u64 {
         self.ring_budget_mb.saturating_mul(MIB)
@@ -268,7 +279,11 @@ impl Settings {
 pub(crate) fn effective_budget(settings: &Settings, ring_bytes: u64, free: Option<u64>) -> u64 {
     let ceiling = settings.ring_budget_bytes();
     match free {
-        Some(free) => ceiling.min(ring_bytes.saturating_add(free).saturating_sub(settings.reserve_free_mb.saturating_mul(MIB))),
+        Some(free) => ceiling.min(
+            ring_bytes
+                .saturating_add(free)
+                .saturating_sub(settings.reserve_free_mb.saturating_mul(MIB)),
+        ),
         None => ceiling,
     }
 }
@@ -325,12 +340,15 @@ pub(crate) enum RecordingId {
 }
 
 fn stamp_chars(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b'_')
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 fn name_chars(s: &str, max: usize) -> bool {
     !s.is_empty()
         && s.len() <= max
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 impl RecordingId {
@@ -371,7 +389,9 @@ impl RecordingId {
     pub(crate) fn relative_path(&self) -> PathBuf {
         match self {
             Self::Legacy(name) => PathBuf::from(name),
-            Self::Segment(file) => Path::new(STORE_DIR).join(ROLLING_DIR).join(format!("{file}.db")),
+            Self::Segment(file) => Path::new(STORE_DIR)
+                .join(ROLLING_DIR)
+                .join(format!("{file}.db")),
             Self::Event { kind, folder, file } => Path::new(STORE_DIR)
                 .join(EVENTS_DIR)
                 .join(kind.id())
@@ -441,7 +461,11 @@ pub(crate) fn slug(label: &str) -> String {
         }
     }
     let out = out.trim_end_matches('-').to_owned();
-    if out.is_empty() { "capture".into() } else { out }
+    if out.is_empty() {
+        "capture".into()
+    } else {
+        out
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -463,7 +487,9 @@ fn file_len(path: &Path) -> u64 {
 
 pub(crate) fn sqlite_bytes(path: &Path) -> u64 {
     let base = path.display().to_string();
-    file_len(path) + file_len(Path::new(&format!("{base}-wal"))) + file_len(Path::new(&format!("{base}-shm")))
+    file_len(path)
+        + file_len(Path::new(&format!("{base}-wal")))
+        + file_len(Path::new(&format!("{base}-shm")))
 }
 
 /// Segments sorted oldest first. Unparseable names are ignored (never deleted).
@@ -516,7 +542,10 @@ pub(crate) fn plan_deletions(
         if active.is_some_and(|a| a == segment.path) {
             break;
         }
-        let next_start = segments.get(index + 1).map(|s| s.start_ms).unwrap_or(i64::MAX);
+        let next_start = segments
+            .get(index + 1)
+            .map(|s| s.start_ms)
+            .unwrap_or(i64::MAX);
         if pin_ms.is_some_and(|pin| next_start.saturating_add(SEGMENT_SLACK_MS) > pin) {
             break;
         }
@@ -528,7 +557,12 @@ pub(crate) fn plan_deletions(
 
 pub(crate) fn remove_sqlite_files(path: &Path) {
     let base = path.display().to_string();
-    for p in [base.clone(), format!("{base}-wal"), format!("{base}-shm"), format!("{base}-journal")] {
+    for p in [
+        base.clone(),
+        format!("{base}-wal"),
+        format!("{base}-shm"),
+        format!("{base}-journal"),
+    ] {
         let _ = std::fs::remove_file(p);
     }
 }
@@ -604,12 +638,16 @@ pub struct Capture {
 
 impl Capture {
     fn ready_at(&self) -> Option<i64> {
-        self.event_end_ms.map(|end| end.saturating_add(self.post_roll_ms))
+        self.event_end_ms
+            .map(|end| end.saturating_add(self.post_roll_ms))
     }
     /// Run-keyed captures cannot continue across a restart; state-keyed ones
     /// (launch, abort, ground test) continue until their state ends.
     fn survives_restart(&self) -> bool {
-        matches!(self.kind, EventKind::Launch | EventKind::Hitl | EventKind::Abort | EventKind::GroundTest)
+        matches!(
+            self.kind,
+            EventKind::Launch | EventKind::Hitl | EventKind::Abort | EventKind::GroundTest
+        )
     }
 }
 
@@ -653,7 +691,8 @@ impl Store {
     /// Production enables the ring before the DB actor starts. Fixtures that
     /// never enable it keep every capture hook inert.
     pub fn enable_rolling(&self) {
-        self.rolling.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.rolling
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
     pub fn rolling_enabled(&self) -> bool {
         self.rolling.load(std::sync::atomic::Ordering::SeqCst)
@@ -690,7 +729,13 @@ impl Store {
     }
     /// Earliest data any pending capture still needs.
     pub fn pin_ms(&self) -> Option<i64> {
-        self.inner.lock().unwrap().captures.iter().map(|c| c.window_start_ms).min()
+        self.inner
+            .lock()
+            .unwrap()
+            .captures
+            .iter()
+            .map(|c| c.window_start_ms)
+            .min()
     }
 
     /// Starts (or re-opens, while only its post-roll remains) a capture.
@@ -817,7 +862,10 @@ impl Store {
                 capture.result = Some("Maximum capture duration reached".into());
                 changed = true;
             }
-            if capture.ready_at().is_some_and(|ready| now_ms >= ready.saturating_add(FLUSH_GRACE_MS)) {
+            if capture
+                .ready_at()
+                .is_some_and(|ready| now_ms >= ready.saturating_add(FLUSH_GRACE_MS))
+            {
                 capture.materializing = true;
                 out.push(capture.clone());
             }
@@ -855,7 +903,14 @@ impl Store {
 
     /// A failed copy is retried on the next tick.
     pub(crate) fn retry(&self, serial: u64) {
-        if let Some(c) = self.inner.lock().unwrap().captures.iter_mut().find(|c| c.serial == serial) {
+        if let Some(c) = self
+            .inner
+            .lock()
+            .unwrap()
+            .captures
+            .iter_mut()
+            .find(|c| c.serial == serial)
+        {
             c.materializing = false;
         }
     }
@@ -877,10 +932,16 @@ impl Store {
             capture.materializing = false;
             if capture.event_end_ms.is_none() && !capture.survives_restart() {
                 capture.event_end_ms = Some(interrupted_at_ms);
-                capture.result = Some("Interrupted: the station restarted during this event".into());
+                capture.result =
+                    Some("Interrupted: the station restarted during this event".into());
             }
         }
-        inner.next_serial = captures.iter().map(|c| c.serial + 1).max().unwrap_or(0).max(inner.next_serial);
+        inner.next_serial = captures
+            .iter()
+            .map(|c| c.serial + 1)
+            .max()
+            .unwrap_or(0)
+            .max(inner.next_serial);
         inner.captures.extend(captures);
         inner.dirty = true;
     }
@@ -904,7 +965,10 @@ fn publish(state: &AppState) {
 
 pub(crate) fn begin(state: &AppState, request: BeginRequest<'_>) {
     let kind = request.kind;
-    if state.recording_store.begin(request, now_ms(), &station_mode_id()) {
+    if state
+        .recording_store
+        .begin(request, now_ms(), &station_mode_id())
+    {
         log::info!("event capture started: {}", kind.id());
         publish(state);
     }
@@ -918,23 +982,36 @@ pub(crate) fn end(state: &AppState, kind: EventKind, key: &str, result: &str) {
 }
 
 /// A level trigger: capture while `active`.
-pub(crate) fn level(state: &AppState, kind: EventKind, key: &str, active: bool, label: &str, result: &str) {
+pub(crate) fn level(
+    state: &AppState,
+    kind: EventKind,
+    key: &str,
+    active: bool,
+    label: &str,
+    result: &str,
+) {
     if !state.recording_store.rolling_enabled() {
         return;
     }
     let open = state.recording_store.is_open(kind, key);
     if active && !open {
-        begin(state, BeginRequest { kind, key, label, operator: None, details: serde_json::Value::Null });
+        begin(
+            state,
+            BeginRequest {
+                kind,
+                key,
+                label,
+                operator: None,
+                details: serde_json::Value::Null,
+            },
+        );
     } else if !active && open {
         end(state, kind, key, result);
     }
 }
 
 /// Every sequence-progress publication (all station sequences).
-pub(crate) fn observe_sequence(
-    state: &AppState,
-    snapshot: &crate::sequence_progress::Snapshot,
-) {
+pub(crate) fn observe_sequence(state: &AppState, snapshot: &crate::sequence_progress::Snapshot) {
     if !state.recording_store.rolling_enabled() {
         return;
     }
@@ -944,23 +1021,29 @@ pub(crate) fn observe_sequence(
         let result = format!("{:?}: {}", snapshot.outcome, snapshot.message);
         if !state.recording_store.is_open(kind, key) {
             // A run accepted and finished between observations still gets one.
-            begin(state, BeginRequest {
+            begin(
+                state,
+                BeginRequest {
+                    kind,
+                    key,
+                    label: &snapshot.title,
+                    operator: snapshot.origin_client.as_deref(),
+                    details: serde_json::json!({"sequence": snapshot.kind, "run_id": key}),
+                },
+            );
+        }
+        end(state, kind, key, &result);
+    } else if !state.recording_store.is_open(kind, key) {
+        begin(
+            state,
+            BeginRequest {
                 kind,
                 key,
                 label: &snapshot.title,
                 operator: snapshot.origin_client.as_deref(),
                 details: serde_json::json!({"sequence": snapshot.kind, "run_id": key}),
-            });
-        }
-        end(state, kind, key, &result);
-    } else if !state.recording_store.is_open(kind, key) {
-        begin(state, BeginRequest {
-            kind,
-            key,
-            label: &snapshot.title,
-            operator: snapshot.origin_client.as_deref(),
-            details: serde_json::json!({"sequence": snapshot.kind, "run_id": key}),
-        });
+            },
+        );
     }
 }
 
@@ -970,29 +1053,47 @@ const FLIGHT_KEY: &str = "flight";
 pub(crate) fn observe_flight_state(state: &AppState, code: i64) {
     use crate::types::FlightState as F;
     if let Ok(code) = u8::try_from(code) {
-        crate::flight_review::note(crate::telemetry_task::get_current_timestamp_ms() as i64, crate::flight_review::LiveEntry::Station(code));
+        crate::flight_review::note(
+            crate::telemetry_task::get_current_timestamp_ms() as i64,
+            crate::flight_review::LiveEntry::Station(code),
+        );
     }
     if !state.recording_store.rolling_enabled() {
         return;
     }
-    let flight_kind = if crate::runtime_mode::is_hitl() { EventKind::Hitl } else { EventKind::Launch };
-    let in_flight = [F::Launch, F::Ascent, F::Coast, F::Apogee, F::Descent, F::Reefing, F::InFlight]
-        .iter()
-        .any(|s| *s as i64 == code);
+    let flight_kind = if crate::runtime_mode::is_hitl() {
+        EventKind::Hitl
+    } else {
+        EventKind::Launch
+    };
+    let in_flight = [
+        F::Launch,
+        F::Ascent,
+        F::Coast,
+        F::Apogee,
+        F::Descent,
+        F::Reefing,
+        F::InFlight,
+    ]
+    .iter()
+    .any(|s| *s as i64 == code);
     let flight_open = [EventKind::Launch, EventKind::Hitl]
         .into_iter()
         .find(|k| state.recording_store.is_open(*k, FLIGHT_KEY));
     if in_flight && flight_open.is_none() {
-        begin(state, BeginRequest {
-            kind: flight_kind,
-            key: FLIGHT_KEY,
-            label: flight_kind.title(),
-            operator: None,
-            details: serde_json::json!({
-                "trigger_flight_state": code,
-                "apogee_plan": crate::apogee_planner::capture_details(state),
-            }),
-        });
+        begin(
+            state,
+            BeginRequest {
+                kind: flight_kind,
+                key: FLIGHT_KEY,
+                label: flight_kind.title(),
+                operator: None,
+                details: serde_json::json!({
+                    "trigger_flight_state": code,
+                    "apogee_plan": crate::apogee_planner::capture_details(state),
+                }),
+            },
+        );
     } else if let Some(kind) = flight_open {
         let result = if code == F::Landed as i64 {
             Some("Landed")
@@ -1082,25 +1183,39 @@ pub(crate) async fn run_due(state: &AppState, root: &Path) -> Vec<Result<Capture
     let due = state.recording_store.due(now_ms());
     let mut results = Vec::new();
     for capture in due {
-        let result = materialize(root, &capture, now_ms()).await.map_err(|e| e.to_string());
+        let result = materialize(root, &capture, now_ms())
+            .await
+            .map_err(|e| e.to_string());
         match &result {
             Ok(saved) => {
                 // Test fire and the integrated ground test also get the GSE
                 // CSV beside each capture (rolling segments do not).
                 if crate::runtime_mode::is_test_fire_or_igt() {
-                    let db = saved.folder.join(CAPTURE_FILE).to_string_lossy().into_owned();
+                    let db = saved
+                        .folder
+                        .join(CAPTURE_FILE)
+                        .to_string_lossy()
+                        .into_owned();
                     let csv = crate::test_fire_csv::csv_path_for_db_path(&db);
                     let calibration = state.loadcell_calibration.lock().unwrap().clone();
-                    if let Err(error) = crate::test_fire_csv::export_recording_csv(&db, &csv, &calibration).await {
+                    if let Err(error) =
+                        crate::test_fire_csv::export_recording_csv(&db, &csv, &calibration).await
+                    {
                         log::error!("test-fire CSV for capture {} failed: {error}", saved.id);
                     }
                 }
                 state.recording_store.finish(capture.serial);
-                if matches!(capture.kind, EventKind::Launch | EventKind::Hitl | EventKind::GroundTest) {
+                if matches!(
+                    capture.kind,
+                    EventKind::Launch | EventKind::Hitl | EventKind::GroundTest
+                ) {
                     // Board SD launch files follow the launch capture: attach any
                     // already downloaded, then fetch the DAQ's over the network.
                     let root_owned = root.to_path_buf();
-                    let _ = tokio::task::spawn_blocking(move || board_sd::rescan_downloads(&root_owned)).await;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        board_sd::rescan_downloads(&root_owned)
+                    })
+                    .await;
                     // In every mode (HITL, integrated ground test and test fire
                     // too): the burn report's final version needs the DAQ file.
                     crate::sd_download::schedule_launch_fetch();
@@ -1120,7 +1235,10 @@ pub(crate) async fn run_due(state: &AppState, root: &Path) -> Vec<Result<Capture
                 log::error!("event capture {} failed: {error}", capture.kind.id());
                 crate::web::emit_warning(
                     state,
-                    format!("Could not save the {} capture yet (will retry): {error}", capture.kind.title()),
+                    format!(
+                        "Could not save the {} capture yet (will retry): {error}",
+                        capture.kind.title()
+                    ),
                 );
                 state.recording_store.retry(capture.serial);
             }
@@ -1190,10 +1308,16 @@ pub(crate) fn unique_folder(dir: &Path, base: &str) -> (String, PathBuf) {
 /// are read through ATTACH on a separate connection; SQLite WAL readers see
 /// only committed rows and never block the actor's writer, so copying while
 /// the ring keeps writing is safe.
-pub(crate) async fn materialize(root: &Path, capture: &Capture, now: i64) -> anyhow::Result<CaptureSaved> {
+pub(crate) async fn materialize(
+    root: &Path,
+    capture: &Capture,
+    now: i64,
+) -> anyhow::Result<CaptureSaved> {
     let event_end = capture.event_end_ms.unwrap_or(now);
     let window_start = capture.window_start_ms;
-    let window_end = event_end.saturating_add(capture.post_roll_ms).min(now.max(event_end));
+    let window_end = event_end
+        .saturating_add(capture.post_roll_ms)
+        .min(now.max(event_end));
     let kind_dir = events_dir(root).join(capture.kind.id());
     std::fs::create_dir_all(&kind_dir)?;
     let base = format!("{}_{}", stamp(capture.event_start_ms), slug(&capture.label));
@@ -1202,9 +1326,10 @@ pub(crate) async fn materialize(root: &Path, capture: &Capture, now: i64) -> any
     let partial = folder.join(PARTIAL_FILE);
     let (db, _) = crate::telemetry_db::open_telemetry_db(&partial).await?;
     // The ring covers the pre-roll if its oldest needed segment began by then.
-    let covered_from = segments_for_window(&scan_segments(&rolling_dir(root)), window_start, window_end)
-        .first()
-        .map(|s| s.start_ms);
+    let covered_from =
+        segments_for_window(&scan_segments(&rolling_dir(root)), window_start, window_end)
+            .first()
+            .map(|s| s.start_ms);
     let copied = copy_window(&db, &rolling_dir(root), window_start, window_end).await;
     let (rows, data_from, data_to, sources) = match copied {
         Ok(v) => v,
@@ -1233,7 +1358,10 @@ pub(crate) async fn materialize(root: &Path, capture: &Capture, now: i64) -> any
         post_roll_s: (window_end - event_end) / 1000,
         station_mode: capture.station_mode.clone(),
         provenance: capture.provenance.clone(),
-        simulated: capture.provenance.as_deref().is_some_and(|p| p != "hardware"),
+        simulated: capture
+            .provenance
+            .as_deref()
+            .is_some_and(|p| p != "hardware"),
         versions: if capture.provenance.as_deref() == Some("firmware_sim") {
             serde_json::json!({"groundstation_backend": env!("CARGO_PKG_VERSION"),
                                "simulated_firmware": crate::firmware_sim_mode::manifest(),
@@ -1253,12 +1381,26 @@ pub(crate) async fn materialize(root: &Path, capture: &Capture, now: i64) -> any
         board_sd: Vec::new(),
     };
     let telemetry_rows = manifest.rows.get("telemetry").copied().unwrap_or(0);
-    write_atomic(&folder.join(MANIFEST_FILE), &serde_json::to_vec_pretty(&manifest)?)?;
-    Ok(CaptureSaved { folder, id, telemetry_rows })
+    write_atomic(
+        &folder.join(MANIFEST_FILE),
+        &serde_json::to_vec_pretty(&manifest)?,
+    )?;
+    Ok(CaptureSaved {
+        folder,
+        id,
+        telemetry_rows,
+    })
 }
 
 const CONTEXT_TYPES: [&str; 2] = ["GS_STATION_MODE", "GS_IGT"];
-type TelemetryRow = (i64, Option<i64>, String, Option<String>, Option<String>, Option<String>);
+type TelemetryRow = (
+    i64,
+    Option<i64>,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 async fn table_exists(db: &sqlx::SqlitePool, schema: &str, name: &str) -> bool {
     let sql = format!("SELECT COUNT(*) FROM {schema}.sqlite_master WHERE type='table' AND name=?");
@@ -1271,13 +1413,18 @@ async fn table_exists(db: &sqlx::SqlitePool, schema: &str, name: &str) -> bool {
 }
 
 /// Segments that can hold rows in `[start, end]`, oldest first.
-pub(crate) fn segments_for_window(segments: &[SegmentFile], start: i64, end: i64) -> Vec<SegmentFile> {
+pub(crate) fn segments_for_window(
+    segments: &[SegmentFile],
+    start: i64,
+    end: i64,
+) -> Vec<SegmentFile> {
     segments
         .iter()
         .enumerate()
         .filter(|(i, s)| {
             let next = segments.get(i + 1).map(|n| n.start_ms).unwrap_or(i64::MAX);
-            s.start_ms.saturating_sub(SEGMENT_SLACK_MS) <= end && next.saturating_add(SEGMENT_SLACK_MS) >= start
+            s.start_ms.saturating_sub(SEGMENT_SLACK_MS) <= end
+                && next.saturating_add(SEGMENT_SLACK_MS) >= start
         })
         .map(|(_, s)| s.clone())
         .collect()
@@ -1343,7 +1490,10 @@ pub(crate) async fn copy_window(
     }
     if let Some((ts, code)) = state_before {
         sqlx::query("INSERT INTO flight_state (timestamp_ms,f_state) VALUES (?,?)")
-            .bind(ts).bind(code).execute(db).await?;
+            .bind(ts)
+            .bind(code)
+            .execute(db)
+            .await?;
     }
     let mut sources = Vec::new();
     for segment in &segments {
@@ -1374,7 +1524,9 @@ pub(crate) async fn copy_window(
     let mut rows = BTreeMap::new();
     for table in ["telemetry", "alerts", "flight_state", "messages"] {
         let sql = format!("SELECT COUNT(*) FROM {table}");
-        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).fetch_one(db).await?;
+        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(db)
+            .await?;
         rows.insert(table.to_owned(), n);
     }
     let span: (Option<i64>, Option<i64>) = sqlx::query_as(
@@ -1407,11 +1559,21 @@ pub(crate) fn maintain_ring(
     let budget = effective_budget(&settings, ring_bytes, free);
     let deletions = plan_deletions(&segments, active, pin, budget, free, critical);
     for path in &deletions {
-        log::info!("rolling recording: deleting oldest segment {}", path.display());
+        log::info!(
+            "rolling recording: deleting oldest segment {}",
+            path.display()
+        );
         remove_sqlite_files(path);
     }
-    let remaining: Vec<&SegmentFile> = segments.iter().filter(|s| !deletions.contains(&s.path)).collect();
-    let freed: u64 = segments.iter().filter(|s| deletions.contains(&s.path)).map(|s| s.bytes).sum();
+    let remaining: Vec<&SegmentFile> = segments
+        .iter()
+        .filter(|s| !deletions.contains(&s.path))
+        .collect();
+    let freed: u64 = segments
+        .iter()
+        .filter(|s| deletions.contains(&s.path))
+        .map(|s| s.bytes)
+        .sum();
     let free_after = free.map(|f| f.saturating_add(freed));
     let warn = settings.warn_free_mb.saturating_mul(MIB);
     let disk = match free_after {
@@ -1553,7 +1715,9 @@ pub(crate) fn list_captures(root: &Path) -> Vec<Listed> {
             }
             let folder = entry.path();
             let capture = folder.join(CAPTURE_FILE);
-            let Some(manifest) = read_manifest(&folder) else { continue };
+            let Some(manifest) = read_manifest(&folder) else {
+                continue;
+            };
             if !plain_file(&capture) {
                 continue;
             }
@@ -1573,8 +1737,14 @@ pub(crate) fn list_captures(root: &Path) -> Vec<Listed> {
                 if name == CAPTURE_FILE || !name.ends_with(".db") || !plain_file(&file.path()) {
                     continue;
                 }
-                let base = RecordingId::Event { kind, folder: folder_name.clone(), file: None };
-                let Some(id) = base.sibling(&name) else { continue };
+                let base = RecordingId::Event {
+                    kind,
+                    folder: folder_name.clone(),
+                    file: None,
+                };
+                let Some(id) = base.sibling(&name) else {
+                    continue;
+                };
                 if RecordingId::parse(&id).is_none() {
                     continue;
                 }
@@ -1616,7 +1786,9 @@ pub(crate) fn primary_sources(root: &Path) -> Vec<Listed> {
 pub(crate) fn dir_bytes(dir: &Path) -> u64 {
     let mut total = 0;
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
         if meta.is_dir() {
             total += dir_bytes(&entry.path());
         } else if meta.is_file() {
@@ -1631,7 +1803,11 @@ pub(crate) fn dir_bytes(dir: &Path) -> u64 {
 /// capture, which is retried), so the incomplete folder is removed.
 pub(crate) fn remove_incomplete_captures(root: &Path) {
     for kind in EventKind::ALL {
-        for entry in std::fs::read_dir(events_dir(root).join(kind.id())).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(events_dir(root).join(kind.id()))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let folder = entry.path();
             if folder.is_dir()
                 && !folder.join(MANIFEST_FILE).exists()

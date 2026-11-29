@@ -288,8 +288,12 @@ impl CommsDevice for RecoveryRadio {
         payload: &[u8],
         first: Option<(u8, &[u8])>,
     ) -> Option<usize> {
-        self.current_device()
-            .and_then(|device| device.lock().unwrap().bundle_frame_len(priority, payload, first))
+        self.current_device().and_then(|device| {
+            device
+                .lock()
+                .unwrap()
+                .bundle_frame_len(priority, payload, first)
+        })
     }
     fn testing_model_link(&self) -> bool {
         self.current_device()
@@ -806,7 +810,9 @@ mod tests {
     }
     /// The method names declared in the first `header { ... }` block of `src`.
     fn block_methods(src: &str, header: &str) -> Vec<String> {
-        let start = src.find(header).unwrap_or_else(|| panic!("{header} not found"));
+        let start = src
+            .find(header)
+            .unwrap_or_else(|| panic!("{header} not found"));
         let mut depth = 0usize;
         let mut end = start;
         for (offset, ch) in src[start..].char_indices() {
@@ -826,7 +832,13 @@ mod tests {
         src[start..end]
             .lines()
             .filter_map(|line| line.strip_prefix("    fn "))
-            .map(|rest| rest.split(|c: char| c == '(' || c == '<').next().unwrap().trim().to_string())
+            .map(|rest| {
+                rest.split(|c: char| c == '(' || c == '<')
+                    .next()
+                    .unwrap()
+                    .trim()
+                    .to_string()
+            })
             .collect()
     }
     /// A RecoveryRadio that falls back to a CommsDevice default instead of
@@ -836,11 +848,24 @@ mod tests {
     /// Every trait method, a new one included, must be implemented here.
     #[test]
     fn every_comms_device_method_is_forwarded() {
-        let trait_methods = block_methods(include_str!("comms.rs"), "pub trait CommsDevice: Send {");
-        assert!(trait_methods.len() > 20, "parsed the trait: {trait_methods:?}");
-        let wrapper = block_methods(include_str!("rrls_radio.rs"), "impl CommsDevice for RecoveryRadio {");
-        let missing: Vec<_> = trait_methods.iter().filter(|name| !wrapper.contains(name)).collect();
-        assert!(missing.is_empty(), "RecoveryRadio inherits the default of {missing:?}");
+        let trait_methods =
+            block_methods(include_str!("comms.rs"), "pub trait CommsDevice: Send {");
+        assert!(
+            trait_methods.len() > 20,
+            "parsed the trait: {trait_methods:?}"
+        );
+        let wrapper = block_methods(
+            include_str!("rrls_radio.rs"),
+            "impl CommsDevice for RecoveryRadio {",
+        );
+        let missing: Vec<_> = trait_methods
+            .iter()
+            .filter(|name| !wrapper.contains(name))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "RecoveryRadio inherits the default of {missing:?}"
+        );
     }
     /// Each forwarded query answers as the device does, on the RX handle and
     /// on a TX clone, and a disconnected radio does not claim the pair.

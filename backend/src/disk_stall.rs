@@ -23,7 +23,10 @@ struct Held {
     site: Option<Site>,
     entered: usize,
 }
-static HELD: Mutex<Held> = Mutex::new(Held { site: None, entered: 0 });
+static HELD: Mutex<Held> = Mutex::new(Held {
+    site: None,
+    entered: 0,
+});
 static CHANGED: Condvar = Condvar::new();
 /// No stall outlives this, so a broken test fails instead of hanging.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -37,7 +40,9 @@ pub(crate) fn wait(site: Site) {
     CHANGED.notify_all();
     let deadline = Instant::now() + LIMIT;
     while held.site == Some(site) {
-        let Some(left) = deadline.checked_duration_since(Instant::now()) else { return };
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            return;
+        };
         held = CHANGED.wait_timeout(held, left).unwrap().0;
     }
 }
@@ -45,7 +50,10 @@ pub(crate) fn wait(site: Site) {
 pub(crate) struct Stall;
 impl Stall {
     pub(crate) fn begin(site: Site) -> Self {
-        *HELD.lock().unwrap() = Held { site: Some(site), entered: 0 };
+        *HELD.lock().unwrap() = Held {
+            site: Some(site),
+            entered: 0,
+        };
         Self
     }
     /// Wait until a writer is actually held by the stall.
@@ -53,7 +61,9 @@ impl Stall {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut held = HELD.lock().unwrap();
         while held.entered == 0 {
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else { return false };
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
             held = CHANGED.wait_timeout(held, left).unwrap().0;
         }
         true

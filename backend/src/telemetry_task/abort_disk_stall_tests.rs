@@ -33,11 +33,14 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
-    let (root, mut state, commands, _) = crate::web::command_dispatch_tests::preauth_fixture().await;
+    let (root, mut state, commands, _) =
+        crate::web::command_dispatch_tests::preauth_fixture().await;
     // The session database of a real station: a file, in WAL mode.
     let sessions = root.0.join("users.db");
     std::fs::write(&sessions, b"").unwrap();
-    let sessions = sqlx::SqlitePool::connect(&format!("sqlite://{}", sessions.display())).await.unwrap();
+    let sessions = sqlx::SqlitePool::connect(&format!("sqlite://{}", sessions.display()))
+        .await
+        .unwrap();
     crate::telemetry_db::apply_sqlite_pragmas(&sessions).await;
     crate::ensure_auth_sessions_table(&sessions).await.unwrap();
     sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('preauth-test','operator','session',1,1,0,9999999999999)")
@@ -62,10 +65,17 @@ async fn rig() -> Rig {
             }
             Ok(())
         }),
-        EndpointHandler::new_packet_handler(crate::telemetry_schema::endpoint("ABORT"), move |packet| {
-            crate::deferred_abort::observe(&observed, packet, crate::gse::automatic_generation(&observed));
-            Ok(())
-        }),
+        EndpointHandler::new_packet_handler(
+            crate::telemetry_schema::endpoint("ABORT"),
+            move |packet| {
+                crate::deferred_abort::observe(
+                    &observed,
+                    packet,
+                    crate::gse::automatic_generation(&observed),
+                );
+                Ok(())
+            },
+        ),
     ]);
     config = config.with_sender("GS");
     for name in ["ABORT", "FLIGHT_COMMAND"] {
@@ -81,10 +91,14 @@ async fn rig() -> Rig {
             if let Ok(packet) = sedsnet::wire_format::unpack_packet(bytes) {
                 let ty = packet.data_type();
                 let name = if ty == crate::telemetry_schema::data_type("ABORT")
-                    && packet.payload().starts_with(commands::MANUAL_ABORT_PREFIX.as_bytes())
+                    && packet
+                        .payload()
+                        .starts_with(commands::MANUAL_ABORT_PREFIX.as_bytes())
                 {
                     "ABORT"
-                } else if ty == crate::telemetry_schema::data_type("FLIGHT_STATE") && packet.payload() == [15] {
+                } else if ty == crate::telemetry_schema::data_type("FLIGHT_STATE")
+                    && packet.payload() == [15]
+                {
                     "FLIGHT_STATE"
                 } else if ty == crate::telemetry_schema::data_type("VALVE_COMMAND")
                     && packet.payload() == [ValveBoardCommands::Sequence as u8]
@@ -93,11 +107,16 @@ async fn rig() -> Rig {
                 } else {
                     return Ok(());
                 };
-                sent.lock().unwrap().push((Instant::now(), name, packet.packet_id()));
+                sent.lock()
+                    .unwrap()
+                    .push((Instant::now(), name, packet.packet_id()));
             }
             Ok(())
         },
-        RouterSideOptions { reliable_enabled: false, ..Default::default() },
+        RouterSideOptions {
+            reliable_enabled: false,
+            ..Default::default()
+        },
     );
     let announce = sedsnet::discovery::build_discovery_announce(
         "WIRE",
@@ -105,7 +124,9 @@ async fn rig() -> Rig {
         &["ABORT", "FLIGHT_STATE", "VALVE_BOARD"].map(crate::telemetry_schema::endpoint),
     )
     .unwrap();
-    router.rx_packed_from_side(&serialize::pack_packet(&announce), side).unwrap();
+    router
+        .rx_packed_from_side(&serialize::pack_packet(&announce), side)
+        .unwrap();
     router.process_all_queues_with_timeout(0).unwrap();
     if !crate::runtime_mode::is_hitl() {
         let _ = crate::gse::armed_fixture_for_test(&state, &router);
@@ -121,20 +142,36 @@ async fn rig() -> Rig {
     let peers = crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await;
     let now = get_current_timestamp_ms() as i64;
     *state.launch_history.lock().unwrap() =
-        crate::launch_history::Store::open(root.0.join("launch-clock.json"), false, None, now, 0).unwrap();
+        crate::launch_history::Store::open(root.0.join("launch-clock.json"), false, None, now, 0)
+            .unwrap();
 
     let (deferred, drain) = crate::deferred_abort::spawn(state.clone());
     drop(deferred);
-    let mut services = vec![
-        tokio::spawn(crate::board_abort::query_service(state.clone(), state.shutdown_subscribe())),
-    ];
+    let mut services = vec![tokio::spawn(crate::board_abort::query_service(
+        state.clone(),
+        state.shutdown_subscribe(),
+    ))];
     crate::manual_abort_publisher::spawn(state.clone(), router.clone()).unwrap();
     spawn_router_worker_thread(router.clone(), state.clone()).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let http = listener.local_addr().unwrap();
     let app = crate::web::router(state.clone(), "test".into());
-    services.push(tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }));
-    Rig { state, router, wire, side, heard, http, peers, _root: root, _commands: commands, _services: services, _drain: drain }
+    services.push(tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap()
+    }));
+    Rig {
+        state,
+        router,
+        wire,
+        side,
+        heard,
+        http,
+        peers,
+        _root: root,
+        _commands: commands,
+        _services: services,
+        _drain: drain,
+    }
 }
 
 /// One HTTP request from outside the station's runtime: the status and how
@@ -142,7 +179,9 @@ async fn rig() -> Rig {
 fn http(address: std::net::SocketAddr, method: &str, path: &str, body: &str) -> (u16, Duration) {
     let started = Instant::now();
     let mut stream = std::net::TcpStream::connect(address).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
     write!(
         stream,
         "{method} {path} HTTP/1.1\r\nHost: station\r\nAuthorization: Bearer preauth-test\r\n\
@@ -152,18 +191,43 @@ fn http(address: std::net::SocketAddr, method: &str, path: &str, body: &str) -> 
     .unwrap();
     let mut head = [0; 12];
     let _ = stream.read_exact(&mut head);
-    let status = std::str::from_utf8(&head[9..12]).ok().and_then(|text| text.parse().ok()).unwrap_or(0);
+    let status = std::str::from_utf8(&head[9..12])
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(0);
     (status, started.elapsed())
 }
 
 /// The requests a few open dashboards and an impatient operator make.
 const DASHBOARD: &[&str] = &[
-    "/api/board-recovery/status", "/api/action_policy", "/api/boards", "/api/board_abort", "/api/launch_clock",
-    "/api/mission_phase", "/api/network_topology", "/api/notifications", "/api/recent", "/api/recording_status",
-    "/api/fill_targets", "/api/flight_setup", "/api/auto_zero", "/api/alert_conditions", "/api/calibration",
-    "/api/network_diagnostics", "/flightstate", "/valvestate", "/api/rrls/status",
+    "/api/board-recovery/status",
+    "/api/action_policy",
+    "/api/boards",
+    "/api/board_abort",
+    "/api/launch_clock",
+    "/api/mission_phase",
+    "/api/network_topology",
+    "/api/notifications",
+    "/api/recent",
+    "/api/recording_status",
+    "/api/fill_targets",
+    "/api/flight_setup",
+    "/api/auto_zero",
+    "/api/alert_conditions",
+    "/api/calibration",
+    "/api/network_diagnostics",
+    "/flightstate",
+    "/valvestate",
+    "/api/rrls/status",
 ];
-const PRESSES: &[&str] = &["Launch", "Dump", "NormallyOpen", "Pilot", "PauseFill", "ResetTClock"];
+const PRESSES: &[&str] = &[
+    "Launch",
+    "Dump",
+    "NormallyOpen",
+    "Pilot",
+    "PauseFill",
+    "ResetTClock",
+];
 
 fn dashboards(address: std::net::SocketAddr) {
     for path in DASHBOARD {
@@ -203,7 +267,11 @@ impl Presser {
         let principal = rig
             .state
             .auth
-            .authorize_token(&rig.state.auth_db, Some("preauth-test"), crate::auth::Permission::SendCommands)
+            .authorize_token(
+                &rig.state.auth_db,
+                Some("preauth-test"),
+                crate::auth::Permission::SendCommands,
+            )
             .await
             .unwrap_or_else(|_| panic!("operator session"));
         let mut socket = None;
@@ -212,7 +280,10 @@ impl Presser {
             let (open, opened) = std::sync::mpsc::channel();
             let url = format!("ws://{}/ws?token=preauth-test", rig.http);
             std::thread::spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
                 runtime.block_on(async move {
                     use futures::{SinkExt, StreamExt};
                     let (stream, _) = tokio_tungstenite::connect_async(url).await.unwrap();
@@ -233,12 +304,18 @@ impl Presser {
                     }
                 });
             });
-            opened.recv_timeout(Duration::from_secs(10)).expect("WebSocket opened before the stall");
+            opened
+                .recv_timeout(Duration::from_secs(10))
+                .expect("WebSocket opened before the stall");
             socket = Some(tx);
         } else if press == Press::Gpio {
             crate::gpio_panel::setup_gpio_panel(rig.state.clone()).unwrap();
         }
-        Self { principal, press, socket }
+        Self {
+            principal,
+            press,
+            socket,
+        }
     }
     /// Presses before the Abort on the same connection, where there is one:
     /// the first waits for the dispatch gate, the second behind it.
@@ -260,12 +337,22 @@ impl Presser {
             Press::WebSocket => self.socket.as_ref().unwrap().send("Abort").unwrap(),
             Press::Gpio => {
                 let state = rig.state.clone();
-                std::thread::spawn(move || state.gpio.trigger_input_for_test(crate::gpio_panel::ABORT_PIN, true));
+                std::thread::spawn(move || {
+                    state
+                        .gpio
+                        .trigger_input_for_test(crate::gpio_panel::ABORT_PIN, true)
+                });
             }
             Press::Proxied => {
                 let (state, principal) = (rig.state.clone(), self.principal.clone());
                 tokio::spawn(async move {
-                    crate::web::dispatch_proxied_command(state, principal, TelemetryCommand::Abort, None).await
+                    crate::web::dispatch_proxied_command(
+                        state,
+                        principal,
+                        TelemetryCommand::Abort,
+                        None,
+                    )
+                    .await
                 });
             }
         }
@@ -332,12 +419,17 @@ fn feed_reports(rig: &Rig, outputs: bool) -> Arc<std::sync::atomic::AtomicBool> 
 
 /// Presses refused because the board readbacks were stale.
 fn rig_refusals(state: &AppState) -> usize {
-    state.notifications_snapshot().iter().filter(|n| n.message.contains("Ignition requires fresh")).count()
+    state
+        .notifications_snapshot()
+        .iter()
+        .filter(|n| n.message.contains("Ignition requires fresh"))
+        .count()
 }
 
 async fn measure(site: Site, press: Press, load: Load) -> Latency {
     if site == Site::Log {
-        let files = crate::logger::Queued::start(crate::logger::queue_tests::Files::default()).unwrap();
+        let files =
+            crate::logger::Queued::start(crate::logger::queue_tests::Files::default()).unwrap();
         log::set_boxed_logger(Box::new(files)).unwrap();
         log::set_max_level(log::LevelFilter::Info);
     }
@@ -368,7 +460,10 @@ async fn measure(site: Site, press: Press, load: Load) -> Latency {
                     let (refused, epoch) = (refusals(), state.manual_abort_intent.epoch());
                     prove(&state, &PAIR, Duration::ZERO);
                     immediate_on(&state, &router).await;
-                    if refusals() == refused || epoch != 0 || state.manual_abort_intent.epoch() != epoch {
+                    if refusals() == refused
+                        || epoch != 0
+                        || state.manual_abort_intent.epoch() != epoch
+                    {
                         break;
                     }
                 }
@@ -383,8 +478,15 @@ async fn measure(site: Site, press: Press, load: Load) -> Latency {
         let handle = tokio::runtime::Handle::current();
         std::thread::spawn(move || {
             let _runtime = handle.enter();
-            assert!(stall.entered(), "the Launch never reached its {site:?} save: {:?}",
-                rig.state.notifications_snapshot().iter().map(|n| n.message.clone()).collect::<Vec<_>>());
+            assert!(
+                stall.entered(),
+                "the Launch never reached its {site:?} save: {:?}",
+                rig.state
+                    .notifications_snapshot()
+                    .iter()
+                    .map(|n| n.message.clone())
+                    .collect::<Vec<_>>()
+            );
             let cohort = rig.state.manual_abort_intent.epoch();
             if load == Load::Busy {
                 dashboards(rig.http);
@@ -409,13 +511,21 @@ async fn measure(site: Site, press: Press, load: Load) -> Latency {
             while pressed.elapsed() < STALL {
                 let now = pressed.elapsed();
                 let wire = rig.wire.lock().unwrap().clone();
-                let first = |name| wire.iter().find(|(at, kind, _)| *kind == name && *at >= pressed).map(|(at, ..)| *at - pressed);
+                let first = |name| {
+                    wire.iter()
+                        .find(|(at, kind, _)| *kind == name && *at >= pressed)
+                        .map(|(at, ..)| *at - pressed)
+                };
                 seen.abort_on_wire = seen.abort_on_wire.or(first("ABORT"));
                 seen.flight_state_on_wire = seen.flight_state_on_wire.or(first("FLIGHT_STATE"));
                 if rig.state.abort_resend.active_resends().is_some() {
                     seen.resend_armed.get_or_insert(now);
                 }
-                if rig.state.state.try_lock().is_ok_and(|state| *state == FlightState::Aborted)
+                if rig
+                    .state
+                    .state
+                    .try_lock()
+                    .is_ok_and(|state| *state == FlightState::Aborted)
                     && rig.state.abort_indicator_latched()
                 {
                     seen.station_aborted.get_or_insert(now);
@@ -424,16 +534,21 @@ async fn measure(site: Site, press: Press, load: Load) -> Latency {
                     seen.readback_requested = Some(now);
                 }
                 // The second press, as soon as the GPIO debounce allows one.
-                if press_twice(press, load) && second.is_none() && now >= Duration::from_millis(700) {
-                    second = Some((Instant::now(), wire.iter().map(|(.., id)| *id).collect::<Vec<_>>()));
+                if press_twice(press, load) && second.is_none() && now >= Duration::from_millis(700)
+                {
+                    second = Some((
+                        Instant::now(),
+                        wire.iter().map(|(.., id)| *id).collect::<Vec<_>>(),
+                    ));
                     presser.abort(&rig);
                 }
                 // A new packet, not a re-send of the first one.
                 if let Some((at, before)) = &second
                     && seen.second_abort_on_wire.is_none()
                     && rig.state.manual_abort_intent.epoch() >= cohort + 2
-                    && let Some((sent, ..)) =
-                        wire.iter().find(|(_, kind, id)| *kind == "ABORT" && !before.contains(id))
+                    && let Some((sent, ..)) = wire
+                        .iter()
+                        .find(|(_, kind, id)| *kind == "ABORT" && !before.contains(id))
                 {
                     seen.second_abort_on_wire = Some(sent.saturating_duration_since(*at));
                 }
@@ -446,8 +561,12 @@ async fn measure(site: Site, press: Press, load: Load) -> Latency {
             (seen, presser)
         })
     };
-    let (mut seen, _presser) = tokio::task::spawn_blocking(move || operator.join().unwrap()).await.unwrap();
-    let _ = tokio::time::timeout(Duration::from_secs(10), launch).await.expect("the Launch handler returns");
+    let (mut seen, _presser) = tokio::task::spawn_blocking(move || operator.join().unwrap())
+        .await
+        .unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(10), launch)
+        .await
+        .expect("the Launch handler returns");
     reports.store(true, Ordering::Relaxed);
     tokio::time::timeout(Duration::from_secs(10), async {
         while rig.state.manual_abort_intent.pending_epoch().is_some() {
@@ -457,7 +576,12 @@ async fn measure(site: Site, press: Press, load: Load) -> Latency {
     .await
     .expect("the Abort is recorded once the disk answers");
     tokio::time::sleep(Duration::from_millis(200)).await;
-    seen.launch_on_wire = rig.wire.lock().unwrap().iter().any(|(_, kind, _)| *kind == "LAUNCH");
+    seen.launch_on_wire = rig
+        .wire
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, kind, _)| *kind == "LAUNCH");
     if press == Press::WebSocket && load == Load::Busy && site != Site::Log {
         // The second Launch press, queued on the Abort's connection, never
         // goes out. A save made before the Launch is admitted holds the
@@ -472,26 +596,59 @@ async fn measure(site: Site, press: Press, load: Load) -> Latency {
             "Launch not sent: Abort was pressed after it"
         };
         tokio::time::timeout(Duration::from_secs(10), async {
-            while !rig.state.notifications_snapshot().iter().any(|note| note.message.contains(never_sent)) {
+            while !rig
+                .state
+                .notifications_snapshot()
+                .iter()
+                .any(|note| note.message.contains(never_sent))
+            {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
         .expect("the queued Launch press is not sent");
-        let launches = rig.wire.lock().unwrap().iter().filter(|(_, kind, _)| *kind == "LAUNCH").map(|(.., id)| *id)
+        let launches = rig
+            .wire
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, kind, _)| *kind == "LAUNCH")
+            .map(|(.., id)| *id)
             .collect::<std::collections::HashSet<_>>();
-        assert!(launches.len() <= 1, "the queued Launch press sent nothing: {launches:?} {:?}",
-            rig.state.notifications_snapshot().iter().map(|n| n.message.clone()).collect::<Vec<_>>());
+        assert!(
+            launches.len() <= 1,
+            "the queued Launch press sent nothing: {launches:?} {:?}",
+            rig.state
+                .notifications_snapshot()
+                .iter()
+                .map(|n| n.message.clone())
+                .collect::<Vec<_>>()
+        );
     }
     // What the disk kept, and what the station is.
-    assert_eq!(rig.state.local_flight_state_snapshot(), FlightState::Aborted);
+    assert_eq!(
+        rig.state.local_flight_state_snapshot(),
+        FlightState::Aborted
+    );
     assert!(rig.state.abort_indicator_latched());
-    assert_eq!(crate::network_variables::flight_state(), FlightState::Aborted as u8);
+    assert_eq!(
+        crate::network_variables::flight_state(),
+        FlightState::Aborted as u8
+    );
     // The late Launch save never overwrote it: a restart reads Aborted.
-    assert_eq!(crate::network_variables::flight_state_on_disk_for_test(), Some(FlightState::Aborted as u8));
+    assert_eq!(
+        crate::network_variables::flight_state_on_disk_for_test(),
+        Some(FlightState::Aborted as u8)
+    );
     if site != Site::Log {
-        assert!(rig.state.launch_mode_gate.launch_hold().is_none(), "an aborted Launch holds no mode change");
-        assert!(rig.state.launch_history.lock().unwrap().launch_locked(), "a saved attempt is never released here");
+        assert!(
+            rig.state.launch_mode_gate.launch_hold().is_none(),
+            "an aborted Launch holds no mode change"
+        );
+        assert!(
+            rig.state.launch_history.lock().unwrap().launch_locked(),
+            "a saved attempt is never released here"
+        );
     }
     rig.state.request_shutdown();
     seen
@@ -506,7 +663,10 @@ fn check(site: Site, press: Press, load: Load, seen: &Latency) {
     eprintln!("ABORT_DISK_STALL site={site:?} press={press:?} load={load:?} {seen:?}");
     let late = [
         ("ABORT on the wire", seen.abort_on_wire),
-        ("Aborted FLIGHT_STATE on the wire", seen.flight_state_on_wire),
+        (
+            "Aborted FLIGHT_STATE on the wire",
+            seen.flight_state_on_wire,
+        ),
         ("re-send armed", seen.resend_armed),
         ("station Aborted", seen.station_aborted),
         ("second ABORT on the wire", seen.second_abort_on_wire),
@@ -518,8 +678,14 @@ fn check(site: Site, press: Press, load: Load, seen: &Latency) {
     .filter(|(_, at)| at.is_none_or(|at| at > BOUND))
     .collect::<Vec<_>>();
     // The variables file is written after the SDK owns the Launch.
-    assert!(site == Site::Variables || !seen.launch_on_wire, "an Abort during the save invalidates the Launch");
-    assert!(late.is_empty(), "{site:?} {press:?} {load:?}: later than {BOUND:?} (None: not before the disk answered): {late:?}");
+    assert!(
+        site == Site::Variables || !seen.launch_on_wire,
+        "an Abort during the save invalidates the Launch"
+    );
+    assert!(
+        late.is_empty(),
+        "{site:?} {press:?} {load:?}: later than {BOUND:?} (None: not before the disk answered): {late:?}"
+    );
 }
 
 macro_rules! stalled {
@@ -602,10 +768,18 @@ fn sending_an_abort_runs_no_received_packet() {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
-        RouterSideOptions { reliable_enabled: false, ..Default::default() },
+        RouterSideOptions {
+            reliable_enabled: false,
+            ..Default::default()
+        },
     );
     let abort = crate::telemetry_schema::endpoint("ABORT");
-    router.rx_from_side(&sedsnet::discovery::build_discovery_announce("VB", 1, &[abort]).unwrap(), side).unwrap();
+    router
+        .rx_from_side(
+            &sedsnet::discovery::build_discovery_announce("VB", 1, &[abort]).unwrap(),
+            side,
+        )
+        .unwrap();
     router.process_all_queues_with_timeout(0).unwrap();
     sent.store(0, Ordering::SeqCst);
     let report = Packet::new(
@@ -618,11 +792,22 @@ fn sending_an_abort_runs_no_received_packet() {
     .unwrap();
     router.rx_queue_from_side(report, side).unwrap();
     // To the boards only: the station's own copy is not a received packet.
-    let stop = Packet::new(crate::telemetry_schema::data_type("ABORT"), &[abort], "GS", 3, Arc::from(&b"stop"[..])).unwrap();
+    let stop = Packet::new(
+        crate::telemetry_schema::data_type("ABORT"),
+        &[abort],
+        "GS",
+        3,
+        Arc::from(&b"stop"[..]),
+    )
+    .unwrap();
     router.tx_queue(stop).unwrap();
     dispatch_abort_tx(&router).unwrap();
     assert!(sent.load(Ordering::SeqCst) > 0, "the Abort left");
-    assert_eq!(handled.load(Ordering::SeqCst), 0, "and the received report still waits for the router worker");
+    assert_eq!(
+        handled.load(Ordering::SeqCst),
+        0,
+        "and the received report still waits for the router worker"
+    );
     router.process_all_queues_with_timeout(0).unwrap();
     assert_eq!(handled.load(Ordering::SeqCst), 1);
 }
@@ -632,7 +817,10 @@ fn sending_an_abort_runs_no_received_packet() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_aborted_launch_holds_no_mode_change() {
     crate::mode_suite!(Normal);
-    if crate::operator_queue::isolated_native_case(module_path!(), "an_aborted_launch_holds_no_mode_change") {
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "an_aborted_launch_holds_no_mode_change",
+    ) {
         return;
     }
     let rig = super::held_launch_tests::rig_with(false, None).await;
@@ -645,10 +833,18 @@ async fn an_aborted_launch_holds_no_mode_change() {
     tokio::task::block_in_place(|| assert!(stall.entered()));
     rig.state.manual_abort_intent.request();
     let mut claim = rig.state.manual_abort_intent.try_claim().unwrap();
-    let published = crate::manual_abort_utc::publish_local_claim_unrecorded(&rig.state, &rig.router, &mut claim, |_| {});
+    let published = crate::manual_abort_utc::publish_local_claim_unrecorded(
+        &rig.state,
+        &rig.router,
+        &mut claim,
+        |_| {},
+    );
     assert!(published.unwrap().is_some());
     drop(claim);
-    assert_eq!(rig.state.local_flight_state_snapshot(), FlightState::Aborted);
+    assert_eq!(
+        rig.state.local_flight_state_snapshot(),
+        FlightState::Aborted
+    );
     drop(stall);
     launch.await.unwrap();
     assert!(!rig.state.launch_indicator_latched());
@@ -697,9 +893,18 @@ async fn qualification_observed() {
     .await
     .unwrap();
     eprintln!("ABORT_DISK_STALL site=Qualification press=Observed latched={latched:?}");
-    tokio::time::timeout(Duration::from_secs(10), launch).await.expect("the Launch handler returns").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), launch)
+        .await
+        .expect("the Launch handler returns")
+        .unwrap();
     assert!(latched.is_some_and(|at| at < BOUND), "{latched:?}");
-    assert!(!rig.wire.lock().unwrap().iter().any(|(_, kind, _)| *kind == "LAUNCH"));
+    assert!(
+        !rig.wire
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, kind, _)| *kind == "LAUNCH")
+    );
     rig.state.request_shutdown();
 }
 
@@ -714,7 +919,9 @@ async fn every_worker_writing_gpio() {
     let rig = rig().await;
     let presser = Presser::new(Press::Gpio, &rig).await;
     let stall = Stall::begin(Site::Log);
-    let written = (0..8).map(|_| tokio::spawn(async { crate::disk_stall::wait(Site::Log) })).collect::<Vec<_>>();
+    let written = (0..8)
+        .map(|_| tokio::spawn(async { crate::disk_stall::wait(Site::Log) }))
+        .collect::<Vec<_>>();
     let (sent, armed, aborted) = tokio::task::spawn_blocking(move || {
         assert!(stall.entered());
         std::thread::sleep(Duration::from_millis(200));
@@ -723,7 +930,13 @@ async fn every_worker_writing_gpio() {
         let (mut sent, mut armed, mut aborted) = (None, None, None);
         while pressed.elapsed() < Duration::from_secs(1) {
             let now = pressed.elapsed();
-            if rig.wire.lock().unwrap().iter().any(|(_, kind, _)| *kind == "FLIGHT_STATE") {
+            if rig
+                .wire
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, kind, _)| *kind == "FLIGHT_STATE")
+            {
                 sent.get_or_insert(now);
             }
             if rig.state.abort_resend.active_resends().is_some() {
@@ -740,7 +953,9 @@ async fn every_worker_writing_gpio() {
     })
     .await
     .unwrap();
-    eprintln!("ABORT_DISK_STALL site=EveryWorker press=Gpio flight_state={sent:?} armed={armed:?} aborted={aborted:?}");
+    eprintln!(
+        "ABORT_DISK_STALL site=EveryWorker press=Gpio flight_state={sent:?} armed={armed:?} aborted={aborted:?}"
+    );
     for write in written {
         write.await.unwrap();
     }
@@ -759,13 +974,26 @@ async fn session_database_write_http() {
     }
     let rig = rig().await;
     let mut writer = rig.state.auth_db.acquire().await.unwrap();
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *writer).await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
     let address = rig.http;
     let pressed = Instant::now();
     let (status, took) =
-        tokio::task::spawn_blocking(move || http(address, "POST", "/api/command", "\"Abort\"")).await.unwrap();
-    let sent = rig.wire.lock().unwrap().iter().find(|(_, kind, _)| *kind == "ABORT").map(|(at, ..)| *at - pressed);
-    eprintln!("ABORT_DISK_STALL site=SessionDatabase press=Http status={status} answered={took:?} abort_on_wire={sent:?}");
+        tokio::task::spawn_blocking(move || http(address, "POST", "/api/command", "\"Abort\""))
+            .await
+            .unwrap();
+    let sent = rig
+        .wire
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(_, kind, _)| *kind == "ABORT")
+        .map(|(at, ..)| *at - pressed);
+    eprintln!(
+        "ABORT_DISK_STALL site=SessionDatabase press=Http status={status} answered={took:?} abort_on_wire={sent:?}"
+    );
     sqlx::query("ROLLBACK").execute(&mut *writer).await.unwrap();
     assert_eq!(status, 202);
     assert!(took < BOUND, "{took:?}");
@@ -795,7 +1023,10 @@ fn launch_into_stalled_save(rig: &Rig) -> tokio::task::JoinHandle<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stalled_launch_save_holds_back_no_operator_command() {
     crate::mode_suite!(Normal);
-    if crate::operator_queue::isolated_native_case(module_path!(), "a_stalled_launch_save_holds_back_no_operator_command") {
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "a_stalled_launch_save_holds_back_no_operator_command",
+    ) {
         return;
     }
     let rig = rig().await;
@@ -808,7 +1039,10 @@ async fn a_stalled_launch_save_holds_back_no_operator_command() {
     let observer = rig.clone();
     let (gate, handled, notes) = tokio::task::spawn_blocking(move || {
         let rig = observer;
-        assert!(stall.entered(), "the Launch never reached its FLIGHT_STATE save");
+        assert!(
+            stall.entered(),
+            "the Launch never reached its FLIGHT_STATE save"
+        );
         let taken = Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -829,21 +1063,50 @@ async fn a_stalled_launch_save_holds_back_no_operator_command() {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        let notes = rig.state.notifications_snapshot().into_iter().skip(before).map(|n| n.message).collect::<Vec<_>>();
+        let notes = rig
+            .state
+            .notifications_snapshot()
+            .into_iter()
+            .skip(before)
+            .map(|n| n.message)
+            .collect::<Vec<_>>();
         drop(stall);
         (gate, handled, notes)
     })
     .await
     .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), launch).await.expect("the Launch handler returns").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), launch)
+        .await
+        .expect("the Launch handler returns")
+        .unwrap();
     eprintln!("STALLED_LAUNCH_SAVE gate={gate:?} handled={handled:?} notes={notes:?}");
-    assert!(gate.is_some_and(|at| at < BOUND), "the dispatch gate waited for the Launch save: {gate:?}");
-    assert!(handled.is_some_and(|at| at < BOUND), "queued presses waited for the Launch save: {handled:?} {notes:?}");
+    assert!(
+        gate.is_some_and(|at| at < BOUND),
+        "the dispatch gate waited for the Launch save: {gate:?}"
+    );
+    assert!(
+        handled.is_some_and(|at| at < BOUND),
+        "queued presses waited for the Launch save: {handled:?} {notes:?}"
+    );
     // The second press sent nothing.
-    assert_eq!(rig.wire.lock().unwrap().iter().filter(|(_, kind, _)| *kind == "LAUNCH").count(), 1);
+    assert_eq!(
+        rig.wire
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, kind, _)| *kind == "LAUNCH")
+            .count(),
+        1
+    );
     // Once the disk answers, the Launch is saved: on disk as on restart.
-    assert_eq!(crate::network_variables::flight_state(), FlightState::Launch as u8);
-    assert_eq!(crate::network_variables::flight_state_on_disk_for_test(), Some(FlightState::Launch as u8));
+    assert_eq!(
+        crate::network_variables::flight_state(),
+        FlightState::Launch as u8
+    );
+    assert_eq!(
+        crate::network_variables::flight_state_on_disk_for_test(),
+        Some(FlightState::Launch as u8)
+    );
     assert_eq!(rig.state.local_flight_state_snapshot(), FlightState::Launch);
     rig.state.request_shutdown();
 }
@@ -854,28 +1117,56 @@ async fn a_stalled_launch_save_holds_back_no_operator_command() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_launch_save_never_overwrites_a_newer_aborted() {
     crate::mode_suite!(Normal);
-    if crate::operator_queue::isolated_native_case(module_path!(), "a_late_launch_save_never_overwrites_a_newer_aborted") {
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "a_late_launch_save_never_overwrites_a_newer_aborted",
+    ) {
         return;
     }
     let rig = rig().await;
     let _window = crate::gse::nonwaiting_admission_tests::FrozenWindow::new(&rig.state);
     let saved_first = Arc::new(Mutex::new(None));
     let seen = saved_first.clone();
-    crate::gse::nonwaiting_admission_tests::set_before_admitted_launch_save(&rig.state, move |state| {
-        assert_eq!(state.local_flight_state_snapshot(), FlightState::Launch);
-        state.manual_abort_intent.request();
-        let pressed = Instant::now();
-        while crate::network_variables::flight_state() != FlightState::Aborted as u8 && pressed.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        *seen.lock().unwrap() = Some(crate::network_variables::flight_state());
-    });
+    crate::gse::nonwaiting_admission_tests::set_before_admitted_launch_save(
+        &rig.state,
+        move |state| {
+            assert_eq!(state.local_flight_state_snapshot(), FlightState::Launch);
+            state.manual_abort_intent.request();
+            let pressed = Instant::now();
+            while crate::network_variables::flight_state() != FlightState::Aborted as u8
+                && pressed.elapsed() < Duration::from_secs(5)
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            *seen.lock().unwrap() = Some(crate::network_variables::flight_state());
+        },
+    );
     launch_into_stalled_save(&rig).await.unwrap();
-    assert_eq!(*saved_first.lock().unwrap(), Some(FlightState::Aborted as u8), "the Abort's Aborted was saved first");
-    let notes = rig.state.notifications_snapshot().iter().map(|n| n.message.clone()).collect::<Vec<_>>();
-    assert!(notes.iter().any(|n| n.contains("newer Stop prevents the Launch FLIGHT_STATE save")), "{notes:?}");
-    assert_eq!(crate::network_variables::flight_state(), FlightState::Aborted as u8);
-    assert_eq!(crate::network_variables::flight_state_on_disk_for_test(), Some(FlightState::Aborted as u8));
+    assert_eq!(
+        *saved_first.lock().unwrap(),
+        Some(FlightState::Aborted as u8),
+        "the Abort's Aborted was saved first"
+    );
+    let notes = rig
+        .state
+        .notifications_snapshot()
+        .iter()
+        .map(|n| n.message.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("newer Stop prevents the Launch FLIGHT_STATE save")),
+        "{notes:?}"
+    );
+    assert_eq!(
+        crate::network_variables::flight_state(),
+        FlightState::Aborted as u8
+    );
+    assert_eq!(
+        crate::network_variables::flight_state_on_disk_for_test(),
+        Some(FlightState::Aborted as u8)
+    );
     tokio::time::timeout(Duration::from_secs(5), async {
         while rig.state.local_flight_state_snapshot() != FlightState::Aborted {
             tokio::time::sleep(Duration::from_millis(2)).await;

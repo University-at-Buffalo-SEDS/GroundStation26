@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 #[repr(u8)]
 pub enum TelemetryCommand {
     #[serde(skip)]
-    OperatorPhase { intent: crate::operator_phase::Intent },
+    OperatorPhase {
+        intent: crate::operator_phase::Intent,
+    },
     Postinit,
     Launch,
     Dump,
@@ -134,40 +136,153 @@ impl<'de> Deserialize<'de> for TelemetryCommand {
 /// Client-deserializable variants in declaration order, as serde lists them
 /// in an "unknown variant" error for the given mode.
 const NORMAL_CLIENT_COMMANDS: &[&str] = &[
-    "Postinit", "Launch", "Dump", "Abort", "NormallyOpen", "Pilot", "Igniter",
-    "RetractPlumbing", "Nitrogen", "NitrogenClose", "Nitrous", "NitrousClose",
-    "ResetSim", "ContinueFillSequence", "ToggleAvBayUnderglow", "ToggleFlightBuzzer",
-    "ResetTClock", "ReinitSensors", "ReinitBarometer", "ReinitIMU", "DisableIMU", "KalmanStop",
-    "KalmanReset", "StartFill", "PauseFill", "CancelFill", "ValveSelfTest", "NitrogenTest",
-    "Turbocharge", "FcSdRetry",
+    "Postinit",
+    "Launch",
+    "Dump",
+    "Abort",
+    "NormallyOpen",
+    "Pilot",
+    "Igniter",
+    "RetractPlumbing",
+    "Nitrogen",
+    "NitrogenClose",
+    "Nitrous",
+    "NitrousClose",
+    "ResetSim",
+    "ContinueFillSequence",
+    "ToggleAvBayUnderglow",
+    "ToggleFlightBuzzer",
+    "ResetTClock",
+    "ReinitSensors",
+    "ReinitBarometer",
+    "ReinitIMU",
+    "DisableIMU",
+    "KalmanStop",
+    "KalmanReset",
+    "StartFill",
+    "PauseFill",
+    "CancelFill",
+    "ValveSelfTest",
+    "NitrogenTest",
+    "Turbocharge",
+    "FcSdRetry",
 ];
 const IGT_CLIENT_COMMANDS: &[&str] = &[
-    "Postinit", "Launch", "Dump", "Abort", "NormallyOpen", "Pilot", "Igniter",
-    "RetractPlumbing", "Nitrogen", "NitrogenClose", "Nitrous", "NitrousClose",
-    "ResetSim", "ContinueFillSequence", "ToggleAvBayUnderglow", "ToggleFlightBuzzer",
-    "ResetTClock", "ReinitSensors", "ReinitBarometer", "ReinitIMU", "DisableIMU", "KalmanStop",
-    "KalmanReset", "StartFill", "PauseFill", "CancelFill", "ValveSelfTest", "NitrogenTest",
-    "Turbocharge", "IgtEnter", "IgtLivePyro", "IgtDryRun", "IgtExit", "FcSdRetry",
+    "Postinit",
+    "Launch",
+    "Dump",
+    "Abort",
+    "NormallyOpen",
+    "Pilot",
+    "Igniter",
+    "RetractPlumbing",
+    "Nitrogen",
+    "NitrogenClose",
+    "Nitrous",
+    "NitrousClose",
+    "ResetSim",
+    "ContinueFillSequence",
+    "ToggleAvBayUnderglow",
+    "ToggleFlightBuzzer",
+    "ResetTClock",
+    "ReinitSensors",
+    "ReinitBarometer",
+    "ReinitIMU",
+    "DisableIMU",
+    "KalmanStop",
+    "KalmanReset",
+    "StartFill",
+    "PauseFill",
+    "CancelFill",
+    "ValveSelfTest",
+    "NitrogenTest",
+    "Turbocharge",
+    "IgtEnter",
+    "IgtLivePyro",
+    "IgtDryRun",
+    "IgtExit",
+    "FcSdRetry",
 ];
 const TEST_FIRE_CLIENT_COMMANDS: &[&str] = &[
-    "Postinit", "Launch", "Dump", "Abort", "NormallyOpen", "Pilot", "Igniter",
-    "RetractPlumbing", "Nitrogen", "NitrogenClose", "Nitrous", "NitrousClose",
-    "ResetSim", "ContinueFillSequence", "GroundStationLaunch", "ToggleAvBayUnderglow",
-    "ToggleFlightBuzzer", "ResetTClock", "AdvanceFlightState", "RewindFlightState",
-    "StartFill", "PauseFill", "CancelFill", "ValveSelfTest", "NitrogenTest", "Turbocharge",
+    "Postinit",
+    "Launch",
+    "Dump",
+    "Abort",
+    "NormallyOpen",
+    "Pilot",
+    "Igniter",
+    "RetractPlumbing",
+    "Nitrogen",
+    "NitrogenClose",
+    "Nitrous",
+    "NitrousClose",
+    "ResetSim",
+    "ContinueFillSequence",
+    "GroundStationLaunch",
+    "ToggleAvBayUnderglow",
+    "ToggleFlightBuzzer",
+    "ResetTClock",
+    "AdvanceFlightState",
+    "RewindFlightState",
+    "StartFill",
+    "PauseFill",
+    "CancelFill",
+    "ValveSelfTest",
+    "NitrogenTest",
+    "Turbocharge",
 ];
 const HITL_CLIENT_COMMANDS: &[&str] = &[
-    "Postinit", "Launch", "Dump", "Abort", "NormallyOpen", "Pilot", "Igniter",
-    "IgniterSequence", "RetractPlumbing", "Nitrogen", "NitrogenClose", "Nitrous",
-    "NitrousClose", "ResetSim", "ContinueFillSequence", "GroundStationLaunch",
-    "ToggleButtonInterlock", "ToggleGroundStationControl", "ToggleLaunchInterlock",
-    "TogglePlumbingDelayInterlock", "ToggleChecklistInterlock", "ToggleSupplyInterlock",
-    "ToggleBoardStateProofInterlock", "TogglePhysicalLaunchMode", "ToggleAvBayUnderglow",
-    "ToggleFlightBuzzer", "ResetLaunchLatch", "ResetFlightState", "ResetTClock",
-    "DeployParachute", "ExpandParachute",
-    "ReinitSensors", "ReinitBarometer", "ReinitIMU", "DisableIMU", "KalmanStop", "KalmanReset",
-    "KalmanStart", "AdvanceFlightState", "RewindFlightState", "StartFill", "PauseFill", "CancelFill", "ValveSelfTest", "NitrogenTest", "Turbocharge",
-    "IgtEnter", "IgtLivePyro", "IgtDryRun", "IgtExit", "FcSdRetry",
+    "Postinit",
+    "Launch",
+    "Dump",
+    "Abort",
+    "NormallyOpen",
+    "Pilot",
+    "Igniter",
+    "IgniterSequence",
+    "RetractPlumbing",
+    "Nitrogen",
+    "NitrogenClose",
+    "Nitrous",
+    "NitrousClose",
+    "ResetSim",
+    "ContinueFillSequence",
+    "GroundStationLaunch",
+    "ToggleButtonInterlock",
+    "ToggleGroundStationControl",
+    "ToggleLaunchInterlock",
+    "TogglePlumbingDelayInterlock",
+    "ToggleChecklistInterlock",
+    "ToggleSupplyInterlock",
+    "ToggleBoardStateProofInterlock",
+    "TogglePhysicalLaunchMode",
+    "ToggleAvBayUnderglow",
+    "ToggleFlightBuzzer",
+    "ResetLaunchLatch",
+    "ResetFlightState",
+    "ResetTClock",
+    "DeployParachute",
+    "ExpandParachute",
+    "ReinitSensors",
+    "ReinitBarometer",
+    "ReinitIMU",
+    "DisableIMU",
+    "KalmanStop",
+    "KalmanReset",
+    "KalmanStart",
+    "AdvanceFlightState",
+    "RewindFlightState",
+    "StartFill",
+    "PauseFill",
+    "CancelFill",
+    "ValveSelfTest",
+    "NitrogenTest",
+    "Turbocharge",
+    "IgtEnter",
+    "IgtLivePyro",
+    "IgtDryRun",
+    "IgtExit",
+    "FcSdRetry",
 ];
 pub(crate) fn client_command_names(mode: crate::station_mode::Mode) -> &'static [&'static str] {
     use crate::station_mode::Mode;
@@ -213,8 +328,7 @@ impl TelemetryCommand {
             | TelemetryCommand::ResetFlightState
             | TelemetryCommand::DeployParachute
             | TelemetryCommand::ExpandParachute
-            | TelemetryCommand::KalmanStart
-            => mode == Mode::Hitl,
+            | TelemetryCommand::KalmanStart => mode == Mode::Hitl,
             _ => true,
         }
     }
@@ -263,8 +377,14 @@ pub enum NetworkFlightState {
 
 impl NetworkFlightState {
     pub const ALL: [NetworkFlightState; 8] = [
-        Self::Startup, Self::Idle, Self::Fill, Self::Armed,
-        Self::Launch, Self::Landed, Self::Aborted, Self::InFlight,
+        Self::Startup,
+        Self::Idle,
+        Self::Fill,
+        Self::Armed,
+        Self::Launch,
+        Self::Landed,
+        Self::Aborted,
+        Self::InFlight,
     ];
     /// A set-(a) wire byte; retired and unknown values are None.
     pub fn from_u8(value: u8) -> Option<Self> {
@@ -317,8 +437,14 @@ impl FlightState {
     }
     /// The GS-only fill sub-phase, None outside Fill.
     pub fn fill_phase(self) -> Option<FlightState> {
-        matches!(self, FlightState::PreFill | FlightState::FillTest
-            | FlightState::NitrogenFill | FlightState::NitrousFill).then_some(self)
+        matches!(
+            self,
+            FlightState::PreFill
+                | FlightState::FillTest
+                | FlightState::NitrogenFill
+                | FlightState::NitrousFill
+        )
+        .then_some(self)
     }
     /// Ascent..Reefing, or InFlight when the FC's detailed phase is unknown.
     pub fn is_in_flight(self) -> bool {
@@ -344,13 +470,15 @@ pub fn network_flight_state_from_wire(value: u8, sender: &str) -> Option<Network
     Some(mapped)
 }
 
-static RETIRED_FLIGHT_STATES_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static RETIRED_FLIGHT_STATES_SEEN: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
 
 /// Logs one contract violation per retired value; returns whether this call
 /// was the first for `value`.
 fn note_retired_flight_state(value: u8, sender: &str, mapped: NetworkFlightState) -> bool {
     let bit = 1u32 << value.min(31);
-    let first = RETIRED_FLIGHT_STATES_SEEN.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0;
+    let first =
+        RETIRED_FLIGHT_STATES_SEEN.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0;
     if first {
         log::warn!(
             "FLIGHT_STATE contract violation: {sender} sent retired value {value}; treated as {} ({}). Update that board's firmware.",
@@ -1046,7 +1174,14 @@ mod flight_state_wire_tests {
             assert_eq!(fill.network(), NetworkFlightState::Fill);
             assert_eq!(fill.fill_phase(), Some(fill));
         }
-        for flying in [F::Ascent, F::Coast, F::Apogee, F::Descent, F::Reefing, F::InFlight] {
+        for flying in [
+            F::Ascent,
+            F::Coast,
+            F::Apogee,
+            F::Descent,
+            F::Reefing,
+            F::InFlight,
+        ] {
             assert_eq!(flying.network(), NetworkFlightState::InFlight);
             assert!(flying.is_in_flight());
         }
@@ -1060,15 +1195,39 @@ mod flight_state_wire_tests {
     #[test]
     fn retired_wire_values_map_to_the_nearest_network_value_and_log_once() {
         let sender = "FC";
-        assert_eq!(network_flight_state_from_wire(16, sender), Some(NetworkFlightState::InFlight));
-        assert_eq!(network_flight_state_from_wire(2, sender), Some(NetworkFlightState::Fill));
-        for (value, expected) in [(3, NetworkFlightState::Fill), (4, NetworkFlightState::Fill),
-            (5, NetworkFlightState::Fill), (8, NetworkFlightState::InFlight), (9, NetworkFlightState::InFlight),
-            (10, NetworkFlightState::InFlight), (11, NetworkFlightState::InFlight),
-            (12, NetworkFlightState::InFlight), (14, NetworkFlightState::Landed)] {
-            assert_eq!(network_flight_state_from_wire(value, sender), Some(expected), "{value}");
-            assert_ne!(retired_flight_states_seen_for_test() & (1 << value), 0, "{value} logged");
-            assert!(!note_retired_flight_state(value, sender, expected), "{value} is logged only once");
+        assert_eq!(
+            network_flight_state_from_wire(16, sender),
+            Some(NetworkFlightState::InFlight)
+        );
+        assert_eq!(
+            network_flight_state_from_wire(2, sender),
+            Some(NetworkFlightState::Fill)
+        );
+        for (value, expected) in [
+            (3, NetworkFlightState::Fill),
+            (4, NetworkFlightState::Fill),
+            (5, NetworkFlightState::Fill),
+            (8, NetworkFlightState::InFlight),
+            (9, NetworkFlightState::InFlight),
+            (10, NetworkFlightState::InFlight),
+            (11, NetworkFlightState::InFlight),
+            (12, NetworkFlightState::InFlight),
+            (14, NetworkFlightState::Landed),
+        ] {
+            assert_eq!(
+                network_flight_state_from_wire(value, sender),
+                Some(expected),
+                "{value}"
+            );
+            assert_ne!(
+                retired_flight_states_seen_for_test() & (1 << value),
+                0,
+                "{value} logged"
+            );
+            assert!(
+                !note_retired_flight_state(value, sender, expected),
+                "{value} is logged only once"
+            );
         }
         assert_eq!(network_flight_state_from_wire(17, sender), None);
         assert_eq!(network_flight_state_from_wire(255, sender), None);
@@ -1113,9 +1272,21 @@ pub struct TelemetryRow {
 impl TelemetryRow {
     /// A row from marked values (`Some(±Inf)` = over range): the markers
     /// become None plus the over-range bits.
-    pub fn marked(timestamp_ms: i64, data_type: String, sender_id: String, mut values: Vec<Option<f32>>) -> Self {
+    pub fn marked(
+        timestamp_ms: i64,
+        data_type: String,
+        sender_id: String,
+        mut values: Vec<Option<f32>>,
+    ) -> Self {
         let (over_range, over_range_low) = crate::over_range::split(&mut values);
-        Self { timestamp_ms, data_type, sender_id, values, over_range, over_range_low }
+        Self {
+            timestamp_ms,
+            data_type,
+            sender_id,
+            values,
+            over_range,
+            over_range_low,
+        }
     }
 
     /// The values with over-range positions as `Some(±Inf)` again.
@@ -1135,7 +1306,10 @@ impl Serialize for TelemetryRow {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         let source = crate::telemetry_provenance::source(self);
-        let fields = 4 + usize::from(source.is_some()) + usize::from(self.over_range != 0) + usize::from(self.over_range != 0 && self.over_range_low != 0);
+        let fields = 4
+            + usize::from(source.is_some())
+            + usize::from(self.over_range != 0)
+            + usize::from(self.over_range != 0 && self.over_range_low != 0);
         let mut row = serializer.serialize_struct("TelemetryRow", fields)?;
         row.serialize_field("timestamp_ms", &self.timestamp_ms)?;
         row.serialize_field("data_type", &self.data_type)?;

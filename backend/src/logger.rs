@@ -125,7 +125,11 @@ impl Queued {
                 }
             }
         })?;
-        Ok(Self { files, queue, dropped })
+        Ok(Self {
+            files,
+            queue,
+            dropped,
+        })
     }
 }
 impl Line {
@@ -156,7 +160,10 @@ impl log::Log for Queued {
         let mut now = DeferredNow::new();
         now.now();
         let line = Line {
-            origin: Origin { now, thread: this_thread() },
+            origin: Origin {
+                now,
+                thread: this_thread(),
+            },
             level: record.level(),
             target: record.target().to_owned(),
             module: record.module_path().map(str::to_owned),
@@ -319,7 +326,10 @@ pub(crate) mod queue_tests {
         }
         fn log(&self, record: &Record<'_>) {
             wait(Site::Log);
-            self.0.lock().unwrap().push(rendered_record(&mut DeferredNow::new(), record));
+            self.0
+                .lock()
+                .unwrap()
+                .push(rendered_record(&mut DeferredNow::new(), record));
         }
         fn flush(&self) {}
     }
@@ -329,12 +339,22 @@ pub(crate) mod queue_tests {
         }
     }
     fn info(logger: &Queued, text: &str) {
-        logger.log(&Record::builder().level(log::Level::Info).file(Some("fake.rs")).line(Some(7)).args(format_args!("{text}")).build());
+        logger.log(
+            &Record::builder()
+                .level(log::Level::Info)
+                .file(Some("fake.rs"))
+                .line(Some(7))
+                .args(format_args!("{text}"))
+                .build(),
+        );
     }
 
     #[test]
     fn a_stopped_log_file_holds_no_thread_that_logs_and_loses_no_line() {
-        if crate::operator_queue::isolated_case(module_path!(), "a_stopped_log_file_holds_no_thread_that_logs_and_loses_no_line") {
+        if crate::operator_queue::isolated_case(
+            module_path!(),
+            "a_stopped_log_file_holds_no_thread_that_logs_and_loses_no_line",
+        ) {
             return;
         }
         let files = Files::default();
@@ -356,7 +376,10 @@ pub(crate) mod queue_tests {
         assert!(stall.entered());
         let thread = done.recv_timeout(Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(20));
-        let logged_by = DeferredNow::new().now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
+        let logged_by = DeferredNow::new()
+            .now()
+            .format("%Y-%m-%d %H:%M:%S%.3f")
+            .to_string();
         std::thread::sleep(Duration::from_millis(20));
         drop(stall);
         abort.join().unwrap();
@@ -366,8 +389,14 @@ pub(crate) mod queue_tests {
         assert_eq!(written.len(), 500);
         for (n, line) in written.iter().enumerate() {
             assert!(line.ends_with(&format!("fake.rs:7 line {n}")), "{line}");
-            assert!(line.contains(&format!("[{thread}]")), "the thread that logged it: {line}");
+            assert!(
+                line.contains(&format!("[{thread}]")),
+                "the thread that logged it: {line}"
+            );
         }
-        assert!(written[499].as_str() < logged_by.as_str(), "stamped when logged, not when written");
+        assert!(
+            written[499].as_str() < logged_by.as_str(),
+            "stamped when logged, not when written"
+        );
     }
 }

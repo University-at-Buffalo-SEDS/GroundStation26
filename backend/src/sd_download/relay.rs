@@ -29,8 +29,8 @@
 //! it), confirms it to the RRLS and attaches it to the capture with
 //! `via=RRLS` provenance. Same pause rules and adaptive rate as the direct
 //! path, radio-sized DATA messages.
-use super::*;
 use super::fc::{FcJob, Stage};
+use super::*;
 use crate::recording_store::board_sd;
 
 /// SEDSnet P2P port of the RRLS relay outbox.
@@ -92,7 +92,14 @@ pub fn choose_path(m: &PathMetrics) -> (Path, &'static str) {
     if !m.rrls_can_transmit {
         return (Path::Direct, "RRLS is in standby (radio silent)");
     }
-    (Path::Rrls, if direct_lost { "direct link lost; RRLS hears the AV bay" } else { "direct link poor; RRLS link clean" })
+    (
+        Path::Rrls,
+        if direct_lost {
+            "direct link lost; RRLS hears the AV bay"
+        } else {
+            "direct link poor; RRLS link clean"
+        },
+    )
 }
 
 // ------------------------------------------------------------ RRLS outbox
@@ -121,7 +128,10 @@ fn fc_dir(root: &FsPath) -> PathBuf {
 }
 
 pub(crate) fn load_outbox(root: &FsPath) -> Vec<OutboxEntry> {
-    std::fs::read(fc_dir(root).join(OUTBOX_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    std::fs::read(fc_dir(root).join(OUTBOX_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
 }
 
 fn modify_outbox<T>(root: &FsPath, apply: impl FnOnce(&mut Vec<OutboxEntry>) -> T) -> T {
@@ -131,7 +141,12 @@ fn modify_outbox<T>(root: &FsPath, apply: impl FnOnce(&mut Vec<OutboxEntry>) -> 
     let _ = std::fs::create_dir_all(fc_dir(root));
     let path = fc_dir(root).join(OUTBOX_FILE);
     let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, serde_json::to_vec_pretty(&entries).unwrap_or_default()).is_ok() {
+    if std::fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(&entries).unwrap_or_default(),
+    )
+    .is_ok()
+    {
         let _ = std::fs::rename(tmp, path);
     }
     out
@@ -142,7 +157,15 @@ fn outbox_path(root: &FsPath, name: &str) -> PathBuf {
 }
 
 /// RRLS: keep a verified FC file for forwarding (copied, never auto-deleted).
-pub(crate) fn register(root: &FsPath, source: &FsPath, name: &str, kind: &str, launch_file: &str, crc_errors: u64, lead_up_resolved: bool) -> std::io::Result<OutboxEntry> {
+pub(crate) fn register(
+    root: &FsPath,
+    source: &FsPath,
+    name: &str,
+    kind: &str,
+    launch_file: &str,
+    crc_errors: u64,
+    lead_up_resolved: bool,
+) -> std::io::Result<OutboxEntry> {
     if !valid_name(name) {
         return Err(std::io::Error::other("invalid name"));
     }
@@ -173,7 +196,10 @@ pub(crate) fn register(root: &FsPath, source: &FsPath, name: &str, kind: &str, l
 /// RRLS: the launch file's lead-up is settled (saved or unavailable).
 pub(crate) fn resolve_lead_up(root: &FsPath, launch_file: &str) {
     modify_outbox(root, |entries| {
-        for e in entries.iter_mut().filter(|e| e.kind == "launch" && e.launch_file == launch_file) {
+        for e in entries
+            .iter_mut()
+            .filter(|e| e.kind == "launch" && e.launch_file == launch_file)
+        {
             e.lead_up_resolved = true;
         }
     });
@@ -181,7 +207,12 @@ pub(crate) fn resolve_lead_up(root: &FsPath, launch_file: &str) {
 
 fn confirm_local(root: &FsPath, name: &str, sha: &str) -> bool {
     modify_outbox(root, |entries| {
-        let Some(e) = entries.iter_mut().find(|e| e.name == name && e.sha256 == sha) else { return false };
+        let Some(e) = entries
+            .iter_mut()
+            .find(|e| e.name == name && e.sha256 == sha)
+        else {
+            return false;
+        };
         e.confirmed_at_ms.get_or_insert(now_ms());
         true
     })
@@ -214,25 +245,40 @@ impl xfer::Catalog for Outbox {
             .into_iter()
             .flat_map(|e| {
                 let meta = serde_json::to_vec(&e).map_or(0, |m| m.len() as u64);
-                [(e.name.clone(), e.bytes, false), (format!("{}{SIDECAR}", e.name), meta, false)]
+                [
+                    (e.name.clone(), e.bytes, false),
+                    (format!("{}{SIDECAR}", e.name), meta, false),
+                ]
             })
             .nth(usize::from(index))
     }
     fn file(&self, dir: u8, name: &str) -> Result<xfer::Snapshot, u8> {
-        let bytes = (dir == 0).then(|| served(&self.root, name)).flatten().ok_or(xfer::STATUS_NOT_FOUND)?;
-        Ok(xfer::Snapshot { bytes: Arc::new(bytes), growing: false })
+        let bytes = (dir == 0)
+            .then(|| served(&self.root, name))
+            .flatten()
+            .ok_or(xfer::STATUS_NOT_FOUND)?;
+        Ok(xfer::Snapshot {
+            bytes: Arc::new(bytes),
+            growing: false,
+        })
     }
     /// The SHA-256 recorded when the file entered the outbox: a copy damaged
     /// since then is refused by the GS.
     fn hash(&self, dir: u8, name: &str) -> Result<(u64, [u8; 32], bool), u8> {
-        let entry = load_outbox(&self.root).into_iter().find(|e| dir == 0 && e.name == name);
+        let entry = load_outbox(&self.root)
+            .into_iter()
+            .find(|e| dir == 0 && e.name == name);
         let Some(entry) = entry else {
             let snap = self.file(dir, name)?;
             return Ok((snap.bytes.len() as u64, xfer::sha256(&snap.bytes), false));
         };
         let mut sha = [0u8; 32];
         for (i, byte) in sha.iter_mut().enumerate() {
-            *byte = entry.sha256.get(2 * i..2 * i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0);
+            *byte = entry
+                .sha256
+                .get(2 * i..2 * i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .unwrap_or(0);
         }
         Ok((entry.bytes, sha, false))
     }
@@ -241,11 +287,17 @@ impl xfer::Catalog for Outbox {
             let sha: String = p[1..33].iter().map(|b| format!("{b:02x}")).collect();
             let name = std::str::from_utf8(&p[34..]).unwrap_or("");
             let ok = confirm_local(&self.root, name, &sha);
-            vec![OP_CONFIRM | RESPONSE_FLAG, if ok { CONFIRM_OK } else { CONFIRM_MISMATCH }]
+            vec![
+                OP_CONFIRM | RESPONSE_FLAG,
+                if ok { CONFIRM_OK } else { CONFIRM_MISMATCH },
+            ]
         })
     }
     fn corrupt_next_block(&self) -> bool {
-        self.corrupt.as_ref().is_some_and(|c| c.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok())
+        self.corrupt.as_ref().is_some_and(|c| {
+            c.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+        })
     }
 }
 
@@ -254,9 +306,24 @@ const OUTBOX_MAX_MSG: u16 = 4096;
 
 /// RRLS: serve the outbox to the GS on [`RELAY_STREAM_PORT`]. `corrupt`
 /// (tests) flips the CRC of that many blocks.
-pub(crate) fn serve(router: &Arc<Router>, root: PathBuf, corrupt: Option<Arc<AtomicU64>>) -> Result<(), String> {
-    let opts = xfer::ServeOptions { max_msg: OUTBOX_MAX_MSG, zstd: true, min_gap: Duration::from_millis(25), tick: Duration::from_millis(5) };
-    xfer::serve(router, RELAY_STREAM_PORT, Arc::new(Outbox { root, corrupt }), opts, Some("GS"))
+pub(crate) fn serve(
+    router: &Arc<Router>,
+    root: PathBuf,
+    corrupt: Option<Arc<AtomicU64>>,
+) -> Result<(), String> {
+    let opts = xfer::ServeOptions {
+        max_msg: OUTBOX_MAX_MSG,
+        zstd: true,
+        min_gap: Duration::from_millis(25),
+        tick: Duration::from_millis(5),
+    };
+    xfer::serve(
+        router,
+        RELAY_STREAM_PORT,
+        Arc::new(Outbox { root, corrupt }),
+        opts,
+        Some("GS"),
+    )
 }
 
 // ----------------------------------------------------------------- GS pull
@@ -293,7 +360,10 @@ pub struct RelayState {
 static RELAY_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) fn load_state(root: &FsPath) -> RelayState {
-    std::fs::read(fc_dir(root).join(RELAY_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    std::fs::read(fc_dir(root).join(RELAY_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
 }
 
 fn modify_state<T>(root: &FsPath, apply: impl FnOnce(&mut RelayState) -> T) -> T {
@@ -323,11 +393,21 @@ pub(crate) struct PullEnv {
 }
 
 fn relay_request(env: &PullEnv, id: u64, name: &str) -> TransferRequest {
-    let mut req = TransferRequest::new(id, Board::FlightComputer, 0, name, env.root.join("sd-downloads"), env.rate);
+    let mut req = TransferRequest::new(
+        id,
+        Board::FlightComputer,
+        0,
+        name,
+        env.root.join("sd-downloads"),
+        env.rate,
+    );
     req.peer = Some((RRLS_HOST, RELAY_STREAM_PORT));
     req.local_dir = Some("RRLS");
     req.attach = false;
-    req.profile = Profile { zstd: true, ..Profile::RADIO };
+    req.profile = Profile {
+        zstd: true,
+        ..Profile::RADIO
+    };
     req.rate_fn = env.rate_fn.clone();
     req
 }
@@ -336,13 +416,27 @@ fn received_path(root: &FsPath, name: &str) -> PathBuf {
     fc_dir(root).join("RRLS").join(name)
 }
 
-async fn read_small(stream: &mut BoardStream, req: &TransferRequest, gate: &Gate) -> Result<Vec<u8>, StreamError> {
-    read_range(stream, req, 0, 64 * 1024, gate).await.map(|(bytes, _)| bytes)
+async fn read_small(
+    stream: &mut BoardStream,
+    req: &TransferRequest,
+    gate: &Gate,
+) -> Result<Vec<u8>, StreamError> {
+    read_range(stream, req, 0, 64 * 1024, gate)
+        .await
+        .map(|(bytes, _)| bytes)
 }
 
 async fn send_confirm(env: &PullEnv, name: &str, sha: &str) -> Result<bool, StreamError> {
     let never = AtomicBool::new(false);
-    let mut stream = BoardStream::open_peer(env.manager, env.router.clone(), RRLS_HOST, RELAY_STREAM_PORT, &env.gate, &never).await?;
+    let mut stream = BoardStream::open_peer(
+        env.manager,
+        env.router.clone(),
+        RRLS_HOST,
+        RELAY_STREAM_PORT,
+        &env.gate,
+        &never,
+    )
+    .await?;
     let mut frame = vec![OP_CONFIRM];
     for i in 0..32 {
         frame.push(u8::from_str_radix(sha.get(2 * i..2 * i + 2).unwrap_or("00"), 16).unwrap_or(0));
@@ -369,7 +463,15 @@ pub(crate) async fn pull(env: &PullEnv) -> Result<usize, StreamError> {
         return Err(StreamError::Gate("another SD transfer is running".into()));
     }
     let never = AtomicBool::new(false);
-    let mut stream = BoardStream::open_peer(env.manager, env.router.clone(), RRLS_HOST, RELAY_STREAM_PORT, &env.gate, &never).await?;
+    let mut stream = BoardStream::open_peer(
+        env.manager,
+        env.router.clone(),
+        RRLS_HOST,
+        RELAY_STREAM_PORT,
+        &env.gate,
+        &never,
+    )
+    .await?;
     let listing = list_dirs(&mut stream, &["OUTBOX"], false, &env.gate, &never).await?;
     let mut metas = Vec::new();
     for file in listing.iter().filter(|f| f.name.ends_with(SIDECAR)) {
@@ -392,9 +494,18 @@ pub(crate) async fn pull(env: &PullEnv) -> Result<usize, StreamError> {
         if state.refused.contains(&meta.name) {
             continue;
         }
-        if let Some(have) = state.received.iter().find(|r| r.name == meta.name && r.sha256 == meta.sha256) {
+        if let Some(have) = state
+            .received
+            .iter()
+            .find(|r| r.name == meta.name && r.sha256 == meta.sha256)
+        {
             if !have.confirmed && send_confirm(env, &meta.name, &meta.sha256).await? {
-                modify_state(&env.root, |s| s.received.iter_mut().filter(|r| r.name == meta.name).for_each(|r| r.confirmed = true));
+                modify_state(&env.root, |s| {
+                    s.received
+                        .iter_mut()
+                        .filter(|r| r.name == meta.name)
+                        .for_each(|r| r.confirmed = true)
+                });
             }
             continue;
         }
@@ -405,7 +516,10 @@ pub(crate) async fn pull(env: &PullEnv) -> Result<usize, StreamError> {
 }
 
 async fn forward_one(env: &PullEnv, meta: &OutboxEntry) -> Result<(), StreamError> {
-    let (id, cancel) = env.manager.create_job(Board::FlightComputer, "RRLS", &meta.name).map_err(StreamError::Gate)?;
+    let (id, cancel) = env
+        .manager
+        .create_job(Board::FlightComputer, "RRLS", &meta.name)
+        .map_err(StreamError::Gate)?;
     let req = relay_request(env, id, &meta.name);
     modify_state(&env.root, |s| {
         s.forwarding = Some((meta.name.clone(), 0, meta.bytes));
@@ -414,7 +528,8 @@ async fn forward_one(env: &PullEnv, meta: &OutboxEntry) -> Result<(), StreamErro
     let result = transfer(env.manager, env.router.clone(), &req, &env.gate, &cancel).await;
     // The RRLS answers HASH with the SHA-256 it recorded: a copy that does
     // not match it is a damaged hop, counted below like a sidecar mismatch.
-    let hash_mismatch = matches!(&result, Err(StreamError::Other(e)) if e.contains("SHA-256 differs"));
+    let hash_mismatch =
+        matches!(&result, Err(StreamError::Other(e)) if e.contains("SHA-256 differs"));
     if hash_mismatch {
         env.manager.update(id, |s| {
             s.phase = Phase::Failed;
@@ -429,11 +544,17 @@ async fn forward_one(env: &PullEnv, meta: &OutboxEntry) -> Result<(), StreamErro
             }
         });
         let done = env.manager.get(id).map_or(0, |s| s.bytes_done);
-        modify_state(&env.root, |s| s.forwarding = Some((meta.name.clone(), done, meta.bytes)));
+        modify_state(&env.root, |s| {
+            s.forwarding = Some((meta.name.clone(), done, meta.bytes))
+        });
     }
     result?;
     let path = received_path(&env.root, &meta.name);
-    let sha = if hash_mismatch { String::new() } else { board_sd::sha256_hex(&path).map_err(|e| StreamError::Other(e.to_string()))? };
+    let sha = if hash_mismatch {
+        String::new()
+    } else {
+        board_sd::sha256_hex(&path).map_err(|e| StreamError::Other(e.to_string()))?
+    };
     let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
     if hash_mismatch || sha != meta.sha256 || bytes != meta.bytes {
         let _ = std::fs::remove_file(&path);
@@ -449,12 +570,20 @@ async fn forward_one(env: &PullEnv, meta: &OutboxEntry) -> Result<(), StreamErro
         });
         log::warn!("RRLS forward of {}: SHA-256 mismatch ({count})", meta.name);
         if count >= MAX_SHA_MISMATCHES {
-            (env.notify)(format!("FC SD file {} from the RRLS failed its SHA-256 check {count} times and was refused; import it from the card.", meta.name));
+            (env.notify)(format!(
+                "FC SD file {} from the RRLS failed its SHA-256 check {count} times and was refused; import it from the card.",
+                meta.name
+            ));
             return Ok(());
         }
-        return Err(StreamError::Other(format!("{}: SHA-256 mismatch after the RRLS forward; fetching it again", meta.name)));
+        return Err(StreamError::Other(format!(
+            "{}: SHA-256 mismatch after the RRLS forward; fetching it again",
+            meta.name
+        )));
     }
-    let confirmed = send_confirm(env, &meta.name, &meta.sha256).await.unwrap_or(false);
+    let confirmed = send_confirm(env, &meta.name, &meta.sha256)
+        .await
+        .unwrap_or(false);
     let capture = attach(env, meta, &path, req.crc_errors.load(Ordering::Relaxed)).await;
     modify_state(&env.root, |s| {
         s.forwarding = None;
@@ -476,16 +605,27 @@ async fn forward_one(env: &PullEnv, meta: &OutboxEntry) -> Result<(), StreamErro
     }
     (env.notify)(format!(
         "FC SD {} {} received from the RRLS ({bytes} bytes, SHA-256 verified){}.",
-        if meta.kind == "launch" { "launch file" } else { "lead-up" },
+        if meta.kind == "launch" {
+            "launch file"
+        } else {
+            "lead-up"
+        },
         meta.name,
-        capture.as_deref().map_or(String::new(), |c| format!(", attached to {c}"))
+        capture
+            .as_deref()
+            .map_or(String::new(), |c| format!(", attached to {c}"))
     ));
     Ok(())
 }
 
 /// Attaches a forwarded file: a launch file like any download (`via=RRLS`),
 /// a lead-up beside its launch file. Returns the capture folder.
-async fn attach(env: &PullEnv, meta: &OutboxEntry, path: &FsPath, crc_errors: u64) -> Option<String> {
+async fn attach(
+    env: &PullEnv,
+    meta: &OutboxEntry,
+    path: &FsPath,
+    crc_errors: u64,
+) -> Option<String> {
     let root = env.root.clone();
     let (meta, path) = (meta.clone(), path.to_path_buf());
     tokio::task::spawn_blocking(move || {
@@ -493,23 +633,62 @@ async fn attach(env: &PullEnv, meta: &OutboxEntry, path: &FsPath, crc_errors: u6
             via: "RRLS".into(),
             relay_id: RRLS_HOST.into(),
             hops: vec![
-                board_sd::RelayHop { hop: "FC->RRLS".into(), check: "crc32_per_block".into(), sha256: meta.sha256.clone(), crc_errors: meta.crc_errors, completed_at_ms: meta.fetched_at_ms },
-                board_sd::RelayHop { hop: "RRLS->GS".into(), check: "crc32_per_block+sha256".into(), sha256: meta.sha256.clone(), crc_errors, completed_at_ms: now_ms() },
+                board_sd::RelayHop {
+                    hop: "FC->RRLS".into(),
+                    check: "crc32_per_block".into(),
+                    sha256: meta.sha256.clone(),
+                    crc_errors: meta.crc_errors,
+                    completed_at_ms: meta.fetched_at_ms,
+                },
+                board_sd::RelayHop {
+                    hop: "RRLS->GS".into(),
+                    check: "crc32_per_block+sha256".into(),
+                    sha256: meta.sha256.clone(),
+                    crc_errors,
+                    completed_at_ms: now_ms(),
+                },
             ],
         };
         let folder = if meta.kind == "launch" {
-            let provenance = board_sd::Provenance { source: "network_download".into(), link: Some("radio".into()), relay: Some(relay), igt_dataset: None };
-            board_sd::offer_file_with(&root, &path, &meta.name, &provenance).ok()?.into_iter().find_map(|o| match o {
-                board_sd::Outcome::Attached(folder) => Some(folder),
-                _ => None,
-            })?
+            let provenance = board_sd::Provenance {
+                source: "network_download".into(),
+                link: Some("radio".into()),
+                relay: Some(relay),
+                igt_dataset: None,
+            };
+            board_sd::offer_file_with(&root, &path, &meta.name, &provenance)
+                .ok()?
+                .into_iter()
+                .find_map(|o| match o {
+                    board_sd::Outcome::Attached(folder) => Some(folder),
+                    _ => None,
+                })?
         } else {
-            let folder = board_sd::folders_with(&root, "FC", &meta.launch_file).into_iter().next()?;
-            let entry = crate::recording_store::read_manifest(&folder)?.board_sd.into_iter().find(|e| e.board == "FC" && e.file == meta.launch_file)?;
-            board_sd::cut_lead_up(&folder, "FC", &meta.launch_file, &path, entry.data_from_ms - board_sd::LEAD_UP_MS, entry.data_from_ms).ok()?;
+            let folder = board_sd::folders_with(&root, "FC", &meta.launch_file)
+                .into_iter()
+                .next()?;
+            let entry = crate::recording_store::read_manifest(&folder)?
+                .board_sd
+                .into_iter()
+                .find(|e| e.board == "FC" && e.file == meta.launch_file)?;
+            board_sd::cut_lead_up(
+                &folder,
+                "FC",
+                &meta.launch_file,
+                &path,
+                entry.data_from_ms - board_sd::LEAD_UP_MS,
+                entry.data_from_ms,
+            )
+            .ok()?;
             folder
         };
-        Some(folder.strip_prefix(&root).unwrap_or(&folder).to_string_lossy().into_owned())
+        Some(
+            folder
+                .strip_prefix(&root)
+                .unwrap_or(&folder)
+                .to_string_lossy()
+                .into_owned(),
+        )
     })
     .await
     .ok()
@@ -549,7 +728,10 @@ pub(crate) fn spawn_pull_loop(state: &Arc<AppState>, root: &FsPath, router: Arc<
         }
         let _pulling = Pulling;
         let mut backoff = 10u64;
-        while weak.upgrade().is_some_and(|s| !s.shutdown_requested.load(Ordering::Acquire)) {
+        while weak
+            .upgrade()
+            .is_some_and(|s| !s.shutdown_requested.load(Ordering::Acquire))
+        {
             if router.resolve_hostname(RRLS_HOST).is_none() {
                 return;
             }
@@ -558,14 +740,18 @@ pub(crate) fn spawn_pull_loop(state: &Arc<AppState>, root: &FsPath, router: Arc<
                 Ok(0) => backoff = 60,
                 Ok(_) => backoff = 10,
                 Err(StreamError::Gate(reason)) => {
-                    modify_state(&env.root, |s| s.message = format!("forward paused: {reason}"));
+                    modify_state(&env.root, |s| {
+                        s.message = format!("forward paused: {reason}")
+                    });
                 }
                 Err(error) => {
                     let text = match error {
                         StreamError::Other(e) => e,
                         _ => "cancelled".into(),
                     };
-                    modify_state(&env.root, |s| s.message = format!("forward: {text}; retrying"));
+                    modify_state(&env.root, |s| {
+                        s.message = format!("forward: {text}; retrying")
+                    });
                     backoff = (backoff * 2).min(60);
                 }
             }
@@ -606,24 +792,46 @@ pub fn power_off_ready(lead_up_wanted: bool, gs: Holding, rrls: Holding) -> Powe
         (false, None)
     };
     let message = match at {
-        Some(at) => format!("FC SD fully received by {at}, checksums verified: AV bay can be powered off"),
-        None if gs.launch_verified || rrls.launch_verified => "FC launch file verified; waiting for its lead-up before the AV bay can be powered off".into(),
+        Some(at) => {
+            format!("FC SD fully received by {at}, checksums verified: AV bay can be powered off")
+        }
+        None if gs.launch_verified || rrls.launch_verified => {
+            "FC launch file verified; waiting for its lead-up before the AV bay can be powered off"
+                .into()
+        }
         None => "FC SD not yet collected: keep the AV bay powered".into(),
     };
-    PowerOff { ready, at: at.map(Into::into), message }
+    PowerOff {
+        ready,
+        at: at.map(Into::into),
+        message,
+    }
 }
 
 /// Readiness for the newest FC job, from the GS job and the RRLS outbox.
-pub(crate) fn power_off_for(job: Option<&FcJob>, lead_up_wanted: bool, relay: &RelayState) -> PowerOff {
-    let Some(job) = job else { return PowerOff { message: "no FC landing yet".into(), ..PowerOff::default() } };
+pub(crate) fn power_off_for(
+    job: Option<&FcJob>,
+    lead_up_wanted: bool,
+    relay: &RelayState,
+) -> PowerOff {
+    let Some(job) = job else {
+        return PowerOff {
+            message: "no FC landing yet".into(),
+            ..PowerOff::default()
+        };
+    };
     let gs = Holding {
         launch_verified: job.sha256.is_some() && matches!(job.stage, Stage::LeadUp | Stage::Done),
         lead_up_resolved: job.stage == Stage::Done,
     };
-    let launch = relay.rrls_outbox.iter().filter(|e| e.kind == "launch").find(|e| match &job.launch_file {
-        Some(name) => &e.name == name,
-        None => e.fetched_at_ms >= job.triggered_at_ms,
-    });
+    let launch = relay
+        .rrls_outbox
+        .iter()
+        .filter(|e| e.kind == "launch")
+        .find(|e| match &job.launch_file {
+            Some(name) => &e.name == name,
+            None => e.fetched_at_ms >= job.triggered_at_ms,
+        });
     let rrls = Holding {
         launch_verified: launch.is_some_and(|e| !e.sha256.is_empty()),
         lead_up_resolved: launch.is_some_and(|e| e.lead_up_resolved),

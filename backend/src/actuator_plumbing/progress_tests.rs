@@ -36,13 +36,21 @@ fn ago(ms: u64) -> Instant {
 
 /// A motion status received `received_ago_ms` ago for a query sent
 /// `asked_ago_ms` ago.
-fn observe(state: &AppState, value: motion_wire::MotionStatus, asked_ago_ms: u64, received_ago_ms: u64) {
+fn observe(
+    state: &AppState,
+    value: motion_wire::MotionStatus,
+    asked_ago_ms: u64,
+    received_ago_ms: u64,
+) {
     let generation = crate::gse::automatic_generation(state);
     let mut inner = state.plumbing_drive.inner.lock().unwrap();
     let mode_revision = inner.desired.revision;
     inner.motion_observed = Some(MotionObservation {
         value,
-        after: Moment { wall: ago(asked_ago_ms), model: None },
+        after: Moment {
+            wall: ago(asked_ago_ms),
+            model: None,
+        },
         received: ago(received_ago_ms),
         generation,
         mode_revision,
@@ -53,7 +61,12 @@ fn sent(state: &AppState, mode: Mode, ago_ms: u64) {
     let generation = crate::gse::automatic_generation(state);
     let mut inner = state.plumbing_drive.inner.lock().unwrap();
     let mode_revision = inner.desired.revision;
-    inner.retract_sent = Some(RetractSent { at: ago(ago_ms), mode: mode as u8, mode_revision, generation });
+    inner.retract_sent = Some(RetractSent {
+        at: ago(ago_ms),
+        mode: mode as u8,
+        mode_revision,
+        generation,
+    });
 }
 
 fn progress(state: &AppState) -> Option<ControlProgress> {
@@ -110,7 +123,10 @@ async fn stepper_retracted_report_at_move_start_keeps_the_retraction_running() {
     // The stepper drive reports retracted when its move starts.
     state.set_umbilical_valve_state(KEY, true);
     let p = progress(&state).unwrap();
-    assert_eq!((p.state, p.confirmed, p.remaining_ms), (S::Running, false, None));
+    assert_eq!(
+        (p.state, p.confirmed, p.remaining_ms),
+        (S::Running, false, None)
+    );
     // An AUX retraction reports retracted only when its move ends.
     sent(&state, Mode::Auxiliary, 5_000);
     assert_eq!(progress(&state).unwrap().state, S::Completed);
@@ -121,7 +137,11 @@ async fn stepper_retraction_completes_on_the_retracted_report_after_its_move_tim
     let state = crate::state::tests::test_app_state().await;
     sent(&state, Mode::Stepper, 60_000);
     assert_eq!(progress(&state).unwrap().state, S::Running);
-    sent(&state, Mode::Stepper, u64::from(STEPPER_RETRACT_MOVE_MS) + 1_000);
+    sent(
+        &state,
+        Mode::Stepper,
+        u64::from(STEPPER_RETRACT_MOVE_MS) + 1_000,
+    );
     assert_eq!(progress(&state).unwrap().state, S::Unconfirmed);
     state.set_umbilical_valve_state(KEY, true);
     assert_eq!(progress(&state).unwrap().state, S::Completed);
@@ -166,8 +186,10 @@ async fn actuator_stopped_retraction_shows_failed() {
 #[tokio::test]
 async fn a_retraction_that_was_never_sent_shows_failed_with_the_reason() {
     let state = crate::state::tests::test_app_state().await;
-    state.plumbing_drive.inner.lock().unwrap().retract_failure =
-        Some(RetractFailure { at: Instant::now(), message: "Retraction was not sent: deadline".into() });
+    state.plumbing_drive.inner.lock().unwrap().retract_failure = Some(RetractFailure {
+        at: Instant::now(),
+        message: "Retraction was not sent: deadline".into(),
+    });
     let p = progress(&state).unwrap();
     assert_eq!(p.state, S::Failed);
     assert!(p.message.unwrap().contains("not sent"));
@@ -195,11 +217,19 @@ async fn action_policy_carries_the_progress_on_the_qd_control_only() {
     let policy = state.action_policy_snapshot();
     let json = serde_json::to_value(&policy).unwrap();
     let controls = json["controls"].as_array().unwrap();
-    let qd = controls.iter().find(|c| c["cmd"] == "RetractPlumbing").expect("QD control");
+    let qd = controls
+        .iter()
+        .find(|c| c["cmd"] == "RetractPlumbing")
+        .expect("QD control");
     assert_eq!(qd["progress"]["state"], "running");
     assert_eq!(qd["progress"]["confirmed"], false);
     assert!(qd["progress"]["remaining_ms"].as_u64().is_some());
-    assert!(controls.iter().filter(|c| c["cmd"] != "RetractPlumbing").all(|c| c.get("progress").is_none()));
+    assert!(
+        controls
+            .iter()
+            .filter(|c| c["cmd"] != "RetractPlumbing")
+            .all(|c| c.get("progress").is_none())
+    );
 }
 
 #[tokio::test]
@@ -220,7 +250,12 @@ async fn publisher_repeats_while_running_and_once_when_it_ends() {
 #[tokio::test]
 async fn an_unanswered_board_query_does_not_starve_the_motion_status_query() {
     let fixture = http_tests::Fixture::new().await;
-    fixture.state.network_health.lock().unwrap().observe("AB", Instant::now(), 100);
+    fixture
+        .state
+        .network_health
+        .lock()
+        .unwrap()
+        .observe("AB", Instant::now(), 100);
     crate::board_recovery::hold_unanswered_query_for_test(&fixture.state, Board::ActuatorBoard);
     let mut refresh = crate::board_abort::ActuatorReadbackRefresh::default();
     assert!(refresh.poll(&fixture.state));

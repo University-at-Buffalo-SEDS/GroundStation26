@@ -49,14 +49,30 @@ pub(crate) struct SdEntries {
 
 /// Whether the recording at `path` has a resolved view, and its row count.
 async fn resolved_rows(path: &std::path::Path) -> Option<i64> {
-    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).read_only(true).create_if_missing(false);
-    let db = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(options).await.ok()?;
-    let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name='sd_replay_telemetry'")
-        .fetch_one(&db)
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .create_if_missing(false);
+    let db = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
         .await
-        .unwrap_or(0)
+        .ok()?;
+    let exists = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name='sd_replay_telemetry'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap_or(0)
         > 0;
-    let rows = if exists { sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM main.sd_replay_telemetry").fetch_one(&db).await.ok() } else { None };
+    let rows = if exists {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM main.sd_replay_telemetry")
+            .fetch_one(&db)
+            .await
+            .ok()
+    } else {
+        None
+    };
     db.close().await;
     rows
 }
@@ -71,20 +87,32 @@ pub(crate) async fn entries(
     files_max_mb: Option<u32>,
 ) -> Option<SdEntries> {
     let resolved = resolved_rows(path).await?;
-    let mut out = SdEntries { entries: Vec::new(), missing: Vec::new(), summary: Value::Null };
+    let mut out = SdEntries {
+        entries: Vec::new(),
+        missing: Vec::new(),
+        summary: Value::Null,
+    };
     let receipt = match crate::recording_export::receipt_csv(path, MAX_RECEIPT_BYTES).await {
         Ok(Some((csv, rows))) => {
-            let summary = json!({"path": RECEIPT_PATH, "included": true, "rows": rows, "bytes": csv.len()});
-            out.entries.push(Added { path: RECEIPT_PATH.into(), bytes: csv, media_type: "text/csv", route: None });
+            let summary =
+                json!({"path": RECEIPT_PATH, "included": true, "rows": rows, "bytes": csv.len()});
+            out.entries.push(Added {
+                path: RECEIPT_PATH.into(),
+                bytes: csv,
+                media_type: "text/csv",
+                route: None,
+            });
             summary
         }
         Ok(None) => {
-            out.missing.push(json!({"path": RECEIPT_PATH, "status": 507}));
+            out.missing
+                .push(json!({"path": RECEIPT_PATH, "status": 507}));
             json!({"path": RECEIPT_PATH, "included": false, "reason": format!("larger than {} MiB", MAX_RECEIPT_BYTES >> 20)})
         }
         Err(error) => {
             log::warn!("bundle receipt rows of {id}: {error}");
-            out.missing.push(json!({"path": RECEIPT_PATH, "status": 500}));
+            out.missing
+                .push(json!({"path": RECEIPT_PATH, "status": 500}));
             json!({"path": RECEIPT_PATH, "included": false, "reason": "unreadable"})
         }
     };
@@ -92,11 +120,19 @@ pub(crate) async fn entries(
     // Every page of the source list; the first is the bundle's derived/sd_sources.json.
     let base = format!("/api/recordings/{id}/sd/sources");
     let mut sources = Vec::new();
-    let mut page = crate::recording_bundle::fetch(router, headers, &base).await.ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let mut page = crate::recording_bundle::fetch(router, headers, &base)
+        .await
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     let mut pages = 1;
     while let Some(listing) = page.take() {
         sources.extend(listing["sources"].as_array().cloned().unwrap_or_default());
-        let Some(after) = listing["next_id"].as_i64().filter(|_| listing["has_more"] == true) else { break };
+        let Some(after) = listing["next_id"]
+            .as_i64()
+            .filter(|_| listing["has_more"] == true)
+        else {
+            break;
+        };
         if pages >= MAX_SOURCE_PAGES {
             break;
         }
@@ -113,12 +149,20 @@ pub(crate) async fn entries(
         }
     }
 
-    let budget = (files_max_mb.unwrap_or(DEFAULT_FILES_BUDGET_MB).min(MAX_FILES_BUDGET_MB) as usize) << 20;
+    let budget = (files_max_mb
+        .unwrap_or(DEFAULT_FILES_BUDGET_MB)
+        .min(MAX_FILES_BUDGET_MB) as usize)
+        << 20;
     let total: u64 = sources.iter().filter_map(|s| s["bytes"].as_u64()).sum();
     let (mut used, mut count, mut complete) = (0usize, 0u64, true);
     if files {
         for source in &sources {
-            let Some(sha) = source["file_sha256"].as_str().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())) else { continue };
+            let Some(sha) = source["file_sha256"]
+                .as_str()
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            else {
+                continue;
+            };
             let size = source["bytes"].as_u64().unwrap_or(0) as usize;
             if used + size > budget {
                 complete = false;
@@ -129,7 +173,12 @@ pub(crate) async fn entries(
                 Ok(bytes) if used + bytes.len() <= budget => {
                     used += bytes.len();
                     count += 1;
-                    out.entries.push(Added { path: format!("sd/sources/{sha}.csv"), bytes, media_type: "text/csv", route: Some(route) });
+                    out.entries.push(Added {
+                        path: format!("sd/sources/{sha}.csv"),
+                        bytes,
+                        media_type: "text/csv",
+                        route: Some(route),
+                    });
                 }
                 Ok(_) => complete = false,
                 Err(status) => {

@@ -102,8 +102,15 @@ pub struct LiveReview {
 /// the integrated ground test (the motor burns on the stand), the flight in
 /// normal, HITL, the integrated ground test and under firmware simulation.
 pub(crate) fn sections(mode: &str, firmware_sim: bool) -> (bool, bool) {
-    let motor = matches!(mode, "test_fire" | "hitl" | "integrated_ground_test" | "testing");
-    let flight = firmware_sim || matches!(mode, "normal" | "hitl" | "integrated_ground_test" | "testing");
+    let motor = matches!(
+        mode,
+        "test_fire" | "hitl" | "integrated_ground_test" | "testing"
+    );
+    let flight = firmware_sim
+        || matches!(
+            mode,
+            "normal" | "hitl" | "integrated_ground_test" | "testing"
+        );
     (motor, flight)
 }
 
@@ -138,20 +145,34 @@ fn now_ms() -> i64 {
 // ------------------------------------------------------------------ sources
 
 /// A fire archive record without its capture, as a report.
-fn archive_report(record: &crate::fire_archive::FireRecord, curve: Vec<[f64; 2]>, t0: i64) -> BurnReport {
+fn archive_report(
+    record: &crate::fire_archive::FireRecord,
+    curve: Vec<[f64; 2]>,
+    t0: i64,
+) -> BurnReport {
     let peak = curve.iter().map(|p| p[1]).fold(0.0, f64::max);
-    let above: Vec<f64> = curve.iter().filter(|p| p[1] >= 0.05 * peak).map(|p| p[0]).collect();
+    let above: Vec<f64> = curve
+        .iter()
+        .filter(|p| p[1] >= 0.05 * peak)
+        .map(|p| p[0])
+        .collect();
     let end = above.last().copied().unwrap_or_default();
-    let burn = record.burn_time_s.unwrap_or(end - above.first().copied().unwrap_or_default());
-    let impulse = record
-        .impulse_ns
-        .unwrap_or_else(|| curve.windows(2).map(|w| (w[1][0] - w[0][0]) * (w[0][1] + w[1][1]) / 2.0).sum());
+    let burn = record
+        .burn_time_s
+        .unwrap_or(end - above.first().copied().unwrap_or_default());
+    let impulse = record.impulse_ns.unwrap_or_else(|| {
+        curve
+            .windows(2)
+            .map(|w| (w[1][0] - w[0][0]) * (w[0][1] + w[1][1]) / 2.0)
+            .sum()
+    });
     let consumed = record
         .fill_before_kg
         .zip(record.fill_after_kg)
         .map(|(a, b)| a - b)
         .filter(|m| *m > 0.05);
-    let (oxidizer_kg, fuel_kg, of_ratio) = burn_report::split_propellant(record.fill_kg.unwrap_or_default(), consumed);
+    let (oxidizer_kg, fuel_kg, of_ratio) =
+        burn_report::split_propellant(record.fill_kg.unwrap_or_default(), consumed);
     BurnReport {
         id: format!("fire.{}", record.id),
         capture_id: record.capture_id.clone(),
@@ -192,7 +213,11 @@ fn archive_report(record: &crate::fire_archive::FireRecord, curve: Vec<[f64; 2]>
         chamber_curve: Vec::new(),
         // the hybrid motor model for the archived conditions (fill, tank, supercharge, ambient, grain)
         predicted: record.fill_kg.and_then(|fill| {
-            let (tank_c, sc) = crate::apogee_planner::hybrid_fit::conditions(record.tank_psi_at_ignition, record.supercharge_psi, record.ambient_c);
+            let (tank_c, sc) = crate::apogee_planner::hybrid_fit::conditions(
+                record.tank_psi_at_ignition,
+                record.supercharge_psi,
+                record.ambient_c,
+            );
             burn_report::predict_for(fill, tank_c, sc, record.grain.as_deref(), 99_000.0)
         }),
     }
@@ -224,7 +249,11 @@ pub(crate) async fn source_context(root: &std::path::Path, source: &Source) -> S
         out.mode = Some(manifest.station_mode.clone());
         out.provenance = manifest.provenance.clone();
         out.simulated = manifest.simulated;
-        out.plan = manifest.details.get("apogee_plan").cloned().filter(|v| !v.is_null());
+        out.plan = manifest
+            .details
+            .get("apogee_plan")
+            .cloned()
+            .filter(|v| !v.is_null());
         // A plain capture: the attached DAQ launch file is merged in as the
         // burn report does (a merged source already holds it).
         if source.kind() == "capture" {
@@ -247,7 +276,13 @@ pub(crate) struct Loaded {
 
 /// Reads and reviews one replay source. `root` is the station's data
 /// directory; the database comes from `pool`.
-pub(crate) async fn load(root: &std::path::Path, id: &str, pool: &sqlx::SqlitePool, range: &Range, now_ms: i64) -> anyhow::Result<Loaded> {
+pub(crate) async fn load(
+    root: &std::path::Path,
+    id: &str,
+    pool: &sqlx::SqlitePool,
+    range: &Range,
+    now_ms: i64,
+) -> anyhow::Result<Loaded> {
     let source = Source::parse(id).ok_or_else(|| anyhow::anyhow!("invalid source"))?;
     let mut data = data::read_pool(pool, range.from_ms, range.to_ms).await?;
     let mut review = RecordingReview {
@@ -277,26 +312,45 @@ pub(crate) async fn load(root: &std::path::Path, id: &str, pool: &sqlx::SqlitePo
         saved = burn_report::read_report(folder);
     }
     let mut extra_daq = context.extra_daq;
-    extra_daq.retain(|(_, s)| range.from_ms.is_none_or(|f| s.t_ms >= f) && range.to_ms.is_none_or(|t| s.t_ms <= t));
+    extra_daq.retain(|(_, s)| {
+        range.from_ms.is_none_or(|f| s.t_ms >= f) && range.to_ms.is_none_or(|t| s.t_ms <= t)
+    });
     if let Source::Fire(fire) = &source
         && let Some(record) = crate::fire_archive::get(root, fire)
     {
         review.label = record.label.clone();
         archive = serde_json::to_value(&record).ok();
         manifest_simulated |= record.simulated;
-        plan = plan.or(record.applied_plan.clone()).filter(|v| !v.is_null());
+        plan = plan
+            .or(record.applied_plan.clone())
+            .filter(|v| !v.is_null());
         if !custom_range {
-            saved = record.burn_report_id.as_deref().and_then(|r| burn_report::find(root, r));
-            if saved.is_none() && !data.rows.iter().any(|r| r.data_type == "LOADCELL_WEIGHT_KG") {
+            saved = record
+                .burn_report_id
+                .as_deref()
+                .and_then(|r| burn_report::find(root, r));
+            if saved.is_none()
+                && !data
+                    .rows
+                    .iter()
+                    .any(|r| r.data_type == "LOADCELL_WEIGHT_KG")
+            {
                 let curve = crate::fire_archive::curve(root, fire).unwrap_or_default();
-                saved = Some(archive_report(&record, curve, sources::fire_t0(root, &record)));
+                saved = Some(archive_report(
+                    &record,
+                    curve,
+                    sources::fire_t0(root, &record),
+                ));
             }
         }
     }
     review.simulated = manifest_simulated
         || igt
         || review.mode.as_deref() == Some("hitl")
-        || review.provenance.as_deref().is_some_and(|p| p != "hardware");
+        || review
+            .provenance
+            .as_deref()
+            .is_some_and(|p| p != "hardware");
     review.data_from_ms = data.first_ms();
     review.data_to_ms = data.last_ms();
     review.motor = motor::view(
@@ -318,7 +372,11 @@ pub(crate) async fn load(root: &std::path::Path, id: &str, pool: &sqlx::SqlitePo
         f.simulated |= review.simulated;
     }
     data.sort();
-    Ok(Loaded { data, review, extra_daq })
+    Ok(Loaded {
+        data,
+        review,
+        extra_daq,
+    })
 }
 
 async fn authorized(state: &Arc<AppState>, headers: &HeaderMap) -> Result<(), Response> {
@@ -331,16 +389,25 @@ fn error(status: StatusCode, text: &str) -> Response {
     (status, Json(serde_json::json!({"error": text}))).into_response()
 }
 
-pub(crate) async fn open_and_load(state: &Arc<AppState>, id: &str, range: &Range) -> Result<Loaded, Response> {
+pub(crate) async fn open_and_load(
+    state: &Arc<AppState>,
+    id: &str,
+    range: &Range,
+) -> Result<Loaded, Response> {
     if range.from_ms.zip(range.to_ms).is_some_and(|(a, b)| b <= a) {
-        return Err(error(StatusCode::BAD_REQUEST, "The range must end after it starts."));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "The range must end after it starts.",
+        ));
     }
     let pool = sources::open(state, id).await.map_err(|status| {
         error(
             status,
             match status {
                 StatusCode::NOT_FOUND => "Recording not found. Refresh the recording list.",
-                StatusCode::PAYLOAD_TOO_LARGE => "The recording is too large to review at once; choose a shorter range.",
+                StatusCode::PAYLOAD_TOO_LARGE => {
+                    "The recording is too large to review at once; choose a shorter range."
+                }
                 _ => "The recording cannot be read.",
             },
         )
@@ -352,7 +419,10 @@ pub(crate) async fn open_and_load(state: &Arc<AppState>, id: &str, range: &Range
     }
     result.map_err(|e| {
         log::info!("flight review of {id}: {e:#}");
-        error(StatusCode::UNPROCESSABLE_ENTITY, "The recording cannot be reviewed.")
+        error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "The recording cannot be reviewed.",
+        )
     })
 }
 
@@ -398,7 +468,11 @@ pub(crate) fn provenance(
 
 /// The motor bundle of a loaded review; without a requested range, clipped
 /// to the burn window.
-pub(crate) async fn motor_export_bytes(mut loaded: Loaded, now_ms: i64, raster: bool) -> Option<(String, Vec<u8>)> {
+pub(crate) async fn motor_export_bytes(
+    mut loaded: Loaded,
+    now_ms: i64,
+    raster: bool,
+) -> Option<(String, Vec<u8>)> {
     let view = loaded.review.motor.clone()?;
     let (mut from, mut to) = (loaded.review.from_ms, loaded.review.to_ms);
     if from.is_none() && to.is_none() {
@@ -418,7 +492,11 @@ pub(crate) async fn motor_export_bytes(mut loaded: Loaded, now_ms: i64, raster: 
 
 /// The flight bundle of a loaded review; without a requested range, from
 /// 30 s before Launch to a minute after touchdown.
-pub(crate) async fn flight_export_bytes(mut loaded: Loaded, now_ms: i64, raster: bool) -> Option<(String, Vec<u8>)> {
+pub(crate) async fn flight_export_bytes(
+    mut loaded: Loaded,
+    now_ms: i64,
+    raster: bool,
+) -> Option<(String, Vec<u8>)> {
     let summary = loaded.review.flight.clone()?;
     let (mut from, mut to) = (loaded.review.from_ms, loaded.review.to_ms);
     if from.is_none() && to.is_none() {
@@ -432,7 +510,10 @@ pub(crate) async fn flight_export_bytes(mut loaded: Loaded, now_ms: i64, raster:
     }
     let prov = provenance(&loaded.review, from, to, loaded.data.rows.len(), now_ms);
     let name = format!("flight-{}.zip", export::file_stem(&loaded.review.label));
-    Some((name, export::flight_bundle(&loaded.data, &summary, prov, raster).await))
+    Some((
+        name,
+        export::flight_bundle(&loaded.data, &summary, prov, raster).await,
+    ))
 }
 
 /// One default-window export of a recording, for a replay bundle.
@@ -451,10 +532,16 @@ pub(crate) struct BundledExport {
 /// give without a range, generated at `now_ms` and without raster charts
 /// (the SVG charts, data and HTML report are kept), so a bundle made at a
 /// fixed time is reproducible. Exports that do not apply are left out.
-pub(crate) async fn bundle_exports(state: &Arc<AppState>, id: &str, now_ms: i64) -> Vec<BundledExport> {
+pub(crate) async fn bundle_exports(
+    state: &Arc<AppState>,
+    id: &str,
+    now_ms: i64,
+) -> Vec<BundledExport> {
     let mut out = Vec::new();
     for kind in ["motor_export", "flight_export"] {
-        let Ok(pool) = sources::open(state, id).await else { return out };
+        let Ok(pool) = sources::open(state, id).await else {
+            return out;
+        };
         let root = crate::recording_export::directory(state);
         let loaded = load(&root, id, &pool, &Range::default(), now_ms).await;
         if matches!(Source::parse(id), Some(Source::File(_))) {
@@ -462,15 +549,35 @@ pub(crate) async fn bundle_exports(state: &Arc<AppState>, id: &str, now_ms: i64)
         }
         let Ok(loaded) = loaded else { continue };
         let window = if kind == "motor_export" {
-            loaded.review.motor.as_ref().map(|m| (m.window_from_ms, m.window_to_ms))
+            loaded
+                .review
+                .motor
+                .as_ref()
+                .map(|m| (m.window_from_ms, m.window_to_ms))
         } else {
             loaded.review.flight.as_ref().map(|f| {
-                (f.launch_accepted_ms.or(f.t0_ms).or(f.liftoff_ms).map(|t| t - 30_000), f.landed_ms.map(|t| t + 60_000))
+                (
+                    f.launch_accepted_ms
+                        .or(f.t0_ms)
+                        .or(f.liftoff_ms)
+                        .map(|t| t - 30_000),
+                    f.landed_ms.map(|t| t + 60_000),
+                )
             })
         };
-        let built = if kind == "motor_export" { motor_export_bytes(loaded, now_ms, false).await } else { flight_export_bytes(loaded, now_ms, false).await };
+        let built = if kind == "motor_export" {
+            motor_export_bytes(loaded, now_ms, false).await
+        } else {
+            flight_export_bytes(loaded, now_ms, false).await
+        };
         if let (Some((filename, bytes)), Some((from_ms, to_ms))) = (built, window) {
-            out.push(BundledExport { kind, filename, from_ms, to_ms, bytes });
+            out.push(BundledExport {
+                kind,
+                filename,
+                from_ms,
+                to_ms,
+                bytes,
+            });
         }
     }
     out
@@ -481,7 +588,10 @@ fn zip_response(name: String, bytes: Vec<u8>) -> Response {
         [
             (header::CONTENT_TYPE, "application/zip".to_string()),
             (header::CACHE_CONTROL, "no-store".to_string()),
-            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
         ],
         bytes,
     )
@@ -491,7 +601,13 @@ fn zip_response(name: String, bytes: Vec<u8>) -> Response {
 /// One export at a time: the bundle renders charts and may run the report Python.
 static EXPORTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
-async fn get_export(state: Arc<AppState>, headers: HeaderMap, id: String, range: Range, motor_kind: bool) -> Response {
+async fn get_export(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    id: String,
+    range: Range,
+    motor_kind: bool,
+) -> Response {
     if let Err(response) = authorized(&state, &headers).await {
         return response;
     }
@@ -549,7 +665,12 @@ fn latest_capture(root: &std::path::Path) -> Option<(String, String)> {
         .into_iter()
         .filter(|l| matches!(l.event_type, Some(EventKind::Launch | EventKind::Hitl)))
         .max_by_key(|l| l.start_ms.unwrap_or_default())
-        .map(|l| (l.id.clone(), l.label.clone().unwrap_or_else(|| l.id.clone())))
+        .map(|l| {
+            (
+                l.id.clone(),
+                l.label.clone().unwrap_or_else(|| l.id.clone()),
+            )
+        })
 }
 
 pub(crate) fn live_review(state: &AppState, now_ms: i64) -> LiveReview {
@@ -558,7 +679,10 @@ pub(crate) fn live_review(state: &AppState, now_ms: i64) -> LiveReview {
     let igt_active = crate::igt::igt_active(state);
     let (show_motor, show_flight) = sections(&mode, firmware_sim);
     let mut out = LiveReview {
-        simulated: mode == "hitl" || igt_active || firmware_sim || crate::flight_sim_runtime::enabled(),
+        simulated: mode == "hitl"
+            || igt_active
+            || firmware_sim
+            || crate::flight_sim_runtime::enabled(),
         mode,
         igt_active,
         firmware_sim,
@@ -589,8 +713,16 @@ pub(crate) fn live_review(state: &AppState, now_ms: i64) -> LiveReview {
         data::from_cache(cache.iter(), capture.window_start_ms)
     };
     data::add_live_log(&mut data, capture.window_start_ms);
-    let simulated = out.simulated || capture.provenance.as_deref().is_some_and(|p| p != "hardware");
-    let plan = capture.details.get("apogee_plan").cloned().filter(|v| !v.is_null());
+    let simulated = out.simulated
+        || capture
+            .provenance
+            .as_deref()
+            .is_some_and(|p| p != "hardware");
+    let plan = capture
+        .details
+        .get("apogee_plan")
+        .cloned()
+        .filter(|v| !v.is_null());
     if out.show_motor {
         out.motor = motor::view(
             &data,
@@ -612,7 +744,12 @@ pub(crate) fn live_review(state: &AppState, now_ms: i64) -> LiveReview {
         });
     }
     if out.show_flight {
-        out.flight = flight::compute(&data, Some(&capture.station_mode), capture.provenance.as_deref()).map(|mut f| {
+        out.flight = flight::compute(
+            &data,
+            Some(&capture.station_mode),
+            capture.provenance.as_deref(),
+        )
+        .map(|mut f| {
             f.simulated |= simulated;
             f
         });
@@ -635,7 +772,9 @@ async fn get_live(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
     }
     let s = state.clone();
     let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
-    let review = tokio::task::spawn_blocking(move || live_review(&s, now)).await.unwrap_or_default();
+    let review = tokio::task::spawn_blocking(move || live_review(&s, now))
+        .await
+        .unwrap_or_default();
     *LIVE_CACHE.lock().unwrap() = Some((Instant::now(), key, review.clone()));
     ([(header::CACHE_CONTROL, "no-store")], Json(review)).into_response()
 }
@@ -645,29 +784,42 @@ async fn get_live(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
 /// The FC's detailed phase changed: kept for the live summary and recorded
 /// as a `GS_FC_PHASE` row (the state report itself is not recorded), so a
 /// recording's summary knows the Apogee/Descent/Reefing/Landed edges.
-pub(crate) fn fc_phase_changed(state: &AppState, phase: crate::types::FlightState, source: crate::fc_phase::Source, event_ms: i64) {
+pub(crate) fn fc_phase_changed(
+    state: &AppState,
+    phase: crate::types::FlightState,
+    source: crate::fc_phase::Source,
+    event_ms: i64,
+) {
     note(event_ms, LiveEntry::FcPhase(phase as u8));
     let _ = state
         .db_queue_tx
-        .try_send(crate::telemetry_db::DbQueueItem::Write(crate::telemetry_db::DbWrite::Telemetry {
-            timestamp_ms: event_ms,
-            source_timestamp_ms: None,
-            data_type: "GS_FC_PHASE".into(),
-            sender_id: "GS".into(),
-            values_json: Some(format!("[{}]", phase as u8)),
-            payload_json: serde_json::json!({
-                "value": phase as u8,
-                "label": crate::mission_phase::detailed_label(phase),
-                "source": source,
-            })
-            .to_string(),
-        }));
+        .try_send(crate::telemetry_db::DbQueueItem::Write(
+            crate::telemetry_db::DbWrite::Telemetry {
+                timestamp_ms: event_ms,
+                source_timestamp_ms: None,
+                data_type: "GS_FC_PHASE".into(),
+                sender_id: "GS".into(),
+                values_json: Some(format!("[{}]", phase as u8)),
+                payload_json: serde_json::json!({
+                    "value": phase as u8,
+                    "label": crate::mission_phase::detailed_label(phase),
+                    "source": source,
+                })
+                .to_string(),
+            },
+        ));
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/flight_review/live", get(get_live))
         .route("/api/flight_review/recording/{id}", get(get_recording))
-        .route("/api/flight_review/recording/{id}/motor_export", get(get_motor_export))
-        .route("/api/flight_review/recording/{id}/flight_export", get(get_flight_export))
+        .route(
+            "/api/flight_review/recording/{id}/motor_export",
+            get(get_motor_export),
+        )
+        .route(
+            "/api/flight_review/recording/{id}/flight_export",
+            get(get_flight_export),
+        )
 }

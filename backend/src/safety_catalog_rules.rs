@@ -14,7 +14,11 @@ const TANK: &[Spec] = &[
             "Tank rating (optional): {gse.tank_rating_psi} psi. Both thresholds must stay below it.",
         ],
         modes: ALL,
-        enforced_in: &["backend/src/gse/overpressure.rs:decide", "backend/src/gse/overpressure.rs:act", "backend/src/gse/overpressure.rs:command_allowed"],
+        enforced_in: &[
+            "backend/src/gse/overpressure.rs:decide",
+            "backend/src/gse/overpressure.rs:act",
+            "backend/src/gse/overpressure.rs:command_allowed",
+        ],
         config_keys: &["gse.overpressure_relief_psi", "gse.tank_rating_psi"],
     },
     Spec {
@@ -28,7 +32,10 @@ const TANK: &[Spec] = &[
             "Detection, relief and Abort wait for no disk: they run on a thread of their own, from the readings as the radio or umbilical delivers them (the only source while that thread runs). Only while a Launch is being saved is nothing judged; the readings are judged when the save ends.",
         ],
         modes: ALL,
-        enforced_in: &["backend/src/gse/overpressure.rs:decide", "backend/src/gse/overpressure.rs:send_abort"],
+        enforced_in: &[
+            "backend/src/gse/overpressure.rs:decide",
+            "backend/src/gse/overpressure.rs:send_abort",
+        ],
         config_keys: &["gse.overpressure_abort_psi", "gse.overpressure_pilot_ms"],
     },
     Spec {
@@ -37,7 +44,10 @@ const TANK: &[Spec] = &[
         summary: "From Launch admission (or test-fire Fire commitment) onward the station only logs and alarms: PILOT is already open for firing, so no valve action, no Actuator Board overpressure abort and no Abort.",
         details: &[],
         modes: ALL,
-        enforced_in: &["backend/src/gse/overpressure.rs:launched", "backend/src/gse/overpressure.rs:burning"],
+        enforced_in: &[
+            "backend/src/gse/overpressure.rs:launched",
+            "backend/src/gse/overpressure.rs:burning",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -51,7 +61,10 @@ const TANK: &[Spec] = &[
         ],
         modes: ALL,
         enforced_in: &["backend/src/gse/overpressure.rs:Monitor::observe"],
-        config_keys: &["station.overpressure_sustain_ms", "station.pressure_fresh_ms"],
+        config_keys: &[
+            "station.overpressure_sustain_ms",
+            "station.pressure_fresh_ms",
+        ],
     },
     Spec {
         id: "overpressure-plausibility",
@@ -63,8 +76,15 @@ const TANK: &[Spec] = &[
             "A genuine high reading after an implausible step still trips, delayed by the settle time.",
         ],
         modes: ALL,
-        enforced_in: &["backend/src/gse/overpressure.rs:Monitor::observe", "backend/src/gse/overpressure.rs:board_warning"],
-        config_keys: &["station.overpressure_max_step_psi", "station.overpressure_step_ms", "station.overpressure_settle_ms"],
+        enforced_in: &[
+            "backend/src/gse/overpressure.rs:Monitor::observe",
+            "backend/src/gse/overpressure.rs:board_warning",
+        ],
+        config_keys: &[
+            "station.overpressure_max_step_psi",
+            "station.overpressure_step_ms",
+            "station.overpressure_settle_ms",
+        ],
     },
     Spec {
         id: "overpressure-latch",
@@ -84,7 +104,11 @@ const TANK: &[Spec] = &[
             "The overpressure relief above still applies in every mode.",
         ],
         modes: ALL,
-        enforced_in: &["shared/gse_sequence/src/lib.rs:Engine::pressure_ceiling_reached", "backend/src/gse.rs:tick_inner", "backend/src/gse/turbocharge.rs:guard_closed_pressure"],
+        enforced_in: &[
+            "shared/gse_sequence/src/lib.rs:Engine::pressure_ceiling_reached",
+            "backend/src/gse.rs:tick_inner",
+            "backend/src/gse/turbocharge.rs:guard_closed_pressure",
+        ],
         config_keys: &["gse.pressure_ceiling_psi"],
     },
     Spec {
@@ -100,7 +124,13 @@ const TANK: &[Spec] = &[
             "Requires Valve Board firmware with on-board overpressure protection.",
         ],
         modes: ALL,
-        enforced_in: &["ValveBoard26/Core/Src/main_thread.c:main_thread_force_outputs_safe_off", "ValveBoard26/Core/Src/safety_thread.c", "ValveBoard26/Core/Src/main_thread.c:service_overpressure", "ValveBoard26/Core/Src/overpressure.c:overpressure_step", "backend/src/gse/overpressure.rs:board_warning"],
+        enforced_in: &[
+            "ValveBoard26/Core/Src/main_thread.c:main_thread_force_outputs_safe_off",
+            "ValveBoard26/Core/Src/safety_thread.c",
+            "ValveBoard26/Core/Src/main_thread.c:service_overpressure",
+            "ValveBoard26/Core/Src/overpressure.c:overpressure_step",
+            "backend/src/gse/overpressure.rs:board_warning",
+        ],
         config_keys: &[],
     },
 ];
@@ -115,7 +145,11 @@ const FAILURES: &[Spec] = &[
             "A pause whose own closure times out keeps re-closing rather than dumping. Launch is refused until the operator acknowledges (Pause, Resume or Cancel).",
         ],
         modes: ALL,
-        enforced_in: &["shared/gse_sequence/src/lib.rs:Engine::pause_for_failure", "backend/src/gse.rs:pause_for_failure", "backend/src/gse/operational_policy.rs:pause_or_relieve_unexpected_supply"],
+        enforced_in: &[
+            "shared/gse_sequence/src/lib.rs:Engine::pause_for_failure",
+            "backend/src/gse.rs:pause_for_failure",
+            "backend/src/gse/operational_policy.rs:pause_or_relieve_unexpected_supply",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -127,7 +161,11 @@ const FAILURES: &[Spec] = &[
             "With no sequence owning the valves, an unexpected supply opening latches and relieves; lost connectivity latches and closes supplies only.",
         ],
         modes: ALL,
-        enforced_in: &["shared/gse_sequence/src/lib.rs:Engine::fault", "shared/gse_sequence/src/fill_trim.rs:Controller::fail_hazard", "backend/src/gse/operational_policy.rs:operational_tick"],
+        enforced_in: &[
+            "shared/gse_sequence/src/lib.rs:Engine::fault",
+            "shared/gse_sequence/src/fill_trim.rs:Controller::fail_hazard",
+            "backend/src/gse/operational_policy.rs:operational_tick",
+        ],
         config_keys: &["gse.pressure_ceiling_psi"],
     },
     Spec {
@@ -137,7 +175,10 @@ const FAILURES: &[Spec] = &[
         details: &[],
         modes: ALL,
         enforced_in: &["shared/gse_sequence/src/lib.rs:Engine::valve_ack_timeout"],
-        config_keys: &["station.valve_ack_timeout_ms", "station.stuck_supply_pressure_rise_psi"],
+        config_keys: &[
+            "station.valve_ack_timeout_ms",
+            "station.stuck_supply_pressure_rise_psi",
+        ],
     },
     Spec {
         id: "stale-data",
@@ -154,7 +195,10 @@ const FAILURES: &[Spec] = &[
         summary: "The fill system is healthy only while the gateway, valve, actuator and DAQ boards were heard within {station.board_recent_ms} ms with routes to both valve endpoints. Loss during a sequence pauses closed; with no sequence it latches and closes supplies only.",
         details: &["Turbocharge requires current routes and cancels (pausing) when they change."],
         modes: NOT_HITL,
-        enforced_in: &["backend/src/gse/operational_policy.rs:operational_tick", "backend/src/gse/operational_policy.rs:topology"],
+        enforced_in: &[
+            "backend/src/gse/operational_policy.rs:operational_tick",
+            "backend/src/gse/operational_policy.rs:topology",
+        ],
         config_keys: &["station.board_recent_ms"],
     },
 ];
@@ -170,7 +214,10 @@ const SEQUENCES: &[Spec] = &[
             "A failed run never keeps an older nitrogen pass. Overpressure relief still applies.",
         ],
         modes: ALL,
-        enforced_in: &["shared/gse_sequence/src/lib.rs:Engine::hold_test_pressure", "shared/gse_sequence/src/lib.rs:Engine::request"],
+        enforced_in: &[
+            "shared/gse_sequence/src/lib.rs:Engine::hold_test_pressure",
+            "shared/gse_sequence/src/lib.rs:Engine::request",
+        ],
         config_keys: &["gse.nitrogen_target_psi"],
     },
     Spec {
@@ -184,7 +231,10 @@ const SEQUENCES: &[Spec] = &[
             "Standalone Auto Cold Flow keeps its own settings: it pressurises to its own target ({gse.cold_flow_target_psi} psi) before release.",
         ],
         modes: ALL,
-        enforced_in: &["backend/src/gse/cold_flow.rs:start_target", "backend/src/gse/progress.rs:controls"],
+        enforced_in: &[
+            "backend/src/gse/cold_flow.rs:start_target",
+            "backend/src/gse/progress.rs:controls",
+        ],
         config_keys: &["gse.nitrogen_target_psi", "gse.cold_flow_target_psi"],
     },
     Spec {
@@ -196,7 +246,11 @@ const SEQUENCES: &[Spec] = &[
             "Resume waits until no earlier valve command is still being delivered.",
         ],
         modes: ALL,
-        enforced_in: &["shared/gse_sequence/src/lib.rs:Engine::request", "shared/gse_sequence/src/lib.rs:Engine::resume_test", "backend/src/gse/progress.rs:controls"],
+        enforced_in: &[
+            "shared/gse_sequence/src/lib.rs:Engine::request",
+            "shared/gse_sequence/src/lib.rs:Engine::resume_test",
+            "backend/src/gse/progress.rs:controls",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -208,17 +262,38 @@ const SEQUENCES: &[Spec] = &[
             "A Nitrogen-open command waits up to the acknowledgement deadline for the board to apply it; a supply still open after a close cancels immediately (pausing).",
         ],
         modes: ALL,
-        enforced_in: &["shared/gse_sequence/src/turbocharge.rs:Controller::tick", "backend/src/gse/turbocharge.rs:tick"],
-        config_keys: &["gse.turbocharge_max_added_mass_kg", "gse.turbocharge_pressure_deadband_psi", "gse.pressure_ceiling_psi", "gse.launch_mass_min_kg", "gse.launch_mass_max_kg"],
+        enforced_in: &[
+            "shared/gse_sequence/src/turbocharge.rs:Controller::tick",
+            "backend/src/gse/turbocharge.rs:tick",
+        ],
+        config_keys: &[
+            "gse.turbocharge_max_added_mass_kg",
+            "gse.turbocharge_pressure_deadband_psi",
+            "gse.pressure_ceiling_psi",
+            "gse.launch_mass_min_kg",
+            "gse.launch_mass_max_kg",
+        ],
     },
     Spec {
         id: "fill-limits",
         title: "Fill tolerance, refill and overfill",
         summary: "Automatic cutoff at target + {gse.fill_overfill_kg} kg, settles {gse.fill_settle_ms} ms and must land within ±{gse.fill_tolerance_kg} kg. A Start fill within {station.refill_noop_kg} kg of the target (or above it) changes nothing.",
-        details: &["Nitrous target: {fill_targets.nitrous.target_mass_kg} kg at {fill_targets.nitrous.target_pressure_psi} psi."],
+        details: &[
+            "Nitrous target: {fill_targets.nitrous.target_mass_kg} kg at {fill_targets.nitrous.target_pressure_psi} psi.",
+        ],
         modes: ALL,
-        enforced_in: &["shared/gse_sequence/src/fill_trim.rs:Controller::tick", "shared/gse_sequence/src/fill_resume.rs:resume_required"],
-        config_keys: &["gse.fill_overfill_kg", "gse.fill_settle_ms", "gse.fill_tolerance_kg", "station.refill_noop_kg", "fill_targets.nitrous.target_mass_kg", "fill_targets.nitrous.target_pressure_psi"],
+        enforced_in: &[
+            "shared/gse_sequence/src/fill_trim.rs:Controller::tick",
+            "shared/gse_sequence/src/fill_resume.rs:resume_required",
+        ],
+        config_keys: &[
+            "gse.fill_overfill_kg",
+            "gse.fill_settle_ms",
+            "gse.fill_tolerance_kg",
+            "station.refill_noop_kg",
+            "fill_targets.nitrous.target_mass_kg",
+            "fill_targets.nitrous.target_pressure_psi",
+        ],
     },
     Spec {
         id: "apogee-plan-apply",
@@ -230,8 +305,19 @@ const SEQUENCES: &[Spec] = &[
             "The fill target stays within the run tank's ullage limit at the warm-case temperature and above the planner's minimum fill.",
         ],
         modes: NOT_TEST_FIRE,
-        enforced_in: &["backend/src/apogee_planner.rs:apply_refusal", "backend/src/apogee_planner.rs:apply", "backend/src/apogee_planner/solver.rs:solve", "backend/src/web.rs:save_fill_targets"],
-        config_keys: &["fill_targets.nitrous.target_mass_kg", "fill_targets.nitrous.target_pressure_psi", "gse.pressure_ceiling_psi", "gse.turbocharge_pressure_deadband_psi", "gse.overpressure_relief_psi"],
+        enforced_in: &[
+            "backend/src/apogee_planner.rs:apply_refusal",
+            "backend/src/apogee_planner.rs:apply",
+            "backend/src/apogee_planner/solver.rs:solve",
+            "backend/src/web.rs:save_fill_targets",
+        ],
+        config_keys: &[
+            "fill_targets.nitrous.target_mass_kg",
+            "fill_targets.nitrous.target_pressure_psi",
+            "gse.pressure_ceiling_psi",
+            "gse.turbocharge_pressure_deadband_psi",
+            "gse.overpressure_relief_psi",
+        ],
     },
     Spec {
         id: "valve-freshness",
@@ -239,8 +325,15 @@ const SEQUENCES: &[Spec] = &[
         summary: "Only board reports newer than the command and younger than {station.valve_report_fresh_ms} ms confirm a valve. A requested state shows as unconfirmed for up to {station.unconfirmed_valve_timeout_ms} ms; acknowledgements time out after {station.valve_ack_timeout_ms} ms.",
         details: &[],
         modes: ALL,
-        enforced_in: &["shared/gse_sequence/src/lib.rs:Engine::confirmed", "backend/src/state.rs:expire_pending_umbilical_valve_states"],
-        config_keys: &["station.valve_report_fresh_ms", "station.unconfirmed_valve_timeout_ms", "station.valve_ack_timeout_ms"],
+        enforced_in: &[
+            "shared/gse_sequence/src/lib.rs:Engine::confirmed",
+            "backend/src/state.rs:expire_pending_umbilical_valve_states",
+        ],
+        config_keys: &[
+            "station.valve_report_fresh_ms",
+            "station.unconfirmed_valve_timeout_ms",
+            "station.valve_ack_timeout_ms",
+        ],
     },
     Spec {
         id: "supply-interlock",
@@ -248,7 +341,10 @@ const SEQUENCES: &[Spec] = &[
         summary: "Nitrogen cannot be opened during a nitrous session or unless Nitrous is freshly closed, and Nitrous cannot be opened unless Nitrogen is freshly closed (enforcement: {station.supply_enforcement_enabled}). Closes are always allowed.",
         details: &[],
         modes: ALL,
-        enforced_in: &["backend/src/gse.rs:command_allowed", "backend/src/gse/operational_policy.rs:check_report_safety"],
+        enforced_in: &[
+            "backend/src/gse.rs:command_allowed",
+            "backend/src/gse/operational_policy.rs:check_report_safety",
+        ],
         config_keys: &["station.supply_enforcement_enabled"],
     },
 ];
@@ -260,7 +356,10 @@ const LAUNCH: &[Spec] = &[
         summary: "A board that reported Abort locks Launch. Boards that are absent do not.",
         details: &[],
         modes: ALL,
-        enforced_in: &["backend/src/board_abort.rs:blocked_message", "backend/src/board_abort.rs:validate_launch_revision"],
+        enforced_in: &[
+            "backend/src/board_abort.rs:blocked_message",
+            "backend/src/board_abort.rs:validate_launch_revision",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -275,7 +374,14 @@ const LAUNCH: &[Spec] = &[
             "A Launch that ends with none of its packets taken for sending reached no board: what the press recorded (the Fire stage, the inhibition and the lock) is undone and the journal keeps the attempt as refused and undone, so Launch is available again (\"Launch refused, nothing was sent; Launch is available again\"). Never once any packet was taken, and never after a newer Stop, Abort or reset or while an Abort is latched: Launch then stays locked.",
         ],
         modes: ALL,
-        enforced_in: &["backend/src/board_abort.rs:blocked_message", "backend/src/board_abort.rs:note_reset_completed", "backend/src/launch_history.rs:launch_locked", "backend/src/board_recovery.rs:try_release_launch_lock", "backend/src/gse.rs:launch_journal_block", "backend/src/gse/launch_undo.rs:undo_unsent_launch"],
+        enforced_in: &[
+            "backend/src/board_abort.rs:blocked_message",
+            "backend/src/board_abort.rs:note_reset_completed",
+            "backend/src/launch_history.rs:launch_locked",
+            "backend/src/board_recovery.rs:try_release_launch_lock",
+            "backend/src/gse.rs:launch_journal_block",
+            "backend/src/gse/launch_undo.rs:undo_unsent_launch",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -293,7 +399,10 @@ const LAUNCH: &[Spec] = &[
         summary: "Launch is refused while a failure pause is held or a tank overpressure error is latched.",
         details: &[],
         modes: NOT_HITL,
-        enforced_in: &["backend/src/gse/operational_policy.rs:operational_launch_allowed", "backend/src/gse/overpressure.rs:command_allowed"],
+        enforced_in: &[
+            "backend/src/gse/operational_policy.rs:operational_launch_allowed",
+            "backend/src/gse/overpressure.rs:command_allowed",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -308,7 +417,11 @@ const LAUNCH: &[Spec] = &[
             "HITL has no operational Launch gate, so the window does not apply there.",
         ],
         modes: NOT_HITL,
-        enforced_in: &["shared/gse_sequence/src/lib.rs:Config::launch_mass_ready", "backend/src/gse/operational_policy.rs:operational_launch_allowed", "backend/src/gse/operational_policy.rs:launch_mass_refusal"],
+        enforced_in: &[
+            "shared/gse_sequence/src/lib.rs:Config::launch_mass_ready",
+            "backend/src/gse/operational_policy.rs:operational_launch_allowed",
+            "backend/src/gse/operational_policy.rs:launch_mass_refusal",
+        ],
         config_keys: &["gse.launch_mass_min_kg", "gse.launch_mass_max_kg"],
     },
     Spec {
@@ -338,16 +451,24 @@ const LAUNCH: &[Spec] = &[
         summary: "In flight mode a queued Launch waits for the QD retraction acknowledgement (timeout {station.qd_ack_timeout_ms} ms), then {station.qd_settle_ms} ms of settling, and re-checks every launch gate before dispatch. A superseded admission or changed prerequisite cancels it.",
         details: &[],
         modes: FLIGHT_ONLY,
-        enforced_in: &["shared/gse_sequence/src/qd_wait.rs:QdWait", "backend/src/gse/operational_policy.rs:operational_tick"],
+        enforced_in: &[
+            "shared/gse_sequence/src/qd_wait.rs:QdWait",
+            "backend/src/gse/operational_policy.rs:operational_tick",
+        ],
         config_keys: &["station.qd_settle_ms", "station.qd_ack_timeout_ms"],
     },
     Spec {
         id: "plumbing-retraction",
         title: "Plumbing retraction",
         summary: "Plumbing retraction is admitted only when launch is otherwise allowed; its completion timeout is {station.plumbing_completion_timeout_ms} ms (depends on the configured drive mode).",
-        details: &["The auxiliary drive powers the QD actuator for 25 s and then reports complete. Neither the Actuator Board nor the station can sense the actuator's limit switch or the QD: the operator checks by eye that it has disconnected. The station has no QD-disconnect confirmation or gate."],
+        details: &[
+            "The auxiliary drive powers the QD actuator for 25 s and then reports complete. Neither the Actuator Board nor the station can sense the actuator's limit switch or the QD: the operator checks by eye that it has disconnected. The station has no QD-disconnect confirmation or gate.",
+        ],
         modes: NOT_HITL,
-        enforced_in: &["backend/src/gse/operational_policy.rs:handle_operational_command", "backend/src/actuator_plumbing/mod.rs:completion_timeout_ms"],
+        enforced_in: &[
+            "backend/src/gse/operational_policy.rs:handle_operational_command",
+            "backend/src/actuator_plumbing/mod.rs:completion_timeout_ms",
+        ],
         config_keys: &["station.plumbing_completion_timeout_ms"],
     },
 ];
@@ -363,8 +484,15 @@ const STOP: &[Spec] = &[
             "If power is lost after the Abort was sent and before its record was saved, the station restarts as it was last saved, without this abort latched. The boards that received the Abort stay aborted.",
         ],
         modes: FLIGHT,
-        enforced_in: &["backend/src/safety_task.rs:abort_watch", "backend/src/gse/automatic_abort.rs:claim_from_source", "backend/src/gse/automatic_abort.rs:send_claimed"],
-        config_keys: &["station.board_offline_abort_ms", "station.board_offline_display_ms"],
+        enforced_in: &[
+            "backend/src/safety_task.rs:abort_watch",
+            "backend/src/gse/automatic_abort.rs:claim_from_source",
+            "backend/src/gse/automatic_abort.rs:send_claimed",
+        ],
+        config_keys: &[
+            "station.board_offline_abort_ms",
+            "station.board_offline_display_ms",
+        ],
     },
     Spec {
         id: "no-automatic-abort-after-launch",
@@ -377,7 +505,12 @@ const STOP: &[Spec] = &[
             "The one exception is a Launch the boards received only in part: see \"Partly delivered Launch is aborted\".",
         ],
         modes: ALL,
-        enforced_in: &["backend/src/gse/automatic_abort.rs:stage_allows_automatic_abort", "backend/src/gse/automatic_abort.rs:admit_launch", "backend/src/gse.rs:automatic_abort_allowed", "backend/src/mission_phase.rs:MissionPhase::automatic_aborts_allowed"],
+        enforced_in: &[
+            "backend/src/gse/automatic_abort.rs:stage_allows_automatic_abort",
+            "backend/src/gse/automatic_abort.rs:admit_launch",
+            "backend/src/gse.rs:automatic_abort_allowed",
+            "backend/src/mission_phase.rs:MissionPhase::automatic_aborts_allowed",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -401,7 +534,11 @@ const STOP: &[Spec] = &[
         summary: "Stop/Abort is admitted ahead of other commands, retires every automatic owner and latches the abort indicator; afterwards only abort-safe outputs (close supplies or PILOT, open Dump or Vent, igniter off, the Actuator Board overpressure abort) are sent until the abort is cleared.",
         details: &[],
         modes: ALL,
-        enforced_in: &["backend/src/gse.rs:abort_safe_control", "backend/src/gse.rs:handle_command_inner", "backend/src/gse.rs:clear_abort"],
+        enforced_in: &[
+            "backend/src/gse.rs:abort_safe_control",
+            "backend/src/gse.rs:handle_command_inner",
+            "backend/src/gse.rs:clear_abort",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -416,7 +553,14 @@ const STOP: &[Spec] = &[
             "Before touching any board, recovery waits until no control frame is still in flight to the boards it resets, or to the relay that carries traffic to them (the RF Board for the AV bay, the Gateway Board for the fill boards). Traffic owed only to other boards does not hold it. A phase or settings publication, or an earlier recovery query, still unacknowledged after 3 s is superseded by the recovery's own request; an undelivered Abort is waited for up to 12 s; an undelivered valve, actuator or flight command is never superseded. When it gives up, it names the frame and the boards it is owed to.",
         ],
         modes: ALL,
-        enforced_in: &["backend/src/board_recovery.rs:safe_output_mask", "backend/src/board_abort.rs:note_reset_completed", "backend/src/board_recovery.rs:pending_target_satisfied", "backend/src/board_recovery/coordinator.rs:quiesce_blockers", "backend/src/board_recovery/coordinator.rs:complete_satisfied_pending", "backend/src/board_recovery/coordinator.rs:finish_without_absent"],
+        enforced_in: &[
+            "backend/src/board_recovery.rs:safe_output_mask",
+            "backend/src/board_abort.rs:note_reset_completed",
+            "backend/src/board_recovery.rs:pending_target_satisfied",
+            "backend/src/board_recovery/coordinator.rs:quiesce_blockers",
+            "backend/src/board_recovery/coordinator.rs:complete_satisfied_pending",
+            "backend/src/board_recovery/coordinator.rs:finish_without_absent",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -429,7 +573,10 @@ const STOP: &[Spec] = &[
             "An Abort or a Stop arriving while it is checked makes it refuse; one arriving after it latches again. The action is recorded in the launch journal under the operator's name; the published FLIGHT_STATE is what a restart restores.",
         ],
         modes: ALL,
-        enforced_in: &["backend/src/board_recovery/station_recover.rs:block_reason", "backend/src/gse.rs:commit_station_recovery"],
+        enforced_in: &[
+            "backend/src/board_recovery/station_recover.rs:block_reason",
+            "backend/src/gse.rs:commit_station_recovery",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -443,7 +590,12 @@ const STOP: &[Spec] = &[
             "Shown in a banner on the primary and the RRLS (the state is in the station-state broadcast); every start and stop is logged, notified and recorded with its times in radio_reject_test.jsonl.",
         ],
         modes: ALL,
-        enforced_in: &["backend/src/radio_reject_test.rs:allowed_state", "backend/src/radio_reject_test.rs:note_abort", "backend/src/radio_reject_test.rs:tick", "backend/src/comms.rs:radio_test_wire"],
+        enforced_in: &[
+            "backend/src/radio_reject_test.rs:allowed_state",
+            "backend/src/radio_reject_test.rs:note_abort",
+            "backend/src/radio_reject_test.rs:tick",
+            "backend/src/comms.rs:radio_test_wire",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -457,7 +609,13 @@ const STOP: &[Spec] = &[
             "Refused while the station is Aborted, in flight (from Launch until the station is Landed; available again once Landed), and in test fire while the station is in Startup or Idle (use Review recovery or Reset all boards there). A board left in Launch after the station returned to Idle is resynced to Idle without an Abort and without latching one. The flight computer and the metadata boards are not resynced: the FC owns its flight states, and the others already follow the published phase.",
         ],
         modes: ALL,
-        enforced_in: &["backend/src/board_recovery.rs:resync_target", "backend/src/board_recovery.rs:resync_work_block_reason", "backend/src/gse.rs:overpressure_holds_abort", "ActuatorBoard26/Core/Src/board_recovery_wire.c", "ValveBoard26/Core/Src/thread_comm.c"],
+        enforced_in: &[
+            "backend/src/board_recovery.rs:resync_target",
+            "backend/src/board_recovery.rs:resync_work_block_reason",
+            "backend/src/gse.rs:overpressure_holds_abort",
+            "ActuatorBoard26/Core/Src/board_recovery_wire.c",
+            "ValveBoard26/Core/Src/thread_comm.c",
+        ],
         config_keys: &[],
     },
 ];
@@ -480,7 +638,9 @@ const PHASES: &[Spec] = &[
         id: "fc-owns-landing",
         title: "FC owns landing",
         summary: "In flight changes to Landed only when the FC reports it. The one exception: once the T clock is past T+5 min, 2.5 continuous minutes without FC contact marks the phase Landed. When contact returns, the FC's reported state wins again. Before T+5 min comms loss never changes the phase.",
-        details: &["The fallback only changes the displayed phase; it sends nothing to any board and the detailed flight state is untouched."],
+        details: &[
+            "The fallback only changes the displayed phase; it sends nothing to any board and the detailed flight state is untouched.",
+        ],
         modes: FLIGHT,
         enforced_in: &["backend/src/mission_phase.rs:fc_contact_lost_after_flight"],
         config_keys: &[],
@@ -489,9 +649,14 @@ const PHASES: &[Spec] = &[
         id: "fc-owns-in-flight-checks",
         title: "FC owns in-flight checks",
         summary: "In-flight control is the FC's alone, because radio telemetry can drop out. The station checks the vehicle's sensors and health (gyro, barometer, GPS position, Kalman state, PB/VB battery, battery current, ox tank pressure range) on the pad only: Startup through Armed, or Aborted, with no Launch attempt on record. It checks no accelerometer threshold. The GB's battery current is checked in every phase. The FC owns its sensor plausibility and break-up abort; Abort stays an operator action.",
-        details: &["These checks only warn; none sends a command. A board's own GENERIC_ERROR is shown in every phase but pauses the fill only on the pad."],
+        details: &[
+            "These checks only warn; none sends a command. A board's own GENERIC_ERROR is shown in every phase but pauses the fill only on the pad.",
+        ],
         modes: FLIGHT,
-        enforced_in: &["backend/src/safety_task.rs:value_range_warnings", "backend/src/safety_task.rs:vehicle_checks_on_pad"],
+        enforced_in: &[
+            "backend/src/safety_task.rs:value_range_warnings",
+            "backend/src/safety_task.rs:vehicle_checks_on_pad",
+        ],
         config_keys: &[],
     },
 ];
@@ -516,7 +681,10 @@ const INTERLOCKS: &[Spec] = &[
             "Plumbing retraction delay ({station.hitl_plumbing_delay_interlock_enabled}), checklists ({station.hitl_checklist_interlock_enabled}), supply interlock ({station.hitl_supply_interlock_enabled}), board-state proof ({station.hitl_board_proof_interlock_enabled}).",
         ],
         modes: HITL,
-        enforced_in: &["backend/src/state.rs:hitl_button_interlock_satisfied", "backend/src/state.rs:hitl_launch_interlock_satisfied"],
+        enforced_in: &[
+            "backend/src/state.rs:hitl_button_interlock_satisfied",
+            "backend/src/state.rs:hitl_launch_interlock_satisfied",
+        ],
         config_keys: &[
             "station.hitl_button_interlock_enabled",
             "station.hitl_launch_interlock_enabled",
@@ -530,9 +698,16 @@ const INTERLOCKS: &[Spec] = &[
         id: "ignition-pair",
         title: "Ignition pair proof",
         summary: "Ignition commands are refused on any board Abort and, while board-state proof is enforced ({station.ignition_pair_proof_enforced}; always on outside HITL), without fresh non-Abort Actuator and Valve Board readbacks and current routes.",
-        details: &["A Launch is refused, with nothing sent and Launch not locked, unless those readbacks and the required boards' states stay fresh for 2 s more: its attempt is saved before they are checked again."],
+        details: &[
+            "A Launch is refused, with nothing sent and Launch not locked, unless those readbacks and the required boards' states stay fresh for 2 s more: its attempt is saved before they are checked again.",
+        ],
         modes: ALL,
-        enforced_in: &["backend/src/ignition_pair.rs:proof_enforced", "backend/src/gse.rs:launch_preflight", "backend/src/gse.rs:admit_launch_intent", "backend/src/gse.rs:queue_controller_with_launch_revision"],
+        enforced_in: &[
+            "backend/src/ignition_pair.rs:proof_enforced",
+            "backend/src/gse.rs:launch_preflight",
+            "backend/src/gse.rs:admit_launch_intent",
+            "backend/src/gse.rs:queue_controller_with_launch_revision",
+        ],
         config_keys: &["station.ignition_pair_proof_enforced"],
     },
     Spec {
@@ -548,9 +723,14 @@ const INTERLOCKS: &[Spec] = &[
         id: "checklists",
         title: "Checklists and sign-off",
         summary: "When checklist enforcement is on ({station.checklist_enforcement_enabled}), every required checklist must be complete and signed off before Launch, in normal, testing and test-fire mode. The \"Nitrogen cold-flow test passed\" item completes when the nitrogen test passes (Dump or Cold flow from its top-step hold).",
-        details: &["Shared checklist storage must be durably ready and match the qualified definition."],
+        details: &[
+            "Shared checklist storage must be durably ready and match the qualified definition.",
+        ],
         modes: NOT_HITL,
-        enforced_in: &["backend/src/checklists.rs:launch_block", "backend/src/checklists/paired/mod.rs:qualification_allowed"],
+        enforced_in: &[
+            "backend/src/checklists.rs:launch_block",
+            "backend/src/checklists/paired/mod.rs:qualification_allowed",
+        ],
         config_keys: &["station.checklist_enforcement_enabled"],
     },
 ];
@@ -571,7 +751,10 @@ const BOARDS: &[Spec] = &[
             "Cleared only by an authenticated board-recovery job (Reset all boards). The latch survives board resets (TAMP backup registers) unless backup power is lost.",
         ],
         modes: ALL,
-        enforced_in: &["ActuatorBoard26/Core/Src/safety_task.c:299", "ValveBoard26/Core/Src/safety_thread.c:52"],
+        enforced_in: &[
+            "ActuatorBoard26/Core/Src/safety_task.c:299",
+            "ValveBoard26/Core/Src/safety_thread.c:52",
+        ],
         config_keys: &[],
     },
     // VB Core/Inc/vent_countdown.h, Core/Src/vent_countdown.c, main_thread.c:service_vent_countdown,
@@ -588,7 +771,12 @@ const BOARDS: &[Spec] = &[
             "The board reports it as a warning on change and every 5 s; the station shows \"Link lost\" / \"Continuity broken: auto-vent in M:SS\" and \"Auto-vented\" (GET /api/gse/status auto_vent). Applies in every mode: test fire, flight and HITL run the same firmware.",
         ],
         modes: ALL,
-        enforced_in: &["ValveBoard26/Core/Src/vent_countdown.c:vent_countdown_step", "ValveBoard26/Core/Src/main_thread.c:service_vent_countdown", "ValveBoard26/Core/Src/safety_thread.c:safety_check_continuity", "backend/src/gse/auto_vent.rs:board_warning"],
+        enforced_in: &[
+            "ValveBoard26/Core/Src/vent_countdown.c:vent_countdown_step",
+            "ValveBoard26/Core/Src/main_thread.c:service_vent_countdown",
+            "ValveBoard26/Core/Src/safety_thread.c:safety_check_continuity",
+            "backend/src/gse/auto_vent.rs:board_warning",
+        ],
         config_keys: &[],
     },
     // VB safety_thread.c:82-119; AB safety_task.c:390-405 (ADC start); AB safety_task.c:367-372 (mismatch inert)
@@ -596,9 +784,14 @@ const BOARDS: &[Spec] = &[
         id: "board-fault-abort",
         title: "Board fault aborts (AB, VB)",
         summary: "VB latches Abort when igniter continuity is lost and AB when its safety ADC fails to start, both only between Startup and Launch. AB's ADC output-mismatch check only counts and does not abort.",
-        details: &["After Launch a VB continuity break never aborts; it starts the post-Launch auto-vent countdown. Reported as SEDS_AUTO_ABORT_V1 packets; cleared by Reset all boards."],
+        details: &[
+            "After Launch a VB continuity break never aborts; it starts the post-Launch auto-vent countdown. Reported as SEDS_AUTO_ABORT_V1 packets; cleared by Reset all boards.",
+        ],
         modes: ALL,
-        enforced_in: &["ValveBoard26/Core/Src/safety_thread.c:82", "ActuatorBoard26/Core/Src/safety_task.c:390"],
+        enforced_in: &[
+            "ValveBoard26/Core/Src/safety_thread.c:82",
+            "ActuatorBoard26/Core/Src/safety_task.c:390",
+        ],
         config_keys: &[],
     },
     // VB Core/Src/overpressure.c:48-134,179-204; main_thread.c:300-376; thread_comm.c:218-278; overpressure.h:14-18
@@ -613,7 +806,13 @@ const BOARDS: &[Spec] = &[
             "Stale, invalid or implausible pressure (a step over 150 psi per 20 ms, then 1 s to settle) only reports. The Valve Board relief clears on a GS acknowledgement once a fresh sample is below 850 psi; any Abort (Valve Board or Actuator Board) needs Reset all boards.",
         ],
         modes: ALL,
-        enforced_in: &["ValveBoard26/Core/Src/overpressure.c:88", "ValveBoard26/Core/Src/thread_comm.c:220", "ActuatorBoard26/Core/Src/telemetry.c:266", "ActuatorBoard26/Core/Src/telemetry.c:305", "ActuatorBoard26/Core/Src/thread_comm.c:455"],
+        enforced_in: &[
+            "ValveBoard26/Core/Src/overpressure.c:88",
+            "ValveBoard26/Core/Src/thread_comm.c:220",
+            "ActuatorBoard26/Core/Src/telemetry.c:266",
+            "ActuatorBoard26/Core/Src/telemetry.c:305",
+            "ActuatorBoard26/Core/Src/thread_comm.c:455",
+        ],
         config_keys: &[],
     },
     // AB telemetry.c:297-326 (Abort_handler), thread_comm.c:455-470 (thread_comm_request_automatic_abort); VB telemetry.c:357-373, thread_comm.c:574-589; FC telemetry.c:849-861
@@ -626,7 +825,11 @@ const BOARDS: &[Spec] = &[
             "Tank overpressure also reaches the AB as the automatic ACTUATOR_COMMAND 16 (from the VB at 850 psi, from the GS at 850 and 950 psi), obeyed before Launch, Startup included.",
         ],
         modes: ALL,
-        enforced_in: &["ActuatorBoard26/Core/Src/thread_comm.c:455", "ValveBoard26/Core/Src/thread_comm.c:574", "FlightComputer26/Core/Src/telemetry.c:849"],
+        enforced_in: &[
+            "ActuatorBoard26/Core/Src/thread_comm.c:455",
+            "ValveBoard26/Core/Src/thread_comm.c:574",
+            "FlightComputer26/Core/Src/telemetry.c:849",
+        ],
         config_keys: &[],
     },
     // AB board_abort_latch.c:4-42,72-86,106-120; thread_comm.c:170-192,304,610-654,1228; VB thread_comm.c:170-191,373,751,776-794
@@ -640,7 +843,11 @@ const BOARDS: &[Spec] = &[
             "Cleared by Reset all boards (board-recovery job) or loss of backup power.",
         ],
         modes: ALL,
-        enforced_in: &["ActuatorBoard26/Core/Src/board_abort_latch.c:32", "ActuatorBoard26/Core/Src/thread_comm.c:646", "ValveBoard26/Core/Src/thread_comm.c:786"],
+        enforced_in: &[
+            "ActuatorBoard26/Core/Src/board_abort_latch.c:32",
+            "ActuatorBoard26/Core/Src/thread_comm.c:646",
+            "ValveBoard26/Core/Src/thread_comm.c:786",
+        ],
         config_keys: &[],
     },
     // Core/Src/board_watchdog.c:37-42 (FC :32-37); VB main_thread.c:547-550,562; AB main_task.c:378-380,585
@@ -648,9 +855,14 @@ const BOARDS: &[Spec] = &[
         id: "board-watchdog-reset",
         title: "Board watchdog reset and safe defaults",
         summary: "Every board resets through its independent watchdog after about 16 s without a task check-in and reports the cause in BOARD_HEALTH. After any reset VB starts with PILOT closed and Vent and Dump open, and AB and VB hold outputs safe while storage is not ready with no launch continuity.",
-        details: &["Reported to Launch rules: an in-flight VB reset vents the tank and an in-flight AB reset with a storage fault keeps the igniter and fill off. No abort latch is set by the reset itself."],
+        details: &[
+            "Reported to Launch rules: an in-flight VB reset vents the tank and an in-flight AB reset with a storage fault keeps the igniter and fill off. No abort latch is set by the reset itself.",
+        ],
         modes: ALL,
-        enforced_in: &["ValveBoard26/Core/Src/main_thread.c:547", "ActuatorBoard26/Core/Src/main_task.c:585"],
+        enforced_in: &[
+            "ValveBoard26/Core/Src/main_thread.c:547",
+            "ActuatorBoard26/Core/Src/main_task.c:585",
+        ],
         config_keys: &[],
     },
     // AB main_task.c:41-47,150,168,300-334; VB main_thread.c:26-28,214-259
@@ -660,7 +872,10 @@ const BOARDS: &[Spec] = &[
         summary: "AB turns the igniter on 5 s after the accepted Launch timestamp (T−5 s) and off automatically after 10 s, then holds it off for 1.5 s; VB opens PILOT 10 s after acceptance for 1.5 s. A Launch timestamp more than 5 s old or 1 s in the future is refused, and any Abort or Stop drives the igniter low.",
         details: &[],
         modes: ALL,
-        enforced_in: &["ActuatorBoard26/Core/Src/main_task.c:300", "ValveBoard26/Core/Src/main_thread.c:214"],
+        enforced_in: &[
+            "ActuatorBoard26/Core/Src/main_task.c:300",
+            "ValveBoard26/Core/Src/main_thread.c:214",
+        ],
         config_keys: &[],
     },
     // FC control_thread.c kalman_stop/kalman_reset/kalman_start; fc_recovery_owner.c fc_recovery_request_kf_stop
@@ -674,7 +889,11 @@ const BOARDS: &[Spec] = &[
             "Kalman: start exists in HITL only: the FC starts its estimator as an internal Launch does, from Postinit or Armed, without admitting a station flight; it refuses it after a reset or Stop until the station Launch starts the next flight.",
         ],
         modes: NOT_TEST_FIRE,
-        enforced_in: &["backend/src/fc_kalman.rs:refusal", "FlightComputer26/Core/Src/control_thread.c:kalman_stop", "FlightComputer26/Core/Src/fc_recovery_owner.c:fc_recovery_request_kf_stop"],
+        enforced_in: &[
+            "backend/src/fc_kalman.rs:refusal",
+            "FlightComputer26/Core/Src/control_thread.c:kalman_stop",
+            "FlightComputer26/Core/Src/fc_recovery_owner.c:fc_recovery_request_kf_stop",
+        ],
         config_keys: &[],
     },
     // FC recovery.c:273-297,643-669,868-871; fcconfig.h:143-144
@@ -682,7 +901,9 @@ const BOARDS: &[Spec] = &[
         id: "board-fc-sensor-abort",
         title: "FC sensor-failure abort",
         summary: "Before flight the FC enters its aborted state after 120 bad IMU or barometer samples and waits for a command. After Launch the same fault only restarts its evaluator with a tenfold limit, which can delay deployment but never aborts.",
-        details: &["Reported to the GS as ABORT_LATCHED in board recovery. Cleared by a Launch command or a Startup reset; the Startup reset also restores the 120-sample limit. The limits are fixed: the operator threshold commands are retired."],
+        details: &[
+            "Reported to the GS as ABORT_LATCHED in board recovery. Cleared by a Launch command or a Startup reset; the Startup reset also restores the 120-sample limit. The limits are fixed: the operator threshold commands are retired.",
+        ],
         modes: FLIGHT,
         enforced_in: &["FlightComputer26/Core/Src/recovery.c:643"],
         config_keys: &[],
@@ -692,7 +913,9 @@ const BOARDS: &[Spec] = &[
         id: "board-fc-vigilant",
         title: "FC vigilant watchdog (reported)",
         summary: "Reported to Launch rules: the FC's vigilant watchdog (on by default, also forced on by GPS faults) can advance Ascent..Descent to Descent or Reefing without firing, because its pyro calls are commented out. That suppresses the drogue, and the main then refuses because the drogue did not fire.",
-        details: &["The GS sees only the flight-state change; the deployment notification then reads the state change, not a confirmed pulse. Not changed in this release."],
+        details: &[
+            "The GS sees only the flight-state change; the deployment notification then reads the state change, not a confirmed pulse. Not changed in this release.",
+        ],
         modes: FLIGHT,
         enforced_in: &["FlightComputer26/Core/Src/evaluation.c:357"],
         config_keys: &[],
@@ -724,7 +947,10 @@ const BOARDS: &[Spec] = &[
         summary: "These boards never abort or switch a rail off by themselves; only the watchdog reset applies. A Gateway outage stops GS heartbeats reaching AB and VB, which can trigger their heartbeat abort before Launch.",
         details: &[],
         modes: ALL,
-        enforced_in: &["PowerBoard26/Core/Src/ltc2990.c:318", "gateway-board26/Core/Src/ltc2990.c:250"],
+        enforced_in: &[
+            "PowerBoard26/Core/Src/ltc2990.c:318",
+            "gateway-board26/Core/Src/ltc2990.c:250",
+        ],
         config_keys: &[],
     },
 ];
@@ -739,7 +965,11 @@ const IGT_RULES: &[Spec] = &[
             "Launch goes to the FC and the Valve Board as in flight. GroundStationLaunch and the phase steps are not offered.",
         ],
         modes: IGT,
-        enforced_in: &["backend/src/station_mode_switch.rs:can_change", "backend/src/station_mode_switch.rs:station_busy", "backend/src/station_mode_switch.rs:normal_links_present"],
+        enforced_in: &[
+            "backend/src/station_mode_switch.rs:can_change",
+            "backend/src/station_mode_switch.rs:station_busy",
+            "backend/src/station_mode_switch.rs:normal_links_present",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -751,16 +981,26 @@ const IGT_RULES: &[Spec] = &[
             "Every gate is checked again at confirm.",
         ],
         modes: IGT,
-        enforced_in: &["backend/src/igt.rs:gate", "backend/src/igt.rs:confirm", "FlightComputer26/Core/Src/ground_test.c:igt_command"],
+        enforced_in: &[
+            "backend/src/igt.rs:gate",
+            "backend/src/igt.rs:confirm",
+            "FlightComputer26/Core/Src/ground_test.c:igt_command",
+        ],
         config_keys: &[],
     },
     Spec {
         id: "igt-live-pyro",
         title: "LIVE PYRO",
         summary: "LIVE PYRO is armed only by an administrator who types LIVE PYRO in a single-use 15 s review, while the FC reports ground test Ready and before Launch. The FC accepts IgtLivePyro only in Ready.",
-        details: &["Dry-run (IgtDryRun) is accepted at any time, including in flight: it only makes things safer."],
+        details: &[
+            "Dry-run (IgtDryRun) is accepted at any time, including in flight: it only makes things safer.",
+        ],
         modes: IGT,
-        enforced_in: &["backend/src/igt.rs:principal_allowed", "backend/src/igt.rs:confirm", "backend/src/igt.rs:gate"],
+        enforced_in: &[
+            "backend/src/igt.rs:principal_allowed",
+            "backend/src/igt.rs:confirm",
+            "backend/src/igt.rs:gate",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -769,7 +1009,11 @@ const IGT_RULES: &[Spec] = &[
         summary: "The plain command path refuses IgtEnter and IgtLivePyro; it accepts IgtDryRun and IgtExit. Every Ground test command is refused, and not offered, in normal, test-fire and testing modes, and refused in HITL unless the HITL replay is on.",
         details: &[],
         modes: IGT,
-        enforced_in: &["backend/src/igt.rs:requires_ticket", "backend/src/igt.rs:command_gate", "backend/src/types.rs:available_in"],
+        enforced_in: &[
+            "backend/src/igt.rs:requires_ticket",
+            "backend/src/igt.rs:command_gate",
+            "backend/src/types.rs:available_in",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -780,15 +1024,25 @@ const IGT_RULES: &[Spec] = &[
             "Launch sends FC Launch and the Valve Board Sequence, as in flight.",
             "HITL with the HITL replay on uses the same gate: Launch takes the FC path and needs FC ground test Ready. Its QD and fill rules stay HITL's.",
         ],
-        modes: Modes { flight: false, hitl: true, test_fire: false, igt: true },
-        enforced_in: &["backend/src/gse/operational_policy.rs:launch_route_ready", "backend/src/igt.rs:launch_refusal"],
+        modes: Modes {
+            flight: false,
+            hitl: true,
+            test_fire: false,
+            igt: true,
+        },
+        enforced_in: &[
+            "backend/src/gse/operational_policy.rs:launch_route_ready",
+            "backend/src/igt.rs:launch_refusal",
+        ],
         config_keys: &[],
     },
     Spec {
         id: "igt-replay-admission",
         title: "FC replay admission",
         summary: "The FC replays its SD-card flight only if the mode was entered from Startup before Postinit and Launch, the CSV set validated (Ready) before Launch, the vehicle was at rest at Launch acceptance (|a| within g +/- 1.5 m/s^2, every gyro axis below 15 deg/s, |baro alt| below 20 m) and no reset happened since. Otherwise it stays in Fault on real sensors.",
-        details: &["Launch itself is not refused by the FC: the Valve Board and Actuator Board fire, and the FC runs its normal flight logic on real stand data."],
+        details: &[
+            "Launch itself is not refused by the FC: the Valve Board and Actuator Board fire, and the FC runs its normal flight logic on real stand data.",
+        ],
         modes: IGT,
         enforced_in: &["FlightComputer26/Core/Src/ground_test.c:igt_launch"],
         config_keys: &[],
@@ -806,9 +1060,14 @@ const IGT_RULES: &[Spec] = &[
         id: "igt-dry-run-default",
         title: "Dry-run by default",
         summary: "While the FC ground test mode is on and LIVE PYRO is not armed, every drogue and main pulse (including a manual Deploy or Expand) is logged and reported, but no output is driven.",
-        details: &["The station labels the deployment \"SIMULATED flight: drogue DRY-RUN (not fired)\" or \"SIMULATED flight: LIVE drogue fired\"."],
+        details: &[
+            "The station labels the deployment \"SIMULATED flight: drogue DRY-RUN (not fired)\" or \"SIMULATED flight: LIVE drogue fired\".",
+        ],
         modes: IGT,
-        enforced_in: &["FlightComputer26/Core/Src/deployment_pulse.c:deployment_pulse_start", "backend/src/recovery_events.rs:notification_text_igt"],
+        enforced_in: &[
+            "FlightComputer26/Core/Src/deployment_pulse.c:deployment_pulse_start",
+            "backend/src/recovery_events.rs:notification_text_igt",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -829,8 +1088,17 @@ const IGT_RULES: &[Spec] = &[
             "The reason is shown on the Launch controls and returned by the command path. Test fire hides the AV bay, but the FC's BOARD_HEALTH is still read for this.",
             "A ground-test image can never be launched for real.",
         ],
-        modes: Modes { flight: true, hitl: false, test_fire: true, igt: false },
-        enforced_in: &["backend/src/igt.rs:latch_mode", "backend/src/igt.rs:latch_refusal", "backend/src/igt.rs:launch_command_refusal"],
+        modes: Modes {
+            flight: true,
+            hitl: false,
+            test_fire: true,
+            igt: false,
+        },
+        enforced_in: &[
+            "backend/src/igt.rs:latch_mode",
+            "backend/src/igt.rs:latch_refusal",
+            "backend/src/igt.rs:launch_command_refusal",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -838,17 +1106,35 @@ const IGT_RULES: &[Spec] = &[
         title: "No latch in HITL or the integrated ground test",
         summary: "In HITL (with or without the HITL replay) a ground-test image raises an informational notification only and Launch is allowed. In integrated ground test mode it is expected and shown as an indicator only.",
         details: &[],
-        modes: Modes { flight: false, hitl: true, test_fire: false, igt: true },
-        enforced_in: &["backend/src/igt.rs:latch_mode", "backend/src/igt.rs:sync_image_notice"],
+        modes: Modes {
+            flight: false,
+            hitl: true,
+            test_fire: false,
+            igt: true,
+        },
+        enforced_in: &[
+            "backend/src/igt.rs:latch_mode",
+            "backend/src/igt.rs:sync_image_notice",
+        ],
         config_keys: &[],
     },
     Spec {
         id: "igt-image-mismatch",
         title: "Flight image in a ground-test mode",
         summary: "In integrated ground test mode, or HITL with the HITL replay on, an FC reporting a flight image raises the warning \"FC is running a flight image: integrated ground test unavailable, flash the ground-test image\" as soon as it is seen; it clears when a ground-test image is reported.",
-        details: &["IgtEnter, LIVE PYRO and the IGT Launch gate are refused while the FC has no ground-test support."],
-        modes: Modes { flight: false, hitl: true, test_fire: false, igt: true },
-        enforced_in: &["backend/src/igt.rs:sync_image_notice", "backend/src/igt.rs:gate"],
+        details: &[
+            "IgtEnter, LIVE PYRO and the IGT Launch gate are refused while the FC has no ground-test support.",
+        ],
+        modes: Modes {
+            flight: false,
+            hitl: true,
+            test_fire: false,
+            igt: true,
+        },
+        enforced_in: &[
+            "backend/src/igt.rs:sync_image_notice",
+            "backend/src/igt.rs:gate",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -869,7 +1155,11 @@ const IGT_RULES: &[Spec] = &[
             "Advance and Rewind are refused while the FC reports Sim, because the replayed flight drives the phase; they work again once it reports Done.",
         ],
         modes: HITL,
-        enforced_in: &["backend/src/igt.rs:igt_active", "backend/src/igt.rs:launch_command_refusal", "backend/src/igt.rs:phase_step_refusal"],
+        enforced_in: &[
+            "backend/src/igt.rs:igt_active",
+            "backend/src/igt.rs:launch_command_refusal",
+            "backend/src/igt.rs:phase_step_refusal",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -877,26 +1167,54 @@ const IGT_RULES: &[Spec] = &[
         title: "Ground test settings",
         summary: "Mock wet dress and the HITL replay are changed only by an administrator on the primary station, and only while the station is idle: no GSE sequence, cold flow, turbocharge or Launch in progress, the station in Startup or Idle, and no Launch latched or committed. They persist with the station's data.",
         details: &[],
-        modes: Modes { flight: false, hitl: true, test_fire: false, igt: true },
-        enforced_in: &["backend/src/igt/settings.rs:update", "backend/src/igt/settings.rs:change_block_reason"],
+        modes: Modes {
+            flight: false,
+            hitl: true,
+            test_fire: false,
+            igt: true,
+        },
+        enforced_in: &[
+            "backend/src/igt/settings.rs:update",
+            "backend/src/igt/settings.rs:change_block_reason",
+        ],
         config_keys: &[],
     },
     Spec {
         id: "fc-sd-retry",
         title: "FC SD card health and Retry FC SD",
         summary: "FC BOARD_HEALTH word 6 bit 30 raises the alert \"FC SD card not mounted / not writable\" until it clears. FcSdRetry (FC byte 33) needs the FcSdRetry command permission and a fresh FC report, has a 5 s cooldown and is refused while bit 31 shows a retry already pending.",
-        details: &["In the ground-test image a Fault caused by the card (reason 1 or 2) returns to Validating after the retry, and the CSVs are checked again."],
-        modes: Modes { flight: true, hitl: true, test_fire: false, igt: true },
-        enforced_in: &["backend/src/igt/fc_sd.rs:retry_gate", "backend/src/igt/fc_sd.rs:observe_at"],
+        details: &[
+            "In the ground-test image a Fault caused by the card (reason 1 or 2) returns to Validating after the retry, and the CSVs are checked again.",
+        ],
+        modes: Modes {
+            flight: true,
+            hitl: true,
+            test_fire: false,
+            igt: true,
+        },
+        enforced_in: &[
+            "backend/src/igt/fc_sd.rs:retry_gate",
+            "backend/src/igt/fc_sd.rs:observe_at",
+        ],
         config_keys: &[],
     },
     Spec {
         id: "fc-launch-site",
         title: "FC launch site",
         summary: "An administrator may set the FC's launch site (the centre of its ±1° GPS acceptance window, its altitude window and the replay CSV checks). The station sends it as LAUNCH_SITE when it changes, when the FC is first seen or reboots, and every 10 s until the FC's echo matches; never after Launch. With no setting nothing is sent and the FC keeps its compiled site.",
-        details: &["The FC applies a site only with no Launch request, Armed or earlier and no replay running, within |lat| <= 90, |lon| <= 180 and -500..9000 m; it is RAM only."],
-        modes: Modes { flight: true, hitl: true, test_fire: false, igt: true },
-        enforced_in: &["backend/src/launch_site.rs:due", "backend/src/launch_site.rs:update"],
+        details: &[
+            "The FC applies a site only with no Launch request, Armed or earlier and no replay running, within |lat| <= 90, |lon| <= 180 and -500..9000 m; it is RAM only.",
+        ],
+        modes: Modes {
+            flight: true,
+            hitl: true,
+            test_fire: false,
+            igt: true,
+        },
+        enforced_in: &[
+            "backend/src/launch_site.rs:due",
+            "backend/src/launch_site.rs:update",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -905,7 +1223,10 @@ const IGT_RULES: &[Spec] = &[
         summary: "The Valve Board's post-Launch auto-vent does not depend on the FC flight state, so the simulated In flight/Landed has no effect on it. Losing the GS link for 5 s or breaking the continuity wire starts its countdown and vents mid-test: safe, but it ends the test.",
         details: &[],
         modes: IGT,
-        enforced_in: &["ValveBoard26/Core/Src/vent_countdown.c:vent_countdown_step", "backend/src/gse/auto_vent.rs:board_warning"],
+        enforced_in: &[
+            "ValveBoard26/Core/Src/vent_countdown.c:vent_countdown_step",
+            "backend/src/gse/auto_vent.rs:board_warning",
+        ],
         config_keys: &[],
     },
     Spec {
@@ -914,7 +1235,10 @@ const IGT_RULES: &[Spec] = &[
         summary: "A manual Abort goes to every board as in flight. On the FC the Stop path cancels pulses and sets the ground-test mode to Off. After Launch the Valve Board needs the Abort command.",
         details: &[],
         modes: IGT,
-        enforced_in: &["backend/src/gse.rs:abort_safe_control", "FlightComputer26/Core/Src/ground_test.c:igt_stop"],
+        enforced_in: &[
+            "backend/src/gse.rs:abort_safe_control",
+            "FlightComputer26/Core/Src/ground_test.c:igt_stop",
+        ],
         config_keys: &[],
     },
 ];
@@ -939,7 +1263,12 @@ const PROXIMITY: &[Spec] = &[
             "backend/src/proximity_lock.rs:holds_automatic_arming",
             "backend/src/proximity_lock.rs:rrls_forward_refusal",
         ],
-        config_keys: &["proximity.enabled", "proximity.radius_m", "proximity.blocked_classes", "proximity.live"],
+        config_keys: &[
+            "proximity.enabled",
+            "proximity.radius_m",
+            "proximity.blocked_classes",
+            "proximity.live",
+        ],
     },
     Spec {
         id: "proximity-privacy",
@@ -950,16 +1279,24 @@ const PROXIMITY: &[Spec] = &[
             "A user may opt out on each device at any time; a denied location permission counts as opting out. The device then stops affecting the lock.",
         ],
         modes: ALL,
-        enforced_in: &["backend/src/proximity_lock.rs:accept_report", "backend/src/proximity_lock.rs:Report"],
+        enforced_in: &[
+            "backend/src/proximity_lock.rs:accept_report",
+            "backend/src/proximity_lock.rs:Report",
+        ],
         config_keys: &["proximity.heartbeat_interval_s", "proximity.exit_margin_m"],
     },
     Spec {
         id: "proximity-stale",
         title: "Devices that stop reporting",
         summary: "A participating device with no report for {proximity.heartbeat_timeout_s} s, or one that cannot tell, is unknown. Unknown devices {proximity.stale_policy}: \"warn\" lists them prominently without blocking; \"block\" refuses like a device in range. Opted-out devices are never unknown.",
-        details: &["An administrator can remove a device that has left (it is listed by name). A station restart forgets every device until they report again."],
+        details: &[
+            "An administrator can remove a device that has left (it is listed by name). A station restart forgets every device until they report again.",
+        ],
         modes: ALL,
-        enforced_in: &["backend/src/proximity_lock.rs:refresh_at", "backend/src/proximity_lock.rs:dismiss"],
+        enforced_in: &[
+            "backend/src/proximity_lock.rs:refresh_at",
+            "backend/src/proximity_lock.rs:dismiss",
+        ],
         config_keys: &["proximity.heartbeat_timeout_s", "proximity.stale_policy"],
     },
     Spec {
@@ -968,7 +1305,10 @@ const PROXIMITY: &[Spec] = &[
         summary: "An administrator may override the lock for 1–30 minutes with a reason and a confirmation (the pad team filling on purpose). It is logged, shown on every view while active, ends early on request, and expires by itself; then the lock applies again at once.",
         details: &[],
         modes: ALL,
-        enforced_in: &["backend/src/proximity_lock.rs:start_override", "backend/src/proximity_lock.rs:end_override"],
+        enforced_in: &[
+            "backend/src/proximity_lock.rs:start_override",
+            "backend/src/proximity_lock.rs:end_override",
+        ],
         config_keys: &[],
     },
 ];
@@ -988,7 +1328,12 @@ const RECORDING: &[Spec] = &[
             "backend/src/telemetry_task/rolling.rs:maintain",
             "backend/src/recording_store.rs:plan_deletions",
         ],
-        config_keys: &["recording.ring_budget_mb", "recording.segment_mb", "recording.reserve_free_mb", "recording.live"],
+        config_keys: &[
+            "recording.ring_budget_mb",
+            "recording.segment_mb",
+            "recording.reserve_free_mb",
+            "recording.live",
+        ],
     },
     Spec {
         id: "recording-event-captures",
@@ -1006,7 +1351,10 @@ const RECORDING: &[Spec] = &[
             "backend/src/recording_store.rs:observe_sequence",
             "backend/src/recording_store.rs:materialize",
         ],
-        config_keys: &["recording.launch_pre_roll_s", "recording.launch_post_roll_s"],
+        config_keys: &[
+            "recording.launch_pre_roll_s",
+            "recording.launch_post_roll_s",
+        ],
     },
     Spec {
         id: "recording-disk-space",
@@ -1021,23 +1369,84 @@ const RECORDING: &[Spec] = &[
         id: "station-power",
         title: "Station power off and reboot",
         summary: "An administrator may power off or reboot the station host the app is connected to. Refused from Armed through landing (never overridable), and during a fill, a station sequence, an integrated ground test, the Aborted state or a launch capture unless the administrator explicitly forces it (logged). Captures and the current segment are closed first.",
-        details: &["Without the host helper installed the station reports \"not supported here\" and does nothing."],
+        details: &[
+            "Without the host helper installed the station reports \"not supported here\" and does nothing.",
+        ],
         modes: ALL,
-        enforced_in: &["backend/src/host_power.rs:blocker", "backend/src/host_power.rs:admit", "backend/src/host_power.rs:execute"],
+        enforced_in: &[
+            "backend/src/host_power.rs:blocker",
+            "backend/src/host_power.rs:admit",
+            "backend/src/host_power.rs:execute",
+        ],
         config_keys: &[],
     },
 ];
 
 const SECTIONS: &[(&str, &str, &str, &[Spec])] = &[
-    ("tank", "Tank pressure", "Overpressure relief and abort, overfill, and what the Valve Board does on its own.", TANK),
-    ("failures", "When a sequence fails", "Which failures pause with every valve closed and which keep relieving.", FAILURES),
-    ("sequences", "Sequences", "Nitrogen test hold, Cold flow or Dump, Pause/Resume/Cancel, Turbocharge and fill limits.", SEQUENCES),
-    ("launch", "Launch", "What must be true before Launch, and what refuses it.", LAUNCH),
-    ("stop", "Stop, abort and recovery", "Automatic abort rules, manual Stop/Abort and Reset all boards.", STOP),
-    ("boards", "Board behaviour", "What each board does by itself: heartbeat and fault aborts, the abort latch, overpressure, watchdog resets and igniter timing. Entries marked reported can act after Launch.", BOARDS),
-    ("phases", "Mission phases", "Startup, Idle, Fill, Launch, In flight and Landed, and who decides Landed.", PHASES),
-    ("interlocks", "Interlocks", "Key, button and launch interlocks, ignition pair, igniter sense and checklists.", INTERLOCKS),
-    ("recording", "Recording and station power", "Always-on rolling recording, protected event captures, the disk policy and station power off / reboot.", RECORDING),
-    ("proximity", "Personnel proximity lock", "The optional lock that refuses arming and pressurizing while participating devices report people near the rocket.", PROXIMITY),
-    ("igt", "Integrated ground test", "Entering the ground test, LIVE PYRO, the IGT Launch gate, the ground-test image latch, mock wet dress, the HITL replay, the launch site and FC SD retry.", IGT_RULES),
+    (
+        "tank",
+        "Tank pressure",
+        "Overpressure relief and abort, overfill, and what the Valve Board does on its own.",
+        TANK,
+    ),
+    (
+        "failures",
+        "When a sequence fails",
+        "Which failures pause with every valve closed and which keep relieving.",
+        FAILURES,
+    ),
+    (
+        "sequences",
+        "Sequences",
+        "Nitrogen test hold, Cold flow or Dump, Pause/Resume/Cancel, Turbocharge and fill limits.",
+        SEQUENCES,
+    ),
+    (
+        "launch",
+        "Launch",
+        "What must be true before Launch, and what refuses it.",
+        LAUNCH,
+    ),
+    (
+        "stop",
+        "Stop, abort and recovery",
+        "Automatic abort rules, manual Stop/Abort and Reset all boards.",
+        STOP,
+    ),
+    (
+        "boards",
+        "Board behaviour",
+        "What each board does by itself: heartbeat and fault aborts, the abort latch, overpressure, watchdog resets and igniter timing. Entries marked reported can act after Launch.",
+        BOARDS,
+    ),
+    (
+        "phases",
+        "Mission phases",
+        "Startup, Idle, Fill, Launch, In flight and Landed, and who decides Landed.",
+        PHASES,
+    ),
+    (
+        "interlocks",
+        "Interlocks",
+        "Key, button and launch interlocks, ignition pair, igniter sense and checklists.",
+        INTERLOCKS,
+    ),
+    (
+        "recording",
+        "Recording and station power",
+        "Always-on rolling recording, protected event captures, the disk policy and station power off / reboot.",
+        RECORDING,
+    ),
+    (
+        "proximity",
+        "Personnel proximity lock",
+        "The optional lock that refuses arming and pressurizing while participating devices report people near the rocket.",
+        PROXIMITY,
+    ),
+    (
+        "igt",
+        "Integrated ground test",
+        "Entering the ground test, LIVE PYRO, the IGT Launch gate, the ground-test image latch, mock wet dress, the HITL replay, the launch site and FC SD retry.",
+        IGT_RULES,
+    ),
 ];

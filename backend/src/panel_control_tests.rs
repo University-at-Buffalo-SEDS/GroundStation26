@@ -18,7 +18,11 @@ async fn without_a_choice_every_mode_keeps_the_gse_setting() {
             grouped(&state, on);
             for button in &DUAL_BUTTONS {
                 let expected = if on { button.sequence } else { button.valve };
-                assert_eq!(crate::gse::panel_name(&state, button.valve), expected, "{mode:?}");
+                assert_eq!(
+                    crate::gse::panel_name(&state, button.valve),
+                    expected,
+                    "{mode:?}"
+                );
             }
             for fixed in ["Launch", "Abort", "Igniter", "RetractPlumbing"] {
                 assert_eq!(crate::gse::panel_name(&state, fixed), fixed, "{mode:?}");
@@ -69,7 +73,12 @@ async fn the_choice_overrides_the_gse_setting_and_survives_a_restart() {
 #[tokio::test]
 async fn switching_is_refused_while_armed_flying_or_a_sequence_runs() {
     let state = crate::state::tests::test_app_state().await;
-    for flight in [FlightState::Armed, FlightState::Launch, FlightState::InFlight, FlightState::Descent] {
+    for flight in [
+        FlightState::Armed,
+        FlightState::Launch,
+        FlightState::InFlight,
+        FlightState::Descent,
+    ] {
         *state.state.lock().unwrap() = flight;
         let (code, reason) = set(&state, Some(PanelMode::Valves), None).unwrap_err();
         assert_eq!(code, StatusCode::CONFLICT);
@@ -100,7 +109,10 @@ async fn launch_only_note_and_reasons_follow_the_mode() {
         assert_eq!(status(&state).launch_only_note, None);
         crate::sequence_access::set(&state, true, None).unwrap();
         let status_now = status(&state);
-        let note = status_now.launch_only_note.clone().expect("note when both are on");
+        let note = status_now
+            .launch_only_note
+            .clone()
+            .expect("note when both are on");
         let refused: Vec<_> = status_now
             .buttons
             .iter()
@@ -119,7 +131,12 @@ async fn launch_only_note_and_reasons_follow_the_mode() {
         set(&state, Some(PanelMode::Valves), None).unwrap();
         let status_now = status(&state);
         assert_eq!(status_now.launch_only_note, None);
-        assert!(status_now.buttons.iter().all(|b| b.disabled_reason.is_none()));
+        assert!(
+            status_now
+                .buttons
+                .iter()
+                .all(|b| b.disabled_reason.is_none())
+        );
     }
 }
 
@@ -156,7 +173,10 @@ async fn admin_routes_require_an_administrator() {
         {"username":"administrator","roles":["admin"],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true}},
         {"username":"operator","roles":[],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true,"send_commands":true}}
     ]}).to_string()).unwrap();
-    for (token, name) in [("admin-test", "administrator"), ("operator-test", "operator")] {
+    for (token, name) in [
+        ("admin-test", "administrator"),
+        ("operator-test", "operator"),
+    ] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,1,0,9999999999999)")
             .bind(token).bind(name).execute(&state.auth_db).await.unwrap();
     }
@@ -167,35 +187,56 @@ async fn admin_routes_require_an_administrator() {
             .header("authorization", format!("Bearer {token}"))
             .header("content-type", "application/json");
         match body {
-            Some(body) => builder.method("POST").body(axum::body::Body::from(body.to_string())),
+            Some(body) => builder
+                .method("POST")
+                .body(axum::body::Body::from(body.to_string())),
             None => builder.method("GET").body(axum::body::Body::empty()),
         }
         .unwrap()
     };
     use tower::ServiceExt;
-    for uri in ["/api/admin/physical-panel", "/api/admin/physical-panel/press-test"] {
-        let refused = app.clone().oneshot(request(uri, "operator-test", None)).await.unwrap();
+    for uri in [
+        "/api/admin/physical-panel",
+        "/api/admin/physical-panel/press-test",
+    ] {
+        let refused = app
+            .clone()
+            .oneshot(request(uri, "operator-test", None))
+            .await
+            .unwrap();
         assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{uri}");
     }
     let refused = app
         .clone()
-        .oneshot(request("/api/admin/physical-panel", "operator-test", Some(r#"{"panel_mode":"valves"}"#)))
+        .oneshot(request(
+            "/api/admin/physical-panel",
+            "operator-test",
+            Some(r#"{"panel_mode":"valves"}"#),
+        ))
         .await
         .unwrap();
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     assert_eq!(choice(&state), None);
     let accepted = app
         .clone()
-        .oneshot(request("/api/admin/physical-panel", "admin-test", Some(r#"{"panel_mode":"valves"}"#)))
+        .oneshot(request(
+            "/api/admin/physical-panel",
+            "admin-test",
+            Some(r#"{"panel_mode":"valves"}"#),
+        ))
         .await
         .unwrap();
     assert_eq!(accepted.status(), StatusCode::OK);
     assert_eq!(choice(&state), Some(PanelMode::Valves));
     let body = axum::body::to_bytes(
-        app.oneshot(request("/api/admin/physical-panel/press-test", "admin-test", None))
-            .await
-            .unwrap()
-            .into_body(),
+        app.oneshot(request(
+            "/api/admin/physical-panel/press-test",
+            "admin-test",
+            None,
+        ))
+        .await
+        .unwrap()
+        .into_body(),
         65536,
     )
     .await

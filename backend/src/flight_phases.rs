@@ -61,7 +61,13 @@ pub struct PhaseEvent {
 
 impl PhaseEvent {
     fn at(kind: &'static str, t_ms: i64) -> Self {
-        Self { kind, t_ms, latitude: None, longitude: None, altitude_m: None }
+        Self {
+            kind,
+            t_ms,
+            latitude: None,
+            longitude: None,
+            altitude_m: None,
+        }
     }
 }
 
@@ -138,7 +144,10 @@ pub fn segment(reports: &[(i64, u8)], end_ms: Option<i64>) -> Segmentation {
             _ => None,
         };
         // A descent with no Apogee report: the apogee is at the drogue edge.
-        if matches!(next, Phase::Drogue | Phase::Main) && !apogee_seen && current.is_some_and(|p| matches!(p, Phase::Boost | Phase::Coast)) {
+        if matches!(next, Phase::Drogue | Phase::Main)
+            && !apogee_seen
+            && current.is_some_and(|p| matches!(p, Phase::Boost | Phase::Coast))
+        {
             out.events.push(PhaseEvent::at("apogee", t));
             apogee_seen = true;
         }
@@ -148,7 +157,11 @@ pub fn segment(reports: &[(i64, u8)], end_ms: Option<i64>) -> Segmentation {
         if let Some(last) = out.phases.last_mut() {
             last.end_ms = Some(t);
         }
-        out.phases.push(PhaseSegment { phase: next, start_ms: t, end_ms: None });
+        out.phases.push(PhaseSegment {
+            phase: next,
+            start_ms: t,
+            end_ms: None,
+        });
         current = Some(next);
     }
     if let (Some(last), Some(end)) = (out.phases.last_mut(), end_ms) {
@@ -180,7 +193,11 @@ pub fn place_events(events: &mut [PhaseEvent], track: &[(i64, f64, f64, f64)]) {
             (_, Some(b)) if b.0 == event.t_ms => Some((b.1, b.2, b.3)),
             (Some(a), Some(b)) => {
                 let f = (event.t_ms - a.0) as f64 / (b.0 - a.0).max(1) as f64;
-                Some((a.1 + (b.1 - a.1) * f, a.2 + (b.2 - a.2) * f, a.3 + (b.3 - a.3) * f))
+                Some((
+                    a.1 + (b.1 - a.1) * f,
+                    a.2 + (b.2 - a.2) * f,
+                    a.3 + (b.3 - a.3) * f,
+                ))
             }
             _ => None,
         };
@@ -226,14 +243,23 @@ pub(crate) fn live(state: &AppState) -> LiveFlightPhases {
         .recording_store
         .captures()
         .into_iter()
-        .filter(|c| matches!(c.kind, crate::recording_store::EventKind::Launch | crate::recording_store::EventKind::Hitl))
+        .filter(|c| {
+            matches!(
+                c.kind,
+                crate::recording_store::EventKind::Launch | crate::recording_store::EventKind::Hitl
+            )
+        })
         .max_by_key(|c| c.event_start_ms)
         .map(|c| c.window_start_ms);
     let from = window.unwrap_or(i64::MIN);
     let (mut reports, radio, fc) = from_cache(state, from);
     let mut log = data::Data::default();
     data::add_live_log(&mut log, from);
-    reports.extend(log.of_type("GS_FC_PHASE").filter_map(|r| r.v(0).filter(|v| (0.0..=255.0).contains(v)).map(|v| (r.t_ms, v as u8))));
+    reports.extend(log.of_type("GS_FC_PHASE").filter_map(|r| {
+        r.v(0)
+            .filter(|v| (0.0..=255.0).contains(v))
+            .map(|v| (r.t_ms, v as u8))
+    }));
     reports.extend(log.station_states.iter().copied());
     assemble(window, &reports, radio, fc)
 }
@@ -256,13 +282,25 @@ fn from_cache(state: &AppState, from: i64) -> (Vec<(i64, u8)>, Vec<Fix>, Vec<Fix
                 }
             }
             "GPS_DATA" | "GPS" | "ROCKET_GPS" if sender == "RF" || sender == "FC" => {
-                let value = |i: usize| row.values.get(i).copied().flatten().map(f64::from).filter(|v| v.is_finite());
+                let value = |i: usize| {
+                    row.values
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .map(f64::from)
+                        .filter(|v| v.is_finite())
+                };
                 if let (Some(lat), Some(lon), Some(alt)) = (value(0), value(1), value(2))
                     && lat.abs() <= 90.0
                     && lon.abs() <= 180.0
                     && (lat != 0.0 || lon != 0.0)
                 {
-                    if sender == "RF" { &mut radio } else { &mut fc }.push((row.timestamp_ms, lat, lon, alt));
+                    if sender == "RF" { &mut radio } else { &mut fc }.push((
+                        row.timestamp_ms,
+                        lat,
+                        lon,
+                        alt,
+                    ));
                 }
             }
             _ => {}
@@ -272,15 +310,28 @@ fn from_cache(state: &AppState, from: i64) -> (Vec<(i64, u8)>, Vec<Fix>, Vec<Fix
 }
 
 /// The live document from the flight's reports and its RF and FC GPS fixes.
-pub(crate) fn assemble(window: Option<i64>, reports: &[(i64, u8)], radio: Vec<Fix>, fc: Vec<Fix>) -> LiveFlightPhases {
-    let (mut track, sender) = if !radio.is_empty() { (radio, Some("RF")) } else if !fc.is_empty() { (fc, Some("FC")) } else { (Vec::new(), None) };
+pub(crate) fn assemble(
+    window: Option<i64>,
+    reports: &[(i64, u8)],
+    radio: Vec<Fix>,
+    fc: Vec<Fix>,
+) -> LiveFlightPhases {
+    let (mut track, sender) = if !radio.is_empty() {
+        (radio, Some("RF"))
+    } else if !fc.is_empty() {
+        (fc, Some("FC"))
+    } else {
+        (Vec::new(), None)
+    };
     track.sort_by_key(|p| p.0);
     let mut seg = segment(reports, None);
     place_events(&mut seg.events, &track);
     let sampled = track.len() > MAX_LIVE_POINTS;
     if sampled {
         let n = track.len();
-        let mut kept: Vec<_> = (0..MAX_LIVE_POINTS - 1).map(|i| track[i * (n - 1) / (MAX_LIVE_POINTS - 1)]).collect();
+        let mut kept: Vec<_> = (0..MAX_LIVE_POINTS - 1)
+            .map(|i| track[i * (n - 1) / (MAX_LIVE_POINTS - 1)])
+            .collect();
         kept.push(track[n - 1]);
         track = kept;
     }
@@ -290,7 +341,13 @@ pub(crate) fn assemble(window: Option<i64>, reports: &[(i64, u8)], radio: Vec<Fi
         current_phase: seg.phases.last().map(|s| s.phase),
         points: track
             .iter()
-            .map(|&(t, lat, lon, alt)| LiveTrackPoint { timestamp_ms: t, latitude: lat, longitude: lon, altitude_m: alt, phase: phase_at(&seg.phases, t) })
+            .map(|&(t, lat, lon, alt)| LiveTrackPoint {
+                timestamp_ms: t,
+                latitude: lat,
+                longitude: lon,
+                altitude_m: alt,
+                phase: phase_at(&seg.phases, t),
+            })
             .collect(),
         phases: seg.phases,
         events: seg.events,
@@ -304,7 +361,9 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 }
 
 async fn get_live(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return response;
     }
     let body = live(&state);
@@ -323,22 +382,55 @@ mod tests {
     #[test]
     fn nominal_flight_maps_every_state() {
         // Armed, Launch, Ascent, Coast, Apogee, Descent, Reefing, Landed, Recovery.
-        let s = segment(&[(0, 6), (10, 7), (12, 8), (20, 9), (40, 10), (41, 11), (90, 12), (200, 13), (210, 14)], Some(300));
-        let phases: Vec<_> = s.phases.iter().map(|p| (p.phase, p.start_ms, p.end_ms)).collect();
-        assert_eq!(phases, vec![
-            (Pad, 0, Some(10)),
-            (Boost, 10, Some(20)),
-            (Coast, 20, Some(41)),
-            (Drogue, 41, Some(90)),
-            (Main, 90, Some(200)),
-            (Landed, 200, Some(300)),
-        ]);
-        assert_eq!(kinds(&s), vec![("liftoff", 10), ("burnout", 20), ("apogee", 40), ("drogue", 41), ("main", 90), ("landing", 200)]);
+        let s = segment(
+            &[
+                (0, 6),
+                (10, 7),
+                (12, 8),
+                (20, 9),
+                (40, 10),
+                (41, 11),
+                (90, 12),
+                (200, 13),
+                (210, 14),
+            ],
+            Some(300),
+        );
+        let phases: Vec<_> = s
+            .phases
+            .iter()
+            .map(|p| (p.phase, p.start_ms, p.end_ms))
+            .collect();
+        assert_eq!(
+            phases,
+            vec![
+                (Pad, 0, Some(10)),
+                (Boost, 10, Some(20)),
+                (Coast, 20, Some(41)),
+                (Drogue, 41, Some(90)),
+                (Main, 90, Some(200)),
+                (Landed, 200, Some(300)),
+            ]
+        );
+        assert_eq!(
+            kinds(&s),
+            vec![
+                ("liftoff", 10),
+                ("burnout", 20),
+                ("apogee", 40),
+                ("drogue", 41),
+                ("main", 90),
+                ("landing", 200)
+            ]
+        );
     }
 
     #[test]
     fn every_point_gets_its_phase_including_at_the_boundaries() {
-        let s = segment(&[(0, 6), (10, 7), (20, 9), (40, 11), (90, 12), (200, 13)], Some(300));
+        let s = segment(
+            &[(0, 6), (10, 7), (20, 9), (40, 11), (90, 12), (200, 13)],
+            Some(300),
+        );
         let expect = [
             (-1, None),
             (0, Some(Pad)),
@@ -367,11 +459,33 @@ mod tests {
     #[test]
     fn in_flight_is_boost_until_coast_and_never_hides_a_detailed_phase() {
         // Network InFlight only (station), then the FC's detailed reports.
-        let s = segment(&[(0, 6), (10, 7), (11, 16), (20, 9), (25, 16), (40, 11), (45, 16), (90, 13), (95, 16)], None);
+        let s = segment(
+            &[
+                (0, 6),
+                (10, 7),
+                (11, 16),
+                (20, 9),
+                (25, 16),
+                (40, 11),
+                (45, 16),
+                (90, 13),
+                (95, 16),
+            ],
+            None,
+        );
         let phases: Vec<_> = s.phases.iter().map(|p| p.phase).collect();
         assert_eq!(phases, vec![Pad, Boost, Coast, Drogue, Landed]);
         // A descent with no Apogee report puts the apogee at the drogue edge.
-        assert_eq!(kinds(&s), vec![("liftoff", 10), ("burnout", 20), ("apogee", 40), ("drogue", 40), ("landing", 90)]);
+        assert_eq!(
+            kinds(&s),
+            vec![
+                ("liftoff", 10),
+                ("burnout", 20),
+                ("apogee", 40),
+                ("drogue", 40),
+                ("landing", 90)
+            ]
+        );
         // InFlight from the pad (no Launch seen) is boost.
         let s = segment(&[(0, 6), (5, 16)], None);
         assert_eq!(s.phases[1].phase, Boost);
@@ -381,7 +495,10 @@ mod tests {
     #[test]
     fn aborted_keeps_the_previous_phase_and_reports_are_sorted() {
         let s = segment(&[(30, 15), (0, 6), (20, 7)], Some(40));
-        assert_eq!(s.phases.iter().map(|p| p.phase).collect::<Vec<_>>(), vec![Pad, Boost]);
+        assert_eq!(
+            s.phases.iter().map(|p| p.phase).collect::<Vec<_>>(),
+            vec![Pad, Boost]
+        );
         assert_eq!(s.phases[1].end_ms, Some(40));
         // Aborted before anything is known adds nothing.
         assert!(segment(&[(0, 15)], None).phases.is_empty());
@@ -391,7 +508,12 @@ mod tests {
     #[test]
     fn events_are_placed_on_the_track() {
         let mut s = segment(&[(0, 6), (1000, 7), (3000, 9), (5000, 10)], None);
-        let track = [(0, 31.0, -102.0, 900.0), (2000, 31.0, -102.0, 1100.0), (4000, 31.002, -102.0, 1500.0), (6000, 31.002, -102.0, 1600.0)];
+        let track = [
+            (0, 31.0, -102.0, 900.0),
+            (2000, 31.0, -102.0, 1100.0),
+            (4000, 31.002, -102.0, 1500.0),
+            (6000, 31.002, -102.0, 1600.0),
+        ];
         place_events(&mut s.events, &track);
         let burnout = s.events.iter().find(|e| e.kind == "burnout").unwrap();
         assert_eq!(burnout.altitude_m, Some(1300.0));
@@ -411,9 +533,19 @@ mod tests {
             for (t, ty, sender, values) in [
                 (1_000i64, "FLIGHT_STATE", "FC", vec![Some(6.0f32)]),
                 (2_000, "FLIGHT_STATE", "FC", vec![Some(7.0)]),
-                (2_500, "GPS_DATA", "FC", vec![Some(31.758), Some(-102.046), Some(900.0)]),
+                (
+                    2_500,
+                    "GPS_DATA",
+                    "FC",
+                    vec![Some(31.758), Some(-102.046), Some(900.0)],
+                ),
                 (3_000, "FLIGHT_STATE", "FC", vec![Some(9.0)]),
-                (3_500, "GPS_DATA", "FC", vec![Some(31.759), Some(-102.046), Some(1500.0)]),
+                (
+                    3_500,
+                    "GPS_DATA",
+                    "FC",
+                    vec![Some(31.759), Some(-102.046), Some(1500.0)],
+                ),
             ] {
                 cache.push_back(crate::types::TelemetryRow {
                     timestamp_ms: t,

@@ -111,7 +111,10 @@ pub const SAFETY_TAP_CAPACITY: usize = 16_384;
 
 impl SafetyTap {
     pub fn new(max: usize) -> Self {
-        Self { max: max.max(1), buf: VecDeque::new() }
+        Self {
+            max: max.max(1),
+            buf: VecDeque::new(),
+        }
     }
 
     /// Records the packet of an entry the ingest took from the ring.
@@ -120,7 +123,8 @@ impl SafetyTap {
             self.buf.pop_front();
         }
         let packet = match received {
-            ReceivedPacket::Telemetry { packet, .. } | ReceivedPacket::AppliedStatus { packet, .. } => packet,
+            ReceivedPacket::Telemetry { packet, .. }
+            | ReceivedPacket::AppliedStatus { packet, .. } => packet,
         };
         self.buf.push_back(packet.clone());
     }
@@ -185,7 +189,10 @@ mod tests {
                 ingress_generation: 0,
             });
         }
-        assert_eq!(tap.take().iter().map(|p| p.timestamp()).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(
+            tap.take().iter().map(|p| p.timestamp()).collect::<Vec<_>>(),
+            [2, 3]
+        );
         assert!(tap.take().is_empty());
     }
 

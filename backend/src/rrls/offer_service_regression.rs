@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 fn unhex(s: &str) -> Vec<u8> {
     let bytes: Vec<u8> = s
         .as_bytes()
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
         .collect();
     from_rr_v1_for_test(&bytes)

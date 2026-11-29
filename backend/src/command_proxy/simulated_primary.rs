@@ -70,7 +70,11 @@ pub(crate) mod tests {
                 requested: false,
             }
         }
-        pub(crate) fn next_frame(&mut self, pairing: &Pairing, transport: Transport) -> Option<Vec<u8>> {
+        pub(crate) fn next_frame(
+            &mut self,
+            pairing: &Pairing,
+            transport: Transport,
+        ) -> Option<Vec<u8>> {
             self.runtime.connect(Some(transport));
             if self.runtime.capability.is_none() {
                 if self.runtime.query.is_some() {
@@ -117,9 +121,12 @@ pub(crate) mod tests {
         let (_root, p, r, _primary, mut rr, pv, rv) = super::super::tests::connected();
         let mut simulated = SimulatedPrimaryProxy::new();
         let query = rr.query(&r, rv).unwrap();
-        let reply = simulated.receive(&p, Some(pv), crate::station_mode::local_mode(), &query).unwrap();
+        let reply = simulated
+            .receive(&p, Some(pv), crate::station_mode::local_mode(), &query)
+            .unwrap();
         assert!(matches!(
-            rr.receive(&r, rv, crate::station_mode::local_mode(), &reply).unwrap(),
+            rr.receive(&r, rv, crate::station_mode::local_mode(), &reply)
+                .unwrap(),
             Received::Capability { .. }
         ));
         assert_eq!(simulated.refused_commands, 0);
@@ -145,6 +152,10 @@ pub(crate) mod tests {
         assert_eq!(outcome, Outcome::Unavailable);
         assert_eq!(simulated.refused_commands, 1);
         // A disconnected transport yields nothing at all.
-        assert!(simulated.receive(&p, None, crate::station_mode::local_mode(), &query).is_none());
+        assert!(
+            simulated
+                .receive(&p, None, crate::station_mode::local_mode(), &query)
+                .is_none()
+        );
     }
 }

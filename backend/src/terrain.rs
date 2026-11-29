@@ -31,14 +31,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// Where the downloader fetches the DEM from (never contacted by the station).
-pub const DEM_SOURCE_URL: &str = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
+pub const DEM_SOURCE_URL: &str =
+    "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
 pub const DEM_SOURCE_NAME: &str = "AWS Terrain Tiles (Terrarium)";
-pub const DEM_ATTRIBUTION: &str =
-    "Terrain: Mapzen/Tilezen Terrain Tiles via AWS Open Data (SRTM, USGS 3DEP, GMTED2010, ETOPO1 and others)";
+pub const DEM_ATTRIBUTION: &str = "Terrain: Mapzen/Tilezen Terrain Tiles via AWS Open Data (SRTM, USGS 3DEP, GMTED2010, ETOPO1 and others)";
 pub const DEM_LICENSE: &str = "Open data, attribution required: https://github.com/tilezen/joerd/blob/master/docs/attribution.md";
 /// The imagery the map tab and the 3D view drape (the downloader's source).
 pub const IMAGERY_SOURCE_NAME: &str = "Esri World Imagery";
-pub const IMAGERY_ATTRIBUTION: &str = "Imagery: Esri, Maxar, Earthstar Geographics and the GIS User Community";
+pub const IMAGERY_ATTRIBUTION: &str =
+    "Imagery: Esri, Maxar, Earthstar Geographics and the GIS User Community";
 /// Terrarium's highest native zoom.
 pub const DEM_MAX_ZOOM: u32 = 15;
 /// Grid limits for `/api/terrain/heightmap`.
@@ -78,7 +79,11 @@ pub(crate) struct TileStore {
 impl TileStore {
     pub(crate) fn dem() -> Self {
         let base = crate::map::map_region_base_dir(&crate::map::selected_map_region());
-        Self { sqlite: base.join("terrain.sqlite3"), dir: base.join("terrain"), ext: "png" }
+        Self {
+            sqlite: base.join("terrain.sqlite3"),
+            dir: base.join("terrain"),
+            ext: "png",
+        }
     }
     pub(crate) fn imagery() -> Self {
         let region = crate::map::selected_map_region();
@@ -92,7 +97,12 @@ impl TileStore {
     /// Successful opens only are cached, so a download made after startup is seen.
     async fn pool(&self) -> Option<sqlx::SqlitePool> {
         static POOLS: Mutex<Option<HashMap<PathBuf, sqlx::SqlitePool>>> = Mutex::new(None);
-        if let Some(pool) = POOLS.lock().unwrap().as_ref().and_then(|m| m.get(&self.sqlite)) {
+        if let Some(pool) = POOLS
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|m| m.get(&self.sqlite))
+        {
             return Some(pool.clone());
         }
         if !tokio::fs::try_exists(&self.sqlite).await.unwrap_or(false) {
@@ -100,11 +110,19 @@ impl TileStore {
         }
         let pool = SqlitePoolOptions::new()
             .max_connections(2)
-            .connect_with(SqliteConnectOptions::new().filename(&self.sqlite).read_only(true))
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&self.sqlite)
+                    .read_only(true),
+            )
             .await
             .map_err(|e| log::warn!("failed to open tile store {}: {e}", self.sqlite.display()))
             .ok()?;
-        POOLS.lock().unwrap().get_or_insert_with(HashMap::new).insert(self.sqlite.clone(), pool.clone());
+        POOLS
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert(self.sqlite.clone(), pool.clone());
         Some(pool)
     }
 
@@ -114,42 +132,69 @@ impl TileStore {
                 "SELECT b.image FROM tiles t JOIN tile_blobs b ON b.id = t.blob_id WHERE t.z = ? AND t.x = ? AND t.y = ? LIMIT 1",
                 "SELECT image FROM tiles WHERE z = ? AND x = ? AND y = ? LIMIT 1",
             ] {
-                match sqlx::query_scalar::<_, Vec<u8>>(sql).bind(i64::from(z)).bind(i64::from(x)).bind(i64::from(y)).fetch_optional(&pool).await {
+                match sqlx::query_scalar::<_, Vec<u8>>(sql)
+                    .bind(i64::from(z))
+                    .bind(i64::from(x))
+                    .bind(i64::from(y))
+                    .fetch_optional(&pool)
+                    .await
+                {
                     Ok(Some(bytes)) => return Some(bytes),
                     Ok(None) => return None,
                     Err(_) => continue,
                 }
             }
         }
-        tokio::fs::read(self.dir.join(format!("{z}/{x}/{y}.{}", self.ext))).await.ok()
+        tokio::fs::read(self.dir.join(format!("{z}/{x}/{y}.{}", self.ext)))
+            .await
+            .ok()
     }
 
     pub(crate) async fn has(&self, z: u32, x: u32, y: u32) -> bool {
         if let Some(pool) = self.pool().await
-            && let Ok(Some(_)) = sqlx::query_scalar::<_, i64>("SELECT 1 FROM tiles WHERE z = ? AND x = ? AND y = ? LIMIT 1")
-                .bind(i64::from(z))
-                .bind(i64::from(x))
-                .bind(i64::from(y))
-                .fetch_optional(&pool)
-                .await
+            && let Ok(Some(_)) = sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM tiles WHERE z = ? AND x = ? AND y = ? LIMIT 1",
+            )
+            .bind(i64::from(z))
+            .bind(i64::from(x))
+            .bind(i64::from(y))
+            .fetch_optional(&pool)
+            .await
         {
             return true;
         }
-        tokio::fs::try_exists(self.dir.join(format!("{z}/{x}/{y}.{}", self.ext))).await.unwrap_or(false)
+        tokio::fs::try_exists(self.dir.join(format!("{z}/{x}/{y}.{}", self.ext)))
+            .await
+            .unwrap_or(false)
     }
 
     /// Tile counts per zoom (bundle first, then the legacy directory).
     pub(crate) async fn zoom_counts(&self) -> Vec<(u32, u64)> {
         if let Some(pool) = self.pool().await
-            && let Ok(rows) = sqlx::query_as::<_, (i64, i64)>("SELECT z, COUNT(*) FROM tiles GROUP BY z ORDER BY z").fetch_all(&pool).await
+            && let Ok(rows) = sqlx::query_as::<_, (i64, i64)>(
+                "SELECT z, COUNT(*) FROM tiles GROUP BY z ORDER BY z",
+            )
+            .fetch_all(&pool)
+            .await
             && !rows.is_empty()
         {
-            return rows.into_iter().filter_map(|(z, n)| Some((u32::try_from(z).ok()?, u64::try_from(n).ok()?))).collect();
+            return rows
+                .into_iter()
+                .filter_map(|(z, n)| Some((u32::try_from(z).ok()?, u64::try_from(n).ok()?)))
+                .collect();
         }
         let mut out = Vec::new();
-        let Ok(mut zooms) = tokio::fs::read_dir(&self.dir).await else { return out };
+        let Ok(mut zooms) = tokio::fs::read_dir(&self.dir).await else {
+            return out;
+        };
         while let Ok(Some(entry)) = zooms.next_entry().await {
-            let Some(z) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+            let Some(z) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
             let mut count = 0u64;
             if let Ok(mut xs) = tokio::fs::read_dir(entry.path()).await {
                 while let Ok(Some(x)) = xs.next_entry().await {
@@ -168,7 +213,9 @@ impl TileStore {
 
     pub(crate) async fn max_zoom(&self) -> Option<u32> {
         if let Some(pool) = self.pool().await
-            && let Ok(Some(z)) = sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(z) FROM tiles").fetch_one(&pool).await
+            && let Ok(Some(z)) = sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(z) FROM tiles")
+                .fetch_one(&pool)
+                .await
         {
             return u32::try_from(z).ok();
         }
@@ -193,13 +240,22 @@ pub struct DemTile {
 
 impl DemTile {
     pub fn decode(png: &[u8]) -> Option<Self> {
-        let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.to_rgb8();
+        let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+            .ok()?
+            .to_rgb8();
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 || width > 1024 || height > 1024 {
             return None;
         }
-        let metres = image.pixels().map(|p| terrarium_height(p[0], p[1], p[2])).collect();
-        Some(Self { width, height, metres })
+        let metres = image
+            .pixels()
+            .map(|p| terrarium_height(p[0], p[1], p[2]))
+            .collect();
+        Some(Self {
+            width,
+            height,
+            metres,
+        })
     }
     /// Bilinear height at tile-relative fractional coordinates in [0, 1).
     fn sample(&self, u: f64, v: f64) -> f32 {
@@ -227,7 +283,9 @@ pub fn encode_terrarium(width: u32, height: u32, metres: impl Fn(u32, u32) -> f3
         *pixel = image::Rgb([r as u8, g as u8, b as u8]);
     }
     let mut out = Vec::new();
-    image::DynamicImage::ImageRgb8(image).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap_or_default();
+    image::DynamicImage::ImageRgb8(image)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap_or_default();
     out
 }
 
@@ -244,7 +302,8 @@ pub fn tile_xy(lat: f64, lon: f64, z: u32) -> (f64, f64) {
 
 /// Ground metres per Terrarium pixel (256 px tiles) at a latitude and zoom.
 pub fn metres_per_pixel(lat: f64, z: u32) -> f64 {
-    2.0 * std::f64::consts::PI * EARTH_RADIUS_M * lat.to_radians().cos() / (256.0 * f64::from(1u32 << z))
+    2.0 * std::f64::consts::PI * EARTH_RADIUS_M * lat.to_radians().cos()
+        / (256.0 * f64::from(1u32 << z))
 }
 
 /// Local east/north metres to lat/lon (the UI's equirectangular gpsToLocal).
@@ -256,7 +315,9 @@ pub fn local_to_gps(lat0: f64, lon0: f64, east_m: f64, north_m: f64) -> (f64, f6
 
 /// The smallest zoom whose pixels are at least as fine as the grid spacing.
 pub fn zoom_for_spacing(lat: f64, spacing_m: f64, max_zoom: u32) -> u32 {
-    (0..=max_zoom).find(|&z| metres_per_pixel(lat, z) <= spacing_m).unwrap_or(max_zoom)
+    (0..=max_zoom)
+        .find(|&z| metres_per_pixel(lat, z) <= spacing_m)
+        .unwrap_or(max_zoom)
 }
 
 // ------------------------------------------------------------------ heightmap
@@ -311,11 +372,21 @@ pub(crate) fn unavailable(reason: &str) -> Value {
 }
 
 /// Builds the grid from a store. Never panics; `Err` is the unavailable reason.
-pub async fn build_heightmap(store: &TileStore, lat: f64, lon: f64, extent_m: f64, size: u32) -> Result<Heightmap, String> {
+pub async fn build_heightmap(
+    store: &TileStore,
+    lat: f64,
+    lon: f64,
+    extent_m: f64,
+    size: u32,
+) -> Result<Heightmap, String> {
     if !(lat.is_finite() && lon.is_finite() && lat.abs() <= 85.0 && lon.abs() <= 180.0) {
         return Err("invalid coordinates".into());
     }
-    let extent_m = if extent_m.is_finite() { extent_m.clamp(MIN_EXTENT_M, MAX_EXTENT_M) } else { DEFAULT_EXTENT_M };
+    let extent_m = if extent_m.is_finite() {
+        extent_m.clamp(MIN_EXTENT_M, MAX_EXTENT_M)
+    } else {
+        DEFAULT_EXTENT_M
+    };
     let size = size.clamp(2, MAX_GRID_SIZE);
     let Some(stored_max) = store.max_zoom().await else {
         return Err("no DEM tiles are cached on this station".into());
@@ -355,7 +426,11 @@ pub async fn build_heightmap(store: &TileStore, lat: f64, lon: f64, extent_m: f6
             let tile = match ancestors.get(&(az, ax, ay)) {
                 Some(tile) => tile.clone(),
                 None => {
-                    let tile = store.read(az, ax, ay).await.and_then(|bytes| DemTile::decode(&bytes)).map(Arc::new);
+                    let tile = store
+                        .read(az, ax, ay)
+                        .await
+                        .and_then(|bytes| DemTile::decode(&bytes))
+                        .map(Arc::new);
                     ancestors.insert((az, ax, ay), tile.clone());
                     tile
                 }
@@ -431,23 +506,39 @@ fn fill_gaps(heights: &mut [Option<f32>], n: usize) {
             let line = &mut heights[row * n..(row + 1) * n];
             let mut last = None;
             for v in line.iter_mut() {
-                if v.is_some() { last = *v } else if last.is_some() { *v = last }
+                if v.is_some() {
+                    last = *v
+                } else if last.is_some() {
+                    *v = last
+                }
             }
             let mut last = None;
             for v in line.iter_mut().rev() {
-                if v.is_some() { last = *v } else if last.is_some() { *v = last }
+                if v.is_some() {
+                    last = *v
+                } else if last.is_some() {
+                    *v = last
+                }
             }
         }
         for col in 0..n {
             let mut last = None;
             for row in 0..n {
                 let v = &mut heights[row * n + col];
-                if v.is_some() { last = *v } else if last.is_some() { *v = last }
+                if v.is_some() {
+                    last = *v
+                } else if last.is_some() {
+                    *v = last
+                }
             }
             let mut last = None;
             for row in (0..n).rev() {
                 let v = &mut heights[row * n + col];
-                if v.is_some() { last = *v } else if last.is_some() { *v = last }
+                if v.is_some() {
+                    last = *v
+                } else if last.is_some() {
+                    *v = last
+                }
             }
         }
     }
@@ -460,19 +551,33 @@ fn fill_gaps(heights: &mut [Option<f32>], n: usize) {
 fn encode_u16(values: &[f32], min: f64, max: f64) -> (f64, f64, String) {
     let base = min.floor();
     let relief = (max - base).max(0.0);
-    let scale = if relief / 0.1 <= 65_535.0 { 0.1 } else { (relief / 65_535.0 * 1000.0).ceil() / 1000.0 };
+    let scale = if relief / 0.1 <= 65_535.0 {
+        0.1
+    } else {
+        (relief / 65_535.0 * 1000.0).ceil() / 1000.0
+    };
     let mut bytes = Vec::with_capacity(values.len() * 2);
     for &v in values {
         let q = ((f64::from(v) - base) / scale).round().clamp(0.0, 65_535.0) as u16;
         bytes.extend_from_slice(&q.to_le_bytes());
     }
-    (base, scale, base64::engine::general_purpose::STANDARD.encode(bytes))
+    (
+        base,
+        scale,
+        base64::engine::general_purpose::STANDARD.encode(bytes),
+    )
 }
 
 // ------------------------------------------------------------------ coverage
 
 /// Cached tiles of a store around a point, per zoom: `{z, present, checked, total}`.
-pub(crate) async fn coverage(store: &TileStore, lat: f64, lon: f64, radius_m: f64, zooms: &[u32]) -> Vec<Value> {
+pub(crate) async fn coverage(
+    store: &TileStore,
+    lat: f64,
+    lon: f64,
+    radius_m: f64,
+    zooms: &[u32],
+) -> Vec<Value> {
     let mut out = Vec::new();
     for &z in zooms {
         let (n_lat, _) = local_to_gps(lat, lon, 0.0, radius_m);
@@ -513,13 +618,25 @@ pub(crate) struct StatusQuery {
     pub radius_m: Option<f64>,
 }
 
-pub(crate) async fn status(dem: &TileStore, imagery: &TileStore, lat: f64, lon: f64, radius_m: f64) -> Value {
-    let radius_m = if radius_m.is_finite() { radius_m.clamp(100.0, 50_000.0) } else { 6_000.0 };
+pub(crate) async fn status(
+    dem: &TileStore,
+    imagery: &TileStore,
+    lat: f64,
+    lon: f64,
+    radius_m: f64,
+) -> Value {
+    let radius_m = if radius_m.is_finite() {
+        radius_m.clamp(100.0, 50_000.0)
+    } else {
+        6_000.0
+    };
     let counts = dem.zoom_counts().await;
     let dem_tiles: u64 = counts.iter().map(|(_, n)| n).sum();
     let dem_max = counts.last().map(|(z, _)| *z);
     let imagery_max = imagery.max_zoom().await;
-    let dem_zooms: Vec<u32> = dem_max.map(|max| (max.saturating_sub(4).max(8)..=max).collect()).unwrap_or_default();
+    let dem_zooms: Vec<u32> = dem_max
+        .map(|max| (max.saturating_sub(4).max(8)..=max).collect())
+        .unwrap_or_default();
     let imagery_zooms: Vec<u32> = imagery_max
         .map(|max| {
             let mut zooms: Vec<u32> = [12, 14, 16].into_iter().filter(|z| *z < max).collect();
@@ -529,7 +646,8 @@ pub(crate) async fn status(dem: &TileStore, imagery: &TileStore, lat: f64, lon: 
         .unwrap_or_default();
     let dem_coverage = coverage(dem, lat, lon, radius_m, &dem_zooms).await;
     let imagery_coverage = coverage(imagery, lat, lon, radius_m, &imagery_zooms).await;
-    let complete = |cov: &[Value]| !cov.is_empty() && cov.iter().all(|c| c["present"] == c["checked"]);
+    let complete =
+        |cov: &[Value]| !cov.is_empty() && cov.iter().all(|c| c["present"] == c["checked"]);
     json!({
         "dem": {
             "available": dem_tiles > 0,
@@ -570,13 +688,26 @@ async fn get_tile(Path((z, x, y_raw)): Path<(u32, u32, String)>) -> Response {
         return StatusCode::BAD_REQUEST.into_response();
     }
     match TileStore::dem().read(z, x, y).await {
-        Some(bytes) => ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "public, max-age=86400")], bytes).into_response(),
+        Some(bytes) => (
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+            ],
+            bytes,
+        )
+            .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
-async fn get_heightmap(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(query): Query<HeightmapQuery>) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+async fn get_heightmap(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HeightmapQuery>,
+) -> Response {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return response;
     }
     let body = match build_heightmap(
@@ -591,18 +722,43 @@ async fn get_heightmap(State(state): State<Arc<AppState>>, headers: HeaderMap, Q
         Ok(map) => serde_json::to_value(map).unwrap_or_else(|_| unavailable("encoding failed")),
         Err(reason) => unavailable(&reason),
     };
-    ([(header::CACHE_CONTROL, "private, max-age=300")], Json(body)).into_response()
+    (
+        [(header::CACHE_CONTROL, "private, max-age=300")],
+        Json(body),
+    )
+        .into_response()
 }
 
-async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap, Query(query): Query<StatusQuery>) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+async fn get_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<StatusQuery>,
+) -> Response {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return response;
     }
-    let site = crate::launch_site::configured(&state).unwrap_or(crate::launch_site::COMPILED_DEFAULT);
-    let lat = query.lat.filter(|v| v.is_finite() && v.abs() <= 85.0).unwrap_or(site.lat_deg);
-    let lon = query.lon.filter(|v| v.is_finite() && v.abs() <= 180.0).unwrap_or(site.lon_deg);
-    let mut body = status(&TileStore::dem(), &TileStore::imagery(), lat, lon, query.radius_m.unwrap_or(6_000.0)).await;
-    body["buildings"] = crate::buildings::status(&crate::buildings::BuildingStore::selected()).await;
+    let site =
+        crate::launch_site::configured(&state).unwrap_or(crate::launch_site::COMPILED_DEFAULT);
+    let lat = query
+        .lat
+        .filter(|v| v.is_finite() && v.abs() <= 85.0)
+        .unwrap_or(site.lat_deg);
+    let lon = query
+        .lon
+        .filter(|v| v.is_finite() && v.abs() <= 180.0)
+        .unwrap_or(site.lon_deg);
+    let mut body = status(
+        &TileStore::dem(),
+        &TileStore::imagery(),
+        lat,
+        lon,
+        query.radius_m.unwrap_or(6_000.0),
+    )
+    .await;
+    body["buildings"] =
+        crate::buildings::status(&crate::buildings::BuildingStore::selected()).await;
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
@@ -627,29 +783,60 @@ pub(crate) mod tests {
         let root = std::env::temp_dir().join(format!(
             "gs-terrain-{name}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
         let sqlite = root.join("terrain.sqlite3");
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
-            .connect_with(SqliteConnectOptions::new().filename(&sqlite).create_if_missing(true))
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&sqlite)
+                    .create_if_missing(true),
+            )
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE tile_blobs (id INTEGER PRIMARY KEY, hash BLOB, image BLOB)").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TABLE tile_blobs (id INTEGER PRIMARY KEY, hash BLOB, image BLOB)")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE tiles (z INTEGER, x INTEGER, y INTEGER, blob_id INTEGER, PRIMARY KEY (z, x, y))").execute(&pool).await.unwrap();
         for (i, ((z, x, y), bytes)) in tiles.iter().enumerate() {
-            sqlx::query("INSERT INTO tile_blobs VALUES (?, NULL, ?)").bind(i as i64).bind(bytes).execute(&pool).await.unwrap();
-            sqlx::query("INSERT INTO tiles VALUES (?, ?, ?, ?)").bind(*z as i64).bind(*x as i64).bind(*y as i64).bind(i as i64).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO tile_blobs VALUES (?, NULL, ?)")
+                .bind(i as i64)
+                .bind(bytes)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO tiles VALUES (?, ?, ?, ?)")
+                .bind(*z as i64)
+                .bind(*x as i64)
+                .bind(*y as i64)
+                .bind(i as i64)
+                .execute(&pool)
+                .await
+                .unwrap();
         }
         pool.close().await;
-        let store = TileStore { sqlite, dir: root.join("terrain"), ext: "png" };
+        let store = TileStore {
+            sqlite,
+            dir: root.join("terrain"),
+            ext: "png",
+        };
         TempStore { root, store }
     }
 
     fn decode_values(map: &Heightmap) -> Vec<f64> {
-        let bytes = base64::engine::general_purpose::STANDARD.decode(&map.values).unwrap();
-        bytes.chunks(2).map(|c| map.base_m + f64::from(u16::from_le_bytes([c[0], c[1]])) * map.scale_m).collect()
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&map.values)
+            .unwrap();
+        bytes
+            .chunks(2)
+            .map(|c| map.base_m + f64::from(u16::from_le_bytes([c[0], c[1]])) * map.scale_m)
+            .collect()
     }
 
     #[test]
@@ -691,7 +878,9 @@ pub(crate) mod tests {
         assert!(temp.store.has(key.0, key.1, key.2).await);
         assert_eq!(temp.store.zoom_counts().await, vec![(10, 1)]);
         // A 2 km grid wants a finer zoom than 10: it is filled from the z=10 ancestor.
-        let map = build_heightmap(&temp.store, 31.758, -102.046, 2000.0, 33).await.unwrap();
+        let map = build_heightmap(&temp.store, 31.758, -102.046, 2000.0, 33)
+            .await
+            .unwrap();
         assert!(map.available && map.size == 33 && map.zoom == 10);
         assert_eq!(map.exact_fraction, 1.0);
         assert_eq!(map.coverage, 1.0);
@@ -703,20 +892,42 @@ pub(crate) mod tests {
         assert!((values[16] - values[32 * 33 + 16]).abs() < 0.2);
         let (fx, _) = tile_xy(31.758, -102.046, 10);
         let centre = 800.0 + (fx - fx.floor()) * 256.0 - 0.5;
-        assert!((values[16 * 33 + 16] - centre).abs() < 0.6, "{} {centre}", values[16 * 33 + 16]);
+        assert!(
+            (values[16 * 33 + 16] - centre).abs() < 0.6,
+            "{} {centre}",
+            values[16 * 33 + 16]
+        );
         assert!(map.min_m >= 800.0 && map.max_m <= 1056.0);
     }
 
     #[tokio::test]
     async fn heightmap_is_unavailable_without_dem_and_never_panics() {
-        let missing = TileStore { sqlite: PathBuf::from("/nonexistent/terrain.sqlite3"), dir: PathBuf::from("/nonexistent/terrain"), ext: "png" };
-        assert!(build_heightmap(&missing, 31.758, -102.046, 4000.0, 65).await.is_err());
+        let missing = TileStore {
+            sqlite: PathBuf::from("/nonexistent/terrain.sqlite3"),
+            dir: PathBuf::from("/nonexistent/terrain"),
+            ext: "png",
+        };
+        assert!(
+            build_heightmap(&missing, 31.758, -102.046, 4000.0, 65)
+                .await
+                .is_err()
+        );
         let (temp, _) = ramp_store("elsewhere").await;
         // Cached tiles elsewhere only: unavailable, not a crash.
-        assert!(build_heightmap(&temp.store, 42.7, -77.19, 4000.0, 65).await.is_err());
-        assert!(build_heightmap(&temp.store, f64::NAN, 0.0, 4000.0, 65).await.is_err());
+        assert!(
+            build_heightmap(&temp.store, 42.7, -77.19, 4000.0, 65)
+                .await
+                .is_err()
+        );
+        assert!(
+            build_heightmap(&temp.store, f64::NAN, 0.0, 4000.0, 65)
+                .await
+                .is_err()
+        );
         // Out-of-range sizes and extents are clamped.
-        let map = build_heightmap(&temp.store, 31.758, -102.046, 1e9, 100_000).await.unwrap();
+        let map = build_heightmap(&temp.store, 31.758, -102.046, 1e9, 100_000)
+            .await
+            .unwrap();
         assert_eq!((map.size, map.extent_m), (MAX_GRID_SIZE, MAX_EXTENT_M));
         assert!(map.coverage < 1.0 && map.coverage > 0.0);
         let v = unavailable("x");
@@ -731,7 +942,11 @@ pub(crate) mod tests {
         assert_eq!(cov[0]["present"], cov[0]["checked"]);
         assert_eq!(cov[0]["fraction"], 1.0);
         assert_eq!(cov[1]["present"], 0);
-        let missing = TileStore { sqlite: PathBuf::from("/nonexistent/x.sqlite3"), dir: PathBuf::from("/nonexistent/x"), ext: "jpg" };
+        let missing = TileStore {
+            sqlite: PathBuf::from("/nonexistent/x.sqlite3"),
+            dir: PathBuf::from("/nonexistent/x"),
+            ext: "jpg",
+        };
         let s = status(&temp.store, &missing, 31.758, -102.046, 500.0).await;
         assert_eq!(s["dem"]["available"], true);
         assert_eq!(s["dem"]["tiles"], 1);

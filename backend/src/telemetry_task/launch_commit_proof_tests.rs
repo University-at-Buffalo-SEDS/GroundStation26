@@ -31,7 +31,17 @@ pub(super) fn prove(state: &AppState, boards: &[Board], age: Duration) {
     for &board in boards {
         let now = Instant::now();
         state.board_abort.observe_status(
-            board, 42, 8, 1, Some(1), false, true, now - age, state.board_abort.query_revision(board), now, 1,
+            board,
+            42,
+            8,
+            1,
+            Some(1),
+            false,
+            true,
+            now - age,
+            state.board_abort.query_revision(board),
+            now,
+            1,
         );
     }
 }
@@ -39,7 +49,10 @@ pub(super) const PAIR: [Board; 2] = [Board::ActuatorBoard, Board::ValveBoard];
 
 fn assert_unsent_and_unlocked(rig: &Rig) {
     let history = rig.state.launch_history.lock().unwrap();
-    assert!(!history.launch_locked() && !history.automatic_actions_inhibited(), "nothing was saved");
+    assert!(
+        !history.launch_locked() && !history.automatic_actions_inhibited(),
+        "nothing was saved"
+    );
     drop(history);
     assert_nothing_sent(rig);
 }
@@ -47,11 +60,18 @@ fn assert_nothing_sent(rig: &Rig) {
     assert!(!rig.state.launch_indicator_latched());
     assert_ne!(rig.state.local_flight_state_snapshot(), FlightState::Launch);
     for name in ["FLIGHT_COMMAND", "VALVE_COMMAND"] {
-        assert!(!rig.router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type(name)), "{name}");
+        assert!(
+            !rig.router
+                .has_pending_reliable_tx_type(crate::telemetry_schema::data_type(name)),
+            "{name}"
+        );
     }
 }
 fn notified(state: &AppState, text: &str) -> bool {
-    state.notifications_snapshot().iter().any(|n| n.message.contains(text))
+    state
+        .notifications_snapshot()
+        .iter()
+        .any(|n| n.message.contains(text))
 }
 
 /// The intent is saved between the last up-front check and SDK admission. A
@@ -59,17 +79,31 @@ fn notified(state: &AppState, text: &str) -> bool {
 /// the press; a later press with a fresh proof is an ordinary Launch.
 #[tokio::test]
 async fn a_proof_that_would_lapse_before_admission_refuses_the_press_and_leaves_launch_unlocked() {
-    isolated!(a_proof_that_would_lapse_before_admission_refuses_the_press_and_leaves_launch_unlocked);
+    isolated!(
+        a_proof_that_would_lapse_before_admission_refuses_the_press_and_leaves_launch_unlocked
+    );
     let rig = rig().await;
     let published = crate::network_variables::last_flight_state_wire_for_test();
     prove(&rig.state, &PAIR, PROOF_TTL - Duration::from_secs(1));
     immediate(&rig).await;
     assert_unsent_and_unlocked(&rig);
-    assert_eq!(crate::network_variables::last_flight_state_wire_for_test(), published, "no FLIGHT_STATE Launch");
-    assert!(notified(&rig.state, crate::ignition_pair::PAIR_PROOF_REFUSAL), "{:?}", rig.state.notifications_snapshot());
+    assert_eq!(
+        crate::network_variables::last_flight_state_wire_for_test(),
+        published,
+        "no FLIGHT_STATE Launch"
+    );
+    assert!(
+        notified(&rig.state, crate::ignition_pair::PAIR_PROOF_REFUSAL),
+        "{:?}",
+        rig.state.notifications_snapshot()
+    );
     prove(&rig.state, &PAIR, Duration::ZERO);
     immediate(&rig).await;
-    assert!(rig.state.launch_indicator_latched(), "{:?}", rig.state.notifications_snapshot());
+    assert!(
+        rig.state.launch_indicator_latched(),
+        "{:?}",
+        rig.state.notifications_snapshot()
+    );
     rig.state.request_shutdown();
 }
 
@@ -81,7 +115,10 @@ async fn saving_the_intent_checks_the_pair_proof_itself() {
     let rig = rig().await;
     prove(&rig.state, &PAIR, PROOF_TTL - Duration::from_secs(1));
     let error = save_intent(&rig.state).unwrap_err();
-    assert!(error.contains("Actuator Board") && error.contains("Valve Board"), "{error}");
+    assert!(
+        error.contains("Actuator Board") && error.contains("Valve Board"),
+        "{error}"
+    );
     assert_unsent_and_unlocked(&rig);
     prove(&rig.state, &PAIR, Duration::ZERO);
     assert!(save_intent(&rig.state).is_ok());
@@ -97,7 +134,13 @@ fn save_intent(state: &Arc<AppState>) -> Result<crate::gse::LaunchAdmission, Str
     }
 }
 fn sequence_packet(router: &Router) -> Packet {
-    build_launch_packet(router, "VALVE_COMMAND", "VALVE_BOARD", &[ValveBoardCommands::Sequence as u8]).unwrap()
+    build_launch_packet(
+        router,
+        "VALVE_COMMAND",
+        "VALVE_BOARD",
+        &[ValveBoardCommands::Sequence as u8],
+    )
+    .unwrap()
 }
 
 /// A proof that does lapse during the save is still refused at SDK admission,
@@ -109,12 +152,24 @@ async fn a_proof_that_lapsed_during_the_save_is_refused_and_keeps_the_lock() {
     let ticket = save_intent(&rig.state).unwrap();
     let published = crate::network_variables::last_flight_state_wire_for_test();
     prove(&rig.state, &PAIR, PROOF_TTL + Duration::from_millis(1));
-    let error = crate::gse::queue_admitted_launch_packets(&rig.state, &rig.router, ticket, vec![sequence_packet(&rig.router)])
-        .unwrap_err();
+    let error = crate::gse::queue_admitted_launch_packets(
+        &rig.state,
+        &rig.router,
+        ticket,
+        vec![sequence_packet(&rig.router)],
+    )
+    .unwrap_err();
     assert_eq!(error, crate::ignition_pair::PAIR_PROOF_REFUSAL);
     assert_nothing_sent(&rig);
-    assert_eq!(crate::network_variables::last_flight_state_wire_for_test(), published, "no FLIGHT_STATE Launch");
-    assert!(rig.state.launch_history.lock().unwrap().launch_locked(), "a saved attempt is never released here");
+    assert_eq!(
+        crate::network_variables::last_flight_state_wire_for_test(),
+        published,
+        "no FLIGHT_STATE Launch"
+    );
+    assert!(
+        rig.state.launch_history.lock().unwrap().launch_locked(),
+        "a saved attempt is never released here"
+    );
     rig.state.request_shutdown();
 }
 
@@ -130,7 +185,12 @@ async fn a_briefly_held_register_does_not_refuse_a_saved_launch() {
     let mode = crate::runtime_mode::current();
     let launch = std::thread::spawn(move || {
         let _mode = crate::runtime_mode::test_support::thread_mode(mode);
-        crate::gse::queue_admitted_launch_packets(&state, &router, ticket, vec![sequence_packet(&router)])
+        crate::gse::queue_admitted_launch_packets(
+            &state,
+            &router,
+            ticket,
+            vec![sequence_packet(&router)],
+        )
     });
     std::thread::sleep(Duration::from_millis(100));
     drop(held);
@@ -149,17 +209,30 @@ async fn hitl_launch_without_a_pair_board_is_refused_before_it_locks() {
     state.set_local_flight_state(FlightState::Idle);
     state.toggle_hitl_safety_interlock(3);
     let router = Arc::new(Router::new(
-        sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(&state, |_| Ok(()))]).with_sender("GS"),
+        sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(
+            &state,
+            |_| Ok(()),
+        )])
+        .with_sender("GS"),
     ));
     state.topology_router.set(router.clone()).unwrap();
     state.mark_board_seen("VB", get_current_timestamp_ms());
     prove(&state, &[Board::ValveBoard], Duration::ZERO);
-    assert!(crate::ignition_pair::launch_readiness(&state).is_ok(), "the bench rule admits the press");
+    assert!(
+        crate::ignition_pair::launch_readiness(&state).is_ok(),
+        "the bench rule admits the press"
+    );
     let revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
     handle_flight_computer_launch_command(state.clone(), router.clone(), revision).await;
     assert!(!state.launch_history.lock().unwrap().launch_locked());
     assert!(!state.launch_indicator_latched());
-    assert!(!router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type("VALVE_COMMAND")));
-    assert!(notified(&state, "Fresh actual state required for Actuator Board"), "{:?}", state.notifications_snapshot());
+    assert!(
+        !router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type("VALVE_COMMAND"))
+    );
+    assert!(
+        notified(&state, "Fresh actual state required for Actuator Board"),
+        "{:?}",
+        state.notifications_snapshot()
+    );
     state.request_shutdown();
 }

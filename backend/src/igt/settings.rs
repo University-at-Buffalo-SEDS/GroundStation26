@@ -58,7 +58,13 @@ pub(super) fn load(state: &AppState, dir: PathBuf) {
 
 fn save(inner: &Inner) -> std::io::Result<()> {
     match &inner.data_dir {
-        Some(dir) => write(dir, &Saved { settings: inner.settings, launch_latched: inner.latched }),
+        Some(dir) => write(
+            dir,
+            &Saved {
+                settings: inner.settings,
+                launch_latched: inner.latched,
+            },
+        ),
         None => Ok(()),
     }
 }
@@ -98,15 +104,28 @@ pub(crate) fn change_block_reason(state: &AppState) -> Option<String> {
 }
 
 /// `PUT /api/igt/settings`: partial, admin only, refused unless idle.
-pub(crate) fn update(state: &Arc<AppState>, principal: &AuthPrincipal, body: &[u8]) -> Result<Settings, (StatusCode, String)> {
+pub(crate) fn update(
+    state: &Arc<AppState>,
+    principal: &AuthPrincipal,
+    body: &[u8],
+) -> Result<Settings, (StatusCode, String)> {
     if principal.anonymous || !principal.is_admin() {
-        return Err(refusal(StatusCode::FORBIDDEN, "Only an administrator may change the ground test settings."));
+        return Err(refusal(
+            StatusCode::FORBIDDEN,
+            "Only an administrator may change the ground test settings.",
+        ));
     }
     if crate::rrls::is_rrls() {
-        return Err(refusal(StatusCode::FORBIDDEN, "Ground test settings are changed only on the primary GroundStation."));
+        return Err(refusal(
+            StatusCode::FORBIDDEN,
+            "Ground test settings are changed only on the primary GroundStation.",
+        ));
     }
     let update: Update = serde_json::from_slice(body).map_err(|_| {
-        refusal(StatusCode::BAD_REQUEST, "Expected {mock_wet_dress?: bool, hitl_replay?: bool}.")
+        refusal(
+            StatusCode::BAD_REQUEST,
+            "Expected {mock_wet_dress?: bool, hitl_replay?: bool}.",
+        )
     })?;
     let current = state.igt.settings();
     let next = Settings {
@@ -117,7 +136,10 @@ pub(crate) fn update(state: &Arc<AppState>, principal: &AuthPrincipal, body: &[u
         return Ok(current);
     }
     if let Some(reason) = change_block_reason(state) {
-        return Err(refusal(StatusCode::CONFLICT, format!("Ground test settings cannot change now: {reason}.")));
+        return Err(refusal(
+            StatusCode::CONFLICT,
+            format!("Ground test settings cannot change now: {reason}."),
+        ));
     }
     {
         let mut inner = state.igt.inner.lock().unwrap();
@@ -144,23 +166,40 @@ pub(crate) fn update(state: &Arc<AppState>, principal: &AuthPrincipal, body: &[u
     Ok(next)
 }
 
-pub(super) async fn get_settings(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+pub(super) async fn get_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return response;
     }
-    ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(state.igt.settings())).into_response()
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(state.igt.settings()),
+    )
+        .into_response()
 }
 
-pub(super) async fn put_settings(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
+pub(super) async fn put_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(principal) => principal,
+            Err(response) => return response,
+        };
     // The idle check may wait out a briefly held GSE lock.
     let result = tokio::task::spawn_blocking(move || update(&state, &principal, &body)).await;
     match result {
         Ok(Ok(settings)) => Json(settings).into_response(),
         Ok(Err(error)) => error_response(error),
-        Err(_) => error_response(refusal(StatusCode::INTERNAL_SERVER_ERROR, "Ground test settings update failed.")),
+        Err(_) => error_response(refusal(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Ground test settings update failed.",
+        )),
     }
 }

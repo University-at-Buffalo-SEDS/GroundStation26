@@ -100,8 +100,7 @@ mod tests {
     /// even when the variable is present in their environment.
     #[test]
     fn non_simulator_builds_keep_operational_values_even_with_the_variable_set() {
-        const NAME: &str =
-            "sim_freshness::tests::non_simulator_builds_keep_operational_values_even_with_the_variable_set";
+        const NAME: &str = "sim_freshness::tests::non_simulator_builds_keep_operational_values_even_with_the_variable_set";
         if std::env::var_os("GS_SIM_FRESHNESS_CHILD").is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", NAME, "--test-threads=1"])

@@ -49,12 +49,18 @@ fn healthy() -> (Mesh, Mesh) {
     assert!(!r.active(0));
     r.tick(0);
     assert!(
-        r.queue.iter().any(|q| q.frame.bytes.rr_kind() == BUDGET_CONTROL),
+        r.queue
+            .iter()
+            .any(|q| q.frame.bytes.rr_kind() == BUDGET_CONTROL),
         "inactiveclear retains BASE_ACK"
     );
     assert_eq!(send(&mut r, &mut p, 0).rr_kind(), BUDGET_CONTROL);
     assert_eq!(p.negotiated_air_share(0), Some(25));
-    assert_eq!(p.recovery_air_share(0), None, "the primary always keeps its profile share");
+    assert_eq!(
+        p.recovery_air_share(0),
+        None,
+        "the primary always keeps its profile share"
+    );
     r.tick(0);
     (p, r)
 }
@@ -508,18 +514,42 @@ fn owed_settings_turn_carries_a_queued_primary_budget_frame() {
     reply.extend(123u128.to_le_bytes());
     reply.push(0);
     assert!(p.queue_operating_mode_reply(&reply, 0));
-    let owed = p.begin_owed_settings_transmission(0).expect("the owed turn carries the queued budget frame");
+    let owed = p
+        .begin_owed_settings_transmission(0)
+        .expect("the owed turn carries the queued budget frame");
     let budget = owed.frame().bytes.clone();
     assert_eq!(budget.rr_kind(), BUDGET_CONTROL);
     p.finish_transmission(owed, true);
     // Another budget frame is queued for the next turn: the waiting mode
     // reply goes first, then the budget frame on the turn after.
-    p.enqueue(Outgoing { command: true, bytes: budget }, 254, 0);
-    let second = p.begin_owed_settings_transmission(0).expect("second owed turn");
-    assert!(second.frame().bytes.windows(reply.len()).any(|w| w == reply) || second.frame().bytes.rr_kind() != BUDGET_CONTROL,
-        "the mode reply goes on the turn after a budget frame");
+    p.enqueue(
+        Outgoing {
+            command: true,
+            bytes: budget,
+        },
+        254,
+        0,
+    );
+    let second = p
+        .begin_owed_settings_transmission(0)
+        .expect("second owed turn");
+    assert!(
+        second
+            .frame()
+            .bytes
+            .windows(reply.len())
+            .any(|w| w == reply)
+            || second.frame().bytes.rr_kind() != BUDGET_CONTROL,
+        "the mode reply goes on the turn after a budget frame"
+    );
     p.finish_transmission(second, true);
-    let third = p.begin_owed_settings_transmission(0).expect("third owed turn");
-    assert_eq!(third.frame().bytes.rr_kind(), BUDGET_CONTROL, "then the budget frame");
+    let third = p
+        .begin_owed_settings_transmission(0)
+        .expect("third owed turn");
+    assert_eq!(
+        third.frame().bytes.rr_kind(),
+        BUDGET_CONTROL,
+        "then the budget frame"
+    );
     p.finish_transmission(third, true);
 }

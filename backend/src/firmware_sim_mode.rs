@@ -14,7 +14,11 @@
 //! The mode is never entered while real hardware is connected: the switch into it refuses while any board was heard
 //! recently on this (hardware) station ([`hardware_connected`]). Raspberry Pi builds and RRLS stations do not offer
 //! it (the boards are built and simulated on a development machine).
-use crate::{auth::{Permission, StreamRole}, state::AppState, types::Board};
+use crate::{
+    auth::{Permission, StreamRole},
+    state::AppState,
+    types::Board,
+};
 use axum::{
     Json, Router,
     extract::State,
@@ -27,8 +31,17 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 pub(crate) const ENV: &str = "GS_FIRMWARE_SIM";
 /// DAC validation targets (daq_dac::model) the simulated plant can patch the DAQ's DAC output onto.
-pub(crate) const PATCH_TARGETS: [&str; 9] =
-    ["mcp_ch2", "mcp_ch3", "mcp_ch4", "mcp_ch5", "hvain1", "hvain2", "p6_diff", "loadcell_kg1000", "loadcell_kg50"];
+pub(crate) const PATCH_TARGETS: [&str; 9] = [
+    "mcp_ch2",
+    "mcp_ch3",
+    "mcp_ch4",
+    "mcp_ch5",
+    "hvain1",
+    "hvain2",
+    "p6_diff",
+    "loadcell_kg1000",
+    "loadcell_kg50",
+];
 pub(crate) const DIR_ENV: &str = "GS_FIRMWARE_SIM_DIR";
 /// A board heard within this long means hardware is attached to this station.
 pub(crate) const HARDWARE_RECENT: Duration = Duration::from_secs(30);
@@ -48,20 +61,42 @@ pub(crate) const CLOCK_BAY: &str = "firmware_sim_bay";
 /// virtual clock, so network time and report freshness are judged on the boards' own time base and a bay slowed by
 /// host load slows the station with it) or `wall`.
 pub(crate) fn clock_source() -> &'static str {
-    clock_source_for(enabled(), std::env::var(CLOCK_ENV).ok().as_deref(), std::env::var("SIMCLOCK_FILE").ok().as_deref())
+    clock_source_for(
+        enabled(),
+        std::env::var(CLOCK_ENV).ok().as_deref(),
+        std::env::var("SIMCLOCK_FILE").ok().as_deref(),
+    )
 }
 
-pub(crate) fn clock_source_for(firmware_sim: bool, declared: Option<&str>, simclock_file: Option<&str>) -> &'static str {
-    if firmware_sim && declared == Some(CLOCK_BAY) && simclock_file.is_some_and(|f| !f.is_empty()) { CLOCK_BAY } else { "wall" }
+pub(crate) fn clock_source_for(
+    firmware_sim: bool,
+    declared: Option<&str>,
+    simclock_file: Option<&str>,
+) -> &'static str {
+    if firmware_sim && declared == Some(CLOCK_BAY) && simclock_file.is_some_and(|f| !f.is_empty()) {
+        CLOCK_BAY
+    } else {
+        "wall"
+    }
 }
 
 /// Why this process must not start: a simulated clock outside firmware simulation (a preload or page inherited by
 /// a hardware station). Only the firmware-sim start may follow the bay's clock; every other mode is on the wall.
-pub(crate) fn foreign_clock_reason(firmware_sim: bool, simclock_file: Option<&str>, ld_preload: Option<&str>) -> Option<String> {
+pub(crate) fn foreign_clock_reason(
+    firmware_sim: bool,
+    simclock_file: Option<&str>,
+    ld_preload: Option<&str>,
+) -> Option<String> {
     if firmware_sim {
         return None;
     }
-    let preloaded = ld_preload.is_some_and(|p| p.split([' ', ':']).any(|lib| lib.rsplit('/').next().is_some_and(|n| n.contains("simclock"))));
+    let preloaded = ld_preload.is_some_and(|p| {
+        p.split([' ', ':']).any(|lib| {
+            lib.rsplit('/')
+                .next()
+                .is_some_and(|n| n.contains("simclock"))
+        })
+    });
     let page = simclock_file.is_some_and(|f| !f.is_empty());
     (preloaded || page).then(|| {
         "the simulated-firmware station clock (simclock) is set but this station is not in firmware simulation; \
@@ -120,7 +155,11 @@ pub(crate) fn unavailable_reason(rrls: bool) -> Option<String> {
     }
     let manifest = manifest();
     if cfg!(feature = "raspberry_pi")
-        && manifest.as_ref().and_then(|m| m.get("host_abi")).and_then(Value::as_str) != Some("armhf")
+        && manifest
+            .as_ref()
+            .and_then(|m| m.get("host_abi"))
+            .and_then(Value::as_str)
+            != Some("armhf")
     {
         return Some("This Raspberry Pi station needs an armhf firmware-sim bundle (docs/firmware-sim.md, Raspberry Pi).".into());
     }
@@ -166,7 +205,11 @@ pub(crate) fn hardware_connected(state: &AppState) -> Option<String> {
         .collect();
     Some(format!(
         "Real hardware is connected: {} heard on this station's links ({}). Firmware simulation is never entered while boards are attached; disconnect them and wait {} s.",
-        if heard.len() == 1 { "a board was" } else { "boards were" },
+        if heard.len() == 1 {
+            "a board was"
+        } else {
+            "boards were"
+        },
         names.join(", "),
         HARDWARE_RECENT.as_secs()
     ))
@@ -249,7 +292,11 @@ pub(crate) fn validate_control(body: &Value) -> Result<Value, String> {
                         }
                         continue;
                     }
-                    if !matches!(k.as_str(), "qd_connected" | "nitrogen_bottle_open" | "nitrous_bottle_open") || !v.is_boolean() {
+                    if !matches!(
+                        k.as_str(),
+                        "qd_connected" | "nitrogen_bottle_open" | "nitrous_bottle_open"
+                    ) || !v.is_boolean()
+                    {
                         return Err(format!("unknown or non-boolean plant input {k}"));
                     }
                 }
@@ -259,19 +306,32 @@ pub(crate) fn validate_control(body: &Value) -> Result<Value, String> {
                 let faults = value.as_object().ok_or("faults must be an object")?;
                 for (k, v) in faults {
                     match k.as_str() {
-                        "dead_tank_pt" | "dead_chamber_pt" | "radio_drop" | "kg1000_supply_dip" | "kg1000_open_lead"
-                        | "kg50_open_lead" | "p10_inputs_swapped" | "fc_sd_missing" | "gps_no_fix"
+                        "dead_tank_pt"
+                        | "dead_chamber_pt"
+                        | "radio_drop"
+                        | "kg1000_supply_dip"
+                        | "kg1000_open_lead"
+                        | "kg50_open_lead"
+                        | "p10_inputs_swapped"
+                        | "fc_sd_missing"
+                        | "gps_no_fix"
                         | "qd_switch_never_trips"
                             if v.is_boolean() => {}
-                        "kg50_bypass" | "kg1000_bypass" if v.as_f64().is_some_and(|x| (0.0..=1.0).contains(&x)) => {}
-                        "kg50_drift_kg_per_c" | "kg1000_drift_kg_per_c" if v.as_f64().is_some_and(|x| x.abs() <= 5.0) => {}
+                        "kg50_bypass" | "kg1000_bypass"
+                            if v.as_f64().is_some_and(|x| (0.0..=1.0).contains(&x)) => {}
+                        "kg50_drift_kg_per_c" | "kg1000_drift_kg_per_c"
+                            if v.as_f64().is_some_and(|x| x.abs() <= 5.0) => {}
                         "stuck_valves" => {
                             let valves = v.as_object().ok_or("stuck_valves must be an object")?;
                             for (name, state) in valves {
-                                if !matches!(name.as_str(), "nitrogen" | "nitrous" | "vent" | "dump" | "pilot")
-                                    || !matches!(state.as_str(), Some("open" | "closed"))
+                                if !matches!(
+                                    name.as_str(),
+                                    "nitrogen" | "nitrous" | "vent" | "dump" | "pilot"
+                                ) || !matches!(state.as_str(), Some("open" | "closed"))
                                 {
-                                    return Err(format!("stuck valve {name} must be nitrogen|nitrous|vent|dump|pilot = open|closed"));
+                                    return Err(format!(
+                                        "stuck valve {name} must be nitrogen|nitrous|vent|dump|pilot = open|closed"
+                                    ));
                                 }
                             }
                         }
@@ -288,16 +348,27 @@ pub(crate) fn validate_control(body: &Value) -> Result<Value, String> {
                         let levels = v.as_array().ok_or("wind_levels must be a list")?;
                         if levels.len() > 64
                             || !levels.iter().all(|l| {
-                                l.get("alt_m").and_then(Value::as_f64).is_some_and(|x| (-500.0..=30_000.0).contains(&x))
-                                    && l.get("speed_mps").and_then(Value::as_f64).is_some_and(|x| (0.0..=80.0).contains(&x))
-                                    && l.get("from_deg").and_then(Value::as_f64).is_some_and(|x| (0.0..=360.0).contains(&x))
+                                l.get("alt_m")
+                                    .and_then(Value::as_f64)
+                                    .is_some_and(|x| (-500.0..=30_000.0).contains(&x))
+                                    && l.get("speed_mps")
+                                        .and_then(Value::as_f64)
+                                        .is_some_and(|x| (0.0..=80.0).contains(&x))
+                                    && l.get("from_deg")
+                                        .and_then(Value::as_f64)
+                                        .is_some_and(|x| (0.0..=360.0).contains(&x))
                             })
                         {
-                            return Err("wind_levels: up to 64 of {alt_m, speed_mps 0-80, from_deg 0-360}".into());
+                            return Err(
+                                "wind_levels: up to 64 of {alt_m, speed_mps 0-80, from_deg 0-360}"
+                                    .into(),
+                            );
                         }
                         continue;
                     }
-                    let x = v.as_f64().ok_or_else(|| format!("condition {k} must be a number"))?;
+                    let x = v
+                        .as_f64()
+                        .ok_or_else(|| format!("condition {k} must be a number"))?;
                     let ok = match k.as_str() {
                         "ambient_c" => (-30.0..=50.0).contains(&x),
                         "wind_mps" => (0.0..=40.0).contains(&x),
@@ -316,8 +387,14 @@ pub(crate) fn validate_control(body: &Value) -> Result<Value, String> {
                 for (k, v) in i {
                     match (k.as_str(), v) {
                         ("dataset", Value::Null) => {}
-                        ("dataset", Value::String(name)) if igt_datasets().iter().any(|d| d == name) => {}
-                        ("dataset", _) => return Err(format!("unknown IGT dataset (have: {})", igt_datasets().join(", "))),
+                        ("dataset", Value::String(name))
+                            if igt_datasets().iter().any(|d| d == name) => {}
+                        ("dataset", _) => {
+                            return Err(format!(
+                                "unknown IGT dataset (have: {})",
+                                igt_datasets().join(", ")
+                            ));
+                        }
                         _ => return Err(format!("unknown igt key {k}")),
                     }
                 }
@@ -329,8 +406,13 @@ pub(crate) fn validate_control(body: &Value) -> Result<Value, String> {
                 for (k, v) in p {
                     match k.as_str() {
                         "dac1" | "dac2" => {
-                            if !(v.is_null() || v.as_str().is_some_and(|t| PATCH_TARGETS.contains(&t))) {
-                                return Err(format!("{k} must be null or one of {}", PATCH_TARGETS.join(", ")));
+                            if !(v.is_null()
+                                || v.as_str().is_some_and(|t| PATCH_TARGETS.contains(&t)))
+                            {
+                                return Err(format!(
+                                    "{k} must be null or one of {}",
+                                    PATCH_TARGETS.join(", ")
+                                ));
                             }
                         }
                         "dac1_attenuation" | "dac2_attenuation" => {
@@ -346,7 +428,9 @@ pub(crate) fn validate_control(body: &Value) -> Result<Value, String> {
             "loads" => {
                 let l = value.as_object().ok_or("loads must be an object")?;
                 for (k, v) in l {
-                    let x = v.as_f64().ok_or_else(|| format!("load {k} must be a number"))?;
+                    let x = v
+                        .as_f64()
+                        .ok_or_else(|| format!("load {k} must be a number"))?;
                     let max = match k.as_str() {
                         "kg50_kg" => 60.0,
                         "kg1000_kg" => 1200.0,
@@ -364,11 +448,18 @@ pub(crate) fn validate_control(body: &Value) -> Result<Value, String> {
                 let b = value.as_object().ok_or("batteries must be an object")?;
                 for (node, entry) in b {
                     if !BATTERY_NODES.contains(&node.as_str()) {
-                        return Err(format!("unknown battery {node} (have: {})", BATTERY_NODES.join(", ")));
+                        return Err(format!(
+                            "unknown battery {node} (have: {})",
+                            BATTERY_NODES.join(", ")
+                        ));
                     }
-                    let entry = entry.as_object().ok_or_else(|| format!("battery {node} must be an object"))?;
+                    let entry = entry
+                        .as_object()
+                        .ok_or_else(|| format!("battery {node} must be an object"))?;
                     for (k, v) in entry {
-                        let x = v.as_f64().ok_or_else(|| format!("battery {node} {k} must be a number"))?;
+                        let x = v
+                            .as_f64()
+                            .ok_or_else(|| format!("battery {node} {k} must be a number"))?;
                         let ok = match k.as_str() {
                             "soc" => (0.0..=1.0).contains(&x),
                             "load_w" => (0.0..=500.0).contains(&x),
@@ -417,10 +508,16 @@ fn write_control(dir: &std::path::Path, control: &Value) -> std::io::Result<()> 
 /// pack's charge) instead of clearing them. Clearing a key takes an explicit
 /// value (false, 0, null).
 pub(crate) fn merge_control(current: Option<Value>, update: Value) -> Value {
-    let mut merged = current.filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let mut merged = current
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
     if let (Some(m), Some(u)) = (merged.as_object_mut(), update.as_object()) {
         for (k, v) in u {
-            match (k.as_str(), m.get_mut(k).and_then(Value::as_object_mut), v.as_object()) {
+            match (
+                k.as_str(),
+                m.get_mut(k).and_then(Value::as_object_mut),
+                v.as_object(),
+            ) {
                 ("faults" | "patch" | "batteries", Some(stored), Some(sent)) => {
                     for (key, value) in sent {
                         stored.insert(key.clone(), value.clone());
@@ -436,39 +533,65 @@ pub(crate) fn merge_control(current: Option<Value>, update: Value) -> Value {
 }
 
 async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
         return response;
     }
     Json(status_json()).into_response()
 }
 
-async fn post_control(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(p) => p,
-        Err(response) => return response,
-    };
+async fn post_control(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(p) => p,
+            Err(response) => return response,
+        };
     if principal.anonymous || !principal.roles.contains(&StreamRole::Admin) {
-        return (StatusCode::FORBIDDEN, "Firmware simulation controls need an administrator.").into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            "Firmware simulation controls need an administrator.",
+        )
+            .into_response();
     }
     if !enabled() {
-        return (StatusCode::CONFLICT, "This station is not running simulated firmware.").into_response();
+        return (
+            StatusCode::CONFLICT,
+            "This station is not running simulated firmware.",
+        )
+            .into_response();
     }
     let control = match validate_control(&body) {
         Ok(c) => c,
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
     let Some(dir) = run_dir() else {
-        return (StatusCode::CONFLICT, "No firmware simulation run directory.").into_response();
+        return (
+            StatusCode::CONFLICT,
+            "No firmware simulation run directory.",
+        )
+            .into_response();
     };
     // sections replace the current ones; sections not sent are kept (the DAC page sends only "patch", the
     // apogee planner only "conditions")
     let control = merge_control(read_json(dir.join("control.json")), control);
     match write_control(&dir, &control) {
         Ok(()) => {
-            log::warn!("Firmware simulation control set by {}: {control}", principal.username.as_deref().unwrap_or("?"));
+            log::warn!(
+                "Firmware simulation control set by {}: {control}",
+                principal.username.as_deref().unwrap_or("?")
+            );
             Json(json!({"control": control})).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("could not write the control file: {e}")).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not write the control file: {e}"),
+        )
+            .into_response(),
     }
 }
 
@@ -487,33 +610,77 @@ mod tests {
     #[test]
     fn only_firmware_simulation_follows_the_bay_clock() {
         assert_eq!(clock_source_for(false, None, None), "wall");
-        assert_eq!(clock_source_for(false, Some(CLOCK_BAY), Some("/dev/shm/x/station-clock.page")), "wall");
-        assert_eq!(clock_source_for(true, None, None), "wall", "a bay without a clock page: wall");
-        assert_eq!(clock_source_for(true, Some(CLOCK_BAY), Some("/dev/shm/x/station-clock.page")), CLOCK_BAY);
+        assert_eq!(
+            clock_source_for(
+                false,
+                Some(CLOCK_BAY),
+                Some("/dev/shm/x/station-clock.page")
+            ),
+            "wall"
+        );
+        assert_eq!(
+            clock_source_for(true, None, None),
+            "wall",
+            "a bay without a clock page: wall"
+        );
+        assert_eq!(
+            clock_source_for(true, Some(CLOCK_BAY), Some("/dev/shm/x/station-clock.page")),
+            CLOCK_BAY
+        );
         assert_eq!(foreign_clock_reason(false, None, None), None);
-        assert_eq!(foreign_clock_reason(false, None, Some("/usr/lib/libjemalloc.so")), None);
+        assert_eq!(
+            foreign_clock_reason(false, None, Some("/usr/lib/libjemalloc.so")),
+            None
+        );
         assert!(foreign_clock_reason(false, None, Some("/cache/bin/simclock.so")).is_some());
         assert!(foreign_clock_reason(false, Some("/dev/shm/page"), None).is_some());
-        assert_eq!(foreign_clock_reason(true, Some("/dev/shm/page"), Some("/cache/bin/simclock.so")), None);
+        assert_eq!(
+            foreign_clock_reason(true, Some("/dev/shm/page"), Some("/cache/bin/simclock.so")),
+            None
+        );
         // this test process itself: not firmware sim, so the wall clock
         assert_eq!(clock_source(), "wall");
-        let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
         assert!(crate::telemetry_task::get_current_timestamp_ms().abs_diff(wall) < 5_000);
     }
 
     #[test]
     fn control_sections_merge() {
-        let merged = merge_control(Some(json!({"patch": {"dac1": "hvain1"}, "loads": {"kg50_kg": 5.0}})), json!({"loads": {"kg50_kg": 10.0}}));
-        assert_eq!(merged, json!({"patch": {"dac1": "hvain1"}, "loads": {"kg50_kg": 10.0}}));
+        let merged = merge_control(
+            Some(json!({"patch": {"dac1": "hvain1"}, "loads": {"kg50_kg": 5.0}})),
+            json!({"loads": {"kg50_kg": 10.0}}),
+        );
+        assert_eq!(
+            merged,
+            json!({"patch": {"dac1": "hvain1"}, "loads": {"kg50_kg": 10.0}})
+        );
         // The panel sends only the faults and patch keys it knows: the rest survive.
         let stored = json!({"faults": {"p10_inputs_swapped": true, "kg50_drift_kg_per_c": 0.2, "radio_drop": true},
             "patch": {"dac1": "hvain1", "dac1_attenuation": 0.5, "dac2_attenuation": 0.25}});
-        let merged = merge_control(Some(stored), json!({"faults": {"radio_drop": false, "stuck_valves": {}}, "patch": {"dac1": "kg50", "dac2": null}}));
-        assert_eq!(merged["faults"], json!({"p10_inputs_swapped": true, "kg50_drift_kg_per_c": 0.2, "radio_drop": false, "stuck_valves": {}}));
-        assert_eq!(merged["patch"], json!({"dac1": "kg50", "dac1_attenuation": 0.5, "dac2_attenuation": 0.25, "dac2": null}));
+        let merged = merge_control(
+            Some(stored),
+            json!({"faults": {"radio_drop": false, "stuck_valves": {}}, "patch": {"dac1": "kg50", "dac2": null}}),
+        );
+        assert_eq!(
+            merged["faults"],
+            json!({"p10_inputs_swapped": true, "kg50_drift_kg_per_c": 0.2, "radio_drop": false, "stuck_valves": {}})
+        );
+        assert_eq!(
+            merged["patch"],
+            json!({"dac1": "kg50", "dac1_attenuation": 0.5, "dac2_attenuation": 0.25, "dac2": null})
+        );
         // one pack's charge leaves the others'
-        let merged = merge_control(Some(json!({"batteries": {"power": {"soc": 0.1}}})), json!({"batteries": {"gateway": {"soc": 0.02}}}));
-        assert_eq!(merged["batteries"], json!({"power": {"soc": 0.1}, "gateway": {"soc": 0.02}}));
+        let merged = merge_control(
+            Some(json!({"batteries": {"power": {"soc": 0.1}}})),
+            json!({"batteries": {"gateway": {"soc": 0.02}}}),
+        );
+        assert_eq!(
+            merged["batteries"],
+            json!({"power": {"soc": 0.1}, "gateway": {"soc": 0.02}})
+        );
     }
 
     #[tokio::test]
@@ -521,18 +688,31 @@ mod tests {
         use crate::recording_export::tests::{TestDirectory, export_state};
         let root = TestDirectory::new();
         let state = export_state(&root.0, false).await;
-        assert_eq!(hardware_connected(&state), None, "no board heard: no hardware");
+        assert_eq!(
+            hardware_connected(&state),
+            None,
+            "no board heard: no hardware"
+        );
         let set = |board: Board, ago: Duration| {
             let mut status = state.board_status.lock().unwrap();
-            status.get_mut(&board).unwrap().last_seen_instant = Some(std::time::Instant::now() - ago);
+            status.get_mut(&board).unwrap().last_seen_instant =
+                Some(std::time::Instant::now() - ago);
         };
         set(Board::GroundStation, Duration::ZERO);
-        assert_eq!(hardware_connected(&state), None, "the station itself is not hardware");
+        assert_eq!(
+            hardware_connected(&state),
+            None,
+            "the station itself is not hardware"
+        );
         set(Board::ValveBoard, HARDWARE_RECENT + Duration::from_secs(5));
         assert_eq!(hardware_connected(&state), None, "heard long ago");
         set(Board::FlightComputer, Duration::from_secs(2));
-        let reason = hardware_connected(&state).expect("a board heard 2 s ago is attached hardware");
-        assert!(reason.contains("Flight Computer") && !reason.contains("Valve Board"), "{reason}");
+        let reason =
+            hardware_connected(&state).expect("a board heard 2 s ago is attached hardware");
+        assert!(
+            reason.contains("Flight Computer") && !reason.contains("Valve Board"),
+            "{reason}"
+        );
     }
 
     #[test]

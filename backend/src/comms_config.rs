@@ -309,9 +309,10 @@ fn default_for_role(rrls: bool) -> CommsLinksConfig {
             },
         };
         if cfg!(target_os = "macos")
-            && let CommsLinkConfig::Serial { serial } = &mut config.av_bay {
-                serial.port = "/dev/cu.RRLS-radio".into();
-            }
+            && let CommsLinkConfig::Serial { serial } = &mut config.av_bay
+        {
+            serial.port = "/dev/cu.RRLS-radio".into();
+        }
     }
     config
 }
@@ -353,12 +354,13 @@ pub fn load_or_default() -> CommsLinksConfig {
     };
     if crate::rrls::is_rrls()
         && let Ok(port) = std::env::var("GS_RRLS_RADIO_PORT")
-            && !port.trim().is_empty() {
-                apply_simulator_serial_override(&mut config.av_bay, port, 115200);
-                if let Err(error) = save(&config) {
-                    eprintln!("WARNING: cannot save RRLS radio settings: {error}");
-                }
-            }
+        && !port.trim().is_empty()
+    {
+        apply_simulator_serial_override(&mut config.av_bay, port, 115200);
+        if let Err(error) = save(&config) {
+            eprintln!("WARNING: cannot save RRLS radio settings: {error}");
+        }
+    }
     apply_simulator_serial_overrides(&mut config);
     log::info!(
         "{} communications config: {}; radio: {}",
@@ -375,18 +377,19 @@ pub fn load_or_default() -> CommsLinksConfig {
 
 fn apply_simulator_serial_overrides(config: &mut CommsLinksConfig) {
     if std::env::var("GS_SIMULATED_SERIAL_PTY").as_deref() == Ok("1")
-        && let Ok(address) = std::env::var("GS_FILL_PICO_TCP_ADDRESS") {
-            config.fill_box = CommsLinkConfig::PicoFiTcp {
-                tcp: PicoFiTcpConfig {
-                    discovery: false,
-                    discovery_port: default_discovery_port(),
-                    discovery_interface: None,
-                    mode: TcpMode::Client,
-                    address,
-                    allowed_peer: None,
-                },
-            };
-        }
+        && let Ok(address) = std::env::var("GS_FILL_PICO_TCP_ADDRESS")
+    {
+        config.fill_box = CommsLinkConfig::PicoFiTcp {
+            tcp: PicoFiTcpConfig {
+                discovery: false,
+                discovery_port: default_discovery_port(),
+                discovery_interface: None,
+                mode: TcpMode::Client,
+                address,
+                allowed_peer: None,
+            },
+        };
+    }
     if std::env::var("GS_SIMULATED_SERIAL_PTY").as_deref() == Ok("1")
         && let Ok(port) = std::env::var("GS_FILL_PICO_DISCOVERY_PORT")
         && let Ok(port) = port.parse::<u16>()

@@ -824,14 +824,19 @@ pub fn load_layout() -> Result<LayoutConfig, String> {
 /// recording made in that mode. The station's own (possibly custom) layout is
 /// used when `mode` is the mode it presents now; otherwise the shipped
 /// default for `mode`. Never changes the station mode or its live layout.
-pub(crate) fn load_layout_for_mode(mode: crate::station_mode::Mode) -> Result<LayoutConfig, String> {
+pub(crate) fn load_layout_for_mode(
+    mode: crate::station_mode::Mode,
+) -> Result<LayoutConfig, String> {
     if mode == presentation_mode() {
         return load_layout();
     }
     load_layout_file(&default_layout_path(mode), mode)
 }
 
-fn load_layout_file(path: &std::path::Path, mode: crate::station_mode::Mode) -> Result<LayoutConfig, String> {
+fn load_layout_file(
+    path: &std::path::Path,
+    mode: crate::station_mode::Mode,
+) -> Result<LayoutConfig, String> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| format!("Failed to read layout file {path:?}: {e}"))?;
     let mut value: serde_json::Value =
@@ -867,7 +872,9 @@ fn normalize_live_summary(items: &mut Vec<LiveSummaryItem>) {
 pub(crate) fn canonicalize_legacy_type_names(value: &mut serde_json::Value) -> bool {
     fn renamed(text: &str) -> Option<&'static str> {
         match text {
-            crate::telemetry_schema::LEGACY_FUEL_TANK_PRESSURE => Some(crate::telemetry_schema::OX_TANK_PRESSURE),
+            crate::telemetry_schema::LEGACY_FUEL_TANK_PRESSURE => {
+                Some(crate::telemetry_schema::OX_TANK_PRESSURE)
+            }
             "Fuel Tank Pressure" => Some("Ox Tank Pressure"),
             "Fuel tank pressure" => Some("Ox tank pressure"),
             "FUEL TANK PRESSURE" => Some("OX TANK PRESSURE"),
@@ -884,7 +891,11 @@ pub(crate) fn canonicalize_legacy_type_names(value: &mut serde_json::Value) -> b
             }
             serde_json::Value::Object(map) => {
                 // Keys too: maps keyed by data type (e.g. per-type settings).
-                let legacy: Vec<String> = map.keys().filter(|k| renamed(k).is_some()).cloned().collect();
+                let legacy: Vec<String> = map
+                    .keys()
+                    .filter(|k| renamed(k).is_some())
+                    .cloned()
+                    .collect();
                 for key in legacy {
                     let new = renamed(&key).unwrap().to_string();
                     if let Some(item) = map.remove(&key) {
@@ -932,15 +943,24 @@ pub(crate) fn relabel_legacy_barometer(layout: &mut serde_json::Value) -> bool {
                     && let Some(channels) = map.get_mut("channels").and_then(|c| c.as_array_mut())
                     && channels.len() == 3
                 {
-                    let labels: Vec<String> = channels.iter().filter_map(|c| c.as_str().map(str::to_owned)).collect();
+                    let labels: Vec<String> = channels
+                        .iter()
+                        .filter_map(|c| c.as_str().map(str::to_owned))
+                        .collect();
                     let mut ordered: Vec<Option<String>> = vec![None, None, None];
                     for label in &labels {
                         if let Some(i) = index_for(label) {
                             ordered[i as usize] = Some(label.clone());
                         }
                     }
-                    if ordered.iter().all(Option::is_some) && ordered.iter().flatten().ne(labels.iter()) {
-                        *channels = ordered.into_iter().flatten().map(serde_json::Value::from).collect();
+                    if ordered.iter().all(Option::is_some)
+                        && ordered.iter().flatten().ne(labels.iter())
+                    {
+                        *channels = ordered
+                            .into_iter()
+                            .flatten()
+                            .map(serde_json::Value::from)
+                            .collect();
                         *changed = true;
                     }
                 }
@@ -956,9 +976,15 @@ pub(crate) fn relabel_legacy_barometer(layout: &mut serde_json::Value) -> bool {
                             }
                         }
                     }
-                    let want = map.get("label").and_then(|l| l.as_str()).and_then(index_for);
+                    let want = map
+                        .get("label")
+                        .and_then(|l| l.as_str())
+                        .and_then(index_for);
                     if let Some(want) = want
-                        && map.get("index").and_then(|i| i.as_u64()).is_some_and(|i| i != want)
+                        && map
+                            .get("index")
+                            .and_then(|i| i.as_u64())
+                            .is_some_and(|i| i != want)
                     {
                         map.insert("index".into(), want.into());
                         *changed = true;
@@ -1034,7 +1060,10 @@ fn apply_runtime_layout_overrides(layout: &mut LayoutConfig, mode: crate::statio
     }
     // HITL lists the Ground test controls too; they are refused (and the
     // client hides them) unless the HITL replay is on (IgtStatus.igt_active).
-    if matches!(mode, crate::station_mode::Mode::IntegratedGroundTest | crate::station_mode::Mode::Hitl) {
+    if matches!(
+        mode,
+        crate::station_mode::Mode::IntegratedGroundTest | crate::station_mode::Mode::Hitl
+    ) {
         ensure_igt_actions(layout);
     }
     // The FC sensor, Kalman and SD controls wherever the FC is present
@@ -1095,20 +1124,31 @@ fn apply_runtime_layout_overrides(layout: &mut LayoutConfig, mode: crate::statio
 
 /// The live-diagram view a layout names for `mode`, else the built-in one.
 pub(crate) fn live_diagram_for(layout: &LayoutConfig, mode: crate::station_mode::Mode) -> String {
-    let key = serde_json::to_value(mode).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    let key = serde_json::to_value(mode)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
     layout
         .live_diagrams
         .get(&key)
         .map(|v| v.trim())
         .filter(|v| !v.is_empty())
-        .map_or_else(|| crate::diagrams::default_view(mode).to_string(), str::to_owned)
+        .map_or_else(
+            || crate::diagrams::default_view(mode).to_string(),
+            str::to_owned,
+        )
 }
 
 /// The integrated ground test uses the flight layout (AV bay, FC, recovery
 /// and fill content) with the Ground test controls added first.
 fn ensure_igt_actions(layout: &mut LayoutConfig) {
     for (index, (cmd, label)) in IGT_ACTIONS.into_iter().enumerate() {
-        if layout.actions_tab.actions.iter().any(|action| action.cmd == cmd) {
+        if layout
+            .actions_tab
+            .actions
+            .iter()
+            .any(|action| action.cmd == cmd)
+        {
             continue;
         }
         let (border, bg, fg) = if cmd == "IgtLivePyro" {
@@ -1140,14 +1180,17 @@ const FC_OPERATOR_ACTIONS: [(&str, &str); 6] = [
 
 fn ensure_fc_operator_actions(layout: &mut LayoutConfig, hitl: bool) {
     let start = [(crate::fc_kalman::START, "Kalman: start (HITL)")];
-    let wanted = FC_OPERATOR_ACTIONS.iter().chain(if hitl { start.iter() } else { [].iter() });
+    let wanted = FC_OPERATOR_ACTIONS
+        .iter()
+        .chain(if hitl { start.iter() } else { [].iter() });
     for (cmd, label) in wanted {
         let actions = &mut layout.actions_tab.actions;
         if actions.iter().any(|action| action.cmd == *cmd) {
             continue;
         }
         let last_fc = actions.iter().rposition(|action| {
-            crate::sequences::control_section(&action.cmd) == Some(crate::sequences::ControlSection::FlightComputer)
+            crate::sequences::control_section(&action.cmd)
+                == Some(crate::sequences::ControlSection::FlightComputer)
         });
         let (index, group) = match last_fc {
             Some(index) => (index + 1, actions[index].group.clone()),
@@ -1171,7 +1214,8 @@ fn ensure_fc_sd_retry_action(layout: &mut LayoutConfig) {
         return;
     }
     let last_fc = actions.iter().rposition(|action| {
-        crate::sequences::control_section(&action.cmd) == Some(crate::sequences::ControlSection::FlightComputer)
+        crate::sequences::control_section(&action.cmd)
+            == Some(crate::sequences::ControlSection::FlightComputer)
     });
     let (index, group) = match last_fc {
         Some(index) => (index + 1, actions[index].group.clone()),
@@ -1310,7 +1354,8 @@ mod tests {
         let legacy = shipped[0]
             .replace("OX_TANK_PRESSURE", "FUEL_TANK_PRESSURE")
             .replace("\"Ox Tank Pressure\"", "\"Fuel Tank Pressure\"");
-        let path = std::env::temp_dir().join(format!("gs-legacy-ox-layout-{}.json", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("gs-legacy-ox-layout-{}.json", std::process::id()));
         std::fs::write(&path, &legacy).unwrap();
         let loaded = load_layout_file(&path, crate::station_mode::Mode::Normal);
         let _ = std::fs::remove_file(&path);
@@ -1320,8 +1365,16 @@ mod tests {
             crate::station_mode::Mode::Normal,
         )
         .unwrap();
-        assert_eq!(serde_json::to_value(&loaded).unwrap(), serde_json::to_value(&expected).unwrap());
-        let tab = loaded.data_tab.tabs.iter().find(|t| t.id == "OX_TANK_PRESSURE").unwrap();
+        assert_eq!(
+            serde_json::to_value(&loaded).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
+        let tab = loaded
+            .data_tab
+            .tabs
+            .iter()
+            .find(|t| t.id == "OX_TANK_PRESSURE")
+            .unwrap();
         assert_eq!(tab.label, "Ox Tank Pressure");
 
         let mut view = serde_json::json!({"FUEL_TANK_PRESSURE": {"index": 0},
@@ -1331,21 +1384,32 @@ mod tests {
         assert_eq!(view["OX_TANK_PRESSURE"]["index"], 0);
         assert_eq!(view["items"][0]["data_type"], "OX_TANK_PRESSURE");
         assert_eq!(view["items"][0]["label"], "Ox tank pressure");
-        assert_eq!(view["note"], "FUEL_TANK_PRESSURE is not renamed inside longer text");
+        assert_eq!(
+            view["note"],
+            "FUEL_TANK_PRESSURE is not renamed inside longer text"
+        );
         assert!(!canonicalize_legacy_type_names(&mut view));
     }
 
     #[test]
     fn legacy_layout_phase_groups_keep_their_wire_meaning() {
-        let mut value: serde_json::Value = serde_json::from_str(include_str!("../layout/layout.json")).unwrap();
-        value.as_object_mut().unwrap().remove("flight_phase_version");
-        value["state_tab"]["states"][0]["states"] = serde_json::json!(["ParachuteDeploy", "Descent"]);
+        let mut value: serde_json::Value =
+            serde_json::from_str(include_str!("../layout/layout.json")).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("flight_phase_version");
+        value["state_tab"]["states"][0]["states"] =
+            serde_json::json!(["ParachuteDeploy", "Descent"]);
         let mut layout: LayoutConfig = serde_json::from_value(value).unwrap();
         let original_data = serde_json::to_value(&layout.data_tab).unwrap();
         normalize_flight_phases(&mut layout).unwrap();
         assert_eq!(layout.state_tab.states[0].states, ["Descent", "Reefing"]);
         assert_eq!(layout.flight_phase_version, 1);
-        assert_eq!(serde_json::to_value(&layout.data_tab).unwrap(), original_data);
+        assert_eq!(
+            serde_json::to_value(&layout.data_tab).unwrap(),
+            original_data
+        );
         normalize_flight_phases(&mut layout).unwrap();
         assert_eq!(layout.state_tab.states[0].states, ["Descent", "Reefing"]);
     }
@@ -1391,12 +1455,13 @@ mod tests {
                 }
                 for widget in state.sections.iter().flat_map(|s| &s.widgets) {
                     if let Some(actions) = &widget.actions
-                        && actions.iter().any(|s| s == "Nitrous") {
-                            checked += 1;
-                            for (cmd, _) in GSE_SEQUENCE_ACTIONS {
-                                assert!(actions.iter().any(|s| s == cmd));
-                            }
+                        && actions.iter().any(|s| s == "Nitrous")
+                    {
+                        checked += 1;
+                        for (cmd, _) in GSE_SEQUENCE_ACTIONS {
+                            assert!(actions.iter().any(|s| s == cmd));
                         }
+                    }
                 }
             }
             assert!(checked > 0);
@@ -1407,7 +1472,11 @@ mod tests {
     fn each_mode_serves_its_live_diagram_view() {
         use crate::station_mode::Mode;
         let shipped = crate::diagrams::load(&crate::diagrams::diagrams_dir());
-        let ids: Vec<&str> = shipped.diagrams.iter().filter_map(|d| d["id"].as_str()).collect();
+        let ids: Vec<&str> = shipped
+            .diagrams
+            .iter()
+            .filter_map(|d| d["id"].as_str())
+            .collect();
         for (mode, view) in [
             (Mode::Normal, "flight"),
             (Mode::Hitl, "flight"),
@@ -1417,17 +1486,28 @@ mod tests {
         ] {
             let layout = load_layout_file(&default_layout_path(mode), mode).unwrap();
             assert_eq!(layout.live_diagram.as_deref(), Some(view), "{mode:?}");
-            assert_eq!(crate::diagrams::default_view(mode), view, "{mode:?}: the files agree with the built-in default");
+            assert_eq!(
+                crate::diagrams::default_view(mode),
+                view,
+                "{mode:?}: the files agree with the built-in default"
+            );
             assert!(ids.contains(&view), "{view} is served");
             let served = serde_json::to_value(&layout).unwrap();
             assert_eq!(served["live_diagram"], view);
         }
         // A layout without the map (a custom or older file) still gets one.
-        let mut layout: LayoutConfig = serde_json::from_str(include_str!("../layout/layout_test_fire.json")).unwrap();
+        let mut layout: LayoutConfig =
+            serde_json::from_str(include_str!("../layout/layout_test_fire.json")).unwrap();
         layout.live_diagrams.clear();
         assert_eq!(live_diagram_for(&layout, Mode::TestFire), "test_fire");
-        layout.live_diagrams.insert("test_fire".into(), "network".into());
-        assert_eq!(live_diagram_for(&layout, Mode::TestFire), "network", "the layout chooses");
+        layout
+            .live_diagrams
+            .insert("test_fire".into(), "network".into());
+        assert_eq!(
+            live_diagram_for(&layout, Mode::TestFire),
+            "network",
+            "the layout chooses"
+        );
     }
 
     #[test]
@@ -1443,27 +1523,67 @@ mod tests {
     #[test]
     fn fc_operator_controls_per_mode_with_kalman_confirmations() {
         use crate::station_mode::Mode;
-        for mode in [Mode::Normal, Mode::Testing, Mode::IntegratedGroundTest, Mode::Hitl, Mode::TestFire] {
+        for mode in [
+            Mode::Normal,
+            Mode::Testing,
+            Mode::IntegratedGroundTest,
+            Mode::Hitl,
+            Mode::TestFire,
+        ] {
             let layout = load_layout_file(&default_layout_path(mode), mode).unwrap();
-            let action = |cmd: &str| layout.actions_tab.actions.iter().find(|a| a.cmd == cmd).cloned();
+            let action = |cmd: &str| {
+                layout
+                    .actions_tab
+                    .actions
+                    .iter()
+                    .find(|a| a.cmd == cmd)
+                    .cloned()
+            };
             let fc = mode != Mode::TestFire;
-            for cmd in ["ReinitSensors", "ReinitBarometer", "ReinitIMU", "DisableIMU", "KalmanStop", "KalmanReset", "FcSdRetry"] {
+            for cmd in [
+                "ReinitSensors",
+                "ReinitBarometer",
+                "ReinitIMU",
+                "DisableIMU",
+                "KalmanStop",
+                "KalmanReset",
+                "FcSdRetry",
+            ] {
                 assert_eq!(action(cmd).is_some(), fc, "{mode:?} {cmd}");
             }
-            assert_eq!(action("KalmanStart").is_some(), mode == Mode::Hitl, "{mode:?} KalmanStart");
+            assert_eq!(
+                action("KalmanStart").is_some(),
+                mode == Mode::Hitl,
+                "{mode:?} KalmanStart"
+            );
             // Deploy drogue / main stay HITL only.
-            assert_eq!(action("DeployParachute").is_some(), mode == Mode::Hitl, "{mode:?} DeployParachute");
+            assert_eq!(
+                action("DeployParachute").is_some(),
+                mode == Mode::Hitl,
+                "{mode:?} DeployParachute"
+            );
             if fc {
                 for cmd in ["KalmanStop", "KalmanReset"] {
-                    let confirm = action(cmd).unwrap().confirm.expect("Kalman stop/reset ask first");
-                    assert!(!confirm.title.is_empty() && !confirm.button.is_empty(), "{cmd}");
+                    let confirm = action(cmd)
+                        .unwrap()
+                        .confirm
+                        .expect("Kalman stop/reset ask first");
+                    assert!(
+                        !confirm.title.is_empty() && !confirm.button.is_empty(),
+                        "{cmd}"
+                    );
                 }
                 assert!(action("ReinitSensors").unwrap().confirm.is_none());
                 assert_eq!(action("KalmanStop").unwrap().label, "Kalman: stop");
             }
         }
         let hitl = load_layout_file(&default_layout_path(Mode::Hitl), Mode::Hitl).unwrap();
-        let start = hitl.actions_tab.actions.iter().find(|a| a.cmd == "KalmanStart").unwrap();
+        let start = hitl
+            .actions_tab
+            .actions
+            .iter()
+            .find(|a| a.cmd == "KalmanStart")
+            .unwrap();
         assert_eq!(start.label, "Kalman: start (HITL)");
         assert!(start.confirm.is_none());
     }
@@ -1473,31 +1593,71 @@ mod tests {
         use crate::sequences::{ControlSection, control_section};
         use crate::station_mode::Mode;
         let mut names: Vec<&str> = crate::sequences::every_mode_catalog().concat();
-        for mode in [Mode::Normal, Mode::Hitl, Mode::TestFire, Mode::Testing, Mode::IntegratedGroundTest] {
+        for mode in [
+            Mode::Normal,
+            Mode::Hitl,
+            Mode::TestFire,
+            Mode::Testing,
+            Mode::IntegratedGroundTest,
+        ] {
             names.extend(crate::types::client_command_names(mode));
         }
         names.extend(GSE_SEQUENCE_ACTIONS.iter().map(|(cmd, _)| *cmd));
-        names.extend(["ResetSim", "AutoColdFlow", "ResetFlightState", "ResetTClock", "RecoverStation", "RadioRejectTest"]);
+        names.extend([
+            "ResetSim",
+            "AutoColdFlow",
+            "ResetFlightState",
+            "ResetTClock",
+            "RecoverStation",
+            "RadioRejectTest",
+        ]);
         for name in &names {
-            assert!(control_section(name).is_some(), "{name} has no Actions-tab section");
+            assert!(
+                control_section(name).is_some(),
+                "{name} has no Actions-tab section"
+            );
         }
         assert_eq!(control_section("Abort"), Some(ControlSection::Safety));
         assert_eq!(control_section("NotACommand"), None);
         // Only Abort is a Safety control.
         assert_eq!(
-            names.iter().filter(|n| control_section(n) == Some(ControlSection::Safety)).count(),
+            names
+                .iter()
+                .filter(|n| control_section(n) == Some(ControlSection::Safety))
+                .count(),
             names.iter().filter(|n| **n == "Abort").count()
         );
         // The served layout of every mode assigns each action its section.
-        for mode in [Mode::Normal, Mode::Hitl, Mode::TestFire, Mode::Testing, Mode::IntegratedGroundTest] {
+        for mode in [
+            Mode::Normal,
+            Mode::Hitl,
+            Mode::TestFire,
+            Mode::Testing,
+            Mode::IntegratedGroundTest,
+        ] {
             let _mode = crate::runtime_mode::test_support::thread_mode(mode);
             let layout = load_layout().expect("layout should parse");
             for action in &layout.actions_tab.actions {
-                assert_eq!(action.section, control_section(&action.cmd), "{mode:?} {}", action.cmd);
-                assert!(action.section.is_some(), "{mode:?} {} has no section", action.cmd);
+                assert_eq!(
+                    action.section,
+                    control_section(&action.cmd),
+                    "{mode:?} {}",
+                    action.cmd
+                );
+                assert!(
+                    action.section.is_some(),
+                    "{mode:?} {} has no section",
+                    action.cmd
+                );
             }
             let wire = serde_json::to_value(&layout.actions_tab).unwrap();
-            assert!(wire["actions"].as_array().unwrap().iter().all(|a| a["section"].is_string()));
+            assert!(
+                wire["actions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|a| a["section"].is_string())
+            );
         }
     }
 
@@ -1523,18 +1683,30 @@ mod vehicle_binding_tests {
     /// interlock labels, the GPS types and the fill-target fluids.
     #[test]
     fn shipped_layouts_name_the_seds_bindings() {
-        for file in [DEFAULT_LAYOUT_PATH, DEFAULT_HITL_LAYOUT_PATH, DEFAULT_TEST_FIRE_LAYOUT_PATH] {
+        for file in [
+            DEFAULT_LAYOUT_PATH,
+            DEFAULT_HITL_LAYOUT_PATH,
+            DEFAULT_TEST_FIRE_LAYOUT_PATH,
+        ] {
             let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(file);
-            let layout: LayoutConfig = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            let labels: Vec<(&str, &str)> =
-                layout.actions_tab.controls.iter().map(|c| (c.cmd.as_str(), c.label.as_str())).collect();
+            let layout: LayoutConfig =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let labels: Vec<(&str, &str)> = layout
+                .actions_tab
+                .controls
+                .iter()
+                .map(|c| (c.cmd.as_str(), c.label.as_str()))
+                .collect();
             // The interlock toggles exist only in HITL (only that build has the
             // commands), so only the HITL layout names them.
             if file == DEFAULT_HITL_LAYOUT_PATH {
                 assert_eq!(
                     labels,
                     [
-                        ("TogglePlumbingDelayInterlock", "Retraction minimum 25 seconds"),
+                        (
+                            "TogglePlumbingDelayInterlock",
+                            "Retraction minimum 25 seconds"
+                        ),
                         ("ToggleChecklistInterlock", "Checklist enforcement"),
                         ("ToggleSupplyInterlock", "Nitrogen/nitrous one at a time"),
                         ("ToggleBoardStateProofInterlock", "Board state checks"),
@@ -1559,7 +1731,11 @@ mod vehicle_binding_tests {
                 .iter()
                 .map(|f| (f.id.as_str(), f.label.as_str()))
                 .collect();
-            assert_eq!(fluids, [("nitrogen", "Nitrogen"), ("nitrous", "Nitrous")], "{file}");
+            assert_eq!(
+                fluids,
+                [("nitrogen", "Nitrogen"), ("nitrous", "Nitrous")],
+                "{file}"
+            );
         }
     }
 
@@ -1568,7 +1744,8 @@ mod vehicle_binding_tests {
     #[test]
     fn optional_bindings_are_omitted_when_absent() {
         let mut value: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(DEFAULT_LAYOUT_PATH)).unwrap(),
+            &std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(DEFAULT_LAYOUT_PATH))
+                .unwrap(),
         )
         .unwrap();
         let root = value.as_object_mut().unwrap();
@@ -1592,18 +1769,38 @@ mod vehicle_binding_tests {
     /// units, from channels it already binds for the watch.
     #[test]
     fn shipped_layouts_name_their_live_summary_readings() {
-        for file in [DEFAULT_LAYOUT_PATH, DEFAULT_HITL_LAYOUT_PATH, DEFAULT_TEST_FIRE_LAYOUT_PATH] {
+        for file in [
+            DEFAULT_LAYOUT_PATH,
+            DEFAULT_HITL_LAYOUT_PATH,
+            DEFAULT_TEST_FIRE_LAYOUT_PATH,
+        ] {
             let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(file);
-            let layout: LayoutConfig = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let layout: LayoutConfig =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             let items = &layout.live_summary;
-            assert!(!items.is_empty() && items.len() <= MAX_LIVE_SUMMARY_ITEMS, "{file}: {}", items.len());
-            let watched: Vec<&WatchChannel> = layout.watch_items.iter().flat_map(|w| &w.channels).collect();
+            assert!(
+                !items.is_empty() && items.len() <= MAX_LIVE_SUMMARY_ITEMS,
+                "{file}: {}",
+                items.len()
+            );
+            let watched: Vec<&WatchChannel> = layout
+                .watch_items
+                .iter()
+                .flat_map(|w| &w.channels)
+                .collect();
             for item in items {
-                assert!(!item.label.trim().is_empty() && !item.unit.trim().is_empty(), "{file}: {item:?}");
+                assert!(
+                    !item.label.trim().is_empty() && !item.unit.trim().is_empty(),
+                    "{file}: {item:?}"
+                );
                 assert!(item.decimals <= 6, "{file}: {item:?}");
                 assert!(!item.channels.is_empty(), "{file}: {}", item.label);
                 for channel in &item.channels {
-                    assert!(watched.contains(&channel), "{file}: {} reads {channel:?}, which no watch item binds", item.label);
+                    assert!(
+                        watched.contains(&channel),
+                        "{file}: {} reads {channel:?}, which no watch item binds",
+                        item.label
+                    );
                 }
             }
             let mut normalized = items.clone();
@@ -1614,7 +1811,11 @@ mod vehicle_binding_tests {
 
     #[test]
     fn live_summary_drops_unusable_readings_and_keeps_four() {
-        let channel = |dt: &str| WatchChannel { data_type: dt.into(), sender_id: None, index: 0 };
+        let channel = |dt: &str| WatchChannel {
+            data_type: dt.into(),
+            sender_id: None,
+            index: 0,
+        };
         let item = |label: &str, channels: Vec<WatchChannel>| LiveSummaryItem {
             label: label.into(),
             unit: " psi ".into(),
@@ -1636,8 +1837,17 @@ mod vehicle_binding_tests {
         assert_eq!(items[0].channels, vec![channel("A")]);
         assert_eq!((items[0].unit.as_str(), items[0].decimals), ("psi", 6));
         // Decimals default to one when a layout leaves them out.
-        let parsed: LiveSummaryItem =
-            serde_json::from_value(serde_json::json!({"label": "Tank", "channels": [{"data_type": "A"}]})).unwrap();
-        assert_eq!((parsed.unit.as_str(), parsed.decimals, parsed.channels[0].index), ("", 1, 0));
+        let parsed: LiveSummaryItem = serde_json::from_value(
+            serde_json::json!({"label": "Tank", "channels": [{"data_type": "A"}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                parsed.unit.as_str(),
+                parsed.decimals,
+                parsed.channels[0].index
+            ),
+            ("", 1, 0)
+        );
     }
 }

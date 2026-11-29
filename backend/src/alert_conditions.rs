@@ -350,7 +350,8 @@ impl Registry {
                 record.state = ConditionState::Unknown;
                 record.resolved_at_ms = None;
                 if let Key::BoardAbort(board) = key {
-                    self.restored_board_occurrences.insert(board, record.occurrence_id.clone());
+                    self.restored_board_occurrences
+                        .insert(board, record.occurrence_id.clone());
                 }
                 self.awaiting.insert(key);
                 self.current.insert(key, record);
@@ -365,7 +366,9 @@ impl Registry {
         let mut journal = Vec::new();
         for observation in staged {
             if let Some(edge) = observation.board_edge {
-                if let Some(entry) = self.observe_board_abort_edge(edge).journal { journal.push(entry); }
+                if let Some(entry) = self.observe_board_abort_edge(edge).journal {
+                    journal.push(entry);
+                }
                 continue;
             }
             let change = self.observe(
@@ -517,77 +520,144 @@ impl Registry {
     }
     pub(crate) fn board_abort_reporting_gap(&mut self, reason: &str) -> Change {
         let before = self.revision;
-        self.incomplete(format!("Board Abort reporting history incomplete: {reason}"));
-        Change { changed: self.revision != before, journal: None }
+        self.incomplete(format!(
+            "Board Abort reporting history incomplete: {reason}"
+        ));
+        Change {
+            changed: self.revision != before,
+            journal: None,
+        }
     }
     /// Exact process-local producer chronology, independent of current Launch
     /// readiness. Only the accepted BoardAbort observer creates these receipts.
-    pub(crate) fn observe_board_abort_edge(&mut self, edge: crate::board_abort::AlertEdge) -> Change {
+    pub(crate) fn observe_board_abort_edge(
+        &mut self,
+        edge: crate::board_abort::AlertEdge,
+    ) -> Change {
         use crate::board_abort::AlertEdgeKind;
-        let staged_sequence = self.staged.iter().rev().find_map(|row| row.board_edge.map(|edge| edge.ordinal));
+        let staged_sequence = self
+            .staged
+            .iter()
+            .rev()
+            .find_map(|row| row.board_edge.map(|edge| edge.ordinal));
         let seen = staged_sequence.unwrap_or(self.board_edge_sequence);
-        if edge.ordinal <= seen { return Change::default(); }
-        if edge.ordinal == u64::MAX || edge.ordinal != seen.saturating_add(1)
-            || edge.at_ms == 0 || i64::try_from(edge.at_ms).is_err()
-            || !crate::board_abort::BOARDS.iter().any(|board| board.sender_id() == edge.board.sender()) {
+        if edge.ordinal <= seen {
+            return Change::default();
+        }
+        if edge.ordinal == u64::MAX
+            || edge.ordinal != seen.saturating_add(1)
+            || edge.at_ms == 0
+            || i64::try_from(edge.at_ms).is_err()
+            || !crate::board_abort::BOARDS
+                .iter()
+                .any(|board| board.sender_id() == edge.board.sender())
+        {
             self.board_edge_sequence = self.board_edge_sequence.max(edge.ordinal);
             return self.board_abort_reporting_gap("invalid or missing ordered observer receipt");
         }
         if !self.restored {
             if self.staged.len() >= MAX_BOOTSTRAP_TRANSITIONS {
-                return self.board_abort_reporting_gap("ordered observer bootstrap budget exceeded");
+                return self
+                    .board_abort_reporting_gap("ordered observer bootstrap budget exceeded");
             }
             self.staged.push_back(StagedObservation {
                 key: Key::BoardAbort(edge.board),
-                state: if edge.kind == AlertEdgeKind::Raised { ConditionState::Active } else { ConditionState::Resolved },
-                message: String::new(), at_ms: edge.at_ms as i64, error: None, board_edge: Some(edge),
+                state: if edge.kind == AlertEdgeKind::Raised {
+                    ConditionState::Active
+                } else {
+                    ConditionState::Resolved
+                },
+                message: String::new(),
+                at_ms: edge.at_ms as i64,
+                error: None,
+                board_edge: Some(edge),
             });
             self.advance();
-            return Change { changed: true, journal: None };
+            return Change {
+                changed: true,
+                journal: None,
+            };
         }
         self.board_edge_sequence = edge.ordinal;
         let key = Key::BoardAbort(edge.board);
-        let label = crate::types::Board::from_sender_id(edge.board.sender()).map_or(edge.board.sender(), |board| board.as_str());
+        let label = crate::types::Board::from_sender_id(edge.board.sender())
+            .map_or(edge.board.sender(), |board| board.as_str());
         match edge.kind {
             AlertEdgeKind::Raised => {
-                let Some(episode) = edge.episode.filter(|episode| episode.ordinal == edge.ordinal
-                    && episode.first_abort_ms != 0 && i64::try_from(episode.first_abort_ms).is_ok()) else {
+                let Some(episode) = edge.episode.filter(|episode| {
+                    episode.ordinal == edge.ordinal
+                        && episode.first_abort_ms != 0
+                        && i64::try_from(episode.first_abort_ms).is_ok()
+                }) else {
                     return self.board_abort_reporting_gap("invalid raised episode identity");
                 };
                 if self.board_abort_bindings.contains_key(&edge.board)
-                    || self.current.get(&key).is_some_and(|record| record.raised_at_ms != episode.first_abort_ms as i64) {
-                    return self.board_abort_reporting_gap("raised episode conflicts with unresolved occurrence");
+                    || self
+                        .current
+                        .get(&key)
+                        .is_some_and(|record| record.raised_at_ms != episode.first_abort_ms as i64)
+                {
+                    return self.board_abort_reporting_gap(
+                        "raised episode conflicts with unresolved occurrence",
+                    );
                 }
                 let change = self.observe_error(key, format!("{label} reports Abort"), episode.first_abort_ms as i64,
                     edge.at_ms as i64, format!("{label} reports Abort; new launch is disabled until a fresh actual exit report."));
                 if let Some(record) = self.current.get(&key) {
-                    self.board_abort_bindings.insert(edge.board, BoardAbortBinding { episode, occurrence_id: record.occurrence_id.clone() });
+                    self.board_abort_bindings.insert(
+                        edge.board,
+                        BoardAbortBinding {
+                            episode,
+                            occurrence_id: record.occurrence_id.clone(),
+                        },
+                    );
                     self.restored_board_occurrences.remove(&edge.board);
                 }
                 change
             }
             AlertEdgeKind::AcceptedExit => {
                 let expected = if let Some(episode) = edge.episode {
-                    self.board_abort_bindings.get(&edge.board)
+                    self.board_abort_bindings
+                        .get(&edge.board)
                         .filter(|binding| binding.episode == episode)
                         .map(|binding| binding.occurrence_id.clone())
                 } else if !self.board_abort_bindings.contains_key(&edge.board) {
                     self.restored_board_occurrences.get(&edge.board).cloned()
-                } else { None };
+                } else {
+                    None
+                };
                 if let Some(expected) = expected {
-                    if !self.current.get(&key).is_some_and(|record| record.occurrence_id == expected) {
-                        return self.board_abort_reporting_gap("accepted exit no longer owns its exact occurrence");
+                    if !self
+                        .current
+                        .get(&key)
+                        .is_some_and(|record| record.occurrence_id == expected)
+                    {
+                        return self.board_abort_reporting_gap(
+                            "accepted exit no longer owns its exact occurrence",
+                        );
                     }
-                    let change = self.observe(key, ConditionState::Resolved, format!("{label} confirmed outside Abort"), edge.at_ms as i64);
+                    let change = self.observe(
+                        key,
+                        ConditionState::Resolved,
+                        format!("{label} confirmed outside Abort"),
+                        edge.at_ms as i64,
+                    );
                     self.board_abort_bindings.remove(&edge.board);
                     self.restored_board_occurrences.remove(&edge.board);
                     change
                 } else if self.current.contains_key(&key) {
-                    self.board_abort_reporting_gap("accepted exit does not identify current occurrence")
+                    self.board_abort_reporting_gap(
+                        "accepted exit does not identify current occurrence",
+                    )
                 } else {
                     // Affirmative validated evidence may evaluate an otherwise
                     // healthy key; absence/default masks never call this path.
-                    self.observe(key, ConditionState::Resolved, format!("{label} confirmed outside Abort"), edge.at_ms as i64)
+                    self.observe(
+                        key,
+                        ConditionState::Resolved,
+                        format!("{label} confirmed outside Abort"),
+                        edge.at_ms as i64,
+                    )
                 }
             }
         }
@@ -670,7 +740,9 @@ impl Registry {
             condition,
         });
     }
-    pub(crate) fn authority(&self) -> &str { &self.authority }
+    pub(crate) fn authority(&self) -> &str {
+        &self.authority
+    }
     pub fn has_authority(&self, authority: &str) -> bool {
         self.authority == authority
     }
@@ -848,7 +920,13 @@ mod tests {
             authority: "a".into(),
             revision: 1,
             complete: true,
-            evaluated: keys.iter().map(|k| KnownCondition { key: k.wire(), source: k.source().into() }).collect(),
+            evaluated: keys
+                .iter()
+                .map(|k| KnownCondition {
+                    key: k.wire(),
+                    source: k.source().into(),
+                })
+                .collect(),
             awaiting_evidence: vec![Key::BoardOffline(BoardKey::Rf).wire()],
             persistence_error: None,
             history_integrity: None,
@@ -856,7 +934,14 @@ mod tests {
         }
         .without_boards(&AV_BAY);
         let kept: Vec<_> = snapshot.records.iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(kept, ["board_abort:VB", "board_offline:GB", "gateway_low_voltage:GB"]);
+        assert_eq!(
+            kept,
+            [
+                "board_abort:VB",
+                "board_offline:GB",
+                "gateway_low_voltage:GB"
+            ]
+        );
         assert_eq!(snapshot.evaluated.len(), 3);
         assert!(snapshot.awaiting_evidence.is_empty());
     }
@@ -985,7 +1070,12 @@ mod tests {
         }
         let c = r.observe(abort, ConditionState::Active, "Raised again".into(), 30);
         commit(&mut r, c);
-        let c = r.observe(Key::StationHeartbeatEnqueue, ConditionState::Unknown, "Unconfirmed".into(), 31);
+        let c = r.observe(
+            Key::StationHeartbeatEnqueue,
+            ConditionState::Unknown,
+            "Unconfirmed".into(),
+            31,
+        );
         commit(&mut r, c);
         assert!(!r.needs_repair());
         let before = r.snapshot().revision;
@@ -993,14 +1083,33 @@ mod tests {
         assert_eq!(r.clear_resolved_history(), Ok(2));
 
         let snapshot = r.snapshot();
-        assert!(snapshot.revision > before, "viewers must see a new revision");
+        assert!(
+            snapshot.revision > before,
+            "viewers must see a new revision"
+        );
         assert_eq!(snapshot.records.len(), 2);
-        assert!(snapshot.records.iter().all(|record| record.state != ConditionState::Resolved));
+        assert!(
+            snapshot
+                .records
+                .iter()
+                .all(|record| record.state != ConditionState::Resolved)
+        );
         assert_eq!(r.current_state(abort), Some(ConditionState::Active));
-        assert_eq!(r.current_state(Key::StationHeartbeatEnqueue), Some(ConditionState::Unknown));
-        assert!(r.needs_repair(), "the cleared history must be checkpointed to the journal");
+        assert_eq!(
+            r.current_state(Key::StationHeartbeatEnqueue),
+            Some(ConditionState::Unknown)
+        );
+        assert!(
+            r.needs_repair(),
+            "the cleared history must be checkpointed to the journal"
+        );
         let stale = snapshot.revision;
-        let c = r.observe(abort, ConditionState::Active, "Raised again, new detail".into(), 32);
+        let c = r.observe(
+            abort,
+            ConditionState::Active,
+            "Raised again, new detail".into(),
+            32,
+        );
         commit(&mut r, c);
         assert!(!r.checkpoint_succeeded("station-epoch", stale));
         assert!(r.needs_repair());

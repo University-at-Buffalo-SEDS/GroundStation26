@@ -93,7 +93,8 @@ fn to_q15(y: f64) -> (i16, bool) {
 }
 
 fn check_len(n: usize) -> Result<u16, String> {
-    let n16 = u16::try_from(n).map_err(|_| format!("A shape holds at most {ARB_LEN_MAX} samples."))?;
+    let n16 =
+        u16::try_from(n).map_err(|_| format!("A shape holds at most {ARB_LEN_MAX} samples."))?;
     if !(ARB_LEN_MIN..=ARB_LEN_MAX).contains(&n16) {
         return Err(format!(
             "A shape holds {ARB_LEN_MIN} to {ARB_LEN_MAX} samples, not {n}."
@@ -146,7 +147,10 @@ pub fn choose_len(f: f64, prefer: Option<u16>) -> Result<u16, String> {
     if let Some(n) = prefer.filter(|n| check_len(usize::from(*n)).is_ok() && length_fits(*n, f)) {
         return Ok(n);
     }
-    let top = ((waveform::UPDATE_MAX_HZ / f).floor().min(f64::from(ARB_LEN_MAX)) as u16) & !1;
+    let top = ((waveform::UPDATE_MAX_HZ / f)
+        .floor()
+        .min(f64::from(ARB_LEN_MAX)) as u16)
+        & !1;
     if top < ARB_LEN_MIN {
         return Err(format!(
             "{f} Hz needs fewer than {ARB_LEN_MIN} samples per period at the DAC's 200 kS/s limit."
@@ -229,7 +233,10 @@ pub fn build(
             }
             let mut warnings = Vec::new();
             if expr.is_constant() {
-                warnings.push("The expression does not depend on x, t or n: the output is a constant level.".into());
+                warnings.push(
+                    "The expression does not depend on x, t or n: the output is a constant level."
+                        .into(),
+                );
             }
             finish(shape, f, expr.uses_time(), clipped, warnings)
         }
@@ -271,9 +278,8 @@ pub fn build(
                     clip.duration_s()
                 ));
             }
-            let rate = playback_rate_hz.unwrap_or_else(|| {
-                f64::from(clip.sample_rate_hz).min(waveform::UPDATE_MAX_HZ)
-            });
+            let rate = playback_rate_hz
+                .unwrap_or_else(|| f64::from(clip.sample_rate_hz).min(waveform::UPDATE_MAX_HZ));
             if !rate.is_finite() || !(1.0..=waveform::UPDATE_MAX_HZ).contains(&rate) {
                 return Err(format!(
                     "Playback rate must be 1 to {:.0} S/s.",
@@ -281,7 +287,9 @@ pub fn build(
                 ));
             }
             let available = ((clip.duration_s() - start_s) * rate).floor() as usize;
-            let cap = samples.map_or(usize::from(ARB_LEN_MAX), usize::from).min(usize::from(ARB_LEN_MAX));
+            let cap = samples
+                .map_or(usize::from(ARB_LEN_MAX), usize::from)
+                .min(usize::from(ARB_LEN_MAX));
             let n = available.min(cap) & !1;
             check_len(n).map_err(|_| {
                 format!(
@@ -354,7 +362,12 @@ mod tests {
 
     #[test]
     fn equation_is_a_normalized_shape_over_one_period() {
-        let t = build(&expr("0.8*sin(2*pi*x) + 0.2*sign(sin(2*pi*10*x))"), Some(5.0), None).unwrap();
+        let t = build(
+            &expr("0.8*sin(2*pi*x) + 0.2*sign(sin(2*pi*10*x))"),
+            Some(5.0),
+            None,
+        )
+        .unwrap();
         // 5 Hz: the longest even length within 10 ppm is the 512 maximum.
         assert_eq!(t.samples, 512);
         assert_eq!(t.clipped, 0);
@@ -388,7 +401,10 @@ mod tests {
         // Every sample is offset + amplitude x shape.
         for i in 0..512 {
             let s = f64::from(a.shape[i]) / 32767.0;
-            assert_eq!(fast.table[i], waveform::volts_to_code(f64::from(2.0f32) + 0.25 * s));
+            assert_eq!(
+                fast.table[i],
+                waveform::volts_to_code(f64::from(2.0f32) + 0.25 * s)
+            );
         }
         // Beyond 200 kS/s / 512 the length must change: a new shape is sampled.
         let c = build(&src, Some(1000.0), Some(a.samples)).unwrap();
@@ -411,22 +427,53 @@ mod tests {
         let neg = build(&expr("-2"), Some(10.0), None).unwrap();
         assert!(neg.shape.iter().all(|s| *s == -32767));
         for n in [63u16, 8, 1024] {
-            let s = CustomSource::Expression { expression: "x".into(), samples: Some(n) };
+            let s = CustomSource::Expression {
+                expression: "x".into(),
+                samples: Some(n),
+            };
             assert!(build(&s, Some(1.0), None).is_err(), "{n}");
         }
-        let s = CustomSource::Expression { expression: "x".into(), samples: Some(512) };
-        assert!(build(&s, Some(1000.0), None).unwrap_err().contains("at most 390.6250 Hz"));
+        let s = CustomSource::Expression {
+            expression: "x".into(),
+            samples: Some(512),
+        };
+        assert!(
+            build(&s, Some(1000.0), None)
+                .unwrap_err()
+                .contains("at most 390.6250 Hz")
+        );
         let t = build(&expr("x"), Some(10_000.0), None).unwrap();
         assert!(t.samples <= 20);
         assert!(build(&expr("x"), None, None).is_err());
         assert!(build(&expr("x"), Some(20_000.0), None).is_err());
-        assert!(build(&expr("1/(x-0.5)"), Some(1.0), None).unwrap_err().contains("sample 256"));
+        assert!(
+            build(&expr("1/(x-0.5)"), Some(1.0), None)
+                .unwrap_err()
+                .contains("sample 256")
+        );
         assert!(build(&expr("sin(("), Some(1.0), None).is_err());
-        assert!(build(&expr("0.5"), Some(1.0), None).unwrap().warnings.iter().any(|w| w.contains("constant")));
-        let samples = CustomSource::Samples { values: (0..32).map(|i| -1.0 + 2.0 * f64::from(i) / 31.0).collect() };
+        assert!(
+            build(&expr("0.5"), Some(1.0), None)
+                .unwrap()
+                .warnings
+                .iter()
+                .any(|w| w.contains("constant"))
+        );
+        let samples = CustomSource::Samples {
+            values: (0..32).map(|i| -1.0 + 2.0 * f64::from(i) / 31.0).collect(),
+        };
         let t = build(&samples, Some(2.0), None).unwrap();
         assert_eq!((t.shape[0], t.shape[31]), (-32767, 32767));
-        assert!(build(&CustomSource::Samples { values: vec![f64::NAN; 32] }, Some(2.0), None).is_err());
+        assert!(
+            build(
+                &CustomSource::Samples {
+                    values: vec![f64::NAN; 32]
+                },
+                Some(2.0),
+                None
+            )
+            .is_err()
+        );
         // A stale preferred length that no longer fits is replaced.
         assert_eq!(choose_len(1000.0, Some(512)).unwrap(), 200);
         assert_eq!(choose_len(10.0, Some(300)).unwrap(), 300);
@@ -440,7 +487,13 @@ mod tests {
             .collect();
         let wav = audio::wav_bytes(8000, 1, 16, false, &frames);
         let data = base64::engine::general_purpose::STANDARD.encode(&wav);
-        let src = CustomSource::Wav { data_base64: data.clone(), start_s: 0.0, normalize: false, playback_rate_hz: None, samples: None };
+        let src = CustomSource::Wav {
+            data_base64: data.clone(),
+            start_s: 0.0,
+            normalize: false,
+            playback_rate_hz: None,
+            samples: None,
+        };
         let t = build(&src, None, None).unwrap();
         // 8 kS/s playback: 512 samples = 64 ms of the 0.5 s file, looping at 15.625 Hz.
         assert_eq!(t.samples, 512);
@@ -450,10 +503,19 @@ mod tests {
         let peak = t.shape.iter().map(|s| s.unsigned_abs()).max().unwrap();
         assert!((f64::from(peak) / 32767.0 - 0.5).abs() < 0.01);
         // Normalized: the peak fills the shape; amplitude then scales it on the DAQ.
-        let norm = CustomSource::Wav { data_base64: data.clone(), start_s: 0.0, normalize: true, playback_rate_hz: Some(2000.0), samples: Some(200) };
+        let norm = CustomSource::Wav {
+            data_base64: data.clone(),
+            start_s: 0.0,
+            normalize: true,
+            playback_rate_hz: Some(2000.0),
+            samples: Some(200),
+        };
         let n = build(&norm, None, None).unwrap();
         assert_eq!((n.samples, n.frequency_hz), (200, 10.0));
-        assert_eq!(n.shape.iter().map(|s| s.unsigned_abs()).max().unwrap(), 32767);
+        assert_eq!(
+            n.shape.iter().map(|s| s.unsigned_abs()).max().unwrap(),
+            32767
+        );
         assert!(n.warnings.iter().any(|w| w.contains("averaging filter")));
         // Re-timing the same clip keeps the shape (no re-upload).
         let faster = build(&norm, Some(40.0), None).unwrap();
@@ -461,12 +523,39 @@ mod tests {
         let p = play(&faster, 1.0, 1.6, 40.0);
         assert_eq!(p.update_hz, 8000.0);
         // Errors.
-        let late = CustomSource::Wav { data_base64: data.clone(), start_s: 0.499, normalize: false, playback_rate_hz: None, samples: None };
+        let late = CustomSource::Wav {
+            data_base64: data.clone(),
+            start_s: 0.499,
+            normalize: false,
+            playback_rate_hz: None,
+            samples: None,
+        };
         assert!(build(&late, None, None).unwrap_err().contains("Only"));
-        let fast = CustomSource::Wav { data_base64: data.clone(), start_s: 0.0, normalize: false, playback_rate_hz: Some(1e6), samples: None };
+        let fast = CustomSource::Wav {
+            data_base64: data.clone(),
+            start_s: 0.0,
+            normalize: false,
+            playback_rate_hz: Some(1e6),
+            samples: None,
+        };
         assert!(build(&fast, None, None).is_err());
-        let junk = CustomSource::Wav { data_base64: "!!!".into(), start_s: 0.0, normalize: false, playback_rate_hz: None, samples: None };
+        let junk = CustomSource::Wav {
+            data_base64: "!!!".into(),
+            start_s: 0.0,
+            normalize: false,
+            playback_rate_hz: None,
+            samples: None,
+        };
         assert!(build(&junk, None, None).unwrap_err().contains("base64"));
-        assert_eq!(norm.slim(), CustomSource::Wav { data_base64: String::new(), start_s: 0.0, normalize: true, playback_rate_hz: Some(2000.0), samples: Some(200) });
+        assert_eq!(
+            norm.slim(),
+            CustomSource::Wav {
+                data_base64: String::new(),
+                start_s: 0.0,
+                normalize: true,
+                playback_rate_hz: Some(2000.0),
+                samples: Some(200)
+            }
+        );
     }
 }

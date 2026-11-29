@@ -27,7 +27,10 @@ impl Admission {
     }
     pub(super) fn admit(self: &Arc<Self>, boot: [u8; 16], manual_stop: bool) -> Result<Lease> {
         let mut s = self.0.lock().unwrap();
-        ensure!(s.boot == boot || manual_stop, "Proxy capability was revoked");
+        ensure!(
+            s.boot == boot || manual_stop,
+            "Proxy capability was revoked"
+        );
         ensure!(!s.closed || manual_stop, "Proxy recovery barrier is closed");
         // Stop never waits behind ordinary work. Its own short dispatch still
         // counts until intent retention, so reset cannot pass that interval.

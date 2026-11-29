@@ -94,7 +94,11 @@ pub(super) fn launch_mass_refusal(state: &AppState, rt: &Runtime) -> Option<Stri
     if config.launch_mass_ready(mass, target) {
         return None;
     }
-    let shown = if target.is_finite() && target != 0.0 { mass * target.signum() } else { mass };
+    let shown = if target.is_finite() && target != 0.0 {
+        mass * target.signum()
+    } else {
+        mass
+    };
     Some(format!(
         "Nitrous mass {shown:.2} kg is outside the {} to {} kg Launch window",
         config.launch_mass_min_kg, config.launch_mass_max_kg
@@ -164,7 +168,9 @@ fn pressure_hazard(rt: &Runtime) -> bool {
     let input = rt.input(true, true);
     input
         .pressure
-        .filter(|p| p.value.is_finite() && p.at_ms <= input.now_ms && input.now_ms - p.at_ms <= 2_000)
+        .filter(|p| {
+            p.value.is_finite() && p.at_ms <= input.now_ms && input.now_ms - p.at_ms <= 2_000
+        })
         .zip(rt.engine.session_pressure_limit().ok())
         .is_some_and(|(p, limit)| p.value >= limit)
 }
@@ -192,14 +198,21 @@ fn fault(rt: &mut Runtime, reason: Fault, message: &str) -> Effects {
     rt.turbo_evidence = None;
     rt.engine.fault(rt.now(), message)
 }
-pub(super) fn complete_operational_milestones(rt: &mut Runtime, previous: Phase, progress_input:Inputs) {
+pub(super) fn complete_operational_milestones(
+    rt: &mut Runtime,
+    previous: Phase,
+    progress_input: Inputs,
+) {
     let phase = rt.engine.status.phase;
     if previous == phase || !rt.operational.running {
         return;
     }
     // Copy the actual completed engine transition before qualification restoration
     // can replace Cancelled with a previously retained Passed display state.
-    rt.progress_observe(progress_input,crate::sequence_progress_projection::Cause::Tick);
+    rt.progress_observe(
+        progress_input,
+        crate::sequence_progress_projection::Cause::Tick,
+    );
     // A failed nitrogen-test run never retains an older pass, whether it
     // relieves (leak) or pauses closed for the operator (timeout, stale data).
     let failed_test = phase == Phase::PauseSetup && rt.engine.failure().is_some();
@@ -267,9 +280,16 @@ pub(super) fn complete_operational_milestones(rt: &mut Runtime, previous: Phase,
                 format!("Test passed, but checklist progress could not be saved: {error}");
             rt.progress_failed_current();
         } else {
-            let kind=match milestone {Milestone::SelfTest=>crate::sequence_progress::Kind::ValveSelfTest,Milestone::NitrogenTest=>crate::sequence_progress::Kind::NitrogenTest,Milestone::FillTarget=>crate::sequence_progress::Kind::Fill};
-            let event=format!("qualification:{}:{milestone:?}",rt.operational.run_generation);
-            rt.progress_pass(kind,event);
+            let kind = match milestone {
+                Milestone::SelfTest => crate::sequence_progress::Kind::ValveSelfTest,
+                Milestone::NitrogenTest => crate::sequence_progress::Kind::NitrogenTest,
+                Milestone::FillTarget => crate::sequence_progress::Kind::Fill,
+            };
+            let event = format!(
+                "qualification:{}:{milestone:?}",
+                rt.operational.run_generation
+            );
+            rt.progress_pass(kind, event);
         }
         rt.operational.running = false;
     }
@@ -296,23 +316,40 @@ pub(super) fn publish_qualified_flight_armed(state: &Arc<AppState>) {
     }
 }
 pub(super) fn publish_qualified_flight_armed_with_observation(
-    state: &Arc<AppState>, observation: &crate::automatic_flight_state::Observation,
+    state: &Arc<AppState>,
+    observation: &crate::automatic_flight_state::Observation,
 ) {
-    if crate::runtime_mode::is_test_fire() || !prelaunch(state) { return; }
+    if crate::runtime_mode::is_test_fire() || !prelaunch(state) {
+        return;
+    }
     // Personnel within the lockout radius: Armed waits (it asks the FC to
     // arm). Nothing is actuated; the next tick tries again.
-    if crate::proximity_lock::holds_automatic_arming(state) { return; }
+    if crate::proximity_lock::holds_automatic_arming(state) {
+        return;
+    }
     let qualification_generation = {
         let rt = state.gse.lock().unwrap();
-        if rt.operational.saved.qualification.stage() != gse_sequence::qualification::MissionStage::Armed
+        if rt.operational.saved.qualification.stage()
+            != gse_sequence::qualification::MissionStage::Armed
             || rt.operational.persist_error.is_some()
             || !rt.operational.saved.pending_checklists.is_empty()
-            || !matches!(rt.engine.status.phase, Phase::Paused | Phase::Passed | Phase::Idle) { return; }
+            || !matches!(
+                rt.engine.status.phase,
+                Phase::Paused | Phase::Passed | Phase::Idle
+            )
+        {
+            return;
+        }
         rt.operational.saved.qualification.generation()
     };
     if let Some(original) = observation.captured()
-        && let Some(proposal) = original.proposal(FlightState::Armed,
-            crate::automatic_flight_state::Cause::QualifiedArmed { qualification_generation }) {
+        && let Some(proposal) = original.proposal(
+            FlightState::Armed,
+            crate::automatic_flight_state::Cause::QualifiedArmed {
+                qualification_generation,
+            },
+        )
+    {
         crate::automatic_flight_state::publish(state, proposal);
     }
 }
@@ -387,7 +424,8 @@ pub(super) fn operational_tick(state: &Arc<AppState>, interlock: bool) -> bool {
             || rt.operational.saved.qualification.stage()
                 != gse_sequence::qualification::MissionStage::Idle
             || !matches!(stage, FlightState::Startup | FlightState::Idle);
-        let sequence_owned = rt.engine.active() || rt.fill_trim.is_some() || rt.turbocharge.is_some();
+        let sequence_owned =
+            rt.engine.active() || rt.fill_trim.is_some() || rt.turbocharge.is_some();
         if operating && !healthy && sequence_owned {
             // Missing routes/boards are missing data, not a tank hazard: pause
             // closed once and hold for the operator (no relief, no latch).
@@ -446,17 +484,17 @@ pub(super) fn operational_tick(state: &Arc<AppState>, interlock: bool) -> bool {
         && state
             .cmd_tx
             .try_send(TelemetryCommand::QueuedOperator {
-            launch_hold: None,
-            recovery_origin: None,
+                launch_hold: None,
+                recovery_origin: None,
                 launch_revision: Some(ticket.board_abort_revision),
                 plumbing_origin: None,
                 generation: ticket.generation,
                 command: Box::new(TelemetryCommand::Launch),
             })
             .is_err()
-        {
-            state.add_notification("Queued launch was not dispatched: command queue unavailable");
-        }
+    {
+        state.add_notification("Queued launch was not dispatched: command queue unavailable");
+    }
     skip
 }
 /// The network stamp a retraction report must follow: station network time
@@ -525,7 +563,9 @@ pub(super) fn handle_operational_command(
         }
         return true;
     }
-    if matches!(name, "Launch" | "GroundStationLaunch") && !crate::runtime_mode::is_test_fire_or_igt() {
+    if matches!(name, "Launch" | "GroundStationLaunch")
+        && !crate::runtime_mode::is_test_fire_or_igt()
+    {
         let mut rt = state.gse.lock().unwrap();
         let now = rt.now();
         if !matches!(rt.operational.qd.status(now), QdStatus::Ready) {
@@ -785,14 +825,20 @@ pub(super) mod tests {
     }
     // Scenario-only factory: retain every modeled QD/operational prerequisite,
     // but install the real status ingress before the final independent SDK proof.
-    async fn fixture_with_status_sender(commands:tokio::sync::mpsc::Sender<TelemetryCommand>)->(Arc<AppState>,usize) {
+    async fn fixture_with_status_sender(
+        commands: tokio::sync::mpsc::Sender<TelemetryCommand>,
+    ) -> (Arc<AppState>, usize) {
         let mut state = crate::state::tests::test_app_state().await;
         // Must precede the status handler's Weak binding: Arc::get_mut then
         // remains legal and the command channel is identical to the old case.
-        Arc::get_mut(&mut state).unwrap().cmd_tx=commands;
+        Arc::get_mut(&mut state).unwrap().cmd_tx = commands;
         state.set_local_flight_state(FlightState::Idle);
         let router = Arc::new(sedsnet::router::Router::new(
-            sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(&state, |_|Ok(()))]).with_sender("GS"),
+            sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(
+                &state,
+                |_| Ok(()),
+            )])
+            .with_sender("GS"),
         ));
         let side = router.add_side_packed("simulated_fill", |_| Ok(()));
         let announce = sedsnet::discovery::build_discovery_announce(
@@ -843,7 +889,7 @@ pub(super) mod tests {
         policy.key_enabled = true;
         policy.software_buttons_enabled = true;
         state.set_action_policy(policy);
-        (state,side)
+        (state, side)
     }
     #[tokio::test]
     async fn cancelled_leak_test_invalidates_old_pass_without_aborting_vehicle() {
@@ -867,7 +913,7 @@ pub(super) mod tests {
             rt.engine.status.phase = Phase::Holding;
             let now = rt.now();
             let _ = rt.engine.cancel_failed_test(now, "small hold leak");
-            let reporting_input=rt.input(true,true);
+            let reporting_input = rt.input(true, true);
             complete_operational_milestones(&mut rt, Phase::Holding, reporting_input);
             assert!(rt.operational.saved.qualification.generation() > generation);
             assert!(rt.operational.saved.qualification.fault().is_none());
@@ -893,7 +939,7 @@ pub(super) mod tests {
                 "a delayed completion from the cancelled test cannot restore its pass"
             );
             rt.engine.status.phase = Phase::Cancelled;
-            let reporting_input=rt.input(true,true);
+            let reporting_input = rt.input(true, true);
             complete_operational_milestones(&mut rt, Phase::CancelSetup, reporting_input);
             assert_eq!(
                 rt.engine.status.phase,
@@ -927,7 +973,10 @@ pub(super) mod tests {
         {
             let rt = state.gse.lock().unwrap();
             assert_eq!(rt.engine.status.phase, Phase::PauseSetup);
-            assert_eq!(rt.engine.failure(), Some("Fill mass is missing, invalid or stale"));
+            assert_eq!(
+                rt.engine.failure(),
+                Some("Fill mass is missing, invalid or stale")
+            );
             assert_eq!(rt.operational.saved.qualification.fault(), None);
             assert!(rt.fill_trim.is_none());
         }
@@ -955,7 +1004,12 @@ pub(super) mod tests {
     fn assert_paused_closed_without_relief(state: &AppState, reason: &str) {
         {
             let rt = state.gse.lock().unwrap();
-            assert_eq!(rt.engine.status.phase, Phase::PauseSetup, "{}", rt.engine.status.message);
+            assert_eq!(
+                rt.engine.status.phase,
+                Phase::PauseSetup,
+                "{}",
+                rt.engine.status.message
+            );
             assert_eq!(rt.engine.failure(), Some(reason));
             assert_eq!(rt.operational.saved.qualification.fault(), None);
             assert!(!operational_launch_allowed(state, &rt));
@@ -994,7 +1048,10 @@ pub(super) mod tests {
             rt.engine.claimed = true;
             rt.operational.running = true;
         }
-        super::super::pause_fill_for_recoverable_fault(&state, "board reported an unclassified error");
+        super::super::pause_fill_for_recoverable_fault(
+            &state,
+            "board reported an unclassified error",
+        );
         assert_paused_closed_without_relief(&state, "board reported an unclassified error");
         cleanup(&state);
     }
@@ -1035,11 +1092,15 @@ pub(super) mod tests {
         config.nitrogen_steps = config.nitrogen_plan().unwrap();
         assert!(!nitrogen_configuration_changed(&rt.engine.config, &config));
         // A Launch mass window change keeps the completed fill.
-        assert!(rt.operational.saved.qualification.completed(Milestone::FillTarget));
-        for change in [
-            (|c| c.launch_mass_min_kg = 3.5) as fn(&mut Config),
-            |c| c.launch_mass_max_kg = 9.5,
-        ] {
+        assert!(
+            rt.operational
+                .saved
+                .qualification
+                .completed(Milestone::FillTarget)
+        );
+        for change in [(|c| c.launch_mass_min_kg = 3.5) as fn(&mut Config), |c| {
+            c.launch_mass_max_kg = 9.5
+        }] {
             let mut window = config.clone();
             change(&mut window);
             assert!(!fill_configuration_changed(&config, &window));
@@ -1087,7 +1148,11 @@ pub(super) mod tests {
         state.set_umbilical_valve_state(0, false);
         let mut policy = state.action_policy_snapshot();
         policy.controls.retain(|control| control.cmd != "Pilot");
-        policy.controls.push(ActionControl { disabled_reason: None, requested: None, network_note: None, progress: None,
+        policy.controls.push(ActionControl {
+            disabled_reason: None,
+            requested: None,
+            network_note: None,
+            progress: None,
             cmd: "Pilot".into(),
             enabled: true,
             blink: BlinkMode::None,
@@ -1224,14 +1289,25 @@ pub(super) mod tests {
             policy.key_enabled = true;
             policy.software_buttons_enabled = true;
             state.set_action_policy(policy);
-            assert_eq!(command_allowed(&state, &cmd), Some(true), "{command}: {}", {
-                let rt = state.gse.lock().unwrap();
-                format!("phase={:?} pressure={:?} baseline={:?} nitrogen_passed={} prelaunch={} operational={} engine={}",
-                    rt.engine.status.phase, rt.pressure, rt.engine.status.baseline,
-                    rt.engine.status.nitrogen_passed, prelaunch(&state),
-                    operational_action_allowed(&rt, action(&cmd).unwrap()),
-                    rt.engine.allows(action(&cmd).unwrap(), rt.input(prelaunch(&state), true)))
-            });
+            assert_eq!(
+                command_allowed(&state, &cmd),
+                Some(true),
+                "{command}: {}",
+                {
+                    let rt = state.gse.lock().unwrap();
+                    format!(
+                        "phase={:?} pressure={:?} baseline={:?} nitrogen_passed={} prelaunch={} operational={} engine={}",
+                        rt.engine.status.phase,
+                        rt.pressure,
+                        rt.engine.status.baseline,
+                        rt.engine.status.nitrogen_passed,
+                        prelaunch(&state),
+                        operational_action_allowed(&rt, action(&cmd).unwrap()),
+                        rt.engine
+                            .allows(action(&cmd).unwrap(), rt.input(prelaunch(&state), true))
+                    )
+                }
+            );
             assert!(handle_command(&state, &cmd));
             for _ in 0..1200 {
                 pump_test_link(&state, &peer);
@@ -1334,16 +1410,27 @@ pub(super) mod tests {
             let mut rt = state.gse.lock().unwrap();
             real_clock(&mut rt);
             rt.observe_pressure(Some(0.0));
-            assert!(rt.test_now_ms.is_none(), "negative must use real monotonic time");
+            assert!(
+                rt.test_now_ms.is_none(),
+                "negative must use real monotonic time"
+            );
             rt.operational.running = true;
             rt.engine.status.phase = Phase::Idle;
             let input = rt.input(true, true);
             complete_operational_milestones(&mut rt, Phase::SelfFinish, input);
-            assert!(rt.operational.saved.qualification.completed(Milestone::SelfTest));
+            assert!(
+                rt.operational
+                    .saved
+                    .qualification
+                    .completed(Milestone::SelfTest)
+            );
             rt.observe_pressure(Some(0.0));
             rt.pressure.unwrap()
         };
-        assert_eq!(command_allowed(&state, &TelemetryCommand::NitrogenTest), Some(true));
+        assert_eq!(
+            command_allowed(&state, &TelemetryCommand::NitrogenTest),
+            Some(true)
+        );
         tokio::time::sleep(std::time::Duration::from_millis(2001)).await;
         {
             let rt = state.gse.lock().unwrap();
@@ -1357,7 +1444,10 @@ pub(super) mod tests {
             assert!(!rt.engine.allows(Action::NitrogenTest, input));
             assert_eq!(rt.engine.status.phase, Phase::Idle);
         }
-        assert_eq!(command_allowed(&state, &TelemetryCommand::NitrogenTest), Some(false));
+        assert_eq!(
+            command_allowed(&state, &TelemetryCommand::NitrogenTest),
+            Some(false)
+        );
         state.gse.lock().unwrap().observe_pressure(Some(0.0));
         // The fill boards kept reporting through the real 2 s wait (a loaded
         // host can stretch it toward their 5 s presence window); only the
@@ -1373,7 +1463,10 @@ pub(super) mod tests {
                 crate::telemetry_task::get_current_timestamp_ms(),
             );
         }
-        assert_eq!(command_allowed(&state, &TelemetryCommand::NitrogenTest), Some(true));
+        assert_eq!(
+            command_allowed(&state, &TelemetryCommand::NitrogenTest),
+            Some(true)
+        );
         cleanup(&state);
     }
 
@@ -1389,7 +1482,7 @@ pub(super) mod tests {
             let mut rt = state.gse.lock().unwrap();
             rt.operational.running = true;
             rt.engine.status.phase = Phase::Idle;
-            let reporting_input=rt.input(true,true);
+            let reporting_input = rt.input(true, true);
             complete_operational_milestones(&mut rt, Phase::SelfFinish, reporting_input);
             let saved = operational::Saved::load(rt.operational.path.as_ref().unwrap()).unwrap();
             assert!(saved.qualification.completed(Milestone::SelfTest));
@@ -1421,7 +1514,10 @@ pub(super) mod tests {
             // supplies and pause for the operator, without relief or a latch.
             let rt = state.gse.lock().unwrap();
             assert_eq!(rt.engine.status.phase, Phase::PauseSetup);
-            assert_eq!(rt.engine.failure(), Some("Nitrogen opened during nitrous fill"));
+            assert_eq!(
+                rt.engine.failure(),
+                Some("Nitrogen opened during nitrous fill")
+            );
             assert_eq!(rt.operational.saved.qualification.fault(), None);
             assert!(!operational_launch_allowed(&state, &rt));
         }
@@ -1490,7 +1586,10 @@ pub(super) mod tests {
             let rt = state.gse.lock().unwrap();
             assert_eq!(rt.operational.saved.qualification.fault(), None);
             assert_eq!(rt.engine.status.phase, Phase::PauseSetup);
-            assert_eq!(rt.engine.failure(), Some("Nitrous opened outside nitrous fill"));
+            assert_eq!(
+                rt.engine.failure(),
+                Some("Nitrous opened outside nitrous fill")
+            );
         }
         assert_eq!(state.get_pending_umbilical_valve_state(9), Some(false));
         assert_eq!(state.get_pending_umbilical_valve_state(10), Some(false));
@@ -1539,13 +1638,25 @@ pub(super) mod tests {
             rt.operational.qd_dispatch_stamp = Some(crate::network_stamp::Stamp::raw(1000));
         }
         for (sender, on, time) in [("AB", true, 999), ("VB", true, 1001), ("AB", false, 1001)] {
-            super::super::qd_confirmation(&state, sender, key, on, crate::network_stamp::Stamp::raw(time));
+            super::super::qd_confirmation(
+                &state,
+                sender,
+                key,
+                on,
+                crate::network_stamp::Stamp::raw(time),
+            );
         }
         assert_eq!(
             state.gse.lock().unwrap().operational.qd.status(3000),
             QdStatus::AwaitingAck
         );
-        super::super::qd_confirmation(&state, "AB", key, true, crate::network_stamp::Stamp::raw(1001));
+        super::super::qd_confirmation(
+            &state,
+            "AB",
+            key,
+            true,
+            crate::network_stamp::Stamp::raw(1001),
+        );
         assert!(matches!(
             state.gse.lock().unwrap().operational.qd.status(3000),
             QdStatus::Settling { remaining_ms: 5000 }
@@ -1555,14 +1666,23 @@ pub(super) mod tests {
     #[tokio::test]
     async fn durable_armed_publication_is_mode_sensitive_and_once_only() {
         crate::mode_suite!(Normal, TestFire, Testing);
-        if crate::operator_queue::isolated_case(module_path!(), "durable_armed_publication_is_mode_sensitive_and_once_only") { return; }
+        if crate::operator_queue::isolated_case(
+            module_path!(),
+            "durable_armed_publication_is_mode_sensitive_and_once_only",
+        ) {
+            return;
+        }
         let state = fixture().await;
         // The final phase now requires actual SDK admission, not just the old
         // RAM mutation before a failed unknown-clock submission. Match main's
         // initialized managed registry and this fixture's known native UTC.
         let _ = crate::network_variables::flight_state();
         let router = state.topology_router.get().unwrap();
-        router.try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(1_793_000_000_000)).unwrap();
+        router
+            .try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(
+                1_793_000_000_000,
+            ))
+            .unwrap();
         crate::network_variables::initialize_for_state(&state, router).unwrap();
         let mut updates = state.state_tx.subscribe();
         publish_qualified_flight_armed(&state);
@@ -1697,7 +1817,7 @@ pub(super) mod tests {
     }
     async fn queued_flight_launch_scenario(revoke: &str) {
         let (commands, mut received) = tokio::sync::mpsc::channel(8);
-        let (state,modeled_fill_side) = fixture_with_status_sender(commands).await;
+        let (state, modeled_fill_side) = fixture_with_status_sender(commands).await;
         let mut notices = state.notifications_tx.subscribe();
         let target = state.fill_targets_snapshot().nitrous.target_mass_kg;
         {
@@ -1738,7 +1858,9 @@ pub(super) mod tests {
             timestamp_ms: crate::telemetry_task::get_current_timestamp_ms() as i64,
             data_type: "GPS_DATA".into(),
             sender_id: "RF".into(),
-            values: vec![Some(43.0), Some(-78.0), Some(150.0)], over_range: 0, over_range_low: 0,
+            values: vec![Some(43.0), Some(-78.0), Some(150.0)],
+            over_range: 0,
+            over_range_low: 0,
         });
         crate::igt::ready_for_test(&state);
         assert!(operational_launch_allowed(
@@ -1751,12 +1873,12 @@ pub(super) mod tests {
         // owns durable MotionV2 provenance and the independent 25 s gate; its
         // real SDK path is exercised by actuator_plumbing::http_tests.
         {
-            let mut rt=state.gse.lock().unwrap();
-            let now=rt.now();
+            let mut rt = state.gse.lock().unwrap();
+            let now = rt.now();
             rt.operational.qd.dispatched(now);
-            rt.operational.qd_dispatch_stamp=Some(qd_dispatch_stamp(None));
-            rt.operational.qd_launch_admission=None;
-            assert_eq!(rt.operational.qd.status(now),QdStatus::AwaitingAck);
+            rt.operational.qd_dispatch_stamp = Some(qd_dispatch_stamp(None));
+            rt.operational.qd_launch_admission = None;
+            assert_eq!(rt.operational.qd.status(now), QdStatus::AwaitingAck);
         }
         assert!(handle_operational_command(
             &state,
@@ -1951,7 +2073,9 @@ pub(super) mod tests {
             // modeled with their original clocks and assertions.
             router.remove_side(modeled_fill_side).unwrap();
             for board in crate::board_abort::BOARDS {
-                if matches!(board,Board::ActuatorBoard|Board::ValveBoard){continue;}
+                if matches!(board, Board::ActuatorBoard | Board::ValveBoard) {
+                    continue;
+                }
                 let at = Instant::now();
                 state.board_abort.observe_status(
                     board,
@@ -1970,7 +2094,8 @@ pub(super) mod tests {
             // Other five board prerequisites remain explicitly MODELED. The
             // ignition pair alone is now genuine queried SDK evidence on the
             // exact enqueue Router, with no competing fake GB controller route.
-            let _actual_pair=crate::ignition_pair::fixture::Peers::warm_pair_only(&state,router.clone()).await;
+            let _actual_pair =
+                crate::ignition_pair::fixture::Peers::warm_pair_only(&state, router.clone()).await;
             assert!(state.board_abort.ignition_pair_current());
             let fresh = crate::board_abort::capture_launch_revision_named(&state, "Launch");
             assert!(
@@ -2011,7 +2136,7 @@ pub(super) mod tests {
             .unwrap();
         rt.operational.running = true;
         rt.engine.status.phase = Phase::Paused;
-        let reporting_input=rt.input(true,true);
+        let reporting_input = rt.input(true, true);
         complete_operational_milestones(&mut rt, Phase::PauseSetup, reporting_input);
         assert!(!rt.operational.saved.qualification.launch_qualified());
         drop(rt);
@@ -2393,7 +2518,13 @@ pub(super) mod tests {
             // Repeated unhealthy ticks do not re-issue the pause.
             state.pending_umbilical_valve_states.lock().unwrap().clear();
             operational_tick(&state, true);
-            assert!(state.pending_umbilical_valve_states.lock().unwrap().is_empty());
+            assert!(
+                state
+                    .pending_umbilical_valve_states
+                    .lock()
+                    .unwrap()
+                    .is_empty()
+            );
             cleanup(&state);
         }
     }
@@ -2422,7 +2553,7 @@ pub(super) mod tests {
         rt.operational.target_reached = Some(target);
         rt.engine.status.phase = Phase::Paused;
         rt.observe_mass(Some(target * 0.996));
-        let reporting_input=rt.input(true,true);
+        let reporting_input = rt.input(true, true);
         complete_operational_milestones(&mut rt, Phase::PauseSetup, reporting_input);
         assert_eq!(
             rt.operational.saved.qualification.stage(),

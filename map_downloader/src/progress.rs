@@ -131,7 +131,10 @@ pub(crate) struct StopFlag {
 
 impl StopFlag {
     pub(crate) fn new() -> Self {
-        Self { flag: AtomicBool::new(false), notify: Notify::new() }
+        Self {
+            flag: AtomicBool::new(false),
+            notify: Notify::new(),
+        }
     }
     pub(crate) fn requested(&self) -> bool {
         self.flag.load(Ordering::Relaxed)
@@ -215,7 +218,10 @@ impl RunPlan {
                     unit: p.get("unit")?.as_str()?.to_owned(),
                     planned: p.get("planned")?.as_u64()?,
                     pending: p.get("pending")?.as_u64()?,
-                    seconds_per_unit: p.get("seconds_per_unit").and_then(Value::as_f64).filter(|s| s.is_finite() && *s >= 0.0),
+                    seconds_per_unit: p
+                        .get("seconds_per_unit")
+                        .and_then(Value::as_f64)
+                        .filter(|s| s.is_finite() && *s >= 0.0),
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -246,9 +252,15 @@ pub(crate) struct Overall {
 impl Overall {
     pub(crate) fn from_plan(plan: Option<&RunPlan>) -> Self {
         let Some(plan) = plan else {
-            return Self { phase: (1, 1), ..Self::default() };
+            return Self {
+                phase: (1, 1),
+                ..Self::default()
+            };
         };
-        let mut out = Self { phase: (plan.index + 1, plan.phases.len()), ..Self::default() };
+        let mut out = Self {
+            phase: (plan.index + 1, plan.phases.len()),
+            ..Self::default()
+        };
         for (i, p) in plan.phases.iter().enumerate() {
             if i == plan.index {
                 continue;
@@ -261,7 +273,8 @@ impl Overall {
                 }
             } else {
                 out.other_done += p.planned.saturating_sub(p.pending);
-                out.later.push((p.unit.clone(), p.pending.min(p.planned), p.seconds_per_unit));
+                out.later
+                    .push((p.unit.clone(), p.pending.min(p.planned), p.seconds_per_unit));
             }
         }
         out
@@ -304,7 +317,10 @@ impl Snapshot {
         self.levels.iter().map(|l| l.planned).sum()
     }
     pub(crate) fn skipped(&self) -> u64 {
-        self.levels.iter().map(|l| l.planned.saturating_sub(l.pending)).sum()
+        self.levels
+            .iter()
+            .map(|l| l.planned.saturating_sub(l.pending))
+            .sum()
     }
     fn phase_fetched(&self) -> u64 {
         self.fetched.iter().sum()
@@ -319,7 +335,10 @@ impl Snapshot {
         match self.levels.get(self.current) {
             Some(l) => {
                 let fetched = self.fetched.get(self.current).copied().unwrap_or(0);
-                ((l.planned.saturating_sub(l.pending) + fetched).min(l.planned), l.planned)
+                (
+                    (l.planned.saturating_sub(l.pending) + fetched).min(l.planned),
+                    l.planned,
+                )
             }
             None => (0, 0),
         }
@@ -345,9 +364,20 @@ impl Snapshot {
     /// Seconds for a unit kind: measured here, else measured in an earlier
     /// phase, else (chunks only) the default.
     fn unit_seconds(&self, unit: &str, own: Option<f64>) -> Option<f64> {
-        own.or_else(|| (unit == self.unit).then(|| self.seconds_per_unit()).flatten())
-            .or_else(|| self.overall.measured.iter().rev().find(|(u, _)| u == unit).map(|(_, s)| *s))
-            .or_else(|| (unit == "chunks").then_some(DEFAULT_CHUNK_SECONDS))
+        own.or_else(|| {
+            (unit == self.unit)
+                .then(|| self.seconds_per_unit())
+                .flatten()
+        })
+        .or_else(|| {
+            self.overall
+                .measured
+                .iter()
+                .rev()
+                .find(|(u, _)| u == unit)
+                .map(|(_, s)| *s)
+        })
+        .or_else(|| (unit == "chunks").then_some(DEFAULT_CHUNK_SECONDS))
     }
     pub(crate) fn overall_eta_s(&self) -> Option<f64> {
         let mut seconds = 0.0;
@@ -363,10 +393,18 @@ impl Snapshot {
         Some(seconds)
     }
     pub(crate) fn rate(&self) -> f64 {
-        if self.elapsed_s > 0.0 { self.phase_fetched() as f64 / self.elapsed_s } else { 0.0 }
+        if self.elapsed_s > 0.0 {
+            self.phase_fetched() as f64 / self.elapsed_s
+        } else {
+            0.0
+        }
     }
     pub(crate) fn mib_per_s(&self) -> f64 {
-        if self.elapsed_s > 0.0 { self.downloaded as f64 / self.elapsed_s / MIB } else { 0.0 }
+        if self.elapsed_s > 0.0 {
+            self.downloaded as f64 / self.elapsed_s / MIB
+        } else {
+            0.0
+        }
     }
 }
 
@@ -405,7 +443,11 @@ pub(crate) fn count_text(n: u64) -> String {
 }
 
 fn percent(done: u64, total: u64) -> f64 {
-    if total == 0 { 100.0 } else { done as f64 * 100.0 / total as f64 }
+    if total == 0 {
+        100.0
+    } else {
+        done as f64 * 100.0 / total as f64
+    }
 }
 
 impl Snapshot {
@@ -420,15 +462,30 @@ impl Snapshot {
         )
     }
     pub(crate) fn level_label(&self) -> String {
-        self.levels.get(self.current).map(|l| l.label.clone()).unwrap_or_default()
+        self.levels
+            .get(self.current)
+            .map(|l| l.label.clone())
+            .unwrap_or_default()
     }
     /// "2/3 terrain z12": phase number, phase and level.
     pub(crate) fn phase_label(&self) -> String {
-        format!("{}/{} {} {}", self.overall.phase.0, self.overall.phase.1, self.phase, self.level_label())
+        format!(
+            "{}/{} {} {}",
+            self.overall.phase.0,
+            self.overall.phase.1,
+            self.phase,
+            self.level_label()
+        )
     }
     pub(crate) fn level_text(&self) -> String {
         let (done, total) = self.level_done_total();
-        format!("{}/{} {:5.1}%  ETA {}", count_text(done), count_text(total), percent(done, total), eta_text(self.level_eta_s()))
+        format!(
+            "{}/{} {:5.1}%  ETA {}",
+            count_text(done),
+            count_text(total),
+            percent(done, total),
+            eta_text(self.level_eta_s())
+        )
     }
     pub(crate) fn stats_text(&self) -> String {
         format!(
@@ -444,7 +501,11 @@ impl Snapshot {
     }
     pub(crate) fn route_text(&self) -> String {
         let disk = match self.disk_free {
-            Some(free) => format!("{} free (reserve {})", bytes_text(free), bytes_text(self.reserve)),
+            Some(free) => format!(
+                "{} free (reserve {})",
+                bytes_text(free),
+                bytes_text(self.reserve)
+            ),
             None => format!("free space unknown (reserve {})", bytes_text(self.reserve)),
         };
         format!("route {}  disk {disk}", self.route)
@@ -522,14 +583,19 @@ pub(crate) struct Progress {
 
 fn bar(template: &str) -> ProgressBar {
     let pb = ProgressBar::new(1);
-    pb.set_style(ProgressStyle::with_template(template).expect("valid progress template").progress_chars("=> "));
+    pb.set_style(
+        ProgressStyle::with_template(template)
+            .expect("valid progress template")
+            .progress_chars("=> "),
+    );
     pb
 }
 
 impl Progress {
     /// Starts the display (a terminal) or periodic plain lines (otherwise).
     pub(crate) fn start(phase: Phase) -> Self {
-        let tty = std::io::stdout().is_terminal() && std::env::var_os("MAP_PROGRESS_PLAIN").is_none();
+        let tty =
+            std::io::stdout().is_terminal() && std::env::var_os("MAP_PROGRESS_PLAIN").is_none();
         Self::start_with(phase, tty, RunPlan::from_env().as_ref())
     }
 
@@ -544,7 +610,10 @@ impl Progress {
             fetched: Mutex::new(fetched),
             current: AtomicUsize::new(0),
             failed: AtomicU64::new(0),
-            base: Baseline { downloaded: c.downloaded.load(Ordering::Relaxed), written: c.written.load(Ordering::Relaxed) },
+            base: Baseline {
+                downloaded: c.downloaded.load(Ordering::Relaxed),
+                written: c.written.load(Ordering::Relaxed),
+            },
             start: Instant::now(),
             disk_free: Mutex::new(phase.disk.as_deref().and_then(crate::storage::free_bytes)),
             disk: phase.disk,
@@ -598,7 +667,13 @@ impl Progress {
                 }
             })
         });
-        Self { inner, multi, level_bar, done, ticker }
+        Self {
+            inner,
+            multi,
+            level_bar,
+            done,
+            ticker,
+        }
     }
 
     /// The current level's bar, for printing log lines above the display.
@@ -688,8 +763,14 @@ fn snapshot(inner: &Inner) -> Snapshot {
         fetched: inner.fetched.lock().unwrap().clone(),
         failed: inner.failed.load(Ordering::Relaxed),
         retrying: c.retrying.load(Ordering::Relaxed),
-        downloaded: c.downloaded.load(Ordering::Relaxed).saturating_sub(inner.base.downloaded),
-        written: c.written.load(Ordering::Relaxed).saturating_sub(inner.base.written),
+        downloaded: c
+            .downloaded
+            .load(Ordering::Relaxed)
+            .saturating_sub(inner.base.downloaded),
+        written: c
+            .written
+            .load(Ordering::Relaxed)
+            .saturating_sub(inner.base.written),
         elapsed_s: inner.start.elapsed().as_secs_f64(),
         route: c.route_label(),
         disk_free: *inner.disk_free.lock().unwrap(),
@@ -714,7 +795,9 @@ fn draw(bars: &[ProgressBar; 4], snap: &Snapshot) {
 /// Installs the Ctrl-C handler: the first press stops admitting work and lets
 /// committed batches finish; the second exits immediately.
 pub(crate) fn install_ctrl_c() {
-    let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
     handle.spawn(async {
         if tokio::signal::ctrl_c().await.is_err() {
             return;
@@ -736,7 +819,11 @@ mod tests {
     use super::*;
 
     fn level(label: &str, planned: u64, pending: u64) -> Level {
-        Level { label: label.into(), planned, pending }
+        Level {
+            label: label.into(),
+            planned,
+            pending,
+        }
     }
 
     fn snap(levels: Vec<Level>, fetched: Vec<u64>, elapsed_s: f64, overall: Overall) -> Snapshot {
@@ -760,7 +847,12 @@ mod tests {
 
     #[test]
     fn overall_spans_every_level_and_skipped_tiles_count_as_done_up_front() {
-        let s = snap(vec![level("z0", 1, 0), level("z1", 4, 4), level("z2", 16, 10)], vec![0, 0, 0], 0.0, Overall::default());
+        let s = snap(
+            vec![level("z0", 1, 0), level("z1", 4, 4), level("z2", 16, 10)],
+            vec![0, 0, 0],
+            0.0,
+            Overall::default(),
+        );
         assert_eq!(s.overall_total(), 21);
         assert_eq!(s.skipped(), 7);
         assert_eq!(s.overall_done(), 7);
@@ -773,7 +865,12 @@ mod tests {
     #[test]
     fn eta_counts_only_the_tiles_left_to_fetch() {
         // 10 fetched in 5 s: 0.5 s per tile. 4 + 10 pending, 10 done.
-        let mut s = snap(vec![level("z1", 4, 4), level("z2", 16, 10)], vec![4, 6], 5.0, Overall::default());
+        let mut s = snap(
+            vec![level("z1", 4, 4), level("z2", 16, 10)],
+            vec![4, 6],
+            5.0,
+            Overall::default(),
+        );
         s.current = 1;
         assert_eq!(s.seconds_per_unit(), Some(0.5));
         assert_eq!(s.level_done_total(), (12, 16));
@@ -788,7 +885,12 @@ mod tests {
 
     #[test]
     fn the_overall_bar_never_resets_between_levels() {
-        let mut s = snap(vec![level("z0", 2, 2), level("z1", 8, 8)], vec![2, 0], 1.0, Overall::default());
+        let mut s = snap(
+            vec![level("z0", 2, 2), level("z1", 8, 8)],
+            vec![2, 0],
+            1.0,
+            Overall::default(),
+        );
         let after_first = s.overall_done();
         s.current = 1;
         assert_eq!(s.overall_done(), after_first);
@@ -801,9 +903,27 @@ mod tests {
         RunPlan {
             index,
             phases: vec![
-                PhasePlan { name: "imagery".into(), unit: "tiles".into(), planned: 100, pending: 40, seconds_per_unit: Some(0.1) },
-                PhasePlan { name: "terrain".into(), unit: "tiles".into(), planned: 50, pending: 50, seconds_per_unit: None },
-                PhasePlan { name: "buildings".into(), unit: "chunks".into(), planned: 10, pending: 3, seconds_per_unit: None },
+                PhasePlan {
+                    name: "imagery".into(),
+                    unit: "tiles".into(),
+                    planned: 100,
+                    pending: 40,
+                    seconds_per_unit: Some(0.1),
+                },
+                PhasePlan {
+                    name: "terrain".into(),
+                    unit: "tiles".into(),
+                    planned: 50,
+                    pending: 50,
+                    seconds_per_unit: None,
+                },
+                PhasePlan {
+                    name: "buildings".into(),
+                    unit: "chunks".into(),
+                    planned: 10,
+                    pending: 3,
+                    seconds_per_unit: None,
+                },
             ],
         }
     }
@@ -825,12 +945,18 @@ mod tests {
         // Imagery done (100) + buildings already present (7).
         assert_eq!(overall.other_done, 107);
         // Terrain itself: 50 planned, 20 present, 10 fetched in 2 s.
-        let s = Snapshot { phase: "terrain".into(), ..snap(vec![level("z7", 50, 30)], vec![10], 2.0, overall) };
+        let s = Snapshot {
+            phase: "terrain".into(),
+            ..snap(vec![level("z7", 50, 30)], vec![10], 2.0, overall)
+        };
         assert_eq!(s.overall_total(), 160);
         assert_eq!(s.overall_done(), 107 + 20 + 10);
         // 20 terrain tiles at the measured 0.2 s, then 3 chunks at the default.
         let eta = s.overall_eta_s().unwrap();
-        assert!((eta - (20.0 * 0.2 + 3.0 * DEFAULT_CHUNK_SECONDS)).abs() < 1e-9, "{eta}");
+        assert!(
+            (eta - (20.0 * 0.2 + 3.0 * DEFAULT_CHUNK_SECONDS)).abs() < 1e-9,
+            "{eta}"
+        );
     }
 
     #[test]
@@ -848,26 +974,45 @@ mod tests {
         let p = plan(2);
         let overall = Overall::from_plan(Some(&p));
         assert_eq!(overall.measured, vec![("tiles".to_string(), 0.1)]);
-        let s = Snapshot { unit: "chunks".into(), ..snap(vec![level("chunks", 10, 3)], vec![0], 0.0, overall) };
+        let s = Snapshot {
+            unit: "chunks".into(),
+            ..snap(vec![level("chunks", 10, 3)], vec![0], 0.0, overall)
+        };
         assert_eq!(s.overall_eta_s(), Some(3.0 * DEFAULT_CHUNK_SECONDS));
     }
 
     #[test]
     fn text_is_compact_and_plain_lines_carry_the_overall_numbers() {
-        let mut s = snap(vec![level("z12", 2400, 1200)], vec![4], 2.0, Overall { phase: (1, 3), ..Overall::default() });
+        let mut s = snap(
+            vec![level("z12", 2400, 1200)],
+            vec![4],
+            2.0,
+            Overall {
+                phase: (1, 3),
+                ..Overall::default()
+            },
+        );
         s.downloaded = 3 * 1024 * 1024;
         s.written = 3 * 1024 * 1024;
         s.disk_free = Some(5 * 1024 * 1024 * 1024);
         s.reserve = 2048 * 1024 * 1024;
         s.route = "direct via eth1".into();
         let line = s.plain_line();
-        assert!(line.starts_with("progress: overall 1,204/2,400  50.2%  ETA 0h09m58s | 1/3 imagery z12 1,204/2,400 "), "{line}");
+        assert!(
+            line.starts_with(
+                "progress: overall 1,204/2,400  50.2%  ETA 0h09m58s | 1/3 imagery z12 1,204/2,400 "
+            ),
+            "{line}"
+        );
         assert!(line.contains("2.0 tiles/s"), "{line}");
         assert!(line.contains("1.50 MiB/s"), "{line}");
         assert!(line.contains("written 3.0 MiB"), "{line}");
         assert!(line.contains("skipped 1,200"), "{line}");
         assert!(line.contains("route direct via eth1"), "{line}");
-        assert!(line.contains("disk 5.0 GiB free (reserve 2.0 GiB)"), "{line}");
+        assert!(
+            line.contains("disk 5.0 GiB free (reserve 2.0 GiB)"),
+            "{line}"
+        );
         assert_eq!(count_text(0), "0");
         assert_eq!(count_text(999), "999");
         assert_eq!(count_text(1_000), "1,000");
@@ -881,9 +1026,15 @@ mod tests {
         assert_eq!(c.route_label(), "direct");
         c.set_direct_interface("eth1");
         assert_eq!(c.route_label(), "direct via eth1");
-        c.set_direct_pause(Some(("connect timeout".into(), Instant::now() + Duration::from_secs(30))));
+        c.set_direct_pause(Some((
+            "connect timeout".into(),
+            Instant::now() + Duration::from_secs(30),
+        )));
         let label = c.route_label();
-        assert!(label.starts_with("direct via eth1: connect timeout, retrying in "), "{label}");
+        assert!(
+            label.starts_with("direct via eth1: connect timeout, retrying in "),
+            "{label}"
+        );
         c.set_direct_pause(None);
         c.set_route(crate::network::Route::NormalFallback);
         assert_eq!(c.route_label(), "normal (fallback from eth1)");
@@ -892,7 +1043,13 @@ mod tests {
     #[tokio::test]
     async fn live_counters_feed_the_snapshot_and_splits_add_work() {
         let progress = Progress::start_with(
-            Phase { name: "buildings", unit: "chunks", levels: vec![level("z12", 4, 2)], disk: None, reserve: 0 },
+            Phase {
+                name: "buildings",
+                unit: "chunks",
+                levels: vec![level("z12", 4, 2)],
+                disk: None,
+                reserve: 0,
+            },
             false,
             None,
         );
@@ -918,8 +1075,13 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(!flag.requested());
         flag.request();
-        tokio::time::timeout(Duration::from_secs(1), waiter).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .unwrap()
+            .unwrap();
         // An already requested stop resolves at once.
-        tokio::time::timeout(Duration::from_secs(1), flag.wait()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), flag.wait())
+            .await
+            .unwrap();
     }
 }

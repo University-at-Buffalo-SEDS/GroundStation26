@@ -36,7 +36,11 @@ impl DatasetBudget {
     /// A second database in the same dataset (e.g. the buildings bundle) with
     /// its own, smaller main-file cap; every file still counts toward the cap.
     pub(crate) fn open_with_database_cap(database: &Path, max_database: u64) -> Result<Arc<Self>> {
-        Self::open_limits(database, MAX_DATASET_BYTES, max_database.min(MAX_DATABASE_BYTES))
+        Self::open_limits(
+            database,
+            MAX_DATASET_BYTES,
+            max_database.min(MAX_DATABASE_BYTES),
+        )
     }
     pub(crate) fn open_limits(database: &Path, limit: u64, max_database: u64) -> Result<Arc<Self>> {
         let parent = database
@@ -236,9 +240,15 @@ mod tests {
         let inherited = first._lock.try_clone().unwrap();
         let owner = first.clone();
         drop(first);
-        assert!(DatasetBudget::open(&path).is_err(), "live dataset owner still excludes another downloader");
+        assert!(
+            DatasetBudget::open(&path).is_err(),
+            "live dataset owner still excludes another downloader"
+        );
         drop(owner);
-        drop(DatasetBudget::open(&path).expect("last owner releases the lock without waiting for an unrelated child exec"));
+        drop(
+            DatasetBudget::open(&path)
+                .expect("last owner releases the lock without waiting for an unrelated child exec"),
+        );
         drop(inherited);
         fs::remove_dir_all(root).unwrap();
     }

@@ -126,7 +126,11 @@ fn the_broadcast_waits_behind_abort_and_control_and_takes_an_owed_settings_turn(
     assert!(queued[0].1 < 254, "below Abort and control (254)");
     // Protected selection (Abort, control, HEALTH) never takes it.
     let first = primary.begin_critical_for_test(1_000).unwrap();
-    assert_eq!(crate::rrls::kind_of(&first), Some(11), "the control goes first");
+    assert_eq!(
+        crate::rrls::kind_of(&first),
+        Some(11),
+        "the control goes first"
+    );
     assert_eq!(primary.begin_critical_for_test(1_000), None);
     // The owed settings turn carries it when nothing else is owed.
     let owed = primary.begin_owed_for_test(1_000).unwrap();
@@ -276,14 +280,28 @@ fn the_primary_capture_follows_its_flight_state_clock_and_phase() {
         },
         1,
     );
-    let before = StationState::from_parts(S::Idle, &phase, Mode::Normal, &record, Some(0b000_111), (0, 0));
+    let before = StationState::from_parts(
+        S::Idle,
+        &phase,
+        Mode::Normal,
+        &record,
+        Some(0b000_111),
+        (0, 0),
+    );
     assert_eq!(before.phase, MissionPhase::Fill);
     assert!(before.fill_activity);
     assert_eq!(before.clock_authority, authority_tag(&record.authority));
     // A T-clock reset: the next revision of the same authority.
     record.revision += 1;
     record.clock = LaunchClockMsg::idle();
-    let after = StationState::from_parts(S::Idle, &phase, Mode::Normal, &record, Some(0b000_111), (0, 0));
+    let after = StationState::from_parts(
+        S::Idle,
+        &phase,
+        Mode::Normal,
+        &record,
+        Some(0b000_111),
+        (0, 0),
+    );
     assert_ne!(before.encode(), after.encode());
     assert_eq!(after.clock_revision, before.clock_revision + 1);
 }

@@ -81,9 +81,9 @@ mod flight_command_wire_tests {
 
     #[test]
     fn existing_command_bytes_match_the_captured_fc_compatibility_table() {
-        let contract: serde_json::Value = serde_json::from_str(include_str!(
-            "test-fixtures/fc-global-state-contract.json"
-        )).unwrap();
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("test-fixtures/fc-global-state-contract.json"))
+                .unwrap();
         let mut cases = [
             (Postinit, "Compat_Postinit_Signal"),
             (Launch, "Compat_Launch_Signal"),
@@ -112,7 +112,10 @@ mod flight_command_wire_tests {
             (KalmanStart, "Compat_Kalman_Start"),
         ]);
         for (command, expected) in cases {
-            assert_eq!(contract["remote_commands_compat"][command as usize], expected);
+            assert_eq!(
+                contract["remote_commands_compat"][command as usize],
+                expected
+            );
         }
         // Retired bytes stay reserved on the FC and unused by the GS.
         let retired = [
@@ -139,6 +142,9 @@ mod flight_command_wire_tests {
         for (byte, expected) in retired {
             assert_eq!(contract["remote_commands_compat"][byte], expected);
         }
-        assert_eq!(contract["remote_commands_compat"].as_array().unwrap().len(), 37);
+        assert_eq!(
+            contract["remote_commands_compat"].as_array().unwrap().len(),
+            37
+        );
     }
 }

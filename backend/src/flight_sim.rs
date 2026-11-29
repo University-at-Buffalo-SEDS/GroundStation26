@@ -12,10 +12,10 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
 
-#[path="flight_sim/ground_plant.rs"]
-mod ground_plant;
-#[path="flight_sim/effect_timer.rs"]
+#[path = "flight_sim/effect_timer.rs"]
 mod effect_timer;
+#[path = "flight_sim/ground_plant.rs"]
+mod ground_plant;
 
 const BASE_LAT: f32 = 31.7619;
 const BASE_LON: f32 = -106.485;
@@ -277,13 +277,22 @@ fn vented_pressure_target_psi(_loadcell_mass_kg: f32, _nitrous_loaded: bool) -> 
 
 #[derive(Debug)]
 struct QueuedPacket {
-    packet:Packet,
-    origin:Option<crate::testing_board_lifecycle::ReportOrigin>,
+    packet: Packet,
+    origin: Option<crate::testing_board_lifecycle::ReportOrigin>,
 }
-impl std::ops::Deref for QueuedPacket{type Target=Packet;fn deref(&self)->&Packet{&self.packet}}
-impl QueuedPacket{
-    fn into_packet(self)->Packet{
-        if crate::runtime_mode::is_testing() && let Some(origin)=self.origin{crate::testing_board_lifecycle::register_model_report(&self.packet,origin);}
+impl std::ops::Deref for QueuedPacket {
+    type Target = Packet;
+    fn deref(&self) -> &Packet {
+        &self.packet
+    }
+}
+impl QueuedPacket {
+    fn into_packet(self) -> Packet {
+        if crate::runtime_mode::is_testing()
+            && let Some(origin) = self.origin
+        {
+            crate::testing_board_lifecycle::register_model_report(&self.packet, origin);
+        }
         self.packet
     }
 }
@@ -360,9 +369,9 @@ impl FlightSimState {
 
         Self {
             recovery: crate::testing_board_lifecycle::Owner::new(),
-            expanded_plant:None,
-            plant_observation_valid:true,
-            accepted_igniter_source:None,
+            expanded_plant: None,
+            plant_observation_valid: true,
+            accepted_igniter_source: None,
             flight_state: FlightState::Idle,
             automatic_idle_volatile: crate::runtime_mode::is_test_fire(),
             launch_sequence_started_ms: None,
@@ -403,12 +412,21 @@ impl FlightSimState {
     }
 
     fn reset(&mut self, now_ms: u64) {
-        let retained=crate::runtime_mode::is_testing().then(||{ let mut owner=std::mem::replace(&mut self.recovery,crate::testing_board_lifecycle::Owner::new());owner.reboot();owner });
+        let retained = crate::runtime_mode::is_testing().then(|| {
+            let mut owner = std::mem::replace(
+                &mut self.recovery,
+                crate::testing_board_lifecycle::Owner::new(),
+            );
+            owner.reboot();
+            owner
+        });
         *self = Self::new();
         // reset() is reached only from the explicit owned ResetSim command;
         // unlike constructor/readiness it intentionally restores model authority.
         self.automatic_idle_volatile = false;
-        if let Some(retained)=retained {self.recovery=retained;}
+        if let Some(retained) = retained {
+            self.recovery = retained;
+        }
         self.queue_flight_state(now_ms);
         self.queue_housekeeping(now_ms);
     }
@@ -428,8 +446,15 @@ impl FlightSimState {
         if crate::runtime_mode::is_testing() {
             // The FC reports its detailed phase in its own readback; every
             // other board only ever holds the network value.
-            for board in crate::testing_board_lifecycle::BOARDS{
-                self.recovery.note_state(board,if board==Board::FlightComputer{fs as u8}else{fs.network() as u8});
+            for board in crate::testing_board_lifecycle::BOARDS {
+                self.recovery.note_state(
+                    board,
+                    if board == Board::FlightComputer {
+                        fs as u8
+                    } else {
+                        fs.network() as u8
+                    },
+                );
             }
         }
         if !matches!(fs, FlightState::FillTest) {
@@ -441,7 +466,8 @@ impl FlightSimState {
         }
         self.queue_flight_state(now_ms);
         // The FC starts its Kalman filter on Launch and reports it at once.
-        let launched = (FlightState::Launch as u8..=FlightState::Recovery as u8).contains(&(fs as u8))
+        let launched = (FlightState::Launch as u8..=FlightState::Recovery as u8)
+            .contains(&(fs as u8))
             || fs == FlightState::InFlight;
         if !launched {
             self.estimator_started_ms = None;
@@ -475,7 +501,10 @@ impl FlightSimState {
             now_ms,
             Arc::from(bytes),
         ) {
-            self.queued.push_back(QueuedPacket { packet: pkt, origin: None });
+            self.queued.push_back(QueuedPacket {
+                packet: pkt,
+                origin: None,
+            });
         }
     }
 
@@ -485,15 +514,18 @@ impl FlightSimState {
             // origin from a GS-only readiness observation.
             return;
         }
-        let (published,source)=if crate::runtime_mode::is_testing() {
-            let Some(published)=self.recovery.publication_state()else{return;};
-            (published,self.recovery.publication_source(now_ms))
+        let (published, source) = if crate::runtime_mode::is_testing() {
+            let Some(published) = self.recovery.publication_state() else {
+                return;
+            };
+            (published, self.recovery.publication_source(now_ms))
         } else {
-            (self.flight_state as u8,now_ms)
+            (self.flight_state as u8, now_ms)
         };
         // The FC's FLIGHT_STATE carries only set (a): its detailed phase goes
         // out as InFlight or Landed (state-split contract).
-        let published=crate::types::u8_to_flight_state(published).map_or(published,|state|state.network() as u8);
+        let published = crate::types::u8_to_flight_state(published)
+            .map_or(published, |state| state.network() as u8);
         if let Ok(pkt) = Packet::new(
             crate::telemetry_schema::data_type("FLIGHT_STATE"),
             &[
@@ -504,8 +536,13 @@ impl FlightSimState {
             source,
             Arc::from([published]),
         ) {
-            self.queued.push_back(QueuedPacket{packet:pkt,
-                origin:if crate::runtime_mode::is_testing()&&published==15{self.recovery.report_origin(Board::FlightComputer)}else{None},
+            self.queued.push_back(QueuedPacket {
+                packet: pkt,
+                origin: if crate::runtime_mode::is_testing() && published == 15 {
+                    self.recovery.report_origin(Board::FlightComputer)
+                } else {
+                    None
+                },
             });
         }
     }
@@ -528,8 +565,9 @@ impl FlightSimState {
             now_ms,
             Arc::<[u8]>::from(format!("SEDS_AUTO_ABORT_V1:{reason}").into_bytes()),
         ) {
-            self.queued.push_back(QueuedPacket{packet:pkt,
-                origin:None,
+            self.queued.push_back(QueuedPacket {
+                packet: pkt,
+                origin: None,
             });
         }
     }
@@ -547,8 +585,9 @@ impl FlightSimState {
             now_ms,
             Arc::from([cmd_id, if on { 1 } else { 0 }]),
         ) {
-            self.queued.push_back(QueuedPacket{packet:pkt,
-                origin:None,
+            self.queued.push_back(QueuedPacket {
+                packet: pkt,
+                origin: None,
             });
         }
     }
@@ -561,8 +600,9 @@ impl FlightSimState {
             now_ms,
             Arc::from(Vec::<u8>::new()),
         ) {
-            self.queued.push_back(QueuedPacket{packet:pkt,
-                origin:None,
+            self.queued.push_back(QueuedPacket {
+                packet: pkt,
+                origin: None,
             });
         }
     }
@@ -576,8 +616,9 @@ impl FlightSimState {
             now_ms,
             Arc::from(bytes.as_slice()),
         ) {
-            self.queued.push_back(QueuedPacket{packet:pkt,
-                origin:None,
+            self.queued.push_back(QueuedPacket {
+                packet: pkt,
+                origin: None,
             });
         }
     }
@@ -668,13 +709,21 @@ impl FlightSimState {
             | TelemetryCommand::AutomaticNitrogenClose { .. }
             | TelemetryCommand::AutomaticNitrousClose { .. } => return false,
             TelemetryCommand::Abort => {
-                let report_utc=if crate::runtime_mode::is_testing() {self.recovery.original_event_stamp()} else {0};
+                let report_utc = if crate::runtime_mode::is_testing() {
+                    self.recovery.original_event_stamp()
+                } else {
+                    0
+                };
                 if crate::runtime_mode::is_testing() {
-                    for board in crate::testing_board_lifecycle::BOARDS {self.recovery.manual_stop(board);}
+                    for board in crate::testing_board_lifecycle::BOARDS {
+                        self.recovery.manual_stop(board);
+                    }
                 }
                 self.launch_sequence_started_ms = None;
                 self.actuator_igniter_sequence_started_ms = None;
-                if crate::runtime_mode::is_testing() {self.accepted_igniter_source=None;}
+                if crate::runtime_mode::is_testing() {
+                    self.accepted_igniter_source = None;
+                }
                 self.launch_time_ms = None;
                 self.valves
                     .insert(ActuatorBoardCommands::IgniterOn as u8, false);
@@ -802,7 +851,9 @@ impl FlightSimState {
                     return false;
                 }
             }
-            TelemetryCommand::GroundStationLaunch if crate::runtime_mode::is_hitl_or_test_fire() => {
+            TelemetryCommand::GroundStationLaunch
+                if crate::runtime_mode::is_hitl_or_test_fire() =>
+            {
                 // Valve-board-owned launch commands are forwarded by telemetry_task.
             }
             TelemetryCommand::ToggleAvBayUnderglow
@@ -851,11 +902,15 @@ impl FlightSimState {
         if crate::runtime_mode::is_testing() && self.accepted_igniter_source.is_some() {
             // One immutable networkUTC→local-model mapping made at admission.
             // PacketUTC is never subtracted from host-wall/model time directly.
-            let on={let owner=self.accepted_igniter_source.as_mut().unwrap();let _original_source_utc=owner.source_utc;owner.on_at(now_ms)};
-            let key=ActuatorBoardCommands::IgniterOn as u8;
-            if self.valve_on(key)!=on {
-                self.valves.insert(key,on);
-                self.queue_umbilical_status(key,on,self.recovery.original_event_stamp());
+            let on = {
+                let owner = self.accepted_igniter_source.as_mut().unwrap();
+                let _original_source_utc = owner.source_utc;
+                owner.on_at(now_ms)
+            };
+            let key = ActuatorBoardCommands::IgniterOn as u8;
+            if self.valve_on(key) != on {
+                self.valves.insert(key, on);
+                self.queue_umbilical_status(key, on, self.recovery.original_event_stamp());
             }
             return;
         }
@@ -996,77 +1051,76 @@ impl FlightSimState {
         };
         self.last_physics_ms = now_ms;
 
-        let n2_open=self.valve_on(ActuatorBoardCommands::NitrogenOpen as u8);
-        let n2o_open=self.valve_on(ActuatorBoardCommands::NitrousOpen as u8);
+        let n2_open = self.valve_on(ActuatorBoardCommands::NitrogenOpen as u8);
+        let n2o_open = self.valve_on(ActuatorBoardCommands::NitrousOpen as u8);
         if crate::runtime_mode::is_testing() {
             self.update_ground_plant(now_ms);
         }
         if crate::runtime_mode::is_hitl_or_test_fire() {
-        let n2_open = self.valve_on(ActuatorBoardCommands::NitrogenOpen as u8);
-        let n2o_open = self.valve_on(ActuatorBoardCommands::NitrousOpen as u8);
-        let no_open = self.valve_on(ValveBoardCommands::NormallyOpenOpen as u8);
-        let dump_open = self.valve_on(ValveBoardCommands::DumpOpen as u8);
-        let nitrous_loaded = self.nitrous_fill_started_ms.is_some();
-        let fill_target = sim_full_mass_kg();
-        let nitrogen_target = sim_nitrogen_target_mass_kg();
+            let n2_open = self.valve_on(ActuatorBoardCommands::NitrogenOpen as u8);
+            let n2o_open = self.valve_on(ActuatorBoardCommands::NitrousOpen as u8);
+            let no_open = self.valve_on(ValveBoardCommands::NormallyOpenOpen as u8);
+            let dump_open = self.valve_on(ValveBoardCommands::DumpOpen as u8);
+            let nitrous_loaded = self.nitrous_fill_started_ms.is_some();
+            let fill_target = sim_full_mass_kg();
+            let nitrogen_target = sim_nitrogen_target_mass_kg();
 
-        if n2_open && !dump_open {
-            self.loadcell_mass_kg =
-                (self.loadcell_mass_kg + dt_s * NITROGEN_MASS_GAIN_KG_PER_S).min(nitrogen_target);
-        } else if n2o_open && !dump_open {
-            self.loadcell_mass_kg =
-                (self.loadcell_mass_kg + dt_s * (fill_target / 18.0)).min(fill_target);
-        }
+            if n2_open && !dump_open {
+                self.loadcell_mass_kg = (self.loadcell_mass_kg
+                    + dt_s * NITROGEN_MASS_GAIN_KG_PER_S)
+                    .min(nitrogen_target);
+            } else if n2o_open && !dump_open {
+                self.loadcell_mass_kg =
+                    (self.loadcell_mass_kg + dt_s * (fill_target / 18.0)).min(fill_target);
+            }
 
-        if dump_open {
-            self.loadcell_mass_kg =
-                (self.loadcell_mass_kg - dt_s * DUMP_MASS_VENT_KG_PER_S).max(0.0);
-        } else if no_open {
-            self.loadcell_mass_kg =
-                (self.loadcell_mass_kg - dt_s * NORMALLY_OPEN_MASS_LEAK_KG_PER_S).max(0.0);
-        }
+            if dump_open {
+                self.loadcell_mass_kg =
+                    (self.loadcell_mass_kg - dt_s * DUMP_MASS_VENT_KG_PER_S).max(0.0);
+            } else if no_open {
+                self.loadcell_mass_kg =
+                    (self.loadcell_mass_kg - dt_s * NORMALLY_OPEN_MASS_LEAK_KG_PER_S).max(0.0);
+            }
 
-        if n2_open && !dump_open {
-            let target_psi = nitrogen_pressure_target_psi(self.loadcell_mass_kg);
-            let delta = target_psi - self.ox_tank_pressure_psi;
-            let max_step = NITROGEN_PRESSURE_RESPONSE_PER_S * dt_s.max(0.02) * 20.0;
-            self.ox_tank_pressure_psi += delta.clamp(-max_step, max_step);
-        } else if n2o_open && !dump_open {
-            // Nitrous is self-pressurizing: pressure trends toward equilibrium
-            // while the actual quantity is determined by the loadcell mass.
-            let target_psi = nitrous_equilibrium_pressure_psi(self.loadcell_mass_kg);
-            let delta = target_psi - self.ox_tank_pressure_psi;
-            let max_step = NITROUS_PRESSURE_RESPONSE_PER_S * dt_s.max(0.02) * 20.0;
-            self.ox_tank_pressure_psi += delta.clamp(-max_step, max_step);
-        } else {
-            // Once nitrous is loaded, tank pressure should remain near vapor equilibrium
-            // even after the valve closes; otherwise hold the existing pressure.
-            if nitrous_loaded && self.loadcell_mass_kg > 0.05 {
+            if n2_open && !dump_open {
+                let target_psi = nitrogen_pressure_target_psi(self.loadcell_mass_kg);
+                let delta = target_psi - self.ox_tank_pressure_psi;
+                let max_step = NITROGEN_PRESSURE_RESPONSE_PER_S * dt_s.max(0.02) * 20.0;
+                self.ox_tank_pressure_psi += delta.clamp(-max_step, max_step);
+            } else if n2o_open && !dump_open {
+                // Nitrous is self-pressurizing: pressure trends toward equilibrium
+                // while the actual quantity is determined by the loadcell mass.
                 let target_psi = nitrous_equilibrium_pressure_psi(self.loadcell_mass_kg);
                 let delta = target_psi - self.ox_tank_pressure_psi;
-                let max_step = (NITROUS_PRESSURE_RESPONSE_PER_S * 0.35) * dt_s.max(0.02) * 20.0;
+                let max_step = NITROUS_PRESSURE_RESPONSE_PER_S * dt_s.max(0.02) * 20.0;
                 self.ox_tank_pressure_psi += delta.clamp(-max_step, max_step);
+            } else {
+                // Once nitrous is loaded, tank pressure should remain near vapor equilibrium
+                // even after the valve closes; otherwise hold the existing pressure.
+                if nitrous_loaded && self.loadcell_mass_kg > 0.05 {
+                    let target_psi = nitrous_equilibrium_pressure_psi(self.loadcell_mass_kg);
+                    let delta = target_psi - self.ox_tank_pressure_psi;
+                    let max_step = (NITROUS_PRESSURE_RESPONSE_PER_S * 0.35) * dt_s.max(0.02) * 20.0;
+                    self.ox_tank_pressure_psi += delta.clamp(-max_step, max_step);
+                }
+                self.ox_tank_pressure_psi = self.ox_tank_pressure_psi.max(0.0);
+            }
+
+            if dump_open {
+                let target_psi = vented_pressure_target_psi(self.loadcell_mass_kg, nitrous_loaded);
+                let delta = target_psi - self.ox_tank_pressure_psi;
+                self.ox_tank_pressure_psi += delta.clamp(
+                    -DUMP_PRESSURE_BLEED_PSI_PER_S * dt_s,
+                    DUMP_PRESSURE_BLEED_PSI_PER_S * dt_s,
+                );
+            } else if no_open {
+                let delta = -self.ox_tank_pressure_psi;
+                self.ox_tank_pressure_psi += delta.clamp(
+                    -NORMALLY_OPEN_PRESSURE_BLEED_PSI_PER_S * dt_s,
+                    NORMALLY_OPEN_PRESSURE_BLEED_PSI_PER_S * dt_s,
+                );
             }
             self.ox_tank_pressure_psi = self.ox_tank_pressure_psi.max(0.0);
-        }
-
-        if dump_open {
-            let target_psi = vented_pressure_target_psi(self.loadcell_mass_kg, nitrous_loaded);
-            let delta = target_psi - self.ox_tank_pressure_psi;
-            self.ox_tank_pressure_psi += delta.clamp(
-                -DUMP_PRESSURE_BLEED_PSI_PER_S * dt_s,
-                DUMP_PRESSURE_BLEED_PSI_PER_S * dt_s,
-            );
-        } else if no_open {
-            let delta = -self.ox_tank_pressure_psi;
-            self.ox_tank_pressure_psi += delta.clamp(
-                -NORMALLY_OPEN_PRESSURE_BLEED_PSI_PER_S * dt_s,
-                NORMALLY_OPEN_PRESSURE_BLEED_PSI_PER_S * dt_s,
-            );
-        }
-        self.ox_tank_pressure_psi = self.ox_tank_pressure_psi.max(0.0);
-
-
         }
 
         if let Some(t0_ms) = self.launch_time_ms {
@@ -1194,7 +1248,12 @@ impl FlightSimState {
         now_ms: u64,
     ) -> TelemetryResult<Option<Packet>> {
         self.update_physics(now_ms);
-        if crate::runtime_mode::is_testing() && !self.plant_observation_valid && matches!(spec.dtype,ty if ty==crate::telemetry_schema::data_type("OX_TANK_PRESSURE")||ty==crate::telemetry_schema::data_type("KG1000")) {return Ok(None);}
+        if crate::runtime_mode::is_testing()
+            && !self.plant_observation_valid
+            && matches!(spec.dtype,ty if ty==crate::telemetry_schema::data_type("OX_TANK_PRESSURE")||ty==crate::telemetry_schema::data_type("KG1000"))
+        {
+            return Ok(None);
+        }
         let mut rng = rand::rng();
         if spec.sender == Board::ValveBoard && valve_board_disconnected_for_state(self.flight_state)
         {
@@ -1465,7 +1524,8 @@ pub fn sim_mode_enabled() -> bool {
         if let Some(enabled) = test_support::sim_override() {
             return enabled;
         }
-        crate::runtime_mode::boot_flag_mode() == crate::station_mode::Mode::Testing && sim_requested()
+        crate::runtime_mode::boot_flag_mode() == crate::station_mode::Mode::Testing
+            && sim_requested()
     }
     #[cfg(not(test))]
     {
@@ -1530,7 +1590,19 @@ pub fn handle_command(cmd: &TelemetryCommand) -> bool {
         // one here or manufacture completion independently of its interlocks.
         return false;
     }
-    if matches!(cmd,TelemetryCommand::Dump|TelemetryCommand::NormallyOpen|TelemetryCommand::Pilot|TelemetryCommand::Igniter|TelemetryCommand::Nitrogen|TelemetryCommand::NitrogenClose|TelemetryCommand::Nitrous|TelemetryCommand::NitrousClose) {return false;}
+    if matches!(
+        cmd,
+        TelemetryCommand::Dump
+            | TelemetryCommand::NormallyOpen
+            | TelemetryCommand::Pilot
+            | TelemetryCommand::Igniter
+            | TelemetryCommand::Nitrogen
+            | TelemetryCommand::NitrogenClose
+            | TelemetryCommand::Nitrous
+            | TelemetryCommand::NitrousClose
+    ) {
+        return false;
+    }
     let now_ms = get_current_timestamp_ms();
     let mut s = sim().lock().expect("flight sim mutex poisoned");
     s.apply_command(cmd, now_ms)
@@ -1574,7 +1646,7 @@ pub fn _next_state_aware_packet() -> TelemetryResult<Option<Packet>> {
         s.queue_housekeeping(now_ms);
         if let Some(pkt) = s.pop_next_queued() {
             drop(s);
-        return Ok(Some(pkt.into_packet()));
+            return Ok(Some(pkt.into_packet()));
         }
     }
 
@@ -1583,7 +1655,7 @@ pub fn _next_state_aware_packet() -> TelemetryResult<Option<Packet>> {
         s.queue_flight_state(now_ms);
         if let Some(pkt) = s.pop_next_queued() {
             drop(s);
-        return Ok(Some(pkt.into_packet()));
+            return Ok(Some(pkt.into_packet()));
         }
     }
 
@@ -1609,83 +1681,153 @@ pub fn _next_state_aware_packet() -> TelemetryResult<Option<Packet>> {
 }
 
 impl FlightSimState {
-    fn update_ground_plant(&mut self,now:u64) {
-        let parameters=ground_plant::Parameters::default();
-        let mut plant=self.expanded_plant.take().unwrap_or_else(||{
-            let mut plant=ground_plant::Plant::empty();
-            plant.liquid_kg=f64::from(self.loadcell_mass_kg.max(0.0));
-            plant.vapor_partial_psi=f64::from(self.ox_tank_pressure_psi.max(0.0));
+    fn update_ground_plant(&mut self, now: u64) {
+        let parameters = ground_plant::Parameters::default();
+        let mut plant = self.expanded_plant.take().unwrap_or_else(|| {
+            let mut plant = ground_plant::Plant::empty();
+            plant.liquid_kg = f64::from(self.loadcell_mass_kg.max(0.0));
+            plant.vapor_partial_psi = f64::from(self.ox_tank_pressure_psi.max(0.0));
             plant
         });
-        let valves=ground_plant::Valves{nitrogen:self.valve_on(9),nitrous:self.valve_on(10),vent:self.valve_on(1),dump:self.valve_on(2),pilot:self.valve_on(0)};
-        let result=plant.step(now,valves,parameters);
-        self.plant_observation_valid=result.is_ok();
-        if matches!(result,Err(ground_plant::StepError::ClockGap)) {log::warn!("SIMULATED plant clock discontinuity: missing interval not integrated; current sensor observation suppressed");}
-        if self.plant_observation_valid {
-            self.loadcell_mass_kg=plant.mass_kg(parameters) as f32;
-            self.ox_tank_pressure_psi=plant.pressure_psi() as f32;
+        let valves = ground_plant::Valves {
+            nitrogen: self.valve_on(9),
+            nitrous: self.valve_on(10),
+            vent: self.valve_on(1),
+            dump: self.valve_on(2),
+            pilot: self.valve_on(0),
+        };
+        let result = plant.step(now, valves, parameters);
+        self.plant_observation_valid = result.is_ok();
+        if matches!(result, Err(ground_plant::StepError::ClockGap)) {
+            log::warn!(
+                "SIMULATED plant clock discontinuity: missing interval not integrated; current sensor observation suppressed"
+            );
         }
-        self.expanded_plant=Some(plant);
+        if self.plant_observation_valid {
+            self.loadcell_mass_kg = plant.mass_kg(parameters) as f32;
+            self.ox_tank_pressure_psi = plant.pressure_psi() as f32;
+        }
+        self.expanded_plant = Some(plant);
     }
     fn modeled_outputs(&self, board: Board) -> u32 {
         match board {
-            Board::ActuatorBoard => u32::from(self.valve_on(ActuatorBoardCommands::IgniterOn as u8))
-                | (u32::from(self.valve_on(ActuatorBoardCommands::NitrogenOpen as u8))<<1)
-                | (u32::from(self.valve_on(ActuatorBoardCommands::NitrousOpen as u8))<<2),
-            Board::ValveBoard => u32::from(self.valve_on(ValveBoardCommands::PilotOpen as u8))
-                | (u32::from(self.valve_on(ValveBoardCommands::NormallyOpenOpen as u8))<<1)
-                | (u32::from(self.valve_on(ValveBoardCommands::DumpOpen as u8))<<2),
-            _=>0,
+            Board::ActuatorBoard => {
+                u32::from(self.valve_on(ActuatorBoardCommands::IgniterOn as u8))
+                    | (u32::from(self.valve_on(ActuatorBoardCommands::NitrogenOpen as u8)) << 1)
+                    | (u32::from(self.valve_on(ActuatorBoardCommands::NitrousOpen as u8)) << 2)
+            }
+            Board::ValveBoard => {
+                u32::from(self.valve_on(ValveBoardCommands::PilotOpen as u8))
+                    | (u32::from(self.valve_on(ValveBoardCommands::NormallyOpenOpen as u8)) << 1)
+                    | (u32::from(self.valve_on(ValveBoardCommands::DumpOpen as u8)) << 2)
+            }
+            _ => 0,
         }
     }
     fn stop_modeled_outputs(&mut self, board: Board, now: u64) {
-        self.stop_modeled_outputs_at(board,now,now);
+        self.stop_modeled_outputs_at(board, now, now);
     }
-    fn stop_modeled_outputs_at(&mut self,board:Board,now:u64,receipt_model_ms:u64) {
+    fn stop_modeled_outputs_at(&mut self, board: Board, now: u64, receipt_model_ms: u64) {
         self.update_ground_plant(receipt_model_ms);
-        if board==Board::ActuatorBoard {self.accepted_igniter_source=None;}
-        let values:&[(u8,bool)]=match board {
-            Board::ActuatorBoard=>&[(7,false),(9,false),(10,false),(8,false)],
-            Board::ValveBoard=>&[(0,false),(1,true),(2,true)],
-            _=>&[],
+        if board == Board::ActuatorBoard {
+            self.accepted_igniter_source = None;
+        }
+        let values: &[(u8, bool)] = match board {
+            Board::ActuatorBoard => &[(7, false), (9, false), (10, false), (8, false)],
+            Board::ValveBoard => &[(0, false), (1, true), (2, true)],
+            _ => &[],
         };
-        for &(key,value) in values {self.valves.insert(key,value);self.queue_umbilical_status(key,value,now);}
-        if matches!(board,Board::ActuatorBoard|Board::ValveBoard|Board::FlightComputer) {
-            self.launch_sequence_started_ms=None;
-            self.actuator_igniter_sequence_started_ms=None;
+        for &(key, value) in values {
+            self.valves.insert(key, value);
+            self.queue_umbilical_status(key, value, now);
+        }
+        if matches!(
+            board,
+            Board::ActuatorBoard | Board::ValveBoard | Board::FlightComputer
+        ) {
+            self.launch_sequence_started_ms = None;
+            self.actuator_igniter_sequence_started_ms = None;
         }
     }
     #[cfg(test)]
-    fn apply_modeled_packet(&mut self,board:Board,ty:crate::testing_board_lifecycle::Kind,value:u8,now:u64) {
-        self.apply_modeled_packet_at(board,ty,value,now,now,now);
+    fn apply_modeled_packet(
+        &mut self,
+        board: Board,
+        ty: crate::testing_board_lifecycle::Kind,
+        value: u8,
+        now: u64,
+    ) {
+        self.apply_modeled_packet_at(board, ty, value, now, now, now);
     }
-    fn apply_modeled_packet_at(&mut self,board:Board,ty:crate::testing_board_lifecycle::Kind,value:u8,now:u64,observed_utc:u64,receipt_model_ms:u64) {
+    fn apply_modeled_packet_at(
+        &mut self,
+        board: Board,
+        ty: crate::testing_board_lifecycle::Kind,
+        value: u8,
+        now: u64,
+        observed_utc: u64,
+        receipt_model_ms: u64,
+    ) {
         // Integrate the PREVIOUS actual valves to receipt, never use a delayed
         // packet's sourceUTC to rewind physics or backfill flow before arrival.
         self.update_ground_plant(receipt_model_ms);
-        if ty==crate::testing_board_lifecycle::Kind::State {
-            if let Some(state)=crate::types::u8_to_flight_state(value) {
-                self.recovery.note_state(board,value);
-                if value==FlightState::Launch as u8 {self.recovery.note_launch(board);}
-                if board==Board::FlightComputer {self.set_flight_state(state,now);}
+        if ty == crate::testing_board_lifecycle::Kind::State {
+            if let Some(state) = crate::types::u8_to_flight_state(value) {
+                self.recovery.note_state(board, value);
+                if value == FlightState::Launch as u8 {
+                    self.recovery.note_launch(board);
+                }
+                if board == Board::FlightComputer {
+                    self.set_flight_state(state, now);
+                }
             }
             return;
         }
-        if board==Board::ActuatorBoard && ty==crate::testing_board_lifecycle::Kind::Actuator && value==14 {
+        if board == Board::ActuatorBoard
+            && ty == crate::testing_board_lifecycle::Kind::Actuator
+            && value == 14
+        {
             if self.accepted_igniter_source.is_none()
-                && let Some(owner)=effect_timer::Owner::admitted(now,observed_utc,receipt_model_ms) {
-                self.accepted_igniter_source=Some(owner);
+                && let Some(owner) =
+                    effect_timer::Owner::admitted(now, observed_utc, receipt_model_ms)
+            {
+                self.accepted_igniter_source = Some(owner);
                 self.recovery.note_launch(board);
             }
             self.update_actuator_igniter_sequence(receipt_model_ms);
             return;
         }
-        let output=if board==Board::ValveBoard&&matches!(ty,crate::testing_board_lifecycle::Kind::Valve|crate::testing_board_lifecycle::Kind::AutomaticValve) {
-            match value {0..=2=>Some((value,true)),3..=5=>Some((value-3,false)),_=>None}
-        } else if board==Board::ActuatorBoard&&matches!(ty,crate::testing_board_lifecycle::Kind::Actuator|crate::testing_board_lifecycle::Kind::AutomaticActuator) {
-            match value {7|9|10=>Some((value,true)),11=>Some((7,false)),12|13=>Some((value-3,false)),_=>None}
-        } else {None};
-        if let Some((key,on))=output {self.valves.insert(key,on);self.queue_umbilical_status(key,on,observed_utc);}
+        let output = if board == Board::ValveBoard
+            && matches!(
+                ty,
+                crate::testing_board_lifecycle::Kind::Valve
+                    | crate::testing_board_lifecycle::Kind::AutomaticValve
+            ) {
+            match value {
+                0..=2 => Some((value, true)),
+                3..=5 => Some((value - 3, false)),
+                _ => None,
+            }
+        } else if board == Board::ActuatorBoard
+            && matches!(
+                ty,
+                crate::testing_board_lifecycle::Kind::Actuator
+                    | crate::testing_board_lifecycle::Kind::AutomaticActuator
+            )
+        {
+            match value {
+                7 | 9 | 10 => Some((value, true)),
+                11 => Some((7, false)),
+                12 | 13 => Some((value - 3, false)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some((key, on)) = output {
+            self.valves.insert(key, on);
+            self.queue_umbilical_status(key, on, observed_utc);
+        }
         if board == Board::FlightComputer
             && ty == crate::testing_board_lifecycle::Kind::Flight
             && value == 1
@@ -1694,78 +1836,202 @@ impl FlightSimState {
             self.recovery.note_launch(board);
         }
     }
-    fn retire_completed_reports(&mut self,board:Board,boundary:u64) {
-        if boundary==0||boundary==u64::MAX {return;}
+    fn retire_completed_reports(&mut self, board: Board, boundary: u64) {
+        if boundary == 0 || boundary == u64::MAX {
+            return;
+        }
         self.queued.retain(|p| {
-            let own=p.sender()==board.sender_id();
-            let diagnostic=p.data_type()==crate::telemetry_schema::data_type("ABORT")&&p.payload().starts_with(b"SEDS_AUTO_ABORT_V1:");
-            let abort_state=p.data_type()==crate::telemetry_schema::data_type("FLIGHT_STATE")&&p.payload()==[15];
-            !(own&&(diagnostic||abort_state)&&p.timestamp()!=0&&p.timestamp()!=u64::MAX&&p.timestamp()<boundary)
+            let own = p.sender() == board.sender_id();
+            let diagnostic = p.data_type() == crate::telemetry_schema::data_type("ABORT")
+                && p.payload().starts_with(b"SEDS_AUTO_ABORT_V1:");
+            let abort_state = p.data_type() == crate::telemetry_schema::data_type("FLIGHT_STATE")
+                && p.payload() == [15];
+            !(own
+                && (diagnostic || abort_state)
+                && p.timestamp() != 0
+                && p.timestamp() != u64::MAX
+                && p.timestamp() < boundary)
         });
     }
 }
 
-pub(crate) fn model_report_is_old(origin:crate::testing_board_lifecycle::ReportOrigin,source:crate::network_stamp::Stamp)->bool {
-    if !crate::runtime_mode::is_testing() || !crate::testing_board_lifecycle::enabled(){return false;}
-    sim().try_lock().is_ok_and(|model|model.recovery.report_is_old_at(origin,source))
-}
-
-pub(crate) fn observe_model_clock(utc:Option<u64>){
-    if crate::runtime_mode::is_testing() && crate::testing_board_lifecycle::eligible(){sim().lock().unwrap().recovery.observe_clock(utc);}
-}
-pub(crate) fn initialize_model_owners(state:&crate::state::AppState,actual_abort:u8,unknown:u8) {
-    if !crate::runtime_mode::is_testing() || !crate::testing_board_lifecycle::eligible() {return;}
-    let (closed,boundary)={let store=state.launch_history.lock().unwrap();(store.automatic_actions_inhibited()||store.recovery_pending().is_some_and(|p|!p.published),store.completed_abort_boundary().unwrap_or_default())};
-    let (live_aborted,_)=state.board_abort.masks();
-    let aborted=actual_abort|live_aborted;
-    let manual=state.manual_abort_intent.pending_epoch().is_some();
-    let mut model=sim().lock().unwrap();
-    model.recovery.initialize_boot(if closed||manual {0x7f}else{aborted},aborted,unknown,boundary);
-    for board in crate::testing_board_lifecycle::BOARDS {if model.recovery.blocked(board){model.stop_modeled_outputs(board,0);}}
-}
-pub(crate) fn receive_model_packet(board:Board,packet:&Packet,sample:crate::testing_board_lifecycle::ClockSample)->TelemetryResult<Option<Packet>> {
-    use crate::testing_board_lifecycle::Action;
-    if !crate::runtime_mode::is_testing() {return Ok(None);}
-    let observed_utc=sample.current();
-    if !crate::testing_board_lifecycle::enabled(){
-        // A constructed but unselected Dummy is not application proof.
-        let p=packet.payload();
-        if packet.data_type()!=crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST")||p.len()!=32||p[0]!=1||p[1]!=0||packet.sender()!="GS"{return Ok(None);}
-        let mut wire=[0;40];wire[0]=1;wire[1]=7;wire[2]=255;wire[4..12].copy_from_slice(&p[4..12]);wire[32..40].copy_from_slice(&p[24..32]);
-        return crate::testing_board_lifecycle::status_packet(board,wire,observed_utc).map(Some);
+pub(crate) fn model_report_is_old(
+    origin: crate::testing_board_lifecycle::ReportOrigin,
+    source: crate::network_stamp::Stamp,
+) -> bool {
+    if !crate::runtime_mode::is_testing() || !crate::testing_board_lifecycle::enabled() {
+        return false;
     }
-    let mut model=sim().lock().unwrap();
-    let observed_utc=sample.current();
-    let decision=model.recovery.receive(board,packet,observed_utc);
-    match decision.action {Action::None=>{},Action::Stop=>model.stop_modeled_outputs_at(board,observed_utc,get_current_timestamp_ms()),Action::Ordinary(ty,value)=>model.apply_modeled_packet_at(board,ty,value,packet.timestamp(),observed_utc,get_current_timestamp_ms())}
-    let wire=decision.reply.map(|reply|model.recovery.status(board,reply,model.modeled_outputs(board),observed_utc));drop(model);
-    wire.map(|wire|crate::testing_board_lifecycle::status_packet(board,wire,observed_utc)).transpose()
+    sim()
+        .try_lock()
+        .is_ok_and(|model| model.recovery.report_is_old_at(origin, source))
 }
 
-pub(crate) fn service_model_recovery(sample:crate::testing_board_lifecycle::ClockSample,boards:&[Board])->TelemetryResult<Vec<(Board,Packet)>> {
-    if !crate::runtime_mode::is_testing() || !crate::testing_board_lifecycle::enabled(){return Ok(Vec::new());}
+pub(crate) fn observe_model_clock(utc: Option<u64>) {
+    if crate::runtime_mode::is_testing() && crate::testing_board_lifecycle::eligible() {
+        sim().lock().unwrap().recovery.observe_clock(utc);
+    }
+}
+pub(crate) fn initialize_model_owners(
+    state: &crate::state::AppState,
+    actual_abort: u8,
+    unknown: u8,
+) {
+    if !crate::runtime_mode::is_testing() || !crate::testing_board_lifecycle::eligible() {
+        return;
+    }
+    let (closed, boundary) = {
+        let store = state.launch_history.lock().unwrap();
+        (
+            store.automatic_actions_inhibited()
+                || store.recovery_pending().is_some_and(|p| !p.published),
+            store.completed_abort_boundary().unwrap_or_default(),
+        )
+    };
+    let (live_aborted, _) = state.board_abort.masks();
+    let aborted = actual_abort | live_aborted;
+    let manual = state.manual_abort_intent.pending_epoch().is_some();
+    let mut model = sim().lock().unwrap();
+    model.recovery.initialize_boot(
+        if closed || manual { 0x7f } else { aborted },
+        aborted,
+        unknown,
+        boundary,
+    );
+    for board in crate::testing_board_lifecycle::BOARDS {
+        if model.recovery.blocked(board) {
+            model.stop_modeled_outputs(board, 0);
+        }
+    }
+}
+pub(crate) fn receive_model_packet(
+    board: Board,
+    packet: &Packet,
+    sample: crate::testing_board_lifecycle::ClockSample,
+) -> TelemetryResult<Option<Packet>> {
+    use crate::testing_board_lifecycle::Action;
+    if !crate::runtime_mode::is_testing() {
+        return Ok(None);
+    }
+    let observed_utc = sample.current();
+    if !crate::testing_board_lifecycle::enabled() {
+        // A constructed but unselected Dummy is not application proof.
+        let p = packet.payload();
+        if packet.data_type() != crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST")
+            || p.len() != 32
+            || p[0] != 1
+            || p[1] != 0
+            || packet.sender() != "GS"
+        {
+            return Ok(None);
+        }
+        let mut wire = [0; 40];
+        wire[0] = 1;
+        wire[1] = 7;
+        wire[2] = 255;
+        wire[4..12].copy_from_slice(&p[4..12]);
+        wire[32..40].copy_from_slice(&p[24..32]);
+        return crate::testing_board_lifecycle::status_packet(board, wire, observed_utc).map(Some);
+    }
+    let mut model = sim().lock().unwrap();
+    let observed_utc = sample.current();
+    let decision = model.recovery.receive(board, packet, observed_utc);
+    match decision.action {
+        Action::None => {}
+        Action::Stop => {
+            model.stop_modeled_outputs_at(board, observed_utc, get_current_timestamp_ms())
+        }
+        Action::Ordinary(ty, value) => model.apply_modeled_packet_at(
+            board,
+            ty,
+            value,
+            packet.timestamp(),
+            observed_utc,
+            get_current_timestamp_ms(),
+        ),
+    }
+    let wire = decision.reply.map(|reply| {
+        model
+            .recovery
+            .status(board, reply, model.modeled_outputs(board), observed_utc)
+    });
+    drop(model);
+    wire.map(|wire| crate::testing_board_lifecycle::status_packet(board, wire, observed_utc))
+        .transpose()
+}
+
+pub(crate) fn service_model_recovery(
+    sample: crate::testing_board_lifecycle::ClockSample,
+    boards: &[Board],
+) -> TelemetryResult<Vec<(Board, Packet)>> {
+    if !crate::runtime_mode::is_testing() || !crate::testing_board_lifecycle::enabled() {
+        return Ok(Vec::new());
+    }
     // No wait can turn an old clock observation into fresh authorization.
-    let Ok(mut model)=sim().try_lock()else{return Ok(Vec::new());};
-    let jobs=model.recovery.ready_jobs();let mut replies=Vec::new();
-    for (board,intent) in jobs {
-        if !boards.contains(&board){continue;}
-        let observed_utc=sample.current();
-        if model.recovery.ticket_current(board,&intent,observed_utc){model.stop_modeled_outputs_at(board,observed_utc,get_current_timestamp_ms());}
-        let reply=model.recovery.finish(board,&intent,sample.current());
-        if reply.result==0{model.retire_completed_reports(board,intent.source);}
-        replies.push((board,model.recovery.status(board,reply,model.modeled_outputs(board),observed_utc)));
+    let Ok(mut model) = sim().try_lock() else {
+        return Ok(Vec::new());
+    };
+    let jobs = model.recovery.ready_jobs();
+    let mut replies = Vec::new();
+    for (board, intent) in jobs {
+        if !boards.contains(&board) {
+            continue;
+        }
+        let observed_utc = sample.current();
+        if model.recovery.ticket_current(board, &intent, observed_utc) {
+            model.stop_modeled_outputs_at(board, observed_utc, get_current_timestamp_ms());
+        }
+        let reply = model.recovery.finish(board, &intent, sample.current());
+        if reply.result == 0 {
+            model.retire_completed_reports(board, intent.source);
+        }
+        replies.push((
+            board,
+            model
+                .recovery
+                .status(board, reply, model.modeled_outputs(board), observed_utc),
+        ));
     }
     drop(model);
-    replies.into_iter().map(|(board,wire)|crate::testing_board_lifecycle::status_packet(board,wire,sample.current()).map(|packet|(board,packet))).collect()
+    replies
+        .into_iter()
+        .map(|(board, wire)| {
+            crate::testing_board_lifecycle::status_packet(board, wire, sample.current())
+                .map(|packet| (board, packet))
+        })
+        .collect()
 }
 
-pub(crate) fn handle_command_stamped(cmd:&TelemetryCommand,source:u64,observed_utc:u64)->bool {
-    if !crate::runtime_mode::is_testing() || !crate::testing_board_lifecycle::enabled(){return false;}
-    let mut model=sim().lock().unwrap();
-    let boards:&[Board]=if matches!(cmd,TelemetryCommand::RetractPlumbing){&[Board::ActuatorBoard]}else{&[Board::ActuatorBoard,Board::ValveBoard,Board::FlightComputer]};
-    if boards.iter().any(|b|!model.recovery.source_allowed(*b,source,observed_utc)){return false;}
-    let accepted=model.apply_command(cmd,source);
-    if accepted&&matches!(cmd,TelemetryCommand::Launch) {for &board in boards{model.recovery.note_launch(board);}}
+pub(crate) fn handle_command_stamped(
+    cmd: &TelemetryCommand,
+    source: u64,
+    observed_utc: u64,
+) -> bool {
+    if !crate::runtime_mode::is_testing() || !crate::testing_board_lifecycle::enabled() {
+        return false;
+    }
+    let mut model = sim().lock().unwrap();
+    let boards: &[Board] = if matches!(cmd, TelemetryCommand::RetractPlumbing) {
+        &[Board::ActuatorBoard]
+    } else {
+        &[
+            Board::ActuatorBoard,
+            Board::ValveBoard,
+            Board::FlightComputer,
+        ]
+    };
+    if boards
+        .iter()
+        .any(|b| !model.recovery.source_allowed(*b, source, observed_utc))
+    {
+        return false;
+    }
+    let accepted = model.apply_command(cmd, source);
+    if accepted && matches!(cmd, TelemetryCommand::Launch) {
+        for &board in boards {
+            model.recovery.note_launch(board);
+        }
+    }
     accepted
 }
 
@@ -1791,7 +2057,10 @@ impl PreparedAutomaticReadiness {
                     if !matches!(model.flight_state, FlightState::Startup | FlightState::Idle)
                         || model.launch_sequence_started_ms.is_some()
                         || model.actuator_igniter_sequence_started_ms.is_some()
-                        || model.launch_time_ms.is_some() { return None; }
+                        || model.launch_time_ms.is_some()
+                    {
+                        return None;
+                    }
                     Some(model)
                 }
             };
@@ -1825,7 +2094,10 @@ pub(crate) struct AutomaticPhaseGuard<'a> {
     model: Option<std::sync::MutexGuard<'a, FlightSimState>>,
     target: FlightState,
 }
-pub(crate) fn prepare_automatic_phase(expected: crate::types::FlightState, target: crate::types::FlightState) -> PreparedAutomaticPhase {
+pub(crate) fn prepare_automatic_phase(
+    expected: crate::types::FlightState,
+    target: crate::types::FlightState,
+) -> PreparedAutomaticPhase {
     PreparedAutomaticPhase {
         model: if crate::runtime_mode::is_testing() {
             let allowed = crate::testing_board_lifecycle::enabled();
@@ -1845,14 +2117,22 @@ impl PreparedAutomaticPhase {
                 Some(model) => {
                     let model = model.try_lock().ok()?;
                     let matches = model.flight_state == self.expected
-                        || (self.expected == FlightState::Startup && model.flight_state == FlightState::Idle);
-                    if !matches || model.launch_time_ms.is_some()
+                        || (self.expected == FlightState::Startup
+                            && model.flight_state == FlightState::Idle);
+                    if !matches
+                        || model.launch_time_ms.is_some()
                         || model.launch_sequence_started_ms.is_some()
-                        || model.actuator_igniter_sequence_started_ms.is_some() { return None; }
+                        || model.actuator_igniter_sequence_started_ms.is_some()
+                    {
+                        return None;
+                    }
                     Some(model)
                 }
             };
-            Some(AutomaticPhaseGuard { model, target: self.target })
+            Some(AutomaticPhaseGuard {
+                model,
+                target: self.target,
+            })
         }
     }
 }
@@ -1872,7 +2152,6 @@ impl AutomaticPhaseGuard<'_> {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use crate::board_recovery::ReadyIgnitionFixture;
@@ -1882,12 +2161,21 @@ mod tests {
     fn the_modeled_fc_reports_its_kalman_filter_from_launch() {
         use crate::types::FlightState as F;
         let estimator = |sim: &super::FlightSimState| {
-            sim.queued.iter().filter(|pkt| {
-                pkt.data_type() == crate::telemetry_schema::data_type("BOARD_HEALTH") && pkt.sender() == "FC"
-            }).map(|pkt| {
-                let words: Vec<u32> = pkt.payload().chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
-                crate::fc_estimator::decode(&words).expect("estimator words")
-            }).collect::<Vec<_>>()
+            sim.queued
+                .iter()
+                .filter(|pkt| {
+                    pkt.data_type() == crate::telemetry_schema::data_type("BOARD_HEALTH")
+                        && pkt.sender() == "FC"
+                })
+                .map(|pkt| {
+                    let words: Vec<u32> = pkt
+                        .payload()
+                        .chunks(4)
+                        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                        .collect();
+                    crate::fc_estimator::decode(&words).expect("estimator words")
+                })
+                .collect::<Vec<_>>()
         };
         let mut sim = super::FlightSimState::new();
         sim.flight_state = F::Armed;
@@ -1897,27 +2185,38 @@ mod tests {
         sim.set_flight_state(F::Launch, 5_000);
         let started = estimator(&sim);
         assert_eq!(started.len(), 1, "reported at once");
-        assert_eq!((started[0].phase, started[0].start_tick), (crate::fc_estimator::Phase::Running, Some(4_992)));
+        assert_eq!(
+            (started[0].phase, started[0].start_tick),
+            (crate::fc_estimator::Phase::Running, Some(4_992))
+        );
         sim.queued.clear();
         sim.set_flight_state(F::Ascent, 6_000);
         sim.queue_housekeeping(7_000);
         let later = estimator(&sim);
         assert_eq!(later.len(), 1, "one start per flight");
-        assert_eq!((later[0].phase, later[0].cycles, later[0].start_tick), (crate::fc_estimator::Phase::Converged, 101, Some(4_992)));
+        assert_eq!(
+            (later[0].phase, later[0].cycles, later[0].start_tick),
+            (crate::fc_estimator::Phase::Converged, 101, Some(4_992))
+        );
         sim.queued.clear();
         sim.set_flight_state(F::Aborted, 8_000);
         sim.queue_housekeeping(9_000);
         assert!(estimator(&sim).is_empty());
     }
-    async fn ready_launch_fixture()->ReadyIgnitionFixture {
+    async fn ready_launch_fixture() -> ReadyIgnitionFixture {
         crate::board_recovery::ready_ignition_fixture_for_test().await
     }
     #[tokio::test]
     async fn retained_stop_orders_actual_testing_model_launch_and_visual_idle_does_not_rearm() {
         crate::mode_suite!(Testing);
-        if crate::operator_queue::isolated_simulated_case(module_path!(),"retained_stop_orders_actual_testing_model_launch_and_visual_idle_does_not_rearm"){return;}
-        let stopped_ready=ready_launch_fixture().await;
-        let state=stopped_ready.state.clone();
+        if crate::operator_queue::isolated_simulated_case(
+            module_path!(),
+            "retained_stop_orders_actual_testing_model_launch_and_visual_idle_does_not_rearm",
+        ) {
+            return;
+        }
+        let stopped_ready = ready_launch_fixture().await;
+        let state = stopped_ready.state.clone();
         let mut model = super::FlightSimState::new();
         model.flight_state = crate::types::FlightState::Armed;
         let ticket = crate::gse::inhibit_automatic_actions_for_launch(&state).unwrap();
@@ -1928,8 +2227,8 @@ mod tests {
             .is_err()
         );
         assert_eq!(model.flight_state, crate::types::FlightState::Armed);
-        let current_ready=ready_launch_fixture().await;
-        let current=current_ready.state.clone();
+        let current_ready = ready_launch_fixture().await;
+        let current = current_ready.state.clone();
         let ticket = crate::gse::inhibit_automatic_actions_for_launch(&current).unwrap();
         crate::gse::admit_simulated_launch(&current, ticket, || {
             model.apply_command(&crate::types::TelemetryCommand::Launch, 1000)
@@ -2043,7 +2342,14 @@ mod tests {
         // telemetry task sends them to the FC; the model never absorbs them.
         let mut sim = super::FlightSimState::new();
         let (valves, state) = (sim.valves.clone(), sim.flight_state);
-        for command in [ReinitSensors, ReinitBarometer, ReinitIMU, DisableIMU, KalmanStop, KalmanReset] {
+        for command in [
+            ReinitSensors,
+            ReinitBarometer,
+            ReinitIMU,
+            DisableIMU,
+            KalmanStop,
+            KalmanReset,
+        ] {
             assert!(!sim.apply_command(&command, 1_000), "absorbed {command:?}");
             assert_eq!(sim.valves, valves);
             assert_eq!(sim.flight_state, state);
@@ -2073,14 +2379,22 @@ mod tests {
         // Startup is reportable in every selected Testing mode; keep the
         // provenance flag unchanged rather than bypassing that safety rule.
         sim.flight_state = crate::types::FlightState::Startup;
-        sim.recovery.initialize(0,0,0);
+        sim.recovery.initialize(0, 0, 0);
         sim.queue_umbilical_status(super::ActuatorBoardCommands::IgniterOn as u8, true, 1_000);
         let status_original = sim.queued.front().unwrap().packet.clone();
         sim.queue_flight_state(1_000);
-        assert_eq!(sim.queued.len(), 2, "both real queue producers must execute before testing priority");
-        let flight_original = sim.queued.iter()
+        assert_eq!(
+            sim.queued.len(),
+            2,
+            "both real queue producers must execute before testing priority"
+        );
+        let flight_original = sim
+            .queued
+            .iter()
             .find(|p| p.data_type() == crate::telemetry_schema::data_type("FLIGHT_STATE"))
-            .expect("explicit reportable Startup must produce the priority candidate").packet.clone();
+            .expect("explicit reportable Startup must produce the priority candidate")
+            .packet
+            .clone();
 
         let pkt = sim
             .pop_next_queued()
@@ -2090,13 +2404,30 @@ mod tests {
             pkt.data_type(),
             crate::telemetry_schema::data_type("FLIGHT_STATE")
         );
-        assert_eq!(pkt.sender(), crate::types::Board::FlightComputer.sender_id());
+        assert_eq!(
+            pkt.sender(),
+            crate::types::Board::FlightComputer.sender_id()
+        );
         assert_eq!(pkt.payload(), [crate::types::FlightState::Startup as u8]);
-        assert_eq!((pkt.packet_id(), pkt.timestamp()), (flight_original.packet_id(), flight_original.timestamp()));
-        let next = sim.pop_next_queued().expect("lower-priority status must remain owned");
-        assert_eq!(next.data_type(), crate::telemetry_schema::data_type("UMBILICAL_STATUS"));
-        assert_eq!((next.packet_id(), next.timestamp(), next.payload()),
-            (status_original.packet_id(), status_original.timestamp(), status_original.payload()));
+        assert_eq!(
+            (pkt.packet_id(), pkt.timestamp()),
+            (flight_original.packet_id(), flight_original.timestamp())
+        );
+        let next = sim
+            .pop_next_queued()
+            .expect("lower-priority status must remain owned");
+        assert_eq!(
+            next.data_type(),
+            crate::telemetry_schema::data_type("UMBILICAL_STATUS")
+        );
+        assert_eq!(
+            (next.packet_id(), next.timestamp(), next.payload()),
+            (
+                status_original.packet_id(),
+                status_original.timestamp(),
+                status_original.payload()
+            )
+        );
         assert!(sim.pop_next_queued().is_none());
     }
 
@@ -2116,13 +2447,32 @@ mod tests {
         // Refusing to mint an FC report is the production provenance contract,
         // not a priority failure. Preserve the existing status original.
         assert_eq!(sim.queued.len(), 1);
-        assert!(sim.queued.iter().all(|p| p.data_type() != crate::telemetry_schema::data_type("FLIGHT_STATE")));
+        assert!(
+            sim.queued
+                .iter()
+                .all(|p| p.data_type() != crate::telemetry_schema::data_type("FLIGHT_STATE"))
+        );
         assert_eq!(sim.flight_state, crate::types::FlightState::Idle);
         assert!(sim.automatic_idle_volatile);
         let packet = sim.pop_next_queued().unwrap();
-        assert_eq!(packet.data_type(), crate::telemetry_schema::data_type("UMBILICAL_STATUS"));
-        assert_eq!((packet.packet_id(), packet.timestamp(), packet.sender(), packet.payload()),
-            (original.packet_id(), original.timestamp(), original.sender(), original.payload()));
+        assert_eq!(
+            packet.data_type(),
+            crate::telemetry_schema::data_type("UMBILICAL_STATUS")
+        );
+        assert_eq!(
+            (
+                packet.packet_id(),
+                packet.timestamp(),
+                packet.sender(),
+                packet.payload()
+            ),
+            (
+                original.packet_id(),
+                original.timestamp(),
+                original.sender(),
+                original.payload()
+            )
+        );
         assert!(sim.pop_next_queued().is_none());
     }
 
@@ -2303,21 +2653,35 @@ mod tests {
             dtype: crate::telemetry_schema::types::BAROMETER_DATA,
             sender: super::Board::FlightComputer,
         };
-        let pkt = sim.next_sensor_packet(spec, 1_000).unwrap().expect("barometer packet");
+        let pkt = sim
+            .next_sensor_packet(spec, 1_000)
+            .unwrap()
+            .expect("barometer packet");
         let values = pkt.data_as_f32().unwrap();
         assert_eq!(values.len(), 3);
         let altitude_m = sim.altitude_ft * 0.3048;
         assert!(altitude_m > 300.0);
-        assert!((values[baro::ALTITUDE_M] - altitude_m).abs() < 1e-3, "{values:?}");
-        assert!((95_000.0..100_000.0).contains(&values[baro::PRESSURE_PA]), "{values:?}");
-        assert!((20.0..24.0).contains(&values[baro::TEMPERATURE_C]), "{values:?}");
+        assert!(
+            (values[baro::ALTITUDE_M] - altitude_m).abs() < 1e-3,
+            "{values:?}"
+        );
+        assert!(
+            (95_000.0..100_000.0).contains(&values[baro::PRESSURE_PA]),
+            "{values:?}"
+        );
+        assert!(
+            (20.0..24.0).contains(&values[baro::TEMPERATURE_C]),
+            "{values:?}"
+        );
         let reference = crate::fc_estimator::reference_pressure(&values).expect("plausible sample");
         assert!((reference - 101_325.0).abs() < 100.0, "{reference}");
         let row = crate::types::TelemetryRow {
             timestamp_ms: 1_000,
             data_type: "BAROMETER_DATA".into(),
             sender_id: "FC".into(),
-            values: values.iter().copied().map(Some).collect(), over_range: 0, over_range_low: 0,
+            values: values.iter().copied().map(Some).collect(),
+            over_range: 0,
+            over_range_low: 0,
         };
         let maxima = crate::flight_maxima::samples(&row);
         assert_eq!(maxima.len(), 1);
@@ -2332,9 +2696,9 @@ mod tests {
 mod automatic_phase_tests;
 
 #[cfg(test)]
-#[path="flight_sim/expanded_plant_tests.rs"]
+#[path = "flight_sim/expanded_plant_tests.rs"]
 mod expanded_plant_tests;
 
 #[cfg(test)]
-#[path="flight_sim/sdk_model_tests.rs"]
+#[path = "flight_sim/sdk_model_tests.rs"]
 mod sdk_model_tests;

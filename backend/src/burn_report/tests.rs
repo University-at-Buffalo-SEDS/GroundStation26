@@ -652,24 +652,53 @@ fn saved_flight_captures_queue_a_report_in_every_mode() {
 /// The 2026-11-16 fire as a report computed from the committed window (valve open at t = 0).
 pub(crate) fn real_fire_report() -> BurnReport {
     let t0 = 1_800_000_000_000i64;
-    let mut inputs = Inputs { valve_open_ms: vec![t0], ..Default::default() };
-    for (name, ty, sender) in [("kg1000_kg", "LOADCELL_WEIGHT_KG", "DAQ"), ("kg50_kg", "LOADCELL_50_WEIGHT_KG", "DAQ"), ("tank_psi", "PRESSURE_TRANSDUCER_CALIBRATED", "VB")] {
+    let mut inputs = Inputs {
+        valve_open_ms: vec![t0],
+        ..Default::default()
+    };
+    for (name, ty, sender) in [
+        ("kg1000_kg", "LOADCELL_WEIGHT_KG", "DAQ"),
+        ("kg50_kg", "LOADCELL_50_WEIGHT_KG", "DAQ"),
+        ("tank_psi", "PRESSURE_TRANSDUCER_CALIBRATED", "VB"),
+    ] {
         for (t, v) in window_channel(name) {
             inputs.push_gs(t0 + (t * 1000.0).round() as i64, ty, sender, &[Some(v)]);
         }
     }
-    let meta = Meta { id: "fire".into(), capture_id: None, capture_label: "fire".into(), mode: "test_fire".into(), simulated: false, created_ms: 0 };
+    let meta = Meta {
+        id: "fire".into(),
+        capture_id: None,
+        capture_label: "fire".into(),
+        mode: "test_fire".into(),
+        simulated: false,
+        created_ms: 0,
+    };
     compute(&inputs, meta).unwrap()
 }
 
 #[test]
 fn reports_keep_the_tank_trace_and_the_hybrid_model_prediction() {
     let r = real_fire_report();
-    assert!(r.tank_curve.len() > 60, "0.1 s tank medians: {}", r.tank_curve.len());
-    assert!((r.tank_curve[0][1] - 404.0).abs() < 8.0, "{:?}", r.tank_curve[0]);
+    assert!(
+        r.tank_curve.len() > 60,
+        "0.1 s tank medians: {}",
+        r.tank_curve.len()
+    );
+    assert!(
+        (r.tank_curve[0][1] - 404.0).abs() < 8.0,
+        "{:?}",
+        r.tank_curve[0]
+    );
     let p = r.predicted.as_ref().expect("the model's prediction");
-    assert!((p.fill_kg - 5.65).abs() < 0.05 && (p.tank_c + 3.1).abs() < 0.5, "{p:?}");
-    assert!((p.impulse_ns / 9192.0 - 1.0).abs() < 0.10, "{}", p.impulse_ns);
+    assert!(
+        (p.fill_kg - 5.65).abs() < 0.05 && (p.tank_c + 3.1).abs() < 0.5,
+        "{p:?}"
+    );
+    assert!(
+        (p.impulse_ns / 9192.0 - 1.0).abs() < 0.10,
+        "{}",
+        p.impulse_ns
+    );
     assert_eq!(p.tank_curve.len(), p.curve.len());
     assert!(r.chamber_curve.is_empty(), "no chamber PT in this window");
 }
@@ -680,21 +709,49 @@ fn reports_keep_the_tank_trace_and_the_hybrid_model_prediction() {
 fn an_earlier_valve_self_test_opening_is_not_the_ignition() {
     let t0 = 1_800_000_000_000i64;
     let self_test = t0 - 280_000;
-    let mut inputs = Inputs { valve_open_ms: vec![self_test, t0], ..Default::default() };
+    let mut inputs = Inputs {
+        valve_open_ms: vec![self_test, t0],
+        ..Default::default()
+    };
     for i in 0..400 {
         // the fill cell at rest around the self-test, the KG1000 at zero
-        inputs.push_gs(self_test - 5_000 + i * 25, "LOADCELL_50_WEIGHT_KG", "DAQ", &[Some(5.0)]);
-        inputs.push_gs(self_test - 5_000 + i * 25, "LOADCELL_WEIGHT_KG", "DAQ", &[Some(0.0)]);
+        inputs.push_gs(
+            self_test - 5_000 + i * 25,
+            "LOADCELL_50_WEIGHT_KG",
+            "DAQ",
+            &[Some(5.0)],
+        );
+        inputs.push_gs(
+            self_test - 5_000 + i * 25,
+            "LOADCELL_WEIGHT_KG",
+            "DAQ",
+            &[Some(0.0)],
+        );
     }
-    for (name, ty, sender) in [("kg1000_kg", "LOADCELL_WEIGHT_KG", "DAQ"), ("kg50_kg", "LOADCELL_50_WEIGHT_KG", "DAQ"), ("tank_psi", "PRESSURE_TRANSDUCER_CALIBRATED", "VB")] {
+    for (name, ty, sender) in [
+        ("kg1000_kg", "LOADCELL_WEIGHT_KG", "DAQ"),
+        ("kg50_kg", "LOADCELL_50_WEIGHT_KG", "DAQ"),
+        ("tank_psi", "PRESSURE_TRANSDUCER_CALIBRATED", "VB"),
+    ] {
         for (t, v) in window_channel(name) {
             inputs.push_gs(t0 + (t * 1000.0).round() as i64, ty, sender, &[Some(v)]);
         }
     }
-    let meta = Meta { id: "fire".into(), capture_id: None, capture_label: "fire".into(), mode: "test_fire".into(), simulated: true, created_ms: 0 };
+    let meta = Meta {
+        id: "fire".into(),
+        capture_id: None,
+        capture_label: "fire".into(),
+        mode: "test_fire".into(),
+        simulated: true,
+        created_ms: 0,
+    };
     let r = compute(&inputs, meta).unwrap();
     assert_eq!(r.ignition_ms, t0);
-    assert!((r.total_impulse_ns - real_fire_report().total_impulse_ns).abs() < 1.0, "{}", r.total_impulse_ns);
+    assert!(
+        (r.total_impulse_ns - real_fire_report().total_impulse_ns).abs() < 1.0,
+        "{}",
+        r.total_impulse_ns
+    );
 }
 
 /// The current DAQ SD file (format v4) records the load cells and the chamber PT as volts records with the
@@ -713,7 +770,13 @@ fn current_daq_volts_records_merge_their_calibrated_values() {
     let (channel, sample) = parse_daq_line(chamber).unwrap();
     assert_eq!((channel, sample.value), (Channel::Chamber, 350.0));
     // an over-range bin keeps its marker; a local-clock row is not merged
-    assert!(parse_daq_line("1,1,kg1000_v,,0,inf,inf,network,,,1,1000000,1").unwrap().1.value.is_infinite());
+    assert!(
+        parse_daq_line("1,1,kg1000_v,,0,inf,inf,network,,,1,1000000,1")
+            .unwrap()
+            .1
+            .value
+            .is_infinite()
+    );
     assert!(parse_daq_line("1,1,kg1000_v,,0,0.2,10,local,,,1,1000000,1").is_none());
 }
 
@@ -753,7 +816,11 @@ fn kg50_floor_ignores_the_burnt_out_hanging_level() {
 
 #[test]
 fn firmware_sim_captures_are_simulated_in_any_mode() {
-    let mut m = manifest("2027-01-01_08-00-00_launch", "test_fire", serde_json::Value::Null);
+    let mut m = manifest(
+        "2027-01-01_08-00-00_launch",
+        "test_fire",
+        serde_json::Value::Null,
+    );
     assert!(!meta_for(&m, "f", 0).simulated || crate::flight_sim_runtime::enabled());
     m.provenance = Some("firmware_sim".into());
     assert!(meta_for(&m, "f", 0).simulated);
@@ -769,34 +836,84 @@ fn firmware_sim_captures_are_simulated_in_any_mode() {
 fn over_range_thrust_samples_are_bridged_or_reported_never_integrated() {
     let t0 = 1_800_000_000_000i64;
     let build = |over: &dyn Fn(f64) -> bool| {
-        let mut inputs = Inputs { valve_open_ms: vec![t0], ..Default::default() };
-        for (name, ty, sender) in [("kg1000_kg", "LOADCELL_WEIGHT_KG", "DAQ"), ("kg50_kg", "LOADCELL_50_WEIGHT_KG", "DAQ"), ("tank_psi", "PRESSURE_TRANSDUCER_CALIBRATED", "VB")] {
+        let mut inputs = Inputs {
+            valve_open_ms: vec![t0],
+            ..Default::default()
+        };
+        for (name, ty, sender) in [
+            ("kg1000_kg", "LOADCELL_WEIGHT_KG", "DAQ"),
+            ("kg50_kg", "LOADCELL_50_WEIGHT_KG", "DAQ"),
+            ("tank_psi", "PRESSURE_TRANSDUCER_CALIBRATED", "VB"),
+        ] {
             for (t, v) in window_channel(name) {
-                let v = if name == "kg1000_kg" && over(t) { f64::INFINITY } else { v };
+                let v = if name == "kg1000_kg" && over(t) {
+                    f64::INFINITY
+                } else {
+                    v
+                };
                 inputs.push_gs(t0 + (t * 1000.0).round() as i64, ty, sender, &[Some(v)]);
             }
         }
-        let meta = Meta { id: "fire".into(), capture_id: None, capture_label: "fire".into(), mode: "test_fire".into(), simulated: false, created_ms: 0 };
+        let meta = Meta {
+            id: "fire".into(),
+            capture_id: None,
+            capture_label: "fire".into(),
+            mode: "test_fire".into(),
+            simulated: false,
+            created_ms: 0,
+        };
         compute(&inputs, meta).unwrap()
     };
     let clean = build(&|_| false);
     assert!(!clean.impulse_lower_bound && clean.over_range_gap_s == 0.0);
     let gap = build(&|t| (1.0..1.3).contains(&t));
     assert!(gap.impulse_lower_bound);
-    assert!(gap.over_range_gap_s > 0.2 && gap.over_range_gap_s < 0.35, "{}", gap.over_range_gap_s);
+    assert!(
+        gap.over_range_gap_s > 0.2 && gap.over_range_gap_s < 0.35,
+        "{}",
+        gap.over_range_gap_s
+    );
     assert!(gap.total_impulse_ns.is_finite() && gap.peak_thrust_n.is_finite());
-    let flag = gap.quality_flags.iter().find(|f| f.code == "kg1000_over_range").expect("gap flag");
+    let flag = gap
+        .quality_flags
+        .iter()
+        .find(|f| f.code == "kg1000_over_range")
+        .expect("gap flag");
     assert_eq!(flag.severity, "bad");
     assert!(flag.message.contains("lower bound"), "{}", flag.message);
     assert!(gap.flags.contains(&"kg1000_over_range".to_string()));
     // Gap detection on its own: two samples 1 ms apart are bridged, three are not.
-    let s = |t_ms: i64, value: f64| Sample { t_ms, value, source: Source::DaqSd };
-    let gaps = over_range_gaps(&[s(0, 1.0), s(1, f64::INFINITY), s(2, f64::INFINITY), s(3, 1.0), s(10, f64::NEG_INFINITY), s(11, f64::NEG_INFINITY), s(12, f64::NEG_INFINITY), s(13, 1.0)]);
+    let s = |t_ms: i64, value: f64| Sample {
+        t_ms,
+        value,
+        source: Source::DaqSd,
+    };
+    let gaps = over_range_gaps(&[
+        s(0, 1.0),
+        s(1, f64::INFINITY),
+        s(2, f64::INFINITY),
+        s(3, 1.0),
+        s(10, f64::NEG_INFINITY),
+        s(11, f64::NEG_INFINITY),
+        s(12, f64::NEG_INFINITY),
+        s(13, 1.0),
+    ]);
     assert_eq!(gaps.len(), 2);
     assert!(gaps[0].bridged() && !gaps[0].low);
     assert!(!gaps[1].bridged() && gaps[1].low);
-    assert!(!OverRangeGap { start_ms: 0, end_ms: 6, samples: 2, low: false }.bridged(), "longer than 5 ms");
+    assert!(
+        !OverRangeGap {
+            start_ms: 0,
+            end_ms: 6,
+            samples: 2,
+            low: false
+        }
+        .bridged(),
+        "longer than 5 ms"
+    );
     // An over-range DAQ SD value is kept as the marker, not skipped.
-    let (_, sample) = merge::parse_daq_line("1794877195300,1234,kg1000_network,inf,,,inf,network,,,1234,1000,9").unwrap();
+    let (_, sample) =
+        merge::parse_daq_line("1794877195300,1234,kg1000_network,inf,,,inf,network,,,1234,1000,9")
+            .unwrap();
     assert!(sample.value.is_infinite() && sample.value > 0.0);
 }

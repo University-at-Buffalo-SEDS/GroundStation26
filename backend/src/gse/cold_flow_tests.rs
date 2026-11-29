@@ -20,7 +20,9 @@ struct Fixture {
     packets: Arc<std::sync::Mutex<Vec<sedsnet::packet::Packet>>>,
 }
 impl Fixture {
-    async fn new() -> Self { Self::configured(false).await }
+    async fn new() -> Self {
+        Self::configured(false).await
+    }
     async fn configured(controlled_core: bool) -> Self {
         let root = crate::recording_export::tests::TestDirectory::new();
         unsafe {
@@ -32,14 +34,26 @@ impl Fixture {
         let packets = Arc::new(std::sync::Mutex::new(Vec::new()));
         if controlled_core {
             let owner = Arc::as_ptr(&state) as usize;
-            let handlers = [("VALVE_BOARD", "VALVE_COMMAND"), ("ACTUATOR_BOARD", "ACTUATOR_COMMAND")].map(|(endpoint, kind)| {
-                let sent = sent.clone(); let packets = packets.clone();
-                sedsnet::router::EndpointHandler::new_packet_handler(crate::telemetry_schema::endpoint(endpoint), move |packet| {
-                    if packet.data_type() != crate::telemetry_schema::data_type(kind) { return Ok(()); }
-                    sent.lock().unwrap().push((kind.into(), packet.payload().to_vec()));
-                    packets.lock().unwrap().push(packet.clone());
-                    Ok(())
-                })
+            let handlers = [
+                ("VALVE_BOARD", "VALVE_COMMAND"),
+                ("ACTUATOR_BOARD", "ACTUATOR_COMMAND"),
+            ]
+            .map(|(endpoint, kind)| {
+                let sent = sent.clone();
+                let packets = packets.clone();
+                sedsnet::router::EndpointHandler::new_packet_handler(
+                    crate::telemetry_schema::endpoint(endpoint),
+                    move |packet| {
+                        if packet.data_type() != crate::telemetry_schema::data_type(kind) {
+                            return Ok(());
+                        }
+                        sent.lock()
+                            .unwrap()
+                            .push((kind.into(), packet.payload().to_vec()));
+                        packets.lock().unwrap().push(packet.clone());
+                        Ok(())
+                    },
+                )
             });
             peer = Arc::new(sedsnet::router::Router::new(
                 sedsnet::router::RouterConfig::new(handlers).with_sender("GSE_TEST"),
@@ -51,18 +65,37 @@ impl Fixture {
                     1000
                 }),
             ));
-            crate::telemetry_task::refresh_host_network_time(&router, crate::telemetry_task::get_current_timestamp_ms());
+            crate::telemetry_task::refresh_host_network_time(
+                &router,
+                crate::telemetry_task::get_current_timestamp_ms(),
+            );
             let ingress = Arc::new(std::sync::OnceLock::new());
-            let peer_ingress = ingress.clone(); let weak = Arc::downgrade(&router);
+            let peer_ingress = ingress.clone();
+            let weak = Arc::downgrade(&router);
             let options = sedsnet::router::RouterSideOptions {
-                reliable_enabled:false, link_local_enabled:true, ..Default::default()
-            }.with_small_packet_transport(128);
-            let peer_side = peer.add_side_packed_with_options("test_ground", move |bytes| {
-                weak.upgrade().unwrap().rx_packed_from_side(bytes,*peer_ingress.get().unwrap())
-            },options.clone());
+                reliable_enabled: false,
+                link_local_enabled: true,
+                ..Default::default()
+            }
+            .with_small_packet_transport(128);
+            let peer_side = peer.add_side_packed_with_options(
+                "test_ground",
+                move |bytes| {
+                    weak.upgrade()
+                        .unwrap()
+                        .rx_packed_from_side(bytes, *peer_ingress.get().unwrap())
+                },
+                options.clone(),
+            );
             let receiver = peer.clone();
-            let side=router.add_side_packed_with_options("test_fill",move|bytes| receiver.rx_packed_from_side(bytes,peer_side),options);
-            ingress.set(side).unwrap();peer.announce_discovery().unwrap();peer.process_all_queues_with_timeout(0).unwrap();
+            let side = router.add_side_packed_with_options(
+                "test_fill",
+                move |bytes| receiver.rx_packed_from_side(bytes, peer_side),
+                options,
+            );
+            ingress.set(side).unwrap();
+            peer.announce_discovery().unwrap();
+            peer.process_all_queues_with_timeout(0).unwrap();
             let state_mut = Arc::get_mut(&mut state).unwrap();
             state_mut.topology_router = Arc::new(std::sync::OnceLock::new());
             assert!(state_mut.topology_router.set(router).is_ok());
@@ -296,19 +329,34 @@ async fn actual_cold_flow_routes_physical_edge_auth_cancel_and_no_launch_clock()
     }
     // Real SDK packet path: N2 pressurize, isolated operator hold, edge-bound PILOT.
     let mut f = Fixture::new().await;
-    let sent_before=f.sent.lock().unwrap().len();
-    let current=serde_json::to_value(status(&f.state)).unwrap();
-    assert_eq!(current["start_available"],true);
-    assert_eq!(current["valid_for_ms"],2000);
-    assert_eq!(current["backend_instance"],f.state.sequence_progress.backend_instance());
-    assert_eq!(current["reset_epoch"],format!("{:016x}",automatic_generation(&f.state)));
-    f.state.gse.lock().unwrap().test_now_ms=Some(1600);
-    assert_eq!(serde_json::to_value(status(&f.state)).unwrap()["valid_for_ms"],500,"status cannot renew the pressure producer receipt");
-    f.state.gse.lock().unwrap().test_now_ms=Some(2101);
-    let expired=serde_json::to_value(status(&f.state)).unwrap();
-    assert_eq!(expired["valid_for_ms"],0);assert_eq!(expired["start_available"],false);
-    assert_eq!(f.sent.lock().unwrap().len(),sent_before,"status/lease reads never emit valve effects");
-    f.state.gse.lock().unwrap().test_now_ms=Some(100);
+    let sent_before = f.sent.lock().unwrap().len();
+    let current = serde_json::to_value(status(&f.state)).unwrap();
+    assert_eq!(current["start_available"], true);
+    assert_eq!(current["valid_for_ms"], 2000);
+    assert_eq!(
+        current["backend_instance"],
+        f.state.sequence_progress.backend_instance()
+    );
+    assert_eq!(
+        current["reset_epoch"],
+        format!("{:016x}", automatic_generation(&f.state))
+    );
+    f.state.gse.lock().unwrap().test_now_ms = Some(1600);
+    assert_eq!(
+        serde_json::to_value(status(&f.state)).unwrap()["valid_for_ms"],
+        500,
+        "status cannot renew the pressure producer receipt"
+    );
+    f.state.gse.lock().unwrap().test_now_ms = Some(2101);
+    let expired = serde_json::to_value(status(&f.state)).unwrap();
+    assert_eq!(expired["valid_for_ms"], 0);
+    assert_eq!(expired["start_available"], false);
+    assert_eq!(
+        f.sent.lock().unwrap().len(),
+        sent_before,
+        "status/lease reads never emit valve effects"
+    );
+    f.state.gse.lock().unwrap().test_now_ms = Some(100);
     assert!(panel_edge(&f.state, automatic_generation(&f.state)).is_none());
     assert!(matches!(
         f.call("/api/gse/cold-flow/start", serde_json::json!({}), None)
@@ -614,7 +662,8 @@ async fn actual_cold_flow_routes_physical_edge_auth_cancel_and_no_launch_clock()
     assert_eq!(
         with_launch_admission(&f.state, ticket, false, || panic!(
             "rocket Launch admitted during cold flow"
-        )).unwrap_err(),
+        ))
+        .unwrap_err(),
         "Rocket Launch is inhibited while cold flow owns the valves"
     );
     let ready = panel_edge(&f.state, automatic_generation(&f.state)).unwrap();
@@ -928,11 +977,21 @@ async fn cold_flow_cancel_waits_out_a_held_sdk_core() {
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
-            .env(CHILD, "1").env("GS_RRLS_ROLE", "off").env("GS_SIM_MODE", "0")
+            .env(CHILD, "1")
+            .env("GS_RRLS_ROLE", "off")
+            .env("GS_SIM_MODE", "0")
             .env_remove("GS_SIM_CLOCK_FILE")
-            .output().unwrap();
-        let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        assert!(output.status.success() && text.contains("1 passed"), "{text}");
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.status.success() && text.contains("1 passed"),
+            "{text}"
+        );
         return;
     }
     let mut f = Fixture::configured(true).await;
@@ -940,13 +999,33 @@ async fn cold_flow_cancel_waits_out_a_held_sdk_core() {
     f.hold();
     let pause = super::super::nonwaiting_admission_tests::Pause::install(&f.state);
     let router = f.state.topology_router.get().unwrap().clone();
-    let seed = sedsnet::packet::Packet::new(crate::telemetry_schema::data_type("AV_BAY_UNDERGLOW"),
-        &[crate::telemetry_schema::endpoint("GROUND_STATION")], "GS", 100, Arc::from([0u8])).unwrap();
-    let held = std::thread::Builder::new().name("production-sdk-core-holder".into())
-        .spawn(move || router.seed_managed_variable(seed)).unwrap();
-    pause.core_entered.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-    let busy = perform(&f.state, &key, LaunchAdmission::capture(&f.state), Request::Cancel);
-    assert_eq!(busy, Err(ADMISSION_BUSY), "a held core is a busy refusal, never a final one");
+    let seed = sedsnet::packet::Packet::new(
+        crate::telemetry_schema::data_type("AV_BAY_UNDERGLOW"),
+        &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+        "GS",
+        100,
+        Arc::from([0u8]),
+    )
+    .unwrap();
+    let held = std::thread::Builder::new()
+        .name("production-sdk-core-holder".into())
+        .spawn(move || router.seed_managed_variable(seed))
+        .unwrap();
+    pause
+        .core_entered
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    let busy = perform(
+        &f.state,
+        &key,
+        LaunchAdmission::capture(&f.state),
+        Request::Cancel,
+    );
+    assert_eq!(
+        busy,
+        Err(ADMISSION_BUSY),
+        "a held core is a busy refusal, never a final one"
+    );
     let release = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(60));
         pause.release();
@@ -954,26 +1033,45 @@ async fn cold_flow_cancel_waits_out_a_held_sdk_core() {
         drop(pause);
         result
     });
-    perform_waiting_out_core(&f.state, &key, LaunchAdmission::capture(&f.state), Request::Cancel)
-        .await
-        .expect("the same Cancel is admitted once the core is free");
+    perform_waiting_out_core(
+        &f.state,
+        &key,
+        LaunchAdmission::capture(&f.state),
+        Request::Cancel,
+    )
+    .await
+    .expect("the same Cancel is admitted once the core is free");
     assert!(release.join().unwrap().is_ok());
-    assert!(matches!(f.phase(), ColdPhase::CancelClosing | ColdPhase::CancelRelieving | ColdPhase::Cancelled));
+    assert!(matches!(
+        f.phase(),
+        ColdPhase::CancelClosing | ColdPhase::CancelRelieving | ColdPhase::Cancelled
+    ));
 }
 /// CancelFill sent as a command while the SDK core is held: the synchronous
 /// command handler must not drop the operator's Cancel.
 #[tokio::test]
 async fn cold_flow_cancel_command_is_never_dropped_on_a_held_sdk_core() {
-    const NAME: &str = "gse::cold_flow::tests::cold_flow_cancel_command_is_never_dropped_on_a_held_sdk_core";
+    const NAME: &str =
+        "gse::cold_flow::tests::cold_flow_cancel_command_is_never_dropped_on_a_held_sdk_core";
     const CHILD: &str = "GS_COLD_FLOW_CANCEL_COMMAND_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
-            .env(CHILD, "1").env("GS_RRLS_ROLE", "off").env("GS_SIM_MODE", "0")
+            .env(CHILD, "1")
+            .env("GS_RRLS_ROLE", "off")
+            .env("GS_SIM_MODE", "0")
             .env_remove("GS_SIM_CLOCK_FILE")
-            .output().unwrap();
-        let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        assert!(output.status.success() && text.contains("1 passed"), "{text}");
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.status.success() && text.contains("1 passed"),
+            "{text}"
+        );
         return;
     }
     let mut f = Fixture::configured(true).await;
@@ -981,11 +1079,22 @@ async fn cold_flow_cancel_command_is_never_dropped_on_a_held_sdk_core() {
     f.hold();
     let pause = super::super::nonwaiting_admission_tests::Pause::install(&f.state);
     let router = f.state.topology_router.get().unwrap().clone();
-    let seed = sedsnet::packet::Packet::new(crate::telemetry_schema::data_type("AV_BAY_UNDERGLOW"),
-        &[crate::telemetry_schema::endpoint("GROUND_STATION")], "GS", 100, Arc::from([0u8])).unwrap();
-    let held = std::thread::Builder::new().name("production-sdk-core-holder".into())
-        .spawn(move || router.seed_managed_variable(seed)).unwrap();
-    pause.core_entered.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    let seed = sedsnet::packet::Packet::new(
+        crate::telemetry_schema::data_type("AV_BAY_UNDERGLOW"),
+        &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+        "GS",
+        100,
+        Arc::from([0u8]),
+    )
+    .unwrap();
+    let held = std::thread::Builder::new()
+        .name("production-sdk-core-holder".into())
+        .spawn(move || router.seed_managed_variable(seed))
+        .unwrap();
+    pause
+        .core_entered
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
     let release = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(60));
         pause.release();
@@ -993,9 +1102,15 @@ async fn cold_flow_cancel_command_is_never_dropped_on_a_held_sdk_core() {
         drop(pause);
         result
     });
-    assert!(super::super::handle_command(&f.state, &TelemetryCommand::CancelFill));
+    assert!(super::super::handle_command(
+        &f.state,
+        &TelemetryCommand::CancelFill
+    ));
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while !matches!(f.phase(), ColdPhase::CancelClosing | ColdPhase::CancelRelieving | ColdPhase::Cancelled) {
+        while !matches!(
+            f.phase(),
+            ColdPhase::CancelClosing | ColdPhase::CancelRelieving | ColdPhase::Cancelled
+        ) {
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         }
     })
@@ -1005,169 +1120,463 @@ async fn cold_flow_cancel_command_is_never_dropped_on_a_held_sdk_core() {
 }
 #[tokio::test]
 async fn actual_cold_flow_held_core_preserves_run_packet_and_stop_revokes() {
-    const NAME: &str = "gse::cold_flow::tests::actual_cold_flow_held_core_preserves_run_packet_and_stop_revokes";
+    const NAME: &str =
+        "gse::cold_flow::tests::actual_cold_flow_held_core_preserves_run_packet_and_stop_revokes";
     const CHILD: &str = "GS_COLD_FLOW_CORE_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
-            .env(CHILD, "1").env("GS_RRLS_ROLE", "off").env("GS_SIM_MODE", "0")
+            .env(CHILD, "1")
+            .env("GS_RRLS_ROLE", "off")
+            .env("GS_SIM_MODE", "0")
             .env_remove("GS_SIM_CLOCK_FILE")
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         let deadline = Instant::now() + std::time::Duration::from_secs(45);
         while child.try_wait().unwrap().is_none() {
-            if Instant::now() > deadline { let _ = child.kill(); let _ = child.wait(); panic!("owned ColdFlow core control timed out"); }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("owned ColdFlow core control timed out");
+            }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let output = child.wait_with_output().unwrap();
-        let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        assert!(output.status.success(), "{text}"); assert!(text.contains("1 passed"));
-        println!("{text}"); return;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("1 passed"));
+        println!("{text}");
+        return;
     }
     fn holder(state: &Arc<AppState>) -> std::thread::JoinHandle<sedsnet::TelemetryResult<()>> {
         let router = state.topology_router.get().unwrap().clone();
-        let seed = sedsnet::packet::Packet::new(crate::telemetry_schema::data_type("AV_BAY_UNDERGLOW"),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")], "GS", 100, Arc::from([0u8])).unwrap();
-        std::thread::Builder::new().name("production-sdk-core-holder".into()).spawn(move || router.seed_managed_variable(seed)).unwrap()
+        let seed = sedsnet::packet::Packet::new(
+            crate::telemetry_schema::data_type("AV_BAY_UNDERGLOW"),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "GS",
+            100,
+            Arc::from([0u8]),
+        )
+        .unwrap();
+        std::thread::Builder::new()
+            .name("production-sdk-core-holder".into())
+            .spawn(move || router.seed_managed_variable(seed))
+            .unwrap()
     }
     // Actual public SDK's clock callback holds its core, not a mock queue result.
     let mut f = Fixture::configured(true).await;
-    let key = f.start().await; f.hold();
-    let original = { let rt=f.state.gse.lock().unwrap(); let s=rt.cold_flow.as_ref().unwrap(); (s.key.clone(),s.revision,s.controller.observation()) };
+    let key = f.start().await;
+    f.hold();
+    let original = {
+        let rt = f.state.gse.lock().unwrap();
+        let s = rt.cold_flow.as_ref().unwrap();
+        (s.key.clone(), s.revision, s.controller.observation())
+    };
     let pause = super::super::nonwaiting_admission_tests::Pause::install(&f.state);
-    let held = holder(&f.state); pause.core_entered.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-    let (tx,rx)=std::sync::mpsc::channel();let state=f.state.clone();let request=key.clone();
-    let worker=std::thread::spawn(move || {
-        assert!(tick(&state,true));
-        let result=perform(&state,&request,LaunchAdmission::capture(&state),Request::Cancel);
+    let held = holder(&f.state);
+    pause
+        .core_entered
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let state = f.state.clone();
+    let request = key.clone();
+    let worker = std::thread::spawn(move || {
+        assert!(tick(&state, true));
+        let result = perform(
+            &state,
+            &request,
+            LaunchAdmission::capture(&state),
+            Request::Cancel,
+        );
         // A different actual DGate consumer must also complete before SDK release.
-        { let _gate=recording_publication_gate(); }
+        {
+            let _gate = recording_publication_gate();
+        }
         tx.send(result).unwrap();
     });
-    let result=rx.recv_timeout(std::time::Duration::from_millis(500)).expect("ColdFlow tick/cancel and unrelated DGate complete while SDK core remains held");
-    assert!(result.unwrap_err().contains("busy")); worker.join().unwrap();
-    { let rt=f.state.gse.lock().unwrap();let s=rt.cold_flow.as_ref().unwrap();assert_eq!((s.key.clone(),s.revision,s.controller.observation()),original);assert!(!s.retired); }
-    pause.release();assert!(held.join().unwrap().is_ok());drop(pause);
+    let result = rx
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .expect("ColdFlow tick/cancel and unrelated DGate complete while SDK core remains held");
+    assert!(result.unwrap_err().contains("busy"));
+    worker.join().unwrap();
+    {
+        let rt = f.state.gse.lock().unwrap();
+        let s = rt.cold_flow.as_ref().unwrap();
+        assert_eq!(
+            (s.key.clone(), s.revision, s.controller.observation()),
+            original
+        );
+        assert!(!s.retired);
+    }
+    pause.release();
+    assert!(held.join().unwrap().is_ok());
+    drop(pause);
     println!("COLD_FLOW_CORE held_sdk_tick_cancel_dispatch_completed_before_release=true");
     // Pause after real packet construction, then acquire the actual SDK core.
     // Exact retained PacketID/nonce/time must survive; a new Stop must revoke it.
     let selected = std::env::var("GS_COLD_FLOW_FLOOR_CASE").ok();
-    for scenario in ["resume", "manual_stop", "sdk_abort", "stale_evidence", "backward_capture", "equal_capture"] {
-        if selected.as_ref().is_some_and(|selected| selected != scenario) { continue; }
-        let mut f=Fixture::configured(true).await;let _key=f.start().await;
+    for scenario in [
+        "resume",
+        "manual_stop",
+        "sdk_abort",
+        "stale_evidence",
+        "backward_capture",
+        "equal_capture",
+    ] {
+        if selected
+            .as_ref()
+            .is_some_and(|selected| selected != scenario)
+        {
+            continue;
+        }
+        let mut f = Fixture::configured(true).await;
+        let _key = f.start().await;
         // Select the genuine last re-isolation close immediately before the
         // source opening; no Effects or source timestamp is synthesized.
         let mut pilot_floor = 0;
         for _ in 0..20 {
-            let observation=f.state.gse.lock().unwrap().cold_flow.as_ref().unwrap().controller.observation();
-            if observation.phase==ColdPhase::Pressurizing && observation.waiting==Some(0) {
+            let observation = f
+                .state
+                .gse
+                .lock()
+                .unwrap()
+                .cold_flow
+                .as_ref()
+                .unwrap()
+                .controller
+                .observation();
+            if observation.phase == ColdPhase::Pressurizing && observation.waiting == Some(0) {
                 pilot_floor = observation.command_since_ms;
             }
-            if observation.phase==ColdPhase::Pressurizing && observation.waiting==Some(1)
-                && observation.pending_mask & (1<<3)!=0 { break; }
+            if observation.phase == ColdPhase::Pressurizing
+                && observation.waiting == Some(1)
+                && observation.pending_mask & (1 << 3) != 0
+            {
+                break;
+            }
             f.step(0.);
         }
-        { let o=f.state.gse.lock().unwrap().cold_flow.as_ref().unwrap().controller.observation();
-          assert_eq!(o.phase,ColdPhase::Pressurizing);assert_eq!(o.waiting,Some(1));assert_ne!(o.pending_mask&(1<<3),0); }
+        {
+            let o = f
+                .state
+                .gse
+                .lock()
+                .unwrap()
+                .cold_flow
+                .as_ref()
+                .unwrap()
+                .controller
+                .observation();
+            assert_eq!(o.phase, ColdPhase::Pressurizing);
+            assert_eq!(o.waiting, Some(1));
+            assert_ne!(o.pending_mask & (1 << 3), 0);
+        }
         f.pump();
-        { let mut rt=f.state.gse.lock().unwrap(); let now=rt.test_now_ms.unwrap()+10;
-          rt.test_now_ms=Some(now);rt.observe_pressure(Some(0.));
-          for (i,key) in KEYS.into_iter().enumerate(){rt.observe_valve(key,f.actual[i]);} }
-        assert!(pilot_floor > 0, "original PILOT close command floor observed from actual controller");
-        const SOURCE_UTC:i64 = 1_793_563_201_000;
-        if matches!(scenario,"backward_capture"|"equal_capture") {
-            let mut rt=f.state.gse.lock().unwrap();let now=rt.now();
-            assert!(now>pilot_floor);
-            let receipt=super::super::ValveReceipt { source_epoch: 0, network_ms:SOURCE_UTC,monotonic_at:Instant::now(),simulation_ms:Some(now) };
-            assert_eq!(rt.observe_valve_source(KEYS[0],false,SOURCE_UTC,900001,receipt),Some(0));
-            assert_eq!(rt.valves[0].unwrap().at_ms,now);
+        {
+            let mut rt = f.state.gse.lock().unwrap();
+            let now = rt.test_now_ms.unwrap() + 10;
+            rt.test_now_ms = Some(now);
+            rt.observe_pressure(Some(0.));
+            for (i, key) in KEYS.into_iter().enumerate() {
+                rt.observe_valve(key, f.actual[i]);
+            }
         }
-        let before=f.packets.lock().unwrap().len();
-        let pause=super::super::nonwaiting_admission_tests::Pause::install(&f.state);
-        let state=f.state.clone();let (tx,rx)=std::sync::mpsc::channel();
-        let worker=std::thread::Builder::new().name("coldflow-packet-attempt".into()).spawn(move || {
-            tx.send(tick(&state,true)).unwrap();
-        }).unwrap();
-        pause.prepared.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        let packet=pause.packet.lock().unwrap().as_ref().unwrap().clone();
-        assert_eq!(packet.data_type(),crate::telemetry_schema::data_type("ACTUATOR_COMMAND"));
-        assert_eq!(packet.payload(),&[OPEN[3]|0x80],"the retained effect is the actual N2 opening");
-        let expected=(packet.packet_id(),packet.nonce(),packet.timestamp());
-        let held=holder(&f.state);pause.core_entered.recv_timeout(std::time::Duration::from_secs(2)).unwrap();pause.proceed.send(()).unwrap();
-        assert!(rx.recv_timeout(std::time::Duration::from_millis(500)).expect("constructed Busy plan returns while SDK held"));worker.join().unwrap();
-        { let rt=f.state.gse.lock().unwrap();let p=&rt.cold_flow.as_ref().unwrap().pending.as_ref().unwrap().plan;let actual=p.packet.as_ref().unwrap();assert_eq!((actual.packet_id(),actual.nonce(),actual.timestamp()),expected);assert_eq!(p.next_effect,0); }
-        if scenario == "manual_stop" { f.state.manual_abort_intent.request(); }
-        pause.release();assert!(held.join().unwrap().is_ok());drop(pause);
+        assert!(
+            pilot_floor > 0,
+            "original PILOT close command floor observed from actual controller"
+        );
+        const SOURCE_UTC: i64 = 1_793_563_201_000;
+        if matches!(scenario, "backward_capture" | "equal_capture") {
+            let mut rt = f.state.gse.lock().unwrap();
+            let now = rt.now();
+            assert!(now > pilot_floor);
+            let receipt = super::super::ValveReceipt {
+                source_epoch: 0,
+                network_ms: SOURCE_UTC,
+                monotonic_at: Instant::now(),
+                simulation_ms: Some(now),
+            };
+            assert_eq!(
+                rt.observe_valve_source(KEYS[0], false, SOURCE_UTC, 900001, receipt),
+                Some(0)
+            );
+            assert_eq!(rt.valves[0].unwrap().at_ms, now);
+        }
+        let before = f.packets.lock().unwrap().len();
+        let pause = super::super::nonwaiting_admission_tests::Pause::install(&f.state);
+        let state = f.state.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("coldflow-packet-attempt".into())
+            .spawn(move || {
+                tx.send(tick(&state, true)).unwrap();
+            })
+            .unwrap();
+        pause
+            .prepared
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        let packet = pause.packet.lock().unwrap().as_ref().unwrap().clone();
+        assert_eq!(
+            packet.data_type(),
+            crate::telemetry_schema::data_type("ACTUATOR_COMMAND")
+        );
+        assert_eq!(
+            packet.payload(),
+            &[OPEN[3] | 0x80],
+            "the retained effect is the actual N2 opening"
+        );
+        let expected = (packet.packet_id(), packet.nonce(), packet.timestamp());
+        let held = holder(&f.state);
+        pause
+            .core_entered
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        pause.proceed.send(()).unwrap();
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(500))
+                .expect("constructed Busy plan returns while SDK held")
+        );
+        worker.join().unwrap();
+        {
+            let rt = f.state.gse.lock().unwrap();
+            let p = &rt
+                .cold_flow
+                .as_ref()
+                .unwrap()
+                .pending
+                .as_ref()
+                .unwrap()
+                .plan;
+            let actual = p.packet.as_ref().unwrap();
+            assert_eq!(
+                (actual.packet_id(), actual.nonce(), actual.timestamp()),
+                expected
+            );
+            assert_eq!(p.next_effect, 0);
+        }
+        if scenario == "manual_stop" {
+            f.state.manual_abort_intent.request();
+        }
+        pause.release();
+        assert!(held.join().unwrap().is_ok());
+        drop(pause);
         if scenario == "sdk_abort" {
-            let router=f.state.topology_router.get().unwrap();
-            crate::telemetry_task::queue_manual_abort_wire(router,crate::manual_abort_intent::WirePolicy::Untimed).unwrap();
-            assert!(router.try_has_pending_reliable_tx_type(crate::telemetry_schema::types::ABORT).unwrap());
+            let router = f.state.topology_router.get().unwrap();
+            crate::telemetry_task::queue_manual_abort_wire(
+                router,
+                crate::manual_abort_intent::WirePolicy::Untimed,
+            )
+            .unwrap();
+            assert!(
+                router
+                    .try_has_pending_reliable_tx_type(crate::telemetry_schema::types::ABORT)
+                    .unwrap()
+            );
         }
-        if matches!(scenario,"backward_capture"|"equal_capture") {
-            let mut rt=f.state.gse.lock().unwrap();let now=rt.now();
-            let capture = if scenario=="equal_capture" {pilot_floor} else {pilot_floor-1};
-            let newer_utc=SOURCE_UTC+1;
-            let network_ms=newer_utc+i64::try_from(now-capture).unwrap();
-            assert!(network_ms>SOURCE_UTC && newer_utc>SOURCE_UTC);
-            let receipt=super::super::ValveReceipt {source_epoch: 0, network_ms,monotonic_at:Instant::now(),simulation_ms:Some(now)};
-            let age=rt.observe_valve_source(KEYS[0],false,newer_utc,900002,receipt).expect("newer UTC is genuinely accepted by actual Runtime ingestion");
-            assert_eq!(age,now-capture);assert!(age<2000);
-            assert_eq!(rt.valves[0].unwrap().at_ms,capture);
-            assert_eq!(rt.last_valve_captures[0].source().ms,newer_utc);
-            assert!(capture<=pilot_floor);
-            println!("COLD_FLOW_FLOOR scenario={scenario} original_since={pilot_floor} accepted_newer_utc={newer_utc} captured_at={capture} now={now} age={age} original_packet={expected:?}");
+        if matches!(scenario, "backward_capture" | "equal_capture") {
+            let mut rt = f.state.gse.lock().unwrap();
+            let now = rt.now();
+            let capture = if scenario == "equal_capture" {
+                pilot_floor
+            } else {
+                pilot_floor - 1
+            };
+            let newer_utc = SOURCE_UTC + 1;
+            let network_ms = newer_utc + i64::try_from(now - capture).unwrap();
+            assert!(network_ms > SOURCE_UTC && newer_utc > SOURCE_UTC);
+            let receipt = super::super::ValveReceipt {
+                source_epoch: 0,
+                network_ms,
+                monotonic_at: Instant::now(),
+                simulation_ms: Some(now),
+            };
+            let age = rt
+                .observe_valve_source(KEYS[0], false, newer_utc, 900002, receipt)
+                .expect("newer UTC is genuinely accepted by actual Runtime ingestion");
+            assert_eq!(age, now - capture);
+            assert!(age < 2000);
+            assert_eq!(rt.valves[0].unwrap().at_ms, capture);
+            assert_eq!(rt.last_valve_captures[0].source().ms, newer_utc);
+            assert!(capture <= pilot_floor);
+            println!(
+                "COLD_FLOW_FLOOR scenario={scenario} original_since={pilot_floor} accepted_newer_utc={newer_utc} captured_at={capture} now={now} age={age} original_packet={expected:?}"
+            );
         }
         if scenario == "stale_evidence" {
-            let mut rt=f.state.gse.lock().unwrap();rt.test_now_ms=Some(rt.test_now_ms.unwrap()+2200);
+            let mut rt = f.state.gse.lock().unwrap();
+            rt.test_now_ms = Some(rt.test_now_ms.unwrap() + 2200);
         }
-        tick(&f.state,true);f.pump();
-        let delivered=f.packets.lock().unwrap();
-        let matching=delivered[before..].iter().filter(|p| (p.packet_id(),p.nonce(),p.timestamp())==expected).count();
-        assert_eq!(matching,usize::from(scenario=="resume"),"exact original packet outcome {scenario}");
-        if matches!(scenario,"stale_evidence"|"backward_capture"|"equal_capture") {
-            assert!(delivered[before..].iter().all(|p| CLOSE.into_iter().any(|c| p.payload()==[c|0x80])),"only closure requests follow stale evidence");
-            let rt=f.state.gse.lock().unwrap();let controller=&rt.cold_flow.as_ref().unwrap().controller;
-            assert_eq!(controller.observation().phase,ColdPhase::PauseClosing);assert!(!controller.paused_ready());
-        } else { assert_eq!(delivered.len()-before,usize::from(scenario=="resume"),"no extra or substituted outputs"); }
+        tick(&f.state, true);
+        f.pump();
+        let delivered = f.packets.lock().unwrap();
+        let matching = delivered[before..]
+            .iter()
+            .filter(|p| (p.packet_id(), p.nonce(), p.timestamp()) == expected)
+            .count();
+        assert_eq!(
+            matching,
+            usize::from(scenario == "resume"),
+            "exact original packet outcome {scenario}"
+        );
+        if matches!(
+            scenario,
+            "stale_evidence" | "backward_capture" | "equal_capture"
+        ) {
+            assert!(
+                delivered[before..]
+                    .iter()
+                    .all(|p| CLOSE.into_iter().any(|c| p.payload() == [c | 0x80])),
+                "only closure requests follow stale evidence"
+            );
+            let rt = f.state.gse.lock().unwrap();
+            let controller = &rt.cold_flow.as_ref().unwrap().controller;
+            assert_eq!(controller.observation().phase, ColdPhase::PauseClosing);
+            assert!(!controller.paused_ready());
+        } else {
+            assert_eq!(
+                delivered.len() - before,
+                usize::from(scenario == "resume"),
+                "no extra or substituted outputs"
+            );
+        }
         drop(delivered);
-        if matches!(scenario,"manual_stop"|"sdk_abort") { assert!(f.state.gse.lock().unwrap().cold_flow.as_ref().unwrap().retired); }
-        else if scenario=="resume" { tick(&f.state,true);f.pump();assert_eq!(f.packets.lock().unwrap().len()-before,1,"successful original effect never republished"); }
-        println!("COLD_FLOW_CORE original_packet_preserved=true scenario={scenario} delivered={matching}");
+        if matches!(scenario, "manual_stop" | "sdk_abort") {
+            assert!(
+                f.state
+                    .gse
+                    .lock()
+                    .unwrap()
+                    .cold_flow
+                    .as_ref()
+                    .unwrap()
+                    .retired
+            );
+        } else if scenario == "resume" {
+            tick(&f.state, true);
+            f.pump();
+            assert_eq!(
+                f.packets.lock().unwrap().len() - before,
+                1,
+                "successful original effect never republished"
+            );
+        }
+        println!(
+            "COLD_FLOW_CORE original_packet_preserved=true scenario={scenario} delivered={matching}"
+        );
     }
     // A manual PILOT release is different: a raced Busy response must restore
     // only its own unadmitted AwaitingRelease state, never create an auto-open.
-    let mut f=Fixture::configured(true).await;let key=f.start().await;f.hold();
-    let before=f.packets.lock().unwrap().len();
-    let pause=super::super::nonwaiting_admission_tests::Pause::install(&f.state);
-    let state=f.state.clone();let requested=key.clone();let(tx,rx)=std::sync::mpsc::channel();
-    let worker=std::thread::Builder::new().name("coldflow-packet-attempt".into()).spawn(move||{
-        tx.send(perform(&state,&requested,LaunchAdmission::capture(&state),Request::Release)).unwrap();
-    }).unwrap();
-    pause.prepared.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-    let refused=pause.packet.lock().unwrap().as_ref().unwrap().packet_id();
-    let held=holder(&f.state);pause.core_entered.recv_timeout(std::time::Duration::from_secs(2)).unwrap();pause.proceed.send(()).unwrap();
-    assert!(rx.recv_timeout(std::time::Duration::from_millis(500)).expect("manual release refuses Busy before holder release").is_err());worker.join().unwrap();
-    assert_eq!(f.phase(),ColdPhase::AwaitingRelease);
-    assert!(f.state.gse.lock().unwrap().cold_flow.as_ref().unwrap().pending.is_none());
-    write_users(&f.users,true);
-    pause.release();assert!(held.join().unwrap().is_ok());drop(pause);
-    tick(&f.state,true);f.pump();assert_eq!(f.packets.lock().unwrap().len(),before);
-    let response=f.call("/api/gse/cold-flow/release",serde_json::to_value(&key).unwrap(),Some("cold-origin-token")).await;
-    assert!(matches!(response.0,StatusCode::FORBIDDEN|StatusCode::UNAUTHORIZED));
-    assert_eq!(f.packets.lock().unwrap().len(),before);
-    let response=f.call("/api/gse/cold-flow/release",serde_json::to_value(&key).unwrap(),Some("cold-other-token")).await;
-    assert_eq!(response.0,StatusCode::OK,"{response:?}");f.pump();
-    let packets=f.packets.lock().unwrap();assert_eq!(packets.len(),before+1);
-    assert!(packets.iter().all(|p|p.packet_id()!=refused));
-    assert_eq!(packets.last().unwrap().payload(),&[OPEN[0]|0x80]);
-    assert!(std::mem::size_of::<Controller>()<=256,"release snapshot must stay bounded primitive state");
-    println!("COLD_FLOW_CORE release_busy_no_automatic_pilot=true revoked_actor_refused=true fresh_other_actor_release=true controller_bytes={}",std::mem::size_of::<Controller>());
+    let mut f = Fixture::configured(true).await;
+    let key = f.start().await;
+    f.hold();
+    let before = f.packets.lock().unwrap().len();
+    let pause = super::super::nonwaiting_admission_tests::Pause::install(&f.state);
+    let state = f.state.clone();
+    let requested = key.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new()
+        .name("coldflow-packet-attempt".into())
+        .spawn(move || {
+            tx.send(perform(
+                &state,
+                &requested,
+                LaunchAdmission::capture(&state),
+                Request::Release,
+            ))
+            .unwrap();
+        })
+        .unwrap();
+    pause
+        .prepared
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    let refused = pause.packet.lock().unwrap().as_ref().unwrap().packet_id();
+    let held = holder(&f.state);
+    pause
+        .core_entered
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    pause.proceed.send(()).unwrap();
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(500))
+            .expect("manual release refuses Busy before holder release")
+            .is_err()
+    );
+    worker.join().unwrap();
+    assert_eq!(f.phase(), ColdPhase::AwaitingRelease);
+    assert!(
+        f.state
+            .gse
+            .lock()
+            .unwrap()
+            .cold_flow
+            .as_ref()
+            .unwrap()
+            .pending
+            .is_none()
+    );
+    write_users(&f.users, true);
+    pause.release();
+    assert!(held.join().unwrap().is_ok());
+    drop(pause);
+    tick(&f.state, true);
+    f.pump();
+    assert_eq!(f.packets.lock().unwrap().len(), before);
+    let response = f
+        .call(
+            "/api/gse/cold-flow/release",
+            serde_json::to_value(&key).unwrap(),
+            Some("cold-origin-token"),
+        )
+        .await;
+    assert!(matches!(
+        response.0,
+        StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED
+    ));
+    assert_eq!(f.packets.lock().unwrap().len(), before);
+    let response = f
+        .call(
+            "/api/gse/cold-flow/release",
+            serde_json::to_value(&key).unwrap(),
+            Some("cold-other-token"),
+        )
+        .await;
+    assert_eq!(response.0, StatusCode::OK, "{response:?}");
+    f.pump();
+    let packets = f.packets.lock().unwrap();
+    assert_eq!(packets.len(), before + 1);
+    assert!(packets.iter().all(|p| p.packet_id() != refused));
+    assert_eq!(packets.last().unwrap().payload(), &[OPEN[0] | 0x80]);
+    assert!(
+        std::mem::size_of::<Controller>() <= 256,
+        "release snapshot must stay bounded primitive state"
+    );
+    println!(
+        "COLD_FLOW_CORE release_busy_no_automatic_pilot=true revoked_actor_refused=true fresh_other_actor_release=true controller_bytes={}",
+        std::mem::size_of::<Controller>()
+    );
 }
 
 #[test]
 fn cold_flow_only_temporary_sdk_owners_are_retryable() {
     use sedsnet::router::TryQueuedPacketError::*;
-    for (error, expected) in [(CoreBusy,true),(SchemaBusy,true),(BlockedPendingReliableType,false),
-        (Capacity,false),(StalePreparation,false),(AlreadyAdmitted,false),(OriginNotAllowed,false)] {
+    for (error, expected) in [
+        (CoreBusy, true),
+        (SchemaBusy, true),
+        (BlockedPendingReliableType, false),
+        (Capacity, false),
+        (StalePreparation, false),
+        (AlreadyAdmitted, false),
+        (OriginNotAllowed, false),
+    ] {
         assert_eq!(retryable_queue_error(error), expected, "{error:?}");
     }
 }
@@ -1346,7 +1755,13 @@ async fn actual_cold_flow_preparation_busy_retains_origin_and_all_revocations() 
         let until = Instant::now() + std::time::Duration::from_secs(5);
         while f.packets.lock().unwrap().is_empty() && Instant::now() < until {
             assert!(
-                f.state.gse.lock().unwrap().cold_flow.as_ref().is_some_and(|s| s.pending.is_some()),
+                f.state
+                    .gse
+                    .lock()
+                    .unwrap()
+                    .cold_flow
+                    .as_ref()
+                    .is_some_and(|s| s.pending.is_some()),
                 "initial close effects neither delivered nor retained"
             );
             tick(&f.state, true);
@@ -1529,7 +1944,10 @@ async fn actual_cold_flow_preparation_busy_retains_origin_and_all_revocations() 
             )
             .await;
         assert_eq!(second.0, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(second.1["reason"],"busy","existing preparation Busy contract");
+        assert_eq!(
+            second.1["reason"], "busy",
+            "existing preparation Busy contract"
+        );
         assert!(f.state.gse.lock().unwrap().cold_flow.is_none());
         assert_eq!(pause.keys().0, 1);
         pause.release();
@@ -1618,27 +2036,53 @@ async fn actual_cold_flow_preparation_busy_retains_origin_and_all_revocations() 
 
 #[tokio::test]
 async fn manual_handoff_retires_cold_flow_without_emitting_automatic_outputs() {
-    if crate::operator_queue::isolated_native_case(module_path!(),
-        "manual_handoff_retires_cold_flow_without_emitting_automatic_outputs") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "manual_handoff_retires_cold_flow_without_emitting_automatic_outputs",
+    ) {
+        return;
+    }
     let mut f = Fixture::new().await;
     f.start().await;
     f.hold();
     assert!(active(&f.state));
     // Unrelated operator controls must not be swallowed by valve automation.
-    assert!(!handle_under_dispatch(&f.state, &TelemetryCommand::ToggleAvBayUnderglow));
+    assert!(!handle_under_dispatch(
+        &f.state,
+        &TelemetryCommand::ToggleAvBayUnderglow
+    ));
     assert!(active(&f.state));
     let before = f.sent.lock().unwrap().len();
     let actual = f.actual;
-    assert_ne!(crate::gse::command_allowed(&f.state, &TelemetryCommand::Dump), Some(false));
+    assert_ne!(
+        crate::gse::command_allowed(&f.state, &TelemetryCommand::Dump),
+        Some(false)
+    );
     assert!(!handle_under_dispatch(&f.state, &TelemetryCommand::Dump));
     assert!(!active(&f.state));
-    assert_eq!(f.sent.lock().unwrap().len(), before,
-        "manual handoff must not emit cancellation/vent/park effects");
+    assert_eq!(
+        f.sent.lock().unwrap().len(),
+        before,
+        "manual handoff must not emit cancellation/vent/park effects"
+    );
     assert_eq!(f.actual, actual);
-    assert!(f.state.gse.lock().unwrap().cold_flow.as_ref().unwrap().pending.is_none());
+    assert!(
+        f.state
+            .gse
+            .lock()
+            .unwrap()
+            .cold_flow
+            .as_ref()
+            .unwrap()
+            .pending
+            .is_none()
+    );
     f.step(100.);
-    assert_eq!(f.sent.lock().unwrap().len(), before,
-        "retired scheduled effects must not overwrite manual control");
+    assert_eq!(
+        f.sent.lock().unwrap().len(),
+        before,
+        "retired scheduled effects must not overwrite manual control"
+    );
 }
 
 #[tokio::test]
@@ -1669,14 +2113,23 @@ async fn actual_cold_flow_pause_resumes_only_after_command_retirement_and_cancel
     let body = serde_json::to_value(&key).unwrap();
     let controls = progress::controls(&f.state).unwrap();
     assert_eq!(controls.key, key);
-    assert!(controls.pause.allowed && controls.cancel.allowed, "{controls:?}");
+    assert!(
+        controls.pause.allowed && controls.cancel.allowed,
+        "{controls:?}"
+    );
     assert!(!controls.resume.allowed);
     assert!(matches!(
-        f.call("/api/gse/sequences/pause", body.clone(), None).await.0,
+        f.call("/api/gse/sequences/pause", body.clone(), None)
+            .await
+            .0,
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
     ));
     let (code, value) = f
-        .call("/api/gse/sequences/pause", body.clone(), Some("cold-origin-token"))
+        .call(
+            "/api/gse/sequences/pause",
+            body.clone(),
+            Some("cold-origin-token"),
+        )
         .await;
     assert_eq!(code, StatusCode::OK, "{value}");
     assert_eq!(f.phase(), ColdPhase::PauseClosing);
@@ -1684,9 +2137,17 @@ async fn actual_cold_flow_pause_resumes_only_after_command_retirement_and_cancel
     f.until(ColdPhase::ParkedUnverified, 100.);
     assert_eq!(f.actual, CLOSED);
     let (code, _) = f
-        .call("/api/gse/sequences/resume", body.clone(), Some("cold-origin-token"))
+        .call(
+            "/api/gse/sequences/resume",
+            body.clone(),
+            Some("cold-origin-token"),
+        )
         .await;
-    assert_eq!(code, StatusCode::CONFLICT, "no resume before the quiet window");
+    assert_eq!(
+        code,
+        StatusCode::CONFLICT,
+        "no resume before the quiet window"
+    );
     for _ in 0..300 {
         if f.phase() == ColdPhase::Paused {
             break;
@@ -1697,7 +2158,10 @@ async fn actual_cold_flow_pause_resumes_only_after_command_retirement_and_cancel
     progress::flush(&f.state);
     let envelope = progress::envelope(&f.state);
     assert_eq!(envelope["active"][0]["outcome"], "paused", "{envelope}");
-    assert_eq!(envelope["controls"][0]["resume"]["allowed"], true, "{envelope}");
+    assert_eq!(
+        envelope["controls"][0]["resume"]["allowed"], true,
+        "{envelope}"
+    );
     // Any valve command still owned by the SDK voids the barrier.
     crate::telemetry_task::queue_automatic_controller_command(
         f.state.topology_router.get().unwrap(),
@@ -1707,9 +2171,17 @@ async fn actual_cold_flow_pause_resumes_only_after_command_retirement_and_cancel
     .unwrap();
     assert!(!super::commands_retired(&f.state));
     let (code, _) = f
-        .call("/api/gse/sequences/resume", body.clone(), Some("cold-origin-token"))
+        .call(
+            "/api/gse/sequences/resume",
+            body.clone(),
+            Some("cold-origin-token"),
+        )
         .await;
-    assert_eq!(code, StatusCode::CONFLICT, "pending SDK command blocks resume");
+    assert_eq!(
+        code,
+        StatusCode::CONFLICT,
+        "pending SDK command blocks resume"
+    );
     crate::gse::tick(&f.state, true);
     assert_eq!(f.phase(), ColdPhase::ParkedUnverified);
     for _ in 0..300 {
@@ -1720,7 +2192,11 @@ async fn actual_cold_flow_pause_resumes_only_after_command_retirement_and_cancel
     }
     assert_eq!(f.phase(), ColdPhase::Paused);
     let (code, value) = f
-        .call("/api/gse/sequences/resume", body.clone(), Some("cold-origin-token"))
+        .call(
+            "/api/gse/sequences/resume",
+            body.clone(),
+            Some("cold-origin-token"),
+        )
         .await;
     assert_eq!(code, StatusCode::OK, "{value}");
     assert_eq!(f.phase(), ColdPhase::ConfirmingHold);
@@ -1732,16 +2208,35 @@ async fn actual_cold_flow_pause_resumes_only_after_command_retirement_and_cancel
     );
     // Cancel from a fresh pause relieves through dump and vent, never PILOT.
     let (code, _) = f
-        .call("/api/gse/sequences/pause", body.clone(), Some("cold-origin-token"))
+        .call(
+            "/api/gse/sequences/pause",
+            body.clone(),
+            Some("cold-origin-token"),
+        )
         .await;
     assert_eq!(code, StatusCode::OK);
     f.until(ColdPhase::ParkedUnverified, 100.);
     let (code, value) = f
-        .call("/api/gse/sequences/cancel", body.clone(), Some("cold-origin-token"))
+        .call(
+            "/api/gse/sequences/cancel",
+            body.clone(),
+            Some("cold-origin-token"),
+        )
         .await;
     assert_eq!(code, StatusCode::OK, "{value}");
     for _ in 0..200 {
-        if f.state.gse.lock().unwrap().cold_flow.as_ref().unwrap().controller.observation().phase == ColdPhase::Cancelled {
+        if f.state
+            .gse
+            .lock()
+            .unwrap()
+            .cold_flow
+            .as_ref()
+            .unwrap()
+            .controller
+            .observation()
+            .phase
+            == ColdPhase::Cancelled
+        {
             break;
         }
         f.step(100.);
@@ -1783,7 +2278,10 @@ async fn actual_sequence_pause_resume_cancel_routes_follow_live_server_gates() {
             crate::types::Board::ActuatorBoard,
             crate::types::Board::DaqBoard,
         ] {
-            state.mark_board_seen(board.sender_id(), crate::telemetry_task::get_current_timestamp_ms());
+            state.mark_board_seen(
+                board.sender_id(),
+                crate::telemetry_task::get_current_timestamp_ms(),
+            );
         }
     };
     boards(&f.state);
@@ -1809,32 +2307,76 @@ async fn actual_sequence_pause_resume_cancel_routes_follow_live_server_gates() {
         }
         crate::gse::tick(&f.state, true);
         let phase = f.state.gse.lock().unwrap().engine.status.phase;
-        assert_ne!(phase, Phase::Fault, "{}", f.state.gse.lock().unwrap().engine.status.message);
+        assert_ne!(
+            phase,
+            Phase::Fault,
+            "{}",
+            f.state.gse.lock().unwrap().engine.status.message
+        );
         phase
     };
-    assert!(crate::gse::handle_command(&f.state, &TelemetryCommand::ValveSelfTest));
+    assert!(crate::gse::handle_command(
+        &f.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
     for _ in 0..400 {
         if step(&mut f) == Phase::SelfHold {
             break;
         }
     }
-    let key = f.state.gse.lock().unwrap().progress.current().unwrap().key.clone();
+    let key = f
+        .state
+        .gse
+        .lock()
+        .unwrap()
+        .progress
+        .current()
+        .unwrap()
+        .key
+        .clone();
     let body = serde_json::to_value(&key).unwrap();
     let mut wrong = key.clone();
     wrong.run_id = "f".repeat(32);
     assert!(matches!(
-        f.call("/api/gse/sequences/pause", body.clone(), None).await.0,
+        f.call("/api/gse/sequences/pause", body.clone(), None)
+            .await
+            .0,
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
     ));
     assert_eq!(
-        f.call("/api/gse/sequences/pause", serde_json::to_value(&wrong).unwrap(), Some("cold-origin-token")).await.0,
+        f.call(
+            "/api/gse/sequences/pause",
+            serde_json::to_value(&wrong).unwrap(),
+            Some("cold-origin-token")
+        )
+        .await
+        .0,
         StatusCode::CONFLICT
     );
-    let (code, value) = f.call("/api/gse/sequences/resume", body.clone(), Some("cold-origin-token")).await;
-    assert_eq!(code, StatusCode::CONFLICT, "nothing to resume while running: {value}");
-    let (code, value) = f.call("/api/gse/sequences/pause", body.clone(), Some("cold-origin-token")).await;
+    let (code, value) = f
+        .call(
+            "/api/gse/sequences/resume",
+            body.clone(),
+            Some("cold-origin-token"),
+        )
+        .await;
+    assert_eq!(
+        code,
+        StatusCode::CONFLICT,
+        "nothing to resume while running: {value}"
+    );
+    let (code, value) = f
+        .call(
+            "/api/gse/sequences/pause",
+            body.clone(),
+            Some("cold-origin-token"),
+        )
+        .await;
     assert_eq!(code, StatusCode::OK, "{value}");
-    assert_eq!(f.state.gse.lock().unwrap().engine.status.phase, Phase::PauseSetup);
+    assert_eq!(
+        f.state.gse.lock().unwrap().engine.status.phase,
+        Phase::PauseSetup
+    );
     for _ in 0..100 {
         if step(&mut f) == Phase::Paused {
             break;
@@ -1842,15 +2384,36 @@ async fn actual_sequence_pause_resume_cancel_routes_follow_live_server_gates() {
     }
     step(&mut f);
     assert_eq!(f.actual, CLOSED);
-    let (code, _) = f.call("/api/gse/sequences/pause", body.clone(), Some("cold-origin-token")).await;
+    let (code, _) = f
+        .call(
+            "/api/gse/sequences/pause",
+            body.clone(),
+            Some("cold-origin-token"),
+        )
+        .await;
     assert_eq!(code, StatusCode::CONFLICT, "already paused");
-    let (code, value) = f.call("/api/gse/sequences/resume", body.clone(), Some("cold-origin-token")).await;
+    let (code, value) = f
+        .call(
+            "/api/gse/sequences/resume",
+            body.clone(),
+            Some("cold-origin-token"),
+        )
+        .await;
     assert_eq!(code, StatusCode::OK, "{value}");
-    assert_eq!(f.state.gse.lock().unwrap().engine.status.phase, Phase::SelfSetup);
+    assert_eq!(
+        f.state.gse.lock().unwrap().engine.status.phase,
+        Phase::SelfSetup
+    );
     for _ in 0..50 {
         step(&mut f);
     }
-    let (code, value) = f.call("/api/gse/sequences/cancel", body.clone(), Some("cold-origin-token")).await;
+    let (code, value) = f
+        .call(
+            "/api/gse/sequences/cancel",
+            body.clone(),
+            Some("cold-origin-token"),
+        )
+        .await;
     assert_eq!(code, StatusCode::OK, "{value}");
     for _ in 0..100 {
         if step(&mut f) == Phase::Cancelled {
@@ -1862,39 +2425,64 @@ async fn actual_sequence_pause_resume_cancel_routes_follow_live_server_gates() {
     progress::flush(&f.state);
     assert!(progress::controls(&f.state).is_none());
     let envelope = progress::envelope(&f.state);
-    assert_eq!(envelope["terminal"][0]["outcome"], "cancelled", "{envelope}");
+    assert_eq!(
+        envelope["terminal"][0]["outcome"], "cancelled",
+        "{envelope}"
+    );
 }
 
 #[tokio::test]
 async fn nitrogen_hold_offers_cold_flow_that_releases_the_held_pressure_without_repressurising() {
-    if crate::operator_queue::isolated_native_case(module_path!(),
-        "nitrogen_hold_offers_cold_flow_that_releases_the_held_pressure_without_repressurising") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "nitrogen_hold_offers_cold_flow_that_releases_the_held_pressure_without_repressurising",
+    ) {
+        return;
+    }
     let mut f = Fixture::new().await;
     let path = f._root.0.join("qualification.json");
     {
         let mut rt = f.state.gse.lock().unwrap();
         rt.engine.status.baseline = Some(gse_sequence::Baseline {
-            average_psi: 0.0, min_psi: 0.0, max_psi: 0.0, noise_psi: 0.5, samples: 50,
+            average_psi: 0.0,
+            min_psi: 0.0,
+            max_psi: 0.0,
+            noise_psi: 0.5,
+            samples: 50,
         });
         if !crate::runtime_mode::is_hitl() {
             rt.operational.path = Some(path.clone());
-            rt.operational.saved.qualification.complete(Milestone::SelfTest, 0).unwrap();
+            rt.operational
+                .saved
+                .qualification
+                .complete(Milestone::SelfTest, 0)
+                .unwrap();
             rt.operational.running = true;
         }
         let now = rt.now();
         let reserved = super::progress::reserve(&f.state);
         let input = rt.input(true, true);
         rt.progress_start(reserved, Kind::NitrogenTest, input);
-        let _ = rt.engine.hold_test_pressure(now, gse_sequence::TestHold::Passed);
+        let _ = rt
+            .engine
+            .hold_test_pressure(now, gse_sequence::TestHold::Passed);
     }
     for _ in 0..20 {
         f.step(115.);
     }
     // The fixture has no live board topology; restore the readiness the
     // operational tick withdrew while the engine settled its hold.
-    if !crate::runtime_mode::is_hitl() { f.state.gse.lock().unwrap().operational.topology_stable = true; }
-    assert_eq!(f.state.gse.lock().unwrap().engine.status.phase, Phase::Paused);
-    assert_eq!(f.actual, CLOSED, "the hold keeps pressure: every valve closed");
+    if !crate::runtime_mode::is_hitl() {
+        f.state.gse.lock().unwrap().operational.topology_stable = true;
+    }
+    assert_eq!(
+        f.state.gse.lock().unwrap().engine.status.phase,
+        Phase::Paused
+    );
+    assert_eq!(
+        f.actual, CLOSED,
+        "the hold keeps pressure: every valve closed"
+    );
     super::progress::flush(&f.state);
     let controls = super::progress::controls(&f.state).expect("held run controls");
     let choice = controls.hold_choice.expect("Cold flow / Dump choice");
@@ -1906,14 +2494,26 @@ async fn nitrogen_hold_offers_cold_flow_that_releases_the_held_pressure_without_
     f.start().await;
     // The configured 100 psi target is below the 115 psi held: no nitrogen.
     f.until(ColdPhase::AwaitingRelease, 115.);
-    let sent: Vec<_> = f.sent.lock().unwrap()[before..].iter().map(|(k, b)| (k.clone(), b[0] & 0x7f)).collect();
-    assert!(!sent.iter().any(|(k, c)| k == "ACTUATOR_COMMAND" && *c == 9), "never re-pressurises: {sent:?}");
-    assert!(!sent.iter().any(|(k, c)| k == "VALVE_COMMAND" && *c == 0), "pilot waits for release");
+    let sent: Vec<_> = f.sent.lock().unwrap()[before..]
+        .iter()
+        .map(|(k, b)| (k.clone(), b[0] & 0x7f))
+        .collect();
+    assert!(
+        !sent.iter().any(|(k, c)| k == "ACTUATOR_COMMAND" && *c == 9),
+        "never re-pressurises: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|(k, c)| k == "VALVE_COMMAND" && *c == 0),
+        "pilot waits for release"
+    );
     let rt = f.state.gse.lock().unwrap();
     assert!(rt.engine.test_hold().is_none());
     if !crate::runtime_mode::is_hitl() {
         assert!(
-            rt.operational.saved.qualification.completed(Milestone::NitrogenTest),
+            rt.operational
+                .saved
+                .qualification
+                .completed(Milestone::NitrogenTest),
             "the passed hold completes the nitrogen (cold-flow) qualification"
         );
     }
@@ -1921,70 +2521,127 @@ async fn nitrogen_hold_offers_cold_flow_that_releases_the_held_pressure_without_
 
 #[tokio::test]
 async fn nitrogen_hold_cold_flow_target_is_capped_at_the_test_top_step() {
-    if crate::operator_queue::isolated_native_case(module_path!(),
-        "nitrogen_hold_cold_flow_target_is_capped_at_the_test_top_step") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "nitrogen_hold_cold_flow_target_is_capped_at_the_test_top_step",
+    ) {
+        return;
+    }
     let mut f = Fixture::new().await;
     {
         let mut rt = f.state.gse.lock().unwrap();
         rt.engine.config.cold_flow_target_psi = None; // folded into the test top step
         rt.engine.status.baseline = Some(gse_sequence::Baseline {
-            average_psi: 0.0, min_psi: 0.0, max_psi: 0.0, noise_psi: 0.5, samples: 50,
+            average_psi: 0.0,
+            min_psi: 0.0,
+            max_psi: 0.0,
+            noise_psi: 0.5,
+            samples: 50,
         });
-        if !crate::runtime_mode::is_hitl() { rt.operational.running = true; }
+        if !crate::runtime_mode::is_hitl() {
+            rt.operational.running = true;
+        }
         let now = rt.now();
         let reserved = super::progress::reserve(&f.state);
         let input = rt.input(true, true);
         rt.progress_start(reserved, Kind::NitrogenTest, input);
-        let _ = rt.engine.hold_test_pressure(now, gse_sequence::TestHold::Failed("leak".into()));
+        let _ = rt
+            .engine
+            .hold_test_pressure(now, gse_sequence::TestHold::Failed("leak".into()));
     }
     for _ in 0..20 {
         f.step(110.);
     }
-    if !crate::runtime_mode::is_hitl() { f.state.gse.lock().unwrap().operational.topology_stable = true; }
+    if !crate::runtime_mode::is_hitl() {
+        f.state.gse.lock().unwrap().operational.topology_stable = true;
+    }
     super::progress::flush(&f.state);
-    let choice = super::progress::controls(&f.state).unwrap().hold_choice.unwrap();
+    let choice = super::progress::controls(&f.state)
+        .unwrap()
+        .hold_choice
+        .unwrap();
     assert!(!choice.passed);
     assert!(choice.message.starts_with("Nitrogen test failed: leak"));
     assert!(choice.cold_flow.allowed, "{:?}", choice.cold_flow);
     f.start().await;
-    let target = f.state.gse.lock().unwrap().cold_flow.as_ref().unwrap().controller.observation().target_psi;
+    let target = f
+        .state
+        .gse
+        .lock()
+        .unwrap()
+        .cold_flow
+        .as_ref()
+        .unwrap()
+        .controller
+        .observation()
+        .target_psi;
     assert_eq!(target, 110.0, "min(top step 120, held 110)");
 }
 
 #[tokio::test]
 async fn dump_route_is_offered_only_at_a_nitrogen_hold_and_keeps_the_run() {
-    if crate::operator_queue::isolated_native_case(module_path!(),
-        "dump_route_is_offered_only_at_a_nitrogen_hold_and_keeps_the_run") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "dump_route_is_offered_only_at_a_nitrogen_hold_and_keeps_the_run",
+    ) {
+        return;
+    }
     let mut f = Fixture::new().await;
     let key = {
         let mut rt = f.state.gse.lock().unwrap();
         rt.engine.status.baseline = Some(gse_sequence::Baseline {
-            average_psi: 0.0, min_psi: 0.0, max_psi: 0.0, noise_psi: 0.5, samples: 50,
+            average_psi: 0.0,
+            min_psi: 0.0,
+            max_psi: 0.0,
+            noise_psi: 0.5,
+            samples: 50,
         });
-        if !crate::runtime_mode::is_hitl() { rt.operational.running = true; }
+        if !crate::runtime_mode::is_hitl() {
+            rt.operational.running = true;
+        }
         let reserved = super::progress::reserve(&f.state);
         let input = rt.input(true, true);
         rt.progress_start(reserved, Kind::NitrogenTest, input);
         rt.progress.current().unwrap().key.clone()
     };
     // Not offered before the hold.
-    let (code, _) = f.call("/api/gse/sequences/dump", serde_json::to_value(&key).unwrap(), Some("cold-origin-token")).await;
+    let (code, _) = f
+        .call(
+            "/api/gse/sequences/dump",
+            serde_json::to_value(&key).unwrap(),
+            Some("cold-origin-token"),
+        )
+        .await;
     assert_eq!(code, StatusCode::CONFLICT);
     {
         let mut rt = f.state.gse.lock().unwrap();
         let now = rt.now();
-        let _ = rt.engine.hold_test_pressure(now, gse_sequence::TestHold::Passed);
+        let _ = rt
+            .engine
+            .hold_test_pressure(now, gse_sequence::TestHold::Passed);
     }
     for _ in 0..20 {
         f.step(115.);
     }
-    if !crate::runtime_mode::is_hitl() { f.state.gse.lock().unwrap().operational.topology_stable = true; }
-    let (code, value) = f.call("/api/gse/sequences/dump", serde_json::to_value(&key).unwrap(), Some("cold-origin-token")).await;
+    if !crate::runtime_mode::is_hitl() {
+        f.state.gse.lock().unwrap().operational.topology_stable = true;
+    }
+    let (code, value) = f
+        .call(
+            "/api/gse/sequences/dump",
+            serde_json::to_value(&key).unwrap(),
+            Some("cold-origin-token"),
+        )
+        .await;
     assert_eq!(code, StatusCode::OK, "{value}");
     let rt = f.state.gse.lock().unwrap();
     assert_eq!(rt.engine.status.phase, Phase::Dumping);
     assert!(rt.engine.dumping_to_zero());
-    assert_eq!(rt.progress.current().unwrap().key, key, "same run; its modal stays open");
+    assert_eq!(
+        rt.progress.current().unwrap().key,
+        key,
+        "same run; its modal stays open"
+    );
     assert!(!rt.progress.current().unwrap().outcome.terminal());
 }
 
@@ -1995,11 +2652,18 @@ async fn dump_route_is_offered_only_at_a_nitrogen_hold_and_keeps_the_run() {
 /// must do the same, and must stay Cancelled when it does not.
 #[test]
 fn ending_cold_flow_returns_to_passed_only_while_the_nitrogen_result_counts() {
-    for mode in [crate::station_mode::Mode::Normal, crate::station_mode::Mode::Hitl] {
+    for mode in [
+        crate::station_mode::Mode::Normal,
+        crate::station_mode::Mode::Hitl,
+    ] {
         let _mode = crate::runtime_mode::test_support::thread_mode(mode);
         let hitl = mode == crate::station_mode::Mode::Hitl;
         let baseline = gse_sequence::Baseline {
-            average_psi: 0.0, min_psi: 0.0, max_psi: 0.0, noise_psi: 0.5, samples: 50,
+            average_psi: 0.0,
+            min_psi: 0.0,
+            max_psi: 0.0,
+            noise_psi: 0.5,
+            samples: 50,
         };
         for counts in [true, false] {
             let mut rt = Runtime::default();
@@ -2008,25 +2672,43 @@ fn ending_cold_flow_returns_to_passed_only_while_the_nitrogen_result_counts() {
                 rt.engine.status.nitrogen_passed = counts;
                 rt.engine.status.baseline = Some(baseline.clone());
             } else {
-                rt.operational.saved.qualification.complete(Milestone::SelfTest, 0).unwrap();
+                rt.operational
+                    .saved
+                    .qualification
+                    .complete(Milestone::SelfTest, 0)
+                    .unwrap();
                 if counts {
-                    rt.operational.saved.qualification.complete(Milestone::NitrogenTest, 0).unwrap();
+                    rt.operational
+                        .saved
+                        .qualification
+                        .complete(Milestone::NitrogenTest, 0)
+                        .unwrap();
                     rt.operational.saved.baseline = Some(baseline.clone());
                 }
             }
             // Cold flow owns the engine as Paused while it runs.
             rt.engine.status.phase = Phase::Paused;
             end_engine_after_cold_flow(&mut rt);
-            let want = if counts { Phase::Passed } else { Phase::Cancelled };
+            let want = if counts {
+                Phase::Passed
+            } else {
+                Phase::Cancelled
+            };
             assert_eq!(rt.engine.status.phase, want, "{mode:?} counts={counts}");
             assert_eq!(rt.engine.status.nitrogen_passed, counts, "{mode:?}");
             if counts {
-                assert!(rt.engine.status.baseline.is_some(), "{mode:?}: fill needs the zero baseline");
+                assert!(
+                    rt.engine.status.baseline.is_some(),
+                    "{mode:?}: fill needs the zero baseline"
+                );
             }
             // The fill gate itself is unchanged: it admits only from Passed.
             let input = Inputs {
                 now_ms: 1000,
-                pressure: Some(gse_sequence::Sample { value: 0.0, at_ms: 1000 }),
+                pressure: Some(gse_sequence::Sample {
+                    value: 0.0,
+                    at_ms: 1000,
+                }),
                 valves: [None; 5],
                 prelaunch: true,
                 interlock: true,
@@ -2042,8 +2724,12 @@ fn ending_cold_flow_returns_to_passed_only_while_the_nitrogen_result_counts() {
 /// StartFill is admitted and the fill configures its valves.
 #[tokio::test]
 async fn cold_flow_cancelled_from_a_passed_hold_unlocks_the_fill() {
-    if crate::operator_queue::isolated_native_case(module_path!(),
-        "cold_flow_cancelled_from_a_passed_hold_unlocks_the_fill") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "cold_flow_cancelled_from_a_passed_hold_unlocks_the_fill",
+    ) {
+        return;
+    }
     let mut f = Fixture::new().await;
     let path = f._root.0.join("qualification.json");
     let mut targets = f.state.fill_targets_snapshot();
@@ -2052,27 +2738,43 @@ async fn cold_flow_cancelled_from_a_passed_hold_unlocks_the_fill() {
     {
         let mut rt = f.state.gse.lock().unwrap();
         rt.engine.status.baseline = Some(gse_sequence::Baseline {
-            average_psi: 0.0, min_psi: 0.0, max_psi: 0.0, noise_psi: 0.5, samples: 50,
+            average_psi: 0.0,
+            min_psi: 0.0,
+            max_psi: 0.0,
+            noise_psi: 0.5,
+            samples: 50,
         });
         if !crate::runtime_mode::is_hitl() {
             rt.operational.path = Some(path.clone());
-            rt.operational.saved.qualification.complete(Milestone::SelfTest, 0).unwrap();
+            rt.operational
+                .saved
+                .qualification
+                .complete(Milestone::SelfTest, 0)
+                .unwrap();
             rt.operational.running = true;
         }
         let now = rt.now();
         let reserved = super::progress::reserve(&f.state);
         let input = rt.input(true, true);
         rt.progress_start(reserved, Kind::NitrogenTest, input);
-        let _ = rt.engine.hold_test_pressure(now, gse_sequence::TestHold::Passed);
+        let _ = rt
+            .engine
+            .hold_test_pressure(now, gse_sequence::TestHold::Passed);
     }
     for _ in 0..20 {
         f.step(115.);
     }
-    if !crate::runtime_mode::is_hitl() { f.state.gse.lock().unwrap().operational.topology_stable = true; }
+    if !crate::runtime_mode::is_hitl() {
+        f.state.gse.lock().unwrap().operational.topology_stable = true;
+    }
     let key = f.start().await;
     f.until(ColdPhase::AwaitingRelease, 115.);
     let (code, value) = f
-        .call("/api/gse/sequences/cancel", serde_json::to_value(&key).unwrap(), Some("cold-origin-token"))
+        .call(
+            "/api/gse/sequences/cancel",
+            serde_json::to_value(&key).unwrap(),
+            Some("cold-origin-token"),
+        )
         .await;
     assert_eq!(code, StatusCode::OK, "{value}");
     for _ in 0..300 {
@@ -2085,29 +2787,52 @@ async fn cold_flow_cancelled_from_a_passed_hold_unlocks_the_fill() {
     for _ in 0..5 {
         f.step(0.);
     }
-    if !crate::runtime_mode::is_hitl() { f.state.gse.lock().unwrap().operational.topology_stable = true; }
+    if !crate::runtime_mode::is_hitl() {
+        f.state.gse.lock().unwrap().operational.topology_stable = true;
+    }
     {
         let rt = f.state.gse.lock().unwrap();
-        assert_eq!(rt.engine.status.phase, Phase::Passed, "{}", rt.engine.status.message);
+        assert_eq!(
+            rt.engine.status.phase,
+            Phase::Passed,
+            "{}",
+            rt.engine.status.message
+        );
         assert!(rt.engine.status.nitrogen_passed);
     }
-    assert_eq!(command_allowed(&f.state, &TelemetryCommand::StartFill), Some(true));
+    assert_eq!(
+        command_allowed(&f.state, &TelemetryCommand::StartFill),
+        Some(true)
+    );
     assert!(handle_command(&f.state, &TelemetryCommand::StartFill));
     let phase = f.state.gse.lock().unwrap().engine.status.phase;
-    assert_eq!(phase, Phase::FillSetup, "{}", f.state.gse.lock().unwrap().engine.status.message);
+    assert_eq!(
+        phase,
+        Phase::FillSetup,
+        "{}",
+        f.state.gse.lock().unwrap().engine.status.message
+    );
 }
 
 /// A cold flow started at rest, without a counting nitrogen test, still ends
 /// Cancelled and the fill stays refused.
 #[tokio::test]
 async fn cold_flow_without_a_counting_nitrogen_test_stays_cancelled() {
-    if crate::operator_queue::isolated_native_case(module_path!(),
-        "cold_flow_without_a_counting_nitrogen_test_stays_cancelled") { return; }
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "cold_flow_without_a_counting_nitrogen_test_stays_cancelled",
+    ) {
+        return;
+    }
     let mut f = Fixture::new().await;
     let key = f.start().await;
     f.hold();
     let (code, value) = f
-        .call("/api/gse/sequences/cancel", serde_json::to_value(&key).unwrap(), Some("cold-origin-token"))
+        .call(
+            "/api/gse/sequences/cancel",
+            serde_json::to_value(&key).unwrap(),
+            Some("cold-origin-token"),
+        )
         .await;
     assert_eq!(code, StatusCode::OK, "{value}");
     for _ in 0..300 {

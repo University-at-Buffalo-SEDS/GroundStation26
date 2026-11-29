@@ -115,7 +115,11 @@ impl Target {
     }
     fn parse(id: &str) -> Option<Self> {
         if let Some(mode) = id.strip_suffix("-firmware-sim") {
-            return Some(Self { mode: parse_mode(mode)?, simulation: false, firmware: true });
+            return Some(Self {
+                mode: parse_mode(mode)?,
+                simulation: false,
+                firmware: true,
+            });
         }
         let (mode, simulation) = match id.strip_suffix("-simulation") {
             Some(mode) => (mode, true),
@@ -130,7 +134,9 @@ impl Target {
     fn label(self, rrls: bool) -> String {
         let mode = mode_label(self.mode);
         if self.firmware {
-            return format!("{mode} · SIMULATED FIRMWARE (every board's real firmware, native SITL)");
+            return format!(
+                "{mode} · SIMULATED FIRMWARE (every board's real firmware, native SITL)"
+            );
         }
         match (rrls, self.mode, self.simulation) {
             (true, _, false) => format!("RRLS {mode} · paired primary over radio"),
@@ -146,12 +152,16 @@ impl Target {
         }
         match (rrls, self.simulation) {
             (true, false) => {
-                "Radio link to the paired primary; live operations stay read-only on the RRLS".into()
+                "Radio link to the paired primary; live operations stay read-only on the RRLS"
+                    .into()
             }
             (true, true) => {
                 "Simulated paired primary on a local pseudo-terminal; no radio output".into()
             }
-            (false, true) => "Simulated rocket telemetry and actions from testing mode's internal flight model".into(),
+            (false, true) => {
+                "Simulated rocket telemetry and actions from testing mode's internal flight model"
+                    .into()
+            }
             (false, false) => format!(
                 "Physical station links and outputs as defined by {} mode",
                 mode_label(self.mode)
@@ -238,11 +248,19 @@ impl Config {
                 [false, true]
                     .into_iter()
                     .filter(move |simulation| !simulation || simulation_supported(mode, self.rrls))
-                    .map(move |simulation| Target { mode, simulation, firmware: false })
+                    .map(move |simulation| Target {
+                        mode,
+                        simulation,
+                        firmware: false,
+                    })
             })
             .collect();
         if !self.rrls {
-            targets.extend(FIRMWARE_SIM_MODES.into_iter().map(|mode| Target { mode, simulation: false, firmware: true }));
+            targets.extend(FIRMWARE_SIM_MODES.into_iter().map(|mode| Target {
+                mode,
+                simulation: false,
+                firmware: true,
+            }));
         }
         targets
     }
@@ -255,7 +273,9 @@ impl Config {
     /// Why no switch at all is possible here.
     fn change_supported(&self) -> Result<(), String> {
         if self.flight_sim {
-            return Err("This is an isolated FlightSim session; it cannot change station mode.".into());
+            return Err(
+                "This is an isolated FlightSim session; it cannot change station mode.".into(),
+            );
         }
         Ok(())
     }
@@ -315,7 +335,10 @@ thread_local! {
 /// `{"mode","label","policy_epoch","layout_revision"}` of the last switch.
 pub(crate) fn last_change() -> Option<Value> {
     #[cfg(not(test))]
-    return LAST_CHANGE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    return LAST_CHANGE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     #[cfg(test)]
     return LAST_CHANGE.with(|change| change.borrow().clone());
 }
@@ -379,7 +402,11 @@ pub(crate) fn selection_dir() -> PathBuf {
 /// Mode saved by the last confirmed switch for this station's role.
 #[cfg(not(test))]
 pub(crate) fn saved_mode() -> Option<Mode> {
-    let role = if crate::rrls::is_rrls() { "rrls" } else { "primary" };
+    let role = if crate::rrls::is_rrls() {
+        "rrls"
+    } else {
+        "primary"
+    };
     read_selection(&selection_dir())
         .filter(|selection| selection.role == role)
         .and_then(|selection| parse_mode(&selection.mode))
@@ -480,7 +507,12 @@ fn restart_signal_global() -> &'static Arc<RestartSignal> {
 fn global() -> Arc<Switch> {
     static SWITCH: OnceLock<Arc<Switch>> = OnceLock::new();
     SWITCH
-        .get_or_init(|| Arc::new(Switch::new(Config::from_env(), restart_signal_global().clone())))
+        .get_or_init(|| {
+            Arc::new(Switch::new(
+                Config::from_env(),
+                restart_signal_global().clone(),
+            ))
+        })
         .clone()
 }
 /// Resolves once an accepted mode switch requests the clean shutdown.
@@ -646,7 +678,12 @@ impl Switch {
             "reason": (!notes.is_empty()).then(|| notes.join(" ")),
         })
     }
-    fn admit(&self, principal: &AuthPrincipal, state: &AppState, binding: &Binding) -> Result<Target, Refusal> {
+    fn admit(
+        &self,
+        principal: &AuthPrincipal,
+        state: &AppState,
+        binding: &Binding,
+    ) -> Result<Target, Refusal> {
         if !can_change(principal) {
             return Err(Refusal::forbidden(
                 "Station mode changes need an administrator or an operator allowed the StationMode command.",
@@ -658,7 +695,11 @@ impl Switch {
         }
         let target = Target::parse(&binding.target_id)
             .filter(|target| self.config.targets().contains(target))
-            .ok_or_else(|| Refusal::conflict("That mode and simulation combination is not available on this station."))?;
+            .ok_or_else(|| {
+                Refusal::conflict(
+                    "That mode and simulation combination is not available on this station.",
+                )
+            })?;
         if *binding != self.binding(&principal_context(principal), &binding.target_id) {
             return Err(Refusal::conflict(
                 "Station mode status changed since it was read. Refresh and review again.",
@@ -667,7 +708,9 @@ impl Switch {
         if target == self.config.current() {
             return Err(Refusal::conflict("That combination is already active."));
         }
-        self.config.target_supported(target).map_err(Refusal::conflict)?;
+        self.config
+            .target_supported(target)
+            .map_err(Refusal::conflict)?;
         if let Some(busy) = station_busy(state, self.config.rrls) {
             return Err(Refusal::conflict(format!("Station is not idle: {busy}")));
         }
@@ -678,7 +721,12 @@ impl Switch {
         }
         Ok(target)
     }
-    fn prepare(&self, principal: &AuthPrincipal, state: &AppState, body: &[u8]) -> Result<Value, Refusal> {
+    fn prepare(
+        &self,
+        principal: &AuthPrincipal,
+        state: &AppState,
+        body: &[u8],
+    ) -> Result<Value, Refusal> {
         let binding: Binding = serde_json::from_slice(body)
             .map_err(|_| Refusal::bad_request("Invalid station mode review request."))?;
         let target = self.admit(principal, state, &binding)?;
@@ -705,7 +753,9 @@ impl Switch {
             )
         };
         if self.config.rrls {
-            summary.push_str(" This changes only this RRLS; the primary's mode is never changed from here.");
+            summary.push_str(
+                " This changes only this RRLS; the primary's mode is never changed from here.",
+            );
             if target.simulation {
                 summary.push_str(" In simulation the RRLS radio is replaced by a simulated paired primary and sends no radio output.");
             }
@@ -751,18 +801,21 @@ impl Switch {
         // naming another ticket cannot retire the pending review.
         let ticket = {
             let mut runtime = self.runtime.lock().unwrap();
-            let named = runtime
-                .ticket
-                .as_ref()
-                .is_some_and(|t| t.ticket == request.ticket && t.transition_id == request.transition_id);
+            let named = runtime.ticket.as_ref().is_some_and(|t| {
+                t.ticket == request.ticket && t.transition_id == request.transition_id
+            });
             named.then(|| runtime.ticket.take()).flatten()
         }
-        .ok_or_else(|| Refusal::conflict("This mode review is unknown or was already used. Review again."))?;
+        .ok_or_else(|| {
+            Refusal::conflict("This mode review is unknown or was already used. Review again.")
+        })?;
         if ticket.created.elapsed() > TICKET_TTL {
             return Err(Refusal::conflict("This mode review expired. Review again."));
         }
         if ticket.principal != principal_context(principal) || ticket.binding != request.binding {
-            return Err(Refusal::conflict("This mode review belongs to another session or target."));
+            return Err(Refusal::conflict(
+                "This mode review belongs to another session or target.",
+            ));
         }
         let target = self.admit(principal, state, &request.binding)?;
         // From here every Launch press is refused until the switch ends, and a
@@ -799,7 +852,8 @@ impl Switch {
         };
         let path = self.config.dir.join(SELECTION_FILE);
         let previous = std::fs::read(&path).ok();
-        let bytes = serde_json::to_vec_pretty(&selection).map_err(|e| Refusal::internal(e.to_string()))?;
+        let bytes =
+            serde_json::to_vec_pretty(&selection).map_err(|e| Refusal::internal(e.to_string()))?;
         write_durable(&path, &bytes)
             .map_err(|e| Refusal::internal(format!("Could not save the mode selection: {e}")))?;
         let in_process = self.config.in_process(target);
@@ -824,7 +878,11 @@ impl Switch {
             self.config.current().id(),
             target.id(),
             selection.requested_by,
-            if in_process { "switching in process" } else { "restarting" }
+            if in_process {
+                "switching in process"
+            } else {
+                "restarting"
+            }
         );
         let switch = self.clone();
         let state = state.clone();
@@ -852,7 +910,13 @@ impl Switch {
     /// Changes the mode in this process. The idle check runs again under the
     /// runtime-mode gate, so no mode-dependent operation can start between
     /// the check and the change; on refusal the saved selection is restored.
-    fn finish_switch(&self, state: &Arc<AppState>, target: Target, path: &Path, previous: Option<Vec<u8>>) {
+    fn finish_switch(
+        &self,
+        state: &Arc<AppState>,
+        target: Target,
+        path: &Path,
+        previous: Option<Vec<u8>>,
+    ) {
         let rrls = self.config.rrls;
         let station_resets = self.config.station_resets;
         let from = crate::runtime_mode::current();
@@ -865,12 +929,17 @@ impl Switch {
                 }
                 self.config.target_supported(target)?;
                 // Last: from here to the reset no automatic abort is decided.
-                *hold.borrow_mut() = Some(crate::gse::hold_for_mode_switch(state)
-                    .map_err(|busy| format!("Station became active before the switch: {busy}"))?);
+                *hold.borrow_mut() =
+                    Some(crate::gse::hold_for_mode_switch(state).map_err(|busy| {
+                        format!("Station became active before the switch: {busy}")
+                    })?);
                 Ok(())
             },
             |token| {
-                let hold = hold.borrow_mut().take().expect("held by the admission above");
+                let hold = hold
+                    .borrow_mut()
+                    .take()
+                    .expect("held by the admission above");
                 apply_switch(state, from, token, station_resets, hold);
                 let change = json!({
                     "mode": mode_id(token.mode),
@@ -913,7 +982,8 @@ impl Switch {
                 let restored = restore_selection(path, previous);
                 if let Some(transition) = runtime.transition.as_mut() {
                     transition.state = "failed";
-                    transition.phase = "Switch refused; the station stays in its current mode".into();
+                    transition.phase =
+                        "Switch refused; the station stays in its current mode".into();
                     transition.error = Some(match restored {
                         Ok(()) => error.clone(),
                         Err(restore) => format!(
@@ -956,7 +1026,11 @@ fn restore_selection(path: &Path, previous: Option<Vec<u8>>) -> std::io::Result<
     match previous {
         Some(bytes) => write_durable(path, &bytes),
         None => std::fs::remove_file(path).or_else(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(e)
+            }
         }),
     }
 }
@@ -974,15 +1048,21 @@ fn apply_switch(
     hold: crate::gse::ModeSwitchHold,
 ) {
     // HITL operator interlocks start released, as at start.
-    state.hitl_button_interlock_enabled.store(false, Ordering::SeqCst);
-    state.hitl_launch_interlock_enabled.store(false, Ordering::SeqCst);
+    state
+        .hitl_button_interlock_enabled
+        .store(false, Ordering::SeqCst);
+    state
+        .hitl_launch_interlock_enabled
+        .store(false, Ordering::SeqCst);
     for interlock in state.hitl_safety_interlocks.iter() {
         interlock.store(false, Ordering::SeqCst);
     }
     state
         .hitl_physical_launch_uses_ground_station
         .store(false, Ordering::SeqCst);
-    state.launch_sequence_command_pending.store(false, Ordering::SeqCst);
+    state
+        .launch_sequence_command_pending
+        .store(false, Ordering::SeqCst);
     // A testing-mode modeled retraction never survives into another session.
     crate::actuator_plumbing::clear_modeled_retraction_for_mode_switch(state);
     {
@@ -1011,7 +1091,9 @@ fn apply_switch(
     // The recording keeps going across an in-process switch: mark the new mode
     // in it, so a replay of this segment presents each part in its own mode.
     for row in crate::igt::recording_start_rows(state) {
-        let _ = state.db_queue_tx.try_send(crate::telemetry_db::DbQueueItem::Write(row));
+        let _ = state
+            .db_queue_tx
+            .try_send(crate::telemetry_db::DbQueueItem::Write(row));
     }
     // The policy the UI shows and the server enforces, for the new mode.
     crate::sequences::refresh_action_policy_projection(state);
@@ -1091,28 +1173,41 @@ impl IntoResponse for Refusal {
 }
 
 async fn status(switch: Arc<Switch>, state: Arc<AppState>, headers: HeaderMap) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(principal) => principal,
-        Err(error) => return error,
-    };
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(principal) => principal,
+            Err(error) => return error,
+        };
     let busy = station_busy(&state, switch.config.rrls);
     Json(switch.snapshot(&principal, busy)).into_response()
 }
-async fn prepare(switch: Arc<Switch>, state: Arc<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(principal) => principal,
-        Err(error) => return error,
-    };
+async fn prepare(
+    switch: Arc<Switch>,
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(principal) => principal,
+            Err(error) => return error,
+        };
     match switch.prepare(&principal, &state, &body) {
         Ok(value) => Json(value).into_response(),
         Err(refusal) => refusal.into_response(),
     }
 }
-async fn confirm(switch: Arc<Switch>, state: Arc<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let principal = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(principal) => principal,
-        Err(error) => return error,
-    };
+async fn confirm(
+    switch: Arc<Switch>,
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(principal) => principal,
+            Err(error) => return error,
+        };
     match switch.confirm(&principal, &state, &body) {
         Ok(value) => Json(value).into_response(),
         Err(refusal) => refusal.into_response(),
@@ -1128,19 +1223,27 @@ pub(crate) fn routes_with(fixed: Option<Arc<Switch>>) -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/api/station-modes",
-            get(move |State(state): State<Arc<AppState>>, headers: HeaderMap| status(a(), state, headers)),
+            get(
+                move |State(state): State<Arc<AppState>>, headers: HeaderMap| {
+                    status(a(), state, headers)
+                },
+            ),
         )
         .route(
             "/api/station-modes/prepare",
-            post(move |State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes| {
-                prepare(b(), state, headers, body)
-            }),
+            post(
+                move |State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes| {
+                    prepare(b(), state, headers, body)
+                },
+            ),
         )
         .route(
             "/api/station-modes/confirm",
-            post(move |State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes| {
-                confirm(c(), state, headers, body)
-            }),
+            post(
+                move |State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes| {
+                    confirm(c(), state, headers, body)
+                },
+            ),
         )
 }
 

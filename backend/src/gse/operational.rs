@@ -83,9 +83,9 @@ impl Saved {
                 || b.min_psi > b.average_psi
                 || b.average_psi > b.max_psi
                 || b.noise_psi < 0.0)
-            {
-                return Err("Invalid saved pressure baseline".into());
-            }
+        {
+            return Err("Invalid saved pressure baseline".into());
+        }
         if self.qualification.nitrogen_satisfied() && self.baseline.is_none() {
             return Err("Saved nitrogen test has no pressure baseline".into());
         }
@@ -123,7 +123,10 @@ impl Saved {
     /// `save` through a temporary file of its own, for a write made without
     /// the GSE lock while a `save` under it may be running.
     pub(super) fn save_aside(&self, path: &Path) -> Result<(), String> {
-        self.save_via(path, path.with_extension(format!("upload-{:016x}", rand::random::<u64>())))
+        self.save_via(
+            path,
+            path.with_extension(format!("upload-{:016x}", rand::random::<u64>())),
+        )
     }
     fn save_via(&self, path: &Path, temporary: PathBuf) -> Result<(), String> {
         self.validate()?;
@@ -331,7 +334,11 @@ impl Operational {
         restore: &crate::checklists::CompletionEvent,
     ) -> Result<Option<Saved>, String> {
         if self.saved.qualification == fire.prior
-            && !self.saved.pending_checklists.iter().any(|event| event.id == fire.clear_event)
+            && !self
+                .saved
+                .pending_checklists
+                .iter()
+                .any(|event| event.id == fire.clear_event)
         {
             return Ok(None);
         }
@@ -340,9 +347,17 @@ impl Operational {
         }
         let mut next = self.saved.clone();
         next.qualification = fire.prior.clone();
-        if let Some(at) = next.pending_checklists.iter().position(|event| event.id == fire.clear_event) {
+        if let Some(at) = next
+            .pending_checklists
+            .iter()
+            .position(|event| event.id == fire.clear_event)
+        {
             next.pending_checklists.remove(at);
-        } else if !next.pending_checklists.iter().any(|event| event.id == restore.id) {
+        } else if !next
+            .pending_checklists
+            .iter()
+            .any(|event| event.id == restore.id)
+        {
             next.pending_checklists.push(restore.clone());
         }
         next.validate()?;
@@ -356,7 +371,9 @@ impl Operational {
             sequence: crate::checklists::Sequence::NitrogenTest,
             at_ms: crate::telemetry_task::get_current_timestamp_ms() as i64,
             action: match fire.prior.nitrogen_override() {
-                Some(evidence) => crate::checklists::CompletionAction::Override { operator: evidence.operator.clone() },
+                Some(evidence) => crate::checklists::CompletionAction::Override {
+                    operator: evidence.operator.clone(),
+                },
                 None => crate::checklists::CompletionAction::Passed,
             },
         }
@@ -588,7 +605,10 @@ mod checklist_outbox_tests {
     #[test]
     fn unfinished_or_stale_runs_cannot_enqueue_a_success() {
         crate::mode_suite!(Normal, TestFire, Testing);
-        let mut op = Operational { run_generation: 1, ..Operational::default() };
+        let mut op = Operational {
+            run_generation: 1,
+            ..Operational::default()
+        };
         assert!(op.complete(Milestone::SelfTest).is_err());
         assert!(op.saved.pending_checklists.is_empty());
         assert!(!op.saved.qualification.completed(Milestone::SelfTest));
@@ -660,13 +680,20 @@ pub(in crate::gse) mod persist_diagnostic {
     static SAVED: Mutex<Vec<(PathBuf, bool, bool)>> = Mutex::new(Vec::new());
     pub(super) fn saved(path: &Path, record: &super::Saved) {
         let fire = record.qualification.stage() == gse_sequence::qualification::MissionStage::Fire;
-        SAVED.lock().unwrap().push((path.to_path_buf(), record.automatic_abort_claimed, fire));
+        SAVED
+            .lock()
+            .unwrap()
+            .push((path.to_path_buf(), record.automatic_abort_claimed, fire));
     }
     pub fn take_saved(path: &Path) -> Vec<(bool, bool)> {
         let mut all = SAVED.lock().unwrap();
-        let (mine, others) = all.drain(..).partition::<Vec<_>, _>(|entry| entry.0 == path);
+        let (mine, others) = all
+            .drain(..)
+            .partition::<Vec<_>, _>(|entry| entry.0 == path);
         *all = others;
-        mine.into_iter().map(|(_, claimed, fire)| (claimed, fire)).collect()
+        mine.into_iter()
+            .map(|(_, claimed, fire)| (claimed, fire))
+            .collect()
     }
     pub fn arm(path: PathBuf) -> (mpsc::Receiver<Instant>, mpsc::Sender<()>) {
         let (entry_tx, entry_rx) = mpsc::channel();

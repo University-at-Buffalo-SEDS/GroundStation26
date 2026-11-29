@@ -143,7 +143,13 @@ impl Plant {
         use crate::apogee_planner::hybrid;
         let params = hybrid::calibrated(None);
         let atm = hybrid::ATM;
-        hybrid::ox_flow_at(&params, hybrid::data(), tank_psig * hybrid::PSI + atm, vapour_psig.max(1.0) * hybrid::PSI + atm, atm)
+        hybrid::ox_flow_at(
+            &params,
+            hybrid::data(),
+            tank_psig * hybrid::PSI + atm,
+            vapour_psig.max(1.0) * hybrid::PSI + atm,
+            atm,
+        )
     }
     fn integrate(&mut self, dt: f64, v: Valves, p: Parameters) {
         let old_headspace = (p.tank_volume_m3 - self.liquid_kg / p.liquid_density_kg_m3)
@@ -194,7 +200,14 @@ mod motor_tests {
         let p = Parameters::default();
         assert!((p.tank_volume_m3 * 1000.0 - 15.8537).abs() < 1e-9);
         assert!(p.validate());
-        assert!(!Parameters { max_liquid_kg: 12.0, ..p }.validate(), "12 kg would overfill 15.85 L at 95 %");
+        assert!(
+            !Parameters {
+                max_liquid_kg: 12.0,
+                ..p
+            }
+            .validate(),
+            "12 kg would overfill 15.85 L at 95 %"
+        );
     }
 
     #[test]
@@ -206,8 +219,20 @@ mod motor_tests {
         let flow = Plant::motor_ox_flow(745.0, 745.0);
         assert!(flow > 1.0 && flow < 5.0, "about 2 kg/s at 745 psi: {flow}");
         a.step(0, Valves::default(), p).unwrap();
-        a.step(1000, Valves { pilot: true, ..Default::default() }, p).unwrap();
-        assert!((8.0 - a.liquid_kg - flow).abs() < 0.3 * flow, "drained {} in 1 s", 8.0 - a.liquid_kg);
+        a.step(
+            1000,
+            Valves {
+                pilot: true,
+                ..Default::default()
+            },
+            p,
+        )
+        .unwrap();
+        assert!(
+            (8.0 - a.liquid_kg - flow).abs() < 0.3 * flow,
+            "drained {} in 1 s",
+            8.0 - a.liquid_kg
+        );
     }
 }
 

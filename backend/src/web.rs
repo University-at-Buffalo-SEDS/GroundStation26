@@ -117,9 +117,15 @@ fn over_range_from_row(row: &sqlx::sqlite::SqliteRow) -> (u32, u32) {
 
 fn recorded_values_from_row(row: &sqlx::sqlite::SqliteRow, volts_from_id: i64) -> Vec<Option<f32>> {
     let mut values = values_from_row(row);
-    if row.try_get::<i64, _>("id").is_ok_and(|id| id < volts_from_id) {
+    if row
+        .try_get::<i64, _>("id")
+        .is_ok_and(|id| id < volts_from_id)
+    {
         let data_type = row.try_get::<String, _>("data_type").unwrap_or_default();
-        let payload = row.try_get::<Option<String>, _>("payload_json").ok().flatten();
+        let payload = row
+            .try_get::<Option<String>, _>("payload_json")
+            .ok()
+            .flatten();
         loadcell::legacy_loadcell_row_to_volts(&data_type, payload.as_deref(), &mut values);
     }
     values
@@ -213,9 +219,9 @@ fn bounded_display_history(rows: Vec<TelemetryRow>, max_rows: usize) -> Vec<Tele
                         .iter()
                         .enumerate()
                         .max_by(|(_, a), (_, b)| value(a).total_cmp(&value(b)))
-                    {
-                        selected.insert(start + index);
-                    }
+                {
+                    selected.insert(start + index);
+                }
             }
         }
         output.extend(
@@ -271,20 +277,26 @@ mod display_history_tests {
                     9999.0
                 } else {
                     (sample % 100) as f32
-                })], over_range: 0, over_range_low: 0,
+                })],
+                over_range: 0,
+                over_range_low: 0,
             });
         }
         input.push(TelemetryRow {
             timestamp_ms: 1,
             sender_id: "VB".into(),
             data_type: "OX_TANK_PRESSURE".into(),
-            values: vec![Some(12.0)], over_range: 0, over_range_low: 0,
+            values: vec![Some(12.0)],
+            over_range: 0,
+            over_range_low: 0,
         });
         input.push(TelemetryRow {
             timestamp_ms: 874_998,
             sender_id: "VB".into(),
             data_type: "OX_TANK_PRESSURE".into(),
-            values: vec![Some(42.0)], over_range: 0, over_range_low: 0,
+            values: vec![Some(42.0)],
+            over_range: 0,
+            over_range_low: 0,
         });
         input.sort_by_key(|row| row.timestamp_ms);
         let mut latest = HashMap::new();
@@ -391,7 +403,10 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
             "/api/daq/dac/sweep",
             get(crate::daq_dac::get_sweep).post(crate::daq_dac::post_sweep),
         )
-        .route("/api/daq/dac/sweep/cancel", post(crate::daq_dac::sweep_cancel))
+        .route(
+            "/api/daq/dac/sweep/cancel",
+            post(crate::daq_dac::sweep_cancel),
+        )
         .route("/api/rrls/control", get(crate::command_proxy::get_status))
         .route("/api/auto_zero", get(get_auto_zero).post(set_auto_zero))
         .route("/api/auto_zero/launch/cancel", post(cancel_launch_zero))
@@ -490,10 +505,7 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
             post(dismiss_notification),
         )
         .route("/api/alerts/ack", post(post_alert_ack))
-        .route(
-            "/api/alerts/history/clear",
-            post(post_alert_history_clear),
-        )
+        .route("/api/alerts/history/clear", post(post_alert_history_clear))
         .route("/api/alerts/history/clears", get(get_alert_history_clears))
         .route("/api/action_policy", get(get_action_policy))
         .route("/api/board_abort", get(crate::board_abort::get_status))
@@ -567,7 +579,9 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         // Watch tokens reach only the watch status, map tiles, /api/command and logout.
         .layer(axum::middleware::from_fn(crate::watch::scope_watch_tokens))
         // Stream viewer tokens reach only the raw stream feed and their logout.
-        .layer(axum::middleware::from_fn(crate::raw_stream::scope_stream_tokens))
+        .layer(axum::middleware::from_fn(
+            crate::raw_stream::scope_stream_tokens,
+        ))
         .with_state(state)
 }
 
@@ -611,7 +625,10 @@ fn auth_failure_response(err: AuthFailure) -> axum::response::Response {
 }
 
 /// Authorizes an HTTP request against the required permission set.
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 pub(crate) async fn authorize_headers(
     state: &Arc<AppState>,
     headers: &HeaderMap,
@@ -674,7 +691,10 @@ async fn get_session_status(
 }
 
 /// Revokes the current session token when one is present.
-pub(crate) async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
+pub(crate) async fn logout(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
     let Some(token) = bearer_token_from_headers(&headers) else {
         return StatusCode::NO_CONTENT.into_response();
     };
@@ -758,7 +778,9 @@ impl FlightStateWire {
             label: network.label(),
             fill_phase,
             fill_phase_label: fill_phase.map(crate::mission_phase::detailed_label),
-            fc_phase: state.fc_phase.dto(crate::telemetry_task::get_current_timestamp_ms()),
+            fc_phase: state
+                .fc_phase
+                .dto(crate::telemetry_task::get_current_timestamp_ms()),
             simulated: crate::mission_phase::flight_simulated(state),
         }
     }
@@ -781,7 +803,7 @@ pub struct WarningMsg {
     pub timestamp_ms: i64,
     pub message: String,
     #[serde(flatten)]
-    pub condition:Option<crate::alert_conditions::ConditionLink>,
+    pub condition: Option<crate::alert_conditions::ConditionLink>,
 }
 
 /// Error row sent to frontend (and stored in AppState channel)
@@ -790,7 +812,7 @@ pub struct ErrorMsg {
     pub timestamp_ms: i64,
     pub message: String,
     #[serde(flatten)]
-    pub condition:Option<crate::alert_conditions::ConditionLink>,
+    pub condition: Option<crate::alert_conditions::ConditionLink>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
@@ -811,7 +833,7 @@ pub struct AlertDto {
     pub severity: String,
     pub message: String,
     #[serde(flatten)]
-    pub condition:Option<crate::alert_conditions::ConditionLink>,
+    pub condition: Option<crate::alert_conditions::ConditionLink>,
 }
 
 #[derive(Serialize)]
@@ -1056,13 +1078,27 @@ struct CaptureLoadcellPointReq {
 /// Refuses a zero/span capture when its sensor was over range while the
 /// client averaged it: the client sees those samples as null and would
 /// average only the rest, so the station checks its own recent rows.
-fn capture_over_range_refusal(state: &AppState, sensor: &str, started_ms: Option<i64>) -> Option<Response> {
+fn capture_over_range_refusal(
+    state: &AppState,
+    sensor: &str,
+    started_ms: Option<i64>,
+) -> Option<Response> {
     let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
     let since = started_ms
         .filter(|start| *start <= now)
         .unwrap_or(now - crate::over_range::CAPTURE_LOOKBACK_MS);
-    let n = crate::over_range::count_in(state.recent_telemetry_cache.lock().unwrap().iter(), sensor, since);
-    (n > 0).then(|| (StatusCode::CONFLICT, crate::over_range::capture_refusal(sensor, n)).into_response())
+    let n = crate::over_range::count_in(
+        state.recent_telemetry_cache.lock().unwrap().iter(),
+        sensor,
+        since,
+    );
+    (n > 0).then(|| {
+        (
+            StatusCode::CONFLICT,
+            crate::over_range::capture_refusal(sensor, n),
+        )
+            .into_response()
+    })
 }
 
 /// HTTP status for a refused calibration write.
@@ -1070,7 +1106,9 @@ pub(crate) fn calibration_refusal_response(refusal: loadcell::UpdateRefusal) -> 
     let status = match &refusal {
         loadcell::UpdateRefusal::RevisionRequired(_) => StatusCode::PRECONDITION_REQUIRED,
         loadcell::UpdateRefusal::ReferenceRequired(_) => StatusCode::UNPROCESSABLE_ENTITY,
-        loadcell::UpdateRefusal::Stale(_) | loadcell::UpdateRefusal::Rejected(_) => StatusCode::CONFLICT,
+        loadcell::UpdateRefusal::Stale(_) | loadcell::UpdateRefusal::Rejected(_) => {
+            StatusCode::CONFLICT
+        }
     };
     (status, refusal.message().to_string()).into_response()
 }
@@ -1078,7 +1116,10 @@ pub(crate) fn calibration_refusal_response(refusal: loadcell::UpdateRefusal) -> 
 /// Refuses a capture whose samples (from `since_ms`, station ms) include any
 /// taken before the station's MCP3564R reference last changed: those volts are
 /// in the previous reference.
-fn capture_reference_refusal(cfg: &loadcell::LoadcellCalibrationFile, since_ms: i64) -> Option<Response> {
+fn capture_reference_refusal(
+    cfg: &loadcell::LoadcellCalibrationFile,
+    since_ms: i64,
+) -> Option<Response> {
     let changed = i64::try_from(cfg.mcp_vref_changed_ms).unwrap_or(i64::MAX);
     (changed > since_ms).then(|| {
         (
@@ -1197,7 +1238,11 @@ struct ChamberPtRequest {
 
 /// Whether a chamber pressure transducer is connected to the DAQ (P4).
 async fn get_chamber_pt(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let installed = state.loadcell_calibration.lock().unwrap().chamber_pt_installed;
+    let installed = state
+        .loadcell_calibration
+        .lock()
+        .unwrap()
+        .chamber_pt_installed;
     Json(ChamberPtRequest { installed }).into_response()
 }
 
@@ -1232,8 +1277,15 @@ async fn set_chamber_pt(
             *current = cfg;
         }
     }
-    state.network_health.lock().unwrap().set_chamber_pt_installed(req.installed);
-    Json(ChamberPtRequest { installed: req.installed }).into_response()
+    state
+        .network_health
+        .lock()
+        .unwrap()
+        .set_chamber_pt_installed(req.installed);
+    Json(ChamberPtRequest {
+        installed: req.installed,
+    })
+    .into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -1257,7 +1309,10 @@ struct McpReferenceReply {
     send_error: Option<String>,
 }
 
-fn mcp_reference_reply(cfg: &loadcell::LoadcellCalibrationFile, send_error: Option<String>) -> McpReferenceReply {
+fn mcp_reference_reply(
+    cfg: &loadcell::LoadcellCalibrationFile,
+    send_error: Option<String>,
+) -> McpReferenceReply {
     use loadcell::mcp_reference::*;
     McpReferenceReply {
         mcp_vref_v: cfg.mcp_vref_v,
@@ -1271,7 +1326,11 @@ fn mcp_reference_reply(cfg: &loadcell::LoadcellCalibrationFile, send_error: Opti
 
 /// The station's DAQ MCP3564R reference (V) and its note.
 async fn get_mcp_reference(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    Json(mcp_reference_reply(&state.loadcell_calibration.lock().unwrap(), None)).into_response()
+    Json(mcp_reference_reply(
+        &state.loadcell_calibration.lock().unwrap(),
+        None,
+    ))
+    .into_response()
 }
 
 /// Station DAQ setting, saved with the calibration file and sent as
@@ -1294,7 +1353,10 @@ async fn set_mcp_reference(
         return (StatusCode::BAD_REQUEST, err).into_response();
     }
     let note = req.note.map(|n| n.trim().to_string());
-    if note.as_ref().is_some_and(|n| n.len() > loadcell::mcp_reference::MAX_NOTE_LEN) {
+    if note
+        .as_ref()
+        .is_some_and(|n| n.len() > loadcell::mcp_reference::MAX_NOTE_LEN)
+    {
         return (StatusCode::BAD_REQUEST, "Reference note is too long").into_response();
     }
     let Some(_claim) = crate::gse::claim_operator_dispatch(&state, admission_generation) else {
@@ -1302,10 +1364,18 @@ async fn set_mcp_reference(
     };
     if state.loadcell_calibration.lock().unwrap().mcp_vref_v != req.mcp_vref_v {
         if state.loadcell_processing.status().running {
-            return (StatusCode::CONFLICT, "Stop the zero capture before changing the DAQ reference").into_response();
+            return (
+                StatusCode::CONFLICT,
+                "Stop the zero capture before changing the DAQ reference",
+            )
+                .into_response();
         }
         if state.recording_status_snapshot().mode != crate::telemetry_db::RecordingModeWire::Idle {
-            return (StatusCode::CONFLICT, "Stop recording before changing the DAQ reference").into_response();
+            return (
+                StatusCode::CONFLICT,
+                "Stop recording before changing the DAQ reference",
+            )
+                .into_response();
         }
     }
     // Compare, convert, save and replace under one lock so a concurrent
@@ -1332,7 +1402,10 @@ async fn set_mcp_reference(
         (cfg, changed)
     };
     if changed {
-        log::info!("DAQ MCP3564R reference set to {} V; load-cell calibrations converted", cfg.mcp_vref_v);
+        log::info!(
+            "DAQ MCP3564R reference set to {} V; load-cell calibrations converted",
+            cfg.mcp_vref_v
+        );
         state.clear_kg50_samples();
         state.gse.lock().unwrap().observe_mass(None);
         state.broadcast_fill_targets_snapshot();
@@ -1429,7 +1502,9 @@ async fn capture_loadcell_zero(
     let Some(_claim) = crate::gse::claim_operator_dispatch(&state, admission_generation) else {
         return admission_refused(&state, "Capturing the zero point");
     };
-    if let Some(refusal) = capture_over_range_refusal(&state, &req.sensor_id, req.capture_started_ms) {
+    if let Some(refusal) =
+        capture_over_range_refusal(&state, &req.sensor_id, req.capture_started_ms)
+    {
         return refusal;
     }
     let updated = {
@@ -1442,7 +1517,9 @@ async fn capture_loadcell_zero(
         ) {
             return calibration_refusal_response(refusal);
         }
-        if let Some(refusal) = capture_reference_refusal(&current, capture_since_ms(req.capture_started_ms)) {
+        if let Some(refusal) =
+            capture_reference_refusal(&current, capture_since_ms(req.capture_started_ms))
+        {
             return refusal;
         }
         let mut cfg = current.clone();
@@ -1492,7 +1569,9 @@ async fn capture_loadcell_span(
     let Some(_claim) = crate::gse::claim_operator_dispatch(&state, admission_generation) else {
         return admission_refused(&state, "Capturing the span point");
     };
-    if let Some(refusal) = capture_over_range_refusal(&state, &req.sensor_id, req.capture_started_ms) {
+    if let Some(refusal) =
+        capture_over_range_refusal(&state, &req.sensor_id, req.capture_started_ms)
+    {
         return refusal;
     }
     let updated = {
@@ -1505,7 +1584,9 @@ async fn capture_loadcell_span(
         ) {
             return calibration_refusal_response(refusal);
         }
-        if let Some(refusal) = capture_reference_refusal(&current, capture_since_ms(req.capture_started_ms)) {
+        if let Some(refusal) =
+            capture_reference_refusal(&current, capture_since_ms(req.capture_started_ms))
+        {
             return refusal;
         }
         let mut cfg = current.clone();
@@ -2138,13 +2219,13 @@ async fn load_recent_rows_from_db(
         let telemetry_row = TelemetryRow {
             timestamp_ms: row.get::<i64, _>("timestamp_ms"),
             data_type: crate::telemetry_schema::canonical_type_name(
-                        &row.get::<String, _>("data_type"),
-                    )
-                    .to_string(),
+                &row.get::<String, _>("data_type"),
+            )
+            .to_string(),
             sender_id: row.get::<String, _>("sender_id"),
             values: recorded_values_from_row(&row, volts_from_id),
-                    over_range: over_range_from_row(&row).0,
-                    over_range_low: over_range_from_row(&row).1,
+            over_range: over_range_from_row(&row).0,
+            over_range_low: over_range_from_row(&row).1,
         };
         crate::telemetry_provenance::note(
             &telemetry_row,
@@ -2204,7 +2285,10 @@ async fn get_flight_state(
     // overwrite the authoritative runtime state with an invented Startup.
     (
         [(axum::http::header::CACHE_CONTROL, "no-store")],
-        Json(FlightStateWire::new(state.local_flight_state_snapshot(), &state)),
+        Json(FlightStateWire::new(
+            state.local_flight_state_snapshot(),
+            &state,
+        )),
     )
         .into_response()
 }
@@ -2650,7 +2734,11 @@ async fn post_radio_modem_check(
         Err(response) => return response,
     };
     if principal.anonymous {
-        return (StatusCode::UNAUTHORIZED, "Sign in to check the radio modem.").into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            "Sign in to check the radio modem.",
+        )
+            .into_response();
     }
     if !principal.allows_command_name("RadioModemCheck") {
         return (
@@ -2963,28 +3051,40 @@ pub(crate) async fn send_command_entry(
         .into_response()
 }
 
-fn command_disabled_message(state:&AppState,command:&TelemetryCommand)->String {
-    let name=command_name(command);
-    let phase_step=match name {
-        "AdvanceFlightState"=>Some(true),
-        "RewindFlightState"=>Some(false),
-        _=>match command {
-            TelemetryCommand::OperatorPhase{intent}=>Some(intent.name()=="AdvanceFlightState"),
-            _=>None,
+fn command_disabled_message(state: &AppState, command: &TelemetryCommand) -> String {
+    let name = command_name(command);
+    let phase_step = match name {
+        "AdvanceFlightState" => Some(true),
+        "RewindFlightState" => Some(false),
+        _ => match command {
+            TelemetryCommand::OperatorPhase { intent } => {
+                Some(intent.name() == "AdvanceFlightState")
+            }
+            _ => None,
         },
     };
-    if let Some(forward)=phase_step && crate::operator_phase::local_mode(state) {
-        return format!("{name}: {}",crate::operator_phase::refusal_reason(state,forward));
+    if let Some(forward) = phase_step
+        && crate::operator_phase::local_mode(state)
+    {
+        return format!(
+            "{name}: {}",
+            crate::operator_phase::refusal_reason(state, forward)
+        );
     }
-    if let Some(reason)=crate::sequence_access::refusal(state,command) {
+    if let Some(reason) = crate::sequence_access::refusal(state, command) {
         return format!("{name}: {reason}");
     }
-    let policy=state.action_policy_snapshot();
-    let reason=policy.controls.iter().find(|control|control.cmd==name)
-        .and_then(|control|control.disabled_reason.clone())
-        .or_else(||crate::gse::command_refusal_reason(state,command))
-        .or_else(||(crate::runtime_mode::is_hitl()&&!state.hitl_button_interlock_satisfied())
-            .then(||"Enable the HITL button interlock.".to_string()));
+    let policy = state.action_policy_snapshot();
+    let reason = policy
+        .controls
+        .iter()
+        .find(|control| control.cmd == name)
+        .and_then(|control| control.disabled_reason.clone())
+        .or_else(|| crate::gse::command_refusal_reason(state, command))
+        .or_else(|| {
+            (crate::runtime_mode::is_hitl() && !state.hitl_button_interlock_satisfied())
+                .then(|| "Enable the HITL button interlock.".to_string())
+        });
     reason.map_or_else(||format!("{name} is unavailable under the current GroundStation policy. Check its control details."),|reason|format!("{name}: {reason}"))
 }
 
@@ -2994,7 +3094,10 @@ fn admit_launch_press(
     state: &AppState,
     cmd: &TelemetryCommand,
 ) -> Result<Option<crate::launch_mode_gate::LaunchHold>, String> {
-    if !matches!(cmd, TelemetryCommand::Launch | TelemetryCommand::GroundStationLaunch) {
+    if !matches!(
+        cmd,
+        TelemetryCommand::Launch | TelemetryCommand::GroundStationLaunch
+    ) {
         return Ok(None);
     }
     state
@@ -3040,7 +3143,10 @@ fn abort_fence_block(state: &AppState, cmd: &TelemetryCommand) -> Option<String>
     }
     let byte = crate::telemetry_task::hitl_flight_command_id(cmd)?;
     let payload = [byte];
-    if crate::gse::abort_safe_control(crate::telemetry_schema::data_type("FLIGHT_COMMAND"), &payload) {
+    if crate::gse::abort_safe_control(
+        crate::telemetry_schema::data_type("FLIGHT_COMMAND"),
+        &payload,
+    ) {
         return None;
     }
     Some(format!(
@@ -3071,16 +3177,18 @@ async fn send_command_inner(
     headers: HeaderMap,
     Json(cmd): Json<TelemetryCommand>,
 ) -> (StatusCode, String) {
-    let cmd = crate::operator_phase::seal_waiting(&state,cmd).await;
+    let cmd = crate::operator_phase::seal_waiting(&state, cmd).await;
     let safe_manual = crate::operator_queue::safe_manual::Intent::capture(&state, &cmd);
-    let recovery_origin = crate::operator_queue::manual_origin::Origin::capture(&state,&cmd);
+    let recovery_origin = crate::operator_queue::manual_origin::Origin::capture(&state, &cmd);
     let fill_origin = matches!(cmd, TelemetryCommand::StartFill)
         .then(|| crate::fill_recording::Captured::capture(&state));
     // Request origin must precede authentication/database waits across recovery.
     let admission_generation = if matches!(cmd, TelemetryCommand::Abort) {
         0
     } else {
-        crate::gse::capture_operator_origin(&state).or_else(||recovery_origin.map(|origin|origin.generation())).unwrap_or(0)
+        crate::gse::capture_operator_origin(&state)
+            .or_else(|| recovery_origin.map(|origin| origin.generation()))
+            .unwrap_or(0)
     };
     let plumbing_origin = crate::actuator_plumbing::capture_motion_origin(&state, &cmd);
     let launch_revision = crate::board_abort::capture_launch_revision(&state, &cmd);
@@ -3108,7 +3216,10 @@ async fn send_command_inner(
             token: bearer_token_from_headers(&headers).map(str::to_owned),
             actor: principal.username.clone(),
             admission_current: Arc::new(move || {
-                weak.upgrade().map_or(crate::gse::CurrentState::Invalid, |state| fill_admission_state(&state))
+                weak.upgrade()
+                    .map_or(crate::gse::CurrentState::Invalid, |state| {
+                        fill_admission_state(&state)
+                    })
             }),
         };
         TelemetryCommand::FillWithRecording {
@@ -3118,17 +3229,34 @@ async fn send_command_inner(
         cmd
     };
     dispatch_command_inner(
-        state, principal, cmd, false, admission_generation,
-        CommandDispatchOrigins { plumbing_origin, launch_revision, recovery_origin },
+        state,
+        principal,
+        cmd,
+        false,
+        admission_generation,
+        CommandDispatchOrigins {
+            plumbing_origin,
+            launch_revision,
+            recovery_origin,
+        },
     )
     .await
 }
 
 /// `is_command_allowed`, except that a refusal only because a StartFill
 /// resume probe found the SDK core held is checked again, briefly.
-pub(crate) async fn command_allowed_waiting_out_core(state: &AppState, cmd: &TelemetryCommand) -> bool {
+pub(crate) async fn command_allowed_waiting_out_core(
+    state: &AppState,
+    cmd: &TelemetryCommand,
+) -> bool {
     crate::core_busy::retry(
-        || if state.is_command_allowed(cmd) { Ok(()) } else { Err(()) },
+        || {
+            if state.is_command_allowed(cmd) {
+                Ok(())
+            } else {
+                Err(())
+            }
+        },
         |_| crate::gse::command_gate_core_busy(state, cmd),
     )
     .await
@@ -3235,7 +3363,11 @@ async fn dispatch_command(
             cmd,
             immediate_admission,
             admission_generation,
-            CommandDispatchOrigins { plumbing_origin, launch_revision, recovery_origin: None },
+            CommandDispatchOrigins {
+                plumbing_origin,
+                launch_revision,
+                recovery_origin: None,
+            },
         ))
         .await
 }
@@ -3255,7 +3387,11 @@ async fn dispatch_command_inner(
     admission_generation: u64,
     origins: CommandDispatchOrigins,
 ) -> (StatusCode, String) {
-    let CommandDispatchOrigins { plumbing_origin, launch_revision, mut recovery_origin } = origins;
+    let CommandDispatchOrigins {
+        plumbing_origin,
+        launch_revision,
+        mut recovery_origin,
+    } = origins;
     let cmd_name = command_name(&cmd);
     if !principal.allows_command_name(cmd_name) {
         emit_warning(
@@ -3269,7 +3405,11 @@ async fn dispatch_command_inner(
     if crate::igt::requires_ticket(&cmd) {
         let message = format!(
             "{cmd_name} needs the ground test review: use Ground test > {} (POST /api/igt/prepare, then /api/igt/confirm).",
-            if matches!(cmd, TelemetryCommand::IgtLivePyro) { "LIVE PYRO" } else { "Enter ground test" }
+            if matches!(cmd, TelemetryCommand::IgtLivePyro) {
+                "LIVE PYRO"
+            } else {
+                "Enter ground test"
+            }
         );
         emit_notification_warning(&state, &message);
         return (StatusCode::FORBIDDEN, message);
@@ -3290,10 +3430,19 @@ async fn dispatch_command_inner(
         );
     }
     if crate::runtime_mode::is_hitl()
-        && matches!(cmd,TelemetryCommand::AdvanceFlightState|TelemetryCommand::RewindFlightState) {
-        return (StatusCode::CONFLICT,"Phase steps require a fresh request on the primary GroundStation connection.".into());
+        && matches!(
+            cmd,
+            TelemetryCommand::AdvanceFlightState | TelemetryCommand::RewindFlightState
+        )
+    {
+        return (
+            StatusCode::CONFLICT,
+            "Phase steps require a fresh request on the primary GroundStation connection.".into(),
+        );
     }
-    if !crate::operator_phase::is_local(&cmd) && crate::board_abort::launch_command(command_name(&cmd)) {
+    if !crate::operator_phase::is_local(&cmd)
+        && crate::board_abort::launch_command(command_name(&cmd))
+    {
         if let Err(error) = crate::board_abort::validate_launch_revision(&state, launch_revision) {
             return (StatusCode::CONFLICT, error);
         }
@@ -3311,8 +3460,12 @@ async fn dispatch_command_inner(
     }
     // HITL with the replay: the replayed flight drives the phase while the FC
     // reports Sim (docs/integrated-ground-test.md 7.3).
-    if matches!(cmd, TelemetryCommand::AdvanceFlightState | TelemetryCommand::RewindFlightState | TelemetryCommand::OperatorPhase { .. })
-        && let Some(reason) = crate::igt::phase_step_refusal(&state)
+    if matches!(
+        cmd,
+        TelemetryCommand::AdvanceFlightState
+            | TelemetryCommand::RewindFlightState
+            | TelemetryCommand::OperatorPhase { .. }
+    ) && let Some(reason) = crate::igt::phase_step_refusal(&state)
     {
         let message = format!("{cmd_name}: {reason}");
         emit_notification_warning(&state, &message);
@@ -3320,21 +3473,26 @@ async fn dispatch_command_inner(
     }
     // The personnel proximity lock refuses new arming, pressurizing and
     // launch commands; safing commands are never classified (proximity_lock).
-    if let Some(message) = crate::proximity_lock::admission_refusal(&state, &cmd, principal.username.as_deref()) {
+    if let Some(message) =
+        crate::proximity_lock::admission_refusal(&state, &cmd, principal.username.as_deref())
+    {
         return (StatusCode::CONFLICT, message);
     }
     // Phase-step gates read shared state with try_lock; a lock that is merely
     // busy at this instant must not refuse a valid step. Re-check briefly.
-    let mut allowed=command_allowed_waiting_out_core(&state,&cmd).await;
+    let mut allowed = command_allowed_waiting_out_core(&state, &cmd).await;
     if !allowed && crate::operator_phase::is_local(&cmd) {
         for _ in 0..5 {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            if state.is_command_allowed(&cmd) { allowed=true; break; }
+            if state.is_command_allowed(&cmd) {
+                allowed = true;
+                break;
+            }
         }
     }
     if !allowed {
-        let message=command_disabled_message(&state,&cmd);
-        emit_notification_warning(&state,&message);
+        let message = command_disabled_message(&state, &cmd);
+        emit_notification_warning(&state, &message);
         return (StatusCode::FORBIDDEN, message);
     }
     // The launch journal (a real earlier attempt, or an unfinished board
@@ -3354,13 +3512,13 @@ async fn dispatch_command_inner(
     if matches!(cmd, TelemetryCommand::RetractPlumbing)
         && let Err(message) =
             crate::actuator_plumbing::validate_motion_origin(&state, plumbing_origin)
-        {
-            emit_notification_warning(&state, message);
-            return (
-                StatusCode::CONFLICT,
-                "plumbing motion context is stale or unavailable".into(),
-            );
-        }
+    {
+        emit_notification_warning(&state, message);
+        return (
+            StatusCode::CONFLICT,
+            "plumbing motion context is stale or unavailable".into(),
+        );
+    }
     // A bounded proxy must not wait behind a full command channel after its
     // signed contract expires, or record an unadmitted intent as a duplicate.
     let permit = if immediate_admission && !matches!(cmd, TelemetryCommand::ResetTClock) {
@@ -3386,7 +3544,7 @@ async fn dispatch_command_inner(
         }
     };
     let now_ms = software_command_clock_ms();
-    let mut admission_rejection=None;
+    let mut admission_rejection = None;
     let duplicate = match crate::gse::record_operator_command_with_recovery_origin_diagnostic(
         &state,
         admission_generation,
@@ -3401,8 +3559,10 @@ async fn dispatch_command_inner(
     ) {
         Err(message) => return (StatusCode::CONFLICT, message),
         Ok(crate::gse::OperatorCommandAdmission::Stale) => {
-            let message=admission_rejection.unwrap_or(crate::operator_queue::manual_origin::Rejection::MissingOrigin).message();
-            log::warn!("Command {} was not admitted: {}",cmd_name,message);
+            let message = admission_rejection
+                .unwrap_or(crate::operator_queue::manual_origin::Rejection::MissingOrigin)
+                .message();
+            log::warn!("Command {} was not admitted: {}", cmd_name, message);
             return (StatusCode::CONFLICT, message.into());
         }
         Ok(crate::gse::OperatorCommandAdmission::Duplicate) => true,
@@ -3612,9 +3772,21 @@ pub(crate) mod command_dispatch_tests {
     async fn launch_press_is_refused_with_the_launch_journal_reason() {
         let state = crate::state::tests::test_app_state().await;
         assert_eq!(launch_press_block(&state, &TelemetryCommand::Launch), None);
-        state.launch_history.lock().unwrap().inhibit_automatic_actions().unwrap();
-        assert_eq!(launch_press_block(&state, &TelemetryCommand::Launch), Some(crate::gse::LAUNCH_LOCKED_MESSAGE));
-        assert_eq!(launch_press_block(&state, &TelemetryCommand::Abort), None, "Abort is never refused by it");
+        state
+            .launch_history
+            .lock()
+            .unwrap()
+            .inhibit_automatic_actions()
+            .unwrap();
+        assert_eq!(
+            launch_press_block(&state, &TelemetryCommand::Launch),
+            Some(crate::gse::LAUNCH_LOCKED_MESSAGE)
+        );
+        assert_eq!(
+            launch_press_block(&state, &TelemetryCommand::Abort),
+            None,
+            "Abort is never refused by it"
+        );
     }
 
     #[tokio::test]
@@ -3691,7 +3863,8 @@ pub(crate) mod command_dispatch_tests {
     }
     // Receipt notification is test-only and scoped to one real socket state.
     type ScopedCommandReceipt = std::sync::Mutex<Option<(usize, Arc<tokio::sync::Notify>)>>;
-    static WS_COMMAND_RECEIVED: std::sync::OnceLock<ScopedCommandReceipt> = std::sync::OnceLock::new();
+    static WS_COMMAND_RECEIVED: std::sync::OnceLock<ScopedCommandReceipt> =
+        std::sync::OnceLock::new();
     /// The receipt slot holds one test's socket state: tests that use it run
     /// one at a time, or a concurrent one replaces the other's slot and its
     /// receipt wait times out.
@@ -5208,17 +5381,17 @@ pub(crate) mod clock_worker_tests {
         std::fs::write(path.join("sentinel"), b"keep this directory").unwrap();
         let fence = {
             let mut history = state.launch_history.lock().unwrap();
-        assert!(history.inhibit_automatic_actions().is_err());
-        let fence = history.close_for_recovery(7).unwrap();
-        assert!(history.recovery_quiescent(&fence).is_err());
-        assert!(history.reopen_after_recovery(&fence).is_err());
-        assert!(history.reset_primary(123456, 0).is_err());
-        assert!(path.is_dir());
-        assert_eq!(
-            std::fs::read(path.join("sentinel")).unwrap(),
-            b"keep this directory"
-        );
-        assert_eq!(std::fs::read(sibling).unwrap(), saved);
+            assert!(history.inhibit_automatic_actions().is_err());
+            let fence = history.close_for_recovery(7).unwrap();
+            assert!(history.recovery_quiescent(&fence).is_err());
+            assert!(history.reopen_after_recovery(&fence).is_err());
+            assert!(history.reset_primary(123456, 0).is_err());
+            assert!(path.is_dir());
+            assert_eq!(
+                std::fs::read(path.join("sentinel")).unwrap(),
+                b"keep this directory"
+            );
+            assert_eq!(std::fs::read(sibling).unwrap(), saved);
             fence
         };
         // Only this explicit repair+retry of the known snapshot resumes IO.
@@ -5472,7 +5645,10 @@ impl LatestWsTelemetry {
             }
             let stream = pending.rows.entry(key).or_default();
             // Older retransmissions cannot roll a stream backward.
-            if stream.back().is_some_and(|last| row.timestamp_ms < last.timestamp_ms) {
+            if stream
+                .back()
+                .is_some_and(|last| row.timestamp_ms < last.timestamp_ms)
+            {
                 continue;
             }
             if stream.len() >= WS_LIVE_ROWS_PER_STREAM {
@@ -5525,7 +5701,9 @@ mod ws_freshness_tests {
             timestamp_ms,
             data_type: ty.into(),
             sender_id: "DAQ".into(),
-            values: vec![Some(timestamp_ms as f32)], over_range: 0, over_range_low: 0,
+            values: vec![Some(timestamp_ms as f32)],
+            over_range: 0,
+            over_range_low: 0,
         }
     }
     #[tokio::test]
@@ -5552,7 +5730,10 @@ mod ws_freshness_tests {
         // A slow display keeps a bounded tail of each stream, newest last.
         let data = frame["data"].as_array().unwrap();
         assert_eq!(data.len(), WS_LIVE_ROWS_PER_STREAM);
-        assert_eq!(data[0]["timestamp_ms"], 1000 - WS_LIVE_ROWS_PER_STREAM as i64);
+        assert_eq!(
+            data[0]["timestamp_ms"],
+            1000 - WS_LIVE_ROWS_PER_STREAM as i64
+        );
         assert_eq!(data[data.len() - 1]["timestamp_ms"], 999);
         assert!(latest.pending.lock().unwrap().is_none());
     }
@@ -5567,7 +5748,11 @@ mod ws_freshness_tests {
         latest.publish(vec![row("KG1000", 10)]);
         let (_, rows) = latest.recv().await;
         assert_eq!(rows.len(), 1 + 2 * WS_LIVE_ROWS_PER_STREAM);
-        assert!(!rows.iter().any(|r| r.data_type == "KG1000" && r.timestamp_ms == 10));
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.data_type == "KG1000" && r.timestamp_ms == 10)
+        );
         assert!(
             rows.iter()
                 .any(|r| r.data_type == "COMBUSTION_CHAMBER_PRESSURE" && r.timestamp_ms == 50)
@@ -5642,7 +5827,7 @@ async fn handle_ws(
     let mut recording_status_rx = state.recording_status_tx.subscribe();
     let mut dashboard_reset_rx = state.dashboard_reset_tx.subscribe();
     let mut alert_ack_rx = state.alert_ack_tx.subscribe();
-    let mut alert_conditions_rx=state.alert_conditions.tx.subscribe();
+    let mut alert_conditions_rx = state.alert_conditions.tx.subscribe();
     let mut mission_phase_rx = crate::mission_phase::subscribe();
     let mut flight_maxima_rx = crate::flight_maxima::subscribe();
     let mut fc_estimator_rx = state.fc_estimator.subscribe();
@@ -5705,18 +5890,24 @@ async fn handle_ws(
         if ws_out_tx.send(initial_action_policy).await.is_err() {
             return;
         }
-        let initial_flight_state = serde_json::to_string(&WsOutMsg::FlightState(FlightStateWire::new(
-            state_for_send.local_flight_state_snapshot(),
-            &state_for_send,
-        )))
-        .unwrap_or_default();
+        let initial_flight_state =
+            serde_json::to_string(&WsOutMsg::FlightState(FlightStateWire::new(
+                state_for_send.local_flight_state_snapshot(),
+                &state_for_send,
+            )))
+            .unwrap_or_default();
         if ws_out_tx.send(initial_flight_state).await.is_err() {
             return;
         }
-        let initial_estimator = state_for_send.fc_estimator.status(std::time::Instant::now());
+        let initial_estimator = state_for_send
+            .fc_estimator
+            .status(std::time::Instant::now());
         fc_estimator_rx.borrow_and_update();
         if ws_out_tx
-            .send(serde_json::to_string(&WsOutMsg::FcEstimator(initial_estimator)).unwrap_or_default())
+            .send(
+                serde_json::to_string(&WsOutMsg::FcEstimator(initial_estimator))
+                    .unwrap_or_default(),
+            )
             .await
             .is_err()
         {
@@ -5726,7 +5917,10 @@ async fn handle_ws(
         // Sent at connect in every mode (the image notice and the Launch
         // latch matter in normal and test fire too), and on every change.
         if ws_out_tx
-            .send(serde_json::to_string(&WsOutMsg::IgtStatus(state_for_send.igt.status())).unwrap_or_default())
+            .send(
+                serde_json::to_string(&WsOutMsg::IgtStatus(state_for_send.igt.status()))
+                    .unwrap_or_default(),
+            )
             .await
             .is_err()
         {
@@ -5734,7 +5928,12 @@ async fn handle_ws(
         }
         proximity_rx.borrow_and_update();
         if ws_out_tx
-            .send(serde_json::to_string(&WsOutMsg::ProximityLock(crate::proximity_lock::status(&state_for_send))).unwrap_or_default())
+            .send(
+                serde_json::to_string(&WsOutMsg::ProximityLock(crate::proximity_lock::status(
+                    &state_for_send,
+                )))
+                .unwrap_or_default(),
+            )
             .await
             .is_err()
         {
@@ -5742,7 +5941,9 @@ async fn handle_ws(
         }
         let initial_maxima = flight_maxima_rx.borrow_and_update().clone();
         if ws_out_tx
-            .send(serde_json::to_string(&WsOutMsg::FlightMaxima(initial_maxima)).unwrap_or_default())
+            .send(
+                serde_json::to_string(&WsOutMsg::FlightMaxima(initial_maxima)).unwrap_or_default(),
+            )
             .await
             .is_err()
         {
@@ -6354,9 +6555,17 @@ async fn handle_ws(
             let (state, handle) = (state_for_recv.clone(), handle.clone());
             let (registry, session) = (registry_closing.clone(), session_closing.clone());
             tokio::spawn(async move {
-                while let Some(QueuedFrame { lease, text, abort_epoch }) = queued.recv().await {
+                while let Some(QueuedFrame {
+                    lease,
+                    text,
+                    abort_epoch,
+                }) = queued.recv().await
+                {
                     // Not begun before the session or the station closed.
-                    if *registry.borrow() || *session.borrow() || overtaken_by_abort(&state, &text, abort_epoch) {
+                    if *registry.borrow()
+                        || *session.borrow()
+                        || overtaken_by_abort(&state, &text, abort_epoch)
+                    {
                         lease.finish();
                         continue;
                     }
@@ -6388,9 +6597,16 @@ async fn handle_ws(
                     continue;
                 }
                 let abort_epoch = state_for_recv.manual_abort_intent.epoch();
-                if let Err(refused) = queue.try_send(QueuedFrame { lease, text, abort_epoch }) {
+                if let Err(refused) = queue.try_send(QueuedFrame {
+                    lease,
+                    text,
+                    abort_epoch,
+                }) {
                     refused.into_inner().lease.finish();
-                    emit_notification_warning(&state_for_recv, "Command not handled: earlier commands are still waiting.");
+                    emit_notification_warning(
+                        &state_for_recv,
+                        "Command not handled: earlier commands are still waiting.",
+                    );
                 }
             }
         }
@@ -6441,10 +6657,14 @@ fn overtaken_by_abort(state: &AppState, text: &str, abort_epoch: u64) -> bool {
     if state.manual_abort_intent.epoch() == abort_epoch {
         return false;
     }
-    let Some(name) = ws_command_name(text).filter(|name| crate::board_abort::launch_command(name)) else {
+    let Some(name) = ws_command_name(text).filter(|name| crate::board_abort::launch_command(name))
+    else {
         return false;
     };
-    emit_notification_warning(state, format!("{name} not sent: Abort was pressed after it."));
+    emit_notification_warning(
+        state,
+        format!("{name} not sent: Abort was pressed after it."),
+    );
     true
 }
 
@@ -6463,14 +6683,20 @@ pub(crate) async fn handle_ws_control_text_with_source(
         Ok(cmd) => Some(crate::operator_phase::seal_waiting(&state_for_recv, cmd.cmd).await),
         Err(_) => None,
     };
-    let safe_manual = phase_origin.as_ref().and_then(|cmd| crate::operator_queue::safe_manual::Intent::capture(&state_for_recv, cmd));
-    let mut recovery_origin = phase_origin.as_ref().and_then(|cmd| crate::operator_queue::manual_origin::Origin::capture(&state_for_recv, cmd));
+    let safe_manual = phase_origin
+        .as_ref()
+        .and_then(|cmd| crate::operator_queue::safe_manual::Intent::capture(&state_for_recv, cmd));
+    let mut recovery_origin = phase_origin.as_ref().and_then(|cmd| {
+        crate::operator_queue::manual_origin::Origin::capture(&state_for_recv, cmd)
+    });
     let fill_origin = (frame_name.as_deref() == Some("StartFill"))
         .then(|| crate::fill_recording::Captured::capture(&state_for_recv));
     let admission_generation = if frame_name.as_deref() == Some("Abort") {
         0
     } else {
-        crate::gse::capture_operator_origin(&state_for_recv).or_else(||recovery_origin.map(|origin|origin.generation())).unwrap_or(0)
+        crate::gse::capture_operator_origin(&state_for_recv)
+            .or_else(|| recovery_origin.map(|origin| origin.generation()))
+            .unwrap_or(0)
     };
     let launch_revision = frame_name
         .as_deref()
@@ -6539,7 +6765,9 @@ pub(crate) async fn handle_ws_control_text_with_source(
     }
     match serde_json::from_str::<WsCommand>(&text) {
         Ok(mut cmd) => {
-            if let Some(original)=phase_origin {cmd.cmd=original;}
+            if let Some(original) = phase_origin {
+                cmd.cmd = original;
+            }
             if !principal.permissions.send_commands {
                 emit_warning(
                     &state_for_recv,
@@ -6562,11 +6790,21 @@ pub(crate) async fn handle_ws_control_text_with_source(
                 return;
             }
             if let Some(intent) = safe_manual {
-                if !source_current() { return; }
+                if !source_current() {
+                    return;
+                }
                 let work = state_for_recv.clone();
                 tokio::spawn(async move {
-                    let (status, message) = crate::operator_queue::safe_manual::dispatch(work.clone(), &principal, intent, Some(source_current)).await;
-                    if !status.is_success() { emit_notification_warning(&work, message); }
+                    let (status, message) = crate::operator_queue::safe_manual::dispatch(
+                        work.clone(),
+                        &principal,
+                        intent,
+                        Some(source_current),
+                    )
+                    .await;
+                    if !status.is_success() {
+                        emit_notification_warning(&work, message);
+                    }
                 });
                 return;
             }
@@ -6574,7 +6812,9 @@ pub(crate) async fn handle_ws_control_text_with_source(
                 state_for_recv.manual_abort_intent.request();
                 return;
             }
-            if !crate::operator_phase::is_local(&cmd.cmd) && crate::board_abort::launch_command(command_name(&cmd.cmd)) {
+            if !crate::operator_phase::is_local(&cmd.cmd)
+                && crate::board_abort::launch_command(command_name(&cmd.cmd))
+            {
                 if let Err(error) =
                     crate::board_abort::validate_launch_revision(&state_for_recv, launch_revision)
                 {
@@ -6586,12 +6826,19 @@ pub(crate) async fn handle_ws_control_text_with_source(
                     return;
                 }
             }
-            if let Some(message) = crate::proximity_lock::admission_refusal(&state_for_recv, &cmd.cmd, principal.username.as_deref()) {
+            if let Some(message) = crate::proximity_lock::admission_refusal(
+                &state_for_recv,
+                &cmd.cmd,
+                principal.username.as_deref(),
+            ) {
                 log::warn!("{message}");
                 return;
             }
-            if !command_allowed_waiting_out_core(&state_for_recv,&cmd.cmd).await {
-                emit_notification_warning(&state_for_recv,command_disabled_message(&state_for_recv,&cmd.cmd));
+            if !command_allowed_waiting_out_core(&state_for_recv, &cmd.cmd).await {
+                emit_notification_warning(
+                    &state_for_recv,
+                    command_disabled_message(&state_for_recv, &cmd.cmd),
+                );
                 return;
             }
             let launch_hold = match admit_launch_press(&state_for_recv, &cmd.cmd) {
@@ -6602,7 +6849,7 @@ pub(crate) async fn handle_ws_control_text_with_source(
                 }
             };
             let now_ms = software_command_clock_ms();
-            let mut admission_rejection=None;
+            let mut admission_rejection = None;
             match crate::gse::record_operator_command_with_recovery_origin_diagnostic(
                 &state_for_recv,
                 admission_generation,
@@ -6620,8 +6867,10 @@ pub(crate) async fn handle_ws_control_text_with_source(
                     return;
                 }
                 Ok(crate::gse::OperatorCommandAdmission::Stale) => {
-                    let message=admission_rejection.unwrap_or(crate::operator_queue::manual_origin::Rejection::MissingOrigin).message();
-                    log::warn!("Command {} was not admitted: {}",cmd_name,message);
+                    let message = admission_rejection
+                        .unwrap_or(crate::operator_queue::manual_origin::Rejection::MissingOrigin)
+                        .message();
+                    log::warn!("Command {} was not admitted: {}", cmd_name, message);
                     emit_notification_warning(&state_for_recv, message);
                     return;
                 }
@@ -6688,8 +6937,13 @@ pub(crate) async fn handle_ws_control_text_with_source(
                     token: token.clone(),
                     actor: principal.username.clone(),
                     admission_current: Arc::new(move || {
-                        if !source_current() { return crate::gse::CurrentState::Invalid; }
-                        weak.upgrade().map_or(crate::gse::CurrentState::Invalid, |state| fill_admission_state(&state))
+                        if !source_current() {
+                            return crate::gse::CurrentState::Invalid;
+                        }
+                        weak.upgrade()
+                            .map_or(crate::gse::CurrentState::Invalid, |state| {
+                                fill_admission_state(&state)
+                            })
                     }),
                 };
                 let Some(captured) = fill_origin else {
@@ -6774,21 +7028,31 @@ async fn get_alerts(
         (None, None) => return Json(Vec::<AlertDto>::new()).into_response(),
     };
     // Operator-cleared history stays hidden after reseeds and restarts.
-    let cutoff = (now_ms - (minutes as i64) * 60_000)
-        .max(state.alert_ack_state_snapshot().history_cleared_through_ms.saturating_add(1));
+    let cutoff = (now_ms - (minutes as i64) * 60_000).max(
+        state
+            .alert_ack_state_snapshot()
+            .history_cleared_through_ms
+            .saturating_add(1),
+    );
 
-    let cols=sqlx::query("PRAGMA table_info(alerts)").fetch_all(&db).await.unwrap_or_default();
-    let query=if cols.iter().any(|row|row.get::<String,_>("name")=="condition_json") {
+    let cols = sqlx::query("PRAGMA table_info(alerts)")
+        .fetch_all(&db)
+        .await
+        .unwrap_or_default();
+    let query = if cols
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "condition_json")
+    {
         "SELECT timestamp_ms,severity,message,condition_json FROM alerts WHERE timestamp_ms BETWEEN ? AND ? ORDER BY timestamp_ms DESC"
-    }else{
+    } else {
         "SELECT timestamp_ms,severity,message,NULL AS condition_json FROM alerts WHERE timestamp_ms BETWEEN ? AND ? ORDER BY timestamp_ms DESC"
     };
     let alerts_db = sqlx::query(query)
-    .bind(cutoff)
-    .bind(now_ms)
-    .fetch_all(&db)
-    .await
-    .unwrap_or_default();
+        .bind(cutoff)
+        .bind(now_ms)
+        .fetch_all(&db)
+        .await
+        .unwrap_or_default();
 
     let mut alerts: Vec<AlertDto> = alerts_db
         .into_iter()
@@ -6796,7 +7060,9 @@ async fn get_alerts(
             timestamp_ms: row.get::<i64, _>("timestamp_ms"),
             severity: row.get::<String, _>("severity"),
             message: row.get::<String, _>("message"),
-            condition:row.get::<Option<String>,_>("condition_json").and_then(|json|serde_json::from_str(&json).ok()),
+            condition: row
+                .get::<Option<String>, _>("condition_json")
+                .and_then(|json| serde_json::from_str(&json).ok()),
         })
         .collect();
 
@@ -6809,7 +7075,10 @@ async fn get_alerts(
 
     alerts.sort_by_key(|alert| std::cmp::Reverse(alert.timestamp_ms));
     alerts.dedup_by(|a, b| {
-        a.timestamp_ms == b.timestamp_ms && a.severity == b.severity && a.message == b.message && a.condition==b.condition
+        a.timestamp_ms == b.timestamp_ms
+            && a.severity == b.severity
+            && a.message == b.message
+            && a.condition == b.condition
     });
 
     Json(alerts).into_response()
@@ -6896,13 +7165,13 @@ fn spawn_alert_insert(
     timestamp_ms: i64,
     severity: &'static str,
     message: String,
-    condition:Option<crate::alert_conditions::ConditionLink>,
+    condition: Option<crate::alert_conditions::ConditionLink>,
 ) {
     state.cache_recent_alert(AlertDto {
         timestamp_ms,
         severity: severity.to_string(),
         message: message.clone(),
-        condition:condition.clone(),
+        condition: condition.clone(),
     });
     if let Err(err) = state
         .db_queue_tx
@@ -6939,7 +7208,7 @@ pub fn emit_warning_linked<S: Into<String>>(
     let ws_msg = WarningMsg {
         timestamp_ms: timestamp,
         message: msg_string.clone(),
-        condition:condition.clone(),
+        condition: condition.clone(),
     };
     let _ = state.warnings_tx.send(ws_msg);
 
@@ -7066,7 +7335,11 @@ async fn capture_thermal_zero(
     // over-range sample; such a sample also restarts the window.
     let over = crate::over_range::count_in(rows.iter(), &req.sensor_id, now - 132_000);
     if over > 0 {
-        return (StatusCode::CONFLICT, crate::over_range::capture_refusal(&req.sensor_id, over)).into_response();
+        return (
+            StatusCode::CONFLICT,
+            crate::over_range::capture_refusal(&req.sensor_id, over),
+        )
+            .into_response();
     }
     let settling = crate::thermal_settling::from_rows(&rows, &calibration, &req.sensor_id, now);
     if !settling.ready {
@@ -7183,7 +7456,9 @@ async fn long_zero_apply(
     };
     let updated = {
         let mut slot = state.loadcell_calibration.lock().unwrap();
-        if let Some(captured) = state.loadcell_processing.captured_mcp_vref_v(&req.session_id)
+        if let Some(captured) = state
+            .loadcell_processing
+            .captured_mcp_vref_v(&req.session_id)
             && captured != slot.mcp_vref_v
         {
             return (
@@ -7273,7 +7548,11 @@ mod recovery_direct_ingress_tests {
                 set_loadcell_calibration(
                     State(state),
                     headers,
-                    Json(loadcell::CalibrationUpdate::based_on(&base, "ch1", calibration)),
+                    Json(loadcell::CalibrationUpdate::based_on(
+                        &base,
+                        "ch1",
+                        calibration,
+                    )),
                 )
                 .await
                 .into_response()
@@ -7408,7 +7687,14 @@ mod recovery_direct_ingress_tests {
             return;
         }
         let (_root, state, headers, router, _) = fixture().await;
-        for name in ["DAQ_MCP_REFERENCE", "DAQ_LOADCELL_CALIBRATION", "DAQ_KG50_CALIBRATION", "DAQ_THERMAL_CALIBRATION", "DAQ_FILTER_CALIBRATION", "DAQ_KG50_INPUT"] {
+        for name in [
+            "DAQ_MCP_REFERENCE",
+            "DAQ_LOADCELL_CALIBRATION",
+            "DAQ_KG50_CALIBRATION",
+            "DAQ_THERMAL_CALIBRATION",
+            "DAQ_FILTER_CALIBRATION",
+            "DAQ_KG50_INPUT",
+        ] {
             router
                 .enable_network_variable(
                     crate::telemetry_schema::data_type(name),
@@ -7419,13 +7705,20 @@ mod recovery_direct_ingress_tests {
         let floats = |name: &str| -> Vec<f32> {
             let ty = crate::telemetry_schema::data_type(name);
             let packet = router.get_cached_network_variable(ty).unwrap().unwrap();
-            packet.payload().chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+            packet
+                .payload()
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect()
         };
         {
             let mut cfg = state.loadcell_calibration.lock().unwrap();
             assert_eq!(cfg.mcp_vref_v, 2.4, "nominal by default");
             let ch1 = cfg.extra_channels.entry("ch1".into()).or_default();
-            ch1.linear = loadcell::ChannelLinear { m: Some(1200.0), b: Some(0.0) };
+            ch1.linear = loadcell::ChannelLinear {
+                m: Some(1200.0),
+                b: Some(0.0),
+            };
             ch1.fit = None;
             ch1.zero_raw = None;
             ch1.fitted_mcp_vref_v = Some(2.4);
@@ -7435,7 +7728,10 @@ mod recovery_direct_ingress_tests {
             let response = set_mcp_reference(
                 State(state.clone()),
                 headers.clone(),
-                Json(McpReferenceRequest { mcp_vref_v: bad, note: None }),
+                Json(McpReferenceRequest {
+                    mcp_vref_v: bad,
+                    note: None,
+                }),
             )
             .await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad}");
@@ -7444,20 +7740,37 @@ mod recovery_direct_ingress_tests {
         let response = set_mcp_reference(
             State(state.clone()),
             headers.clone(),
-            Json(McpReferenceRequest { mcp_vref_v: 2.2, note: Some(note.into()) }),
+            Json(McpReferenceRequest {
+                mcp_vref_v: 2.2,
+                note: Some(note.into()),
+            }),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         let saved = state.loadcell_calibration.lock().unwrap().clone();
         assert_eq!(saved.mcp_vref_v, 2.2);
-        assert_eq!(loadcell::load_or_default().mcp_vref_v, 2.2, "a restarted station reads the same setting");
+        assert_eq!(
+            loadcell::load_or_default().mcp_vref_v,
+            2.2,
+            "a restarted station reads the same setting"
+        );
         let r = 2.2_f64 / 2.4;
         assert!((saved.ch1.m.unwrap() as f64 - 1200.0 / r).abs() < 1e-2);
         assert_eq!(floats("DAQ_MCP_REFERENCE"), vec![2.2]);
-        assert_eq!(floats("DAQ_LOADCELL_CALIBRATION")[0], saved.ch1.m.unwrap(), "converted slope sent");
-        let body = axum::body::to_bytes(get_mcp_reference(State(state.clone())).await.into_response().into_body(), 4096)
-            .await
-            .unwrap();
+        assert_eq!(
+            floats("DAQ_LOADCELL_CALIBRATION")[0],
+            saved.ch1.m.unwrap(),
+            "converted slope sent"
+        );
+        let body = axum::body::to_bytes(
+            get_mcp_reference(State(state.clone()))
+                .await
+                .into_response()
+                .into_body(),
+            4096,
+        )
+        .await
+        .unwrap();
         let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(reply["mcp_vref_note"], note);
         // Omitting the note keeps it; the calibration file JSON carries both.
@@ -7486,13 +7799,18 @@ mod recovery_direct_ingress_tests {
         let current = || state.loadcell_calibration.lock().unwrap().clone();
         async fn text(response: Response) -> (StatusCode, String) {
             let status = response.status();
-            let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
             (status, String::from_utf8_lossy(&body).into_owned())
         }
         let edit = |base: &loadcell::LoadcellCalibrationFile, m: f32| {
             let mut cfg = base.clone();
             let ch1 = cfg.extra_channels.entry("ch1".into()).or_default();
-            ch1.linear = loadcell::ChannelLinear { m: Some(m), b: Some(0.0) };
+            ch1.linear = loadcell::ChannelLinear {
+                m: Some(m),
+                b: Some(0.0),
+            };
             ch1.fit = None;
             ch1.points.clear();
             ch1.zero_raw = None;
@@ -7505,7 +7823,12 @@ mod recovery_direct_ingress_tests {
         // A fresh save is a new revision, in memory, in the reply and on disk.
         let loaded = current();
         let r0 = loaded.revision;
-        let response = save(loadcell::CalibrationUpdate::based_on(&loaded, "ch1", edit(&loaded, 900.0))).await;
+        let response = save(loadcell::CalibrationUpdate::based_on(
+            &loaded,
+            "ch1",
+            edit(&loaded, 900.0),
+        ))
+        .await;
         let (status, body) = text(response).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -7515,20 +7838,38 @@ mod recovery_direct_ingress_tests {
 
         // The same edit again is stale: refused with a reload message, nothing changes.
         let before = serde_json::to_value(current()).unwrap();
-        let (status, body) =
-            text(save(loadcell::CalibrationUpdate::based_on(&loaded, "ch1", edit(&loaded, 950.0))).await).await;
+        let (status, body) = text(
+            save(loadcell::CalibrationUpdate::based_on(
+                &loaded,
+                "ch1",
+                edit(&loaded, 950.0),
+            ))
+            .await,
+        )
+        .await;
         assert_eq!(status, StatusCode::CONFLICT);
-        assert!(body.contains("changed on the station since it was loaded") && body.contains("reload"), "{body}");
+        assert!(
+            body.contains("changed on the station since it was loaded") && body.contains("reload"),
+            "{body}"
+        );
         assert_eq!(serde_json::to_value(current()).unwrap(), before);
 
         // No revision (a client from before revisions): 428, nothing changes.
-        let mut missing = loadcell::CalibrationUpdate::based_on(&current(), "ch1", edit(&loaded, 950.0));
+        let mut missing =
+            loadcell::CalibrationUpdate::based_on(&current(), "ch1", edit(&loaded, 950.0));
         missing.revision = None;
-        assert_eq!(save(missing).await.status(), StatusCode::PRECONDITION_REQUIRED);
+        assert_eq!(
+            save(missing).await.status(),
+            StatusCode::PRECONDITION_REQUIRED
+        );
         // No reference for a load cell: 422.
-        let mut unknown = loadcell::CalibrationUpdate::based_on(&current(), "ch1", edit(&loaded, 950.0));
+        let mut unknown =
+            loadcell::CalibrationUpdate::based_on(&current(), "ch1", edit(&loaded, 950.0));
         unknown.fitted_mcp_vref_v = None;
-        assert_eq!(save(unknown).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            save(unknown).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
         assert_eq!(serde_json::to_value(current()).unwrap(), before);
 
         // Changing the reference is a write; the editor's earlier load is stale.
@@ -7536,7 +7877,10 @@ mod recovery_direct_ingress_tests {
         let response = set_mcp_reference(
             State(state.clone()),
             headers.clone(),
-            Json(McpReferenceRequest { mcp_vref_v: 2.2, note: None }),
+            Json(McpReferenceRequest {
+                mcp_vref_v: 2.2,
+                note: None,
+            }),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -7545,20 +7889,36 @@ mod recovery_direct_ingress_tests {
         assert!(converted.mcp_vref_changed_ms > 0);
         assert_eq!(converted.extra_channels["ch1"].fitted_mcp_vref_v, Some(2.2));
         let (status, _) = text(
-            save(loadcell::CalibrationUpdate::based_on(&before_reference, "ch1", edit(&before_reference, 950.0))).await,
+            save(loadcell::CalibrationUpdate::based_on(
+                &before_reference,
+                "ch1",
+                edit(&before_reference, 950.0),
+            ))
+            .await,
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT);
         // Even naming the new revision, a fit made at 2.4 V is refused, not
         // stamped with the current 2.2 V setting.
-        let mut old_fit = loadcell::CalibrationUpdate::based_on(&converted, "ch1", edit(&before_reference, 950.0));
+        let mut old_fit = loadcell::CalibrationUpdate::based_on(
+            &converted,
+            "ch1",
+            edit(&before_reference, 950.0),
+        );
         old_fit.fitted_mcp_vref_v = Some(2.4);
         let (status, body) = text(save(old_fit).await).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(body.contains("2.4 V") && body.contains("2.2 V"), "{body}");
         assert_eq!(current().revision, converted.revision);
-        let (status, body) =
-            text(save(loadcell::CalibrationUpdate::based_on(&converted, "ch1", edit(&converted, 950.0))).await).await;
+        let (status, body) = text(
+            save(loadcell::CalibrationUpdate::based_on(
+                &converted,
+                "ch1",
+                edit(&converted, 950.0),
+            ))
+            .await,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let saved = current();
         assert_eq!(saved.revision, converted.revision + 1);
@@ -7581,31 +7941,66 @@ mod recovery_direct_ingress_tests {
         };
         let base = current();
         let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
-        assert_eq!(zero(None, Some(2.2), Some(now)).await.into_response().status(), StatusCode::PRECONDITION_REQUIRED);
         assert_eq!(
-            zero(Some(base.revision - 1), Some(2.2), Some(now)).await.into_response().status(),
+            zero(None, Some(2.2), Some(now))
+                .await
+                .into_response()
+                .status(),
+            StatusCode::PRECONDITION_REQUIRED
+        );
+        assert_eq!(
+            zero(Some(base.revision - 1), Some(2.2), Some(now))
+                .await
+                .into_response()
+                .status(),
             StatusCode::CONFLICT
         );
         assert_eq!(
-            zero(Some(base.revision), Some(2.4), Some(now)).await.into_response().status(),
+            zero(Some(base.revision), Some(2.4), Some(now))
+                .await
+                .into_response()
+                .status(),
             StatusCode::CONFLICT
         );
         assert_eq!(
-            zero(Some(base.revision), None, Some(now)).await.into_response().status(),
+            zero(Some(base.revision), None, Some(now))
+                .await
+                .into_response()
+                .status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
         // Samples from before the reference changed (the default look-back
         // window covers the change made above) are in the old reference.
-        let (status, body) = text(zero(Some(base.revision), Some(2.2), None).await.into_response()).await;
+        let (status, body) = text(
+            zero(Some(base.revision), Some(2.2), None)
+                .await
+                .into_response(),
+        )
+        .await;
         assert_eq!(status, StatusCode::CONFLICT);
-        assert!(body.contains("changed to 2.2 V while these samples were taken"), "{body}");
+        assert!(
+            body.contains("changed to 2.2 V while these samples were taken"),
+            "{body}"
+        );
         let started = i64::try_from(base.mcp_vref_changed_ms).unwrap();
         assert_eq!(
-            zero(Some(base.revision), Some(2.2), Some(started - 1)).await.into_response().status(),
+            zero(Some(base.revision), Some(2.2), Some(started - 1))
+                .await
+                .into_response()
+                .status(),
             StatusCode::CONFLICT
         );
-        assert_eq!(current().revision, base.revision, "no refused capture is a write");
-        let (status, body) = text(zero(Some(base.revision), Some(2.2), Some(now.max(started))).await.into_response()).await;
+        assert_eq!(
+            current().revision,
+            base.revision,
+            "no refused capture is a write"
+        );
+        let (status, body) = text(
+            zero(Some(base.revision), Some(2.2), Some(now.max(started)))
+                .await
+                .into_response(),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let zeroed = current();
         assert_eq!(zeroed.revision, base.revision + 1);
@@ -7630,9 +8025,13 @@ mod recovery_direct_ingress_tests {
 
         // Refit writes nothing.
         let before_refit = current().revision;
-        let response = refit_loadcell_channel(State(state.clone()), headers.clone(), Json(RefitLoadcellReq {}))
-            .await
-            .into_response();
+        let response = refit_loadcell_channel(
+            State(state.clone()),
+            headers.clone(),
+            Json(RefitLoadcellReq {}),
+        )
+        .await
+        .into_response();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(current().revision, before_refit);
 
@@ -7640,7 +8039,9 @@ mod recovery_direct_ingress_tests {
         let response = set_kg50_input(
             State(state.clone()),
             headers.clone(),
-            Json(Kg50InputRequest { input: loadcell::Kg50Input::P6Differential }),
+            Json(Kg50InputRequest {
+                input: loadcell::Kg50Input::P6Differential,
+            }),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -7648,13 +8049,23 @@ mod recovery_direct_ingress_tests {
         let response = set_kg50_input(
             State(state.clone()),
             headers.clone(),
-            Json(Kg50InputRequest { input: loadcell::Kg50Input::P6Differential }),
+            Json(Kg50InputRequest {
+                input: loadcell::Kg50Input::P6Differential,
+            }),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(current().revision, before_refit + 1, "re-selecting the same input writes nothing");
-        let response =
-            set_chamber_pt(State(state.clone()), headers.clone(), Json(ChamberPtRequest { installed: false })).await;
+        assert_eq!(
+            current().revision,
+            before_refit + 1,
+            "re-selecting the same input writes nothing"
+        );
+        let response = set_chamber_pt(
+            State(state.clone()),
+            headers.clone(),
+            Json(ChamberPtRequest { installed: false }),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(current().revision, before_refit + 2);
         assert_eq!(loadcell::load_or_default().revision, before_refit + 2);
@@ -7668,10 +8079,19 @@ mod recovery_direct_ingress_tests {
             return;
         }
         let (_root, state, headers, _router, _) = fixture().await;
-        assert!(state.loadcell_calibration.lock().unwrap().chamber_pt_installed);
+        assert!(
+            state
+                .loadcell_calibration
+                .lock()
+                .unwrap()
+                .chamber_pt_installed
+        );
         let older: loadcell::LoadcellCalibrationFile =
             serde_json::from_str(r#"{"version":2}"#).unwrap();
-        assert!(older.chamber_pt_installed, "a file without the field means installed");
+        assert!(
+            older.chamber_pt_installed,
+            "a file without the field means installed"
+        );
         let response = set_chamber_pt(
             State(state.clone()),
             headers.clone(),
@@ -7679,16 +8099,36 @@ mod recovery_direct_ingress_tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(!state.loadcell_calibration.lock().unwrap().chamber_pt_installed);
+        assert!(
+            !state
+                .loadcell_calibration
+                .lock()
+                .unwrap()
+                .chamber_pt_installed
+        );
         assert!(
             !loadcell::load_or_default().chamber_pt_installed,
             "a restarted station reads the same setting"
         );
-        let body = axum::body::to_bytes(get_chamber_pt(State(state.clone())).await.into_response().into_body(), 1024)
-            .await
-            .unwrap();
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), serde_json::json!({"installed": false}));
-        let response = set_chamber_pt(State(state.clone()), headers, Json(ChamberPtRequest { installed: true })).await;
+        let body = axum::body::to_bytes(
+            get_chamber_pt(State(state.clone()))
+                .await
+                .into_response()
+                .into_body(),
+            1024,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"installed": false})
+        );
+        let response = set_chamber_pt(
+            State(state.clone()),
+            headers,
+            Json(ChamberPtRequest { installed: true }),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(loadcell::load_or_default().chamber_pt_installed);
     }
@@ -7702,10 +8142,14 @@ mod recovery_direct_ingress_tests {
         }
         for kind in 0..2 {
             let (_root, state, headers, _router, _) = fixture().await;
-            state.operator_admission_barrier.store(77, Ordering::Release);
+            state
+                .operator_admission_barrier
+                .store(77, Ordering::Release);
             let response = calibration_request(state.clone(), headers.clone(), kind).await;
             assert_eq!(response.status(), StatusCode::CONFLICT);
-            let body = axum::body::to_bytes(response.into_body(), 1 << 16).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                .await
+                .unwrap();
             let text = String::from_utf8_lossy(&body);
             assert!(
                 text.contains("unfinished board recovery") && text.contains("Reset all boards"),
@@ -7714,9 +8158,13 @@ mod recovery_direct_ingress_tests {
             state.operator_admission_barrier.store(0, Ordering::Release);
             // A request that crossed a reset says to retry, naming the action.
             let generation = crate::gse::automatic_generation(&state);
-            state.automatic_generation.store(generation + 1, Ordering::Release);
+            state
+                .automatic_generation
+                .store(generation + 1, Ordering::Release);
             let stale = admission_refused(&state, "Saving the calibration");
-            let body = axum::body::to_bytes(stale.into_body(), 1 << 16).await.unwrap();
+            let body = axum::body::to_bytes(stale.into_body(), 1 << 16)
+                .await
+                .unwrap();
             assert!(String::from_utf8_lossy(&body).contains("Retry Saving the calibration"));
         }
     }
@@ -7745,7 +8193,9 @@ mod recovery_direct_ingress_tests {
                             timestamp_ms: at,
                             data_type: data_type.into(),
                             sender_id: "DAQ".into(),
-                            values: vec![Some(value)], over_range: 0, over_range_low: 0,
+                            values: vec![Some(value)],
+                            over_range: 0,
+                            over_range_low: 0,
                         });
                     }
                 }
@@ -8130,7 +8580,9 @@ mod alert_history_clear_tests {
         .await
         .into_response();
         assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
         serde_json::from_slice::<Vec<serde_json::Value>>(&body)
             .unwrap()
             .iter()
@@ -8142,7 +8594,10 @@ mod alert_history_clear_tests {
         let response = post_alert_ack(
             State(state.clone()),
             headers.clone(),
-            Json(AlertAckRequest { warning_timestamp_ms: warning, error_timestamp_ms: error }),
+            Json(AlertAckRequest {
+                warning_timestamp_ms: warning,
+                error_timestamp_ms: error,
+            }),
         )
         .await
         .into_response();
@@ -8159,17 +8614,29 @@ mod alert_history_clear_tests {
 
     #[tokio::test]
     async fn acknowledgements_survive_a_restart_without_hiding_a_new_occurrence() {
-        let (_root, state, _commands, headers) =
-            command_dispatch_tests::preauth_fixture().await;
+        let (_root, state, _commands, headers) = command_dispatch_tests::preauth_fixture().await;
         let now = now_ms_i64();
         acknowledge(&state, &headers, now - 2_000, now - 1_000).await;
-        assert_eq!(restart(&state).await, (now - 2_000, now - 1_000), "acknowledgements survive a restart");
-        assert_eq!(restart(&state).await, (now - 2_000, now - 1_000), "and a second one");
+        assert_eq!(
+            restart(&state).await,
+            (now - 2_000, now - 1_000),
+            "acknowledgements survive a restart"
+        );
+        assert_eq!(
+            restart(&state).await,
+            (now - 2_000, now - 1_000),
+            "and a second one"
+        );
 
         // The same alert raised again after the restart is a new occurrence,
         // stamped after the saved acknowledgement, so it shows unacknowledged.
         state.cache_recent_alert(error_event(now_ms_i64()));
-        let newest = state.recent_alerts_snapshot().iter().map(|a| a.timestamp_ms).max().unwrap();
+        let newest = state
+            .recent_alerts_snapshot()
+            .iter()
+            .map(|a| a.timestamp_ms)
+            .max()
+            .unwrap();
         assert!(newest > state.alert_ack_state_snapshot().error_ack_timestamp_ms);
 
         // A saved acknowledgement ahead of the clock the station restarts with
@@ -8178,21 +8645,36 @@ mod alert_history_clear_tests {
         acknowledge(&state, &headers, now + 3_600_000, now + 3_600_000).await;
         let (warning, error) = restart(&state).await;
         let after = now_ms_i64();
-        assert!(warning <= after && error <= after, "{warning} {error} > {after}");
+        assert!(
+            warning <= after && error <= after,
+            "{warning} {error} > {after}"
+        );
         assert!(error >= now - 1_000, "earlier acknowledgements are kept");
     }
 
     #[tokio::test]
-    async fn clearing_history_keeps_active_conditions_requires_a_signed_in_confirmation_and_is_audited() {
-        let (_root, state, _commands, headers) =
-            command_dispatch_tests::preauth_fixture().await;
+    async fn clearing_history_keeps_active_conditions_requires_a_signed_in_confirmation_and_is_audited()
+     {
+        let (_root, state, _commands, headers) = command_dispatch_tests::preauth_fixture().await;
         crate::alert_condition_runtime::restore_empty_for_test(&state);
         let fc_abort = Key::BoardAbort(BoardKey::Fc);
         let ab_abort = Key::BoardAbort(BoardKey::Ab);
         for (state_now, at) in [(ConditionState::Active, 10), (ConditionState::Resolved, 11)] {
-            crate::alert_condition_runtime::observe(&state, fc_abort, state_now, "FC Abort".into(), at);
+            crate::alert_condition_runtime::observe(
+                &state,
+                fc_abort,
+                state_now,
+                "FC Abort".into(),
+                at,
+            );
         }
-        crate::alert_condition_runtime::observe(&state, ab_abort, ConditionState::Active, "AB Abort".into(), 12);
+        crate::alert_condition_runtime::observe(
+            &state,
+            ab_abort,
+            ConditionState::Active,
+            "AB Abort".into(),
+            12,
+        );
         let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
         state.cache_recent_alert(error_event(now - 2_000));
         state.cache_recent_alert(error_event(now - 1_000));
@@ -8212,7 +8694,11 @@ mod alert_history_clear_tests {
         )
         .await;
         assert_eq!(unconfirmed.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(alert_times(&state, &headers).await.len(), 2, "nothing cleared without confirmation");
+        assert_eq!(
+            alert_times(&state, &headers).await.len(),
+            2,
+            "nothing cleared without confirmation"
+        );
 
         let mut ack_rx = state.alert_ack_tx.subscribe();
         let cleared = post_alert_history_clear(
@@ -8222,7 +8708,9 @@ mod alert_history_clear_tests {
         )
         .await;
         assert_eq!(cleared.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(cleared.into_body(), 4096).await.unwrap();
+        let body = axum::body::to_bytes(cleared.into_body(), 4096)
+            .await
+            .unwrap();
         let entry: crate::alert_history::ClearEntry = serde_json::from_slice(&body).unwrap();
         assert_eq!(entry.cleared_by, "operator");
         assert_eq!(entry.resolved_conditions_cleared, 1);
@@ -8234,15 +8722,28 @@ mod alert_history_clear_tests {
         );
 
         assert!(alert_times(&state, &headers).await.is_empty());
-        assert!(state.recent_alerts_snapshot().is_empty(), "alarm cache no longer holds cleared events");
+        assert!(
+            state.recent_alerts_snapshot().is_empty(),
+            "alarm cache no longer holds cleared events"
+        );
         let records = state.alert_conditions.snapshot().records;
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].key, ab_abort.wire());
-        assert_eq!(records[0].state, ConditionState::Active, "active errors are never cleared");
-        assert_eq!(state.alert_conditions.current_state(ab_abort), Some(ConditionState::Active));
+        assert_eq!(
+            records[0].state,
+            ConditionState::Active,
+            "active errors are never cleared"
+        );
+        assert_eq!(
+            state.alert_conditions.current_state(ab_abort),
+            Some(ConditionState::Active)
+        );
 
         state.cache_recent_alert(error_event(entry.cleared_through_ms + 1));
-        assert_eq!(alert_times(&state, &headers).await, vec![entry.cleared_through_ms + 1]);
+        assert_eq!(
+            alert_times(&state, &headers).await,
+            vec![entry.cleared_through_ms + 1]
+        );
 
         let audit = get_alert_history_clears(State(state.clone()), headers.clone()).await;
         let body = axum::body::to_bytes(audit.into_body(), 4096).await.unwrap();

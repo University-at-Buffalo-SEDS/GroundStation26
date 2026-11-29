@@ -16,9 +16,14 @@ use std::sync::{LockResult, MutexGuard, TryLockError, TryLockResult};
 pub(crate) fn blocking<R>(work: impl FnOnce() -> R) -> R {
     // block_in_place is refused on a current-thread runtime (unit tests and
     // the Abort threads), which has no worker to hand over.
-    let worker = tokio::runtime::Handle::try_current()
-        .is_ok_and(|runtime| runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-    if worker { tokio::task::block_in_place(work) } else { work() }
+    let worker = tokio::runtime::Handle::try_current().is_ok_and(|runtime| {
+        runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+    });
+    if worker {
+        tokio::task::block_in_place(work)
+    } else {
+        work()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -60,7 +65,10 @@ mod tests {
     /// More waiters than workers, and the runtime still runs.
     #[test]
     fn waiters_do_not_hold_the_runtime() {
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).build().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .build()
+            .unwrap();
         let lock = Arc::new(Mutex::new(0));
         let (held, release) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
         let holder = {

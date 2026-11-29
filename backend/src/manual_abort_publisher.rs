@@ -12,31 +12,51 @@ use sedsnet::router::Router;
 use std::sync::Arc;
 
 /// Run `service` on a thread and runtime of its own.
-fn on_own_thread(name: &str, service: impl Future<Output = ()> + Send + 'static) -> std::io::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build()?;
-    std::thread::Builder::new().name(name.to_string()).spawn(move || runtime.block_on(service)).map(drop)
+fn on_own_thread(
+    name: &str,
+    service: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?;
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || runtime.block_on(service))
+        .map(drop)
 }
 
 /// The publisher, its recorder and the re-send of an Abort the radio lost.
 /// The handle finishes when the publisher and the recorder have.
-pub(crate) fn spawn(state: Arc<AppState>, router: Arc<Router>) -> std::io::Result<tokio::task::JoinHandle<()>> {
+pub(crate) fn spawn(
+    state: Arc<AppState>,
+    router: Arc<Router>,
+) -> std::io::Result<tokio::task::JoinHandle<()>> {
     // Records wait on disks and logs: never on the publisher.
     let (records, owed) = std::sync::mpsc::channel::<(Unrecorded, Recording)>();
     let recorder = state.clone();
     let (working, finished) = tokio::sync::oneshot::channel::<()>();
-    std::thread::Builder::new().name("abort_record".to_string()).spawn(move || {
-        let _working = working;
-        // Ends with the publisher, which owns the sender.
-        for (unrecorded, recording) in owed {
-            unrecorded.record(&recorder);
-            drop(recording);
-        }
-    })?;
+    std::thread::Builder::new()
+        .name("abort_record".to_string())
+        .spawn(move || {
+            let _working = working;
+            // Ends with the publisher, which owns the sender.
+            for (unrecorded, recording) in owed {
+                unrecorded.record(&recorder);
+                drop(recording);
+            }
+        })?;
     on_own_thread(
         "abort_resend",
-        crate::manual_abort_resend::service(state.clone(), router.clone(), state.shutdown_subscribe()),
+        crate::manual_abort_resend::service(
+            state.clone(),
+            router.clone(),
+            state.shutdown_subscribe(),
+        ),
     )?;
-    let (intent, shutdown) = (state.manual_abort_intent.clone(), state.shutdown_subscribe());
+    let (intent, shutdown) = (
+        state.manual_abort_intent.clone(),
+        state.shutdown_subscribe(),
+    );
     on_own_thread(
         "abort_publish",
         crate::manual_abort_intent::service_recording(
@@ -82,13 +102,19 @@ fn publish(state: &Arc<AppState>, router: &Arc<Router>, claim: &mut Claim) -> Op
     // most one extra ABORT, never a missing one.
     let mark = crate::manual_abort_resend::send_mark(router);
     let av_bay_routed = mark.av_bay_routed();
-    let published = crate::manual_abort_utc::publish_local_claim_unrecorded(state, router, claim, |claim| {
-        state.board_abort.request_abort_confirmation();
-        if let Some(wire) = claim.wire() {
-            let recovery = crate::board_recovery::coordinator::recovery_activity(state).flatten();
-            state.abort_resend.arm(claim.epoch(), wire, recovery, mark);
-        }
+    let published =
+        crate::manual_abort_utc::publish_local_claim_unrecorded(state, router, claim, |claim| {
+            state.board_abort.request_abort_confirmation();
+            if let Some(wire) = claim.wire() {
+                let recovery =
+                    crate::board_recovery::coordinator::recovery_activity(state).flatten();
+                state.abort_resend.arm(claim.epoch(), wire, recovery, mark);
+            }
+        })
+        .ok()??;
+    Some(Unrecorded {
+        published,
+        epoch: claim.epoch(),
+        av_bay_routed,
     })
-    .ok()??;
-    Some(Unrecorded { published, epoch: claim.epoch(), av_bay_routed })
 }

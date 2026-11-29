@@ -367,7 +367,9 @@ impl Controller {
         );
         if !cancelling && !parked {
             if input.valves[4].is_some_and(|v| {
-                v.open && v.at_ms <= input.now_ms && input.now_ms - v.at_ms <= crate::VALVE_REPORT_FRESH_MS
+                v.open
+                    && v.at_ms <= input.now_ms
+                    && input.now_ms - v.at_ms <= crate::VALVE_REPORT_FRESH_MS
             }) {
                 let effects = self.park(input.now_ms);
                 self.issue = Some(Issue::UnexpectedNitrous);
@@ -744,7 +746,11 @@ mod tests {
         early.c.commands_retired(early.input.now_ms);
         assert_eq!(early.c.retired_at, None);
         steps(&mut r, 3000);
-        assert_eq!(r.c.phase, Phase::ParkedUnverified, "closed reports alone never retire");
+        assert_eq!(
+            r.c.phase,
+            Phase::ParkedUnverified,
+            "closed reports alone never retire"
+        );
         let barrier = r.input.now_ms;
         r.c.commands_retired(barrier);
         steps(&mut r, RETIREMENT_QUIET_MS - 10);
@@ -756,7 +762,11 @@ mod tests {
         let count = r.trace.len();
         let e = r.c.resume(r.input).unwrap();
         r.apply(e);
-        assert_eq!(r.c.phase, Phase::ConfirmingHold, "resume never restores an open PILOT");
+        assert_eq!(
+            r.c.phase,
+            Phase::ConfirmingHold,
+            "resume never restores an open PILOT"
+        );
         r.until(Phase::AwaitingRelease);
         assert!(r.trace[count..].iter().all(|(_, on)| !*on));
         assert_eq!(r.c.retired_at, None);
@@ -772,7 +782,10 @@ mod tests {
                 0 => r.c.commands_pending(),
                 1 => {
                     r.input.now_ms += 10;
-                    r.input.valves[0] = Some(ValveState { open: true, at_ms: r.input.now_ms });
+                    r.input.valves[0] = Some(ValveState {
+                        open: true,
+                        at_ms: r.input.now_ms,
+                    });
                     let e = r.c.tick(r.input);
                     assert!(e.valves.is_empty());
                 }
@@ -862,36 +875,56 @@ mod tests {
     fn repeated_cancel_preserves_close_floor_and_each_bad_report_blocks_relief() {
         for missing in [0_usize, 3, 4] {
             for bad_age in 0..3 {
-                let mut r = Rig::new();r.hold();
-                let release = r.c.release(r.input).unwrap();r.apply(release);r.until(Phase::Flowing);
+                let mut r = Rig::new();
+                r.hold();
+                let release = r.c.release(r.input).unwrap();
+                r.apply(release);
+                r.until(Phase::Flowing);
                 let floor = r.input.now_ms;
-                let close = r.c.cancel(floor);r.apply(close);
-                let since = r.c.since;let command_since = r.c.command_since;
+                let close = r.c.cancel(floor);
+                r.apply(close);
+                let since = r.c.since;
+                let command_since = r.c.command_since;
                 assert!(r.c.cancel(floor + 100).valves.is_empty());
-                assert_eq!(r.c.since, since);assert_eq!(r.c.command_since, command_since);
+                assert_eq!(r.c.since, since);
+                assert_eq!(r.c.command_since, command_since);
                 r.input.now_ms = floor + crate::VALVE_REPORT_FRESH_MS + 1000;
-                r.input.pressure = None;r.input.interlock = false;
-                r.input.valves = [Some(ValveState { open: false, at_ms: r.input.now_ms }); 5];
-                r.input.valves[missing] = Some(ValveState { open: false, at_ms: match bad_age {
-                    0 => floor, // Equal command timestamp is not a new physical report.
-                    1 => r.input.now_ms + 1,
-                    _ => r.input.now_ms - crate::VALVE_REPORT_FRESH_MS - 1,
-                }});
+                r.input.pressure = None;
+                r.input.interlock = false;
+                r.input.valves = [Some(ValveState {
+                    open: false,
+                    at_ms: r.input.now_ms,
+                }); 5];
+                r.input.valves[missing] = Some(ValveState {
+                    open: false,
+                    at_ms: match bad_age {
+                        0 => floor, // Equal command timestamp is not a new physical report.
+                        1 => r.input.now_ms + 1,
+                        _ => r.input.now_ms - crate::VALVE_REPORT_FRESH_MS - 1,
+                    },
+                });
                 let blocked = r.c.tick(r.input);
                 assert!(blocked.valves.is_empty());
                 assert_eq!(r.c.phase, Phase::CancelClosing);
                 assert!(!r.c.closure_confirmed);
                 r.input.now_ms += 1;
-                r.input.valves = [Some(ValveState { open: false, at_ms: r.input.now_ms }); 5];
+                r.input.valves = [Some(ValveState {
+                    open: false,
+                    at_ms: r.input.now_ms,
+                }); 5];
                 let relief = r.c.tick(r.input);
                 assert_eq!(r.c.phase, Phase::CancelRelieving);
                 assert_eq!(relief.valves.len(), 1);
-                assert!(relief.valves.iter().all(|(i, open)| *open && [1, 2].contains(i)),
-                    "only actual newer supply/PILOT closure allows relief; no main discharge");
+                assert!(
+                    relief
+                        .valves
+                        .iter()
+                        .all(|(i, open)| *open && [1, 2].contains(i)),
+                    "only actual newer supply/PILOT closure allows relief; no main discharge"
+                );
             }
         }
     }
-
 }
 
 #[cfg(test)]
@@ -919,5 +952,4 @@ mod lease_tests {
         input.pressure.as_mut().unwrap().value = f32::NAN;
         assert_eq!(start_input_valid_for_ms(input), 0);
     }
-
 }

@@ -264,7 +264,10 @@ fn dispatcher() -> &'static Option<mpsc::SyncSender<Job>> {
                     if young(job.requested) && job.epoch == owner.epoch.load(Ordering::Acquire) {
                         let topology = job.router.export_topology();
                         #[cfg(test)]
-                        let job = Job { requested: test_pause::after_topology(&owner, job.requested), ..job };
+                        let job = Job {
+                            requested: test_pause::after_topology(&owner, job.requested),
+                            ..job
+                        };
                         let runtime = job.router.export_runtime_stats();
                         {
                             let mut sides = [None; 2];
@@ -337,7 +340,9 @@ fn dispatcher() -> &'static Option<mpsc::SyncSender<Job>> {
                                         && old.side_versions == side_versions
                                         && std::array::from_fn::<_, 2, _>(|i| {
                                             old.connections[i].as_ref().map(|c| c.generation)
-                                                == connection_tokens[i].as_ref().map(|c| c.generation)
+                                                == connection_tokens[i]
+                                                    .as_ref()
+                                                    .map(|c| c.generation)
                                         }) == [true, true]
                                 });
                                 let revision = if unchanged_route {
@@ -447,17 +452,22 @@ impl Drop for SideWatcher {
 }
 
 #[cfg(test)]
-#[path="observer_test_pause.rs"]
+#[path = "observer_test_pause.rs"]
 mod test_pause;
 #[cfg(test)]
-#[path="observer_tests.rs"]
+#[path = "observer_tests.rs"]
 mod tests;
 
 // Test-only readback of a completed real SDK observation, never an owner mutation.
 #[cfg(test)]
 pub(crate) fn observed_after(state: &AppState, after: Instant, ready: bool) -> bool {
-    let Ok(cache) = state.ignition_observer.cache.try_lock() else { return false; };
-    cache.as_ref().is_some_and(|token| token.requested >= after && young(token.requested)
-        && token.revision == state.ignition_observer.revision.load(Ordering::Acquire)
-        && token.sides.iter().all(Option::is_some) == ready)
+    let Ok(cache) = state.ignition_observer.cache.try_lock() else {
+        return false;
+    };
+    cache.as_ref().is_some_and(|token| {
+        token.requested >= after
+            && young(token.requested)
+            && token.revision == state.ignition_observer.revision.load(Ordering::Acquire)
+            && token.sides.iter().all(Option::is_some) == ready
+    })
 }

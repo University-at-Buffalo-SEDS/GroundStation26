@@ -29,7 +29,12 @@ impl Fixture {
                 rt.observe_valve(key, false);
             }
         }
-        Self { state, sent, peer, now: 10_000 }
+        Self {
+            state,
+            sent,
+            peer,
+            now: 10_000,
+        }
     }
     /// One new valve-board sample, received and evaluated as on ingress.
     fn sample(&mut self, psi: f32) {
@@ -37,7 +42,10 @@ impl Fixture {
         {
             let mut rt = self.state.gse.lock().unwrap();
             rt.test_now_ms = Some(self.now);
-            rt.valve_pressure = Some(Sample { value: psi, at_ms: self.now });
+            rt.valve_pressure = Some(Sample {
+                value: psi,
+                at_ms: self.now,
+            });
         }
         overpressure::evaluate(&self.state);
         pump_test_link(&self.state, &self.peer);
@@ -64,20 +72,34 @@ impl Fixture {
             .collect()
     }
     fn has(&self, command: (&str, u8)) -> bool {
-        self.commands().iter().any(|(k, c)| k == command.0 && *c == command.1)
+        self.commands()
+            .iter()
+            .any(|(k, c)| k == command.0 && *c == command.1)
     }
     fn position(&self, command: (&str, u8)) -> Option<usize> {
-        self.commands().iter().position(|(k, c)| k == command.0 && *c == command.1)
+        self.commands()
+            .iter()
+            .position(|(k, c)| k == command.0 && *c == command.1)
     }
     fn latch(&self) -> Option<overpressure::Latch> {
-        self.state.gse.lock().unwrap().overpressure.lock().latch.clone()
+        self.state
+            .gse
+            .lock()
+            .unwrap()
+            .overpressure
+            .lock()
+            .latch
+            .clone()
     }
 }
 
 fn assert_relief_order(f: &Fixture) {
     let order: Vec<_> = [NITROUS_CLOSE, NITROGEN_CLOSE, DUMP_OPEN, VENT_OPEN]
         .into_iter()
-        .map(|c| f.position(c).unwrap_or_else(|| panic!("missing {c:?}: {:?}", f.commands())))
+        .map(|c| {
+            f.position(c)
+                .unwrap_or_else(|| panic!("missing {c:?}: {:?}", f.commands()))
+        })
         .collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{:?}", f.commands());
 }
@@ -105,9 +127,15 @@ async fn relief_threshold_closes_supplies_opens_relief_and_latches_in_every_stat
         f.sample(849.0);
         f.lead(849.9);
         f.sample(849.9);
-        assert!(f.latch().is_none() && f.commands().is_empty(), "setup {setup}");
+        assert!(
+            f.latch().is_none() && f.commands().is_empty(),
+            "setup {setup}"
+        );
         f.lead(851.0);
-        assert!(f.latch().is_none() && f.commands().is_empty(), "setup {setup}: 240 ms");
+        assert!(
+            f.latch().is_none() && f.commands().is_empty(),
+            "setup {setup}: 240 ms"
+        );
         f.sample(860.0);
         assert_relief_order(&f);
         assert!(!f.has(PILOT_OPEN), "no main valve below the abort pressure");
@@ -119,7 +147,10 @@ async fn relief_threshold_closes_supplies_opens_relief_and_latches_in_every_stat
         assert!(rt.fill_trim.is_none() && rt.turbocharge.is_none());
         drop(rt);
         assert!(!f.state.abort_indicator_latched());
-        assert_eq!(command_allowed(&f.state, &TelemetryCommand::Launch), Some(false));
+        assert_eq!(
+            command_allowed(&f.state, &TelemetryCommand::Launch),
+            Some(false)
+        );
     }
 }
 
@@ -141,7 +172,10 @@ async fn single_spikes_stale_and_repeated_samples_never_trip() {
         f.now += 20;
         let mut rt = f.state.gse.lock().unwrap();
         rt.test_now_ms = Some(f.now);
-        rt.valve_pressure = Some(Sample { value: 990.0, at_ms: f.now - 2_500 + f.now % 7 });
+        rt.valve_pressure = Some(Sample {
+            value: 990.0,
+            at_ms: f.now - 2_500 + f.now % 7,
+        });
         drop(rt);
         overpressure::evaluate(&f.state);
     }
@@ -161,25 +195,35 @@ async fn abort_threshold_opens_main_valve_for_the_window_then_closes_it_before_a
     f.sample(965.0);
     assert_relief_order(&f);
     let pilot_open = f.position(PILOT_OPEN).expect("main valve opened");
-    assert!(pilot_open > f.position(VENT_OPEN).unwrap(), "relief first, then main valve");
+    assert!(
+        pilot_open > f.position(VENT_OPEN).unwrap(),
+        "relief first, then main valve"
+    );
     assert!(!f.state.abort_indicator_latched());
     // Inside the window: no close, no Abort, nothing else commanded.
     let before = f.commands().len();
     f.advance(2_999);
     assert!(!f.has(PILOT_CLOSE));
-    assert!(!f.state.abort_indicator_latched(), "Abort must not cut the 3 s window short");
+    assert!(
+        !f.state.abort_indicator_latched(),
+        "Abort must not cut the 3 s window short"
+    );
     assert_eq!(f.commands().len(), before);
     // The ordinary tick cannot re-close anything while the latch owns valves.
     tick(&f.state, true);
     pump_test_link(&f.state, &f.peer);
     assert!(!f.has(PILOT_CLOSE));
     f.advance(1);
-    assert!(f.has(PILOT_CLOSE), "pilot closed at 3 s: {:?}", f.commands());
-    assert!(f.state.abort_indicator_latched(), "Abort dispatched after the pilot close");
-    assert_eq!(
-        f.latch().unwrap().abort,
-        overpressure::AbortStage::Aborted
+    assert!(
+        f.has(PILOT_CLOSE),
+        "pilot closed at 3 s: {:?}",
+        f.commands()
     );
+    assert!(
+        f.state.abort_indicator_latched(),
+        "Abort dispatched after the pilot close"
+    );
+    assert_eq!(f.latch().unwrap().abort, overpressure::AbortStage::Aborted);
     // One window, one Abort.
     let after = f.commands().len();
     f.advance(5_000);
@@ -206,15 +250,28 @@ async fn relief_then_rising_to_abort_escalates_once() {
 #[tokio::test]
 async fn after_launch_admission_overpressure_only_alarms() {
     let mut f = Fixture::new().await;
-    f.state.launch_history.lock().unwrap().inhibit_automatic_actions().unwrap();
+    f.state
+        .launch_history
+        .lock()
+        .unwrap()
+        .inhibit_automatic_actions()
+        .unwrap();
     f.lead(960.0);
     f.sample(990.0);
     f.advance(4_000);
-    assert!(f.commands().is_empty(), "no valve action after T0: {:?}", f.commands());
+    assert!(
+        f.commands().is_empty(),
+        "no valve action after T0: {:?}",
+        f.commands()
+    );
     assert!(!f.state.abort_indicator_latched());
     let latch = f.latch().expect("alarm latched");
     assert!(!latch.relief_commanded);
-    assert!(latch.message.contains("main valve is already open for firing"));
+    assert!(
+        latch
+            .message
+            .contains("main valve is already open for firing")
+    );
     // An alarm-only latch never blocks the pilot or other burn controls.
     assert_ne!(
         overpressure::command_allowed(&f.state.gse.lock().unwrap(), &TelemetryCommand::Pilot),
@@ -234,9 +291,21 @@ async fn latched_error_blocks_reclosure_until_acknowledged_below_relief() {
         }
     }
     let allowed = |cmd| overpressure::command_allowed(&f.state.gse.lock().unwrap(), &cmd);
-    assert_eq!(allowed(TelemetryCommand::Dump), Some(false), "cannot close dump");
-    assert_eq!(allowed(TelemetryCommand::NormallyOpen), Some(false), "cannot close vent");
-    assert_eq!(allowed(TelemetryCommand::Nitrous), Some(false), "cannot open nitrous");
+    assert_eq!(
+        allowed(TelemetryCommand::Dump),
+        Some(false),
+        "cannot close dump"
+    );
+    assert_eq!(
+        allowed(TelemetryCommand::NormallyOpen),
+        Some(false),
+        "cannot close vent"
+    );
+    assert_eq!(
+        allowed(TelemetryCommand::Nitrous),
+        Some(false),
+        "cannot open nitrous"
+    );
     assert_eq!(allowed(TelemetryCommand::Nitrogen), Some(false));
     assert_eq!(allowed(TelemetryCommand::NitrousClose), Some(true));
     assert_eq!(allowed(TelemetryCommand::StartFill), Some(false));
@@ -260,8 +329,15 @@ async fn latched_error_blocks_reclosure_until_acknowledged_below_relief() {
     f.sample(400.0);
     overpressure::acknowledge(&f.state).unwrap();
     assert!(f.latch().is_none());
-    assert_eq!(overpressure::command_allowed(&f.state.gse.lock().unwrap(), &TelemetryCommand::Dump), None);
-    assert_eq!(f.commands().len(), before, "acknowledgement commands nothing");
+    assert_eq!(
+        overpressure::command_allowed(&f.state.gse.lock().unwrap(), &TelemetryCommand::Dump),
+        None
+    );
+    assert_eq!(
+        f.commands().len(),
+        before,
+        "acknowledgement commands nothing"
+    );
 }
 
 #[tokio::test]
@@ -327,9 +403,17 @@ fn older_clients_saving_settings_keep_the_overpressure_thresholds_and_launch_mas
     assert_eq!(saved.overpressure_abort_psi, 900.0);
     assert_eq!(saved.overpressure_pilot_ms, 2_000);
     assert_eq!(saved.tank_rating_psi, Some(1_000.0));
-    assert_eq!((saved.launch_mass_min_kg, saved.launch_mass_max_kg), (3.5, 9.5));
+    assert_eq!(
+        (saved.launch_mass_min_kg, saved.launch_mass_max_kg),
+        (3.5, 9.5)
+    );
     let explicit = serde_json::to_value(Config::default()).unwrap();
-    assert_eq!(config_from_request(&current, explicit).unwrap().overpressure_relief_psi, 850.0);
+    assert_eq!(
+        config_from_request(&current, explicit)
+            .unwrap()
+            .overpressure_relief_psi,
+        850.0
+    );
     assert!(config_from_request(&current, serde_json::json!({"unknown": 1})).is_err());
 }
 
@@ -349,16 +433,34 @@ impl Fixture {
 #[test]
 fn valve_board_reports_parse_only_their_exact_tag() {
     use overpressure::parse_board_report as parse;
-    assert_eq!(parse("Valve Board overpressure relief: 912 psi [R3]"), Some(('R', 912, 3)));
-    assert_eq!(parse("Valve Board overpressure relief, main valve open: 955 psi [P4]"), Some(('P', 955, 4)));
+    assert_eq!(
+        parse("Valve Board overpressure relief: 912 psi [R3]"),
+        Some(('R', 912, 3))
+    );
+    assert_eq!(
+        parse("Valve Board overpressure relief, main valve open: 955 psi [P4]"),
+        Some(('P', 955, 4))
+    );
     assert_eq!(
         parse("Valve Board overpressure relief, main valve closed, Abort: 970 psi [A1]"),
         Some(('A', 970, 1))
     );
-    assert_eq!(parse("Valve Board overpressure during launch, no valve action: 990 psi [L1]"), Some(('L', 990, 1)));
-    assert_eq!(parse("Valve Board overpressure acknowledged: 870 psi [C1]"), Some(('C', 870, 1)));
-    assert_eq!(parse("Valve Board overpressure sensor invalid, raw ADC 4095 [F0]"), Some(('F', 4095, 0)));
-    assert_eq!(parse("Valve Board overpressure sensor stale [S2]"), Some(('S', 0, 2)));
+    assert_eq!(
+        parse("Valve Board overpressure during launch, no valve action: 990 psi [L1]"),
+        Some(('L', 990, 1))
+    );
+    assert_eq!(
+        parse("Valve Board overpressure acknowledged: 870 psi [C1]"),
+        Some(('C', 870, 1))
+    );
+    assert_eq!(
+        parse("Valve Board overpressure sensor invalid, raw ADC 4095 [F0]"),
+        Some(('F', 4095, 0))
+    );
+    assert_eq!(
+        parse("Valve Board overpressure sensor stale [S2]"),
+        Some(('S', 0, 2))
+    );
     assert_eq!(
         parse("Valve Board overpressure sensor implausible or disconnected: 1038 psi [I0]"),
         Some(('I', 1038, 0))
@@ -392,16 +494,24 @@ async fn stale_sensor_reports_stay_quiet_while_the_valve_board_is_offline_or_rec
     let mut f2 = Fixture::new().await;
     observe(&f2, now - std::time::Duration::from_secs(11));
     observe(&f2, now);
-    assert_eq!(f2.board(stale).as_deref(), Some("Valve Board overpressure sensor stale"));
+    assert_eq!(
+        f2.board(stale).as_deref(),
+        Some("Valve Board overpressure sensor stale")
+    );
     // While the Valve Board applies a recover or resync it drives its outputs
     // safe and can miss samples: that stale report is not raised either.
     let mut f3 = Fixture::new().await;
     observe(&f3, now - std::time::Duration::from_secs(11));
     observe(&f3, now);
-    f3.state.board_recovery.note_apply_requested(crate::types::Board::ValveBoard);
+    f3.state
+        .board_recovery
+        .note_apply_requested(crate::types::Board::ValveBoard);
     assert!(f3.board(stale).is_none());
     // Invalid and implausible sensors are real faults and always warn.
-    assert!(f.board("Valve Board overpressure sensor invalid: 4095 [F1]").is_some());
+    assert!(
+        f.board("Valve Board overpressure sensor invalid: 4095 [F1]")
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -409,18 +519,27 @@ async fn valve_board_relief_is_adopted_once_and_blocks_reclosure() {
     let mut f = Fixture::new().await;
     // Ordinary warnings pass through untouched.
     assert_eq!(f.board("Low battery").as_deref(), Some("Low battery"));
-    assert!(f.board("Valve Board overpressure relief: 912 psi [R3]").is_none());
+    assert!(
+        f.board("Valve Board overpressure relief: 912 psi [R3]")
+            .is_none()
+    );
     assert_relief_order(&f);
     assert!(!f.has(PILOT_OPEN), "the board owns the main valve");
     let latch = f.latch().expect("adopted");
     assert!(latch.relief_commanded && latch.abort == overpressure::AbortStage::NotRequired);
     assert_eq!(latch.message, "Valve Board overpressure relief: 912 psi");
-    assert_eq!(f.state.gse.lock().unwrap().engine.status.phase, Phase::Fault);
+    assert_eq!(
+        f.state.gse.lock().unwrap().engine.status.phase,
+        Phase::Fault
+    );
     let sent = f.commands().len();
     // Re-announcements are silent and command nothing new.
     for _ in 0..5 {
         f.advance(1_000);
-        assert!(f.board("Valve Board overpressure relief: 912 psi [R3]").is_none());
+        assert!(
+            f.board("Valve Board overpressure relief: 912 psi [R3]")
+                .is_none()
+        );
     }
     assert_eq!(f.commands().len(), sent);
     {
@@ -447,7 +566,10 @@ async fn station_acknowledgement_also_acknowledges_the_board() {
     assert!(f.has(BOARD_ACK), "{:?}", f.commands());
     // A report already in flight does not relatch, but the board latch still
     // refuses re-closing dump and vent until the board confirms.
-    assert!(f.board("Valve Board overpressure relief: 900 psi [R1]").is_none());
+    assert!(
+        f.board("Valve Board overpressure relief: 900 psi [R1]")
+            .is_none()
+    );
     assert!(f.latch().is_none());
     {
         let mut rt = f.state.gse.lock().unwrap();
@@ -456,7 +578,8 @@ async fn station_acknowledgement_also_acknowledges_the_board() {
     assert_eq!(f.allowed(TelemetryCommand::Dump), Some(false));
     // Board confirmation releases the station.
     assert_eq!(
-        f.board("Valve Board overpressure acknowledged: 900 psi [C1]").as_deref(),
+        f.board("Valve Board overpressure acknowledged: 900 psi [C1]")
+            .as_deref(),
         Some("Valve Board overpressure acknowledged: 900 psi")
     );
     assert_eq!(f.allowed(TelemetryCommand::Dump), None);
@@ -498,9 +621,16 @@ async fn board_latch_alone_can_be_acknowledged_and_expires_when_silent() {
 #[tokio::test]
 async fn board_main_valve_window_blocks_acknowledgement_and_station_window() {
     let mut f = Fixture::new().await;
-    assert!(f.board("Valve Board overpressure relief, main valve open: 960 psi [P1]").is_none());
+    assert!(
+        f.board("Valve Board overpressure relief, main valve open: 960 psi [P1]")
+            .is_none()
+    );
     let latch = f.latch().unwrap();
-    assert_eq!(latch.abort, overpressure::AbortStage::Aborted, "board owns the window and Abort");
+    assert_eq!(
+        latch.abort,
+        overpressure::AbortStage::Aborted,
+        "board owns the window and Abort"
+    );
     f.lead(960.0);
     f.sample(960.0);
     assert!(!f.has(PILOT_OPEN), "no second, station-timed window");
@@ -515,13 +645,17 @@ async fn board_main_valve_window_blocks_acknowledgement_and_station_window() {
 #[tokio::test]
 async fn board_launch_alarm_and_sensor_faults_command_nothing() {
     let mut f = Fixture::new().await;
-    assert!(f.board("Valve Board overpressure during launch, no valve action: 990 psi [L1]").is_none());
+    assert!(
+        f.board("Valve Board overpressure during launch, no valve action: 990 psi [L1]")
+            .is_none()
+    );
     assert!(f.commands().is_empty());
     assert!(f.latch().is_some_and(|l| !l.relief_commanded));
     assert_eq!(f.allowed(TelemetryCommand::Dump), None);
     let mut g = Fixture::new().await;
     assert_eq!(
-        g.board("Valve Board overpressure sensor invalid, raw ADC 4095 [F0]").as_deref(),
+        g.board("Valve Board overpressure sensor invalid, raw ADC 4095 [F0]")
+            .as_deref(),
         Some("Valve Board overpressure sensor invalid, raw ADC 4095")
     );
     assert!(g.commands().is_empty() && g.latch().is_none());
@@ -545,11 +679,19 @@ async fn relief_threshold_sends_the_actuator_board_overpressure_abort_once() {
     f.lead(851.0);
     assert_eq!(f.ab_aborts(), 0, "not yet 250 ms");
     f.sample(860.0);
-    assert_eq!(f.ab_aborts(), 1, "AB abort [0x90] at relief: {:?}", f.sent.lock().unwrap());
+    assert_eq!(
+        f.ab_aborts(),
+        1,
+        "AB abort [0x90] at relief: {:?}",
+        f.sent.lock().unwrap()
+    );
     assert_relief_order(&f);
     assert!(f.position(AB_ABORT).unwrap() > f.position(VENT_OPEN).unwrap());
     assert!(!f.has(PILOT_OPEN));
-    assert!(!f.state.abort_indicator_latched(), "relief alone never broadcasts Abort");
+    assert!(
+        !f.state.abort_indicator_latched(),
+        "relief alone never broadcasts Abort"
+    );
     assert!(f.latch().unwrap().ab_abort_sent);
     // Re-evaluation, more samples and the escalation to the abort stage do
     // not repeat it; the broadcast Abort still waits for the pilot window.
@@ -574,13 +716,19 @@ async fn abort_threshold_sends_the_actuator_board_abort_before_the_pilot_window_
     assert_eq!(f.ab_aborts(), 1, "{:?}", f.sent.lock().unwrap());
     assert!(f.has(PILOT_OPEN) && !f.has(PILOT_CLOSE));
     assert!(!f.state.abort_indicator_latched());
-    assert!(matches!(f.latch().unwrap().abort, overpressure::AbortStage::PilotOpen { .. }));
+    assert!(matches!(
+        f.latch().unwrap().abort,
+        overpressure::AbortStage::PilotOpen { .. }
+    ));
     f.advance(2_999);
     assert!(!f.has(PILOT_CLOSE) && !f.state.abort_indicator_latched());
     f.advance(1);
     let ab = f.position(AB_ABORT).unwrap();
     assert!(ab < f.position(PILOT_CLOSE).unwrap());
-    assert!(f.state.abort_indicator_latched(), "broadcast Abort after the window");
+    assert!(
+        f.state.abort_indicator_latched(),
+        "broadcast Abort after the window"
+    );
     assert_eq!(f.ab_aborts(), 1);
 }
 
@@ -590,7 +738,16 @@ async fn abort_stage_retries_an_actuator_board_abort_the_relief_stage_did_not_se
     f.lead(860.0);
     f.sample(860.0);
     // As if the relief-stage send had failed.
-    f.state.gse.lock().unwrap().overpressure.lock().latch.as_mut().unwrap().ab_abort_sent = false;
+    f.state
+        .gse
+        .lock()
+        .unwrap()
+        .overpressure
+        .lock()
+        .latch
+        .as_mut()
+        .unwrap()
+        .ab_abort_sent = false;
     let before = f.ab_aborts();
     f.lead(955.0);
     f.sample(955.0);
@@ -602,7 +759,12 @@ async fn abort_stage_retries_an_actuator_board_abort_the_relief_stage_did_not_se
 #[tokio::test]
 async fn no_actuator_board_abort_after_launch_admission() {
     let mut f = Fixture::new().await;
-    f.state.launch_history.lock().unwrap().inhibit_automatic_actions().unwrap();
+    f.state
+        .launch_history
+        .lock()
+        .unwrap()
+        .inhibit_automatic_actions()
+        .unwrap();
     f.lead(870.0);
     f.sample(880.0);
     f.lead(960.0);
@@ -612,8 +774,16 @@ async fn no_actuator_board_abort_after_launch_admission() {
     assert!(f.commands().is_empty(), "{:?}", f.commands());
     // A Valve Board report adopted after Launch admission only alarms too.
     let mut g = Fixture::new().await;
-    g.state.launch_history.lock().unwrap().inhibit_automatic_actions().unwrap();
-    assert!(g.board("Valve Board overpressure relief: 912 psi [R3]").is_none());
+    g.state
+        .launch_history
+        .lock()
+        .unwrap()
+        .inhibit_automatic_actions()
+        .unwrap();
+    assert!(
+        g.board("Valve Board overpressure relief: 912 psi [R3]")
+            .is_none()
+    );
     assert_eq!(g.ab_aborts(), 0);
     assert!(g.commands().is_empty(), "{:?}", g.commands());
 }
@@ -621,7 +791,10 @@ async fn no_actuator_board_abort_after_launch_admission() {
 #[tokio::test]
 async fn adopted_valve_board_relief_also_sends_the_actuator_board_abort() {
     let mut f = Fixture::new().await;
-    assert!(f.board("Valve Board overpressure relief: 912 psi [R3]").is_none());
+    assert!(
+        f.board("Valve Board overpressure relief: 912 psi [R3]")
+            .is_none()
+    );
     assert_eq!(f.ab_aborts(), 1);
     for _ in 0..3 {
         f.advance(1_000);
@@ -651,7 +824,10 @@ impl Fixture {
         {
             let mut rt = self.state.gse.lock().unwrap();
             rt.test_now_ms = Some(self.now);
-            rt.valve_pressure = Some(Sample { value: psi, at_ms: self.now });
+            rt.valve_pressure = Some(Sample {
+                value: psi,
+                at_ms: self.now,
+            });
         }
         overpressure::evaluate(&self.state);
     }
@@ -673,7 +849,12 @@ async fn floating_input_trace_never_trips_and_reports_an_implausible_sensor() {
     for launched in [false, true] {
         let mut f = Fixture::new().await;
         if launched {
-            f.state.launch_history.lock().unwrap().inhibit_automatic_actions().unwrap();
+            f.state
+                .launch_history
+                .lock()
+                .unwrap()
+                .inhibit_automatic_actions()
+                .unwrap();
         }
         let mut rng: u32 = 0x5eed_1234;
         let mut next = |n: u32| {
@@ -702,17 +883,38 @@ async fn floating_input_trace_never_trips_and_reports_an_implausible_sensor() {
         }
         pump_test_link(&f.state, &f.peer);
         assert!(spikes > 100);
-        assert!(f.latch().is_none() && f.commands().is_empty(), "{:?}", f.commands());
+        assert!(
+            f.latch().is_none() && f.commands().is_empty(),
+            "{:?}",
+            f.commands()
+        );
         assert!(!f.state.abort_indicator_latched());
-        let fault = f.state.gse.lock().unwrap().overpressure.lock().sensor_fault.clone().expect("fault");
-        assert!(fault.count as usize >= spikes, "every spike is an implausible step");
+        let fault = f
+            .state
+            .gse
+            .lock()
+            .unwrap()
+            .overpressure
+            .lock()
+            .sensor_fault
+            .clone()
+            .expect("fault");
+        assert!(
+            fault.count as usize >= spikes,
+            "every spike is an implausible step"
+        );
         // Visible in /api/gse/status for a minute after the last glitch.
         let status = f.status();
         assert_eq!(status["overpressure_latched"], false);
         assert_eq!(status["overpressure"]["sensor"]["fault"], true, "{status}");
         assert_eq!(status["overpressure"]["sensor"]["implausible"], true);
-        let message = status["overpressure"]["sensor"]["message"].as_str().unwrap();
-        assert!(message.starts_with("Tank pressure sensor implausible or not connected"), "{message}");
+        let message = status["overpressure"]["sensor"]["message"]
+            .as_str()
+            .unwrap();
+        assert!(
+            message.starts_with("Tank pressure sensor implausible or not connected"),
+            "{message}"
+        );
         f.advance(61_000);
         assert_eq!(f.status()["overpressure"]["sensor"]["fault"], false);
     }
@@ -746,7 +948,10 @@ async fn implausible_step_resets_timers_settles_and_then_still_protects() {
         f.sample(1038.0);
         assert!(f.latch().is_none() && f.commands().is_empty());
     }
-    assert!(!f.state.gse.lock().unwrap().overpressure.settling(), "settled 1000 ms after the step");
+    assert!(
+        !f.state.gse.lock().unwrap().overpressure.settling(),
+        "settled 1000 ms after the step"
+    );
     assert_eq!(f.status()["overpressure"]["sensor"]["settling"], false);
     // A genuine high reading is delayed by settle time + sustain, never lost.
     for _ in 0..12 {
@@ -786,12 +991,19 @@ async fn genuine_ramp_trips_relief_at_850_then_main_valve_and_abort_at_950() {
         let (mut at850, mut at950, mut relief, mut pilot) = (None, None, None, None);
         while pilot.is_none() {
             let t = f.now + dt - start;
-            let psi = if t >= ramp_ms { 1000.0 } else { 100.0 + 900.0 * t as f32 / ramp_ms as f32 };
+            let psi = if t >= ramp_ms {
+                1000.0
+            } else {
+                100.0 + 900.0 * t as f32 / ramp_ms as f32
+            };
             f.now += dt;
             {
                 let mut rt = f.state.gse.lock().unwrap();
                 rt.test_now_ms = Some(f.now);
-                rt.valve_pressure = Some(Sample { value: psi, at_ms: f.now });
+                rt.valve_pressure = Some(Sample {
+                    value: psi,
+                    at_ms: f.now,
+                });
             }
             overpressure::evaluate(&f.state);
             pump_test_link(&f.state, &f.peer);
@@ -809,15 +1021,38 @@ async fn genuine_ramp_trips_relief_at_850_then_main_valve_and_abort_at_950() {
             }
             assert!(f.now - start < ramp_ms + 5_000);
         }
-        let (at850, at950, relief, pilot) = (at850.unwrap(), at950.unwrap(), relief.unwrap(), pilot.unwrap());
-        assert!(relief >= at850 + SUSTAIN && relief < at850 + SUSTAIN + dt, "{ramp_ms}: {relief} vs {at850}");
-        assert!(pilot >= at950 + SUSTAIN && pilot < at950 + SUSTAIN + dt, "{ramp_ms}: {pilot} vs {at950}");
+        let (at850, at950, relief, pilot) = (
+            at850.unwrap(),
+            at950.unwrap(),
+            relief.unwrap(),
+            pilot.unwrap(),
+        );
+        assert!(
+            relief >= at850 + SUSTAIN && relief < at850 + SUSTAIN + dt,
+            "{ramp_ms}: {relief} vs {at850}"
+        );
+        assert!(
+            pilot >= at950 + SUSTAIN && pilot < at950 + SUSTAIN + dt,
+            "{ramp_ms}: {pilot} vs {at950}"
+        );
         assert_relief_order(&f);
-        assert!(f.state.gse.lock().unwrap().overpressure.lock().sensor_fault.is_none());
+        assert!(
+            f.state
+                .gse
+                .lock()
+                .unwrap()
+                .overpressure
+                .lock()
+                .sensor_fault
+                .is_none()
+        );
         f.advance(2_999);
         assert!(!f.has(PILOT_CLOSE) && !f.state.abort_indicator_latched());
         f.advance(1);
-        assert!(f.has(PILOT_CLOSE) && f.state.abort_indicator_latched(), "{ramp_ms}");
+        assert!(
+            f.has(PILOT_CLOSE) && f.state.abort_indicator_latched(),
+            "{ramp_ms}"
+        );
     }
 }
 const SUSTAIN: u64 = overpressure::SUSTAIN_MS;
@@ -827,12 +1062,21 @@ async fn board_implausible_sensor_report_is_shown_once_and_never_adopted() {
     let mut f = Fixture::new().await;
     let text = "Valve Board overpressure sensor implausible or disconnected: 1038 psi [I0]";
     let shown = f.board(text).expect("shown");
-    assert!(shown.contains("not connected") && shown.contains("not an overpressure"), "{shown}");
+    assert!(
+        shown.contains("not connected") && shown.contains("not an overpressure"),
+        "{shown}"
+    );
     assert!(f.board(text).is_none(), "repeat within a minute is silent");
     assert!(f.commands().is_empty() && f.latch().is_none());
     assert_eq!(f.allowed(TelemetryCommand::Dump), None);
     let status = f.status();
-    assert_eq!(status["overpressure"]["sensor"]["implausible"], true, "{status}");
+    assert_eq!(
+        status["overpressure"]["sensor"]["implausible"], true,
+        "{status}"
+    );
     assert_eq!(status["overpressure"]["sensor"]["valve_board"]["code"], "I");
-    assert_eq!(status["overpressure"]["sensor"]["valve_board"]["value"], 1038);
+    assert_eq!(
+        status["overpressure"]["sensor"]["valve_board"]["value"],
+        1038
+    );
 }

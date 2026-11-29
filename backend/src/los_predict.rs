@@ -110,60 +110,139 @@ pub(crate) struct Model {
 }
 
 impl Model {
-    pub(crate) fn from_weather(snap: &planner::weather::Snapshot, site: planner::weather::Site) -> Self {
+    pub(crate) fn from_weather(
+        snap: &planner::weather::Snapshot,
+        site: planner::weather::Site,
+    ) -> Self {
         let cfg = flight::Config::reference();
         let mut snap = snap.clone();
         snap.site.alt_msl_m = site.alt_msl_m;
-        let env = snap.environment(cfg.environment.wind_shear_exponent, cfg.environment.wind_profile_cap);
+        let env = snap.environment(
+            cfg.environment.wind_shear_exponent,
+            cfg.environment.wind_profile_cap,
+        );
         let (_, sig_w) = snap.sigmas(snap.valid_time_ms);
         Self {
             cfg,
             env,
-            origin: Origin { lat_deg: site.lat_deg, lon_deg: site.lon_deg, alt_msl_m: site.alt_msl_m },
+            origin: Origin {
+                lat_deg: site.lat_deg,
+                lon_deg: site.lon_deg,
+                alt_msl_m: site.alt_msl_m,
+            },
             wind_source: snap.provider.clone(),
             wind_speed_rel: (sig_w / snap.wind_mps.max(1.0)).min(0.5),
-            wind_dir_deg: if snap.provider == "manual" { 20.0 } else { 15.0 },
+            wind_dir_deg: if snap.provider == "manual" {
+                20.0
+            } else {
+                15.0
+            },
         }
     }
     pub(crate) fn current(state: &AppState) -> Self {
-        Self::from_weather(&planner::current_weather(state), planner::launch_site(state))
+        Self::from_weather(
+            &planner::current_weather(state),
+            planner::launch_site(state),
+        )
     }
 }
 
 /// One flown path from the last fix: points (t from the fix, ENU, phase).
-fn fly_from(m: &Model, env: &flight::Environment, scale: flight::DescentScale, start: [f64; 3], vel: [f64; 3], phase: Option<Phase>) -> flight::Trace {
+fn fly_from(
+    m: &Model,
+    env: &flight::Environment,
+    scale: flight::DescentScale,
+    start: [f64; 3],
+    vel: [f64; 3],
+    phase: Option<Phase>,
+) -> flight::Trace {
     let cfg = &m.cfg;
     let mut tr = flight::Trace::new(0.5, 1.0);
     let main_alt = cfg.recovery.main_deploy_alt_agl_m;
     let climbing = vel[2] > 1.0 && !matches!(phase, Some(Phase::Drogue | Phase::Main));
     let (e, n, h, t, drogue_in, main_open) = if climbing {
-        let mass = cfg.vehicle.dry_mass_kg + cfg.motor.propellant_mass_kg * cfg.motor.residual_fraction;
+        let mass =
+            cfg.vehicle.dry_mass_kg + cfg.motor.propellant_mass_kg * cfg.motor.residual_fraction;
         let (p, _, t) = coast_traced(cfg, env, mass, start, vel, &mut tr);
-        (p[0], p[1], p[2], t, Some(cfg.recovery.drogue_delay_after_apogee_s), false)
+        (
+            p[0],
+            p[1],
+            p[2],
+            t,
+            Some(cfg.recovery.drogue_delay_after_apogee_s),
+            false,
+        )
     } else {
         match phase {
             Some(Phase::Main) => (start[0], start[1], start[2], 0.0, None, true),
             Some(Phase::Drogue) => (start[0], start[1], start[2], 0.0, None, false),
             // Around apogee: the drogue is still to come.
-            Some(Phase::Coast | Phase::Boost) => (start[0], start[1], start[2], 0.0, Some(cfg.recovery.drogue_delay_after_apogee_s), false),
+            Some(Phase::Coast | Phase::Boost) => (
+                start[0],
+                start[1],
+                start[2],
+                0.0,
+                Some(cfg.recovery.drogue_delay_after_apogee_s),
+                false,
+            ),
             // Unknown phase, descending: under the drogue above the main altitude, the main below.
-            None => (start[0], start[1], start[2], 0.0, None, start[2] <= main_alt),
+            None => (
+                start[0],
+                start[1],
+                start[2],
+                0.0,
+                None,
+                start[2] <= main_alt,
+            ),
         }
     };
-    flight::descend(cfg, env, flight::DescentStart { e, n, h: h.max(0.0), t, drogue_in_s: drogue_in, main_open }, scale, 0.25, Some(&mut tr));
+    flight::descend(
+        cfg,
+        env,
+        flight::DescentStart {
+            e,
+            n,
+            h: h.max(0.0),
+            t,
+            drogue_in_s: drogue_in,
+            main_open,
+        },
+        scale,
+        0.25,
+        Some(&mut tr),
+    );
     tr
 }
 
 /// The coast to apogee with points every 0.5 s.
-fn coast_traced(cfg: &flight::Config, env: &flight::Environment, mass: f64, start: [f64; 3], vel: [f64; 3], tr: &mut flight::Trace) -> ([f64; 3], [f64; 3], f64) {
+fn coast_traced(
+    cfg: &flight::Config,
+    env: &flight::Environment,
+    mass: f64,
+    start: [f64; 3],
+    vel: [f64; 3],
+    tr: &mut flight::Trace,
+) -> ([f64; 3], [f64; 3], f64) {
     let (mut p, mut v, mut t) = (start, vel, 0.0);
-    tr.points.push(flight::TracePoint { t, pos: p, vel: v, q: None, phase: "coast" });
+    tr.points.push(flight::TracePoint {
+        t,
+        pos: p,
+        vel: v,
+        q: None,
+        phase: "coast",
+    });
     while v[2] > 0.0 && t < 300.0 {
         let (np, nv, dt) = flight::coast_to_apogee(cfg, env, mass, p, v, 0.02, 0.5);
         p = np;
         v = nv;
         t += dt;
-        tr.points.push(flight::TracePoint { t, pos: p, vel: v, q: None, phase: "coast" });
+        tr.points.push(flight::TracePoint {
+            t,
+            pos: p,
+            vel: v,
+            q: None,
+            phase: "coast",
+        });
         if dt < 0.5 - 1e-9 {
             break;
         }
@@ -183,7 +262,11 @@ fn at(tr: &flight::Trace, t: f64) -> ([f64; 3], &'static str) {
     }
     for w in pts.windows(2) {
         if t <= w[1].t {
-            let k = if w[1].t > w[0].t { (t - w[0].t) / (w[1].t - w[0].t) } else { 1.0 };
+            let k = if w[1].t > w[0].t {
+                (t - w[0].t) / (w[1].t - w[0].t)
+            } else {
+                1.0
+            };
             let p = std::array::from_fn(|i| w[0].pos[i] + (w[1].pos[i] - w[0].pos[i]) * k);
             return (p, w[0].phase);
         }
@@ -214,14 +297,32 @@ fn start_velocity(m: &Model, fix: &LastFix, phase: Option<Phase>) -> [f64; 3] {
         Some(Phase::Main) => -r.main_descent_mps,
         _ => -r.drogue_descent_mps,
     };
-    [fix.ve_mps.unwrap_or(0.0), fix.vn_mps.unwrap_or(0.0), fix.vu_mps.unwrap_or(default_vu)]
+    [
+        fix.ve_mps.unwrap_or(0.0),
+        fix.vn_mps.unwrap_or(0.0),
+        fix.vu_mps.unwrap_or(default_vu),
+    ]
 }
 
-pub(crate) fn predict(m: &Model, fix: &LastFix, phase: Option<Phase>, elapsed_s: f64, samples: u32, seed: u64) -> Prediction {
+pub(crate) fn predict(
+    m: &Model,
+    fix: &LastFix,
+    phase: Option<Phase>,
+    elapsed_s: f64,
+    samples: u32,
+    seed: u64,
+) -> Prediction {
     let (e0, n0) = m.origin.en(fix.lat_deg, fix.lon_deg);
     let start = [e0, n0, (fix.alt_msl_m - m.origin.alt_msl_m).max(0.0)];
     let vel = start_velocity(m, fix, phase);
-    let nominal = fly_from(m, &m.env, flight::DescentScale::default(), start, vel, phase);
+    let nominal = fly_from(
+        m,
+        &m.env,
+        flight::DescentScale::default(),
+        start,
+        vel,
+        phase,
+    );
     let (now, phase_now) = at(&nominal, elapsed_s);
     let land = nominal.points.last().map_or(start, |p| p.pos);
     let landing_t = nominal.points.last().map_or(0.0, |p| p.t);
@@ -230,10 +331,24 @@ pub(crate) fn predict(m: &Model, fix: &LastFix, phase: Option<Phase>, elapsed_s:
     for i in 0..samples {
         let mut rng = Rng::new(seed ^ u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let mut env = m.env.clone();
-        env.wind = env.wind.scaled((1.0 + rng.normal() * m.wind_speed_rel).max(0.0)).rotated(rng.normal() * m.wind_dir_deg);
-        let scale = flight::DescentScale { drogue_rate: (1.0 + rng.normal() * DESCENT_RATE_SIGMA).max(0.5), main_rate: (1.0 + rng.normal() * DESCENT_RATE_SIGMA).max(0.5) };
-        let s = [start[0] + rng.normal() * FIX_SIGMA_M, start[1] + rng.normal() * FIX_SIGMA_M, (start[2] + rng.normal() * FIX_SIGMA_M).max(0.0)];
-        let v = [vel[0] + rng.normal() * VEL_SIGMA_MPS, vel[1] + rng.normal() * VEL_SIGMA_MPS, vel[2] + rng.normal() * VEL_SIGMA_MPS];
+        env.wind = env
+            .wind
+            .scaled((1.0 + rng.normal() * m.wind_speed_rel).max(0.0))
+            .rotated(rng.normal() * m.wind_dir_deg);
+        let scale = flight::DescentScale {
+            drogue_rate: (1.0 + rng.normal() * DESCENT_RATE_SIGMA).max(0.5),
+            main_rate: (1.0 + rng.normal() * DESCENT_RATE_SIGMA).max(0.5),
+        };
+        let s = [
+            start[0] + rng.normal() * FIX_SIGMA_M,
+            start[1] + rng.normal() * FIX_SIGMA_M,
+            (start[2] + rng.normal() * FIX_SIGMA_M).max(0.0),
+        ];
+        let v = [
+            vel[0] + rng.normal() * VEL_SIGMA_MPS,
+            vel[1] + rng.normal() * VEL_SIGMA_MPS,
+            vel[2] + rng.normal() * VEL_SIGMA_MPS,
+        ];
         let tr = fly_from(m, &env, scale, s, v, phase);
         let (p, _) = at(&tr, elapsed_s);
         nows.push((p[0], p[1]));
@@ -242,7 +357,11 @@ pub(crate) fn predict(m: &Model, fix: &LastFix, phase: Option<Phase>, elapsed_s:
     }
     let path = nominal.points.iter().map(|p| (p.phase, p.pos)).collect();
     Prediction {
-        phase_now: if elapsed_s >= landing_t { "landed" } else { phase_now },
+        phase_now: if elapsed_s >= landing_t {
+            "landed"
+        } else {
+            phase_now
+        },
         now_enu: now,
         now_ellipse: Ellipse::of(&nows, CHI2_95),
         landing_en: (land[0], land[1]),
@@ -253,7 +372,13 @@ pub(crate) fn predict(m: &Model, fix: &LastFix, phase: Option<Phase>, elapsed_s:
 }
 
 /// The prediction as the route's fields and its MapOverlay.
-pub(crate) fn prediction_json(m: &Model, fix: &LastFix, p: &Prediction, fix_age_s: f64, station: Option<(f64, f64)>) -> Value {
+pub(crate) fn prediction_json(
+    m: &Model,
+    fix: &LastFix,
+    p: &Prediction,
+    fix_age_s: f64,
+    station: Option<(f64, f64)>,
+) -> Value {
     let o = &m.origin;
     let ll = |e: f64, n: f64| {
         let (a, b) = o.lat_lon(e, n);
@@ -262,8 +387,11 @@ pub(crate) fn prediction_json(m: &Model, fix: &LastFix, p: &Prediction, fix_age_
     let (nlat, nlon) = ll(p.now_enu[0], p.now_enu[1]);
     let (llat, llon) = ll(p.landing_en.0, p.landing_en.1);
     let now_alt = round(o.alt_msl_m + p.now_enu[2], 1);
-    let sigma_now = p.now_ellipse.map(|el| round(el.semi_major_m / CHI2_95.sqrt(), 1));
-    let mut path: Vec<(String, [f64; 3])> = vec![("coast".into(), [fix.lat_deg, fix.lon_deg, fix.alt_msl_m])];
+    let sigma_now = p
+        .now_ellipse
+        .map(|el| round(el.semi_major_m / CHI2_95.sqrt(), 1));
+    let mut path: Vec<(String, [f64; 3])> =
+        vec![("coast".into(), [fix.lat_deg, fix.lon_deg, fix.alt_msl_m])];
     path.extend(p.path.iter().map(|(ph, pos)| {
         let (a, b) = ll(pos[0], pos[1]);
         (ph.to_string(), [a, b, round(o.alt_msl_m + pos[2], 1)])
@@ -319,7 +447,10 @@ pub(crate) struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { enabled: true, timeout_s: 5.0 }
+        Self {
+            enabled: true,
+            timeout_s: 5.0,
+        }
     }
 }
 
@@ -361,7 +492,10 @@ fn now_ms() -> i64 {
 
 pub(crate) fn load(dir: PathBuf) {
     let mut inner = rt().lock().unwrap();
-    inner.settings = std::fs::read(dir.join(DIR).join(SETTINGS_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    inner.settings = std::fs::read(dir.join(DIR).join(SETTINGS_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
     inner.data_dir = Some(dir);
 }
 
@@ -375,17 +509,39 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
         return;
     }
     let mut inner = rt().lock().unwrap();
-    inner.last_packet_ms = Some(inner.last_packet_ms.map_or(row.timestamp_ms, |t| t.max(row.timestamp_ms)));
+    inner.last_packet_ms = Some(
+        inner
+            .last_packet_ms
+            .map_or(row.timestamp_ms, |t| t.max(row.timestamp_ms)),
+    );
     if row.data_type == "GPS_DATA" {
-        let v = |i: usize| row.values.get(i).copied().flatten().map(f64::from).filter(|x| x.is_finite());
+        let v = |i: usize| {
+            row.values
+                .get(i)
+                .copied()
+                .flatten()
+                .map(f64::from)
+                .filter(|x| x.is_finite())
+        };
         if let (Some(lat), Some(lon)) = (v(0), v(1))
             && (-90.0..=90.0).contains(&lat)
             && (-180.0..=180.0).contains(&lon)
             && (lat != 0.0 || lon != 0.0)
         {
             let alt = v(2).unwrap_or(f64::NAN);
-            inner.fixes.push_back(Gps { t_ms: row.timestamp_ms, lat, lon, alt, rf: row.sender_id == "RF" });
-            while inner.fixes.len() > 64 || inner.fixes.front().is_some_and(|f| row.timestamp_ms - f.t_ms > 20_000) {
+            inner.fixes.push_back(Gps {
+                t_ms: row.timestamp_ms,
+                lat,
+                lon,
+                alt,
+                rf: row.sender_id == "RF",
+            });
+            while inner.fixes.len() > 64
+                || inner
+                    .fixes
+                    .front()
+                    .is_some_and(|f| row.timestamp_ms - f.t_ms > 20_000)
+            {
                 inner.fixes.pop_front();
             }
         }
@@ -395,14 +551,27 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
 /// The newest fix with a velocity from the fixes 1-4 s before it.
 fn last_fix(fixes: &VecDeque<Gps>, origin: &Origin) -> Option<LastFix> {
     let last = *fixes.back()?;
-    let alt = if last.alt.is_finite() { last.alt } else { fixes.iter().rev().find(|f| f.alt.is_finite())?.alt };
-    let prev = fixes.iter().rev().find(|f| f.rf == last.rf && last.t_ms - f.t_ms >= 1000 && last.t_ms - f.t_ms <= 4000 && f.alt.is_finite());
+    let alt = if last.alt.is_finite() {
+        last.alt
+    } else {
+        fixes.iter().rev().find(|f| f.alt.is_finite())?.alt
+    };
+    let prev = fixes.iter().rev().find(|f| {
+        f.rf == last.rf
+            && last.t_ms - f.t_ms >= 1000
+            && last.t_ms - f.t_ms <= 4000
+            && f.alt.is_finite()
+    });
     let (ve, vn, vu) = match prev {
         Some(p) => {
             let dt = (last.t_ms - p.t_ms) as f64 / 1000.0;
             let (e1, n1) = origin.en(last.lat, last.lon);
             let (e0, n0) = origin.en(p.lat, p.lon);
-            (Some(round((e1 - e0) / dt, 2)), Some(round((n1 - n0) / dt, 2)), Some(round((alt - p.alt) / dt, 2)))
+            (
+                Some(round((e1 - e0) / dt, 2)),
+                Some(round((n1 - n0) / dt, 2)),
+                Some(round((alt - p.alt) / dt, 2)),
+            )
         }
         None => (None, None, None),
     };
@@ -419,25 +588,46 @@ fn last_fix(fixes: &VecDeque<Gps>, origin: &Origin) -> Option<LastFix> {
 }
 
 fn in_flight(s: FlightState) -> bool {
-    matches!(s, FlightState::Launch | FlightState::Ascent | FlightState::Coast | FlightState::Apogee | FlightState::Descent | FlightState::Reefing | FlightState::InFlight)
+    matches!(
+        s,
+        FlightState::Launch
+            | FlightState::Ascent
+            | FlightState::Coast
+            | FlightState::Apogee
+            | FlightState::Descent
+            | FlightState::Reefing
+            | FlightState::InFlight
+    )
 }
 
 fn station_position(m: &Model) -> Option<(f64, f64)> {
     let snap = crate::antenna::snapshot();
-    snap.ground_station.map(|f| (f.latitude, f.longitude)).or(Some((m.origin.lat_deg, m.origin.lon_deg)))
+    snap.ground_station
+        .map(|f| (f.latitude, f.longitude))
+        .or(Some((m.origin.lat_deg, m.origin.lon_deg)))
 }
 
 /// The flight phase now: the FC's detailed phase, else the station's state.
 fn current_phase(state: &AppState) -> Option<Phase> {
     let local = state.local_flight_state_snapshot();
-    let detailed = state.fc_phase.snapshot().map(|o| o.phase).filter(|p| in_flight(*p) || *p == FlightState::Landed);
-    detailed.and_then(Phase::of_state).or_else(|| Phase::of_state(local))
+    let detailed = state
+        .fc_phase
+        .snapshot()
+        .map(|o| o.phase)
+        .filter(|p| in_flight(*p) || *p == FlightState::Landed);
+    detailed
+        .and_then(Phase::of_state)
+        .or_else(|| Phase::of_state(local))
 }
 
 /// One step of the live state machine (every second).
 pub(crate) fn tick(state: &AppState) {
     let now = now_ms();
-    let flying = in_flight(state.local_flight_state_snapshot()) || state.fc_phase.snapshot().is_some_and(|o| in_flight(o.phase) && o.phase != FlightState::InFlight);
+    let flying = in_flight(state.local_flight_state_snapshot())
+        || state
+            .fc_phase
+            .snapshot()
+            .is_some_and(|o| in_flight(o.phase) && o.phase != FlightState::InFlight);
     let phase = current_phase(state);
     let mut inner = rt().lock().unwrap();
     if phase.is_some() {
@@ -450,13 +640,21 @@ pub(crate) fn tick(state: &AppState) {
         && !silent
     {
         inner.predicting = None;
-        let by = if inner.fixes.back().is_some_and(|g| g.t_ms > fix.t_ms) { "gps_fix" } else { "signal" };
+        let by = if inner.fixes.back().is_some_and(|g| g.t_ms > fix.t_ms) {
+            "gps_fix"
+        } else {
+            "signal"
+        };
         inner.resolved = Some((fix, ph, lost_ms, by));
         inner.comparison = None;
     }
     // Compare with the first fix after the signal returned.
     if let Some((fix, ph, lost_ms, by)) = inner.resolved.clone() {
-        let newer = inner.fixes.iter().find(|g| g.t_ms > fix.t_ms && g.alt.is_finite()).copied();
+        let newer = inner
+            .fixes
+            .iter()
+            .find(|g| g.t_ms > fix.t_ms && g.alt.is_finite())
+            .copied();
         if let Some(g) = newer
             && inner.comparison.is_none()
         {
@@ -475,7 +673,9 @@ pub(crate) fn tick(state: &AppState) {
             });
             let text = format!(
                 "Loss-of-signal prediction checked: signal back after {:.0} s; the predicted position was {:.0} m from the fix ({:+.0} m altitude).",
-                elapsed, err, g.alt - palt
+                elapsed,
+                err,
+                g.alt - palt
             );
             log::info!("{text}");
             crate::web::persist_message_db_only(state, text);
@@ -486,7 +686,11 @@ pub(crate) fn tick(state: &AppState) {
             inner.history.push_front(cmp.clone());
             inner.history.truncate(HISTORY);
             inner.comparison = Some(cmp);
-        } else if now - lost_ms > 30 * 60_000 && inner.comparison.is_none() && newer.is_none() && now - fix.t_ms > COMPARE_WINDOW_MS * 30 {
+        } else if now - lost_ms > 30 * 60_000
+            && inner.comparison.is_none()
+            && newer.is_none()
+            && now - fix.t_ms > COMPARE_WINDOW_MS * 30
+        {
             inner.resolved = None;
         }
     }
@@ -530,7 +734,8 @@ pub(crate) fn tick(state: &AppState) {
             .and_then(|x| serde_json::from_value(x["polygon"].clone()).ok());
         rt().lock().unwrap().last_view = Some(view);
         if let Some(polygon) = area
-            && let Err(e) = crate::recovery_search::set_target_area(state, &polygon, "los_prediction")
+            && let Err(e) =
+                crate::recovery_search::set_target_area(state, &polygon, "los_prediction")
         {
             log::warn!("{LABEL}: the landing area was not passed to the recovery search: {e}");
         }
@@ -550,7 +755,11 @@ fn append_log(dir: &Path, value: &Value) {
     if std::fs::create_dir_all(&folder).is_err() {
         return;
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join(LOG_FILE)) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(folder.join(LOG_FILE))
+    {
         let _ = writeln!(f, "{}", serde_json::to_string(value).unwrap_or_default());
     }
 }
@@ -594,7 +803,12 @@ pub(crate) fn watch_target() -> Option<(f64, f64, f64, i64)> {
     inner.predicting.as_ref()?;
     let v = inner.last_view.as_ref()?;
     let p = &v["predicted_now"];
-    Some((p["lat_deg"].as_f64()?, p["lon_deg"].as_f64()?, p["alt_msl_m"].as_f64()?, (v["since_fix_s"].as_f64()? * 1000.0) as i64))
+    Some((
+        p["lat_deg"].as_f64()?,
+        p["lon_deg"].as_f64()?,
+        p["alt_msl_m"].as_f64()?,
+        (v["since_fix_s"].as_f64()? * 1000.0) as i64,
+    ))
 }
 
 pub(crate) fn spawn_tick(state: Arc<AppState>) {
@@ -623,23 +837,37 @@ async fn get_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
     if let Err(r) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
         return r;
     }
-    ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(view(&state))).into_response()
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(view(&state)),
+    )
+        .into_response()
 }
 
-async fn put_settings(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn put_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let p = match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
         Ok(p) => p,
         Err(r) => return r,
     };
     if !p.is_admin() {
-        return error(StatusCode::FORBIDDEN, "Only an administrator may change the loss-of-signal prediction settings.");
+        return error(
+            StatusCode::FORBIDDEN,
+            "Only an administrator may change the loss-of-signal prediction settings.",
+        );
     }
     let settings: Settings = match serde_json::from_slice(&body) {
         Ok(s) => s,
         Err(e) => return error(StatusCode::BAD_REQUEST, format!("Invalid settings: {e}")),
     };
     if !(2.0..=60.0).contains(&settings.timeout_s) {
-        return error(StatusCode::BAD_REQUEST, "The timeout must be within 2..60 s.");
+        return error(
+            StatusCode::BAD_REQUEST,
+            "The timeout must be within 2..60 s.",
+        );
     }
     let dir = {
         let mut inner = rt().lock().unwrap();
@@ -648,14 +876,27 @@ async fn put_settings(State(state): State<Arc<AppState>>, headers: HeaderMap, bo
     };
     if let Some(dir) = dir {
         let folder = dir.join(DIR);
-        let saved = std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(folder.join(SETTINGS_FILE), serde_json::to_vec_pretty(&settings).unwrap_or_default()));
+        let saved = std::fs::create_dir_all(&folder).and_then(|_| {
+            std::fs::write(
+                folder.join(SETTINGS_FILE),
+                serde_json::to_vec_pretty(&settings).unwrap_or_default(),
+            )
+        });
         if let Err(e) = saved {
-            return error(StatusCode::INTERNAL_SERVER_ERROR, format!("The settings were not saved: {e}"));
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("The settings were not saved: {e}"),
+            );
         }
     }
     crate::web::persist_message_db_only(
         &state,
-        format!("Loss-of-signal prediction settings changed by {}: enabled {}, timeout {:.0} s.", p.username.unwrap_or_default(), settings.enabled, settings.timeout_s),
+        format!(
+            "Loss-of-signal prediction settings changed by {}: enabled {}, timeout {:.0} s.",
+            p.username.unwrap_or_default(),
+            settings.enabled,
+            settings.timeout_s
+        ),
     );
     Json(view(&state)).into_response()
 }
@@ -674,20 +915,38 @@ struct SimulateRequest {
 
 /// A prediction for a simulated signal cut (replay): pure computation.
 pub(crate) fn simulate(state: &AppState, body: &[u8]) -> Result<Value, (StatusCode, String)> {
-    let req: SimulateRequest = serde_json::from_slice(body).map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid request: {e}")))?;
+    let req: SimulateRequest = serde_json::from_slice(body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid request: {e}")))?;
     let f = &req.last_fix;
-    let ok = f.lat_deg.is_finite() && f.lon_deg.is_finite() && f.alt_msl_m.is_finite() && f.lat_deg.abs() <= 90.0 && f.lon_deg.abs() <= 180.0;
+    let ok = f.lat_deg.is_finite()
+        && f.lon_deg.is_finite()
+        && f.alt_msl_m.is_finite()
+        && f.lat_deg.abs() <= 90.0
+        && f.lon_deg.abs() <= 180.0;
     if !ok || !(0.0..=3600.0).contains(&req.elapsed_s) {
-        return Err((StatusCode::BAD_REQUEST, "last_fix needs a finite position and elapsed_s 0..3600.".into()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "last_fix needs a finite position and elapsed_s 0..3600.".into(),
+        ));
     }
     let phase = match req.phase.as_deref() {
         None | Some("") => None,
-        Some(p) => Some(Phase::parse(p).ok_or((StatusCode::BAD_REQUEST, "phase must be boost, coast, drogue or main.".to_string()))?),
+        Some(p) => Some(Phase::parse(p).ok_or((
+            StatusCode::BAD_REQUEST,
+            "phase must be boost, coast, drogue or main.".to_string(),
+        ))?),
     };
     let snap = planner::current_weather(state);
     let site = req.site.unwrap_or_else(|| planner::launch_site(state));
     let model = Model::from_weather(&snap, site);
-    let p = predict(&model, f, phase, req.elapsed_s, req.samples.unwrap_or(SAMPLES).min(200), 1);
+    let p = predict(
+        &model,
+        f,
+        phase,
+        req.elapsed_s,
+        req.samples.unwrap_or(SAMPLES).min(200),
+        1,
+    );
     let mut v = prediction_json(&model, f, &p, req.elapsed_s, station_position(&model));
     v["state"] = json!("predicting");
     v["label"] = json!(LABEL);
@@ -701,7 +960,11 @@ pub(crate) fn simulate(state: &AppState, body: &[u8]) -> Result<Value, (StatusCo
     Ok(v)
 }
 
-async fn post_simulate(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn post_simulate(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if let Err(r) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
         return r;
     }

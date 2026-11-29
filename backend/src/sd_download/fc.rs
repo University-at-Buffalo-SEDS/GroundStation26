@@ -82,7 +82,11 @@ impl Link {
 /// configured RFD profile), unless the FC has been heard only on the
 /// umbilical side. Without an RFD modem the FC is reached by wire.
 pub(crate) fn link(state: &AppState) -> Link {
-    match std::env::var("GS_FC_SD_LINK").ok().as_deref().map(str::trim) {
+    match std::env::var("GS_FC_SD_LINK")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+    {
         Some("radio") => return Link::Radio,
         Some("wired") => return Link::Wired,
         _ => {}
@@ -90,7 +94,11 @@ pub(crate) fn link(state: &AppState) -> Link {
     if crate::comms::rfd_profile::active().is_none() {
         return Link::Wired;
     }
-    let sides = state.network_health.lock().map(|t| t.sides("FC")).unwrap_or(None);
+    let sides = state
+        .network_health
+        .lock()
+        .map(|t| t.sides("FC"))
+        .unwrap_or(None);
     match sides {
         Some((false, true)) => Link::Wired,
         _ => Link::Radio,
@@ -117,8 +125,16 @@ pub(crate) fn profile(link: Link) -> Profile {
 /// protocol v1, where they counted CSV bytes).
 pub(crate) fn rate(link: Link) -> u64 {
     match link {
-        Link::Radio => env_rate("GS_FC_SD_RADIO_MAX_BYTES_PER_SEC", RADIO_DEFAULT_BPS, 64..=65_536),
-        Link::Wired => env_rate("GS_FC_SD_WIRED_MAX_BYTES_PER_SEC", WIRED_DEFAULT_BPS, 512..=262_144),
+        Link::Radio => env_rate(
+            "GS_FC_SD_RADIO_MAX_BYTES_PER_SEC",
+            RADIO_DEFAULT_BPS,
+            64..=65_536,
+        ),
+        Link::Wired => env_rate(
+            "GS_FC_SD_WIRED_MAX_BYTES_PER_SEC",
+            WIRED_DEFAULT_BPS,
+            512..=262_144,
+        ),
     }
 }
 
@@ -157,7 +173,13 @@ pub(crate) const MIN_RATE: u64 = 256;
 
 impl AdaptiveRate {
     pub(crate) fn new(base: u64, ceiling: u64) -> Self {
-        Self { base, ceiling: ceiling.max(base), current: base, calm_since: None, last_step: 0 }
+        Self {
+            base,
+            ceiling: ceiling.max(base),
+            current: base,
+            calm_since: None,
+            last_step: 0,
+        }
     }
     /// `calm`: Landed/Recovery, no yield reason, no recent command, GPS
     /// fresh, the radio queue (nearly) empty. `losses`: gaps or bad blocks
@@ -187,7 +209,8 @@ impl Signals {
     /// No command for [`CALM_AFTER_COMMAND_MS`] and GPS not degraded.
     pub(crate) fn calm(&self, now: u64) -> bool {
         let last = self.last_command_ms.load(Ordering::Acquire);
-        (last == 0 || now.saturating_sub(last) >= CALM_AFTER_COMMAND_MS) && self.gps_degraded(now).is_none()
+        (last == 0 || now.saturating_sub(last) >= CALM_AFTER_COMMAND_MS)
+            && self.gps_degraded(now).is_none()
     }
 }
 
@@ -199,7 +222,9 @@ pub(crate) fn name_utc_seconds(name: &str) -> Option<i64> {
     let _nnn = parts.next()?;
     let time = parts.next()?.parse::<i64>().ok()?;
     parts.next()?;
-    (1_500_000_000..=4_000_000_000).contains(&time).then_some(time)
+    (1_500_000_000..=4_000_000_000)
+        .contains(&time)
+        .then_some(time)
 }
 
 fn name_sequence(name: &str) -> u32 {
@@ -213,13 +238,23 @@ fn name_sequence(name: &str) -> u32 {
 /// (by name) between 15 min before the flight capture began and 1 min after
 /// the trigger, newest first; without a dated match, the newest dated launch
 /// file, else the last one the card lists.
-pub(crate) fn choose_launch_file(files: &[RemoteFile], flight_from_ms: Option<i64>, triggered_ms: i64) -> Option<RemoteFile> {
+pub(crate) fn choose_launch_file(
+    files: &[RemoteFile],
+    flight_from_ms: Option<i64>,
+    triggered_ms: i64,
+) -> Option<RemoteFile> {
     let launch: Vec<(usize, &RemoteFile)> = files
         .iter()
         .enumerate()
         .filter(|(_, f)| board_sd::classify_name(&f.name) == Some(("FC", true)))
         .collect();
-    let key = |(i, f): &(usize, &RemoteFile)| (name_utc_seconds(&f.name).unwrap_or(-1), name_sequence(&f.name), *i);
+    let key = |(i, f): &(usize, &RemoteFile)| {
+        (
+            name_utc_seconds(&f.name).unwrap_or(-1),
+            name_sequence(&f.name),
+            *i,
+        )
+    };
     let from_s = flight_from_ms.unwrap_or(triggered_ms - 3 * 3_600_000) / 1000 - 15 * 60;
     let to_s = triggered_ms / 1000 + 60;
     let in_flight = launch
@@ -227,7 +262,12 @@ pub(crate) fn choose_launch_file(files: &[RemoteFile], flight_from_ms: Option<i6
         .filter(|(_, f)| name_utc_seconds(&f.name).is_some_and(|s| s >= from_s && s <= to_s))
         .max_by_key(|e| key(e));
     in_flight
-        .or_else(|| launch.iter().filter(|(_, f)| name_utc_seconds(&f.name).is_some()).max_by_key(|e| key(e)))
+        .or_else(|| {
+            launch
+                .iter()
+                .filter(|(_, f)| name_utc_seconds(&f.name).is_some())
+                .max_by_key(|e| key(e))
+        })
         .or_else(|| launch.last())
         .map(|(_, f)| (*f).clone())
 }
@@ -243,7 +283,11 @@ pub(crate) struct Signals {
 
 impl Signals {
     pub(crate) const fn new(quiet_ms: u64) -> Self {
-        Self { last_command_ms: AtomicU64::new(0), gps: Mutex::new(VecDeque::new()), quiet_ms }
+        Self {
+            last_command_ms: AtomicU64::new(0),
+            gps: Mutex::new(VecDeque::new()),
+            quiet_ms,
+        }
     }
     pub(crate) fn note_command(&self, now: u64) {
         self.last_command_ms.store(now, Ordering::Release);
@@ -257,7 +301,8 @@ impl Signals {
     }
     pub(crate) fn command_quiet(&self, now: u64) -> Option<String> {
         let last = self.last_command_ms.load(Ordering::Acquire);
-        (last != 0 && now.saturating_sub(last) < self.quiet_ms).then(|| "commands were sent recently".into())
+        (last != 0 && now.saturating_sub(last) < self.quiet_ms)
+            .then(|| "commands were sent recently".into())
     }
     /// Recovery GPS was arriving (3 fixes within 30 s) and has now been
     /// silent for more than 3 s (but less than a minute).
@@ -266,7 +311,8 @@ impl Signals {
         let last = *gps.back()?;
         let arriving = gps.len() >= 3 && last - gps[gps.len() - 3] <= 30_000;
         let gap = now.saturating_sub(last);
-        (arriving && gap > GPS_GAP_MS && gap < GPS_GONE_MS).then(|| format!("recovery GPS has been silent for {} s", gap / 1000))
+        (arriving && gap > GPS_GAP_MS && gap < GPS_GONE_MS)
+            .then(|| format!("recovery GPS has been silent for {} s", gap / 1000))
     }
     pub(crate) fn reason(&self, now: u64) -> Option<String> {
         self.command_quiet(now).or_else(|| self.gps_degraded(now))
@@ -293,18 +339,37 @@ fn radio_reason() -> Option<String> {
     }
     let quality = crate::comms::link_quality::snapshot();
     let budget = crate::telemetry_task::radio_tx_budget_diagnostics();
-    let pending = budget.as_ref().and_then(|b| b["pending_bytes"].as_u64()).unwrap_or(0);
-    let parked = budget.as_ref().and_then(|b| b["parked_frames"].as_u64()).unwrap_or(0);
-    let reason = radio_decision(quality.good_frames_last_minute, quality.crc_failures_last_minute, pending, parked);
+    let pending = budget
+        .as_ref()
+        .and_then(|b| b["pending_bytes"].as_u64())
+        .unwrap_or(0);
+    let parked = budget
+        .as_ref()
+        .and_then(|b| b["parked_frames"].as_u64())
+        .unwrap_or(0);
+    let reason = radio_decision(
+        quality.good_frames_last_minute,
+        quality.crc_failures_last_minute,
+        pending,
+        parked,
+    );
     *cache = Some((Instant::now(), reason.clone()));
     reason
 }
 
 /// Pure radio rule: poor = at least 10 CRC rejects and 20 % of frames in the
 /// last minute; congested = 1.5 KB queued for the radio or 4 parked frames.
-pub(crate) fn radio_decision(good: u64, crc: u64, pending_bytes: u64, parked_frames: u64) -> Option<String> {
+pub(crate) fn radio_decision(
+    good: u64,
+    crc: u64,
+    pending_bytes: u64,
+    parked_frames: u64,
+) -> Option<String> {
     if crc >= 10 && crc * 100 >= (good + crc) * 20 {
-        return Some(format!("radio link poor ({crc} of {} frames rejected in the last minute)", good + crc));
+        return Some(format!(
+            "radio link poor ({crc} of {} frames rejected in the last minute)",
+            good + crc
+        ));
     }
     if pending_bytes >= 1536 || parked_frames >= 4 {
         return Some("radio link congested".into());
@@ -343,7 +408,11 @@ impl Trigger {
     pub(crate) fn poll(&self, now: u64) -> Option<&'static str> {
         match (self.last, self.landed_since) {
             (Some(FlightState::Recovery), _) => Some("recovery"),
-            (Some(FlightState::Landed), Some(since)) if now.saturating_sub(since) >= LANDED_CONFIRM_MS => Some("landed_confirmed"),
+            (Some(FlightState::Landed), Some(since))
+                if now.saturating_sub(since) >= LANDED_CONFIRM_MS =>
+            {
+                Some("landed_confirmed")
+            }
             _ => None,
         }
     }
@@ -352,7 +421,12 @@ impl Trigger {
 static TRIGGERS: LazyLock<Mutex<HashMap<PathBuf, Trigger>>> = LazyLock::new(Default::default);
 
 pub(crate) fn observe_at(root: &FsPath, phase: FlightState, now: u64) {
-    TRIGGERS.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_path_buf()).or_default().observe(phase, now);
+    TRIGGERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(root.to_path_buf())
+        .or_default()
+        .observe(phase, now);
 }
 
 /// Every FC state report (`fc_phase::observe`), detailed phase as recorded.
@@ -429,7 +503,14 @@ pub struct FcState {
 
 impl Default for FcState {
     fn default() -> Self {
-        Self { armed: true, stopped: false, stopped_by: None, next_id: 1, jobs: Vec::new(), power_off_notified: None }
+        Self {
+            armed: true,
+            stopped: false,
+            stopped_by: None,
+            next_id: 1,
+            jobs: Vec::new(),
+            power_off_notified: None,
+        }
     }
 }
 
@@ -437,7 +518,14 @@ impl Default for FcState {
 /// direct job is done; a lead-up the RRLS cut follows through the relay.
 pub(crate) fn relay_received(root: &FsPath, name: &str, sha: &str, capture: Option<&str>) {
     modify(root, |s| {
-        let Some(job) = s.jobs.iter_mut().rev().find(|j| !j.done && j.launch_file.as_deref().is_none_or(|n| n == name)) else { return };
+        let Some(job) = s
+            .jobs
+            .iter_mut()
+            .rev()
+            .find(|j| !j.done && j.launch_file.as_deref().is_none_or(|n| n == name))
+        else {
+            return;
+        };
         job.launch_file = Some(name.into());
         job.sha256 = Some(sha.into());
         job.capture = capture.map(Into::into);
@@ -495,7 +583,8 @@ fn update_job(root: &FsPath, id: u64, apply: impl FnOnce(&mut FcJob)) {
 /// In-memory operator stop per data root (mirrors the persisted flag so the
 /// transfer gate can poll it every 100 ms without reading the file).
 fn stop_flag(root: &FsPath) -> Arc<AtomicBool> {
-    static FLAGS: LazyLock<Mutex<HashMap<PathBuf, Arc<AtomicBool>>>> = LazyLock::new(Default::default);
+    static FLAGS: LazyLock<Mutex<HashMap<PathBuf, Arc<AtomicBool>>>> =
+        LazyLock::new(Default::default);
     FLAGS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -516,12 +605,22 @@ pub(crate) fn set_stopped(root: &FsPath, stopped: bool, by: Option<String>) -> F
 /// An FC launch file is still owed (the DAQ lead-up yields to it).
 pub(crate) fn launch_file_owed(root: &FsPath) -> bool {
     let state = load(root);
-    !state.stopped && state.jobs.iter().any(|j| !j.done && matches!(j.stage, Stage::List | Stage::Launch))
+    !state.stopped
+        && state
+            .jobs
+            .iter()
+            .any(|j| !j.done && matches!(j.stage, Stage::List | Stage::Launch))
 }
 
 /// Applies the trigger: creates a job when Landed is confirmed or Recovery is
 /// reported, the setting is on and the latch is armed. Returns the new job.
-pub(crate) fn evaluate_at(root: &FsPath, enabled: bool, flight_from_ms: Option<i64>, link: Link, now: u64) -> Option<FcJob> {
+pub(crate) fn evaluate_at(
+    root: &FsPath,
+    enabled: bool,
+    flight_from_ms: Option<i64>,
+    link: Link,
+    now: u64,
+) -> Option<FcJob> {
     let (fired, saw_flight) = {
         let mut triggers = TRIGGERS.lock().unwrap_or_else(|e| e.into_inner());
         let trigger = triggers.entry(root.to_path_buf()).or_default();
@@ -551,7 +650,14 @@ pub(crate) fn evaluate_at(root: &FsPath, enabled: bool, flight_from_ms: Option<i
             triggered_at_ms: now,
             flight_from_ms,
             phase: "waiting".into(),
-            message: format!("FC {} confirmed: collecting its SD launch file", if kind == "recovery" { "Recovery" } else { "Landed" }),
+            message: format!(
+                "FC {} confirmed: collecting its SD launch file",
+                if kind == "recovery" {
+                    "Recovery"
+                } else {
+                    "Landed"
+                }
+            ),
             link: link.as_str().into(),
             ..FcJob::default()
         };
@@ -645,31 +751,48 @@ impl From<StreamError> for Step {
 static RUNNING: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
 pub(crate) fn worker_running(root: &FsPath) -> bool {
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains(root)
+    RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(root)
 }
 
 /// Works the unfinished jobs to completion, one worker per data root.
 pub(crate) async fn run(env: Env) {
-    if !RUNNING.lock().unwrap_or_else(|e| e.into_inner()).insert(env.root.clone()) {
+    if !RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(env.root.clone())
+    {
         return;
     }
     struct Running(PathBuf);
     impl Drop for Running {
         fn drop(&mut self) {
-            RUNNING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+            RUNNING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.0);
         }
     }
     let _running = Running(env.root.clone());
     let root = env.root.clone();
     while (env.alive)() {
-        let Some(job) = load(&root).jobs.into_iter().find(|j| !j.done) else { return };
+        let Some(job) = load(&root).jobs.into_iter().find(|j| !j.done) else {
+            return;
+        };
         let now = now_ms();
         if now < job.next_attempt_ms {
-            tokio::time::sleep(env.poll.min(Duration::from_millis(job.next_attempt_ms - now))).await;
+            tokio::time::sleep(
+                env.poll
+                    .min(Duration::from_millis(job.next_attempt_ms - now)),
+            )
+            .await;
             continue;
         }
         let blocked = env.reason(job.stage).or_else(|| {
-            (job.stage != Stage::LeadUp && env.manager.active()).then(|| "another SD transfer is running".to_string())
+            (job.stage != Stage::LeadUp && env.manager.active())
+                .then(|| "another SD transfer is running".to_string())
         });
         let step = match blocked {
             Some(reason) => Step::Paused(reason),
@@ -711,7 +834,9 @@ pub(crate) async fn run(env: Env) {
                 let unit = env.backoff_unit_ms;
                 update_job(&root, job.id, |j| {
                     j.retries = j.retries.saturating_add(1);
-                    let wait = (5 * unit).saturating_mul(1 << (j.retries - 1).min(8)).min(MAX_BACKOFF_MS * unit / 1000);
+                    let wait = (5 * unit)
+                        .saturating_mul(1 << (j.retries - 1).min(8))
+                        .min(MAX_BACKOFF_MS * unit / 1000);
                     j.next_attempt_ms = now_ms() + wait;
                     j.phase = "retrying".into();
                     j.paused_reason = None;
@@ -728,7 +853,12 @@ async fn list_step(env: &Env, job: &FcJob) -> Step {
         j.phase = "listing".into();
         j.message = "listing the FC SD card".into();
     });
-    let listing = refresh_listing(env.manager, env.router.clone(), Board::FlightComputer, env.gate(Stage::List));
+    let listing = refresh_listing(
+        env.manager,
+        env.router.clone(),
+        Board::FlightComputer,
+        env.gate(Stage::List),
+    );
     // Only an FC that reports no SD read service gets a bounded try and the
     // notice; without a fresh report (or with the service) failures retry.
     let no_service = (env.service)() == Some(false);
@@ -743,14 +873,20 @@ async fn list_step(env: &Env, job: &FcJob) -> Step {
         Ok(listing) => listing,
         Err(error) if env.reason(Stage::List).is_some() => return Step::Paused(error),
         Err(error) if no_service => {
-            let message = format!("FC SD service not available in this FC image ({error}); import the card by hand");
+            let message = format!(
+                "FC SD service not available in this FC image ({error}); import the card by hand"
+            );
             complete(env, job.id, "unavailable", &message);
             (env.notify)(format!("FC SD collection: {message}."));
             return Step::Progress;
         }
         Err(error) => return Step::Failed(format!("FC SD listing failed: {error}")),
     };
-    let Some(file) = choose_launch_file(&listing.files, job.flight_from_ms, job.triggered_at_ms as i64) else {
+    let Some(file) = choose_launch_file(
+        &listing.files,
+        job.flight_from_ms,
+        job.triggered_at_ms as i64,
+    ) else {
         let attempts = job.list_attempts + 1;
         if attempts >= 3 {
             let message = "no irec_LAUNCH file on the FC SD card (listed 3 times)".to_string();
@@ -783,7 +919,13 @@ async fn launch_step(env: &Env, job: &FcJob) -> Step {
     let now = now_ms();
     if job.launch_open && now.saturating_sub(job.open_seen_ms.unwrap_or(now)) < OPEN_FILE_WAIT_MS {
         if now.saturating_sub(job.listed_ms) >= 10_000 {
-            let listing = refresh_listing(env.manager, env.router.clone(), Board::FlightComputer, env.gate(Stage::Launch)).await;
+            let listing = refresh_listing(
+                env.manager,
+                env.router.clone(),
+                Board::FlightComputer,
+                env.gate(Stage::Launch),
+            )
+            .await;
             match listing {
                 Ok(listing) => {
                     let entry = listing.files.iter().find(|f| f.name == name).cloned();
@@ -799,7 +941,9 @@ async fn launch_step(env: &Env, job: &FcJob) -> Step {
             }
         }
         update_job(&env.root, job.id, |j| j.phase = "waiting".into());
-        return Step::Waiting(format!("the FC is still writing {name}; waiting for it to close the file"));
+        return Step::Waiting(format!(
+            "the FC is still writing {name}; waiting for it to close the file"
+        ));
     }
     let (id, cancel) = match env.manager.create_job(Board::FlightComputer, "ROOT", &name) {
         Ok(created) => created,
@@ -810,12 +954,26 @@ async fn launch_step(env: &Env, job: &FcJob) -> Step {
         j.phase = "transferring".into();
         j.message = format!("collecting {name} over the {} link", env.link.as_str());
     });
-    let mut req = TransferRequest::new(id, Board::FlightComputer, 0, &name, env.downloads(), env.rate);
+    let mut req = TransferRequest::new(
+        id,
+        Board::FlightComputer,
+        0,
+        &name,
+        env.downloads(),
+        env.rate,
+    );
     req.attach = false;
     req.profile = profile(env.link);
     req.rate_fn = env.rate_fn.clone();
     req.on_pause = Some(pause_hook(env, job.id));
-    let result = transfer(env.manager, env.router.clone(), &req, &env.gate(Stage::Launch), &cancel).await;
+    let result = transfer(
+        env.manager,
+        env.router.clone(),
+        &req,
+        &env.gate(Stage::Launch),
+        &cancel,
+    )
+    .await;
     let crc = req.crc_errors.load(Ordering::Relaxed);
     if result.is_err() {
         env.manager.update(id, |s| {
@@ -832,7 +990,11 @@ async fn launch_step(env: &Env, job: &FcJob) -> Step {
                 .and_then(|p| std::fs::metadata(p).ok())
                 .map_or(0, |m| m.len());
             update_job(&env.root, job.id, |j| {
-                j.stage = if env.igt { Stage::Dataset } else { Stage::Attach };
+                j.stage = if env.igt {
+                    Stage::Dataset
+                } else {
+                    Stage::Attach
+                };
                 j.downloaded_at_ms = Some(now_ms());
                 j.launch_size = size;
                 j.phase = if env.igt { "dataset" } else { "attaching" }.into();
@@ -850,18 +1012,30 @@ pub(crate) fn match_igt_dataset(files: &[IgtDatasetFile], sets: &FsPath) -> Opti
     if files.is_empty() {
         return None;
     }
-    let mut card: Vec<(String, String)> = files.iter().map(|f| (f.name.to_ascii_uppercase(), f.sha256.clone())).collect();
+    let mut card: Vec<(String, String)> = files
+        .iter()
+        .map(|f| (f.name.to_ascii_uppercase(), f.sha256.clone()))
+        .collect();
     card.sort();
-    let mut names: Vec<String> = std::fs::read_dir(sets).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+    let mut names: Vec<String> = std::fs::read_dir(sets)
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
     names.sort();
     names.into_iter().find(|set| {
-        let Ok(entries) = std::fs::read_dir(sets.join(set).join("IGT")) else { return false };
+        let Ok(entries) = std::fs::read_dir(sets.join(set).join("IGT")) else {
+            return false;
+        };
         let mut local: Vec<(String, String)> = entries
             .flatten()
             .filter_map(|e| {
                 let name = e.file_name().into_string().ok()?;
                 igt_dataset_name(&name).then_some(())?;
-                Some((name.to_ascii_uppercase(), board_sd::sha256_hex(&e.path()).ok()?))
+                Some((
+                    name.to_ascii_uppercase(),
+                    board_sd::sha256_hex(&e.path()).ok()?,
+                ))
             })
             .collect();
         local.sort();
@@ -874,7 +1048,12 @@ fn describe_dataset(dataset: Option<&IgtDatasetProvenance>) -> String {
         None => "IGT dataset not recorded".into(),
         Some(d) if d.files.is_empty() => "no IGT dataset on the card".into(),
         Some(d) => {
-            let names = d.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ");
+            let names = d
+                .files
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             match &d.matched {
                 Some(set) => format!("IGT dataset {set} ({names})"),
                 None => format!("IGT dataset ({names}; not a committed set)"),
@@ -892,10 +1071,15 @@ async fn dataset_step(env: &Env, job: &FcJob) -> Step {
         j.phase = "dataset".into();
         j.message = "reading the FC's IGT dataset (names and SHA-256)".into();
     });
-    let dataset = match fc_igt_dataset(env.manager, env.router.clone(), env.gate(Stage::Dataset)).await {
+    let dataset = match fc_igt_dataset(env.manager, env.router.clone(), env.gate(Stage::Dataset))
+        .await
+    {
         Ok(Some(files)) => {
             let (sets, lookup) = (env.igt_sets.clone(), files.clone());
-            let matched = tokio::task::spawn_blocking(move || match_igt_dataset(&lookup, &sets)).await.ok().flatten();
+            let matched = tokio::task::spawn_blocking(move || match_igt_dataset(&lookup, &sets))
+                .await
+                .ok()
+                .flatten();
             Some(IgtDatasetProvenance { matched, files })
         }
         Ok(None) => None,
@@ -922,16 +1106,28 @@ async fn dataset_step(env: &Env, job: &FcJob) -> Step {
 }
 
 async fn attach_step(env: &Env, job: &FcJob) -> Step {
-    let Some(name) = job.launch_file.clone() else { return Step::Failed("no launch file".into()) };
+    let Some(name) = job.launch_file.clone() else {
+        return Step::Failed("no launch file".into());
+    };
     let Some(path) = completed_file(&env.downloads(), "FC", "ROOT", &name) else {
         update_job(&env.root, job.id, |j| j.stage = Stage::Launch);
         return Step::Failed("the downloaded FC file is missing; fetching it again".into());
     };
     if env.outbox && !relay::load_outbox(&env.root).iter().any(|e| e.name == name) {
-        if let Err(error) = relay::register(&env.root, &path, &name, "launch", &name, job.crc_errors, !env.leadup) {
+        if let Err(error) = relay::register(
+            &env.root,
+            &path,
+            &name,
+            "launch",
+            &name,
+            job.crc_errors,
+            !env.leadup,
+        ) {
             return Step::Failed(format!("could not keep {name} for the GS: {error}"));
         }
-        (env.notify)(format!("FC SD launch file {name} received by the RRLS, checksums verified; forwarding it to the GS when the link allows."));
+        (env.notify)(format!(
+            "FC SD launch file {name} received by the RRLS, checksums verified; forwarding it to the GS when the link allows."
+        ));
     }
     let root = env.root.clone();
     let provenance = board_sd::Provenance {
@@ -941,7 +1137,10 @@ async fn attach_step(env: &Env, job: &FcJob) -> Step {
         igt_dataset: job.igt_dataset.clone(),
     };
     let (offer_name, offer_path) = (name.clone(), path.clone());
-    let outcome = tokio::task::spawn_blocking(move || board_sd::offer_file_with(&root, &offer_path, &offer_name, &provenance)).await;
+    let outcome = tokio::task::spawn_blocking(move || {
+        board_sd::offer_file_with(&root, &offer_path, &offer_name, &provenance)
+    })
+    .await;
     let outcomes = match outcome {
         Ok(Ok(outcomes)) => outcomes,
         Ok(Err(error)) => return Step::Failed(format!("could not attach {name}: {error}")),
@@ -953,15 +1152,34 @@ async fn attach_step(env: &Env, job: &FcJob) -> Step {
         _ => None,
     }) {
         let manifest = crate::recording_store::read_manifest(&folder);
-        let entry = manifest.as_ref().and_then(|m| m.board_sd.iter().find(|e| e.board == "FC" && e.file == name).cloned());
-        let capture = folder.strip_prefix(&env.root).unwrap_or(&folder).to_string_lossy().into_owned();
-        let label = manifest.as_ref().map_or_else(|| capture.clone(), |m| m.label.clone());
+        let entry = manifest.as_ref().and_then(|m| {
+            m.board_sd
+                .iter()
+                .find(|e| e.board == "FC" && e.file == name)
+                .cloned()
+        });
+        let capture = folder
+            .strip_prefix(&env.root)
+            .unwrap_or(&folder)
+            .to_string_lossy()
+            .into_owned();
+        let label = manifest
+            .as_ref()
+            .map_or_else(|| capture.clone(), |m| m.label.clone());
         let has_lead_up = entry.as_ref().is_some_and(|e| e.lead_up_file.is_some());
-        let dataset = if env.igt { format!(" ({})", describe_dataset(job.igt_dataset.as_ref())) } else { String::new() };
+        let dataset = if env.igt {
+            format!(" ({})", describe_dataset(job.igt_dataset.as_ref()))
+        } else {
+            String::new()
+        };
         (env.notify)(format!(
             "FC SD launch file {name} ({size} bytes) collected over the {} link and attached to the {label} capture{dataset}{}.",
             env.link.as_str(),
-            if env.leadup && !has_lead_up { "; fetching its 60 s lead-up next" } else { "" }
+            if env.leadup && !has_lead_up {
+                "; fetching its 60 s lead-up next"
+            } else {
+                ""
+            }
         ));
         let next_lead_up = env.leadup && !has_lead_up && entry.is_some();
         if let (true, Some(entry)) = (next_lead_up, entry.as_ref()) {
@@ -982,12 +1200,19 @@ async fn attach_step(env: &Env, job: &FcJob) -> Step {
             if env.outbox {
                 relay::resolve_lead_up(&env.root, &name);
             }
-            complete(env, job.id, "complete", &format!("{name} attached to {label}"));
+            complete(
+                env,
+                job.id,
+                "complete",
+                &format!("{name} attached to {label}"),
+            );
         }
         return Step::Progress;
     }
     if outcomes.contains(&board_sd::Outcome::Ignored) {
-        let message = format!("{name} has no network-UTC rows; kept in sd-downloads/FC/ROOT (import it by hand)");
+        let message = format!(
+            "{name} has no network-UTC rows; kept in sd-downloads/FC/ROOT (import it by hand)"
+        );
         complete(env, job.id, "complete", &message);
         (env.notify)(format!("FC SD launch file collected: {message}."));
         return Step::Progress;
@@ -995,9 +1220,13 @@ async fn attach_step(env: &Env, job: &FcJob) -> Step {
     let waited = now_ms().saturating_sub(job.downloaded_at_ms.unwrap_or(0));
     if (env.capture_pending)() || waited < env.capture_wait_ms {
         update_job(&env.root, job.id, |j| j.phase = "waiting_capture".into());
-        return Step::Waiting(format!("{name} received; waiting for the flight capture to be saved"));
+        return Step::Waiting(format!(
+            "{name} received; waiting for the flight capture to be saved"
+        ));
     }
-    let message = format!("{name} received; no capture covers it (kept in sd-downloads/FC/ROOT, attached when one is saved)");
+    let message = format!(
+        "{name} received; no capture covers it (kept in sd-downloads/FC/ROOT, attached when one is saved)"
+    );
     if env.outbox {
         relay::resolve_lead_up(&env.root, &name);
     }
@@ -1007,9 +1236,19 @@ async fn attach_step(env: &Env, job: &FcJob) -> Step {
 }
 
 async fn leadup_step(env: &Env, job: &FcJob) -> Step {
-    let Some(name) = job.launch_file.clone() else { return Step::Failed("no launch file".into()) };
-    let Some(lead) = leadup::load_board(&env.root, "FC").into_iter().find(|j| j.launch_file == name) else {
-        complete(env, job.id, "complete", "launch file attached (no lead-up job)");
+    let Some(name) = job.launch_file.clone() else {
+        return Step::Failed("no launch file".into());
+    };
+    let Some(lead) = leadup::load_board(&env.root, "FC")
+        .into_iter()
+        .find(|j| j.launch_file == name)
+    else {
+        complete(
+            env,
+            job.id,
+            "complete",
+            "launch file attached (no lead-up job)",
+        );
         return Step::Progress;
     };
     if !lead.done {
@@ -1017,12 +1256,29 @@ async fn leadup_step(env: &Env, job: &FcJob) -> Step {
             j.phase = "lead_up".into();
             j.message = format!("lead-up: {}", lead.message);
         });
-        let params = leadup::Params { rate: env.rate, whole_file_bytes: 0, bytes_per_ms: FC_PAD_BYTES_PER_MS, profile: profile(env.link) };
-        if let Err(error) = leadup::step_with(env.manager, &env.root, env.router.clone(), &lead, &env.gate(Stage::LeadUp), params).await {
+        let params = leadup::Params {
+            rate: env.rate,
+            whole_file_bytes: 0,
+            bytes_per_ms: FC_PAD_BYTES_PER_MS,
+            profile: profile(env.link),
+        };
+        if let Err(error) = leadup::step_with(
+            env.manager,
+            &env.root,
+            env.router.clone(),
+            &lead,
+            &env.gate(Stage::LeadUp),
+            params,
+        )
+        .await
+        {
             return error.into();
         }
     }
-    let lead = leadup::load_board(&env.root, "FC").into_iter().find(|j| j.launch_file == name).unwrap_or_default();
+    let lead = leadup::load_board(&env.root, "FC")
+        .into_iter()
+        .find(|j| j.launch_file == name)
+        .unwrap_or_default();
     if !lead.done {
         return Step::Waiting(format!("lead-up: {}", lead.message));
     }
@@ -1030,14 +1286,28 @@ async fn leadup_step(env: &Env, job: &FcJob) -> Step {
         .capture
         .as_ref()
         .and_then(|c| crate::recording_store::read_manifest(&env.root.join(c)))
-        .and_then(|m| m.board_sd.into_iter().find(|e| e.board == "FC" && e.file == name))
+        .and_then(|m| {
+            m.board_sd
+                .into_iter()
+                .find(|e| e.board == "FC" && e.file == name)
+        })
         .map_or(0, |e| e.lead_up_rows);
     update_job(&env.root, job.id, |j| j.lead_up_rows = rows);
     if env.outbox {
-        let lead_name = format!("{}.leadup.csv", name.trim_end_matches(".csv").trim_end_matches(".CSV"));
-        let lead_path = job.capture.as_ref().map(|c| env.root.join(c).join(board_sd::BOARD_SD_DIR).join("FC").join(&lead_name));
+        let lead_name = format!(
+            "{}.leadup.csv",
+            name.trim_end_matches(".csv").trim_end_matches(".CSV")
+        );
+        let lead_path = job.capture.as_ref().map(|c| {
+            env.root
+                .join(c)
+                .join(board_sd::BOARD_SD_DIR)
+                .join("FC")
+                .join(&lead_name)
+        });
         if let Some(path) = lead_path.filter(|p| p.exists())
-            && let Err(error) = relay::register(&env.root, &path, &lead_name, "lead_up", &name, 0, true)
+            && let Err(error) =
+                relay::register(&env.root, &path, &lead_name, "lead_up", &name, 0, true)
         {
             return Step::Failed(format!("could not keep the lead-up for the GS: {error}"));
         }
@@ -1066,8 +1336,15 @@ fn pause_hook(env: &Env, id: u64) -> PauseHook {
                 j.paused_reason = None;
             }
         });
-        if let Some(job) = load(&root).jobs.iter().find(|j| j.id == id).and_then(|j| j.manager_job) {
-            manager.update(job, |s| s.message = reason.map_or_else(|| "transferring".into(), |r| format!("paused: {r}")));
+        if let Some(job) = load(&root)
+            .jobs
+            .iter()
+            .find(|j| j.id == id)
+            .and_then(|j| j.manager_job)
+        {
+            manager.update(job, |s| {
+                s.message = reason.map_or_else(|| "transferring".into(), |r| format!("paused: {r}"))
+            });
         }
     })
 }
@@ -1090,7 +1367,9 @@ fn production_env(state: &Arc<AppState>, root: &FsPath, router: Arc<Router>) -> 
     let weak = Arc::downgrade(state);
     let pause_root = root.to_path_buf();
     let pause: PauseFn = Arc::new(move |stage| {
-        let Some(state) = weak.upgrade() else { return Some("ground station stopped".into()) };
+        let Some(state) = weak.upgrade() else {
+            return Some("ground station stopped".into());
+        };
         if state.shutdown_requested.load(Ordering::Acquire) {
             return Some("ground station is shutting down".into());
         }
@@ -1118,7 +1397,12 @@ fn production_env(state: &Arc<AppState>, root: &FsPath, router: Arc<Router>) -> 
             // A standby RRLS keeps its radio silent; it fetches only while it
             // owns the AV bay, and only over a clean link.
             let quality = crate::comms::link_quality::snapshot();
-            let hears = state.network_health.lock().ok().and_then(|t| t.connected_for("FC", Instant::now())).is_some();
+            let hears = state
+                .network_health
+                .lock()
+                .ok()
+                .and_then(|t| t.connected_for("FC", Instant::now()))
+                .is_some();
             let metrics = relay::PathMetrics {
                 gs_direct_age_ms: None,
                 rrls_online: true,
@@ -1145,14 +1429,20 @@ fn production_env(state: &Arc<AppState>, root: &FsPath, router: Arc<Router>) -> 
         Arc::new(move |losses: u32| {
             let now = now_ms();
             let landed = weak.upgrade().is_some_and(|s| {
-                s.fc_phase.snapshot().is_some_and(|o| matches!(o.phase, FlightState::Landed | FlightState::Recovery))
+                s.fc_phase
+                    .snapshot()
+                    .is_some_and(|o| matches!(o.phase, FlightState::Landed | FlightState::Recovery))
             });
             let budget = crate::telemetry_task::radio_tx_budget_diagnostics();
             let queue_quiet = budget.as_ref().is_none_or(|b| {
-                b["pending_bytes"].as_u64().unwrap_or(0) < 512 && b["parked_frames"].as_u64().unwrap_or(0) == 0
+                b["pending_bytes"].as_u64().unwrap_or(0) < 512
+                    && b["parked_frames"].as_u64().unwrap_or(0) == 0
             });
             let calm = landed && SIGNALS.calm(now) && radio_reason().is_none() && queue_quiet;
-            adaptive.lock().unwrap_or_else(|e| e.into_inner()).update(now, calm, losses)
+            adaptive
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .update(now, calm, losses)
         }) as RateFn
     });
     let captures = Arc::downgrade(state);
@@ -1185,14 +1475,22 @@ fn production_env(state: &Arc<AppState>, root: &FsPath, router: Arc<Router>) -> 
                 state.add_notification_with_persistence(message, true);
             }
         }),
-        alive: Arc::new(move || alive.upgrade().is_some_and(|s| !s.shutdown_requested.load(Ordering::Acquire))),
+        alive: Arc::new(move || {
+            alive
+                .upgrade()
+                .is_some_and(|s| !s.shutdown_requested.load(Ordering::Acquire))
+        }),
         rate_fn,
         poll: Duration::from_secs(1),
         backoff_unit_ms: 1000,
         capture_wait_ms: 120_000,
         igt: crate::runtime_mode::is_igt(),
         igt_sets: crate::firmware_sim_mode::igt_data_dir(),
-        service: Arc::new(move || health.upgrade().and_then(|s| crate::igt::fc_sd::service(&s))),
+        service: Arc::new(move || {
+            health
+                .upgrade()
+                .and_then(|s| crate::igt::fc_sd::service(&s))
+        }),
         no_service_list_timeout: Duration::from_secs(30),
         outbox: crate::rrls::is_rrls(),
     }
@@ -1219,10 +1517,22 @@ fn flight_from(state: &AppState) -> Option<i64> {
 /// worker running while a job is unfinished (also after a restart).
 pub(crate) fn tick(state: &Arc<AppState>, root: &FsPath) {
     let settings = state.recording_store.settings();
-    if evaluate_at(root, settings.fc_sd_auto_collect, flight_from(state), link(state), now_ms()).is_some() {
-        state.add_temporary_notification("FC landed: collecting its SD launch file in the background (lowest priority).");
+    if evaluate_at(
+        root,
+        settings.fc_sd_auto_collect,
+        flight_from(state),
+        link(state),
+        now_ms(),
+    )
+    .is_some()
+    {
+        state.add_temporary_notification(
+            "FC landed: collecting its SD launch file in the background (lowest priority).",
+        );
     }
-    let Some(router) = state.topology_router.get().cloned() else { return };
+    let Some(router) = state.topology_router.get().cloned() else {
+        return;
+    };
     let settings_leadup = settings.fc_sd_leadup;
     if crate::rrls::is_rrls() {
         static SERVING: AtomicBool = AtomicBool::new(false);
@@ -1251,7 +1561,11 @@ pub(crate) fn tick(state: &Arc<AppState>, root: &FsPath) {
 }
 
 /// The production pull environment (shares the direct path's pause rules).
-pub(crate) fn pull_env(state: &Arc<AppState>, root: &FsPath, router: Arc<Router>) -> relay::PullEnv {
+pub(crate) fn pull_env(
+    state: &Arc<AppState>,
+    root: &FsPath,
+    router: Arc<Router>,
+) -> relay::PullEnv {
     let env = production_env(state, root, router.clone());
     relay::PullEnv {
         manager: env.manager,
@@ -1261,7 +1575,10 @@ pub(crate) fn pull_env(state: &Arc<AppState>, root: &FsPath, router: Arc<Router>
         rate_fn: env.rate_fn.clone(),
         gate: {
             let env = env.clone();
-            Arc::new(move || env.reason(Stage::Launch).filter(|r| !r.starts_with("the RRLS holds")))
+            Arc::new(move || {
+                env.reason(Stage::Launch)
+                    .filter(|r| !r.starts_with("the RRLS holds"))
+            })
         },
         notify: env.notify.clone(),
     }
@@ -1301,19 +1618,39 @@ pub struct ActiveStatus {
     pub message: String,
 }
 
-pub(crate) fn status_at(root: &FsPath, manager: &Manager, enabled: bool, lead_up_enabled: bool, link: Link) -> Status {
+pub(crate) fn status_at(
+    root: &FsPath,
+    manager: &Manager,
+    enabled: bool,
+    lead_up_enabled: bool,
+    link: Link,
+) -> Status {
     let store = load(root);
     let rate = rate(link);
     let active = store.jobs.iter().rev().find(|j| !j.done).map(|job| {
-        let live = job.manager_job.and_then(|id| manager.get(id)).filter(|s| s.phase.is_active());
+        let live = job
+            .manager_job
+            .and_then(|id| manager.get(id))
+            .filter(|s| s.phase.is_active());
         let (mut done, mut total) = (0, job.launch_size);
         let mut measured = 0;
         if let Some(name) = &job.launch_file {
-            let (fin, part) = local_paths(&root.join("sd-downloads"), Board::FlightComputer, "ROOT", name);
-            done = std::fs::metadata(&part).or_else(|_| std::fs::metadata(&fin)).map_or(0, |m| m.len());
+            let (fin, part) = local_paths(
+                &root.join("sd-downloads"),
+                Board::FlightComputer,
+                "ROOT",
+                name,
+            );
+            done = std::fs::metadata(&part)
+                .or_else(|_| std::fs::metadata(&fin))
+                .map_or(0, |m| m.len());
         }
         if job.stage == Stage::LeadUp
-            && let Some(lead) = job.launch_file.as_ref().and_then(|n| leadup::load_board(root, "FC").into_iter().find(|l| &l.launch_file == n))
+            && let Some(lead) = job.launch_file.as_ref().and_then(|n| {
+                leadup::load_board(root, "FC")
+                    .into_iter()
+                    .find(|l| &l.launch_file == n)
+            })
         {
             done = lead.fetched;
             total = ((lead.to_ms - lead.from_ms).max(0) as u64) * FC_PAD_BYTES_PER_MS;
@@ -1326,7 +1663,8 @@ pub(crate) fn status_at(root: &FsPath, manager: &Manager, enabled: bool, lead_up
         let paused = job.paused_reason.clone();
         // `rate` counts DATA bytes; SDX carries about 5 CSV bytes per DATA
         // byte, so that is the estimate until a rate is measured.
-        let eta = (paused.is_none() && total > done).then(|| (total - done) / if measured > 0 { measured } else { rate * 5 }.max(1));
+        let eta = (paused.is_none() && total > done)
+            .then(|| (total - done) / if measured > 0 { measured } else { rate * 5 }.max(1));
         ActiveStatus {
             id: job.id,
             state: job.phase.clone(),
@@ -1355,7 +1693,11 @@ pub(crate) fn status_at(root: &FsPath, manager: &Manager, enabled: bool, lead_up
         power_off,
         forward: relay_state.forwarding,
         forward_message: relay_state.message,
-        rrls_outbox: if crate::rrls::is_rrls() { relay::load_outbox(root) } else { relay_state.rrls_outbox },
+        rrls_outbox: if crate::rrls::is_rrls() {
+            relay::load_outbox(root)
+        } else {
+            relay_state.rrls_outbox
+        },
     }
 }
 
@@ -1370,7 +1712,10 @@ pub(crate) fn status(state: &AppState) -> Status {
     )
 }
 
-pub(crate) async fn status_route(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+pub(crate) async fn status_route(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
     if let Err(e) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
         return e;
     }
@@ -1399,7 +1744,10 @@ pub(crate) async fn stop_route(State(state): State<Arc<AppState>>, headers: Head
     set_stop_route(state, headers, true).await
 }
 
-pub(crate) async fn resume_route(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+pub(crate) async fn resume_route(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
     set_stop_route(state, headers, false).await
 }
 

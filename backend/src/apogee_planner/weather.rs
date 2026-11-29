@@ -1,6 +1,6 @@
 //! Weather "plugin": manual entry, the Open-Meteo forecast (opt-in) and the
 //! cached last forecast (docs/apogee-planner.md section 3).
-use super::flight::{atmosphere_for_surface, wind_vector, Environment, WindProfile};
+use super::flight::{Environment, WindProfile, atmosphere_for_surface, wind_vector};
 use serde::{Deserialize, Serialize};
 
 pub const OPEN_METEO_URL: &str = "https://api.open-meteo.com/v1/forecast";
@@ -85,14 +85,26 @@ impl ManualWeather {
                 return Err("Surface pressure must be within 500..1100 hPa.".into());
             }
         }
-        for (name, v) in [("Wind", Some(self.wind_mps)), ("Gust", Some(self.gust_mps)), ("1 km wind", self.wind_1km_mps), ("3 km wind", self.wind_3km_mps)] {
+        for (name, v) in [
+            ("Wind", Some(self.wind_mps)),
+            ("Gust", Some(self.gust_mps)),
+            ("1 km wind", self.wind_1km_mps),
+            ("3 km wind", self.wind_3km_mps),
+        ] {
             if let Some(v) = v {
                 if !finite(v) || !(0.0..=60.0).contains(&v) {
                     return Err(format!("{name} must be within 0..60 m/s."));
                 }
             }
         }
-        for d in [Some(self.wind_from_deg), self.wind_1km_from_deg, self.wind_3km_from_deg].into_iter().flatten() {
+        for d in [
+            Some(self.wind_from_deg),
+            self.wind_1km_from_deg,
+            self.wind_3km_from_deg,
+        ]
+        .into_iter()
+        .flatten()
+        {
             if !finite(d) || !(0.0..=360.0).contains(&d) {
                 return Err("Wind directions must be within 0..360°.".into());
             }
@@ -102,9 +114,17 @@ impl ManualWeather {
 
     pub fn snapshot(&self, site: Site, now_ms: i64, valid_ms: i64) -> Snapshot {
         let mut levels = Vec::new();
-        for (h, s, d) in [(1000.0, self.wind_1km_mps, self.wind_1km_from_deg), (3000.0, self.wind_3km_mps, self.wind_3km_from_deg)] {
+        for (h, s, d) in [
+            (1000.0, self.wind_1km_mps, self.wind_1km_from_deg),
+            (3000.0, self.wind_3km_mps, self.wind_3km_from_deg),
+        ] {
             if let Some(s) = s {
-                levels.push(Level { h_agl_m: h, speed_mps: s, from_deg: d.unwrap_or(self.wind_from_deg), temp_c: None });
+                levels.push(Level {
+                    h_agl_m: h,
+                    speed_mps: s,
+                    from_deg: d.unwrap_or(self.wind_from_deg),
+                    temp_c: None,
+                });
             }
         }
         Snapshot {
@@ -142,7 +162,12 @@ pub fn open_meteo_url(site: Site) -> String {
         "wind_gusts_10m".into(),
     ];
     for l in PRESSURE_LEVELS {
-        for v in ["temperature", "wind_speed", "wind_direction", "geopotential_height"] {
+        for v in [
+            "temperature",
+            "wind_speed",
+            "wind_direction",
+            "geopotential_height",
+        ] {
             vars.push(format!("{v}_{l}hPa"));
         }
     }
@@ -162,10 +187,22 @@ fn parse_time_ms(text: &str) -> Option<i64> {
 }
 
 /// The Open-Meteo hour nearest `valid_ms`, as a snapshot for `site`.
-pub fn parse_open_meteo(body: &str, site: Site, valid_ms: i64, fetched_ms: i64, url: &str) -> Result<Snapshot, String> {
-    let v: serde_json::Value = serde_json::from_str(body).map_err(|e| format!("Forecast is not JSON: {e}"))?;
+pub fn parse_open_meteo(
+    body: &str,
+    site: Site,
+    valid_ms: i64,
+    fetched_ms: i64,
+    url: &str,
+) -> Result<Snapshot, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| format!("Forecast is not JSON: {e}"))?;
     if v.get("error").and_then(|e| e.as_bool()) == Some(true) {
-        return Err(format!("Forecast service error: {}", v.get("reason").and_then(|r| r.as_str()).unwrap_or("unknown")));
+        return Err(format!(
+            "Forecast service error: {}",
+            v.get("reason")
+                .and_then(|r| r.as_str())
+                .unwrap_or("unknown")
+        ));
     }
     let hourly = v.get("hourly").ok_or("Forecast has no hourly data.")?;
     let times: Vec<i64> = hourly
@@ -204,7 +241,12 @@ pub fn parse_open_meteo(body: &str, site: Site, valid_ms: i64, fetched_ms: i64, 
         if h < 50.0 {
             continue;
         }
-        levels.push(Level { h_agl_m: h, speed_mps: s, from_deg: d, temp_c: series(&format!("temperature_{l}hPa")) });
+        levels.push(Level {
+            h_agl_m: h,
+            speed_mps: s,
+            from_deg: d,
+            temp_c: series(&format!("temperature_{l}hPa")),
+        });
     }
     levels.sort_by(|a, b| a.h_agl_m.total_cmp(&b.h_agl_m));
     Ok(Snapshot {
@@ -230,9 +272,16 @@ pub async fn fetch_open_meteo(site: Site, valid_ms: i64, now_ms: i64) -> Result<
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
-    let response = client.get(&url).send().await.map_err(|e| format!("Forecast request failed: {e}"))?;
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Forecast request failed: {e}"))?;
     let status = response.status();
-    let body = response.text().await.map_err(|e| format!("Forecast read failed: {e}"))?;
+    let body = response
+        .text()
+        .await
+        .map_err(|e| format!("Forecast read failed: {e}"))?;
     if !status.is_success() {
         return Err(format!("Forecast service returned {status}"));
     }
@@ -243,7 +292,11 @@ impl Snapshot {
     /// Flight-model environment: atmosphere shifted to the observed surface,
     /// wind profile through the levels.
     pub fn environment(&self, shear_exp: f64, cap: f64) -> Environment {
-        let (dt, p_sl) = atmosphere_for_surface(self.site.alt_msl_m, self.surface_temp_c, self.surface_pressure_pa);
+        let (dt, p_sl) = atmosphere_for_surface(
+            self.site.alt_msl_m,
+            self.surface_temp_c,
+            self.surface_pressure_pa,
+        );
         let mut wind = WindProfile::power_law(self.wind_mps, self.wind_from_deg, shear_exp, cap);
         wind.levels = self
             .levels
@@ -253,13 +306,23 @@ impl Snapshot {
                 (l.h_agl_m, e, n)
             })
             .collect();
-        Environment { site_msl_m: self.site.alt_msl_m, site_lat_deg: self.site.lat_deg, temp_offset_k: dt, p_sl_pa: p_sl, wind }
+        Environment {
+            site_msl_m: self.site.alt_msl_m,
+            site_lat_deg: self.site.lat_deg,
+            temp_offset_k: dt,
+            p_sl_pa: p_sl,
+            wind,
+        }
     }
     /// 1σ temperature (°C) and wind (m/s) uncertainty: larger for manual
     /// entry, growing with forecast lead time.
     pub fn sigmas(&self, launch_ms: i64) -> (f64, f64) {
         let lead_h = ((launch_ms - self.fetched_ms).max(0) as f64) / 3.6e6;
-        let (t, w) = if self.provider == "manual" { (3.0, 2.0) } else { (1.5 + 0.2 * lead_h, 1.5 + 0.25 * lead_h) };
+        let (t, w) = if self.provider == "manual" {
+            (3.0, 2.0)
+        } else {
+            (1.5 + 0.2 * lead_h, 1.5 + 0.25 * lead_h)
+        };
         (t.min(8.0), (w + self.gust_mps).min(10.0))
     }
 }

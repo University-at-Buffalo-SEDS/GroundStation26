@@ -1,18 +1,18 @@
 mod abort_input;
-#[cfg(test)]
-mod side_frame_test_support;
 mod abort_retirement;
 mod admin;
-mod sequence_access;
-mod panel_control;
-mod daq_launch_log;
-mod daq_input_health;
-mod over_range;
 mod daq_dac;
+mod daq_input_health;
+mod daq_launch_log;
 mod daq_sd;
+mod over_range;
+mod panel_control;
 mod radio_reject_test;
 mod radio_voice;
 mod recording_replay;
+mod sequence_access;
+#[cfg(test)]
+mod side_frame_test_support;
 // main.rs
 
 macro_rules! gs_debug_println {
@@ -23,72 +23,81 @@ macro_rules! gs_debug_println {
     };
 }
 
+mod ab_command_gate;
+mod absolute_time;
 mod actuator_plumbing;
 mod alert_condition_journal;
 mod alert_condition_producers;
 mod alert_condition_runtime;
 mod alert_conditions;
-mod absolute_time;
 mod alert_history;
 mod antenna;
+mod apogee_planner;
 mod auth;
 mod auto_zero;
 mod board_abort;
 mod board_abort_history;
-mod final_proof_clock;
-mod history_startup_path;
 mod board_abort_history_writer;
+mod board_config_sync;
 mod board_recovery;
-mod igniter_sense;
-mod ignition_pair;
+mod buildings;
+mod burn_report;
 mod checklists;
 mod client_settings;
-mod watch;
-mod tclock;
-mod raw_stream;
-mod diagrams;
-mod vehicle_geometry;
 mod command_probe;
 mod command_proxy;
 mod comms;
 mod comms_config;
 mod control_ingress;
 mod core_busy;
+mod credits;
 mod deferred_abort;
+mod diagrams;
 #[cfg(test)]
 mod disk_stall;
 mod dummy_packets;
 mod ethernet_autoconfig;
+mod fc_command_gate;
+mod fc_estimator;
+mod fc_kalman;
+mod fc_phase;
 mod fill_delivery_probe;
 mod fill_recording;
 mod fill_targets;
+mod final_proof_clock;
 mod fire_archive;
-mod firmware_update;
-mod flight_setup;
-mod flight_sim;
 mod firmware_sim_mode;
-mod flight_sim_runtime;
+mod firmware_update;
 mod flight_maxima;
 mod flight_phases;
-mod burn_report;
+mod flight_plan;
 mod flight_review;
+mod flight_setup;
+mod flight_sim;
+mod flight_sim_runtime;
 mod gpio;
 mod gpio_panel;
 mod gse;
 mod history_policy;
+mod history_startup_path;
+mod host_power;
 mod host_temperature;
 mod i18n;
+mod igniter_sense;
+mod ignition_pair;
+mod igt;
+mod kg50_input_sync;
 mod launch_analytics;
 mod launch_clock_sync;
 mod launch_history;
 mod launch_mode_gate;
+mod launch_site;
 mod layout;
-mod kg50_input_sync;
-mod board_config_sync;
 mod loadcell;
 mod loadcell_zero;
 mod log_redaction;
 mod logger;
+mod los_predict;
 mod manual_abort_intent;
 mod manual_abort_publisher;
 mod manual_abort_resend;
@@ -97,84 +106,75 @@ mod map;
 mod media;
 mod media_runtime;
 mod mission_phase;
-mod fc_phase;
-mod fc_estimator;
-mod igt;
-mod proximity_lock;
-mod recovery_search;
-mod launch_site;
-mod apogee_planner;
-mod flight_plan;
-mod los_predict;
-mod valve_report_health;
 mod mission_sync;
-mod fc_command_gate;
-mod fc_kalman;
-mod ab_command_gate;
 mod network_health;
 mod network_stamp;
 mod network_traffic;
 mod network_variables;
-mod operator_queue;
 mod operator_command_resend;
 mod operator_phase;
+mod operator_queue;
 mod primary_mirror;
+mod proximity_lock;
 mod qualification_requests;
+mod raw_stream;
 mod recording_bundle;
 mod recording_bundle_exports;
+mod recording_bundle_media;
 mod recording_bundle_records;
 mod recording_bundle_sd;
-mod recording_bundle_media;
 mod recording_bundle_settings;
 mod recording_export;
 mod recording_firmware;
 mod recording_import;
-mod recording_store;
-mod host_power;
-mod recovery_events;
 mod recording_range;
 mod recording_report;
 mod recording_sd;
-mod sd_download;
+mod recording_store;
+mod recovery_events;
+mod recovery_search;
 mod ring_buffer;
 mod rocket_commands;
 mod rrls;
 mod rrls_listener;
-mod runtime_mode;
 mod rrls_radio;
 mod rrls_sim_primary;
 mod rrls_topology;
+mod runtime_mode;
+mod safety_catalog;
 mod safety_task;
+mod sd_download;
 mod sequence_progress;
 mod sequence_progress_producer;
 mod sequence_progress_projection;
 mod sequence_progress_service;
 mod sequence_progress_stage;
 mod sequence_stream;
-mod safety_catalog;
 mod sequences;
 mod sim_daq_cadence;
 mod sim_freshness;
 mod state;
 mod station_mode;
-mod station_state;
 mod station_mode_switch;
 mod station_pairing;
+mod station_state;
 mod system_clock;
+mod tclock;
 mod telemetry_db;
 mod telemetry_provenance;
 mod telemetry_schema;
 mod telemetry_task;
 mod terrain;
-mod buildings;
-mod credits;
 mod test_fire_csv;
 mod testing_board_lifecycle;
 mod thermal_fit;
 mod thermal_settling;
 mod types;
 mod unpin;
+mod valve_report_health;
+mod vehicle_geometry;
 mod voice;
+mod watch;
 mod web;
 mod web_server;
 
@@ -362,10 +362,11 @@ fn read_simulation_clock_details(
     // Preserve the SDK clock's existing read/parse/monotonic clamp exactly.
     // Raw input is retained ONLY for final recovery-proof eligibility.
     if let Ok(text) = std::fs::read_to_string(path)
-        && let Ok(value) = text.trim().parse::<u64>() {
-            last.fetch_max(value, Ordering::Relaxed);
-            return (last.load(Ordering::Relaxed), true, Some(value));
-        }
+        && let Ok(value) = text.trim().parse::<u64>()
+    {
+        last.fetch_max(value, Ordering::Relaxed);
+        return (last.load(Ordering::Relaxed), true, Some(value));
+    }
     (last.load(Ordering::Relaxed), false, None)
 }
 
@@ -457,11 +458,10 @@ async fn wait_for_validation_reliable_delivery(
             .filter(|entry| tx_before.iter().any(|(ty, _)| *ty == entry.data_type))
             .map(|entry| entry.pending_destinations.len())
             .sum();
-        if std::env::var_os("GS_SIM_TRACE_RELIABLE").is_some()
-            && details != last_pending {
-                log::info!("full-bay reliable pending for {label}: {details:?}");
-                last_pending.clone_from(&details);
-            }
+        if std::env::var_os("GS_SIM_TRACE_RELIABLE").is_some() && details != last_pending {
+            log::info!("full-bay reliable pending for {label}: {details:?}");
+            last_pending.clone_from(&details);
+        }
         let transmission_counts = tx_before
             .iter()
             .map(|(expected, before)| {
@@ -500,7 +500,8 @@ async fn wait_for_validation_reliable_delivery(
         // finished, later heartbeats/schema work cannot undo that event or
         // turn its latency into the length of an unrelated quiet interval.
         if elapsed_ms >= minimum_observation_ms
-            && let Some(delivery_ms) = delivery_ms {
+            && let Some(delivery_ms) = delivery_ms
+        {
             if delivery_ms > latency_limit_ms {
                 log::error!(
                     "full-bay reliable delivery exceeded latency bound for {label}: {delivery_ms} ms > {latency_limit_ms} ms"
@@ -599,9 +600,14 @@ pub(crate) fn keep_schema_exchange_off_the_radio(
     radio: sedsnet::router::RouterSideId,
     wired: &[sedsnet::router::RouterSideId],
 ) -> sedsnet::TelemetryResult<()> {
-    let sources = [None, Some(radio)].into_iter().chain(wired.iter().copied().map(Some));
+    let sources = [None, Some(radio)]
+        .into_iter()
+        .chain(wired.iter().copied().map(Some));
     for src in sources {
-        for ty in [sedsnet::config::DataType::DiscoverySchema, sedsnet::config::DataType::DiscoverySchemaRequest] {
+        for ty in [
+            sedsnet::config::DataType::DiscoverySchema,
+            sedsnet::config::DataType::DiscoverySchemaRequest,
+        ] {
             router.set_typed_route(src, ty, radio, false)?;
             // A typed override for (src, ty) makes every unlisted destination
             // closed, so the wired sides are opened explicitly.
@@ -767,8 +773,7 @@ fn validation_loadcell_source_timestamp(
     board: Option<Board>,
     pkt: &sedsnet::packet::Packet,
 ) -> Option<u64> {
-    sim_daq_cadence::captured_loadcell(board, pkt)
-        .map(|(_, source_timestamp)| source_timestamp)
+    sim_daq_cadence::captured_loadcell(board, pkt).map(|(_, source_timestamp)| source_timestamp)
 }
 
 fn request_startup_topology(router: &sedsnet::router::Router) -> sedsnet::TelemetryResult<()> {
@@ -789,10 +794,15 @@ pub(crate) struct StationDeliveryTuning {
 }
 #[cfg(test)]
 pub(crate) fn network_delivery_tuning_for_test() -> StationDeliveryTuning {
-    let serial = RUNTIME_TUNING_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let serial = RUNTIME_TUNING_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let previous = sedsnet::config::runtime_tuning_config();
     sedsnet::config::set_runtime_tuning_config(network_delivery_tuning()).unwrap();
-    StationDeliveryTuning { previous, _serial: serial }
+    StationDeliveryTuning {
+        previous,
+        _serial: serial,
+    }
 }
 #[cfg(test)]
 impl Drop for StationDeliveryTuning {
@@ -805,7 +815,9 @@ impl Drop for StationDeliveryTuning {
 mod router_link_policy_tests {
     #[test]
     fn embedded_network_packets_do_not_require_a_zstd_decoder() {
-        let _tuning = crate::RUNTIME_TUNING_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _tuning = crate::RUNTIME_TUNING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let previous = sedsnet::config::runtime_tuning_config();
         sedsnet::config::set_runtime_tuning_config(super::network_delivery_tuning()).unwrap();
         let payload: std::sync::Arc<[u8]> = vec![0; 4096].into();
@@ -929,8 +941,14 @@ mod router_link_policy_tests {
             now.fetch_add(50, Ordering::Relaxed);
         }
         // 32 B, all zero: zstd shrinks it, so only the station's policy keeps it plain.
-        let packet = Packet::new(ty, &[endpoint], "GS", now.load(Ordering::Relaxed), vec![0u8; 32].into())
-            .unwrap();
+        let packet = Packet::new(
+            ty,
+            &[endpoint],
+            "GS",
+            now.load(Ordering::Relaxed),
+            vec![0u8; 32].into(),
+        )
+        .unwrap();
         gs.tx(packet).unwrap();
         for _ in 0..20 {
             pump(true);
@@ -938,11 +956,22 @@ mod router_link_policy_tests {
         }
         sedsnet::config::set_runtime_tuning_config(previous).unwrap();
 
-        assert!(!command_frames.is_empty(), "the command never reached the radio side");
+        assert!(
+            !command_frames.is_empty(),
+            "the command never reached the radio side"
+        );
         for frame in &command_frames {
-            assert_eq!(frame[0] & 0x01, 0, "board-bound command was zstd-compressed on the air");
+            assert_eq!(
+                frame[0] & 0x01,
+                0,
+                "board-bound command was zstd-compressed on the air"
+            );
         }
-        assert_eq!(command_frames.len(), 1, "a plain command is delivered and acknowledged once");
+        assert_eq!(
+            command_frames.len(),
+            1,
+            "a plain command is delivered and acknowledged once"
+        );
         assert_eq!(delivered.load(Ordering::Relaxed), 1);
     }
 
@@ -1002,7 +1031,10 @@ mod router_link_policy_tests {
                     * u64::from(tuning.reliable_max_retries + 1)
                     >= 4500
             );
-            assert_eq!(super::reliable_delivery_span(), Duration::from_millis(4_800));
+            assert_eq!(
+                super::reliable_delivery_span(),
+                Duration::from_millis(4_800)
+            );
         }
         // Undeliverable is judged at least 1 s past the span, whatever the tuning.
         assert!(
@@ -1394,18 +1426,38 @@ async fn shutdown_signal(state: Arc<AppState>) {
 }
 
 fn open_primary_link(link: &CommsLinkConfig) -> anyhow::Result<Box<dyn CommsDevice>> {
-    let device=open_link(link)?;
-    if matches!(link,CommsLinkConfig::Serial{..}|CommsLinkConfig::RaspberryPiGpioUart{..}|CommsLinkConfig::CustomSerial{..}) {
-        Ok(Box::new(rrls_radio::RecoveryRadio::from_open(link.clone(),device)?))
-    } else { Ok(device) }
+    let device = open_link(link)?;
+    if matches!(
+        link,
+        CommsLinkConfig::Serial { .. }
+            | CommsLinkConfig::RaspberryPiGpioUart { .. }
+            | CommsLinkConfig::CustomSerial { .. }
+    ) {
+        Ok(Box::new(rrls_radio::RecoveryRadio::from_open(
+            link.clone(),
+            device,
+        )?))
+    } else {
+        Ok(device)
+    }
 }
 
 /// The AV-bay radio. The RFD modem check runs once, before the first open.
 fn open_av_bay_primary_link(link: &CommsLinkConfig) -> anyhow::Result<Box<dyn CommsDevice>> {
     let device = rrls_radio::open_av_bay_link(link)?;
-    if matches!(link,CommsLinkConfig::Serial{..}|CommsLinkConfig::RaspberryPiGpioUart{..}|CommsLinkConfig::CustomSerial{..}) {
-        Ok(Box::new(rrls_radio::RecoveryRadio::from_open_av_bay(link.clone(),device)?))
-    } else { Ok(device) }
+    if matches!(
+        link,
+        CommsLinkConfig::Serial { .. }
+            | CommsLinkConfig::RaspberryPiGpioUart { .. }
+            | CommsLinkConfig::CustomSerial { .. }
+    ) {
+        Ok(Box::new(rrls_radio::RecoveryRadio::from_open_av_bay(
+            link.clone(),
+            device,
+        )?))
+    } else {
+        Ok(device)
+    }
 }
 
 fn open_rocket_comms(link: &CommsLinkConfig) -> (Arc<Mutex<Box<dyn CommsDevice>>>, bool) {
@@ -1510,7 +1562,9 @@ async fn main() -> anyhow::Result<()> {
         );
     }
     if flight_sim_runtime::enabled() {
-        log::info!("FlightSim execution_mode=flight_sim output_domain=simulated; physical transports/proxy disabled");
+        log::info!(
+            "FlightSim execution_mode=flight_sim output_domain=simulated; physical transports/proxy disabled"
+        );
     }
 
     // Initialize GPIO
@@ -1638,19 +1692,27 @@ async fn main() -> anyhow::Result<()> {
     }
     let history_directory = history_startup_path::environment()?;
     let launch_history = Arc::new(unpin::Mutex::new(launch_history::Store::environment()?));
-    let paired_identity = station_pairing::Pairing::load_or_unpaired("abort history").map(|pairing| -> [u8; 16] {
-        let digest = ring::digest::digest(&ring::digest::SHA256, pairing.public.installation_id.as_bytes());
-        digest.as_ref()[..16].try_into().unwrap()
-    });
-    let history_identity: [u8;16] = if let Some(identity) = paired_identity
-        .filter(|identity| !history_directory.exists() || board_abort_history::Store::anchor_identity(&history_directory).ok() == Some(*identity))
-    {
+    let paired_identity =
+        station_pairing::Pairing::load_or_unpaired("abort history").map(|pairing| -> [u8; 16] {
+            let digest = ring::digest::digest(
+                &ring::digest::SHA256,
+                pairing.public.installation_id.as_bytes(),
+            );
+            digest.as_ref()[..16].try_into().unwrap()
+        });
+    let history_identity: [u8; 16] = if let Some(identity) = paired_identity.filter(|identity| {
+        !history_directory.exists()
+            || board_abort_history::Store::anchor_identity(&history_directory).ok()
+                == Some(*identity)
+    }) {
         identity
     } else if history_directory.exists() {
         // History written before this pairing (or under another one) keeps its
         // own anchor: pairing from the UI must not stop the station starting.
         if paired_identity.is_some() {
-            log::warn!("Abort history predates the current station pairing; keeping its existing identity");
+            log::warn!(
+                "Abort history predates the current station pairing; keeping its existing identity"
+            );
         }
         board_abort_history::Store::anchor_identity(&history_directory)?
     } else {
@@ -1680,14 +1742,16 @@ async fn main() -> anyhow::Result<()> {
     let state = Arc::new(AppState {
         fill_recording: Default::default(),
         control_ingress: Arc::new(Default::default()),
-        ring_buffer: Arc::new(crate::unpin::Mutex::new(RingBuffer::new(ring_buffer_capacity))),
+        ring_buffer: Arc::new(crate::unpin::Mutex::new(RingBuffer::new(
+            ring_buffer_capacity,
+        ))),
         safety_tap: Default::default(),
         cmd_tx,
         ws_tx,
         warnings_tx: broadcast::channel(alerts_capacity).0,
         errors_tx: broadcast::channel(alerts_capacity).0,
         alert_ack_state: Arc::new(crate::unpin::Mutex::new(AlertAckStateMsg::default())),
-            alert_conditions: Arc::new(crate::alert_condition_runtime::Runtime::new()),
+        alert_conditions: Arc::new(crate::alert_condition_runtime::Runtime::new()),
         alert_ack_tx: broadcast::channel(16).0,
         dashboard_reset_tx,
         db: Arc::new(crate::unpin::Mutex::new(db)),
@@ -1735,8 +1799,12 @@ async fn main() -> anyhow::Result<()> {
         plumbing_drive: Arc::new(crate::actuator_plumbing::Runtime::default()),
         latest_fill_mass_kg: Arc::new(crate::unpin::Mutex::new(None)),
         loadcell_processing: Arc::new(crate::loadcell_zero::Service::default()),
-        network_traffic: Arc::new(crate::unpin::Mutex::new(crate::network_traffic::Sampler::default())),
-        network_health: Arc::new(crate::unpin::Mutex::new(crate::network_health::Tracker::default())),
+        network_traffic: Arc::new(crate::unpin::Mutex::new(
+            crate::network_traffic::Sampler::default(),
+        )),
+        network_health: Arc::new(crate::unpin::Mutex::new(
+            crate::network_health::Tracker::default(),
+        )),
         loadcell_calibration: Arc::new(crate::unpin::Mutex::new(loadcell_calibration)),
         auto_zero: Default::default(),
         daq_log_session: Arc::new(crate::unpin::Mutex::new(restored_daq[0])),
@@ -1776,13 +1844,18 @@ async fn main() -> anyhow::Result<()> {
         hitl_launch_interlock_enabled: Arc::new(AtomicBool::new(false)),
         hitl_safety_interlocks: state::default_hitl_safety_interlocks(),
         hitl_physical_launch_uses_ground_station: Arc::new(AtomicBool::new(false)),
-        recording_status: Arc::new(crate::unpin::Mutex::new(RecordingStatusMsg::new(RecordingModeWire::Idle, None))),
+        recording_status: Arc::new(crate::unpin::Mutex::new(RecordingStatusMsg::new(
+            RecordingModeWire::Idle,
+            None,
+        ))),
         recording_status_tx,
         last_command_ms: Arc::new(crate::unpin::Mutex::new(HashMap::new())),
         fill_sequence_continue_requests: Arc::new(AtomicU64::new(0)),
         sequence_access: Default::default(),
         panel_control: Default::default(),
-        recent_telemetry_cache: Arc::new(crate::unpin::Mutex::new(std::collections::VecDeque::new())),
+        recent_telemetry_cache: Arc::new(crate::unpin::Mutex::new(
+            std::collections::VecDeque::new(),
+        )),
         latest_gps_fix_by_sender: Arc::new(crate::unpin::Mutex::new(HashMap::new())),
         latest_gps_satellites_by_sender: Arc::new(crate::unpin::Mutex::new(HashMap::new())),
         recent_alerts_cache: Arc::new(crate::unpin::Mutex::new(std::collections::VecDeque::new())),
@@ -1978,13 +2051,13 @@ async fn main() -> anyhow::Result<()> {
                     && pkt
                         .data_as_f32()
                         .is_ok_and(|v| !v.is_empty() && v.iter().all(|x| x.is_finite()))
-                    {
-                        probe.lock().unwrap().observe(
-                            channel,
-                            pkt.packet_id(),
-                            validation_elapsed_ms(fill_delivery_clock),
-                        );
-                    }
+                {
+                    probe.lock().unwrap().observe(
+                        channel,
+                        pkt.packet_id(),
+                        validation_elapsed_ms(fill_delivery_clock),
+                    );
+                }
             }
             if std::env::var_os("GS_SIM_VALIDATE_TELEMETRY_RETURN").is_some() {
                 let board = captured_owner.or_else(|| {
@@ -2054,28 +2127,28 @@ async fn main() -> anyhow::Result<()> {
                         && pkt
                             .data_as_f32()
                             .is_ok_and(|values| values.len() == 1 && values[0].is_finite())
-                        {
-                            let mut probe = valve_power_freshness.lock().unwrap();
-                            let now = validation_elapsed_ms(probe.clock);
-                            if let Some(gap) = probe.observe(index, pkt.timestamp(), now) {
-                                log::error!(
-                                    "full-bay Valve power telemetry stale: channel={index}, gap={gap} ms"
-                                );
-                            }
-                            drop(probe);
-                            if valve_power_rates.lock().unwrap()[index].observe(
-                                pkt.timestamp(),
-                                700,
-                                1500,
-                                2,
-                            ) && !valve_power_reported[index].swap(true, Ordering::AcqRel)
-                            {
-                                log::info!(
-                                    "full-bay Valve {} 1 Hz stream reached GroundStation",
-                                    if index == 0 { "battery" } else { "current" }
-                                );
-                            }
+                    {
+                        let mut probe = valve_power_freshness.lock().unwrap();
+                        let now = validation_elapsed_ms(probe.clock);
+                        if let Some(gap) = probe.observe(index, pkt.timestamp(), now) {
+                            log::error!(
+                                "full-bay Valve power telemetry stale: channel={index}, gap={gap} ms"
+                            );
                         }
+                        drop(probe);
+                        if valve_power_rates.lock().unwrap()[index].observe(
+                            pkt.timestamp(),
+                            700,
+                            1500,
+                            2,
+                        ) && !valve_power_reported[index].swap(true, Ordering::AcqRel)
+                        {
+                            log::info!(
+                                "full-bay Valve {} 1 Hz stream reached GroundStation",
+                                if index == 0 { "battery" } else { "current" }
+                            );
+                        }
+                    }
                 }
                 if board == Some(Board::PowerBoard)
                     && pkt.data_type() == telemetry_schema::data_type("BATTERY_VOLTAGE")
@@ -2173,7 +2246,10 @@ async fn main() -> anyhow::Result<()> {
                 .ring_buffer
                 .lock()
                 .unwrap();
-            rb.push(crate::ring_buffer::ReceivedPacket::Telemetry { packet: pkt.clone(), ingress_generation });
+            rb.push(crate::ring_buffer::ReceivedPacket::Telemetry {
+                packet: pkt.clone(),
+                ingress_generation,
+            });
             Ok(())
         },
     );
@@ -2185,7 +2261,10 @@ async fn main() -> anyhow::Result<()> {
             crate::board_abort::observe_raw(&flight_state_handler_state_clone, pkt);
             flight_state_handler_state_clone.mark_packet_received(get_current_timestamp_ms());
             let mut rb = flight_state_handler_state_clone.ring_buffer.lock().unwrap();
-            rb.push(crate::ring_buffer::ReceivedPacket::Telemetry { packet: pkt.clone(), ingress_generation });
+            rb.push(crate::ring_buffer::ReceivedPacket::Telemetry {
+                packet: pkt.clone(),
+                ingress_generation,
+            });
             Ok(())
         },
     );
@@ -2208,7 +2287,10 @@ async fn main() -> anyhow::Result<()> {
             let ingress_generation = gse::automatic_generation(&heartbeat_handler_state_clone);
             heartbeat_handler_state_clone.mark_packet_received(get_current_timestamp_ms());
             let mut rb = heartbeat_handler_state_clone.ring_buffer.lock().unwrap();
-            rb.push(crate::ring_buffer::ReceivedPacket::Telemetry { packet: pkt.clone(), ingress_generation });
+            rb.push(crate::ring_buffer::ReceivedPacket::Telemetry {
+                packet: pkt.clone(),
+                ingress_generation,
+            });
             Ok(())
         },
     );
@@ -2335,9 +2417,13 @@ async fn main() -> anyhow::Result<()> {
     network_variables::initialize_for_state(&state, &router)?;
     set_network_time_router(router.clone());
     let _ = state.topology_router.set(router.clone());
-    let (mut abort_observations, abort_observations_stop) = crate::deferred_abort::spawn(state.clone());
+    let (mut abort_observations, abort_observations_stop) =
+        crate::deferred_abort::spawn(state.clone());
     // Retires stale automatic ABORTs; stops with the station.
-    drop(crate::abort_retirement::spawn(state.clone(), router.clone()));
+    drop(crate::abort_retirement::spawn(
+        state.clone(),
+        router.clone(),
+    ));
 
     let (rocket_tx, rocket_rx) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
     let (umbilical_tx, umbilical_rx) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
@@ -2366,7 +2452,7 @@ async fn main() -> anyhow::Result<()> {
         router.add_side_packed_leased_with_priority_and_options(
             "rocket_comms",
             move |pkt, priority| {
-                budget.try_send_leased_tracked(&rocket_tx,priority,pkt,&activity)
+                budget.try_send_leased_tracked(&rocket_tx, priority, pkt, &activity)
             },
             opts,
             sedsnet::router::RetryTrackerLimits::default(),
@@ -2379,7 +2465,7 @@ async fn main() -> anyhow::Result<()> {
         Some({
             let umbilical_tx = umbilical_tx.clone();
             let activity = state.transport_tx_activity.clone();
-            let recovery_classifier=telemetry_task::RecoveryFrameClassifier::default();
+            let recovery_classifier = telemetry_task::RecoveryFrameClassifier::default();
             let opts = RouterSideOptions {
                 reliable_enabled: router_hop_reliable_enabled(&comms_links.fill_box),
                 ..Default::default()
@@ -2388,11 +2474,15 @@ async fn main() -> anyhow::Result<()> {
             router.add_side_packed_with_priority_and_options(
                 "umbilical_comms",
                 move |pkt, priority| {
-                    activity.try_enqueue_owned(recovery_classifier.classify(pkt),pkt.to_vec(), |owned| {
-                        umbilical_tx.send((priority, owned)).map_err(|_| {
-                            TelemetryError::HandlerError("umbilical_comms tx queue closed")
-                        })
-                    })
+                    activity.try_enqueue_owned(
+                        recovery_classifier.classify(pkt),
+                        pkt.to_vec(),
+                        |owned| {
+                            umbilical_tx.send((priority, owned)).map_err(|_| {
+                                TelemetryError::HandlerError("umbilical_comms tx queue closed")
+                            })
+                        },
+                    )
                 },
                 opts,
             )
@@ -2420,8 +2510,12 @@ async fn main() -> anyhow::Result<()> {
     // Its physical minimum one-way delay besides the per-byte part: the modem
     // closes a packet S6 (serial break) after the last byte, then at least the
     // 4 ms TX setup. A true lower bound: the error bound rests on it.
-    let serial_break_ms = crate::comms::rfd_profile::active().map_or(10, |p| p.modem.serial_break_ms);
-    router.set_side_timesync_min_delay(rocket_side, ((serial_break_ms + 4) * 1_000_000).min(u64::from(u32::MAX)) as u32);
+    let serial_break_ms =
+        crate::comms::rfd_profile::active().map_or(10, |p| p.modem.serial_break_ms);
+    router.set_side_timesync_min_delay(
+        rocket_side,
+        ((serial_break_ms + 4) * 1_000_000).min(u64::from(u32::MAX)) as u32,
+    );
     keep_schema_exchange_off_the_radio(&router, rocket_side, umbilical_side.as_slice())?;
     if rrls::is_rrls() {
         // A listener never re-sends an overheard frame back onto the air. As an
@@ -2432,7 +2526,10 @@ async fn main() -> anyhow::Result<()> {
         router.set_route(Some(rocket_side), rocket_side, false)?;
         // Display-only ingest of AV-bay frames addressed to the primary
         // (rrls_listener): a receive-only shadow router that never transmits.
-        rrls_listener::start(state.clone(), rocket_router_side_options(&comms_links.av_bay, true))?;
+        rrls_listener::start(
+            state.clone(),
+            rocket_router_side_options(&comms_links.av_bay, true),
+        )?;
         // RRLS takeover: while it owns the AV bay its router transmits on the
         // radio (discovery included, so the AV bay routes telemetry to it once
         // the primary's routes expire); otherwise it only observes and relays.
@@ -2444,7 +2541,9 @@ async fn main() -> anyhow::Result<()> {
                 // This RRLS's own route to RF/FC/PB: with one, it keeps a
                 // takeover until the primary reports one too.
                 if let Some(mesh) = rrls::settings_transport() {
-                    mesh.lock().unwrap().set_av_bay_routed(crate::manual_abort_resend::av_bay_abort_route(&router));
+                    mesh.lock()
+                        .unwrap()
+                        .set_av_bay_routed(crate::manual_abort_resend::av_bay_abort_route(&router));
                 }
                 let takeover = rrls::takeover_active();
                 // An operator Abort on a listening RRLS opens the radio side too;
@@ -2452,12 +2551,28 @@ async fn main() -> anyhow::Result<()> {
                 let wanted = takeover || rrls::abort_egress_open() || rrls::handback_grace_open();
                 if wanted != egress && router.set_side_egress_enabled(rocket_side, wanted).is_ok() {
                     egress = wanted;
-                    log::info!("RRLS radio egress {}", if takeover { "enabled for takeover" } else if wanted { "enabled for an operator Abort (ABORT frames only)" } else { "disabled (observer)" });
+                    log::info!(
+                        "RRLS radio egress {}",
+                        if takeover {
+                            "enabled for takeover"
+                        } else if wanted {
+                            "enabled for an operator Abort (ABORT frames only)"
+                        } else {
+                            "disabled (observer)"
+                        }
+                    );
                 }
-                if takeover != writable && network_variables::takeover_changed(&router, takeover).is_ok() {
+                if takeover != writable
+                    && network_variables::takeover_changed(&router, takeover).is_ok()
+                {
                     writable = takeover;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(if egress && !takeover { 50 } else { 200 })).await;
+                tokio::time::sleep(std::time::Duration::from_millis(if egress && !takeover {
+                    50
+                } else {
+                    200
+                }))
+                .await;
             }
         });
     }
@@ -2606,7 +2721,8 @@ async fn main() -> anyhow::Result<()> {
         crate::gse::overpressure::watch::spawn(state.clone())?;
     }
     // Without them no operator Abort would leave this station.
-    let _manual_stop_publisher = crate::manual_abort_publisher::spawn(state.clone(), router.clone())?;
+    let _manual_stop_publisher =
+        crate::manual_abort_publisher::spawn(state.clone(), router.clone())?;
     let full_bay_discovery_ready = Arc::new(AtomicBool::new(false));
     // No allocation or command-path change outside simulator validation. Keep
     // the boot PilotOpen test from racing the soak's first PilotClose.
@@ -3413,8 +3529,11 @@ async fn main() -> anyhow::Result<()> {
     let telemetry_shutdown_timeout = Duration::from_secs(20);
     let task_shutdown_timeout = Duration::from_secs(5);
     state.control_ingress.seal();
-    let control_ingress_terminal=state.control_ingress.wait_terminal(task_shutdown_timeout).await;
-    let firmware_terminal=firmware_update::seal_shutdown_and_is_quiescent();
+    let control_ingress_terminal = state
+        .control_ingress
+        .wait_terminal(task_shutdown_timeout)
+        .await;
+    let firmware_terminal = firmware_update::seal_shutdown_and_is_quiescent();
     let mut shutdown_producers_quiesced = control_ingress_terminal && firmware_terminal;
     let mut receiver_producers_quiesced = false;
     // Prevent late authenticated HTTP from replacing the retained owner after
@@ -3555,9 +3674,11 @@ async fn main() -> anyhow::Result<()> {
 
     // The record of an automatic abort follows its ABORT.
     let recorded = state.clone();
-    if !tokio::task::spawn_blocking(move || recorded.gse.abort.finished_within(task_shutdown_timeout))
-        .await
-        .unwrap_or(false)
+    if !tokio::task::spawn_blocking(move || {
+        recorded.gse.abort.finished_within(task_shutdown_timeout)
+    })
+    .await
+    .unwrap_or(false)
     {
         shutdown_producers_quiesced = false;
         log::error!("The record of an automatic abort is still being written");
@@ -3697,19 +3818,19 @@ mod validation_loadcell_observer_tests {
 }
 
 #[cfg(test)]
-mod recovery_pending_probe;
+mod abort_push_order_tests;
+#[cfg(test)]
+mod av_bay_schema_contract;
+#[cfg(test)]
+mod baro_order_tests;
 #[cfg(test)]
 mod contract_fixtures;
 #[cfg(test)]
 mod radio_schema_route_tests;
 #[cfg(test)]
-mod abort_push_order_tests;
-#[cfg(test)]
-mod baro_order_tests;
-#[cfg(test)]
-mod av_bay_schema_contract;
+mod recovery_pending_probe;
 
 mod automatic_flight_state;
+mod automatic_startup_idle;
 #[cfg(all(test, not(feature = "firmware_sim")))]
 mod normal_publication_probe;
-mod automatic_startup_idle;

@@ -134,7 +134,10 @@ pub(crate) fn observe_at(state: &AppState, words: &[u32], now: Instant) -> Optio
     if refusal.command & 0xFC == DRIVE_SET {
         gate.drive = Some((reason.clone(), now));
     }
-    Some(format!("{}: refused by AB because {reason}.", label(refusal.command)))
+    Some(format!(
+        "{}: refused by AB because {reason}.",
+        label(refusal.command)
+    ))
 }
 
 /// Why the AB refused the latest drive change, if it did so recently.
@@ -164,7 +167,13 @@ pub(crate) fn forget(state: &AppState) {
 }
 
 #[cfg(test)]
-pub(crate) fn health_words(uptime_ms: u32, sequence: u16, command: u8, reason: u8, age_ms: u32) -> [u32; 24] {
+pub(crate) fn health_words(
+    uptime_ms: u32,
+    sequence: u16,
+    command: u8,
+    reason: u8,
+    age_ms: u32,
+) -> [u32; 24] {
     let mut words = [0u32; 24];
     words[0] = 1;
     words[2] = uptime_ms;
@@ -184,12 +193,22 @@ mod tests {
         let words = health_words(90_000, 3, 8, 3, 250);
         assert_eq!(
             decode(&words),
-            Some(Refusal { sequence: 3, command: 8, reason: 3, age_ms: 250, first_reported_ms: 89_750 })
+            Some(Refusal {
+                sequence: 3,
+                command: 8,
+                reason: 3,
+                age_ms: 250,
+                first_reported_ms: 89_750
+            })
         );
         let mut older = words;
         older[16] = 0;
         assert_eq!(decode(&older), None, "older AB firmware");
-        assert_eq!(decode(&health_words(1_000, 0, 0, 0, 0)), None, "no refusal since boot");
+        assert_eq!(
+            decode(&health_words(1_000, 0, 0, 0, 0)),
+            None,
+            "no refusal since boot"
+        );
         assert_eq!(decode(&words[..23]), None);
     }
 
@@ -216,17 +235,32 @@ mod tests {
         let t = Instant::now();
         assert_eq!(
             observe_at(&state, &health_words(10_000, 1, 8, 3, 0), t).as_deref(),
-            Some("QD retract: refused by AB because the selected fill drive does not support it (check the AUX or stepper drive selection).")
+            Some(
+                "QD retract: refused by AB because the selected fill drive does not support it (check the AUX or stepper drive selection)."
+            )
         );
         // The periodic report repeats the same refusal: no second notice.
-        assert_eq!(observe_at(&state, &health_words(15_000, 1, 8, 3, 5_000), t), None);
+        assert_eq!(
+            observe_at(&state, &health_words(15_000, 1, 8, 3, 5_000), t),
+            None
+        );
         assert_eq!(
             observe_at(&state, &health_words(15_300, 2, 9, 1, 0), t).as_deref(),
-            Some("Nitrogen open: refused by AB because its timestamp was outside the board's freshness window (late delivery or a station clock mismatch).")
+            Some(
+                "Nitrogen open: refused by AB because its timestamp was outside the board's freshness window (late delivery or a station clock mismatch)."
+            )
         );
         // After an AB restart the sequence starts again at 1: still news.
-        assert!(observe_at(&state, &health_words(400, 1, 8, 7, 0), t).unwrap().ends_with("a board state recovery is pending."));
-        assert_eq!(recent_drive_refusal(&state, t), None, "no drive change was refused");
+        assert!(
+            observe_at(&state, &health_words(400, 1, 8, 7, 0), t)
+                .unwrap()
+                .ends_with("a board state recovery is pending.")
+        );
+        assert_eq!(
+            recent_drive_refusal(&state, t),
+            None,
+            "no drive change was refused"
+        );
         forget(&state);
     }
 
@@ -235,8 +269,14 @@ mod tests {
         let state = crate::state::tests::test_app_state().await;
         forget(&state);
         let t = Instant::now();
-        assert_eq!(observe_at(&state, &health_words(600_000, 4, 8, 5, 300_000), t), None);
-        assert_eq!(observe_at(&state, &health_words(605_000, 4, 8, 5, 305_000), t), None);
+        assert_eq!(
+            observe_at(&state, &health_words(600_000, 4, 8, 5, 300_000), t),
+            None
+        );
+        assert_eq!(
+            observe_at(&state, &health_words(605_000, 4, 8, 5, 305_000), t),
+            None
+        );
         assert!(observe_at(&state, &health_words(605_200, 5, 8, 5, 0), t).is_some());
         forget(&state);
     }
@@ -248,13 +288,18 @@ mod tests {
         let t = Instant::now();
         assert_eq!(
             observe_at(&state, &health_words(10_000, 1, 0x42, 4, 0), t).as_deref(),
-            Some("Fill drive change to Auxiliary: refused by AB because a flight-state interlock blocks it (drive changes need Startup or Idle).")
+            Some(
+                "Fill drive change to Auxiliary: refused by AB because a flight-state interlock blocks it (drive changes need Startup or Idle)."
+            )
         );
         assert_eq!(
             recent_drive_refusal(&state, t + Duration::from_secs(2)).as_deref(),
             Some("a flight-state interlock blocks it (drive changes need Startup or Idle)")
         );
-        assert_eq!(recent_drive_refusal(&state, t + Duration::from_secs(30)), None);
+        assert_eq!(
+            recent_drive_refusal(&state, t + Duration::from_secs(30)),
+            None
+        );
         forget(&state);
     }
 }

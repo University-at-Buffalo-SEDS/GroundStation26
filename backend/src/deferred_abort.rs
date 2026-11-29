@@ -123,9 +123,15 @@ impl Inbox {
     }
     /// Static relief directions may coexist with an already retained Stop.
     /// A newer Stop still invalidates the original request. No IO in `admit`.
-    pub(crate) fn admit_safe_if_epoch_unchanged<T>(&self, epoch: u64, admit: impl FnOnce() -> T) -> Option<T> {
+    pub(crate) fn admit_safe_if_epoch_unchanged<T>(
+        &self,
+        epoch: u64,
+        admit: impl FnOnce() -> T,
+    ) -> Option<T> {
         let state = self.state.lock().unwrap();
-        if epoch == u64::MAX || state.manual_epoch != epoch { return None; }
+        if epoch == u64::MAX || state.manual_epoch != epoch {
+            return None;
+        }
         Some(admit())
     }
     #[cfg(test)]
@@ -138,7 +144,8 @@ impl Inbox {
         let mut state = self.state.lock().unwrap();
         let observation = state.manual.take().or_else(|| state.automatic.take())?;
         #[cfg(test)]
-        self.claimed.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.claimed
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         if !observation.automatic {
             state.active_manual = true;
         }
@@ -220,7 +227,9 @@ fn apply(state: &Arc<AppState>, observation: &Observation) -> bool {
         // own safe outputs for this Abort do not wait for it.
         match crate::gse::manual_stop_safing(state) {
             Ok(0) => {}
-            Ok(queued) => log::warn!("manual Abort: {queued} GSE safe outputs sent while the GSE was busy"),
+            Ok(queued) => {
+                log::warn!("manual Abort: {queued} GSE safe outputs sent while the GSE was busy")
+            }
             Err(error) => {
                 log::error!("manual Abort GSE safe outputs: {error}");
                 state.add_notification(format!(
@@ -249,28 +258,43 @@ fn apply(state: &Arc<AppState>, observation: &Observation) -> bool {
     crate::web::emit_error(state, reason);
     true
 }
-pub(crate) struct ShutdownOutcome { pub(crate) quiesced: bool }
+pub(crate) struct ShutdownOutcome {
+    pub(crate) quiesced: bool,
+}
 /// Main signals this owner only after actual SDK receiver/packet drain. Global
 /// shutdown alone is not proof that no more Abort observations can arrive.
-pub(crate) fn spawn(state: Arc<AppState>) -> (tokio::task::JoinHandle<ShutdownOutcome>, tokio::sync::oneshot::Sender<()>) {
-    spawn_with_apply(state,apply)
+pub(crate) fn spawn(
+    state: Arc<AppState>,
+) -> (
+    tokio::task::JoinHandle<ShutdownOutcome>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    spawn_with_apply(state, apply)
 }
 fn spawn_with_apply(
-    state:Arc<AppState>, apply:impl Fn(&Arc<AppState>,&Observation)->bool+Send+Sync+'static,
-) -> (tokio::task::JoinHandle<ShutdownOutcome>, tokio::sync::oneshot::Sender<()>) {
-    let apply=Arc::new(apply);
-    let (stop,mut stopping)=tokio::sync::oneshot::channel();
-    let task=tokio::spawn(async move {
-        let mut healthy=true;
+    state: Arc<AppState>,
+    apply: impl Fn(&Arc<AppState>, &Observation) -> bool + Send + Sync + 'static,
+) -> (
+    tokio::task::JoinHandle<ShutdownOutcome>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let apply = Arc::new(apply);
+    let (stop, mut stopping) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        let mut healthy = true;
         loop {
-            if let Some(mut claim)=state.deferred_abort.claim() {
-                let current=state.clone();
-                let apply=apply.clone();
-                let applied=tokio::task::spawn_blocking(move || {
-                    claim.accepted=apply(&current,claim.observation.as_ref().expect("claimed observation"));
+            if let Some(mut claim) = state.deferred_abort.claim() {
+                let current = state.clone();
+                let apply = apply.clone();
+                let applied = tokio::task::spawn_blocking(move || {
+                    claim.accepted = apply(
+                        &current,
+                        claim.observation.as_ref().expect("claimed observation"),
+                    );
                     claim.accepted
-                }).await;
-                if matches!(applied,Ok(false)) {
+                })
+                .await;
+                if matches!(applied, Ok(false)) {
                     // Retained, behind any manual observation. A Launch save
                     // that never ends must not hold the shutdown.
                     tokio::select! {
@@ -279,7 +303,7 @@ fn spawn_with_apply(
                     }
                 }
                 if applied.is_err() {
-                    healthy=false;
+                    healthy = false;
                     // Keep the original unaccepted observation/epoch. A failed
                     // apply cannot be relabeled completed just to seal Clean.
                     tokio::select! {
@@ -294,10 +318,15 @@ fn spawn_with_apply(
                 _=state.deferred_abort.wake.notified()=>{},
             }
         }
-        let pending=state.deferred_abort.state.lock().unwrap();
-        ShutdownOutcome { quiesced:healthy && pending.manual.is_none() && pending.automatic.is_none() && !pending.active_manual }
+        let pending = state.deferred_abort.state.lock().unwrap();
+        ShutdownOutcome {
+            quiesced: healthy
+                && pending.manual.is_none()
+                && pending.automatic.is_none()
+                && !pending.active_manual,
+        }
     });
-    (task,stop)
+    (task, stop)
 }
 
 #[cfg(test)]
@@ -394,14 +423,21 @@ pub(crate) mod tests {
 
         for timestamp in [0, boundary.ms as u64, boundary.ms as u64 + 1, u64::MAX] {
             for payload in [KNOWN_MANUAL, b"SEDS_AUTO_ABORT_V1:unknown".as_slice()] {
-                assert!(!retired(&state, &packet_raw("GS", payload, timestamp, boundary.epoch)));
+                assert!(!retired(
+                    &state,
+                    &packet_raw("GS", payload, timestamp, boundary.epoch)
+                ));
             }
         }
         // A Stop stamped after a network clock step back (a newer epoch) is
         // newer than the boundary even though its timestamp is lower.
         assert!(!retired(
             &state,
-            &packet_at("GS", KNOWN_MANUAL, crate::network_stamp::Stamp::new(boundary.epoch + 1, boundary.ms - 14_400_000)),
+            &packet_at(
+                "GS",
+                KNOWN_MANUAL,
+                crate::network_stamp::Stamp::new(boundary.epoch + 1, boundary.ms - 14_400_000)
+            ),
         ));
         for (sender, payload) in [
             ("unknown", KNOWN_MANUAL),
@@ -651,54 +687,105 @@ mod recovery_observation_tests {
 #[cfg(test)]
 mod shutdown_receipt_tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool,Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
     fn manual() -> Packet {
-        Packet::new(crate::telemetry_schema::data_type("ABORT"),&[crate::telemetry_schema::endpoint("ABORT")],"GS",123456,Arc::from(KNOWN_MANUAL)).unwrap()
+        Packet::new(
+            crate::telemetry_schema::data_type("ABORT"),
+            &[crate::telemetry_schema::endpoint("ABORT")],
+            "GS",
+            123456,
+            Arc::from(KNOWN_MANUAL),
+        )
+        .unwrap()
     }
     #[tokio::test]
     async fn global_shutdown_does_not_discard_late_manual_observation_or_pending_apply() {
-        struct Release(Arc<(Mutex<bool>,std::sync::Condvar)>);
-        impl Drop for Release { fn drop(&mut self) { *self.0.0.lock().unwrap()=true; self.0.1.notify_all(); } }
-        let state=crate::state::tests::test_app_state().await;
-        let release=Release(Arc::new((Mutex::new(false),std::sync::Condvar::new())));
-        let work=release.0.clone();
-        let entered=Arc::new(AtomicBool::new(false)); let signaled=entered.clone();
-        let (mut task,stop)=spawn_with_apply(state.clone(),move |_,_| {
-            signaled.store(true,Ordering::Release);
-            let (lock,wake)=&*work; let mut ready=lock.lock().unwrap();
-            while !*ready { ready=wake.wait(ready).unwrap(); }
+        struct Release(Arc<(Mutex<bool>, std::sync::Condvar)>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                *self.0.0.lock().unwrap() = true;
+                self.0.1.notify_all();
+            }
+        }
+        let state = crate::state::tests::test_app_state().await;
+        let release = Release(Arc::new((Mutex::new(false), std::sync::Condvar::new())));
+        let work = release.0.clone();
+        let entered = Arc::new(AtomicBool::new(false));
+        let signaled = entered.clone();
+        let (mut task, stop) = spawn_with_apply(state.clone(), move |_, _| {
+            signaled.store(true, Ordering::Release);
+            let (lock, wake) = &*work;
+            let mut ready = lock.lock().unwrap();
+            while !*ready {
+                ready = wake.wait(ready).unwrap();
+            }
             true
         });
         tokio::task::yield_now().await;
         state.request_shutdown(); // SDK receivers have NOT yet joined.
         tokio::task::yield_now().await;
-        assert!(!task.is_finished(),"global shutdown retired observer before receiver quiescence");
-        state.deferred_abort.observe(&manual(),0);
-        tokio::time::timeout(Duration::from_secs(2),async {while !entered.load(Ordering::Acquire) {tokio::task::yield_now().await;}}).await.unwrap();
+        assert!(
+            !task.is_finished(),
+            "global shutdown retired observer before receiver quiescence"
+        );
+        state.deferred_abort.observe(&manual(), 0);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !entered.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         assert!(state.deferred_abort.manual_pending());
-        assert!(state.deferred_abort.state.try_lock().is_ok(),"apply retained inbox mutex");
-        let epoch=state.deferred_abort.manual_epoch();
+        assert!(
+            state.deferred_abort.state.try_lock().is_ok(),
+            "apply retained inbox mutex"
+        );
+        let epoch = state.deferred_abort.manual_epoch();
         stop.send(()).unwrap(); // Test has now stopped its synthetic receiver.
-        assert!(tokio::time::timeout(Duration::from_millis(5),&mut task).await.is_err(),"outer owner claimed completion while inner apply was live");
-        let before=state.manual_abort_intent.epoch(); state.manual_abort_intent.request();
-        assert!(state.manual_abort_intent.epoch()>before);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(5), &mut task)
+                .await
+                .is_err(),
+            "outer owner claimed completion while inner apply was live"
+        );
+        let before = state.manual_abort_intent.epoch();
+        state.manual_abort_intent.request();
+        assert!(state.manual_abort_intent.epoch() > before);
         drop(release);
         assert!(task.await.unwrap().quiesced);
         assert!(!state.deferred_abort.manual_pending());
-        assert_eq!(state.deferred_abort.manual_epoch(),epoch,"join silently renewed manual authority");
+        assert_eq!(
+            state.deferred_abort.manual_epoch(),
+            epoch,
+            "join silently renewed manual authority"
+        );
     }
     #[tokio::test]
     async fn inner_blocking_panic_cannot_be_hidden_by_outer_ok_or_clear_manual_authority() {
-        let state=crate::state::tests::test_app_state().await;
-        let entered=Arc::new(AtomicBool::new(false));let signaled=entered.clone();
-        let (task,stop)=spawn_with_apply(state.clone(),move |_,_| {signaled.store(true,Ordering::Release);panic!("mock blocking manual apply panic");});
-        state.deferred_abort.observe(&manual(),0);
-        tokio::time::timeout(Duration::from_secs(2),async{while !entered.load(Ordering::Acquire){tokio::task::yield_now().await;}}).await.unwrap();
-        let epoch=state.deferred_abort.manual_epoch();
+        let state = crate::state::tests::test_app_state().await;
+        let entered = Arc::new(AtomicBool::new(false));
+        let signaled = entered.clone();
+        let (task, stop) = spawn_with_apply(state.clone(), move |_, _| {
+            signaled.store(true, Ordering::Release);
+            panic!("mock blocking manual apply panic");
+        });
+        state.deferred_abort.observe(&manual(), 0);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !entered.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let epoch = state.deferred_abort.manual_epoch();
         stop.send(()).unwrap();
         assert!(!task.await.unwrap().quiesced);
-        assert!(state.deferred_abort.manual_pending(),"failed apply erased retained manual observation");
-        assert_eq!(state.deferred_abort.manual_epoch(),epoch);
+        assert!(
+            state.deferred_abort.manual_pending(),
+            "failed apply erased retained manual observation"
+        );
+        assert_eq!(state.deferred_abort.manual_epoch(), epoch);
     }
 }

@@ -1,9 +1,9 @@
 //! Pause, resume and cancel of every engine-owned sequence over the routed
 //! SDK command path. Valve reports follow the commands the peer actually
 //! received; a simple tank model supplies pressure and mass.
+use super::tests::{TestCommands, button_test_state, pump_test_link};
 use super::*;
 use crate::sequence_progress::Outcome;
-use super::tests::{TestCommands, button_test_state, pump_test_link};
 
 struct Plant {
     state: Arc<AppState>,
@@ -37,7 +37,11 @@ impl Plant {
         let (state, sent, peer, core) = super::tests::button_test_state_holdable().await;
         (Self::from_station(state, sent, peer), core)
     }
-    fn from_station(state: Arc<AppState>, sent: TestCommands, peer: Arc<sedsnet::router::Router>) -> Self {
+    fn from_station(
+        state: Arc<AppState>,
+        sent: TestCommands,
+        peer: Arc<sedsnet::router::Router>,
+    ) -> Self {
         let path = std::env::temp_dir().join(format!("gse-pause-{}.json", rand::random::<u128>()));
         let plant = Self {
             state,
@@ -151,7 +155,12 @@ impl Plant {
             dump_test_hold_under_dispatch(&self.state).unwrap();
         }
         let rt = self.state.gse.lock().unwrap();
-        assert_ne!(rt.engine.status.phase, Phase::Fault, "{}", rt.engine.status.message);
+        assert_ne!(
+            rt.engine.status.phase,
+            Phase::Fault,
+            "{}",
+            rt.engine.status.message
+        );
         received
     }
     /// Steps until `done`, returning every command received on the way.
@@ -164,20 +173,37 @@ impl Plant {
             received.extend(self.step());
         }
         let rt = self.state.gse.lock().unwrap();
-        panic!("plant did not reach the condition: {:?} {}", rt.engine.status.phase, rt.engine.status.message);
+        panic!(
+            "plant did not reach the condition: {:?} {}",
+            rt.engine.status.phase, rt.engine.status.message
+        );
     }
     fn phase(&self) -> Phase {
         self.state.gse.lock().unwrap().engine.status.phase
     }
     fn outcome(&self) -> Option<Outcome> {
         progress::flush(&self.state);
-        self.state.gse.lock().unwrap().progress.current().map(|s| s.outcome)
+        self.state
+            .gse
+            .lock()
+            .unwrap()
+            .progress
+            .current()
+            .map(|s| s.outcome)
     }
     fn controls(&self) -> crate::sequence_progress::RunControls {
         progress::controls(&self.state).expect("current run controls")
     }
     fn key(&self) -> crate::sequence_progress::RunKey {
-        self.state.gse.lock().unwrap().progress.current().unwrap().key.clone()
+        self.state
+            .gse
+            .lock()
+            .unwrap()
+            .progress
+            .current()
+            .unwrap()
+            .key
+            .clone()
     }
     /// The same path the pause endpoint takes after HTTP authorization.
     fn pause(&mut self) -> Vec<(usize, bool)> {
@@ -192,7 +218,10 @@ impl Plant {
         // One more step delivers fresh closed reports for the confirmation.
         self.step();
         assert_eq!(self.valves, gse_sequence::CLOSED);
-        assert!(received.iter().all(|(_, open)| !open), "pause never opens: {received:?}");
+        assert!(
+            received.iter().all(|(_, open)| !open),
+            "pause never opens: {received:?}"
+        );
         assert!(
             received.first().is_some_and(|(i, _)| *i >= 3),
             "supplies close first: {received:?}"
@@ -205,7 +234,15 @@ impl Plant {
         assert!(controls.resume.allowed, "{:?}", controls.resume);
         assert!(!controls.pause.allowed);
         let _dispatch = dispatch_gate();
-        let kind = self.state.gse.lock().unwrap().progress.current().unwrap().kind;
+        let kind = self
+            .state
+            .gse
+            .lock()
+            .unwrap()
+            .progress
+            .current()
+            .unwrap()
+            .kind;
         if kind == crate::sequence_progress::Kind::Fill {
             handle_command_inner(&self.state, &TelemetryCommand::StartFill, None, None);
         } else {
@@ -245,20 +282,39 @@ fn operational_policy_topology_key(state: &AppState) -> (bool, String) {
 async fn routed_self_test_nitrogen_and_fill_pause_resume_then_complete() {
     let mut plant = Plant::new().await;
     // Valve self-test: pause on the dump valve's dwell, resume there.
-    assert!(handle_command(&plant.state, &TelemetryCommand::ValveSelfTest));
-    plant.until(|rt| rt.engine.status.phase == Phase::SelfHold && rt.engine.progress_observation(rt.input(true, true)).self_index == 2);
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
+    plant.until(|rt| {
+        rt.engine.status.phase == Phase::SelfHold
+            && rt
+                .engine
+                .progress_observation(rt.input(true, true))
+                .self_index
+                == 2
+    });
     let key = plant.key();
     plant.pause();
     assert_eq!(plant.key(), key, "pause keeps the same run");
     plant.resume();
     let resumed = plant.until(|rt| rt.engine.status.phase == Phase::Idle);
-    assert!(!resumed.contains(&(0, true)), "the pilot already passed and is not re-tested");
-    assert!(resumed.contains(&(2, false)), "the interrupted dump valve is re-tested");
+    assert!(
+        !resumed.contains(&(0, true)),
+        "the pilot already passed and is not re-tested"
+    );
+    assert!(
+        resumed.contains(&(2, false)),
+        "the interrupted dump valve is re-tested"
+    );
     plant.step();
     assert_eq!(plant.outcome(), Some(Outcome::Passed));
 
     // Nitrogen test: pause while raising the second step, resume at that step.
-    assert!(handle_command(&plant.state, &TelemetryCommand::NitrogenTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::NitrogenTest
+    ));
     plant.until(|rt| {
         let view = rt.engine.progress_observation(rt.input(true, true));
         view.phase == Phase::Raising && view.nitrogen_step_index == 1
@@ -268,23 +324,47 @@ async fn routed_self_test_nitrogen_and_fill_pause_resume_then_complete() {
     let key = plant.key();
     let held = plant.pressure;
     plant.pause();
-    assert!(plant.pressure >= held, "pause holds pressure: nothing vents");
+    assert!(
+        plant.pressure >= held,
+        "pause holds pressure: nothing vents"
+    );
     let controls = plant.controls();
     assert!(controls.cancel.allowed, "{:?}", controls.cancel);
     let envelope = progress::envelope(&plant.state);
-    assert_eq!(envelope["controls"][0]["resume"]["allowed"], true, "{envelope}");
+    assert_eq!(
+        envelope["controls"][0]["resume"]["allowed"], true,
+        "{envelope}"
+    );
     assert_eq!(envelope["controls"][0]["pause"]["allowed"], false);
-    assert!(envelope["controls"][0]["pause"]["reason"].as_str().unwrap().contains("paused"));
+    assert!(
+        envelope["controls"][0]["pause"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("paused")
+    );
     // Fill can never start from a paused test.
-    assert!(!plant.state.is_command_allowed(&TelemetryCommand::StartFill)
-        || crate::runtime_mode::is_hitl());
+    assert!(
+        !plant.state.is_command_allowed(&TelemetryCommand::StartFill)
+            || crate::runtime_mode::is_hitl()
+    );
     plant.resume();
     assert_eq!(plant.phase(), Phase::NitrogenSetup);
     plant.until(|rt| rt.engine.status.phase == Phase::Raising);
     assert_eq!(
-        plant.state.gse.lock().unwrap().engine.progress_observation(Inputs {
-            now_ms: 0, pressure: None, valves: [None; 5], interlock: true, prelaunch: true
-        }).nitrogen_step_index,
+        plant
+            .state
+            .gse
+            .lock()
+            .unwrap()
+            .engine
+            .progress_observation(Inputs {
+                now_ms: 0,
+                pressure: None,
+                valves: [None; 5],
+                interlock: true,
+                prelaunch: true
+            })
+            .nitrogen_step_index,
         1
     );
     plant.until(|rt| rt.engine.status.phase == Phase::Passed);
@@ -306,7 +386,10 @@ async fn routed_self_test_nitrogen_and_fill_pause_resume_then_complete() {
     plant.until(|rt| rt.engine.status.phase == Phase::Filling);
     plant.until(|rt| rt.engine.status.phase == Phase::Paused && rt.fill_trim.is_none());
     plant.step();
-    assert!(progress::controls(&plant.state).is_none(), "completed fill leaves no live run");
+    assert!(
+        progress::controls(&plant.state).is_none(),
+        "completed fill leaves no live run"
+    );
 }
 
 /// The Actions-tab Fill pressed while the fill is paused and the SDK core is
@@ -315,9 +398,15 @@ async fn routed_self_test_nitrogen_and_fill_pause_resume_then_complete() {
 #[tokio::test]
 async fn start_fill_command_waits_out_a_held_sdk_core() {
     let (mut plant, core) = Plant::holdable().await;
-    assert!(handle_command(&plant.state, &TelemetryCommand::ValveSelfTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
     plant.until(|rt| rt.engine.status.phase == Phase::Idle);
-    assert!(handle_command(&plant.state, &TelemetryCommand::NitrogenTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::NitrogenTest
+    ));
     plant.until(|rt| rt.engine.status.phase == Phase::Passed);
     plant.mass = 0.0;
     plant.step();
@@ -327,17 +416,26 @@ async fn start_fill_command_waits_out_a_held_sdk_core() {
     plant.pause();
     plant.receive();
     plant.step();
-    assert_eq!(command_allowed(&plant.state, &TelemetryCommand::StartFill), Some(true));
+    assert_eq!(
+        command_allowed(&plant.state, &TelemetryCommand::StartFill),
+        Some(true)
+    );
     let held = core.hold();
-    assert_eq!(command_allowed(&plant.state, &TelemetryCommand::StartFill), Some(false));
-    assert!(command_gate_core_busy(&plant.state, &TelemetryCommand::StartFill),
-        "a held core is not undelivered commands");
+    assert_eq!(
+        command_allowed(&plant.state, &TelemetryCommand::StartFill),
+        Some(false)
+    );
+    assert!(
+        command_gate_core_busy(&plant.state, &TelemetryCommand::StartFill),
+        "a held core is not undelivered commands"
+    );
     // The release and the retry window share the paused tokio clock, so the
     // release always lands inside the window, however loaded the host is.
     tokio::time::pause();
     let release = held.release_after_on_tokio_clock(std::time::Duration::from_millis(60));
     assert!(
-        crate::web::command_allowed_waiting_out_core(&plant.state, &TelemetryCommand::StartFill).await,
+        crate::web::command_allowed_waiting_out_core(&plant.state, &TelemetryCommand::StartFill)
+            .await,
         "the same press is admitted once the core is free"
     );
     release.await.unwrap();
@@ -351,8 +449,18 @@ async fn start_fill_command_waits_out_a_held_sdk_core() {
 #[tokio::test]
 async fn resume_waits_out_a_held_sdk_core() {
     let (mut plant, core) = Plant::holdable().await;
-    assert!(handle_command(&plant.state, &TelemetryCommand::ValveSelfTest));
-    plant.until(|rt| rt.engine.status.phase == Phase::SelfHold && rt.engine.progress_observation(rt.input(true, true)).self_index == 2);
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
+    plant.until(|rt| {
+        rt.engine.status.phase == Phase::SelfHold
+            && rt
+                .engine
+                .progress_observation(rt.input(true, true))
+                .self_index
+                == 2
+    });
     plant.pause();
     assert!(plant.controls().resume.allowed);
     let key = plant.key();
@@ -364,18 +472,36 @@ async fn resume_waits_out_a_held_sdk_core() {
     );
     assert_eq!(plant.phase(), Phase::Paused);
     let release = held.release_after(std::time::Duration::from_millis(60));
-    let kind = plant.state.gse.lock().unwrap().progress.current().map(|s| s.kind);
-    progress::resume_waiting_out_core(&plant.state, &key, LaunchAdmission::capture(&plant.state), kind)
-        .await
-        .expect("the same Resume is admitted once the core is free");
+    let kind = plant
+        .state
+        .gse
+        .lock()
+        .unwrap()
+        .progress
+        .current()
+        .map(|s| s.kind);
+    progress::resume_waiting_out_core(
+        &plant.state,
+        &key,
+        LaunchAdmission::capture(&plant.state),
+        kind,
+    )
+    .await
+    .expect("the same Resume is admitted once the core is free");
     release.join().unwrap();
     let resumed = plant.until(|rt| rt.engine.status.phase == Phase::Idle);
-    assert!(resumed.contains(&(2, false)), "the interrupted dump valve is re-tested");
+    assert!(
+        resumed.contains(&(2, false)),
+        "the interrupted dump valve is re-tested"
+    );
 }
 #[tokio::test]
 async fn routed_test_cancel_from_pause_relieves_and_ends_the_run() {
     let mut plant = Plant::new().await;
-    assert!(handle_command(&plant.state, &TelemetryCommand::ValveSelfTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
     plant.until(|rt| rt.engine.status.phase == Phase::SelfHold);
     plant.pause();
     let cancel = plant.controls().cancel;
@@ -392,10 +518,19 @@ async fn routed_test_cancel_from_pause_relieves_and_ends_the_run() {
 #[tokio::test]
 async fn resume_gate_reports_server_reasons_without_changing_outputs() {
     let mut plant = Plant::new().await;
-    assert!(handle_command(&plant.state, &TelemetryCommand::ValveSelfTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
     plant.until(|rt| rt.engine.status.phase == Phase::SelfOpen);
     let controls = plant.controls();
-    assert!(controls.resume.reason.unwrap().contains("once the test is paused"));
+    assert!(
+        controls
+            .resume
+            .reason
+            .unwrap()
+            .contains("once the test is paused")
+    );
     plant.pause();
     let before = plant.sent.lock().unwrap().len();
     // Stale valve reports: resume must wait for fresh closed confirmation.
@@ -419,7 +554,11 @@ async fn resume_gate_reports_server_reasons_without_changing_outputs() {
     }
     plant.interlock();
     pump_test_link(&plant.state, &plant.peer);
-    assert_eq!(plant.sent.lock().unwrap().len(), before, "refused resumes emit nothing");
+    assert_eq!(
+        plant.sent.lock().unwrap().len(),
+        before,
+        "refused resumes emit nothing"
+    );
     assert_eq!(plant.phase(), Phase::Paused);
     assert!(plant.controls().resume.allowed);
 }
@@ -436,12 +575,19 @@ async fn turbocharge_pause_ends_its_run_once_every_valve_is_confirmed_closed() {
     rt.observe_pressure(Some(0.0));
     let input = rt.input(true, true);
     rt.engine.status.phase = Phase::Turbocharge;
-    rt.progress_start(Some(reserved), crate::sequence_progress::Kind::Turbocharge, input);
+    rt.progress_start(
+        Some(reserved),
+        crate::sequence_progress::Kind::Turbocharge,
+        input,
+    );
     // Engine-owned ACK-gated closure, as handle_command does for PauseFill.
     rt.engine.status.phase = Phase::Filling;
     let effects = rt.engine.request(Action::PauseFill, input).unwrap();
     assert!(effects.valves.iter().all(|(_, open)| !open));
-    rt.progress_observe(input, crate::sequence_progress_projection::Cause::PauseAccepted);
+    rt.progress_observe(
+        input,
+        crate::sequence_progress_projection::Cause::PauseAccepted,
+    );
     assert_eq!(rt.progress.current().unwrap().outcome, Outcome::Running);
     for step in 1..=10 {
         rt.test_now_ms = Some(1000 + step * 10);
@@ -459,15 +605,26 @@ async fn turbocharge_pause_ends_its_run_once_every_valve_is_confirmed_closed() {
     let envelope = progress::envelope(&state);
     let result = &envelope["terminal"][0];
     assert_eq!(result["outcome"], "cancelled", "{envelope}");
-    assert!(result["message"].as_str().unwrap().contains("cannot resume"));
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot resume")
+    );
 }
 
 #[tokio::test]
 async fn actions_tab_start_fill_resume_waits_for_sdk_command_retirement() {
     let mut plant = Plant::new().await;
-    assert!(handle_command(&plant.state, &TelemetryCommand::ValveSelfTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
     plant.until(|rt| rt.engine.status.phase == Phase::Idle);
-    assert!(handle_command(&plant.state, &TelemetryCommand::NitrogenTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::NitrogenTest
+    ));
     plant.until(|rt| rt.engine.status.phase == Phase::Passed);
     plant.mass = 0.0;
     plant.step();
@@ -484,27 +641,51 @@ async fn actions_tab_start_fill_resume_waits_for_sdk_command_retirement() {
     )
     .unwrap();
     assert!(!commands_retired(&plant.state));
-    assert_eq!(command_allowed(&plant.state, &TelemetryCommand::StartFill), Some(false));
+    assert_eq!(
+        command_allowed(&plant.state, &TelemetryCommand::StartFill),
+        Some(false)
+    );
     let mut policy = plant.state.action_policy_snapshot();
     decorate_policy(&plant.state, &mut policy);
-    let control = policy.controls.iter().find(|c| c.cmd == "StartFill").unwrap();
+    let control = policy
+        .controls
+        .iter()
+        .find(|c| c.cmd == "StartFill")
+        .unwrap();
     assert!(!control.enabled);
     assert_eq!(control.disabled_reason.as_deref(), Some(RETIREMENT_PENDING));
     let resume = plant.controls().resume;
     assert_eq!(resume.reason.as_deref(), Some(RETIREMENT_PENDING));
     // The backend refuses the Actions-tab press itself, whatever the client shows.
     assert!(handle_command(&plant.state, &TelemetryCommand::StartFill));
-    assert_eq!(plant.phase(), Phase::Paused, "no resume while a command is pending");
-    assert_eq!(plant.state.gse.lock().unwrap().engine.status.message, RETIREMENT_PENDING);
+    assert_eq!(
+        plant.phase(),
+        Phase::Paused,
+        "no resume while a command is pending"
+    );
+    assert_eq!(
+        plant.state.gse.lock().unwrap().engine.status.message,
+        RETIREMENT_PENDING
+    );
     // Once delivered, StartFill resumes normally.
     plant.receive();
     assert!(commands_retired(&plant.state));
     plant.step();
-    assert_eq!(command_allowed(&plant.state, &TelemetryCommand::StartFill), Some(true));
+    assert_eq!(
+        command_allowed(&plant.state, &TelemetryCommand::StartFill),
+        Some(true)
+    );
     let mut policy = plant.state.action_policy_snapshot();
     decorate_policy(&plant.state, &mut policy);
-    let control = policy.controls.iter().find(|c| c.cmd == "StartFill").unwrap();
-    assert!(control.enabled && control.disabled_reason.is_none(), "{control:?}");
+    let control = policy
+        .controls
+        .iter()
+        .find(|c| c.cmd == "StartFill")
+        .unwrap();
+    assert!(
+        control.enabled && control.disabled_reason.is_none(),
+        "{control:?}"
+    );
     assert!(handle_command(&plant.state, &TelemetryCommand::StartFill));
     assert_eq!(plant.phase(), Phase::FillSetup);
     plant.until(|rt| rt.engine.status.phase == Phase::Filling);
@@ -513,17 +694,25 @@ async fn actions_tab_start_fill_resume_waits_for_sdk_command_retirement() {
 #[tokio::test]
 async fn routed_nitrogen_leak_holds_pressure_until_dump_then_ends_at_zero() {
     let mut plant = Plant::new().await;
-    assert!(handle_command(&plant.state, &TelemetryCommand::ValveSelfTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
     plant.until(|rt| rt.engine.status.phase == Phase::Idle);
     plant.step();
-    assert!(handle_command(&plant.state, &TelemetryCommand::NitrogenTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::NitrogenTest
+    ));
     plant.until(|rt| rt.engine.status.phase == Phase::Holding);
     plant.receive();
     plant.leak = 1.0;
     let commanded = plant.until(|rt| rt.engine.status.phase == Phase::Paused);
     plant.leak = 0.0;
     assert!(
-        !commanded.iter().any(|&(i, open)| open && (i == 1 || i == 2)),
+        !commanded
+            .iter()
+            .any(|&(i, open)| open && (i == 1 || i == 2)),
         "a leak verdict never vents or dumps: {commanded:?}"
     );
     assert_eq!(plant.valves, gse_sequence::CLOSED);
@@ -531,8 +720,18 @@ async fn routed_nitrogen_leak_holds_pressure_until_dump_then_ends_at_zero() {
     assert!(held > 10.0, "pressure is held for the leak search");
     {
         let rt = plant.state.gse.lock().unwrap();
-        assert!(rt.engine.status.message.starts_with("Nitrogen test failed: "));
-        assert!(rt.engine.status.message.ends_with("Holding pressure for leak search. Dump when ready."));
+        assert!(
+            rt.engine
+                .status
+                .message
+                .starts_with("Nitrogen test failed: ")
+        );
+        assert!(
+            rt.engine
+                .status
+                .message
+                .ends_with("Holding pressure for leak search. Dump when ready.")
+        );
         if !crate::runtime_mode::is_hitl() {
             assert!(!rt.operational.saved.qualification.nitrogen_satisfied());
         }
@@ -543,7 +742,10 @@ async fn routed_nitrogen_leak_holds_pressure_until_dump_then_ends_at_zero() {
     assert_eq!(plant.phase(), Phase::Paused, "waits indefinitely");
     assert_eq!(plant.pressure, held);
     let controls = plant.controls();
-    let choice = controls.hold_choice.clone().expect("Dump / Cold flow prompt");
+    let choice = controls
+        .hold_choice
+        .clone()
+        .expect("Dump / Cold flow prompt");
     assert!(choice.dump.allowed, "Dump is available: {:?}", choice.dump);
     assert!(controls.cancel.allowed, "Cancel is available");
     assert!(!controls.resume.allowed, "a leak verdict cannot resume");
@@ -553,10 +755,17 @@ async fn routed_nitrogen_leak_holds_pressure_until_dump_then_ends_at_zero() {
     }
     // The same run stays open (its modal stays) until the tank is empty.
     plant.step();
-    assert_eq!(plant.outcome(), Some(Outcome::Running), "Dump keeps the run open");
+    assert_eq!(
+        plant.outcome(),
+        Some(Outcome::Running),
+        "Dump keeps the run open"
+    );
     let dumped = plant.until(|rt| rt.engine.status.phase == Phase::Cancelled);
     assert!(dumped.contains(&(1, true)) && dumped.contains(&(2, true)));
-    assert!(!dumped.contains(&(0, true)), "Dump never opens the main valve");
+    assert!(
+        !dumped.contains(&(0, true)),
+        "Dump never opens the main valve"
+    );
     assert_eq!(plant.pressure, 0.0);
     plant.step();
     assert_eq!(plant.outcome(), Some(Outcome::Failed));
@@ -565,10 +774,16 @@ async fn routed_nitrogen_leak_holds_pressure_until_dump_then_ends_at_zero() {
 #[tokio::test]
 async fn routed_cancel_at_the_nitrogen_hold_relieves_and_ends_the_run_at_once() {
     let mut plant = Plant::new().await;
-    assert!(handle_command(&plant.state, &TelemetryCommand::ValveSelfTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
     plant.until(|rt| rt.engine.status.phase == Phase::Idle);
     plant.step();
-    assert!(handle_command(&plant.state, &TelemetryCommand::NitrogenTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::NitrogenTest
+    ));
     plant.until(|rt| rt.engine.status.phase == Phase::Holding);
     plant.receive();
     plant.leak = 1.0;
@@ -578,11 +793,20 @@ async fn routed_cancel_at_the_nitrogen_hold_relieves_and_ends_the_run_at_once() 
     assert!(handle_command(&plant.state, &TelemetryCommand::CancelFill));
     let relieved = plant.until(|rt| rt.engine.status.phase == Phase::Cancelled);
     assert!(relieved.contains(&(1, true)) && relieved.contains(&(2, true)));
-    assert!(!relieved.contains(&(0, true)), "Cancel never opens the main valve");
+    assert!(
+        !relieved.contains(&(0, true)),
+        "Cancel never opens the main valve"
+    );
     plant.step();
-    assert!(plant.outcome().is_some_and(|o| o.terminal()), "the run ends: the modal can close");
+    assert!(
+        plant.outcome().is_some_and(|o| o.terminal()),
+        "the run ends: the modal can close"
+    );
     assert!(progress::controls(&plant.state).is_none());
-    assert!(plant.pressure < held, "dump and vent stay open after the run ends");
+    assert!(
+        plant.pressure < held,
+        "dump and vent stay open after the run ends"
+    );
     assert_eq!(plant.valves, gse_sequence::RELIEVED);
 }
 
@@ -615,16 +839,30 @@ fn watch(state: &Arc<AppState>, id: &str) -> serde_json::Value {
 async fn hitl_settled_fill_holds_closed_past_the_valve_ack_deadline() {
     let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
     let mut plant = Plant::new().await;
-    assert!(handle_command(&plant.state, &TelemetryCommand::ValveSelfTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
     plant.until(|rt| rt.engine.status.phase == Phase::Idle);
-    assert!(handle_command(&plant.state, &TelemetryCommand::NitrogenTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::NitrogenTest
+    ));
     plant.until(|rt| rt.engine.status.phase == Phase::Passed);
     plant.mass = 0.0;
     plant.step();
     assert!(handle_command(&plant.state, &TelemetryCommand::StartFill));
     plant.until(|rt| rt.engine.status.phase == Phase::Filling);
     plant.until(|rt| rt.engine.status.phase == Phase::Paused && rt.fill_trim.is_none());
-    let settled = plant.state.gse.lock().unwrap().engine.status.message.clone();
+    let settled = plant
+        .state
+        .gse
+        .lock()
+        .unwrap()
+        .engine
+        .status
+        .message
+        .clone();
     assert!(settled.contains("settled within tolerance"), "{settled}");
     for _ in 0..100 {
         plant.step();
@@ -645,9 +883,15 @@ async fn hitl_settled_fill_holds_closed_past_the_valve_ack_deadline() {
 async fn nitrogen_dump_at_the_station_tick_rate_follows_the_tank_and_ends() {
     let mut plant = Plant::new().await;
     plant.step_ms = 200;
-    assert!(handle_command(&plant.state, &TelemetryCommand::ValveSelfTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
     plant.until(|rt| rt.engine.status.phase == Phase::Idle);
-    assert!(handle_command(&plant.state, &TelemetryCommand::NitrogenTest));
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::NitrogenTest
+    ));
     // The plant presses Dump as soon as the passed hold is offered.
     plant.until(|rt| rt.engine.dumping_to_zero());
     let held = plant.pressure;
@@ -657,9 +901,17 @@ async fn nitrogen_dump_at_the_station_tick_rate_follows_the_tank_and_ends() {
     }
     plant.step();
     assert_eq!(plant.phase(), Phase::Dumping);
-    assert_eq!(watch(&plant.state, "tank-pressure")["observed"], 0.0, "the watch follows the tank");
+    assert_eq!(
+        watch(&plant.state, "tank-pressure")["observed"],
+        0.0,
+        "the watch follows the tank"
+    );
     for valve in ["board-output-1", "board-output-2"] {
-        assert_eq!(watch(&plant.state, valve)["observed"], true, "{valve} watch follows the board");
+        assert_eq!(
+            watch(&plant.state, valve)["observed"],
+            true,
+            "{valve} watch follows the board"
+        );
     }
     plant.until(|rt| rt.engine.status.phase == Phase::Passed);
     plant.step();

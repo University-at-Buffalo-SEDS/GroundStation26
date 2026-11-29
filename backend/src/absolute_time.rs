@@ -120,7 +120,12 @@ impl DelayLearner {
             .and_then(|b| serde_json::from_slice::<SavedDelay>(&b).ok())
             .map(|s| s.delay_us.saturating_mul(1_000))
             .filter(|d| (DELAY_VALID_NS.0..=DELAY_VALID_NS.1).contains(d));
-        Self { learned: saved, saved, path: Some(path.to_path_buf()), ..Default::default() }
+        Self {
+            learned: saved,
+            saved,
+            path: Some(path.to_path_buf()),
+            ..Default::default()
+        }
     }
 
     fn delay_ns(&self) -> i64 {
@@ -142,7 +147,10 @@ impl DelayLearner {
         let mut v: Vec<i64> = self.samples.iter().copied().collect();
         let med = median(&mut v);
         // At least three quarters of the window must agree with the median.
-        let agree = v.iter().filter(|d| (**d - med).abs() <= DELAY_MAX_MAD_NS).count();
+        let agree = v
+            .iter()
+            .filter(|d| (**d - med).abs() <= DELAY_MAX_MAD_NS)
+            .count();
         if agree * 4 < v.len() * 3 {
             return;
         }
@@ -151,7 +159,10 @@ impl DelayLearner {
         if self.saved.is_none_or(|s| (s - med).abs() > 1_000_000)
             && let Some(path) = &self.path
         {
-            let saved = SavedDelay { delay_us: med / 1_000, samples: self.samples.len() as u32 };
+            let saved = SavedDelay {
+                delay_us: med / 1_000,
+                samples: self.samples.len() as u32,
+            };
             if let Ok(json) = serde_json::to_vec(&saved) {
                 let tmp = path.with_extension("json.tmp");
                 if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, path).is_ok() {
@@ -179,7 +190,10 @@ pub struct AbsoluteTime {
 impl AbsoluteTime {
     /// Uses (and persists the learned GPS delay in) `dir`.
     pub fn with_data_dir(dir: &Path) -> Self {
-        Self { delay: DelayLearner::load(&dir.join(DELAY_FILE)), ..Default::default() }
+        Self {
+            delay: DelayLearner::load(&dir.join(DELAY_FILE)),
+            ..Default::default()
+        }
     }
 
     /// Correction to add to host UTC, ns.
@@ -204,7 +218,9 @@ impl AbsoluteTime {
     pub fn update(&mut self, input: Inputs) -> bool {
         let period = self
             .last_update
-            .map_or(Duration::from_secs(1), |t| input.now.saturating_duration_since(t))
+            .map_or(Duration::from_secs(1), |t| {
+                input.now.saturating_duration_since(t)
+            })
             .min(Duration::from_secs(10));
         self.last_update = Some(input.now);
         // Each report measured the network clock as it read then (host + the
@@ -239,7 +255,11 @@ impl AbsoluteTime {
                 .filter(|r| r.3 == pps_only)
                 .map(|r| if r.3 { r.1 } else { r.1 + delay })
                 .collect();
-            let mut e: Vec<i64> = w.iter().filter(|r| r.3 == pps_only).map(|r| r.2 as i64).collect();
+            let mut e: Vec<i64> = w
+                .iter()
+                .filter(|r| r.3 == pps_only)
+                .map(|r| r.2 as i64)
+                .collect();
             (!t.is_empty()).then(|| (median(&mut t), median(&mut e).max(0) as u64))
         };
         let gps_minus_ntp_us = if input.ntp_synced && gps_live {
@@ -247,25 +267,32 @@ impl AbsoluteTime {
         } else {
             None
         };
-        let (target, source, bound) = if let Some((t, e)) =
-            gps_target(true, &self.window).filter(|_| pps_live)
-        {
-            (Some(t), AbsoluteSource::GpsPps, e)
-        } else if input.ntp_synced {
-            (Some(0), AbsoluteSource::Ntp, NTP_BOUND_NS)
-        } else if let Some((t, e)) = gps_target(false, &self.window).filter(|_| gps_live) {
-            // An unlearned delay is a guess: widen the bound by the default.
-            let extra = if self.delay.learned.is_some() { 0 } else { DEFAULT_GPS_DELAY_NS as u64 };
-            (Some(t), AbsoluteSource::Gps, e.saturating_add(extra))
-        } else if self.synced_once {
-            let since = *self.held_since.get_or_insert(input.now);
-            let drift = (input.now.saturating_duration_since(since).as_nanos() as u64)
-                .saturating_mul(HOLD_DRIFT_PPB)
-                / 1_000_000_000;
-            (None, AbsoluteSource::Held, self.bound_ns.saturating_add(drift))
-        } else {
-            (None, AbsoluteSource::Unsynced, u64::MAX)
-        };
+        let (target, source, bound) =
+            if let Some((t, e)) = gps_target(true, &self.window).filter(|_| pps_live) {
+                (Some(t), AbsoluteSource::GpsPps, e)
+            } else if input.ntp_synced {
+                (Some(0), AbsoluteSource::Ntp, NTP_BOUND_NS)
+            } else if let Some((t, e)) = gps_target(false, &self.window).filter(|_| gps_live) {
+                // An unlearned delay is a guess: widen the bound by the default.
+                let extra = if self.delay.learned.is_some() {
+                    0
+                } else {
+                    DEFAULT_GPS_DELAY_NS as u64
+                };
+                (Some(t), AbsoluteSource::Gps, e.saturating_add(extra))
+            } else if self.synced_once {
+                let since = *self.held_since.get_or_insert(input.now);
+                let drift = (input.now.saturating_duration_since(since).as_nanos() as u64)
+                    .saturating_mul(HOLD_DRIFT_PPB)
+                    / 1_000_000_000;
+                (
+                    None,
+                    AbsoluteSource::Held,
+                    self.bound_ns.saturating_add(drift),
+                )
+            } else {
+                (None, AbsoluteSource::Unsynced, u64::MAX)
+            };
         if source != AbsoluteSource::Held {
             self.held_since = None;
         }
@@ -283,7 +310,11 @@ impl AbsoluteTime {
             // Unfinished slew counts toward the bound.
             self.bound_ns = bound.saturating_add(target.abs_diff(self.correction_ns));
         }
-        let bound = if target.is_some() { self.bound_ns } else { bound };
+        let bound = if target.is_some() {
+            self.bound_ns
+        } else {
+            bound
+        };
         self.status = AbsoluteStatus {
             source,
             bound_us: (bound != u64::MAX).then_some(bound / 1_000),
@@ -346,7 +377,12 @@ mod tests {
     }
 
     fn input(now: Instant, ntp: bool, reports: Vec<(i64, u64)>, may_step: bool) -> Inputs {
-        Inputs { now, ntp_synced: ntp, reports, may_step }
+        Inputs {
+            now,
+            ntp_synced: ntp,
+            reports,
+            may_step,
+        }
     }
 
     /// RF report for a host `host_err` behind true UTC with GPS `delay` late:
@@ -375,20 +411,32 @@ mod tests {
         assert!((st.gps_delay_us - 39_000).abs() <= 2_000, "{st:?}");
         // A new station loads the learned value.
         let b = AbsoluteTime::with_data_dir(dir.path());
-        assert!(b.delay.learned.is_some_and(|d| (d - st.gps_delay_us * 1_000).abs() <= 1_000_000));
+        assert!(
+            b.delay
+                .learned
+                .is_some_and(|d| (d - st.gps_delay_us * 1_000).abs() <= 1_000_000)
+        );
     }
 
     #[test]
     fn without_ntp_gps_with_the_learned_delay_sets_utc() {
         let dir = TempDir::new();
-        std::fs::write(dir.path().join(DELAY_FILE), br#"{"delay_us":45000,"samples":200}"#).unwrap();
+        std::fs::write(
+            dir.path().join(DELAY_FILE),
+            br#"{"delay_us":45000,"samples":200}"#,
+        )
+        .unwrap();
         let t0 = Instant::now();
         let mut a = AbsoluteTime::with_data_dir(dir.path());
         // Host 5 s behind true UTC (no RTC), GPS 45 ms late.
         let r = report(&a, 5_000 * MS, 45 * MS);
         assert!(a.update(input(t0, false, vec![r], true)));
         assert_eq!(a.status().source, AbsoluteSource::Gps);
-        assert!((a.correction_ns() - 5_000 * MS).abs() < MS, "{}", a.correction_ns());
+        assert!(
+            (a.correction_ns() - 5_000 * MS).abs() < MS,
+            "{}",
+            a.correction_ns()
+        );
         assert!(a.status().gps_delay_learned);
     }
 
@@ -408,7 +456,11 @@ mod tests {
         let t0 = Instant::now();
         let mut a = AbsoluteTime::default();
         let d = DEFAULT_GPS_DELAY_NS;
-        let reports = vec![(5_000 * MS - d, 20 * MS as u64), (5_002 * MS - d, 20 * MS as u64), (9_000 * MS, 20 * MS as u64)];
+        let reports = vec![
+            (5_000 * MS - d, 20 * MS as u64),
+            (5_002 * MS - d, 20 * MS as u64),
+            (9_000 * MS, 20 * MS as u64),
+        ];
         assert!(a.update(input(t0, false, reports, true)));
         assert_eq!(a.correction_ns(), 5_002 * MS);
     }
@@ -425,11 +477,18 @@ mod tests {
         let mut a = AbsoluteTime::default();
         let mut now = t0;
         for _ in 0..10 {
-            let r = (2_000 * MS - a.correction_ns() - DEFAULT_GPS_DELAY_NS, 20 * MS as u64);
+            let r = (
+                2_000 * MS - a.correction_ns() - DEFAULT_GPS_DELAY_NS,
+                20 * MS as u64,
+            );
             a.update(input(now, false, vec![r], false));
             now += Duration::from_secs(1);
         }
-        assert!(a.correction_ns() <= 100 * MS && a.correction_ns() >= 80 * MS, "{}", a.correction_ns());
+        assert!(
+            a.correction_ns() <= 100 * MS && a.correction_ns() >= 80 * MS,
+            "{}",
+            a.correction_ns()
+        );
     }
 
     #[test]
@@ -439,7 +498,12 @@ mod tests {
         assert!(!a.update(input(t0, false, vec![], true)));
         assert_eq!(a.status().source, AbsoluteSource::Unsynced);
         assert_eq!(a.status().bound_us, None);
-        a.update(input(t0 + Duration::from_secs(1), false, vec![(1_000 * MS, 20 * MS as u64)], true));
+        a.update(input(
+            t0 + Duration::from_secs(1),
+            false,
+            vec![(1_000 * MS, 20 * MS as u64)],
+            true,
+        ));
         assert_eq!(a.status().source, AbsoluteSource::Gps);
         let c = a.correction_ns();
         a.update(input(t0 + Duration::from_secs(40), false, vec![], false));

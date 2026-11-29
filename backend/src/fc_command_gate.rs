@@ -23,15 +23,28 @@ const REASONS: [(u32, &str); 5] = [
     (2, "a recovery commissioning hold"),
     (4, "a persistent store ownership fault"),
     (8, "its recovery floor failed"),
-    (16, "a watchdog reset it could not resume from; flight commands and actuation stay disabled until a power cycle"),
+    (
+        16,
+        "a watchdog reset it could not resume from; flight commands and actuation stay disabled until a power cycle",
+    ),
 ];
 /// Word 6 bit 28: the FC's watchdog inhibit (FlightComputer26 fc_recovery_watchdog_inhibited).
 const WATCHDOG_INHIBIT: u32 = 16;
 /// Flight commands the FC refuses while it holds its sequence. Only Deploy and
 /// Expand pass that hold (FC control_thread.c fc_recovery_command_admissible).
 const HELD_COMMANDS: [&str; 12] = [
-    "Postinit", "Launch", "GroundStationLaunch", "ReinitSensors", "ReinitBarometer", "ReinitIMU",
-    "DisableIMU", "KalmanStop", "KalmanReset", "KalmanStart", "AdvanceFlightState", "RewindFlightState",
+    "Postinit",
+    "Launch",
+    "GroundStationLaunch",
+    "ReinitSensors",
+    "ReinitBarometer",
+    "ReinitIMU",
+    "DisableIMU",
+    "KalmanStop",
+    "KalmanReset",
+    "KalmanStart",
+    "AdvanceFlightState",
+    "RewindFlightState",
 ];
 /// A report older than this no longer describes the FC (reports every 5 s).
 const REPORT_FRESH: Duration = Duration::from_secs(12);
@@ -76,7 +89,9 @@ pub(crate) fn describe(bits: u32) -> Option<String> {
 }
 
 fn refused(label: &str, reason: &str) -> String {
-    format!("{label}: refused by FC because {reason}. Pressing again will not help until this clears.")
+    format!(
+        "{label}: refused by FC because {reason}. Pressing again will not help until this clears."
+    )
 }
 
 /// An FC BOARD_HEALTH report arrived. Returns the notices to raise.
@@ -95,7 +110,9 @@ pub(crate) fn observe_at(state: &AppState, word6: u32, now: Instant) -> Vec<Stri
     let mut notices = Vec::new();
     if bits != previous {
         notices.push(match describe(bits) {
-            Some(reason) => format!("FC refuses flight commands: {reason}. A refused command does nothing."),
+            Some(reason) => {
+                format!("FC refuses flight commands: {reason}. A refused command does nothing.")
+            }
             None => "FC accepts flight commands again.".to_string(),
         });
     }
@@ -109,7 +126,12 @@ pub(crate) fn observe_at(state: &AppState, word6: u32, now: Instant) -> Vec<Stri
 
 /// An operator pressed a flight command. Returns a notice when the FC is
 /// known to refuse it now; with no fresh report, the next report decides.
-pub(crate) fn note_press_at(state: &AppState, byte: u8, label: &str, now: Instant) -> Option<String> {
+pub(crate) fn note_press_at(
+    state: &AppState,
+    byte: u8,
+    label: &str,
+    now: Instant,
+) -> Option<String> {
     use crate::rocket_commands::FlightComputerCommands as Fc;
     if byte == Fc::DeployParachute as u8 || byte == Fc::ExpandParachute as u8 || quiet() {
         return None;
@@ -131,7 +153,8 @@ pub(crate) fn note_press_at(state: &AppState, byte: u8, label: &str, now: Instan
 pub(crate) fn active_reason(state: &AppState, now: Instant) -> Option<String> {
     let gates = GATES.lock().unwrap();
     let gate = gates.get(&key(state))?;
-    gate.reported_at.filter(|at| now.duration_since(*at) <= REPORT_FRESH)?;
+    gate.reported_at
+        .filter(|at| now.duration_since(*at) <= REPORT_FRESH)?;
     describe(gate.bits)
 }
 
@@ -139,18 +162,28 @@ pub(crate) fn active_reason(state: &AppState, now: Instant) -> Option<String> {
 /// instead of sending presses the FC acknowledges and drops (fullnet S-Hbench: an FC hang, its IWDG reset,
 /// then every flight command answered "ok" and never applied).
 pub(crate) fn block_policy(state: &AppState, policy: &mut crate::sequences::ActionPolicyMsg) {
-    if quiet() { return; }
+    if quiet() {
+        return;
+    }
     let inhibited = {
         let gates = GATES.lock().unwrap();
         gates.get(&key(state)).is_some_and(|gate| {
-            gate.bits & WATCHDOG_INHIBIT != 0 && gate.reported_at.is_some_and(|at| at.elapsed() <= REPORT_FRESH)
+            gate.bits & WATCHDOG_INHIBIT != 0
+                && gate
+                    .reported_at
+                    .is_some_and(|at| at.elapsed() <= REPORT_FRESH)
         })
     };
-    if !inhibited { return; }
+    if !inhibited {
+        return;
+    }
     for control in &mut policy.controls {
         if HELD_COMMANDS.contains(&control.cmd.as_str()) {
             control.enabled = false;
-            control.disabled_reason = Some(format!("FC refuses {} after {}.", control.cmd, REASONS[4].1));
+            control.disabled_reason = Some(format!(
+                "FC refuses {} after {}.",
+                control.cmd, REASONS[4].1
+            ));
             control.blink = crate::sequences::BlinkMode::None;
         }
     }
@@ -202,7 +235,10 @@ mod tests {
     async fn a_watchdog_inhibited_fc_refuses_flight_commands_inline() {
         let state = crate::state::tests::test_app_state().await;
         forget(&state);
-        if quiet() { forget(&state); return; }
+        if quiet() {
+            forget(&state);
+            return;
+        }
         assert_eq!(bits_from_word6(16 << 24), 16);
         assert!(describe(16).unwrap().contains("power cycle"));
         observe_at(&state, 16 << 24, Instant::now());
@@ -213,18 +249,32 @@ mod tests {
         for cmd in ["Postinit", "ReinitSensors", "ReinitIMU", "DisableIMU"] {
             let Some(c) = control(cmd) else { continue };
             assert!(!c.enabled, "{cmd}");
-            assert!(c.disabled_reason.unwrap_or_default().contains("power cycle"), "{cmd}");
+            assert!(
+                c.disabled_reason
+                    .unwrap_or_default()
+                    .contains("power cycle"),
+                "{cmd}"
+            );
         }
         for cmd in ["DeployParachute", "ExpandParachute"] {
             if let Some(c) = control(cmd) {
-                assert!(!c.disabled_reason.unwrap_or_default().contains("power cycle"), "{cmd} stays available");
+                assert!(
+                    !c.disabled_reason
+                        .unwrap_or_default()
+                        .contains("power cycle"),
+                    "{cmd} stays available"
+                );
             }
         }
         // The store/floor reasons keep their notice-only behaviour.
         observe_at(&state, 1 << 24, Instant::now());
         let mut policy = state.action_policy.lock().unwrap().clone();
         block_policy(&state, &mut policy);
-        assert!(!policy.controls.iter().any(|c| c.disabled_reason.as_deref().is_some_and(|r| r.contains("power cycle"))));
+        assert!(!policy.controls.iter().any(|c| {
+            c.disabled_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("power cycle"))
+        }));
         forget(&state);
     }
 
@@ -233,7 +283,10 @@ mod tests {
         let state = crate::state::tests::test_app_state().await;
         forget(&state);
         if quiet() {
-            assert!(observe_at(&state, BENCH, Instant::now()).is_empty(), "a test fire has no AV bay");
+            assert!(
+                observe_at(&state, BENCH, Instant::now()).is_empty(),
+                "a test fire has no AV bay"
+            );
             forget(&state);
             return;
         }
@@ -264,7 +317,10 @@ mod tests {
         let state = crate::state::tests::test_app_state().await;
         forget(&state);
         if quiet() {
-            assert!(observe_at(&state, BENCH, Instant::now()).is_empty(), "a test fire has no AV bay");
+            assert!(
+                observe_at(&state, BENCH, Instant::now()).is_empty(),
+                "a test fire has no AV bay"
+            );
             forget(&state);
             return;
         }
@@ -272,7 +328,13 @@ mod tests {
         observe_at(&state, BENCH, t);
         let reinit = Fc::ReinitBarometer as u8;
         assert_eq!(
-            note_press_at(&state, reinit, "ReinitBarometer", t + Duration::from_secs(2)).as_deref(),
+            note_press_at(
+                &state,
+                reinit,
+                "ReinitBarometer",
+                t + Duration::from_secs(2)
+            )
+            .as_deref(),
             Some(
                 "ReinitBarometer: refused by FC because its persistent store is not ready and its recovery floor failed. Pressing again will not help until this clears."
             )
@@ -303,7 +365,12 @@ mod tests {
         // An accepting FC raises nothing for a press.
         observe_at(&state, 0, t + Duration::from_secs(5));
         assert_eq!(
-            note_press_at(&state, reinit, "ReinitBarometer", t + Duration::from_secs(6)),
+            note_press_at(
+                &state,
+                reinit,
+                "ReinitBarometer",
+                t + Duration::from_secs(6)
+            ),
             None
         );
         forget(&state);
@@ -314,7 +381,10 @@ mod tests {
         let state = crate::state::tests::test_app_state().await;
         forget(&state);
         if quiet() {
-            assert!(observe_at(&state, BENCH, Instant::now()).is_empty(), "a test fire has no AV bay");
+            assert!(
+                observe_at(&state, BENCH, Instant::now()).is_empty(),
+                "a test fire has no AV bay"
+            );
             forget(&state);
             return;
         }
@@ -327,10 +397,17 @@ mod tests {
         );
         let notices = observe_at(&state, BENCH, t + Duration::from_secs(4));
         assert_eq!(notices.len(), 2);
-        assert!(notices[1].starts_with("ReinitBarometer: refused by FC because its persistent store is not ready"));
+        assert!(notices[1].starts_with(
+            "ReinitBarometer: refused by FC because its persistent store is not ready"
+        ));
         // A stale press is not attributed to a later refusal.
         observe_at(&state, 0, t + Duration::from_secs(5));
-        note_press_at(&state, reinit, "ReinitBarometer", t + Duration::from_secs(30));
+        note_press_at(
+            &state,
+            reinit,
+            "ReinitBarometer",
+            t + Duration::from_secs(30),
+        );
         let notices = observe_at(&state, BENCH, t + Duration::from_secs(60));
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert_eq!(

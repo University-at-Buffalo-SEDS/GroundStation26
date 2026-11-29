@@ -156,7 +156,8 @@ pub(crate) struct OverRangeGap {
 
 impl OverRangeGap {
     pub(crate) fn bridged(&self) -> bool {
-        self.samples <= OVER_RANGE_BRIDGE_MAX_SAMPLES && self.end_ms - self.start_ms <= OVER_RANGE_BRIDGE_MAX_MS
+        self.samples <= OVER_RANGE_BRIDGE_MAX_SAMPLES
+            && self.end_ms - self.start_ms <= OVER_RANGE_BRIDGE_MAX_MS
     }
 }
 
@@ -173,7 +174,12 @@ pub(crate) fn over_range_gaps(series: &[Sample]) -> Vec<OverRangeGap> {
                     gap.samples += 1;
                     gap.low |= s.value < 0.0;
                 }
-                _ => gaps.push(OverRangeGap { start_ms: s.t_ms, end_ms: s.t_ms, samples: 1, low: s.value < 0.0 }),
+                _ => gaps.push(OverRangeGap {
+                    start_ms: s.t_ms,
+                    end_ms: s.t_ms,
+                    samples: 1,
+                    low: s.value < 0.0,
+                }),
             }
             open = true;
         } else {
@@ -211,16 +217,41 @@ pub(crate) fn predict(fill_kg: f64, tank_psig: f64, ambient_pa: f64) -> Option<P
 
 /// The calibrated model's burn for archived conditions: fill reading, tank temperature, supercharge and grain
 /// (None = the spec's fire grain).
-pub(crate) fn predict_for(fill_kg: f64, tank_c: f64, supercharge_psig: f64, grain: Option<&str>, ambient_pa: f64) -> Option<Predicted> {
+pub(crate) fn predict_for(
+    fill_kg: f64,
+    tank_c: f64,
+    supercharge_psig: f64,
+    grain: Option<&str>,
+    ambient_pa: f64,
+) -> Option<Predicted> {
     use crate::apogee_planner::hybrid;
     if !(fill_kg > 0.1 && tank_c.is_finite()) {
         return None;
     }
-    let grain = grain.filter(|g| hybrid::spec()["grains"].get(*g).is_some()).unwrap_or(hybrid::fire_grain());
+    let grain = grain
+        .filter(|g| hybrid::spec()["grains"].get(*g).is_some())
+        .unwrap_or(hybrid::fire_grain());
     let p = hybrid::Params::from_spec(hybrid::spec(), Some(grain), true).ok()?;
-    let b = hybrid::simulate(&p, hybrid::data(), fill_kg, tank_c, supercharge_psig, ambient_pa, 0.01);
+    let b = hybrid::simulate(
+        &p,
+        hybrid::data(),
+        fill_kg,
+        tank_c,
+        supercharge_psig,
+        ambient_pa,
+        0.01,
+    );
     let pick = |f: &dyn Fn(&hybrid::Sample) -> f64| -> Vec<[f64; 2]> {
-        b.samples.iter().step_by(5).map(|s| [(s.t * 1000.0).round() / 1000.0, (f(s) * 10.0).round() / 10.0]).collect()
+        b.samples
+            .iter()
+            .step_by(5)
+            .map(|s| {
+                [
+                    (s.t * 1000.0).round() / 1000.0,
+                    (f(s) * 10.0).round() / 10.0,
+                ]
+            })
+            .collect()
     };
     Some(Predicted {
         model: "hybrid_motor (calibrated)".into(),
@@ -245,7 +276,12 @@ fn binned(points: &[(f64, f64)], end: f64) -> Vec<[f64; 2]> {
         }
     }
     bins.into_iter()
-        .filter_map(|(i, v)| Some([((i as f64 + 0.5) * 0.1 * 100.0).round() / 100.0, (median(v)? * 10.0).round() / 10.0]))
+        .filter_map(|(i, v)| {
+            Some([
+                ((i as f64 + 0.5) * 0.1 * 100.0).round() / 100.0,
+                (median(v)? * 10.0).round() / 10.0,
+            ])
+        })
         .collect()
 }
 
@@ -368,7 +404,11 @@ fn ignition(inputs: &Inputs) -> Option<(i64, &'static str)> {
     // A capture can hold earlier main-valve openings with no burn (the valve self-test of the GSE procedure): the
     // ignition is the opening the load cells answer within 3 s (KG50 unloading or load on KG1000); without a clear
     // answer, the first opening as before.
-    if let Some(&t) = near.iter().find(|&&t| load_answers(k50, k1k, t)).or(near.first()) {
+    if let Some(&t) = near
+        .iter()
+        .find(|&&t| load_answers(k50, k1k, t))
+        .or(near.first())
+    {
         return Some((t, "main_valve_open"));
     }
     // Over-range markers carry no level for the unloading detection.
@@ -402,10 +442,25 @@ fn ignition(inputs: &Inputs) -> Option<(i64, &'static str)> {
 /// The load cells answer a main-valve opening at `t`: within 3 s the KG50 falls 3 kg below its median of the second
 /// before, or the KG1000 reads more than 20 kg.
 fn load_answers(k50: &[Sample], k1k: &[Sample], t: i64) -> bool {
-    let before = median(k50.iter().filter(|s| s.t_ms > t - 1_000 && s.t_ms <= t).map(|s| s.value).collect());
-    let after: Vec<&Sample> = k50.iter().filter(|s| s.t_ms > t && s.t_ms <= t + 3_000).collect();
-    let unloads = before.is_some_and(|b| after.windows(5).any(|w| median(w.iter().map(|s| s.value).collect()).is_some_and(|m| m < b - 3.0)));
-    unloads || k1k.iter().any(|s| s.t_ms > t && s.t_ms <= t + 3_000 && s.value > 20.0 && s.value < 1_200.0)
+    let before = median(
+        k50.iter()
+            .filter(|s| s.t_ms > t - 1_000 && s.t_ms <= t)
+            .map(|s| s.value)
+            .collect(),
+    );
+    let after: Vec<&Sample> = k50
+        .iter()
+        .filter(|s| s.t_ms > t && s.t_ms <= t + 3_000)
+        .collect();
+    let unloads = before.is_some_and(|b| {
+        after
+            .windows(5)
+            .any(|w| median(w.iter().map(|s| s.value).collect()).is_some_and(|m| m < b - 3.0))
+    });
+    unloads
+        || k1k
+            .iter()
+            .any(|s| s.t_ms > t && s.t_ms <= t + 3_000 && s.value > 20.0 && s.value < 1_200.0)
 }
 
 pub(crate) struct Meta {
@@ -483,7 +538,10 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
     }
     let chamber_gaps = gaps(Channel::Chamber);
     if !chamber_gaps.is_empty() {
-        let ms: i64 = chamber_gaps.iter().map(|g| (g.end_ms - g.start_ms).max(1)).sum();
+        let ms: i64 = chamber_gaps
+            .iter()
+            .map(|g| (g.end_ms - g.start_ms).max(1))
+            .sum();
         flags.push(Flag::new(
             "chamber_over_range",
             "bad",
@@ -616,7 +674,11 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         startup_fill_impulse_ns: thrust.startup_fill_impulse_ns,
         archive_id: None,
         tank_curve: binned(&tank, 12.0),
-        chamber_curve: if chamber_valid { binned(&chamber_rel, 12.0) } else { Vec::new() },
+        chamber_curve: if chamber_valid {
+            binned(&chamber_rel, 12.0)
+        } else {
+            Vec::new()
+        },
         predicted,
         impulse_lower_bound,
         over_range_gap_s: over_range_gap_ms as f64 / 1000.0,
@@ -626,7 +688,10 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
 /// (N2O, fuel, O/F) from the fill reading at ignition and the propellant
 /// consumed: all the loaded N2O is taken as expelled, the rest of the mass
 /// lost is fuel. Only a plausible split (fuel > 50 g, O/F 1..20) is given.
-pub(crate) fn split_propellant(fill_kg: f64, consumed_kg: Option<f64>) -> (Option<f64>, Option<f64>, Option<f64>) {
+pub(crate) fn split_propellant(
+    fill_kg: f64,
+    consumed_kg: Option<f64>,
+) -> (Option<f64>, Option<f64>, Option<f64>) {
     let round = |v: f64| (v * 1000.0).round() / 1000.0;
     let oxidizer = (fill_kg.is_finite() && fill_kg > 0.1).then_some(round(fill_kg));
     let Some((ox, consumed)) = oxidizer.zip(consumed_kg) else {
@@ -634,7 +699,11 @@ pub(crate) fn split_propellant(fill_kg: f64, consumed_kg: Option<f64>) -> (Optio
     };
     let fuel = consumed - ox;
     if fuel > 0.05 && (1.0..=20.0).contains(&(ox / fuel)) {
-        (Some(ox), Some(round(fuel)), Some((ox / fuel * 100.0).round() / 100.0))
+        (
+            Some(ox),
+            Some(round(fuel)),
+            Some((ox / fuel * 100.0).round() / 100.0),
+        )
     } else {
         (Some(ox), None, None)
     }
@@ -776,8 +845,11 @@ fn live_tick(state: &Arc<AppState>, now: i64) {
                 .iter()
                 .filter(|r| r.timestamp_ms >= capture.window_start_ms)
             {
-                let values: Vec<Option<f64>> =
-                    row.marked_values().iter().map(|v| v.map(f64::from)).collect();
+                let values: Vec<Option<f64>> = row
+                    .marked_values()
+                    .iter()
+                    .map(|v| v.map(f64::from))
+                    .collect();
                 inputs.push_gs(row.timestamp_ms, &row.data_type, &row.sender_id, &values);
             }
         }
@@ -786,7 +858,8 @@ fn live_tick(state: &Arc<AppState>, now: i64) {
             capture_id: None,
             capture_label: capture.label.clone(),
             mode: capture.station_mode.clone(),
-            simulated: mode_is_simulated(&capture.station_mode) || provenance_is_simulated(capture.provenance.as_deref()),
+            simulated: mode_is_simulated(&capture.station_mode)
+                || provenance_is_simulated(capture.provenance.as_deref()),
             created_ms: now,
         };
         match compute(&inputs, meta) {
@@ -829,7 +902,11 @@ async fn read_capture_telemetry(db_path: &Path, inputs: &mut Inputs) -> anyhow::
     use sqlx::Row;
     let url = format!("sqlite://{}?mode=ro", db_path.display());
     let pool = sqlx::SqlitePool::connect(&url).await?;
-    let over_range = if crate::over_range::table_has_column(&pool, "telemetry").await { "over_range" } else { "NULL" };
+    let over_range = if crate::over_range::table_has_column(&pool, "telemetry").await {
+        "over_range"
+    } else {
+        "NULL"
+    };
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT COALESCE(source_timestamp_ms, timestamp_ms) AS t, data_type, COALESCE(sender_id,'') AS sender, \
          COALESCE(values_json,'[]') AS v, {over_range} AS over_range FROM telemetry WHERE data_type IN \
@@ -841,10 +918,15 @@ async fn read_capture_telemetry(db_path: &Path, inputs: &mut Inputs) -> anyhow::
     for row in rows {
         let mut values: Vec<Option<f64>> =
             serde_json::from_str(&row.get::<String, _>("v")).unwrap_or_default();
-        let (mask, low) = crate::over_range::unpack(row.try_get::<Option<i64>, _>("over_range").ok().flatten());
+        let (mask, low) =
+            crate::over_range::unpack(row.try_get::<Option<i64>, _>("over_range").ok().flatten());
         for (i, value) in values.iter_mut().enumerate().take(32) {
             if mask & (1 << i) != 0 {
-                *value = Some(if low & (1 << i) != 0 { f64::NEG_INFINITY } else { f64::INFINITY });
+                *value = Some(if low & (1 << i) != 0 {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                });
             }
         }
         inputs.push_gs(

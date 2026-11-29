@@ -1,36 +1,36 @@
-mod prelude;
-#[cfg(test)]
-mod umbilical_owner_tests;
 #[cfg(test)]
 mod abort_disk_stall_tests;
-#[cfg(test)]
-mod held_launch_tests;
-#[cfg(test)]
-mod launch_mode_gate_tests;
-#[cfg(test)]
-mod launch_commit_proof_tests;
-#[cfg(test)]
-mod side_starvation_tests;
 #[cfg(test)]
 mod abort_fence_refusal_tests;
 #[cfg(test)]
 mod flight_command_order_tests;
+#[cfg(test)]
+mod held_launch_tests;
+#[cfg(test)]
+mod launch_commit_proof_tests;
+#[cfg(test)]
+mod launch_mode_gate_tests;
+mod prelude;
+#[cfg(test)]
+mod side_starvation_tests;
+#[cfg(test)]
+mod umbilical_owner_tests;
 use prelude::*;
 
 mod commands;
 use commands::log_command_dispatch;
 use commands::queue_locally_routed_flight_command_with_launch_revision;
 pub(crate) use commands::{
-    controller_packet, dispatch_abort_tx, flush_command_tx, queue_abort_packet, queue_automatic_abort_packet,
-    queue_automatic_controller_command, queue_locally_routed_flight_command,
-    queue_manual_abort_wire_receipted,
+    controller_packet, dispatch_abort_tx, flush_command_tx, queue_abort_packet,
+    queue_automatic_abort_packet, queue_automatic_controller_command,
+    queue_locally_routed_flight_command, queue_manual_abort_wire_receipted,
 };
 // The Valve Board overpressure acknowledgement must still reach the board while
 // an Abort is latched, so it uses the raw controller queue in every build.
-pub(crate) use commands::queue_controller_command;
 pub(crate) use commands::manual_abort_packet;
+pub(crate) use commands::queue_controller_command;
 #[cfg(test)]
-pub(crate) use commands::{queue_priority_manual_abort_packet, queue_manual_abort_wire};
+pub(crate) use commands::{queue_manual_abort_wire, queue_priority_manual_abort_packet};
 mod heartbeat;
 #[cfg(test)]
 pub(crate) use heartbeat::station_heartbeat;
@@ -39,13 +39,16 @@ pub(crate) use radio_io::radio_abort_frame_for_test;
 mod periodic;
 pub(crate) mod procedure_clock;
 mod radio_io;
+pub(crate) mod recording_diagnostics;
 pub(crate) mod recording_owner;
 mod rolling;
-pub(crate) mod recording_diagnostics;
-pub use radio_io::{CommsWorkerHandle, TransportTxActivity, TxQueueBudget,RecoveryFrameClassifier,register_radio_tx_budget,radio_tx_budget_diagnostics,set_radio_paced_bytes_per_s};
-pub(crate) use radio_io::{is_recovery_control_frame,RECOVERY_CONTROL_TYPES};
 #[cfg(test)]
 pub(crate) use radio_io::RouterServiceForTest;
+pub use radio_io::{
+    CommsWorkerHandle, RecoveryFrameClassifier, TransportTxActivity, TxQueueBudget,
+    radio_tx_budget_diagnostics, register_radio_tx_budget, set_radio_paced_bytes_per_s,
+};
+pub(crate) use radio_io::{RECOVERY_CONTROL_TYPES, is_recovery_control_frame};
 #[cfg(test)]
 use radio_io::{radio_command_log_line, spawn_dedicated_radio_io_threads};
 use radio_io::{spawn_comms_worker_threads, spawn_router_worker_thread};
@@ -126,8 +129,15 @@ pub(crate) fn launch_goes_to_flight_computer() -> bool {
 /// One operator FC command (Deploy/Expand, sensor re-inits, Kalman). An
 /// operator press is held, not queued, while an earlier FC command could drop
 /// it (Deploy/Expand).
-fn send_operator_flight_command(state: &Arc<AppState>, router: &Arc<Router>, cmd: &TelemetryCommand, operator_claim: bool) {
-    let Some(cmd_id) = hitl_flight_command_id(cmd) else { return };
+fn send_operator_flight_command(
+    state: &Arc<AppState>,
+    router: &Arc<Router>,
+    cmd: &TelemetryCommand,
+    operator_claim: bool,
+) {
+    let Some(cmd_id) = hitl_flight_command_id(cmd) else {
+        return;
+    };
     let result = if operator_claim {
         crate::operator_command_resend::submit_operator_flight_command(state, router, cmd_id)
     } else {
@@ -247,11 +257,28 @@ mod recovery_tests {
 
     #[test]
     fn an_fc_landing_is_relayed_to_the_ground_boards_once() {
-        assert!(relay_fc_landed(true, FlightState::Reefing, FlightState::Landed));
-        assert!(relay_fc_landed(true, FlightState::Launch, FlightState::Recovery));
-        assert!(!relay_fc_landed(true, FlightState::Landed, FlightState::Recovery), "already Landed on the wire");
-        assert!(!relay_fc_landed(false, FlightState::Descent, FlightState::Landed), "only the FC's report");
-        assert!(!relay_fc_landed(true, FlightState::Idle, FlightState::Landed), "not from a prelaunch state");
+        assert!(relay_fc_landed(
+            true,
+            FlightState::Reefing,
+            FlightState::Landed
+        ));
+        assert!(relay_fc_landed(
+            true,
+            FlightState::Launch,
+            FlightState::Recovery
+        ));
+        assert!(
+            !relay_fc_landed(true, FlightState::Landed, FlightState::Recovery),
+            "already Landed on the wire"
+        );
+        assert!(
+            !relay_fc_landed(false, FlightState::Descent, FlightState::Landed),
+            "only the FC's report"
+        );
+        assert!(
+            !relay_fc_landed(true, FlightState::Idle, FlightState::Landed),
+            "not from a prelaunch state"
+        );
     }
 
     #[tokio::test]
@@ -336,7 +363,8 @@ pub(crate) fn station_time_status() -> Option<crate::types::StationTimeStatus> {
         sync_state: status.state.code(),
         is_reference: status.is_reference,
         stratum: status.stratum,
-        error_bound_us: (status.error_bound_ns != u64::MAX).then_some(status.error_bound_ns / 1_000),
+        error_bound_us: (status.error_bound_ns != u64::MAX)
+            .then_some(status.error_bound_ns / 1_000),
         utc_source: match abs.source {
             crate::absolute_time::AbsoluteSource::GpsPps => "gps_pps",
             crate::absolute_time::AbsoluteSource::Gps => "gps",
@@ -427,8 +455,11 @@ fn refresh_station_network_time_sampled(router: &Router, host_ns: i64, sampled_m
     let status = abs.status();
     let correction_ns = abs.correction_ns();
     drop(abs);
-    let waited_ns = i64::try_from(router.clock_now_ns().saturating_sub(sampled_mono_ns)).unwrap_or(i64::MAX);
-    let utc_ns = host_ns.saturating_add(correction_ns).saturating_add(waited_ns);
+    let waited_ns =
+        i64::try_from(router.clock_now_ns().saturating_sub(sampled_mono_ns)).unwrap_or(i64::MAX);
+    let utc_ns = host_ns
+        .saturating_add(correction_ns)
+        .saturating_add(waited_ns);
     // Never feed 1970 or a stale RTC-less boot time as UTC.
     if status.source == crate::absolute_time::AbsoluteSource::Unsynced
         && !(1_577_836_800_000_000_000..4_354_819_200_000_000_000).contains(&utc_ns)
@@ -455,7 +486,11 @@ fn refresh_station_network_time_sampled(router: &Router, host_ns: i64, sampled_m
         log::debug!(
             "GPS UTC (delay {} us, {}) minus NTP host UTC: {diff} us",
             status.gps_delay_us,
-            if status.gps_delay_learned { "learned" } else { "default" }
+            if status.gps_delay_learned {
+                "learned"
+            } else {
+                "default"
+            }
         );
     }
 }
@@ -511,7 +546,10 @@ pub(crate) struct RxReadStamp {
 
 impl RxReadStamp {
     pub(crate) fn now() -> Self {
-        Self { at: std::time::Instant::now(), model_ms: crate::simulation_clock_ms() }
+        Self {
+            at: std::time::Instant::now(),
+            model_ms: crate::simulation_clock_ms(),
+        }
     }
 }
 
@@ -544,7 +582,8 @@ pub(crate) fn note_frame_written(
         return;
     }
     let end_ns = model_end_us.map_or_else(|| router.clock_now_ns(), |us| us.saturating_mul(1_000));
-    let trailing_ns = (trailing_bytes as u64).saturating_mul(10_000_000_000) / u64::from(baud.max(1));
+    let trailing_ns =
+        (trailing_bytes as u64).saturating_mul(10_000_000_000) / u64::from(baud.max(1));
     router.note_frame_sent(side, frame, end_ns.saturating_sub(trailing_ns));
 }
 
@@ -615,14 +654,18 @@ fn start_hitl_launch_clock_without_valve_board(state: &Arc<AppState>) {
     if !crate::runtime_mode::is_hitl() {
         return;
     }
-    let valve = crate::board_abort::BOARDS.iter().position(|b| *b == crate::types::Board::ValveBoard);
+    let valve = crate::board_abort::BOARDS
+        .iter()
+        .position(|b| *b == crate::types::Board::ValveBoard);
     if valve.is_some_and(|i| crate::board_abort::present_mask(state) & (1 << i) == 0) {
         start_launch_clock_from_valve_sequence_status(state);
     }
 }
 
 fn start_launch_clock_from_valve_sequence_status(state: &Arc<AppState>) {
-    if crate::gse::cold_flow::active(state){return;}
+    if crate::gse::cold_flow::active(state) {
+        return;
+    }
     if matches!(
         state.launch_clock_snapshot().kind,
         LaunchClockKind::TMinus | LaunchClockKind::TPlus
@@ -643,7 +686,9 @@ fn start_launch_clock_from_valve_sequence_status(state: &Arc<AppState>) {
 }
 
 fn transition_launch_clock_to_t_plus_from_pilot_open(state: &Arc<AppState>) {
-    if crate::gse::cold_flow::active(state){return;}
+    if crate::gse::cold_flow::active(state) {
+        return;
+    }
     if state.launch_clock_snapshot().kind != LaunchClockKind::TMinus {
         return;
     }
@@ -682,7 +727,10 @@ async fn send_local_ground_station_launch(
         // HITL warns only: the last report may come from a Valve Board that is
         // gone, leaving no way to close it and no way to send Launch.
         if crate::runtime_mode::is_hitl() {
-            emit_notification_warning(&state, "Vent valve is still reported open; sending Launch anyway (HITL).");
+            emit_notification_warning(
+                &state,
+                "Vent valve is still reported open; sending Launch anyway (HITL).",
+            );
         } else {
             warn_launch_blocked_by_vent_valve(&state);
             sequences::refresh_action_policy_now(&state);
@@ -695,11 +743,17 @@ async fn send_local_ground_station_launch(
         state.launch_clock_snapshot().kind,
         LaunchClockKind::TMinus | LaunchClockKind::TPlus
     ) {
-        emit_notification_warning(&state, "Launch not sent: the T-clock is already running. Use Reset all boards to send Launch again.");
+        emit_notification_warning(
+            &state,
+            "Launch not sent: the T-clock is already running. Use Reset all boards to send Launch again.",
+        );
         return;
     }
     if !state.try_begin_launch_sequence_command() {
-        emit_notification_warning(&state, "Launch not sent: the last Launch is still waiting for the Valve Board to start its sequence. Use Reset all boards to send Launch again.");
+        emit_notification_warning(
+            &state,
+            "Launch not sent: the last Launch is still waiting for the Valve Board to start its sequence. Use Reset all boards to send Launch again.",
+        );
         return;
     }
     if state.recording_status_snapshot().mode != RecordingModeWire::Recording {
@@ -751,8 +805,9 @@ async fn send_local_ground_station_launch(
     };
     // Station mode changes stay refused until the countdown starts.
     state.launch_mode_gate.mark_sent();
-    let queued =
-        crate::unpin::blocking(|| crate::gse::queue_admitted_launch_packets_counted(&state, &router, ticket, vec![packet]));
+    let queued = crate::unpin::blocking(|| {
+        crate::gse::queue_admitted_launch_packets_counted(&state, &router, ticket, vec![packet])
+    });
     if let Err(refusal) = queued {
         state.clear_launch_sequence_command_pending();
         state.launch_mode_gate.clear_sent();
@@ -801,16 +856,29 @@ fn report_refused_launch(
         emit_notification_warning(state, refusal.message);
         return;
     }
-    match crate::unpin::blocking(|| crate::gse::undo_unsent_launch(state, attempt, &refusal, packets)) {
+    match crate::unpin::blocking(|| {
+        crate::gse::undo_unsent_launch(state, attempt, &refusal, packets)
+    }) {
         Ok(()) => {
-            log::warn!("Launch refused with no packet taken, and undone: {}", refusal.message);
-            let reason = refusal.message.trim_end_matches(crate::gse::LAUNCH_STAYS_INHIBITED);
-            emit_notification_warning(state, format!("{}. Reason: {reason}", crate::gse::LAUNCH_UNDONE_MESSAGE));
+            log::warn!(
+                "Launch refused with no packet taken, and undone: {}",
+                refusal.message
+            );
+            let reason = refusal
+                .message
+                .trim_end_matches(crate::gse::LAUNCH_STAYS_INHIBITED);
+            emit_notification_warning(
+                state,
+                format!("{}. Reason: {reason}", crate::gse::LAUNCH_UNDONE_MESSAGE),
+            );
             sequences::refresh_action_policy_now(state);
             state.broadcast_action_policy_snapshot();
         }
         Err(why) => {
-            log::error!("Launch refused with no packet taken, not undone ({why}): {}", refusal.message);
+            log::error!(
+                "Launch refused with no packet taken, not undone ({why}): {}",
+                refusal.message
+            );
             emit_notification_warning(state, format!("{} (not undone: {why})", refusal.message));
         }
     }
@@ -842,7 +910,10 @@ async fn send_flight_computer_launch(
         // HITL warns only: the last report may come from a Valve Board that is
         // gone, leaving no way to close it and no way to send Launch.
         if crate::runtime_mode::is_hitl() {
-            emit_notification_warning(&state, "Vent valve is still reported open; sending Launch anyway (HITL).");
+            emit_notification_warning(
+                &state,
+                "Vent valve is still reported open; sending Launch anyway (HITL).",
+            );
         } else {
             warn_launch_blocked_by_vent_valve(&state);
             sequences::refresh_action_policy_now(&state);
@@ -855,7 +926,10 @@ async fn send_flight_computer_launch(
         state.launch_clock_snapshot().kind,
         LaunchClockKind::TMinus | LaunchClockKind::TPlus
     ) {
-        emit_notification_warning(&state, "Launch not sent: the T-clock is already running. Use Reset all boards to send Launch again.");
+        emit_notification_warning(
+            &state,
+            "Launch not sent: the T-clock is already running. Use Reset all boards to send Launch again.",
+        );
         return;
     }
     if state.recording_status_snapshot().mode != RecordingModeWire::Recording {
@@ -919,8 +993,9 @@ async fn send_flight_computer_launch(
     // Station mode changes stay refused until the countdown starts. A partly
     // admitted Launch below keeps refusing them: a packet may be on its way.
     state.launch_mode_gate.mark_sent();
-    let queued =
-        crate::unpin::blocking(|| crate::gse::queue_admitted_launch_packets_counted(&state, &router, ticket, packets));
+    let queued = crate::unpin::blocking(|| {
+        crate::gse::queue_admitted_launch_packets_counted(&state, &router, ticket, packets)
+    });
     if let Err(refusal) = queued {
         // An accepted first packet remains an honest SDK owner. Only a
         // zero-owner CoreBusy suffix was re-offered (inside the same window);
@@ -957,7 +1032,9 @@ async fn send_flight_computer_launch(
     let flight_command_sent = true;
     let valve_command_sent = true;
     if flight_command_sent || valve_command_sent {
-        if (crate::runtime_mode::is_hitl_or_test_fire() || crate::runtime_mode::is_igt()) && pressed.is_none() {
+        if (crate::runtime_mode::is_hitl_or_test_fire() || crate::runtime_mode::is_igt())
+            && pressed.is_none()
+        {
             crate::auto_zero::launch(&state);
         }
         state.set_launch_indicator_latched(true);
@@ -1094,13 +1171,31 @@ async fn send_held_launch(state: Arc<AppState>, router: Arc<Router>, held: HeldL
     match cmd {
         TelemetryCommand::Launch => {
             if !launch_goes_to_flight_computer() {
-                send_local_ground_station_launch(state, router, held.launch_revision, Some(held.pressed)).await;
+                send_local_ground_station_launch(
+                    state,
+                    router,
+                    held.launch_revision,
+                    Some(held.pressed),
+                )
+                .await;
             } else {
-                send_flight_computer_launch(state, router, held.launch_revision, Some(held.pressed)).await;
+                send_flight_computer_launch(
+                    state,
+                    router,
+                    held.launch_revision,
+                    Some(held.pressed),
+                )
+                .await;
             }
         }
         TelemetryCommand::GroundStationLaunch if crate::runtime_mode::is_hitl_or_test_fire() => {
-            send_local_ground_station_launch(state, router, held.launch_revision, Some(held.pressed)).await;
+            send_local_ground_station_launch(
+                state,
+                router,
+                held.launch_revision,
+                Some(held.pressed),
+            )
+            .await;
         }
         _ => {}
     }
@@ -1181,12 +1276,23 @@ pub async fn telemetry_task(
         tokio::spawn(async move {
             while let Some(pkt) = packet_rx.recv().await {
                 let rows = match pkt {
-                    crate::ring_buffer::ReceivedPacket::Telemetry { packet: pkt, ingress_generation } => {
+                    crate::ring_buffer::ReceivedPacket::Telemetry {
+                        packet: pkt,
+                        ingress_generation,
+                    } => {
                         #[cfg(test)]
-                        queued_phase_probe::before_bulk_entry(&state, &pkt, ingress_generation).await;
+                        queued_phase_probe::before_bulk_entry(&state, &pkt, ingress_generation)
+                            .await;
                         #[cfg(test)]
                         let probe_packet_id = pkt.packet_id();
-                        let rows = handle_packet_at_ingress(&state, &db_tx, &db_overflow, pkt, ingress_generation).await;
+                        let rows = handle_packet_at_ingress(
+                            &state,
+                            &db_tx,
+                            &db_overflow,
+                            pkt,
+                            ingress_generation,
+                        )
+                        .await;
                         #[cfg(test)]
                         queued_phase_probe::after_bulk_entry(&state, probe_packet_id);
                         rows
@@ -1203,7 +1309,10 @@ pub async fn telemetry_task(
 
     #[cfg(test)]
     if crate::runtime_mode::is_test_fire() {
-        crate::recovery_pending_probe::packet_worker_registered(&state, packet_worker.abort_handle());
+        crate::recovery_pending_probe::packet_worker_registered(
+            &state,
+            packet_worker.abort_handle(),
+        );
     }
     let mut worker_startup_failed = false;
     let router_worker = match spawn_router_worker_thread(router.clone(), state.clone()) {
@@ -2045,18 +2154,51 @@ pub(crate) fn fill_output_packet(state: &AppState, name: &str) -> Option<(DataTy
     let actuator = crate::telemetry_schema::data_type("ACTUATOR_COMMAND");
     let pick = |is_on: bool, off: u8, open: u8| if is_on { off } else { open };
     Some(match name {
-        "Pilot" => (valve, pick(on(V::PilotOpen as u8), V::PilotClose as u8, V::PilotOpen as u8)),
+        "Pilot" => (
+            valve,
+            pick(
+                on(V::PilotOpen as u8),
+                V::PilotClose as u8,
+                V::PilotOpen as u8,
+            ),
+        ),
         "NormallyOpen" => {
             let key = V::NormallyOpenOpen as u8;
-            let close = effective_umbilical_valve_state(state, key).unwrap_or(
-                state.local_flight_state_snapshot() == FlightState::Armed,
-            );
-            (valve, pick(close, V::NormallyOpenClose as u8, V::NormallyOpenOpen as u8))
+            let close = effective_umbilical_valve_state(state, key)
+                .unwrap_or(state.local_flight_state_snapshot() == FlightState::Armed);
+            (
+                valve,
+                pick(close, V::NormallyOpenClose as u8, V::NormallyOpenOpen as u8),
+            )
         }
-        "Dump" => (valve, pick(on(V::DumpOpen as u8), V::DumpClose as u8, V::DumpOpen as u8)),
-        "Igniter" => (actuator, pick(on(A::IgniterOn as u8), A::IgniterOff as u8, A::IgniterOn as u8)),
-        "Nitrogen" => (actuator, pick(on(A::NitrogenOpen as u8), A::NitrogenClose as u8, A::NitrogenOpen as u8)),
-        "Nitrous" => (actuator, pick(on(A::NitrousOpen as u8), A::NitrousClose as u8, A::NitrousOpen as u8)),
+        "Dump" => (
+            valve,
+            pick(on(V::DumpOpen as u8), V::DumpClose as u8, V::DumpOpen as u8),
+        ),
+        "Igniter" => (
+            actuator,
+            pick(
+                on(A::IgniterOn as u8),
+                A::IgniterOff as u8,
+                A::IgniterOn as u8,
+            ),
+        ),
+        "Nitrogen" => (
+            actuator,
+            pick(
+                on(A::NitrogenOpen as u8),
+                A::NitrogenClose as u8,
+                A::NitrogenOpen as u8,
+            ),
+        ),
+        "Nitrous" => (
+            actuator,
+            pick(
+                on(A::NitrousOpen as u8),
+                A::NitrousClose as u8,
+                A::NitrousOpen as u8,
+            ),
+        ),
         "NitrogenClose" => (actuator, A::NitrogenClose as u8),
         "NitrousClose" => (actuator, A::NitrousClose as u8),
         _ => return None,
@@ -2238,7 +2380,8 @@ async fn insert_db_batch_once(
             } => {
                 // Over-range markers in the in-flight values_json become null
                 // plus the packed `over_range` column (crate::over_range).
-                let (values_json, over_range) = crate::over_range::split_values_json(values_json.as_deref());
+                let (values_json, over_range) =
+                    crate::over_range::split_values_json(values_json.as_deref());
                 if over_range.is_some() {
                     sqlx::query(
                         "INSERT INTO telemetry (timestamp_ms, source_timestamp_ms, data_type, sender_id, values_json, payload_json, over_range) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -2317,10 +2460,11 @@ async fn flush_recording_batch(
         return true;
     }
     if let Some(active) = active
-        && let Err(e) = insert_db_batch_with_retry(active, batch).await {
-            eprintln!("DB insert failed after retry; preserving batch for retry: {e}");
-            return false;
-        }
+        && let Err(e) = insert_db_batch_with_retry(active, batch).await
+    {
+        eprintln!("DB insert failed after retry; preserving batch for retry: {e}");
+        return false;
+    }
     batch.clear();
     true
 }
@@ -2337,7 +2481,8 @@ async fn rotate_placeholder_db(state: &Arc<AppState>, mode: RecordingMode) {
     match open_in_memory_telemetry_db().await {
         Ok(db) => {
             state.replace_telemetry_db(db, "sqlite::memory:".to_string());
-            state.set_recording_status(RecordingStatusMsg::new(RecordingModeWire::from(mode), None));
+            state
+                .set_recording_status(RecordingStatusMsg::new(RecordingModeWire::from(mode), None));
         }
         Err(err) => {
             emit_warning(
@@ -2533,7 +2678,9 @@ pub(crate) fn capture_umbilical_status_at_ingress(
                 timestamp_ms: get_current_timestamp_ms() as i64,
                 data_type: pkt.data_type().as_str().to_string(),
                 sender_id,
-                values: Vec::new(), over_range: 0, over_range_low: 0,
+                values: Vec::new(),
+                over_range: 0,
+                over_range_low: 0,
             };
             state.ring_buffer.lock().unwrap().push(
                 crate::ring_buffer::ReceivedPacket::AppliedStatus {
@@ -2572,25 +2719,30 @@ impl UmbilicalReports {
     pub(crate) fn start(state: &Arc<AppState>) -> std::io::Result<Self> {
         let (reports, received) = std::sync::mpsc::channel::<(Packet, ValidatedUmbilicalStatus)>();
         let state = Arc::downgrade(state);
-        std::thread::Builder::new().name("board_reports".to_string()).spawn(move || {
-            for (packet, capture) in received {
-                let Some(state) = state.upgrade() else { return };
-                // Judged by the clocks captured at ingress, not by this wait.
-                if let Some(row) = apply_captured_status_inner(&state, capture) {
-                    state.cache_recent_telemetry(row.clone());
-                    let _ = state.ws_tx.send(row.clone());
-                    state
-                        .ring_buffer
-                        .lock()
-                        .unwrap()
-                        .push(crate::ring_buffer::ReceivedPacket::AppliedStatus { packet, row });
+        std::thread::Builder::new()
+            .name("board_reports".to_string())
+            .spawn(move || {
+                for (packet, capture) in received {
+                    let Some(state) = state.upgrade() else { return };
+                    // Judged by the clocks captured at ingress, not by this wait.
+                    if let Some(row) = apply_captured_status_inner(&state, capture) {
+                        state.cache_recent_telemetry(row.clone());
+                        let _ = state.ws_tx.send(row.clone());
+                        state.ring_buffer.lock().unwrap().push(
+                            crate::ring_buffer::ReceivedPacket::AppliedStatus { packet, row },
+                        );
+                    }
                 }
-            }
-        })?;
+            })?;
         Ok(Self(reports))
     }
     /// One valid board output report received by this station.
-    pub(crate) fn receive(&self, state: &AppState, packet: &Packet, capture: ValidatedUmbilicalStatus) {
+    pub(crate) fn receive(
+        &self,
+        state: &AppState,
+        packet: &Packet,
+        capture: ValidatedUmbilicalStatus,
+    ) {
         state.mark_packet_received(capture.received_ms());
         note_umbilical_status_heard(state, &capture);
         let _ = self.0.send((packet.clone(), capture));
@@ -2630,7 +2782,14 @@ fn apply_captured_status_inner(
         if cmd_id == ValveBoardCommands::Sequence as u8 {
             // Only this already validated VB owner can publish sequence activity.
             // Retained launch metadata and unrelated board states do not own it.
-            if !state.operator_queue.observe_fill_launch_active(on,pkt.timestamp() as i64,pkt.packet_id(),receipt) {return None;}
+            if !state.operator_queue.observe_fill_launch_active(
+                on,
+                pkt.timestamp() as i64,
+                pkt.packet_id(),
+                receipt,
+            ) {
+                return None;
+            }
             if on {
                 start_launch_clock_from_valve_sequence_status(state);
             }
@@ -2681,7 +2840,9 @@ fn apply_captured_status_inner(
                 timestamp_ms: received_ms as i64,
                 data_type: VALVE_STATE_DATA_TYPE.to_string(),
                 sender_id,
-                values: valve_state_values(state).into_iter().collect(), over_range: 0, over_range_low: 0,
+                values: valve_state_values(state).into_iter().collect(),
+                over_range: 0,
+                over_range_low: 0,
             });
         }
     }
@@ -2741,15 +2902,20 @@ pub(crate) mod queued_phase_probe;
 /// must supply the original immutable SDK ingress generation instead.
 #[cfg(test)]
 async fn handle_packet(
-    state: &Arc<AppState>, db_tx: &mpsc::Sender<DbQueueItem>,
-    db_overflow: &DbOverflow, pkt: Packet,
+    state: &Arc<AppState>,
+    db_tx: &mpsc::Sender<DbQueueItem>,
+    db_overflow: &DbOverflow,
+    pkt: Packet,
 ) -> Vec<TelemetryRow> {
     let original = crate::gse::automatic_generation(state);
     handle_packet_at_ingress(state, db_tx, db_overflow, pkt, original).await
 }
 async fn handle_packet_at_ingress(
-    state: &Arc<AppState>, db_tx: &mpsc::Sender<DbQueueItem>,
-    db_overflow: &DbOverflow, pkt: Packet, receive_generation: u64,
+    state: &Arc<AppState>,
+    db_tx: &mpsc::Sender<DbQueueItem>,
+    db_overflow: &DbOverflow,
+    pkt: Packet,
+    receive_generation: u64,
 ) -> Vec<TelemetryRow> {
     #[cfg(test)]
     if crate::runtime_mode::is_test_fire() {
@@ -2761,8 +2927,11 @@ async fn handle_packet_at_ingress(
     // Capture ORIGINAL Stop/generation before resolving a compact source:
     // identity lookup can wait on SDK state and must never freshen this owner.
     let original_entry = (receive_generation == crate::gse::automatic_generation(state))
-        .then(|| crate::automatic_startup_idle::Captured::capture(state, primary_role)
-            .filter(|captured| captured.generation == receive_generation)).flatten();
+        .then(|| {
+            crate::automatic_startup_idle::Captured::capture(state, primary_role)
+                .filter(|captured| captured.generation == receive_generation)
+        })
+        .flatten();
     let automatic_origin = original_entry.filter(|_| {
         matches!(state.board_from_network_sender(pkt.sender()), Some(board) if board != Board::GroundStation)
     });
@@ -2771,7 +2940,16 @@ async fn handle_packet_at_ingress(
         crate::network_stamp::Stamp::of(&pkt),
         procedure_clock::timestamp_ms(),
     );
-    let rows = handle_packet_inner(state, db_tx, db_overflow, pkt, primary_role, automatic_origin, receive_generation).await;
+    let rows = handle_packet_inner(
+        state,
+        db_tx,
+        db_overflow,
+        pkt,
+        primary_role,
+        automatic_origin,
+        receive_generation,
+    )
+    .await;
     for row in &rows {
         crate::telemetry_provenance::note(row, source);
     }
@@ -2828,7 +3006,8 @@ async fn handle_packet_inner(
     if crate::runtime_mode::is_test_fire() {
         crate::recovery_pending_probe::before_automatic(state, &pkt).await;
     }
-    if crate::runtime_mode::is_test_fire() && state.all_required_boards_seen()
+    if crate::runtime_mode::is_test_fire()
+        && state.all_required_boards_seen()
         && let Some(original) = automatic_origin
     {
         crate::automatic_startup_idle::publish(state, original).await;
@@ -2887,16 +3066,21 @@ async fn handle_packet_inner(
                 let now_ms = get_current_timestamp_ms() as i64;
                 let context = crate::daq_input_health::Context {
                     chamber_pt_installed,
-                    station_mcp_vref_mv: (station_mcp_vref_v.is_finite() && station_mcp_vref_v > 0.0)
+                    station_mcp_vref_mv: (station_mcp_vref_v.is_finite()
+                        && station_mcp_vref_v > 0.0)
                         .then(|| (station_mcp_vref_v * 1000.0).round() as u16),
                     in_burn: crate::daq_input_health::in_burn_window(
                         launch_clock_t0_ms(&state.launch_clock_snapshot()),
                         now_ms,
                     ),
                 };
-                for alert in crate::daq_input_health::observe_alerts(&sender_id, &report, now_ms, context, |sensor| {
-                    derived::claim_daq_rail_alert(&sender_id, sensor, now_ms)
-                }) {
+                for alert in crate::daq_input_health::observe_alerts(
+                    &sender_id,
+                    &report,
+                    now_ms,
+                    context,
+                    |sensor| derived::claim_daq_rail_alert(&sender_id, sensor, now_ms),
+                ) {
                     if alert.critical {
                         crate::web::emit_error(state, alert.text);
                     } else {
@@ -2931,7 +3115,11 @@ async fn handle_packet_inner(
             get_current_timestamp_ms(),
         );
         if accepted {
-            crate::daq_dac::observe_status(state, pkt.payload(), crate::network_stamp::Stamp::of(&pkt));
+            crate::daq_dac::observe_status(
+                state,
+                pkt.payload(),
+                crate::network_stamp::Stamp::of(&pkt),
+            );
             recording_diagnostics::raw_health(state, db_tx, &pkt, &sender_id);
         }
         return Vec::new();
@@ -2947,13 +3135,17 @@ async fn handle_packet_inner(
 
     if pkt.data_type() == crate::telemetry_schema::data_type("BOARD_HEALTH") {
         if let Ok(words) = pkt.data_as_u32() {
-            let accepted = state.network_health.lock().unwrap().observe_diagnostics_with_source(
-                &sender_id,
-                &words,
-                std::time::Instant::now(),
-                get_current_timestamp_ms(),
-                Some(pkt.timestamp()),
-            );
+            let accepted = state
+                .network_health
+                .lock()
+                .unwrap()
+                .observe_diagnostics_with_source(
+                    &sender_id,
+                    &words,
+                    std::time::Instant::now(),
+                    get_current_timestamp_ms(),
+                    Some(pkt.timestamp()),
+                );
             if accepted {
                 recording_diagnostics::raw_health(state, db_tx, &pkt, &sender_id);
                 if crate::types::canonical_sender_id(sender_id.trim()) == "RF"
@@ -2986,8 +3178,10 @@ async fn handle_packet_inner(
     if pkt.data_type() == crate::telemetry_schema::data_type("WARNING") {
         // A test fire has no AV bay; its boards raise no warnings there.
         if crate::station_mode::local_mode() == crate::station_mode::Mode::TestFire
-            && crate::alert_conditions::BoardKey::from_sender(crate::types::canonical_sender_id(sender_id.trim()))
-                .is_some_and(|board| crate::alert_conditions::AV_BAY.contains(&board))
+            && crate::alert_conditions::BoardKey::from_sender(crate::types::canonical_sender_id(
+                sender_id.trim(),
+            ))
+            .is_some_and(|board| crate::alert_conditions::AV_BAY.contains(&board))
         {
             return Vec::new();
         }
@@ -3031,7 +3225,10 @@ async fn handle_packet_inner(
         if sender_id == Board::FlightComputer.sender_id() {
             crate::recovery_events::observe_fc_message(state, &message, pkt.timestamp() as i64);
             crate::flight_maxima::observe_fc_message(state, &message, pkt.timestamp() as i64);
-            crate::flight_review::note(pkt.timestamp() as i64, crate::flight_review::LiveEntry::Message(format!("FC: {message}")));
+            crate::flight_review::note(
+                pkt.timestamp() as i64,
+                crate::flight_review::LiveEntry::Message(format!("FC: {message}")),
+            );
         }
         let message = format!("{sender_id}: {message}");
         let (message_id, inserted) = state.add_backend_message(message.clone());
@@ -3070,21 +3267,26 @@ async fn handle_packet_inner(
         // Set (a) only; a retired value from old firmware maps to its nearest
         // network value and is logged once. A network value equal to the
         // current one keeps the GS-internal detail (the fill sub-phase).
-        let new_flight_state = match crate::types::network_flight_state_from_wire(pkt_data, &sender_id) {
-            Some(network) => {
-                let current = state.local_flight_state_snapshot();
-                if current.network() == network { current } else { network.local() }
-            }
-            None => {
-                report_parse_error(
-                    state,
-                    &sender_id,
-                    &pkt.data_type().as_str(),
-                    "unknown flight-state code",
-                );
-                return Vec::new();
-            }
-        };
+        let new_flight_state =
+            match crate::types::network_flight_state_from_wire(pkt_data, &sender_id) {
+                Some(network) => {
+                    let current = state.local_flight_state_snapshot();
+                    if current.network() == network {
+                        current
+                    } else {
+                        network.local()
+                    }
+                }
+                None => {
+                    report_parse_error(
+                        state,
+                        &sender_id,
+                        &pkt.data_type().as_str(),
+                        "unknown flight-state code",
+                    );
+                    return Vec::new();
+                }
+            };
         // FC is the flight-state authority; local GS publications carry the host
         // state. Other boards retain their own state telemetry in every phase,
         // including Startup/Idle: their reports never rewrite the global master,
@@ -3119,10 +3321,16 @@ async fn handle_packet_inner(
         // The FC's own report feeds its detailed phase (shown beside "In
         // flight") whether or not it moves the station's state.
         if fc && !retired_ingress && !self_echo {
-            crate::fc_phase::observe(state, pkt_data, crate::fc_phase::Source::FcFlightState, pkt.timestamp() as i64);
+            crate::fc_phase::observe(
+                state,
+                pkt_data,
+                crate::fc_phase::Source::FcFlightState,
+                pkt.timestamp() as i64,
+            );
         }
-        if retired_ingress || ((self_echo || (gs && primary_role))
-            && procedure_clock::now().model_monotonic_ms().is_some())
+        if retired_ingress
+            || ((self_echo || (gs && primary_role))
+                && procedure_clock::now().model_monotonic_ms().is_some())
         {
             queue_db_write(
                 state,
@@ -3141,17 +3349,25 @@ async fn handle_packet_inner(
             )
             .await;
         }
-        if retired_ingress || self_echo || (gs && primary_role) || (!gs
-            && (!fc || new_flight_state == FlightState::Aborted
-                || (fc && prelaunch(new_flight_state) && crate::operator_phase::fc_prelaunch_is_raw(state))
-                || (!prelaunch(current) && prelaunch(new_flight_state))
-                || current == FlightState::Aborted))
+        if retired_ingress
+            || self_echo
+            || (gs && primary_role)
+            || (!gs
+                && (!fc
+                    || new_flight_state == FlightState::Aborted
+                    || (fc
+                        && prelaunch(new_flight_state)
+                        && crate::operator_phase::fc_prelaunch_is_raw(state))
+                    || (!prelaunch(current) && prelaunch(new_flight_state))
+                    || current == FlightState::Aborted))
         {
             return vec![TelemetryRow {
                 timestamp_ms: get_current_timestamp_ms() as i64,
                 data_type: "FLIGHT_STATE".into(),
                 sender_id,
-                values: vec![Some(pkt_data as f32)], over_range: 0, over_range_low: 0,
+                values: vec![Some(pkt_data as f32)],
+                over_range: 0,
+                over_range_low: 0,
             }];
         }
         let relay_landed = {
@@ -3159,14 +3375,22 @@ async fn handle_packet_inner(
             // The original snapshot is not final authority across a local Stop
             // admission or reset. A delayed FC phase must not undo either owner.
             if receive_generation != crate::gse::automatic_generation(state)
-                || (!gs && (!fc || new_flight_state == FlightState::Aborted
-                    || (fc && prelaunch(new_flight_state) && crate::operator_phase::fc_prelaunch_is_raw(state))
-                    || (!prelaunch(*fs) && prelaunch(new_flight_state))
-                    || *fs == FlightState::Aborted)) {
+                || (!gs
+                    && (!fc
+                        || new_flight_state == FlightState::Aborted
+                        || (fc
+                            && prelaunch(new_flight_state)
+                            && crate::operator_phase::fc_prelaunch_is_raw(state))
+                        || (!prelaunch(*fs) && prelaunch(new_flight_state))
+                        || *fs == FlightState::Aborted))
+            {
                 return vec![TelemetryRow {
                     timestamp_ms: get_current_timestamp_ms() as i64,
-                    data_type: "FLIGHT_STATE".into(), sender_id,
-                    values: vec![Some(pkt_data as f32)], over_range: 0, over_range_low: 0,
+                    data_type: "FLIGHT_STATE".into(),
+                    sender_id,
+                    values: vec![Some(pkt_data as f32)],
+                    over_range: 0,
+                    over_range_low: 0,
                 }];
             }
             let previous = *fs;
@@ -3177,12 +3401,15 @@ async fn handle_packet_inner(
         // the ground boards follow the station alone (the DAQ refuses any other
         // writer): without this the DAQ stayed in Launch after the landing and
         // never served its SD launch file. The station writes Landed itself once.
-        if relay_landed && !crate::rrls::is_rrls()
+        if relay_landed
+            && !crate::rrls::is_rrls()
             && let Some(router) = state.topology_router.get()
         {
             match crate::network_variables::set_flight_state(router, FlightState::Landed as u8) {
                 Ok(()) => log::info!("FC reported Landed: published Landed to the ground boards"),
-                Err(err) => log::warn!("FC reported Landed but the Landed FLIGHT_STATE was not published: {err}"),
+                Err(err) => log::warn!(
+                    "FC reported Landed but the Landed FLIGHT_STATE was not published: {err}"
+                ),
             }
         }
         // Deployments follow the FC's detailed phase (fc_phase); an accepted
@@ -3275,7 +3502,8 @@ async fn handle_packet_inner(
 
     if pkt.data_type() == crate::telemetry_schema::data_type("AB_IGNITER_SENSE") {
         // Keep boot/sequence words exact; f32 cannot carry their identities.
-        let source_is_actuator = state.board_from_network_sender(&sender_id) == Some(Board::ActuatorBoard)
+        let source_is_actuator = state.board_from_network_sender(&sender_id)
+            == Some(Board::ActuatorBoard)
             && pkt.endpoints() == [crate::telemetry_schema::endpoint("GROUND_STATION")];
         // Network time now in the packet's own time base (its true age).
         let source_now = crate::network_stamp::receipt_ms_for_packet(
@@ -3286,35 +3514,57 @@ async fn handle_packet_inner(
         let receipt = std::time::Instant::now();
         let observation = pkt.data_as_u32().ok().and_then(|words| {
             // All SDK/config/clock work precedes this short pure tracker lock.
-            state.igniter_sense.lock().unwrap().observe(source_is_actuator,
-                &words, pkt.timestamp(), source_now, receipt)
+            state.igniter_sense.lock().unwrap().observe(
+                source_is_actuator,
+                &words,
+                pkt.timestamp(),
+                source_now,
+                receipt,
+            )
         });
         let mut rows = Vec::new();
         if let Some(observed) = observation {
             // Six16-bit limbs retain boot+sequence exactly in JSON f32 values;
             // display can pair a status with its original ADC sample.
-            let owner = [0_u32,16,32,48].into_iter()
-                .map(|shift|Some(((observed.boot >> shift)&0xffff) as f32))
-                .chain([Some((observed.sequence&0xffff) as f32),Some((observed.sequence>>16) as f32)])
+            let owner = [0_u32, 16, 32, 48]
+                .into_iter()
+                .map(|shift| Some(((observed.boot >> shift) & 0xffff) as f32))
+                .chain([
+                    Some((observed.sequence & 0xffff) as f32),
+                    Some((observed.sequence >> 16) as f32),
+                ])
                 .collect::<Vec<_>>();
-            let mut status_values=vec![Some(observed.status as u8 as f32),
+            let mut status_values = vec![
+                Some(observed.status as u8 as f32),
                 observed.total_sample_age_ms.map(|n| n as f32),
-                (observed.reference_age_ms != u32::MAX).then_some(observed.reference_age_ms as f32), observed.capability.map(f32::from)];
+                (observed.reference_age_ms != u32::MAX).then_some(observed.reference_age_ms as f32),
+                observed.capability.map(f32::from),
+            ];
             status_values.extend(owner.iter().copied());
-            status_values.extend([0_u32,16,32,48].into_iter()
-                .map(|shift|Some(((source_now >> shift)&0xffff) as f32)));
+            status_values.extend(
+                [0_u32, 16, 32, 48]
+                    .into_iter()
+                    .map(|shift| Some(((source_now >> shift) & 0xffff) as f32)),
+            );
             rows.push(TelemetryRow {
-                timestamp_ms: ts_ms, data_type: "IGNITER_SENSE_STATUS".into(), sender_id: sender_id.clone(),
+                timestamp_ms: ts_ms,
+                data_type: "IGNITER_SENSE_STATUS".into(),
+                sender_id: sender_id.clone(),
                 // Capability1:model_supply_mismatch is information, not an Abort/error producer.
-                values: status_values, over_range: 0, over_range_low: 0,
+                values: status_values,
+                over_range: 0,
+                over_range_low: 0,
             });
             if let Some(signal) = observed.signal {
-                let mut signal_values=vec![signal.raw_counts,signal.volts,signal.amps];
+                let mut signal_values = vec![signal.raw_counts, signal.volts, signal.amps];
                 signal_values.extend(owner.iter().copied());
                 let row = TelemetryRow {
                     timestamp_ms: signal.source_utc_ms.unwrap_or(ts_ms),
-                    data_type: "IGNITER_SENSE_SIGNAL".into(), sender_id: sender_id.clone(),
-                    values: signal_values, over_range: 0, over_range_low: 0,
+                    data_type: "IGNITER_SENSE_SIGNAL".into(),
+                    sender_id: sender_id.clone(),
+                    values: signal_values,
+                    over_range: 0,
+                    over_range_low: 0,
                 };
                 crate::telemetry_provenance::note(&row, signal.source_utc_ms);
                 rows.push(row);
@@ -3322,20 +3572,41 @@ async fn handle_packet_inner(
         }
         // Exact original wire metadata is available to recording/export/replay.
         if should_persist_telemetry_sample(&data_type_str, &sender_id, ts_ms) {
-            queue_db_write(state, db_tx, db_overflow, DbWrite::Telemetry {
-                timestamp_ms: ts_ms, source_timestamp_ms: i64::try_from(pkt.timestamp()).ok(),
-                data_type: data_type_str, sender_id: sender_id.clone(),
-                values_json: None, payload_json: payload_json.clone(),
-            }).await;
+            queue_db_write(
+                state,
+                db_tx,
+                db_overflow,
+                DbWrite::Telemetry {
+                    timestamp_ms: ts_ms,
+                    source_timestamp_ms: i64::try_from(pkt.timestamp()).ok(),
+                    data_type: data_type_str,
+                    sender_id: sender_id.clone(),
+                    values_json: None,
+                    payload_json: payload_json.clone(),
+                },
+            )
+            .await;
         }
         for row in &rows {
             if should_persist_telemetry_sample(&row.data_type, &sender_id, row.timestamp_ms) {
-                queue_db_write(state, db_tx, db_overflow, DbWrite::Telemetry {
-                    timestamp_ms: row.timestamp_ms,
-                    source_timestamp_ms: if row.data_type == "IGNITER_SENSE_SIGNAL" { crate::telemetry_provenance::source(row) } else { i64::try_from(pkt.timestamp()).ok() },
-                    data_type: row.data_type.clone(), sender_id: sender_id.clone(),
-                    values_json: telemetry_values_json(&row.values), payload_json: payload_json.clone(),
-                }).await;
+                queue_db_write(
+                    state,
+                    db_tx,
+                    db_overflow,
+                    DbWrite::Telemetry {
+                        timestamp_ms: row.timestamp_ms,
+                        source_timestamp_ms: if row.data_type == "IGNITER_SENSE_SIGNAL" {
+                            crate::telemetry_provenance::source(row)
+                        } else {
+                            i64::try_from(pkt.timestamp()).ok()
+                        },
+                        data_type: row.data_type.clone(),
+                        sender_id: sender_id.clone(),
+                        values_json: telemetry_values_json(&row.values),
+                        payload_json: payload_json.clone(),
+                    },
+                )
+                .await;
             }
         }
         return rows;
@@ -3346,14 +3617,20 @@ async fn handle_packet_inner(
     if pkt.data_type() == crate::telemetry_schema::data_type("SIM_SAMPLE") {
         let values = telemetry_f32_values(&pkt).unwrap_or_default();
         if should_persist_telemetry_sample(&data_type_str, &sender_id, ts_ms) {
-            queue_db_write(state, db_tx, db_overflow, DbWrite::Telemetry {
-                timestamp_ms: ts_ms,
-                source_timestamp_ms: Some(pkt.timestamp() as i64),
-                data_type: data_type_str.clone(),
-                sender_id: sender_id.clone(),
-                values_json: telemetry_values_json(&values),
-                payload_json: payload_json.clone(),
-            }).await;
+            queue_db_write(
+                state,
+                db_tx,
+                db_overflow,
+                DbWrite::Telemetry {
+                    timestamp_ms: ts_ms,
+                    source_timestamp_ms: Some(pkt.timestamp() as i64),
+                    data_type: data_type_str.clone(),
+                    sender_id: sender_id.clone(),
+                    values_json: telemetry_values_json(&values),
+                    payload_json: payload_json.clone(),
+                },
+            )
+            .await;
         }
         return crate::igt::sim_rows(state, &sender_id, ts_ms, &values);
     }
@@ -3605,7 +3882,9 @@ async fn handle_packet_inner(
                 timestamp_ms: ts_ms,
                 data_type: data_type_str,
                 sender_id,
-                values: Vec::new(), over_range: 0, over_range_low: 0,
+                values: Vec::new(),
+                over_range: 0,
+                over_range_low: 0,
             }];
         }
 
@@ -3759,7 +4038,9 @@ fn launch_clock_t0_ms(clock: &crate::telemetry_db::LaunchClockMsg) -> Option<i64
     match clock.kind {
         LaunchClockKind::Idle => None,
         LaunchClockKind::TPlus => clock.anchor_timestamp_ms,
-        LaunchClockKind::TMinus => clock.anchor_timestamp_ms.map(|at| at.saturating_add(clock.duration_ms.unwrap_or(0))),
+        LaunchClockKind::TMinus => clock
+            .anchor_timestamp_ms
+            .map(|at| at.saturating_add(clock.duration_ms.unwrap_or(0))),
     }
 }
 
@@ -3790,13 +4071,13 @@ mod tests {
         let clock = Arc::new(AtomicU64::new(1_000_000));
         let input = clock.clone();
         let router = Router::new_with_clock(
-            sedsnet::router::RouterConfig::new([]).with_sender("STATION").with_timesync(
-                sedsnet::timesync::TimeSyncConfig {
+            sedsnet::router::RouterConfig::new([])
+                .with_sender("STATION")
+                .with_timesync(sedsnet::timesync::TimeSyncConfig {
                     role: sedsnet::timesync::TimeSyncRole::Source,
                     priority: 50,
                     ..Default::default()
-                },
-            ),
+                }),
             Box::new(move || input.load(Ordering::SeqCst)),
         );
         let host_ns = 1_800_000_000_000i64 * 1_000_000;
@@ -3811,7 +4092,10 @@ mod tests {
             refresh_station_network_time_sampled(&router, host, sampled);
             let now = router.network_time_ms().unwrap() as i64;
             let expected = (host + wait_ms as i64 * 1_000_000) / 1_000_000;
-            assert!((now - expected).abs() <= 2, "{wait_ms} ms wait: {now} vs {expected}");
+            assert!(
+                (now - expected).abs() <= 2,
+                "{wait_ms} ms wait: {now} vs {expected}"
+            );
         }
         assert_eq!(router.timesync_status().unwrap().steps, steps, "no step");
         assert_eq!(router.network_time_epoch(), epoch);
@@ -4171,7 +4455,11 @@ mod tests {
     #[tokio::test]
     async fn test_fire_launch_uses_fill_system_without_av_bay() {
         crate::mode_suite!(TestFire);
-        if launch_core_fixture_in_fresh_process("telemetry_task::tests::test_fire_launch_uses_fill_system_without_av_bay") { return; }
+        if launch_core_fixture_in_fresh_process(
+            "telemetry_task::tests::test_fire_launch_uses_fill_system_without_av_bay",
+        ) {
+            return;
+        }
         test_fire_launch_uses_fill_system_without_av_bay_case().await;
     }
 
@@ -4181,12 +4469,17 @@ mod tests {
         // No AV-bay command peer is present. AB/VB readiness is genuine SDK
         // QUERY evidence; GB/DAQ operational qualification remains explicitly
         // MODELED by the existing qualification fixture, not hardware proof.
-        let router=Arc::new(Router::new(sedsnet::router::RouterConfig::new([
-            crate::ignition_pair::fixture::handler(&state, |_|Ok(())),
-        ]).with_sender("GS")));
-        let qualification=crate::gse::armed_fixture_with_real_pair_for_test(&state,&router);
+        let router = Arc::new(Router::new(
+            sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(
+                &state,
+                |_| Ok(()),
+            )])
+            .with_sender("GS"),
+        ));
+        let qualification = crate::gse::armed_fixture_with_real_pair_for_test(&state, &router);
         assert!(!state.board_abort.ignition_pair_current());
-        let actual_pair=crate::ignition_pair::fixture::Peers::warm_pair_only(&state,router.clone()).await;
+        let actual_pair =
+            crate::ignition_pair::fixture::Peers::warm_pair_only(&state, router.clone()).await;
         assert!(state.board_abort.ignition_pair_current());
         let launch_revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
         handle_local_ground_station_launch_command(state.clone(), router.clone(), launch_revision)
@@ -4251,9 +4544,18 @@ mod tests {
                 TelemetryCommand::ReinitIMU,
                 FlightComputerCommands::ReinitIMU as u8,
             ),
-            (TelemetryCommand::KalmanStop, FlightComputerCommands::KalmanStop as u8),
-            (TelemetryCommand::KalmanReset, FlightComputerCommands::KalmanReset as u8),
-            (TelemetryCommand::KalmanStart, FlightComputerCommands::KalmanStart as u8),
+            (
+                TelemetryCommand::KalmanStop,
+                FlightComputerCommands::KalmanStop as u8,
+            ),
+            (
+                TelemetryCommand::KalmanReset,
+                FlightComputerCommands::KalmanReset as u8,
+            ),
+            (
+                TelemetryCommand::KalmanStart,
+                FlightComputerCommands::KalmanStart as u8,
+            ),
             (
                 TelemetryCommand::DisableIMU,
                 FlightComputerCommands::DisableIMU as u8,
@@ -4312,7 +4614,12 @@ mod tests {
 
     #[tokio::test]
     async fn exposed_flight_commands_transmit_to_the_discovered_rocket_side() {
-        if crate::operator_queue::isolated_native_case(module_path!(),"exposed_flight_commands_transmit_to_the_discovered_rocket_side"){return;}
+        if crate::operator_queue::isolated_native_case(
+            module_path!(),
+            "exposed_flight_commands_transmit_to_the_discovered_rocket_side",
+        ) {
+            return;
+        }
         crate::telemetry_schema::initialize().unwrap();
         // Match FC's existing compatibility protocol for every operator
         // command. These are isolated packet captures, not outputs.
@@ -4346,7 +4653,9 @@ mod tests {
             let state = test_app_state(db_tx).await;
             let sent = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
             let sent_clone = sent.clone();
-            let router = Arc::new(Router::new(sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(&state, |_| Ok(()))])));
+            let router = Arc::new(Router::new(sedsnet::router::RouterConfig::new([
+                crate::ignition_pair::fixture::handler(&state, |_| Ok(())),
+            ])));
             let rocket_side = router.add_side_packed_with_options(
                 "rocket_comms",
                 move |bytes| {
@@ -4378,7 +4687,9 @@ mod tests {
 
             let _actual_peers = if matches!(command, FlightComputerCommands::Launch) {
                 Some(crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await)
-            } else { None };
+            } else {
+                None
+            };
 
             queue_locally_routed_flight_command(
                 &state,
@@ -4456,7 +4767,11 @@ mod tests {
 
     #[tokio::test]
     async fn launch_command_also_queues_valve_board_sequence() {
-        if launch_core_fixture_in_fresh_process("telemetry_task::tests::launch_command_also_queues_valve_board_sequence") { return; }
+        if launch_core_fixture_in_fresh_process(
+            "telemetry_task::tests::launch_command_also_queues_valve_board_sequence",
+        ) {
+            return;
+        }
         launch_queue_case(false).await;
     }
 
@@ -4468,7 +4783,11 @@ mod tests {
     /// stage ("explicit manual recovery required").
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn launch_actual_sdk_core_busy_undoes_the_unsent_attempt() {
-        if launch_core_fixture_in_fresh_process("telemetry_task::tests::launch_actual_sdk_core_busy_undoes_the_unsent_attempt") { return; }
+        if launch_core_fixture_in_fresh_process(
+            "telemetry_task::tests::launch_actual_sdk_core_busy_undoes_the_unsent_attempt",
+        ) {
+            return;
+        }
         launch_queue_case(true).await;
     }
 
@@ -4478,7 +4797,11 @@ mod tests {
     /// stays recorded and Launch locked, as before).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_abort_while_a_launch_waits_out_the_core_is_never_undone() {
-        if launch_core_fixture_in_fresh_process("telemetry_task::tests::an_abort_while_a_launch_waits_out_the_core_is_never_undone") { return; }
+        if launch_core_fixture_in_fresh_process(
+            "telemetry_task::tests::an_abort_while_a_launch_waits_out_the_core_is_never_undone",
+        ) {
+            return;
+        }
         zero_admission_abort_case().await;
     }
 
@@ -4489,7 +4812,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn launch_core_busy_after_fc_launch_completes_only_the_unadmitted_sequence() {
         crate::mode_suite!(Normal, Hitl, Testing);
-        if launch_core_fixture_in_fresh_process("telemetry_task::tests::launch_core_busy_after_fc_launch_completes_only_the_unadmitted_sequence") { return; }
+        if launch_core_fixture_in_fresh_process(
+            "telemetry_task::tests::launch_core_busy_after_fc_launch_completes_only_the_unadmitted_sequence",
+        ) {
+            return;
+        }
         launch_suffix_busy_case(Duration::from_millis(15), true).await;
     }
 
@@ -4500,7 +4827,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_partly_admitted_launch_whose_rest_gets_in_later_completes_without_abort() {
         crate::mode_suite!(Normal, Hitl, Testing);
-        if launch_core_fixture_in_fresh_process("telemetry_task::tests::a_partly_admitted_launch_whose_rest_gets_in_later_completes_without_abort") { return; }
+        if launch_core_fixture_in_fresh_process(
+            "telemetry_task::tests::a_partly_admitted_launch_whose_rest_gets_in_later_completes_without_abort",
+        ) {
+            return;
+        }
         launch_suffix_busy_case(Duration::from_millis(300), true).await;
     }
 
@@ -4512,8 +4843,16 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_partly_admitted_launch_whose_rest_never_gets_in_is_aborted() {
         crate::mode_suite!(Normal, Hitl, Testing);
-        if launch_core_fixture_in_fresh_process("telemetry_task::tests::a_partly_admitted_launch_whose_rest_never_gets_in_is_aborted") { return; }
-        launch_suffix_busy_case(crate::gse::LAUNCH_CORE_BUSY_WAIT + Duration::from_millis(600), false).await;
+        if launch_core_fixture_in_fresh_process(
+            "telemetry_task::tests::a_partly_admitted_launch_whose_rest_never_gets_in_is_aborted",
+        ) {
+            return;
+        }
+        launch_suffix_busy_case(
+            crate::gse::LAUNCH_CORE_BUSY_WAIT + Duration::from_millis(600),
+            false,
+        )
+        .await;
     }
 
     // These three legacy cases own fresh processes, so process-wide checklist
@@ -4521,59 +4860,118 @@ mod tests {
     // original case bodies and all deadlines stay unchanged.
     fn launch_core_fixture_in_fresh_process(name: &str) -> bool {
         const CHILD: &str = "GS_LAUNCH_CORE_FIXTURE_CHILD";
-        if std::env::var(CHILD).as_deref() == Ok("1") { return false; }
+        if std::env::var(CHILD).as_deref() == Ok("1") {
+            return false;
+        }
         struct OwnedRoot(std::path::PathBuf);
         impl Drop for OwnedRoot {
-            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
         }
-        let root=OwnedRoot(std::env::temp_dir().join(format!("gs-launch-core-child-{:032x}",rand::random::<u128>())));
+        let root = OwnedRoot(std::env::temp_dir().join(format!(
+            "gs-launch-core-child-{:032x}",
+            rand::random::<u128>()
+        )));
         std::fs::create_dir(&root.0).unwrap();
-        let config=root.0.join("config");std::fs::create_dir(&config).unwrap();
-        for name in ["flight_setup.json","fill_targets.json","gse_sequence.json","calibration_config.json","station_positions.json"] {
-            let source=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config").join(name);
-            if source.exists() {std::fs::copy(source,config.join(name)).unwrap();}
+        let config = root.0.join("config");
+        std::fs::create_dir(&config).unwrap();
+        for name in [
+            "flight_setup.json",
+            "fill_targets.json",
+            "gse_sequence.json",
+            "calibration_config.json",
+            "station_positions.json",
+        ] {
+            let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("config")
+                .join(name);
+            if source.exists() {
+                std::fs::copy(source, config.join(name)).unwrap();
+            }
         }
-        let stdout=root.0.join("stdout.log");let stderr=root.0.join("stderr.log");
-        let output=std::fs::OpenOptions::new().write(true).create_new(true).open(&stdout).unwrap();
-        let errors=std::fs::OpenOptions::new().write(true).create_new(true).open(&stderr).unwrap();
-        let mut child=std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact",name,"--nocapture","--test-threads=1"])
-            .env(CHILD,"1").env("GS_SIM_MODE","0")
-            .env("GS_LOADCELL_CALIBRATION_PATH",root.0.join("loadcell.json"))
-            .env("GS_CHECKLISTS_FILE",root.0.join("checklists.json"))
-            .env("GS_FLIGHT_SETUP_CONFIG",config.join("flight_setup.json"))
-            .env("GS_FILL_TARGETS_CONFIG",config.join("fill_targets.json"))
-            .env("GS_GSE_CONFIG",config.join("gse_sequence.json"))
-            .env("GS_AUTO_ZERO_CONFIG",config.join("auto_zero.json"))
-            .env("GS_CALIBRATION_CONFIG_PATH",config.join("calibration_config.json"))
-            .env("GS_STATION_POSITIONS_PATH",config.join("station_positions.json"))
-            .env("GS_GSE_QUALIFICATION",config.join("qualification.json"))
-            .env("GS_ZERO_CAPTURE_DIR",root.0.join("zero-captures"))
+        let stdout = root.0.join("stdout.log");
+        let stderr = root.0.join("stderr.log");
+        let output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&stdout)
+            .unwrap();
+        let errors = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&stderr)
+            .unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .env("GS_SIM_MODE", "0")
+            .env("GS_LOADCELL_CALIBRATION_PATH", root.0.join("loadcell.json"))
+            .env("GS_CHECKLISTS_FILE", root.0.join("checklists.json"))
+            .env("GS_FLIGHT_SETUP_CONFIG", config.join("flight_setup.json"))
+            .env("GS_FILL_TARGETS_CONFIG", config.join("fill_targets.json"))
+            .env("GS_GSE_CONFIG", config.join("gse_sequence.json"))
+            .env("GS_AUTO_ZERO_CONFIG", config.join("auto_zero.json"))
+            .env(
+                "GS_CALIBRATION_CONFIG_PATH",
+                config.join("calibration_config.json"),
+            )
+            .env(
+                "GS_STATION_POSITIONS_PATH",
+                config.join("station_positions.json"),
+            )
+            .env("GS_GSE_QUALIFICATION", config.join("qualification.json"))
+            .env("GS_ZERO_CAPTURE_DIR", root.0.join("zero-captures"))
             .stdout(std::process::Stdio::from(output))
             .stderr(std::process::Stdio::from(errors))
-            .spawn().unwrap();
+            .spawn()
+            .unwrap();
         // This is only a process-leak guard, not the original prepared/SDK budget.
-        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
-        let mut exceeded=false;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut exceeded = false;
         while child.try_wait().unwrap().is_none() {
-            if std::time::Instant::now()>deadline || [&stdout,&stderr].into_iter().any(|p|std::fs::metadata(p).unwrap().len()>1_048_576) {
-                exceeded=true;let _=child.kill();break;
+            if std::time::Instant::now() > deadline
+                || [&stdout, &stderr]
+                    .into_iter()
+                    .any(|p| std::fs::metadata(p).unwrap().len() > 1_048_576)
+            {
+                exceeded = true;
+                let _ = child.kill();
+                break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let status=child.wait().unwrap();
-        let read=|path:&std::path::Path|{
+        let status = child.wait().unwrap();
+        let read = |path: &std::path::Path| {
             use std::io::Read;
-            let mut bytes=Vec::new();std::fs::File::open(path).unwrap().take(1_048_577).read_to_end(&mut bytes).unwrap();
-            assert!(bytes.len()<=1_048_576,"owned child output exceeded bound");String::from_utf8_lossy(&bytes).into_owned()
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .unwrap()
+                .take(1_048_577)
+                .read_to_end(&mut bytes)
+                .unwrap();
+            assert!(
+                bytes.len() <= 1_048_576,
+                "owned child output exceeded bound"
+            );
+            String::from_utf8_lossy(&bytes).into_owned()
         };
-        let text=format!("{}{}",read(&stdout),read(&stderr));
-        assert!(!exceeded,"owned Launch fixture exceeded30s/output guard: {text}");
-        assert!(status.success(),"fresh-process actual Launch fixture failed: {text}");
-        assert!(text.contains("1 passed"),"child did not execute original case: {text}");
-        println!("{text}");true
+        let text = format!("{}{}", read(&stdout), read(&stderr));
+        assert!(
+            !exceeded,
+            "owned Launch fixture exceeded30s/output guard: {text}"
+        );
+        assert!(
+            status.success(),
+            "fresh-process actual Launch fixture failed: {text}"
+        );
+        assert!(
+            text.contains("1 passed"),
+            "child did not execute original case: {text}"
+        );
+        println!("{text}");
+        true
     }
-
 
     async fn launch_suffix_busy_case(hold: Duration, rest_gets_in: bool) {
         let (db_tx, _db_rx) = mpsc::channel(8);
@@ -4583,7 +4981,10 @@ mod tests {
         let owner = Arc::as_ptr(&state) as usize;
         let clock = std::time::Instant::now();
         let router = Arc::new(Router::new_with_clock(
-            sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(&state, |_| Ok(()))]),
+            sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(
+                &state,
+                |_| Ok(()),
+            )]),
             Box::new(move || {
                 crate::gse::nonwaiting_admission_tests::clock_pause(owner);
                 clock.elapsed().as_millis() as u64
@@ -4591,17 +4992,30 @@ mod tests {
         ));
         let valve_side = router.add_side_packed_with_options(
             "umbilical_comms",
-            move |bytes| { sent_clone.lock().unwrap().push(bytes.to_vec()); Ok(()) },
-            sedsnet::router::RouterSideOptions { reliable_enabled: true, link_local_enabled: true, ..Default::default() },
+            move |bytes| {
+                sent_clone.lock().unwrap().push(bytes.to_vec());
+                Ok(())
+            },
+            sedsnet::router::RouterSideOptions {
+                reliable_enabled: true,
+                link_local_enabled: true,
+                ..Default::default()
+            },
         );
         let discovery = sedsnet::discovery::build_discovery_announce(
-            Board::ValveBoard.sender_id(), 123, &[crate::telemetry_schema::endpoint("VALVE_BOARD")],
-        ).unwrap();
-        router.rx_packed_from_side(&serialize::pack_packet(&discovery), valve_side).unwrap();
+            Board::ValveBoard.sender_id(),
+            123,
+            &[crate::telemetry_schema::endpoint("VALVE_BOARD")],
+        )
+        .unwrap();
+        router
+            .rx_packed_from_side(&serialize::pack_packet(&discovery), valve_side)
+            .unwrap();
         router.process_all_queues_with_timeout(0).unwrap();
         let qualification = (!crate::runtime_mode::is_hitl())
             .then(|| crate::gse::armed_fixture_for_test(&state, &router));
-        let _actual_peers = crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await;
+        let _actual_peers =
+            crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await;
         let launch_revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
         if state.topology_router.get().is_none() {
             state.topology_router.set(router.clone()).unwrap();
@@ -4610,27 +5024,45 @@ mod tests {
             // The Valve Board also takes ABORT and FLIGHT_STATE, so the Abort
             // shows on its wire.
             let abort_route = sedsnet::discovery::build_discovery_announce(
-                Board::ValveBoard.sender_id(), 124, &[crate::telemetry_schema::endpoint("VALVE_BOARD"),
-                    crate::telemetry_schema::endpoint("ABORT"), crate::telemetry_schema::endpoint("FLIGHT_STATE")],
-            ).unwrap();
-            router.rx_packed_from_side(&serialize::pack_packet(&abort_route), valve_side).unwrap();
+                Board::ValveBoard.sender_id(),
+                124,
+                &[
+                    crate::telemetry_schema::endpoint("VALVE_BOARD"),
+                    crate::telemetry_schema::endpoint("ABORT"),
+                    crate::telemetry_schema::endpoint("FLIGHT_STATE"),
+                ],
+            )
+            .unwrap();
+            router
+                .rx_packed_from_side(&serialize::pack_packet(&abort_route), valve_side)
+                .unwrap();
             router.process_all_queues_with_timeout(0).unwrap();
         }
         // The station's operator Abort publisher, as main runs it.
         let publisher = (!rest_gets_in).then(|| {
             let (stop_state, stop_router) = (state.clone(), router.clone());
             tokio::spawn(crate::manual_abort_intent::service_with_claim(
-                state.manual_abort_intent.clone(), state.shutdown_subscribe(), move |claim| {
-                    match crate::manual_abort_utc::publish_local_claim(&stop_state, &stop_router, claim) {
-                        Ok(true) => { flush_command_tx(&stop_router, "partial Launch Abort"); true }
-                        _ => false,
+                state.manual_abort_intent.clone(),
+                state.shutdown_subscribe(),
+                move |claim| match crate::manual_abort_utc::publish_local_claim(
+                    &stop_state,
+                    &stop_router,
+                    claim,
+                ) {
+                    Ok(true) => {
+                        flush_command_tx(&stop_router, "partial Launch Abort");
+                        true
                     }
-                }))
+                    _ => false,
+                },
+            ))
         });
         let pause = crate::gse::nonwaiting_admission_tests::Pause::install(&state);
         // [state, FLIGHT_COMMAND Launch, VALVE_COMMAND Sequence] (HITL has no
         // state packet): stop right after the FC Launch admission.
-        let reached = pause.suffix.arm(if crate::runtime_mode::is_hitl() { 1 } else { 2 });
+        let reached = pause
+            .suffix
+            .arm(if crate::runtime_mode::is_hitl() { 1 } else { 2 });
         let (owned_state, owned_router) = (state.clone(), router.clone());
         let worker = tokio::spawn(async move {
             handle_flight_computer_launch_command(owned_state, owned_router, launch_revision).await;
@@ -4641,12 +5073,20 @@ mod tests {
         let seed = Packet::new(
             crate::telemetry_schema::data_type("AV_BAY_UNDERGLOW"),
             &[crate::telemetry_schema::endpoint("GROUND_STATION")],
-            "GS", 100, Arc::from([0u8]),
-        ).unwrap();
+            "GS",
+            100,
+            Arc::from([0u8]),
+        )
+        .unwrap();
         let held = router.clone();
-        let holder = std::thread::Builder::new().name("production-sdk-core-holder".into())
-            .spawn(move || held.seed_managed_variable(seed)).unwrap();
-        pause.core_entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        let holder = std::thread::Builder::new()
+            .name("production-sdk-core-holder".into())
+            .spawn(move || held.seed_managed_variable(seed))
+            .unwrap();
+        pause
+            .core_entered
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
         pause.suffix.proceed();
         // The third offer is refused while the core is held.
         pause.busy.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -4659,43 +5099,100 @@ mod tests {
             router.process_all_queues_with_timeout(0).unwrap();
         }
         let notes = state.notifications_snapshot();
-        let partial = notes.iter().any(|n| n.message.contains("Launch SDK admission accepted"));
-        let partly = notes.iter().any(|n| n.message.contains("Launch only partly delivered"));
-        let wires = || -> Vec<Packet> { sent.lock().unwrap().iter().filter_map(|w| serialize::unpack_packet(w).ok()).collect() };
-        let sequences = wires().iter().filter(|p| p.data_type() == crate::telemetry_schema::data_type("VALVE_COMMAND")
-            && p.payload() == [ValveBoardCommands::Sequence as u8]).count();
-        assert!(!partial, "a partial Launch is never left as an inhibited half-admission: {notes:?}");
+        let partial = notes
+            .iter()
+            .any(|n| n.message.contains("Launch SDK admission accepted"));
+        let partly = notes
+            .iter()
+            .any(|n| n.message.contains("Launch only partly delivered"));
+        let wires = || -> Vec<Packet> {
+            sent.lock()
+                .unwrap()
+                .iter()
+                .filter_map(|w| serialize::unpack_packet(w).ok())
+                .collect()
+        };
+        let sequences = wires()
+            .iter()
+            .filter(|p| {
+                p.data_type() == crate::telemetry_schema::data_type("VALVE_COMMAND")
+                    && p.payload() == [ValveBoardCommands::Sequence as u8]
+            })
+            .count();
+        assert!(
+            !partial,
+            "a partial Launch is never left as an inhibited half-admission: {notes:?}"
+        );
         // A packet was taken: the attempt is never undone.
-        assert!(!notes.iter().any(|n| n.message.starts_with(crate::gse::LAUNCH_UNDONE_MESSAGE)), "{notes:?}");
-        assert!(state.launch_history.lock().unwrap().launch_locked(), "the attempt stays recorded");
+        assert!(
+            !notes
+                .iter()
+                .any(|n| n.message.starts_with(crate::gse::LAUNCH_UNDONE_MESSAGE)),
+            "{notes:?}"
+        );
+        assert!(
+            state.launch_history.lock().unwrap().launch_locked(),
+            "the attempt stays recorded"
+        );
         if let Some(qualification) = &qualification {
-            let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(qualification).unwrap()).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(qualification).unwrap()).unwrap();
             assert_eq!(saved["qualification"]["fire_started"], true);
         }
         if rest_gets_in {
             assert!(!partly, "the rest got in: no Abort: {notes:?}");
-            assert_eq!(sequences, 1, "exactly one valve Sequence; SDK={:?}", router.export_runtime_stats());
-            assert_eq!(state.manual_abort_intent.epoch(), 0, "no Abort was requested");
+            assert_eq!(
+                sequences,
+                1,
+                "exactly one valve Sequence; SDK={:?}",
+                router.export_runtime_stats()
+            );
+            assert_eq!(
+                state.manual_abort_intent.epoch(),
+                0,
+                "no Abort was requested"
+            );
             if !crate::runtime_mode::is_hitl() {
                 assert_eq!(state.local_flight_state_snapshot(), FlightState::Launch);
             }
         } else {
-            let expected = if crate::runtime_mode::is_hitl() { "(1/2)" } else { "(2/3)" };
-            assert!(notes.iter().any(|n| n.message.contains(&format!("Launch only partly delivered {expected}: aborted so every board agrees"))), "{notes:?}");
+            let expected = if crate::runtime_mode::is_hitl() {
+                "(1/2)"
+            } else {
+                "(2/3)"
+            };
+            assert!(
+                notes.iter().any(|n| n.message.contains(&format!(
+                    "Launch only partly delivered {expected}: aborted so every board agrees"
+                ))),
+                "{notes:?}"
+            );
             assert_eq!(sequences, 0, "the Valve Board never gets its Sequence");
             let aborted = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
-                    for _ in 0..4 { let _ = router.process_all_queues_with_timeout(0); }
+                    for _ in 0..4 {
+                        let _ = router.process_all_queues_with_timeout(0);
+                    }
                     if state.local_flight_state_snapshot() == FlightState::Aborted
-                        && wires().iter().any(|p| p.data_type() == crate::telemetry_schema::types::ABORT) {
+                        && wires()
+                            .iter()
+                            .any(|p| p.data_type() == crate::telemetry_schema::types::ABORT)
+                    {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-            }).await;
-            assert!(aborted.is_ok(), "ABORT sent and the station shows Aborted: state={:?} notes={notes:?}", state.local_flight_state_snapshot());
+            })
+            .await;
+            assert!(
+                aborted.is_ok(),
+                "ABORT sent and the station shows Aborted: state={:?} notes={notes:?}",
+                state.local_flight_state_snapshot()
+            );
             state.request_shutdown();
-            if let Some(publisher) = publisher { let _ = tokio::time::timeout(Duration::from_secs(2), publisher).await; }
+            if let Some(publisher) = publisher {
+                let _ = tokio::time::timeout(Duration::from_secs(2), publisher).await;
+            }
         }
         if let Some(qualification) = qualification {
             std::fs::remove_file(qualification).unwrap();
@@ -4711,14 +5208,19 @@ mod tests {
             let owner = Arc::as_ptr(&state) as usize;
             let clock = std::time::Instant::now();
             Arc::new(Router::new_with_clock(
-                sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(&state, |_| Ok(()))]),
+                sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(
+                    &state,
+                    |_| Ok(()),
+                )]),
                 Box::new(move || {
                     crate::gse::nonwaiting_admission_tests::clock_pause(owner);
                     clock.elapsed().as_millis() as u64
                 }),
             ))
         } else {
-            Arc::new(Router::new(sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(&state, |_| Ok(()))])))
+            Arc::new(Router::new(sedsnet::router::RouterConfig::new([
+                crate::ignition_pair::fixture::handler(&state, |_| Ok(())),
+            ])))
         };
         let valve_side = router.add_side_packed_with_options(
             "umbilical_comms",
@@ -4750,9 +5252,13 @@ mod tests {
 
         let qualification = (!crate::runtime_mode::is_hitl())
             .then(|| crate::gse::armed_fixture_for_test(&state, &router));
-        let _actual_peers=crate::ignition_pair::fixture::Peers::warm(&state,router.clone()).await;
+        let _actual_peers =
+            crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await;
         let launch_revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
-        let journal = std::env::temp_dir().join(format!("launch-core-busy-journal-{:032x}.json", rand::random::<u128>()));
+        let journal = std::env::temp_dir().join(format!(
+            "launch-core-busy-journal-{:032x}.json",
+            rand::random::<u128>()
+        ));
         *state.launch_history.lock().unwrap() =
             crate::launch_history::Store::open(journal.clone(), false, None, 10_000, 0).unwrap();
         if force_core_busy {
@@ -4763,53 +5269,88 @@ mod tests {
             let owned_state = state.clone();
             let owned_router = router.clone();
             let worker = tokio::spawn(async move {
-                handle_flight_computer_launch_command(owned_state, owned_router, launch_revision).await;
+                handle_flight_computer_launch_command(owned_state, owned_router, launch_revision)
+                    .await;
             });
             pause.prepared.recv_timeout(Duration::from_secs(2)).unwrap();
             let seed = Packet::new(
                 crate::telemetry_schema::data_type("AV_BAY_UNDERGLOW"),
                 &[crate::telemetry_schema::endpoint("GROUND_STATION")],
-                "GS", 100, Arc::from([0u8]),
-            ).unwrap();
+                "GS",
+                100,
+                Arc::from([0u8]),
+            )
+            .unwrap();
             let held = router.clone();
-            let holder = std::thread::Builder::new().name("production-sdk-core-holder".into())
-                .spawn(move || held.seed_managed_variable(seed)).unwrap();
-            pause.core_entered.recv_timeout(Duration::from_secs(2)).unwrap();
+            let holder = std::thread::Builder::new()
+                .name("production-sdk-core-holder".into())
+                .spawn(move || held.seed_managed_variable(seed))
+                .unwrap();
+            pause
+                .core_entered
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap();
             pause.proceed.send(()).unwrap();
             let refused = tokio::time::timeout(Duration::from_secs(2), async {
-                while !state.notifications_snapshot().iter().any(|n|
-                    n.message.contains("Launch SDK admission accepted 0/") &&
-                    n.message.contains("router core busy")) {
+                while !state.notifications_snapshot().iter().any(|n| {
+                    n.message.contains("Launch SDK admission accepted 0/")
+                        && n.message.contains("router core busy")
+                }) {
                     tokio::time::sleep(Duration::from_millis(2)).await;
                 }
-            }).await;
+            })
+            .await;
             pause.release();
             holder.join().unwrap().unwrap();
             worker.await.unwrap();
-            assert!(refused.is_ok(), "actual nonwaiting core refusal was not reported: {:?}", state.notifications_snapshot());
+            assert!(
+                refused.is_ok(),
+                "actual nonwaiting core refusal was not reported: {:?}",
+                state.notifications_snapshot()
+            );
             // Nothing was sent: what the press recorded is undone.
             let total = if crate::runtime_mode::is_hitl() { 2 } else { 3 };
-            assert!(state.notifications_snapshot().iter().any(|n| n.message.starts_with(crate::gse::LAUNCH_UNDONE_MESSAGE)
-                && n.message.contains(&format!("accepted 0/{total}")) && !n.message.contains("manual recovery")),
-                "{:?}", state.notifications_snapshot());
+            assert!(
+                state.notifications_snapshot().iter().any(|n| n
+                    .message
+                    .starts_with(crate::gse::LAUNCH_UNDONE_MESSAGE)
+                    && n.message.contains(&format!("accepted 0/{total}"))
+                    && !n.message.contains("manual recovery")),
+                "{:?}",
+                state.notifications_snapshot()
+            );
             {
                 let history = state.launch_history.lock().unwrap();
                 assert!(!history.automatic_actions_inhibited() && !history.launch_locked());
                 assert_eq!(history.undone_launches().len(), 1);
                 assert_eq!(history.undone_launches()[0].packets, total);
             }
-            assert!(state.launch_mode_gate.launch_hold().is_none(), "nothing is on its way: no mode change is held");
+            assert!(
+                state.launch_mode_gate.launch_hold().is_none(),
+                "nothing is on its way: no mode change is held"
+            );
             // A restart right after the undo keeps it undone.
-            let reopened = crate::launch_history::Store::open(journal.clone(), false, None, 10_000, 0).unwrap();
+            let reopened =
+                crate::launch_history::Store::open(journal.clone(), false, None, 10_000, 0)
+                    .unwrap();
             assert!(!reopened.automatic_actions_inhibited() && !reopened.launch_locked());
             assert_eq!(reopened.undone_launches().len(), 1);
-            assert!(router.export_reliable_pending_stats().iter().all(|entry|
-                entry.data_type != crate::telemetry_schema::data_type("FLIGHT_COMMAND") &&
-                entry.data_type != crate::telemetry_schema::data_type("VALVE_COMMAND")));
-            eprintln!("LAUNCH_CORE_BUSY_ZERO_OWNERS: notifications={:?} SDK={:?}",
-                state.notifications_snapshot(), router.export_runtime_stats());
+            assert!(
+                router
+                    .export_reliable_pending_stats()
+                    .iter()
+                    .all(|entry| entry.data_type
+                        != crate::telemetry_schema::data_type("FLIGHT_COMMAND")
+                        && entry.data_type != crate::telemetry_schema::data_type("VALVE_COMMAND"))
+            );
+            eprintln!(
+                "LAUNCH_CORE_BUSY_ZERO_OWNERS: notifications={:?} SDK={:?}",
+                state.notifications_snapshot(),
+                router.export_runtime_stats()
+            );
         } else {
-            handle_flight_computer_launch_command(state.clone(), router.clone(), launch_revision).await;
+            handle_flight_computer_launch_command(state.clone(), router.clone(), launch_revision)
+                .await;
         }
         if let Some(qualification) = qualification {
             let saved: serde_json::Value =
@@ -4838,13 +5379,24 @@ mod tests {
                         .contains(&crate::telemetry_schema::endpoint("VALVE_BOARD"))
             });
         if force_core_busy {
-            assert!(!valve_sequence_seen, "zero SDK admission cannot fabricate a sequence wire");
-            assert!(!sent.iter().filter_map(|wire| serialize::unpack_packet(wire).ok()).any(|packet|
-                packet.data_type() == crate::telemetry_schema::data_type("FLIGHT_COMMAND") && packet.payload() == [1]));
+            assert!(
+                !valve_sequence_seen,
+                "zero SDK admission cannot fabricate a sequence wire"
+            );
+            assert!(
+                !sent
+                    .iter()
+                    .filter_map(|wire| serialize::unpack_packet(wire).ok())
+                    .any(|packet| packet.data_type()
+                        == crate::telemetry_schema::data_type("FLIGHT_COMMAND")
+                        && packet.payload() == [1])
+            );
         } else {
-            assert!(valve_sequence_seen,
+            assert!(
+                valve_sequence_seen,
                 "normal launch should also queue valve sequence; notifications={:?} SDK={:?}",
-                diagnostic_notifications, diagnostic_sdk);
+                diagnostic_notifications, diagnostic_sdk
+            );
         }
     }
 
@@ -4856,7 +5408,10 @@ mod tests {
         let owner = Arc::as_ptr(&state) as usize;
         let clock = std::time::Instant::now();
         let router = Arc::new(Router::new_with_clock(
-            sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(&state, |_| Ok(()))]),
+            sedsnet::router::RouterConfig::new([crate::ignition_pair::fixture::handler(
+                &state,
+                |_| Ok(()),
+            )]),
             Box::new(move || {
                 crate::gse::nonwaiting_admission_tests::clock_pause(owner);
                 clock.elapsed().as_millis() as u64
@@ -4864,37 +5419,64 @@ mod tests {
         ));
         let valve_side = router.add_side_packed_with_options(
             "umbilical_comms",
-            move |bytes| { sent_clone.lock().unwrap().push(bytes.to_vec()); Ok(()) },
-            sedsnet::router::RouterSideOptions { reliable_enabled: true, link_local_enabled: true, ..Default::default() },
+            move |bytes| {
+                sent_clone.lock().unwrap().push(bytes.to_vec());
+                Ok(())
+            },
+            sedsnet::router::RouterSideOptions {
+                reliable_enabled: true,
+                link_local_enabled: true,
+                ..Default::default()
+            },
         );
         // The Valve Board also takes ABORT and FLIGHT_STATE, so the Abort
         // shows on its wire.
         let discovery = sedsnet::discovery::build_discovery_announce(
-            Board::ValveBoard.sender_id(), 123, &[crate::telemetry_schema::endpoint("VALVE_BOARD"),
-                crate::telemetry_schema::endpoint("ABORT"), crate::telemetry_schema::endpoint("FLIGHT_STATE")],
-        ).unwrap();
-        router.rx_packed_from_side(&serialize::pack_packet(&discovery), valve_side).unwrap();
+            Board::ValveBoard.sender_id(),
+            123,
+            &[
+                crate::telemetry_schema::endpoint("VALVE_BOARD"),
+                crate::telemetry_schema::endpoint("ABORT"),
+                crate::telemetry_schema::endpoint("FLIGHT_STATE"),
+            ],
+        )
+        .unwrap();
+        router
+            .rx_packed_from_side(&serialize::pack_packet(&discovery), valve_side)
+            .unwrap();
         router.process_all_queues_with_timeout(0).unwrap();
         let qualification = (!crate::runtime_mode::is_hitl())
             .then(|| crate::gse::armed_fixture_for_test(&state, &router));
-        let _actual_peers = crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await;
+        let _actual_peers =
+            crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await;
         let launch_revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
         if state.topology_router.get().is_none() {
             state.topology_router.set(router.clone()).unwrap();
         }
-        let journal = std::env::temp_dir().join(format!("launch-abort-wait-journal-{:032x}.json", rand::random::<u128>()));
+        let journal = std::env::temp_dir().join(format!(
+            "launch-abort-wait-journal-{:032x}.json",
+            rand::random::<u128>()
+        ));
         *state.launch_history.lock().unwrap() =
             crate::launch_history::Store::open(journal.clone(), false, None, 10_000, 0).unwrap();
         // The station's operator Abort publisher, as main runs it.
         let publisher = {
             let (stop_state, stop_router) = (state.clone(), router.clone());
             tokio::spawn(crate::manual_abort_intent::service_with_claim(
-                state.manual_abort_intent.clone(), state.shutdown_subscribe(), move |claim| {
-                    match crate::manual_abort_utc::publish_local_claim(&stop_state, &stop_router, claim) {
-                        Ok(true) => { flush_command_tx(&stop_router, "Abort during the Launch wait"); true }
-                        _ => false,
+                state.manual_abort_intent.clone(),
+                state.shutdown_subscribe(),
+                move |claim| match crate::manual_abort_utc::publish_local_claim(
+                    &stop_state,
+                    &stop_router,
+                    claim,
+                ) {
+                    Ok(true) => {
+                        flush_command_tx(&stop_router, "Abort during the Launch wait");
+                        true
                     }
-                }))
+                    _ => false,
+                },
+            ))
         };
         let pause = crate::gse::nonwaiting_admission_tests::Pause::install(&state);
         let (owned_state, owned_router) = (state.clone(), router.clone());
@@ -4905,12 +5487,20 @@ mod tests {
         let seed = Packet::new(
             crate::telemetry_schema::data_type("AV_BAY_UNDERGLOW"),
             &[crate::telemetry_schema::endpoint("GROUND_STATION")],
-            "GS", 100, Arc::from([0u8]),
-        ).unwrap();
+            "GS",
+            100,
+            Arc::from([0u8]),
+        )
+        .unwrap();
         let held = router.clone();
-        let holder = std::thread::Builder::new().name("production-sdk-core-holder".into())
-            .spawn(move || held.seed_managed_variable(seed)).unwrap();
-        pause.core_entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        let holder = std::thread::Builder::new()
+            .name("production-sdk-core-holder".into())
+            .spawn(move || held.seed_managed_variable(seed))
+            .unwrap();
+        pause
+            .core_entered
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
         pause.proceed.send(()).unwrap();
         // The Launch is waiting out the core with nothing admitted.
         pause.busy.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -4920,39 +5510,90 @@ mod tests {
         // The Launch is refused at its next attempt, with the core still held
         // (its refusal flush then waits for the core, as before).
         let refused = tokio::time::timeout(Duration::from_secs(2), async {
-            while !state.notifications_snapshot().iter().any(|n| n.message.contains("Manual Abort invalidated launch admission")) {
+            while !state.notifications_snapshot().iter().any(|n| {
+                n.message
+                    .contains("Manual Abort invalidated launch admission")
+            }) {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
-        }).await;
+        })
+        .await;
         pause.release();
         holder.join().unwrap().unwrap();
-        assert!(refused.is_ok(), "the Launch ends at its next attempt: {:?}", state.notifications_snapshot());
-        tokio::time::timeout(Duration::from_secs(5), worker).await.expect("the Launch handler returns").unwrap();
+        assert!(
+            refused.is_ok(),
+            "the Launch ends at its next attempt: {:?}",
+            state.notifications_snapshot()
+        );
+        tokio::time::timeout(Duration::from_secs(5), worker)
+            .await
+            .expect("the Launch handler returns")
+            .unwrap();
         drop(pause);
         let aborted = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                for _ in 0..4 { let _ = router.process_all_queues_with_timeout(0); }
-                if state.local_flight_state_snapshot() == FlightState::Aborted && state.abort_indicator_latched() {
+                for _ in 0..4 {
+                    let _ = router.process_all_queues_with_timeout(0);
+                }
+                if state.local_flight_state_snapshot() == FlightState::Aborted
+                    && state.abort_indicator_latched()
+                {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-        }).await;
-        let notes = state.notifications_snapshot().iter().map(|n| n.message.clone()).collect::<Vec<_>>();
-        assert!(aborted.is_ok(), "the station ends Aborted: state={:?} notes={notes:?}", state.local_flight_state_snapshot());
-        assert!(!notes.iter().any(|n| n.starts_with(crate::gse::LAUNCH_UNDONE_MESSAGE)), "{notes:?}");
-        assert!(notes.iter().any(|n| n.contains("Manual Abort invalidated launch admission") && n.contains("not undone")), "{notes:?}");
+        })
+        .await;
+        let notes = state
+            .notifications_snapshot()
+            .iter()
+            .map(|n| n.message.clone())
+            .collect::<Vec<_>>();
+        assert!(
+            aborted.is_ok(),
+            "the station ends Aborted: state={:?} notes={notes:?}",
+            state.local_flight_state_snapshot()
+        );
+        assert!(
+            !notes
+                .iter()
+                .any(|n| n.starts_with(crate::gse::LAUNCH_UNDONE_MESSAGE)),
+            "{notes:?}"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("Manual Abort invalidated launch admission")
+                    && n.contains("not undone")),
+            "{notes:?}"
+        );
         {
             let history = state.launch_history.lock().unwrap();
-            assert!(history.launch_locked() && history.automatic_actions_inhibited(), "the attempt stays recorded");
+            assert!(
+                history.launch_locked() && history.automatic_actions_inhibited(),
+                "the attempt stays recorded"
+            );
             assert!(history.undone_launches().is_empty());
         }
-        let wires = sent.lock().unwrap().iter().filter_map(|w| serialize::unpack_packet(w).ok()).collect::<Vec<_>>();
-        assert!(!wires.iter().any(|p| p.data_type() == crate::telemetry_schema::data_type("VALVE_COMMAND")
-            && p.payload() == [ValveBoardCommands::Sequence as u8]), "no Launch went out");
+        let wires = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|w| serialize::unpack_packet(w).ok())
+            .collect::<Vec<_>>();
+        assert!(
+            !wires.iter().any(|p| p.data_type()
+                == crate::telemetry_schema::data_type("VALVE_COMMAND")
+                && p.payload() == [ValveBoardCommands::Sequence as u8]),
+            "no Launch went out"
+        );
         if let Some(qualification) = qualification {
-            let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&qualification).unwrap()).unwrap();
-            assert_eq!(saved["qualification"]["fire_started"], true, "the Fire stage stays recorded");
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&qualification).unwrap()).unwrap();
+            assert_eq!(
+                saved["qualification"]["fire_started"], true,
+                "the Fire stage stays recorded"
+            );
             std::fs::remove_file(qualification).unwrap();
         }
         state.request_shutdown();
@@ -5130,11 +5771,13 @@ mod tests {
                         + RFBOARD_SCHED_GRANT_REANNOUNCE_MS;
                     self.next_idle_uplink_poll_ms = self.now_ms + RFBOARD_SCHED_IDLE_UPLINK_POLL_MS;
                     self.gs_seen = false;
-                } else if self.radio_turn_grant_sent && max_packets > 0
-                    && let Some(payload) = rf_tx_queue.pop_front() {
-                        packet_sink(payload);
-                        self.radio_turn_sent += 1;
-                    }
+                } else if self.radio_turn_grant_sent
+                    && max_packets > 0
+                    && let Some(payload) = rf_tx_queue.pop_front()
+                {
+                    packet_sink(payload);
+                    self.radio_turn_sent += 1;
+                }
             } else {
                 let gs_done = self.gs_seen
                     && self.gs_seq == self.radio_turn_seq
@@ -5290,7 +5933,12 @@ mod tests {
                 handler_state.mark_board_seen(pkt.sender(), get_current_timestamp_ms());
                 handler_state.mark_packet_received(get_current_timestamp_ms());
                 let ingress_generation = crate::gse::automatic_generation(&handler_state);
-                handler_state.ring_buffer.lock().unwrap().push(crate::ring_buffer::ReceivedPacket::Telemetry { packet: pkt.clone(), ingress_generation });
+                handler_state.ring_buffer.lock().unwrap().push(
+                    crate::ring_buffer::ReceivedPacket::Telemetry {
+                        packet: pkt.clone(),
+                        ingress_generation,
+                    },
+                );
                 Ok(())
             },
         );
@@ -5527,11 +6175,11 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 {
-                let sent_guard = sent.lock().expect("failed to lock sent radio payloads");
-                if sent_guard.iter().any(|payload| payload == &wire) {
-                    break;
-                }
-                drop(sent_guard);
+                    let sent_guard = sent.lock().expect("failed to lock sent radio payloads");
+                    if sent_guard.iter().any(|payload| payload == &wire) {
+                        break;
+                    }
+                    drop(sent_guard);
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -5623,17 +6271,17 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 {
-                let sent_guard = sent.lock().expect("failed to lock sent radio payloads");
-                let statuses = scheduler_status
-                    .lock()
-                    .expect("failed to lock scheduler statuses");
-                if sent_guard.iter().any(|payload| payload == &wire)
-                    && statuses.contains(&(9, false))
-                {
-                    break;
-                }
-                drop(statuses);
-                drop(sent_guard);
+                    let sent_guard = sent.lock().expect("failed to lock sent radio payloads");
+                    let statuses = scheduler_status
+                        .lock()
+                        .expect("failed to lock scheduler statuses");
+                    if sent_guard.iter().any(|payload| payload == &wire)
+                        && statuses.contains(&(9, false))
+                    {
+                        break;
+                    }
+                    drop(statuses);
+                    drop(sent_guard);
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -5864,11 +6512,11 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 {
-                let sent_guard = sent.lock().expect("failed to lock sent radio payloads");
-                if !sent_guard.is_empty() {
-                    break;
-                }
-                drop(sent_guard);
+                    let sent_guard = sent.lock().expect("failed to lock sent radio payloads");
+                    if !sent_guard.is_empty() {
+                        break;
+                    }
+                    drop(sent_guard);
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -5957,11 +6605,11 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 {
-                let sent_guard = sent.lock().expect("failed to lock sent radio payloads");
-                if sent_guard.iter().any(|payload| payload == &wire) {
-                    break;
-                }
-                drop(sent_guard);
+                    let sent_guard = sent.lock().expect("failed to lock sent radio payloads");
+                    if sent_guard.iter().any(|payload| payload == &wire) {
+                        break;
+                    }
+                    drop(sent_guard);
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -6119,17 +6767,15 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 {
-                let sent_guard = sent.lock().expect("failed to lock sent radio payloads");
-                let statuses = scheduler_status
-                    .lock()
-                    .expect("failed to lock scheduler statuses");
-                if sent_guard.len() >= expected_window_sends
-                    && statuses.contains(&(7, true))
-                {
-                    break;
-                }
-                drop(statuses);
-                drop(sent_guard);
+                    let sent_guard = sent.lock().expect("failed to lock sent radio payloads");
+                    let statuses = scheduler_status
+                        .lock()
+                        .expect("failed to lock scheduler statuses");
+                    if sent_guard.len() >= expected_window_sends && statuses.contains(&(7, true)) {
+                        break;
+                    }
+                    drop(statuses);
+                    drop(sent_guard);
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -6301,8 +6947,8 @@ mod tests {
             // Match authenticated ingress: relative state commands retain the
             // original guard revision and dispatch generation in the queue.
             let queued = TelemetryCommand::QueuedOperator {
-            launch_hold: None,
-            recovery_origin: None,
+                launch_hold: None,
+                recovery_origin: None,
                 generation: crate::gse::automatic_generation(&state),
                 launch_revision: crate::board_abort::capture_launch_revision_named(
                     &state,
@@ -6323,7 +6969,8 @@ mod tests {
             loop {
                 // The GS has its real router worker above. Service the peer's
                 // deferred ingress too, as a running remote board would.
-                remote_router.process_all_queues_with_timeout(0)
+                remote_router
+                    .process_all_queues_with_timeout(0)
                     .expect("failed to service remote flight-state ingress");
                 {
                     let states = remote_states.lock().expect("failed to lock remote states");
@@ -6336,10 +6983,22 @@ mod tests {
         })
         .await;
 
-        timeline.event("wait_1500ms_return", 255, None, None, Some(remote_result.is_ok()));
+        timeline.event(
+            "wait_1500ms_return",
+            255,
+            None,
+            None,
+            Some(remote_result.is_ok()),
+        );
         state.request_shutdown();
         telemetry.await.expect("telemetry task join failed");
-        timeline.event("post_shutdown_join", state.local_flight_state_snapshot() as u8, None, None, None);
+        timeline.event(
+            "post_shutdown_join",
+            state.local_flight_state_snapshot() as u8,
+            None,
+            None,
+            None,
+        );
         // Captured by the test harness on success, available for ANY unchanged
         // ordering/local-state/deadline assertion failure below.
         let report = timeline.report();
@@ -6351,10 +7010,15 @@ mod tests {
             state.local_flight_state_snapshot() as u8,
             *expected_states.last().expect("expected states missing")
         );
-        assert!(remote_result.is_ok(), "timed out waiting for remote flight state: expected={expected_states:?}, actual={:?}", remote_states.lock().expect("failed to lock remote states"));
+        assert!(
+            remote_result.is_ok(),
+            "timed out waiting for remote flight state: expected={expected_states:?}, actual={:?}",
+            remote_states.lock().expect("failed to lock remote states")
+        );
         let states = remote_states.lock().expect("failed to lock remote states");
         // The wire carries the network value (set (a)): fill sub-phases are Fill.
-        let expected_wire = expected_states.iter()
+        let expected_wire = expected_states
+            .iter()
             .map(|code| crate::types::u8_to_flight_state(*code).unwrap().network() as u8)
             .collect::<Vec<_>>();
         assert_eq!(states.as_slice(), expected_wire.as_slice());
@@ -6366,7 +7030,12 @@ mod tests {
         let (db_tx, db_rx) = mpsc::channel(8);
         let (state, cmd_rx) = test_app_state_with_cmd_rx(db_tx).await;
         crate::gse::qualified_launch_proofs_for_test(&state);
-        crate::gse::handle_command_with_origins(&state,&TelemetryCommand::ToggleGroundStationControl,None,None);
+        crate::gse::handle_command_with_origins(
+            &state,
+            &TelemetryCommand::ToggleGroundStationControl,
+            None,
+            None,
+        );
         let mut state_rx = state.state_tx.subscribe();
         let mut policy = state.action_policy_snapshot();
         for control in policy.controls.iter_mut() {
@@ -6397,15 +7066,18 @@ mod tests {
         state
             .cmd_tx
             .send(TelemetryCommand::QueuedOperator {
-            launch_hold: None,
-            recovery_origin: None,
+                launch_hold: None,
+                recovery_origin: None,
                 generation: crate::gse::automatic_generation(&state),
                 launch_revision: crate::board_abort::capture_launch_revision_named(
                     &state,
                     "AdvanceFlightState",
                 ),
                 plumbing_origin: None,
-                command: Box::new(crate::operator_phase::seal(&state,TelemetryCommand::AdvanceFlightState)),
+                command: Box::new(crate::operator_phase::seal(
+                    &state,
+                    TelemetryCommand::AdvanceFlightState,
+                )),
             })
             .await
             .expect("failed to send advance flight state command");
@@ -6605,8 +7277,8 @@ mod tests {
             state
                 .cmd_tx
                 .send(TelemetryCommand::QueuedOperator {
-            launch_hold: None,
-            recovery_origin: None,
+                    launch_hold: None,
+                    recovery_origin: None,
                     launch_revision: None,
                     plumbing_origin: None,
                     generation: old,
@@ -6618,8 +7290,8 @@ mod tests {
         state
             .cmd_tx
             .send(TelemetryCommand::QueuedOperator {
-            launch_hold: None,
-            recovery_origin: None,
+                launch_hold: None,
+                recovery_origin: None,
                 launch_revision: None,
                 plumbing_origin: None,
                 generation: old + 1,
@@ -6702,7 +7374,9 @@ mod tests {
             ws_tx,
             warnings_tx: broadcast::channel(4).0,
             errors_tx: broadcast::channel(4).0,
-            alert_ack_state: Arc::new(crate::unpin::Mutex::new(crate::web::AlertAckStateMsg::default())),
+            alert_ack_state: Arc::new(crate::unpin::Mutex::new(
+                crate::web::AlertAckStateMsg::default(),
+            )),
             alert_conditions: condition_runtime.clone(),
             alert_ack_tx: broadcast::channel(4).0,
             dashboard_reset_tx: broadcast::channel(4).0,
@@ -6724,9 +7398,9 @@ mod tests {
             pending_umbilical_valve_states: Arc::new(crate::unpin::Mutex::new(HashMap::new())),
             latest_ox_tank_pressure: Arc::new(crate::unpin::Mutex::new(None)),
             gse: Arc::new(crate::gse::Owner::default()),
-        phase_control_selected: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-        phase_control_revision: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        phase_control_public: Arc::new(crate::unpin::Mutex::new(None)),
+            phase_control_selected: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            phase_control_revision: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            phase_control_public: Arc::new(crate::unpin::Mutex::new(None)),
             sequence_progress: Arc::new(crate::sequence_progress_service::Shared::new(
                 rand::random::<u128>(),
             )),
@@ -6738,15 +7412,21 @@ mod tests {
             abort_resend: Arc::new(crate::manual_abort_resend::AbortResend::default()),
             recovery_events: Arc::default(),
             deferred_abort: Arc::new(crate::deferred_abort::Inbox::default()),
-            igniter_sense: Arc::new(crate::unpin::Mutex::new(crate::igniter_sense::Tracker::default())),
+            igniter_sense: Arc::new(crate::unpin::Mutex::new(
+                crate::igniter_sense::Tracker::default(),
+            )),
             board_recovery: Arc::new(crate::board_recovery::Runtime::default()),
             board_abort: Arc::new(crate::board_abort::Runtime::default()),
             launch_dedup_revision: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             board_abort_tx: broadcast::channel(16).0,
             latest_fill_mass_kg: Arc::new(crate::unpin::Mutex::new(None)),
             loadcell_processing: Arc::new(crate::loadcell_zero::Service::default()),
-            network_traffic: Arc::new(crate::unpin::Mutex::new(crate::network_traffic::Sampler::default())),
-            network_health: Arc::new(crate::unpin::Mutex::new(crate::network_health::Tracker::default())),
+            network_traffic: Arc::new(crate::unpin::Mutex::new(
+                crate::network_traffic::Sampler::default(),
+            )),
+            network_health: Arc::new(crate::unpin::Mutex::new(
+                crate::network_health::Tracker::default(),
+            )),
             loadcell_calibration: Arc::new(crate::unpin::Mutex::new(loadcell::load_or_default())),
             auto_zero: Default::default(),
             daq_log_session: Default::default(),
@@ -6754,8 +7434,8 @@ mod tests {
             shutdown_requested: Arc::new(AtomicBool::new(false)),
             pending_db_writes: Arc::new(AtomicUsize::new(0)),
             ignition_observer: Arc::new(Default::default()),
-        transport_tx_activity: Arc::new(Default::default()),
-        radio_tx_activity: Arc::new(Default::default()),
+            transport_tx_activity: Arc::new(Default::default()),
+            radio_tx_activity: Arc::new(Default::default()),
             db_write_notify: Arc::new(Notify::new()),
             notifications: Arc::new(crate::unpin::Mutex::new(Vec::new())),
             notifications_tx,
@@ -6771,7 +7451,9 @@ mod tests {
             fill_targets: Arc::new(crate::unpin::Mutex::new(fill_targets::load_or_default())),
             fill_targets_tx,
             plumbing_drive: Arc::new(crate::actuator_plumbing::Runtime::default()),
-            launch_history: Arc::new(crate::unpin::Mutex::new(crate::launch_history::Store::ephemeral())),
+            launch_history: Arc::new(crate::unpin::Mutex::new(
+                crate::launch_history::Store::ephemeral(),
+            )),
             launch_clock: Arc::new(crate::unpin::Mutex::new(LaunchClockMsg::idle())),
             launch_clock_tx,
             launch_sequence_command_pending: Arc::new(AtomicBool::new(false)),
@@ -6787,7 +7469,10 @@ mod tests {
             hitl_launch_interlock_enabled: Arc::new(AtomicBool::new(false)),
             hitl_safety_interlocks: crate::state::default_hitl_safety_interlocks(),
             hitl_physical_launch_uses_ground_station: Arc::new(AtomicBool::new(false)),
-            recording_status: Arc::new(crate::unpin::Mutex::new(RecordingStatusMsg::new(RecordingModeWire::Idle, None))),
+            recording_status: Arc::new(crate::unpin::Mutex::new(RecordingStatusMsg::new(
+                RecordingModeWire::Idle,
+                None,
+            ))),
             recording_status_tx,
             last_command_ms: Arc::new(crate::unpin::Mutex::new(HashMap::new())),
             fill_sequence_continue_requests: Arc::new(AtomicU64::new(0)),
@@ -6943,7 +7628,11 @@ mod tests {
         assert_eq!(row.data_type, "GPS_STATUS");
         assert_eq!(row.sender_id, Board::RFBoard.sender_id());
         assert_eq!(row.values, status.map(Some).to_vec());
-        match db_rx.recv().await.expect("GPS_STATUS should queue a DB write") {
+        match db_rx
+            .recv()
+            .await
+            .expect("GPS_STATUS should queue a DB write")
+        {
             DbQueueItem::Write(DbWrite::Telemetry { data_type, .. }) => {
                 assert_eq!(data_type, "GPS_STATUS")
             }
@@ -7043,7 +7732,10 @@ mod tests {
         // physical installation's saved fit from the stage runtime directory.
         // Raw 0.0625 is inside the DAQ ADC range and converts to exactly -4.25 kg.
         *state.loadcell_calibration.lock().unwrap() = loadcell::LoadcellCalibrationFile {
-            ch1: loadcell::ChannelLinear { m: Some(-68.0), b: Some(0.0) },
+            ch1: loadcell::ChannelLinear {
+                m: Some(-68.0),
+                b: Some(0.0),
+            },
             ch1_fit: None,
             ..Default::default()
         };
@@ -7254,7 +7946,10 @@ mod tests {
         let db_overflow = test_db_overflow();
         {
             let mut cfg = state.loadcell_calibration.lock().unwrap();
-            cfg.ch1 = loadcell::ChannelLinear { m: Some(400.0), b: Some(0.0) };
+            cfg.ch1 = loadcell::ChannelLinear {
+                m: Some(400.0),
+                b: Some(0.0),
+            };
             cfg.chamber_pt_installed = true;
         }
         let mut ws_rx = state.ws_tx.subscribe();
@@ -7268,27 +7963,67 @@ mod tests {
             )
             .unwrap()
         };
-        let rows = handle_packet(&state, &db_tx, &db_overflow, packet("KG1000", 700_000, &[f32::INFINITY])).await;
-        assert_eq!((rows[0].values.clone(), rows[0].over_range, rows[0].over_range_low), (vec![None], 1, 0));
         let rows = handle_packet(
             &state,
             &db_tx,
             &db_overflow,
-            packet("DAQ_LOADCELL_CHAMBER", 700_020, &[0.25, f32::NEG_INFINITY, f32::NEG_INFINITY]),
+            packet("KG1000", 700_000, &[f32::INFINITY]),
         )
         .await;
-        let chamber = rows.iter().find(|r| r.data_type == "COMBUSTION_CHAMBER_PRESSURE").expect("chamber row");
-        assert_eq!((chamber.values.clone(), chamber.over_range, chamber.over_range_low), (vec![None], 1, 1));
-        let raw = rows.iter().find(|r| r.data_type == "DAQ_LOADCELL_CHAMBER").unwrap();
-        assert_eq!((raw.values.clone(), raw.over_range, raw.over_range_low), (vec![Some(0.25), None, None], 0b110, 0b110));
+        assert_eq!(
+            (
+                rows[0].values.clone(),
+                rows[0].over_range,
+                rows[0].over_range_low
+            ),
+            (vec![None], 1, 0)
+        );
+        let rows = handle_packet(
+            &state,
+            &db_tx,
+            &db_overflow,
+            packet(
+                "DAQ_LOADCELL_CHAMBER",
+                700_020,
+                &[0.25, f32::NEG_INFINITY, f32::NEG_INFINITY],
+            ),
+        )
+        .await;
+        let chamber = rows
+            .iter()
+            .find(|r| r.data_type == "COMBUSTION_CHAMBER_PRESSURE")
+            .expect("chamber row");
+        assert_eq!(
+            (
+                chamber.values.clone(),
+                chamber.over_range,
+                chamber.over_range_low
+            ),
+            (vec![None], 1, 1)
+        );
+        let raw = rows
+            .iter()
+            .find(|r| r.data_type == "DAQ_LOADCELL_CHAMBER")
+            .unwrap();
+        assert_eq!(
+            (raw.values.clone(), raw.over_range, raw.over_range_low),
+            (vec![Some(0.25), None, None], 0b110, 0b110)
+        );
         let mut derived = Vec::new();
         while let Ok(row) = ws_rx.try_recv() {
             if row.data_type == loadcell::DERIVED_WEIGHT_DATA_TYPE {
                 derived.push((row.values, row.over_range));
             }
         }
-        assert_eq!(derived[0], (vec![None], 1), "the derived weight is over range, not a number");
-        assert!(derived[1].0[0].is_some_and(f32::is_finite) && derived[1].1 == 0, "0.25 V is a weight again");
+        assert_eq!(
+            derived[0],
+            (vec![None], 1),
+            "the derived weight is over range, not a number"
+        );
+        assert!(
+            derived[1].0[0].is_some_and(f32::is_finite) && derived[1].1 == 0,
+            "0.25 V is a weight again"
+        );
         // The recording: drain the queued writes into a fresh database.
         let mut writes = Vec::new();
         while let Ok(item) = db_rx.try_recv() {
@@ -7296,7 +8031,9 @@ mod tests {
                 writes.push(write);
             }
         }
-        let db = crate::telemetry_db::open_in_memory_telemetry_db().await.unwrap();
+        let db = crate::telemetry_db::open_in_memory_telemetry_db()
+            .await
+            .unwrap();
         insert_db_batch_once(&db, &writes).await.unwrap();
         let stored: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(
             "SELECT data_type,values_json,over_range FROM telemetry WHERE data_type IN ('KG1000','LOADCELL_WEIGHT_KG','COMBUSTION_CHAMBER_PRESSURE') ORDER BY id",
@@ -7304,13 +8041,42 @@ mod tests {
         .fetch_all(&db)
         .await
         .unwrap();
-        assert!(stored.iter().all(|(_, v, _)| !v.as_deref().unwrap_or("").contains("ovr")), "{stored:?}");
-        assert!(stored.contains(&("KG1000".into(), Some("[null]".into()), crate::over_range::pack(1, 0))), "{stored:?}");
-        assert!(stored.contains(&("COMBUSTION_CHAMBER_PRESSURE".into(), Some("[null]".into()), crate::over_range::pack(1, 1))), "{stored:?}");
-        assert!(stored.contains(&("LOADCELL_WEIGHT_KG".into(), Some("[null]".into()), crate::over_range::pack(1, 0))), "{stored:?}");
+        assert!(
+            stored
+                .iter()
+                .all(|(_, v, _)| !v.as_deref().unwrap_or("").contains("ovr")),
+            "{stored:?}"
+        );
+        assert!(
+            stored.contains(&(
+                "KG1000".into(),
+                Some("[null]".into()),
+                crate::over_range::pack(1, 0)
+            )),
+            "{stored:?}"
+        );
+        assert!(
+            stored.contains(&(
+                "COMBUSTION_CHAMBER_PRESSURE".into(),
+                Some("[null]".into()),
+                crate::over_range::pack(1, 1)
+            )),
+            "{stored:?}"
+        );
+        assert!(
+            stored.contains(&(
+                "LOADCELL_WEIGHT_KG".into(),
+                Some("[null]".into()),
+                crate::over_range::pack(1, 0)
+            )),
+            "{stored:?}"
+        );
         // Replay reproduces the masks.
         let (start, end, upper): (i64, i64, i64) =
-            sqlx::query_as("SELECT MIN(timestamp_ms),MAX(timestamp_ms),MAX(id) FROM telemetry").fetch_one(&db).await.unwrap();
+            sqlx::query_as("SELECT MIN(timestamp_ms),MAX(timestamp_ms),MAX(id) FROM telemetry")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         let page = crate::recording_replay::test_page_from(
             &db,
             &crate::recording_replay::Window {
@@ -7324,15 +8090,30 @@ mod tests {
         .await
         .unwrap();
         let get = |ty: &str| page.rows.iter().find(|r| r.data_type == ty).unwrap();
-        assert_eq!((get("KG1000").over_range, get("KG1000").over_range_low), (1, 0));
-        assert_eq!((get("COMBUSTION_CHAMBER_PRESSURE").over_range, get("COMBUSTION_CHAMBER_PRESSURE").over_range_low), (1, 1));
+        assert_eq!(
+            (get("KG1000").over_range, get("KG1000").over_range_low),
+            (1, 0)
+        );
+        assert_eq!(
+            (
+                get("COMBUSTION_CHAMBER_PRESSURE").over_range,
+                get("COMBUSTION_CHAMBER_PRESSURE").over_range_low
+            ),
+            (1, 1)
+        );
         assert_eq!(get("DAQ_LOADCELL_CHAMBER").over_range, 0b110);
         let json = serde_json::to_value(get("KG1000")).unwrap();
-        assert_eq!((json["values"].clone(), json["over_range"].clone()), (serde_json::json!([null]), serde_json::json!(1)));
+        assert_eq!(
+            (json["values"].clone(), json["over_range"].clone()),
+            (serde_json::json!([null]), serde_json::json!(1))
+        );
         assert!(json.get("over_range_low").is_none());
         // The CSV export writes OVR/-OVR instead of a number.
         let csv = crate::recording_export::test_csv_page(&db, upper).await;
-        assert!(csv.contains(r#""[""OVR""]""#) && csv.contains(r#""[0.25,""-OVR"",""-OVR""]""#), "{csv}");
+        assert!(
+            csv.contains(r#""[""OVR""]""#) && csv.contains(r#""[0.25,""-OVR"",""-OVR""]""#),
+            "{csv}"
+        );
     }
 
     #[tokio::test]
@@ -7344,7 +8125,10 @@ mod tests {
             let mut cfg = state.loadcell_calibration.lock().unwrap();
             // The test-fire fit in kg/V (legacy 9481.619 kg/raw / k) and zero.
             let k = loadcell::LEGACY_RAW_TO_VOLTS;
-            cfg.ch1 = loadcell::ChannelLinear { m: Some((9481.619 / k) as f32), b: Some(0.0) };
+            cfg.ch1 = loadcell::ChannelLinear {
+                m: Some((9481.619 / k) as f32),
+                b: Some(0.0),
+            };
             cfg.ch1_zero_raw = Some(loadcell::legacy_raw_to_volts(0.0122373));
         }
         let mut ws_rx = state.ws_tx.subscribe();
@@ -7371,18 +8155,29 @@ mod tests {
                 weights.push(row.values);
             }
         }
-        assert_eq!(weights, vec![vec![None]], "a clipped input must not publish 1726 kg");
+        assert_eq!(
+            weights,
+            vec![vec![None]],
+            "a clipped input must not publish 1726 kg"
+        );
         let mut recorded = Vec::new();
         while let Ok(item) = db_rx.try_recv() {
-            if let DbQueueItem::Write(DbWrite::Telemetry { data_type, values_json, .. }) = item {
+            if let DbQueueItem::Write(DbWrite::Telemetry {
+                data_type,
+                values_json,
+                ..
+            }) = item
+            {
                 recorded.push((data_type, values_json));
             }
         }
-        assert!(recorded.iter().any(|(kind, values)| kind == "KG1000" && values.as_deref().is_some_and(|v| v.contains("3.375"))));
+        assert!(recorded.iter().any(|(kind, values)| kind == "KG1000"
+            && values.as_deref().is_some_and(|v| v.contains("3.375"))));
         assert!(
             recorded
                 .iter()
-                .any(|(kind, values)| kind == loadcell::DERIVED_WEIGHT_DATA_TYPE && values.as_deref() == Some("[null]"))
+                .any(|(kind, values)| kind == loadcell::DERIVED_WEIGHT_DATA_TYPE
+                    && values.as_deref() == Some("[null]"))
         );
         let warning = tokio::time::timeout(Duration::from_millis(100), warnings_rx.recv())
             .await
@@ -7390,9 +8185,18 @@ mod tests {
             .unwrap();
         assert!(warning.message.contains("rail"), "{}", warning.message);
         handle_packet(&state, &db_tx, &db_overflow, packet(500_100, 3.375)).await;
-        assert!(warnings_rx.try_recv().is_err(), "the same episode warns once");
+        assert!(
+            warnings_rx.try_recv().is_err(),
+            "the same episode warns once"
+        );
         // Back in range: a real weight is published again.
-        handle_packet(&state, &db_tx, &db_overflow, packet(500_200, loadcell::legacy_raw_to_volts(0.0227373))).await;
+        handle_packet(
+            &state,
+            &db_tx,
+            &db_overflow,
+            packet(500_200, loadcell::legacy_raw_to_volts(0.0227373)),
+        )
+        .await;
         let mut last = None;
         while let Ok(row) = ws_rx.try_recv() {
             if row.data_type == loadcell::DERIVED_WEIGHT_DATA_TYPE {
@@ -7415,10 +8219,34 @@ mod tests {
         // excitation monitor and zero frame-engine counters, then nothing
         // over range, VDDA 3.30 V and the station's 2.2 V reference.
         let words: [u32; 28] = [
-            3 | 0x200, 0x80 | (0x80 << 16), 0, 0, 0, 1 << 16,
-            14_180 | (14_200 << 16), 8 | (12 << 16), 0xFFFF_FFFF, 12_500 | (50 << 16),
-            0x8000_FFFF, 0x8000_FFFF, 0x8000_FFFF, 0x8000_FFFF, 0xFFFF_FFFF, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 3_302 | (3_300 << 16), 0, 2_200 | (1 << 16),
+            3 | 0x200,
+            0x80 | (0x80 << 16),
+            0,
+            0,
+            0,
+            1 << 16,
+            14_180 | (14_200 << 16),
+            8 | (12 << 16),
+            0xFFFF_FFFF,
+            12_500 | (50 << 16),
+            0x8000_FFFF,
+            0x8000_FFFF,
+            0x8000_FFFF,
+            0x8000_FFFF,
+            0xFFFF_FFFF,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            3_302 | (3_300 << 16),
+            0,
+            2_200 | (1 << 16),
         ];
         let packet = |timestamp| {
             Packet::new(
@@ -7426,7 +8254,12 @@ mod tests {
                 &[crate::telemetry_schema::endpoint("GROUND_STATION")],
                 "DAQ",
                 timestamp,
-                std::sync::Arc::from(words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>()),
+                std::sync::Arc::from(
+                    words
+                        .iter()
+                        .flat_map(|w| w.to_le_bytes())
+                        .collect::<Vec<u8>>(),
+                ),
             )
             .unwrap()
         };
@@ -7441,11 +8274,28 @@ mod tests {
             warning.message
         );
         handle_packet(&state, &db_tx, &db_overflow, packet(601_000)).await;
-        assert!(warnings_rx.try_recv().is_err(), "the same episode warns once");
-        let rows = state.network_health.lock().unwrap().snapshot(std::time::Instant::now(), false);
+        assert!(
+            warnings_rx.try_recv().is_err(),
+            "the same episode warns once"
+        );
+        let rows = state
+            .network_health
+            .lock()
+            .unwrap()
+            .snapshot(std::time::Instant::now(), false);
         let daq = rows.iter().find(|row| row.sender_id == "DAQ").unwrap();
-        let input = daq.diagnostics.as_ref().unwrap().daq_input.as_ref().unwrap();
-        let chamber = input.faults.iter().find(|f| f.key == "chamber_no_signal").unwrap();
+        let input = daq
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .daq_input
+            .as_ref()
+            .unwrap();
+        let chamber = input
+            .faults
+            .iter()
+            .find(|f| f.key == "chamber_no_signal")
+            .unwrap();
         assert!(chamber.active && chamber.episodes == 1);
         assert_eq!((input.chamber_mv, input.vmain_mv), (Some(12), Some(14_200)));
         assert_eq!(input.vdda_v, Some(crate::types::Volts(3.3)));
@@ -7805,7 +8655,10 @@ mod tests {
         let (db_tx, _) = mpsc::channel(16);
         let state = test_app_state(db_tx.clone()).await;
         let calibration = loadcell::LoadcellCalibrationFile {
-            ch1: loadcell::ChannelLinear { m: Some(128.0), b: Some(1.5) },
+            ch1: loadcell::ChannelLinear {
+                m: Some(128.0),
+                b: Some(1.5),
+            },
             ch1_fit: None,
             ..Default::default()
         };
@@ -7818,8 +8671,11 @@ mod tests {
         let packet = Packet::new(
             crate::telemetry_schema::data_type("KG1000"),
             &[crate::telemetry_schema::endpoints::GROUND_STATION],
-            Board::DaqBoard.sender_id(), 456_789, f32_payload(&[0.0625]),
-        ).unwrap();
+            Board::DaqBoard.sender_id(),
+            456_789,
+            f32_payload(&[0.0625]),
+        )
+        .unwrap();
         let raw = handle_packet(&state, &db_tx, &test_db_overflow(), packet).await;
         assert_eq!(raw[0].values, vec![Some(0.0625)]);
         assert_eq!(ws.try_recv().unwrap().values, vec![Some(9.5)]);
@@ -7833,11 +8689,14 @@ mod tests {
         let state = test_app_state(db_tx).await;
         // Exact fit/zero from the physical seed in the retained failed run.
         // A stable raw voltage is not a near-zero calibrated load.
-        let calibration: loadcell::LoadcellCalibrationFile = serde_json::from_str(r#"{
+        let calibration: loadcell::LoadcellCalibrationFile = serde_json::from_str(
+            r#"{
             "ch1":{"m":-1568.1659,"b":-3.873501},
             "ch1_fit":{"type":"poly2","a":4922774.0,"b":-1568.1659,"c":-3.873501},
             "ch1_zero_raw":0.00023022853
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         assert!(loadcell::calibrated_weight_kg(&calibration, "KG1000", 0.1).unwrap() > 49_000.0);
         let original = serde_json::to_value(&calibration).unwrap();
         *state.loadcell_calibration.lock().unwrap() = calibration;
@@ -7847,13 +8706,22 @@ mod tests {
         {
             let mut zero = state.auto_zero.lock().unwrap();
             *zero = crate::auto_zero::Runtime::testing(true);
-            for _ in 0..200 { zero.observe("KG1000", 0.1); }
+            for _ in 0..200 {
+                zero.observe("KG1000", 0.1);
+            }
         }
-        assert!(crate::auto_zero::before_fill(&state, &TelemetryCommand::StartFill),
-            "a stable but loaded physical calibration must intercept StartFill");
-        assert!(!state.auto_zero.lock().unwrap().pending(),
-            "without an admitted fill continuation no automatic tare may be started");
-        assert_eq!(serde_json::to_value(&*state.loadcell_calibration.lock().unwrap()).unwrap(), original);
+        assert!(
+            crate::auto_zero::before_fill(&state, &TelemetryCommand::StartFill),
+            "a stable but loaded physical calibration must intercept StartFill"
+        );
+        assert!(
+            !state.auto_zero.lock().unwrap().pending(),
+            "without an admitted fill continuation no automatic tare may be started"
+        );
+        assert_eq!(
+            serde_json::to_value(&*state.loadcell_calibration.lock().unwrap()).unwrap(),
+            original
+        );
     }
 
     async fn ox_tank_pressure_updates_latest_with_calibrated_value(wire_name: &str) {
@@ -7896,11 +8764,15 @@ mod tests {
             recorded.push(format!("{item:?}"));
         }
         assert!(
-            recorded.iter().any(|item| item.contains("\"OX_TANK_PRESSURE\"")),
+            recorded
+                .iter()
+                .any(|item| item.contains("\"OX_TANK_PRESSURE\"")),
             "raw row must be recorded under the canonical name: {recorded:?}"
         );
         assert!(
-            recorded.iter().all(|item| !item.contains("FUEL_TANK_PRESSURE")),
+            recorded
+                .iter()
+                .all(|item| !item.contains("FUEL_TANK_PRESSURE")),
             "legacy name must not be recorded: {recorded:?}"
         );
 
@@ -7914,10 +8786,7 @@ mod tests {
         );
         assert_eq!(derived.values, vec![Some(745.0)]);
         assert_eq!(derived.timestamp_ms, row.timestamp_ms);
-        assert_eq!(
-            *state.latest_ox_tank_pressure.lock().unwrap(),
-            Some(745.0)
-        );
+        assert_eq!(*state.latest_ox_tank_pressure.lock().unwrap(), Some(745.0));
     }
 
     #[tokio::test]
@@ -8005,14 +8874,29 @@ mod tests {
         let expected_mode = crate::runtime_mode::current();
         assert_eq!(crate::station_mode::local_mode(), expected_mode);
         let selected_layout = crate::layout::load_layout().unwrap();
-        assert_eq!(selected_layout.test_fire_mode, expected_mode == crate::station_mode::Mode::TestFire);
-        let power_sources: Vec<_> = selected_layout.battery.sources.iter().filter(|source| {
-            source.sender_id == "PB" && source.input_data_type == "BATTERY_VOLTAGE"
-        }).collect();
+        assert_eq!(
+            selected_layout.test_fire_mode,
+            expected_mode == crate::station_mode::Mode::TestFire
+        );
+        let power_sources: Vec<_> = selected_layout
+            .battery
+            .sources
+            .iter()
+            .filter(|source| {
+                source.sender_id == "PB" && source.input_data_type == "BATTERY_VOLTAGE"
+            })
+            .collect();
         if expected_mode == crate::station_mode::Mode::TestFire {
-            assert!(power_sources.is_empty(), "standalone TestFire omits the AV-bay battery source");
+            assert!(
+                power_sources.is_empty(),
+                "standalone TestFire omits the AV-bay battery source"
+            );
         } else {
-            assert_eq!(power_sources.len(), 1, "full layouts configure one PB battery source");
+            assert_eq!(
+                power_sources.len(),
+                1,
+                "full layouts configure one PB battery source"
+            );
             assert_eq!(power_sources[0].percent_data_type, "AV_BAY_BATTERY_PERCENT");
         }
 
@@ -8485,7 +9369,11 @@ mod tests {
             Arc::from([key, 1u8]),
         )
         .unwrap();
-        assert!(!handle_packet(&state, &db_tx, &overflow, packet).await.is_empty());
+        assert!(
+            !handle_packet(&state, &db_tx, &overflow, packet)
+                .await
+                .is_empty()
+        );
         assert_eq!(state.get_umbilical_valve_state(key), Some(true));
         let vb_key = ValveBoardCommands::PilotOpen as u8;
         state.set_pending_umbilical_valve_state(vb_key, true);
@@ -8497,7 +9385,11 @@ mod tests {
             Arc::from([vb_key, 1u8]),
         )
         .unwrap();
-        assert!(handle_packet(&state, &db_tx, &overflow, packet).await.is_empty());
+        assert!(
+            handle_packet(&state, &db_tx, &overflow, packet)
+                .await
+                .is_empty()
+        );
         assert_eq!(state.get_umbilical_valve_state(vb_key), None);
         assert_eq!(state.get_pending_umbilical_valve_state(vb_key), Some(true));
     }
@@ -8557,23 +9449,50 @@ mod tests {
     #[tokio::test]
     async fn fc_prelaunch_reports_follow_explicit_global_master_selection() {
         crate::mode_suite!(Hitl);
-        let (db_tx,_db_rx)=mpsc::channel(64);
-        let state=test_app_state(db_tx.clone()).await;
-        for board in Board::ALL {state.mark_board_seen(board.sender_id(),get_current_timestamp_ms());}
-        let overflow=test_db_overflow();
-        *state.state.lock().unwrap()=FlightState::Armed;
-        let mut events=state.state_tx.subscribe();
-        let packet=||Packet::new(crate::telemetry_schema::data_type("FLIGHT_STATE"),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")],"FC",1234,Arc::from([FlightState::Idle as u8])).unwrap();
+        let (db_tx, _db_rx) = mpsc::channel(64);
+        let state = test_app_state(db_tx.clone()).await;
+        for board in Board::ALL {
+            state.mark_board_seen(board.sender_id(), get_current_timestamp_ms());
+        }
+        let overflow = test_db_overflow();
+        *state.state.lock().unwrap() = FlightState::Armed;
+        let mut events = state.state_tx.subscribe();
+        let packet = || {
+            Packet::new(
+                crate::telemetry_schema::data_type("FLIGHT_STATE"),
+                &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+                "FC",
+                1234,
+                Arc::from([FlightState::Idle as u8]),
+            )
+            .unwrap()
+        };
         assert!(crate::operator_phase::local_mode(&state));
-        assert_eq!(handle_packet(&state,&db_tx,&overflow,packet()).await.len(),1);
-        assert_eq!(state.local_flight_state_snapshot(),FlightState::Armed);
-        assert!(events.try_recv().is_err(),"FC's per-board Idle must not replace the selected GS master");
-        crate::gse::handle_command_with_origins(&state,&TelemetryCommand::ToggleGroundStationControl,None,None);
+        assert_eq!(
+            handle_packet(&state, &db_tx, &overflow, packet())
+                .await
+                .len(),
+            1
+        );
+        assert_eq!(state.local_flight_state_snapshot(), FlightState::Armed);
+        assert!(
+            events.try_recv().is_err(),
+            "FC's per-board Idle must not replace the selected GS master"
+        );
+        crate::gse::handle_command_with_origins(
+            &state,
+            &TelemetryCommand::ToggleGroundStationControl,
+            None,
+            None,
+        );
         assert!(!crate::operator_phase::local_mode(&state));
-        handle_packet(&state,&db_tx,&overflow,packet()).await;
-        assert_eq!(state.local_flight_state_snapshot(),FlightState::Idle,"explicit FC mode retains FC phase authority");
-        assert_eq!(events.try_recv().unwrap().state,FlightState::Idle);
+        handle_packet(&state, &db_tx, &overflow, packet()).await;
+        assert_eq!(
+            state.local_flight_state_snapshot(),
+            FlightState::Idle,
+            "explicit FC mode retains FC phase authority"
+        );
+        assert_eq!(events.try_recv().unwrap().state, FlightState::Idle);
     }
 
     #[tokio::test]
@@ -8581,24 +9500,54 @@ mod tests {
         let (db_tx, _db_rx) = mpsc::channel(256);
         let state = test_app_state(db_tx.clone()).await;
         let overflow = test_db_overflow();
-        for board in Board::ALL { state.mark_board_seen(board.sender_id(), get_current_timestamp_ms()); }
+        for board in Board::ALL {
+            state.mark_board_seen(board.sender_id(), get_current_timestamp_ms());
+        }
         let mut global_events = state.state_tx.subscribe();
         let clock = state.launch_clock_snapshot();
-        for master in [FlightState::Startup, FlightState::Idle, FlightState::NitrousFill, FlightState::Armed] {
+        for master in [
+            FlightState::Startup,
+            FlightState::Idle,
+            FlightState::NitrousFill,
+            FlightState::Armed,
+        ] {
             *state.state.lock().unwrap() = master;
-            for board in [Board::ActuatorBoard, Board::ValveBoard, Board::DaqBoard,
-                Board::GatewayBoard, Board::RFBoard, Board::PowerBoard] {
-                for reported in [FlightState::Startup, FlightState::Idle, FlightState::Armed, FlightState::Launch] {
-                    let packet = Packet::new(crate::telemetry_schema::data_type("FLIGHT_STATE"),
-                        &[crate::telemetry_schema::endpoint("GROUND_STATION")],board.sender_id(),1234,
-                        Arc::from([reported as u8])).unwrap();
-                    let rows=handle_packet(&state,&db_tx,&overflow,packet).await;
-                    assert_eq!(rows.len(),1);
-                    assert_eq!(rows[0].sender_id,board.sender_id());
-                    assert_eq!(rows[0].values,vec![Some(reported as u8 as f32)]);
-                    assert_eq!(state.local_flight_state_snapshot(),master,"{board:?} {reported:?} cannot replace global {master:?}");
-                    assert_eq!(state.launch_clock_snapshot(),clock);
-                    assert!(global_events.try_recv().is_err(),"per-board telemetry is not a global WS phase event");
+            for board in [
+                Board::ActuatorBoard,
+                Board::ValveBoard,
+                Board::DaqBoard,
+                Board::GatewayBoard,
+                Board::RFBoard,
+                Board::PowerBoard,
+            ] {
+                for reported in [
+                    FlightState::Startup,
+                    FlightState::Idle,
+                    FlightState::Armed,
+                    FlightState::Launch,
+                ] {
+                    let packet = Packet::new(
+                        crate::telemetry_schema::data_type("FLIGHT_STATE"),
+                        &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+                        board.sender_id(),
+                        1234,
+                        Arc::from([reported as u8]),
+                    )
+                    .unwrap();
+                    let rows = handle_packet(&state, &db_tx, &overflow, packet).await;
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0].sender_id, board.sender_id());
+                    assert_eq!(rows[0].values, vec![Some(reported as u8 as f32)]);
+                    assert_eq!(
+                        state.local_flight_state_snapshot(),
+                        master,
+                        "{board:?} {reported:?} cannot replace global {master:?}"
+                    );
+                    assert_eq!(state.launch_clock_snapshot(), clock);
+                    assert!(
+                        global_events.try_recv().is_err(),
+                        "per-board telemetry is not a global WS phase event"
+                    );
                 }
             }
         }
@@ -8644,7 +9593,11 @@ mod tests {
         // A test fire has no AV bay: RF, FC and PB Aborts show no error there.
         assert_eq!(
             state.board_abort.snapshot(0).active_errors.len(),
-            if crate::runtime_mode::is_test_fire() { 4 } else { 7 }
+            if crate::runtime_mode::is_test_fire() {
+                4
+            } else {
+                7
+            }
         );
         for reboot_phase in [FlightState::Startup, FlightState::Idle, FlightState::Armed] {
             let packet = Packet::new(
@@ -8676,30 +9629,60 @@ mod tests {
         // Old FC firmware's retired Ascent (8) is the network InFlight; its
         // detail stays the FC's own phase beside it.
         assert_eq!(state.local_flight_state_snapshot(), FlightState::InFlight);
-        assert_eq!(state.fc_phase.snapshot().map(|seen| seen.phase), Some(FlightState::Ascent));
+        assert_eq!(
+            state.fc_phase.snapshot().map(|seen| seen.phase),
+            Some(FlightState::Ascent)
+        );
     }
 
     #[tokio::test]
     async fn primary_and_rrls_self_echo_cannot_reauthorize_phase_or_clock() {
-        if crate::operator_queue::isolated_case(module_path!(), "primary_and_rrls_self_echo_cannot_reauthorize_phase_or_clock") { return; }
+        if crate::operator_queue::isolated_case(
+            module_path!(),
+            "primary_and_rrls_self_echo_cannot_reauthorize_phase_or_clock",
+        ) {
+            return;
+        }
         for (hostname, primary) in [("GS", true), ("RRLS", false)] {
             let (db_tx, _db_rx) = mpsc::channel(32);
             let state = test_app_state(db_tx.clone()).await;
             let overflow = test_db_overflow();
-            let router = Arc::new(Router::new(sedsnet::router::RouterConfig::new([]).with_sender(hostname)));
+            let router = Arc::new(Router::new(
+                sedsnet::router::RouterConfig::new([]).with_sender(hostname),
+            ));
             state.topology_router.set(router.clone()).unwrap();
-            for board in Board::ALL { if *board != Board::GroundStation {
-                // Explicit native handler fixture, not MCU qualification.
-                state.mark_board_seen(board.sender_id(), get_current_timestamp_ms());
-            }}
+            for board in Board::ALL {
+                if *board != Board::GroundStation {
+                    // Explicit native handler fixture, not MCU qualification.
+                    state.mark_board_seen(board.sender_id(), get_current_timestamp_ms());
+                }
+            }
             assert!(state.all_required_boards_seen());
             *state.state.lock().unwrap() = FlightState::Aborted;
             let clock = state.launch_clock_snapshot();
-            for sender in [hostname.to_string(), format!("@addr:{}", router.current_address())] {
+            for sender in [
+                hostname.to_string(),
+                format!("@addr:{}", router.current_address()),
+            ] {
                 assert!(router.sender_matches_hostname(&sender, hostname));
-                let packet = Packet::new(crate::telemetry_schema::data_type("FLIGHT_STATE"),
-                    &[crate::telemetry_schema::endpoint("GROUND_STATION")], &sender, 1234, Arc::from([1u8])).unwrap();
-                let rows = handle_packet_inner(&state, &db_tx, &overflow, packet, primary, None, crate::gse::automatic_generation(&state)).await;
+                let packet = Packet::new(
+                    crate::telemetry_schema::data_type("FLIGHT_STATE"),
+                    &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+                    &sender,
+                    1234,
+                    Arc::from([1u8]),
+                )
+                .unwrap();
+                let rows = handle_packet_inner(
+                    &state,
+                    &db_tx,
+                    &overflow,
+                    packet,
+                    primary,
+                    None,
+                    crate::gse::automatic_generation(&state),
+                )
+                .await;
                 assert_eq!(rows.len(), 1);
                 assert_eq!(state.local_flight_state_snapshot(), FlightState::Aborted);
                 assert_eq!(state.launch_clock_snapshot(), clock);
@@ -8710,42 +9693,87 @@ mod tests {
     #[tokio::test]
     async fn reflected_and_unknown_dequeues_cannot_qualify_cached_startup() {
         crate::mode_suite!(TestFire);
-        if crate::operator_queue::isolated_case(module_path!(), "reflected_and_unknown_dequeues_cannot_qualify_cached_startup") { return; }
+        if crate::operator_queue::isolated_case(
+            module_path!(),
+            "reflected_and_unknown_dequeues_cannot_qualify_cached_startup",
+        ) {
+            return;
+        }
         let _ = crate::network_variables::flight_state();
         let baseline = crate::network_variables::automatic_idle_test_snapshot();
         let (db_tx, mut db_rx) = mpsc::channel(32);
         let state = test_app_state(db_tx.clone()).await;
-        let router = Arc::new(Router::new(sedsnet::router::RouterConfig::new([]).with_sender("GS")));
-        router.try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(1_793_000_000_000)).unwrap();
-        router.enable_managed_variable(crate::telemetry_schema::data_type("FLIGHT_STATE")).unwrap();
+        let router = Arc::new(Router::new(
+            sedsnet::router::RouterConfig::new([]).with_sender("GS"),
+        ));
+        router
+            .try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(
+                1_793_000_000_000,
+            ))
+            .unwrap();
+        router
+            .enable_managed_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
+            .unwrap();
         state.topology_router.set(router.clone()).unwrap();
         crate::gse::initialize(&state);
         *state.state.lock().unwrap() = FlightState::Startup;
-        for board in Board::ALL { if *board != Board::GroundStation {
-            state.mark_board_seen(board.sender_id(), get_current_timestamp_ms());
-        }}
+        for board in Board::ALL {
+            if *board != Board::GroundStation {
+                state.mark_board_seen(board.sender_id(), get_current_timestamp_ms());
+            }
+        }
         assert!(state.all_required_boards_seen());
         let clock = state.launch_clock_snapshot();
-        let cached = router.get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE")).unwrap();
-        for sender in ["GS".to_string(), "RRLS".to_string(), format!("@addr:{}",router.current_address()), "unknown-native-peer".to_string()] {
-            let packet = Packet::new(crate::telemetry_schema::data_type("HEARTBEAT"),
-                &[crate::telemetry_schema::endpoint("GROUND_STATION")], &sender, 1234, Arc::<[u8]>::from([])).unwrap();
+        let cached = router
+            .get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
+            .unwrap();
+        for sender in [
+            "GS".to_string(),
+            "RRLS".to_string(),
+            format!("@addr:{}", router.current_address()),
+            "unknown-native-peer".to_string(),
+        ] {
+            let packet = Packet::new(
+                crate::telemetry_schema::data_type("HEARTBEAT"),
+                &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+                &sender,
+                1234,
+                Arc::<[u8]>::from([]),
+            )
+            .unwrap();
             handle_packet(&state, &db_tx, &test_db_overflow(), packet).await;
             // Also exercise the actual reflected FSTATE path, not only heartbeat.
             if sender == "GS" || sender.starts_with("@addr:") {
-                let packet = Packet::new(crate::telemetry_schema::data_type("FLIGHT_STATE"),
-                    &[crate::telemetry_schema::endpoint("GROUND_STATION")], &sender, 1235, Arc::from([1u8])).unwrap();
+                let packet = Packet::new(
+                    crate::telemetry_schema::data_type("FLIGHT_STATE"),
+                    &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+                    &sender,
+                    1235,
+                    Arc::from([1u8]),
+                )
+                .unwrap();
                 handle_packet(&state, &db_tx, &test_db_overflow(), packet).await;
             }
             assert_eq!(state.local_flight_state_snapshot(), FlightState::Startup);
             assert_eq!(state.launch_clock_snapshot(), clock);
-            assert_eq!(crate::network_variables::automatic_idle_test_snapshot(), baseline);
-            let after = router.get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE")).unwrap();
-            assert_eq!(after.as_ref().map(|p|(p.packet_id(),p.timestamp())), cached.as_ref().map(|p|(p.packet_id(),p.timestamp())));
-            assert_eq!(state.operator_dispatch_inflight.load(Ordering::Acquire),0);
+            assert_eq!(
+                crate::network_variables::automatic_idle_test_snapshot(),
+                baseline
+            );
+            let after = router
+                .get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
+                .unwrap();
+            assert_eq!(
+                after.as_ref().map(|p| (p.packet_id(), p.timestamp())),
+                cached.as_ref().map(|p| (p.packet_id(), p.timestamp()))
+            );
+            assert_eq!(state.operator_dispatch_inflight.load(Ordering::Acquire), 0);
         }
         while let Ok(item) = db_rx.try_recv() {
-            assert!(!matches!(item, DbQueueItem::Write(DbWrite::FlightState { .. })), "no phase recording from passive reflections");
+            assert!(
+                !matches!(item, DbQueueItem::Write(DbWrite::FlightState { .. })),
+                "no phase recording from passive reflections"
+            );
         }
     }
 
@@ -8754,80 +9782,145 @@ mod tests {
         let baseline = crate::network_variables::automatic_idle_test_snapshot();
         let (db_tx, _db_rx) = mpsc::channel(32);
         let state = test_app_state(db_tx.clone()).await;
-        let router = Arc::new(Router::new(sedsnet::router::RouterConfig::new([]).with_sender("GS")));
-        router.try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(1_793_000_000_000)).unwrap();
-        router.enable_managed_variable(crate::telemetry_schema::data_type("FLIGHT_STATE")).unwrap();
+        let router = Arc::new(Router::new(
+            sedsnet::router::RouterConfig::new([]).with_sender("GS"),
+        ));
+        router
+            .try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(
+                1_793_000_000_000,
+            ))
+            .unwrap();
+        router
+            .enable_managed_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
+            .unwrap();
         state.topology_router.set(router.clone()).unwrap();
         crate::gse::initialize(&state);
         *state.state.lock().unwrap() = FlightState::Startup;
-        for board in Board::ALL { if *board != Board::GroundStation {
-            state.mark_board_seen(board.sender_id(), get_current_timestamp_ms());
-        }}
+        for board in Board::ALL {
+            if *board != Board::GroundStation {
+                state.mark_board_seen(board.sender_id(), get_current_timestamp_ms());
+            }
+        }
         assert!(state.all_required_boards_seen());
         // Public discovery through a real decoded-packet side, never a fabricated
         // topology record. This fixture tests attribution, not physical transport.
-        let peer = Router::new(sedsnet::router::RouterConfig::new([]).with_sender("DAQ").with_static_address(123));
+        let peer = Router::new(
+            sedsnet::router::RouterConfig::new([])
+                .with_sender("DAQ")
+                .with_static_address(123),
+        );
         // Discovery must arrive through a registered remote side: local rx()
         // consumes built-ins without learning a peer route. The return sink
         // models packet transport acceptance only, never a generated ACK or
         // evidence that a remote application applied this host's publication.
         let host_side = router.add_side_packet("native-peer-return", |_| Ok(()));
         let incoming = router.clone();
-        peer.add_side_packet("native-discovery", move |packet| incoming.rx_from_side(packet, host_side));
+        peer.add_side_packet("native-discovery", move |packet| {
+            incoming.rx_from_side(packet, host_side)
+        });
         peer.announce_discovery().unwrap();
         peer.process_all_queues().unwrap();
         // Assigned discovery address and compact packet source are distinct.
         // Derive the latter from the actual public encoder/header parser;
         // never assume that the peer's requested static address is on wire.
-        let source_packet = Packet::new(crate::telemetry_schema::data_type("HEARTBEAT"),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")], "DAQ", 1234, Arc::<[u8]>::from([])).unwrap();
+        let source_packet = Packet::new(
+            crate::telemetry_schema::data_type("HEARTBEAT"),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "DAQ",
+            1234,
+            Arc::<[u8]>::from([]),
+        )
+        .unwrap();
         let wire = sedsnet::wire_format::pack_packet(&source_packet);
         let envelope = sedsnet::wire_format::peek_envelope(&wire).unwrap();
         assert_eq!(envelope.timestamp_ms, source_packet.timestamp());
         assert_eq!(envelope.ty, source_packet.data_type());
-        let sender = if compact { format!("@addr:{}", envelope.source_address) } else { "DAQ".to_string() };
-        eprintln!("NATIVE_COMPACT_IDENTITY requested_static=123 actual_packet_source={} sender={sender}", envelope.source_address);
-        assert_eq!(state.board_from_network_sender(&sender), Some(Board::DaqBoard));
-        let packet = Packet::new(crate::telemetry_schema::data_type("HEARTBEAT"),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")], &sender, 1234, Arc::<[u8]>::from([])).unwrap();
+        let sender = if compact {
+            format!("@addr:{}", envelope.source_address)
+        } else {
+            "DAQ".to_string()
+        };
+        eprintln!(
+            "NATIVE_COMPACT_IDENTITY requested_static=123 actual_packet_source={} sender={sender}",
+            envelope.source_address
+        );
+        assert_eq!(
+            state.board_from_network_sender(&sender),
+            Some(Board::DaqBoard)
+        );
+        let packet = Packet::new(
+            crate::telemetry_schema::data_type("HEARTBEAT"),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            &sender,
+            1234,
+            Arc::<[u8]>::from([]),
+        )
+        .unwrap();
         handle_packet(&state, &db_tx, &test_db_overflow(), packet).await;
         assert_eq!(state.local_flight_state_snapshot(), FlightState::Idle);
         assert_eq!(crate::network_variables::flight_state(), 0);
-        assert!(crate::network_variables::automatic_idle_test_snapshot().durable_unchanged(&baseline));
-        let cached = router.get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE")).unwrap().unwrap();
+        assert!(
+            crate::network_variables::automatic_idle_test_snapshot().durable_unchanged(&baseline)
+        );
+        let cached = router
+            .get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
+            .unwrap()
+            .unwrap();
         assert_eq!(cached.payload(), &[1]);
         assert!(cached.timestamp() > 0);
-        let original = (cached.packet_id(),cached.timestamp());
-        let next = Packet::new(crate::telemetry_schema::data_type("HEARTBEAT"),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")], &sender, 1235, Arc::<[u8]>::from([])).unwrap();
+        let original = (cached.packet_id(), cached.timestamp());
+        let next = Packet::new(
+            crate::telemetry_schema::data_type("HEARTBEAT"),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            &sender,
+            1235,
+            Arc::<[u8]>::from([]),
+        )
+        .unwrap();
         handle_packet(&state, &db_tx, &test_db_overflow(), next).await;
-        let cached = router.get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE")).unwrap().unwrap();
-        assert_eq!((cached.packet_id(),cached.timestamp()),original);
+        let cached = router
+            .get_cached_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
+            .unwrap()
+            .unwrap();
+        assert_eq!((cached.packet_id(), cached.timestamp()), original);
     }
 
     #[tokio::test]
     async fn recognized_mcu_dequeue_keeps_original_automatic_admission() {
         crate::mode_suite!(TestFire);
-        if crate::operator_queue::isolated_case(module_path!(), "recognized_mcu_dequeue_keeps_original_automatic_admission") { return; }
+        if crate::operator_queue::isolated_case(
+            module_path!(),
+            "recognized_mcu_dequeue_keeps_original_automatic_admission",
+        ) {
+            return;
+        }
         recognized_dequeue_qualifies_once(false).await;
     }
 
     #[tokio::test]
     async fn recognized_compact_mcu_dequeue_keeps_original_automatic_admission() {
         crate::mode_suite!(TestFire);
-        if crate::operator_queue::isolated_case(module_path!(), "recognized_compact_mcu_dequeue_keeps_original_automatic_admission") { return; }
+        if crate::operator_queue::isolated_case(
+            module_path!(),
+            "recognized_compact_mcu_dequeue_keeps_original_automatic_admission",
+        ) {
+            return;
+        }
         recognized_dequeue_qualifies_once(true).await;
     }
 
     #[tokio::test]
     async fn board_clock_offset_is_measured_against_the_model_clock_in_a_simulation() {
         const NAME: &str = "board_clock_offset_is_measured_against_the_model_clock_in_a_simulation";
-        if crate::operator_queue::isolated_case(module_path!(), NAME) { return; }
+        if crate::operator_queue::isolated_case(module_path!(), NAME) {
+            return;
+        }
         // A simulator station runs on a model clock: board packets carry the
         // model's network time, so the offset must be taken against it, not
         // skipped (network health showed no clock offset in every simulation).
         if std::env::var_os("GS_CLOCK_OFFSET_MODEL_CHILD").is_none() {
-            let root = std::path::PathBuf::from(std::env::var_os("GS_RECOVERY_ISOLATED_ROOT").unwrap());
+            let root =
+                std::path::PathBuf::from(std::env::var_os("GS_RECOVERY_ISOLATED_ROOT").unwrap());
             let clock = root.join("clock-offset-model-clock");
             std::fs::write(&clock, "100000").unwrap();
             let case = format!("{}::{NAME}", module_path!().split_once("::").unwrap().1);
@@ -8836,10 +9929,14 @@ mod tests {
                 .env("GS_CLOCK_OFFSET_MODEL_CHILD", "1")
                 .env("GS_SIM_CLOCK_FILE", clock)
                 .env("GS_SIM_NETWORK_EPOCH_MS", "1767225600000")
-                .output().unwrap();
+                .output()
+                .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(output.status.success() && stdout.contains("1 passed; 0 failed; 0 ignored;"), "{stdout}\n{stderr}");
+            assert!(
+                output.status.success() && stdout.contains("1 passed; 0 failed; 0 ignored;"),
+                "{stdout}\n{stderr}"
+            );
             return;
         }
         let model = procedure_clock::now();
@@ -8853,8 +9950,16 @@ mod tests {
         let station_now = procedure_clock::timestamp_ms() as u64;
         observe_board_clock_at(&state, "DAQ", station_ms - 40, station_now);
         observe_board_clock_at(&state, "VB", station_ms + 1_500, station_now);
-        let rows = state.network_health.lock().unwrap().snapshot(std::time::Instant::now(), false);
-        let offset = |id: &str| rows.iter().find(|r| r.sender_id == id).and_then(|r| r.clock_offset_ms);
+        let rows = state
+            .network_health
+            .lock()
+            .unwrap()
+            .snapshot(std::time::Instant::now(), false);
+        let offset = |id: &str| {
+            rows.iter()
+                .find(|r| r.sender_id == id)
+                .and_then(|r| r.clock_offset_ms)
+        };
         let daq = offset("DAQ").expect("a simulated board's clock offset is reported");
         let vb = offset("VB").expect("a simulated board's clock offset is reported");
         assert!((-40 - 5..=-40).contains(&daq), "DAQ offset {daq}");
@@ -8864,11 +9969,14 @@ mod tests {
     #[tokio::test]
     async fn reflected_state_preserves_raw_model_recording_without_phase_authority() {
         const NAME: &str = "reflected_state_preserves_raw_model_recording_without_phase_authority";
-        if crate::operator_queue::isolated_case(module_path!(), NAME) { return; }
+        if crate::operator_queue::isolated_case(module_path!(), NAME) {
+            return;
+        }
         // The parent owns isolated config paths. A second fresh process binds
         // the existing explicit-file clock before its first clock observation.
         if std::env::var_os("GS_RAW_ECHO_MODEL_CHILD").is_none() {
-            let root = std::path::PathBuf::from(std::env::var_os("GS_RECOVERY_ISOLATED_ROOT").unwrap());
+            let root =
+                std::path::PathBuf::from(std::env::var_os("GS_RECOVERY_ISOLATED_ROOT").unwrap());
             let clock = root.join("raw-echo-model-clock");
             std::fs::write(&clock, "100000").unwrap();
             let case = format!("{}::{NAME}", module_path!().split_once("::").unwrap().1);
@@ -8877,42 +9985,75 @@ mod tests {
                 .env("GS_RAW_ECHO_MODEL_CHILD", "1")
                 .env("GS_SIM_CLOCK_FILE", clock)
                 .env("GS_SIM_NETWORK_EPOCH_MS", "1767225600000")
-                .output().unwrap();
+                .output()
+                .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(output.status.success() && stdout.contains("1 passed; 0 failed; 0 ignored;"), "{stdout}\n{stderr}");
+            assert!(
+                output.status.success() && stdout.contains("1 passed; 0 failed; 0 ignored;"),
+                "{stdout}\n{stderr}"
+            );
             assert!(!stdout.contains("panicked at") && !stderr.contains("panicked at"));
             return;
         }
         let explicit_model = crate::runtime_mode::is_hitl() || cfg!(feature = "firmware_sim");
-        assert_eq!(procedure_clock::now().model_monotonic_ms(), explicit_model.then_some(100000));
+        assert_eq!(
+            procedure_clock::now().model_monotonic_ms(),
+            explicit_model.then_some(100000)
+        );
         let _ = crate::network_variables::flight_state();
         let original_store = crate::network_variables::automatic_idle_test_snapshot();
         for (hostname, primary) in [("GS", true), ("RRLS", false)] {
             let (db_tx, mut db_rx) = mpsc::channel(32);
             let state = test_app_state(db_tx.clone()).await;
-            let router = Arc::new(Router::new(sedsnet::router::RouterConfig::new([]).with_sender(hostname)));
+            let router = Arc::new(Router::new(
+                sedsnet::router::RouterConfig::new([]).with_sender(hostname),
+            ));
             state.topology_router.set(router.clone()).unwrap();
             // Match the preexisting native self-echo control's contact-only
             // prerequisite. This supplies neither board floor/readiness proof
             // nor SDK ACKs; it lets the real FSTATE parser reach observation.
-            for board in Board::ALL { if *board != Board::GroundStation {
-                state.mark_board_seen(board.sender_id(), get_current_timestamp_ms());
-            }}
+            for board in Board::ALL {
+                if *board != Board::GroundStation {
+                    state.mark_board_seen(board.sender_id(), get_current_timestamp_ms());
+                }
+            }
             assert!(state.all_required_boards_seen());
             *state.state.lock().unwrap() = FlightState::Aborted;
             let clock = state.launch_clock_snapshot();
             let db = state.telemetry_db_pool();
-            crate::telemetry_db::ensure_telemetry_schema(&db).await.unwrap();
-            for (index, sender) in [hostname.to_string(), format!("@addr:{}", router.current_address())].into_iter().enumerate() {
+            crate::telemetry_db::ensure_telemetry_schema(&db)
+                .await
+                .unwrap();
+            for (index, sender) in [
+                hostname.to_string(),
+                format!("@addr:{}", router.current_address()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let source_utc = 1_767_225_699_123 + index as u64;
                 let canonical_sender = state.canonical_network_sender_id(&sender);
-                let packet = Packet::new(crate::telemetry_schema::data_type("FLIGHT_STATE"),
-                    &[crate::telemetry_schema::endpoint("GROUND_STATION")], &sender,
-                    source_utc, Arc::from([FlightState::Idle as u8])).unwrap();
+                let packet = Packet::new(
+                    crate::telemetry_schema::data_type("FLIGHT_STATE"),
+                    &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+                    &sender,
+                    source_utc,
+                    Arc::from([FlightState::Idle as u8]),
+                )
+                .unwrap();
                 let expected_payload = payload_json_from_pkt(&packet);
                 let before = get_current_timestamp_ms() as i64;
-                let rows = handle_packet_inner(&state, &db_tx, &test_db_overflow(), packet, primary, None, crate::gse::automatic_generation(&state)).await;
+                let rows = handle_packet_inner(
+                    &state,
+                    &db_tx,
+                    &test_db_overflow(),
+                    packet,
+                    primary,
+                    None,
+                    crate::gse::automatic_generation(&state),
+                )
+                .await;
                 let after = get_current_timestamp_ms() as i64;
                 assert_eq!(rows.len(), 1);
                 let mut writes = Vec::new();
@@ -8922,10 +10063,15 @@ mod tests {
                         other => panic!("unexpected recording control: {other:?}"),
                     }
                 }
-                assert_eq!(writes.len(), usize::from(explicit_model),
-                    "raw rows only under the real explicit-model condition, never a phase event");
+                assert_eq!(
+                    writes.len(),
+                    usize::from(explicit_model),
+                    "raw rows only under the real explicit-model condition, never a phase event"
+                );
                 if explicit_model {
-                    assert!(matches!(&writes[0], DbWrite::Telemetry { data_type, .. } if data_type == "FLIGHT_STATE"));
+                    assert!(
+                        matches!(&writes[0], DbWrite::Telemetry { data_type, .. } if data_type == "FLIGHT_STATE")
+                    );
                 }
                 insert_db_batch_once(&db, &writes).await.unwrap();
                 if explicit_model {
@@ -8934,38 +10080,75 @@ mod tests {
                         .bind(&canonical_sender).bind(source_utc as i64).fetch_one(&db).await.unwrap();
                     assert!((before..=after).contains(&recorded.0));
                     assert_eq!(recorded.1, source_utc as i64);
-                    assert_eq!(serde_json::from_str::<Vec<f32>>(&recorded.2).unwrap(), vec![FlightState::Idle as u8 as f32]);
+                    assert_eq!(
+                        serde_json::from_str::<Vec<f32>>(&recorded.2).unwrap(),
+                        vec![FlightState::Idle as u8 as f32]
+                    );
                     assert_eq!(recorded.3, expected_payload);
                     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telemetry WHERE data_type='FLIGHT_STATE' AND sender_id=? AND source_timestamp_ms=?")
                         .bind(&canonical_sender).bind(source_utc as i64).fetch_one(&db).await.unwrap();
                     assert_eq!(count, 1);
                 } else {
-                    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telemetry WHERE data_type='FLIGHT_STATE'")
-                        .fetch_one(&db).await.unwrap();
-                    assert_eq!(count, 0, "ordinary TF has no file-model clock and must not invent raw model rows");
+                    let count: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM telemetry WHERE data_type='FLIGHT_STATE'",
+                    )
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+                    assert_eq!(
+                        count, 0,
+                        "ordinary TF has no file-model clock and must not invent raw model rows"
+                    );
                 }
                 assert_eq!(state.local_flight_state_snapshot(), FlightState::Aborted);
                 assert_eq!(state.launch_clock_snapshot(), clock);
-                assert_eq!(crate::network_variables::automatic_idle_test_snapshot(), original_store);
+                assert_eq!(
+                    crate::network_variables::automatic_idle_test_snapshot(),
+                    original_store
+                );
             }
         }
     }
 
     #[tokio::test]
     async fn rrls_still_projects_real_primary_gs_phase() {
-        if crate::operator_queue::isolated_case(module_path!(), "rrls_still_projects_real_primary_gs_phase") { return; }
+        if crate::operator_queue::isolated_case(
+            module_path!(),
+            "rrls_still_projects_real_primary_gs_phase",
+        ) {
+            return;
+        }
         let (db_tx, _db_rx) = mpsc::channel(32);
         let state = test_app_state(db_tx.clone()).await;
         let overflow = test_db_overflow();
-        let router = Arc::new(Router::new(sedsnet::router::RouterConfig::new([]).with_sender("RRLS")));
+        let router = Arc::new(Router::new(
+            sedsnet::router::RouterConfig::new([]).with_sender("RRLS"),
+        ));
         state.topology_router.set(router).unwrap();
-        for board in Board::ALL { if *board != Board::GroundStation {
-            state.mark_board_seen(board.sender_id(), get_current_timestamp_ms());
-        }}
+        for board in Board::ALL {
+            if *board != Board::GroundStation {
+                state.mark_board_seen(board.sender_id(), get_current_timestamp_ms());
+            }
+        }
         *state.state.lock().unwrap() = FlightState::Aborted;
-        let packet = Packet::new(crate::telemetry_schema::data_type("FLIGHT_STATE"),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")], "GS", 1234, Arc::from([1u8])).unwrap();
-        handle_packet_inner(&state, &db_tx, &overflow, packet, false, None, crate::gse::automatic_generation(&state)).await;
+        let packet = Packet::new(
+            crate::telemetry_schema::data_type("FLIGHT_STATE"),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "GS",
+            1234,
+            Arc::from([1u8]),
+        )
+        .unwrap();
+        handle_packet_inner(
+            &state,
+            &db_tx,
+            &overflow,
+            packet,
+            false,
+            None,
+            crate::gse::automatic_generation(&state),
+        )
+        .await;
         assert_eq!(state.local_flight_state_snapshot(), FlightState::Idle);
     }
 
@@ -9053,20 +10236,41 @@ mod tests {
             let rows = handle_packet(&state, &db_tx, &db_overflow, pkt).await;
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].data_type, "SIM_IMU_DATA");
-            assert_eq!(rows[0].values, [0.1, 0.2, 9.8, 1.0, 2.0, 3.0].map(Some).to_vec());
+            assert_eq!(
+                rows[0].values,
+                [0.1, 0.2, 9.8, 1.0, 2.0, 3.0].map(Some).to_vec()
+            );
             assert!(rows.iter().all(|row| !matches!(
                 row.data_type.as_str(),
-                "IMU_DATA" | "ACCEL_DATA" | "GYRO_DATA" | "BAROMETER_DATA" | "GPS_DATA" | "ASCENT_STATE" | "DESCENT_STATE"
+                "IMU_DATA"
+                    | "ACCEL_DATA"
+                    | "GYRO_DATA"
+                    | "BAROMETER_DATA"
+                    | "GPS_DATA"
+                    | "ASCENT_STATE"
+                    | "DESCENT_STATE"
             )));
-            match db_rx.recv().await.expect("SIM_SAMPLE should queue a DB write") {
-                DbQueueItem::Write(DbWrite::Telemetry { data_type, values_json, .. }) => {
+            match db_rx
+                .recv()
+                .await
+                .expect("SIM_SAMPLE should queue a DB write")
+            {
+                DbQueueItem::Write(DbWrite::Telemetry {
+                    data_type,
+                    values_json,
+                    ..
+                }) => {
                     assert_eq!(data_type, "SIM_SAMPLE");
-                    let values: Vec<f32> = serde_json::from_str(values_json.as_deref().unwrap()).unwrap();
+                    let values: Vec<f32> =
+                        serde_json::from_str(values_json.as_deref().unwrap()).unwrap();
                     assert_eq!(values, sample.to_vec());
                 }
                 other => panic!("unexpected DB item for SIM_SAMPLE: {other:?}"),
             }
-            assert!(db_rx.try_recv().is_err(), "no real-series rows are recorded");
+            assert!(
+                db_rx.try_recv().is_err(),
+                "no real-series rows are recorded"
+            );
         }
 
         #[tokio::test]
@@ -9081,7 +10285,11 @@ mod tests {
             crate::igt::observe_health(&state, &words);
             let row = loop {
                 match db_rx.recv().await.expect("a GS_IGT row") {
-                    DbQueueItem::Write(DbWrite::Telemetry { data_type, payload_json, .. }) if data_type == "GS_IGT" => {
+                    DbQueueItem::Write(DbWrite::Telemetry {
+                        data_type,
+                        payload_json,
+                        ..
+                    }) if data_type == "GS_IGT" => {
                         break payload_json;
                     }
                     _ => {}

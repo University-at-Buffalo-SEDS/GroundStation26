@@ -14,8 +14,15 @@ fn abort_across_a_deaf_rf(resend: bool, deaf_ms: u64, run_ms: u64) -> (Option<u6
 
 /// `readback_never`: the AV bay never reads back Aborted (its readback is
 /// stuck elsewhere) even though RF acknowledged the ABORT.
-fn abort_across_rf(resend: bool, deaf_ms: u64, run_ms: u64, readback_never: bool) -> (Option<u64>, u64) {
-    let _serial = crate::RUNTIME_TUNING_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+fn abort_across_rf(
+    resend: bool,
+    deaf_ms: u64,
+    run_ms: u64,
+    readback_never: bool,
+) -> (Option<u64>, u64) {
+    let _serial = crate::RUNTIME_TUNING_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let previous = sedsnet::config::runtime_tuning_config();
     sedsnet::config::set_runtime_tuning_config(crate::network_delivery_tuning()).unwrap();
     crate::telemetry_schema::initialize().unwrap();
@@ -24,16 +31,24 @@ fn abort_across_rf(resend: bool, deaf_ms: u64, run_ms: u64, readback_never: bool
         let n = n.clone();
         Box::new(move || n.load(Ordering::Relaxed)) as Box<dyn sedsnet::router::Clock + Send + Sync>
     };
-    let gs = Arc::new(Router::new_with_clock(RouterConfig::new([]).with_sender("GS"), clock(&now)));
+    let gs = Arc::new(Router::new_with_clock(
+        RouterConfig::new([]).with_sender("GS"),
+        clock(&now),
+    ));
     let got = Arc::new(Mutex::new(None::<u64>));
     let (seen, at) = (got.clone(), now.clone());
     let rf = Arc::new(Router::new_with_clock(
-        RouterConfig::new([EndpointHandler::new_packet_handler(crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"), move |p| {
-            if p.data_type() == crate::telemetry_schema::data_type("ABORT") {
-                seen.lock().unwrap().get_or_insert(at.load(Ordering::Relaxed));
-            }
-            Ok(())
-        })])
+        RouterConfig::new([EndpointHandler::new_packet_handler(
+            crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"),
+            move |p| {
+                if p.data_type() == crate::telemetry_schema::data_type("ABORT") {
+                    seen.lock()
+                        .unwrap()
+                        .get_or_insert(at.load(Ordering::Relaxed));
+                }
+                Ok(())
+            },
+        )])
         .with_sender("RF"),
         clock(&now),
     ));
@@ -41,9 +56,23 @@ fn abort_across_rf(resend: bool, deaf_ms: u64, run_ms: u64, readback_never: bool
     let link: crate::comms_config::CommsLinkConfig =
         serde_json::from_value(serde_json::json!({"interface": "serial", "port": "/dev/test-radio", "protocol": "raw_uart"})).unwrap();
     let w = to_rf.clone();
-    let gs_side = gs.add_side_packed_with_options("rocket_comms", move |b| { w.lock().unwrap().push(b.to_vec()); Ok(()) }, crate::rocket_router_side_options(&link, false));
+    let gs_side = gs.add_side_packed_with_options(
+        "rocket_comms",
+        move |b| {
+            w.lock().unwrap().push(b.to_vec());
+            Ok(())
+        },
+        crate::rocket_router_side_options(&link, false),
+    );
     let w = to_gs.clone();
-    let rf_side = rf.add_side_packed_with_options("radio", move |b| { w.lock().unwrap().push(b.to_vec()); Ok(()) }, crate::rocket_router_side_options(&link, false));
+    let rf_side = rf.add_side_packed_with_options(
+        "radio",
+        move |b| {
+            w.lock().unwrap().push(b.to_vec());
+            Ok(())
+        },
+        crate::rocket_router_side_options(&link, false),
+    );
     let deaf_until = Arc::new(AtomicU64::new(0));
     let pump = |steps: usize| {
         for _ in 0..steps {
@@ -52,10 +81,14 @@ fn abort_across_rf(resend: bool, deaf_ms: u64, run_ms: u64, readback_never: bool
             let _ = rf.process_all_queues();
             let deaf = now.load(Ordering::Relaxed) < deaf_until.load(Ordering::Relaxed);
             for b in std::mem::take(&mut *to_rf.lock().unwrap()) {
-                if !deaf { let _ = rf.rx_packed_from_side(&b, rf_side); }
+                if !deaf {
+                    let _ = rf.rx_packed_from_side(&b, rf_side);
+                }
             }
             for b in std::mem::take(&mut *to_gs.lock().unwrap()) {
-                if !deaf { let _ = gs.rx_packed_from_side(&b, gs_side); }
+                if !deaf {
+                    let _ = gs.rx_packed_from_side(&b, gs_side);
+                }
             }
         }
     };
@@ -66,14 +99,37 @@ fn abort_across_rf(resend: bool, deaf_ms: u64, run_ms: u64, readback_never: bool
     deaf_until.store(abort_at + deaf_ms, Ordering::Relaxed);
     let resender = AbortResend::default();
     crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed).unwrap();
-    resender.arm(1, WirePolicy::Untimed, None, SendMark { av_bay_routed: av_bay_abort_route(&gs), routed_boards: routed_av_bay_boards(&gs), ..SendMark::default() });
+    resender.arm(
+        1,
+        WirePolicy::Untimed,
+        None,
+        SendMark {
+            av_bay_routed: av_bay_abort_route(&gs),
+            routed_boards: routed_av_bay_boards(&gs),
+            ..SendMark::default()
+        },
+    );
     let mut sent = 0u64;
     while now.load(Ordering::Relaxed) < abort_at + run_ms {
         pump(5);
-        let owed = if got.lock().unwrap().is_some() && !readback_never { 0 } else { 0b111 };
+        let owed = if got.lock().unwrap().is_some() && !readback_never {
+            0
+        } else {
+            0b111
+        };
         if resend
             && resender
-                .step(&gs, Observation { now_ms: now.load(Ordering::Relaxed), epoch: 1, station_aborted: true, recovery: None, owed, unheard: 0 })
+                .step(
+                    &gs,
+                    Observation {
+                        now_ms: now.load(Ordering::Relaxed),
+                        epoch: 1,
+                        station_aborted: true,
+                        recovery: None,
+                        owed,
+                        unheard: 0,
+                    },
+                )
                 .is_some()
         {
             sent += 1;
@@ -94,10 +150,16 @@ fn operator_abort_reaches_the_av_bay_after_a_ten_second_rf_hold() {
     let (latched, sent) = abort_across_a_deaf_rf(true, 10_000, 20_000);
     eprintln!("ABORT_ACROSS_RF_HOLD latched_ms={latched:?} resends={sent}");
     let ms = latched.unwrap_or_else(|| panic!("the Abort never reached RF ({sent} sent)"));
-    assert!(ms <= 10_000 + 2 * retry, "Abort reached RF {ms} ms after it was sent");
+    assert!(
+        ms <= 10_000 + 2 * retry,
+        "Abort reached RF {ms} ms after it was sent"
+    );
     // One in flight at a time: a re-send only when the previous one's 4.8 s
     // window has run out (at about 4.8 s and 9.6 s here).
-    assert!((1..=2).contains(&sent), "no stacking: {sent} re-sends in 20 s");
+    assert!(
+        (1..=2).contains(&sent),
+        "no stacking: {sent} re-sends in 20 s"
+    );
 }
 
 /// Without the re-send the same Abort is lost for good.
@@ -114,18 +176,40 @@ fn resend_stops_on_readback_reset_or_recovery() {
     crate::telemetry_schema::initialize().unwrap();
     let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
     let seen = |owed, station_aborted, recovery: Option<&str>| Observation {
-        now_ms: 100_000, epoch: 1, station_aborted, recovery: recovery.map(str::to_string), owed, unheard: 0,
+        now_ms: 100_000,
+        epoch: 1,
+        station_aborted,
+        recovery: recovery.map(str::to_string),
+        owed,
+        unheard: 0,
     };
-    for (owed, aborted, recovery) in [(0u8, true, None), (0b010, false, None), (0b010, true, Some("operation 7"))] {
+    for (owed, aborted, recovery) in [
+        (0u8, true, None),
+        (0b010, false, None),
+        (0b010, true, Some("operation 7")),
+    ] {
         let resender = AbortResend::default();
         resender.arm(1, WirePolicy::Untimed, None, routed_mark());
         assert_eq!(resender.step(&gs, seen(owed, aborted, recovery)), None);
-        assert_eq!(resender.active_resends(), None, "disarmed for ({owed:#b}, {aborted}, {recovery:?})");
+        assert_eq!(
+            resender.active_resends(),
+            None,
+            "disarmed for ({owed:#b}, {aborted}, {recovery:?})"
+        );
     }
     // A newer operator Abort epoch also disarms the old one.
     let resender = AbortResend::default();
     resender.arm(1, WirePolicy::Untimed, None, routed_mark());
-    assert_eq!(resender.step(&gs, Observation { epoch: 2, ..seen(0b010, true, None) }), None);
+    assert_eq!(
+        resender.step(
+            &gs,
+            Observation {
+                epoch: 2,
+                ..seen(0b010, true, None)
+            }
+        ),
+        None
+    );
     assert_eq!(resender.active_resends(), None);
     // Umbilical-only owed boards never trigger a re-send.
     let resender = AbortResend::default();
@@ -142,7 +226,10 @@ fn resend_stops_on_readback_reset_or_recovery() {
 #[test]
 fn an_acknowledged_abort_is_not_resent_for_a_late_readback() {
     let (latched, sent) = abort_across_rf(true, 0, 20_000, true);
-    assert!(latched.is_some_and(|ms| ms < 500), "RF got it at once: {latched:?}");
+    assert!(
+        latched.is_some_and(|ms| ms < 500),
+        "RF got it at once: {latched:?}"
+    );
     assert_eq!(sent, 0, "no re-send of an acknowledged ABORT");
 }
 
@@ -153,8 +240,15 @@ fn an_acknowledged_abort_is_not_resent_for_a_late_readback() {
 /// into the outage. `unheard_until_ms` (after the Abort): the AV bay is not
 /// heard, so it neither owes nor confirms the Abort. Returns when, after the
 /// Abort, RF and GB first received an ABORT.
-fn abort_across_a_radio_outage(outage_ms: u64, abort_after_ms: u64, unheard_until_ms: u64, run_ms: u64) -> (Option<u64>, Option<u64>) {
-    let _serial = crate::RUNTIME_TUNING_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+fn abort_across_a_radio_outage(
+    outage_ms: u64,
+    abort_after_ms: u64,
+    unheard_until_ms: u64,
+    run_ms: u64,
+) -> (Option<u64>, Option<u64>) {
+    let _serial = crate::RUNTIME_TUNING_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let previous = sedsnet::config::runtime_tuning_config();
     sedsnet::config::set_runtime_tuning_config(crate::network_delivery_tuning()).unwrap();
     crate::telemetry_schema::initialize().unwrap();
@@ -167,26 +261,51 @@ fn abort_across_a_radio_outage(outage_ms: u64, abort_after_ms: u64, unheard_unti
     let board = |name: &str, got: &Arc<Mutex<Option<u64>>>| {
         let (seen, at) = (got.clone(), now.clone());
         Arc::new(Router::new_with_clock(
-            RouterConfig::new([EndpointHandler::new_packet_handler(crate::telemetry_schema::endpoint("ABORT"), move |p| {
-                if p.data_type() == abort {
-                    seen.lock().unwrap().get_or_insert(at.load(Ordering::Relaxed));
-                }
-                Ok(())
-            })])
+            RouterConfig::new([EndpointHandler::new_packet_handler(
+                crate::telemetry_schema::endpoint("ABORT"),
+                move |p| {
+                    if p.data_type() == abort {
+                        seen.lock()
+                            .unwrap()
+                            .get_or_insert(at.load(Ordering::Relaxed));
+                    }
+                    Ok(())
+                },
+            )])
             .with_sender(name),
             clock(&now),
         ))
     };
-    let (rf_got, gb_got) = (Arc::new(Mutex::new(None::<u64>)), Arc::new(Mutex::new(None::<u64>)));
-    let gs = Arc::new(Router::new_with_clock(RouterConfig::new([]).with_sender("GS"), clock(&now)));
+    let (rf_got, gb_got) = (
+        Arc::new(Mutex::new(None::<u64>)),
+        Arc::new(Mutex::new(None::<u64>)),
+    );
+    let gs = Arc::new(Router::new_with_clock(
+        RouterConfig::new([]).with_sender("GS"),
+        clock(&now),
+    ));
     let (rf, gb) = (board("RF", &rf_got), board("GB", &gb_got));
     type Wire = Arc<Mutex<Vec<Vec<u8>>>>;
     let (to_rf, rf_to_gs, to_gb, gb_to_gs): (Wire, Wire, Wire, Wire) = Default::default();
     let link: crate::comms_config::CommsLinkConfig =
         serde_json::from_value(serde_json::json!({"interface": "serial", "port": "/dev/test-radio", "protocol": "raw_uart"})).unwrap();
-    let tx = |w: &Wire| { let w = w.clone(); move |b: &[u8]| { w.lock().unwrap().push(b.to_vec()); Ok(()) } };
-    let gs_radio = gs.add_side_packed_with_options("rocket_comms", tx(&to_rf), crate::rocket_router_side_options(&link, false));
-    let rf_side = rf.add_side_packed_with_options("radio", tx(&rf_to_gs), crate::rocket_router_side_options(&link, false));
+    let tx = |w: &Wire| {
+        let w = w.clone();
+        move |b: &[u8]| {
+            w.lock().unwrap().push(b.to_vec());
+            Ok(())
+        }
+    };
+    let gs_radio = gs.add_side_packed_with_options(
+        "rocket_comms",
+        tx(&to_rf),
+        crate::rocket_router_side_options(&link, false),
+    );
+    let rf_side = rf.add_side_packed_with_options(
+        "radio",
+        tx(&rf_to_gs),
+        crate::rocket_router_side_options(&link, false),
+    );
     let gs_umbilical = gs.add_side_packed("umbilical_comms", tx(&to_gb));
     let gb_side = gb.add_side_packed("umbilical", tx(&gb_to_gs));
     let start = now.load(Ordering::Relaxed);
@@ -202,10 +321,14 @@ fn abort_across_a_radio_outage(outage_ms: u64, abort_after_ms: u64, unheard_unti
                 let _ = r.process_all_queues();
             }
             for b in std::mem::take(&mut *to_rf.lock().unwrap()) {
-                if radio { let _ = rf.rx_packed_from_side(&b, rf_side); }
+                if radio {
+                    let _ = rf.rx_packed_from_side(&b, rf_side);
+                }
             }
             for b in std::mem::take(&mut *rf_to_gs.lock().unwrap()) {
-                if radio { let _ = gs.rx_packed_from_side(&b, gs_radio); }
+                if radio {
+                    let _ = gs.rx_packed_from_side(&b, gs_radio);
+                }
             }
             for b in std::mem::take(&mut *to_gb.lock().unwrap()) {
                 let _ = gb.rx_packed_from_side(&b, gb_side);
@@ -253,10 +376,16 @@ fn abort_across_a_radio_outage(outage_ms: u64, abort_after_ms: u64, unheard_unti
 fn an_abort_sent_while_the_radio_route_is_expired_reaches_the_av_bay() {
     let (rf, gb) = abort_across_a_radio_outage(40_000, 39_500, 0, 20_000);
     eprintln!("ABORT_AFTER_ROUTE_EXPIRY rf={rf:?} gb={gb:?}");
-    assert!(gb.is_some_and(|ms| ms < 500), "the umbilical got it at once: {gb:?}");
+    assert!(
+        gb.is_some_and(|ms| ms < 500),
+        "the umbilical got it at once: {gb:?}"
+    );
     let ms = rf.unwrap_or_else(|| panic!("the AV bay never got the Abort"));
     // Radio back 0.5 s after the Abort; rediscovery takes a topology request.
-    assert!(ms <= 500 + 2 * TOPOLOGY_REQUEST_MS_FOR_TEST + 1_000, "AV bay got it {ms} ms after the Abort");
+    assert!(
+        ms <= 500 + 2 * TOPOLOGY_REQUEST_MS_FOR_TEST + 1_000,
+        "AV bay got it {ms} ms after the Abort"
+    );
 }
 
 /// The same outage, with the Abort pressed while the AV bay is unheard: it
@@ -265,9 +394,15 @@ fn an_abort_sent_while_the_radio_route_is_expired_reaches_the_av_bay() {
 fn an_abort_pressed_while_the_av_bay_is_unheard_reaches_it_when_heard_again() {
     let (rf, gb) = abort_across_a_radio_outage(40_000, 35_000, 6_000, 20_000);
     eprintln!("ABORT_WHILE_UNHEARD rf={rf:?} gb={gb:?}");
-    assert!(gb.is_some_and(|ms| ms < 500), "the umbilical got it at once: {gb:?}");
+    assert!(
+        gb.is_some_and(|ms| ms < 500),
+        "the umbilical got it at once: {gb:?}"
+    );
     let ms = rf.unwrap_or_else(|| panic!("the AV bay never got the Abort"));
-    assert!(ms <= 6_000 + 2 * TOPOLOGY_REQUEST_MS_FOR_TEST + 1_000, "AV bay got it {ms} ms after the Abort");
+    assert!(
+        ms <= 6_000 + 2 * TOPOLOGY_REQUEST_MS_FOR_TEST + 1_000,
+        "AV bay got it {ms} ms after the Abort"
+    );
 }
 
 const TOPOLOGY_REQUEST_MS_FOR_TEST: u64 = TOPOLOGY_REQUEST_MS;
@@ -278,10 +413,21 @@ fn arm_now(resender: &AbortResend, mark: SendMark) {
     resender.arm(1, WirePolicy::Untimed, None, mark);
 }
 fn routed_mark() -> SendMark {
-    SendMark { av_bay_routed: true, routed_boards: AV_BAY_MASK, ..SendMark::default() }
+    SendMark {
+        av_bay_routed: true,
+        routed_boards: AV_BAY_MASK,
+        ..SendMark::default()
+    }
 }
 fn observation(now_ms: u64, owed: u8, unheard: u8) -> Observation {
-    Observation { now_ms, epoch: 1, station_aborted: true, recovery: None, owed, unheard }
+    Observation {
+        now_ms,
+        epoch: 1,
+        station_aborted: true,
+        recovery: None,
+        owed,
+        unheard,
+    }
 }
 
 /// The station's own Aborted FLIGHT_STATE rides every ABORT gap copy while it
@@ -290,34 +436,68 @@ fn observation(now_ms: u64, owed: u8, unheard: u8) -> Observation {
 /// station leaves Aborted), and when the re-send is disarmed for a recovery.
 #[test]
 fn the_owed_aborted_flight_state_rides_abort_gap_copies_until_readback_or_reset() {
-    let _serial = crate::RUNTIME_TUNING_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = crate::RUNTIME_TUNING_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     crate::telemetry_schema::initialize().unwrap();
     let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
     let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
-    gs.enable_network_variable(ty, sedsnet::router::NetworkVariablePermissions::READ_WRITE).unwrap();
-    let own = sedsnet::packet::Packet::new(ty, &[crate::telemetry_schema::endpoint("FLIGHT_STATE")], "GS", 1_767_225_600_000, Arc::from([15u8])).unwrap();
+    gs.enable_network_variable(ty, sedsnet::router::NetworkVariablePermissions::READ_WRITE)
+        .unwrap();
+    let own = sedsnet::packet::Packet::new(
+        ty,
+        &[crate::telemetry_schema::endpoint("FLIGHT_STATE")],
+        "GS",
+        1_767_225_600_000,
+        Arc::from([15u8]),
+    )
+    .unwrap();
     gs.set_network_variable(own).unwrap();
-    let id = gs.own_network_variable(ty).expect("the station's own write").packet_id();
+    let id = gs
+        .own_network_variable(ty)
+        .expect("the station's own write")
+        .packet_id();
     let seen = |owed, station_aborted| Observation {
-        now_ms: 100_000, epoch: 1, station_aborted, recovery: None, owed, unheard: 0,
+        now_ms: 100_000,
+        epoch: 1,
+        station_aborted,
+        recovery: None,
+        owed,
+        unheard: 0,
     };
     let resender = AbortResend::default();
     resender.arm(1, WirePolicy::Untimed, None, routed_mark());
     resender.step(&gs, seen(0b100, true));
-    assert_eq!(crate::comms::abort_gap_flight_state_for_test(), Some(id), "owed: PB does not read Aborted yet");
+    assert_eq!(
+        crate::comms::abort_gap_flight_state_for_test(),
+        Some(id),
+        "owed: PB does not read Aborted yet"
+    );
     resender.step(&gs, seen(0, true));
-    assert_eq!(crate::comms::abort_gap_flight_state_for_test(), None, "every AV-bay board reads Aborted");
+    assert_eq!(
+        crate::comms::abort_gap_flight_state_for_test(),
+        None,
+        "every AV-bay board reads Aborted"
+    );
     let resender = AbortResend::default();
     resender.arm(1, WirePolicy::Untimed, None, routed_mark());
     resender.step(&gs, seen(0b100, true));
     assert_eq!(crate::comms::abort_gap_flight_state_for_test(), Some(id));
     resender.step(&gs, seen(0b100, false));
-    assert_eq!(crate::comms::abort_gap_flight_state_for_test(), None, "Reset: the station left Aborted");
+    assert_eq!(
+        crate::comms::abort_gap_flight_state_for_test(),
+        None,
+        "Reset: the station left Aborted"
+    );
     let resender = AbortResend::default();
     resender.arm(1, WirePolicy::Untimed, None, routed_mark());
     resender.step(&gs, seen(0b100, true));
     resender.disarm("recovery prepared");
-    assert_eq!(crate::comms::abort_gap_flight_state_for_test(), None, "disarmed for a recovery");
+    assert_eq!(
+        crate::comms::abort_gap_flight_state_for_test(),
+        None,
+        "disarmed for a recovery"
+    );
 }
 
 /// R3-C hand-back: RF's announcer was fresh but the station's route to FC had
@@ -330,7 +510,9 @@ fn the_owed_aborted_flight_state_rides_abort_gap_copies_until_readback_or_reset(
 /// station asks for topology on each held re-send.
 #[test]
 fn an_abort_with_no_route_to_fc_still_reaches_fc_and_rf_at_once() {
-    let _serial = crate::RUNTIME_TUNING_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = crate::RUNTIME_TUNING_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let previous = sedsnet::config::runtime_tuning_config();
     sedsnet::config::set_runtime_tuning_config(crate::network_delivery_tuning()).unwrap();
     crate::telemetry_schema::initialize().unwrap();
@@ -344,34 +526,78 @@ fn an_abort_with_no_route_to_fc_still_reaches_fc_and_rf_at_once() {
     let fc_got = Arc::new(Mutex::new(None::<u64>));
     let (seen, at) = (fc_got.clone(), now.clone());
     let fc = Arc::new(Router::new_with_clock(
-        RouterConfig::new([EndpointHandler::new_packet_handler(crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"), move |p| {
-            if p.data_type() == abort { seen.lock().unwrap().get_or_insert(at.load(Ordering::Relaxed)); }
-            Ok(())
-        })]).with_sender("FC"),
+        RouterConfig::new([EndpointHandler::new_packet_handler(
+            crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"),
+            move |p| {
+                if p.data_type() == abort {
+                    seen.lock()
+                        .unwrap()
+                        .get_or_insert(at.load(Ordering::Relaxed));
+                }
+                Ok(())
+            },
+        )])
+        .with_sender("FC"),
         clock(&now),
     ));
     let rf_fs = Arc::new(Mutex::new(None::<(u64, u8)>));
-    let rf = Arc::new(Router::new_with_clock(RouterConfig::new([]).with_sender("RF"), clock(&now)));
-    rf.enable_network_variable(fstate, sedsnet::router::NetworkVariablePermissions::READ_ONLY).unwrap();
+    let rf = Arc::new(Router::new_with_clock(
+        RouterConfig::new([]).with_sender("RF"),
+        clock(&now),
+    ));
+    rf.enable_network_variable(
+        fstate,
+        sedsnet::router::NetworkVariablePermissions::READ_ONLY,
+    )
+    .unwrap();
     let (seen, at) = (rf_fs.clone(), now.clone());
     rf.on_network_variable_update(fstate, move |p| {
-        if p.payload() == [15] { seen.lock().unwrap().get_or_insert((at.load(Ordering::Relaxed), 15)); }
+        if p.payload() == [15] {
+            seen.lock()
+                .unwrap()
+                .get_or_insert((at.load(Ordering::Relaxed), 15));
+        }
         Ok(())
-    }).unwrap();
-    let gs = Arc::new(Router::new_with_clock(RouterConfig::new([]).with_sender("GS"), clock(&now)));
-    gs.enable_network_variable(fstate, sedsnet::router::NetworkVariablePermissions::READ_WRITE).unwrap();
+    })
+    .unwrap();
+    let gs = Arc::new(Router::new_with_clock(
+        RouterConfig::new([]).with_sender("GS"),
+        clock(&now),
+    ));
+    gs.enable_network_variable(
+        fstate,
+        sedsnet::router::NetworkVariablePermissions::READ_WRITE,
+    )
+    .unwrap();
     type Wire = Arc<Mutex<Vec<Vec<u8>>>>;
     let (to_rf, rf_to_gs, rf_to_fc, fc_to_rf): (Wire, Wire, Wire, Wire) = Default::default();
     let link: crate::comms_config::CommsLinkConfig =
         serde_json::from_value(serde_json::json!({"interface": "serial", "port": "/dev/test-radio", "protocol": "raw_uart"})).unwrap();
-    let tx = |w: &Wire| { let w = w.clone(); move |b: &[u8]| { w.lock().unwrap().push(b.to_vec()); Ok(()) } };
-    let gs_radio = gs.add_side_packed_with_options("rocket_comms", tx(&to_rf), crate::rocket_router_side_options(&link, false));
-    let rf_radio = rf.add_side_packed_with_options("radio", tx(&rf_to_gs), crate::rocket_router_side_options(&link, false));
+    let tx = |w: &Wire| {
+        let w = w.clone();
+        move |b: &[u8]| {
+            w.lock().unwrap().push(b.to_vec());
+            Ok(())
+        }
+    };
+    let gs_radio = gs.add_side_packed_with_options(
+        "rocket_comms",
+        tx(&to_rf),
+        crate::rocket_router_side_options(&link, false),
+    );
+    let rf_radio = rf.add_side_packed_with_options(
+        "radio",
+        tx(&rf_to_gs),
+        crate::rocket_router_side_options(&link, false),
+    );
     let rf_can = rf.add_side_packed("can", tx(&rf_to_fc));
     let fc_can = fc.add_side_packed("can", tx(&fc_to_rf));
     // The station's radio writer: a frame injected here goes on the radio next.
     let injected = to_rf.clone();
-    set_radio_injector(Some(Box::new(move |bytes: Vec<u8>| { injected.lock().unwrap().push(bytes); true })));
+    set_radio_injector(Some(Box::new(move |bytes: Vec<u8>| {
+        injected.lock().unwrap().push(bytes);
+        true
+    })));
     let can_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let topology_to_gs = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let pump = |steps: usize| {
@@ -381,18 +607,25 @@ fn an_abort_with_no_route_to_fc_still_reaches_fc_and_rf_at_once() {
                 let _ = r.poll_discovery();
                 let _ = r.process_all_queues();
             }
-            for b in std::mem::take(&mut *to_rf.lock().unwrap()) { let _ = rf.rx_packed_from_side(&b, rf_radio); }
+            for b in std::mem::take(&mut *to_rf.lock().unwrap()) {
+                let _ = rf.rx_packed_from_side(&b, rf_radio);
+            }
             for b in std::mem::take(&mut *rf_to_gs.lock().unwrap()) {
                 // Phase 2 drops RF's discovery frames to the station (lost on
                 // air, as RF's topology naming FC was in R3-C); data still flows.
-                let topology = sedsnet::wire_format::peek_frame_info(&b).is_ok_and(|f| {
-                    sedsnet::discovery::is_discovery_type(f.envelope.ty)
-                });
-                if !topology || topology_to_gs.load(Ordering::Relaxed) { let _ = gs.rx_packed_from_side(&b, gs_radio); }
+                let topology = sedsnet::wire_format::peek_frame_info(&b)
+                    .is_ok_and(|f| sedsnet::discovery::is_discovery_type(f.envelope.ty));
+                if !topology || topology_to_gs.load(Ordering::Relaxed) {
+                    let _ = gs.rx_packed_from_side(&b, gs_radio);
+                }
             }
             if can_up.load(Ordering::Relaxed) {
-                for b in std::mem::take(&mut *rf_to_fc.lock().unwrap()) { let _ = fc.rx_packed_from_side(&b, fc_can); }
-                for b in std::mem::take(&mut *fc_to_rf.lock().unwrap()) { let _ = rf.rx_packed_from_side(&b, rf_can); }
+                for b in std::mem::take(&mut *rf_to_fc.lock().unwrap()) {
+                    let _ = fc.rx_packed_from_side(&b, fc_can);
+                }
+                for b in std::mem::take(&mut *fc_to_rf.lock().unwrap()) {
+                    let _ = rf.rx_packed_from_side(&b, rf_can);
+                }
             } else {
                 rf_to_fc.lock().unwrap().clear();
                 fc_to_rf.lock().unwrap().clear();
@@ -407,9 +640,20 @@ fn an_abort_with_no_route_to_fc_still_reaches_fc_and_rf_at_once() {
     can_up.store(true, Ordering::Relaxed);
     fc.announce_discovery().unwrap();
     pump(100);
-    assert_eq!(routed_av_bay_boards(&gs) & 0b010, 0, "the station has no route to FC");
+    assert_eq!(
+        routed_av_bay_boards(&gs) & 0b010,
+        0,
+        "the station has no route to FC"
+    );
     // The operator Abort, with the station's Aborted FLIGHT_STATE.
-    let own = sedsnet::packet::Packet::new(fstate, &[crate::telemetry_schema::endpoint("FLIGHT_STATE")], "GS", now.load(Ordering::Relaxed), Arc::from([15u8])).unwrap();
+    let own = sedsnet::packet::Packet::new(
+        fstate,
+        &[crate::telemetry_schema::endpoint("FLIGHT_STATE")],
+        "GS",
+        now.load(Ordering::Relaxed),
+        Arc::from([15u8]),
+    )
+    .unwrap();
     gs.set_network_variable(own).unwrap();
     let resender = AbortResend::default();
     let mark = send_mark(&gs);
@@ -418,7 +662,11 @@ fn an_abort_with_no_route_to_fc_still_reaches_fc_and_rf_at_once() {
     let pressed = now.load(Ordering::Relaxed);
     while now.load(Ordering::Relaxed) < pressed + 2_000 {
         let t = now.load(Ordering::Relaxed);
-        let owed = if fc_got.lock().unwrap().is_some() { 0 } else { 0b010 };
+        let owed = if fc_got.lock().unwrap().is_some() {
+            0
+        } else {
+            0b010
+        };
         resender.step(&gs, observation(t, owed, 0));
         pump(10);
     }
@@ -427,6 +675,12 @@ fn an_abort_with_no_route_to_fc_still_reaches_fc_and_rf_at_once() {
     let fc_ms = fc_got.lock().unwrap().map(|t| t - pressed);
     let rf_ms = rf_fs.lock().unwrap().map(|(t, _)| t - pressed);
     eprintln!("UNROUTED_ABORT fc={fc_ms:?} rf_fstate={rf_ms:?}");
-    assert!(fc_ms.is_some_and(|ms| ms <= 200), "FC got the ABORT {fc_ms:?} ms after the press (one turn: 200 ms)");
-    assert!(rf_ms.is_some_and(|ms| ms <= 200), "RF applied the Aborted FLIGHT_STATE {rf_ms:?} ms after the press");
+    assert!(
+        fc_ms.is_some_and(|ms| ms <= 200),
+        "FC got the ABORT {fc_ms:?} ms after the press (one turn: 200 ms)"
+    );
+    assert!(
+        rf_ms.is_some_and(|ms| ms <= 200),
+        "RF applied the Aborted FLIGHT_STATE {rf_ms:?} ms after the press"
+    );
 }

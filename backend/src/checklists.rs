@@ -602,7 +602,9 @@ fn access<T>(f: impl FnOnce(&Store) -> Result<T, String>) -> Result<T, String> {
 /// Holds off other checklist writers (not readers) while a write is prepared,
 /// written and published.
 fn writer() -> Result<std::sync::MutexGuard<'static, ()>, String> {
-    WRITER.lock().map_err(|_| "Checklist store unavailable".into())
+    WRITER
+        .lock()
+        .map_err(|_| "Checklist store unavailable".into())
 }
 /// Runs a checklist write on a private copy of the store with `STORE`
 /// released, then publishes that copy. `Store::persist` changes the copy's
@@ -845,7 +847,10 @@ async fn export_signoffs(State(state): State<Arc<AppState>>, headers: HeaderMap)
         Err(error) => (StatusCode::CONFLICT, error).into_response(),
     }
 }
-#[expect(clippy::result_large_err, reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn principal(
     state: &Arc<AppState>,
     headers: &HeaderMap,
@@ -936,9 +941,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/checklists/sign", post(sign_list))
         .route("/api/checklists/export", get(export_lists))
         .route("/api/checklists/export.csv", get(export_signoffs));
-    router.merge(
-        paired::routes().route_layer(axum::middleware::from_fn(paired_routes_mode_gate)),
-    )
+    router.merge(paired::routes().route_layer(axum::middleware::from_fn(paired_routes_mode_gate)))
 }
 /// The shared-checklist routes only existed outside HITL. In HITL they answer
 /// as the old HITL build's static-file fallback did: 404 for GET/HEAD and 405
@@ -948,12 +951,19 @@ async fn paired_routes_mode_gate(
     next: axum::middleware::Next,
 ) -> Response {
     if crate::runtime_mode::is_hitl() {
-        let status = if matches!(*request.method(), axum::http::Method::GET | axum::http::Method::HEAD) {
+        let status = if matches!(
+            *request.method(),
+            axum::http::Method::GET | axum::http::Method::HEAD
+        ) {
             StatusCode::NOT_FOUND
         } else {
             StatusCode::METHOD_NOT_ALLOWED
         };
-        return (status, crate::runtime_mode::unavailable("Shared checklists")).into_response();
+        return (
+            status,
+            crate::runtime_mode::unavailable("Shared checklists"),
+        )
+            .into_response();
     }
     next.run(request).await
 }
@@ -968,7 +978,11 @@ mod tests {
         let app = routes().with_state(state);
         for (method, uri, status) in [
             ("GET", "/api/checklists/sync", StatusCode::NOT_FOUND),
-            ("POST", "/api/checklists/resolve", StatusCode::METHOD_NOT_ALLOWED),
+            (
+                "POST",
+                "/api/checklists/resolve",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
         ] {
             let request = axum::http::Request::builder()
                 .method(method)
@@ -977,7 +991,9 @@ mod tests {
                 .unwrap();
             let response = app.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), status, "{method} {uri}");
-            let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
             assert_eq!(body, "Shared checklists is unavailable in HITL mode.");
         }
     }
@@ -1101,7 +1117,10 @@ mod tests {
     }
     #[test]
     fn launch_requirements_are_modular_and_recovery_does_not_block() {
-        let mut d = Document { enforce_before_launch: true, ..Document::default() };
+        let mut d = Document {
+            enforce_before_launch: true,
+            ..Document::default()
+        };
         assert!(d.launch_block().is_some());
         for l in &mut d.checklists {
             if l.required_before_launch {
@@ -1682,7 +1701,10 @@ mod workflow_event_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn readers_never_wait_for_a_slow_checklist_write() {
         use crate::disk_stall::{Site, Stall};
-        if crate::operator_queue::isolated_native_case(module_path!(), "readers_never_wait_for_a_slow_checklist_write") {
+        if crate::operator_queue::isolated_native_case(
+            module_path!(),
+            "readers_never_wait_for_a_slow_checklist_write",
+        ) {
             return;
         }
         let state = crate::state::tests::test_app_state().await;
@@ -1692,7 +1714,10 @@ mod workflow_event_tests {
         std::thread::spawn(move || {
             let _ = first_done.send(sequence_completed(&completion("first-write")));
         });
-        assert!(tokio::task::block_in_place(|| stall.entered()), "the write never reached the disk");
+        assert!(
+            tokio::task::block_in_place(|| stall.entered()),
+            "the write never reached the disk"
+        );
         // Readers go on, and see only what is durable.
         let block = without_waiting(launch_block);
         assert_eq!(block, before.launch_block());
@@ -1702,10 +1727,18 @@ mod workflow_event_tests {
             policy.key_enabled = !policy.key_enabled;
             refreshed.set_action_policy(policy);
         });
-        assert_eq!(without_waiting(|| access(|store| Ok(store.document.clone()))).unwrap(), before);
+        assert_eq!(
+            without_waiting(|| access(|store| Ok(store.document.clone()))).unwrap(),
+            before
+        );
         // The writer's caller is still waiting: nothing is durable yet.
-        assert!(first.try_recv().is_err(), "the write reported before it was durable");
-        assert!(on_disk().is_none_or(|disk| !disk.completion_events.contains(&"first-write".into())));
+        assert!(
+            first.try_recv().is_err(),
+            "the write reported before it was durable"
+        );
+        assert!(
+            on_disk().is_none_or(|disk| !disk.completion_events.contains(&"first-write".into()))
+        );
         // A second write waits its turn behind the first.
         let (second_done, second) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -1714,19 +1747,35 @@ mod workflow_event_tests {
         drop(stall);
         let timeout = std::time::Duration::from_secs(20);
         assert_eq!(first.recv_timeout(timeout).unwrap(), Ok(()));
-        assert!(on_disk().unwrap().completion_events.contains(&"first-write".into()), "reported before durable");
+        assert!(
+            on_disk()
+                .unwrap()
+                .completion_events
+                .contains(&"first-write".into()),
+            "reported before durable"
+        );
         assert_eq!(second.recv_timeout(timeout).unwrap(), Ok(()));
         let disk = on_disk().unwrap();
         let tail = &disk.completion_events[disk.completion_events.len() - 2..];
-        assert_eq!(tail, ["first-write".to_string(), "second-write".to_string()]);
-        assert_eq!(disk.revision, before.revision + 2, "each write builds on the one before");
+        assert_eq!(
+            tail,
+            ["first-write".to_string(), "second-write".to_string()]
+        );
+        assert_eq!(
+            disk.revision,
+            before.revision + 2,
+            "each write builds on the one before"
+        );
         assert_eq!(access(|store| Ok(store.document.clone())).unwrap(), disk);
     }
     /// A checklist write that fails reports its error and leaves the in-memory
     /// document as it was: nothing the file does not hold is ever shown.
     #[tokio::test]
     async fn a_failed_checklist_write_changes_nothing_and_reports() {
-        if crate::operator_queue::isolated_native_case(module_path!(), "a_failed_checklist_write_changes_nothing_and_reports") {
+        if crate::operator_queue::isolated_native_case(
+            module_path!(),
+            "a_failed_checklist_write_changes_nothing_and_reports",
+        ) {
             return;
         }
         let before = access(|store| Ok(store.document.clone())).unwrap();

@@ -361,25 +361,55 @@ mod tests {
         // The station decides every publish (cameras are opt-in); the relay
         // holds no credentials of its own.
         assert_eq!(env["MTX_AUTHMETHOD"], "http");
-        assert_eq!(env["MTX_AUTHHTTPADDRESS"], "http://127.0.0.1:3000/api/video/relay-auth");
-        assert!(!env.keys().any(|key| key.starts_with("MTX_AUTHINTERNALUSERS")));
+        assert_eq!(
+            env["MTX_AUTHHTTPADDRESS"],
+            "http://127.0.0.1:3000/api/video/relay-auth"
+        );
+        assert!(
+            !env.keys()
+                .any(|key| key.starts_with("MTX_AUTHINTERNALUSERS"))
+        );
         assert_eq!(env["MTX_WEBRTCADDITIONALHOSTS"], "192.168.7.3");
     }
 
     #[test]
     fn relay_asks_this_station_over_loopback() {
-        assert_eq!(relay_auth_url(None, None).unwrap(), "http://127.0.0.1:3000/api/video/relay-auth");
-        assert_eq!(relay_auth_url(None, Some("0.0.0.0:8080")).unwrap(), "http://127.0.0.1:8080/api/video/relay-auth");
-        assert_eq!(relay_auth_url(None, Some("[::]:3000")).unwrap(), "http://[::1]:3000/api/video/relay-auth");
-        assert_eq!(relay_auth_url(None, Some("192.168.3.7:3000")).unwrap(), "http://192.168.3.7:3000/api/video/relay-auth");
-        assert_eq!(relay_auth_url(Some("http://web:3000/x"), Some("0.0.0.0:3000")).unwrap(), "http://web:3000/x");
+        assert_eq!(
+            relay_auth_url(None, None).unwrap(),
+            "http://127.0.0.1:3000/api/video/relay-auth"
+        );
+        assert_eq!(
+            relay_auth_url(None, Some("0.0.0.0:8080")).unwrap(),
+            "http://127.0.0.1:8080/api/video/relay-auth"
+        );
+        assert_eq!(
+            relay_auth_url(None, Some("[::]:3000")).unwrap(),
+            "http://[::1]:3000/api/video/relay-auth"
+        );
+        assert_eq!(
+            relay_auth_url(None, Some("192.168.3.7:3000")).unwrap(),
+            "http://192.168.3.7:3000/api/video/relay-auth"
+        );
+        assert_eq!(
+            relay_auth_url(Some("http://web:3000/x"), Some("0.0.0.0:3000")).unwrap(),
+            "http://web:3000/x"
+        );
         assert!(relay_auth_url(None, Some("nonsense")).is_err());
         let lines: Vec<&str> = CONFIG.lines().map(str::trim_end).collect();
         assert!(lines.contains(&"authMethod: http"));
-        assert!(lines.contains(&"authHTTPExclude: []"), "API requests need credentials too");
-        assert!(lines.contains(&"  source: publisher"), "no on-demand or always-on sources");
+        assert!(
+            lines.contains(&"authHTTPExclude: []"),
+            "API requests need credentials too"
+        );
+        assert!(
+            lines.contains(&"  source: publisher"),
+            "no on-demand or always-on sources"
+        );
         for key in ["runOnInit", "runOnDemand", "sourceOnDemand"] {
-            assert!(!CONFIG.contains(key), "{key} would start a camera without an operator");
+            assert!(
+                !CONFIG.contains(key),
+                "{key} would start a camera without an operator"
+            );
         }
     }
 
@@ -387,8 +417,12 @@ mod tests {
     #[tokio::test]
     async fn shutdown_kills_the_owned_child() {
         // An inert substitute, never download or run MediaMTX during unit tests.
-        let mut command =
-            receiver_command(Path::new("/bin/sh"), Path::new("-c"), "http://127.0.0.1:9/", "");
+        let mut command = receiver_command(
+            Path::new("/bin/sh"),
+            Path::new("-c"),
+            "http://127.0.0.1:9/",
+            "",
+        );
         let child = command.arg("exec sleep 60").spawn().unwrap();
         let pid = child.id().unwrap() as libc::pid_t;
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();

@@ -35,7 +35,12 @@ pub(crate) struct Provenance {
     fc_sim: bool,
 }
 impl Provenance {
-    pub(crate) fn classify(&mut self, sender: &str, data_type: &str, payload: Option<&str>) -> &'static str {
+    pub(crate) fn classify(
+        &mut self,
+        sender: &str,
+        data_type: &str,
+        payload: Option<&str>,
+    ) -> &'static str {
         let sender = crate::types::canonical_sender_id(sender.trim());
         if data_type == "GS_IGT"
             && let Some(mode) = payload
@@ -74,12 +79,30 @@ async fn integrated_ground_test(db: &SqlitePool) -> bool {
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .merge(crate::recording_store::api::routes())
-        .route("/api/recordings/{id}/sd/imports", axum::routing::post(crate::recording_sd::init).layer(axum::extract::DefaultBodyLimit::max(2*1024*1024)))
-        .route("/api/recordings/{id}/sd/imports/{token}", axum::routing::put(crate::recording_sd::upload).delete(crate::recording_sd::cancel).layer(axum::extract::DefaultBodyLimit::disable()))
-        .route("/api/recordings/{id}/sd/sources",get(crate::recording_sd::sources))
-        .route("/api/recordings/{id}/sd/sources/{sha}",get(crate::recording_sd::raw_source))
+        .route(
+            "/api/recordings/{id}/sd/imports",
+            axum::routing::post(crate::recording_sd::init)
+                .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
+        .route(
+            "/api/recordings/{id}/sd/imports/{token}",
+            axum::routing::put(crate::recording_sd::upload)
+                .delete(crate::recording_sd::cancel)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/recordings/{id}/sd/sources",
+            get(crate::recording_sd::sources),
+        )
+        .route(
+            "/api/recordings/{id}/sd/sources/{sha}",
+            get(crate::recording_sd::raw_source),
+        )
         .route("/api/recordings", get(list))
-        .route("/api/recordings/{id}/replay/export", get(crate::recording_replay::export))
+        .route(
+            "/api/recordings/{id}/replay/export",
+            get(crate::recording_replay::export),
+        )
         .route(
             "/api/recordings/{id}/replay",
             get(crate::recording_replay::snapshot),
@@ -92,10 +115,22 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/recordings/{id}/replay/window",
             get(crate::recording_replay::window),
         )
-        .route("/api/recordings/{id}/replay/context", get(crate::recording_replay::context::context))
-        .route("/api/recordings/{id}/replay/layout", get(crate::recording_replay::context::layout))
-        .route("/api/recordings/{id}/replay/overlays", get(crate::recording_replay::context::overlays))
-        .route("/api/recordings/{id}/replay/alerts", get(crate::recording_replay::context::alerts))
+        .route(
+            "/api/recordings/{id}/replay/context",
+            get(crate::recording_replay::context::context),
+        )
+        .route(
+            "/api/recordings/{id}/replay/layout",
+            get(crate::recording_replay::context::layout),
+        )
+        .route(
+            "/api/recordings/{id}/replay/overlays",
+            get(crate::recording_replay::context::overlays),
+        )
+        .route(
+            "/api/recordings/{id}/replay/alerts",
+            get(crate::recording_replay::context::alerts),
+        )
         .route(
             "/api/recordings/{id}/replay/trajectory",
             get(crate::recording_replay::trajectory),
@@ -218,7 +253,9 @@ async fn download(
                 .into_response();
         }
     };
-    if crate::recording_sd::activate_resolved(&db).await.is_err() { return StatusCode::UNPROCESSABLE_ENTITY.into_response(); }
+    if crate::recording_sd::activate_resolved(&db).await.is_err() {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
     let upper = match sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(id), 0) FROM telemetry")
         .fetch_one(&db)
         .await
@@ -233,29 +270,44 @@ async fn download(
                 .into_response();
         }
     };
-    let resolved=sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM main.sqlite_master WHERE name='sd_replay_telemetry'").fetch_one(&db).await.unwrap_or(0)>0;
-    let csv_header=if resolved {RESOLVED_HEADER}else{HEADER};
+    let resolved = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM main.sqlite_master WHERE name='sd_replay_telemetry'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap_or(0)
+        > 0;
+    let csv_header = if resolved { RESOLVED_HEADER } else { HEADER };
     let provenance = integrated_ground_test(&db).await.then(Provenance::default);
     let csv_header = match provenance {
-        Some(_) => format!("{},{PROVENANCE_COLUMN}\r\n", csv_header.trim_end_matches("\r\n")),
+        Some(_) => format!(
+            "{},{PROVENANCE_COLUMN}\r\n",
+            csv_header.trim_end_matches("\r\n")
+        ),
         None => csv_header.to_owned(),
     };
-    let body = stream::try_unfold((db, 0i64, false, provenance), move |(db, last, started, mut provenance)| {
-        let csv_header = csv_header.clone();
-        async move {
-            if !started {
-                return Ok::<_, std::io::Error>(Some((csv_header, (db, last, true, provenance))));
+    let body = stream::try_unfold(
+        (db, 0i64, false, provenance),
+        move |(db, last, started, mut provenance)| {
+            let csv_header = csv_header.clone();
+            async move {
+                if !started {
+                    return Ok::<_, std::io::Error>(Some((
+                        csv_header,
+                        (db, last, true, provenance),
+                    )));
+                }
+                let (chunk, next) = csv_page(&db, last, upper, provenance.as_mut())
+                    .await
+                    .map_err(std::io::Error::other)?;
+                if next == last {
+                    Ok(None)
+                } else {
+                    Ok(Some((chunk, (db, next, true, provenance))))
+                }
             }
-            let (chunk, next) = csv_page(&db, last, upper, provenance.as_mut())
-                .await
-                .map_err(std::io::Error::other)?;
-            if next == last {
-                Ok(None)
-            } else {
-                Ok(Some((chunk, (db, next, true, provenance))))
-            }
-        }
-    });
+        },
+    );
     let filename = id.trim_end_matches(".db");
     (
         [
@@ -299,13 +351,28 @@ async fn csv_page(
 /// that was never SD-resolved: for an SD-resolved recording, the rows its
 /// time-range CSV reads (`recording_range`), which its own CSV does not
 /// carry. `None` once the CSV would exceed `max_bytes`.
-pub(crate) async fn receipt_csv(path: &FsPath, max_bytes: usize) -> anyhow::Result<Option<(Vec<u8>, i64)>> {
-    let options = SqliteConnectOptions::new().filename(path).read_only(true).create_if_missing(false);
-    let db = SqlitePoolOptions::new().max_connections(1).connect_with(options).await?;
-    let (upper, rows): (i64, i64) = sqlx::query_as("SELECT COALESCE(MAX(id), 0), COUNT(*) FROM main.telemetry").fetch_one(&db).await?;
+pub(crate) async fn receipt_csv(
+    path: &FsPath,
+    max_bytes: usize,
+) -> anyhow::Result<Option<(Vec<u8>, i64)>> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .create_if_missing(false);
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    let (upper, rows): (i64, i64) =
+        sqlx::query_as("SELECT COALESCE(MAX(id), 0), COUNT(*) FROM main.telemetry")
+            .fetch_one(&db)
+            .await?;
     let mut provenance = integrated_ground_test(&db).await.then(Provenance::default);
     let mut csv = match provenance {
-        Some(_) => format!("{},{PROVENANCE_COLUMN}\r\n", HEADER.trim_end_matches("\r\n")),
+        Some(_) => format!(
+            "{},{PROVENANCE_COLUMN}\r\n",
+            HEADER.trim_end_matches("\r\n")
+        ),
         None => HEADER.to_owned(),
     };
     let mut last = 0i64;
@@ -332,35 +399,75 @@ async fn csv_page_of(
     mut provenance: Option<&mut Provenance>,
     receipt: bool,
 ) -> Result<(String, i64), sqlx::Error> {
-    let resolved=!receipt&&sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM main.sqlite_master WHERE name='sd_replay_telemetry'").fetch_one(db).await?>0;
+    let resolved = !receipt
+        && sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM main.sqlite_master WHERE name='sd_replay_telemetry'",
+        )
+        .fetch_one(db)
+        .await?
+            > 0;
     // Over-range values are exported as "OVR"/"-OVR" in values_json.
     let over_range = |table: &'static str| async move {
-        if crate::over_range::table_has_column(db, table).await { "over_range" } else { "NULL AS over_range" }
+        if crate::over_range::table_has_column(db, table).await {
+            "over_range"
+        } else {
+            "NULL AS over_range"
+        }
     };
     if resolved {
         let over = over_range("sd_replay_telemetry").await;
         let rows=sqlx::query(sqlx::AssertSqlSafe(format!("SELECT id,timestamp_ms,source_timestamp_ms,sender_id,data_type,values_json,payload_json,provenance_json,{over} FROM main.sd_replay_telemetry WHERE id>? AND id<=? ORDER BY id LIMIT ?"))).bind(last).bind(upper).bind(PAGE_SIZE).fetch_all(db).await?;
-        let mut csv=String::new();let mut next=last;
+        let mut csv = String::new();
+        let mut next = last;
         for row in rows {
-            next=row.try_get("id")?;let provenance_json:String=row.try_get("provenance_json")?;
-            let parsed:serde_json::Value=serde_json::from_str(&provenance_json).unwrap_or_default();
-            let sender=row.try_get::<Option<String>,_>("sender_id")?.unwrap_or_default();
-            let ty=crate::telemetry_schema::canonical_type_name(&row.try_get::<String,_>("data_type")?).to_string();
-            let payload=row.try_get::<Option<String>,_>("payload_json")?.unwrap_or_default();
-            let mut cells=vec![next.to_string(),parsed["received_timestamp_ms"].as_i64().map(|v|v.to_string()).unwrap_or_default(),
-                row.try_get::<Option<i64>,_>("source_timestamp_ms")?.map(|v|v.to_string()).unwrap_or_default(),
-                text_cell(&sender),text_cell(&ty),
-                text_cell(&crate::over_range::export_values_json(&row.try_get::<Option<String>,_>("values_json")?.unwrap_or_default(),row.try_get::<Option<i64>,_>("over_range").ok().flatten())),text_cell(&payload),
-                row.try_get::<i64,_>("timestamp_ms")?.to_string(),text_cell(&provenance_json)];
-            if let Some(state)=provenance_state(&mut provenance) {
-                cells.push(state.classify(&sender,&ty,Some(&payload)).to_owned());
+            next = row.try_get("id")?;
+            let provenance_json: String = row.try_get("provenance_json")?;
+            let parsed: serde_json::Value =
+                serde_json::from_str(&provenance_json).unwrap_or_default();
+            let sender = row
+                .try_get::<Option<String>, _>("sender_id")?
+                .unwrap_or_default();
+            let ty = crate::telemetry_schema::canonical_type_name(
+                &row.try_get::<String, _>("data_type")?,
+            )
+            .to_string();
+            let payload = row
+                .try_get::<Option<String>, _>("payload_json")?
+                .unwrap_or_default();
+            let mut cells = vec![
+                next.to_string(),
+                parsed["received_timestamp_ms"]
+                    .as_i64()
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+                row.try_get::<Option<i64>, _>("source_timestamp_ms")?
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+                text_cell(&sender),
+                text_cell(&ty),
+                text_cell(&crate::over_range::export_values_json(
+                    &row.try_get::<Option<String>, _>("values_json")?
+                        .unwrap_or_default(),
+                    row.try_get::<Option<i64>, _>("over_range").ok().flatten(),
+                )),
+                text_cell(&payload),
+                row.try_get::<i64, _>("timestamp_ms")?.to_string(),
+                text_cell(&provenance_json),
+            ];
+            if let Some(state) = provenance_state(&mut provenance) {
+                cells.push(state.classify(&sender, &ty, Some(&payload)).to_owned());
             }
-            csv.push_str(&cells.join(","));csv.push_str("\r\n");
+            csv.push_str(&cells.join(","));
+            csv.push_str("\r\n");
         }
-        return Ok((csv,next));
+        return Ok((csv, next));
     }
     let over = over_range("telemetry").await;
-    let table = if receipt { "main.telemetry" } else { "telemetry" };
+    let table = if receipt {
+        "main.telemetry"
+    } else {
+        "telemetry"
+    };
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT id, timestamp_ms, source_timestamp_ms, sender_id, data_type, values_json, payload_json, {over} FROM {table} WHERE id > ? AND id <= ? ORDER BY id LIMIT ?")))
         .bind(last).bind(upper).bind(PAGE_SIZE).fetch_all(db).await?;
     let mut chunk = String::new();
@@ -373,9 +480,12 @@ async fn csv_page_of(
         let ty: String = row.try_get("data_type")?;
         // Pre-rename recordings export under the canonical type name.
         let ty = crate::telemetry_schema::canonical_type_name(&ty).to_string();
-        let values: Option<String> = row
-            .try_get::<Option<String>, _>("values_json")?
-            .map(|v| crate::over_range::export_values_json(&v, row.try_get::<Option<i64>, _>("over_range").ok().flatten()));
+        let values: Option<String> = row.try_get::<Option<String>, _>("values_json")?.map(|v| {
+            crate::over_range::export_values_json(
+                &v,
+                row.try_get::<Option<i64>, _>("over_range").ok().flatten(),
+            )
+        });
         let payload: Option<String> = row.try_get("payload_json")?;
         chunk.push_str(&format!(
             "{next},{received},{},{},{},{},{}",
@@ -387,7 +497,11 @@ async fn csv_page_of(
         ));
         if let Some(state) = provenance_state(&mut provenance) {
             chunk.push(',');
-            chunk.push_str(state.classify(sender.as_deref().unwrap_or(""), &ty, payload.as_deref()));
+            chunk.push_str(state.classify(
+                sender.as_deref().unwrap_or(""),
+                &ty,
+                payload.as_deref(),
+            ));
         }
         chunk.push_str("\r\n");
     }
@@ -612,7 +726,9 @@ pub(crate) mod tests {
     }
 
     async fn download_csv(root: &FsPath, id: &str, rows: &[(&str, &str, Option<&str>)]) -> String {
-        let (db, _) = crate::telemetry_db::open_telemetry_db(&root.join(id)).await.unwrap();
+        let (db, _) = crate::telemetry_db::open_telemetry_db(&root.join(id))
+            .await
+            .unwrap();
         for (sender, kind, payload) in rows {
             sqlx::query("INSERT INTO telemetry(timestamp_ms,sender_id,data_type,values_json,payload_json) VALUES(10,?,?,'[1.0]',?)")
                 .bind(sender).bind(kind).bind(payload).execute(&db).await.unwrap();
@@ -621,7 +737,9 @@ pub(crate) mod tests {
         let state = export_state(root, true).await;
         let response = download(State(state), HeaderMap::new(), Path(id.into())).await;
         assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
         String::from_utf8(body.to_vec()).unwrap()
     }
 
@@ -632,7 +750,11 @@ pub(crate) mod tests {
             &root.0,
             "groundstation_recording_2026-11-19_12-00-00_000.db",
             &[
-                ("GS", "GS_STATION_MODE", Some(r#"{"mode":"integrated_ground_test"}"#)),
+                (
+                    "GS",
+                    "GS_STATION_MODE",
+                    Some(r#"{"mode":"integrated_ground_test"}"#),
+                ),
                 ("GS", "GS_IGT", Some(r#"{"fc_mode":"ready"}"#)),
                 ("FC", "FLIGHT_STATE", None),
                 ("FC", "IMU_DATA", None),
@@ -648,12 +770,24 @@ pub(crate) mod tests {
         .await;
         let lines: Vec<&str> = csv.split("\r\n").filter(|l| !l.is_empty()).collect();
         assert_eq!(lines[0], format!("{},data_provenance", HEADER.trim_end()));
-        let provenance: Vec<&str> = lines[1..].iter().map(|l| l.rsplit(',').next().unwrap()).collect();
+        let provenance: Vec<&str> = lines[1..]
+            .iter()
+            .map(|l| l.rsplit(',').next().unwrap())
+            .collect();
         assert_eq!(
             provenance,
             [
-                "ground_station", "ground_station", "real", "real", "ground_station", "simulated",
-                "simulated", "real", "real", "ground_station", "real",
+                "ground_station",
+                "ground_station",
+                "real",
+                "real",
+                "ground_station",
+                "simulated",
+                "simulated",
+                "real",
+                "real",
+                "ground_station",
+                "real",
             ]
         );
     }
@@ -666,15 +800,26 @@ pub(crate) mod tests {
             let csv = download_csv(
                 &root.0,
                 &format!("groundstation_recording_2026-11-19_12-00-0{index}_000.db"),
-                &[("GS", "GS_STATION_MODE", Some(&payload)), ("FC", "SIM_SAMPLE", None)],
+                &[
+                    ("GS", "GS_STATION_MODE", Some(&payload)),
+                    ("FC", "SIM_SAMPLE", None),
+                ],
             )
             .await;
             assert!(csv.starts_with(HEADER), "{mode}");
             assert!(!csv.contains("data_provenance"));
-            assert!(csv.lines().nth(2).unwrap().ends_with("\"\""), "no trailing column: {csv}");
+            assert!(
+                csv.lines().nth(2).unwrap().ends_with("\"\""),
+                "no trailing column: {csv}"
+            );
         }
         // A recording from before the GS_STATION_MODE row: old header too.
-        let csv = download_csv(&root.0, "groundstation_recording_2026-11-19_12-00-09_000.db", &[("FC", "IMU_DATA", None)]).await;
+        let csv = download_csv(
+            &root.0,
+            "groundstation_recording_2026-11-19_12-00-09_000.db",
+            &[("FC", "IMU_DATA", None)],
+        )
+        .await;
         assert!(csv.starts_with(HEADER));
         assert!(!csv.contains("data_provenance"));
     }

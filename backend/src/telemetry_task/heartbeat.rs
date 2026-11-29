@@ -31,7 +31,10 @@ pub(super) fn queue_station_heartbeat(router: &Router) -> sedsnet::TelemetryResu
 }
 
 pub(crate) fn station_heartbeat(router: &Router) -> sedsnet::TelemetryResult<Packet> {
-    station_heartbeat_packet(router, crate::system_clock::control_packet_timestamp_ms(router))
+    station_heartbeat_packet(
+        router,
+        crate::system_clock::control_packet_timestamp_ms(router),
+    )
 }
 
 #[cfg(test)]

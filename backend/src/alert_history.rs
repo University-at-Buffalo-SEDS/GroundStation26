@@ -52,7 +52,9 @@ static ACK_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn read_acks(path: &Path) -> Result<Option<SavedAcks>, String> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| error.to_string()),
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|error| error.to_string()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
     }
@@ -78,13 +80,19 @@ fn write_acks(path: &Path, acks: SavedAcks) -> Result<(), String> {
 /// keeps the newer of what it holds and the current state, whatever order
 /// concurrent saves run in.
 fn save_acks_blocking_at(path: &Path, current: SavedAcks) -> Result<(), String> {
-    let _serial = ACK_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serial = ACK_WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // An unreadable file is replaced by the current state.
     let saved = read_acks(path).unwrap_or(None);
     let base = saved.unwrap_or_default();
     let merged = SavedAcks {
-        warning_ack_timestamp_ms: base.warning_ack_timestamp_ms.max(current.warning_ack_timestamp_ms),
-        error_ack_timestamp_ms: base.error_ack_timestamp_ms.max(current.error_ack_timestamp_ms),
+        warning_ack_timestamp_ms: base
+            .warning_ack_timestamp_ms
+            .max(current.warning_ack_timestamp_ms),
+        error_ack_timestamp_ms: base
+            .error_ack_timestamp_ms
+            .max(current.error_ack_timestamp_ms),
     };
     if saved == Some(merged) {
         return Ok(());
@@ -103,7 +111,8 @@ fn current_acks(state: &AppState) -> SavedAcks {
 /// Saves the shared acknowledgements after they change, from a thread that
 /// may block (the GPIO acknowledge button).
 pub fn save_acks_blocking(state: &AppState) {
-    if let Err(error) = save_acks_blocking_at(&data_dir(state).join(ACK_FILE), current_acks(state)) {
+    if let Err(error) = save_acks_blocking_at(&data_dir(state).join(ACK_FILE), current_acks(state))
+    {
         log::warn!("Alert acknowledgements were not saved: {error}");
     }
 }
@@ -122,7 +131,9 @@ pub async fn save_acks(state: &AppState) {
 /// Reapply the saved acknowledgements after a restart, cut back to the
 /// restart time: an alert raised from now on is never covered by them.
 fn restore_acks_blocking(path: &Path, now_ms: i64) -> Result<Option<SavedAcks>, String> {
-    let _serial = ACK_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serial = ACK_WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(saved) = read_acks(path)? else {
         return Ok(None);
     };
@@ -190,7 +201,10 @@ pub async fn restore(state: &AppState) {
     let now_ms = crate::telemetry_task::get_current_timestamp_ms() as i64;
     match tokio::task::spawn_blocking(move || restore_acks_blocking(&path, now_ms)).await {
         Ok(Ok(Some(acks))) => {
-            state.acknowledge_alerts_through(acks.warning_ack_timestamp_ms, acks.error_ack_timestamp_ms);
+            state.acknowledge_alerts_through(
+                acks.warning_ack_timestamp_ms,
+                acks.error_ack_timestamp_ms,
+            );
         }
         Ok(Ok(None)) => {}
         Ok(Err(error)) => log::warn!("Cannot read saved alert acknowledgements: {error}"),
@@ -210,7 +224,10 @@ pub async fn recent_entries(state: &AppState) -> Result<Vec<ClearEntry>, String>
 }
 
 /// The audit entry is written first; without it nothing is cleared.
-pub async fn clear(state: &AppState, cleared_by: String) -> Result<ClearEntry, (StatusCode, String)> {
+pub async fn clear(
+    state: &AppState,
+    cleared_by: String,
+) -> Result<ClearEntry, (StatusCode, String)> {
     let _serial = CLEAR_LOCK.lock().await;
     let Some(resolved) = crate::alert_condition_runtime::resolved_history_len(state) else {
         return Err((

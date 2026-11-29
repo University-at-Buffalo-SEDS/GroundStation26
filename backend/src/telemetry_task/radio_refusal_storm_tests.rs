@@ -14,10 +14,15 @@ struct StationTuning {
 }
 impl StationTuning {
     fn install() -> Self {
-        let guard = crate::RUNTIME_TUNING_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = crate::RUNTIME_TUNING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let previous = sedsnet::config::runtime_tuning_config();
         sedsnet::config::set_runtime_tuning_config(crate::network_delivery_tuning()).unwrap();
-        Self { previous, _serial: guard }
+        Self {
+            previous,
+            _serial: guard,
+        }
     }
 }
 impl Drop for StationTuning {
@@ -66,7 +71,11 @@ pub(super) fn run_uplink(virtual_ms: u64, air_bytes_per_ms: f64) -> UplinkReport
 
 /// `station_load_per_s`: extra ordinary GS->FC frames per second (GPS_DATA),
 /// to drive the uplink into the saturated state seen on the bench.
-pub(super) fn run_uplink_with(virtual_ms: u64, air_bytes_per_ms: f64, station_load_per_s: u64) -> UplinkReport {
+pub(super) fn run_uplink_with(
+    virtual_ms: u64,
+    air_bytes_per_ms: f64,
+    station_load_per_s: u64,
+) -> UplinkReport {
     run_uplink_model(virtual_ms, air_bytes_per_ms, station_load_per_s, false, 100)
 }
 
@@ -119,16 +128,22 @@ pub(super) fn run_uplink_model(
             callback_offers.fetch_add(1, Ordering::Relaxed);
             callback_budget.try_send(&tx, priority, bytes)
         },
-        RouterSideOptions { reliable_enabled: false, ..Default::default() }
-            .with_small_packet_transport(192),
+        RouterSideOptions {
+            reliable_enabled: false,
+            ..Default::default()
+        }
+        .with_small_packet_transport(192),
     );
     // A wired side with several boards, so the station's own discovery
     // frames toward the radio are realistically large.
     let umbilical = gs.add_side_packed_with_options(
         "umbilical_comms",
         |_| Ok(()),
-        RouterSideOptions { reliable_enabled: true, ..Default::default() }
-            .with_small_packet_transport(1024),
+        RouterSideOptions {
+            reliable_enabled: true,
+            ..Default::default()
+        }
+        .with_small_packet_transport(1024),
     );
     for (sender, endpoint) in [
         ("AB", "ACTUATOR_BOARD"),
@@ -204,8 +219,11 @@ pub(super) fn run_uplink_model(
             fc_out.lock().unwrap().push(bytes.to_vec());
             Ok(())
         },
-        RouterSideOptions { reliable_enabled: false, ..Default::default() }
-            .with_small_packet_transport(192),
+        RouterSideOptions {
+            reliable_enabled: false,
+            ..Default::default()
+        }
+        .with_small_packet_transport(192),
     );
     gs.rx_from_side(
         &sedsnet::discovery::build_discovery_announce(
@@ -321,7 +339,9 @@ pub(super) fn run_uplink_model(
         }
         loop {
             let selection = backlog.selection_state();
-            let Some((priority, bytes)) = backlog.pop() else { break };
+            let Some((priority, bytes)) = backlog.pop() else {
+                break;
+            };
             let cost = (bytes.len() + 8) as f64;
             if cost > credit {
                 backlog.restore_selected(selection, (priority, bytes), None);
@@ -389,7 +409,8 @@ pub(super) fn run_uplink_model(
     (report.heartbeats_received, report.heartbeat_age_max_ms) = a[1];
     let g = *gaps.lock().unwrap();
     report.heartbeat_gap_max_ms = if g.0.is_some() { g.1 } else { virtual_ms };
-    report.heartbeat_tail_ms = g.0.map_or(virtual_ms, |last| (start + virtual_ms).saturating_sub(last));
+    report.heartbeat_tail_ms =
+        g.0.map_or(virtual_ms, |last| (start + virtual_ms).saturating_sub(last));
     let fc_stats = fc.export_runtime_stats();
     for side in &fc_stats.sides {
         for ty in &side.data_types {
@@ -435,7 +456,10 @@ fn operator_command_reaches_the_air_ahead_of_saturating_telemetry() {
     for now in 0..6_000u64 {
         // 40 telemetry frames per second, about 1.7x the 1 KB/s share.
         if now % 25 == 0 {
-            held.push_back((253, frame("GPS_DATA", "FLIGHT_CONTROLLER", now, vec![0; 12])));
+            held.push_back((
+                253,
+                frame("GPS_DATA", "FLIGHT_CONTROLLER", now, vec![0; 12]),
+            ));
         }
         if now == 1_000 {
             held.push_front((200, command.clone()));
@@ -461,7 +485,9 @@ fn operator_command_reaches_the_air_ahead_of_saturating_telemetry() {
         credit = (credit + 1.0).min(256.0);
         loop {
             let selection = backlog.selection_state();
-            let Some((priority, bytes)) = backlog.pop() else { break };
+            let Some((priority, bytes)) = backlog.pop() else {
+                break;
+            };
             let cost = (bytes.len() + 16) as f64;
             if cost > credit {
                 backlog.restore_selected(selection, (priority, bytes), None);
@@ -490,12 +516,18 @@ fn operator_command_reaches_the_air_ahead_of_saturating_telemetry() {
 fn modeled_bench_uplink_keeps_receipts_time_sync_and_commands_flowing() {
     let report = run_uplink(30_000, 1.0);
     eprintln!("BENCH_UPLINK {report:#?}");
-    assert_eq!(report.flight_states_delivered, report.flight_states_sent, "{report:#?}");
+    assert_eq!(
+        report.flight_states_delivered, report.flight_states_sent,
+        "{report:#?}"
+    );
     assert!(report.max_receipt_wait_ms < 1_000, "{report:#?}");
     // Time sync that waited past 500 ms is dropped, not sent stale; the
     // next announce replaces it.
     assert!(report.timesync_announces >= 22, "{report:#?}");
-    assert_eq!(report.commands_delivered, report.commands_sent, "{report:#?}");
+    assert_eq!(
+        report.commands_delivered, report.commands_sent,
+        "{report:#?}"
+    );
     assert!(report.command_latency_max_ms < 1_000, "{report:#?}");
     assert!(
         report.refusals < 25 * report.written_frames,
@@ -507,9 +539,19 @@ fn modeled_bench_uplink_keeps_receipts_time_sync_and_commands_flowing() {
 /// small frames (receipts and heartbeats), driven like the generic worker.
 fn capacity_frames_per_second(share: u64, gap_ms: u64, receipts: bool) -> (f64, f64) {
     use crate::comms::rfd_capacity::{Capacity, Defaults};
-    capacity_rate(Capacity::from_defaults(115200, Defaults {
-        air_bps: 32_000, overhead_bytes: 16, packet_burst_ms: 100, packet_gap_ms: gap_ms, host_share_percent: share,
-    }), receipts)
+    capacity_rate(
+        Capacity::from_defaults(
+            115200,
+            Defaults {
+                air_bps: 32_000,
+                overhead_bytes: 16,
+                packet_burst_ms: 100,
+                packet_gap_ms: gap_ms,
+                host_share_percent: share,
+            },
+        ),
+        receipts,
+    )
 }
 
 fn capacity_rate(mut cap: crate::comms::rfd_capacity::Capacity, receipts: bool) -> (f64, f64) {
@@ -519,10 +561,22 @@ fn capacity_rate(mut cap: crate::comms::rfd_capacity::Capacity, receipts: bool) 
     let seconds = 20u64;
     let mut n = 0u64;
     for now in 1_000..1_000 + seconds * 1000 {
-        if !wire.ready(now) { continue; }
+        if !wire.ready(now) {
+            continue;
+        }
         n += 1;
         let body = if receipts {
-            serialize::pack_packet(&Packet::new(DataType::ReliableAck, &[sedsnet::config::DataEndpoint::TelemetryError], "GS", now, Arc::from(n.to_le_bytes())).unwrap()).to_vec()
+            serialize::pack_packet(
+                &Packet::new(
+                    DataType::ReliableAck,
+                    &[sedsnet::config::DataEndpoint::TelemetryError],
+                    "GS",
+                    now,
+                    Arc::from(n.to_le_bytes()),
+                )
+                .unwrap(),
+            )
+            .to_vec()
         } else {
             vec![0x55; 40]
         };
@@ -535,10 +589,15 @@ fn capacity_rate(mut cap: crate::comms::rfd_capacity::Capacity, receipts: bool) 
             Some((id, false)) => cap.ready_for_command(wall, Some(now), id, framed.len(), false),
             None => cap.ready_for(wall, Some(now), false),
         };
-        if !ready { n -= 1; continue; }
+        if !ready {
+            n -= 1;
+            continue;
+        }
         let len = framed.len();
         match contract {
-            Some((id, true)) => { cap.committed_receipt(wall, Some(now), id, len, len, true); }
+            Some((id, true)) => {
+                cap.committed_receipt(wall, Some(now), id, len, len, true);
+            }
             _ => cap.committed(wall, Some(now), len),
         }
         wire.committed(now, len, 115200);
@@ -549,7 +608,10 @@ fn capacity_rate(mut cap: crate::comms::rfd_capacity::Capacity, receipts: bool) 
         frames += 1;
         bytes += len as u64;
     }
-    (frames as f64 / seconds as f64, bytes as f64 / seconds as f64)
+    (
+        frames as f64 / seconds as f64,
+        bytes as f64 / seconds as f64,
+    )
 }
 
 /// Bench, Normal mode, no RRLS (Pi, aed4351): after one 3 s gap in direct
@@ -566,11 +628,26 @@ fn primary_requesting_a_relay_still_carries_the_bench_receipt_load() {
     let mut primary = crate::rrls::Mesh::new(crate::rrls::Role::Primary, 1);
     primary.tick(3_000); // no direct AV-bay frame for 3 s, no RRLS answers
     let profile_share = 25;
-    let share = primary.recovery_air_share(3_000).map_or(profile_share, u64::from);
+    let share = primary
+        .recovery_air_share(3_000)
+        .map_or(profile_share, u64::from);
     // 5.8 ACKs/s at the current SDK ACK size plus the modem's 16 B per frame
     // (67 B per ACK on SEDSnet 6).
-    let ack = serialize::pack_packet(&Packet::new(DataType::ReliableAck, &[sedsnet::config::DataEndpoint::TelemetryError], "GS", 1_000, Arc::from(1u64.to_le_bytes())).unwrap()).to_vec();
-    let ack_bytes = (crate::comms::reference_decoder::frame_data(&ack).unwrap().len() + 16) as f64;
+    let ack = serialize::pack_packet(
+        &Packet::new(
+            DataType::ReliableAck,
+            &[sedsnet::config::DataEndpoint::TelemetryError],
+            "GS",
+            1_000,
+            Arc::from(1u64.to_le_bytes()),
+        )
+        .unwrap(),
+    )
+    .to_vec();
+    let ack_bytes = (crate::comms::reference_decoder::frame_data(&ack)
+        .unwrap()
+        .len()
+        + 16) as f64;
     let bench_ack_bytes_per_s = 5.8 * ack_bytes;
     let (frames, bytes) = capacity_frames_per_second(share, 55, true);
     assert!(
@@ -586,7 +663,10 @@ fn umbilical_latency_with_saturated_radio(gated: bool) -> (Vec<u64>, u32, u64) {
     let _tuning = StationTuning::install();
     crate::telemetry_schema::initialize().unwrap();
     let host = Arc::new(Router::new(
-        RouterConfig::new([]).with_sender("GS").with_memory_config(crate::network_memory_config()).unwrap(),
+        RouterConfig::new([])
+            .with_sender("GS")
+            .with_memory_config(crate::network_memory_config())
+            .unwrap(),
     ));
     let budget = Arc::new(TxQueueBudget::new_radio(2048, 256));
     let (tx, _rx_held) = mpsc::unbounded_channel::<(u8, Vec<u8>)>(); // never drained
@@ -594,38 +674,68 @@ fn umbilical_latency_with_saturated_radio(gated: bool) -> (Vec<u64>, u32, u64) {
     let radio = host.add_side_packed_with_priority_and_options(
         "rocket_comms",
         move |bytes, priority| cb.try_send(&tx, priority, bytes),
-        RouterSideOptions { reliable_enabled: false, ..Default::default() }.with_small_packet_transport(192),
+        RouterSideOptions {
+            reliable_enabled: false,
+            ..Default::default()
+        }
+        .with_small_packet_transport(192),
     );
     let to_peer: Arc<Mutex<Vec<Vec<u8>>>> = Default::default();
     let to_host: Arc<Mutex<Vec<Vec<u8>>>> = Default::default();
     let out = to_peer.clone();
     let umbilical = host.add_side_packed_with_options(
         "umbilical_comms",
-        move |bytes| { out.lock().unwrap().push(bytes.to_vec()); Ok(()) },
-        RouterSideOptions { reliable_enabled: true, ..Default::default() },
+        move |bytes| {
+            out.lock().unwrap().push(bytes.to_vec());
+            Ok(())
+        },
+        RouterSideOptions {
+            reliable_enabled: true,
+            ..Default::default()
+        },
     );
     let received = Arc::new(Mutex::new(Vec::<(u8, std::time::Instant)>::new()));
     let seen = received.clone();
-    let peer = Router::new(RouterConfig::new([EndpointHandler::new_packet_handler(
-        crate::telemetry_schema::endpoint("ACTUATOR_BOARD"),
-        move |packet| {
-            if packet.data_type() == crate::telemetry_schema::data_type("ACTUATOR_COMMAND") {
-                seen.lock().unwrap().push((packet.payload()[0], std::time::Instant::now()));
-            }
-            Ok(())
-        },
-    )]).with_sender("AB"));
+    let peer = Router::new(
+        RouterConfig::new([EndpointHandler::new_packet_handler(
+            crate::telemetry_schema::endpoint("ACTUATOR_BOARD"),
+            move |packet| {
+                if packet.data_type() == crate::telemetry_schema::data_type("ACTUATOR_COMMAND") {
+                    seen.lock()
+                        .unwrap()
+                        .push((packet.payload()[0], std::time::Instant::now()));
+                }
+                Ok(())
+            },
+        )])
+        .with_sender("AB"),
+    );
     let back = to_host.clone();
     let peer_side = peer.add_side_packed_with_options(
         "wire",
-        move |bytes| { back.lock().unwrap().push(bytes.to_vec()); Ok(()) },
-        RouterSideOptions { reliable_enabled: true, ..Default::default() },
+        move |bytes| {
+            back.lock().unwrap().push(bytes.to_vec());
+            Ok(())
+        },
+        RouterSideOptions {
+            reliable_enabled: true,
+            ..Default::default()
+        },
     );
-    let announce = |sender: &str, endpoint: &str| sedsnet::discovery::build_discovery_announce(
-        sender, 1, &[crate::telemetry_schema::endpoint(endpoint)]).unwrap();
-    host.rx_from_side(&announce("FC", "FLIGHT_CONTROLLER"), radio).unwrap();
-    host.rx_from_side(&announce("AB", "ACTUATOR_BOARD"), umbilical).unwrap();
-    peer.rx_from_side(&announce("GS", "GROUND_STATION"), peer_side).unwrap();
+    let announce = |sender: &str, endpoint: &str| {
+        sedsnet::discovery::build_discovery_announce(
+            sender,
+            1,
+            &[crate::telemetry_schema::endpoint(endpoint)],
+        )
+        .unwrap()
+    };
+    host.rx_from_side(&announce("FC", "FLIGHT_CONTROLLER"), radio)
+        .unwrap();
+    host.rx_from_side(&announce("AB", "ACTUATOR_BOARD"), umbilical)
+        .unwrap();
+    peer.rx_from_side(&announce("GS", "GROUND_STATION"), peer_side)
+        .unwrap();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (worker_host, worker_stop, worker_budget) = (host.clone(), stop.clone(), budget.clone());
     let worker = std::thread::spawn(move || {
@@ -634,9 +744,21 @@ fn umbilical_latency_with_saturated_radio(gated: bool) -> (Vec<u64>, u32, u64) {
         while !worker_stop.load(Ordering::Acquire) {
             // A steady stream of radio-bound telemetry that cannot be written.
             stamp += 1;
-            let _ = worker_host.tx_queue(Packet::new(crate::telemetry_schema::data_type("GPS_DATA"),
-                &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")], "GS", stamp, Arc::from([0u8; 12])).unwrap());
-            process_router_queues_with_backoff(&worker_host, gated.then_some(worker_budget.as_ref()), &mut backoff);
+            let _ = worker_host.tx_queue(
+                Packet::new(
+                    crate::telemetry_schema::data_type("GPS_DATA"),
+                    &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")],
+                    "GS",
+                    stamp,
+                    Arc::from([0u8; 12]),
+                )
+                .unwrap(),
+            );
+            process_router_queues_with_backoff(
+                &worker_host,
+                gated.then_some(worker_budget.as_ref()),
+                &mut backoff,
+            );
             for bytes in std::mem::take(&mut *to_peer.lock().unwrap()) {
                 let _ = peer.rx_packed_from_side(&bytes, peer_side);
             }
@@ -651,11 +773,30 @@ fn umbilical_latency_with_saturated_radio(gated: bool) -> (Vec<u64>, u32, u64) {
     let mut latencies = Vec::new();
     for i in 0..10u8 {
         let sent = std::time::Instant::now();
-        host.tx_queue(Packet::new(crate::telemetry_schema::data_type("ACTUATOR_COMMAND"),
-            &[crate::telemetry_schema::endpoint("ACTUATOR_BOARD")], "GS", 100_000 + u64::from(i), Arc::from([i])).unwrap()).unwrap();
+        host.tx_queue(
+            Packet::new(
+                crate::telemetry_schema::data_type("ACTUATOR_COMMAND"),
+                &[crate::telemetry_schema::endpoint("ACTUATOR_BOARD")],
+                "GS",
+                100_000 + u64::from(i),
+                Arc::from([i]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         let arrived = loop {
-            if let Some((_, at)) = received.lock().unwrap().iter().find(|(id, _)| *id == i).copied() { break Some(at); }
-            if sent.elapsed() > Duration::from_secs(3) { break None; }
+            if let Some((_, at)) = received
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(id, _)| *id == i)
+                .copied()
+            {
+                break Some(at);
+            }
+            if sent.elapsed() > Duration::from_secs(3) {
+                break None;
+            }
             std::thread::sleep(Duration::from_millis(1));
         };
         latencies.push(arrived.map_or(3_000, |at| (at - sent).as_millis() as u64));
@@ -666,7 +807,10 @@ fn umbilical_latency_with_saturated_radio(gated: bool) -> (Vec<u64>, u32, u64) {
     latencies.sort_unstable();
     let tx_len = host.queue_counters()[2];
     let refusals = budget.activity_counters().0;
-    eprintln!("UMBILICAL_WITH_SATURATED_RADIO gated={gated} {latencies:?} tx_len={tx_len} radio_refusals={refusals} budget={}", budget.diagnostics());
+    eprintln!(
+        "UMBILICAL_WITH_SATURATED_RADIO gated={gated} {latencies:?} tx_len={tx_len} radio_refusals={refusals} budget={}",
+        budget.diagnostics()
+    );
     (latencies, tx_len, refusals)
 }
 
@@ -680,8 +824,14 @@ fn saturated_radio_does_not_delay_umbilical_commands() {
     let (latencies, tx_len, refusals) = umbilical_latency_with_saturated_radio(true);
     assert!(latencies[5] < 50, "umbilical command p50 {latencies:?}");
     assert!(latencies[9] < 500, "umbilical command max {latencies:?}");
-    assert!(tx_len < 64, "the router does not hold a radio backlog: tx_len {tx_len}");
-    assert!(refusals < 2_000, "no refusal spin while the radio is full: {refusals}");
+    assert!(
+        tx_len < 64,
+        "the router does not hold a radio backlog: tx_len {tx_len}"
+    );
+    assert!(
+        refusals < 2_000,
+        "no refusal spin while the radio is full: {refusals}"
+    );
 }
 
 /// The FC is the only AV-bay consumer of the station HEARTBEAT. After
@@ -706,11 +856,20 @@ fn radio_keeps_the_full_heartbeat_cadence() {
     let side = router.add_side_packed_with_priority_and_options(
         "rocket_comms",
         move |bytes, priority| cb.try_send(&tx, priority, bytes),
-        RouterSideOptions { reliable_enabled: false, ..Default::default() }.with_small_packet_transport(192),
+        RouterSideOptions {
+            reliable_enabled: false,
+            ..Default::default()
+        }
+        .with_small_packet_transport(192),
     );
     router
         .rx_from_side(
-            &sedsnet::discovery::build_discovery_announce("FC", 1, &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")]).unwrap(),
+            &sedsnet::discovery::build_discovery_announce(
+                "FC",
+                1,
+                &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")],
+            )
+            .unwrap(),
             side,
         )
         .unwrap();
@@ -721,15 +880,24 @@ fn radio_keeps_the_full_heartbeat_cadence() {
         clock.store(now, Ordering::Release);
         set_test_station_clock(Some(now));
         if step % 500 == 0 {
-            let packet = Packet::new(crate::telemetry_schema::data_type("HEARTBEAT"),
-                &[crate::telemetry_schema::endpoint("HEART_BEAT"), crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")],
-                "GS", now, Arc::from([])).unwrap();
+            let packet = Packet::new(
+                crate::telemetry_schema::data_type("HEARTBEAT"),
+                &[
+                    crate::telemetry_schema::endpoint("HEART_BEAT"),
+                    crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"),
+                ],
+                "GS",
+                now,
+                Arc::from([]),
+            )
+            .unwrap();
             let _ = router.tx_queue(packet);
         }
         let _ = router.process_all_queues_with_timeout(0);
         while let Ok((priority, bytes)) = rx.try_recv() {
             classifier.classify(&bytes);
-            if classifier.peek_type(&bytes) == Some(crate::telemetry_schema::data_type("HEARTBEAT")) {
+            if classifier.peek_type(&bytes) == Some(crate::telemetry_schema::data_type("HEARTBEAT"))
+            {
                 heartbeats.push(now);
             }
             budget.complete(priority, &bytes);
@@ -738,8 +906,14 @@ fn radio_keeps_the_full_heartbeat_cadence() {
     set_test_station_clock(None);
     let gaps: Vec<u64> = heartbeats.windows(2).map(|w| w[1] - w[0]).collect();
     eprintln!("RADIO_HEARTBEATS {} gaps {gaps:?}", heartbeats.len());
-    assert!(heartbeats.len() >= 19, "every 500 ms heartbeat: {heartbeats:?}");
-    assert!(gaps.iter().all(|gap| *gap <= 600), "loss margin of 5 inside the FC's 3 s timeout: {gaps:?}");
+    assert!(
+        heartbeats.len() >= 19,
+        "every 500 ms heartbeat: {heartbeats:?}"
+    );
+    assert!(
+        gaps.iter().all(|gap| *gap <= 600),
+        "loss margin of 5 inside the FC's 3 s timeout: {gaps:?}"
+    );
 }
 
 /// A peer's DISCOVERY_SCHEMA request makes the station send its whole
@@ -756,8 +930,17 @@ fn schema_transfer_does_not_hold_frames_queued_behind_it() {
         let chunk = crate::side_frame_test_support::chunk_of_len(77, index, 20, 192);
         budget.try_send(&tx, 254, &chunk).unwrap();
     }
-    let heartbeat = serialize::pack_packet(&Packet::new(crate::telemetry_schema::data_type("HEARTBEAT"),
-        &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")], "GS", 1, Arc::from([])).unwrap()).to_vec();
+    let heartbeat = serialize::pack_packet(
+        &Packet::new(
+            crate::telemetry_schema::data_type("HEARTBEAT"),
+            &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")],
+            "GS",
+            1,
+            Arc::from([]),
+        )
+        .unwrap(),
+    )
+    .to_vec();
     budget.try_send(&tx, 253, &heartbeat).unwrap();
     // Drain at the 25% share of 32 kbit/s: 1 byte per ms.
     let mut credit = 0.0f64;
@@ -770,7 +953,9 @@ fn schema_transfer_does_not_hold_frames_queued_behind_it() {
         credit = (credit + 1.0).min(256.0);
         loop {
             let selection = backlog.selection_state();
-            let Some((priority, bytes)) = backlog.pop() else { break };
+            let Some((priority, bytes)) = backlog.pop() else {
+                break;
+            };
             let cost = (bytes.len() + 16) as f64;
             if cost > credit {
                 backlog.restore_selected(selection, (priority, bytes), None);
@@ -787,8 +972,15 @@ fn schema_transfer_does_not_hold_frames_queued_behind_it() {
         }
     }
     eprintln!("HEARTBEAT_BEHIND_SCHEMA_MS {heartbeat_at:?} chunks {chunks_written:?}");
-    assert!(heartbeat_at.is_some_and(|ms| ms < 1_000), "heartbeat waited {heartbeat_at:?} ms");
-    assert_eq!(chunks_written, (0..20).collect::<Vec<_>>(), "the schema still completes, in order");
+    assert!(
+        heartbeat_at.is_some_and(|ms| ms < 1_000),
+        "heartbeat waited {heartbeat_at:?} ms"
+    );
+    assert_eq!(
+        chunks_written,
+        (0..20).collect::<Vec<_>>(),
+        "the schema still completes, in order"
+    );
 }
 
 /// MANAGED_VARIABLE_REQUEST was excluded from the park, and nothing may pass
@@ -799,13 +991,25 @@ fn schema_transfer_does_not_hold_frames_queued_behind_it() {
 #[test]
 fn managed_variable_request_is_not_starved_by_parked_frames() {
     use sedsnet::config::{DataEndpoint, DataType};
-    let request = serialize::pack_packet(&Packet::new(DataType::ManagedVariableRequest, &[DataEndpoint::Discovery], "GS", 1, Arc::from(vec![1u8; 4])).unwrap()).to_vec();
+    let request = serialize::pack_packet(
+        &Packet::new(
+            DataType::ManagedVariableRequest,
+            &[DataEndpoint::Discovery],
+            "GS",
+            1,
+            Arc::from(vec![1u8; 4]),
+        )
+        .unwrap(),
+    )
+    .to_vec();
     let budget = TxQueueBudget::new_radio(2048, 256);
     let (tx, mut rx) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
     budget.try_send(&tx, 0, &[1; 200]).unwrap();
     budget.try_send(&tx, 0, &[2; 100]).unwrap();
     assert_eq!(budget.diagnostics()["parked_frames"], 1);
-    budget.try_send(&tx, 254, &request).expect("a request within its share is accepted");
+    budget
+        .try_send(&tx, 254, &request)
+        .expect("a request within its share is accepted");
     let mut written = Vec::new();
     while let Ok((p, f)) = rx.try_recv() {
         budget.complete(p, &f);
@@ -815,7 +1019,10 @@ fn managed_variable_request_is_not_starved_by_parked_frames() {
             written.push(f);
         }
     }
-    assert!(written.iter().any(|f| *f == request), "the request reaches the writer");
+    assert!(
+        written.iter().any(|f| *f == request),
+        "the request reaches the writer"
+    );
 }
 
 /// The RFD modem already arbitrates the air (ASYNC, LBT, its own copies).
@@ -828,12 +1035,15 @@ fn managed_variable_request_is_not_starved_by_parked_frames() {
 #[test]
 fn one_host_alone_can_use_the_modem_drain_rate() {
     crate::telemetry_schema::initialize().unwrap();
-    let profile = crate::comms::rfd_profile::Profile::parse(include_bytes!("../../comms/rfd-profile.json")).unwrap();
+    let profile =
+        crate::comms::rfd_profile::Profile::parse(include_bytes!("../../comms/rfd-profile.json"))
+            .unwrap();
     // S5=0 bench pair (2026-11-10, scripts/rfd_link_test.py): one-way 2.9 KB/s
     // lost 0.5% and 5.8 KB/s lost 6%, well under air_bps/8; the profile's
     // usable_air_bps is that measured drain.
     let drain = (profile.modem.air_bps / (1 + profile.modem.broadcast_retries))
-        .min(profile.transport.usable_air_bps) / 8;
+        .min(profile.transport.usable_air_bps)
+        / 8;
     let cap = crate::comms::rfd_capacity::Capacity::from_defaults(
         115200,
         crate::comms::rfd_capacity::Defaults {
@@ -848,8 +1058,14 @@ fn one_host_alone_can_use_the_modem_drain_rate() {
     // Air bytes include the per-frame modem overhead the pacing charges.
     let air = bytes + frames * profile.transport.frame_overhead_bytes as f64;
     eprintln!("ONE_HOST_RATE frames/s {frames:.1} B/s {bytes:.0} air B/s {air:.0} drain {drain}");
-    assert!(air >= drain as f64 * 0.7, "one host uses at least 70% of the {drain} B/s drain: {air:.0} B/s");
-    assert!(air <= drain as f64, "and never more than the modem can drain: {air:.0} B/s");
+    assert!(
+        air >= drain as f64 * 0.7,
+        "one host uses at least 70% of the {drain} B/s drain: {air:.0} B/s"
+    );
+    assert!(
+        air <= drain as f64,
+        "and never more than the modem can drain: {air:.0} B/s"
+    );
 }
 
 /// A retry of a frame whose identical bytes are still waiting for the writer
@@ -860,8 +1076,17 @@ fn one_host_alone_can_use_the_modem_drain_rate() {
 #[test]
 fn identical_retry_of_a_waiting_frame_is_coalesced_not_refused() {
     crate::telemetry_schema::initialize().unwrap();
-    let command = serialize::pack_packet(&Packet::new(crate::telemetry_schema::data_type("AV_BAY_UNDERGLOW"),
-        &[crate::telemetry_schema::endpoint("AV_BAY_UNDERGLOW_OWNER")], "GS", 1, Arc::from([1_u8])).unwrap()).to_vec();
+    let command = serialize::pack_packet(
+        &Packet::new(
+            crate::telemetry_schema::data_type("AV_BAY_UNDERGLOW"),
+            &[crate::telemetry_schema::endpoint("AV_BAY_UNDERGLOW_OWNER")],
+            "GS",
+            1,
+            Arc::from([1_u8]),
+        )
+        .unwrap(),
+    )
+    .to_vec();
     let telemetry = vec![5u8; 60];
     let budget = TxQueueBudget::new_radio(2048, 256);
     let (tx, mut rx) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
@@ -871,8 +1096,12 @@ fn identical_retry_of_a_waiting_frame_is_coalesced_not_refused() {
     budget.try_send(&tx, 0, &telemetry).unwrap();
     assert_eq!(budget.diagnostics()["parked_frames"], 1);
     for _ in 0..100 {
-        budget.try_send(&tx, 16, &command).expect("a command retry is not refused");
-        budget.try_send(&tx, 0, &telemetry).expect("a retry of a parked frame is not refused");
+        budget
+            .try_send(&tx, 16, &command)
+            .expect("a command retry is not refused");
+        budget
+            .try_send(&tx, 0, &telemetry)
+            .expect("a retry of a parked frame is not refused");
     }
     let d = budget.diagnostics();
     assert_eq!(d["refusals"]["duplicate_command"], 0);
@@ -921,8 +1150,14 @@ fn radio_never_refuses_for_a_large_frame_reservation() {
     for n in 0..50u8 {
         let _ = budget.try_send(&tx, 0, &[3, n, 0, 0, 0, 0, 0, 0]);
     }
-    assert_eq!(budget.diagnostics()["refusals"]["large_frame_reservation"], 0);
-    assert!(budget.large_waiter.lock().unwrap().is_none(), "no reservation is held");
+    assert_eq!(
+        budget.diagnostics()["refusals"]["large_frame_reservation"],
+        0
+    );
+    assert!(
+        budget.large_waiter.lock().unwrap().is_none(),
+        "no reservation is held"
+    );
     drop(rx);
 }
 
@@ -951,18 +1186,23 @@ struct SharedAirHost {
 fn shared_air_run(a_bulk: bool, b_bulk: bool) -> [SharedAirHost; 2] {
     const MODEM_BUFFER: usize = 4096;
     const AIR_PACKET: usize = 256;
-    let profile = crate::comms::rfd_profile::Profile::parse(include_bytes!("../../comms/rfd-profile.json")).unwrap();
+    let profile =
+        crate::comms::rfd_profile::Profile::parse(include_bytes!("../../comms/rfd-profile.json"))
+            .unwrap();
     let copies = 1 + profile.modem.broadcast_retries;
     let overhead = profile.transport.frame_overhead_bytes as usize;
     let air_bits_per_ms = profile.modem.air_bps / 1000;
     let new_host = |bulk| SharedAirHost {
-        cap: crate::comms::rfd_capacity::Capacity::from_defaults(115200, crate::comms::rfd_capacity::Defaults {
-            air_bps: profile.transport.usable_air_bps,
-            overhead_bytes: profile.transport.frame_overhead_bytes,
-            packet_burst_ms: profile.transport.packet_burst_ms,
-            packet_gap_ms: profile.transport.packet_gap_ms,
-            host_share_percent: profile.transport.host_default_share_percent,
-        }),
+        cap: crate::comms::rfd_capacity::Capacity::from_defaults(
+            115200,
+            crate::comms::rfd_capacity::Defaults {
+                air_bps: profile.transport.usable_air_bps,
+                overhead_bytes: profile.transport.frame_overhead_bytes,
+                packet_burst_ms: profile.transport.packet_burst_ms,
+                packet_gap_ms: profile.transport.packet_gap_ms,
+                host_share_percent: profile.transport.host_default_share_percent,
+            },
+        ),
         heard: Default::default(),
         wire: Default::default(),
         modem: Default::default(),
@@ -1001,11 +1241,14 @@ fn shared_air_run(a_bulk: bool, b_bulk: bool) -> [SharedAirHost; 2] {
                 }
                 hosts[tx].modem_bytes -= sent;
                 hosts[tx].bulk_delivered += sent;
-                let air_ms = (copies as usize * (sent + overhead) * 8).div_ceil(air_bits_per_ms as usize) as u64;
+                let air_ms = (copies as usize * (sent + overhead) * 8)
+                    .div_ceil(air_bits_per_ms as usize) as u64;
                 air_free_at = now + air_ms.max(1);
                 // The other host's modem hears the first copy.
                 let other = &mut hosts[1 - tx];
-                other.heard.charge(&mut other.cap, wall, Some(now), (sent + overhead) as u64);
+                other
+                    .heard
+                    .charge(&mut other.cap, wall, Some(now), (sent + overhead) as u64);
             }
         }
         for host in hosts.iter_mut() {
@@ -1056,17 +1299,30 @@ fn both_hosts_saturated_never_overflow_a_modem_and_keep_priority_frames_under_1s
         for (index, host) in hosts.iter().enumerate() {
             eprintln!(
                 "SHARED_AIR bulk=({a_bulk},{b_bulk}) host {index}: peak {} B overflowed {} B priority worst {} ms delivered {} B/s",
-                host.peak, host.overflowed, host.priority_worst_ms, host.bulk_delivered / 20
+                host.peak,
+                host.overflowed,
+                host.priority_worst_ms,
+                host.bulk_delivered / 20
             );
-            assert_eq!(host.overflowed, 0, "host {index} overflowed its modem (bulk {a_bulk},{b_bulk})");
-            assert!(host.priority_worst_ms < 1_000, "host {index} priority frames waited {} ms", host.priority_worst_ms);
+            assert_eq!(
+                host.overflowed, 0,
+                "host {index} overflowed its modem (bulk {a_bulk},{b_bulk})"
+            );
+            assert!(
+                host.priority_worst_ms < 1_000,
+                "host {index} priority frames waited {} ms",
+                host.priority_worst_ms
+            );
             if host.bulk {
-                assert!(host.bulk_delivered / 20 >= 800, "a busy host keeps a fair part of the air: {} B/s", host.bulk_delivered / 20);
+                assert!(
+                    host.bulk_delivered / 20 >= 800,
+                    "a busy host keeps a fair part of the air: {} B/s",
+                    host.bulk_delivered / 20
+                );
             }
         }
     }
 }
-
 
 /// Bench Pi (GS dev, both modems GLOBAL_RETRIES 10): the station's air share
 /// is a few hundred bytes per second, less than its own demand. The park
@@ -1083,7 +1339,10 @@ fn both_hosts_saturated_never_overflow_a_modem_and_keep_priority_frames_under_1s
 fn slow_bench_air_keeps_queued_frames_within_two_seconds() {
     // The model is deterministic alone; run it in its own process so state
     // other in-process tests leave behind cannot change its refusal count.
-    if crate::operator_queue::isolated_native_case(module_path!(), "slow_bench_air_keeps_queued_frames_within_two_seconds") {
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "slow_bench_air_keeps_queued_frames_within_two_seconds",
+    ) {
         return;
     }
     // FC: four reliable flight states per second (bench AV bay: about 4.2
@@ -1093,23 +1352,47 @@ fn slow_bench_air_keeps_queued_frames_within_two_seconds() {
     // About 1.5 s of air (600 B at 400 B/s), plus at most one template
     // install per best-effort template (GPS, heartbeat), which never waits
     // for the cap.
-    assert!(report.park_bytes_peak <= 720, "the park holds about 1.5 s of air: {report:#?}");
+    assert!(
+        report.park_bytes_peak <= 720,
+        "the park holds about 1.5 s of air: {report:#?}"
+    );
     assert!(report.heartbeats_received >= 3, "{report:#?}");
-    assert!(report.heartbeat_age_max_ms <= 5_000, "heartbeats arrive within the FC's reach: {report:#?}");
+    assert!(
+        report.heartbeat_age_max_ms <= 5_000,
+        "heartbeats arrive within the FC's reach: {report:#?}"
+    );
     // The link is oversubscribed: receipts, heartbeats (FC GND_TIMEOUT),
     // time sync and commands win, so the station's own GPS-to-FC telemetry
     // may not get through at all; what does arrive is never stale.
-    assert!(report.gps_received == 0 || report.gps_age_max_ms <= 2_500, "telemetry is never sent stale: {report:#?}");
-    assert!(report.heartbeat_gap_max_ms <= 2_000, "heartbeats keep the FC alive: {report:#?}");
-    assert!(report.timesync_announces >= 20, "time sync keeps flowing: {report:#?}");
-    assert_eq!(report.flight_states_delivered, report.flight_states_sent, "{report:#?}");
-    assert_eq!(report.commands_delivered, report.commands_sent, "{report:#?}");
+    assert!(
+        report.gps_received == 0 || report.gps_age_max_ms <= 2_500,
+        "telemetry is never sent stale: {report:#?}"
+    );
+    assert!(
+        report.heartbeat_gap_max_ms <= 2_000,
+        "heartbeats keep the FC alive: {report:#?}"
+    );
+    assert!(
+        report.timesync_announces >= 20,
+        "time sync keeps flowing: {report:#?}"
+    );
+    assert_eq!(
+        report.flight_states_delivered, report.flight_states_sent,
+        "{report:#?}"
+    );
+    assert_eq!(
+        report.commands_delivered, report.commands_sent,
+        "{report:#?}"
+    );
     assert!(report.command_latency_max_ms < 1_000, "{report:#?}");
     // Re-offers of deferred bulk frames (schema chunks, discovery) stay an
     // order of magnitude below the bench storm (about 4000/s). With heartbeat
     // and time sync now always served first on this oversubscribed link, more
     // bulk SDT waits and is re-offered (about 300/s).
-    assert!(report.refusals * 1000 / report.virtual_ms <= 400, "{report:#?}");
+    assert!(
+        report.refusals * 1000 / report.virtual_ms <= 400,
+        "{report:#?}"
+    );
 }
 
 /// Faithful bench run (GS fix, bench RF, S5=10): with the downlink dead, the
@@ -1121,15 +1404,43 @@ fn slow_bench_air_keeps_queued_frames_within_two_seconds() {
 #[test]
 fn receipts_and_time_sync_go_ahead_of_own_ordered_retransmits() {
     crate::telemetry_schema::initialize().unwrap();
-    let pack = |ty: sedsnet::config::DataType, endpoint: sedsnet::config::DataEndpoint, stamp: u64, payload: Vec<u8>| {
-        serialize::pack_packet(&Packet::new(ty, &[endpoint], "GS", stamp, Arc::from(payload)).unwrap()).to_vec()
+    let pack = |ty: sedsnet::config::DataType,
+                endpoint: sedsnet::config::DataEndpoint,
+                stamp: u64,
+                payload: Vec<u8>| {
+        serialize::pack_packet(
+            &Packet::new(ty, &[endpoint], "GS", stamp, Arc::from(payload)).unwrap(),
+        )
+        .to_vec()
     };
-    let request = |n: u64| pack(crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST"),
-        crate::telemetry_schema::endpoint("BOARD_RECOVERY_RF"), n, vec![n as u8; 32]);
-    let ack = |n: u64| pack(DataType::ReliableAck, sedsnet::config::DataEndpoint::TelemetryError, n, n.to_le_bytes().to_vec());
-    let time_sync = pack(DataType::TimeSyncResponse, sedsnet::config::DataEndpoint::TimeSync, 9, vec![0; 32]);
-    let abort = pack(crate::telemetry_schema::data_type("ABORT"), crate::telemetry_schema::endpoint("ABORT"), 7,
-        b"SEDS_MANUAL_ABORT_V1:K".to_vec());
+    let request = |n: u64| {
+        pack(
+            crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST"),
+            crate::telemetry_schema::endpoint("BOARD_RECOVERY_RF"),
+            n,
+            vec![n as u8; 32],
+        )
+    };
+    let ack = |n: u64| {
+        pack(
+            DataType::ReliableAck,
+            sedsnet::config::DataEndpoint::TelemetryError,
+            n,
+            n.to_le_bytes().to_vec(),
+        )
+    };
+    let time_sync = pack(
+        DataType::TimeSyncResponse,
+        sedsnet::config::DataEndpoint::TimeSync,
+        9,
+        vec![0; 32],
+    );
+    let abort = pack(
+        crate::telemetry_schema::data_type("ABORT"),
+        crate::telemetry_schema::endpoint("ABORT"),
+        7,
+        b"SEDS_MANUAL_ABORT_V1:K".to_vec(),
+    );
     let mut backlog = WireBacklog::new(true);
     for n in 0..6 {
         backlog.push(255, request(n), false);
@@ -1151,11 +1462,27 @@ fn receipts_and_time_sync_go_ahead_of_own_ordered_retransmits() {
         .iter()
         .position(|t| *t == crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST"))
         .unwrap();
-    let last_ack = types.iter().rposition(|t| *t == DataType::ReliableAck).unwrap();
-    let time_sync_at = types.iter().position(|t| *t == DataType::TimeSyncResponse).unwrap();
-    assert_eq!(types[0], crate::telemetry_schema::data_type("ABORT"), "ABORT first: {types:?}");
-    assert!(last_ack < first_request, "every receipt before the first own retransmit: {types:?}");
-    assert!(time_sync_at < first_request, "time sync before own retransmits: {types:?}");
+    let last_ack = types
+        .iter()
+        .rposition(|t| *t == DataType::ReliableAck)
+        .unwrap();
+    let time_sync_at = types
+        .iter()
+        .position(|t| *t == DataType::TimeSyncResponse)
+        .unwrap();
+    assert_eq!(
+        types[0],
+        crate::telemetry_schema::data_type("ABORT"),
+        "ABORT first: {types:?}"
+    );
+    assert!(
+        last_ack < first_request,
+        "every receipt before the first own retransmit: {types:?}"
+    );
+    assert!(
+        time_sync_at < first_request,
+        "time sync before own retransmits: {types:?}"
+    );
     assert_eq!(order.len(), 11);
 }
 
@@ -1165,17 +1492,35 @@ fn receipts_and_time_sync_go_ahead_of_own_ordered_retransmits() {
 #[test]
 fn abort_leaves_the_critical_lane_ahead_of_an_earlier_control() {
     crate::telemetry_schema::initialize().unwrap();
-    let pack = |ty: sedsnet::config::DataType, endpoint: sedsnet::config::DataEndpoint, stamp: u64, payload: Vec<u8>| {
-        serialize::pack_packet(&Packet::new(ty, &[endpoint], "GS", stamp, Arc::from(payload)).unwrap()).to_vec()
+    let pack = |ty: sedsnet::config::DataType,
+                endpoint: sedsnet::config::DataEndpoint,
+                stamp: u64,
+                payload: Vec<u8>| {
+        serialize::pack_packet(
+            &Packet::new(ty, &[endpoint], "GS", stamp, Arc::from(payload)).unwrap(),
+        )
+        .to_vec()
     };
-    let request = pack(crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST"),
-        crate::telemetry_schema::endpoint("BOARD_RECOVERY_RF"), 1, vec![1; 32]);
-    let abort = pack(crate::telemetry_schema::data_type("ABORT"), crate::telemetry_schema::endpoint("ABORT"), 2,
-        b"SEDS_MANUAL_ABORT_V1:K".to_vec());
+    let request = pack(
+        crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST"),
+        crate::telemetry_schema::endpoint("BOARD_RECOVERY_RF"),
+        1,
+        vec![1; 32],
+    );
+    let abort = pack(
+        crate::telemetry_schema::data_type("ABORT"),
+        crate::telemetry_schema::endpoint("ABORT"),
+        2,
+        b"SEDS_MANUAL_ABORT_V1:K".to_vec(),
+    );
     let mut backlog = WireBacklog::new(true);
     backlog.push(255, request.clone(), false);
     backlog.push(255, abort.clone(), false);
-    assert_eq!(backlog.pop_critical().map(|(_, b)| b), Some(abort), "ABORT first");
+    assert_eq!(
+        backlog.pop_critical().map(|(_, b)| b),
+        Some(abort),
+        "ABORT first"
+    );
 }
 
 /// Faithful (GS dev 93b8401, newest firmware, S5=1): RF/FC/PB re-anchored
@@ -1187,8 +1532,17 @@ fn abort_leaves_the_critical_lane_ahead_of_an_earlier_control() {
 #[test]
 fn time_sync_waiting_more_than_half_a_second_is_dropped_not_sent() {
     crate::telemetry_schema::initialize().unwrap();
-    let announce = serialize::pack_packet(&Packet::new(DataType::TimeSyncAnnounce,
-        &[sedsnet::config::DataEndpoint::TimeSync], "GS", 5, Arc::from(vec![0u8; 16])).unwrap()).to_vec();
+    let announce = serialize::pack_packet(
+        &Packet::new(
+            DataType::TimeSyncAnnounce,
+            &[sedsnet::config::DataEndpoint::TimeSync],
+            "GS",
+            5,
+            Arc::from(vec![0u8; 16]),
+        )
+        .unwrap(),
+    )
+    .to_vec();
     let budget = TxQueueBudget::new_radio(2048, 256);
     let (tx, mut rx) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
     set_test_station_clock(Some(10_000));
@@ -1196,10 +1550,18 @@ fn time_sync_waiting_more_than_half_a_second_is_dropped_not_sent() {
     let (priority, bytes) = rx.try_recv().unwrap();
     // Still fresh at 0.4 s: written.
     set_test_station_clock(Some(10_400));
-    assert!(!discard_retired_write(Some(&budget), None, priority, &bytes));
+    assert!(!discard_retired_write(
+        Some(&budget),
+        None,
+        priority,
+        &bytes
+    ));
     // Waited 0.6 s for the writer: dropped and released.
     set_test_station_clock(Some(10_600));
-    assert!(discard_retired_write(Some(&budget), None, priority, &bytes), "a stale time sync is never sent");
+    assert!(
+        discard_retired_write(Some(&budget), None, priority, &bytes),
+        "a stale time sync is never sent"
+    );
     assert_eq!(budget.pending.load(Ordering::Acquire), 0);
     set_test_station_clock(None);
 }
@@ -1219,23 +1581,61 @@ fn schema_chunks_never_hold_recovery_quiesce_but_chunked_controls_do() {
         body.extend_from_slice(data);
         crate::side_frame_test_support::side_frame(3, &body)
     };
-    let schema = serialize::pack_packet(&Packet::new(DataType::DiscoverySchema,
-        &[sedsnet::config::DataEndpoint::Discovery], "GS", 1, Arc::from(vec![7u8; 600])).unwrap()).to_vec();
-    let request = serialize::pack_packet(&Packet::new(crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST"),
-        &[crate::telemetry_schema::endpoint("BOARD_RECOVERY_RF")], "GS", 1, Arc::from(vec![1u8; 32])).unwrap()).to_vec();
+    let schema = serialize::pack_packet(
+        &Packet::new(
+            DataType::DiscoverySchema,
+            &[sedsnet::config::DataEndpoint::Discovery],
+            "GS",
+            1,
+            Arc::from(vec![7u8; 600]),
+        )
+        .unwrap(),
+    )
+    .to_vec();
+    let request = serialize::pack_packet(
+        &Packet::new(
+            crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST"),
+            &[crate::telemetry_schema::endpoint("BOARD_RECOVERY_RF")],
+            "GS",
+            1,
+            Arc::from(vec![1u8; 32]),
+        )
+        .unwrap(),
+    )
+    .to_vec();
     let classifier = RecoveryFrameClassifier::default();
-    assert!(!classifier.classify(&chunk(5, 0, 2, &schema[..400])), "schema chunk 0");
-    assert!(!classifier.classify(&chunk(5, 1, 2, &schema[400..])), "schema chunk 1");
-    assert!(classifier.classify(&chunk(7, 0, 2, &request[..request.len() / 2])), "chunked control");
-    assert!(classifier.classify(&chunk(7, 1, 2, &request[request.len() / 2..])), "rest of chunked control");
-    assert!(classifier.classify(&chunk(9, 1, 2, &[0; 40])), "a transfer whose first chunk was not seen");
+    assert!(
+        !classifier.classify(&chunk(5, 0, 2, &schema[..400])),
+        "schema chunk 0"
+    );
+    assert!(
+        !classifier.classify(&chunk(5, 1, 2, &schema[400..])),
+        "schema chunk 1"
+    );
+    assert!(
+        classifier.classify(&chunk(7, 0, 2, &request[..request.len() / 2])),
+        "chunked control"
+    );
+    assert!(
+        classifier.classify(&chunk(7, 1, 2, &request[request.len() / 2..])),
+        "rest of chunked control"
+    );
+    assert!(
+        classifier.classify(&chunk(9, 1, 2, &[0; 40])),
+        "a transfer whose first chunk was not seen"
+    );
     // The ledger recovery quiesce reads: only schema chunks owned -> quiet.
     let activity = TransportTxActivity::default();
     for (index, part) in [(0u16, &schema[..400]), (1, &schema[400..])] {
         let bytes = chunk(11, index, 2, part);
-        activity.try_enqueue_owned(classifier.classify(&bytes), bytes, |_| Ok(())).unwrap();
+        activity
+            .try_enqueue_owned(classifier.classify(&bytes), bytes, |_| Ok(()))
+            .unwrap();
     }
-    assert!(!activity.has_pending_control(), "parked schema chunks do not block Reset all");
+    assert!(
+        !activity.has_pending_control(),
+        "parked schema chunks do not block Reset all"
+    );
 }
 
 /// HITL Reset all (S5=1, 23ac94c): quiesce still reported "a control frame is
@@ -1246,13 +1646,42 @@ fn schema_chunks_never_hold_recovery_quiesce_but_chunked_controls_do() {
 #[test]
 fn time_sync_frames_are_not_recovery_control() {
     crate::telemetry_schema::initialize().unwrap();
-    for ty in [DataType::TimeSyncAnnounce, DataType::TimeSyncRequest, DataType::TimeSyncResponse] {
-        let frame = serialize::pack_packet(&Packet::new(ty, &[sedsnet::config::DataEndpoint::TimeSync], "GS", 1,
-            Arc::from(vec![0u8; if ty == DataType::TimeSyncResponse { 32 } else { 16 }])).unwrap()).to_vec();
+    for ty in [
+        DataType::TimeSyncAnnounce,
+        DataType::TimeSyncRequest,
+        DataType::TimeSyncResponse,
+    ] {
+        let frame = serialize::pack_packet(
+            &Packet::new(
+                ty,
+                &[sedsnet::config::DataEndpoint::TimeSync],
+                "GS",
+                1,
+                Arc::from(vec![
+                    0u8;
+                    if ty == DataType::TimeSyncResponse {
+                        32
+                    } else {
+                        16
+                    }
+                ]),
+            )
+            .unwrap(),
+        )
+        .to_vec();
         assert!(!is_recovery_control_frame(&frame), "{ty:?}");
     }
-    let abort = serialize::pack_packet(&Packet::new(crate::telemetry_schema::data_type("ABORT"),
-        &[crate::telemetry_schema::endpoint("ABORT")], "GS", 1, Arc::from(&b"SEDS_MANUAL_ABORT_V1:K"[..])).unwrap()).to_vec();
+    let abort = serialize::pack_packet(
+        &Packet::new(
+            crate::telemetry_schema::data_type("ABORT"),
+            &[crate::telemetry_schema::endpoint("ABORT")],
+            "GS",
+            1,
+            Arc::from(&b"SEDS_MANUAL_ABORT_V1:K"[..]),
+        )
+        .unwrap(),
+    )
+    .to_vec();
     assert!(is_recovery_control_frame(&abort));
 }
 
@@ -1268,8 +1697,17 @@ fn time_sync_frames_are_not_recovery_control() {
 fn heartbeat_template_install_parks_even_when_schema_chunks_fill_the_park() {
     crate::telemetry_schema::initialize().unwrap();
     let install = |stamp: u64| {
-        let frame = serialize::pack_packet(&Packet::new(crate::telemetry_schema::data_type("HEARTBEAT"),
-            &[crate::telemetry_schema::endpoint("HEART_BEAT")], "GS", stamp, Arc::from([])).unwrap()).to_vec();
+        let frame = serialize::pack_packet(
+            &Packet::new(
+                crate::telemetry_schema::data_type("HEARTBEAT"),
+                &[crate::telemetry_schema::endpoint("HEART_BEAT")],
+                "GS",
+                stamp,
+                Arc::from([]),
+            )
+            .unwrap(),
+        )
+        .to_vec();
         let mut body = vec![9];
         body.extend_from_slice(&frame);
         crate::side_frame_test_support::side_frame(1, &body)
@@ -1288,10 +1726,21 @@ fn heartbeat_template_install_parks_even_when_schema_chunks_fill_the_park() {
         }
     }
     let parked = budget.diagnostics()["parked_frames"].as_u64().unwrap();
-    budget.try_send(&tx, 255, &install(1)).expect("a heartbeat install is never refused for a full park");
-    assert_eq!(budget.diagnostics()["parked_frames"].as_u64().unwrap(), parked + 1);
-    budget.try_send(&tx, 255, &install(2)).expect("a newer install of the same template replaces it");
-    assert_eq!(budget.diagnostics()["parked_frames"].as_u64().unwrap(), parked + 1, "one install per template");
+    budget
+        .try_send(&tx, 255, &install(1))
+        .expect("a heartbeat install is never refused for a full park");
+    assert_eq!(
+        budget.diagnostics()["parked_frames"].as_u64().unwrap(),
+        parked + 1
+    );
+    budget
+        .try_send(&tx, 255, &install(2))
+        .expect("a newer install of the same template replaces it");
+    assert_eq!(
+        budget.diagnostics()["parked_frames"].as_u64().unwrap(),
+        parked + 1,
+        "one install per template"
+    );
 }
 
 /// FC GND_TIMEOUT is 3 s and Lost_GroundStation latches, so heartbeats must
@@ -1301,7 +1750,10 @@ fn heartbeat_template_install_parks_even_when_schema_chunks_fill_the_park() {
 /// template installs and once held heartbeats off the air for about 9 s).
 #[test]
 fn fc_heartbeat_gap_stays_under_two_seconds_under_schema_saturation_and_nonce_churn() {
-    if crate::operator_queue::isolated_native_case(module_path!(), "fc_heartbeat_gap_stays_under_two_seconds_under_schema_saturation_and_nonce_churn") {
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "fc_heartbeat_gap_stays_under_two_seconds_under_schema_saturation_and_nonce_churn",
+    ) {
         return;
     }
     crate::telemetry_schema::initialize().unwrap();
@@ -1313,17 +1765,29 @@ fn fc_heartbeat_gap_stays_under_two_seconds_under_schema_saturation_and_nonce_ch
             let mut n = 0u64;
             while !churn_stop.load(Ordering::Relaxed) {
                 n += 1;
-                let _ = Packet::new(DataType::ReliableAck, &[sedsnet::config::DataEndpoint::TelemetryError], "AB", n, Arc::from([0u8; 8]));
+                let _ = Packet::new(
+                    DataType::ReliableAck,
+                    &[sedsnet::config::DataEndpoint::TelemetryError],
+                    "AB",
+                    n,
+                    Arc::from([0u8; 8]),
+                );
             }
         });
         let report = run_uplink_model(40_000, 0.4, 20, true, 250);
         stop.store(true, Ordering::Relaxed);
         let _ = churn.join();
-        worst.push((report.heartbeat_gap_max_ms, report.heartbeats_received, report.heartbeat_tail_ms));
+        worst.push((
+            report.heartbeat_gap_max_ms,
+            report.heartbeats_received,
+            report.heartbeat_tail_ms,
+        ));
     }
     eprintln!("FC_HEARTBEAT_GAPS {worst:?}");
     assert!(
-        worst.iter().all(|(gap, _, tail)| *gap <= 2_000 && *tail <= 2_000),
+        worst
+            .iter()
+            .all(|(gap, _, tail)| *gap <= 2_000 && *tail <= 2_000),
         "worst FC heartbeat gaps (gap ms, count, ms since the last at the end): {worst:?}"
     );
 }
@@ -1343,24 +1807,32 @@ enum RfOwner {
 /// `writes` (ms after the first write, value), the ms after that write at
 /// which GB first held that value (None: never within `run_ms`), and every
 /// value GB applied in order.
-fn flight_state_bay(rf_mode: RfOwner, writes: &[(u64, u8)], run_ms: u64) -> (Vec<Option<u64>>, Vec<u8>) {
+fn flight_state_bay(
+    rf_mode: RfOwner,
+    writes: &[(u64, u8)],
+    run_ms: u64,
+) -> (Vec<Option<u64>>, Vec<u8>) {
     use sedsnet::router::NetworkVariablePermissions;
     let _tuning = StationTuning::install();
     crate::telemetry_schema::initialize().unwrap();
     let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
     let host = Arc::new(Router::new(RouterConfig::new([]).with_sender("GS")));
-    host.enable_network_variable(ty, NetworkVariablePermissions::READ_WRITE).unwrap();
+    host.enable_network_variable(ty, NetworkVariablePermissions::READ_WRITE)
+        .unwrap();
     crate::telemetry_task::refresh_host_network_time(&host, get_current_timestamp_ms());
     let applied = Arc::new(Mutex::new(Vec::<(u8, std::time::Instant)>::new()));
     let mut peers = Vec::new();
     let mut outbound = Vec::new();
     for name in ["RF", "GB"] {
         let peer = Arc::new(Router::new(RouterConfig::new([]).with_sender(name)));
-        peer.enable_network_variable(ty, NetworkVariablePermissions::READ_ONLY).unwrap();
+        peer.enable_network_variable(ty, NetworkVariablePermissions::READ_ONLY)
+            .unwrap();
         if name == "GB" {
             let seen = applied.clone();
             peer.on_network_variable_update(ty, move |packet| {
-                seen.lock().unwrap().push((packet.payload()[0], std::time::Instant::now()));
+                seen.lock()
+                    .unwrap()
+                    .push((packet.payload()[0], std::time::Instant::now()));
                 Ok(())
             })
             .unwrap();
@@ -1368,7 +1840,9 @@ fn flight_state_bay(rf_mode: RfOwner, writes: &[(u64, u8)], run_ms: u64) -> (Vec
         let to_peer = Arc::new(Mutex::new(Vec::<(std::time::Instant, Vec<u8>)>::new()));
         let out = to_peer.clone();
         host.add_side_packed(name, move |bytes| {
-            out.lock().unwrap().push((std::time::Instant::now(), bytes.to_vec()));
+            out.lock()
+                .unwrap()
+                .push((std::time::Instant::now(), bytes.to_vec()));
             Ok(())
         });
         let to_host = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
@@ -1428,9 +1902,15 @@ fn flight_state_bay(rf_mode: RfOwner, writes: &[(u64, u8)], run_ms: u64) -> (Vec
         {
             let stamp = host.network_time_ms().unwrap();
             host.set_network_variable(
-                Packet::new(ty, &[crate::telemetry_schema::endpoint("FLIGHT_STATE")], "GS", stamp, Arc::from([value]))
-                    .unwrap()
-                    .with_nonce(0x4000 + next as u16),
+                Packet::new(
+                    ty,
+                    &[crate::telemetry_schema::endpoint("FLIGHT_STATE")],
+                    "GS",
+                    stamp,
+                    Arc::from([value]),
+                )
+                .unwrap()
+                .with_nonce(0x4000 + next as u16),
             )
             .unwrap();
             sent_at.push(std::time::Instant::now());
@@ -1466,11 +1946,19 @@ fn reliable_retry_span_ms() -> u64 {
 #[test]
 fn abort_behind_an_unacknowledged_flight_state_still_reaches_gb() {
     let span = reliable_retry_span_ms();
-    let (delivered, applied) = flight_state_bay(RfOwner::Silent, &[(0, 1), (500, 15)], span + 3_000);
+    let (delivered, applied) =
+        flight_state_bay(RfOwner::Silent, &[(0, 1), (500, 15)], span + 3_000);
     eprintln!("ABORT_BEHIND_SILENT_RF span={span} delivered={delivered:?} applied={applied:?}");
-    assert!(delivered[0].is_some_and(|ms| ms < 500), "Idle reaches GB at once: {delivered:?}");
-    let abort = delivered[1].unwrap_or_else(|| panic!("the Abort never reached GB: applied {applied:?}"));
-    assert!(abort <= span + 750, "Abort reached GB {abort} ms after it was written (span {span} ms)");
+    assert!(
+        delivered[0].is_some_and(|ms| ms < 500),
+        "Idle reaches GB at once: {delivered:?}"
+    );
+    let abort =
+        delivered[1].unwrap_or_else(|| panic!("the Abort never reached GB: applied {applied:?}"));
+    assert!(
+        abort <= span + 750,
+        "Abort reached GB {abort} ms after it was written (span {span} ms)"
+    );
     assert_eq!(applied.last(), Some(&15), "GB ends in Aborted: {applied:?}");
 }
 
@@ -1480,10 +1968,18 @@ fn abort_behind_an_unacknowledged_flight_state_still_reaches_gb() {
 #[test]
 fn abort_behind_a_slow_rf_owner_reaches_gb_within_the_retry_span() {
     let span = reliable_retry_span_ms();
-    let (delivered, applied) = flight_state_bay(RfOwner::Late(span * 2 / 3), &[(0, 1), (500, 15)], span + 3_000);
+    let (delivered, applied) = flight_state_bay(
+        RfOwner::Late(span * 2 / 3),
+        &[(0, 1), (500, 15)],
+        span + 3_000,
+    );
     eprintln!("ABORT_BEHIND_SLOW_RF span={span} delivered={delivered:?} applied={applied:?}");
-    let abort = delivered[1].unwrap_or_else(|| panic!("the Abort never reached GB: applied {applied:?}"));
-    assert!(abort <= span + 750, "Abort reached GB {abort} ms after it was written (span {span} ms)");
+    let abort =
+        delivered[1].unwrap_or_else(|| panic!("the Abort never reached GB: applied {applied:?}"));
+    assert!(
+        abort <= span + 750,
+        "Abort reached GB {abort} ms after it was written (span {span} ms)"
+    );
     assert_eq!(applied, vec![1, 15], "Idle then Aborted, once each");
 }
 
@@ -1492,18 +1988,35 @@ fn abort_behind_a_slow_rf_owner_reaches_gb_within_the_retry_span() {
 #[test]
 fn resent_flight_state_is_the_latest_value_not_a_stale_one() {
     let span = reliable_retry_span_ms();
-    let (delivered, applied) = flight_state_bay(RfOwner::Silent, &[(0, 1), (300, 15), (600, 0)], 2 * span + 3_000);
+    let (delivered, applied) = flight_state_bay(
+        RfOwner::Silent,
+        &[(0, 1), (300, 15), (600, 0)],
+        2 * span + 3_000,
+    );
     eprintln!("LATEST_WINS span={span} delivered={delivered:?} applied={applied:?}");
-    assert_eq!(applied.last(), Some(&0), "the latest write (Startup) wins: {applied:?}");
-    assert!(!applied.contains(&15), "a superseded Abort is never replayed after a newer write: {applied:?}");
+    assert_eq!(
+        applied.last(),
+        Some(&0),
+        "the latest write (Startup) wins: {applied:?}"
+    );
+    assert!(
+        !applied.contains(&15),
+        "a superseded Abort is never replayed after a newer write: {applied:?}"
+    );
 }
 
 /// Nothing stuck: every write reaches GB once, in order, without resends.
 #[test]
 fn flight_state_writes_with_answering_owners_are_neither_repeated_nor_reordered() {
-    let (delivered, applied) =
-        flight_state_bay(RfOwner::Answers, &[(0, 1), (300, 2), (600, 15), (900, 0), (1_200, 1)], 2_500);
+    let (delivered, applied) = flight_state_bay(
+        RfOwner::Answers,
+        &[(0, 1), (300, 2), (600, 15), (900, 0), (1_200, 1)],
+        2_500,
+    );
     eprintln!("ANSWERING_OWNERS delivered={delivered:?} applied={applied:?}");
-    assert!(delivered.iter().all(|ms| ms.is_some_and(|ms| ms < 300)), "{delivered:?}");
+    assert!(
+        delivered.iter().all(|ms| ms.is_some_and(|ms| ms < 300)),
+        "{delivered:?}"
+    );
     assert_eq!(applied, vec![1, 2, 15, 0, 1], "each write once, in order");
 }

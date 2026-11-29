@@ -112,13 +112,17 @@ impl ResetProofPolicy {
             && self.verified_mask & !0x7f == 0
             && self.verified_mask & self.required_mask == self.required_mask
             && targets.len() == self.verified_mask.count_ones() as usize
-            && targets.iter().all(|t| t.desired == 0 && board_bit(&t.board)
-                .is_some_and(|bit| self.verified_mask & bit != 0))
+            && targets.iter().all(|t| {
+                t.desired == 0
+                    && board_bit(&t.board).is_some_and(|bit| self.verified_mask & bit != 0)
+            })
     }
 }
 fn board_bit(board: &str) -> Option<u8> {
-    ["RF", "FC", "PB", "AB", "VB", "GB", "DAQ"].iter()
-        .position(|b| *b == board).map(|i| 1 << i)
+    ["RF", "FC", "PB", "AB", "VB", "GB", "DAQ"]
+        .iter()
+        .position(|b| *b == board)
+        .map(|i| 1 << i)
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -173,12 +177,15 @@ impl RecoveryIntent {
             && self.boot() != u64::MAX;
         // RESET_STARTUP_ANY (3): the FC to Startup from any state, from a
         // known boot generation (CONTRACT.md "Reset protocol").
-        let fc_reset_any = self.body[1] == 3 && board == "FC" && self.body[2] == 0 && self.boot() != u64::MAX;
+        let fc_reset_any =
+            self.body[1] == 3 && board == "FC" && self.body[2] == 0 && self.boot() != u64::MAX;
         ensure!(
             self.body[0] == 1
                 && (self.body[1] == 1 || resync || fc_reset_any)
                 && self.body[3] == 0
-                && (resync || self.body[2] == 0 || self.body[2] == 1 && matches!(board, "AB" | "VB"))
+                && (resync
+                    || self.body[2] == 0
+                    || self.body[2] == 1 && matches!(board, "AB" | "VB"))
                 && self.source_utc_ms != 0
                 && self.nonce() != 0
                 && self.boot() != 0
@@ -228,9 +235,14 @@ impl RecoveryPending {
         Stamp::new(self.origin_epoch, self.origin_utc_ms as i64)
     }
     pub(crate) fn verified_startup_policy(&self) -> bool {
-        self.verified && self.targets.iter().all(|t| t.desired == 0)
-            && self.reset_policy.as_ref().map_or(self.targets.len() == 7,
-                |p| p.mode == crate::station_mode::local_mode() && p.valid_for(&self.targets))
+        self.verified
+            && self.targets.iter().all(|t| t.desired == 0)
+            && self
+                .reset_policy
+                .as_ref()
+                .map_or(self.targets.len() == 7, |p| {
+                    p.mode == crate::station_mode::local_mode() && p.valid_for(&self.targets)
+                })
     }
     fn validate(&self) -> Result<()> {
         ensure!(
@@ -242,7 +254,11 @@ impl RecoveryPending {
                 && self.backend.len() == 32
                 && self.backend.bytes().all(|c| c.is_ascii_hexdigit())
                 && (!self.published || self.verified)
-                && (self.reset_policy.as_ref().map_or((1..=7).contains(&self.targets.len()), |p| p.valid_for(&self.targets))),
+                && (self
+                    .reset_policy
+                    .as_ref()
+                    .map_or((1..=7).contains(&self.targets.len()), |p| p
+                        .valid_for(&self.targets))),
             "Invalid pending recovery identity"
         );
         // At least one target is this attempt's own (sealed at its boundary);
@@ -264,7 +280,8 @@ impl RecoveryPending {
                     && target.epoch < u32::MAX - 1
                     && (target.desired == 0
                         || (target.desired == 1 && matches!(target.board.as_str(), "AB" | "VB"))
-                        || (target.intent.body[1] == 2 && target.kind == RecoveryIntentKind::Normal
+                        || (target.intent.body[1] == 2
+                            && target.kind == RecoveryIntentKind::Normal
                             && matches!(target.board.as_str(), "AB" | "VB"))),
                 "Invalid pending recovery target"
             );
@@ -398,7 +415,10 @@ fn is_zero_manual_ceiling(value: &u64) -> bool {
 impl Disk {
     /// The manual UTC ceiling as a network stamp (epoch, timestamp).
     fn manual_ceiling(&self) -> Stamp {
-        Stamp::new(self.manual_abort_utc_ceiling_epoch, self.manual_abort_utc_ceiling as i64)
+        Stamp::new(
+            self.manual_abort_utc_ceiling_epoch,
+            self.manual_abort_utc_ceiling as i64,
+        )
     }
 }
 
@@ -678,7 +698,10 @@ impl Store {
         ) {
             Ok(store) => Ok(store),
             Err(error) => {
-                log::error!("Launch clock journal {} could not be restored: {error:#}. Existing journal retained; automatic actions remain inhibited.", path.display());
+                log::error!(
+                    "Launch clock journal {} could not be restored: {error:#}. Existing journal retained; automatic actions remain inhibited.",
+                    path.display()
+                );
                 let mut store = Self::ephemeral();
                 store.writer = Some(Writer::start(path.clone(), true)?);
                 store.path = Some(path);
@@ -714,7 +737,9 @@ impl Store {
     /// A recovery attempt alone, an Abort or a T-clock reset never sets it.
     // Safety catalog (About safety): launch-lock-reset. Keep backend/src/safety_catalog_rules.rs in step.
     pub fn launch_locked(&self) -> bool {
-        self.data.launch_attempt.unwrap_or(self.data.automatic_actions_inhibited)
+        self.data
+            .launch_attempt
+            .unwrap_or(self.data.automatic_actions_inhibited)
     }
     pub(crate) fn launch_locked_at(&self) -> Instant {
         self.launch_locked_at
@@ -725,18 +750,27 @@ impl Store {
     /// Clears automation inhibition exactly as a completed Reset all boards.
     pub(crate) fn release_launch_lock(&mut self) -> Result<bool> {
         ensure!(
-            !self.closed && !self.observer && self.error.is_none() && self.recovery_owner == 0
+            !self.closed
+                && !self.observer
+                && self.error.is_none()
+                && self.recovery_owner == 0
                 && !self.recovery_activation_pending,
             "Launch journal is not open for a release"
         );
         ensure!(
-            self.data.recovery_pending.as_ref().is_none_or(|p| p.published && p.verified),
+            self.data
+                .recovery_pending
+                .as_ref()
+                .is_none_or(|p| p.published && p.verified),
             "An unfinished board recovery keeps Launch locked"
         );
         if !self.launch_locked() && !self.data.automatic_actions_inhibited {
             return Ok(false);
         }
-        let writer = self.writer.clone().context("A journal writer is required")?;
+        let writer = self
+            .writer
+            .clone()
+            .context("A journal writer is required")?;
         let mut next = self.data.clone();
         next.launch_attempt = Some(false);
         next.automatic_actions_inhibited = false;
@@ -746,8 +780,11 @@ impl Store {
         Ok(true)
     }
     pub fn automatic_actions_inhibited(&self) -> bool {
-        self.recovery_activation_pending || self.data.automatic_actions_inhibited
-            || self.data.recovery_pending.as_ref().is_some_and(|p| p.published && p.reset_policy.is_some() && !p.verified_startup_policy())
+        self.recovery_activation_pending
+            || self.data.automatic_actions_inhibited
+            || self.data.recovery_pending.as_ref().is_some_and(|p| {
+                p.published && p.reset_policy.is_some() && !p.verified_startup_policy()
+            })
     }
     /// Save before admitting any irreversible launch command. A failed save
     /// still inhibits automation in RAM and prevents launch dispatch.
@@ -776,14 +813,24 @@ impl Store {
     /// inhibition since `mark` (a recovery, a reset, another attempt). Only
     /// enqueues: the caller waits for the returned ticket without this lock.
     /// A journal with no file (`ephemeral`) changes RAM only and returns None.
-    pub(crate) fn undo_unsent_launch(&mut self, mark: u64, record: UndoneLaunch) -> Result<Option<(Arc<Writer>, u64)>> {
+    pub(crate) fn undo_unsent_launch(
+        &mut self,
+        mark: u64,
+        record: UndoneLaunch,
+    ) -> Result<Option<(Arc<Writer>, u64)>> {
         ensure!(
-            !self.closed && !self.observer && self.error.is_none() && self.recovery_owner == 0
+            !self.closed
+                && !self.observer
+                && self.error.is_none()
+                && self.recovery_owner == 0
                 && !self.recovery_activation_pending,
             "Launch journal is not open for an undo"
         );
         ensure!(
-            self.data.recovery_pending.as_ref().is_none_or(|p| p.published && p.verified),
+            self.data
+                .recovery_pending
+                .as_ref()
+                .is_none_or(|p| p.published && p.verified),
             "A board recovery keeps Launch locked"
         );
         ensure!(
@@ -796,7 +843,10 @@ impl Store {
         next.launch_attempt = Some(false);
         next.automatic_actions_inhibited = false;
         next.undone_launches.push(record);
-        let excess = next.undone_launches.len().saturating_sub(UNDONE_LAUNCH_LIMIT);
+        let excess = next
+            .undone_launches
+            .len()
+            .saturating_sub(UNDONE_LAUNCH_LIMIT);
         next.undone_launches.drain(..excess);
         let pending = match self.writer.clone() {
             Some(writer) => {
@@ -993,21 +1043,40 @@ impl Store {
     /// Called with this Store owner retained from the nonwaiting durable-prefix
     /// check. No writer lock, file IO or callback under final board/Stop guard.
     pub(crate) fn reopen_after_recovery_ram(&mut self, fence: &RecoveryFence) -> Result<()> {
-        ensure!(self.closed && self.recovery_owner == fence.owner
-            && self.last_write == fence.ticket && self.data.current == fence.clock
-            && self.recovery_revision_staged && fence.revision_staged,
-            "Final journal capture changed");
+        ensure!(
+            self.closed
+                && self.recovery_owner == fence.owner
+                && self.last_write == fence.ticket
+                && self.data.current == fence.clock
+                && self.recovery_revision_staged
+                && fence.revision_staged,
+            "Final journal capture changed"
+        );
         self.recovery_owner = 0;
         self.recovery_revision_staged = false;
         self.closed = false;
         Ok(())
     }
-    pub(crate) fn recovery_publication_ready_nowait(&self, fence: &RecoveryFence, owner: u64) -> Result<bool> {
-        ensure!(owner != 0 && owner == fence.owner && self.closed && self.recovery_owner == owner
-            && self.last_write == fence.ticket && self.data.current == fence.clock
-            && self.recovery_revision_staged && fence.revision_staged
-            && self.writer.as_ref().is_some_and(|writer| Arc::ptr_eq(writer, &fence.writer)),
-            "Final journal capture changed");
+    pub(crate) fn recovery_publication_ready_nowait(
+        &self,
+        fence: &RecoveryFence,
+        owner: u64,
+    ) -> Result<bool> {
+        ensure!(
+            owner != 0
+                && owner == fence.owner
+                && self.closed
+                && self.recovery_owner == owner
+                && self.last_write == fence.ticket
+                && self.data.current == fence.clock
+                && self.recovery_revision_staged
+                && fence.revision_staged
+                && self
+                    .writer
+                    .as_ref()
+                    .is_some_and(|writer| Arc::ptr_eq(writer, &fence.writer)),
+            "Final journal capture changed"
+        );
         fence.writer.try_quiescent_through(fence.ticket)
     }
     #[cfg(test)]
@@ -1106,7 +1175,13 @@ impl Store {
             .map(|p| {
                 p.targets
                     .iter()
-                    .flat_map(|t| [Some(&t.intent), t.original_first.as_ref(), t.uncertain_first.as_ref()])
+                    .flat_map(|t| {
+                        [
+                            Some(&t.intent),
+                            t.original_first.as_ref(),
+                            t.uncertain_first.as_ref(),
+                        ]
+                    })
                     .flatten()
                     .map(|i| i.source_epoch)
                     .fold(p.origin_epoch, u16::max)
@@ -1181,18 +1256,35 @@ impl Store {
     /// a real launch attempt's lock. RAM reopens now; the write is ordered
     /// before every later journal write, and a restart before it lands only
     /// restores the closed marker, which completes the same way again.
-    pub(crate) fn complete_satisfied_recovery(&mut self, owner: u64, expected: &RecoveryPending) -> Result<()> {
+    pub(crate) fn complete_satisfied_recovery(
+        &mut self,
+        owner: u64,
+        expected: &RecoveryPending,
+    ) -> Result<()> {
         ensure!(
-            !self.observer && self.error.is_none() && !self.recovery_activation_pending
-                && self.closed && self.recovery_owner == owner && owner != 0,
+            !self.observer
+                && self.error.is_none()
+                && !self.recovery_activation_pending
+                && self.closed
+                && self.recovery_owner == owner
+                && owner != 0,
             "Journal is not closed by this recovery owner"
         );
         ensure!(
-            self.data.recovery_pending.as_ref().is_some_and(|marker| !marker.published && marker == expected),
+            self.data
+                .recovery_pending
+                .as_ref()
+                .is_some_and(|marker| !marker.published && marker == expected),
             "Pending recovery changed"
         );
-        let writer = self.writer.clone().context("A journal writer is required")?;
-        ensure!(writer.try_quiescent_through(self.last_write)?, "Journal prefix pending");
+        let writer = self
+            .writer
+            .clone()
+            .context("A journal writer is required")?;
+        ensure!(
+            writer.try_quiescent_through(self.last_write)?,
+            "Journal prefix pending"
+        );
         let mut next = self.data.clone();
         next.recovery_pending = None;
         let launch_attempt = self.launch_locked();
@@ -1208,12 +1300,30 @@ impl Store {
     }
     /// Journal an administrator's waiver of absent recovery boards. Called
     /// after the recovery finished; the record is evidence only.
-    pub(crate) fn record_recovery_waiver(&mut self, utc_ms: u64, actor: &str, boards: Vec<String>) -> Result<()> {
-        ensure!(!self.observer && self.error.is_none(), "Journal unavailable");
-        let writer = self.writer.clone().context("A journal writer is required")?;
+    pub(crate) fn record_recovery_waiver(
+        &mut self,
+        utc_ms: u64,
+        actor: &str,
+        boards: Vec<String>,
+    ) -> Result<()> {
+        ensure!(
+            !self.observer && self.error.is_none(),
+            "Journal unavailable"
+        );
+        let writer = self
+            .writer
+            .clone()
+            .context("A journal writer is required")?;
         let mut next = self.data.clone();
-        next.recovery_waivers.push(RecoveryWaiver { utc_ms, actor: actor.to_string(), boards });
-        let excess = next.recovery_waivers.len().saturating_sub(RECOVERY_WAIVER_LIMIT);
+        next.recovery_waivers.push(RecoveryWaiver {
+            utc_ms,
+            actor: actor.to_string(),
+            boards,
+        });
+        let excess = next
+            .recovery_waivers
+            .len()
+            .saturating_sub(RECOVERY_WAIVER_LIMIT);
         next.recovery_waivers.drain(..excess);
         self.last_write = writer.enqueue(next.clone())?;
         self.data = next;
@@ -1222,11 +1332,20 @@ impl Store {
     /// Journal an operator's Recover station. Evidence only: the station's
     /// own state is kept by the FLIGHT_STATE network variable it publishes.
     pub(crate) fn record_station_recovery(&mut self, record: StationRecovery) -> Result<()> {
-        ensure!(!self.observer && self.error.is_none(), "Journal unavailable");
-        let writer = self.writer.clone().context("A journal writer is required")?;
+        ensure!(
+            !self.observer && self.error.is_none(),
+            "Journal unavailable"
+        );
+        let writer = self
+            .writer
+            .clone()
+            .context("A journal writer is required")?;
         let mut next = self.data.clone();
         next.station_recoveries.push(record);
-        let excess = next.station_recoveries.len().saturating_sub(STATION_RECOVERY_LIMIT);
+        let excess = next
+            .station_recoveries
+            .len()
+            .saturating_sub(STATION_RECOVERY_LIMIT);
         next.station_recoveries.drain(..excess);
         self.last_write = writer.enqueue(next.clone())?;
         self.data = next;
@@ -1352,7 +1471,9 @@ impl Store {
         // inhibited (see acknowledge_recovery_publication).
         let expected_inhibited = !expected.published
             || !expected.verified_startup_policy()
-                && disk.launch_attempt.unwrap_or(expected.prior_automatic_actions_inhibited);
+                && disk
+                    .launch_attempt
+                    .unwrap_or(expected.prior_automatic_actions_inhibited);
         ensure!(
             disk.version == 1
                 && (!expected_inhibited || disk.automatic_actions_inhibited)
@@ -1714,11 +1835,11 @@ pub async fn flush(waiter: Option<(Arc<Writer>, u64)>) -> Result<()> {
 mod tests;
 
 #[cfg(test)]
+#[path = "launch_history/carried_recovery_tests.rs"]
+mod carried_recovery_tests;
+#[cfg(test)]
 #[path = "launch_history/reset_policy_tests.rs"]
 mod reset_policy_tests;
 #[cfg(test)]
 #[path = "launch_history/resync_journal_tests.rs"]
 mod resync_journal_tests;
-#[cfg(test)]
-#[path = "launch_history/carried_recovery_tests.rs"]
-mod carried_recovery_tests;

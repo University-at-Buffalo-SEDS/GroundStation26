@@ -6,7 +6,9 @@
 //! The held press owns no authority of its own: the send path re-checks the
 //! press-time Stop/Abort ticket, board Abort revision, launch lock and
 //! Turbocharge rules exactly as an immediate press would.
-use super::{CaptureBudget, CaptureClock, Sample, TareCommitError, commit_tare_captured, stable_count};
+use super::{
+    CaptureBudget, CaptureClock, Sample, TareCommitError, commit_tare_captured, stable_count,
+};
 use crate::{loadcell, state::AppState};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -95,7 +97,11 @@ pub(crate) fn status(state: &AppState) -> Option<Status> {
             samples,
             sending: false,
         },
-        None => Status { remaining_s: 0, samples, sending: true },
+        None => Status {
+            remaining_s: 0,
+            samples,
+            sending: true,
+        },
     })
 }
 
@@ -142,7 +148,8 @@ pub(super) fn sample_count(rate_hz: f64) -> Result<usize, String> {
     if !rate_hz.is_finite() || rate_hz <= 0.0 {
         return Err("the KG1000 sample rate could not be measured".into());
     }
-    let count = ((rate_hz * TARGET.as_secs_f64()).floor() as usize).clamp(MIN_SAMPLES, super::COUNT);
+    let count =
+        ((rate_hz * TARGET.as_secs_f64()).floor() as usize).clamp(MIN_SAMPLES, super::COUNT);
     if count as f64 / rate_hz > WINDOW.saturating_sub(MARGIN).as_secs_f64() {
         return Err(format!(
             "KG1000 arrives at {rate_hz:.1} Hz, too slow for {MIN_SAMPLES} samples within {} seconds",
@@ -218,7 +225,9 @@ where
             return Err(ALREADY_PENDING.into());
         }
         if !start.is_valid()
-            || rt.last_capture_clock.is_some_and(|previous| !previous.same_domain(start))
+            || rt
+                .last_capture_clock
+                .is_some_and(|previous| !previous.same_domain(start))
         {
             rt.invalidate_sample_eligibility();
         }
@@ -248,12 +257,28 @@ where
     let state = state.clone();
     let mut shutdown = state.shutdown_subscribe();
     tokio::spawn(async move {
-        let release = Release { state: state.clone(), id };
+        let release = Release {
+            state: state.clone(),
+            id,
+        };
         let outcome = match plan {
             Err(reason) => Outcome::Failed(reason),
             Ok((_, count)) => {
-                let budget = CaptureBudget { start, window: WINDOW };
-                match capture(&state, &cfg, token, arm_generation, budget, count, &mut shutdown).await {
+                let budget = CaptureBudget {
+                    start,
+                    window: WINDOW,
+                };
+                match capture(
+                    &state,
+                    &cfg,
+                    token,
+                    arm_generation,
+                    budget,
+                    count,
+                    &mut shutdown,
+                )
+                .await
+                {
                     Some(outcome) => outcome,
                     None => return,
                 }
@@ -326,7 +351,10 @@ async fn capture(
                 budget.window.as_secs()
             ));
         }
-        let remaining = budget.window.saturating_sub(budget.start.elapsed()).as_secs();
+        let remaining = budget
+            .window
+            .saturating_sub(budget.start.elapsed())
+            .as_secs();
         if remaining != shown {
             shown = remaining;
             state.broadcast_action_policy_snapshot();
@@ -344,13 +372,18 @@ async fn capture(
     {
         let mut rt = state.auto_zero.lock().unwrap();
         if rt.generation == token {
-            if committed.is_ok() { rt.pending = false } else { rt.cancel() }
+            if committed.is_ok() {
+                rt.pending = false
+            } else {
+                rt.cancel()
+            }
         }
     }
     let error = match committed {
         Ok(()) if !interrupted => None,
         Ok(()) => Some(
-            "the capture was interrupted after the tare was saved; it was not sent to the DAQ".to_string(),
+            "the capture was interrupted after the tare was saved; it was not sent to the DAQ"
+                .to_string(),
         ),
         Err(TareCommitError::PublishedUncertain(error)) => Some(format!(
             "the tare was saved but its persistence is uncertain ({error}); it was not sent to the DAQ"

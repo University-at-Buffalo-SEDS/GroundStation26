@@ -10,13 +10,23 @@ use super::*;
 use crate::rrls::{Mesh, Role as MeshRole};
 
 fn envelope(session: u32, sequence: u32) -> wire::Envelope {
-    wire::Envelope { issuer: "rrls".into(), session, sequence, request: [0; 16], boot: [0; 16], message: wire::Message::Query }
+    wire::Envelope {
+        issuer: "rrls".into(),
+        session,
+        sequence,
+        request: [0; 16],
+        boot: [0; 16],
+        message: wire::Message::Query,
+    }
 }
 
 struct Lcg(u64);
 impl Lcg {
     fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         self.0 >> 33
     }
     fn chance(&mut self, ppm: u64) -> bool {
@@ -53,7 +63,11 @@ fn simulate_with(loss_ppm: u64, seed: u64, delay_lo: u64, delay_hi: u64) -> Tall
     let finish = |p: (u32, u32, u8, u64, bool, bool), tally: &mut Tally| {
         if p.4 {
             tally.delivered += 1;
-            if p.5 { tally.accepted += 1 } else { tally.stale += 1 }
+            if p.5 {
+                tally.accepted += 1
+            } else {
+                tally.stale += 1
+            }
         }
     };
     while now < end {
@@ -66,11 +80,10 @@ fn simulate_with(loss_ppm: u64, seed: u64, delay_lo: u64, delay_hi: u64) -> Tall
         // Copies arriving at the primary now.
         let primary_view = primary.command_proxy_transport(now).unwrap();
         in_air.retain(|&(at, req, seq)| {
-            if at > now { return true; }
-            let accepted = primary_view.accepts(
-                &envelope(primary_view.session, seq),
-                true,
-            );
+            if at > now {
+                return true;
+            }
+            let accepted = primary_view.accepts(&envelope(primary_view.session, seq), true);
             if let Some(p) = pending.as_mut().filter(|p| p.0 == req) {
                 p.4 = true;
                 p.5 |= accepted;
@@ -139,11 +152,25 @@ fn an_old_request_is_still_refused() {
     let mut primary = Mesh::new(MeshRole::Primary, 7);
     let mut now = 1_000;
     primary.tick(now);
-    let sealed = primary.command_proxy_transport(now).unwrap().sequence.wrapping_sub(1);
-    let fresh = |primary: &Mesh, now| primary.command_proxy_transport(now).unwrap()
-        .accepts(&envelope(7, sealed), true);
+    let sealed = primary
+        .command_proxy_transport(now)
+        .unwrap()
+        .sequence
+        .wrapping_sub(1);
+    let fresh = |primary: &Mesh, now| {
+        primary
+            .command_proxy_transport(now)
+            .unwrap()
+            .accepts(&envelope(7, sealed), true)
+    };
     assert!(fresh(&primary, now), "sealed with the last HEALTH heard");
-    while primary.command_proxy_transport(now).unwrap().sequence.wrapping_sub(sealed) <= SEQUENCE_WINDOW {
+    while primary
+        .command_proxy_transport(now)
+        .unwrap()
+        .sequence
+        .wrapping_sub(sealed)
+        <= SEQUENCE_WINDOW
+    {
         now += 10;
         primary.tick(now);
         while primary.pop(now).is_some() {}
@@ -157,8 +184,20 @@ fn sweep() {
     for (lo, hi) in [(60, 450), (200, 1_200), (500, 2_000)] {
         for loss in [0, 100_000, 300_000, 400_000] {
             let mut t = Tally::default();
-            for seed in 1..=6 { let r = simulate_with(loss, seed, lo, hi); t.sealed += r.sealed; t.delivered += r.delivered; t.accepted += r.accepted; t.stale += r.stale; }
-            println!("delay {lo}-{hi} ms loss {}%: delivered {} stale {} ({:.1}%)", loss / 10_000, t.delivered, t.stale, 100.0 * t.stale as f64 / t.delivered.max(1) as f64);
+            for seed in 1..=6 {
+                let r = simulate_with(loss, seed, lo, hi);
+                t.sealed += r.sealed;
+                t.delivered += r.delivered;
+                t.accepted += r.accepted;
+                t.stale += r.stale;
+            }
+            println!(
+                "delay {lo}-{hi} ms loss {}%: delivered {} stale {} ({:.1}%)",
+                loss / 10_000,
+                t.delivered,
+                t.stale,
+                100.0 * t.stale as f64 / t.delivered.max(1) as f64
+            );
         }
     }
 }

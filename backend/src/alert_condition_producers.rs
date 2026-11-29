@@ -1,7 +1,7 @@
 //! Bind the initial condition producers to existing decoded observations.
 //! Threshold values and warning eligibility are supplied by their current owners.
-use crate::alert_conditions::{ConditionState, Key};
 use crate::alert_conditions::BoardKey;
+use crate::alert_conditions::{ConditionState, Key};
 use sedsnet::{config::DataType, packet::Packet};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Evidence {
@@ -63,9 +63,7 @@ pub fn gateway_voltage(
     low: f32,
     recover: f32,
 ) -> Option<Evidence> {
-    if packet.data_type() != DataType::named("BATTERY_VOLTAGE")
-        || !matches!(sender, "GB" | "GW")
-    {
+    if packet.data_type() != DataType::named("BATTERY_VOLTAGE") || !matches!(sender, "GB" | "GW") {
         return None;
     }
     let values = packet.data_as_f32().ok()?;
@@ -140,22 +138,43 @@ mod tests {
             packet("GB", "BATTERY_VOLTAGE", at - 2001, 16.),
         ] {
             assert!(
-                gateway_voltage(&wrong, wrong.sender(), at as i64, Some(ConditionState::Active), 13., 15.)
-                    .is_none()
+                gateway_voltage(
+                    &wrong,
+                    wrong.sender(),
+                    at as i64,
+                    Some(ConditionState::Active),
+                    13.,
+                    15.
+                )
+                .is_none()
             );
         }
         let fresh = packet("GW", "BATTERY_VOLTAGE", at, 15.1);
         assert_eq!(
-            gateway_voltage(&fresh, fresh.sender(), at as i64, Some(ConditionState::Active), 13., 15.)
-                .unwrap()
-                .state,
+            gateway_voltage(
+                &fresh,
+                fresh.sender(),
+                at as i64,
+                Some(ConditionState::Active),
+                13.,
+                15.
+            )
+            .unwrap()
+            .state,
             ConditionState::Resolved
         );
         let midpoint = packet("GB", "BATTERY_VOLTAGE", at, 14.);
         assert_eq!(
-            gateway_voltage(&midpoint, midpoint.sender(), at as i64, Some(ConditionState::Active), 13., 15.)
-                .unwrap()
-                .state,
+            gateway_voltage(
+                &midpoint,
+                midpoint.sender(),
+                at as i64,
+                Some(ConditionState::Active),
+                13.,
+                15.
+            )
+            .unwrap()
+            .state,
             ConditionState::Active
         );
         assert_eq!(
@@ -174,15 +193,24 @@ mod tests {
         // the resolved sender decides, not the raw source (a compact @addr: on the wire)
         let addressed = packet("FC", "BATTERY_VOLTAGE", at, 12.9);
         assert_eq!(
-            gateway_voltage(&addressed, "GB", at as i64, None, 13., 15.).unwrap().state,
+            gateway_voltage(&addressed, "GB", at as i64, None, 13., 15.)
+                .unwrap()
+                .state,
             ConditionState::Active
         );
         assert!(gateway_voltage(&low, "FC", at as i64, None, 13., 15.).is_none());
         let unknown = packet("GB", "BATTERY_VOLTAGE", 1000, 16.);
         assert_eq!(
-            gateway_voltage(&unknown, unknown.sender(), at as i64, Some(ConditionState::Active), 13., 15.)
-                .unwrap()
-                .state,
+            gateway_voltage(
+                &unknown,
+                unknown.sender(),
+                at as i64,
+                Some(ConditionState::Active),
+                13.,
+                15.
+            )
+            .unwrap()
+            .state,
             ConditionState::Unknown
         );
     }

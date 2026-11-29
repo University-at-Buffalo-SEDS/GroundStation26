@@ -2,12 +2,12 @@
 //! Delivery ACKs and timed electrical cycles never certify mechanical position.
 #[cfg(test)]
 pub(crate) mod http_tests;
-#[cfg(test)]
-mod refresh_tests;
-#[cfg(test)]
-mod progress_tests;
 mod motion_journal;
 mod motion_wire;
+#[cfg(test)]
+mod progress_tests;
+#[cfg(test)]
+mod refresh_tests;
 mod set_resend;
 #[cfg(test)]
 mod set_resend_tests;
@@ -28,6 +28,9 @@ use axum::{
 use sedsnet::packet::Packet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub(crate) use set_resend::{
+    note_drive_stream_retired, service as service_drive_set, take_give_up as take_drive_set_give_up,
+};
 use std::{
     collections::VecDeque,
     fs,
@@ -36,11 +39,8 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
-use wire::{Mode, Request, Status};
-pub(crate) use set_resend::{
-    note_drive_stream_retired, service as service_drive_set, take_give_up as take_drive_set_give_up,
-};
 pub(crate) use wire::setting_identity;
+use wire::{Mode, Request, Status};
 
 const REQUEST_TYPE: &str = "AB_FILL_DRIVE_SETTINGS";
 const STATUS_TYPE: &str = "AB_FILL_DRIVE_STATUS";
@@ -320,7 +320,8 @@ pub(crate) fn capture_motion_origin(
     let source_ms = stamp.map(|s| s.ms as u64);
     Some(MotionOrigin {
         source_ms,
-        source_epoch: stamp.map_or_else(|| router.map_or(0, |r| r.network_time_epoch()), |s| s.epoch),
+        source_epoch: stamp
+            .map_or_else(|| router.map_or(0, |r| r.network_time_epoch()), |s| s.epoch),
         fallback_ms: source_ms.unwrap_or_else(crate::telemetry_task::get_current_timestamp_ms),
         revision,
         backend: state.plumbing_drive.issuer,
@@ -331,7 +332,10 @@ pub(crate) fn capture_remote_motion_origin(state: &AppState, source_ms: u64) -> 
     // A proxied station stamp is in the network's current time base.
     MotionOrigin {
         source_ms: Some(source_ms),
-        source_epoch: state.topology_router.get().map_or(0, |r| r.network_time_epoch()),
+        source_epoch: state
+            .topology_router
+            .get()
+            .map_or(0, |r| r.network_time_epoch()),
         fallback_ms: source_ms,
         revision,
         backend: state.plumbing_drive.issuer,
@@ -370,7 +374,10 @@ fn motion_stamp(
             .or_else(|| {
                 (!explicit).then(|| {
                     origin.map_or(fallback, |context| {
-                        crate::network_stamp::Stamp::new(context.source_epoch, context.fallback_ms as i64)
+                        crate::network_stamp::Stamp::new(
+                            context.source_epoch,
+                            context.fallback_ms as i64,
+                        )
                     })
                 })
             })
@@ -425,23 +432,28 @@ pub(crate) fn schedule_motion_under_dispatch(
 ) -> Result<(), String> {
     let handle = tokio::runtime::Handle::try_current().map_err(|_| "Motion worker unavailable")?;
     let source = motion_stamp(state, router, origin)?;
-    let (mode, mode_revision, boot, epoch) =
-        {
-            let inner = state.plumbing_drive.inner.lock().unwrap();
-            let proof = inner.motion_observed.as_ref().filter(|row|
-            row.after.wall.elapsed().as_millis() <= crate::sim_freshness::wall_ms(FRESH_MS) as u128
-            && row.generation == crate::gse::automatic_generation(state)
-            && row.mode_revision == inner.desired.revision
-            && row.value.setting.ready() && !row.value.setting.busy
-            && row.value.setting.mode.map(|m| m as u8) == Some(inner.desired.mode)
-        ).ok_or("Refreshing actuator retraction status; try again shortly.")?;
-            (
-                inner.desired.mode,
-                inner.desired.revision,
-                proof.value.setting.generation,
-                proof.value.setting.epoch,
-            )
-        };
+    let (mode, mode_revision, boot, epoch) = {
+        let inner = state.plumbing_drive.inner.lock().unwrap();
+        let proof = inner
+            .motion_observed
+            .as_ref()
+            .filter(|row| {
+                row.after.wall.elapsed().as_millis()
+                    <= crate::sim_freshness::wall_ms(FRESH_MS) as u128
+                    && row.generation == crate::gse::automatic_generation(state)
+                    && row.mode_revision == inner.desired.revision
+                    && row.value.setting.ready()
+                    && !row.value.setting.busy
+                    && row.value.setting.mode.map(|m| m as u8) == Some(inner.desired.mode)
+            })
+            .ok_or("Refreshing actuator retraction status; try again shortly.")?;
+        (
+            inner.desired.mode,
+            inner.desired.revision,
+            proof.value.setting.generation,
+            proof.value.setting.epoch,
+        )
+    };
     let safe = crate::board_recovery::actuator_cached_motion_safe_proof(state)
         .filter(|proof| {
             proof.boot == boot
@@ -681,7 +693,10 @@ fn fresh(state: &AppState, observation: &Observation) -> bool {
         && !matches!(observation.value.epoch, 0 | u32::MAX)
 }
 fn configuration_state(state: &AppState) -> bool {
-    matches!(state.local_flight_state_snapshot(), FlightState::Startup | FlightState::Idle)
+    matches!(
+        state.local_flight_state_snapshot(),
+        FlightState::Startup | FlightState::Idle
+    )
 }
 fn view(state: &AppState, commands: bool) -> Value {
     let is_primary = primary(state);
@@ -698,17 +713,29 @@ fn view(state: &AppState, commands: bool) -> Value {
         "active_action":(["none","retract","extend"][s.active_action as usize]),"remaining_ms":s.remaining_ms,
         "capabilities":{"stepper":s.capabilities&1!=0,"h_bridge":false,"auxiliary":s.capabilities&4!=0,"extend":false}
     })});
-    let blocked_reason = if !is_primary { Some("Change drives from the primary GroundStation.") }
-        else if !commands { Some("Fill-line control permission is required.") }
-        else if !idle { Some("Drive selection is available in Startup or Idle.") }
-        else if inner.storage_error.is_some() { Some("Saved drive settings require repair.") }
-        else if !valid { Some("Waiting for fresh actuator drive readback.") }
-        else if proof.is_none_or(|p| observed.is_none_or(|r| p.boot != r.value.generation || p.epoch != r.value.epoch)) {
-            Some("Waiting for matching actuator state and output readback.")
-        } else if proof.is_some_and(|p| p.outputs & !16 != 0) { Some("Switch off actuator outputs before changing drives.") }
-        else if inner.settings_busy || observed.is_some_and(|row| row.value.busy) { Some("Wait for the drive to stop before changing modes.") }
-        else if observed.is_none_or(|row| !matches!(row.value.result, 0 | 6)) { Some("Actuator drive settings are unavailable.") }
-        else { None };
+    let blocked_reason = if !is_primary {
+        Some("Change drives from the primary GroundStation.")
+    } else if !commands {
+        Some("Fill-line control permission is required.")
+    } else if !idle {
+        Some("Drive selection is available in Startup or Idle.")
+    } else if inner.storage_error.is_some() {
+        Some("Saved drive settings require repair.")
+    } else if !valid {
+        Some("Waiting for fresh actuator drive readback.")
+    } else if proof.is_none_or(|p| {
+        observed.is_none_or(|r| p.boot != r.value.generation || p.epoch != r.value.epoch)
+    }) {
+        Some("Waiting for matching actuator state and output readback.")
+    } else if proof.is_some_and(|p| p.outputs & !16 != 0) {
+        Some("Switch off actuator outputs before changing drives.")
+    } else if inner.settings_busy || observed.is_some_and(|row| row.value.busy) {
+        Some("Wait for the drive to stop before changing modes.")
+    } else if observed.is_none_or(|row| !matches!(row.value.result, 0 | 6)) {
+        Some("Actuator drive settings are unavailable.")
+    } else {
+        None
+    };
     json!({"primary":is_primary,"can_configure":blocked_reason.is_none(),"blocked_reason":blocked_reason,
         "backend_instance":format!("{:016x}",state.plumbing_drive.issuer),"reset_epoch":format!("{:016x}",crate::gse::automatic_generation(state)),
         "desired":{"mode":Mode::decode(inner.desired.mode).map(Mode::name),"revision":inner.desired.revision,"durable":inner.durable},
@@ -731,24 +758,35 @@ pub(crate) fn request_drive_query(state: &AppState) -> Result<(), String> {
         // A drive SET awaiting its reply pauses the query: that reply is the
         // readback (set_resend).
         if inner.settings_busy
-            || inner.set_track.as_ref().is_some_and(|track| track.in_flight())
+            || inner
+                .set_track
+                .as_ref()
+                .is_some_and(|track| track.in_flight())
             || inner.requests.back().is_some_and(|context| {
-                context.sent.age().is_some_and(|age| {
-                    age < 1_000 || (!context.complete && age <= REQUEST_TTL)
-                })
+                context
+                    .sent
+                    .age()
+                    .is_some_and(|age| age < 1_000 || (!context.complete && age <= REQUEST_TTL))
             })
         {
             return Ok(());
         }
     }
-    let router = state.topology_router.get().ok_or("Telemetry router unavailable")?;
-    queue(state, Request {
-        mode: None,
-        nonce: rand::random::<u64>().max(1),
-        generation: 0,
-        epoch: 0,
-        issuer: state.plumbing_drive.issuer,
-    }, crate::system_clock::control_packet_stamp(router))
+    let router = state
+        .topology_router
+        .get()
+        .ok_or("Telemetry router unavailable")?;
+    queue(
+        state,
+        Request {
+            mode: None,
+            nonce: rand::random::<u64>().max(1),
+            generation: 0,
+            epoch: 0,
+            issuer: state.plumbing_drive.issuer,
+        },
+        crate::system_clock::control_packet_stamp(router),
+    )
 }
 
 /// Nonce-correlated read-only observation, shared by background refresh and
@@ -777,18 +815,22 @@ pub(crate) fn request_motion_query(state: &AppState) -> Result<(), String> {
         let mut inner = state.plumbing_drive.inner.lock().unwrap();
         // It shares the drive SET's Ordered stream; a drive change happens
         // only with the fill drive idle (set_resend).
-        if inner.set_track.as_ref().is_some_and(|track| track.in_flight()) {
+        if inner
+            .set_track
+            .as_ref()
+            .is_some_and(|track| track.in_flight())
+        {
             return Ok(());
         }
-        if inner
-            .motion_queries
-            .back()
-            .is_some_and(|q| q.sent.age().is_some_and(|age| {
-                age < 1_000 || (!q.complete && age <= REQUEST_TTL
-                    && q.mode_revision == inner.desired.revision
-                    && q.generation == crate::gse::automatic_generation(state))
-            }))
-        {
+        if inner.motion_queries.back().is_some_and(|q| {
+            q.sent.age().is_some_and(|age| {
+                age < 1_000
+                    || (!q.complete
+                        && age <= REQUEST_TTL
+                        && q.mode_revision == inner.desired.revision
+                        && q.generation == crate::gse::automatic_generation(state))
+            })
+        }) {
             return Ok(());
         }
         if inner.motion_queries.len() >= 4 {
@@ -831,7 +873,12 @@ pub(crate) fn retract_motion_active(state: &AppState) -> bool {
     let generation = crate::gse::automatic_generation(state);
     let inner = state.plumbing_drive.inner.lock().unwrap();
     inner.motion_observed.as_ref().is_some_and(|row| {
-        retract_row_active(row, generation, inner.desired.revision, row.received.elapsed())
+        retract_row_active(
+            row,
+            generation,
+            inner.desired.revision,
+            row.received.elapsed(),
+        )
     })
 }
 /// A fresh motion status reports the accepted retraction COMPLETED.
@@ -873,7 +920,12 @@ pub(crate) fn retract_progress(state: &AppState) -> Option<crate::sequences::Con
     let inner = state.plumbing_drive.inner.lock().unwrap();
     let revision = inner.desired.revision;
     let make = |state, confirmed, remaining_ms, message: Option<&str>| {
-        Some(ControlProgress { state, confirmed, remaining_ms, message: message.map(str::to_owned) })
+        Some(ControlProgress {
+            state,
+            confirmed,
+            remaining_ms,
+            message: message.map(str::to_owned),
+        })
     };
     let row = inner
         .motion_observed
@@ -914,36 +966,64 @@ pub(crate) fn retract_progress(state: &AppState) -> Option<crate::sequences::Con
             return make(S::Completed, true, Some(0), None);
         }
         match row.value.lifecycle {
-            3 => return make(S::Failed, true, None,
-                Some("The actuator stopped the retraction before it completed.")),
-            4 => return make(S::Failed, true, None,
-                Some("The actuator reported a fill-drive fault during the retraction.")),
+            3 => {
+                return make(
+                    S::Failed,
+                    true,
+                    None,
+                    Some("The actuator stopped the retraction before it completed."),
+                );
+            }
+            4 => {
+                return make(
+                    S::Failed,
+                    true,
+                    None,
+                    Some("The actuator reported a fill-drive fault during the retraction."),
+                );
+            }
             _ => {}
         }
     }
     let estimate = sent.map(|sent| {
         let elapsed = sent.at.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
         let stepper = sent.mode == Mode::Stepper as u8;
-        (sent, elapsed, if stepper { STEPPER_RETRACT_MOVE_MS } else { RETRACT_MOVE_MS })
+        (
+            sent,
+            elapsed,
+            if stepper {
+                STEPPER_RETRACT_MOVE_MS
+            } else {
+                RETRACT_MOVE_MS
+            },
+        )
     });
     // The stepper drive's retracted report comes when its move starts, so it
     // ends only a stepper retraction whose move time has passed.
-    let early_report = estimate
-        .is_some_and(|(sent, elapsed, _)| sent.mode == Mode::Stepper as u8 && elapsed < STEPPER_RETRACT_MOVE_MS);
+    let early_report = estimate.is_some_and(|(sent, elapsed, _)| {
+        sent.mode == Mode::Stepper as u8 && elapsed < STEPPER_RETRACT_MOVE_MS
+    });
     if retracted && !early_report {
         return make(S::Completed, true, Some(0), None);
     }
     if let Some((sent, elapsed, move_ms)) = estimate {
         if elapsed < move_ms {
-            let remaining = (sent.mode == Mode::Auxiliary as u8)
-                .then(|| RETRACT_MOVE_MS - elapsed);
-            return make(S::Running, false, remaining, Some(
-                "Retraction command sent; running, not confirmed by the actuator.",
-            ));
+            let remaining = (sent.mode == Mode::Auxiliary as u8).then(|| RETRACT_MOVE_MS - elapsed);
+            return make(
+                S::Running,
+                false,
+                remaining,
+                Some("Retraction command sent; running, not confirmed by the actuator."),
+            );
         }
-        return make(S::Unconfirmed, false, None, Some(
-            "The retraction move time has passed but the actuator has not confirmed it retracted.",
-        ));
+        return make(
+            S::Unconfirmed,
+            false,
+            None,
+            Some(
+                "The retraction move time has passed but the actuator has not confirmed it retracted.",
+            ),
+        );
     }
     if pending {
         return make(S::Starting, false, None, None);
@@ -970,7 +1050,9 @@ impl ProgressPublisher {
                     | crate::sequences::ControlProgressState::Running
             )
         });
-        let due = self.last.is_none_or(|last| last.elapsed() >= std::time::Duration::from_secs(1));
+        let due = self
+            .last
+            .is_none_or(|last| last.elapsed() >= std::time::Duration::from_secs(1));
         let publish = (active && due) || (self.active && !active);
         self.active = active;
         if publish {
@@ -994,7 +1076,9 @@ fn retract_row_active(
         && v.setting.busy
         && v.setting.active_action == 1
         && since_received.as_millis()
-            <= u128::from(u64::from(v.setting.remaining_ms).saturating_add(RETRACT_ACTIVE_MARGIN_MS))
+            <= u128::from(
+                u64::from(v.setting.remaining_ms).saturating_add(RETRACT_ACTIVE_MARGIN_MS),
+            )
 }
 
 pub(crate) fn receive_motion_status(state: &AppState, packet: &Packet) {
@@ -1101,7 +1185,12 @@ pub(crate) fn record_modeled_retraction(
 /// context; a station mode switch calls this so a new Testing session starts
 /// without one, as a fresh process did.
 pub(crate) fn clear_modeled_retraction_for_mode_switch(state: &AppState) {
-    state.plumbing_drive.inner.lock().unwrap().modeled_retraction = None;
+    state
+        .plumbing_drive
+        .inner
+        .lock()
+        .unwrap()
+        .modeled_retraction = None;
 }
 pub(crate) fn invalidate_modeled_retraction(state: &AppState) {
     state.board_abort.change_launch_context_if(|| {
@@ -1233,7 +1322,12 @@ pub(crate) fn retraction_gate(state: &AppState) -> RetractionGate {
         );
     }
     if sealed && record.is_none() {
-        return make(false,"needs_check",None,"Retraction history is CLOSED. A fresh durable retraction intent and actual checks are required; optional delay settings do not bypass uncertainty.");
+        return make(
+            false,
+            "needs_check",
+            None,
+            "Retraction history is CLOSED. A fresh durable retraction intent and actual checks are required; optional delay settings do not bypass uncertainty.",
+        );
     }
     if testing && crate::flight_sim::sim_mode_enabled() {
         let Some(model) = modeled else {
@@ -1476,7 +1570,10 @@ pub(crate) fn receive_status(state: &AppState, packet: &Packet) {
     inner.message = if value.result == 0 {
         "Actual actuator readback received; physical position is not verified.".into()
     } else if let Some(reason) = refusal.as_ref() {
-        format!("Actuator drive operation returned {}: refused by AB because {reason}.", value.result_name())
+        format!(
+            "Actuator drive operation returned {}: refused by AB because {reason}.",
+            value.result_name()
+        )
     } else {
         format!("Actuator drive operation returned {}.", value.result_name())
     };
@@ -1541,7 +1638,11 @@ fn prepare_request(
         sent: Moment::now(),
     })
 }
-fn queue(state: &AppState, request: Request, stamp: crate::network_stamp::Stamp) -> Result<(), String> {
+fn queue(
+    state: &AppState,
+    request: Request,
+    stamp: crate::network_stamp::Stamp,
+) -> Result<(), String> {
     let prepared = prepare_request(state, request, stamp)?;
     queue_prepared_request(state, prepared, false)
 }
@@ -1575,11 +1676,20 @@ fn queue_prepared(
         // Serialize the shared UI/background read-only budget with insertion.
         // SET admission is unchanged; only an answered query permits the next
         // one-second refresh before its original five-second timeout.
-        if request.mode.is_none() && !check && (inner.settings_busy
-            || inner.set_track.as_ref().is_some_and(|track| track.in_flight())
-            || inner.requests.back().is_some_and(|context| {
-            context.sent.age().is_some_and(|age| age < 1_000 || (!context.complete && age <= REQUEST_TTL))
-        })) {
+        if request.mode.is_none()
+            && !check
+            && (inner.settings_busy
+                || inner
+                    .set_track
+                    .as_ref()
+                    .is_some_and(|track| track.in_flight())
+                || inner.requests.back().is_some_and(|context| {
+                    context
+                        .sent
+                        .age()
+                        .is_some_and(|age| age < 1_000 || (!context.complete && age <= REQUEST_TTL))
+                }))
+        {
             return Ok(());
         }
         if inner
@@ -1768,8 +1878,7 @@ fn apply_settings(
     let _owner = crate::gse::claim_plumbing_settings_dispatch(state, generation)
         .ok_or_else(|| fail("Drive change cancelled by recovery."))?;
     let _busy = SettingsBusy(&state.plumbing_drive);
-    crate::gse::with_plumbing_admission(state, admission, || ())
-        .map_err(fail)?;
+    crate::gse::with_plumbing_admission(state, admission, || ()).map_err(fail)?;
     if !primary(state) || !configuration_state(state) {
         return Err(fail("Drive changes require primary GS in Startup or Idle."));
     }
@@ -1785,7 +1894,8 @@ fn apply_settings(
     if body.backend_instance != format!("{:016x}", state.plumbing_drive.issuer) {
         return Err(fail("Backend changed; query again."));
     }
-    let board_proof = crate::board_recovery::actuator_configuration_proof(state).ok_or_else(||fail("Fresh actuator Startup/Idle and output readback is required."))?;
+    let board_proof = crate::board_recovery::actuator_configuration_proof(state)
+        .ok_or_else(|| fail("Fresh actuator Startup/Idle and output readback is required."))?;
     let desired = {
         let mut inner = state.plumbing_drive.inner.lock().unwrap();
         if inner.storage_error.is_some() {
@@ -2019,21 +2129,32 @@ fn motion_ready_inner(state: &AppState, inner: &Inner) -> Result<(), String> {
         .filter(|row| fresh(state, row))
         .ok_or("Fresh actuator drive readback is required.")?;
     if !observed.value.ready() {
-        return Err(format!("Actuator drive is not ready ({}). Check drive settings.", observed.value.result_name()));
+        return Err(format!(
+            "Actuator drive is not ready ({}). Check drive settings.",
+            observed.value.result_name()
+        ));
     }
     if observed.value.busy {
         let action = ["idle", "retracting", "extending"][observed.value.active_action as usize];
-        return Err(format!("Actuator is {action} ({} ms remaining). Wait for it to stop.", observed.value.remaining_ms));
+        return Err(format!(
+            "Actuator is {action} ({} ms remaining). Wait for it to stop.",
+            observed.value.remaining_ms
+        ));
     }
     if observed.value.mode.map(|mode| mode as u8) != Some(inner.desired.mode) {
         let label = |mode| match mode {
-            Some(Mode::Stepper) => "Stepper", Some(Mode::Auxiliary) => "Auxiliary",
-            Some(Mode::HBridge) => "H-bridge", None => "unknown drive",
+            Some(Mode::Stepper) => "Stepper",
+            Some(Mode::Auxiliary) => "Auxiliary",
+            Some(Mode::HBridge) => "H-bridge",
+            None => "unknown drive",
         };
-        return Err(format!("Actuator drive config is out of sync: the actuator reports {}; the station selected {}. \
+        return Err(format!(
+            "Actuator drive config is out of sync: the actuator reports {}; the station selected {}. \
             The station re-applies its saved drive automatically in Startup or Idle; a drive the station never saved is shown \
             as a conflict under Board config sync.",
-            label(observed.value.mode), label(Mode::decode(inner.desired.mode))));
+            label(observed.value.mode),
+            label(Mode::decode(inner.desired.mode))
+        ));
     }
     Ok(())
 }
@@ -2058,10 +2179,14 @@ pub(crate) fn drive_sync(state: &AppState) -> DriveSync {
         desired_mode: inner.desired.mode,
         desired_source_ms: inner.desired.source_ms,
         pending: inner.settings_busy || inner.pending_setting.is_some(),
-        board: inner.observed.as_ref().filter(|row| fresh(state, row)).map(|row| {
-            let v = row.value;
-            (v.result, v.mode, v.setting_id, v.generation, v.busy)
-        }),
+        board: inner
+            .observed
+            .as_ref()
+            .filter(|row| fresh(state, row))
+            .map(|row| {
+                let v = row.value;
+                (v.result, v.mode, v.setting_id, v.generation, v.busy)
+            }),
     }
 }
 pub(crate) fn mode_label(mode: u8) -> &'static str {
@@ -2086,7 +2211,12 @@ pub(crate) fn resync_block_reason(state: &AppState) -> Option<String> {
 /// re-send of a tracked change (`own`: its own pending SET does not block
 /// it; `release`: the operator approved releasing the stepper's holding
 /// torque for it).
-fn change_block_reason(state: &AppState, mode: Option<Mode>, release: bool, own: bool) -> Option<String> {
+fn change_block_reason(
+    state: &AppState,
+    mode: Option<Mode>,
+    release: bool,
+    own: bool,
+) -> Option<String> {
     if let Some(reason) = change_state_block(state) {
         return Some(reason);
     }
@@ -2139,7 +2269,14 @@ fn change_state_block(state: &AppState) -> Option<String> {
     if crate::gse::manual_stop_pending(state) {
         return Some("Deferred: a manual Stop is pending.".into());
     }
-    if state.plumbing_drive.inner.lock().unwrap().storage_error.is_some() {
+    if state
+        .plumbing_drive
+        .inner
+        .lock()
+        .unwrap()
+        .storage_error
+        .is_some()
+    {
         return Some("Saved drive settings require repair.".into());
     }
     None
@@ -2166,13 +2303,24 @@ pub(crate) fn adopt_board_drive(state: &AppState) -> Result<&'static str, String
         if inner.settings_busy || inner.pending_setting.is_some() || inner.storage_error.is_some() {
             return Err("A drive change is in progress or saved settings need repair.".into());
         }
-        let row = inner.observed.as_ref().filter(|row| fresh(state, row)).ok_or("Waiting for fresh actuator drive readback.")?;
-        let mode = row.value.mode.filter(|m| row.value.ready() && *m != Mode::HBridge)
+        let row = inner
+            .observed
+            .as_ref()
+            .filter(|row| fresh(state, row))
+            .ok_or("Waiting for fresh actuator drive readback.")?;
+        let mode = row
+            .value
+            .mode
+            .filter(|m| row.value.ready() && *m != Mode::HBridge)
             .ok_or("The actuator reports no usable drive selection to keep.")?;
         Desired {
             version: 1,
             mode: mode as u8,
-            revision: inner.desired.revision.checked_add(1).ok_or("Drive revision exhausted.")?,
+            revision: inner
+                .desired
+                .revision
+                .checked_add(1)
+                .ok_or("Drive revision exhausted.")?,
             source_ms: inner.desired.source_ms,
             source_epoch: inner.desired.source_epoch,
         }
@@ -2187,7 +2335,13 @@ pub(crate) fn adopt_board_drive(state: &AppState) -> Result<&'static str, String
 #[cfg(test)]
 pub(crate) fn set_desired_for_test(state: &AppState, mode: u8, revision: u64, source_ms: u64) {
     let mut inner = state.plumbing_drive.inner.lock().unwrap();
-    inner.desired = Desired { version: 1, mode, revision, source_ms, source_epoch: 0 };
+    inner.desired = Desired {
+        version: 1,
+        mode,
+        revision,
+        source_ms,
+        source_epoch: 0,
+    };
     inner.durable = true;
 }
 
@@ -2372,7 +2526,13 @@ mod tests {
     #[test]
     fn retraction_after_a_backward_step_follows_the_selection() {
         let selected = 1_800_000_000_000u64;
-        let desired = Desired { version: 1, mode: 2, revision: 4, source_ms: selected, source_epoch: 3 };
+        let desired = Desired {
+            version: 1,
+            mode: 2,
+            revision: 4,
+            source_ms: selected,
+            source_epoch: 3,
+        };
         let record = |epoch: u16, ms: u64| motion_journal::Record {
             version: 1,
             original_utc_ms: ms,
@@ -2387,16 +2547,20 @@ mod tests {
         };
         let after_step = record(4, selected - 4 * 3_600_000 + 60_000);
         assert!(retraction_follows_selection(&after_step, &desired));
-        assert!(!retraction_follows_selection(&record(3, selected - 1), &desired));
+        assert!(!retraction_follows_selection(
+            &record(3, selected - 1),
+            &desired
+        ));
         let legacy: motion_journal::Record = serde_json::from_value(serde_json::json!({
             "version": 1, "original_utc_ms": 5, "mode": 2, "mode_revision": 4, "boot": 7,
             "epoch": 2, "generation": 1, "manual_epoch": 0, "observed_manual_epoch": 0
         }))
         .unwrap();
         assert_eq!(legacy.original_epoch, 0);
-        let legacy: Desired =
-            serde_json::from_value(serde_json::json!({"version":1,"mode":2,"revision":4,"source_ms":5}))
-                .unwrap();
+        let legacy: Desired = serde_json::from_value(
+            serde_json::json!({"version":1,"mode":2,"revision":4,"source_ms":5}),
+        )
+        .unwrap();
         assert_eq!(legacy.source_epoch, 0);
     }
     #[test]

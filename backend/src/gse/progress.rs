@@ -53,7 +53,9 @@ impl Runtime {
             return;
         }
 
-        if super::cold_flow::runtime_active(self){return;}
+        if super::cold_flow::runtime_active(self) {
+            return;
+        }
         let view = self.engine.progress_observation(input);
         if view.phase == Phase::Fault {
             self.progress_failed_current();
@@ -87,7 +89,10 @@ impl Runtime {
         if view.phase == Phase::Paused
             && view.all_valves_confirmed_by_engine
             && self.turbocharge.is_none()
-            && self.progress.current().is_some_and(|s| s.kind == Kind::Turbocharge)
+            && self
+                .progress
+                .current()
+                .is_some_and(|s| s.kind == Kind::Turbocharge)
         {
             self.progress.complete(
                 TerminalProof::SafeStopped(view),
@@ -257,7 +262,8 @@ pub(crate) fn envelope(state: &AppState) -> serde_json::Value {
                     let reason = active.reporting_error.clone();
                     for gate in [&mut live.pause, &mut live.resume] {
                         if gate.allowed {
-                            *gate = wire::Gate::from_result(Err(reason.clone().unwrap_or_default()));
+                            *gate =
+                                wire::Gate::from_result(Err(reason.clone().unwrap_or_default()));
                         }
                     }
                 }
@@ -379,16 +385,17 @@ pub(crate) fn controls(state: &AppState) -> Option<wire::RunControls> {
             } else {
                 match rt.engine.fill_resume_required(input, mass, mass_target) {
                     Ok(true) => operational_gate(&rt, Action::StartFill),
-                    Ok(false) => Err("Fill weight is within 0.2 kg of the target or above it; no refill needed".into()),
+                    Ok(false) => Err(
+                        "Fill weight is within 0.2 kg of the target or above it; no refill needed"
+                            .into(),
+                    ),
                     Err(error) => Err(error),
                 }
             }
         }
         _ if test => match rt.engine.paused_test() {
-            Some(paused) if phase_now == Phase::Paused => rt
-                .engine
-                .resume_test_check(input)
-                .and_then(|()| {
+            Some(paused) if phase_now == Phase::Paused => {
+                rt.engine.resume_test_check(input).and_then(|()| {
                     operational_gate(
                         &rt,
                         match paused {
@@ -396,7 +403,8 @@ pub(crate) fn controls(state: &AppState) -> Option<wire::RunControls> {
                             gse_sequence::PausedTest::NitrogenTest => Action::NitrogenTest,
                         },
                     )
-                }),
+                })
+            }
             _ => Err("Resume is available once the test is paused".into()),
         },
         _ => Err("This sequence cannot resume".into()),
@@ -443,12 +451,24 @@ pub(crate) fn controls(state: &AppState) -> Option<wire::RunControls> {
                 Err(status.reason.into())
             })
         },
-        dump: with_common(dump_check.clone(), &block, false, interlocked, cancel_command),
+        dump: with_common(
+            dump_check.clone(),
+            &block,
+            false,
+            interlocked,
+            cancel_command,
+        ),
     });
     Some(wire::RunControls {
         key,
         pause: with_common(pause, &block, true, interlocked, pause_command),
-        resume: with_common(resume, &block, true, interlocked, !fill_resume || fill_command),
+        resume: with_common(
+            resume,
+            &block,
+            true,
+            interlocked,
+            !fill_resume || fill_command,
+        ),
         cancel,
         hold_choice,
     })
@@ -458,7 +478,9 @@ fn operational_gate(rt: &Runtime, action: Action) -> Result<(), String> {
         return Ok(());
     }
     if !operational_action_allowed(rt, action) {
-        return Err("Complete prerequisites in order and wait for stable fill-system routes".into());
+        return Err(
+            "Complete prerequisites in order and wait for stable fill-system routes".into(),
+        );
     }
     if action != Action::StartFill
         && rt.operational.run_generation != rt.operational.saved.qualification.generation()
@@ -558,7 +580,9 @@ async fn cancel(
     if let Err(error) = require_primary_operational_station() {
         return error.into_response();
     }
-    if super::cold_flow::owns_run(&state,&key){return super::cold_flow::cancel_authenticated(&state,key,requested).await;}
+    if super::cold_flow::owns_run(&state, &key) {
+        return super::cold_flow::cancel_authenticated(&state, key, requested).await;
+    }
 
     let Some(_claim) = claim_operator_dispatch(&state, requested.generation) else {
         return StatusCode::CONFLICT.into_response();
@@ -645,7 +669,10 @@ fn admitted(
     }
     let gate = pick(&live);
     if !gate.allowed {
-        return Err(gate.reason.clone().unwrap_or_else(|| "Not permitted".into()));
+        return Err(gate
+            .reason
+            .clone()
+            .unwrap_or_else(|| "Not permitted".into()));
     }
     Ok(())
 }
@@ -697,9 +724,15 @@ async fn pause(
     crate::sequences::refresh_action_policy_projection(&state);
     control_reply(result, key)
 }
-static NOT_OFFERED: wire::Gate = wire::Gate { allowed: false, reason: None };
+static NOT_OFFERED: wire::Gate = wire::Gate {
+    allowed: false,
+    reason: None,
+};
 fn hold_dump_gate(controls: &wire::RunControls) -> &wire::Gate {
-    controls.hold_choice.as_ref().map_or(&NOT_OFFERED, |choice| &choice.dump)
+    controls
+        .hold_choice
+        .as_ref()
+        .map_or(&NOT_OFFERED, |choice| &choice.dump)
 }
 /// The Dump choice at a nitrogen-test hold: dump and vent, keep the run
 /// (and its modal) until the tank reaches its zero band.
@@ -742,24 +775,28 @@ pub(super) async fn resume_waiting_out_core(
     requested: LaunchAdmission,
     kind: Option<Kind>,
 ) -> Result<(), String> {
-    crate::core_busy::retry(|| {
-        let _dispatch = dispatch_gate();
-        admitted(state, key, requested, |c| &c.resume).and_then(|()| {
-            if kind == Some(Kind::Fill) {
-                handle_command_inner(state, &TelemetryCommand::StartFill, None, None);
-                let rt = state.gse.lock().unwrap();
-                if rt.progress.current().is_some_and(|s| s.key == *key)
-                    && matches!(rt.engine.status.phase, Phase::FillSetup | Phase::Filling)
-                {
-                    Ok(())
+    crate::core_busy::retry(
+        || {
+            let _dispatch = dispatch_gate();
+            admitted(state, key, requested, |c| &c.resume).and_then(|()| {
+                if kind == Some(Kind::Fill) {
+                    handle_command_inner(state, &TelemetryCommand::StartFill, None, None);
+                    let rt = state.gse.lock().unwrap();
+                    if rt.progress.current().is_some_and(|s| s.key == *key)
+                        && matches!(rt.engine.status.phase, Phase::FillSetup | Phase::Filling)
+                    {
+                        Ok(())
+                    } else {
+                        Err(rt.engine.status.message.clone())
+                    }
                 } else {
-                    Err(rt.engine.status.message.clone())
+                    super::resume_test_under_dispatch(state)
                 }
-            } else {
-                super::resume_test_under_dispatch(state)
-            }
-        })
-    }, |error: &String| error == super::ROUTER_CORE_BUSY).await
+            })
+        },
+        |error: &String| error == super::ROUTER_CORE_BUSY,
+    )
+    .await
 }
 async fn resume(
     State(state): State<Arc<AppState>>,
@@ -779,7 +816,15 @@ async fn resume(
         let command = if super::cold_flow::owns_run(&state, &key) {
             Some("AutoColdFlow")
         } else {
-            match state.gse.lock().unwrap().progress.current().filter(|s| s.key == key).map(|s| s.kind) {
+            match state
+                .gse
+                .lock()
+                .unwrap()
+                .progress
+                .current()
+                .filter(|s| s.key == key)
+                .map(|s| s.kind)
+            {
                 Some(Kind::Fill) => Some("StartFill"),
                 Some(Kind::ValveSelfTest) => Some("ValveSelfTest"),
                 Some(Kind::NitrogenTest) => Some("NitrogenTest"),
@@ -787,7 +832,11 @@ async fn resume(
             }
         };
         if command.is_some_and(|name| crate::sequence_access::disabled_command(&state, name)) {
-            return (StatusCode::CONFLICT, crate::sequence_access::DISABLED_REASON).into_response();
+            return (
+                StatusCode::CONFLICT,
+                crate::sequence_access::DISABLED_REASON,
+            )
+                .into_response();
         }
     }
     if super::cold_flow::owns_run(&state, &key) {
@@ -852,7 +901,11 @@ pub(crate) fn stream_observation(state: &AppState) -> gse_sequence::ProgressObse
             value.target_open = target;
         }
     }
-    if let Some(desired)=super::cold_flow::desired(&rt) {for(i,v)in view.valves.iter_mut().enumerate(){v.target_open=desired[i];}}
+    if let Some(desired) = super::cold_flow::desired(&rt) {
+        for (i, v) in view.valves.iter_mut().enumerate() {
+            v.target_open = desired[i];
+        }
+    }
     view
 }
 
@@ -875,7 +928,9 @@ pub(crate) fn capture_verified_reset_under_gate(
     marker: Option<crate::sequence_progress_stage::Marker>,
     at_ms: u64,
 ) {
-    if rt.progress.interrupt_if_current(marker, at_ms) { rt.progress_admission = None; }
+    if rt.progress.interrupt_if_current(marker, at_ms) {
+        rt.progress_admission = None;
+    }
 }
 pub(crate) fn publish_verified_reset_after_guards(state: &AppState) {
     flush(state);

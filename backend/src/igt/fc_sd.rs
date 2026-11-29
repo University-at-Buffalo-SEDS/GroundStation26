@@ -55,11 +55,22 @@ pub(crate) fn health_line(state: &AppState) -> crate::types::BackendHealthLine {
         Some(bits) if bits & NOT_READY != 0 => (
             "Unhealthy",
             "unhealthy",
-            if bits & RETRY_PENDING != 0 { "Not mounted / not writable · retry pending" } else { "Not mounted / not writable" }.to_string(),
+            if bits & RETRY_PENDING != 0 {
+                "Not mounted / not writable · retry pending"
+            } else {
+                "Not mounted / not writable"
+            }
+            .to_string(),
         ),
         Some(_) => ("Healthy", "healthy", "Mounted, writable".to_string()),
     };
-    crate::types::BackendHealthLine { key: "sd".into(), name: "SD".into(), badge: badge.into(), tone: tone.into(), value }
+    crate::types::BackendHealthLine {
+        key: "sd".into(),
+        name: "SD".into(),
+        badge: badge.into(),
+        tone: tone.into(),
+        value,
+    }
 }
 
 /// A test fire has no AV bay: the FC's SD is not alerted there.
@@ -116,7 +127,9 @@ pub(crate) fn retry_gate(state: &AppState, now: Instant) -> Result<(), String> {
     }
     let inner = state.igt.inner.lock().unwrap();
     let Some(bits) = fresh_bits(&inner, now) else {
-        return Err("No recent FC BOARD_HEALTH; Retry FC SD needs the FC's current SD status.".into());
+        return Err(
+            "No recent FC BOARD_HEALTH; Retry FC SD needs the FC's current SD status.".into(),
+        );
     };
     if bits & RETRY_PENDING != 0 {
         return Err("An FC SD retry is already pending.".into());
@@ -136,8 +149,13 @@ pub(crate) fn send(state: &AppState, router: &sedsnet::router::Router) -> Result
     retry_gate(state, now)?;
     state.igt.inner.lock().unwrap().sd_last_retry = Some(now);
     let byte = crate::rocket_commands::FlightComputerCommands::FcSdRetry as u8;
-    crate::telemetry_task::queue_locally_routed_flight_command(state, router, "FcSdRetry command", &[byte])
-        .map_err(|error| format!("FcSdRetry was not queued: {error:?}"))?;
+    crate::telemetry_task::queue_locally_routed_flight_command(
+        state,
+        router,
+        "FcSdRetry command",
+        &[byte],
+    )
+    .map_err(|error| format!("FcSdRetry was not queued: {error:?}"))?;
     crate::telemetry_task::flush_command_tx(router, "FcSdRetry command tx");
     log::info!("FcSdRetry command sent to the flight computer ({byte})");
     Ok(())
