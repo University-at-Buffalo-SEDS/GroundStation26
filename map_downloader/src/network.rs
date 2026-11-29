@@ -17,6 +17,7 @@
 //! never moves its traffic onto the normal route (a VPN, say), which would
 //! flood it and flap between routes. Host name lookups (a handful, cached by
 //! crate::dns) use the system resolver.
+use crate::session::protocol::RouteChoice;
 use reqwest::{Client, Response, StatusCode};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -186,6 +187,103 @@ pub(crate) struct TileClient {
     normal: Client,
     direct: Option<Client>,
     health: Arc<Health>,
+    /// The client for the operator's route override (by its generation).
+    routed: Arc<Mutex<Option<(u64, Client, Route)>>>,
+}
+
+// ------------------------------------------------------------ route override
+
+/// The route the operator switched this run to (crate::failures, the
+/// session's settings), with a generation that changes on every switch.
+fn route_override_slot() -> &'static Mutex<Option<(u64, RouteChoice)>> {
+    static ROUTE: std::sync::OnceLock<Mutex<Option<(u64, RouteChoice)>>> =
+        std::sync::OnceLock::new();
+    ROUTE.get_or_init(|| Mutex::new(None))
+}
+
+/// Switches every later request of this process to `choice` (`auto` resolves
+/// to the default-route interface now). An explicit operator choice, so it
+/// may be the normal route even without --direct-fallback. Returns a label.
+pub(crate) fn set_route_override(choice: RouteChoice) -> anyhow::Result<String> {
+    let choice = match choice {
+        RouteChoice::Auto => RouteChoice::Interface(detect_interface().ok_or_else(|| {
+            anyhow::anyhow!("no physical interface with a default route was found")
+        })?),
+        RouteChoice::Interface(name) => {
+            anyhow::ensure!(
+                valid_interface(&name),
+                "{name:?} is not a valid interface name"
+            );
+            RouteChoice::Interface(name)
+        }
+        RouteChoice::Normal => RouteChoice::Normal,
+    };
+    let counters = crate::progress::counters();
+    let label = match &choice {
+        RouteChoice::Interface(name) => {
+            anyhow::ensure!(
+                bind(builder(), name).is_some(),
+                "binding to an interface is not supported on this platform"
+            );
+            counters.set_direct_interface(name);
+            counters.set_direct_pause(None);
+            counters.set_route(Route::Direct);
+            format!("interface {name}")
+        }
+        _ => {
+            counters.clear_direct_interface();
+            counters.set_route(Route::Normal);
+            "the normal route".to_owned()
+        }
+    };
+    let mut slot = route_override_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let generation = slot.as_ref().map_or(1, |(g, _)| g + 1);
+    *slot = Some((generation, choice));
+    Ok(label)
+}
+
+/// The current override (never `Auto`) and its generation.
+pub(crate) fn route_override() -> Option<(u64, RouteChoice)> {
+    route_override_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// A client builder for an override route (e.g. the buildings' client).
+pub(crate) fn route_builder(
+    builder: reqwest::ClientBuilder,
+    choice: &RouteChoice,
+) -> anyhow::Result<reqwest::ClientBuilder> {
+    match choice {
+        RouteChoice::Interface(name) => bind(builder, name).ok_or_else(|| {
+            anyhow::anyhow!("binding to an interface is not supported on this platform")
+        }),
+        _ => Ok(builder),
+    }
+}
+
+/// The interface `auto` resolves to, if any.
+pub(crate) fn default_interface() -> Option<String> {
+    detect_interface()
+}
+
+/// Physical interfaces an operator can pick (no loopback, tunnels, VPNs,
+/// bridges or containers), sorted.
+pub(crate) fn interfaces() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir("/sys/class/net")
+        .map(|dir| {
+            dir.filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    names.retain(|n| physical_candidate(n));
+    names.retain(|n| valid_interface(n));
+    names.sort();
+    names
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
@@ -214,6 +312,7 @@ impl From<Client> for TileClient {
             normal,
             direct: None,
             health: Arc::new(Health::new()),
+            routed: Arc::default(),
         }
     }
 }
@@ -374,7 +473,32 @@ impl TileClient {
         selected.direct = Some(direct);
         Ok(selected)
     }
+    /// The client for the operator's route override, if there is one.
+    fn routed(&self) -> anyhow::Result<Option<(Client, Route)>> {
+        let Some((generation, choice)) = route_override() else {
+            return Ok(None);
+        };
+        let mut cached = self.routed.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((g, client, route)) = cached.as_ref()
+            && *g == generation
+        {
+            return Ok(Some((client.clone(), *route)));
+        }
+        let (client, route) = match &choice {
+            RouteChoice::Interface(name) => (
+                direct_client(name)
+                    .ok_or_else(|| anyhow::anyhow!("cannot bind to {name} on this platform"))?,
+                Route::Direct,
+            ),
+            _ => (builder().build()?, Route::Normal),
+        };
+        *cached = Some((generation, client.clone(), route));
+        Ok(Some((client, route)))
+    }
     pub(crate) async fn fetch(&self, url: &str) -> anyhow::Result<TileResponse> {
+        if let Some((client, route)) = self.routed()? {
+            return fetch_response(&client, url, route).await;
+        }
         if let Some(direct) = self.direct.as_ref().filter(|_| !self.health.fallback) {
             return self.fetch_direct_only(direct, url).await;
         }
@@ -857,6 +981,7 @@ mod recovery_transport_tests {
             normal: make(normal),
             direct: Some(make(direct)),
             health: Arc::new(Health::new()),
+            routed: Arc::default(),
         }
     }
     fn direct_only(direct: std::net::SocketAddr, normal: std::net::SocketAddr) -> TileClient {

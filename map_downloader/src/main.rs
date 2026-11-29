@@ -3,9 +3,12 @@ mod buildings;
 mod cache_probe;
 mod connection_test;
 mod dns;
+mod events;
+mod failures;
 mod layer;
 mod legacy;
 mod limits;
+mod live;
 mod network;
 mod options;
 mod plan;
@@ -15,6 +18,7 @@ mod prune;
 mod raster;
 mod repair;
 mod scan;
+mod session;
 mod storage;
 mod upgrade;
 
@@ -212,6 +216,7 @@ async fn fetch_tile_with_retries(
             Err(error) => format!("request or response body: {error:#}"),
         };
         if attempts >= max_attempts {
+            failures::note_reason(&format!("tile {z}/{x}/{y}"), &failure);
             log_progress_error(
                 pb,
                 format!(
@@ -848,14 +853,17 @@ impl BandwidthLimiter {
     }
 
     async fn throttle_bytes(&self, bytes: usize) {
-        if bytes == 0 {
+        // The session's settings may change the cap while a phase runs.
+        let bytes_per_sec =
+            live::bandwidth_override().map_or(self.bytes_per_sec, |mib| mib * 1024.0 * 1024.0);
+        if bytes == 0 || !bytes_per_sec.is_finite() || bytes_per_sec <= 0.0 {
             return;
         }
         let wait = {
             let mut next = self.next_slot.lock().await;
             let now = Instant::now();
             let start = if *next > now { *next } else { now };
-            let slot = Duration::from_secs_f64(((bytes as f64) / self.bytes_per_sec).max(0.0));
+            let slot = Duration::from_secs_f64(((bytes as f64) / bytes_per_sec).max(0.0));
             *next = start + slot;
             start.saturating_duration_since(now)
         };
@@ -867,6 +875,13 @@ impl BandwidthLimiter {
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<()> {
+    // `--session`: the one process that runs every phase (and owns the
+    // terminal UI); it runs this binary again for each phase.
+    if env::args().nth(1).as_deref() == Some("--session") {
+        let code = session::run(env::args().skip(2).collect()).await?;
+        std::process::exit(code);
+    }
+    events::start();
     let profile = Profile::configured()?;
     if let Some(regions) = profile::selected_regions()? {
         println!(
@@ -965,6 +980,7 @@ async fn main() -> Result<()> {
     } else {
         max_concurrent().min(options.repairs.len())
     })?;
+    live::init_concurrency(max_concurrent());
 
     // Use CARGO_MANIFEST_DIR if present (when run via `cargo run`),
     // otherwise fall back to current directory.
@@ -1083,7 +1099,9 @@ async fn main() -> Result<()> {
                 }
             }
             let last = progress.finish().await;
-            println!("{}", last.plain_line());
+            if !crate::events::enabled() {
+                println!("{}", last.plain_line());
+            }
             if let Err(error) = outcome {
                 // Committed batches are durable; release the WAL before leaving.
                 let _ = finalize_direct_bundle_pool(&pool, budget.as_deref()).await;
@@ -1102,6 +1120,11 @@ async fn main() -> Result<()> {
                     "WARNING: failed finalizing tile bundle {}: {e:#}",
                     bundle_path.display()
                 );
+            }
+            // Skipped tiles: everything else is saved; pruning waits for a complete run.
+            if failures::skipped() > 0 {
+                pool.close().await;
+                failures::exit_if_incomplete(layer::phase_name(layer::current()));
             }
             // Every planned tile is in place: drop what the plan no longer covers.
             let layer = layer::current();
@@ -1192,7 +1215,9 @@ async fn main() -> Result<()> {
             }
         }
         let last = progress.finish().await;
-        println!("{}", last.plain_line());
+        if !crate::events::enabled() {
+            println!("{}", last.plain_line());
+        }
         if let Err(error) = outcome {
             if error.is::<progress::Stopped>() {
                 eprintln!("{error}");
@@ -1200,6 +1225,8 @@ async fn main() -> Result<()> {
             }
             return Err(error);
         }
+        // Skipped tiles stay out of the bundle build until a complete run.
+        failures::exit_if_incomplete(layer::phase_name(layer::current()));
 
         if should_build_bundle() {
             let bundle_path = bundle_path_for(&data_dir);
@@ -1270,67 +1297,155 @@ async fn fetch_tiles_for_zoom_async(
 
     let start = std::time::Instant::now();
     let tally = LevelTally::default();
-    let limiter = max_bandwidth_mibps()
-        .map(BandwidthLimiter::new)
-        .map(Arc::new);
-    let pass = |coords: Vec<(u32, u32)>| {
+    // Always present (0: no cap) so a live cap from the session applies.
+    let limiter = Some(Arc::new(BandwidthLimiter::new(
+        max_bandwidth_mibps().unwrap_or(0.0),
+    )));
+    let pass = |coords: Vec<(u32, u32, u32)>| {
         let (z_dir, tally, limiter) = (&z_dir, &tally, limiter.as_ref());
         async move {
-            let failed = AsyncMutex::new(Vec::new());
+            let queues = TileQueues::default();
             stream::iter(coords)
                 .take_while(|_| futures::future::ready(!progress::stop_requested()))
-                .for_each_concurrent(max_concurrent(), |(x, y)| {
-                    let failed = &failed;
+                .for_each_concurrent(max_concurrent(), |(x, y, round)| {
+                    let queues = &queues;
                     async move {
-                        let outcome = fetch_tile_with_retries(
-                            z,
-                            x,
-                            y,
-                            z_dir,
-                            client,
-                            &tally.bytes,
-                            progress.bar(),
-                            limiter,
-                            MAX_RETRY_ATTEMPTS,
-                            layer::base_url(),
-                            false,
-                        )
-                        .await;
-                        if outcome == TileOutcome::Exhausted {
-                            failed.lock().await.push((x, y));
-                        } else {
-                            tally.record(outcome, progress);
-                        }
+                        let fetch = || async {
+                            let _slot = live::slot().await;
+                            fetch_tile_with_retries(
+                                z,
+                                x,
+                                y,
+                                z_dir,
+                                client,
+                                &tally.bytes,
+                                progress.bar(),
+                                limiter,
+                                MAX_RETRY_ATTEMPTS,
+                                layer::base_url(),
+                                false,
+                            )
+                            .await
+                        };
+                        queues
+                            .settle(z, x, y, round, fetch, || false, tally, progress)
+                            .await;
                     }
                 })
                 .await;
-            failed.into_inner()
+            queues
         }
     };
-    let retry = pass(coords).await;
-    let mut terminal_failed = 0;
-    if !retry.is_empty() && !progress::stop_requested() {
-        log_progress_error(
-            progress.bar(),
-            format!(
-                "z={z}: second-pass retry for {} tiles that failed in main pass",
-                retry.len()
-            ),
-        );
-        let still = pass(retry).await;
-        terminal_failed = still.len();
-        if terminal_failed > 0 {
-            progress.failed(terminal_failed as u64);
-            log_progress_error(
-                progress.bar(),
-                format!("z={z}: {terminal_failed} tiles still failed after second-pass retry"),
-            );
-        }
-    }
+    let terminal_failed = run_tile_passes(z, coords, pass, || false, progress).await;
     if progress::stop_requested() {
         return Err(progress::Stopped.into());
     }
     tally.finish(z, terminal_failed, start, progress)
+}
+
+/// What one pass over a level's tiles left: tiles requeued for the next pass
+/// (with how many budgets each used up) and tiles given up on.
+#[derive(Default)]
+struct TileQueues {
+    requeued: AsyncMutex<Vec<(u32, u32, u32)>>,
+    failed: AtomicU64,
+}
+
+impl TileQueues {
+    /// Fetches one tile until it completes or crate::failures decides what
+    /// happens to it after its retry budget is used up.
+    #[allow(clippy::too_many_arguments)]
+    async fn settle<F, Fut>(
+        &self,
+        z: u32,
+        x: u32,
+        y: u32,
+        mut round: u32,
+        fetch: F,
+        writer_failed: impl Fn() -> bool,
+        tally: &LevelTally,
+        progress: &progress::Progress,
+    ) where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = TileOutcome>,
+    {
+        loop {
+            let outcome = fetch().await;
+            if outcome != TileOutcome::Exhausted {
+                tally.record(outcome, progress);
+                return;
+            }
+            if writer_failed() || progress::stop_requested() {
+                // The level stops anyway; keep the tile for the next run.
+                self.requeued.lock().await.push((x, y, round + 1));
+                return;
+            }
+            let phase = layer::phase_name(layer::current());
+            match failures::after_exhausted(
+                phase,
+                &format!("tile {z}/{x}/{y}"),
+                MAX_RETRY_ATTEMPTS,
+                round,
+            )
+            .await
+            {
+                failures::After::Retry => round += 1,
+                failures::After::Requeue => {
+                    self.requeued.lock().await.push((x, y, round + 1));
+                    return;
+                }
+                failures::After::Skip => {
+                    progress.failed(1);
+                    return;
+                }
+                failures::After::Fail => {
+                    self.failed.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                failures::After::Quit => return,
+            }
+        }
+    }
+}
+
+/// Runs passes over a level until no tile is requeued (or the run stops);
+/// returns the tiles given up on (the level then fails).
+async fn run_tile_passes<F, Fut>(
+    z: u32,
+    coords: Vec<(u32, u32)>,
+    pass: F,
+    writer_failed: impl Fn() -> bool,
+    progress: &progress::Progress,
+) -> usize
+where
+    F: Fn(Vec<(u32, u32, u32)>) -> Fut,
+    Fut: std::future::Future<Output = TileQueues>,
+{
+    let mut queue: Vec<(u32, u32, u32)> = coords.into_iter().map(|(x, y)| (x, y, 1)).collect();
+    let mut terminal_failed = 0usize;
+    loop {
+        let left = pass(queue).await;
+        terminal_failed += left.failed.load(Ordering::Relaxed) as usize;
+        queue = left.requeued.into_inner();
+        if queue.is_empty() || writer_failed() || progress::stop_requested() {
+            break;
+        }
+        log_progress_error(
+            progress.bar(),
+            format!(
+                "z={z}: another pass for {} tile(s) requeued after failing",
+                queue.len()
+            ),
+        );
+    }
+    if terminal_failed > 0 {
+        progress.failed(terminal_failed as u64);
+        log_progress_error(
+            progress.bar(),
+            format!("z={z}: {terminal_failed} tiles still failed after their retries"),
+        );
+    }
+    terminal_failed
 }
 
 /// Per-level outcome counts shared by both download modes.
@@ -1512,6 +1627,7 @@ async fn fetch_tile_with_retries_to_db(
             Err(error) => format!("request or response body: {error:#}"),
         };
         if attempts >= max_attempts {
+            failures::note_reason(&format!("tile {z}/{x}/{y}"), &failure);
             log_progress_error(
                 pb,
                 format!(
@@ -1561,66 +1677,49 @@ async fn fetch_tiles_for_zoom_async_to_db(
 
     let start = std::time::Instant::now();
     let tally = LevelTally::default();
-    let limiter = max_bandwidth_mibps()
-        .map(BandwidthLimiter::new)
-        .map(Arc::new);
+    // Always present (0: no cap) so a live cap from the session applies.
+    let limiter = Some(Arc::new(BandwidthLimiter::new(
+        max_bandwidth_mibps().unwrap_or(0.0),
+    )));
     let (writer, writer_task) =
         storage::spawn_with_budget(pool.clone(), directory, reserve, budget);
-    let pass = |coords: Vec<(u32, u32)>| {
+    let pass = |coords: Vec<(u32, u32, u32)>| {
         let (writer, tally, limiter) = (&writer, &tally, limiter.as_ref());
         async move {
-            let failed = AsyncMutex::new(Vec::new());
+            let queues = TileQueues::default();
             stream::iter(coords)
                 .take_while(|_| {
                     futures::future::ready(!writer.failed() && !progress::stop_requested())
                 })
-                .for_each_concurrent(max_concurrent(), |(x, y)| {
-                    let failed = &failed;
+                .for_each_concurrent(max_concurrent(), |(x, y, round)| {
+                    let queues = &queues;
                     async move {
-                        let outcome = fetch_tile_with_retries_to_db(
-                            z,
-                            x,
-                            y,
-                            client,
-                            writer,
-                            &tally.bytes,
-                            progress.bar(),
-                            limiter,
-                            MAX_RETRY_ATTEMPTS,
-                            layer::base_url(),
-                        )
-                        .await;
-                        if outcome == TileOutcome::Exhausted {
-                            failed.lock().await.push((x, y));
-                        } else {
-                            tally.record(outcome, progress);
-                        }
+                        let fetch = || async {
+                            let _slot = live::slot().await;
+                            fetch_tile_with_retries_to_db(
+                                z,
+                                x,
+                                y,
+                                client,
+                                writer,
+                                &tally.bytes,
+                                progress.bar(),
+                                limiter,
+                                MAX_RETRY_ATTEMPTS,
+                                layer::base_url(),
+                            )
+                            .await
+                        };
+                        queues
+                            .settle(z, x, y, round, fetch, || writer.failed(), tally, progress)
+                            .await;
                     }
                 })
                 .await;
-            failed.into_inner()
+            queues
         }
     };
-    let retry = pass(coords).await;
-    let mut terminal_failed = 0;
-    if !retry.is_empty() && !writer.failed() && !progress::stop_requested() {
-        log_progress_error(
-            progress.bar(),
-            format!(
-                "z={z}: second-pass retry for {} tiles that failed in main pass",
-                retry.len()
-            ),
-        );
-        let still = pass(retry).await;
-        terminal_failed = still.len();
-        if terminal_failed > 0 {
-            progress.failed(terminal_failed as u64);
-            log_progress_error(
-                progress.bar(),
-                format!("z={z}: {terminal_failed} tiles still failed after second-pass retry"),
-            );
-        }
-    }
+    let terminal_failed = run_tile_passes(z, coords, pass, || writer.failed(), progress).await;
 
     // Let every admitted batch commit before reporting anything.
     let writer_failure = writer.failure();
@@ -2220,5 +2319,69 @@ mod map_pipeline_tests {
         assert!(!bundle_has_tile(&pool, 0, 0, 0).await.unwrap());
         pool.close().await;
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod failure_policy_tests {
+    use super::*;
+
+    fn progress() -> progress::Progress {
+        progress::Progress::start_with(
+            progress::Phase {
+                name: "imagery",
+                unit: "tiles",
+                levels: vec![progress::Level {
+                    label: "z1".into(),
+                    planned: 4,
+                    pending: 4,
+                }],
+                disk: None,
+                reserve: 0,
+            },
+            false,
+            None,
+        )
+    }
+
+    #[tokio::test]
+    async fn without_the_ui_a_failing_tile_is_requeued_once_then_fails_the_level() {
+        // MAP_ON_FAILURE is unset in tests: the long-standing quit policy.
+        let progress = progress();
+        let tally = LevelTally::default();
+        let exhausted = || async { TileOutcome::Exhausted };
+        let completes = || async { TileOutcome::Complete };
+        let pass = |coords: Vec<(u32, u32, u32)>| {
+            let (tally, progress) = (&tally, &progress);
+            async move {
+                let queues = TileQueues::default();
+                for (x, y, round) in coords {
+                    if x == 0 {
+                        queues
+                            .settle(1, x, y, round, exhausted, || false, tally, progress)
+                            .await;
+                    } else {
+                        queues
+                            .settle(1, x, y, round, completes, || false, tally, progress)
+                            .await;
+                    }
+                }
+                queues
+            }
+        };
+        let failed =
+            run_tile_passes(1, vec![(0, 0), (1, 0), (1, 1)], pass, || false, &progress).await;
+        assert_eq!(failed, 1);
+        let snap = progress.snapshot();
+        assert_eq!(snap.fetched, vec![2]);
+        assert_eq!(snap.failed, 1);
+        // Complete tiles never reach a decision; a broken writer keeps the tile for the next run.
+        let queues = TileQueues::default();
+        queues
+            .settle(1, 0, 0, 1, exhausted, || true, &tally, &progress)
+            .await;
+        assert_eq!(queues.requeued.into_inner(), vec![(0, 0, 2)]);
+        assert_eq!(queues.failed.load(Ordering::Relaxed), 0);
+        progress.finish().await;
     }
 }

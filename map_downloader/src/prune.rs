@@ -323,6 +323,16 @@ pub(crate) async fn prune_tiles(
     let selection = select_outside(pool, keep).await?;
     if selection.tiles.is_empty() {
         println!("{label}: every saved tile is inside the coverage plan.");
+    } else if crate::events::ask(
+        &format!("Prune {label}?"),
+        &format!("{label}: {} lie outside the coverage plan. Remove them now (the default), or keep them this time?", selection.describe()),
+        &["Remove them", "Keep them this run"],
+        0,
+    )
+    .await
+        == 1
+    {
+        println!("{label}: tiles outside the coverage plan kept this run ({}).", selection.describe());
     } else {
         println!(
             "{label}: pruning {} (pass --keep-outside to keep them).",

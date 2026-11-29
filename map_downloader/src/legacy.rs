@@ -390,7 +390,21 @@ pub(crate) async fn handle(
     if leftovers.is_empty() {
         return Ok(());
     }
-    if !requested() {
+    // In the session's terminal UI, ask instead of only pointing at the flag.
+    let asked = !requested()
+        && crate::events::ask(
+            "Older map data found",
+            &format!(
+                "Older map data beside {}: {}. Import it into the bundle and remove each leftover once its tiles are verified there?",
+                bundle.display(),
+                describe(&leftovers)
+            ),
+            &["Import and remove the leftovers", "Leave it (ask again next run)"],
+            1,
+        )
+        .await
+            == 0;
+    if !requested() && !asked {
         println!(
             "Older map data beside {}: {}. Run with --migrate-legacy to import it into the bundle and remove the leftovers after verification.",
             bundle.display(),

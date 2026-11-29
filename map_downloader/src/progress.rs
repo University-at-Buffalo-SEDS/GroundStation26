@@ -88,6 +88,9 @@ impl Counters {
     pub(crate) fn set_direct_interface(&self, interface: &str) {
         self.direct.lock().unwrap().interface = Some(interface.to_owned());
     }
+    pub(crate) fn clear_direct_interface(&self) {
+        *self.direct.lock().unwrap() = DirectStatus::default();
+    }
     /// Direct requests paused (reason, until) or running again (None).
     pub(crate) fn set_direct_pause(&self, paused: Option<(String, Instant)>) {
         self.direct.lock().unwrap().paused = paused;
@@ -533,6 +536,9 @@ fn active() -> &'static Mutex<Option<MultiProgress>> {
 /// Prints a message line to stderr above the live display (if one is drawn),
 /// so log lines from anywhere never tear the bars.
 pub(crate) fn log_line(line: impl AsRef<str>) {
+    if crate::events::log(false, line.as_ref()) {
+        return;
+    }
     match active().lock().unwrap().as_ref() {
         Some(multi) => {
             let _ = multi.println(line.as_ref());
@@ -652,6 +658,13 @@ impl Progress {
                         last_disk = Instant::now();
                     }
                     let snap = snapshot(&inner);
+                    if crate::events::enabled() {
+                        crate::events::emit(&crate::session::protocol::Event::Progress(
+                            (&snap).into(),
+                        ));
+                        tokio::time::sleep(TICK).await;
+                        continue;
+                    }
                     match &bars {
                         Some(bars) => draw(bars, &snap),
                         None if last_plain.elapsed() >= interval => {
@@ -664,6 +677,11 @@ impl Progress {
                 }
                 if let Some(bars) = &bars {
                     draw(bars, &snapshot(&inner));
+                }
+                if crate::events::enabled() {
+                    crate::events::emit(&crate::session::protocol::Event::Progress(
+                        (&snapshot(&inner)).into(),
+                    ));
                 }
             })
         });
@@ -682,6 +700,9 @@ impl Progress {
     }
 
     pub(crate) fn println(&self, line: impl AsRef<str>) {
+        if crate::events::log(false, line.as_ref()) {
+            return;
+        }
         match &self.multi {
             Some(multi) => {
                 let _ = multi.println(line.as_ref());
@@ -723,7 +744,7 @@ impl Progress {
 
     /// Prints the plain summary of the current level (non-terminal output).
     pub(crate) fn level_finished(&self) {
-        if self.multi.is_none() {
+        if self.multi.is_none() && !crate::events::enabled() {
             println!("{}", self.snapshot().plain_line());
         }
     }
