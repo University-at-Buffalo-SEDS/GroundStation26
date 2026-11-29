@@ -12,6 +12,7 @@ mod profile;
 mod progress;
 mod raster;
 mod repair;
+mod scan;
 mod storage;
 
 use std::f64::consts::PI;
@@ -974,23 +975,16 @@ async fn main() -> Result<()> {
             };
             let pool =
                 init_direct_bundle_pool_with_budget(&bundle_path, resume, budget.clone()).await?;
-            println!("Planning: counting saved tiles in {}", bundle_path.display());
-            let started = std::time::Instant::now();
-            let levels = plan::tile_levels(layer::current(), profile, max_zoom, Some(&pool)).await?;
-            let planned: u64 = levels.iter().map(|l| l.planned).sum();
-            let pending: u64 = levels.iter().map(|l| l.pending).sum();
-            println!(
-                "Planned {} {} tiles z{MIN_ZOOM}-{max_zoom}: {} saved, {} to fetch (counted in {:.1} s; each level checks its saved tiles before fetching)",
-                progress::count_text(planned),
-                layer::phase_name(layer::current()),
-                progress::count_text(planned - pending),
-                progress::count_text(pending),
-                started.elapsed().as_secs_f64()
-            );
+            let levels = scan::scan(
+                vec![plan::job(layer::current(), profile, max_zoom, Some(bundle_path.clone()))],
+                scan::Depth::Images,
+            )
+            .await?
+            .remove(0);
             let progress = progress::Progress::start(progress::Phase {
                 name: layer::phase_name(layer::current()),
                 unit: "tiles",
-                levels: levels.iter().map(plan::LevelPlan::progress_level).collect(),
+                levels: levels.iter().map(plan::progress_level).collect(),
                 disk: bundle_path.parent().map(Path::to_path_buf),
                 reserve: storage::minimum_free_bytes()?,
             });
@@ -998,24 +992,9 @@ async fn main() -> Result<()> {
             for (index, level) in levels.into_iter().enumerate() {
                 progress.begin_level(index);
                 let z = level.z;
-                let saved = level.planned - level.pending;
-                if saved >= 1000 {
-                    progress.println(format!(
-                        "z={z}: checking {} saved tiles (image header and trailer)",
-                        progress::count_text(saved)
-                    ));
-                }
-                let pending = match plan::pending_coords(layer::current(), profile, z, Some(&pool)).await {
-                    Ok(pending) => pending,
-                    Err(error) => {
-                        outcome = Err(error.context(format!("map zoom {z}: resume check failed")));
-                        break;
-                    }
-                };
-                progress.set_level_pending(index, pending.len() as u64);
                 if let Err(error) = fetch_tiles_for_zoom_async_to_db(
                     z,
-                    pending,
+                    level.pending,
                     &pool,
                     &client,
                     budget.clone(),
@@ -1069,11 +1048,13 @@ async fn main() -> Result<()> {
             );
         }
     } else {
-        let levels = plan::tile_levels(layer::current(), profile, max_zoom, None).await?;
+        let levels = scan::scan(vec![plan::job(layer::current(), profile, max_zoom, None)], scan::Depth::Keys)
+            .await?
+            .remove(0);
         let progress = progress::Progress::start(progress::Phase {
             name: layer::phase_name(layer::current()),
             unit: "tiles",
-            levels: levels.iter().map(plan::LevelPlan::progress_level).collect(),
+            levels: levels.iter().map(plan::progress_level).collect(),
             disk: Some(tiles_root.clone()),
             reserve: storage::minimum_free_bytes()?,
         });
@@ -1081,9 +1062,8 @@ async fn main() -> Result<()> {
         for (index, level) in levels.into_iter().enumerate() {
             progress.begin_level(index);
             let z = level.z;
-            let coords = plan::pending_coords(layer::current(), profile, z, None).await?;
             if let Err(error) =
-                fetch_tiles_for_zoom_async(z, coords, &tiles_root, &client, &progress).await
+                fetch_tiles_for_zoom_async(z, level.pending, &tiles_root, &client, &progress).await
             {
                 outcome = Err(if error.is::<progress::Stopped>() {
                     anyhow::Error::new(progress::Stopped)
