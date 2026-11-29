@@ -1,0 +1,207 @@
+//! Valve state, GPS, layout, translation and map configuration routes.
+
+use super::*;
+
+/// Returns the most recent decoded valve-state row.
+pub(super) async fn get_valve_state(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if let Err(response) = authorize_headers(&state, &headers, Permission::ViewData).await {
+        return response;
+    }
+    // Latest valve state row: data_type = 'VALVE_STATE'
+    let db = state.telemetry_db_pool();
+    let row = sqlx::query(
+        r#"
+        SELECT timestamp_ms, values_json, payload_json
+        FROM telemetry
+        WHERE data_type = 'VALVE_STATE'
+        ORDER BY timestamp_ms DESC
+        LIMIT 1
+        "#,
+    )
+    .fetch_optional(&db)
+    .await
+    .unwrap_or(None);
+
+    let valve_state = row.map(|r| {
+        let timestamp_ms: i64 = r.get::<i64, _>("timestamp_ms");
+        let values = values_from_row(&r);
+        let to_bool = |idx: usize| -> Option<bool> { value_at(&values, idx).map(|x| x >= 0.5) };
+
+        ValveStateMsg {
+            timestamp_ms,
+            pilot_open: to_bool(0),
+            normally_open_open: to_bool(1),
+            dump_open: to_bool(2),
+            igniter_on: to_bool(3),
+            nitrogen_open: to_bool(4),
+            nitrous_open: to_bool(5),
+            retract_plumbing: to_bool(6),
+        }
+    });
+
+    Json(valve_state).into_response()
+}
+pub(super) async fn get_antenna_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = authorize_headers(&state, &headers, Permission::ViewData).await {
+        return response;
+    }
+    Json(crate::antenna::snapshot()).into_response()
+}
+/// Returns the latest GPS fix stored in telemetry history.
+pub(super) async fn get_gps(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if let Err(response) = authorize_headers(&state, &headers, Permission::ViewData).await {
+        return response;
+    }
+    let live_rocket = {
+        let fixes = state.latest_gps_fix_by_sender.lock().unwrap();
+        ["RF", "GB", "FC"]
+            .iter()
+            .filter_map(|sender_id| fixes.get(*sender_id))
+            .chain(fixes.values())
+            .find_map(|values| gps_point_from_values(values))
+    };
+    if live_rocket.is_some() {
+        return Json(GpsResponse {
+            rocket: live_rocket,
+        })
+        .into_response();
+    }
+
+    let db = state.telemetry_db_pool();
+    // Prefer the normalized GPS stream, but keep compatibility with older row tags.
+    let row = sqlx::query(
+        r#"
+        SELECT values_json, payload_json
+        FROM telemetry
+        WHERE data_type IN ('GPS_DATA', 'GPS', 'ROCKET_GPS')
+        ORDER BY timestamp_ms DESC
+        LIMIT 1
+        "#,
+    )
+    .fetch_optional(&db)
+    .await
+    .unwrap_or(None);
+
+    let rocket = row.and_then(|r| gps_point_from_values(&values_from_row(&r)));
+
+    Json(GpsResponse { rocket }).into_response()
+}
+pub(super) fn gps_point_from_values(values: &[Option<f32>]) -> Option<GpsPoint> {
+    match (value_at(values, 0), value_at(values, 1)) {
+        (Some(lat), Some(lon)) => Some(GpsPoint {
+            lat: lat as f64,
+            lon: lon as f64,
+        }),
+        _ => None,
+    }
+}
+/// Serves the current frontend layout configuration.
+pub(super) async fn get_layout(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let principal = match authorize_headers(&state, &headers, Permission::ViewData).await {
+        Ok(principal) => principal,
+        Err(response) => return response,
+    };
+    match layout::load_layout() {
+        Ok(mut layout) => {
+            if !principal.permissions.send_commands {
+                layout.actions_tab.actions.clear();
+            } else if !principal.command_access.allowed_commands.is_empty() {
+                layout.actions_tab.actions.retain(|action| {
+                    principal
+                        .command_access
+                        .allowed_commands
+                        .iter()
+                        .any(|cmd| cmd == &action.cmd)
+                });
+            }
+            Json(layout).into_response()
+        }
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+    }
+}
+pub(super) async fn get_translation_catalog(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<TranslationCatalogQuery>,
+) -> impl IntoResponse {
+    if let Err(response) = authorize_headers(&state, &headers, Permission::ViewData).await {
+        return response;
+    }
+    Json::<TranslationCatalogResponse>(i18n::catalog_for_lang(&query.lang)).into_response()
+}
+pub(super) async fn post_translate_texts(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<TranslateRequest>,
+) -> impl IntoResponse {
+    if let Err(response) = authorize_headers(&state, &headers, Permission::ViewData).await {
+        return response;
+    }
+    Json::<TranslateResponse>(i18n::translate_texts(req).await).into_response()
+}
+/// Returns the UI layout metadata for the loadcell calibration tab.
+pub(super) async fn get_calibration_config(
+    State(_state): State<Arc<AppState>>,
+    _headers: HeaderMap,
+) -> impl IntoResponse {
+    Json(loadcell::calibration_tab_layout()).into_response()
+}
+#[derive(Serialize)]
+pub(super) struct MapConfigDto {
+    pub(super) max_native_zoom: u32,
+    pub(super) max_display_zoom: u32,
+    pub(super) default_center_lat: f64,
+    pub(super) default_center_lon: f64,
+    pub(super) default_zoom: f64,
+    pub(super) map_title: String,
+    pub(super) tracked_asset_label: String,
+}
+/// Returns the map configuration derived from bundled map assets.
+pub(super) async fn get_map_config(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if let Err(response) = authorize_headers(&state, &headers, Permission::ViewData).await {
+        return response;
+    }
+    let max_native_zoom = match detect_max_native_zoom(&selected_map_region()).await {
+        Ok(Some(z)) => z,
+        Ok(None) => 12,
+        Err(e) => {
+            eprintln!("WARNING: failed to detect max native zoom: {e:#}");
+            12
+        }
+    };
+
+    Json(MapConfigDto {
+        max_native_zoom,
+        max_display_zoom: max_native_zoom.saturating_add(1),
+        default_center_lat: if crate::rrls::is_rrls() { 43.001 } else { 31.0 },
+        default_center_lon: if crate::rrls::is_rrls() {
+            -78.790
+        } else {
+            -99.0
+        },
+        default_zoom: if crate::rrls::is_rrls() { 12.0 } else { 7.0 },
+        map_title: if crate::rrls::is_rrls() {
+            "RRLS Map"
+        } else {
+            "Map"
+        }
+        .to_string(),
+        tracked_asset_label: "Tracked Asset".to_string(),
+    })
+    .into_response()
+}

@@ -309,7 +309,7 @@ const SEQUENCES: &[Spec] = &[
             "backend/src/apogee_planner.rs:apply_refusal",
             "backend/src/apogee_planner.rs:apply",
             "backend/src/apogee_planner/solver.rs:solve",
-            "backend/src/web.rs:save_fill_targets",
+            "backend/src/web/status_routes.rs:save_fill_targets",
         ],
         config_keys: &[
             "fill_targets.nitrous.target_mass_kg",
