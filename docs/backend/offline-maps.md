@@ -33,10 +33,19 @@ is 1024 requests (64 with `--direct-interface`); `--max-concurrent` remains
 available for explicit local tuning. Existing downloaded tiles are retained
 across restarts.
 
-One live display shows the whole run: an overall bar across every zoom and
-phase, the current level's bar, rate, bytes written, skipped/failed/retrying
-counts, route and free disk; off a terminal the same numbers print as plain
-lines. Ctrl-C commits what is in flight and exits.
+On a terminal the whole run is one full-screen terminal UI (also over SSH):
+region picker, an overall bar and ETA across every phase (each phase at its
+own rate, weighted by expected time), the current phase and level, rates and
+counters, a log panel for warnings and retries, and a settings screen (`s`:
+concurrency, bandwidth and interface live; layers, regions, terrain zoom,
+refresh, pruning and disk reserve from the next phase). A tile or buildings
+chunk that uses up its retries pauses while the rest continues and asks: retry
+now, retry later, try another interface or the normal route, skip, skip all
+similar, or quit cleanly. Off a terminal or with `--non-interactive` the same
+numbers print as plain lines and `--on-failure quit|skip|retry` decides
+(default `quit`, the old behaviour; `skip` finishes without the item and exits
+3). Ctrl-C commits what is in flight and exits 130. Keys, captures and
+details: `map_downloader/README.md` ("Terminal UI").
 
 A completed run upgrades the bundles in place: tiles outside the coverage plan
 (by default the default regions plus this run's selection) are pruned and the

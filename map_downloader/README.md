@@ -5,61 +5,274 @@ restart; do **not** delete the database to use these fixes. Parallel HTTP downlo
 feed one bounded SQLite batch writer. A failed read or commit stops the run with
 an error.
 
-## Progress display
+## Terminal UI
 
-Before downloading, a "Scanning existing map data" screen checks which planned
-tiles the bundle already holds:
+`./download_map.py` checks its options and replaces itself with one
+`map_downloader --session` process that runs the whole download: planning,
+imagery, terrain and buildings. On a terminal (including SSH to the station
+Pi) that process draws one full-screen UI on the terminal's alternate screen
+for the whole run and gives the terminal back clean when it ends (normal exit,
+Ctrl-C, SIGTERM/SIGHUP or a crash), followed by a short plain summary. Nothing
+scrolls past or wraps into the rest of the terminal: warnings such as
+`HTTP 502 Bad Gateway; retrying in 30 s` go to the log panel.
 
-```
-scanning        [==============>             ] 23,034/45,450  50.7%  ETA 0h00m01s
-imagery         [==============>             ] found 23,034 of 45,450 needed
-```
+Each phase runs as a headless worker (the same binary with `MAP_EVENTS=1`)
+that reports progress and log lines to the session and takes its answers and
+live settings on stdin, so per-phase state (layer, regions, sockets bound to
+an interface) stays separate and a failing phase cannot leave the terminal in
+raw mode. The screen redraws only when something changed, at most every
+150 ms, and adapts to resizes down to 80x24.
 
-Each zoom's planned tiles are cut into column chunks that never span the gap
-between two coverage boxes, and a pool of read-only connections (one per CPU,
-2 to 8; WAL readers, so the station keeps reading) runs one primary-key range
-query per chunk in parallel. Saved tiles outside the plan (older, wider
-coverage) are never read. `download_map.py` first runs `map_downloader --plan`,
-which scans keys only (instant) for every phase it will run (imagery, terrain,
-buildings) and draws on stderr; the run itself also checks each found image's
-header and trailer, as resume always has, then switches to the download
-display with every found tile counted as done. Off a terminal the scan prints
-the same numbers as plain lines.
-
-One live display covers the whole run:
+Without `--regions` the run starts with the region picker (counts are zoom
+9-17 imagery tiles):
 
 ```
-overall         [=======>                    ] 12,400/52,118  23.8%  ETA 0h14m02s
-1/3 imagery z12 [=============>              ] 1,204/2,400  50.2%  ETA 0h01m10s
-  32.1 tiles/s  0.85 MiB/s  written 124.3 MiB  skipped 10,200  failed 0  retrying 3
-  route direct via eth1  disk 412.3 GiB free (reserve 2.0 GiB)
+ GroundStation map download · groundstation · default regions          00:00:00
+ dataset backend/data/maps/north_america  route normal (configured)
+ disk free - (reserve 2048 MiB)  concurrency 1024 · cap 2.5 MiB/s
+┌ High-detail map regions ─────────────────────────────────────────────────────┐
+│ Pick the high-detail regions (zoom 9-17); other coverage is unchanged.       │
+│                                                                              │
+│ [x] URRG launch field (Potter, NY)             12,474 tiles  ~311-498 MB     │
+│ [ ] UB campus (Buffalo, NY)                     7,246 tiles  ~181-289 MB     │
+│ [ ] Midland, TX (city, airport, launch site)   12,807 tiles  ~320-512 MB     │
+│                                                                              │
+│ Total: 12,474 tiles, ~311-498 MB of imagery                                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+ ↑↓  move  space  toggle  a  all  enter  download  q  cancel
 ```
 
-- **overall**: one bar for every planned unit of every zoom and every phase
-  (tiles; buildings count z12 chunks, a split adds its four children). It
-  never resets: saved tiles count as done from the start, fetched tiles add
-  as they commit.
-- the second bar is the current phase and level (zoom, or buildings chunks).
-- ETAs count only the work left to fetch, at the rate measured in this run;
-  phases not started yet use the rate of an earlier phase with the same unit
-  (buildings default to 6 s per chunk). Until something has been fetched the
-  ETA shows `--` rather than a guess.
-- `skipped` is tiles already saved, `failed` tiles that will not complete in
-  this run, `retrying` tiles waiting out a retry backoff.
+While it runs (captured at 80x24, part way through buildings):
 
-Off a terminal (logs, CI, `MAP_PROGRESS_PLAIN=1`) the same numbers print as one
-line every `MAP_PROGRESS_INTERVAL_S` seconds (default 15) and at the end of
-each level, overall first:
+```
+ GroundStation map download · groundstation · regions urrg,ub          01:12:09
+ dataset backend/data/maps/north_america  route direct via eth1
+ disk 52.0 GiB free (reserve 2.0 GiB)  concurrency 64 · cap 2.5 MiB/s
+┌ Overall (all phases) ────────────────────────────────────────────────────────┐
+│████████████████████████████████████████████░░░░░░░░░░░░  79.3%  ETA 0h29m04s │
+│ ✓ imagery     1,204,311/1,204,311   tiles  done                              │
+│ ✓ terrain        45,120/45,120      tiles  done                              │
+│ ▶ buildings         241/320         chunks ETA 0h29m04s                      │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Phase 3/3: buildings · z12 ──────────────────────────────────────────────────┐
+│████████████████████████████████████░░░░░░░░░░░░ 241/320  75.3%  ETA 0h29m04s │
+│ 2.7 chunks/min · 0.23 MiB/s · written 96.0 MiB                               │
+│ fetched 41  saved before 200  failed 0  retrying 1                           │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Log ─────────────────────────────────────────────────────────────────────────┐
+│ 01:12:09 Counting what each phase still needs (scanning saved map data)...   │
+│ 01:12:09 Plan: imagery 1,204,311 tiles (1,152,311 saved); terrain 45,120 tile│
+│ 01:12:09 imagery complete.                                                   │
+│ 01:12:09 terrain complete.                                                   │
+│ 01:12:09 Buildings chunk 12/1150/1504: 1843 building(s) in 9 tile(s); 80 chun│
+│ 01:12:09 Buildings chunk 12/1150/1505: HTTP 502 Bad Gateway; retrying in 30 s│
+│ 01:12:09 Buildings chunk 12/1150/1505: HTTP 502 Bad Gateway; retrying in 60 s│
+└──────────────────────────────────────────────────────────────────────────────┘
+ q  stop  s  settings  ↑↓ pgup/pgdn  log  end  follow  ?  help
+```
+
+- **Header**: profile, regions, dataset directory, route (interface, paused
+  or fallback state) and free disk against the reserve, concurrency and
+  bandwidth cap.
+- **Overall**: every phase of the run with its own counts and ETA. Each
+  phase's ETA comes from its own measured rate; a phase not started yet uses
+  the rate of an earlier phase with the same unit (terrain borrows the
+  imagery tile rate, buildings never do: they start at 6 s per chunk, marked
+  `est.`). The overall ETA is their sum, and the overall bar is weighted by
+  each phase's expected time, so a million quick tiles no longer read 99.9 %
+  while 300 slow buildings chunks remain. The bar never moves back.
+- **Phase**: the current phase and level (zoom, or the buildings chunk set)
+  with its ETA, rate (slow units per minute), MiB/s and bytes written, and
+  `fetched`, `saved before` (already in the bundle), `failed`, `retrying`
+  (waiting out a backoff) and decisions waiting for you. Before downloading
+  it shows the scan of saved tiles (`Planning: scanning saved map data`).
+- **Log**: everything the phases print, warnings highlighted; scroll it.
+
+### Keys
+
+| Key | Where | Does |
+|-----|-------|------|
+| `q` | main | stop cleanly (asks first) |
+| `Ctrl-C` | anywhere | stop cleanly at once: no new work, everything in flight commits, exit 130; again quits immediately (committed data is kept) |
+| `s` | main, prompts | settings screen (`Esc`/`s` back) |
+| `?` | main | key help |
+| `↑ ↓ PgUp PgDn Home End` | main | scroll the log (`End` follows the newest line) |
+| `1`-`6`, `↑ ↓ Enter` | failure prompt | choose an answer |
+| `a` | failure prompt | give the next answer to every waiting item |
+| `↑ ↓`, `← →`/space, `Enter`, `R` | settings | select, change, type a value, restart the run |
+| `↑ ↓`, space, `a`, `Enter`, `q` | region picker | move, toggle, all, start, cancel |
+| `q`/`Enter` | finished | exit |
+
+### When a tile or chunk keeps failing
+
+A tile gets 40 attempts with backoff, a buildings chunk 8 (backoff 30 s
+doubling to 4 min; `MAP_BUILDINGS_RETRY_BASE_S` changes the 15 s base). When
+an item uses them up it pauses, the rest of the work carries on, and the UI
+asks:
+
+```
+ GroundStation map download · groundstation · regions urrg,ub          01:12:09
+ dataset backend/data/maps/north_america  route direct via eth1
+ disk 52.0 GiB free (reserve 2.0 GiB)  concurrency 64 · cap 2.5 MiB/s
+┌ Overall (all phases) ────────────────────────────────────────────────────────┐
+│████████████████████████████████████████████░░░░░░░░░░░░  79.3%  ETA 0h29m04s │
+│ ✓ imagery     1,204,311/1,204,311   tiles  done                              │
+│ ✓ terrain        45,120/45,120      tiles  done                              │
+│ ▶ buildings         241/320         chunks ETA 0h29m04s                      │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Phase 3/3: buildings · z12 ──────────────────────────────────────────────────┐
+│████████████████████████████████████░░░░░░░░░░░░ 241/320  75.3%  ETA 0h29m04s │
+│ 2.7 chunks/min · 0.23 MiB/s · written 96.0 MiB                               │
+│┌ buildings chunk 12/1150/1505 needs a decision ─────────────────────────────┐│
+└│ Reason: HTTP 502 Bad Gateway                                               │┘
+┌│ Failed 8 attempts. Other work continues; this chunk waits.                 │┐
+││                                                                            ││
+││ ▶ 1 Retry now                                                              ││
+││   2 Retry later (requeue at the end)                                       ││
+││   3 Try a different interface...                                           ││
+││   4 Skip this item                                                         ││
+││   5 Skip all similar failures this run (buildings: HTTP 502)               ││
+││   6 Quit (clean stop, everything committed)                                ││
+└└────────────────────────────────────────────────────────────────────────────┘┘
+ 1-6/↑↓  choose  enter  decide  s  settings  ctrl-c  stop
+```
+
+1. **Retry now** with a fresh budget.
+2. **Retry later**: requeued at the end of its level.
+3. **Try a different interface**: switches the run's downloads (tiles and
+   Overpass) to the normal route, `auto` or a detected physical interface,
+   then retries now. This is an explicit choice, so it may use the normal
+   route even without `--direct-fallback`; later phases keep it.
+
+   ```
+   ┌ buildings chunk 12/1150/1505 needs a decision ─────────────────────────────┐
+   │ Reason: HTTP 502 Bad Gateway                                               │
+   │ Failed 8 attempts. Other work continues; this chunk waits.                 │
+   │                                                                            │
+   │ Send the run's downloads through:                                          │
+   │ ▶ normal route (no interface binding)                                      │
+   │   auto (default-route interface, now eth1)                                 │
+   │   eth0                                                                     │
+   │   eth1                                                                     │
+   │   wlan0                                                                    │
+   │ enter: switch and retry now · esc: back                                    │
+   └────────────────────────────────────────────────────────────────────────────┘
+   ```
+4. **Skip this item**: the phase finishes without it.
+5. **Skip all similar failures this run**: same phase and class (`HTTP 502`,
+   `timeout`, `connection`, `DNS`, ...); later ones are skipped without asking.
+6. **Quit**: a clean stop, everything committed (exit 130).
+
+The prompt shows the reason and how many times the item failed; several
+waiting items queue (`1 of 3`). A phase that skipped anything finishes its
+other work, leaves pruning for a complete run and the run exits with status 3;
+run again to fetch what was skipped.
+
+Without the UI (no terminal, `CI` set, `--non-interactive`, `--test`,
+`--repair-tile`) the run prints plain lines and `--on-failure`
+(`MAP_ON_FAILURE`) decides:
+
+- `quit` (default, the downloader's long-standing behaviour): requeue the item
+  once at the end of its level; if it fails again the phase fails after that
+  level and the run stops (exit 1; committed data is kept);
+- `skip`: requeue once, then skip it (exit 3 at the end, no pruning);
+- `retry`: requeue it up to 5 times, then as `quit`.
+
+```
+buildings chunk 12/1150/1504 failed 8 attempts (HTTP 502 Bad Gateway): requeued at the end of this level (--on-failure skip).
+buildings chunk 12/1150/1504 failed 8 attempts for the 2nd time (HTTP 502 Bad Gateway): skipped for this run (--on-failure skip).
+buildings: 1 item(s) skipped this run; everything else is saved. Pruning is left for a complete run; run again to fetch them.
+```
+
+### Settings
+
+`s` opens the settings screen. Each entry says when a change takes effect:
+`live` (the running phase takes it at once), `next phase`, or `restart` (`R`
+stops the current phase cleanly and restarts the run with the new settings).
+Changes that alter the plan (regions, terrain zoom, refresh age, profile)
+recount it before the next phase.
+
+```
+ GroundStation map download · groundstation · regions urrg,ub          01:12:09
+ dataset backend/data/maps/north_america  route direct via eth1
+ disk 52.0 GiB free (reserve 2.0 GiB)  concurrency 64 · cap 2.5 MiB/s
+┌ Settings ────────────────────────────────────────────────────────────────────┐
+│ Concurrency                 64                 ◀▶ ⏎  [live]                  │
+│ Bandwidth cap (MiB/s)       2.5                ◀▶ ⏎  [live]                  │
+│ Interface                   eth1               ◀▶    [live]                  │
+│ Normal-route fallback       off                ◀▶    [next phase]            │
+│ Regions                     urrg,ub            ⏎     [next phase]            │
+│ Layer: imagery              on                 ◀▶    [next phase]            │
+│ Layer: terrain              on                 ◀▶    [next phase]            │
+│ Layer: buildings            on                 ◀▶    [next phase]            │
+│ Terrain max zoom            12                 ◀▶ ⏎  [next phase]            │
+│ Refresh older than (days)   0                  ◀▶ ⏎  [next phase]            │
+│ Prune when complete         default            ◀▶    [next phase]            │
+│ Disk reserve (MiB)          2048               ◀▶ ⏎  [next phase]            │
+│ Profile                     groundstation      ◀▶    [restart]               │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Interface ───────────────────────────────────────────────────────────────────┐
+│ Where requests go: normal (the system route, e.g. a VPN), auto (the          │
+│default-route physical interface) or a named interface (MAP_DIRECT_INTERFACE).│
+│Switching applies live.                                                       │
+└──────────────────────────────────────────────────────────────────────────────┘
+ ↑↓  select  ←→  change  enter  edit  R  restart run  esc  back
+```
+
+Concurrency can be lowered live; raising it above the value the phase started
+with applies from the next phase (that value sized the file-descriptor limit).
+Every setting is one entry in `src/session/settings.rs` (`DEFS`: key, label,
+description, type, scope, environment variable); adding a setting is adding an
+entry there, plus a key in `src/live.rs` if it should apply live.
+
+Questions the phases have also become dialogs: importing older map data found
+beside a bundle (`--migrate-legacy` without asking) and, when a completed
+phase would prune data outside the coverage, whether to remove it now
+(the default) or keep it this run.
+
+### Plain output
+
+Off a terminal the session runs the same phases one after another, as
+`download_map.py` used to: `map_downloader --plan` first (keys-only scan of
+every phase), then each phase with the overall numbers. The scan prints
+
+```
+Scanning existing map data: 45,450 planned tiles, checking saved tile keys with 8 parallel readers
+scanning: 23,034/45,450  50.7% ... | imagery found 23,034 of 45,450 needed
+```
+
+and the download one line every `MAP_PROGRESS_INTERVAL_S` seconds (default
+15) and at the end of each level, overall first:
 
 ```
 progress: overall 132/913  14.5%  ETA 0h01m48s | 1/1 imagery z5 66/180  36.7%  ETA 0h00m16s | 7.3 tiles/s ...
 ```
 
-The display redraws in place four times a second (fine over SSH); log lines
-print above it. Ctrl-C stops admitting tiles, lets the batches in flight
-commit, clears the display and exits with status 130 (`download_map.py` waits
-for it rather than killing it); a second Ctrl-C exits at once. Committed tiles
-are always kept: each batch is its own transaction, and the next run resumes.
+Ctrl-C reaches the running phase, which stops admitting tiles, lets the
+batches in flight commit and exits with status 130 (the session waits for it);
+a second Ctrl-C exits at once. Committed tiles are always kept: each batch is
+its own transaction, and the next run resumes.
+
+### How the scan works
+
+Each zoom's planned tiles are cut into column chunks that never span the gap
+between two coverage boxes, and a pool of read-only connections (one per CPU,
+2 to 8; WAL readers, so the station keeps reading) runs one primary-key range
+query per chunk in parallel. Saved tiles outside the plan (older, wider
+coverage) are never read. The plan scans keys only (instant) for every phase;
+each phase also checks each found image's header and trailer, as resume
+always has, and then counts every found tile as done.
 
 ## Upgrading existing data
 
@@ -99,8 +312,8 @@ A run upgrades the bundles it writes instead of adding to them:
   split records wholesale; nothing is appended beside the old data.
 - **Leftovers from older installs.** A via-tiles directory (`tiles/`,
   `terrain/`) or half-built bundle (`*.sqlite.tmp`, `*.sqlite3.tmp`) beside a
-  bundle is reported. `--migrate-legacy` (or yes at `download_map.py`'s prompt
-  on a terminal) imports every valid tile the bundle lacks, reads each back and
+  bundle is reported. `--migrate-legacy` (or "Import" in the terminal UI's
+  dialog) imports every valid tile the bundle lacks, reads each back and
   compares it, and only then deletes the leftover; invalid files stay and are
   counted. The result is one database per layer per region.
 
@@ -151,11 +364,15 @@ A startup probe (three tries) checks the interface. If it fails, the run stops
 with the reason and what to check (no such interface, no route through it,
 binding refused) instead of downloading anything another way. During a run,
 three consecutive direct failures pause direct requests for thirty seconds;
-the progress display shows `route direct via eth1: <reason>, retrying in N s`,
+the header (or the plain progress line) shows `route direct via eth1: <reason>, retrying in N s`,
 tiles keep their retry allowance, and the next request tries the same
 interface again. The normal route is never used unless you pass
 `--direct-fallback` (`MAP_DIRECT_FALLBACK=1`), which restores the old
-behaviour of switching to the normal route while the interface is paused.
+behaviour of switching to the normal route while the interface is paused. In
+the terminal UI you can also switch the run to another interface or the
+normal route yourself: from a failure prompt ("Try a different interface") or
+the Interface setting; that explicit choice is the only other way the normal
+route gets used.
 
 HTTP concurrency defaults to 64 when bound to an interface (1024 otherwise):
 a single uplink given 1024 parallel requests times them out, which looked like
