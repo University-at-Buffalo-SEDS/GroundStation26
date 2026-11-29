@@ -594,7 +594,7 @@ const STOP: &[Spec] = &[
             "backend/src/radio_reject_test.rs:allowed_state",
             "backend/src/radio_reject_test.rs:note_abort",
             "backend/src/radio_reject_test.rs:tick",
-            "backend/src/comms.rs:radio_test_wire",
+            "backend/src/comms/fd_io.rs:radio_test_wire",
         ],
         config_keys: &[],
     },
