@@ -52,10 +52,8 @@ recorded, so a stopped run resumes; `--no-bundle-resume`, `--no-bundle` and
 only: `SEDS-GroundStation-map-downloader/0.1 (+https://github.com/University-at-Buffalo-SEDS/GroundStation26)`.
 
 The public Overpass servers ask heavy automated users to run their own
-instance. The RRLS regions are a few dozen chunks; the default GroundStation
-regions (the Buffalo–Rochester corridor and the large West Texas box) are
-about 3,500 chunks and roughly 1 GB of replies. For those, narrow `--regions`
-or point `MAP_BUILDINGS_OVERPASS_URL` at a self-hosted or another public
+instance. Both profiles default to UB, URRG and Midland: a few dozen chunks.
+`MAP_BUILDINGS_OVERPASS_URL` points at a self-hosted or another public
 instance.
 
 ## Storage
@@ -91,9 +89,7 @@ SQLite pages. OpenStreetMap building counts (November 2026) and estimates:
 | --- | --- | --- | --- |
 | URRG (Potter, NY) | ~9,900 | ~0.3 MB | ~13 MB |
 | UB (Buffalo, NY) | ~87,000 | ~3 MB | ~115 MB |
-| Midland, TX | ~60,000 (estimate) | ~2 MB | ~80 MB |
-| Buffalo–Rochester corridor (default GroundStation) | ~700,000–900,000 (estimate) | ~25–30 MB | ~1 GB |
-| West Texas box (default GroundStation) | ~200,000–300,000 (estimate) | ~8–10 MB | ~350 MB |
+| Midland, TX (city and launch area) | ~60,000 (estimate) | ~2 MB | ~80 MB |
 
 ## Routes
 

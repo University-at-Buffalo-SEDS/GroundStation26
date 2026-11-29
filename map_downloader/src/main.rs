@@ -59,14 +59,6 @@ const BASE_COVERAGE_MAX_ZOOM: u32 = 8;
 /// lon_min, lat_min, lon_max, lat_max
 const NA_BOUNDS: (f64, f64, f64, f64) = (-170.0, 5.0, -50.0, 83.0);
 
-/// Higher-detail region: Buffalo <-> Rochester corridor.
-/// lon_min, lat_min, lon_max, lat_max
-const BUFFALO_ROCHESTER_BOUNDS: (f64, f64, f64, f64) = (-79.30, 42.70, -77.25, 43.40);
-
-/// Higher-detail region: West Texas desert / Trans-Pecos area.
-/// lon_min, lat_min, lon_max, lat_max
-const TEXAS_DESERT_BOUNDS: (f64, f64, f64, f64) = (-106.80, 29.00, -101.00, 32.60);
-
 /// Higher-detail region: URRG launch field and recovery area near Potter, NY.
 /// The official URRG field map is centered near 42.7004 N, 77.1941 W:
 /// https://www.urrg.us/content.aspx (Field Map).
@@ -77,11 +69,9 @@ fn coverage_bounds(z: u32) -> &'static [(f64, f64, f64, f64)] {
     if z <= BASE_COVERAGE_MAX_ZOOM {
         &[NA_BOUNDS]
     } else {
-        // MAP_REGIONS (validated in main) replaces the default detail regions.
-        profile::selected_regions()
-            .ok()
-            .flatten()
-            .unwrap_or(&[BUFFALO_ROCHESTER_BOUNDS, TEXAS_DESERT_BOUNDS, URRG_BOUNDS])
+        // UB, URRG and Midland by default; MAP_REGIONS (validated in main)
+        // replaces them.
+        profile::detail_regions(z)
     }
 }
 
@@ -1028,7 +1018,7 @@ async fn main() -> Result<()> {
 
 /// Download satellite tiles at zoom level `z` with tiered coverage:
 /// - z=0..=8: full North America bounds
-/// - z=9..=MAX: Buffalo/Rochester + West Texas desert + URRG bounds
+/// - z=9..=MAX: the high-detail regions (UB, URRG, Midland by default)
 async fn fetch_tiles_for_zoom_async(
     z: u32,
     tiles_root: &Path,
@@ -1729,17 +1719,14 @@ mod bundle_database_tests {
             assert_eq!(coverage_bounds(z), &[NA_BOUNDS]);
         }
         for z in BASE_COVERAGE_MAX_ZOOM + 1..=DEFAULT_MAX_ZOOM {
-            assert_eq!(
-                coverage_bounds(z),
-                &[BUFFALO_ROCHESTER_BOUNDS, TEXAS_DESERT_BOUNDS, URRG_BOUNDS]
-            );
-            // URRG's field map center was outside the old Buffalo/Rochester bounds.
+            assert_eq!(coverage_bounds(z), profile::detail_regions(z));
+            assert!(coverage_bounds(z).contains(&profile::UB_BOUNDS));
+            assert!(coverage_bounds(z).contains(&profile::MIDLAND_LAUNCH_BOUNDS));
             let (x, y) = lonlat_to_tile(-77.1941, 42.7004, z);
             let (x_min, x_max, y_min, y_max) = tile_range_for_bounds(URRG_BOUNDS, z);
             assert!((x_min..=x_max).contains(&x));
             assert!((y_min..=y_max).contains(&y));
         }
-        assert!(-77.1941 > BUFFALO_ROCHESTER_BOUNDS.2);
     }
 
     fn scratch(label: &str) -> PathBuf {

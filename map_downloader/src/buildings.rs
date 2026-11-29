@@ -76,10 +76,9 @@ const SMALL_TYPES: &[&str] =
 /// The high-detail regions buildings cover: the profile's (MAP_REGIONS-aware)
 /// detail boxes, never the continental base coverage.
 pub(crate) fn regions(profile: Profile) -> &'static [Bounds] {
-    match profile {
-        Profile::GroundStation => profile.bounds(crate::BASE_COVERAGE_MAX_ZOOM + 1),
-        Profile::Rrls => profile.bounds(crate::DEFAULT_MAX_ZOOM),
-    }
+    // The first detail zoom has every region (the Midland city box ends
+    // before the deepest imagery zoom).
+    profile.bounds(crate::BASE_COVERAGE_MAX_ZOOM + 1)
 }
 
 /// Tile bounds as (lon_min, lat_min, lon_max, lat_max).
@@ -929,7 +928,7 @@ mod tests {
     fn regions_are_the_high_detail_boxes_only() {
         let gs = regions(Profile::GroundStation);
         assert!(!gs.contains(&crate::NA_BOUNDS));
-        assert!(gs.contains(&crate::URRG_BOUNDS) && gs.contains(&crate::BUFFALO_ROCHESTER_BOUNDS));
+        assert!(gs.contains(&crate::URRG_BOUNDS) && gs.contains(&crate::profile::UB_BOUNDS));
         assert_eq!(regions(Profile::Rrls), crate::profile::RRLS_BOUNDS);
         // A continental point far from every box gets no chunk.
         let all = chunks(gs);

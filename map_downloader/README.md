@@ -47,8 +47,11 @@ six-second connection and thirty-second total deadlines. SQLite cache, coordinat
 state consume additional memory. HTTP concurrency and existing bandwidth limits
 remain configurable as before.
 
-Default coverage caches North America at zooms 0–8 and Buffalo/Rochester, West
-Texas, and the URRG launch/recovery area near Potter, NY at zooms 9–17. The URRG
+Default coverage caches North America at zooms 0–8 and the three high-detail
+regions at zooms 9–17: UB, the URRG launch/recovery area near Potter, NY, and
+Midland, TX (city and airport to zoom 16, plus the West Texas launch site with
+about 10 km of recovery area to zoom 17). These are the same regions as the
+RRLS profile below; `--regions` picks a subset. The URRG
 bounds are longitude -77.30 to -77.05, latitude 42.60 to 42.80 (about 20 × 22 km),
 around the [official URRG field map](https://www.urrg.us/content.aspx) at
 4270 NY-364. Both download modes use the same coverage, de-duplicate overlapping
@@ -97,14 +100,11 @@ counts toward the 50 GB dataset cap. `--no-buildings` skips it,
 | --- | --- | --- | --- |
 | URRG | ~9,900 | ~0.3 MB | ~13 MB |
 | UB | ~87,000 | ~3 MB | ~115 MB |
-| Midland | ~60,000 (estimate) | ~2 MB | ~80 MB |
-| Buffalo–Rochester corridor | ~700,000–900,000 (estimate) | ~25–30 MB | ~1 GB |
-| West Texas box | ~200,000–300,000 (estimate) | ~8–10 MB | ~350 MB |
+| Midland (city and launch area) | ~60,000 (estimate) | ~2 MB | ~80 MB |
 
-The RRLS regions take a few dozen requests. The default GroundStation regions
-take about 3,500; the public Overpass servers ask heavy automated users to run
-their own instance, so narrow `--regions` or set `MAP_BUILDINGS_OVERPASS_URL`
-for those. Details: `docs/backend/buildings.md`.
+Both profiles' default regions take a few dozen requests to the public Overpass
+servers. `MAP_BUILDINGS_OVERPASS_URL` points at another instance. Details:
+`docs/backend/buildings.md`.
 
 ```sh
 python3 download_map.py --profile rrls --buildings-only --test   # tiny read-only probe
@@ -127,20 +127,22 @@ GroundStation's `north_america` dataset. At every zoom 0–17 it selects only:
 | --- | --- | --- |
 | UB North, South and Downtown campuses | -78.91 to -78.74 | 42.87 to 43.04 |
 | URRG Potter launch and recovery vicinity | -77.30 to -77.05 | 42.60 to 42.80 |
-| Midland city, airport and nearby recovery vicinity | -102.30 to -101.95 | 31.85 to 32.10 |
+| Midland city and airport (zooms 0–16) | -102.30 to -101.95 | 31.85 to 32.10 |
+| West Texas launch site and ~10 km recovery area | -102.15 to -101.94 | 31.67 to 31.85 |
 
 UB locations follow the university's official [North](https://www.buffalo.edu/admissions/visit.to-north-campus.html),
 [South](https://www.buffalo.edu/admissions/visit.to-south-campus.html), and
 [Downtown](https://www.buffalo.edu/home/visiting-ub.to-downtown-campus.html)
 campus directions. The Midland airport is near 31°57'N, 102°12'W on the
 [FAA airport diagram](https://aeronav.faa.gov/afd/22JAN2026/SC_rear_22JAN2026.pdf).
-This is a small local Midland box, not the full West Texas launch/recovery area.
-Outside the boxes, coarse boundary tiles may still cover adjacent land; the
-profile never requests the bulk continental or West Texas bounding boxes.
+The launch site is at 31.758 N, 102.046 W. The city box stops at zoom 16 so the
+launch and recovery area fits the worst-case plan at zoom 17. Outside the boxes,
+coarse boundary tiles may still cover adjacent land; the profile never requests
+the bulk continental coverage.
 
-The default plan has 38,413 distinct tiles across all zooms. Each image is capped
+The default plan has 32,552 distinct tiles across all zooms. Each image is capped
 at 512 KiB; even allowing 64 KiB per tile for SQLite pages/indexes plus 64 MiB setup,
-the conservative plan is about 22.72 GB. Actual imagery is usually much smaller.
+the conservative plan is about 19.27 GB. Actual imagery is usually much smaller.
 `MAP_MAX_ZOOM` can reduce coverage resolution; RRLS rejects values above 17.
 HTTP concurrency and bandwidth settings are unchanged. `MAP_PROFILE=rrls` is
 also supported. An explicit `--profile` overrides that environment variable.

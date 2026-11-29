@@ -150,7 +150,7 @@ mod tests {
     fn samples_are_small_distinct_and_follow_configured_zoom_bounds() {
         for z in [0, 1, 8, 9, 17] {
             let tiles = sample_tiles(z);
-            assert!((1..=5).contains(&tiles.len()));
+            assert!((1..=6).contains(&tiles.len()));
             let mut unique = tiles.clone();
             unique.sort();
             unique.dedup();
@@ -170,7 +170,7 @@ mod tests {
     fn rrls_probe_covers_each_small_region_without_bulk_sample() {
         let samples = sample_tiles_for_profile(17, crate::profile::Profile::Rrls);
         assert_eq!(samples.len(), 4);
-        for b in crate::profile::RRLS_BOUNDS {
+        for b in crate::profile::Profile::Rrls.bounds(17) {
             let (x, y) = lonlat_to_tile((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0, 17);
             assert!(samples.contains(&(17, x, y)));
         }
