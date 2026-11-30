@@ -933,7 +933,10 @@ and `layout_revision`. See `docs/backend/station-modes.md`.
 (regulator set pressures, N2 bottle pressure): each with `id`, `label`, `section` (a Settings > Ground
 Station section key), `group` (one card per group), `unit`, `type` (`number`/`integer`), `min`/`max`/`step`,
 `default`, `value`, `configured`, `help`, `edit_permission` (`send_commands`; `admin` reserved), `editable`
-for this account, `updated_at_ms`/`updated_by`, plus the list's `revision`. `PUT /api/station/parameters`
+for this account, `updated_at_ms`/`updated_by`, plus the list's `revision` and `warnings` (each fill or GSE
+pressure set point above its regulator's set pressure: `id`, `target`, `target_psi`, `regulator`,
+`regulator_label`, `regulator_psi`, `sections`, `message`; a warning only, also posted on the warnings
+channel when it appears, changes or clears). `PUT /api/station/parameters`
 takes `{"expected_revision", "values": {id: number|null}}` (null = default), all or nothing: 400 malformed
 or unknown id, 403 without the parameter's permission, 409 stale revision (with `current`), 422 out of
 range; 200 returns the list. `GET /api/station/parameters/audit` lists the changes. The UI renders whatever

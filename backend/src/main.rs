@@ -616,6 +616,9 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // A fill or GSE set point above its regulator's set pressure: warn only.
+    station_parameters::supply_warnings::spawn_monitor(state.clone());
+
     // The modeled testing boards exist only in a Testing+simulation boot
     // (testing_board_lifecycle::eligible), which never switches mode in
     // process (a simulation change restarts), so this stays a start-up step.
