@@ -30,7 +30,7 @@
     {"id": "n2_bottle", "kind": "bottle", "label": "N2 K bottle", "sublabel": "≈2200 psi", "x": 40, "y": 90, "w": 80, "h": 150, "fluid": "n2"},
     {"id": "n2_reg", "kind": "regulator", "label": "Regulator", "sublabel": "set ≈1000 psi", "x": 200, "y": 140, "w": 74, "h": 50, "pressure": {"constant": 1000, "assumed": true}},
     {"id": "n2o_bottle", "kind": "bottle", "label": "N2O bottle", "sublabel": "≈745 psi (20 °C)", "x": 40, "y": 360, "w": 80, "h": 170, "fluid": "n2o_liquid", "pressure": {"constant": 745, "assumed": true}},
-    {"id": "n2o_reg", "kind": "regulator", "label": "Regulator", "sublabel": "set ≈800 psi", "x": 200, "y": 420, "w": 74, "h": 50, "pressure": {"constant": 745, "assumed": true}},
+    {"id": "n2o_reg", "kind": "regulator", "label": "Regulator", "sublabel": "set ≈750 psi", "x": 200, "y": 420, "w": 74, "h": 50, "pressure": {"constant": 745, "assumed": true}},
     {"id": "manifold", "kind": "junction", "label": "Fill manifold", "x": 440, "y": 300, "w": 16, "h": 16},
     {"id": "tank", "kind": "tank", "label": "Run tank", "sublabel": "15.85 L", "x": 680, "y": 160, "w": 130, "h": 300, "pressure": {"telemetry": "PRESSURE_TRANSDUCER_CALIBRATED", "sender": "VB"}, "level": {"telemetry": "LOADCELL_FILL_PERCENT", "sender": "DAQ"}},
     {"id": "atm_vent", "kind": "atmosphere", "label": "Atmosphere", "sublabel": "vent", "x": 1000, "y": 70, "w": 110, "h": 44, "pressure": {"constant": 0}},
