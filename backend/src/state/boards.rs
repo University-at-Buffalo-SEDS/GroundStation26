@@ -296,6 +296,7 @@ impl AppState {
                 nodes: Vec::new(),
                 links: Vec::new(),
                 traffic: None,
+                link_health: Vec::new(),
                 health: {
                     let mut rows = self.network_health.lock().unwrap().snapshot(
                         std::time::Instant::now(),
@@ -307,6 +308,10 @@ impl AppState {
                 },
             };
             crate::primary_mirror::project_topology(self, &mut out);
+            out.link_health = crate::link_health::project(
+                &self.board_status_snapshot_filtered(now_ms, false),
+                &crate::link_health::Rrls::current(),
+            );
             return out;
         };
         let exported = router.export_topology();
@@ -534,8 +539,11 @@ impl AppState {
             links,
             traffic: Some(traffic),
             health,
+            link_health: Vec::new(),
         };
         crate::primary_mirror::project_topology(self, &mut out);
+        out.link_health =
+            crate::link_health::project(&board_status, &crate::link_health::Rrls::current());
         out
     }
 }

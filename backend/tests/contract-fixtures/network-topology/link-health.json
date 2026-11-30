@@ -1,0 +1,44 @@
+{
+  "link_health": [
+    {
+      "age_ms": 200,
+      "detail": "GW heard 0.2 s ago, VB heard 0.3 s ago, AB heard 0.4 s ago, DAQ heard 31.0 s ago",
+      "id": "fill",
+      "label": "Fill system",
+      "lost_after_ms": 12000,
+      "stale_after_ms": 3000,
+      "state": "fresh",
+      "summary": "3/4 boards"
+    },
+    {
+      "age_ms": 900,
+      "detail": "FC heard 4.5 s ago, RF heard 0.9 s ago, PB never heard",
+      "id": "av_bay",
+      "label": "AV bay",
+      "lost_after_ms": 12000,
+      "stale_after_ms": 3000,
+      "state": "fresh",
+      "summary": "1/3 boards · via RRLS"
+    },
+    {
+      "age_ms": 1000,
+      "detail": "Recovery radio: last verified exchange 1.0 s ago | relay requested and active | changed 12 s ago: no direct AV-bay frame for 3.0 s",
+      "id": "rrls",
+      "label": "RRLS",
+      "lost_after_ms": 14999,
+      "stale_after_ms": 7500,
+      "state": "fresh",
+      "summary": "relaying both ways"
+    },
+    {
+      "age_ms": null,
+      "detail": "Recovery radio: last verified exchange 1.0 s ago | relay requested and active | changed 12 s ago: no direct AV-bay frame for 3.0 s",
+      "id": "rrls_relay",
+      "label": "RRLS relay",
+      "lost_after_ms": null,
+      "stale_after_ms": null,
+      "state": "fresh",
+      "summary": "telemetry ↓ + commands ↑"
+    }
+  ]
+}

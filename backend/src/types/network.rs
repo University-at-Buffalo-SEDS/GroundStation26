@@ -150,6 +150,51 @@ pub struct NetworkTopologyMsg {
     pub links: Vec<NetworkTopologyLink>,
     #[serde(default)]
     pub traffic: Option<NetworkTrafficSnapshot>,
+    /// The station's links to the systems it depends on (the fill system,
+    /// the AV bay, the RRLS), judged from what it already tracks
+    /// (`link_health.rs`). Missing from older backends.
+    #[serde(default)]
+    pub link_health: Vec<NetworkLinkHealth>,
+}
+/// How the station currently hears one link.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkHealthState {
+    /// Heard within `stale_after_ms`.
+    Fresh,
+    /// Last heard between `stale_after_ms` and `lost_after_ms` ago.
+    Stale,
+    /// Not heard for `lost_after_ms`, or never heard.
+    Lost,
+    /// Reachable but not carrying traffic now (an RRLS relay on standby).
+    Idle,
+    /// The station cannot tell (no recovery radio on this station).
+    Unknown,
+}
+/// One link the station depends on, as the live diagrams show it.
+///
+/// `state` is the judgement at `generated_ms`. A client that keeps showing
+/// the entry ages it itself: `age_ms` plus the time since the message
+/// arrived, against `stale_after_ms` and `lost_after_ms` (when both are
+/// given), so a link turns stale even while no new message arrives.
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+pub struct NetworkLinkHealth {
+    /// Stable id a diagram binds to (`{"status": "link:<id>"}`).
+    pub id: String,
+    pub label: String,
+    pub state: LinkHealthState,
+    /// Age of the newest evidence on this link at `generated_ms`.
+    #[serde(default)]
+    pub age_ms: Option<u64>,
+    #[serde(default)]
+    pub stale_after_ms: Option<u64>,
+    #[serde(default)]
+    pub lost_after_ms: Option<u64>,
+    /// Short text shown beside the state ("3 of 4 boards · DAQ silent").
+    pub summary: String,
+    /// Longer explanation for tooltips and details.
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 pub(super) fn default_true() -> bool {
     true

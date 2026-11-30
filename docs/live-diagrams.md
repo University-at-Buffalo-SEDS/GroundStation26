@@ -9,10 +9,10 @@ be shown **full screen**. The audience programme can show the same views
 
 | View | File | Station modes | Shows |
 | --- | --- | --- | --- |
-| Flight: fill system and vehicle on the pad | `backend/layout/diagrams/flight.json` | normal, HITL, testing | The fill system (bottles, regulator, AB solenoids, fill manifold, QD, run tank, VB vent/dump/main valves; tank PT, fill level, igniter, fill battery) with the **KG50 under the motor** (fill mass). The vehicle's AV bay: FC, PB, RF on the AV CAN bus; radio to the GS and RRLS; the data the FC uses ([FC inputs](#fc-inputs)): its own IMU and barometer, GPS from the RF board; estimator, FC phase, pyro channels, underglow/buzzer, FC SD; the vehicle drawn to scale. No KG1000 and no chamber PT. |
-| Test fire: fill system and motor on the stand | `test_fire.json` | test fire | The same fill system, and the motor on the stand: the **KG50** (hanging vehicle), the **KG1000** (thrust, in kg and × g in N) and the **chamber PT** (with "installed"). No AV bay. |
-| Integrated ground test: stand and rocket | `ground_test.json` | integrated ground test | The test-fire view, plus, only while the ground test runs, the rocket on the ground as a separate body: FC, PB and RF status, FC phase, ground-test mode, replayed estimator, pyro channels (DRY-RUN), simulated altitude and FC SD. |
-| System overview | `network.json` | any (picked by hand) | GS, RRLS, Pico-Fi, gateway, fill and AV CAN buses, every board, with live link health. |
+| Flight: fill system and vehicle on the pad | `backend/layout/diagrams/flight.json` | normal, HITL, testing | The fill system (bottles, regulator, AB solenoids, fill manifold, QD, run tank, VB vent/dump/main valves; tank PT, fill level, igniter, fill battery) with the **KG50 under the motor** (fill mass). The vehicle's AV bay: FC, PB, RF on the AV CAN bus; radio to the GS and RRLS; the data the FC uses ([FC inputs](#fc-inputs)): its own IMU and barometer, GPS from the RF board; estimator, FC phase, pyro channels, underglow/buzzer, FC SD; the vehicle drawn to scale. The station side: the [link health](#link-health) of the fill system (umbilical), the AV bay (radio) and the RRLS (link and relay). No KG1000 and no chamber PT. |
+| Test fire: fill system and motor on the stand | `test_fire.json` | test fire | The same fill system, and the motor on the stand: the **KG50** (hanging vehicle), the **KG1000** (thrust, in kg and × g in N) and the **chamber PT** (with "installed"). The fill system's link health. No AV bay. |
+| Integrated ground test: stand and rocket | `ground_test.json` | integrated ground test | The test-fire view, plus, only while the ground test runs, the rocket on the ground as a separate body: FC, PB and RF status, FC phase, ground-test mode, replayed estimator, pyro channels (DRY-RUN), simulated altitude and FC SD, and the AV bay's link health. |
+| System overview | `network.json` | any (picked by hand) | GS, RRLS, Pico-Fi, gateway, fill and AV CAN buses, every board, with live board health and the link health of the fill system, AV bay and RRLS. |
 
 The overview stays a separate view rather than being folded into each mode
 view: board and link health for the whole system is a secondary question, and
@@ -137,6 +137,7 @@ marked. The stand's IGT frame and the AV-bay view's `vehicle` frame use it.
   - `radio_rssi`
   - `provenance`
   - `topology:SENDER`
+  - `link:ID`: a link the station judges (`fill`, `av_bay`, `rrls`, `rrls_relay`; [link health](#link-health)). A reading shows its state and summary; a node or link is up while it is fresh, down while stale or lost, and neither while idle or unknown. The station's limits apply, not `stale_ms`.
 
 **`when`.** `"igt"` or `"not_igt"` shows an element only in (or outside) an
 integrated ground test.
@@ -208,6 +209,37 @@ link "GPS from RF"; the GPS latitude and longitude readings are the RF board's
 `GPS_DATA`. Vehicle speed is the station's estimate
 (`telemetry_task/derived.rs`), labelled as such.
 
+## Link health
+
+The station judges its links to the systems it depends on
+(`backend/src/link_health.rs`) and serves them as `link_health` in
+`GET /api/network_topology` and the `NetworkTopology` websocket frame. Only
+what it already tracks is used: the board ages behind the board cards
+(`BoardStatus`) and the recovery radio's observed path
+(`rrls::topology_observation`, the same as the topology's RRLS node). No
+firmware message is added.
+
+| `id` | Evidence | Fresh / stale / lost | Summary |
+| --- | --- | --- | --- |
+| `fill` | the newest of GW, VB, AB, DAQ (over the Pico-Fi umbilical) | ≤ 3 s / ≤ 12 s (the board cards' offline age) / older or never | `4/4 boards`, `3/4 boards`, `never heard` |
+| `av_bay` | the newest of FC, RF, PB (radio, direct or relayed) | ≤ 3 s / ≤ 12 s / older or never | the same, plus `· direct` or `· via RRLS` while fresh |
+| `rrls` | the RRLS's last verified exchange | ≤ 7.5 s (one missed station-state answer) / < 15 s (the topology's offline age) / older or never | `standby (direct radio)`, `relaying both ways`, `relaying downlink only`, `not relaying (requested)`, `not heard` |
+| `rrls_relay` | whether the RRLS is relaying now | fresh while relaying, idle on standby, lost when the station asked for the relay and it is not relaying | `telemetry ↓ + commands ↑` (AV-bay telemetry down to the GS and GS commands up to the AV bay), `telemetry ↓ only`, `standby`, `requested, not relaying` |
+
+A station without a recovery radio, or the RRLS itself, serves `rrls` and
+`rrls_relay` as `unknown` with the reason. Each entry carries `age_ms` and
+its limits (`stale_after_ms`, `lost_after_ms`); the dashboard ages the entry
+itself between messages, so a link turns stale and then lost even while no
+new message arrives. `detail` says which boards were heard when, and why the
+relay last changed.
+
+The views bind them with `{"status": "link:ID"}`: a reading shows
+"Fresh · 4/4 boards", "Stale · 0/3 boards · 5 s ago" or
+"Lost · not heard · 20 s ago" (lost in the critical colour); the flight view's
+umbilical (GW to GS), RRLS station link and RRLS relay, and the network view's
+RRLS links, follow the same states. A fresh link shows no age, so its text
+does not change every second.
+
 ## Audience programme
 
 The Stream Manager's camera layout, and each rundown scene, offer:
@@ -227,7 +259,9 @@ While such a scene can be selected, each 250 ms programme snapshot adds
 - the latest rows of the referenced types, with their ages;
 - board freshness;
 - valve controls (`actuated`, `requested`);
-- station statuses.
+- station statuses, including `links` (each link's `state`, `summary` and
+  `age_ms` as the station judged it at the snapshot; the programme does not
+  re-age it).
 
 Snapshots are delayed like the video. `/api/media-assets/program/state` adds the
 scene's `diagram_topology`. The programme page draws it with

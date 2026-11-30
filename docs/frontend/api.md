@@ -531,6 +531,7 @@ Frontend expectations:
 - Nodes and links come from SEDSnet discovery rather than a frontend or backend-assumed board topology.
 - Node `kind`, `status`, `group`, `sender_id`, and `detail` are rendered directly.
 - Node `stats` contains SEDSnet-reported `packets_sent`, `packets_received`, `bytes_sent`, and `bytes_received` counters.
+- `link_health[]`: the station's links to the fill system, the AV bay and the RRLS (`{id, label, state, age_ms, stale_after_ms, lost_after_ms, summary, detail}`; `state` is `fresh`, `stale`, `lost`, `idle` or `unknown`; ids `fill`, `av_bay`, `rrls`, `rrls_relay`). Judged from board ages and the recovery radio (`link_health.rs`); the live diagrams bind them as `{"status": "link:<id>"}` and age them between messages with `age_ms` and the limits. See [live-diagrams.md](../live-diagrams.md#link-health). Missing from older stations. Fixture: `backend/tests/contract-fixtures/network-topology/link-health.json`.
 
 ### Firmware OTA endpoints
 

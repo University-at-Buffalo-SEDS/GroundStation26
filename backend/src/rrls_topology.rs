@@ -104,7 +104,7 @@ pub(crate) fn project(
 }
 
 /// Append the primary's relay request state and the reason it last changed.
-fn relay_detail(base: &str, observed: &TopologyObservation) -> String {
+pub(crate) fn relay_detail(base: &str, observed: &TopologyObservation) -> String {
     let state = match (observed.relay_requested, observed.relaying) {
         (true, true) => "relay requested and active",
         (true, false) => {
