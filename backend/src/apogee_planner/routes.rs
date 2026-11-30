@@ -74,11 +74,79 @@ pub(crate) fn sim_environment(state: &AppState) -> Value {
         "fetched_ms": snap.fetched_ms,
     })
 }
+/// The vehicle's .ork stored simulations flown by the station's model, once per vehicle.
+fn openrocket_check(state: &AppState) -> Arc<Vec<ork_sims::Comparison>> {
+    let (cached, vehicle, dir) = {
+        let inner = rt(state).inner.lock().unwrap();
+        (
+            inner.ork_check.clone(),
+            inner.vehicle.as_ref().map(|v| v.imported.vehicle.clone()),
+            inner.data_dir.clone(),
+        )
+    };
+    if let Some(c) = cached {
+        return c;
+    }
+    let bytes = match (&vehicle, &dir) {
+        (Some(_), Some(d)) => std::fs::read(d.join(DIR).join(VEHICLE_ORK_FILE)).ok(),
+        (Some(_), None) => None,
+        (None, _) => Some(crate::vehicle_geometry::DEFAULT_ORK.to_vec()),
+    };
+    let mut base = flight::Config::reference();
+    if let Some(v) = vehicle {
+        base.vehicle = v;
+    }
+    let rows = bytes
+        .and_then(|b| ork::rocket_xml(&b).ok())
+        .and_then(|x| ork::parse_xml(&x).ok())
+        .map(|root| ork_sims::compare(&root, &base))
+        .unwrap_or_default();
+    let rows = Arc::new(rows);
+    rt(state).inner.lock().unwrap().ork_check = Some(rows.clone());
+    rows
+}
+
+/// The archive fires the fit may use, with whether the selection uses each.
+fn available_fires(state: &AppState, selection: Option<&[String]>) -> Vec<Value> {
+    crate::fire_archive::fit_inputs(state)
+        .into_iter()
+        .map(|f| {
+            json!({
+                "id": f.id, "label": f.label, "fill_kg": f.fill_kg,
+                "impulse_ns": f.impulse_ns, "impulse_sigma_ns": f.impulse_sigma_ns,
+                "tank_psi_at_ignition": f.tank_psi_at_ignition, "ambient_c": f.ambient_c,
+                "has_thrust_curve": f.thrust.len() >= 5,
+                "selected": selection.is_none_or(|ids| ids.contains(&f.id)),
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn view(state: &AppState) -> Value {
     let fit = motor::MotorFit::fit(&fit_points(state));
     let gate = apply_refusal(state);
     let site = site(state);
+    let ork_check = openrocket_check(state);
+    let regs = regulators(state);
+    let (window, tolerance) = launch_window(state);
+    let station_pa = station_pressure(state, now_ms());
+    let preview = apply_preview(state);
+    let selection = rt(state)
+        .inner
+        .lock()
+        .unwrap()
+        .settings
+        .fit_fire_ids
+        .clone();
+    let fires = available_fires(state, selection.as_deref());
     let inner = rt(state).inner.lock().unwrap();
+    let recovery = inner
+        .vehicle
+        .as_ref()
+        .and_then(|v| v.imported.recovery.clone())
+        .filter(|r| r.config.is_some())
+        .map(|r| json!({"source": "ork", "config": r.config, "devices": r.devices, "notes": r.notes}))
+        .unwrap_or_else(|| json!({"source": "vehicle.json", "config": flight::Config::reference().recovery, "devices": [], "notes": []}));
     let vehicle = match &inner.vehicle {
         Some(v) => json!({
             "source": "ork", "name": v.imported.name, "file_name": v.file_name,
@@ -112,6 +180,24 @@ pub(crate) fn view(state: &AppState) -> Value {
         "post_flight": post_flight(inner.applied.as_ref()),
         "flight_calibration": {"cd_scale": inner.calibration.cd_scale(), "points": inner.calibration.points},
         "online_request_preview": weather::open_meteo_url(site),
+        "recovery": recovery,
+        "openrocket_check": *ork_check,
+        "available_fires": fires,
+        "station_limits": {
+            "regulators": regs,
+            "launch_mass_window_kg": window,
+            "fill_tolerance_kg": tolerance,
+        },
+        "station_pressure": station_pa.map(|(pa, age)| json!({"pressure_pa": pa, "age_s": age, "source": "FC barometer"})),
+        "weather_fetch": {
+            "last_attempt_ms": inner.last_fetch_attempt_ms,
+            "last_error": inner.last_fetch_error,
+            "in_flight": inner.fetch_in_flight,
+            "min_interval_s": weather::MIN_FETCH_INTERVAL_MS / 1000,
+            "auto_refresh_s": weather::AUTO_REFRESH_MS / 1000,
+            "auto_max_age_s": weather::AUTO_MAX_AGE_MS / 1000,
+        },
+        "apply_preview": preview,
     })
 }
 /// A settings write applied to the stored settings: fields the client sends
@@ -258,6 +344,7 @@ pub(crate) fn import_ork(
         }
         inner.vehicle = Some(record.clone());
         inner.geometry = Some(Arc::new(geometry));
+        inner.ork_check = None;
     }
     crate::web::persist_message_db_only(
         state,
@@ -289,6 +376,7 @@ pub(crate) fn clear_ork(
     }
     inner.vehicle = None;
     inner.geometry = None;
+    inner.ork_check = None;
     drop(inner);
     Ok(view(state))
 }
@@ -377,16 +465,78 @@ pub(super) async fn post_fetch_weather(
                 .into(),
         ));
     }
+    match fetch_weather(&state, launch, true).await {
+        Ok(snap) => Json(snap).into_response(),
+        Err(e) => error(e),
+    }
+}
+/// Asks the forecast service once (only when online weather is enabled):
+/// one request at a time, none within [`weather::MIN_FETCH_INTERVAL_MS`] of
+/// the last (`manual`: the operator pressed Fetch; the `auto` refresh waits
+/// [`weather::AUTO_REFRESH_MS`]). A failure keeps the cache and is recorded so
+/// the plan can say why it flies the cached or manual weather.
+pub(crate) async fn fetch_weather(
+    state: &AppState,
+    launch: Option<i64>,
+    manual: bool,
+) -> Result<weather::Snapshot, (StatusCode, String)> {
     let now = now_ms();
-    match weather::fetch_open_meteo(site(&state), launch.unwrap_or(now), now).await {
-        Ok(snap) => {
-            store_weather(&state, &snap);
-            Json(snap).into_response()
+    {
+        let mut inner = rt(state).inner.lock().unwrap();
+        if inner.fetch_in_flight {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "A forecast request is already running.".into(),
+            ));
         }
-        Err(e) => error((
-            StatusCode::BAD_GATEWAY,
-            format!("{e}. The cached forecast (if any) is still used."),
-        )),
+        let min_gap = if manual {
+            weather::MIN_FETCH_INTERVAL_MS
+        } else {
+            weather::AUTO_REFRESH_MS
+        };
+        if let Some(last) = inner.last_fetch_attempt_ms
+            && now - last < min_gap
+        {
+            return match inner.weather_cache.clone() {
+                Some(c) if manual => Ok(c),
+                _ => Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    format!(
+                        "The forecast was requested {} s ago: wait {} s.",
+                        (now - last) / 1000,
+                        (min_gap - (now - last)).max(0) / 1000 + 1
+                    ),
+                )),
+            };
+        }
+        inner.fetch_in_flight = true;
+        inner.last_fetch_attempt_ms = Some(now);
+    }
+    // Cleared however the request ends (a dropped request included).
+    struct InFlight<'a>(&'a AppState);
+    impl Drop for InFlight<'_> {
+        fn drop(&mut self) {
+            rt(self.0).inner.lock().unwrap().fetch_in_flight = false;
+        }
+    }
+    let guard = InFlight(state);
+    let result = weather::fetch_open_meteo(site(state), launch.unwrap_or(now), now).await;
+    drop(guard);
+    let mut inner = rt(state).inner.lock().unwrap();
+    match result {
+        Ok(snap) => {
+            inner.last_fetch_error = None;
+            drop(inner);
+            store_weather(state, &snap);
+            Ok(snap)
+        }
+        Err(e) => {
+            inner.last_fetch_error = Some(e.clone());
+            Err((
+                StatusCode::BAD_GATEWAY,
+                format!("{e}. The cached forecast (if any), else the manual entry, is used."),
+            ))
+        }
     }
 }
 pub(super) async fn post_compute(
@@ -402,6 +552,23 @@ pub(super) async fn post_compute(
             StatusCode::FORBIDDEN,
             "Computing a plan needs permission to send commands.".into(),
         ));
+    }
+    // `auto`: refresh a missing or old forecast first; offline, the compute
+    // falls back to the cache or the manual entry.
+    let (source, enabled, launch, cached_ms) = {
+        let inner = rt(&state).inner.lock().unwrap();
+        (
+            inner.settings.weather_source.clone(),
+            inner.settings.online_weather_enabled,
+            inner.settings.launch_time_ms,
+            inner.weather_cache.as_ref().map(|c| c.fetched_ms),
+        )
+    };
+    if source == "auto"
+        && enabled
+        && cached_ms.is_none_or(|t| now_ms() - t > weather::AUTO_REFRESH_MS)
+    {
+        let _ = fetch_weather(&state, launch, false).await;
     }
     match tokio::task::spawn_blocking(move || compute(&state, Some(&p))).await {
         Ok(Ok(plan)) => Json(plan).into_response(),

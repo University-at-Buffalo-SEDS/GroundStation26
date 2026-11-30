@@ -21,8 +21,35 @@ target apogee ──────────────────────
 burn ─► burn report (provisional from telemetry, final with DAQ SD) ─► fire archive (review) ─► fit
 ```
 
-Nothing here actuates anything. The planner only writes targets, and only when an
-operator approves it.
+Nothing here actuates anything. The planner only recommends: it never changes a fill
+target, starts a fill or sends a command by itself. The one write is **Use as fill
+targets**, an operator action with a confirmation (section 5), and it only sets the two
+nitrous targets. Manual Abort is never affected.
+
+## 0. Using it (operator summary)
+
+1. **Weather.** Settings → Flight → Apogee planner. Pick the source: `auto` (fetch the
+   Open-Meteo forecast when online weather is enabled, fly the cache when offline, fall
+   back to the manual entry), `manual`, `open_meteo` or `cached`. **Fetch forecast**
+   pulls winds and temperatures aloft by pressure level, surface pressure, temperature
+   and humidity. With the FC on the pad its barometer sets the surface pressure
+   (`use_station_pressure`). Every plan says which weather it flew and how old it is.
+2. **Test fires.** The motor is fitted from the fire archive's accepted fires
+   (Settings → Flight → Fire archive). To fit from some of them only, tick them under
+   *Motor fit* (`fit_fire_ids`); the fit quality per fire (impulse error, thrust and
+   tank RMS) is listed with the plan.
+3. **Vehicle.** The default is the team's SWEET_V6 `.ork`. **Import .ork** loads
+   another design: masses, CG, geometry, fins, boattail and the recovery devices
+   (Cd, size, deploy event and altitude). The planner flies the file's own stored
+   OpenRocket simulations and lists OpenRocket's apogee next to the station's
+   (*OpenRocket check*), so a bad import shows at once.
+4. **Compute.** The plan gives the N2O fill mass and the supercharge pressure for the
+   target apogee, the predicted apogee with its ±1σ band, the band factor by factor
+   (motor impulse, wind, temperature, fill cutoff), the apogee per kg, the landing
+   point and the 95 % landing zone (also on the Map tab), and every warning (regulator,
+   Launch mass window, ullage, rail exit speed, forecast age).
+5. **Use as fill targets** (section 5) writes the two numbers into the fill targets
+   after a confirmation that shows old → new, the warnings and the plan it came from.
 
 ## 1. Flight model engine
 
@@ -87,6 +114,20 @@ operator approves it.
   model of this file does not have; without them ours is 1 % higher), within 0.5 % in
   peak speed and acceleration, and 1-5 % lower in rail-exit speed. These runs set the
   rail friction to zero, as OpenRocket has none.
+- **Recovery from the file.** The import reads every parachute and streamer (Cd, or
+  OpenRocket's 0.8 for "auto", diameter or strip size, deploy event, altitude and delay).
+  The first device deployed at apogee is the drogue, the first deployed at an altitude
+  the main; both stay out under the main, as OpenRocket flies them. Their Cd·A on the
+  dry mass gives the descent rates (`ork_sims::recovery`): SWEET_V6's reefed canopy
+  (1.778 m, Cd 0.55) gives 24.6 m/s at 1500 m AGL and, with the main (3.556 m, Cd 1.4)
+  at 457.2 m, 6.8 m/s at the pad — the rates `vehicle.json` carries. An imported file's
+  recovery replaces vehicle.json's for plans, flight plans and the loss-of-signal
+  estimate; the view shows it (`recovery`: devices, rates, notes).
+- **The file's own simulations, flown by the station** (`ork_sims::compare`, the Rust
+  port of `ork_sims.py`): each stored simulation's rail, site, uniform wind, masses and
+  thrust curve (from its Time/Thrust/Motor mass series), no rail friction, as OpenRocket
+  flies it. The view lists them (`openrocket_check`) for the current vehicle, so an
+  imported file is checked against its own OpenRocket results on import.
 - **The launch rail** (`vehicle.json` `launch`, the one definition the planner, flight
   plans, the LOS prediction, `tools/flight_profile` and the firmware-sim plant all read):
   the 30 ft (9.144 m) rail of the .ork's IREC_STANDARDREPORT and Simulation 1, 5 deg tilt
@@ -160,6 +201,15 @@ was measured gave 8.3 kg at 20 °C and 1.8 L.)
 The supercharge target must be at or above `P_vap(T)` (lower means no nitrogen is
 added) and below the hardware limits in section 4.
 
+**Which fires.** `fit_inputs` gives every accepted, not excluded, not simulated archive
+fire with a fill and an impulse. The setting `fit_fire_ids` (null: all of them) narrows
+that list; a selected id that is not usable (pending, rejected, excluded, simulated or
+gone) is left out and the plan says so. The view lists the usable fires
+(`available_fires`: id, label, fill, impulse ± σ, tank pressure and ambient at ignition,
+whether it has a thrust curve, and whether the selection uses it). The physics fit
+reports each fire's quality (`physics_fit.quality`: predicted vs measured impulse, burn
+time, thrust and tank-pressure RMS) and the fit's reduced χ².
+
 **Calibration and fit.** Each accepted archive fire gives a point
 `(m_fill, P̄, T, I ± σ_I)`. The fit is weighted least squares in log space:
 `ln(I/m) = ln c_ref + n·ln(P̄/P̄_ref)`, with the prior on `n` as a pseudo-observation, so
@@ -190,10 +240,21 @@ Providers:
 
 | Provider | Network | Notes |
 |---|---|---|
-| `manual` (default) | none | Operator enters surface temperature, pressure (or "standard"), wind, gusts and an optional wind at 1 km/3 km. |
-| `open_meteo` | HTTPS GET `api.open-meteo.com/v1/forecast` | Free, no key. Off until an administrator enables "online weather". |
-| `cached` | none | The last fetched snapshot, with its age. Used automatically when a fetch fails. |
-| station sensors | — | The station has no weather sensors today (only the Pi CPU temperature), so there is no provider. |
+| `manual` (default) | none | Operator enters surface temperature, pressure (or "standard"), relative humidity, wind, gusts and an optional wind at 1 km/3 km. |
+| `open_meteo` | HTTPS GET `api.open-meteo.com/v1/forecast` | Free, no key. Off until an administrator enables "online weather". Flies the cached forecast. |
+| `cached` | none | The last fetched snapshot, with its age. |
+| `auto` | as `open_meteo` | Before a compute, refreshes a forecast that is missing or older than 30 min (online weather on). Flies the cache up to 12 h old, else the manual entry. |
+| FC barometer | none | Not a source of its own: with `use_station_pressure` (default on), a fresh (< 2 min) BAROMETER_DATA pressure from the FC while the vehicle is on the pad (Startup..Armed) replaces the surface pressure. An explicit manual pressure wins. The FC's temperature is never used (it is the AV bay's). |
+
+**Offline fallback.** Whatever the source, the plan never fails for want of weather: no
+cache → the manual entry; a failed fetch → the cache (the plan names the failure); with
+`auto` a cache older than 12 h → the manual entry. Each case adds a warning. The cache
+is kept on disk (`<data>/apogee_planner/weather_cache.json`) and survives restarts, so a
+forecast fetched in town is there at the field.
+
+**Rate limits.** One request at a time; a **Fetch** within 60 s of the last request
+returns the cache without a request; the `auto` refresh waits 30 min between attempts,
+failed ones included. Open-Meteo's free tier allows 10 000 requests a day.
 
 **Privacy.** The Open-Meteo request carries only the launch site rounded to 0.01°
 (~1 km), the hourly variables and `forecast_days`. No key, no station name, no user,
@@ -201,16 +262,20 @@ a generic `User-Agent`. The settings page shows the exact URL before it is enabl
 every snapshot stores the URL it came from. The site comes from the station's launch
 site setting (`LAUNCH_SITE`, falling back to the FC's compiled site).
 
-**Parsing.** Hourly `temperature_2m`, `surface_pressure`, `wind_speed_10m`,
+**Parsing.** Hourly `temperature_2m`, `relative_humidity_2m`, `surface_pressure`, `wind_speed_10m`,
 `wind_direction_10m`, `wind_gusts_10m`, and at 1000-500 hPa `temperature`,
 `wind_speed`, `wind_direction`, `geopotential_height` (`wind_speed_unit=ms`,
 `timezone=GMT`). The hour nearest the planned launch time is used; pressure levels below
 the site are dropped and heights converted to AGL. Tests use a recorded response
 (`fixtures/open_meteo_20261122.json`); there is no network in any test.
 
-**Use in the flight model.** The atmosphere is the USSA-76 lapse profile shifted to
-the observed surface temperature and pressure (temperature offset = observed − standard
-at the site, sea-level pressure solved from the observed station pressure). Wind is the
+**Use in the flight model.** The atmosphere is the USSA-76 lapse profile with one
+temperature offset and a sea-level pressure solved so the model reproduces the observed
+surface pressure. The offset is the **column's**: the height-weighted mean of
+(observed − standard) at the surface and at every forecast level up to 4 km AGL (the
+surface alone with manual weather), so a morning inversion or a warm layer aloft counts.
+**Humidity** adds the virtual-temperature excess at the surface (Magnus vapour
+pressure; about +4 K, −1.3 % density, at 30 °C and 90 %). Wind is the
 surface wind with the 1/7 power law up to the first aloft level, then linear
 interpolation between levels (direction by vector components). Gusts are applied as a
 ±σ case in the band, not as random noise, so a plan is deterministic. The surface
@@ -238,8 +303,20 @@ nominal pressure keeps the burn the team has seen.
 
 - Max fill: ullage rule above, and the station's own limit (the fill target never above
   the max fill at the warm-case temperature).
+- **Launch mass window** (GSE `launch_mass_min_kg`..`launch_mass_max_kg`, 4..9 kg): the
+  fill is planned at least `gse.fill_tolerance_kg` inside it (the cutoff lands within
+  that of the target), so a recommended fill can always launch. `limits.fill_limit_sources`
+  names each bound.
 - Min fill: planner setting, default 3.0 kg (the 2026-10-31 fire burned with 4 kg; below
-  ~3 kg the liquid phase is too short for a stable burn on this injector).
+  ~3 kg the liquid phase is too short for a stable burn on this injector), and the
+  window's bottom.
+- **Regulators** (`limits.regulators`): the supercharge is the nitrogen the N2 regulator
+  delivers, so the plan's pressure is never above the **N2 regulator set pressure**
+  (default 1000 psi); when the regulator is the binding limit the plan says so instead of
+  proposing more. An **N2O regulator** set below the N2O vapour pressure in the run tank
+  (default 750 psi) warns that the fill stalls before the planned mass. Both values come
+  from one function, `apogee_planner::regulators`; it returns the station defaults until
+  the station parameters (`n2_regulator_set_psi`, `n2o_regulator_set_psi`) are wired in.
 - Max supercharge pressure: the lowest of the planner's MEOP setting (default 750 psi),
   `gse.pressure_ceiling_psi − gse.turbocharge_pressure_deadband_psi` when set (the
   Turbocharge controller refuses a target at or above the ceiling), and
@@ -260,8 +337,27 @@ drift distance and bearing, the fill needed at ±1σ impulse, the limits that ap
 and every warning.
 
 **Band.** One-at-a-time perturbations: impulse ±σ_I, wind ±σ_w (manual 2 m/s, forecast
-1.5 m/s + 0.25 m/s per hour of lead time, plus the gust σ), temperature ±σ_T (manual
-3 °C, forecast 1.5 °C + 0.2 °C/h). `σ_apogee = √Σ(Δ_i)²`.
+1.5 m/s + 0.25 m/s per hour of lead time, plus the gust σ; the whole profile scaled),
+temperature ±σ_T (manual 3 °C, forecast 1.5 °C + 0.2 °C/h; air and tank together) and
+the fill cutoff ±`gse.fill_tolerance_kg`. `σ_apogee = √Σ(Δ_i)²`. Each factor is reported
+in `sensitivity` (`factor`, `label`, `minus_apogee_m`, `plus_apogee_m`, `sigma_m`), with
+`apogee_per_kg_m`. On the default vehicle at 2000 m with one fire the impulse dominates
+(±345 m), then the fill cutoff (±30 m for ±0.07 kg), temperature (±11 m) and wind (±3 m).
+
+**Wind.** The flight is the 6-DOF-attitude port of `flightsim.py`: the rocket leaves the
+rail (30 ft, 5° towards 60°) and weathercocks into the relative wind through its
+restoring moment, through the whole profile (surface power law to 10 m, then the
+forecast levels interpolated by components). A 9 m/s wind from the rail's azimuth costs
+about 25 m of apogee at 6 kg; the descent drifts with the profile under drogue and main.
+
+**Landing zone.** Every plan is also flown as a stored flight plan
+(docs/flight-plans.md) with `landing_samples` Monte Carlo flights (default 50; wind
+speed and direction, impulse, fill cutoff, air temperature, drag, descent rates, main
+deployment altitude ±15 m and drogue delay ±0.4 s). The plan's `landing_zone` holds that
+flight plan's id (its trajectory, altitude profile, map overlay and exports), the
+nominal landing point and the 95 % landing ellipse. About 0.15 s on a Pi 5 for 50
+samples. The watch shows the applied plan's landing as the `landing_planned` target
+until the rocket lands.
 
 ## 5. Approval flow
 
@@ -274,11 +370,19 @@ and every warning.
   written back; any other stored volume is the administrator's and is kept.
 - The plan shows fill mass, supercharge pressure, the apogee band, warnings, the weather
   used and its age, the vehicle and motor-fit sources.
-- **Apply to fill targets** opens a confirm dialog listing the old and new targets and
-  the plan inputs. On confirm, `POST /api/apogee_planner/apply {plan_id}` writes the two
-  targets through `crate::web::save_fill_targets` — the same function the manual
+- **Use as fill targets** opens a confirm dialog built from the view's `apply_preview`:
+  old → new for both nitrous targets, every plan warning, and the plan it came from
+  (`basis`: id, time, who computed it, target, weather source, vehicle, motor fit). The
+  button follows the same gate as editing the fill targets by hand: permission to send
+  commands, and Actions enabled when the layout requires it
+  (`fill_targets_require_actions_enabled`). On confirm,
+  `POST /api/apogee_planner/apply {plan_id}` writes the two targets through
+  `crate::web::save_fill_targets` — the same function the manual
   `POST /api/fill_targets` uses (operator admission claim, permission, canonicalisation,
-  atomic save, broadcast). It refuses (409) when:
+  atomic save, broadcast). Nothing else changes: the fill is not started. It refuses (409),
+  never clamping, when:
+  - the plan's supercharge is above the N2 regulator set pressure now;
+  - the plan's fill ± the fill tolerance is outside the Launch mass window now;
   - the station mode is Test fire or Testing (no flight to plan; the planner still
     computes there so archived burns can be studied);
   - the flight state is not Idle or PreFill, or a GSE fill/turbocharge session is
@@ -450,9 +554,9 @@ report was saved; ambient temperature and weather come from the launch capture's
 
 | Route | Who | |
 |---|---|---|
-| `GET /api/apogee_planner` | view | settings, last plan, applied plan, weather cache, motor fit, apply gate, post-flight comparison |
+| `GET /api/apogee_planner` | view | settings, last plan, applied plan, weather cache, motor fit, apply gate, post-flight comparison; `apply_preview`, `available_fires`, `station_limits` (regulators, Launch mass window, fill tolerance), `station_pressure`, `weather_fetch`, `recovery`, `openrocket_check` |
 | `PUT /api/apogee_planner/settings` | admin | planner settings, merged into the stored ones (fields left out are kept); a body naming another settings `version` is refused with 409 |
-| `POST /api/apogee_planner/weather/fetch` | send commands | fetch from the selected online provider (refused unless enabled) |
+| `POST /api/apogee_planner/weather/fetch` | send commands | fetch the forecast (refused unless enabled; 429 while one runs; within 60 s of the last request returns the cache) |
 | `POST /api/apogee_planner/compute` | send commands | compute a plan from the current settings and weather |
 | `POST /api/apogee_planner/apply` | send commands | `{plan_id}`; writes fill targets (gated, logged) |
 | `POST /api/apogee_planner/ork` / `DELETE` | admin | import a `.ork` (raw body) / back to the default vehicle |
@@ -478,3 +582,32 @@ spike; the rocket drops back onto KG50 when thrust falls below the weight. Its
 `conditions.ambient_c` should drive the N2O vapour pressure in the tank model (ESDU 91022,
 `backend/src/apogee_planner/n2o.rs`), and winds aloft could be added to `conditions` so a
 rehearsal flies the plan's whole wind profile.
+
+## 11. Validation (2026-11-30)
+
+**Against OpenRocket** (`planning_tests::the_ork_stored_simulations_agree_with_the_station_model`,
+the station's Rust model on SWEET_V6.ork's six stored simulations; OpenRocket first):
+
+| Simulation | OpenRocket | Station | Error |
+|---|---|---|---|
+| TESTFIRE_NOTFULLOXTANK | 2729.1 m | 2679.9 m | −1.80 % |
+| IREC_STANDARDREPORT | 2111.5 m | 2081.9 m | −1.40 % |
+| Simulation 1 (2.2 m/s wind) | 2798.8 m | 2748.7 m | −1.79 % |
+| Simulation 2 | 2780.4 m | 2722.4 m | −2.09 % |
+| Simulation 3 | 2902.3 m | 2837.7 m | −2.23 % |
+| Simulation 4 | 2076.4 m | 2055.3 m | −1.02 % |
+
+Peak speed within 2 %. The station is 1-2 % lower: its +10 % friction and 0.02 Cd
+protuberance allowance, which this OpenRocket model does not have.
+
+**Against a flight.** The station has no recorded flight of this vehicle yet (the
+recordings on this workstation are pad, fill, test-fire and IGT captures). The nominal_10k
+mock flight (`tools/flight_profile`, full Python descent) is matched within −0.07 % in
+apogee and 30 m in landing (docs/flight-plans.md). After the first flight, the planner's
+post-flight comparison (predicted vs FC apogee) and **Add calibration point** take over;
+the calibration now flies the plan's own motor (the physics motor when the plan used it),
+so a flight that reaches the prediction gives a drag scale of 1.
+
+**Motor fit.** The fit uses the 2026-11-16 static fire (9.19 kN·s, the only accepted fire
+with a curve); the synthetic two-fire case in `planning_tests` checks that the
+selection moves the fit.

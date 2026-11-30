@@ -97,10 +97,19 @@ pub(super) fn sample_flight(
         .wind
         .scaled((1.0 + rng.normal() * sig.wind_speed_rel).max(0.0))
         .rotated(rng.normal() * sig.wind_dir_deg);
-    let motor = m.thrust_scaled((1.0 + rng.normal() * sig.impulse_rel).max(0.3));
+    let impulse = (1.0 + rng.normal() * sig.impulse_rel).max(0.3);
     c.aero.cd_scale *= (1.0 + rng.normal() * sig.cd_rel).max(0.5);
     c.recovery.drogue_descent_mps *= (1.0 + rng.normal() * sig.descent_rate_rel).max(0.5);
     c.recovery.main_descent_mps *= (1.0 + rng.normal() * sig.descent_rate_rel).max(0.5);
+    // Drawn after the original five so their sequence is unchanged.
+    e.temp_offset_k += rng.normal() * sig.temp_k;
+    // The fill cutoff scatter, as impulse (the impulse is about proportional to the fill).
+    let fill = (1.0 + rng.normal() * sig.fill_rel).max(0.5);
+    c.recovery.main_deploy_alt_agl_m =
+        (c.recovery.main_deploy_alt_agl_m + rng.normal() * sig.main_deploy_m).max(30.0);
+    c.recovery.drogue_delay_after_apogee_s =
+        (c.recovery.drogue_delay_after_apogee_s + rng.normal() * sig.drogue_delay_s).max(0.0);
+    let motor = m.thrust_scaled(impulse * fill);
     let r = flight::fly(&c, &e, &motor, 0.002);
     let b = r.drift_bearing_deg.to_radians();
     (r.apogee_m, r.drift_m * b.sin(), r.drift_m * b.cos())
@@ -112,7 +121,18 @@ pub(crate) struct Sigmas {
     pub impulse_rel: f64,
     pub cd_rel: f64,
     pub descent_rate_rel: f64,
+    /// Air temperature (K, the whole column).
+    pub temp_k: f64,
+    /// The fill cutoff (relative: the GSE fill tolerance over the fill).
+    pub fill_rel: f64,
+    /// The main's deployment altitude (m) and the drogue's delay after apogee (s).
+    pub main_deploy_m: f64,
+    pub drogue_delay_s: f64,
 }
+
+/// The barometric main deployment and the apogee detection scatter (1σ).
+pub(crate) const MAIN_DEPLOY_SIGMA_M: f64 = 15.0;
+pub(crate) const DROGUE_DELAY_SIGMA_S: f64 = 0.4;
 /// Runs the Monte Carlo flights on the available cores (deterministic per seed).
 pub(super) fn monte_carlo(
     cfg: &flight::Config,
@@ -340,8 +360,12 @@ pub(crate) fn compute(
         summary["drift_m"] = json!(round(res.drift_m, 1));
         summary["drift_bearing_deg"] = json!(round(res.drift_bearing_deg, 1));
         if r.samples > 0 {
-            let (_, sig_w) = i.weather.sigmas(i.launch_ms);
+            let (sig_t, sig_w) = i.weather.sigmas(i.launch_ms);
             let sig = Sigmas {
+                temp_k: round(sig_t, 2),
+                fill_rel: round((i.fill_tolerance_kg / r.fill_kg.max(0.1)).min(0.2), 4),
+                main_deploy_m: MAIN_DEPLOY_SIGMA_M,
+                drogue_delay_s: DROGUE_DELAY_SIGMA_S,
                 wind_speed_rel: round((sig_w / i.weather.wind_mps.max(1.0)).min(0.5), 3),
                 wind_dir_deg: if i.weather.provider == "manual" {
                     20.0

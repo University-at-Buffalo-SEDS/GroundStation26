@@ -68,6 +68,15 @@ draws, with the 1σ values below:
 | impulse | the motor's impulse σ |
 | Cd scale | 5 % |
 | drogue and main descent rates | 8 % each |
+| air temperature (whole column) | the weather snapshot's σ_T (manual 3 °C) |
+| fill cutoff (as impulse) | `gse.fill_tolerance_kg` / fill |
+| main deployment altitude | 15 m |
+| drogue delay after apogee | 0.4 s |
+
+The descent rates and deployment altitude are the vehicle's: an imported `.ork`'s
+parachutes (docs/apogee-planner.md, OpenRocket) or `vehicle.json`'s. Every apogee plan
+is flown as one of these plans (`landing_zone` in the plan), so its trajectory and 95 %
+landing zone are on the Map tab with one press.
 
 The landing ellipse is the 95 % (χ² 2-dof) ellipse of the sample covariance.
 The apogee mean, sd, p05 and p95 are reported with it, plus every sample's

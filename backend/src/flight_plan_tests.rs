@@ -495,6 +495,10 @@ async fn cpu_cost() {
             impulse_rel: 0.1,
             cd_rel: 0.05,
             descent_rate_rel: 0.08,
+            temp_k: 1.5,
+            fill_rel: 0.01,
+            main_deploy_m: MAIN_DEPLOY_SIGMA_M,
+            drogue_delay_s: DROGUE_DELAY_SIGMA_S,
         };
         let t = std::time::Instant::now();
         for k in 0..20 {
@@ -561,4 +565,40 @@ async fn cpu_cost() {
         crate::los_predict::SAMPLES,
         t.elapsed().as_secs_f64() * 100.0
     );
+}
+
+/// More wind carries the predicted landing further and spreads the landing
+/// zone wider; the zone samples the temperature, fill and deployment scatter.
+#[tokio::test]
+async fn more_wind_lands_further_with_a_wider_zone() {
+    let (_root, state) = station().await;
+    let zone = |wind: f64| {
+        let mut req = request(7.0, 60);
+        req.weather = Some(WeatherRequest {
+            source: Some("manual".into()),
+            manual: Some(manual(wind, 270.0)),
+        });
+        let plan = compute(&state, &req, None, 1_767_225_600_000).unwrap();
+        let el = plan["dispersion"]["landing_ellipse"].clone();
+        (
+            plan["summary"]["drift_m"].as_f64().unwrap(),
+            el["semi_major_m"].as_f64().unwrap(),
+            plan["dispersion"]["sigmas"].clone(),
+            plan["dispersion"]["compute_ms"].as_f64().unwrap(),
+        )
+    };
+    let (calm_drift, calm_axis, sig, _) = zone(2.0);
+    let (windy_drift, windy_axis, _, ms) = zone(10.0);
+    println!(
+        "2 m/s: drift {calm_drift:.0} m, 95% axis {calm_axis:.0} m; 10 m/s: drift {windy_drift:.0} m, axis {windy_axis:.0} m; 60 samples in {ms:.0} ms (debug build)"
+    );
+    assert!(
+        windy_drift > 2.0 * calm_drift,
+        "{windy_drift} vs {calm_drift}"
+    );
+    assert!(windy_axis > calm_axis, "{windy_axis} vs {calm_axis}");
+    assert!(sig["temp_k"].as_f64().unwrap() > 0.0);
+    assert!(sig["fill_rel"].as_f64().unwrap() > 0.0);
+    assert_eq!(sig["main_deploy_m"].as_f64(), Some(MAIN_DEPLOY_SIGMA_M));
+    assert_eq!(sig["drogue_delay_s"].as_f64(), Some(DROGUE_DELAY_SIGMA_S));
 }

@@ -24,6 +24,7 @@
     "weather": {
       "manual": {
         "gust_mps": 1.0,
+        "relative_humidity_pct": null,
         "surface_pressure_hpa": null,
         "surface_temp_c": 20.0,
         "wind_1km_from_deg": null,
@@ -47,7 +48,7 @@
       "created_ms": 1767225600000,
       "dispersion_samples": 20,
       "fill_kg": 8.5,
-      "id": "fp-1767225600000-c3564843",
+      "id": "fp-1767225600000-00d85796",
       "kind": "flight",
       "label": "8.5 kg nominal",
       "landing": {

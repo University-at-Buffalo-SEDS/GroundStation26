@@ -30,6 +30,11 @@ pub(crate) mod motor;
 pub(crate) mod n2o;
 #[path = "apogee_planner/ork.rs"]
 pub(crate) mod ork;
+#[path = "apogee_planner/ork_sims.rs"]
+pub(crate) mod ork_sims;
+#[cfg(test)]
+#[path = "apogee_planner/planning_tests.rs"]
+mod planning_tests;
 #[path = "apogee_planner/solver.rs"]
 pub(crate) mod solver;
 #[cfg(test)]
@@ -73,6 +78,14 @@ fn physics_model() -> String {
     "physics".into()
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn landing_samples() -> u32 {
+    50
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -92,6 +105,18 @@ pub struct Settings {
     /// scaled by the fitted impulse per kg, the fallback).
     #[serde(default = "physics_model")]
     pub motor_model: String,
+    /// The archive fires the motor is fitted from: None uses every accepted,
+    /// not excluded, not simulated fire; a list narrows that to these ids.
+    #[serde(default)]
+    pub fit_fire_ids: Option<Vec<String>>,
+    /// Use the flight computer's barometer on the pad (a fresh reading) as the
+    /// surface pressure instead of the forecast's or the standard one; an
+    /// explicit manual pressure still wins.
+    #[serde(default = "yes")]
+    pub use_station_pressure: bool,
+    /// Monte Carlo flights for the plan's landing zone (0: trajectory only).
+    #[serde(default = "landing_samples")]
+    pub landing_samples: u32,
     /// Settings written before the version existed read as 0 (not the current default).
     #[serde(default)]
     pub version: u32,
@@ -113,6 +138,9 @@ impl Default for Settings {
             meop_psi: 750.0,
             nominal_supercharge_psi: None,
             motor_model: physics_model(),
+            fit_fire_ids: None,
+            use_station_pressure: true,
+            landing_samples: landing_samples(),
             version: SETTINGS_VERSION,
         }
     }
@@ -151,9 +179,25 @@ impl Settings {
         }
         if !matches!(
             self.weather_source.as_str(),
-            "manual" | "open_meteo" | "cached"
+            "manual" | "open_meteo" | "cached" | "auto"
         ) {
-            return Err("Weather source must be manual, open_meteo or cached.".into());
+            return Err("Weather source must be auto, manual, open_meteo or cached.".into());
+        }
+        if self.landing_samples > crate::flight_plan::MAX_SAMPLES {
+            return Err(format!(
+                "At most {} landing-zone samples.",
+                crate::flight_plan::MAX_SAMPLES
+            ));
+        }
+        if let Some(ids) = &self.fit_fire_ids {
+            if ids.is_empty() {
+                return Err(
+                    "Pick at least one fire for the motor fit (or use every accepted fire).".into(),
+                );
+            }
+            if ids.len() > 200 || ids.iter().any(|i| i.is_empty() || i.len() > 120) {
+                return Err("Invalid fire selection.".into());
+            }
         }
         if !matches!(self.motor_model.as_str(), "physics" | "scaling") {
             return Err("Motor model must be physics or scaling.".into());
@@ -232,6 +276,12 @@ pub struct Plan {
     pub flight_grain: Option<String>,
     #[serde(default)]
     pub residual_active: bool,
+    /// The plan flown as a flight plan: its id (the trajectory, the map
+    /// overlay and the exports are that plan's), the landing point and the
+    /// 95 % landing ellipse of the Monte Carlo over wind, temperature, motor,
+    /// fill, drag and the deployments.
+    #[serde(default)]
+    pub landing_zone: Option<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -298,6 +348,15 @@ struct Inner {
     last_plan: Option<Plan>,
     applied: Option<Applied>,
     fit_history: Vec<FitHistory>,
+    /// When the station last asked the forecast service (rate limit) and
+    /// whether a request is running now.
+    last_fetch_attempt_ms: Option<i64>,
+    fetch_in_flight: bool,
+    /// The last fetch's failure, shown with the cached snapshot.
+    last_fetch_error: Option<String>,
+    /// The vehicle's .ork stored simulations flown by the station's model
+    /// (computed once per vehicle).
+    ork_check: Option<Arc<Vec<ork_sims::Comparison>>>,
 }
 
 #[derive(Default)]
@@ -408,7 +467,36 @@ fn site(state: &AppState) -> weather::Site {
 /// Accepted archive fires as fit points (the 2026-11-16 fire when the archive
 /// has none).
 fn fit_points(state: &AppState) -> Vec<motor::FitPoint> {
-    fit_points_from(crate::fire_archive::fit_inputs(state))
+    let selection = rt(state)
+        .inner
+        .lock()
+        .unwrap()
+        .settings
+        .fit_fire_ids
+        .clone();
+    fit_points_from(selected_fires(crate::fire_archive::fit_inputs(state), selection.as_deref()).0)
+}
+
+/// The eligible fires narrowed to the selection (None: all of them), and a
+/// warning for each selected id that is not eligible (not accepted, excluded,
+/// simulated or deleted).
+pub(crate) fn selected_fires(
+    eligible: Vec<crate::fire_archive::FitInput>,
+    selection: Option<&[String]>,
+) -> (Vec<crate::fire_archive::FitInput>, Vec<String>) {
+    let Some(ids) = selection else {
+        return (eligible, Vec::new());
+    };
+    let warnings = ids
+        .iter()
+        .filter(|id| !eligible.iter().any(|f| &f.id == *id))
+        .map(|id| format!("Selected fire {id} is not usable for the fit (not accepted, excluded, simulated or missing): left out."))
+        .collect();
+    let chosen: Vec<_> = eligible
+        .into_iter()
+        .filter(|f| ids.contains(&f.id))
+        .collect();
+    (chosen, warnings)
 }
 
 fn fit_points_from(inputs: Vec<crate::fire_archive::FitInput>) -> Vec<motor::FitPoint> {
@@ -476,6 +564,72 @@ fn pressure_limit(state: &AppState, settings: &Settings) -> (f64, Vec<String>) {
         limit = limit.min(f64::from(r));
     }
     (limit, sources)
+}
+
+/// Default regulator set pressures (psi) until the station's parameters
+/// provide them: the N2 regulator at 1000 psi, the N2O regulator at 750 psi.
+pub(crate) const DEFAULT_N2_REGULATOR_PSI: f64 = 1000.0;
+pub(crate) const DEFAULT_N2O_REGULATOR_PSI: f64 = 750.0;
+
+/// The regulator set pressures the plan must respect. The one place the
+/// planner reads them: wire it to the station parameters
+/// (`n2_regulator_set_psi`, `n2o_regulator_set_psi`) where they exist.
+pub(crate) fn regulators(_state: &AppState) -> solver::Regulators {
+    #[cfg(test)]
+    if let Some(r) = TEST_REGULATORS.with(|c| c.borrow().clone()) {
+        return r;
+    }
+    solver::Regulators {
+        n2_psi: Some(DEFAULT_N2_REGULATOR_PSI),
+        n2o_psi: Some(DEFAULT_N2O_REGULATOR_PSI),
+        source: "station default".into(),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_REGULATORS: std::cell::RefCell<Option<solver::Regulators>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The GSE Launch mass window (None when it is not a valid window) and the
+/// fill tolerance.
+fn launch_window(state: &AppState) -> (Option<[f64; 2]>, f64) {
+    let cfg = state.gse.lock().unwrap().engine.config.clone();
+    let window = cfg.validate_launch_mass_window().ok().map(|_| {
+        [
+            f64::from(cfg.launch_mass_min_kg),
+            f64::from(cfg.launch_mass_max_kg),
+        ]
+    });
+    (window, f64::from(cfg.fill_tolerance_kg).max(0.0))
+}
+
+/// The flight computer's barometer pressure on the pad (Pa) and its age (s):
+/// the newest BAROMETER_DATA from the FC within 2 minutes, before Launch only.
+fn station_pressure(state: &AppState, now: i64) -> Option<(f64, f64)> {
+    let flight = state.local_flight_state_snapshot();
+    if !matches!(
+        flight,
+        FlightState::Startup
+            | FlightState::Idle
+            | FlightState::PreFill
+            | FlightState::FillTest
+            | FlightState::NitrogenFill
+            | FlightState::NitrousFill
+            | FlightState::Armed
+    ) {
+        return None;
+    }
+    let cache = state.recent_telemetry_cache.lock().unwrap();
+    let row = cache
+        .iter()
+        .rev()
+        .find(|r| r.data_type == "BAROMETER_DATA" && r.sender_id != "GS")?;
+    let p = f64::from((*row.values.get(crate::telemetry_schema::baro::PRESSURE_PA)?)?);
+    let age = (now - row.timestamp_ms) as f64 / 1000.0;
+    ((50_000.0..=110_000.0).contains(&p) && (-5.0..=120.0).contains(&age))
+        .then_some((p, age.max(0.0)))
 }
 
 pub(crate) struct Prepared {
@@ -548,6 +702,87 @@ pub(crate) fn apply_refusal(state: &AppState) -> Option<String> {
     None
 }
 
+/// "2026-11-30 17:42 UTC".
+fn utc_text(ms: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+        .map(|t| {
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+                t.year(),
+                u8::from(t.month()),
+                t.day(),
+                t.hour(),
+                t.minute()
+            )
+        })
+        .unwrap_or_else(|_| format!("{ms} ms"))
+}
+
+/// Why this plan's targets cannot be written now (beyond the station gate and
+/// the inputs check): unreachable, stale, a supercharge above the N2
+/// regulator, or a fill whose cutoff band leaves the Launch mass window. A
+/// plan is never clamped on apply: it is refused with the reason.
+pub(crate) fn plan_refusal(state: &AppState, plan: &Plan, now: i64) -> Result<(), String> {
+    if plan.solution.status != "ok" {
+        return Err("The target is not reachable; this plan cannot be applied.".into());
+    }
+    if now - plan.computed_ms > PLAN_MAX_AGE_MS {
+        return Err("The plan is more than 30 minutes old: compute it again.".into());
+    }
+    let regs = regulators(state);
+    if let Some(r) = regs.n2_psi
+        && plan.solution.supercharge_psi > r + 1e-9
+    {
+        return Err(format!(
+            "The plan's supercharge ({:.0} psi) is above the N2 regulator set pressure ({r:.0} psi): raise the regulator setting and compute again, or set the targets by hand.",
+            plan.solution.supercharge_psi
+        ));
+    }
+    let (window, tol) = launch_window(state);
+    if let Some([lo, hi]) = window {
+        let fill = plan.solution.fill_mass_kg;
+        if fill - tol < lo - 1e-9 || fill + tol > hi + 1e-9 {
+            return Err(format!(
+                "The plan's fill ({fill:.2} kg ± {tol:.2} kg cutoff tolerance) is outside the {lo:.2}..{hi:.2} kg Launch mass window: compute it again."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// What "Use as fill targets" would write for the last plan, and why it is
+/// refused now if it is (shown in the confirmation before the operator applies).
+pub(crate) fn apply_preview(state: &AppState) -> Value {
+    let plan = rt(state).inner.lock().unwrap().last_plan.clone();
+    let Some(plan) = plan else { return Value::Null };
+    let current = current_targets(state);
+    let refusal = apply_refusal(state).or_else(|| plan_refusal(state, &plan, now_ms()).err());
+    json!({
+        "plan_id": plan.id,
+        "computed_ms": plan.computed_ms,
+        "from": current,
+        "to": Targets {
+            nitrous_target_mass_kg: plan.solution.fill_mass_kg,
+            nitrous_target_pressure_psi: plan.solution.supercharge_psi,
+        },
+        "warnings": plan.solution.warnings,
+        "basis": format!(
+            "Plan {} computed {} by {}: target {:.0} m AGL, {} weather, {}, motor {} from {} fire(s).",
+            plan.id,
+            utc_text(plan.computed_ms),
+            plan.computed_by.clone().unwrap_or_else(|| "unknown".into()),
+            plan.solution.target_apogee_m,
+            plan.weather.provider,
+            plan.vehicle_source,
+            plan.motor_model,
+            plan.physics_fit.as_ref().map_or(plan.motor_fit.fires, |f| f.fire_ids.len()),
+        ),
+        "allowed": refusal.is_none(),
+        "refusal": refusal,
+        "changes_only": ["nitrous.target_mass_kg", "nitrous.target_pressure_psi"],
+    })
+}
+
 /// Writes the plan's fill targets through the manual-edit path.
 pub(crate) fn apply(
     state: &AppState,
@@ -576,19 +811,8 @@ pub(crate) fn apply(
             "That plan is no longer the latest: review the new plan.".into(),
         ));
     }
-    if plan.solution.status != "ok" {
-        return Err((
-            StatusCode::CONFLICT,
-            "The target is not reachable; this plan cannot be applied.".into(),
-        ));
-    }
+    plan_refusal(state, &plan, now_ms()).map_err(|e| (StatusCode::CONFLICT, e))?;
     let now = now_ms();
-    if now - plan.computed_ms > PLAN_MAX_AGE_MS {
-        return Err((
-            StatusCode::CONFLICT,
-            "The plan is more than 30 minutes old: compute it again.".into(),
-        ));
-    }
     let fresh = prepare(state)?;
     if fresh.hash != plan.inputs_hash {
         return Err((StatusCode::CONFLICT, "The settings, weather, vehicle or limits changed since this plan was computed: compute it again.".into()));
