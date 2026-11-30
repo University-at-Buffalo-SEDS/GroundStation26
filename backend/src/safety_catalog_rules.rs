@@ -1248,7 +1248,7 @@ const PROXIMITY: &[Spec] = &[
     Spec {
         id: "proximity-lock",
         title: "Personnel proximity lock",
-        summary: "Optional, off by default; an administrator opts the station in ({proximity.enabled}). While a participating device reports that it is within {proximity.radius_m} m of the pad (the configured launch site, never the live rocket position), the station refuses new {proximity.blocked_classes} commands (409, with the device names) and disables those controls. Exempt (never gated): {proximity.exempt_commands}. With the lock on and no pad location set, the gated commands are refused until it is set. Now: {proximity.live}",
+        summary: "Optional, off by default; an administrator opts the station in ({proximity.enabled}). While a participating device reports that it is within {proximity.radius_m} m of the pad (the configured launch site, never the live rocket position), the station refuses new {proximity.blocked_classes} commands (409, with the device names) and disables those controls. Exempt (never gated): {proximity.exempt_commands}. With the lock on and no pad location set, distance cannot be checked: nothing is refused for proximity and the status only warns (devices near the pad are not detected; the automatic fill pause cannot trigger). Now: {proximity.live}",
         details: &[
             "Arming: Postinit, operator Advance, LIVE PYRO, Kalman start, and the automatic Fill to Armed step, which waits. Fill/pressurizing: Start fill and continue, Turbocharge, and the nitrogen pressure test and valve self-test unless exempt. Launch/ignition: Launch, GroundStationLaunch, igniter on or sequence. Manual valve opens (off by default): opening Nitrogen, Nitrous or PILOT.",
             "The exemptions are station settings (exempt_commands); the station serves the resulting gated list (blocked_commands) and the clients follow it.",
@@ -1304,12 +1304,14 @@ const PROXIMITY: &[Spec] = &[
     Spec {
         id: "proximity-override",
         title: "Proximity lock override",
-        summary: "An administrator may override the lock for 1–30 minutes with a reason and a confirmation (the pad team filling on purpose). It is logged, shown on every view while active, ends early on request, and expires by itself; then the lock applies again at once.",
+        summary: "Anyone with command permission may override the lock for 1–30 minutes with a reason and a confirmation (the pad team filling on purpose), or ignore one stuck or crashed device the same way. It is logged, shown on every view while active, ends early on request, and expires by itself; then the lock applies again at once.",
         details: &[],
         modes: ALL,
         enforced_in: &[
             "backend/src/proximity_lock.rs:start_override",
             "backend/src/proximity_lock.rs:end_override",
+            "backend/src/proximity_lock.rs:start_ignore",
+            "backend/src/proximity_lock.rs:end_ignore",
         ],
         config_keys: &[],
     },

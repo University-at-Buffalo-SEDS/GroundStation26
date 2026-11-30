@@ -7,6 +7,13 @@ pub(super) fn admin() -> AuthPrincipal {
     principal(true, "admin")
 }
 
+/// A signed-in session that may view but not send commands.
+pub(super) fn viewer() -> AuthPrincipal {
+    let mut viewer = principal(false, "viewer");
+    viewer.permissions.send_commands = false;
+    viewer
+}
+
 /// The pad (saved pad position) the tests measure against.
 const PAD: Pad = Pad {
     lat_deg: 31.0,
@@ -477,7 +484,7 @@ async fn stale_devices_warn_by_default_and_block_when_configured() {
 }
 
 #[tokio::test]
-async fn the_override_is_admin_only_confirmed_and_expires() {
+async fn the_override_needs_command_permission_is_confirmed_and_expires() {
     let state = crate::state::tests::test_app_state().await;
     enable(&state, json!({}));
     let now = Instant::now();
@@ -489,8 +496,10 @@ async fn the_override_is_admin_only_confirmed_and_expires() {
     )
     .unwrap();
     let body = json!({"minutes": 10, "reason": "pad crew filling", "confirm": true}).to_string();
+    // View-only sessions are refused; command permission is enough (no
+    // administrator needed).
     assert_eq!(
-        start_override(&state, &principal(false, "op"), body.as_bytes(), now)
+        start_override(&state, &viewer(), body.as_bytes(), now)
             .unwrap_err()
             .0,
         StatusCode::FORBIDDEN
@@ -512,19 +521,26 @@ async fn the_override_is_admin_only_confirmed_and_expires() {
             StatusCode::BAD_REQUEST
         );
     }
-    let status = start_override(&state, &admin(), body.as_bytes(), now).unwrap();
+    let status = start_override(&state, &principal(false, "op"), body.as_bytes(), now).unwrap();
     assert!(!status.active && status.condition, "{status:?}");
     let o = status.override_view.as_ref().unwrap();
     assert_eq!(
         (o.by.as_str(), o.reason.as_str(), o.remaining_s),
-        ("admin", "pad crew filling", 600)
+        ("op", "pad crew filling", 600)
     );
     assert!(
         status
             .warning
             .as_deref()
             .unwrap()
-            .contains("Overridden by admin")
+            .contains("Overridden by op")
+    );
+    assert!(
+        state
+            .proximity
+            .audit()
+            .iter()
+            .any(|e| e.kind == AuditKind::Override && e.text.contains("OVERRIDDEN by op"))
     );
     assert_eq!(refusal_at(&state, &TelemetryCommand::StartFill, now), None);
     // Still in force a moment before it expires; gone after.

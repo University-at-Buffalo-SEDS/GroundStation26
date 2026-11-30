@@ -447,7 +447,8 @@ pub(super) async fn radio_modem(app: &axum::Router, out: &mut Fixtures) {
     out.add("radio/modem", value);
 }
 /// The proximity lock: on with a pad and someone in range (what is blocked
-/// and allowed, served by the station), one device ignored, and no pad.
+/// and allowed, served by the station), one device ignored, and no pad
+/// (a warning only).
 pub(super) async fn proximity(app: &axum::Router, out: &mut Fixtures) {
     crate::proximity_lock::TEST_PAD.with(|cell| {
         cell.set(Some(crate::proximity_lock::Pad {
@@ -509,7 +510,14 @@ pub(super) async fn proximity(app: &axum::Router, out: &mut Fixtures) {
     out.add("proximity/ignore", pin(ignored));
     crate::proximity_lock::TEST_PAD.with(|cell| cell.set(None));
     let no_pad = get_ok(app, "/api/proximity", Some("viewer")).await;
-    assert_eq!(no_pad["active"], true, "{no_pad}");
+    // No pad: distance cannot be checked; the station only warns.
+    assert_eq!(no_pad["active"], false, "{no_pad}");
+    assert!(
+        no_pad["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("distance cannot be checked")),
+        "{no_pad}"
+    );
     out.add("proximity/status-no-pad", pin(no_pad));
     let (code, _) = call(
         app.clone(),

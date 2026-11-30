@@ -14,14 +14,16 @@
 //! (Abort, Stop, vent/dump, supply close, pause/cancel, Reset/Recover) is
 //! never refused, and the settings' `exempt_commands` (by default the valve
 //! self-test and the nitrogen pressure test) are never gated. With the lock
-//! on and no pad location set, the gated commands are refused until it is
-//! set. A confirmed in-range report during a fill or turbocharge pauses it
+//! on and no pad location set, nothing is refused for proximity: distance
+//! cannot be checked, so the status only warns (devices near the pad are
+//! not detected and the automatic fill pause cannot trigger) until it is set. A confirmed in-range report during a fill or turbocharge pauses it
 //! automatically (`auto_pause_fill`, the operator's Pause fill); nothing
 //! else is actuated automatically: someone entering range
 //! during a fill raises a warning, the fill continues under the operator's
 //! control. A participating device that stops reporting is "unknown"; the
-//! stale policy decides whether unknown devices block or only warn. An
-//! administrator may override the lock for a limited time.
+//! stale policy decides whether unknown devices block or only warn (without
+//! a pad they only warn). Anyone who may send commands may override the lock,
+//! or ignore one device, for a limited time.
 //!
 //! State is in memory only (device flags, the override); the settings are
 //! persisted in the data directory. Every change is an audit event (station
@@ -748,10 +750,10 @@ pub(crate) fn start_override(
     body: &[u8],
     now: Instant,
 ) -> Result<Status, (StatusCode, String)> {
-    if principal.anonymous || !principal.is_admin() {
+    if principal.anonymous || !principal.permissions.send_commands {
         return Err(refusal_body(
             StatusCode::FORBIDDEN,
-            "Only an administrator may override the proximity lock.",
+            "Command permission is required to override the proximity lock.",
         ));
     }
     let request: OverrideRequest = serde_json::from_slice(body).map_err(|_| {
@@ -890,7 +892,7 @@ fn override_terms(minutes: u32, reason: &str) -> Result<String, (StatusCode, Str
     Ok(reason)
 }
 
-/// An administrator ignores one device for 1–30 minutes (a phone that is
+/// Anyone who may send commands ignores one device for 1–30 minutes (a phone that is
 /// stuck in range, crashed or left behind near the pad): it stops blocking
 /// and warning whatever it reports, the rest of the lock still applies.
 /// Logged, shown on every client (the device's `ignored`, the summary),
@@ -902,10 +904,10 @@ pub(crate) fn start_ignore(
     body: &[u8],
     now: Instant,
 ) -> Result<Status, (StatusCode, String)> {
-    if principal.anonymous || !principal.is_admin() {
+    if principal.anonymous || !principal.permissions.send_commands {
         return Err(refusal_body(
             StatusCode::FORBIDDEN,
-            "Only an administrator may ignore a proximity device.",
+            "Command permission is required to ignore a proximity device.",
         ));
     }
     let request: IgnoreRequest = serde_json::from_slice(body).map_err(|_| {
