@@ -62,9 +62,9 @@ pub(super) fn status_of(inner: &Inner, now: Instant, pad: Option<Pad>) -> Status
     let mut reasons = Vec::new();
     let mut warnings = Vec::new();
     if enabled && pad.is_none() {
-        // No geofence centre: no device can tell, so the lock refuses until
-        // the pad is set (never falls back to the live rocket position).
-        reasons.push(format!("Proximity lock: {NO_PAD}"));
+        // No geofence centre: no device can tell, so distance cannot be
+        // checked. Warn only (never falls back to the live rocket position).
+        warnings.push(format!("Proximity lock: {NO_PAD}"));
     }
     if enabled && !in_range.is_empty() {
         reasons.push(format!(
@@ -84,10 +84,11 @@ pub(super) fn status_of(inner: &Inner, now: Instant, pad: Option<Pad>) -> Status
             unknown_names(&unknown, now, timeout)
         );
         match settings.stale_policy {
-            StalePolicy::Block => {
+            // Without a pad no device can tell; that only warns (above).
+            StalePolicy::Block if pad.is_some() => {
                 reasons.push(format!("Proximity lock: {text}; unknown devices block"))
             }
-            StalePolicy::Warn => {
+            StalePolicy::Block | StalePolicy::Warn => {
                 warnings.push(format!("Proximity lock: {text}; unknown devices only warn"))
             }
         }
@@ -305,8 +306,9 @@ pub(super) fn refuse(
 // ---------------------------------------------------------------------------
 // Changes
 
-/// Why the lock refuses while no pad is set.
-pub const NO_PAD: &str = "no pad location is set at the station (set it in Station positions); gated commands are refused until it is";
+/// The warning while no pad is set: distance cannot be checked, so nothing
+/// is refused for proximity.
+pub const NO_PAD: &str = "no pad location is set at the station (set it in Station locations), so distance cannot be checked: devices near the pad are not detected, nothing is refused for proximity and the automatic fill pause cannot trigger (warning only)";
 
 #[cfg(test)]
 thread_local! {

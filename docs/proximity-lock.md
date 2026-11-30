@@ -28,10 +28,10 @@ only while an operator runs a search, and the proximity lock does not use it.
 | What a device sends | `participating`, `in_range` (true / false / null = cannot tell), an accuracy class, the kind of reference, a heartbeat counter. Never a latitude, longitude, distance or bearing. |
 | What is refused | New **arming**, **fill sequence** and **launch sequence** commands (and, if an admin opts in, single manual valve opens), per class as configured, minus the exemptions. Served as `blocked_commands`. |
 | What is never refused | Abort, Pause fill, Cancel fill, Dump, NormallyOpen, the supply closes (`NEVER_GATED`, no class exists for them), plus Stop, vent, PILOT close, igniter off, Rewind, Reset, Recover and every FC evaluation/abort command (unclassified). By default also the valve self-test and the nitrogen pressure test (exempt; an administrator may gate them again). Served as `allowed_commands`. |
-| No pad set | With the lock on and no pad position saved, the gated commands are refused ("no pad location is set at the station"). The override covers it. |
+| No pad set | With the lock on and no pad position saved, distance cannot be checked: nothing is refused for proximity, the status warns ("no pad location is set at the station, so distance cannot be checked … (warning only)"), devices near the pad are not detected and the automatic fill pause cannot trigger. Unknown devices only warn then, whatever the stale policy. |
 | Already running | Continues, except a fill or turbocharge, which a confirmed in-range report pauses automatically (`auto_pause_fill`, see below). Nothing else is actuated. |
 | Devices that stop reporting | "Unknown" after the heartbeat timeout (default 60 s). Policy: **warn** (default) or **block**. |
-| Override | Administrator only, 1–30 min, with a reason and a confirmation; logged and shown to every client; ends early on request. Two scopes: the whole lock, or one device (ignore a stuck or crashed device). Available in every station mode. |
+| Override | Anyone with command permission (`send_commands`), 1–30 min, with a reason and a confirmation; logged and shown to every client; ends early on request. Two scopes: the whole lock, or one device (ignore a stuck or crashed device). Available in every station mode. |
 
 ## Settings
 
@@ -200,13 +200,15 @@ open until the devices report again (within one heartbeat, 15 s).
 ### Override
 
 Two scopes, both available in every station mode (normal, testing,
-test_fire, hitl, integrated_ground_test), both administrator-only with a
-reason, a confirmation and an expiry, both logged and shown to every client.
+test_fire, hitl, integrated_ground_test), both started by anyone with
+command permission (`send_commands`; view-only sessions are refused 403)
+with a reason, a confirmation and an expiry, both logged (with the
+username) and shown to every client.
 Abort is never blocked either way.
 
 **Whole lock.** `POST /api/proximity/override {"minutes": 1–30, "reason":
 "…", "confirm": true}` (the UI shows a confirm dialog). While active the lock
-does not refuse (a missing pad included) and does not auto-pause, the
+does not refuse and does not auto-pause, the
 condition is still evaluated and shown ("Proximity lock overridden by admin
 (8:30 left): pad team filling"), and the override is in the status, the
 clients' one-shot warning and the safety catalog.
@@ -286,7 +288,8 @@ at the station); unknown devices only warn". Set the pad in Station
 positions.
 
 `active` is true while the lock refuses; `condition` is true while someone is
-in range (or unknown under `block`, or no pad is set), overridden or not.
+in range (or unknown under `block` with a pad set), overridden or not. A
+missing pad is only a `warning`.
 
 ## Platform limits (summary)
 

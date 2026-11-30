@@ -1,5 +1,5 @@
 {
-  "active": true,
+  "active": false,
   "allowed_commands": [
     "Abort",
     "CancelFill",
@@ -24,7 +24,7 @@
     "IgniterSequence",
     "Igniter"
   ],
-  "condition": true,
+  "condition": false,
   "counts": {
     "ignored": 1,
     "in_range": 0,
@@ -81,7 +81,6 @@
     "Pilot"
   ],
   "heartbeat_interval_s": 15,
-  "reason": "Proximity lock: no pad location is set at the station (set it in Station positions); gated commands are refused until it is",
   "settings": {
     "auto_pause_fill": true,
     "blocks": {
@@ -103,5 +102,6 @@
     "radius_m": 150,
     "stale_policy": "warn"
   },
-  "summary": "Proximity lock: 1 device reporting, 0 opted out, 1 ignored (operator's iPhone)"
+  "summary": "Proximity lock: 1 device reporting, 0 opted out, 1 ignored (operator's iPhone)",
+  "warning": "Proximity lock: no pad location is set at the station (set it in Station locations), so distance cannot be checked: devices near the pad are not detected, nothing is refused for proximity and the automatic fill pause cannot trigger (warning only)"
 }
