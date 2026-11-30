@@ -484,6 +484,7 @@ fn capture(
         nodes: Vec::new(),
         links: Vec::new(),
         traffic: None,
+        link_health: Vec::new(),
     };
     crate::primary_mirror::project_topology(state, &mut mirrored);
     health = mirrored.health;

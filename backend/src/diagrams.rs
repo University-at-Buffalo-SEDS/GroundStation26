@@ -353,8 +353,20 @@ pub fn program_inputs(app: &AppState, now: u64) -> Value {
     } else {
         "Live".into()
     };
-    let topology: serde_json::Map<String, Value> = app
-        .network_topology_snapshot(now)
+    let graph = app.network_topology_snapshot(now);
+    // Link health as the snapshot judged it; the programme is delayed, so
+    // it shows the state of its moment rather than re-ageing it.
+    let links: serde_json::Map<String, Value> = graph
+        .link_health
+        .iter()
+        .map(|l| {
+            (
+                l.id.clone(),
+                serde_json::json!({"state": l.state, "summary": l.summary, "age_ms": l.age_ms}),
+            )
+        })
+        .collect();
+    let topology: serde_json::Map<String, Value> = graph
         .nodes
         .iter()
         .filter_map(|n| {
@@ -379,6 +391,7 @@ pub fn program_inputs(app: &AppState, now: u64) -> Value {
             "fc_sd": igt.sd_ready.map(|ready| if ready { "Ready" } else if igt.sd_retry_pending { "Not ready (retry pending)" } else { "Not ready" }),
             "provenance": provenance,
             "topology": topology,
+            "links": links,
         },
     })
 }
@@ -466,8 +479,17 @@ mod tests {
             "pyro_main",
             "provenance",
             "topology",
+            "links",
         ] {
             assert!(!inputs["status"][key].is_null(), "{key}");
+        }
+        // Every link the station judges, with its state and summary.
+        for id in ["fill", "av_bay", "rrls", "rrls_relay"] {
+            let link = &inputs["status"]["links"][id];
+            assert!(
+                link["state"].is_string() && link["summary"].is_string(),
+                "{id}: {link}"
+            );
         }
         // The integrated ground test status follows the station mode.
         assert_eq!(inputs["status"]["igt"], crate::igt::igt_active(&state));
@@ -615,6 +637,46 @@ mod tests {
                 find(flight, "readings", reading)["value"]["sender"],
                 "RF",
                 "{reading}"
+            );
+        }
+    }
+
+    /// Every view shows the station's links (`link_health.rs`), the RRLS
+    /// from link health rather than its topology node.
+    #[test]
+    fn every_view_shows_the_station_links() {
+        let reply = load(&diagrams_dir());
+        let view = |id: &str| reply.diagrams.iter().find(|d| d["id"] == id).unwrap();
+        let status = |v: &Value| -> BTreeSet<String> {
+            let mut out = BTreeSet::new();
+            let mut walk = vec![v.clone()];
+            while let Some(item) = walk.pop() {
+                match item {
+                    Value::Object(map) => {
+                        if let Some(Value::String(key)) = map.get("status") {
+                            out.insert(key.clone());
+                        }
+                        walk.extend(map.into_iter().map(|(_, v)| v));
+                    }
+                    Value::Array(items) => walk.extend(items),
+                    _ => {}
+                }
+            }
+            out
+        };
+        for (id, links) in [
+            ("flight", &["fill", "av_bay", "rrls", "rrls_relay"][..]),
+            ("network", &["fill", "av_bay", "rrls", "rrls_relay"][..]),
+            ("test_fire", &["fill"][..]),
+            ("ground_test", &["fill", "av_bay"][..]),
+        ] {
+            let used = status(view(id));
+            for link in links {
+                assert!(used.contains(&format!("link:{link}")), "{id}: link:{link}");
+            }
+            assert!(
+                !used.contains("topology:RRLS"),
+                "{id}: RRLS from link health"
             );
         }
     }

@@ -545,6 +545,7 @@ async fn contract_fixtures_match_the_backend() {
     action_policy(&app, &state, &mut out).await;
     alerts(&app, &state, &mut out).await;
     radio_tx_budget(&mut out);
+    link_health(&mut out);
     radio_modem(&app, &mut out).await;
     rrls_status(&app, &mut out).await;
     auth(&app, &mut out).await;

@@ -380,6 +380,37 @@ pub(super) fn radio_tx_budget(out: &mut Fixtures) {
     });
     out.add("network-diagnostics/radio-tx-budget", diagnostics);
 }
+/// `link_health` of `GET /api/network_topology` and the websocket
+/// `NetworkTopology` frame: the fill system, AV bay and RRLS links the live
+/// diagrams bind to (`{"status": "link:<id>"}`). The route reads process-wide
+/// board ages and the recovery radio, so the fixture is the same projection
+/// over fixed inputs: a fill system with a silent DAQ, an AV bay reached
+/// through the RRLS, and an RRLS relaying both ways.
+pub(super) fn link_health(out: &mut Fixtures) {
+    use crate::link_health::{Rrls, project, tests};
+    use crate::types::Board;
+    let boards = tests::boards(&[
+        (Board::GatewayBoard, Some(200)),
+        (Board::ValveBoard, Some(350)),
+        (Board::ActuatorBoard, Some(420)),
+        (Board::DaqBoard, Some(31_000)),
+        (Board::FlightComputer, Some(4_500)),
+        (Board::RFBoard, Some(900)),
+        (Board::PowerBoard, None),
+    ]);
+    let rrls = Rrls::Primary(crate::rrls::TopologyObservation {
+        relaying: true,
+        command_ready: true,
+        relay_requested: true,
+        direct_age_ms: Some(9_000),
+        relay_change: Some("12 s ago: no direct AV-bay frame for 3.0 s".into()),
+        ..tests::observation()
+    });
+    out.add(
+        "network-topology/link-health",
+        json!({"link_health": project(&boards, &rrls)}),
+    );
+}
 /// `GET /api/radio/modem`. The route reports process-wide modem state that
 /// other tests change, so the fixture is the same `Status` type filled with a
 /// completed check (a real `Report` and an RF board block decoded from

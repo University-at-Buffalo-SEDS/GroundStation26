@@ -66,6 +66,7 @@
     {"id": "fill_phase", "label": "Fill phase", "x": 24, "y": 6, "value": {"status": "fill_phase"}, "format": "text"},
     {"id": "flight_state", "label": "Flight state", "x": 260, "y": 6, "value": {"status": "flight_state"}, "format": "text"},
     {"id": "provenance", "label": "Data", "x": 500, "y": 6, "value": {"status": "provenance"}, "format": "text"},
+    {"id": "fill_link", "label": "Fill system link (umbilical)", "x": 740, "y": 6, "value": {"status": "link:fill"}, "format": "text", "missing_text": "not reported by the station"},
     {"id": "relief", "label": "Relief (default)", "x": 880, "y": 118, "value": {"constant": 850, "assumed": true}, "unit": "psi"},
     {"id": "tank_pt", "label": "Tank PT (VB)", "x": 830, "y": 170, "value": {"telemetry": "PRESSURE_TRANSDUCER_CALIBRATED", "sender": "VB"}, "unit": "psi", "precision": 0, "warn_above": 850},
     {"id": "fill_mass", "label": "Fill mass (KG50)", "x": 830, "y": 218, "value": {"telemetry": "LOADCELL_50_WEIGHT_KG", "sender": "DAQ"}, "unit": "kg", "precision": 2},

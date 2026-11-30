@@ -99,6 +99,7 @@ mod launch_history;
 mod launch_mode_gate;
 mod launch_site;
 mod layout;
+mod link_health;
 mod loadcell;
 mod loadcell_zero;
 mod log_redaction;
