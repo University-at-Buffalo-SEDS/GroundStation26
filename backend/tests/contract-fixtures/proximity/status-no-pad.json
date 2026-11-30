@@ -29,13 +29,14 @@
     "ignored": 1,
     "in_range": 0,
     "opted_out": 0,
-    "reporting": 1,
-    "unknown": 0
+    "reporting": 0,
+    "unknown": 1
   },
   "devices": [
     {
       "accuracy": "high",
       "background": true,
+      "cannot_tell": "no_reference",
       "id": "2861dbd91dd1",
       "ignored": {
         "by": "administrator",
@@ -47,18 +48,21 @@
       "name": "operator's iPhone",
       "platform": "ios",
       "reference": "pad",
-      "state": "in_range",
+      "state": "unknown",
+      "unknown_reason": "cannot tell: no pad location set at the station",
       "user": "operator"
     },
     {
       "accuracy": "high",
       "background": true,
+      "cannot_tell": "no_reference",
       "id": "50019e6e9c29",
       "last_report_ms": 1,
       "name": "viewer's Pixel",
       "platform": "ios",
       "reference": "pad",
-      "state": "out_of_range",
+      "state": "unknown",
+      "unknown_reason": "cannot tell: no pad location set at the station",
       "user": "viewer"
     }
   ],
@@ -102,6 +106,6 @@
     "radius_m": 150,
     "stale_policy": "warn"
   },
-  "summary": "Proximity lock: 1 device reporting, 0 opted out, 1 ignored (operator's iPhone)",
-  "warning": "Proximity lock: no pad location is set at the station (set it in Station locations), so distance cannot be checked: devices near the pad are not detected, nothing is refused for proximity and the automatic fill pause cannot trigger (warning only)"
+  "summary": "Proximity lock: 0 devices reporting, 1 unknown (viewer's Pixel), 0 opted out, 1 ignored (operator's iPhone)",
+  "warning": "Proximity lock: no pad location is set at the station (set it in Station locations), so distance cannot be checked: devices near the pad are not detected, nothing is refused for proximity and the automatic fill pause cannot trigger (warning only); Proximity lock: 1 participating device not reporting or cannot tell (viewer's Pixel: cannot tell: no pad location set at the station); unknown devices only warn"
 }

@@ -1044,13 +1044,7 @@ async fn status_and_recorded_row_shapes() {
         now,
     )
     .unwrap();
-    let status = state.proximity.status_at(
-        now,
-        Some(Pad {
-            lat_deg: 1.0,
-            lon_deg: 2.0,
-        }),
-    );
+    let status = state.proximity.status_at(now, pad());
     assert_eq!(
         status.summary,
         "Proximity lock: 2 devices reporting, 1 in range (Alex's iPhone), 1 opted out"
@@ -1080,7 +1074,7 @@ async fn status_and_recorded_row_shapes() {
         ]
         .into()
     );
-    assert_eq!(json["pad"], json!({"lat_deg": 1.0, "lon_deg": 2.0}));
+    assert_eq!(json["pad"], json!({"lat_deg": 31.0, "lon_deg": -102.0}));
     assert_eq!(json["settings"]["stale_policy"], "warn");
     let row = status_row(&status);
     let crate::telemetry_db::DbWrite::Telemetry {
@@ -1271,4 +1265,64 @@ async fn unknown_devices_say_why() {
         send(&state, "rylan", &bad, now).unwrap_err().0,
         StatusCode::BAD_REQUEST
     );
+}
+
+#[tokio::test]
+async fn clearing_or_moving_the_pad_drops_in_range_reports() {
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
+    let state = crate::state::tests::test_app_state().await;
+    enable(&state, json!({}));
+    let now = Instant::now();
+    let status = send(
+        &state,
+        "alex",
+        &report("phone-a", "Alex's iPhone", true, Some(true)),
+        now,
+    )
+    .unwrap();
+    assert!(status.active);
+
+    // Pad cleared: the old "in range" no longer counts and nothing is refused.
+    set_pad(None);
+    let status = state.proximity.status_at(now, None);
+    assert!(!status.active, "{:?}", status.reason);
+    assert_eq!(status.counts.in_range, 0);
+    assert_eq!(refusal_at(&state, &TelemetryCommand::Launch, now), None);
+    let device = &status.devices[0];
+    assert_eq!(device.state, DeviceState::Unknown);
+    assert_eq!(
+        device.unknown_reason.as_deref(),
+        Some("cannot tell: no pad location set at the station")
+    );
+
+    // Setting the pad again does not bring the old verdict back.
+    set_pad(pad());
+    let status = state.proximity.status_at(now, pad());
+    assert_eq!(status.counts.in_range, 0);
+
+    // A pad moved elsewhere also waits for fresh reports.
+    let status = send(
+        &state,
+        "alex",
+        &report("phone-a", "Alex's iPhone", true, Some(true)),
+        now,
+    )
+    .unwrap();
+    assert_eq!(status.counts.in_range, 1);
+    let moved = Some(Pad {
+        lat_deg: 31.01,
+        lon_deg: -102.0,
+    });
+    set_pad(moved);
+    let status = state.proximity.status_at(now, moved);
+    assert_eq!(status.counts.in_range, 0);
+    let status = send(
+        &state,
+        "alex",
+        &report("phone-a", "Alex's iPhone", true, Some(true)),
+        now,
+    )
+    .unwrap();
+    assert_eq!(status.counts.in_range, 1);
+    assert!(status.active);
 }

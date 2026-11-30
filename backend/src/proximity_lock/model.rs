@@ -191,6 +191,9 @@ pub(super) struct Device {
     pub(super) in_range: Option<bool>,
     pub(super) accuracy: Option<Accuracy>,
     pub(super) reference: Option<Reference>,
+    /// The station's pad when the device last reported. An in-range verdict
+    /// holds only while the pad is unchanged; see [`drop_stale_verdicts`].
+    pub(super) judged_pad: Option<Pad>,
     pub(super) background: bool,
     pub(super) opt_out: Option<OptOut>,
     pub(super) cannot_tell: Option<CannotTell>,
@@ -394,6 +397,17 @@ pub struct Status {
 pub struct Pad {
     pub lat_deg: f64,
     pub lon_deg: f64,
+}
+/// Forgets in-range verdicts made against a different pad: clearing or moving
+/// the pad makes every device unknown until its next report, so an old
+/// "someone is near the pad" never outlives the pad it was measured from.
+pub(super) fn drop_stale_verdicts(inner: &mut Inner, pad: Option<Pad>) {
+    for device in inner.devices.values_mut() {
+        if device.in_range.is_some() && device.judged_pad != pad {
+            device.in_range = None;
+            device.cannot_tell = pad.is_none().then_some(CannotTell::NoReference);
+        }
+    }
 }
 pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
