@@ -214,7 +214,8 @@ QD retract (the mechanism timing):
 
 Fill system:
 
-* **Nitrous**: saturated liquid/vapour in the 15.85 L run tank (measured 967.45 in³, `vehicle.json` `run_tank_volume_l`) with ESDU 91022 property correlations (vapour pressure,
+* **Nitrous** (the plant has no N2O regulator: the bottle feeds at its vapour pressure, as an N2O regulator set at or
+  above it would): saturated liquid/vapour in the 15.85 L run tank (measured 967.45 in³, `vehicle.json` `run_tank_volume_l`) with ESDU 91022 property correlations (vapour pressure,
   liquid/vapour density, latent heat, liquid heat capacity; checked against NIST at -20/0/20 C), equilibrium
   liquid/vapour split and ullage, a lumped liquid+wall temperature with heat from ambient. Liquid flows in from a
   22.7 kg bottle at ambient (orifice flow, 15 psi head) only while the AB valve is open, the QD connected and the
@@ -223,7 +224,8 @@ Fill system:
   fill stops). Vent: choked vapour; dump: liquid from the bottom, then gas. Ambient temperature moves the vapour
   pressure (35 C is far above 20 C) and the fill behaviour.
 * **Nitrogen**: a 49 L K bottle at 2200 psi behind a regulator (setpoint 1000 psi default, configurable in the plant
-  config), polytropic blowdown (n = 1.3) cooling the bottle, ideal gas in the tank ullage (compressed by rising
+  config; this is the bay's own setting, not the station parameter `n2_regulator_set_psi` that the live diagrams and the
+  station's software simulator use, `docs/backend/station-parameters.md`), polytropic blowdown (n = 1.3) cooling the bottle, ideal gas in the tank ullage (compressed by rising
   liquid, isothermal at the tank temperature).
 * Tank pressure is the N2O vapour pressure plus the N2 partial pressure; the VB tank PT (ADC3, 0-2000 psi over 0-3103
   counts) reads it. The VB's own overpressure relief (850 psi) fires in sim exactly as on the pad (seen in testing:

@@ -1,0 +1,115 @@
+# Station parameters
+
+Values that describe the station's equipment and are set ahead of time: the N2 and N2O regulator set pressures and
+the N2 bottle pressure. The station serves them as one generic list, and the dashboard renders whatever the list
+contains in **Settings > Ground Station** (`backend/src/station_parameters.rs`). Adding a parameter is a station
+change only: a new entry in `DEFINITIONS` appears in the UI without a UI release.
+
+These are display and simulation inputs. **No fill, vent, dump, abort or Launch decision reads them**, so a change
+can never delay or refuse a command (Manual Abort included). Pressure limits that do act (the GSE pressure ceiling,
+overpressure relief and abort) stay in the GSE settings (`/api/gse/config`, Settings > Ground Station > Sequences &
+limits).
+
+## Setting them before an operation
+
+1. Sign in with an account that may send commands (the same rule as the fill targets and the GSE settings).
+2. Open **Settings > Ground Station > Fill & launch**. The **Fill system supply** card lists the parameters, each with
+   its unit, range and default; the (i) button explains what uses it.
+3. Read the regulators' dials and the N2 bottle gauge, type the values and press **Save**. Values outside the range
+   are refused before anything is saved; **Use default** returns a parameter to its default.
+4. The station keeps the values across restarts. Each change is a station message ("Station parameters changed by
+   ...") and an audit entry.
+
+Accounts without command permission see the card read-only. The values are per station: an RRLS keeps its own.
+
+| Id | Label | Unit | Range | Default | Used by |
+| --- | --- | --- | --- | --- | --- |
+| `n2_regulator_set_psi` | N2 regulator set pressure | psi | 0-3000 | 1000 | Live diagrams (regulator `n2_reg`, never above the N2 bottle); the station's software simulator (testing mode) pressurises the tank up to it |
+| `n2o_regulator_set_psi` | N2O regulator set pressure | psi | 0-1500 | 800 | Live diagrams (regulator `n2o_reg`, never above the drawn 745 psi bottle vapour pressure); the software simulator lets liquid in only below it and below the bottle's vapour pressure |
+| `n2_bottle_psi` | N2 bottle pressure | psi | 0-6000 | 2200 | Live diagrams (bottle `n2_bottle` label; caps the drawn N2 regulator pressure) |
+
+The defaults reproduce what the diagrams drew before the parameters existed (N2 regulator 1000 psi, N2 bottle
+≈2200 psi). The N2O default of 800 psi is a placeholder above the bottle's 745 psi vapour pressure, so until it is set
+the drawing and the simulator behave as they did without the N2O regulator. The firmware simulator's plant has its own
+N2 regulator setpoint (FirmwareSimulator `native_physics.rs` `n2_regulator_psi`, 1000 psi) and no N2O regulator; the
+station does not pass these parameters to it.
+
+The live diagrams pick up a change the next time the dashboard loads them (reopen the page or the diagram).
+
+## API
+
+All replies are JSON with `Cache-Control: no-store`. Refusals are `{"error": "..."}`.
+
+### `GET /api/station/parameters` (ViewData)
+
+```json
+{
+  "version": 1,
+  "revision": 3,
+  "parameters": [
+    {
+      "id": "n2o_regulator_set_psi",
+      "label": "N2O regulator set pressure",
+      "section": "mission",
+      "group": "Fill system supply",
+      "unit": "psi",
+      "type": "number",
+      "min": 0.0, "max": 1500.0, "step": 5.0,
+      "default": 800.0,
+      "value": 650.0,
+      "configured": true,
+      "help": "The outlet pressure ...",
+      "edit_permission": "send_commands",
+      "editable": true,
+      "updated_at_ms": 1767225600000,
+      "updated_by": "operator"
+    }
+  ]
+}
+```
+
+- `section` names a Settings > Ground Station section by its key (`mission` = Fill & launch, `loadcells`,
+  `sequences`, `flight`, `network`, `safety`); a client that does not know a key shows the parameter under Fill &
+  launch. `group` is the card it shares with the other parameters of that group; the list order is the display order.
+- `type` is `number` or `integer`. `step` is the input increment; the station checks only the range (and whole numbers
+  for `integer`).
+- `value` is the effective value: the saved one when `configured`, otherwise `default`.
+- `edit_permission` is who may change it, in the station's permission terms: `send_commands` (every parameter so
+  far) or `admin` (reserved for administrator-only parameters, the launch site's rule). `editable` says whether the
+  requesting account may.
+- `updated_at_ms`/`updated_by` are null for a parameter at its default.
+
+### `PUT /api/station/parameters` (ViewData, plus each parameter's `edit_permission`)
+
+```json
+{"expected_revision": 3, "values": {"n2o_regulator_set_psi": 650, "n2_regulator_set_psi": null}}
+```
+
+`null` returns a parameter to its default. The request is all or nothing: every id and value is checked first.
+
+| Status | When |
+| --- | --- |
+| 200 | Saved (or nothing changed): the list as `GET` returns it. `revision` increases by one when anything changed. |
+| 400 | Not JSON of this shape, an unknown field or id, a value that is not a number, or no values. |
+| 403 | The account lacks a parameter's `edit_permission` (`"Changing ... requires command permission."`). |
+| 409 | `expected_revision` is not the current revision. The body adds `current`, the list now. |
+| 413 | Body over 16 KiB. |
+| 422 | A value outside its range or not a whole number for `integer` (`"... must be between 0 and 1500 psi."`). |
+| 500 | The file could not be written; nothing changed. |
+
+### `GET /api/station/parameters/audit` (ViewData)
+
+`{"entries": [{"at_ms", "by", "id", "label", "from", "to", "reset"}]}`, oldest first, the last 200 changes. `from` and
+`to` are effective values (a reset's `to` is the default).
+
+## Storage
+
+`station_parameters.json` beside the station database (the GS data directory), written atomically (temporary file,
+fsync, rename): `{"version": 1, "revision", "values": {id: {"value", "updated_at_ms", "updated_by"}}, "audit": [...]}`.
+At start an unreadable file, an unknown id or an out-of-range value is logged and ignored (the default applies).
+
+A replay bundle snapshots the list as `config/station/station_parameters.json`, so an offline replay shows the values
+at export, read-only.
+
+Contract fixtures: `backend/tests/contract-fixtures/station-parameters/` (list as operator and viewer, saved change,
+out of range, refused, stale revision, audit).

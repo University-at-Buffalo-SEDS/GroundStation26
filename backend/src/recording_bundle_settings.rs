@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 /// (route, entry path). The translation catalog is the English one, which
 /// the UI requests by default.
-pub(crate) const ROUTES: [(&str, &str); 8] = [
+pub(crate) const ROUTES: [(&str, &str); 9] = [
     ("/api/fill_targets", "config/station/fill_targets.json"),
     ("/api/flight_setup", "config/station/flight_setup.json"),
     ("/api/auto_zero", "config/station/auto_zero.json"),
@@ -21,6 +21,10 @@ pub(crate) const ROUTES: [(&str, &str); 8] = [
     ("/api/fc/launch-site", "config/station/launch_site.json"),
     ("/api/safety/about", "config/station/safety_about.json"),
     (
+        crate::station_parameters::PATH,
+        "config/station/station_parameters.json",
+    ),
+    (
         "/api/i18n/catalog?lang=en",
         "config/station/i18n_catalog_en.json",
     ),
@@ -31,4 +35,5 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .merge(crate::gse::bundle_routes())
         .merge(crate::launch_site::routes())
+        .merge(crate::station_parameters::bundle_routes())
 }

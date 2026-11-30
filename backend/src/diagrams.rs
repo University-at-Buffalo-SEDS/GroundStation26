@@ -135,13 +135,60 @@ pub fn load(dir: &Path) -> Reply {
                 crate::layout::canonicalize_legacy_type_names(&mut value);
                 value
             })
-            .and_then(|value| check(&stem, &value).map(|()| value));
+            .and_then(|value| check(&stem, &value).map(|()| value))
+            .map(|mut value| {
+                apply_station_parameters(&mut value, &crate::station_parameters::current());
+                value
+            });
         match parsed {
             Ok(value) => reply.diagrams.push(value),
             Err(error) => reply.errors.push(FileError { file, error }),
         }
     }
     reply
+}
+
+/// Fills in the equipment values set in Settings (station_parameters): the
+/// N2 and N2O regulators' drawn pressure and set-pressure sublabels and the
+/// N2 bottle's sublabel. A regulator is never drawn above its bottle (the
+/// N2 bottle pressure; the N2O bottle's drawn vapour pressure). Nodes a
+/// file does not have are left alone.
+pub fn apply_station_parameters(value: &mut Value, values: &crate::station_parameters::Values) {
+    use crate::station_parameters::{N2_BOTTLE_PSI, N2_REGULATOR_SET_PSI, N2O_REGULATOR_SET_PSI};
+    let Some(nodes) = value["nodes"].as_array_mut() else {
+        return;
+    };
+    let constant = |nodes: &[Value], id: &str| {
+        nodes
+            .iter()
+            .find(|n| n["id"].as_str() == Some(id))
+            .and_then(|n| n["pressure"]["constant"].as_f64())
+    };
+    let n2o_bottle = constant(nodes, "n2o_bottle");
+    let n2_set = values.get(N2_REGULATOR_SET_PSI);
+    let n2o_set = values.get(N2O_REGULATOR_SET_PSI);
+    for node in nodes.iter_mut() {
+        match node["id"].as_str() {
+            Some("n2_bottle") => {
+                node["sublabel"] = format!("≈{} psi", values.get(N2_BOTTLE_PSI)).into();
+            }
+            Some("n2_reg") => {
+                node["sublabel"] = format!("set ≈{n2_set} psi").into();
+                node["pressure"] = serde_json::json!({
+                    "constant": crate::station_parameters::n2_supply_psi(values),
+                    "assumed": true
+                });
+            }
+            Some("n2o_reg") => {
+                node["sublabel"] = format!("set ≈{n2o_set} psi").into();
+                node["pressure"] = serde_json::json!({
+                    "constant": n2o_bottle.map_or(n2o_set, |bottle| n2o_set.min(bottle)),
+                    "assumed": true
+                });
+            }
+            _ => {}
+        }
+    }
 }
 
 async fn get_diagrams(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {

@@ -164,6 +164,7 @@ mod state;
 mod station_mode;
 mod station_mode_switch;
 mod station_pairing;
+mod station_parameters;
 mod station_state;
 mod system_clock;
 mod tclock;
@@ -561,6 +562,7 @@ async fn main() -> anyhow::Result<()> {
         igt: Default::default(),
         proximity: Default::default(),
         recovery_search: Default::default(),
+        station_parameters: Default::default(),
         hitl_button_interlock_enabled: Arc::new(AtomicBool::new(false)),
         hitl_launch_interlock_enabled: Arc::new(AtomicBool::new(false)),
         hitl_safety_interlocks: state::default_hitl_safety_interlocks(),

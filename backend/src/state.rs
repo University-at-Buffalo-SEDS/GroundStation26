@@ -378,6 +378,10 @@ pub struct AppState {
     /// Recovery search session and opted-in searchers' tracks
     /// (recovery_search, docs/backend/recovery-search.md).
     pub recovery_search: Arc<crate::recovery_search::Store>,
+    /// Equipment values set ahead of time (regulator set pressures),
+    /// served as a generic list (station_parameters,
+    /// docs/backend/station-parameters.md).
+    pub station_parameters: Arc<crate::station_parameters::Store>,
 
     pub hitl_button_interlock_enabled: Arc<AtomicBool>,
 

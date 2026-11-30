@@ -173,6 +173,7 @@ async fn test_app_state_with_cmd_rx(
         igt: Default::default(),
         proximity: Default::default(),
         recovery_search: Default::default(),
+        station_parameters: Default::default(),
         hitl_button_interlock_enabled: Arc::new(AtomicBool::new(false)),
         hitl_launch_interlock_enabled: Arc::new(AtomicBool::new(false)),
         hitl_safety_interlocks: crate::state::default_hitl_safety_interlocks(),

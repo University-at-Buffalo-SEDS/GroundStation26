@@ -455,9 +455,21 @@ impl FlightSimState {
         .map(Some)
     }
 }
+/// The tank plant's parameters with the regulator set pressures from
+/// Settings (station_parameters).
+pub(super) fn plant_parameters(
+    values: &crate::station_parameters::Values,
+) -> ground_plant::Parameters {
+    use crate::station_parameters::N2O_REGULATOR_SET_PSI;
+    ground_plant::Parameters {
+        nitrogen_supply_psi: crate::station_parameters::n2_supply_psi(values),
+        nitrous_regulator_psi: values.get(N2O_REGULATOR_SET_PSI),
+        ..Default::default()
+    }
+}
 impl FlightSimState {
     pub(super) fn update_ground_plant(&mut self, now: u64) {
-        let parameters = ground_plant::Parameters::default();
+        let parameters = plant_parameters(&crate::station_parameters::current());
         let mut plant = self.expanded_plant.take().unwrap_or_else(|| {
             let mut plant = ground_plant::Plant::empty();
             plant.liquid_kg = f64::from(self.loadcell_mass_kg.max(0.0));

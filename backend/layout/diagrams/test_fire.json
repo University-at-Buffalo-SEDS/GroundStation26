@@ -8,6 +8,7 @@
   "sources": [
     "FirmwareSimulator src/bay/native_plant.rs (Supply::paths: supply reaches the tank only with the AB valve open, the QD connected and the bottle open)",
     "GroundStation26 docs/firmware-sim.md (bottles, 15.85 L tank, vent vapour, dump liquid)",
+    "GroundStation26 backend/src/station_parameters.rs (N2 and N2O regulator set pressures and the N2 bottle pressure, set in Settings; the station fills them in when it serves this file)",
     "GroundStation26 backend/src/telemetry_task.rs valve_state_values (VALVE_STATE order)",
     "GroundStation26 backend/src/gse/overpressure.rs (850 psi relief, 950 psi abort, defaults)",
     "ActuatorBoard26 main.h N2_SIG PB13, N20_SIG PB14, IGNITER_SIG PB12; ValveBoard26 main.h Solenoid PB11, servo_driver.h vent/dump servos",
