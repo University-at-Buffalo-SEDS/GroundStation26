@@ -43,6 +43,8 @@ const CHI2_95: f64 = 5.991;
 const FIX_SIGMA_M: f64 = 5.0;
 const VEL_SIGMA_MPS: f64 = 3.0;
 const DESCENT_RATE_SIGMA: f64 = 0.10;
+/// The remaining planned climb after a cut in the boost (motor impulse, 1σ).
+const BOOST_CLIMB_SIGMA: f64 = 0.10;
 /// A GPS fix after the signal returns is compared for this long.
 const COMPARE_WINDOW_MS: i64 = 60_000;
 const HISTORY: usize = 10;
@@ -107,6 +109,9 @@ pub(crate) struct Model {
     pub wind_source: String,
     pub wind_speed_rel: f64,
     pub wind_dir_deg: f64,
+    /// The planned ascent (the applied plan's flight): a fix in the boost is
+    /// flown on along it, since the motor is still burning.
+    pub planned_ascent: Option<planner::PlannedAscent>,
 }
 
 impl Model {
@@ -114,7 +119,15 @@ impl Model {
         snap: &planner::weather::Snapshot,
         site: planner::weather::Site,
     ) -> Self {
-        let cfg = flight::Config::reference();
+        Self::with_config(flight::Config::reference(), snap, site)
+    }
+    /// The model for a given vehicle (the station's: an imported .ork's
+    /// vehicle and recovery, the flight drag scale).
+    pub(crate) fn with_config(
+        cfg: flight::Config,
+        snap: &planner::weather::Snapshot,
+        site: planner::weather::Site,
+    ) -> Self {
         let mut snap = snap.clone();
         snap.site.alt_msl_m = site.alt_msl_m;
         let env = snap.environment(
@@ -137,14 +150,55 @@ impl Model {
             } else {
                 15.0
             },
+            planned_ascent: None,
         }
     }
     pub(crate) fn current(state: &AppState) -> Self {
-        Self::from_weather(
+        let mut m = Self::with_config(
+            planner::flight_config(state),
             &planner::current_weather(state),
             planner::launch_site(state),
-        )
+        );
+        m.planned_ascent = planner::planned_ascent(state);
+        m
     }
+}
+
+/// The rest of the planned ascent from a fix in the boost: the plan's path from
+/// where it passed the fix's altitude to its apogee, moved onto the fix, its
+/// climb scaled by `climb_scale` (the motor's uncertainty). None when the plan
+/// never reaches the fix's altitude.
+fn anchored_ascent(
+    plan: &[(f64, [f64; 3], bool)],
+    start: [f64; 3],
+    climb_scale: f64,
+    tr: &mut flight::Trace,
+) -> Option<([f64; 3], f64)> {
+    let apo = plan
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.1[2].total_cmp(&b.1.1[2]))?
+        .0;
+    let k = plan[..=apo].iter().position(|p| p.1[2] >= start[2])?;
+    if k >= apo {
+        return None;
+    }
+    let (t0, base, _) = plan[k];
+    let mut last = (start, 0.0);
+    for (t, p, boosting) in &plan[k..=apo] {
+        let pos = std::array::from_fn(|i| start[i] + (p[i] - base[i]) * climb_scale);
+        let dt = t - t0;
+        tr.points.push(flight::TracePoint {
+            t: dt,
+            pos,
+            vel: [0.0; 3],
+            q: None,
+            phase: if *boosting { "boost" } else { "coast" },
+        });
+        last = (pos, dt);
+    }
+    tr.events.push(("apogee", last.1, last.0));
+    Some(last)
 }
 
 /// One flown path from the last fix: points (t from the fix, ENU, phase).
@@ -155,12 +209,28 @@ fn fly_from(
     start: [f64; 3],
     vel: [f64; 3],
     phase: Option<Phase>,
+    climb_scale: f64,
 ) -> flight::Trace {
     let cfg = &m.cfg;
     let mut tr = flight::Trace::new(0.5, 1.0);
     let main_alt = cfg.recovery.main_deploy_alt_agl_m;
     let climbing = vel[2] > 1.0 && !matches!(phase, Some(Phase::Drogue | Phase::Main));
-    let (e, n, h, t, drogue_in, main_open) = if climbing {
+    // In the boost the motor is still burning (and the GPS often has no lock
+    // until burnout, so the last fix may be the pad's): fly on along the plan.
+    let anchored = match (&m.planned_ascent, phase) {
+        (Some(plan), Some(Phase::Boost)) => anchored_ascent(plan, start, climb_scale, &mut tr),
+        _ => None,
+    };
+    let (e, n, h, t, drogue_in, main_open) = if let Some((p, t)) = anchored {
+        (
+            p[0],
+            p[1],
+            p[2],
+            t,
+            Some(cfg.recovery.drogue_delay_after_apogee_s),
+            false,
+        )
+    } else if climbing {
         let mass =
             cfg.vehicle.dry_mass_kg + cfg.motor.propellant_mass_kg * cfg.motor.residual_fraction;
         let (p, _, t) = coast_traced(cfg, env, mass, start, vel, &mut tr);
@@ -322,6 +392,7 @@ pub(crate) fn predict(
         start,
         vel,
         phase,
+        1.0,
     );
     let (now, phase_now) = at(&nominal, elapsed_s);
     let land = nominal.points.last().map_or(start, |p| p.pos);
@@ -349,7 +420,9 @@ pub(crate) fn predict(
             vel[1] + rng.normal() * VEL_SIGMA_MPS,
             vel[2] + rng.normal() * VEL_SIGMA_MPS,
         ];
-        let tr = fly_from(m, &env, scale, s, v, phase);
+        // The rest of a planned boost: the motor's 1σ (drawn last, so the other draws keep their sequence).
+        let climb = (1.0 + rng.normal() * BOOST_CLIMB_SIGMA).clamp(0.5, 1.5);
+        let tr = fly_from(m, &env, scale, s, v, phase, climb);
         let (p, _) = at(&tr, elapsed_s);
         nows.push((p[0], p[1]));
         let l = tr.points.last().map_or(s, |x| x.pos);
@@ -634,7 +707,23 @@ pub(crate) fn tick(state: &AppState) {
         inner.phase_seen = phase;
     }
     let timeout_ms = (inner.settings.timeout_s * 1000.0) as i64;
-    let silent = inner.last_packet_ms.is_none_or(|t| now - t > timeout_ms);
+    // No position is silence too: packets without a GPS fix (barometer,
+    // states) keep the estimate going; a fresh fix ends it (real data wins).
+    let signal_silent = inner.last_packet_ms.is_none_or(|t| now - t > timeout_ms);
+    let position_silent = inner.fixes.back().is_none_or(|g| now - g.t_ms > timeout_ms);
+    let silent = signal_silent || position_silent;
+    // A later phase reported while predicting (the FC's state over partial
+    // telemetry) moves the estimate on within the same regime: the main out
+    // under the drogue, coast after boost. A drogue reported after a climbing
+    // fix keeps the climb to apogee the estimate already flies.
+    if let (Some((_, ph, _)), Some(now_phase)) = (inner.predicting.as_mut(), phase)
+        && matches!(
+            (*ph, now_phase),
+            (Some(Phase::Drogue) | None, Phase::Main) | (Some(Phase::Boost) | None, Phase::Coast)
+        )
+    {
+        *ph = Some(now_phase);
+    }
     // Signal came back while predicting.
     if let Some((fix, ph, lost_ms)) = inner.predicting.clone()
         && !silent
@@ -725,6 +814,11 @@ pub(crate) fn tick(state: &AppState) {
         let mut view = prediction_json(&model, &fix, &p, age, station_position(&model));
         view["signal_lost_ms"] = json!(lost);
         view["since_fix_s"] = json!(round(age, 1));
+        view["basis"] = json!(basis(&fix, ph, age, &model.wind_source, signal_silent));
+        view["deployments_seen"] = json!({
+            "drogue": matches!(ph, Some(Phase::Drogue | Phase::Main)),
+            "main": matches!(ph, Some(Phase::Main)),
+        });
         view["last_fix"] = last_fix_json(&model, &fix);
         // The predicted landing area becomes the recovery search's target (an
         // operator's own area is kept).
@@ -740,6 +834,23 @@ pub(crate) fn tick(state: &AppState) {
             log::warn!("{LABEL}: the landing area was not passed to the recovery search: {e}");
         }
     }
+}
+
+/// What the estimate stands on, in words.
+fn basis(fix: &LastFix, ph: Option<Phase>, age_s: f64, wind: &str, signal_silent: bool) -> String {
+    format!(
+        "Estimate, not a measurement: flown from the last GPS fix ({:.0} m MSL, {:.0} s ago) in phase {}, {} weather. {}",
+        fix.alt_msl_m,
+        age_s,
+        ph.map(|p| format!("{p:?}").to_lowercase())
+            .unwrap_or_else(|| "unknown".into()),
+        wind,
+        if signal_silent {
+            "No packets from the rocket."
+        } else {
+            "Packets still arrive but carry no position; a new fix replaces this estimate."
+        }
+    )
 }
 
 fn last_fix_json(m: &Model, fix: &LastFix) -> Value {

@@ -146,8 +146,12 @@ newest plans.
 ### Trigger
 
 Every second the station checks whether it is in flight (Launch .. Reefing or
-InFlight, before Landed) with no rocket packet for `timeout_s` (default 5 s).
-If so, it predicts from the last fix. This works the same in Normal, HITL, IGT
+InFlight, before Landed) with no rocket packet **or no rocket GPS fix** for
+`timeout_s` (default 5 s). If so, it predicts from the last fix. Packets that carry
+no position (barometer, states, relayed through the RRLS too) keep the estimate going
+and say so in `basis`; a later phase the FC reports meanwhile moves it on (the main
+out under the drogue, coast after boost), shown in `deployments_seen`. A new GPS fix
+ends it: real data wins. It is advisory only: it never sends a command. This works the same in Normal, HITL, IGT
 and firmware-sim modes, because they all feed the same telemetry path.
 
 ### Model
@@ -156,8 +160,14 @@ and firmware-sim modes, because they all feed the same telemetry path.
   vehicle's Cd build-up (`flight::coast_to_apogee`) to apogee. Then the drogue
   delay, the drogue, and the main at its deploy altitude.
 - **Coast / around apogee:** the drogue delay, then the descent.
-- **Drogue / main:** the descent at the vehicle's rates (`vehicle.json`
-  `recovery`), with density correction.
+- **Boost** (the motor still burning; the GPS often has no lock from ignition to
+  burnout, so the last fix may be the pad's): the rest of the **planned ascent** — the
+  applied plan's flight (else the last plan's), from where it passed the fix's altitude
+  to its apogee, moved onto the fix, its climb drawn with the motor's 10 % σ — then the
+  descent. Without a plan, the coast from the fix as before.
+- **Drogue / main:** the descent at the vehicle's rates (an imported `.ork`'s recovery,
+  else `vehicle.json` `recovery`), with density correction. The vehicle, recovery and
+  flight drag scale are the station's (`apogee_planner::flight_config`).
 - **Wind:** the weather the station flies. That is the applied plan's, else
   the last plan's, else the cached forecast, else the manual entry, so it works
   offline. The profile is the power law up to 10 m, then the forecast levels.
@@ -188,11 +198,13 @@ and firmware-sim modes, because they all feed the same telemetry path.
   and the two areas, all labelled "Predicted: no signal".
 
 The UI computes the bearing and distance from the viewer's own location. The
-watch status gains a `rocket_predicted` target while predicting.
+watch status gains a `rocket_predicted` target while predicting. Before that (and while the signal holds) it lists the
+applied apogee plan's predicted landing as `landing_planned` (`predicted: true`), until
+Landed.
 
 ### Resolution
 
-When a packet comes back, the state becomes `resolved`. At the first newer GPS
+When a fresh fix comes back, the state becomes `resolved`. At the first newer GPS
 fix, the prediction for that fix's time is compared with the fix. The error is
 logged to `<data>/los_prediction/comparisons.jsonl`, sent as a station
 message, and kept in `history` (the last 10).
@@ -240,13 +252,23 @@ position 20 s after the cut:
 
 | Cut (s after start) | Phase | Landing error | 95 % ellipse | +20 s position error | True landing inside |
 |---|---|---|---|---|---|
-| 25 | coast (climbing) | 58 m | 1311 × 717 m | 54 m | yes |
-| 36 | coast (apogee) | 52 m | 1281 × 694 m | 64 m | yes |
-| 45 | drogue | 26 m | 1219 × 657 m | 22 m | yes |
-| 80 | drogue | 19 m | 954 × 511 m | 13 m | yes |
-| 120 | drogue | 45 m | 655 × 346 m | 7 m | yes |
-| 145 | main | 61 m | 435 × 224 m | 12 m | yes |
-| 180 | main | 31 m | 164 × 82 m | 23 m | yes |
+| 25 | coast (climbing) | 28 m | 1309 × 716 m | 52 m | yes |
+| 36 | coast (apogee) | 18 m | 1281 × 693 m | 62 m | yes |
+| 45 | drogue | 45 m | 1219 × 657 m | 2 m | yes |
+| 80 | drogue | 31 m | 956 × 512 m | 17 m | yes |
+| 120 | drogue | 19 m | 652 × 343 m | 15 m | yes |
+| 145 | main | 2 m | 432 × 223 m | 5 m | yes |
+| 180 | main | 11 m | 182 × 91 m | 17 m | yes |
+
+(Re-measured 2026-11-30 on unmodified dev and after the changes of that day: the
+same numbers. The table before was from an earlier model.)
+
+**Boost cuts** (`a_boost_cut_follows_the_planned_ascent`): the mock flight's GPS has
+no lock from ignition (10.0 s) to burnout, so the recorded cut is the last pad fix
+(10.3 s); two synthetic fixes on the planned track 3 s and 6 s into the burn complete
+it. Landing error with the planned ascent / without: 68 / 986 m (pad fix), 71 / 813 m
+(3 s), 67 / 570 m (6 s); predicted apogee 3085-3096 m against the true 3045 m; 95 %
+zone about 980 × 900 m.
 
 The ellipses come from the manual-weather wind σ (the planner's 2 m/s plus
 gusts, capped at 50 % of the speed), so they are deliberately wide; a forecast

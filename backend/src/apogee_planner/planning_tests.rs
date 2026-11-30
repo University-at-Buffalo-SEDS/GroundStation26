@@ -579,6 +579,12 @@ async fn a_flight_calibration_flies_the_plans_own_motor() {
     let id = zone["flight_plan_id"].as_str().unwrap();
     assert!(crate::flight_plan::load(&crate::flight_plan::directory(&r.state), id).is_some());
     assert!(zone["landing_ellipse"]["semi_major_m"].as_f64().unwrap() > 0.0);
+    let (lat, lon, _, _) = predicted_landing(&r.state).expect("planned landing");
+    let site = launch_site(&r.state);
+    assert!((lat - site.lat_deg).abs() < 0.1 && (lon - site.lon_deg).abs() < 0.1);
+    // The loss-of-signal estimate seeds a boost from this plan's ascent.
+    let ascent = planned_ascent(&r.state).expect("planned ascent");
+    assert!(ascent.iter().any(|p| p.2) && ascent.last().unwrap().1[2] > 1000.0);
     // The flight reached exactly the prediction: the drag scale stays about 1.
     let k = solve_cd_scale(&r.state, &plan, plan.solution.apogee_m).unwrap();
     assert!((k - 1.0).abs() < 0.05, "{k}");
