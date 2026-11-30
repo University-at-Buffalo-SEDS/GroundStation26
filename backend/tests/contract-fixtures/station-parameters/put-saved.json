@@ -59,5 +59,19 @@
     }
   ],
   "revision": 1,
-  "version": 1
+  "version": 1,
+  "warnings": [
+    {
+      "id": "n2o_fill_target",
+      "message": "N2O fill target 750 psi is above the N2O regulator set pressure 650 psi; it can't be reached.",
+      "regulator": "n2o_regulator_set_psi",
+      "regulator_label": "N2O regulator set pressure",
+      "regulator_psi": 650.0,
+      "sections": [
+        "mission"
+      ],
+      "target": "N2O fill target",
+      "target_psi": 750.0
+    }
+  ]
 }

@@ -14,9 +14,11 @@
 //! write beside the station database), logged as a station message and kept
 //! in the audit list (`GET /api/station/parameters/audit`).
 //!
-//! These parameters are display and simulation inputs only: no fill, vent,
-//! dump, abort or Launch decision reads them, so a change can never delay
-//! or refuse a command.
+//! These parameters are display, simulation and warning inputs only: no
+//! fill, vent, dump, abort or Launch decision reads them, so a change can
+//! never delay or refuse a command. A fill or GSE pressure set point above
+//! its regulator's set pressure is a warning (`supply_warnings`): served
+//! with the list and posted on the station's warning channel.
 use crate::auth::{AuthPrincipal, Permission};
 use crate::state::AppState;
 use axum::{
@@ -32,6 +34,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+pub mod supply_warnings;
 
 pub const PATH: &str = "/api/station/parameters";
 pub const AUDIT_PATH: &str = "/api/station/parameters/audit";
@@ -294,6 +298,9 @@ pub struct ListView {
     pub version: u32,
     pub revision: u64,
     pub parameters: Vec<ParameterView>,
+    /// Set points above their regulator (supply_warnings), filled in by the
+    /// routes.
+    pub warnings: Vec<supply_warnings::Warning>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -354,6 +361,7 @@ impl Store {
                     }
                 })
                 .collect(),
+            warnings: Vec::new(),
         }
     }
 
@@ -554,9 +562,16 @@ fn no_store(value: impl Serialize) -> Response {
         .into_response()
 }
 
+/// The list as served: with the set points above their regulator now.
+fn list_with_warnings(state: &AppState, principal: &AuthPrincipal) -> ListView {
+    let mut list = state.station_parameters.list(Some(principal));
+    list.warnings = supply_warnings::current(state);
+    list
+}
+
 async fn get_list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        Ok(principal) => no_store(state.station_parameters.list(Some(&principal))),
+        Ok(principal) => no_store(list_with_warnings(&state, &principal)),
         Err(response) => response,
     }
 }
@@ -587,14 +602,13 @@ async fn put_list(State(state): State<Arc<AppState>>, headers: HeaderMap, body: 
                 log::info!("{text}");
                 crate::web::persist_message_db_only(&state, text);
             }
-            no_store(state.station_parameters.list(Some(&principal)))
+            no_store(list_with_warnings(&state, &principal))
         }
         Err((status, text)) => {
             let mut body = json!({"error": text});
             if status == StatusCode::CONFLICT {
-                body["current"] =
-                    serde_json::to_value(state.station_parameters.list(Some(&principal)))
-                        .unwrap_or(Value::Null);
+                body["current"] = serde_json::to_value(list_with_warnings(&state, &principal))
+                    .unwrap_or(Value::Null);
             }
             (status, Json(body)).into_response()
         }
