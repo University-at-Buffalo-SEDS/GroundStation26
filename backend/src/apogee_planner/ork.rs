@@ -321,6 +321,10 @@ pub struct Imported {
     /// The component build-up before any stage mass override (kg).
     #[serde(default)]
     pub computed_mass_kg: f64,
+    /// The recovery devices and the descent they give (None: an import from
+    /// before recovery was read).
+    #[serde(default)]
+    pub recovery: Option<super::ork_sims::Recovery>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -901,7 +905,17 @@ pub fn import(bytes: &[u8], reference: &Vehicle) -> Result<Imported, String> {
         boattail_aft_diameter_m: boattail,
         ..reference.clone()
     };
+    let site = super::ork_sims::design_site_msl_m(&root).unwrap_or(0.0);
+    let recovery = super::ork_sims::recovery(rocket, vehicle.dry_mass_kg, site);
+    w.warnings.extend(
+        recovery
+            .notes
+            .iter()
+            .filter(|n| n.starts_with("No "))
+            .cloned(),
+    );
     Ok(Imported {
+        recovery: Some(recovery),
         name,
         vehicle,
         cg_from_nose_m: cg,

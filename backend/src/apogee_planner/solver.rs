@@ -32,6 +32,39 @@ pub struct Input {
     pub nominal_supercharge_psi: f64,
     pub launch_ms: i64,
     pub dt: f64,
+    /// The station's regulator set pressures (psi). The supercharge is the
+    /// nitrogen the N2 regulator delivers, so it is never planned above it;
+    /// the N2O regulator only warns (a fill stalls below the vapour pressure).
+    pub regulators: Regulators,
+    /// The Launch mass window (absolute kg, GSE `launch_mass_min_kg` ..
+    /// `launch_mass_max_kg`): a fill target outside it could never launch.
+    pub launch_mass_window_kg: Option<[f64; 2]>,
+    /// The fill cutoff lands within this of the target (GSE `fill_tolerance_kg`):
+    /// the planned target keeps that margin inside the window, and the band
+    /// includes it.
+    pub fill_tolerance_kg: f64,
+}
+
+/// Regulator set pressures and where they came from.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Regulators {
+    pub n2_psi: Option<f64>,
+    pub n2o_psi: Option<f64>,
+    pub source: String,
+}
+
+/// One factor of the uncertainty band: the apogee with the factor at -1σ and
+/// +1σ (everything else nominal).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Sensitivity {
+    /// `impulse`, `wind`, `temperature` or `fill`.
+    pub factor: String,
+    /// What was varied, for display ("wind ±2.5 m/s").
+    pub label: String,
+    pub minus_apogee_m: f64,
+    pub plus_apogee_m: f64,
+    /// Half the spread: this factor's 1σ contribution to the band.
+    pub sigma_m: f64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -41,6 +74,13 @@ pub struct Limits {
     pub max_supercharge_psi: f64,
     pub vapour_pressure_psi: f64,
     pub limit_sources: Vec<String>,
+    /// What bounds the fill: the ullage rule, the Launch mass window.
+    #[serde(default)]
+    pub fill_limit_sources: Vec<String>,
+    #[serde(default)]
+    pub regulators: Regulators,
+    #[serde(default)]
+    pub launch_mass_window_kg: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -67,6 +107,15 @@ pub struct Solution {
     pub limits: Limits,
     pub warnings: Vec<String>,
     pub flights: u32,
+    /// The band factor by factor (impulse, wind, temperature, fill cutoff).
+    #[serde(default)]
+    pub sensitivity: Vec<Sensitivity>,
+    /// Apogee change per kg of fill at the plan (m/kg), from the fill factor.
+    #[serde(default)]
+    pub apogee_per_kg_m: f64,
+    /// Landing point east/north of the pad (m), for the map.
+    #[serde(default)]
+    pub landing_en_m: [f64; 2],
 }
 
 struct Ctx<'a> {
@@ -138,14 +187,70 @@ fn round_to(x: f64, step: f64) -> f64 {
 
 pub fn limits(input: &Input) -> Limits {
     let warm = input.tank_c + WARM_MARGIN_C;
+    let ullage_max = n2o::max_fill_kg(input.tank_volume_l, input.min_ullage, warm);
+    let mut max_fill = ullage_max;
+    let mut min_fill = input.min_fill_kg;
+    let mut fill_sources = vec![format!(
+        "run tank {:.2} L with {:.0} % ullage at {warm:.0} °C: {ullage_max:.2} kg",
+        input.tank_volume_l,
+        input.min_ullage * 100.0
+    )];
+    fill_sources.push(format!("planner minimum fill {:.2} kg", input.min_fill_kg));
+    let tol = input.fill_tolerance_kg.max(0.0);
+    if let Some([lo, hi]) = input.launch_mass_window_kg {
+        fill_sources.push(format!(
+            "Launch mass window {lo:.2}..{hi:.2} kg less the ±{tol:.2} kg fill tolerance"
+        ));
+        max_fill = max_fill.min(hi - tol);
+        min_fill = min_fill.max(lo + tol);
+    }
+    let mut max_sc = input.max_supercharge_psi;
+    let mut sources = input.limit_sources.clone();
+    if let Some(r) = input.regulators.n2_psi {
+        sources.push(format!(
+            "N2 regulator set pressure {r:.0} psi ({})",
+            input.regulators.source
+        ));
+        max_sc = max_sc.min(r);
+    }
     Limits {
-        max_fill_kg: (n2o::max_fill_kg(input.tank_volume_l, input.min_ullage, warm) / FILL_STEP_KG)
-            .floor()
-            * FILL_STEP_KG,
-        min_fill_kg: input.min_fill_kg,
-        max_supercharge_psi: input.max_supercharge_psi,
+        max_fill_kg: ((max_fill / FILL_STEP_KG) + 1e-9).floor() * FILL_STEP_KG,
+        min_fill_kg: ((min_fill / FILL_STEP_KG) - 1e-9).ceil() * FILL_STEP_KG,
+        max_supercharge_psi: max_sc,
         vapour_pressure_psi: n2o::vapour_pressure_psig(input.tank_c),
-        limit_sources: input.limit_sources.clone(),
+        limit_sources: sources,
+        fill_limit_sources: fill_sources,
+        regulators: input.regulators.clone(),
+        launch_mass_window_kg: input.launch_mass_window_kg,
+    }
+}
+
+/// Warnings about the regulators against the plan's pressures.
+fn regulator_warnings(input: &Input, lim: &Limits, warnings: &mut Vec<String>) {
+    if let Some(r) = input.regulators.n2_psi {
+        if input.nominal_supercharge_psi > r + 1e-9 {
+            warnings.push(format!(
+                "The nominal supercharge {:.0} psi is above the N2 regulator set pressure ({r:.0} psi): the plan stays at or below the regulator. Raise the regulator first to plan a higher supercharge.",
+                input.nominal_supercharge_psi
+            ));
+        }
+        if r + 1e-9 < input.max_supercharge_psi {
+            // Only worth saying when the regulator is what binds.
+            if (lim.max_supercharge_psi - r).abs() < 1e-9 && r < lim.vapour_pressure_psi {
+                warnings.push(format!(
+                    "The N2 regulator ({r:.0} psi) is below the N2O vapour pressure ({:.0} psi): no nitrogen can be added.",
+                    lim.vapour_pressure_psi
+                ));
+            }
+        }
+    }
+    if let Some(r) = input.regulators.n2o_psi {
+        if r + 1e-9 < lim.vapour_pressure_psi {
+            warnings.push(format!(
+                "The N2O regulator set pressure ({r:.0} psi) is below the N2O vapour pressure in the run tank ({:.0} psi at {:.1} °C): the fill stalls before the tank is full, and the planned fill may not be reached.",
+                lim.vapour_pressure_psi, input.tank_c
+            ));
+        }
     }
 }
 
@@ -164,8 +269,13 @@ pub fn solve(input: &Input) -> Solution {
     let pv = lim.vapour_pressure_psi;
     let p_low = round_to(pv.max(0.0), PRESSURE_STEP_PSI);
     let max_sc = lim.max_supercharge_psi;
+    regulator_warnings(input, &lim, &mut warnings);
     let mut nominal = input.nominal_supercharge_psi.min(max_sc);
-    if input.nominal_supercharge_psi > max_sc {
+    let regulator_binds = input
+        .regulators
+        .n2_psi
+        .is_some_and(|r| (r - max_sc).abs() < 1e-9 && r < input.max_supercharge_psi);
+    if input.nominal_supercharge_psi > max_sc && !regulator_binds {
         warnings.push(format!(
             "Nominal supercharge {:.0} psi is above the {:.0} psi limit: using the limit.",
             input.nominal_supercharge_psi, max_sc
@@ -189,7 +299,10 @@ pub fn solve(input: &Input) -> Solution {
     let mut status = "ok";
     let (fill, psi);
     if max_fill < min_fill {
-        warnings.push(format!("The max fill ({max_fill:.2} kg at {:.0} °C with {:.0} % ullage) is below the minimum fill.", input.tank_c + WARM_MARGIN_C, input.min_ullage * 100.0));
+        warnings.push(format!(
+            "The max fill ({max_fill:.2} kg: {}) is below the minimum fill ({min_fill:.2} kg).",
+            lim.fill_limit_sources.join("; ")
+        ));
         status = "unreachable_high";
         fill = max_fill.max(0.0);
         psi = nominal;
@@ -237,15 +350,29 @@ pub fn solve(input: &Input) -> Solution {
         cx.apogee(max_fill, max_sc.max(nominal))
     };
     let min_reach = cx.apogee(min_fill, p_low.min(max_sc));
-    // Band: one-at-a-time ±1σ.
+    // Band: one-at-a-time ±1σ, kept factor by factor.
     let (sig_t, sig_w) = input.weather.sigmas(input.launch_ms);
-    let mut var = 0.0;
+    let mut sensitivity = Vec::new();
+    let mut factor = |name: &str, label: String, lo: f64, hi: f64| {
+        sensitivity.push(Sensitivity {
+            factor: name.into(),
+            label,
+            minus_apogee_m: lo,
+            plus_apogee_m: hi,
+            sigma_m: ((hi - lo) / 2.0).abs(),
+        });
+    };
     let hi = cx.fly(fill, psi, 1.0 + sigma_rel, None, None).0.apogee_m;
     let lo = cx
         .fly(fill, psi, (1.0 - sigma_rel).max(0.05), None, None)
         .0
         .apogee_m;
-    var += ((hi - lo) / 2.0).powi(2);
+    factor(
+        "impulse",
+        format!("motor impulse ±{:.0} %", sigma_rel * 100.0),
+        lo,
+        hi,
+    );
     let ws = input.weather.wind_mps.max(0.5);
     let env_hi = cx.env.wind.scaled((ws + sig_w) / ws);
     let env_lo = cx.env.wind.scaled(((ws - sig_w) / ws).max(0.0));
@@ -253,9 +380,14 @@ pub fn solve(input: &Input) -> Solution {
     e1.wind = env_hi;
     let mut e2 = cx.env.clone();
     e2.wind = env_lo;
-    let w1 = cx.fly(fill, psi, 1.0, Some(&e1), None).0.apogee_m;
-    let w2 = cx.fly(fill, psi, 1.0, Some(&e2), None).0.apogee_m;
-    var += ((w1 - w2) / 2.0).powi(2);
+    let w_plus = cx.fly(fill, psi, 1.0, Some(&e1), None).0.apogee_m;
+    let w_minus = cx.fly(fill, psi, 1.0, Some(&e2), None).0.apogee_m;
+    factor(
+        "wind",
+        format!("wind ±{sig_w:.1} m/s (whole profile, gusts included)"),
+        w_minus,
+        w_plus,
+    );
     let mut warm = input.weather.clone();
     warm.surface_temp_c += sig_t;
     let mut cold = input.weather.clone();
@@ -266,16 +398,35 @@ pub fn solve(input: &Input) -> Solution {
     );
     let ew = warm.environment(shear, capv);
     let ec = cold.environment(shear, capv);
-    let t1 = cx
+    let t_plus = cx
         .fly(fill, psi, 1.0, Some(&ew), Some(input.tank_c + sig_t))
         .0
         .apogee_m;
-    let t2 = cx
+    let t_minus = cx
         .fly(fill, psi, 1.0, Some(&ec), Some(input.tank_c - sig_t))
         .0
         .apogee_m;
-    var += ((t1 - t2) / 2.0).powi(2);
-    let sigma = var.sqrt();
+    factor(
+        "temperature",
+        format!("air and tank temperature ±{sig_t:.1} °C"),
+        t_minus,
+        t_plus,
+    );
+    // The fill cutoff lands within the tolerance of the target.
+    let dm = if input.fill_tolerance_kg > 0.0 {
+        input.fill_tolerance_kg
+    } else {
+        0.1
+    };
+    let f_plus = cx.apogee(fill + dm, psi);
+    let f_minus = cx.apogee((fill - dm).max(0.1), psi);
+    factor("fill", format!("fill cutoff ±{dm:.2} kg"), f_minus, f_plus);
+    let apogee_per_kg_m = (f_plus - f_minus) / (2.0 * dm);
+    let sigma = sensitivity
+        .iter()
+        .map(|f| f.sigma_m.powi(2))
+        .sum::<f64>()
+        .sqrt();
     if r.rail_exit_mps < MIN_RAIL_EXIT_MPS {
         warnings.push(format!(
             "Rail exit {:.1} m/s is below the {MIN_RAIL_EXIT_MPS} m/s minimum.",
@@ -286,13 +437,29 @@ pub fn solve(input: &Input) -> Solution {
         warnings.push("The motor does not lift the vehicle off the rail.".into());
     }
     match status {
-        "unreachable_high" => warnings.push(format!(
-            "Target {:.0} m is not reachable: the most this vehicle can reach is about {:.0} m (max fill {max_fill:.2} kg at {:.0} psi).",
-            input.target_m, max_reach, max_sc.max(nominal)
-        )),
+        "unreachable_high" => {
+            warnings.push(format!(
+                "Target {:.0} m is not reachable: the most this vehicle can reach is about {:.0} m (max fill {max_fill:.2} kg at {:.0} psi).",
+                input.target_m, max_reach, max_sc.max(nominal)
+            ));
+            if regulator_binds {
+                warnings.push(format!(
+                    "The supercharge is held at the N2 regulator set pressure ({max_sc:.0} psi); the planner never proposes a pressure above it."
+                ));
+            }
+            if let Some([_, hi]) = input.launch_mass_window_kg {
+                if max_fill + input.fill_tolerance_kg + FILL_STEP_KG > hi - 1e-9 {
+                    warnings.push(format!(
+                        "The fill is held inside the {hi:.2} kg top of the Launch mass window (less the fill tolerance): a larger fill could not launch."
+                    ));
+                }
+            }
+        }
         "unreachable_low" => warnings.push(format!(
-            "Target {:.0} m is below the minimum-fill apogee of about {:.0} m ({min_fill:.2} kg).",
-            input.target_m, min_reach
+            "Target {:.0} m is below the minimum-fill apogee of about {:.0} m ({min_fill:.2} kg: {}).",
+            input.target_m,
+            min_reach,
+            lim.fill_limit_sources.join("; ")
         )),
         _ => {}
     }
@@ -327,5 +494,14 @@ pub fn solve(input: &Input) -> Solution {
         limits: lim,
         warnings,
         flights: cx.flights,
+        sensitivity,
+        apogee_per_kg_m,
+        landing_en_m: landing_en(&r),
     }
+}
+
+/// The landing point east/north of the pad from the flight's drift.
+fn landing_en(r: &FlightResult) -> [f64; 2] {
+    let b = r.drift_bearing_deg.to_radians();
+    [r.drift_m * b.sin(), r.drift_m * b.cos()]
 }

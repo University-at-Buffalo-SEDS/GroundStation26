@@ -1,6 +1,6 @@
 //! Weather "plugin": manual entry, the Open-Meteo forecast (opt-in) and the
 //! cached last forecast (docs/apogee-planner.md section 3).
-use super::flight::{Environment, WindProfile, atmosphere_for_surface, wind_vector};
+use super::flight::{Environment, WindProfile, atmosphere, wind_vector};
 use serde::{Deserialize, Serialize};
 
 pub const OPEN_METEO_URL: &str = "https://api.open-meteo.com/v1/forecast";
@@ -8,6 +8,14 @@ pub const OPEN_METEO_URL: &str = "https://api.open-meteo.com/v1/forecast";
 pub const PRESSURE_LEVELS: [u32; 10] = [1000, 975, 950, 925, 900, 850, 800, 700, 600, 500];
 /// Generic client name: no station, user or project in requests.
 pub const USER_AGENT: &str = "groundstation-weather/1";
+/// A manual Fetch closer than this to the previous request returns the cache.
+pub const MIN_FETCH_INTERVAL_MS: i64 = 60_000;
+/// The `auto` source refreshes a forecast older than this before a compute.
+pub const AUTO_REFRESH_MS: i64 = 30 * 60_000;
+/// The `auto` source flies a cached forecast up to this old; older, manual entry.
+pub const AUTO_MAX_AGE_MS: i64 = 12 * 3_600_000;
+/// Aloft temperatures up to this height AGL set the flight's temperature offset.
+pub const COLUMN_TOP_M: f64 = 4_000.0;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Site {
@@ -42,6 +50,13 @@ pub struct Snapshot {
     #[serde(default)]
     pub levels: Vec<Level>,
     pub site: Site,
+    /// Surface relative humidity (%): moist air is lighter (virtual temperature).
+    #[serde(default)]
+    pub relative_humidity_pct: Option<f64>,
+    /// Where the surface pressure came from when not the provider's own
+    /// ("FC barometer on the pad").
+    #[serde(default)]
+    pub pressure_source: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -56,6 +71,7 @@ pub struct ManualWeather {
     pub wind_1km_from_deg: Option<f64>,
     pub wind_3km_mps: Option<f64>,
     pub wind_3km_from_deg: Option<f64>,
+    pub relative_humidity_pct: Option<f64>,
 }
 
 impl Default for ManualWeather {
@@ -70,6 +86,7 @@ impl Default for ManualWeather {
             wind_1km_from_deg: None,
             wind_3km_mps: None,
             wind_3km_from_deg: None,
+            relative_humidity_pct: None,
         }
     }
 }
@@ -83,6 +100,11 @@ impl ManualWeather {
         if let Some(p) = self.surface_pressure_hpa {
             if !(500.0..=1100.0).contains(&p) {
                 return Err("Surface pressure must be within 500..1100 hPa.".into());
+            }
+        }
+        if let Some(h) = self.relative_humidity_pct {
+            if !h.is_finite() || !(0.0..=100.0).contains(&h) {
+                return Err("Relative humidity must be within 0..100 %.".into());
             }
         }
         for (name, v) in [
@@ -143,6 +165,8 @@ impl ManualWeather {
             gust_mps: self.gust_mps,
             levels,
             site,
+            relative_humidity_pct: self.relative_humidity_pct,
+            pressure_source: None,
         }
     }
 }
@@ -156,6 +180,7 @@ pub fn rounded(x: f64) -> f64 {
 pub fn open_meteo_url(site: Site) -> String {
     let mut vars = vec![
         "temperature_2m".to_string(),
+        "relative_humidity_2m".into(),
         "surface_pressure".into(),
         "wind_speed_10m".into(),
         "wind_direction_10m".into(),
@@ -261,12 +286,24 @@ pub fn parse_open_meteo(
         gust_mps: (gust - wind).max(0.0),
         levels,
         site,
+        relative_humidity_pct: series("relative_humidity_2m"),
+        pressure_source: None,
     })
 }
 
+/// Tests point the fetch at a local server instead of the forecast service.
+#[cfg(test)]
+pub static TEST_BASE_URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Fetches the forecast (only called when the administrator has enabled it).
 pub async fn fetch_open_meteo(site: Site, valid_ms: i64, now_ms: i64) -> Result<Snapshot, String> {
-    let url = open_meteo_url(site);
+    #[allow(unused_mut)]
+    let mut url = open_meteo_url(site);
+    #[cfg(test)]
+    match TEST_BASE_URL.lock().unwrap().clone() {
+        Some(base) => url = url.replacen(OPEN_METEO_URL, &base, 1),
+        None => return Err("No network in tests".into()),
+    }
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(std::time::Duration::from_secs(10))
@@ -292,11 +329,8 @@ impl Snapshot {
     /// Flight-model environment: atmosphere shifted to the observed surface,
     /// wind profile through the levels.
     pub fn environment(&self, shear_exp: f64, cap: f64) -> Environment {
-        let (dt, p_sl) = atmosphere_for_surface(
-            self.site.alt_msl_m,
-            self.surface_temp_c,
-            self.surface_pressure_pa,
-        );
+        let dt = self.column_temp_offset_k() + self.humidity_offset_k();
+        let p_sl = sea_level_pressure(self.site.alt_msl_m, dt, self.surface_pressure_pa);
         let mut wind = WindProfile::power_law(self.wind_mps, self.wind_from_deg, shear_exp, cap);
         wind.levels = self
             .levels
@@ -314,6 +348,53 @@ impl Snapshot {
             wind,
         }
     }
+    /// The USSA-76 temperature offset (K) at one height AGL from a measured temperature.
+    fn offset_at(&self, h_agl: f64, temp_c: f64) -> f64 {
+        let (t_std, ..) = atmosphere(self.site.alt_msl_m + h_agl, 0.0, 101_325.0);
+        temp_c + 273.15 - t_std
+    }
+    /// The flight's temperature offset (K): the height-weighted mean of the
+    /// observed offsets from the surface up to [`COLUMN_TOP_M`] (forecast
+    /// levels with a temperature), else the surface offset. The rocket flies
+    /// through the column, so an inversion or a warm layer aloft counts.
+    pub fn column_temp_offset_k(&self) -> f64 {
+        let mut pts = vec![(0.0, self.offset_at(0.0, self.surface_temp_c))];
+        for l in &self.levels {
+            if let Some(t) = l.temp_c.filter(|t| t.is_finite())
+                && l.h_agl_m > 0.0
+                && l.h_agl_m <= COLUMN_TOP_M
+            {
+                pts.push((l.h_agl_m, self.offset_at(l.h_agl_m, t)));
+            }
+        }
+        if pts.len() < 2 {
+            return pts[0].1;
+        }
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let span = pts[pts.len() - 1].0 - pts[0].0;
+        if span <= 0.0 {
+            return pts[0].1;
+        }
+        pts.windows(2)
+            .map(|w| 0.5 * (w[0].1 + w[1].1) * (w[1].0 - w[0].0))
+            .sum::<f64>()
+            / span
+    }
+    /// Water vapour lightens the air: the virtual temperature excess (K) at
+    /// the surface humidity (Magnus vapour pressure), applied as an offset.
+    pub fn humidity_offset_k(&self) -> f64 {
+        let Some(rh) = self.relative_humidity_pct.filter(|h| h.is_finite()) else {
+            return 0.0;
+        };
+        let t = self.surface_temp_c;
+        let e_hpa = rh.clamp(0.0, 100.0) / 100.0 * 6.1094 * (17.625 * t / (t + 243.04)).exp();
+        let p_hpa = self
+            .surface_pressure_pa
+            .unwrap_or_else(|| atmosphere(self.site.alt_msl_m, 0.0, 101_325.0).1)
+            / 100.0;
+        let tk = t + 273.15;
+        tk * (1.0 / (1.0 - 0.378 * e_hpa / p_hpa) - 1.0)
+    }
     /// 1σ temperature (°C) and wind (m/s) uncertainty: larger for manual
     /// entry, growing with forecast lead time.
     pub fn sigmas(&self, launch_ms: i64) -> (f64, f64) {
@@ -324,5 +405,17 @@ impl Snapshot {
             (1.5 + 0.2 * lead_h, 1.5 + 0.25 * lead_h)
         };
         (t.min(8.0), (w + self.gust_mps).min(10.0))
+    }
+}
+
+/// The sea-level pressure (Pa) that gives `pressure_pa` at the site with the
+/// temperature offset `dt` (standard 101 325 Pa when no pressure is known).
+pub fn sea_level_pressure(site_msl: f64, dt: f64, pressure_pa: Option<f64>) -> f64 {
+    match pressure_pa {
+        Some(p) if p.is_finite() && p > 10_000.0 => {
+            let model = atmosphere(site_msl, dt, 101_325.0).1;
+            101_325.0 * p / model
+        }
+        _ => 101_325.0,
     }
 }

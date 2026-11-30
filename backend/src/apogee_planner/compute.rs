@@ -12,23 +12,64 @@ pub(crate) fn prepare_with(
     let site = overrides
         .and_then(|o| o.site)
         .unwrap_or_else(|| site(state));
-    let fire_inputs = crate::fire_archive::fit_inputs(state);
+    let selection = overrides
+        .map(|o| o.settings.fit_fire_ids.clone())
+        .unwrap_or_else(|| {
+            rt(state)
+                .inner
+                .lock()
+                .unwrap()
+                .settings
+                .fit_fire_ids
+                .clone()
+        });
+    let (fire_inputs, selection_warnings) =
+        selected_fires(crate::fire_archive::fit_inputs(state), selection.as_deref());
     let points = fit_points_from(fire_inputs.clone());
     let fit = motor::MotorFit::fit(&points);
     let targets = current_targets(state);
+    let station_pa = station_pressure(state, now);
     let inner = rt(state).inner.lock().unwrap();
     let settings = overrides
         .map(|o| o.settings.clone())
         .unwrap_or_else(|| inner.settings.clone());
     let launch_ms = settings.launch_time_ms.unwrap_or(now);
-    let mut extra = Vec::new();
-    let snapshot = match settings.weather_source.as_str() {
-        "manual" => settings.manual_weather.snapshot(site, now, launch_ms),
-        _ => {
-            let cached = inner.weather_cache.clone().ok_or((
-                StatusCode::CONFLICT,
-                "No forecast is cached: fetch one (online weather must be enabled) or use manual weather.".to_string(),
-            ))?;
+    let mut extra = selection_warnings;
+    let manual = |extra: &mut Vec<String>, why: Option<String>| {
+        if let Some(why) = why {
+            extra.push(why);
+        }
+        settings.manual_weather.snapshot(site, now, launch_ms)
+    };
+    let mut snapshot = match (
+        settings.weather_source.as_str(),
+        inner.weather_cache.clone(),
+    ) {
+        ("manual", _) => manual(&mut extra, None),
+        (source, None) => manual(
+            &mut extra,
+            Some(format!(
+                "No forecast is cached ({}): the plan uses the manual weather entry.",
+                if settings.online_weather_enabled {
+                    inner
+                        .last_fetch_error
+                        .clone()
+                        .unwrap_or_else(|| "none fetched yet".into())
+                } else {
+                    "online weather is off".into()
+                }
+            ))
+            .filter(|_| source != "manual"),
+        ),
+        ("auto", Some(cached)) if now - cached.fetched_ms > weather::AUTO_MAX_AGE_MS => manual(
+            &mut extra,
+            Some(format!(
+                "The cached forecast is {:.1} h old (more than {} h): the plan uses the manual weather entry.",
+                (now - cached.fetched_ms) as f64 / 3.6e6,
+                weather::AUTO_MAX_AGE_MS / 3_600_000
+            )),
+        ),
+        (_, Some(cached)) => {
             let moved = (cached.site.lat_deg - site.lat_deg).abs() > 0.05
                 || (cached.site.lon_deg - site.lon_deg).abs() > 0.05;
             if moved {
@@ -43,11 +84,27 @@ pub(crate) fn prepare_with(
                     "The forecast hour is more than 3 h from the planned launch time.".into(),
                 );
             }
+            if let Some(e) = inner.last_fetch_error.clone() {
+                extra.push(format!(
+                    "The last forecast fetch failed ({e}): flying the cached one."
+                ));
+            }
             let mut s = cached;
             s.site.alt_msl_m = site.alt_msl_m;
             s
         }
     };
+    let manual_pressure =
+        snapshot.provider == "manual" && settings.manual_weather.surface_pressure_hpa.is_some();
+    if settings.use_station_pressure && !manual_pressure {
+        if let Some((pa, age_s)) = station_pa {
+            snapshot.surface_pressure_pa = Some(pa);
+            snapshot.pressure_source = Some(format!(
+                "FC barometer on the pad, {:.1} hPa, {age_s:.0} s old",
+                pa / 100.0
+            ));
+        }
+    }
     let mut cfg = flight::Config::reference();
     let vehicle_source = match &inner.vehicle {
         Some(v) => {
@@ -56,12 +113,22 @@ pub(crate) fn prepare_with(
         }
         None => "tools/flight_profile/vehicle.json (SWEET_V6.ork)".to_string(),
     };
+    if let Some(r) = inner
+        .vehicle
+        .as_ref()
+        .and_then(|v| v.imported.recovery.as_ref())
+        .and_then(|r| r.config.clone())
+    {
+        cfg.recovery = r;
+    }
     let cd_scale = inner.calibration.cd_scale();
     cfg.aero.cd_scale = cd_scale;
     let calibration_points = inner.calibration.points.len();
     let vehicle_ms = inner.vehicle.as_ref().map(|v| v.imported_ms);
     drop(inner);
     let (max_sc, sources) = pressure_limit(state, &settings);
+    let regulators = regulators(state);
+    let (window, fill_tolerance) = launch_window(state);
     let tank_c = settings.tank_temp_c.unwrap_or(snapshot.surface_temp_c);
     let nominal = settings
         .nominal_supercharge_psi
@@ -72,6 +139,7 @@ pub(crate) fn prepare_with(
         "weather": if snapshot.provider == "manual" { 0 } else { snapshot.fetched_ms }, "weather_source": settings.weather_source,
         "vehicle": vehicle_ms, "calibration": calibration_points, "fit": points, "site": site,
         "max_sc": max_sc, "nominal": nominal,
+        "regulators": regulators, "window": window, "fill_tolerance": fill_tolerance,
     }))
     .unwrap_or_default());
     let weather_age_s = ((now - snapshot.fetched_ms).max(0) as f64) / 1000.0;
@@ -132,6 +200,9 @@ pub(crate) fn prepare_with(
         nominal_supercharge_psi: nominal,
         launch_ms,
         dt: 0.001,
+        regulators,
+        launch_mass_window_kg: window,
+        fill_tolerance_kg: fill_tolerance,
     };
     Ok(Prepared {
         physics_fit,
@@ -186,8 +257,11 @@ pub(crate) fn compute(
         }),
         physics_fit: p.physics_fit,
         residual_active: p.residual_active,
+        landing_zone: None,
         settings: p.settings,
     };
+    let mut plan = plan;
+    plan.landing_zone = landing_zone(state, &plan, principal.and_then(actor), now);
     let mut inner = rt(state).inner.lock().unwrap();
     let changed = inner.fit_history.last().is_none_or(|h| {
         h.fire_ids != fire_ids
@@ -210,6 +284,50 @@ pub(crate) fn compute(
     inner.last_plan = Some(plan.clone());
     Ok(plan)
 }
+/// Flies the plan's fill and supercharge as a stored flight plan (the full
+/// trajectory and the landing zone) and summarises it for the plan. A failure
+/// only loses the landing zone, never the plan.
+fn landing_zone(state: &AppState, plan: &Plan, by: Option<String>, now: i64) -> Option<Value> {
+    use crate::flight_plan as fp;
+    let request = fp::Request {
+        kind: Some("flight".into()),
+        label: Some(format!(
+            "Apogee plan: {:.2} kg, {:.0} psi",
+            plan.solution.fill_mass_kg, plan.solution.supercharge_psi
+        )),
+        fill_kg: Some(plan.solution.fill_mass_kg),
+        supercharge_psi: Some(plan.solution.supercharge_psi),
+        dispersion: Some(fp::DispersionRequest {
+            samples: Some(plan.settings.landing_samples),
+            seed: Some(1),
+        }),
+        ..Default::default()
+    };
+    let doc = match fp::compute(state, &request, by, now) {
+        Ok(d) => d,
+        Err((_, e)) => {
+            log::warn!("Apogee planner: the landing zone was not computed: {e}");
+            return None;
+        }
+    };
+    if let Err(e) = fp::save(&fp::directory(state), &doc) {
+        log::warn!("Apogee planner: the plan's flight was not stored: {e}");
+    }
+    let d = &doc["dispersion"];
+    Some(json!({
+        "flight_plan_id": doc["id"],
+        "landing": doc["landing"],
+        "landing_ellipse": d["landing_ellipse"],
+        "apogee_m": d["apogee_m"],
+        "samples": d["samples"],
+        "sigmas": d["sigmas"],
+        "compute_ms": d["compute_ms"],
+        "drift_m": doc["summary"]["drift_m"],
+        "drift_bearing_deg": doc["summary"]["drift_bearing_deg"],
+        "landing_s": doc["summary"]["landing_s"],
+    }))
+}
+
 /// For the launch capture manifest (`details.apogee_plan`).
 pub(crate) fn capture_details(state: &AppState) -> Value {
     let inner = rt(state).inner.lock().unwrap();
@@ -261,20 +379,44 @@ pub(super) fn solve_cd_scale(state: &AppState, plan: &Plan, actual_m: f64) -> Re
     if let Some(v) = &rt(state).inner.lock().unwrap().vehicle {
         cfg.vehicle = v.imported.vehicle.clone();
     }
-    let fit = motor::MotorFit::fit(&fit_points(state));
     let env = plan.weather.environment(
         cfg.environment.wind_shear_exponent,
         cfg.environment.wind_profile_cap,
     );
-    let m = motor::motor_for_fill(
-        &cfg,
-        &fit,
-        plan.solution.fill_mass_kg,
-        plan.tank_temp_c,
-        plan.solution.supercharge_psi,
-        plan.settings.tank_volume_l,
-        1.0,
-    );
+    // The motor the plan flew: the physics motor with the plan's fit, else the scaling model.
+    let m = match plan
+        .physics_fit
+        .as_ref()
+        .filter(|_| plan.motor_model == "physics")
+    {
+        Some(pf) => {
+            let pad_pa = flight::atmosphere(env.site_msl_m, env.temp_offset_k, env.p_sl_pa).1;
+            let pm = motor::PhysicsMotor {
+                params: pf.params(None),
+                sigma_rel: pf.impulse_sigma_rel,
+                residual: None,
+                pad_pa,
+            };
+            motor::physics_motor_for_fill(
+                &cfg,
+                &pm,
+                plan.solution.fill_mass_kg,
+                plan.tank_temp_c,
+                plan.solution.supercharge_psi,
+                plan.settings.tank_volume_l,
+                1.0,
+            )
+        }
+        None => motor::motor_for_fill(
+            &cfg,
+            &motor::MotorFit::fit(&fit_points(state)),
+            plan.solution.fill_mass_kg,
+            plan.tank_temp_c,
+            plan.solution.supercharge_psi,
+            plan.settings.tank_volume_l,
+            1.0,
+        ),
+    };
     let apogee = |k: f64| {
         let mut c = cfg.clone();
         c.aero.cd_scale = k;

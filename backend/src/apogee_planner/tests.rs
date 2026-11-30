@@ -3,7 +3,7 @@ use crate::auth::{AuthPrincipal, CalibrationAccess, CommandAccess, Permissions, 
 use crate::station_mode::Mode;
 use std::io::Write;
 
-fn principal(admin: bool, send: bool) -> AuthPrincipal {
+pub(super) fn principal(admin: bool, send: bool) -> AuthPrincipal {
     AuthPrincipal {
         roles: if admin {
             vec![StreamRole::Admin]
@@ -26,7 +26,7 @@ fn principal(admin: bool, send: bool) -> AuthPrincipal {
     }
 }
 
-fn temp_dir(tag: &str) -> PathBuf {
+pub(super) fn temp_dir(tag: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "seds-apogee-{tag}-{}-{}-{}",
@@ -239,12 +239,12 @@ fn descent_drifts_downwind() {
 
 // ------------------------------------------------------------ weather
 
-const FIXTURE_SITE: weather::Site = weather::Site {
+pub(super) const FIXTURE_SITE: weather::Site = weather::Site {
     lat_deg: 31.758,
     lon_deg: -102.046,
     alt_msl_m: 890.016,
 };
-const NOON_UTC_MS: i64 = 1_795_435_200_000; // 2026-11-23T12:00Z
+pub(super) const NOON_UTC_MS: i64 = 1_795_435_200_000; // 2026-11-23T12:00Z
 
 #[test]
 fn open_meteo_fixture_parses_to_the_nearest_hour_with_winds_aloft() {
@@ -267,10 +267,82 @@ fn open_meteo_fixture_parses_to_the_nearest_hour_with_winds_aloft() {
         .expect("900 hPa level");
     assert!((l900.speed_mps - 10.74).abs() < 1e-9 && (l900.from_deg - 68.0).abs() < 1e-9);
     assert_eq!(s.request_url.as_deref(), Some(url.as_str()));
-    // The environment reproduces the observed surface.
+    assert!(
+        s.relative_humidity_pct.is_none(),
+        "the recorded response predates the humidity variable"
+    );
+    // The environment reproduces the observed surface pressure; its
+    // temperature offset is the column's (surface and the levels up to 4 km
+    // AGL), not the surface's alone.
     let env = s.environment(0.14, 1.4);
-    let (t, p, ..) = flight::atmosphere(FIXTURE_SITE.alt_msl_m, env.temp_offset_k, env.p_sl_pa);
-    assert!((t - 275.05).abs() < 0.01 && (p - 92_470.0).abs() < 1.0);
+    let (_, p, ..) = flight::atmosphere(FIXTURE_SITE.alt_msl_m, env.temp_offset_k, env.p_sl_pa);
+    assert!((p - 92_470.0).abs() < 1.0, "{p}");
+    let surface_only = weather::Snapshot {
+        levels: Vec::new(),
+        relative_humidity_pct: None,
+        ..s.clone()
+    };
+    let e0 = surface_only.environment(0.14, 1.4);
+    let (t0, p0, ..) = flight::atmosphere(FIXTURE_SITE.alt_msl_m, e0.temp_offset_k, e0.p_sl_pa);
+    assert!((t0 - 275.05).abs() < 0.01 && (p0 - 92_470.0).abs() < 1.0);
+    let column = s.column_temp_offset_k();
+    assert!(
+        (column - e0.temp_offset_k).abs() > 0.1,
+        "the levels move the offset"
+    );
+    let offsets: Vec<f64> = std::iter::once(e0.temp_offset_k)
+        .chain(
+            s.levels
+                .iter()
+                .filter(|l| l.h_agl_m <= weather::COLUMN_TOP_M)
+                .map(|l| {
+                    let (t_std, ..) =
+                        flight::atmosphere(FIXTURE_SITE.alt_msl_m + l.h_agl_m, 0.0, 101_325.0);
+                    l.temp_c.unwrap() + 273.15 - t_std
+                }),
+        )
+        .collect();
+    let (lo, hi) = offsets
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
+    assert!(
+        column >= lo - 1e-9 && column <= hi + 1e-9,
+        "a mean of the observed offsets"
+    );
+}
+
+#[test]
+fn humidity_lightens_the_air_and_raises_the_apogee() {
+    let dry = weather::ManualWeather {
+        surface_temp_c: 30.0,
+        ..Default::default()
+    }
+    .snapshot(FIXTURE_SITE, 0, 0);
+    let humid = weather::Snapshot {
+        relative_humidity_pct: Some(90.0),
+        ..dry.clone()
+    };
+    // About 4 K of virtual temperature at 30 °C and 90 %.
+    let dk = humid.humidity_offset_k();
+    assert!(dk > 3.0 && dk < 6.0, "{dk}");
+    let rho = |s: &weather::Snapshot| {
+        let e = s.environment(0.14, 1.4);
+        flight::atmosphere(FIXTURE_SITE.alt_msl_m, e.temp_offset_k, e.p_sl_pa).2
+    };
+    assert!(rho(&humid) < rho(&dry) * 0.995);
+    let input = solver_input(2000.0);
+    let mut moist = input.clone();
+    moist.weather = humid;
+    let mut arid = input;
+    arid.weather = dry;
+    let (a, b) = (solver::solve(&arid), solver::solve(&moist));
+    assert!(
+        b.fill_mass_kg <= a.fill_mass_kg,
+        "lighter air needs no more fill"
+    );
+    let mut bad = weather::ManualWeather::default();
+    bad.relative_humidity_pct = Some(120.0);
+    assert!(bad.validate().is_err());
 }
 
 #[test]
@@ -543,7 +615,8 @@ fn ork_import_honours_overrides_and_refuses_junk() {
 }
 
 /// The team's design (tools/flight_profile/vehicle/SWEET_V6.ork, OpenRocket 24.12).
-const SWEET_V6: &[u8] = include_bytes!("../../../tools/flight_profile/vehicle/SWEET_V6.ork");
+pub(super) const SWEET_V6: &[u8] =
+    include_bytes!("../../../tools/flight_profile/vehicle/SWEET_V6.ork");
 
 #[test]
 fn ork_import_reads_the_sweet_v6_design() {
@@ -721,7 +794,7 @@ fn ork_import_reads_the_sweet_v6_design() {
 
 // ------------------------------------------------------------ solver
 
-fn solver_input(target_m: f64) -> solver::Input {
+pub(super) fn solver_input(target_m: f64) -> solver::Input {
     let w = weather::ManualWeather {
         surface_temp_c: 15.0,
         ..Default::default()
@@ -742,6 +815,9 @@ fn solver_input(target_m: f64) -> solver::Input {
         nominal_supercharge_psi: 750.0,
         launch_ms: 0,
         dt: 0.002,
+        regulators: solver::Regulators::default(),
+        launch_mass_window_kg: None,
+        fill_tolerance_kg: 0.0,
     }
 }
 
@@ -837,13 +913,13 @@ fn the_planner_uses_the_fitted_model() {
 
 // ------------------------------------------------------------ approval flow
 
-struct Rig {
-    state: Arc<AppState>,
-    fill_path: PathBuf,
+pub(super) struct Rig {
+    pub(super) state: Arc<AppState>,
+    pub(super) fill_path: PathBuf,
     _mode: crate::runtime_mode::test_support::ThreadMode,
 }
 
-async fn rig(mode: Mode) -> Rig {
+pub(super) async fn rig(mode: Mode) -> Rig {
     let guard = crate::runtime_mode::test_support::thread_mode(mode);
     let state = crate::state::tests::test_app_state().await;
     let dir = temp_dir("apply");
@@ -853,6 +929,7 @@ async fn rig(mode: Mode) -> Rig {
     state.set_local_flight_state(FlightState::Idle);
     let mut settings = Settings {
         target_apogee_m: 2000.0,
+        landing_samples: 8,
         ..Default::default()
     };
     settings.manual_weather.surface_temp_c = 15.0;
@@ -1044,10 +1121,17 @@ async fn open_meteo_source_needs_a_cached_forecast_and_the_opt_in() {
     );
     s.online_weather_enabled = true;
     update_settings(&r.state, &principal(true, true), s).unwrap();
-    assert_eq!(
-        compute(&r.state, None).unwrap_err().0,
-        StatusCode::CONFLICT,
-        "no forecast cached yet"
+    // Offline with nothing cached: the manual entry, said so.
+    let offline = compute(&r.state, None).unwrap();
+    assert_eq!(offline.weather.provider, "manual");
+    assert!(
+        offline
+            .solution
+            .warnings
+            .iter()
+            .any(|w| w.contains("No forecast is cached")),
+        "{:?}",
+        offline.solution.warnings
     );
     let snap = weather::parse_open_meteo(
         include_str!("fixtures/open_meteo_20261122.json"),
