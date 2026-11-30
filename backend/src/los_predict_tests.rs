@@ -123,6 +123,95 @@ fn signal_cuts_on_the_mock_flight_predict_the_landing() {
     }
 }
 
+/// The station's pre-flight plan of the mock flight (its motor, site and wind):
+/// the ascent a boost cut is flown on along.
+fn mock_plan_ascent() -> planner::PlannedAscent {
+    let summary: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../test-data/igt/nominal_10k/summary.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut cfg = flight::Config::reference();
+    cfg.motor.total_impulse_ns = summary["motor"]["total_impulse_ns"].as_f64();
+    cfg.motor.scale_propellant_with_impulse = true;
+    let m = mock_model();
+    let motor = flight::Motor::from_config(&cfg.motor, flight::THRUST_CSV);
+    let mut tr = flight::Trace::new(0.05, 0.5);
+    flight::fly_traced(&cfg, &m.env, &motor, 0.002, Some(&mut tr));
+    std::sync::Arc::new(
+        tr.points
+            .iter()
+            .filter(|p| matches!(p.phase, "boost" | "coast"))
+            .map(|p| (p.t, p.pos, p.phase == "boost"))
+            .collect(),
+    )
+}
+
+/// A cut in the boost (the motor still burning) is flown on along the planned
+/// ascent; without a plan the estimate falls far short. The mock flight's GPS
+/// has no lock from ignition to burnout (as on a real boost), so the recorded
+/// cut is the last pad fix; the synthetic ones are fixes on the planned track.
+#[test]
+fn a_boost_cut_follows_the_planned_ascent() {
+    let gps = mock_gps();
+    let mut m = mock_model();
+    let land = gps_at(&gps, 206.0);
+    let apogee_true = gps.iter().map(|g| g.3).fold(f64::MIN, f64::max) - SITE.alt_msl_m;
+    let plan = mock_plan_ascent();
+    let mut fixes = vec![("recorded pad fix 10.3 s", fix_at(&gps, 10.3, &m.origin))];
+    for t in [3.0, 6.0] {
+        let p = plan.iter().find(|p| p.0 >= t).unwrap();
+        let (lat, lon) = m.origin.lat_lon(p.1[0], p.1[1]);
+        fixes.push((
+            if t < 4.0 {
+                "synthetic 3 s into the burn"
+            } else {
+                "synthetic 6 s into the burn"
+            },
+            LastFix {
+                t_ms: 0,
+                lat_deg: lat,
+                lon_deg: lon,
+                alt_msl_m: SITE.alt_msl_m + p.1[2],
+                ve_mps: None,
+                vn_mps: None,
+                vu_mps: None,
+                source: Some("test".into()),
+            },
+        ));
+    }
+    for (what, fix) in fixes {
+        m.planned_ascent = None;
+        let bare = predict(&m, &fix, Some(Phase::Boost), 20.0, 16, 1);
+        m.planned_ascent = Some(plan.clone());
+        let p = predict(&m, &fix, Some(Phase::Boost), 20.0, 16, 1);
+        let err = |p: &Prediction| {
+            let (a, b) = m.origin.lat_lon(p.landing_en.0, p.landing_en.1);
+            distance_bearing(a, b, land.1, land.2).0
+        };
+        let apogee = p.path.iter().map(|x| x.1[2]).fold(f64::MIN, f64::max);
+        let el = p.landing_ellipse.unwrap();
+        println!(
+            "{what}: landing error {:.0} m with the plan ({:.0} m without), apogee {apogee:.0} m (true {apogee_true:.0} m), 95% zone {:.0} x {:.0} m",
+            err(&p),
+            err(&bare),
+            el.semi_major_m,
+            el.semi_minor_m
+        );
+        assert!(err(&p) < err(&bare), "the plan helps: {what}");
+        assert!(err(&p) < 400.0, "{what}: {:.0} m", err(&p));
+        assert!(
+            (apogee / apogee_true - 1.0).abs() < 0.1,
+            "{apogee} vs {apogee_true}"
+        );
+        // The motor's uncertainty opens the zone.
+        assert!(el.semi_major_m > 100.0);
+    }
+}
+
 #[test]
 fn uncertainty_grows_with_time_since_the_fix() {
     let gps = mock_gps();
@@ -264,6 +353,22 @@ async fn live_loss_and_return_of_signal() {
     // The predicted landing area is now the recovery search's target.
     let search = state.recovery_search.status_body(now);
     assert_eq!(search["target"]["source"], "los_prediction", "{search}");
+    assert!(v["basis"].as_str().unwrap().contains("No packets"), "{v}");
+    // Packets come back without a position (barometer only): still an
+    // estimate, now saying so; a reported main deployment moves it on.
+    observe_row(&TelemetryRow::marked(
+        now,
+        "BAROMETER_DATA".into(),
+        "FC".into(),
+        vec![Some(900.0), Some(90_000.0), Some(20.0)],
+    ));
+    *state.state.lock().unwrap() = FlightState::Reefing;
+    tick(&state);
+    let v = view(&state);
+    assert_eq!(v["state"], "predicting", "{v}");
+    assert!(v["basis"].as_str().unwrap().contains("no position"), "{v}");
+    assert_eq!(v["deployments_seen"]["main"], true, "{v}");
+    *state.state.lock().unwrap() = FlightState::Descent;
     // Signal back: a fix at the true position 20 s after the last one.
     let truth = gps_at(&gps, 120.0);
     observe_row(&TelemetryRow::marked(

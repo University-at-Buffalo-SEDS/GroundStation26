@@ -1154,6 +1154,25 @@ async fn get_status(
             fallback: false,
             predicted: true,
         });
+    } else if !matches!(
+        state.local_flight_state_snapshot(),
+        crate::types::FlightState::Landed | crate::types::FlightState::Recovery
+    ) && let Some((lat, lon, alt, applied_ms)) =
+        crate::apogee_planner::predicted_landing(&state)
+    {
+        // Before and during a flight with signal: the applied plan's predicted landing.
+        status.targets.push(Target {
+            id: "landing_planned",
+            label: "Planned landing (prediction)".to_string(),
+            lat,
+            lon,
+            alt_m: Some(alt),
+            age_ms: (now_ms - applied_ms).max(0),
+            stale: false,
+            source: "Apogee plan".into(),
+            fallback: false,
+            predicted: true,
+        });
     }
     (
         [(axum::http::header::CACHE_CONTROL, "no-store")],

@@ -357,7 +357,12 @@ struct Inner {
     /// The vehicle's .ork stored simulations flown by the station's model
     /// (computed once per vehicle).
     ork_check: Option<Arc<Vec<ork_sims::Comparison>>>,
+    /// The planned ascent (flight plan id, points) for the loss-of-signal estimate.
+    ascent_cache: Option<(String, PlannedAscent)>,
 }
+
+/// The planned powered and coasting ascent: (t s, east, north, up m, boosting).
+pub(crate) type PlannedAscent = Arc<Vec<(f64, [f64; 3], bool)>>;
 
 #[derive(Default)]
 pub(crate) struct Runtime {
@@ -441,6 +446,76 @@ fn imported_geometry(
 /// The geometry of the planner's imported vehicle, if one is imported.
 pub(crate) fn vehicle_geometry(state: &AppState) -> Option<Arc<crate::vehicle_geometry::Geometry>> {
     rt(state).inner.lock().unwrap().geometry.clone()
+}
+
+/// The vehicle the station flies: vehicle.json with the imported .ork's
+/// vehicle and recovery (when one is imported) and the flight drag scale.
+pub(crate) fn flight_config(state: &AppState) -> flight::Config {
+    let inner = rt(state).inner.lock().unwrap();
+    let mut cfg = flight::Config::reference();
+    if let Some(v) = &inner.vehicle {
+        cfg.vehicle = v.imported.vehicle.clone();
+        if let Some(r) = v.imported.recovery.as_ref().and_then(|r| r.config.clone()) {
+            cfg.recovery = r;
+        }
+    }
+    cfg.aero.cd_scale = inner.calibration.cd_scale();
+    cfg
+}
+
+/// The applied plan's predicted landing point (lat, lon, alt MSL) and when the
+/// plan was applied, for the watch's recovery targets before a flight.
+pub(crate) fn predicted_landing(state: &AppState) -> Option<(f64, f64, f64, i64)> {
+    let inner = rt(state).inner.lock().unwrap();
+    let a = inner.applied.as_ref()?;
+    let l = &a.plan.landing_zone.as_ref()?["landing"];
+    Some((
+        l["lat_deg"].as_f64()?,
+        l["lon_deg"].as_f64()?,
+        l["alt_msl_m"].as_f64()?,
+        a.applied_ms,
+    ))
+}
+
+/// The ascent of the applied plan (else the last plan) as flown by its flight
+/// plan: the loss-of-signal estimate seeds a mid-boost cut from it.
+pub(crate) fn planned_ascent(state: &AppState) -> Option<PlannedAscent> {
+    let id = {
+        let inner = rt(state).inner.lock().unwrap();
+        let plan = inner
+            .applied
+            .as_ref()
+            .map(|a| &a.plan)
+            .or(inner.last_plan.as_ref())?;
+        let id = plan.landing_zone.as_ref()?["flight_plan_id"]
+            .as_str()?
+            .to_string();
+        if let Some((cached, a)) = &inner.ascent_cache
+            && *cached == id
+        {
+            return Some(a.clone());
+        }
+        id
+    };
+    let doc = crate::flight_plan::load(&crate::flight_plan::directory(state), &id)?;
+    let points: Vec<(f64, [f64; 3], bool)> = doc["points"]
+        .as_array()?
+        .iter()
+        .filter(|p| matches!(p["phase"].as_str(), Some("boost" | "coast")))
+        .filter_map(|p| {
+            Some((
+                p["t_s"].as_f64()?,
+                [p["e_m"].as_f64()?, p["n_m"].as_f64()?, p["u_m"].as_f64()?],
+                p["phase"] == "boost",
+            ))
+        })
+        .collect();
+    if points.len() < 3 {
+        return None;
+    }
+    let a = Arc::new(points);
+    rt(state).inner.lock().unwrap().ascent_cache = Some((id, a.clone()));
+    Some(a)
 }
 
 pub(crate) fn data_dir_of(state: &AppState) -> Option<PathBuf> {
