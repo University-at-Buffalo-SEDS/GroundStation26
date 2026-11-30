@@ -9,7 +9,7 @@ be shown **full screen**. The audience programme can show the same views
 
 | View | File | Station modes | Shows |
 | --- | --- | --- | --- |
-| Flight: fill system and vehicle on the pad | `backend/layout/diagrams/flight.json` | normal, HITL, testing | The fill system (bottles, regulator, AB solenoids, fill manifold, QD, run tank, VB vent/dump/main valves; tank PT, fill level, igniter, fill battery) with the **KG50 under the motor** (fill mass). The vehicle's AV bay: FC, PB, RF on the AV CAN bus; radio to the GS and RRLS; IMU, barometer, GPS; estimator, FC phase, pyro channels, underglow/buzzer, FC SD; the vehicle drawn to scale. No KG1000 and no chamber PT. |
+| Flight: fill system and vehicle on the pad | `backend/layout/diagrams/flight.json` | normal, HITL, testing | The fill system (bottles, regulator, AB solenoids, fill manifold, QD, run tank, VB vent/dump/main valves; tank PT, fill level, igniter, fill battery) with the **KG50 under the motor** (fill mass). The vehicle's AV bay: FC, PB, RF on the AV CAN bus; radio to the GS and RRLS; the data the FC uses ([FC inputs](#fc-inputs)): its own IMU and barometer, GPS from the RF board; estimator, FC phase, pyro channels, underglow/buzzer, FC SD; the vehicle drawn to scale. No KG1000 and no chamber PT. |
 | Test fire: fill system and motor on the stand | `test_fire.json` | test fire | The same fill system, and the motor on the stand: the **KG50** (hanging vehicle), the **KG1000** (thrust, in kg and × g in N) and the **chamber PT** (with "installed"). No AV bay. |
 | Integrated ground test: stand and rocket | `ground_test.json` | integrated ground test | The test-fire view, plus, only while the ground test runs, the rocket on the ground as a separate body: FC, PB and RF status, FC phase, ground-test mode, replayed estimator, pyro channels (DRY-RUN), simulated altitude and FC SD. |
 | System overview | `network.json` | any (picked by hand) | GS, RRLS, Pico-Fi, gateway, fill and AV CAN buses, every board, with live link health. |
@@ -113,8 +113,9 @@ marked. The stand's IGT frame and the AV-bay view's `vehicle` frame use it.
 - `open_when: "low"` inverts the value. The QD reports "retracted".
 - `command` names the action-policy control. Its `requested` field is the commanded position.
 
-**Edge kinds.** `pipe` (default), `can`, `radio`, `uart`, `ethernet`, `power`
-and `mechanical`.
+**Edge kinds.** `pipe` (default), `can`, `radio`, `uart`, `spi`, `ethernet`,
+`power` and `mechanical`. Data links (`can`, `radio`, `uart`, `spi`,
+`ethernet`) animate while up.
 
 - Only pipes carry a `fluid` and pass `through` valves.
 - `follows` copies another pipe's flow (the bottle stub follows its branch).
@@ -185,8 +186,27 @@ Both are tested on the same topology, by Rust unit tests and
   - fluid temperatures (the DAQ ADC die temperature is labelled as such);
   - umbilical continuity;
   - pyro continuity;
-  - a magnetometer (the FC reports none);
+  - a magnetometer (the FC has none; [FC inputs](#fc-inputs));
   - the igniter current in amperes (unavailable: sensor supply mismatch, `docs/igniter-sense.md`).
+
+## FC inputs
+
+The flight view's AV bay draws what the flight computer actually has and
+uses, from FlightComputer26 and RFBoard26:
+
+| Data | Where it comes from | What the FC uses it for |
+| --- | --- | --- |
+| Accelerometer and gyro | BMI088 on the FC, SPI1 (`Core/Inc/accelerometer.h`, `gyroscope.h`) | ascent filter (attitude, vertical acceleration); sent as `IMU_DATA`, which the station splits into `ACCEL_DATA` and `GYRO_DATA` |
+| Barometer | BMP390 on the FC, SPI1 (`Core/Inc/barometer.h`) | both filters (altitude); `BAROMETER_DATA` |
+| GPS position | NEO-M9N on the RF board, SPI (`RFBoard26 Core/Src/neom9n_thread.c`); `GPS_DATA` to the FC over the AV CAN-FD bus (`FlightComputer26 Core/Src/distribution.c`, `process_gps_packet`) | descent filter (latitude, longitude; `Core/Src/kalman.c`) and the launch-rail reference |
+| Station heartbeat, flight state, commands, ascent biases, underglow, buzzer | the station, over the radio and the RF board | flight logic |
+
+There is no magnetometer and no GPS on the FC. The diagram draws the IMU and
+barometer as SPI links to the FC, the GPS as an SPI link to the RF board (its
+link is up while the RF board reports `GPS_STATUS`), and labels the FC's CAN
+link "GPS from RF"; the GPS latitude and longitude readings are the RF board's
+`GPS_DATA`. Vehicle speed is the station's estimate
+(`telemetry_task/derived.rs`), labelled as such.
 
 ## Audience programme
 

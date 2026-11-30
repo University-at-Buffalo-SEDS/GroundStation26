@@ -586,6 +586,39 @@ mod tests {
         assert_eq!(rocket["when"], "igt");
     }
 
+    /// The flight view's AV bay draws what the FC actually has: its own
+    /// IMU and barometer (SPI), GPS from the RF board over the AV CAN bus,
+    /// and no magnetometer.
+    #[test]
+    fn flight_view_draws_the_fc_inputs() {
+        let reply = load(&diagrams_dir());
+        let view = |id: &str| reply.diagrams.iter().find(|d| d["id"] == id).unwrap();
+        let find = |v: &Value, list: &str, id: &str| {
+            v[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["id"] == id)
+                .cloned()
+                .unwrap_or_else(|| panic!("{}: {list} {id}", v["id"]))
+        };
+        let flight = view("flight");
+        let text = flight.to_string().to_lowercase();
+        assert!(!text.contains("magnetometer") || text.contains("no magnetometer"));
+        assert!(!ids(flight, "nodes").contains(&"mag"));
+        for edge in ["imu_fc", "baro_fc", "gps_rf"] {
+            assert_eq!(find(flight, "edges", edge)["kind"], "spi", "{edge}");
+        }
+        assert_eq!(find(flight, "edges", "gps_rf")["to"], "rf");
+        for reading in ["gps_lat", "gps_lon", "gps_sats", "gps_state"] {
+            assert_eq!(
+                find(flight, "readings", reading)["value"]["sender"],
+                "RF",
+                "{reading}"
+            );
+        }
+    }
+
     #[test]
     fn broken_references_and_mismatched_ids_are_reported_not_served() {
         let dir = std::env::temp_dir().join(format!("gs26-diagrams-{}", std::process::id()));
