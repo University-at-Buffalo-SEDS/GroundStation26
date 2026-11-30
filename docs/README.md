@@ -18,6 +18,9 @@ independently.
 - [GSE sequences](backend/gse-sequences.md): grouped control and equipment scene.
 - [Per-account client settings](backend/client-settings.md): watch companion preferences
   synced to the signed-in account.
+- [Station parameters](backend/station-parameters.md): equipment values set ahead of time
+  (N2 and N2O regulator set pressures, N2 bottle pressure), served as a generic list for
+  Settings > Ground Station; API, permissions, audit and storage.
 - [Watch direct link](backend/watch-direct.md): watch tokens, the compact watch status and
   watch-eligible page actions.
 - [Vehicle geometry](vehicle-geometry.md): the airframe the dashboard draws, generated

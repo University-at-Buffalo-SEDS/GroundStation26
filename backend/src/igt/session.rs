@@ -199,6 +199,7 @@ pub(crate) fn load_persisted(state: &AppState) {
     crate::apogee_planner::load(state, dir.clone());
     crate::los_predict::load(dir.clone());
     crate::proximity_lock::load(state, dir.clone());
+    crate::station_parameters::load(state, &dir);
     crate::recovery_search::load(state, dir);
 }
 pub(super) async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {

@@ -9,7 +9,14 @@
 //! grants qualification or opens a physical transport.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Parameters {
+    /// The N2O bottle's vapour pressure.
     pub nitrous_supply_psi: f64,
+    /// The N2O bottle regulator's set pressure (station parameter
+    /// `n2o_regulator_set_psi`): liquid flows in only below it and below the
+    /// bottle's vapour pressure.
+    pub nitrous_regulator_psi: f64,
+    /// The N2 regulator's delivered pressure (station parameters
+    /// `n2_regulator_set_psi`, at most `n2_bottle_psi`).
     pub nitrogen_supply_psi: f64,
     pub tank_volume_m3: f64,
     pub liquid_density_kg_m3: f64,
@@ -29,6 +36,7 @@ impl Default for Parameters {
     fn default() -> Self {
         Self {
             nitrous_supply_psi: 745.0,
+            nitrous_regulator_psi: 800.0,
             nitrogen_supply_psi: 1000.0,
             tank_volume_m3: crate::apogee_planner::DEFAULT_TANK_VOLUME_L / 1000.0,
             liquid_density_kg_m3: 750.0,
@@ -50,7 +58,6 @@ impl Parameters {
     pub fn validate(&self) -> bool {
         let positive = [
             self.nitrous_supply_psi,
-            self.nitrogen_supply_psi,
             self.tank_volume_m3,
             self.liquid_density_kg_m3,
             self.max_liquid_kg,
@@ -62,9 +69,14 @@ impl Parameters {
             self.dump_pressure_psi_s,
             self.vent_pressure_psi_s,
         ];
+        // A regulator may be set to zero (closed).
+        let non_negative = [
+            self.nitrous_regulator_psi,
+            self.nitrogen_supply_psi,
+            self.sealed_leak_psi_s,
+        ];
         positive.iter().all(|v| v.is_finite() && *v > 0.0)
-            && self.sealed_leak_psi_s.is_finite()
-            && self.sealed_leak_psi_s >= 0.0
+            && non_negative.iter().all(|v| v.is_finite() && *v >= 0.0)
             && self.max_liquid_kg / self.liquid_density_kg_m3 < self.tank_volume_m3 * 0.95
     }
 }
@@ -154,7 +166,8 @@ impl Plant {
     fn integrate(&mut self, dt: f64, v: Valves, p: Parameters) {
         let old_headspace = (p.tank_volume_m3 - self.liquid_kg / p.liquid_density_kg_m3)
             .max(p.tank_volume_m3 * 0.05);
-        if v.nitrous && !v.dump && self.pressure_psi() < p.nitrous_supply_psi {
+        let nitrous_delivered = p.nitrous_supply_psi.min(p.nitrous_regulator_psi);
+        if v.nitrous && !v.dump && self.pressure_psi() < nitrous_delivered {
             self.liquid_kg = (self.liquid_kg + p.liquid_fill_kg_s * dt).min(p.max_liquid_kg);
         }
         let pilot = if !v.pilot || self.liquid_kg <= 0.0 {
@@ -340,6 +353,83 @@ mod tests {
         .unwrap();
         assert_eq!(a.liquid_kg, 8.0);
         assert!(a.pressure_psi() > p.nitrous_supply_psi);
+    }
+    #[test]
+    fn the_n2o_regulator_limits_the_nitrous_fill_below_the_vapour_pressure() {
+        crate::mode_suite!(Testing);
+        let p = Parameters {
+            nitrous_regulator_psi: 300.0,
+            ..Parameters::default()
+        };
+        let fill = Valves {
+            nitrous: true,
+            ..Default::default()
+        };
+        // Tank above the regulator: no liquid comes in.
+        let mut a = Plant::empty();
+        a.liquid_kg = 1.0;
+        a.nitrogen_partial_psi = 400.0;
+        a.step(1000, Valves::default(), p).unwrap();
+        a.step(1100, fill, p).unwrap();
+        assert_eq!(a.liquid_kg, 1.0);
+        // Below it: liquid flows in.
+        let mut b = Plant::empty();
+        b.nitrogen_partial_psi = 100.0;
+        b.step(1000, Valves::default(), p).unwrap();
+        b.step(1100, fill, p).unwrap();
+        assert!(b.liquid_kg > 0.0);
+        // A regulator set above the bottle leaves the bottle in charge.
+        let open = Parameters {
+            nitrous_regulator_psi: 1500.0,
+            ..Parameters::default()
+        };
+        assert!(open.validate());
+        let mut c = Plant::empty();
+        c.liquid_kg = 1.0;
+        c.nitrogen_partial_psi = 760.0;
+        c.step(1000, Valves::default(), open).unwrap();
+        c.step(1100, fill, open).unwrap();
+        assert_eq!(c.liquid_kg, 1.0, "745 psi bottle, 760 psi tank");
+        // A closed regulator (0 psi) is a valid setting.
+        assert!(
+            Parameters {
+                nitrous_regulator_psi: 0.0,
+                nitrogen_supply_psi: 0.0,
+                ..Parameters::default()
+            }
+            .validate()
+        );
+    }
+    #[test]
+    fn the_plant_takes_the_regulators_from_the_station_parameters() {
+        use crate::station_parameters as sp;
+        let defaults = super::super::physics::plant_parameters(&sp::Values::default());
+        assert_eq!(
+            defaults.nitrogen_supply_psi,
+            Parameters::default().nitrogen_supply_psi
+        );
+        assert_eq!(
+            defaults.nitrous_regulator_psi,
+            Parameters::default().nitrous_regulator_psi
+        );
+        sp::reset_for_test();
+        let store = sp::Store::default();
+        let dir = std::env::temp_dir().join(format!("gs-plant-regulators-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("station_parameters.json"),
+            r#"{"version":1,"revision":1,"values":{"n2_regulator_set_psi":{"value":450.0,"updated_at_ms":1,"updated_by":"t"},"n2o_regulator_set_psi":{"value":600.0,"updated_at_ms":1,"updated_by":"t"}}}"#,
+        )
+        .unwrap();
+        store.load(dir.clone());
+        let p = super::super::physics::plant_parameters(&sp::current());
+        assert_eq!(
+            (p.nitrogen_supply_psi, p.nitrous_regulator_psi),
+            (450.0, 600.0)
+        );
+        sp::reset_for_test();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
     fn finite_supply_cannot_satisfy_an_unreachable_pressure_goal() {

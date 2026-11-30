@@ -560,3 +560,91 @@ pub(super) async fn proximity(app: &axum::Router, out: &mut Fixtures) {
     .await;
     assert_eq!(code, StatusCode::OK);
 }
+/// Station parameters (the generic Settings list): as an operator (may
+/// edit) and a viewer (read only), a saved change, a value out of range, a
+/// viewer's refused change, a stale revision and the audit. Returned to the
+/// defaults afterwards.
+pub(super) async fn station_parameters(app: &axum::Router, out: &mut Fixtures) {
+    use crate::station_parameters::{AUDIT_PATH, PATH};
+    let pin = |mut value: Value| {
+        pin_fields(&mut value, &["updated_at_ms", "at_ms"]);
+        value
+    };
+    out.add(
+        "station-parameters/list-operator",
+        get_ok(app, PATH, Some("operator")).await,
+    );
+    out.add(
+        "station-parameters/list-viewer",
+        get_ok(app, PATH, Some("viewer")).await,
+    );
+    let revision = get_ok(app, PATH, Some("operator")).await["revision"].clone();
+    let body =
+        |values: Value, revision: &Value| json!({"expected_revision": revision, "values": values});
+    let (code, saved) = call(
+        app.clone(),
+        "PUT",
+        PATH,
+        Some("operator"),
+        Some(body(
+            json!({"n2o_regulator_set_psi": 650, "n2_regulator_set_psi": 900}),
+            &revision,
+        )),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{saved}");
+    out.add("station-parameters/put-saved", pin(saved.clone()));
+    let (code, invalid) = call(
+        app.clone(),
+        "PUT",
+        PATH,
+        Some("operator"),
+        Some(body(
+            json!({"n2o_regulator_set_psi": 5000}),
+            &saved["revision"],
+        )),
+    )
+    .await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{invalid}");
+    out.add("station-parameters/put-invalid", invalid);
+    let (code, forbidden) = call(
+        app.clone(),
+        "PUT",
+        PATH,
+        Some("viewer"),
+        Some(body(
+            json!({"n2o_regulator_set_psi": 700}),
+            &saved["revision"],
+        )),
+    )
+    .await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "{forbidden}");
+    out.add("station-parameters/put-forbidden", forbidden);
+    let (code, stale) = call(
+        app.clone(),
+        "PUT",
+        PATH,
+        Some("operator"),
+        Some(body(json!({"n2o_regulator_set_psi": 700}), &revision)),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CONFLICT, "{stale}");
+    out.add("station-parameters/put-conflict", pin(stale));
+    out.add(
+        "station-parameters/audit",
+        pin(get_ok(app, AUDIT_PATH, Some("viewer")).await),
+    );
+    let (code, reset) = call(
+        app.clone(),
+        "PUT",
+        PATH,
+        Some("operator"),
+        Some(body(
+            json!({"n2o_regulator_set_psi": null, "n2_regulator_set_psi": null}),
+            &saved["revision"],
+        )),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{reset}");
+    crate::station_parameters::reset_for_test();
+}

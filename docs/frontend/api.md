@@ -927,6 +927,19 @@ the switch keeps the Simulation flag and happens inside the running backend; Sim
 restart the backend. The status carries `policy_epoch` (`<boot>:epoch-<n>`, grows on every switch)
 and `layout_revision`. See `docs/backend/station-modes.md`.
 
+### Station parameters API
+
+`GET /api/station/parameters` (ViewData) returns the generic list of equipment values set ahead of time
+(regulator set pressures, N2 bottle pressure): each with `id`, `label`, `section` (a Settings > Ground
+Station section key), `group` (one card per group), `unit`, `type` (`number`/`integer`), `min`/`max`/`step`,
+`default`, `value`, `configured`, `help`, `edit_permission` (`send_commands`; `admin` reserved), `editable`
+for this account, `updated_at_ms`/`updated_by`, plus the list's `revision`. `PUT /api/station/parameters`
+takes `{"expected_revision", "values": {id: number|null}}` (null = default), all or nothing: 400 malformed
+or unknown id, 403 without the parameter's permission, 409 stale revision (with `current`), 422 out of
+range; 200 returns the list. `GET /api/station/parameters/audit` lists the changes. The UI renders whatever
+the list holds; no fill, vent, dump, abort or Launch decision reads these values. See
+`docs/backend/station-parameters.md`.
+
 ## Frontend Data Model Assumptions
 
 The frontend is intentionally simple about schema discovery. It assumes:
