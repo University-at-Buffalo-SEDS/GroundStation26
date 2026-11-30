@@ -25,12 +25,12 @@ Accounts without command permission see the card read-only. The values are per s
 | Id | Label | Unit | Range | Default | Used by |
 | --- | --- | --- | --- | --- | --- |
 | `n2_regulator_set_psi` | N2 regulator set pressure | psi | 0-3000 | 1000 | Live diagrams (regulator `n2_reg`, never above the N2 bottle); the station's software simulator (testing mode) pressurises the tank up to it |
-| `n2o_regulator_set_psi` | N2O regulator set pressure | psi | 0-1500 | 800 | Live diagrams (regulator `n2o_reg`, never above the drawn 745 psi bottle vapour pressure); the software simulator lets liquid in only below it and below the bottle's vapour pressure |
+| `n2o_regulator_set_psi` | N2O regulator set pressure | psi | 0-1500 | 750 | Live diagrams (regulator `n2o_reg`, never above the drawn 745 psi bottle vapour pressure); the software simulator lets liquid in only below it and below the bottle's vapour pressure |
 | `n2_bottle_psi` | N2 bottle pressure | psi | 0-6000 | 2200 | Live diagrams (bottle `n2_bottle` label; caps the drawn N2 regulator pressure) |
 
 The defaults reproduce what the diagrams drew before the parameters existed (N2 regulator 1000 psi, N2 bottle
-≈2200 psi). The N2O default of 800 psi is a placeholder above the bottle's 745 psi vapour pressure, so until it is set
-the drawing and the simulator behave as they did without the N2O regulator. The firmware simulator's plant has its own
+≈2200 psi). The N2O default of 750 psi is just above the bottle's 745 psi vapour pressure, so until a lower value is set
+the drawing and the simulator behave as they did without the N2O regulator (both use the lower of the two, 745 psi). The firmware simulator's plant has its own
 N2 regulator setpoint (FirmwareSimulator `native_physics.rs` `n2_regulator_psi`, 1000 psi) and no N2O regulator; the
 station does not pass these parameters to it.
 
@@ -55,7 +55,7 @@ All replies are JSON with `Cache-Control: no-store`. Refusals are `{"error": "..
       "unit": "psi",
       "type": "number",
       "min": 0.0, "max": 1500.0, "step": 5.0,
-      "default": 800.0,
+      "default": 750.0,
       "value": 650.0,
       "configured": true,
       "help": "The outlet pressure ...",

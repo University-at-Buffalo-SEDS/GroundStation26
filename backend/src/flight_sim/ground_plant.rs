@@ -36,7 +36,7 @@ impl Default for Parameters {
     fn default() -> Self {
         Self {
             nitrous_supply_psi: 745.0,
-            nitrous_regulator_psi: 800.0,
+            nitrous_regulator_psi: 750.0,
             nitrogen_supply_psi: 1000.0,
             tank_volume_m3: crate::apogee_planner::DEFAULT_TANK_VOLUME_L / 1000.0,
             liquid_density_kg_m3: 750.0,

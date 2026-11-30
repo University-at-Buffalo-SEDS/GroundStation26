@@ -122,7 +122,7 @@ pub const DEFINITIONS: &[Definition] = &[
         min: 0.0,
         max: 1500.0,
         step: 5.0,
-        default: 800.0,
+        default: 750.0,
         help: "The outlet pressure the nitrous bottle's regulator is set to. Set it to the regulator's dial before the operation.\n\nThe regulator cannot deliver more than the bottle's vapour pressure (about 745 psi at 20 °C), so a set pressure above that leaves the bottle pressure in charge. The live diagram draws the regulator at the lower of the two and the station's software simulator stops a nitrous fill at it. No fill, vent, dump or abort decision uses it.",
         edit: EditPermission::SendCommands,
     },

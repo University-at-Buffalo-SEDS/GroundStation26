@@ -79,7 +79,7 @@ fn a_change_is_validated_saved_audited_reloaded_and_published() {
     let ok = json!({"expected_revision": 0, "values": {N2O_REGULATOR_SET_PSI: 700}});
     let entries = put(&store, &operator, ok).unwrap();
     assert_eq!(entries.len(), 1);
-    assert_eq!((entries[0].from, entries[0].to), (800.0, 700.0));
+    assert_eq!((entries[0].from, entries[0].to), (750.0, 700.0));
     assert_eq!(entries[0].by, "operator");
     assert_eq!(current().get(N2O_REGULATOR_SET_PSI), 700.0);
 
@@ -108,7 +108,7 @@ fn a_change_is_validated_saved_audited_reloaded_and_published() {
     let reset = json!({"expected_revision": 1, "values": {N2O_REGULATOR_SET_PSI: null}});
     let entries = put(&again, &operator, reset).unwrap();
     assert!(entries[0].reset);
-    assert_eq!(current().get(N2O_REGULATOR_SET_PSI), 800.0);
+    assert_eq!(current().get(N2O_REGULATOR_SET_PSI), 750.0);
     std::fs::remove_dir_all(&dir).unwrap();
     reset_for_test();
 }

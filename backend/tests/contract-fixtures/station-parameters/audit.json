@@ -12,7 +12,7 @@
     {
       "at_ms": 1,
       "by": "operator",
-      "from": 800.0,
+      "from": 750.0,
       "id": "n2o_regulator_set_psi",
       "label": "N2O regulator set pressure",
       "reset": false,

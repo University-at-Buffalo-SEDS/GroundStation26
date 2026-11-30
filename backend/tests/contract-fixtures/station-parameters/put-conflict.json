@@ -22,7 +22,7 @@
       },
       {
         "configured": true,
-        "default": 800.0,
+        "default": 750.0,
         "edit_permission": "send_commands",
         "editable": true,
         "group": "Fill system supply",

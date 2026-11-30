@@ -146,7 +146,7 @@
       "media_type": "application/json",
       "path": "config/diagrams.json",
       "route": "/api/diagrams",
-      "sha256": "c5cf7556fd8c9c1444f711afbc607a5482c732e0a2e549d18f4c91d1a9b9ef44"
+      "sha256": "cd2c81d804842d89cb9bea66655a00e483c8006b1fc5371232082f71f92cda8e"
     },
     {
       "bytes": 172,
@@ -230,7 +230,7 @@
       "media_type": "application/json",
       "path": "config/station/station_parameters.json",
       "route": "/api/station/parameters",
-      "sha256": "39c063cc3a8cbfc81d3e71ffaace92c61ef028b9da114e60915de081488a6917"
+      "sha256": "86009005ee51a3b0ea4a93c4cb741f56e2922e20743a187fe6e69aa6f8c6ce64"
     },
     {
       "bytes": 2268,
