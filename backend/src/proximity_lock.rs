@@ -485,6 +485,7 @@ pub(crate) fn refresh_at(state: &AppState, now: Instant) {
     let pressurized = pressurized_phase(state);
     let (status, active_changed) = {
         let mut inner = state.proximity.inner.lock().unwrap();
+        drop_stale_verdicts(&mut inner, pad);
         let settings = inner.settings.clone();
         let timeout = settings.timeout();
         // Forget long-silent devices.
@@ -667,6 +668,7 @@ pub(crate) fn accept_report(
     let name =
         clean_name(&report.device_name).map_err(|e| refusal_body(StatusCode::BAD_REQUEST, e))?;
     let key = format!("{}:{}", username.to_lowercase(), report.device_id);
+    let pad = configured_pad(state);
     {
         let mut inner = state.proximity.inner.lock().unwrap();
         if !inner.settings.enabled {
@@ -695,6 +697,7 @@ pub(crate) fn accept_report(
                 in_range: None,
                 accuracy: None,
                 reference: None,
+                judged_pad: None,
                 background: false,
                 opt_out: None,
                 cannot_tell: None,
@@ -727,6 +730,7 @@ pub(crate) fn accept_report(
             device.in_range = report.in_range.filter(|_| report.participating);
             device.accuracy = report.accuracy.filter(|_| report.participating);
             device.reference = report.reference.filter(|_| report.participating);
+            device.judged_pad = pad;
             device.background = report.background;
             device.opt_out = if report.participating {
                 None

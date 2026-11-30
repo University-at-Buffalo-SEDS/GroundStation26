@@ -67,6 +67,8 @@ async fn the_geofence_is_the_pad_and_no_pad_only_warns() {
     {
         assert_eq!(refusal_at(&state, &cmd(name), now), None, "{name}");
     }
+    // Bo's verdict was measured against the pad that is now gone.
+    assert_eq!(no_pad.counts.unknown, 1, "{no_pad:?}");
     // A device that cannot tell (no pad) only warns, even under `block`.
     update_settings(&state, &admin(), br#"{"stale_policy":"block"}"#).unwrap();
     let mut cannot_tell = report("phone-c", "Cy's phone", true, None);
@@ -74,7 +76,7 @@ async fn the_geofence_is_the_pad_and_no_pad_only_warns() {
     send(&state, "cy", &cannot_tell, now).unwrap();
     let blocked_policy = status(&state);
     assert!(
-        !blocked_policy.active && blocked_policy.counts.unknown == 1,
+        !blocked_policy.active && blocked_policy.counts.unknown == 2,
         "{blocked_policy:?}"
     );
     assert_eq!(refusal_at(&state, &TelemetryCommand::StartFill, now), None);

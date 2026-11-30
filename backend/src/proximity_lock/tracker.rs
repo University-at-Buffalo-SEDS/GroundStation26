@@ -217,16 +217,19 @@ impl Tracker {
     }
 
     pub fn status_at(&self, now: Instant, pad: Option<Pad>) -> Status {
-        status_of(&self.inner.lock().unwrap(), now, pad)
+        let mut inner = self.inner.lock().unwrap();
+        drop_stale_verdicts(&mut inner, pad);
+        status_of(&inner, now, pad)
     }
 
     /// The lock refuses the gated commands now: the reason and settings.
     /// `pad` is the configured pad ([`configured_pad`]); none refuses.
     pub(super) fn blocking(&self, now: Instant, pad: Option<Pad>) -> Option<Blocking> {
-        let inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap();
         if !inner.settings.enabled {
             return None;
         }
+        drop_stale_verdicts(&mut inner, pad);
         let status = status_of(&inner, now, pad);
         status.active.then(|| Blocking {
             reason: status.reason.unwrap_or_default(),
