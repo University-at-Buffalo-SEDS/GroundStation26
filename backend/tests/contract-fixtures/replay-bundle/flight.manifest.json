@@ -142,11 +142,11 @@
       "sha256": "7908a4af694f7b11eff96d4a097c10b0b0f494ec09f17a6c5b351513196b6032"
     },
     {
-      "bytes": 37549,
+      "bytes": 38715,
       "media_type": "application/json",
       "path": "config/diagrams.json",
       "route": "/api/diagrams",
-      "sha256": "8e4ce2a76136635844734efc5e6f3c9dc181db8c5feea87c975fc318fde35c73"
+      "sha256": "94b5ae2fb412017e751c3d4af81509f19c8c68a533161cdddc6741c29cd15df9"
     },
     {
       "bytes": 172,
