@@ -9,7 +9,7 @@ be shown **full screen**. The audience programme can show the same views
 
 | View | File | Station modes | Shows |
 | --- | --- | --- | --- |
-| Flight: fill system and vehicle on the pad | `backend/layout/diagrams/flight.json` | normal, HITL, testing | The fill system (bottles, regulator, AB solenoids, fill manifold, QD, run tank, VB vent/dump/main valves; tank PT, fill level, igniter, fill battery) with the **KG50 under the motor** (fill mass). The vehicle's AV bay: FC, PB, RF on the AV CAN bus; radio to the GS and RRLS; the data the FC uses ([FC inputs](#fc-inputs)): its own IMU and barometer, GPS from the RF board; estimator, FC phase, pyro channels, underglow/buzzer, FC SD; the vehicle drawn to scale. The station side: the [link health](#link-health) of the fill system (umbilical), the AV bay (radio) and the RRLS (link and relay). No KG1000 and no chamber PT. |
+| Flight: fill system and vehicle on the pad | `backend/layout/diagrams/flight.json` | normal, HITL, testing | The fill system (bottles, N2 and N2O regulators, AB solenoids, fill manifold, QD, run tank, VB vent/dump/main valves; tank PT, fill level, igniter, fill battery) with the **KG50 under the motor** (fill mass). The vehicle's AV bay: FC, PB, RF on the AV CAN bus; radio to the GS and RRLS; the data the FC uses ([FC inputs](#fc-inputs)): its own IMU and barometer, GPS from the RF board; estimator, FC phase, pyro channels, underglow/buzzer, FC SD; the vehicle drawn to scale. The station side: the [link health](#link-health) of the fill system (umbilical), the AV bay (radio) and the RRLS (link and relay). No KG1000 and no chamber PT. |
 | Test fire: fill system and motor on the stand | `test_fire.json` | test fire | The same fill system, and the motor on the stand: the **KG50** (hanging vehicle), the **KG1000** (thrust, in kg and × g in N) and the **chamber PT** (with "installed"). The fill system's link health. No AV bay. |
 | Integrated ground test: stand and rocket | `ground_test.json` | integrated ground test | The test-fire view, plus, only while the ground test runs, the rocket on the ground as a separate body: FC, PB and RF status, FC phase, ground-test mode, replayed estimator, pyro channels (DRY-RUN), simulated altitude and FC SD, and the AV bay's link health. |
 | System overview | `network.json` | any (picked by hand) | GS, RRLS, Pico-Fi, gateway, fill and AV CAN buses, every board, with live board health and the link health of the fill system, AV bay and RRLS. |
@@ -173,8 +173,9 @@ Both are tested on the same topology, by Rust unit tests and
 ## Fill topology: sources
 
 - Supply rule: FirmwareSimulator `src/bay/native_plant.rs` `Supply::paths`. Nitrous or nitrogen reaches the tank only with the AB valve open, the QD connected and the bottle open.
-- Bottles and regulator: `docs/firmware-sim.md`.
-  - The regulator is set at 1000 psi; the N2O vapour pressure is about 745 psi at 20 °C. Both are drawn as assumed values.
+- Bottles and regulators: `docs/firmware-sim.md`.
+  - Each bottle has its own regulator: `n2_reg` between the N2 bottle valve and the nitrogen solenoid, `n2o_reg` between the N2O bottle valve and the nitrous solenoid (pipes `n2o_supply`, which follows `n2o_branch`, and `n2o_branch`).
+  - The N2 regulator is set at 1000 psi. The N2O regulator's set pressure is an assumed 800 psi, above the N2O vapour pressure (about 745 psi at 20 °C), so it is drawn at 745 psi. All are drawn as assumed values.
   - The tank is 15.85 L (measured 967.45 in³). The vent passes vapour; the dump passes liquid from the bottom.
 - Valve order: `VALVE_STATE` [pilot, normally-open (vent), dump, igniter, nitrogen, nitrous, retracted] (`telemetry_task/outputs.rs` `valve_state_values`).
 - Pins:
