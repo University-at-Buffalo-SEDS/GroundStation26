@@ -245,9 +245,11 @@ pub(crate) fn weather_basis(
     choice: &str,
     now: i64,
 ) -> Value {
+    // Manual weather has no fetch: its times are just "now".
+    let fetched = (snap.provider != "manual").then_some(snap.fetched_ms);
     json!({
         "kind": "weather", "provider": snap.provider, "choice": choice,
-        "fetched_ms": snap.fetched_ms, "valid_time_ms": snap.valid_time_ms,
-        "age_s": ((now - snap.fetched_ms).max(0) / 1000),
+        "fetched_ms": fetched, "valid_time_ms": fetched.map(|_| snap.valid_time_ms),
+        "age_s": fetched.map(|t| (now - t).max(0) / 1000),
     })
 }

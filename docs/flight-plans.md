@@ -233,7 +233,7 @@ model (`los_predict/inflight.rs`):
 
 Every estimate carries `estimate.basis`, a list of what it stands on with ages:
 `gps_fix` (source, time, age, altitude), `weather` (provider, which one and why,
-fetched and valid time, age), `measured_wind` (layers, fixes, span), `descent_rate`
+fetched and valid time and age, null for manual weather), `measured_wind` (layers, fixes, span), `descent_rate`
 (canopy, measured and model rate, scale), `baro` (time, age, altitude, vertical speed,
 seconds dead-reckoned, position σ), `learned_model` (version) and `deployments`; the
 `basis` text says the same in words.
