@@ -21,7 +21,7 @@ const TRANSPORT_MARGIN_MS: u64 = 2_000;
 const WINDOW: Duration = Duration::from_millis(CAPTURE_MS + TRANSPORT_MARGIN_MS);
 
 /// Fresh samples an automatic zero of `sensor` collects.
-fn sample_count(sensor: &str) -> usize {
+pub(crate) fn sample_count(sensor: &str) -> usize {
     if sensor == "KG50" { KG50_COUNT } else { COUNT }
 }
 const ZERO_KG: f32 = 0.8;
