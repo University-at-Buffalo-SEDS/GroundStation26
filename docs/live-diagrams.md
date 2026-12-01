@@ -49,6 +49,10 @@ covers the whole viewport instead. **Esc**, the platform's own exit and
 crisp and live. The programme page has the same button, shown only while the
 pointer moves, so a captured programme never shows it.
 
+Outside full screen the dashboard keeps the diagram readable: it fits the
+panel's width, scrolls when it is taller than the panel, and on a phone shows
+a summary of the link health and key values above it (see `priority` below).
+
 Client side: Seds-Ground-Station-Frontend `src/telemetry_dashboard/live_diagrams/`
 (`docs/live-diagrams.md` there).
 
@@ -84,9 +88,23 @@ the dashboard picks them up on the next page load. No rebuild is needed.
                "points": [[456, 308], [680, 308]], "min_dp_psi": 5}],
   "readings":[{"id": "tank_pt", "label": "Tank PT (VB)", "x": 830, "y": 170,
                "value": {"telemetry": "PRESSURE_TRANSDUCER_CALIBRATED", "sender": "VB"},
-               "unit": "psi", "precision": 0, "warn_above": 850}]
+               "unit": "psi", "precision": 0, "warn_above": 850, "priority": 4}]
 }
 ```
+
+**Readings** may carry `priority`: the reading's rank among the key values a
+phone shows in a summary above the diagram, lowest first (at most 12). The
+summary also lists every reading bound to `link:ID`. The client names no
+readings of its own, so the files decide what a phone summarises: the flight
+state and phases, the tank and chamber pressures, the fill mass and level,
+thrust and the batteries. A file without priorities gets its readings with a
+warning limit, then its text states.
+
+**Size.** The client draws only the part of `view_box` the view uses now (the
+visible frames and elements), fits it to the panel's width and keeps a
+readable scale (it scrolls rather than shrink the labels). Keep the frames
+compact: an empty column costs every label on screen. The flight view keeps
+its rocket in the top row, beside the vehicle frame, so the view is 1400 wide.
 
 **Frames** may carry `"vehicle": {"x", "y", "w", "h", "highlight": ["avionics"]}`:
 the station's vehicle (docs/vehicle-geometry.md) drawn nose up, true to scale, centred

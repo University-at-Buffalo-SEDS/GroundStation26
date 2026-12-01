@@ -44,9 +44,9 @@
     { "id": "gs_rrls", "from": "gs", "to": "rrls", "kind": "ethernet", "label": "station link", "points": [[680, 116], [900, 116]], "health": { "status": "link:rrls" } }
   ],
   "readings": [
-    { "id": "flight_state", "label": "Flight state", "x": 24, "y": 6, "value": { "status": "flight_state" }, "format": "text" },
+    { "id": "flight_state", "label": "Flight state", "x": 24, "y": 6, "value": { "status": "flight_state" }, "format": "text", "priority": 1 },
     { "id": "provenance", "label": "Data", "x": 260, "y": 6, "value": { "status": "provenance" }, "format": "text" },
-    { "id": "rssi", "label": "Radio signal", "x": 930, "y": 172, "value": { "status": "radio_rssi" }, "format": "text", "missing_text": "not reported" },
+    { "id": "rssi", "label": "Radio signal", "x": 930, "y": 172, "value": { "status": "radio_rssi" }, "format": "text", "missing_text": "not reported", "priority": 2 },
     { "id": "fill_link", "label": "Fill system link", "x": 210, "y": 172, "value": { "status": "link:fill" }, "format": "text", "missing_text": "not reported by the station" },
     { "id": "av_bay_link", "label": "AV bay link", "x": 650, "y": 172, "value": { "status": "link:av_bay" }, "format": "text", "missing_text": "not reported by the station" },
     { "id": "rrls_link", "label": "RRLS link", "x": 640, "y": 6, "value": { "status": "link:rrls" }, "format": "text", "missing_text": "not reported by the station" },
