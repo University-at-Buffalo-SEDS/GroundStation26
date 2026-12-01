@@ -110,7 +110,7 @@ const CHECKS: &[Check] = &[
 
 /// A pressure as the station words it: whole psi without ".0", else one
 /// decimal.
-fn psi(value: f64) -> String {
+pub(crate) fn psi(value: f64) -> String {
     if value.fract() == 0.0 {
         format!("{value:.0}")
     } else {

@@ -13,7 +13,7 @@ fire archive ──► motor fit ─────────────┘     
                                                   ▼
 target apogee ─────────────────────────────► solver ─► plan (fill kg, supercharge psi, band, warnings)
                                                   │
-                         operator "Apply to fill targets" (confirm, logged)
+                         operator "Set as fill targets" (confirm, logged)
                                                   ▼
                       fill targets (same save path and validation as a manual edit)
                                                   ▼
@@ -22,7 +22,7 @@ burn ─► burn report (provisional from telemetry, final with DAQ SD) ─► f
 ```
 
 Nothing here actuates anything. The planner only recommends: it never changes a fill
-target, starts a fill or sends a command by itself. The one write is **Use as fill
+target, starts a fill or sends a command by itself. The one write is **Set as fill
 targets**, an operator action with a confirmation (section 5), and it only sets the two
 nitrous targets. Manual Abort is never affected.
 
@@ -48,7 +48,7 @@ nitrous targets. Manual Abort is never affected.
    (motor impulse, wind, temperature, fill cutoff), the apogee per kg, the landing
    point and the 95 % landing zone (also on the Map tab), and every warning (regulator,
    Launch mass window, ullage, rail exit speed, forecast age).
-5. **Use as fill targets** (section 5) writes the two numbers into the fill targets
+5. **Set as fill targets** (section 5) writes the two numbers into the fill targets
    after a confirmation that shows old → new, the warnings and the plan it came from.
 
 ## 1. Flight model engine
@@ -315,8 +315,16 @@ nominal pressure keeps the burn the team has seen.
   (default 1000 psi); when the regulator is the binding limit the plan says so instead of
   proposing more. An **N2O regulator** set below the N2O vapour pressure in the run tank
   (default 750 psi) warns that the fill stalls before the planned mass. Both values come
-  from one function, `apogee_planner::regulators`; it returns the station defaults until
-  the station parameters (`n2_regulator_set_psi`, `n2o_regulator_set_psi`) are wired in.
+  from one function, `apogee_planner::regulators`, which reads the station parameters
+  (Settings > Ground Station, `n2_regulator_set_psi`, `n2o_regulator_set_psi`; the N2
+  value is `station_parameters::n2_supply_psi`, the regulator never above the N2 bottle),
+  with `limits.regulators.source` "station parameters". They are part of the plan's inputs
+  hash: changing either makes a computed plan stale, and "Set as fill targets" is refused
+  with both old and new values until the plan is computed again. The apply preview's
+  `supply_warnings` lists the station's own supply warning (word for word, from
+  `station_parameters::supply_warnings`) that the plan's nitrous pressure target would
+  raise against the N2O regulator; like every supply warning it informs and never
+  refuses.
 - Max supercharge pressure: the lowest of the planner's MEOP setting (default 750 psi),
   `gse.pressure_ceiling_psi − gse.turbocharge_pressure_deadband_psi` when set (the
   Turbocharge controller refuses a target at or above the ceiling), and
@@ -370,8 +378,9 @@ until the rocket lands.
   written back; any other stored volume is the administrator's and is kept.
 - The plan shows fill mass, supercharge pressure, the apogee band, warnings, the weather
   used and its age, the vehicle and motor-fit sources.
-- **Use as fill targets** opens a confirm dialog built from the view's `apply_preview`:
-  old → new for both nitrous targets, every plan warning, and the plan it came from
+- **Set as fill targets** opens a confirm dialog built from the view's `apply_preview`:
+  old → new for both nitrous targets, every plan warning, the station supply warning the
+  new nitrous pressure target would raise (`supply_warnings`), and the plan it came from
   (`basis`: id, time, who computed it, target, weather source, vehicle, motor fit). The
   button follows the same gate as editing the fill targets by hand: permission to send
   commands, and Actions enabled when the layout requires it
@@ -382,6 +391,8 @@ until the rocket lands.
   atomic save, broadcast). Nothing else changes: the fill is not started. It refuses (409),
   never clamping, when:
   - the plan's supercharge is above the N2 regulator set pressure now;
+  - either regulator set pressure changed since the plan was computed (the reason names
+    the old and new values);
   - the plan's fill ± the fill tolerance is outside the Launch mass window now;
   - the station mode is Test fire or Testing (no flight to plan; the planner still
     computes there so archived burns can be studied);

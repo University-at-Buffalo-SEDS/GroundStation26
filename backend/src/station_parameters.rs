@@ -419,7 +419,7 @@ impl Store {
     }
 
     /// Validates and applies one update; returns the audit entries written.
-    fn update(
+    pub(crate) fn update(
         &self,
         principal: &AuthPrincipal,
         body: &[u8],
