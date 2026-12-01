@@ -266,7 +266,8 @@ pub(crate) fn plan_command(
 
 /// The 4xx text for a request outside the DAC output limit.
 pub(crate) fn out_of_range_message(request: &ConfigRequest, has_amplitude: bool) -> String {
-    let (lo, hi) = (model::DAC_MIN_V, model::DAC_MAX_V);
+    let (lo, hi) = (model::CONNECTOR_MIN_V, model::CONNECTOR_MAX_V);
+    let (pin_lo, pin_hi) = (model::DAC_MIN_V, model::DAC_MAX_V);
     let g = model::BUFFER_GAIN;
     let asked = if has_amplitude {
         format!(
@@ -280,9 +281,7 @@ pub(crate) fn out_of_range_message(request: &ConfigRequest, has_amplitude: bool)
         format!("Requested {:.3} V at P10", request.offset_v)
     };
     format!(
-        "{asked} is refused: DAC output must stay within {lo:.2}\u{2013}{hi:.2} V at the DAC pin ({:.2}\u{2013}{:.2} V at P10 with the x{g} buffer).",
-        lo * g,
-        hi * g
+        "{asked} is refused: DAC output must stay within {lo:.2}\u{2013}{hi:.2} V at P10 ({pin_lo:.3}\u{2013}{pin_hi:.3} V at the DAC pin with the x{g} buffer)."
     )
 }
 
