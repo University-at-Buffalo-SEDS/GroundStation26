@@ -346,6 +346,7 @@ impl Snapshot {
             temp_offset_k: dt,
             p_sl_pa: p_sl,
             wind,
+            gusts: None,
         }
     }
     /// The USSA-76 temperature offset (K) at one height AGL from a measured temperature.

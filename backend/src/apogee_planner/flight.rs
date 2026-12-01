@@ -56,6 +56,11 @@ pub struct AeroCfg {
     pub transonic_mach_start: f64,
     #[serde(default = "one")]
     pub cd_scale: f64,
+    /// Learned drag multiplier against Mach: (Mach, multiplier) ascending,
+    /// linear between points and flat outside (docs/model-learning.md). Empty:
+    /// the build-up as it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cd_mach: Vec<[f64; 2]>,
 }
 fn one() -> f64 {
     1.0
@@ -311,6 +316,63 @@ pub struct Environment {
     pub temp_offset_k: f64,
     pub p_sl_pa: f64,
     pub wind: WindProfile,
+    /// Turbulence flown on top of the mean wind (the validation harness's
+    /// "actual" flights); None for every prediction (gusts are a ±σ case there).
+    pub gusts: Option<Gusts>,
+}
+
+/// Gauss-Markov gusts per axis (the first-order stand-in for the Dryden
+/// spectrum `tools/flight_profile/flightsim.py` flies): σ, correlation time and
+/// a seed, so an "actual" flight is repeatable.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gusts {
+    pub sigma_mps: f64,
+    pub tau_s: f64,
+    pub seed: u64,
+}
+
+/// The running gust state of one flight.
+#[derive(Clone, Debug)]
+struct GustState {
+    cfg: Gusts,
+    g: V3,
+    rng: u64,
+}
+
+impl GustState {
+    fn new(cfg: Gusts) -> Self {
+        Self {
+            cfg,
+            g: [0.0; 3],
+            rng: cfg.seed ^ 0x9E37_79B9_7F4A_7C15,
+        }
+    }
+    fn normal(&mut self) -> f64 {
+        let mut u = || {
+            self.rng ^= self.rng << 13;
+            self.rng ^= self.rng >> 7;
+            self.rng ^= self.rng << 17;
+            ((self.rng >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        };
+        let (a, b) = (u(), u());
+        (-2.0 * a.ln()).sqrt() * (std::f64::consts::TAU * b).cos()
+    }
+    fn step(&mut self, dt: f64) {
+        if self.cfg.sigma_mps <= 0.0 {
+            return;
+        }
+        let k = (-dt / self.cfg.tau_s.max(0.05)).exp();
+        let s = self.cfg.sigma_mps * (1.0 - k * k).sqrt();
+        for i in 0..3 {
+            let w = if i == 2 { 0.4 } else { 1.0 };
+            self.g[i] = k * self.g[i] + w * s * self.normal();
+        }
+    }
+    /// The gust at `h` AGL (faded in over the first 5 m, as flightsim.py).
+    fn at(&self, h: f64) -> V3 {
+        let k = (h.max(0.0) / 5.0).min(1.0);
+        [self.g[0] * k, self.g[1] * k, self.g[2] * k]
+    }
 }
 
 impl Environment {
@@ -329,6 +391,7 @@ impl Environment {
                 e.wind_shear_exponent,
                 e.wind_profile_cap,
             ),
+            gusts: None,
         }
     }
 }
@@ -531,6 +594,39 @@ struct Aero {
     wave_peak: f64,
     m_crit: f64,
     cd_scale: f64,
+    cd_mach: Vec<[f64; 2]>,
+}
+
+/// The learned multiplier at `mach` (1 without a table).
+pub fn mach_factor(table: &[[f64; 2]], mach: f64) -> f64 {
+    match table {
+        [] => 1.0,
+        [only] => only[1],
+        _ => {
+            if mach <= table[0][0] {
+                return table[0][1];
+            }
+            for w in table.windows(2) {
+                if mach <= w[1][0] {
+                    let k = (mach - w[0][0]) / (w[1][0] - w[0][0]).max(1e-9);
+                    return w[0][1] + (w[1][1] - w[0][1]) * k;
+                }
+            }
+            table[table.len() - 1][1]
+        }
+    }
+}
+
+/// The vehicle's drag coefficient at a Mach and Reynolds number (coasting:
+/// base drag on the full base area), with its scale and learned table.
+pub fn drag_coefficient(cfg: &Config, mach: f64, re: f64) -> f64 {
+    Aero::new(&cfg.vehicle, &cfg.aero, cfg.motor.nozzle_exit_diameter_m).cd(mach, re, false)
+}
+
+/// The vehicle's reference area (m²) and length (m) for the drag equation.
+pub fn reference_area_length(cfg: &Config) -> (f64, f64) {
+    let d = cfg.vehicle.diameter_m;
+    (std::f64::consts::PI * d * d / 4.0, cfg.vehicle.length_m)
 }
 
 impl Aero {
@@ -557,6 +653,7 @@ impl Aero {
             wave_peak: a.transonic_wave_cd,
             m_crit: a.transonic_mach_start,
             cd_scale: a.cd_scale,
+            cd_mach: a.cd_mach.clone(),
         }
     }
     fn base(m: f64) -> f64 {
@@ -597,7 +694,9 @@ impl Aero {
             } else {
                 xc * xc * (3.0 - 2.0 * xc)
             };
-        self.cd_scale * (friction * self.k_prot + base + fin_le + fin_te + wave + self.cd_extra)
+        self.cd_scale
+            * mach_factor(&self.cd_mach, mach)
+            * (friction * self.k_prot + base + fin_le + fin_te + wave + self.cd_extra)
     }
 }
 
@@ -772,6 +871,7 @@ pub fn fly_traced(
     let mut t = 0.0_f64;
     let mut res = FlightResult::default();
     let mut step = 0u64;
+    let mut gust = env.gusts.map(GustState::new);
     let every = trace
         .as_ref()
         .map_or(0, |tr| ((tr.ascent_every_s / dt).round() as u64).max(1));
@@ -807,7 +907,14 @@ pub fn fly_traced(
             m_dry + motor.prop_left(tb)
         };
         let (we, wn) = env.wind.at(h);
-        let vair = [vel[0] - we, vel[1] - wn, vel[2]];
+        let gv = match gust.as_mut() {
+            Some(g) => {
+                g.step(dt);
+                g.at(h)
+            }
+            None => [0.0; 3],
+        };
+        let vair = [vel[0] - we - gv[0], vel[1] - wn - gv[1], vel[2] - gv[2]];
         let vmag = norm(vair);
         let qd = 0.5 * rho * vmag * vmag;
         let mach = vmag / a_snd;
@@ -1029,6 +1136,12 @@ pub fn descend(
         .as_ref()
         .map_or(0, |tr| ((tr.descent_every_s / dt).round() as u64).max(1));
     let mut step = 0u64;
+    let mut gust = env.gusts.map(|g| {
+        GustState::new(Gusts {
+            seed: g.seed ^ 0xD15C_E57,
+            ..g
+        })
+    });
     while h > 0.0 && t < 3600.0 {
         let rho = atmosphere(site + h, dtk, psl).2;
         let opened = main_open || h <= r.main_deploy_alt_agl_m;
@@ -1044,7 +1157,13 @@ pub fn descend(
         } else {
             r.main_descent_mps * scale.main_rate * (rho_g / rho).sqrt()
         };
-        let (we, wn) = env.wind.at(h);
+        let (mut we, mut wn) = env.wind.at(h);
+        if let Some(g) = gust.as_mut() {
+            g.step(dt);
+            let gv = g.at(h);
+            we += gv[0];
+            wn += gv[1];
+        }
         if let Some(tr) = trace.as_deref_mut()
             && step % every == 0
         {
