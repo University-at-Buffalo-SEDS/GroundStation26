@@ -81,6 +81,8 @@ mod flight_review;
 mod flight_setup;
 mod flight_sim;
 mod flight_sim_runtime;
+#[cfg(test)]
+mod flight_validation;
 mod gpio;
 mod gpio_panel;
 mod gse;

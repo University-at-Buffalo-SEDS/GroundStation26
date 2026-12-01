@@ -600,7 +600,7 @@ pub(crate) fn selected_fires(
     (chosen, warnings)
 }
 
-fn fit_points_from(inputs: Vec<crate::fire_archive::FitInput>) -> Vec<motor::FitPoint> {
+pub(crate) fn fit_points_from(inputs: Vec<crate::fire_archive::FitInput>) -> Vec<motor::FitPoint> {
     let points: Vec<motor::FitPoint> = inputs
         .into_iter()
         .map(|f| motor::FitPoint {
