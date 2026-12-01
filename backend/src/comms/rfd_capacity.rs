@@ -122,10 +122,14 @@ pub(crate) struct TurnGate {
     /// None (relaying, takeover, another period, slots not enabled): the
     /// heard-gap rules.
     slot_owner: Option<super::slot_grid::SlotOwner>,
-    /// The turn (grid index) and the slots already used in it.
-    slot_served: Option<(u64, u8)>,
-    /// The current packet was started in a slot: the bytes that slot carries.
-    slot_packet_bytes: u16,
+    /// The air this link's writes in its window of the current turn hold.
+    slot_cursor: super::slot_grid::WindowCursor,
+    /// The station heard no RRLS for RRLS_ABSENT_HOLD_MS and owes no Abort:
+    /// its window may run on into the RRLS's slot (slot_grid::window).
+    slot_alone: bool,
+    /// The station owes an Abort it has not yet written this turn: until the
+    /// Abort's latest start no other frame takes the window ahead of it.
+    slot_abort_first: bool,
 }
 /// Whose frame a run of heard air carried (decoded SEDSnet sender).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,48 +211,105 @@ impl TurnGate {
     /// Whether the slot rules decide for the frame being admitted: the grid
     /// is locked and this link writes in slots (a standby RRLS only for its
     /// own frames and mesh control; relayed data keeps its pacing). Then
-    /// Some(open): one of this link's slots is in its start window and
-    /// unused this turn.
+    /// Some(open): this link's window is open now, a frame still fits in it,
+    /// and no owed Abort comes first (slot_grid).
     pub(crate) fn slot_gate(&self, wall: Instant, virtual_ms: Option<u64>) -> Option<bool> {
-        use super::slot_grid::SlotOwner;
-        let owner = self.slot_owner?;
-        let applies = match owner {
-            SlotOwner::Station => !self.standby && !self.relaying,
-            SlotOwner::Rrls => self.standby && (self.sense || self.control_only),
-        };
-        if !applies {
+        use super::slot_grid::{ABORT_LATEST_OPEN_MS, SlotOwner};
+        if !self.slot_rules_apply() {
             return None;
         }
-        let local = super::slot_grid::local_ms(wall, virtual_ms);
-        let (turn, phase) = super::slot_grid::grid_now(local)?;
-        Some(
-            super::slot_grid::open_slot(owner, phase).is_some_and(|slot| {
-                let used = self
-                    .slot_served
-                    .filter(|(served, _)| *served == turn)
-                    .map_or(0, |(_, mask)| mask);
-                used & (1 << slot.index) == 0
-            }),
-        )
+        let (turn, phase, window) = self.slot_window(wall, virtual_ms)?;
+        let abort_first = self.slot_abort_first
+            && window.owner == SlotOwner::Station
+            && phase <= ABORT_LATEST_OPEN_MS;
+        Some(!abort_first && self.slot_cursor.fits(turn, phase, 1, window))
     }
-    /// This link's safety slot (station 0, RRLS 1) is in its start window now,
-    /// used or not: an Abort-critical write may lead or join its write.
-    pub(crate) fn safety_slot_open(&self, wall: Instant, virtual_ms: Option<u64>) -> bool {
-        self.slot_gate(wall, virtual_ms).is_some()
-            && self
-                .slot_now(wall, virtual_ms)
-                .is_some_and(|(_, slot)| slot.index == super::slot_grid::safety_slot(slot.owner))
+    /// The slot rules govern this link's ordinary frames (see slot_gate).
+    fn slot_rules_apply(&self) -> bool {
+        use super::slot_grid::SlotOwner;
+        match self.slot_owner {
+            None => false,
+            Some(SlotOwner::Station) => !self.standby && !self.relaying,
+            Some(SlotOwner::Rrls) => self.standby && (self.sense || self.control_only),
+        }
     }
-    /// The slot open now for this link (turn, slot), whether used or not.
-    fn slot_now(
+    /// This link's window in the current turn (turn, ms into it, window), on
+    /// the locked grid.
+    pub(super) fn slot_window(
         &self,
         wall: Instant,
         virtual_ms: Option<u64>,
-    ) -> Option<(u64, super::slot_grid::Slot)> {
+    ) -> Option<(u64, u64, super::slot_grid::Window)> {
         let owner = self.slot_owner?;
         let local = super::slot_grid::local_ms(wall, virtual_ms);
         let (turn, phase) = super::slot_grid::grid_now(local)?;
-        super::slot_grid::open_slot(owner, phase).map(|slot| (turn, slot))
+        Some((
+            turn,
+            phase,
+            super::slot_grid::window(owner, turn, self.slot_alone),
+        ))
+    }
+    /// An Abort-critical write may go now: this link's window is open and the
+    /// Abort (station: the Abort pair; RRLS: its ABORT) still ends on air by
+    /// the deadline that keeps the other ground node's air clear, behind
+    /// whatever this link already wrote this turn.
+    pub(crate) fn safety_slot_open(&self, wall: Instant, virtual_ms: Option<u64>) -> bool {
+        use super::slot_grid::{Window, abort_bytes, shared_deadline_ms};
+        if self.slot_gate(wall, virtual_ms).is_none() {
+            return false;
+        }
+        self.slot_window(wall, virtual_ms)
+            .is_some_and(|(turn, phase, window)| {
+                let safety = Window {
+                    deadline_ms: shared_deadline_ms(window.owner),
+                    ..window
+                };
+                self.slot_cursor
+                    .fits(turn, phase, abort_bytes(window.owner), safety)
+            })
+    }
+    /// A write of `bytes` started now fits this link's window (true when the
+    /// slot rules do not apply). A write larger than the whole window may
+    /// start at the window's opening, into an idle modem and with no Abort
+    /// owed: it runs past the deadline, as such writes did before the grid,
+    /// rather than wait forever.
+    pub(crate) fn slot_write_fits(
+        &self,
+        bytes: u64,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+    ) -> bool {
+        use super::slot_grid::{WRITE_LATENCY_MS, window_capacity};
+        let Some(open) = self.slot_gate(wall, virtual_ms) else {
+            return true;
+        };
+        let Some((turn, phase, window)) = self.slot_window(wall, virtual_ms) else {
+            return true;
+        };
+        if !open {
+            return false;
+        }
+        if self.slot_cursor.fits(turn, phase, bytes, window) {
+            return true;
+        }
+        bytes > window_capacity(window)
+            && phase <= window.open_ms + WRITE_LATENCY_MS
+            && self.slot_cursor.idle(turn)
+            && !self.slot_abort_first
+    }
+    /// Records a write of `bytes` at `wall` in this link's window (any write
+    /// on the locked grid: the Abort too).
+    pub(super) fn note_slot_write(&mut self, wall: Instant, virtual_ms: Option<u64>, bytes: u64) {
+        if let Some((turn, phase, window)) = self.slot_window(wall, virtual_ms)
+            && phase >= window.open_ms
+        {
+            self.slot_cursor.note(
+                turn,
+                phase * 1000,
+                bytes,
+                super::slot_grid::shared_deadline_ms(window.owner),
+            );
+        }
     }
     fn quiet(&self, wall: Instant, virtual_ms: Option<u64>) -> bool {
         self.last_air_rx
@@ -257,7 +318,6 @@ impl TurnGate {
     fn started(&mut self, wall: Instant, virtual_ms: Option<u64>) {
         self.held_since = None;
         self.packet_bytes = 0;
-        self.slot_packet_bytes = 0;
         // A frame that is never held for a turn (ABORT, mesh control) and
         // starts out of turn does not use the station's turn, and ordinary
         // frames do not join its burst (mid-turn that would open the air to
@@ -280,20 +340,6 @@ impl TurnGate {
         // (one air packet) and spends the turn only once one does: alone, a
         // frame that misses the burst (its airtime pacing not yet due) still
         // gets the gap, as before.
-        // A packet started in a slot carries at most what the slot holds.
-        if let Some((turn, slot)) = self.slot_now(wall, virtual_ms)
-            && self.slot_gate(wall, virtual_ms).is_some()
-        {
-            self.slot_packet_bytes =
-                u16::try_from(super::slot_grid::slot_capacity(slot)).unwrap_or(u16::MAX);
-            // Mesh control alone (HEALTH) uses the slot as well: the slot's
-            // start window is one write, whatever it carries.
-            let mask = self
-                .slot_served
-                .filter(|(served, _)| *served == turn)
-                .map_or(0, |(_, mask)| mask);
-            self.slot_served = Some((turn, mask | (1 << slot.index)));
-        }
         self.health_turn = self.control_only;
         if self.control_only {
             return;

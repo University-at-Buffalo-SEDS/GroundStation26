@@ -83,6 +83,10 @@ impl UartComms {
             if virtual_now.is_some_and(|now| !state.wire.ready(now))
                 || (!new_abort
                     && state.radio_capacity.as_ref().is_some_and(|cap| {
+                        !cap.turn_bypassed() && !cap.slot_write_fits(bytes.len(), wall, clock)
+                    }))
+                || (!new_abort
+                    && state.radio_capacity.as_ref().is_some_and(|cap| {
                         !cap.ready_for_command_batch(
                             wall,
                             clock,
@@ -352,6 +356,9 @@ impl UartComms {
         // ABORT is never held for an air turn (judged before the RR wrapping:
         // the wrapped bytes are not an SDK frame, and the range fullnet's ABORT
         // waited 0.4-1.5 s for the turn that way).
+        if write_state.abort_resend_absorbed(sdk_payload) {
+            return Ok(0);
+        }
         let Some(bypass) = write_state.sync_turn_for(sdk_payload) else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
@@ -639,6 +646,10 @@ impl UartComms {
                 core::iter::once(sdk_payload).chain(follower.filter(|_| follower_framed.is_some()))
             {
                 write_state.note_abort_critical_written(written);
+            }
+            // The station's window carried its Abort this turn.
+            if is_abort_frame(sdk_payload) && !self.relay_link_state(&write_state) {
+                slot_grid::note_abort_written(slot_grid::local_ms(capacity_wall, capacity_clock));
             }
             if self.recovery.is_some() {
                 for written in core::iter::once(sdk_payload)

@@ -603,6 +603,9 @@ pub(crate) struct Status {
     pub host_recent: Vec<HostInterval>,
     /// Sums over `host_recent`.
     pub host_last_5_min: Option<HostDelta>,
+    /// The MAC's view: the turn plan, whether an RRLS is heard, and RF's
+    /// link metric from its beacons (docs/backend/radio-slot-grid.md).
+    pub mesh: super::slot_grid::MeshStatus,
 }
 
 pub(crate) fn status() -> Status {
@@ -625,6 +628,7 @@ pub(crate) fn status() -> Status {
         reads,
         host_recent,
         host_last_5_min,
+        mesh: super::slot_grid::mesh_status(),
     }
 }
 

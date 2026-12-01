@@ -106,29 +106,30 @@ impl CommsDevice for UartComms {
                 )
             };
             let now = abort_state_now_ms();
-            let heard_gap = match safety_slot {
-                // The copy leads slot 0 every turn. While the Abort readback
-                // queries run (they confirm the Abort when the boards' own
-                // status pushes are lost, and are too large for slot 2),
-                // every fourth slot 0 is left to them; the RRLS's slot-1
-                // repeat still goes that turn.
-                Some(open) => {
-                    open && !(abort_readback_active()
-                        && slot_grid::grid_now(slot_grid::local_ms(wall, clock))
-                            .is_some_and(|(turn, _)| turn % 4 == 3))
+            let due = {
+                let mut copies = ABORT_GAP_COPIES
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match (safety_slot, copies.as_mut()) {
+                    // On the locked grid the copy leads the station's window
+                    // in every turn that has not yet carried the Abort.
+                    (Some(open), Some(copies)) => {
+                        let written = slot_grid::grid_now(slot_grid::local_ms(wall, clock))
+                            .is_none_or(|(turn, _)| slot_grid::abort_written_in(turn));
+                        copies.take_due_slot(now, open && !written, abort_sticky_owed())
+                    }
+                    (None, Some(copies)) => {
+                        let heard_gap = quiet.is_some_and(|quiet| {
+                            AIR_BURSTS
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .young_heard_gap(now, quiet)
+                        });
+                        copies.take_due(now, heard_gap)
+                    }
+                    (_, None) => None,
                 }
-                None => quiet.is_some_and(|quiet| {
-                    AIR_BURSTS
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .young_heard_gap(now, quiet)
-                }),
             };
-            let due = ABORT_GAP_COPIES
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_mut()
-                .and_then(|copies| copies.take_due(now, heard_gap));
             if let Some(copy) = due {
                 SENDING_ABORT_GAP_COPY.store(true, std::sync::atomic::Ordering::Release);
                 // The station's owed Aborted FLIGHT_STATE rides in the same

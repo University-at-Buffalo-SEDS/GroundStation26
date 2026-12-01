@@ -1275,6 +1275,7 @@ async fn main() -> anyhow::Result<()> {
     // after the transmit-complete and read stamps each frame byte still costs
     // 64 kbit/s air (125 us) plus the receiving 115200 baud UART (86.8 us).
     router.set_side_timesync_path(rocket_side, 211_800, 0);
+    crate::comms::slot_grid::set_radio_side(rocket_side);
     // Its physical minimum one-way delay besides the per-byte part: the modem
     // closes a packet S6 (serial break) after the last byte, then at least the
     // 4 ms TX setup. A true lower bound: the error bound rests on it.
