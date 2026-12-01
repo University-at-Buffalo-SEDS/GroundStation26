@@ -367,16 +367,13 @@ fn commissioning_and_expired_context_diagnostics_never_authorize_zero_identity()
 #[test]
 fn readonly_refresh_budget_and_pending_context_are_bounded() {
     let now = Stamp::now();
-    assert!(readonly_query_due(None, now.wall));
-    assert!(!readonly_query_due(Some(now.wall), now.wall));
+    assert!(readonly_query_due(None, now));
+    assert!(!readonly_query_due(Some(now), now));
     assert!(!readonly_query_due(
-        Some(now.wall - Duration::from_millis(1999)),
-        now.wall
+        Some(now - Duration::from_millis(1999)),
+        now
     ));
-    assert!(readonly_query_due(
-        Some(now.wall - Duration::from_secs(2)),
-        now.wall
-    ));
+    assert!(readonly_query_due(Some(now - Duration::from_secs(2)), now));
     assert!(readonly_query_candidate(true, true, None, None, now));
     assert!(!readonly_query_candidate(false, true, None, None, now));
     assert!(!readonly_query_candidate(true, false, None, None, now));

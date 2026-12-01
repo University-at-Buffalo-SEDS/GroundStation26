@@ -871,10 +871,10 @@ async fn proactive_readonly_refresh_preserves_five_second_proof_and_pending_nonc
         start + Duration::from_millis(1_999)
     ));
     assert!(!readonly_query_due(
-        Some(start.wall),
-        start.wall + Duration::from_millis(1_999)
+        Some(start),
+        start + Duration::from_millis(1_999)
     ));
-    assert!(readonly_query_due(Some(start.wall), at.wall));
+    assert!(readonly_query_due(Some(start), at));
     assert!(row.fresh(start + Duration::from_secs(15)));
     assert!(!row.fresh(start + Duration::from_millis(15_001)));
     assert_eq!(row.observed_after, start);

@@ -246,17 +246,21 @@ pub(crate) async fn publish_service(
 /// Dedicated bounded drive/state observations keep control readiness independent
 /// of an open Settings page. Every frame still traverses the existing nonce
 /// correlation and original-source freshness checks. This emits QUERY only.
+///
+/// The one-second budget is timed like the read-only refresh: on the model
+/// clock under the firmware simulator, whose bay runs many times slower than
+/// real time, and on the wall clock on hardware.
 #[derive(Default)]
 pub(crate) struct ActuatorReadbackRefresh {
-    pub(super) last: Option<Instant>,
+    pub(super) last: Option<crate::board_recovery::Stamp>,
 }
 impl ActuatorReadbackRefresh {
     pub(crate) fn poll(&mut self, state: &std::sync::Arc<AppState>) -> bool {
-        let now = Instant::now();
-        if self
-            .last
-            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))
-            || crate::rrls::is_rrls()
+        let now = crate::board_recovery::Stamp::now();
+        if self.last.is_some_and(|last| {
+            now.checked_duration_since(last)
+                .is_none_or(|age| age < Duration::from_secs(1))
+        }) || crate::rrls::is_rrls()
             || !crate::board_recovery::coordinator::readonly_query_idle(state)
             || state
                 .topology_router
@@ -269,7 +273,7 @@ impl ActuatorReadbackRefresh {
             .network_health
             .lock()
             .unwrap()
-            .snapshot(now, crate::runtime_mode::is_test_fire())
+            .snapshot(now.wall(), crate::runtime_mode::is_test_fire())
             .iter()
             .any(|row| row.sender_id == "AB" && row.healthy);
         if !healthy {
