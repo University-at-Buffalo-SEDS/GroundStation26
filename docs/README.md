@@ -24,6 +24,8 @@ independently.
 - [Station parameters](backend/station-parameters.md): equipment values set ahead of time
   (N2 and N2O regulator set pressures, N2 bottle pressure), served as a generic list for
   Settings > Ground Station; API, permissions, audit and storage.
+- [Settings access](backend/settings-access.md): which Ground Station settings each account may
+  change; the UI shows only those
 - [Watch direct link](backend/watch-direct.md): watch tokens, the compact watch status and
   watch-eligible page actions.
 - [Vehicle geometry](vehicle-geometry.md): the airframe the dashboard draws, generated

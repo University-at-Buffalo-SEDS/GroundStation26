@@ -276,6 +276,26 @@ pub(crate) fn update(
     principal: &crate::auth::AuthPrincipal,
     body: &[u8],
 ) -> Result<serde_json::Value, (StatusCode, String)> {
+    authorize(principal)?;
+    let bad = || {
+        (
+            StatusCode::BAD_REQUEST,
+            "Expected {lat_deg, lon_deg, alt_msl_m} or {reset: true}.".to_string(),
+        )
+    };
+    let site = match serde_json::from_slice::<Request>(body).map_err(|_| bad())? {
+        Request::Reset { reset: true } => None,
+        Request::Reset { reset: false } => return Err(bad()),
+        Request::Set(site) => Some(site),
+    };
+    apply(state, principal, site)?;
+    Ok(view(state))
+}
+
+/// Who may change the site: an administrator on the primary station.
+pub(crate) fn authorize(
+    principal: &crate::auth::AuthPrincipal,
+) -> Result<(), (StatusCode, String)> {
     if principal.anonymous || !principal.is_admin() {
         return Err((
             StatusCode::FORBIDDEN,
@@ -288,21 +308,37 @@ pub(crate) fn update(
             "The launch site is set only on the primary GroundStation.".into(),
         ));
     }
-    let bad = || {
-        (
-            StatusCode::BAD_REQUEST,
-            "Expected {lat_deg, lon_deg, alt_msl_m} or {reset: true}.".to_string(),
-        )
-    };
-    let site = match serde_json::from_slice::<Request>(body).map_err(|_| bad())? {
-        Request::Reset { reset: true } => None,
-        Request::Reset { reset: false } => return Err(bad()),
-        Request::Set(site) => {
-            site.validate()
-                .map_err(|error| (StatusCode::BAD_REQUEST, error))?;
-            Some(site)
-        }
-    };
+    Ok(())
+}
+
+/// Checks a site against the FC's limits without saving it.
+pub(crate) fn check(site: &Site) -> Result<(), (StatusCode, String)> {
+    site.validate()
+        .map_err(|error| (StatusCode::BAD_REQUEST, error))
+}
+
+/// Whether `site` differs from the configured setting (None: reset).
+pub(crate) fn changes(state: &AppState, site: Option<&Site>) -> bool {
+    match (configured(state), site) {
+        (None, None) => false,
+        (Some(current), Some(next)) => !current.matches(next),
+        _ => true,
+    }
+}
+
+/// Sets (Some) or resets (None) the site for an authorized principal: the
+/// change is persisted, logged, and sent to the FC when due. Used by `PUT
+/// /api/fc/launch-site` and by the Station locations save
+/// (`POST /api/station_positions` with `launch_site`).
+pub(crate) fn apply(
+    state: &AppState,
+    principal: &crate::auth::AuthPrincipal,
+    site: Option<Site>,
+) -> Result<(), (StatusCode, String)> {
+    authorize(principal)?;
+    if let Some(site) = &site {
+        check(site)?;
+    }
     {
         let mut inner = tracker(state).inner.lock().unwrap();
         if let Some(dir) = &inner.data_dir {
@@ -329,7 +365,7 @@ pub(crate) fn update(
     log::info!("{text}");
     crate::web::persist_message_db_only(state, text);
     tick(state, Instant::now());
-    Ok(view(state))
+    Ok(())
 }
 
 async fn get_site(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {

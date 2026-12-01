@@ -1,13 +1,23 @@
 # Saved station positions
 
 Administration → Station locations stores independent GroundStation, RRLS,
-pad and manual rocket coordinates, and the rocket mode.
+pad and manual rocket coordinates, and the rocket mode. The same form edits
+the FC launch site (below), so every saved location is set in one place.
 
 - **Pad**: the personnel proximity lock's geofence centre
   ([../proximity-lock.md](../proximity-lock.md)). Nothing else reads it. A
   file from before the pad existed loads with no pad (the lock then refuses
   the gated commands and the clients warn once that it is not set); the
   rocket position is never copied in.
+- **Launch site** (primary station only): the FC's launch site
+  ([../integrated-ground-test.md](../integrated-ground-test.md) 7.4), the
+  centre of its GPS acceptance window and altitude window. Latitude,
+  longitude and altitude in metres above sea level (required; a device's
+  altitude is filled when it reports one and should be checked). It is not
+  stored in this file and not shared with a paired station; the station
+  keeps it as before (`data/fc_launch_site.json`) and sends it to the FC.
+  Clearing the row resets it to the FC's compiled default. Saving a changed
+  launch site asks for confirmation first, with the source and accuracy.
 - **Rocket** and `rocket_mode`: the manual rocket position and when it is
   served as the rocket position in `GET /api/antenna/status`: `auto`
   (default; a fresh rocket GPS fix wins as soon as it arrives, else the
@@ -63,9 +73,18 @@ coordinates, provenance, accuracy and fix age. They never create a rocket GPS lo
 live radio GPS report. Optional saved altitude has unknown datum and does not
 claim a valid antenna elevation reference.
 
-`GET /api/station_positions` returns the saved configuration and revision;
+`GET /api/station_positions` returns the saved configuration and revision,
+plus `launch_site` (the configured FC launch site `{lat_deg, lon_deg,
+alt_msl_m}`, or `null` while the FC uses its compiled default) and
+`launch_site_supported` (`false` on the RRLS, which does not set it);
 `POST` takes `expected_revision`, `ground_station`, `rrls`, `pad`, `rocket`
-and `rocket_mode` (the whole document: an omitted row is cleared).
+and `rocket_mode` (the whole document: an omitted row is cleared) and an
+optional `launch_site`: absent leaves it unchanged, `null` resets it, a site
+sets it. A launch site that differs from the configured one needs an
+administrator on the primary station and the FC's limits (|lat| ≤ 90,
+|lon| ≤ 180, −500..9000 m MSL); it is checked before anything is saved (403
+or 400), then applied as `PUT /api/fc/launch-site` would. The response has
+the same shape as `GET`.
 `GET /api/antenna/status` also carries `pad` (the saved pad, `manual: true`). Each coordinate
 contains `latitude`, `longitude`, optional `altitude_m`/`accuracy_m`, and source
 `manual` or `device_location`.

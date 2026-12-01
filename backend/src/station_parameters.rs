@@ -69,6 +69,13 @@ impl EditPermission {
             Self::SendCommands => principal.permissions.allows(Permission::SendCommands),
         }
     }
+    /// The same rule in the Settings access list's terms
+    /// (crate::settings_access).
+    pub fn needs(self) -> &'static [crate::settings_access::Need] {
+        match self {
+            Self::SendCommands => &[crate::settings_access::Need::SendCommands],
+        }
+    }
     fn refusal(self) -> &'static str {
         match self {
             Self::SendCommands => "command permission",

@@ -136,6 +136,43 @@ async fn setting_is_admin_only_validated_and_persisted() {
     assert_eq!(tracker(&state).inner.lock().unwrap().configured, None);
 }
 
+/// The Station locations save sets the site through the same rule: only a
+/// change is applied, only by an administrator, only a valid site.
+#[tokio::test]
+async fn station_locations_save_sets_and_resets_the_site_only_when_it_changes() {
+    let state = crate::state::tests::test_app_state().await;
+    crate::igt::load_persisted(&state);
+    assert!(
+        !changes(&state, None),
+        "no setting and none sent: unchanged"
+    );
+    assert!(changes(&state, Some(&SITE)));
+    assert_eq!(
+        apply(&state, &principal(false), Some(SITE)).unwrap_err().0,
+        StatusCode::FORBIDDEN
+    );
+    let bad = Site {
+        alt_msl_m: 9001.0,
+        ..SITE
+    };
+    assert_eq!(check(&bad).unwrap_err().0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        apply(&state, &principal(true), Some(bad)).unwrap_err().0,
+        StatusCode::BAD_REQUEST
+    );
+    apply(&state, &principal(true), Some(SITE)).unwrap();
+    assert_eq!(configured(&state), Some(SITE));
+    // The same site again (as float32 on the FC) is no change.
+    let echoed = Site {
+        lat_deg: f64::from(SITE.lat_deg as f32),
+        ..SITE
+    };
+    assert!(!changes(&state, Some(&echoed)));
+    assert!(changes(&state, None), "clearing the row resets");
+    apply(&state, &principal(true), None).unwrap();
+    assert_eq!(configured(&state), None);
+}
+
 #[tokio::test]
 async fn sends_on_change_first_sight_reboot_and_every_10_s_until_the_echo_matches() {
     let state = crate::state::tests::test_app_state().await;

@@ -630,6 +630,22 @@ pub(super) async fn proximity(app: &axum::Router, out: &mut Fixtures) {
     .await;
     assert_eq!(code, StatusCode::OK);
 }
+/// Which Ground Station settings each account may change: a viewer, an
+/// operator (command permission, `Abort` and `StationMode` allowed) and an
+/// administrator.
+pub(super) async fn settings_access(app: &axum::Router, out: &mut Fixtures) {
+    use crate::settings_access::PATH;
+    for (name, user) in [
+        ("viewer", "viewer"),
+        ("operator", "operator"),
+        ("admin", "administrator"),
+    ] {
+        out.add(
+            &format!("settings-access/{name}"),
+            get_ok(app, PATH, Some(user)).await,
+        );
+    }
+}
 /// Station parameters (the generic Settings list): as an operator (may
 /// edit) and a viewer (read only), a saved change, a value out of range, a
 /// viewer's refused change, a stale revision and the audit. Returned to the
