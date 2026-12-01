@@ -40,7 +40,9 @@ There is one set of physics: the planner's own.
 
 - `planner::prepare_with` builds the same solver input a plan uses. That covers
   the vehicle, the imported `.ork` if any, the drag calibration, the motor fit,
-  the physics or scaling motor, and the weather snapshot. A manual run only
+  the physics or scaling motor, the weather snapshot and the accepted learned
+  model version (docs/model-learning.md: the motor's condition correction, the
+  drag table, the recovery and the dispersion scale). A manual run only
   overrides the planner settings and site in a copy.
 - The trajectory comes from `flight::fly_traced`. That is `flight::fly` (the
   Rust port of `tools/flight_profile/flightsim.py`) with a trace attached. The
@@ -63,8 +65,8 @@ draws, with the 1σ values below:
 
 | Variable | 1σ |
 |---|---|
-| wind speed | the weather snapshot's σ / speed (capped at 100 %) |
-| wind direction (the whole profile turned) | 20° manual / 15° forecast |
+| wind speed | the weather snapshot's σ / speed (capped at 50 %), times the learned dispersion scale (at most 100 %) |
+| wind direction (the whole profile turned) | 20° manual / 15° forecast, times the learned dispersion scale |
 | impulse | the motor's impulse σ |
 | Cd scale | 5 % |
 | drogue and main descent rates | 8 % each |
@@ -142,6 +144,9 @@ newest plans.
 - The phase is the FC's detailed phase (`fc_phase`), else the station flight
   state: Launch/Ascent → boost, Coast/Apogee → coast, Descent → drogue,
   Reefing → main.
+- Every new fix also gives a **drift observation** (its velocity from the fix
+  1-4 s before, at the mean height AGL), kept for the whole flight; FC
+  `BAROMETER_DATA` altitudes are kept for the last minute. See "In-flight data".
 
 ### Trigger
 
@@ -168,9 +173,15 @@ and firmware-sim modes, because they all feed the same telemetry path.
 - **Drogue / main:** the descent at the vehicle's rates (an imported `.ork`'s recovery,
   else `vehicle.json` `recovery`), with density correction. The vehicle, recovery and
   flight drag scale are the station's (`apogee_planner::flight_config`).
-- **Wind:** the weather the station flies. That is the applied plan's, else
-  the last plan's, else the cached forecast, else the manual entry, so it works
-  offline. The profile is the power law up to 10 m, then the forecast levels.
+- **Wind:** the weather a flight flies (`apogee_planner::flight_weather`): the
+  applied plan's, else the last plan's — unless the cache holds a forecast
+  fetched after that plan (refreshed in flight, below) and the source is not
+  `manual`, then that forecast — else the cached forecast, else the manual entry,
+  so it works offline. The profile is the power law up to 10 m, then the forecast
+  levels, then the winds the flight measured (below).
+- **Learned model:** an accepted learned version (docs/model-learning.md) gives
+  the drag table and the recovery rates, deployment delay and altitude, and its
+  dispersion scale multiplies the wind σ.
 - **Ground:** the launch site's altitude (no terrain model).
 - **Uncertainty:** 48 Monte Carlo descents (1σ values below), giving the 95 %
   ellipses of the position now and of the landing. The position ellipse grows
@@ -182,6 +193,50 @@ and firmware-sim modes, because they all feed the same telemetry path.
 | descent rates | 10 % |
 | fix position | 5 m |
 | velocity estimate | 3 m/s |
+
+### In-flight data
+
+The estimate uses everything the flight has sent, and real data wins over the
+model (`los_predict/inflight.rs`):
+
+- **Measured winds.** Under a canopy the rocket drifts with the air, so a fix's
+  horizontal velocity is the wind at its height. The drift observations of the
+  flight that fall at a canopy's rate (2-80 m/s) with the vertical speed settled
+  (under 1.5 m/s² against the observation before, which is settled too: no coast
+  speed around apogee, no deployment transient) are averaged in 150 m layers. Each
+  layer pulls the forecast toward its measurement by
+  `w = σ_f² / (σ_f² + σ_g² / n_eff)` (σ_f the forecast wind's σ, σ_g the gusts, n_eff
+  the observations over the gusts' 2.5 s correlation). Below and above the measured
+  span the forecast keeps the correction of the layers within 600 m of the edge,
+  fading over 1500 m (forecast errors are correlated over a kilometre or two of
+  height); the surface wind takes it too. With measured layers the wind's σ in the
+  Monte Carlo is 0.6 of the forecast's.
+- **Measured descent rate.** The median ratio of the settled observations of the
+  last 10 s before the fix to the vehicle's rate at their heights (density
+  corrected) flies the rest of the current canopy's descent (clamped 0.6-1.6).
+- **Barometer.** Packets without a position: when the FC's barometer altitude is
+  newer than the fix (by 1 s or more), the estimate restarts from it — the
+  horizontal position dead-reckoned from the fix to the barometer's time, its 1σ
+  grown by that dead reckoning's spread, the vertical speed from the barometer's
+  last 3 s — except in the boost (the planned ascent is better there).
+- **Deployments.** A later phase the FC reports (the main out, coast after boost)
+  moves the estimate on (`deployments_seen`).
+- **Real-time weather.** In flight, with online weather on and the source `auto` or
+  `open_meteo`, a cached forecast older than 10 min is fetched again for the current
+  hour, at most every 5 min (`refresh_weather_in_flight`, the same one-request,
+  privacy and fallback rules as the planner's fetch). The estimate then flies it (the
+  rule under Wind); offline or refused, the cache or the plan's weather stays.
+- **Live estimate.** While the signal holds, the landing is estimated from the live
+  data every 2 s (`tracking` in the view while armed), so the hand-off to the
+  loss-of-signal estimate is continuous. Either way it is labelled an estimate and
+  says what it stands on.
+
+Every estimate carries `estimate.basis`, a list of what it stands on with ages:
+`gps_fix` (source, time, age, altitude), `weather` (provider, which one and why,
+fetched and valid time, age), `measured_wind` (layers, fixes, span), `descent_rate`
+(canopy, measured and model rate, scale), `baro` (time, age, altitude, vertical speed,
+seconds dead-reckoned, position σ), `learned_model` (version) and `deployments`; the
+`basis` text says the same in words.
 
 ### Output
 
@@ -195,7 +250,12 @@ and firmware-sim modes, because they all feed the same telemetry path.
   site);
 - a MapOverlay with kind `los_prediction`. It holds the predicted path
   coloured by phase, the last fix, the predicted position and landing markers,
-  and the two areas, all labelled "Predicted: no signal".
+  and the two areas, all labelled "Predicted: no signal";
+- `weather` (the weather basis item) and `estimate` (`label` "Estimate, not a
+  measurement", `advisory: true`, `updated_ms`, `basis`);
+- while armed with the signal up: `tracking` (`label` "Estimate from the live
+  data", `computed_ms`, `phase`, `landing`, `from_station`, `estimate.basis`),
+  null otherwise.
 
 The UI computes the bearing and distance from the viewer's own location. The
 watch status gains a `rocket_predicted` target while predicting. Before that (and while the signal holds) it lists the
@@ -215,6 +275,10 @@ message, and kept in `history` (the last 10).
 cut (the last fix, phase and time since the fix) on a recording.
 
 ### Validation
+
+The end-to-end harness (docs/flight-validation.md) also cuts the signal along
+every "actual" flight and compares the landing estimate with and without the
+winds the flight measured.
 
 **Flight model.**
 
