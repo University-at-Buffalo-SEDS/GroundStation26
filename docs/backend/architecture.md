@@ -59,17 +59,18 @@ SEDSnet sides (SEDSnet 9.0):
 
 | Side | Packet FEC | Declared link estimate | Derivation |
 | --- | --- | --- | --- |
-| `rocket_comms` (RFD900x radio) | `FecParams::RADIO` (`startup_config::rocket_router_side_options`) | 845 B/s, 70 ms one way | 64 kbit/s air, 32 kbit/s with S5=1 ECC; GS slot 0 (120 B) + slot 2 (49 B) per 200 ms turn = 169 B / 200 ms; S6 10 ms + 4 ms TX setup + mean wait for the next GS slot 54.5 ms + about 2 ms UART ([radio-slot-grid.md](radio-slot-grid.md)). The latency follows the active RFD profile's S6. |
+| `rocket_comms` (RFD900x radio) | `FecParams::RADIO` (`startup_config::rocket_router_side_options`); the radio writer protects and repairs ([radio-slot-grid.md](radio-slot-grid.md#fec-in-the-window-budget)) | from the window plan: 1070 B/s, 120 ms one way with an RRLS heard; 1570 B/s, 97 ms with none (rate / ETX, + one turn per expected retransmission) | What one write into an idle modem at the station window's opening carries per 200 ms turn (214 B to the 173 ms air end; 339 B to 209 ms in four of five turns without an RRLS), and the mean wait for a check at which a 100 B write still fits plus its span (`slot_grid::window_link_estimate`). Re-declared when the plan changes (RRLS heard or gone) or RF's beacon ETX moves by more than 10 %. |
 | `umbilical_comms` (Pico-Fi UART) | `FecParams::AUTO` (the default) | 100 000 B/s, 2 ms one way | 1 Mbaud 8N1 = 10 bits per byte |
 
 The link estimates feed SEDSnet's per-frame path scheduling (earliest expected
 delivery) when a board is reachable both over the umbilical and the radio;
 measurement refines them. On a side that offers compact bundles the router
-protects nothing itself: the radio writer still has to call
-`fec_protect_frame` / `fec_flush_side` (see `TODO(radio FEC)` in `main.rs`).
-Until then the GS sends no repairs on the radio while the side offers compact
-bundles (the default; with `GS_COMPACT_BUNDLE=0` the router protects the
-frames it hands the side itself). The RRLS listener's
+protects nothing itself: the station's radio writer protects each ordinary
+write and sends the repairs at the end of its window
+(`comms::radio_fec`, [radio-slot-grid.md](radio-slot-grid.md#fec-in-the-window-budget)).
+Off the locked grid (heard-gap rules, relaying, `GS_RADIO_SLOTS=0`) the GS
+sends no repairs on the radio; received repairs are always decoded. The RRLS
+process sends none; its listener's
 shadow side is receive-only and needs no estimate.
 
 ### `backend/src/state.rs`

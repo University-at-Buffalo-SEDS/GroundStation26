@@ -297,6 +297,71 @@ impl TurnGate {
             && self.slot_cursor.idle(turn)
             && !self.slot_abort_first
     }
+    /// Whether a write of `total` bytes whose own frames are `base` bytes
+    /// (the rest: FEC repairs behind them, radio_fec) may go now: the slot
+    /// rules apply to the station's link, no Abort is owed ahead of it, the
+    /// whole write ends on air by the window's deadline (no oversize
+    /// exception), and the repairs do not close the station's safety slot:
+    /// if the Abort pair still fitted behind the frames alone, it still fits
+    /// behind frames and repairs.
+    pub(crate) fn repair_fits(
+        &self,
+        base: u64,
+        total: u64,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+    ) -> bool {
+        use super::slot_grid::{SlotOwner, Window, abort_bytes, shared_deadline_ms};
+        if self.slot_owner != Some(SlotOwner::Station)
+            || !self.slot_rules_apply()
+            || self.slot_abort_first
+            || self.bypass
+        {
+            return false;
+        }
+        let Some((turn, phase, window)) = self.slot_window(wall, virtual_ms) else {
+            return false;
+        };
+        if phase < window.open_ms || !self.slot_cursor.fits(turn, phase, total, window) {
+            return false;
+        }
+        let shared = shared_deadline_ms(window.owner);
+        let safety = Window {
+            deadline_ms: shared,
+            ..window
+        };
+        let abort_fits_behind = |bytes: u64| {
+            let mut cursor = self.slot_cursor;
+            if bytes > 0 {
+                cursor.note(turn, phase * 1000, bytes, shared);
+            }
+            cursor.fits(turn, phase, abort_bytes(window.owner), safety)
+        };
+        !abort_fits_behind(base) || abort_fits_behind(total)
+    }
+    /// The turn whose window is at its end now: the station's slot rules
+    /// apply, no Abort is owed ahead, and a write of `bytes` checked now is
+    /// within `lead_ms` of the latest check at which it still ends by the
+    /// window's deadline. The writer closes overdue FEC blocks then.
+    pub(crate) fn window_end_turn(
+        &self,
+        bytes: u64,
+        lead_ms: u64,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+    ) -> Option<u64> {
+        use super::slot_grid::{SlotOwner, write_span_us};
+        if self.slot_owner != Some(SlotOwner::Station)
+            || !self.slot_rules_apply()
+            || self.slot_abort_first
+        {
+            return None;
+        }
+        let (turn, phase, window) = self.slot_window(wall, virtual_ms)?;
+        let latest_check_ms = (window.deadline_ms * 1000).checked_sub(write_span_us(bytes))? / 1000;
+        (phase >= window.open_ms && phase + lead_ms >= latest_check_ms && phase <= latest_check_ms)
+            .then_some(turn)
+    }
     /// Records a write of `bytes` at `wall` in this link's window (any write
     /// on the locked grid: the Abort too).
     pub(super) fn note_slot_write(&mut self, wall: Instant, virtual_ms: Option<u64>, bytes: u64) {

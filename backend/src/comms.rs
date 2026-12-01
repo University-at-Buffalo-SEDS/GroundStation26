@@ -26,6 +26,7 @@ mod dummy;
 mod fd_io;
 mod i2c;
 pub(crate) mod mac_policy;
+pub(crate) mod radio_fec;
 mod raw_uart_frame;
 pub(crate) mod slot_grid;
 mod spi_can;

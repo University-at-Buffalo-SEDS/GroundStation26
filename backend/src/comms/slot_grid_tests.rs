@@ -689,3 +689,131 @@ fn the_station_keeps_the_rrls_slot_clear_once_it_hears_an_rrls() {
     assert!(rrls_absent(5_000 + RRLS_ABSENT_HOLD_MS));
     reset_for_test();
 }
+
+#[test]
+fn the_declared_link_estimate_follows_the_window_plan() {
+    let (shared_rate, shared_latency) = window_link_estimate(false);
+    let (alone_rate, alone_latency) = window_link_estimate(true);
+    eprintln!(
+        "declared: RRLS heard {shared_rate} B/s {shared_latency} us; \
+         no RRLS {alone_rate} B/s {alone_latency} us"
+    );
+    // One write per turn at the window's opening: what the window carries.
+    let shared = window_capacity(window(SlotOwner::Station, 1, false));
+    assert_eq!(shared_rate, shared * 1000 / GRID_PERIOD_MS);
+    // Absent-RRLS reuse: four of five turns run on to 209 ms.
+    let alone = window_capacity(window(SlotOwner::Station, 1, true));
+    assert!(alone > shared);
+    assert_eq!(
+        alone_rate,
+        (4 * alone + shared) * 1000 / (5 * GRID_PERIOD_MS)
+    );
+    assert!(alone_latency < shared_latency);
+    // The latency is at least the write's own span and at most a turn more.
+    assert!(shared_latency >= write_span_us(100));
+    assert!(shared_latency <= write_span_us(100) + GRID_PERIOD_MS * 1000);
+    // A lossy link: rate over ETX, a turn per expected retransmission.
+    let (rate, latency) = link_estimate(false, 2.0);
+    assert_eq!(rate, (shared_rate as f64 / 2.0).round() as u64);
+    assert_eq!(u64::from(latency), shared_latency + GRID_PERIOD_MS * 1000);
+    // Re-declared only when the plan or the link quality moved.
+    assert!(link_estimate_stale(None, true, 1.0));
+    assert!(!link_estimate_stale(Some((true, 1.0)), true, 1.05));
+    assert!(link_estimate_stale(Some((true, 1.0)), true, 1.2));
+    assert!(link_estimate_stale(Some((true, 1.0)), false, 1.0));
+}
+
+#[test]
+fn fec_repairs_fit_the_window_and_never_cost_the_abort() {
+    let wall = Instant::now();
+    lock_grid_for_test(Some((50_000, 0)));
+    let mut cap = slotted(SlotOwner::Station);
+    cap.note_air_rx((wall, Some(49_990)));
+    cap.set_turn_slot_context(false, false);
+    // Early in the window a bundle and its repair fit, and the Abort pair
+    // still fits behind both.
+    assert!(cap.repair_fits(120, 120 + 80, wall, Some(50_106)));
+    // Never past the window's deadline (no oversize exception for repairs).
+    assert!(!cap.repair_fits(120, 120 + 400, wall, Some(50_106)));
+    assert!(!cap.repair_fits(40, 40 + 80, wall, Some(50_160)));
+    // Never while an Abort is owed and not yet written this turn.
+    cap.set_turn_slot_context(false, true);
+    assert!(!cap.repair_fits(0, 80, wall, Some(50_106)));
+    assert!(!cap.repair_fits(0, 80, wall, Some(50_150)));
+    cap.set_turn_slot_context(false, false);
+    // Never closing the safety slot: find a frame after which the Abort pair
+    // just still fits; a repair behind it that would push the pair past the
+    // shared deadline is refused, though the window would hold it.
+    let pair_fits_after = |bytes: usize| {
+        let mut c = slotted(SlotOwner::Station);
+        c.note_air_rx((wall, Some(49_990)));
+        c.set_turn_slot_context(false, false);
+        c.committed(wall, Some(50_106), bytes);
+        c.safety_slot_open(wall, Some(50_106))
+    };
+    let mut found = false;
+    for base in (20..200).step_by(4) {
+        if !pair_fits_after(base) {
+            break;
+        }
+        let pair_fits_after_repair = pair_fits_after(base + 60);
+        if !pair_fits_after_repair {
+            assert!(
+                !cap.repair_fits(base, base + 60, wall, Some(50_106)),
+                "a repair behind {base} B would close the safety slot"
+            );
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "a frame size at the safety slot's edge exists");
+    // Off the grid: no repairs at all.
+    lock_grid_for_test(None);
+    assert!(!cap.repair_fits(0, 80, wall, Some(50_120)));
+}
+
+#[test]
+fn the_fec_flush_runs_at_the_end_of_the_window() {
+    let wall = Instant::now();
+    lock_grid_for_test(Some((60_000, 0)));
+    let mut cap = slotted(SlotOwner::Station);
+    cap.note_air_rx((wall, Some(59_990)));
+    cap.set_turn_slot_context(false, false);
+    let bytes = crate::comms::radio_fec::FLUSH_REPAIR_BYTES;
+    let lead = crate::comms::radio_fec::FLUSH_LEAD_MS;
+    let latest = (STATION_DEADLINE_MS * 1000 - write_span_us(bytes as u64)) / 1000;
+    assert!(
+        latest >= STATION_OPEN_MS,
+        "a bundle's repair fits the window"
+    );
+    // Not before the window opens, nor after the latest check.
+    assert!(
+        cap.window_end_turn(bytes, lead, wall, Some(60_105))
+            .is_none()
+    );
+    assert!(
+        cap.window_end_turn(bytes, lead, wall, Some(60_000 + latest))
+            .is_some()
+    );
+    assert!(
+        cap.window_end_turn(bytes, lead, wall, Some(60_001 + latest))
+            .is_none()
+    );
+    // Small repairs wait for the end of a longer window (no RRLS heard, not
+    // a join turn: turn 301).
+    cap.set_turn_slot_context(true, false);
+    assert!(cap.window_end_turn(40, lead, wall, Some(60_306)).is_none());
+    let alone_latest = (STATION_ALONE_DEADLINE_MS * 1000 - write_span_us(40)) / 1000;
+    assert!(
+        cap.window_end_turn(40, lead, wall, Some(60_200 + alone_latest))
+            .is_some()
+    );
+    cap.set_turn_slot_context(false, false);
+    // Not while an Abort is owed.
+    cap.set_turn_slot_context(false, true);
+    assert!(
+        cap.window_end_turn(bytes, lead, wall, Some(60_000 + latest))
+            .is_none()
+    );
+    lock_grid_for_test(None);
+}

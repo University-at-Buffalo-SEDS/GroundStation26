@@ -463,6 +463,30 @@ impl UartComms {
             }
             write_state.ordinary_waiting = None;
         }
+        // Packet FEC (radio_fec): an ordinary write on the locked grid is
+        // protected once it is written; the repairs it completes wait for the
+        // end of the station's window (service_fec_flush), behind the data.
+        let fec_base = payload.len() + RAW_UART_FRAME_HEADER_SIZE;
+        let fec_eligible = matches!(self.protocol, SerialProtocol::RawUart)
+            && follower.is_none()
+            && !bypass
+            && !new_abort
+            && !readback
+            && !abort_state
+            && !close_batch
+            && command_id.is_none()
+            && canonical_receipt.is_none()
+            && !is_abort_frame(sdk_payload)
+            && !SENDING_ABORT_GAP_COPY.load(std::sync::atomic::Ordering::Acquire)
+            && !SENDING_ABORT_STATE_COPY.load(std::sync::atomic::Ordering::Acquire)
+            && !SENDING_RRLS_ABORT_REPEAT.load(std::sync::atomic::Ordering::Acquire)
+            && !crate::rrls::is_rrls()
+            && !self.relay_link_state(&write_state)
+            && radio_fec::active_on(self.side_id)
+            && !radio_fec::carries_time_sync(sdk_payload, sdk_wire)
+            && write_state.radio_capacity.as_ref().is_some_and(|cap| {
+                cap.repair_fits(fec_base, fec_base, capacity_wall, capacity_clock)
+            });
         let len = payload.len();
 
         if len == 0 || len > u16::MAX as usize {
@@ -546,6 +570,15 @@ impl UartComms {
         let virtual_stop_us = virtual_wire_now.map(|_| write_state.wire.stop_us());
         #[cfg(not(target_os = "linux"))]
         let virtual_stop_us: Option<u64> = None;
+        if fec_eligible
+            && io_result.is_ok()
+            && let Some((turn, _)) =
+                slot_grid::grid_now(slot_grid::local_ms(capacity_wall, capacity_clock))
+        {
+            for repair in radio_fec::protect(self.side_id, sdk_wire) {
+                write_state.fec_hold(turn, repair);
+            }
+        }
         if io_result.is_ok() && accepted > 0 {
             // Transmit-complete stamp for a time sync frame (no-op for others).
             // A compact bundle ends on air as one frame: every record it
@@ -694,5 +727,189 @@ impl UartComms {
                 }
             })
             .map_err(Into::into)
+    }
+    /// A FEC repair framed as this link frames its SDK writes: in the RR
+    /// envelope while the mesh is on, then its UART frame. None when the mesh
+    /// declines it.
+    fn frame_fec_repair(
+        &self,
+        repair: &[u8],
+    ) -> Result<Option<Vec<u8>>, Box<dyn Error + Send + Sync>> {
+        let routed = match &self.recovery {
+            Some(shared) => {
+                let mesh = shared.lock().unwrap();
+                match mesh.local_tx(false, repair, mesh.now()) {
+                    Some(frame) => Some(frame),
+                    None => return Ok(None),
+                }
+            }
+            None => None,
+        };
+        let body = routed.as_ref().map_or(repair, |frame| &frame.bytes[..]);
+        Ok(Some(
+            if routed.as_ref().is_some_and(|frame| frame.command) {
+                build_raw_uart_command_frame(body)?
+            } else {
+                build_raw_uart_frame(body)?
+            },
+        ))
+    }
+    /// At the end of the station's window, once per turn: the repairs this
+    /// turn's writes completed (held, radio_fec) and those of an overdue
+    /// partial block (closed now, not forced: only a block past its 400 ms)
+    /// go in one UART write, as many as still end on air inside the window
+    /// behind the data written in it and leave the Abort's safety slot open.
+    /// The rest are dropped. Checked before anything is closed: the window
+    /// is at its end, no Abort is owed, the UART and the ordinary pacing
+    /// would take a write now.
+    pub(super) fn service_fec_flush(&mut self) {
+        if !matches!(self.protocol, SerialProtocol::RawUart)
+            || crate::rrls::is_rrls()
+            || !radio_fec::active_on(self.side_id)
+            || !self.poll_hardware_flow_control().unwrap_or(false)
+        {
+            return;
+        }
+        let wall = Instant::now();
+        let clock = crate::simulation_clock_ms();
+        let mut write_state = self.write_lock.lock().unwrap();
+        write_state.sync_turn(false, true);
+        let grid_turn = slot_grid::grid_now(slot_grid::local_ms(wall, clock)).map(|(turn, _)| turn);
+        write_state.fec_drop_held_unless(grid_turn);
+        if self.relay_link_state(&write_state) {
+            return;
+        }
+        // The held repairs as this link frames them (None: the mesh declines).
+        let held: Vec<(usize, Option<Vec<u8>>)> = write_state
+            .fec_held
+            .iter()
+            .map(|repair| (repair.len(), self.frame_fec_repair(repair).ok().flatten()))
+            .collect();
+        let held_bytes: usize = held
+            .iter()
+            .filter_map(|(_, f)| f.as_ref().map(Vec::len))
+            .sum();
+        let first_bytes = held.iter().find_map(|(_, f)| f.as_ref().map(Vec::len));
+        let end_turn = |bytes: usize| {
+            write_state
+                .radio_capacity
+                .as_ref()
+                .and_then(|cap| cap.window_end_turn(bytes, radio_fec::FLUSH_LEAD_MS, wall, clock))
+        };
+        // The window's end for everything held, or (when all of it cannot
+        // fit) for its first repair; with nothing held, for a bundle's repair.
+        let turn = match first_bytes {
+            Some(first) => end_turn(held_bytes).or_else(|| end_turn(first)),
+            None => end_turn(radio_fec::FLUSH_REPAIR_BYTES),
+        };
+        let Some(turn) = turn else {
+            return;
+        };
+        if write_state.fec_flush_turn == Some(turn)
+            || !write_state
+                .radio_capacity
+                .as_ref()
+                .is_some_and(|cap| cap.ready_for(wall, clock, false))
+        {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        let virtual_wire_now = if simulated_serial_pty() {
+            crate::simulation_clock_ms()
+        } else {
+            None
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(now) = virtual_wire_now
+            && !write_state.wire.ready(now)
+        {
+            return;
+        }
+        write_state.fec_flush_turn = Some(turn);
+        write_state.fec_held.clear();
+        let overdue = radio_fec::flush_due(self.side_id)
+            .into_iter()
+            .map(|repair| (repair.len(), self.frame_fec_repair(&repair).ok().flatten()));
+        let mut framed = Vec::new();
+        let mut written = Vec::new();
+        for (len, next) in held.into_iter().chain(overdue) {
+            let fits = next.is_some_and(|next| {
+                let total = framed.len() + next.len();
+                let fits = write_state
+                    .radio_capacity
+                    .as_ref()
+                    .is_some_and(|cap| cap.repair_fits(0, total, wall, clock));
+                if fits {
+                    framed.extend_from_slice(&next);
+                    written.push(len);
+                }
+                fits
+            });
+            if !fits {
+                radio_fec::note_skipped(len);
+            }
+        }
+        if framed.is_empty() {
+            return;
+        }
+        maybe_log_raw_uart_tx(&framed, &self.protocol);
+        let mut accepted = 0;
+        #[cfg(target_os = "linux")]
+        let result = write_radio_counted(
+            self.recovery.is_some(),
+            &framed,
+            &mut accepted,
+            |wire, accepted| {
+                write_all_fd_with_poll_counted(
+                    self.inner.as_raw_fd(),
+                    wire,
+                    UART_TX_POLL_TIMEOUT,
+                    accepted,
+                )
+                .and_then(|_| {
+                    drain_fd_with_timeout(
+                        self.inner.as_raw_fd(),
+                        uart_wire_timeout(wire.len(), self.baud_rate),
+                    )
+                })
+            },
+        );
+        #[cfg(not(target_os = "linux"))]
+        let result = write_radio_counted(
+            self.recovery.is_some(),
+            &framed,
+            &mut accepted,
+            |wire, accepted| {
+                write_all_std_counted(&mut self.inner, wire, accepted)
+                    .and_then(|_| self.inner.flush())
+            },
+        );
+        #[cfg(target_os = "linux")]
+        if let Some(now) = virtual_wire_now
+            && accepted > 0
+        {
+            write_state.wire.committed(now, accepted, self.baud_rate);
+        }
+        #[cfg(target_os = "linux")]
+        let virtual_stop_us = virtual_wire_now.map(|_| write_state.wire.stop_us());
+        if accepted > 0
+            && let Some(capacity) = &mut write_state.radio_capacity
+        {
+            // The repairs' air is the station's: the turn's cursor and the
+            // pacing charge it like any write.
+            capacity.committed(wall, clock, accepted);
+            capacity.drained(Instant::now());
+            #[cfg(target_os = "linux")]
+            if let Some(stop_us) = virtual_stop_us {
+                capacity.drained_virtual(stop_us);
+            }
+        }
+        for repair in written {
+            if result.is_ok() {
+                radio_fec::note_written(repair);
+            } else {
+                radio_fec::note_skipped(repair);
+            }
+        }
     }
 }

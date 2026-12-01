@@ -95,7 +95,23 @@
   },
   "mesh": {
     "airtime_cost_100b_us": 15450,
+    "fec": {
+      "active_repairs": 0,
+      "enabled": true,
+      "loss_permille": 4,
+      "protected_frames": 1840,
+      "recovered_frames": 3,
+      "repair_bytes_skipped": 180,
+      "repair_bytes_written": 2610,
+      "repairs_emitted": 31,
+      "repairs_received": 27,
+      "repairs_skipped": 2,
+      "repairs_written": 29,
+      "unrecoverable_blocks": 0
+    },
     "grid_locked": true,
+    "link_estimate_bytes_per_s": 1039,
+    "link_estimate_latency_us": 126121,
     "off_grid_frames": 0,
     "phy": "RFD900x ASYNC",
     "rf_beacon_delivery": 0.97,

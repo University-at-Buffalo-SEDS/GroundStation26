@@ -1198,28 +1198,20 @@ async fn main() -> anyhow::Result<()> {
     let serial_break_ms =
         crate::comms::rfd_profile::active().map_or(10, |p| p.modem.serial_break_ms);
     // Declared link estimate for path scheduling (SEDSnet 9 multipath: earliest
-    // expected delivery). GS -> RF over the RFD900x: 64 kbit/s air, halved by
-    // S5=1 ECC to 32 kbit/s; the 200 ms network-time turn gives the GS slot 0
-    // (up to 120 B, opens at 106 ms) and slot 2 (up to 49 B, opens at 176 ms):
-    // 169 B per 200 ms = 845 B/s. One-way latency: S6 (10 ms) + at least 4 ms
-    // modem TX setup + the mean wait for the next GS slot, which opens 70 ms
-    // or 130 ms apart: (70^2 + 130^2) / (2 * 200) = 54.5 ms, plus about 2 ms of
-    // UART for a typical frame (56 ms) = 70 ms at S6 = 10.
+    // expected delivery), from the MAC policy's window plan: the bytes the
+    // station's write window carries per 200 ms turn (106 ms to an air end of
+    // 173 ms, or on to 209 ms in four of five turns while no RRLS is heard),
+    // and the mean wait for the next window plus a 100 B write's span. The
+    // radio writer re-declares it when the plan changes (RRLS heard or gone)
+    // or RF's link quality moves (slot_grid::note_link_estimate).
     // See docs/backend/radio-slot-grid.md.
-    router.set_side_link_estimate(
-        rocket_side,
-        845,
-        ((serial_break_ms + 4 + 56) * 1_000).min(u64::from(u32::MAX)) as u32,
-    )?;
-    // TODO(radio FEC): the radio side runs FecParams::RADIO (k = 2, r = 1,
-    // flush 400 ms; startup_config::rocket_router_side_options), but on a
-    // compact-bundle side the router does not protect the bundles itself. Once
-    // the RFD slot rework lands, the radio bundle writer in comms (air_turn /
-    // the uart writer) must call `router.fec_protect_frame(rocket_side, bundle,
-    // emit)` after each bundle it writes and `router.fec_flush_side(rocket_side,
-    // false, emit)` at the end of its turn, sending what `emit` hands it inside
-    // the same slot. Those repairs bypass the router's backlog model, so the
-    // writer must count them against its own slot budget.
+    crate::comms::slot_grid::set_radio_side(rocket_side);
+    crate::comms::slot_grid::declare_link_estimate(&router, true, 1.0)?;
+    // Radio FEC: the radio side runs FecParams::RADIO (k = 2, r = 1, flush
+    // 400 ms, adaptive; startup_config::rocket_router_side_options). On a
+    // compact-bundle side the router does not protect the bundles itself: the
+    // station's radio writer protects each ordinary write and sends the
+    // repairs inside its slot-grid window (comms::radio_fec).
 
     let umbilical_side = if umbilical_comms.is_none() {
         None
@@ -1275,7 +1267,6 @@ async fn main() -> anyhow::Result<()> {
     // after the transmit-complete and read stamps each frame byte still costs
     // 64 kbit/s air (125 us) plus the receiving 115200 baud UART (86.8 us).
     router.set_side_timesync_path(rocket_side, 211_800, 0);
-    crate::comms::slot_grid::set_radio_side(rocket_side);
     // Its physical minimum one-way delay besides the per-byte part: the modem
     // closes a packet S6 (serial break) after the last byte, then at least the
     // 4 ms TX setup. A true lower bound: the error bound rests on it.

@@ -839,3 +839,217 @@ fn an_rrls_takes_air_turns_only_while_it_has_taken_over_the_av_bay() {
     );
     crate::rrls::set_takeover_for_test(false);
 }
+/// Radio FEC on the locked grid: two bundles written in the station's window
+/// complete a k = 2 block; its repair waits for the end of the window and
+/// goes there in the same RR envelope as the data, and the repair rebuilds
+/// either bundle. A window with no room left gets no repair: it is dropped,
+/// never carried into the next turn. Simulation clock, no sleeps.
+#[test]
+#[cfg(target_os = "linux")]
+fn fec_repairs_go_at_the_end_of_the_station_window() {
+    if !cfg!(feature = "firmware_sim") {
+        crate::mode_suite!(Hitl);
+    }
+    const CHILD: &str = "GS_FEC_WINDOW_END_CHILD";
+    const NAME: &str =
+        "comms::raw_uart_tests::abort_writer::fec_repairs_go_at_the_end_of_the_station_window";
+    if std::env::var_os(CHILD).is_none() {
+        let clock =
+            std::env::temp_dir().join(format!("gs-fec-window-end-{}.clock", std::process::id()));
+        std::fs::write(&clock, "30000").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .env("GS_SIM_CLOCK_FILE", &clock)
+            .env("GS_SIMULATED_SERIAL_PTY", "1")
+            .env_remove("GS_RADIO_TURN_TAKING")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_file(clock);
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    use crate::comms::slot_grid::{SlotOwner, lock_grid_for_test};
+    crate::telemetry_schema::initialize().unwrap();
+    let clock = std::path::PathBuf::from(std::env::var_os("GS_SIM_CLOCK_FILE").unwrap());
+    let set_clock = |now: u64| std::fs::write(&clock, now.to_string()).unwrap();
+    // The station router with the radio side on FecParams::RADIO.
+    let router = Arc::new(sedsnet::router::Router::new(
+        sedsnet::router::RouterConfig::new([]).with_sender("GS"),
+    ));
+    let side = router.add_side_packed_with_options(
+        "rocket_comms",
+        |_| Ok(()),
+        sedsnet::router::RouterSideOptions::default()
+            .with_small_packet_transport(crate::RADIO_SIDE_MAX_FRAME_BYTES)
+            .with_fec(sedsnet::fec::FecParams::RADIO),
+    );
+    crate::telemetry_task::set_network_time_router(router.clone());
+    crate::comms::slot_grid::set_radio_side(side);
+    let pack = |ts: u64| {
+        serialize::pack_packet(
+            &Packet::new(
+                crate::telemetry_schema::data_type("HEARTBEAT"),
+                &[crate::telemetry_schema::endpoint("HEART_BEAT")],
+                "GS",
+                ts,
+                std::sync::Arc::from(&[][..]),
+            )
+            .unwrap(),
+        )
+        .to_vec()
+    };
+    let (mut peer, port) = serialport::TTYPort::pair().unwrap();
+    peer.set_timeout(Duration::from_millis(5)).unwrap();
+    // The RR payloads of every UART frame written since the last read.
+    let mut read_payloads = move || {
+        let mut bytes = Vec::new();
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = peer.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buf[..n]);
+        }
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at + 4 <= bytes.len() {
+            let len = u16::from_le_bytes([bytes[at + 2], bytes[at + 3]]) as usize;
+            let body = &bytes[at + 4..at + 4 + len];
+            let (kind, inner) = crate::rrls::decode(body).expect("an RR envelope");
+            if kind == 5 {
+                out.push(inner.to_vec());
+            }
+            at += 4 + len;
+        }
+        out
+    };
+    let (mut uart, mesh, _) = recovery_uart_fixture(port);
+    mesh.lock()
+        .unwrap()
+        .incoming(true, b"RS\x01\x00\x00\x00\x00\x00\x00", 30_000);
+    uart.set_side_id(side);
+    {
+        let mut capacity = rfd_capacity::Capacity::new(64000, 100, 16)
+            .with_turn_period(200)
+            .with_turn_quiet_from_serial_break(10);
+        capacity.enable_turn_gate();
+        capacity.set_turn_slot_owner(Some(SlotOwner::Station));
+        uart.write_lock.lock().unwrap().radio_capacity = Some(capacity);
+    }
+    uart.enable_radio_capacity_control();
+    // Simulation ms 30_000 is a turn boundary on the locked grid.
+    lock_grid_for_test(Some((30_000, 0)));
+    let bundle = |first: u64| {
+        let frames: Vec<Vec<u8>> = (0..2).map(|i| pack(first + i)).collect();
+        let refs: Vec<(u8, &[u8])> = frames.iter().map(|f| (255u8, &f[..])).collect();
+        assert!(is_radio_bundle(&refs));
+        (frames.clone(), refs.len())
+    };
+    // Writes the bundle at the first ms from `*now` the writer takes it.
+    let send_bundle = |uart: &mut UartComms, first: u64, now: &mut u64| {
+        let (frames, _) = bundle(first);
+        let refs: Vec<(u8, &[u8])> = frames.iter().map(|f| (255u8, &f[..])).collect();
+        loop {
+            set_clock(*now);
+            match uart.send_tracked(&refs, &[]) {
+                Ok(()) => return,
+                Err(_) => {}
+            }
+            *now += 1;
+            assert!(*now < 30_140, "the bundle goes early in the window");
+        }
+    };
+    let mut written = Vec::new();
+    let mut now = 30_106;
+    send_bundle(&mut uart, 1_000, &mut now);
+    written.extend(read_payloads());
+    send_bundle(&mut uart, 2_000, &mut now);
+    written.extend(read_payloads());
+    assert_eq!(written.len(), 2, "two bundles in the window");
+    assert!(
+        written.iter().all(|w| !sedsnet::fec::is_repair(w)),
+        "no repair right behind the data"
+    );
+    // The window's end: the held repair goes, once.
+    let mut repairs = Vec::new();
+    for now in now + 1..30_200 {
+        set_clock(now);
+        uart.service_fec_flush();
+        repairs.extend(read_payloads());
+    }
+    assert_eq!(
+        repairs.len(),
+        1,
+        "one repair for the block of two: {repairs:?}"
+    );
+    assert!(sedsnet::fec::is_repair(&repairs[0]));
+    // It rebuilds either bundle from the other.
+    for lost in 0..2 {
+        let mut decoder = sedsnet::fec::FecDecoder::new(0);
+        decoder.accept_source(&written[1 - lost]);
+        let mut rebuilt = Vec::new();
+        decoder.accept_repair(&repairs[0], |frame| rebuilt.push(frame.to_vec()));
+        assert_eq!(
+            rebuilt,
+            vec![written[lost].clone()],
+            "bundle {lost} rebuilt"
+        );
+    }
+    // A window the data fills: the data goes first; a repair goes only once,
+    // after the last data write, and none is carried into the next turn.
+    let mut at = 30_306;
+    let mut sent = 0;
+    let mut last_data = 0;
+    let mut repair_writes = Vec::new();
+    while at < 30_400 {
+        set_clock(at);
+        let frames: Vec<Vec<u8>> = (0..4).map(|i| pack(3_000 + at * 10 + i)).collect();
+        let refs: Vec<(u8, &[u8])> = frames.iter().map(|f| (255u8, &f[..])).collect();
+        if uart.send_tracked(&refs, &[]).is_ok() {
+            sent += 1;
+            last_data = at;
+        }
+        let _ = read_payloads();
+        uart.service_fec_flush();
+        if read_payloads().iter().any(|w| sedsnet::fec::is_repair(w)) {
+            repair_writes.push(at);
+        }
+        at += 1;
+    }
+    assert!(sent >= 2, "{sent} bundles in the window");
+    assert!(
+        repair_writes.len() <= 1,
+        "one repair write per turn: {repair_writes:?}"
+    );
+    // At the end of the window for the held repair: later data writes are
+    // only ones still small enough to end inside the window behind it.
+    assert!(
+        repair_writes
+            .iter()
+            .all(|w| *w > 30_306 && *w + 12 >= last_data),
+        "repairs at the window's end: {repair_writes:?}, last data at {last_data}"
+    );
+    // The next turn drops whatever the last one still held (the router's
+    // clock is wall time here, so an overdue partial block may still close
+    // at this window's end: that is a new repair, not a carried one).
+    set_clock(30_500);
+    uart.service_fec_flush();
+    assert!(
+        uart.write_lock.lock().unwrap().fec_held.is_empty(),
+        "nothing carried into the next turn"
+    );
+    let status = crate::comms::radio_fec::COUNTERS
+        .repairs_written
+        .load(std::sync::atomic::Ordering::Relaxed)
+        + crate::comms::radio_fec::COUNTERS
+            .repairs_skipped
+            .load(std::sync::atomic::Ordering::Relaxed);
+    assert!(status >= 2, "every repair is written or counted as skipped");
+    lock_grid_for_test(None);
+}
