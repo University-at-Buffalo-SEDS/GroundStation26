@@ -5,6 +5,8 @@ use super::*;
 /// The motor a plan flies, and the hybrid burn it came from (physics motor).
 pub(super) fn build_motor(r: &Resolved) -> (motor::FillMotor, Option<(hybrid::Burn, f64)>) {
     let i = &r.prepared.input;
+    // The accepted learned motor correction (docs/model-learning.md; 1 without one).
+    let k = i.impulse_correction(r.fill_kg, i.tank_c, r.supercharge_psi);
     match &i.physics {
         Some(pm) => {
             let (m, burn, k) = motor::physics_burn_for_fill(
@@ -14,7 +16,7 @@ pub(super) fn build_motor(r: &Resolved) -> (motor::FillMotor, Option<(hybrid::Bu
                 i.tank_c,
                 r.supercharge_psi,
                 i.tank_volume_l,
-                1.0,
+                k,
             );
             (m, Some((burn, k)))
         }
@@ -26,7 +28,7 @@ pub(super) fn build_motor(r: &Resolved) -> (motor::FillMotor, Option<(hybrid::Bu
                 i.tank_c,
                 r.supercharge_psi,
                 i.tank_volume_l,
-                1.0,
+                k,
             ),
             None,
         ),
@@ -130,11 +132,37 @@ pub(crate) struct Sigmas {
     pub drogue_delay_s: f64,
 }
 
+/// The dispersion's 1σ values for a fill on a plan's inputs (the table in
+/// docs/flight-plans.md): the weather's, the motor's impulse σ, the fill
+/// cutoff, and the accepted learned dispersion scale on the wind.
+pub(crate) fn sigmas(i: &planner::solver::Input, fill_kg: f64, impulse_sigma_rel: f64) -> Sigmas {
+    let (sig_t, sig_w) = i.weather.sigmas(i.launch_ms);
+    Sigmas {
+        temp_k: round(sig_t, 2),
+        fill_rel: round((i.fill_tolerance_kg / fill_kg.max(0.1)).min(0.2), 4),
+        main_deploy_m: MAIN_DEPLOY_SIGMA_M,
+        drogue_delay_s: DROGUE_DELAY_SIGMA_S,
+        // The accepted learned dispersion scale widens or narrows the wind (docs/model-learning.md).
+        wind_speed_rel: round(
+            ((sig_w / i.weather.wind_mps.max(1.0)).min(0.5) * i.dispersion_scale).min(1.0),
+            3,
+        ),
+        wind_dir_deg: if i.weather.provider == "manual" {
+            20.0
+        } else {
+            15.0
+        } * i.dispersion_scale,
+        impulse_rel: round(impulse_sigma_rel.clamp(0.0, 0.5), 4),
+        cd_rel: 0.05,
+        descent_rate_rel: 0.08,
+    }
+}
+
 /// The barometric main deployment and the apogee detection scatter (1σ).
 pub(crate) const MAIN_DEPLOY_SIGMA_M: f64 = 15.0;
 pub(crate) const DROGUE_DELAY_SIGMA_S: f64 = 0.4;
 /// Runs the Monte Carlo flights on the available cores (deterministic per seed).
-pub(super) fn monte_carlo(
+pub(crate) fn monte_carlo(
     cfg: &flight::Config,
     env: &flight::Environment,
     m: &flight::Motor,
@@ -360,22 +388,7 @@ pub(crate) fn compute(
         summary["drift_m"] = json!(round(res.drift_m, 1));
         summary["drift_bearing_deg"] = json!(round(res.drift_bearing_deg, 1));
         if r.samples > 0 {
-            let (sig_t, sig_w) = i.weather.sigmas(i.launch_ms);
-            let sig = Sigmas {
-                temp_k: round(sig_t, 2),
-                fill_rel: round((i.fill_tolerance_kg / r.fill_kg.max(0.1)).min(0.2), 4),
-                main_deploy_m: MAIN_DEPLOY_SIGMA_M,
-                drogue_delay_s: DROGUE_DELAY_SIGMA_S,
-                wind_speed_rel: round((sig_w / i.weather.wind_mps.max(1.0)).min(0.5), 3),
-                wind_dir_deg: if i.weather.provider == "manual" {
-                    20.0
-                } else {
-                    15.0
-                },
-                impulse_rel: round(fm.sigma_rel.clamp(0.0, 0.5), 4),
-                cd_rel: 0.05,
-                descent_rate_rel: 0.08,
-            };
+            let sig = sigmas(i, r.fill_kg, fm.sigma_rel);
             let mc_started = std::time::Instant::now();
             let runs = monte_carlo(&i.cfg, &env, &fm.motor, &sig, r.samples, r.seed);
             let mc_ms = mc_started.elapsed().as_secs_f64() * 1000.0;
