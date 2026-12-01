@@ -12,6 +12,7 @@
       "/api/proximity",
       "/api/board-config/status",
       "/api/radio/modem",
+      "/api/radio/link_stats",
       "/api/antenna/status",
       "/api/flight_phases",
       "/api/firmware-sim",

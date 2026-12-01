@@ -76,12 +76,15 @@ pub(crate) fn run(
         t: timing,
         rx: Vec::with_capacity(1024),
         saw_plus_ok: false,
+        plus_sent: false,
+        cancel: None,
     };
     let result = run_inner(&mut d, plan, mode, gate, allow_save, &mut report);
     if let Err(abort) = result {
         let what = match abort {
             Abort::Io(e) => format!("serial error: {e}"),
             Abort::Deadline => "check exceeded its time bound".into(),
+            Abort::Cancelled => "check cancelled".into(),
         };
         report.outcome = if report.eeprom_saved {
             Outcome::VerifyFailed
@@ -115,6 +118,8 @@ pub(crate) fn run_reset(io: &mut dyn ModemIo, timing: Timing, gate: Gate<'_>) ->
         t: timing,
         rx: Vec::with_capacity(256),
         saw_plus_ok: false,
+        plus_sent: false,
+        cancel: None,
     };
     let result = (|| -> Result<(), Abort> {
         if !d.enter_command_mode()? {
@@ -146,6 +151,7 @@ pub(crate) fn run_reset(io: &mut dyn ModemIo, timing: Timing, gate: Gate<'_>) ->
         let what = match abort {
             Abort::Io(e) => format!("serial error: {e}"),
             Abort::Deadline => "reset exceeded its time bound".into(),
+            Abort::Cancelled => "reset cancelled".into(),
         };
         report.outcome = Outcome::Failed;
         report.summary = what.clone();

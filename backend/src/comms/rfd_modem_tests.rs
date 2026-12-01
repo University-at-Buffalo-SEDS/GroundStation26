@@ -43,7 +43,13 @@ struct SimModem {
     noise: bool,
     write_error_after: Option<usize>,
     written: usize,
+    /// The `ATI7` answer (`None`: ERROR).
+    ati7: Option<String>,
 }
+
+/// SiK `tdm_show_rssi` output (ArduPilot/SiK Firmware/radio/tdm.c).
+const SIK_ATI7: &str =
+    "L/R RSSI: 182/176  L/R noise: 41/39 pkts: 37  txe=0 rxe=4 stx=0 srx=0 ecc=0/0 temp=38 dco=0";
 
 const DEFAULTS: [(u8, &str, i64); 21] = [
     (0, "FORMAT", 27),
@@ -97,6 +103,7 @@ impl SimModem {
             noise: false,
             write_error_after: None,
             written: 0,
+            ati7: Some(SIK_ATI7.into()),
         }
     }
     fn set(mut self, reg: u8, value: i64) -> Self {
@@ -149,6 +156,10 @@ impl SimModem {
                 })
                 .collect(),
             "AT+F?" => "Forwarding buffer 100\r\n".into(),
+            "ATI7" => match &self.ati7 {
+                Some(report) => format!("{report}\r\n"),
+                None => "ERROR\r\n".into(),
+            },
             "AT&W" => {
                 if !self.save_does_not_persist {
                     self.eeprom = self.ram.clone();
@@ -1203,3 +1214,6 @@ fn an_async_4_modem_without_register_names_is_never_fingerprinted() {
         MapSource::Fingerprint
     );
 }
+
+#[path = "rfd_modem/link_stats_tests.rs"]
+mod link_stats_tests;

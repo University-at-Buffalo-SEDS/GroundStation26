@@ -15,7 +15,7 @@ receipt, snapshot after a switch and the `StationModeChanged` frame;
 `/api/action_policy` and the `ActionPolicy` frame (with `network_note`);
 `/api/alerts`, `/api/alerts/ack`, the `AlertAckState` frame (with
 `history_cleared_through_ms`) and `/api/alerts/history/clear`;
-`/api/network_diagnostics` `radio_tx_budget`; `/api/radio/modem`;
+`/api/network_diagnostics` `radio_tx_budget`; `/api/radio/modem`; `/api/radio/link_stats`;
 `/api/rrls/status`; `/api/vehicle/geometry` (the built-in design); `layout/live-summary` (the
 `live_summary` readings of `/api/layout`, which the phone's lock-screen live status shows); `/api/auth/session` (signed in and anonymous) and
 `/api/auth/challenge`; `/api/board_abort` in HITL with every board aborted
@@ -45,7 +45,7 @@ placeholder source, since the diagram files change on their own
 Values that change from run to run (tickets, boot epochs, random ids, clock
 readings, process-wide counters) are replaced by fixed values of the same type
 and format. Routes that read process-wide state other tests change (radio modem,
-RRLS radio) are recorded from their response type, and the test checks that the
+radio link statistics, RRLS radio) are recorded from their response type, and the test checks that the
 route serves the same fields.
 
 ## Run

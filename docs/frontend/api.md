@@ -897,7 +897,7 @@ Status routes the UI used to poll are also pushed over `/ws`
 (`backend/src/resource_push.rs`, list in `resource_push/registry.rs`):
 `/api/gse/status`, `/api/station_mode`, `/api/station-modes`, `/api/rrls/control`,
 `/api/recovery`, `/api/radio/reject-test`, `/api/rrls/status`, `/api/igt`, `/api/proximity`,
-`/api/board-config/status`, `/api/radio/modem`, `/api/antenna/status`, `/api/flight_phases`,
+`/api/board-config/status`, `/api/radio/modem`, `/api/radio/link_stats`, `/api/antenna/status`, `/api/flight_phases`,
 `/api/firmware-sim` and `/api/los_prediction`. The HTTP routes are unchanged.
 
 - `ResourceSnapshot` is the **first frame of every connection**. `paths` lists every route
@@ -945,6 +945,20 @@ or unknown id, 403 without the parameter's permission, 409 stale revision (with 
 range; 200 returns the list. `GET /api/station/parameters/audit` lists the changes. The UI renders whatever
 the list holds; no fill, vent, dump, abort or Launch decision reads these values. See
 `docs/backend/station-parameters.md`.
+
+### Radio link statistics API
+
+`GET /api/radio/link_stats` (ViewData, also pushed) returns the AV-bay radio's link statistics:
+`available`, `read_allowed`, `blocked_reason`, `running`, `poll_period_s`, `host_period_ms`,
+`last_read`, `reads` (newest first), `host_recent` (10 s station intervals, newest first) and
+`host_last_5_min`. Host counters (frames taken and rejected by CRC, SEDSnet radio-side packets and
+reliable retries) are always on and never touch the modem. A read (`outcome`, `summary`, `identity`,
+`counters`, `signal`, `modem_interval`, `host_interval`, `damaged_vs_lost`, `raw`, `radio_hold_ms`,
+`data_mode`) is the modem's own `ATI7` report. `POST /api/radio/link_stats/read` (signed in,
+`RadioModemCheck` command permission) starts one: 202 `{"accepted":true}` or 409
+`{"accepted":false,"reason"}`. It pauses the radio about 3 s, runs only in Startup or Idle with
+nothing running, no Abort and no RRLS relay, and any Abort cancels it at once. The UI shows what the
+backend serves. See `docs/backend/radio-link-stats.md`.
 
 ## Frontend Data Model Assumptions
 

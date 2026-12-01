@@ -563,6 +563,8 @@ pub(crate) fn send_claimed(
     cause: crate::abort_retirement::AbortCause,
 ) -> sedsnet::TelemetryResult<()> {
     debug_assert!(claim.in_flight.is_some());
+    // A radio statistics read gives the radio back at once.
+    crate::comms::radio_link_stats::note_abort_requested();
     state.set_abort_indicator_latched(true);
     crate::telemetry_task::queue_automatic_abort_packet(router, reason, cause)?;
     if let Err(error) = crate::telemetry_task::dispatch_abort_tx(router) {

@@ -254,6 +254,10 @@ The radio worker no longer logs each rejected frame; it logs one line per
 30 s while rejections occur: "N raw UART CRC mismatches in the last 30 s, M
 good frames (x% rejected)".
 
+The modem's own counters (`ATI7`: RSSI, noise, received and damaged
+packets) and the station's counters over time are in
+[radio-link-stats.md](radio-link-stats.md).
+
 Rejected frames are expected on a mesh at a low rate. The RFD checks its own
 air CRC, so a host-level mismatch means a frame reached the UART incomplete
 or interleaved; RRLS hears both GS and RF, and ASYNC can send a packet that

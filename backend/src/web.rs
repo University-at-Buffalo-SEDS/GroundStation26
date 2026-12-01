@@ -241,6 +241,11 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         )
         .route("/api/radio/modem", get(get_radio_modem))
         .route("/api/radio/modem/check", post(post_radio_modem_check))
+        .route("/api/radio/link_stats", get(get_radio_link_stats))
+        .route(
+            "/api/radio/link_stats/read",
+            post(post_radio_link_stats_read),
+        )
         .route("/api/firmware/targets", get(get_firmware_targets))
         .route("/api/firmware/updates", get(get_firmware_updates))
         .route("/api/firmware/updates/{id}", get(get_firmware_update))

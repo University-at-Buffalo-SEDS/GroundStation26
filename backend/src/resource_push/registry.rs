@@ -50,6 +50,9 @@ fn rrls_control(_: Arc<AppState>) -> SampleFuture {
 fn radio_modem(_: Arc<AppState>) -> SampleFuture {
     Box::pin(async move { Sample::ok(crate::comms::rfd_modem::status()) })
 }
+fn radio_link_stats(_: Arc<AppState>) -> SampleFuture {
+    Box::pin(async move { Sample::ok(crate::comms::radio_link_stats::status()) })
+}
 fn board_config(state: Arc<AppState>) -> SampleFuture {
     Box::pin(async move { Sample::ok(crate::board_config_sync::view(&state)) })
 }
@@ -139,6 +142,12 @@ pub static RESOURCES: &[Resource] = &[
         permission: ViewData,
         period: ms(1000),
         sampler: Sampler::Shared(radio_modem),
+    },
+    Resource {
+        path: "/api/radio/link_stats",
+        permission: ViewData,
+        period: ms(1000),
+        sampler: Sampler::Shared(radio_link_stats),
     },
     Resource {
         path: "/api/antenna/status",

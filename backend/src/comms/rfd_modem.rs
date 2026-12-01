@@ -29,11 +29,14 @@ use std::time::{Duration, Instant};
 
 #[path = "rfd_modem/driver.rs"]
 mod driver;
+#[path = "rfd_modem/link_stats.rs"]
+mod link_stats;
 #[path = "rfd_modem/plans_and_status.rs"]
 mod plans_and_status;
 #[path = "rfd_modem/run.rs"]
 mod run;
 pub(crate) use driver::*;
+pub(crate) use link_stats::*;
 pub(crate) use plans_and_status::*;
 pub(crate) use run::*;
 
