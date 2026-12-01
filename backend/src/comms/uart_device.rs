@@ -87,21 +87,43 @@ impl CommsDevice for UartComms {
             // Only while taking turns with RF: with no turn gate or while
             // relaying through the RRLS the SDK's own re-sends (AbortCopies)
             // are the only copies; with RF silent no gap is ever young.
-            let quiet = {
-                let state = self.write_lock.lock().unwrap();
-                state
+            // On the locked turn grid the copy goes in the station's safety
+            // slot (slot 0) every turn instead of a heard gap.
+            let wall = Instant::now();
+            let clock = crate::simulation_clock_ms();
+            let (quiet, safety_slot) = {
+                let mut state = self.write_lock.lock().unwrap();
+                state.sync_turn(false, true);
+                let relay = self.relay_link_state(&state);
+                let cap = state
                     .radio_capacity
                     .as_ref()
-                    .filter(|cap| cap.turn_gated() && !self.relay_link_state(&state))
-                    .map(|cap| cap.turn_quiet_ms())
+                    .filter(|cap| cap.turn_gated() && !relay);
+                (
+                    cap.map(|cap| cap.turn_quiet_ms()),
+                    cap.filter(|cap| cap.turn_slots_locked(wall, clock))
+                        .map(|cap| cap.safety_slot_open(wall, clock)),
+                )
             };
             let now = abort_state_now_ms();
-            let heard_gap = quiet.is_some_and(|quiet| {
-                AIR_BURSTS
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .young_heard_gap(now, quiet)
-            });
+            let heard_gap = match safety_slot {
+                // The copy leads slot 0 every turn. While the Abort readback
+                // queries run (they confirm the Abort when the boards' own
+                // status pushes are lost, and are too large for slot 2),
+                // every fourth slot 0 is left to them; the RRLS's slot-1
+                // repeat still goes that turn.
+                Some(open) => {
+                    open && !(abort_readback_active()
+                        && slot_grid::grid_now(slot_grid::local_ms(wall, clock))
+                            .is_some_and(|(turn, _)| turn % 4 == 3))
+                }
+                None => quiet.is_some_and(|quiet| {
+                    AIR_BURSTS
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .young_heard_gap(now, quiet)
+                }),
+            };
             let due = ABORT_GAP_COPIES
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -128,6 +150,9 @@ impl CommsDevice for UartComms {
                     copies.last_copy = None;
                 }
             }
+        }
+        if self.recovery.is_some() && crate::rrls::is_rrls() {
+            self.service_rrls_abort_repeat();
         }
         if self.recovery.is_some() {
             let due = ABORT_STATE_BURST

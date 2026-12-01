@@ -195,6 +195,8 @@ impl Mesh {
         if self.role == Role::Rrls
             && !self.takeover
             && !(self.abort_egress_until.is_some_and(|until| now < until) && is_abort(ty))
+            && !(crate::comms::SENDING_RRLS_ABORT_REPEAT.load(std::sync::atomic::Ordering::Acquire)
+                && is_abort(ty))
             && !(self.handback_grace_open(now) && is_ack_or_leave(ty))
         {
             return None;
@@ -484,7 +486,10 @@ impl Mesh {
                     crate::primary_mirror::relayed_outputs::observe_frame(payload);
                 }
             }
-            if self.role == Role::Rrls && self.active(now) {
+            // RF's per-turn grid beacon is for this radio only: every ground
+            // node hears it directly, and relayed it would arrive off the grid.
+            let beacon = command && crate::comms::slot_grid::parse_beacon(payload).is_some();
+            if self.role == Role::Rrls && self.active(now) && !beacon {
                 let priority = if command {
                     254
                 } else {

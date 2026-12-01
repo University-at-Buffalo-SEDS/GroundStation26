@@ -469,6 +469,8 @@ pub(in crate::telemetry_task) fn process_router_queues_with_backoff(
     budget: Option<&TxQueueBudget>,
     backoff: &mut RadioRefusalBackoff,
 ) {
+    // The radio slot grid follows this router's network time.
+    crate::comms::slot_grid::note_network_time(router);
     if backoff.tx_due(router, budget) {
         backoff.run_tx(router, budget, || {
             ORDERED_EXHAUSTION.refresh(router);

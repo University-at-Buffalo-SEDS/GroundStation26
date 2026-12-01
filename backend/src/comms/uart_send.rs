@@ -359,13 +359,38 @@ impl UartComms {
             )
             .into());
         };
+        // On the locked grid only the safety slot admits an Abort (decided in
+        // sync_turn_for); mesh frames never bypass the slots.
+        let slots_locked = write_state
+            .radio_capacity
+            .as_ref()
+            .is_some_and(|cap| cap.turn_slots_locked(capacity_wall, capacity_clock));
         write_state.sync_turn(
-            bypass || mesh_write_bypasses_turn(payload, None, true),
+            bypass || (!slots_locked && mesh_write_bypasses_turn(payload, None, true)),
             true,
         );
         if !self.refresh_recovery_capacity(&mut write_state, capacity_wall, capacity_clock) {
             return Err(TelemetryError::HandlerError(
                 "recovery budget effective transport mismatch",
+            )
+            .into());
+        }
+        // A slot write carries what its slot holds (slot_grid); an Abort in
+        // the safety slot is sized to fit and is never held here.
+        if !bypass
+            && write_state.radio_capacity.as_ref().is_some_and(|cap| {
+                !cap.slot_write_fits(
+                    payload.len()
+                        + RAW_UART_FRAME_HEADER_SIZE
+                        + follower_framed.as_ref().map_or(0, Vec::len),
+                    capacity_wall,
+                    capacity_clock,
+                )
+            })
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "the write waits for a radio slot that holds it",
             )
             .into());
         }
@@ -636,6 +661,7 @@ impl UartComms {
                 }
                 if is_abort_frame(sdk_payload)
                     && !SENDING_ABORT_GAP_COPY.load(std::sync::atomic::Ordering::Acquire)
+                    && !SENDING_RRLS_ABORT_REPEAT.load(std::sync::atomic::Ordering::Acquire)
                     && let Ok(packet) = serialize::unpack_packet(sdk_payload)
                 {
                     ABORT_GAP_COPIES

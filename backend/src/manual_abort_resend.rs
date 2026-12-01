@@ -343,6 +343,7 @@ impl AbortResend {
         recovery: Option<String>,
         mark: SendMark,
     ) {
+        crate::comms::set_abort_sticky_owed(true);
         *self.armed.lock().unwrap() = Some(Armed {
             epoch,
             wire,
@@ -367,6 +368,7 @@ impl AbortResend {
     /// later copy can move a board's abort epoch under the prepared intent.
     pub(crate) fn disarm(&self, why: &str) {
         crate::comms::set_abort_gap_flight_state(None);
+        crate::comms::set_abort_sticky_owed(false);
         let taken = self.armed.lock().unwrap().take();
         if let Some(armed) = taken {
             if armed.resends > 0 {
@@ -433,11 +435,15 @@ impl AbortResend {
             *guard = None;
             FLIGHT_STATE_UNACKED.store(0, Ordering::Release);
             crate::comms::set_abort_gap_flight_state(None);
+            crate::comms::set_abort_sticky_owed(false);
             return None;
         }
         // The station's own Aborted FLIGHT_STATE rides every ABORT gap copy
         // while it is owed: still pending in the SDK, or a board does not read
         // Aborted yet (owed | unheard is non-zero here).
+        // Not yet confirmed: the radio's ABORT copies stay sticky (every
+        // safety slot, no time cap) until every AV-bay board reads Aborted.
+        crate::comms::set_abort_sticky_owed(true);
         crate::comms::set_abort_gap_flight_state(
             router
                 .own_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))

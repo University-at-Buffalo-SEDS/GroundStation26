@@ -26,6 +26,7 @@ mod dummy;
 mod fd_io;
 mod i2c;
 mod raw_uart_frame;
+pub(crate) mod slot_grid;
 mod spi_can;
 mod uart;
 mod uart_device;

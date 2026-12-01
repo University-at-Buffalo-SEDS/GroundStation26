@@ -69,6 +69,16 @@ impl UartWriteState {
             // as the station does, so it follows the station's turn rules.
             cap.set_turn_standby(self.relay_link && !crate::rrls::takeover_active());
             cap.set_turn_relaying(!self.relay_link && crate::rrls::primary_relaying());
+            // Numbered gap slots on the locked turn grid (slot_grid): the
+            // station's direct link and a standby RRLS. Relaying and takeover
+            // keep the heard-gap rules.
+            cap.set_turn_slot_owner(if !slot_grid::slots_enabled() {
+                None
+            } else if self.relay_link {
+                (!crate::rrls::takeover_active()).then_some(slot_grid::SlotOwner::Rrls)
+            } else {
+                (!crate::rrls::primary_relaying()).then_some(slot_grid::SlotOwner::Station)
+            });
             cap.set_turn_bypass(bypass);
             cap.set_turn_mesh_own(false);
             // A standby RRLS's own frames wait (bounded) for quiet air.

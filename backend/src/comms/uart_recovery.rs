@@ -178,13 +178,29 @@ impl UartComms {
                 capacity_clock,
             );
             if let Some(cap) = write_state.radio_capacity.as_mut() {
-                cap.set_turn_bypass(mesh_write_bypasses_turn(
+                let bypass = mesh_write_bypasses_turn(
                     &transmission.frame().bytes,
                     transmission
                         .follower_frame()
                         .map(|follower| &follower.bytes[..]),
                     control_may_bypass,
-                ));
+                );
+                // On the locked grid mesh control never bypasses the slots, and
+                // a mesh write carrying an Abort goes in the safety slot.
+                let bypass = if cap.turn_slots_locked(capacity_wall, capacity_clock) {
+                    bypass
+                        && mesh_write_bypasses_turn(
+                            &transmission.frame().bytes,
+                            transmission
+                                .follower_frame()
+                                .map(|follower| &follower.bytes[..]),
+                            false,
+                        )
+                        && cap.safety_slot_open(capacity_wall, capacity_clock)
+                } else {
+                    bypass
+                };
+                cap.set_turn_bypass(bypass);
                 // Mesh control alone does not spend the station's turn: an
                 // Abort re-send waiting for the gap (range6: HEALTH took the
                 // gaps and the ABORT re-send left 1.3 s after the press) or the
@@ -235,7 +251,16 @@ impl UartComms {
                 .get(4..transmission.frame().bytes.len().saturating_sub(4))
                 .is_some_and(abort_readback_query)
                 && transmission.follower_frame().is_none();
+            let slot_bytes = transmission.frame().bytes.len()
+                + RAW_UART_FRAME_HEADER_SIZE
+                + transmission.follower_frame().map_or(0, |follower| {
+                    follower.bytes.len() + RAW_UART_FRAME_HEADER_SIZE
+                });
             let refused = stale_gap
+                || write_state.radio_capacity.as_ref().is_some_and(|cap| {
+                    !cap.turn_bypassed()
+                        && !cap.slot_write_fits(slot_bytes, capacity_wall, capacity_clock)
+                })
                 || write_state.radio_capacity.as_ref().is_some_and(|cap| {
                     if readback {
                         return !cap.ready_for(capacity_wall, capacity_clock, true);
