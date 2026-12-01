@@ -89,3 +89,39 @@ fn pico_i2c_data_payload_uses_the_common_link_envelope() {
     assert_eq!(kind, (RAW_UART_FRAME_SYNC_0, RAW_UART_FRAME_SYNC_1));
     assert_eq!(decoded, payload);
 }
+
+#[test]
+fn a_readonly_board_query_is_admitted_as_an_ordinary_frame() {
+    crate::telemetry_schema::initialize().unwrap();
+    let request = |operation: u8| {
+        let mut wire = [0u8; 32];
+        wire[0] = 1;
+        wire[1] = operation;
+        serialize::pack_packet(
+            &Packet::new(
+                crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST"),
+                &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")],
+                "GS",
+                1_800_000_000_000,
+                std::sync::Arc::from(&wire[..]),
+            )
+            .unwrap(),
+        )
+        .to_vec()
+    };
+    let query = request(0);
+    assert!(is_readonly_board_query(&query));
+    assert!(!closes_radio_packet_batch(255, &query));
+    assert!(radio_batch_control_contract(255, &query).is_none());
+    // RECOVER, RESYNC and RESET_ANY keep the control path.
+    for operation in 1..=3 {
+        let op = request(operation);
+        assert!(!is_readonly_board_query(&op), "operation {operation}");
+        let ty = crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST");
+        assert_eq!(
+            closes_radio_packet_batch(255, &op),
+            sedsnet::is_reliable_type(ty) && sedsnet::message_priority(ty) >= 16,
+            "operation {operation}"
+        );
+    }
+}
