@@ -20,7 +20,7 @@ independently.
   synced to the signed-in account.
 - [Radio slot grid](backend/radio-slot-grid.md): RF's network-time turns, the GS/RRLS
   numbered gap slots and their guard arithmetic, RF's beacon frame, and Abort
-  repetition on the radio until the rocket confirms Aborted.
+  repetition on the radio until the rocket confirms Aborted (slot rules opt-in).
 - [Station parameters](backend/station-parameters.md): equipment values set ahead of time
   (N2 and N2O regulator set pressures, N2 bottle pressure), served as a generic list for
   Settings > Ground Station; API, permissions, audit and storage.

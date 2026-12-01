@@ -66,7 +66,7 @@ A ground node writes in its slots only while all of these hold:
 3. it has not, in the last 5 s, dropped the lock because three AV-bay frames
    within 2 s ended later than 125 ms into a turn (RF's air was off the plan,
    for example RF restarted without time sync);
-4. `GS_RADIO_SLOTS` is not `0`.
+4. the slot rules are enabled: `GS_RADIO_SLOTS=1` (opt-in, see "Status").
 
 Otherwise it uses the heard-gap rules that predate the grid (write after
 hearing RF's air end; free-run after 1 s of silence). The 30 s hold is what lets
@@ -96,7 +96,7 @@ software logs it as a rejected command frame and otherwise ignores it.
 
 ## Abort on the radio
 
-- **No out-of-turn write.** On the locked grid the first write of an operator
+- **No out-of-turn write (slot rules on).** On the locked grid the first write of an operator
   Abort goes in the GS's next slot 0 (at most one turn, ≈ 7 ms later than the
   old out-of-turn write on average). Nothing else holds it there: no pacing,
   jitter or queue. Without a locked grid it goes at once, as before.
@@ -126,12 +126,28 @@ The RRLS's slot exists whether or not an RRLS is present; nobody else uses it.
 An RRLS joins by locking the grid (network time plus one locked beacon) and
 writing in slot 1; it leaves by going silent. The GS's slots do not change.
 
-## Turning it off
+## Turning it on, and status
 
-`GS_RADIO_SLOTS=0` (GS or RRLS process) keeps the heard-gap rules even with a
-locked grid. RF's grid lock is always on once it has network time; RF's turns
-on the grid are still within its earlier 60 ms burst window, so a ground node
+The slot rules are **off by default**. `GS_RADIO_SLOTS=1` in the GS and RRLS
+process environment turns them on; without it a locked grid changes nothing on
+the ground and the heard-gap rules apply, including the old out-of-turn first
+Abort write. RF's grid lock and beacon are always on once RF has network time:
+RF's turns still fall inside its earlier 60 ms burst window, so a ground node
 with slots off behaves as before.
+
+What applies in both modes: the operator Abort's ABORT copies repeat (in heard
+gaps, or in slot 0) with no 4.8 s cap until the rocket confirms Aborted.
+
+Why off: in the RFBoard26 full-bay network simulation (16 s, seven boards,
+image built from this branch) the station's uplink with the slot rules on was
+too small for its managed-variable traffic: the GroundStation underglow and
+buzzer 1-0-1 sequences and the managed-variable latency bound failed, where
+the heard-gap rules pass them (11 failed assertions against the 4 that dev
+also fails there). A fixed worst-case plan (RF air to 115 ms) leaves the
+station 120 + 49 B per turn where the heard gap allowed up to 345 B. Before the
+default changes: re-plan the gap against measured RF air ends (HITL item 1),
+or place the slots after RF's heard burst end when every ground node heard it,
+and re-run that simulation.
 
 ## Bench checklist (HITL, three RFD900x: GS, RRLS, rocket RF)
 
@@ -167,4 +183,4 @@ from the GS.
    packet ID), and the first copy of every command reaches CAN.
 7. **No telemetry regression.** Compare AV-bay telemetry delivery and the
    GS→RF command round trip (p50/p99) against the heard-gap build
-   (`GS_RADIO_SLOTS=0`) on the same bench for 10 minutes each.
+   (without `GS_RADIO_SLOTS=1`) on the same bench for 10 minutes each.
