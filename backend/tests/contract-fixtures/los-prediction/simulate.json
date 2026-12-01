@@ -1027,5 +1027,13 @@
     "lat_deg": 31.758,
     "lon_deg": -102.046
   },
+  "weather": {
+    "age_s": null,
+    "choice": "manual",
+    "fetched_ms": null,
+    "kind": "weather",
+    "provider": "manual",
+    "valid_time_ms": null
+  },
   "wind_source": "manual"
 }
