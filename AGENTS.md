@@ -37,6 +37,12 @@
 ## Testing Guidelines
 
 - Use `cargo test` from the repo root or a crate directory.
+- Tests read the station mode from `GS_TEST_STATION_MODE` (unset: normal), and the `firmware_sim` and
+  `raspberry_pi` features compile different code and tests. `python3 scripts/test_matrix.py` runs the
+  backend suite in every feature set (default, firmware_sim, raspberry_pi, both) x every mode (normal,
+  testing, test_fire, hitl, integrated_ground_test), the other workspace crates once, and with
+  `--fmt --python` rustfmt and the Python tests. Org GitHub Actions are disabled, so run it locally
+  before pushing backend changes; `-f`/`-m` narrow it, `--release` uses the release profile.
 - Place unit tests in `#[cfg(test)]` modules or add integration tests under `tests/`.
 - There is no stated coverage target; add tests alongside new logic when feasible.
 
