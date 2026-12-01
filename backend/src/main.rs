@@ -1190,6 +1190,33 @@ async fn main() -> anyhow::Result<()> {
             sedsnet::router::RetryTrackerLimits::default(),
         )?
     };
+    // S6 (serial break) of the active RFD profile: the modem closes an air
+    // packet this long after the last UART byte.
+    let serial_break_ms =
+        crate::comms::rfd_profile::active().map_or(10, |p| p.modem.serial_break_ms);
+    // Declared link estimate for path scheduling (SEDSnet 9 multipath: earliest
+    // expected delivery). GS -> RF over the RFD900x: 64 kbit/s air, halved by
+    // S5=1 ECC to 32 kbit/s; the 200 ms network-time turn gives the GS slot 0
+    // (up to 120 B, opens at 106 ms) and slot 2 (up to 49 B, opens at 176 ms):
+    // 169 B per 200 ms = 845 B/s. One-way latency: S6 (10 ms) + at least 4 ms
+    // modem TX setup + the mean wait for the next GS slot, which opens 70 ms
+    // or 130 ms apart: (70^2 + 130^2) / (2 * 200) = 54.5 ms, plus about 2 ms of
+    // UART for a typical frame (56 ms) = 70 ms at S6 = 10.
+    // See docs/backend/radio-slot-grid.md.
+    router.set_side_link_estimate(
+        rocket_side,
+        845,
+        ((serial_break_ms + 4 + 56) * 1_000).min(u64::from(u32::MAX)) as u32,
+    )?;
+    // TODO(radio FEC): the radio side runs FecParams::RADIO (k = 2, r = 1,
+    // flush 400 ms; startup_config::rocket_router_side_options), but on a
+    // compact-bundle side the router does not protect the bundles itself. Once
+    // the RFD slot rework lands, the radio bundle writer in comms (air_turn /
+    // the uart writer) must call `router.fec_protect_frame(rocket_side, bundle,
+    // emit)` after each bundle it writes and `router.fec_flush_side(rocket_side,
+    // false, emit)` at the end of its turn, sending what `emit` hands it inside
+    // the same slot. Those repairs bypass the router's backlog model, so the
+    // writer must count them against its own slot budget.
 
     let umbilical_side = if umbilical_comms.is_none() {
         None
@@ -1220,6 +1247,12 @@ async fn main() -> anyhow::Result<()> {
             )
         })
     };
+    if let Some(side) = umbilical_side {
+        // Declared link estimate (FEC stays AUTO here). GS -> gateway via the
+        // Pico-Fi: 1 Mbaud UART, 8N1 = 10 bits per byte = 100_000 B/s; about
+        // 2 ms one way through the Pico-Fi bridge.
+        router.set_side_link_estimate(side, 100_000, 2_000)?;
+    }
 
     rocket_comms
         .lock()
@@ -1242,8 +1275,6 @@ async fn main() -> anyhow::Result<()> {
     // Its physical minimum one-way delay besides the per-byte part: the modem
     // closes a packet S6 (serial break) after the last byte, then at least the
     // 4 ms TX setup. A true lower bound: the error bound rests on it.
-    let serial_break_ms =
-        crate::comms::rfd_profile::active().map_or(10, |p| p.modem.serial_break_ms);
     router.set_side_timesync_min_delay(
         rocket_side,
         ((serial_break_ms + 4) * 1_000_000).min(u64::from(u32::MAX)) as u32,

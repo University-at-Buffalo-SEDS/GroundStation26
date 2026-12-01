@@ -390,6 +390,10 @@ pub(super) fn rocket_router_side_options(
         ..Default::default()
     }
     .with_small_packet_transport(RADIO_SIDE_MAX_FRAME_BYTES)
+    // Packet FEC on the radio: k = 2, r = 1, flush 400 ms, adaptive. With
+    // compact bundles the router does not protect the bundles itself; see the
+    // TODO(radio FEC) at the rocket_comms side in main.rs for the writer's part.
+    .with_fec(sedsnet::fec::FecParams::RADIO)
 }
 /// `GS_COMPACT_BUNDLE=0` withdraws the compact-bundle offer (A/B and field fallback).
 pub(super) fn compact_bundle_enabled() -> bool {

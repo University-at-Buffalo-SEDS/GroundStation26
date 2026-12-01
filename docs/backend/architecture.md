@@ -55,6 +55,23 @@ Why it matters:
 
 - this file is where the backend process is wired together
 
+SEDSnet sides (SEDSnet 9.0):
+
+| Side | Packet FEC | Declared link estimate | Derivation |
+| --- | --- | --- | --- |
+| `rocket_comms` (RFD900x radio) | `FecParams::RADIO` (`startup_config::rocket_router_side_options`) | 845 B/s, 70 ms one way | 64 kbit/s air, 32 kbit/s with S5=1 ECC; GS slot 0 (120 B) + slot 2 (49 B) per 200 ms turn = 169 B / 200 ms; S6 10 ms + 4 ms TX setup + mean wait for the next GS slot 54.5 ms + about 2 ms UART ([radio-slot-grid.md](radio-slot-grid.md)). The latency follows the active RFD profile's S6. |
+| `umbilical_comms` (Pico-Fi UART) | `FecParams::AUTO` (the default) | 100 000 B/s, 2 ms one way | 1 Mbaud 8N1 = 10 bits per byte |
+
+The link estimates feed SEDSnet's per-frame path scheduling (earliest expected
+delivery) when a board is reachable both over the umbilical and the radio;
+measurement refines them. On a side that offers compact bundles the router
+protects nothing itself: the radio writer still has to call
+`fec_protect_frame` / `fec_flush_side` (see `TODO(radio FEC)` in `main.rs`).
+Until then the GS sends no repairs on the radio while the side offers compact
+bundles (the default; with `GS_COMPACT_BUNDLE=0` the router protects the
+frames it hands the side itself). The RRLS listener's
+shadow side is receive-only and needs no estimate.
+
 ### `backend/src/state.rs`
 
 Layout: `state.rs` defines `AppState`; its methods are grouped by concern under `state/` (`boards.rs`, `launch_clock.rs`, `umbilical_and_flight.rs`, `notifications_and_policy.rs`, `recording_and_caches.rs`) and its tests under `state/tests/`.

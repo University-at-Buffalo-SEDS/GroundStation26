@@ -9,9 +9,10 @@ fn station_heartbeat_packet(
     let mut endpoints = sedsnet::endpoints_from_datatype(ty).to_vec();
     let sender = router.sender();
     if sender.as_ref() == Board::GroundStation.sender_id() {
-        // HEART_BEAT is shared by several boards. Once discovery converges,
-        // one physical branch can satisfy that endpoint and exclude the fill
-        // watchdogs. Their unique control endpoints keep both routes selected.
+        // HEART_BEAT is shared by several boards. With SEDSnet 8, once
+        // discovery converged one physical branch could satisfy that endpoint
+        // and exclude the fill watchdogs. Their unique control endpoints keep
+        // both routes selected whatever the router's path choice.
         for name in ["ACTUATOR_BOARD", "VALVE_BOARD"] {
             let endpoint = crate::telemetry_schema::endpoint(name);
             if !endpoints.contains(&endpoint) {
@@ -174,12 +175,13 @@ mod tests {
             }
         }
         let hits = hits.lock().unwrap();
+        // Before 6 s the plain schema recipients (HEART_BEAT only) are sent.
+        // SEDSnet 8 let one branch satisfy that shared endpoint and never
+        // reached the fill watchdogs; SEDSnet 9 copies a multi-destination
+        // frame to every branch, so that phase is no longer a negative
+        // control. The explicit watchdog endpoints must still reach both
+        // fill boards every time.
         for board in [5, 6] {
-            assert!(
-                !hits.iter().any(|&(at, node)| at < 6_000 && node == board),
-                "legacy default recipient policy unexpectedly reached {}",
-                names[board]
-            );
             for at in (6_000..=12_000).step_by(500) {
                 assert!(
                     hits.contains(&(at, board)),
