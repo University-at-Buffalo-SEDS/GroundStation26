@@ -115,6 +115,16 @@ impl Peers {
             host,
             peers: Vec::new(),
         };
+        // Each peer is a second path to a board that the test's own side
+        // often already reaches (a stand-in umbilical or radio side). SEDSnet
+        // 9 schedules a single-destination frame on one of those paths
+        // (earliest expected delivery); the tests built on this fixture read
+        // the frame on their own side and expect the peer to answer, so keep
+        // locally sent frames on every eligible path as before.
+        fixture
+            .host
+            .set_source_route_mode(None, sedsnet::RouteSelectionMode::Fanout)
+            .unwrap();
         if fixture.host.network_time_ms().is_none() {
             crate::telemetry_task::refresh_host_network_time(
                 &fixture.host,
