@@ -95,7 +95,8 @@ pub(crate) struct ConfigRequest {
     pub custom: Option<custom::CustomSource>,
 }
 
-/// Clamp a request to the DAC's linear range and build the pin-volt command.
+/// Check a request against the DAC output limit (refused outside it, never
+/// clamped), clamp its timing fields and build the pin-volt command.
 /// Returns the command and the names of the fields the GS clamped. An
 /// arbitrary request is planned by `custom::build` and the upload instead.
 pub(crate) fn plan_command(
@@ -149,25 +150,17 @@ pub(crate) fn plan_command(
         }
         c
     };
-    let offset = clamp(
-        request.offset_v / model::BUFFER_GAIN,
-        model::DAC_MIN_V,
-        model::DAC_MAX_V,
-        "offset",
-        true,
-    );
-    let amplitude = if w == Waveform::Dc {
-        0.0
+    // Refused, never clamped: the DAQ refuses the same request (OUT_OF_RANGE).
+    let has_amplitude = w != Waveform::Dc;
+    let offset = (request.offset_v / model::BUFFER_GAIN) as f32;
+    let amplitude = if has_amplitude {
+        (request.amplitude_v / model::BUFFER_GAIN) as f32
     } else {
-        let room = (offset - model::DAC_MIN_V).min(model::DAC_MAX_V - offset);
-        clamp(
-            request.amplitude_v / model::BUFFER_GAIN,
-            0.0,
-            room,
-            "amplitude",
-            true,
-        )
+        0.0
     };
+    if !waveform::request_in_range(offset, amplitude, has_amplitude) {
+        return Err(out_of_range_message(request, has_amplitude));
+    }
     let (f_lo, f_hi) = if w == Waveform::Noise {
         (waveform::NOISE_RATE_MIN_HZ, waveform::UPDATE_MAX_HZ)
     } else {
@@ -240,9 +233,9 @@ pub(crate) fn plan_command(
         Waveform::Chirp if request.log_sweep => wire::FLAG_LOG_SWEEP,
         _ => 0,
     };
-    // Exactly the DAQ's float clamp, so it applies these values unchanged.
-    let (offset_f, amplitude_f) =
-        waveform::clamp_pin(offset as f32, amplitude as f32, w != Waveform::Dc);
+    // Exactly the DAQ's float clamp, so it applies these values unchanged
+    // (in range, this moves a value by at most the request tolerance).
+    let (offset_f, amplitude_f) = waveform::clamp_pin(offset, amplitude, has_amplitude);
     Ok((
         Command {
             channel: request.channel,
@@ -271,9 +264,31 @@ pub(crate) fn plan_command(
     ))
 }
 
-/// The command that plays an uploaded normalized shape: amplitude, offset,
-/// phase and frequency clamp exactly as for a sine, then the update rate
-/// (frequency x length) is held within the DAC limit.
+/// The 4xx text for a request outside the DAC output limit.
+pub(crate) fn out_of_range_message(request: &ConfigRequest, has_amplitude: bool) -> String {
+    let (lo, hi) = (model::DAC_MIN_V, model::DAC_MAX_V);
+    let g = model::BUFFER_GAIN;
+    let asked = if has_amplitude {
+        format!(
+            "Requested {:.3} to {:.3} V at P10 (offset {} V, amplitude {} V)",
+            request.offset_v - request.amplitude_v,
+            request.offset_v + request.amplitude_v,
+            request.offset_v,
+            request.amplitude_v
+        )
+    } else {
+        format!("Requested {:.3} V at P10", request.offset_v)
+    };
+    format!(
+        "{asked} is refused: DAC output must stay within {lo:.2}\u{2013}{hi:.2} V at the DAC pin ({:.2}\u{2013}{:.2} V at P10 with the x{g} buffer).",
+        lo * g,
+        hi * g
+    )
+}
+
+/// The command that plays an uploaded normalized shape: amplitude and offset
+/// are checked, and phase and frequency clamp, exactly as for a sine; then
+/// the update rate (frequency x length) is held within the DAC limit.
 pub(crate) fn plan_arbitrary(
     request: &ConfigRequest,
     table: &custom::CustomTable,

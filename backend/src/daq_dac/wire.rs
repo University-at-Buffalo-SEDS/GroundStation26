@@ -302,6 +302,12 @@ pub const FLAG_HARDWARE_READY: u8 = 1;
 // Wire flag the DAQ sets in its status; the station does not act on it yet.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const FLAG_READBACK: u8 = 2;
+/// An output started from the ST-Link bench is running (its sequence is
+/// not one the station sent).
+pub const FLAG_BENCH_OUTPUT: u8 = 4;
+/// The DAQ's write-level guard has clamped a code since boot (should never
+/// happen: every table is already inside the limit).
+pub const FLAG_GUARD_CLAMPED: u8 = 8;
 
 impl Status {
     pub fn decode(b: &[u8]) -> Option<Self> {
@@ -405,6 +411,8 @@ pub fn last_result_name(code: u8) -> &'static str {
         4 => "hardware_error",
         5 => "not_ready",
         6 => "table_mismatch",
+        7 => "out_of_range",
+        8 => "refused_network",
         _ => "unknown",
     }
 }
@@ -417,6 +425,7 @@ pub fn disable_reason_name(code: u8) -> &'static str {
         3 => "abort",
         4 => "lease_expired",
         5 => "hardware_error",
+        6 => "network",
         _ => "unknown",
     }
 }
@@ -581,6 +590,11 @@ mod tests {
         // Re-encoding gives identical bytes (NaN keeps its bit pattern).
         assert_eq!(s.encode(), b);
         assert_eq!(last_result_name(6), "table_mismatch");
+        assert_eq!(last_result_name(7), "out_of_range");
+        assert_eq!(last_result_name(8), "refused_network");
+        assert_eq!(last_result_name(9), "unknown");
+        assert_eq!(disable_reason_name(6), "network");
+        assert_eq!(disable_reason_name(7), "unknown");
         assert_eq!(table_state_name(3), "crc_error");
     }
 

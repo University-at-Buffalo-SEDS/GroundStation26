@@ -4,6 +4,7 @@
 //! achieved frequency before sending, and checks the table CRC the DAQ
 //! reports. Keep every expression in the order the spec writes it: the
 //! tables are only identical because both sides round the same operations.
+use super::model::{DAC_LIMIT_TOLERANCE_V, DAC_MAX_V, DAC_MIN_V};
 use super::wire::{ChannelStatus, Command, FLAG_RAMP_DOWN, Waveform};
 use serde::Serialize;
 
@@ -28,11 +29,11 @@ pub const DWELL_MIN_MS: u32 = 10;
 pub const DWELL_MAX_MS: u32 = 20_000;
 pub const DUTY_MIN_Q16: u16 = 656;
 pub const DUTY_MAX_Q16: u16 = 64_880;
-/// The linear range in codes (0.20 and 3.10 V).
-#[cfg(test)]
-pub const CODE_LO: u16 = 248;
-#[cfg(test)]
-pub const CODE_HI: u16 = 3847;
+/// The only codes the DAC plays: the smallest code at or above DAC_MIN_V,
+/// ceil(0.10 * 4095 / 3.3) = 125, and the largest at or below DAC_MAX_V,
+/// floor(2.00 * 4095 / 3.3) = 2481.
+pub const CODE_LO: u16 = 125;
+pub const CODE_HI: u16 = 2481;
 pub const FREQ_TOLERANCE: f64 = 1e-5;
 const SPLIT_TRIES: f64 = 64.0;
 const CHOOSE_SPLIT_TRIES: f64 = 3.0;
@@ -99,12 +100,20 @@ pub fn unit(waveform: Waveform, flags: u8, duty_q16: u16, x: f64) -> f64 {
     }
 }
 
+/// floor(v * 4095 / 3.3 + 0.5) saturated to CODE_LO..CODE_HI (NaN gives
+/// CODE_LO): no table holds a code outside the output limit.
 pub fn volts_to_code(volts: f64) -> u16 {
     if !(volts > 0.0) {
-        return 0;
+        return CODE_LO;
     }
     let code = (volts * 4095.0 / VREF_V + 0.5).floor();
-    if code >= 4095.0 { 4095 } else { code as u16 }
+    if code <= f64::from(CODE_LO) {
+        CODE_LO
+    } else if code >= f64::from(CODE_HI) {
+        CODE_HI
+    } else {
+        code as u16
+    }
 }
 
 pub fn code_to_volts(code: u16) -> f64 {
@@ -451,11 +460,26 @@ pub fn expected_status_crc(ch: &ChannelStatus) -> Option<u32> {
     fill(&p, ch.samples).map(|t| crc32(&t))
 }
 
-/// The DAQ's float clamp of amplitude/offset, so a command the GS sends is
-/// already exactly what the DAQ applies (no 1-ulp re-clamp on the DAQ).
+/// The DAQ's request check: offset (DC) or offset +/- amplitude (every
+/// other waveform) within the output limit, on the float32 values it
+/// receives widened to double. The DAQ refuses anything else (OUT_OF_RANGE).
+pub fn request_in_range(offset_v: f32, amplitude_v: f32, has_amplitude: bool) -> bool {
+    let o = f64::from(offset_v);
+    let a = f64::from(amplitude_v);
+    let lo = DAC_MIN_V - DAC_LIMIT_TOLERANCE_V;
+    let hi = DAC_MAX_V + DAC_LIMIT_TOLERANCE_V;
+    if !has_amplitude {
+        return lo <= o && o <= hi;
+    }
+    a >= 0.0 && o - a >= lo && o + a <= hi
+}
+
+/// The DAQ's float clamp of amplitude/offset (a second layer behind the
+/// request check), so a command the GS sends is already exactly what the
+/// DAQ applies (no 1-ulp re-clamp on the DAQ).
 pub fn clamp_pin(offset_v: f32, amplitude_v: f32, has_amplitude: bool) -> (f32, f32) {
-    let lo = 0.20f64 as f32;
-    let hi = 3.10f64 as f32;
+    let lo = DAC_MIN_V as f32;
+    let hi = DAC_MAX_V as f32;
     let o = offset_v.clamp(lo, hi);
     if !has_amplitude {
         return (o, 0.0);
@@ -482,20 +506,22 @@ mod tests {
         }
     }
 
-    /// DAQ-Board tests/test_dac_waveforms.py GOLDEN, computed by the firmware C.
+    /// DAQ-Board tests/test_dac_waveforms.py GOLDEN, computed by the firmware C
+    /// (request clamped by daq_dac_clamp, as the GS does with clamp_pin). The
+    /// full-range 1.05 +/- 0.95 V requests reach both saturated codes.
     #[test]
     fn golden_vectors_match_the_firmware() {
         #[rustfmt::skip]
         let golden: [(&str, Waveform, u8, f32, f32, f32, u16, u16, u16, u32, f32, u32, u16, u16, u16, u32); 10] = [
-            ("sine10", Waveform::Sine, 0, 1.0, 1.6, 10.0, 0, 32768, 0, 0, 0.0, 0, 256, 0, 62499, 0x81CD_D413),
-            ("sine123p90", Waveform::Sine, 0, 1.0, 1.6, 123.4, 16384, 32768, 0, 0, 0.0, 0, 236, 0, 5493, 0xAF1D_0167),
-            ("square50d25", Waveform::Square, 0, 1.0, 1.6, 50.0, 0, 16384, 0, 0, 0.0, 0, 256, 0, 12499, 0x4C82_9B77),
-            ("tri1", Waveform::Triangle, 0, 1.0, 1.6, 1.0, 0, 32768, 0, 0, 0.0, 0, 256, 9, 62499, 0x8BF0_BFDD),
-            ("saw7777", Waveform::Sawtooth, 0, 1.0, 1.6, 7777.0, 0, 32768, 0, 0, 0.0, 0, 18, 0, 1142, 0xF74D_8A08),
-            ("sawdown2p5", Waveform::Sawtooth, 1, 1.0, 1.6, 2.5, 0, 32768, 0, 0, 0.0, 0, 256, 3, 62499, 0xA444_C715),
-            ("stair11", Waveform::Staircase, 0, 1.0, 1.6, 0.0, 0, 32768, 11, 500, 0.0, 0, 11, 1249, 63999, 0x4367_5E77),
-            ("noise1k", Waveform::Noise, 0, 0.5, 1.6, 1000.0, 0, 32768, 0, 0, 0.0, 0, 256, 3, 39999, 0x806C_5080),
-            ("chirp10to1k", Waveform::Chirp, 0, 1.0, 1.6, 10.0, 0, 32768, 0, 0, 1000.0, 10000, 200, 1, 39999, 0x70F8_CF62),
+            ("sine10", Waveform::Sine, 0, 0.95, 1.05, 10.0, 0, 32768, 0, 0, 0.0, 0, 256, 0, 62499, 0xE78D_1CA2),
+            ("sine123p90", Waveform::Sine, 0, 0.95, 1.05, 123.4, 16384, 32768, 0, 0, 0.0, 0, 236, 0, 5493, 0xA0BC_4852),
+            ("square50d25", Waveform::Square, 0, 0.95, 1.05, 50.0, 0, 16384, 0, 0, 0.0, 0, 256, 0, 12499, 0xEA59_EBFD),
+            ("tri1", Waveform::Triangle, 0, 0.95, 1.05, 1.0, 0, 32768, 0, 0, 0.0, 0, 256, 9, 62499, 0xBCF4_F94F),
+            ("saw7777", Waveform::Sawtooth, 0, 0.95, 1.05, 7777.0, 0, 32768, 0, 0, 0.0, 0, 18, 0, 1142, 0x587B_142D),
+            ("sawdown2p5", Waveform::Sawtooth, 1, 0.95, 1.05, 2.5, 0, 32768, 0, 0, 0.0, 0, 256, 3, 62499, 0x62B6_ECBB),
+            ("stair11", Waveform::Staircase, 0, 0.95, 1.05, 0.0, 0, 32768, 11, 500, 0.0, 0, 11, 1249, 63999, 0x0FEA_7B9F),
+            ("noise1k", Waveform::Noise, 0, 0.5, 1.05, 1000.0, 0, 32768, 0, 0, 0.0, 0, 256, 3, 39999, 0x719B_BB61),
+            ("chirp10to1k", Waveform::Chirp, 0, 0.95, 1.05, 10.0, 0, 32768, 0, 0, 1000.0, 10000, 200, 1, 39999, 0xB4D2_8B86),
             ("dc1p25", Waveform::Dc, 0, 0.0, 1.25, 0.0, 0, 32768, 0, 0, 0.0, 0, 1, 0, 0, 0x2F22_AB05),
         ];
         for (
@@ -517,6 +543,8 @@ mod tests {
             crc,
         ) in golden
         {
+            assert!(request_in_range(off, amp, w != Waveform::Dc), "{name}");
+            let (off, amp) = clamp_pin(off, amp, w != Waveform::Dc);
             let mut c = command(w, amp, off, f);
             c.flags = flags;
             c.phase_q16 = phase;
@@ -529,6 +557,10 @@ mod tests {
             assert_eq!(
                 (p.samples, p.psc, p.arr, p.table_crc),
                 (n, psc, arr, crc),
+                "{name}"
+            );
+            assert!(
+                p.table.iter().all(|c| (CODE_LO..=CODE_HI).contains(c)),
                 "{name}"
             );
         }
@@ -549,25 +581,30 @@ mod tests {
             })
             .collect();
         assert_eq!(shape_crc(&shape), 0x7911_9F9E);
-        let mut c = command(Waveform::Arbitrary, 1.0, 1.6, 100.0);
+        let (off, amp) = clamp_pin(1.05, 0.95, true);
+        let mut c = command(Waveform::Arbitrary, amp, off, 100.0);
         c.phase_q16 = 16384;
         let p = plan_shape(&c, &shape).unwrap();
         assert_eq!(
             (p.samples, p.psc, p.arr, p.table_crc),
-            (64, 0, 24999, 0xA7B9_3781)
+            (64, 0, 24999, 0xF66F_A212)
+        );
+        assert_eq!(
+            (p.table.iter().min(), p.table.iter().max()),
+            (Some(&CODE_LO), Some(&CODE_HI))
         );
         // Same shape at another frequency and amplitude: retimed and rescaled.
         let mut c2 = c;
         c2.frequency_hz = 1000.0;
         c2.amplitude_v = 0.5;
-        c2.offset_v = 2.0;
+        c2.offset_v = 1.0;
         c2.phase_q16 = 0;
         let q = plan_shape(&c2, &shape).unwrap();
         assert_eq!((q.frequency_hz, q.update_hz), (1000.0, 64_000.0));
         for (i, code) in q.table.iter().enumerate() {
             assert_eq!(
                 *code,
-                volts_to_code(2.0 + 0.5 * (f64::from(shape[i]) / 32767.0))
+                volts_to_code(1.0 + 0.5 * (f64::from(shape[i]) / 32767.0))
             );
         }
         // Quarter-turn phase rotates by n/4.
@@ -582,16 +619,28 @@ mod tests {
             let x = f64::from(i) / 791.9;
             assert!((sin_turns(x) - (std::f64::consts::TAU * x).sin()).abs() < 1e-11);
         }
-        assert_eq!(volts_to_code(f64::from(0.2f64 as f32)), 248);
-        assert_eq!(volts_to_code(0.2), CODE_LO);
-        assert_eq!(volts_to_code(3.1), CODE_HI);
+        // The limit codes: ceil(0.10 * 4095 / 3.3) and floor(2.00 * 4095 / 3.3).
+        assert_eq!((CODE_LO, CODE_HI), (125, 2481));
+        assert_eq!(f64::from(CODE_LO), (DAC_MIN_V * 4095.0 / VREF_V).ceil());
+        assert_eq!(f64::from(CODE_HI), (DAC_MAX_V * 4095.0 / VREF_V).floor());
+        assert!(code_to_volts(CODE_LO) >= DAC_MIN_V && code_to_volts(CODE_LO - 1) < DAC_MIN_V);
+        assert!(code_to_volts(CODE_HI) <= DAC_MAX_V && code_to_volts(CODE_HI + 1) > DAC_MAX_V);
+        // Saturation at both ends (0.10 V rounds to 124 and 2.00 V to 2482).
+        assert_eq!(volts_to_code(0.1), CODE_LO);
+        assert_eq!(volts_to_code(f64::from(0.1f32)), CODE_LO);
+        assert_eq!(volts_to_code(2.0), CODE_HI);
+        assert_eq!(volts_to_code(0.1015), 126);
+        assert_eq!(volts_to_code(1.9985), 2480);
         assert_eq!(
             (
                 volts_to_code(-1.0),
+                volts_to_code(0.0),
                 volts_to_code(f64::NAN),
-                volts_to_code(9.0)
+                volts_to_code(f64::NEG_INFINITY),
+                volts_to_code(9.0),
+                volts_to_code(f64::INFINITY)
             ),
-            (0, 0, 4095)
+            (CODE_LO, CODE_LO, CODE_LO, CODE_LO, CODE_HI, CODE_HI)
         );
         assert_eq!(volts_to_code(1.65), 2048);
         assert_eq!(volts_to_code(f64::from(1.65f32)), 2047);
@@ -654,7 +703,28 @@ mod tests {
         };
         // A different applied amplitude still predicts a self-consistent CRC.
         assert!(expected_status_crc(&off_by_ulp).is_some());
-        assert_eq!(clamp_pin(3.0, 1.0, true), (3.0, (3.10f64 as f32) - 3.0));
-        assert_eq!(clamp_pin(9.0, 1.0, false).1, 0.0);
+        assert_eq!(clamp_pin(1.5, 1.0, true), (1.5, (2.00f64 as f32) - 1.5));
+        assert_eq!(clamp_pin(9.0, 1.0, false), (2.0, 0.0));
+    }
+
+    #[test]
+    fn request_range_is_refused_not_clamped() {
+        // DC: offset only, amplitude ignored.
+        assert!(request_in_range(0.1, 0.0, false) && request_in_range(2.0, 0.0, false));
+        assert!(request_in_range(1.0, 5.0, false));
+        assert!(!request_in_range(0.0999, 0.0, false));
+        assert!(!request_in_range(2.0001, 0.0, false));
+        assert!(!request_in_range(f32::NAN, 0.0, false));
+        // Every other waveform: offset +/- amplitude inside the limit.
+        assert!(request_in_range(1.05, 0.95, true));
+        assert!(request_in_range(1.9, 0.1, true));
+        assert!(request_in_range(0.1, 0.0, true) && request_in_range(2.0, 0.0, true));
+        assert!(!request_in_range(1.05, 0.9501, true));
+        assert!(!request_in_range(1.5, 0.6, true));
+        assert!(!request_in_range(0.5, 0.4001, true));
+        assert!(!request_in_range(1.0, -0.1, true));
+        assert!(!request_in_range(0.0999, 0.0, true));
+        assert!(!request_in_range(2.0001, 0.0, true));
+        assert!(!request_in_range(f32::INFINITY, 0.0, true));
     }
 }

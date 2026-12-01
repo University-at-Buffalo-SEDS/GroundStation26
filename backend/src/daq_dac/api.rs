@@ -214,7 +214,7 @@ pub(crate) async fn post_config(
                 )
             } else {
                 format!(
-                    "DAC channel {} output on with {} clamped to the DAC's 0.4..6.2 V connector range.",
+                    "DAC channel {} output on with {} clamped to the DAC's limits.",
                     command.channel,
                     clamped.join(", ")
                 )
@@ -411,6 +411,10 @@ struct StatusView {
     status_age_ms: Option<u64>,
     status_fresh: bool,
     any_active: bool,
+    /// An ST-Link bench output is running on the DAQ.
+    bench_output: bool,
+    /// The DAQ's write-level guard clamped a code since boot (a fault).
+    guard_clamped: bool,
     buffer_gain: f64,
     dac_pin_range_v: [f64; 2],
     connector_range_v: [f64; 2],
