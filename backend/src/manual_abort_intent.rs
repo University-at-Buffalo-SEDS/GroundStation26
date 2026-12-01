@@ -61,6 +61,9 @@ impl ManualAbortIntent {
         // A radio test that rejects the direct AV-bay link decides first how
         // this Abort leaves (lifted now when silent; radio_reject_test).
         crate::radio_reject_test::note_operator_abort();
+        // A radio statistics read (modem command mode) gives the radio back
+        // at once (comms::radio_link_stats).
+        crate::comms::radio_link_stats::note_abort_requested();
         let epoch = {
             let mut state = self.state.lock().unwrap();
             state.epoch = state.epoch.saturating_add(1);

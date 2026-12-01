@@ -217,6 +217,11 @@ pub(super) struct Driver<'a> {
     pub(super) deadline: Duration,
     pub(super) rx: Vec<u8>,
     pub(super) saw_plus_ok: bool,
+    /// Set once `+++` reached the modem: it may enter command mode.
+    pub(super) plus_sent: bool,
+    /// Polled at every wait; true ends the run with `Abort::Cancelled` (the
+    /// link-statistics read gives the radio back at once for an Abort).
+    pub(super) cancel: Option<&'a dyn Fn() -> bool>,
 }
 #[derive(Debug, Default)]
 pub(super) struct Answer {
@@ -227,6 +232,7 @@ pub(super) struct Answer {
 pub(super) enum Abort {
     Io(io::Error),
     Deadline,
+    Cancelled,
 }
 impl From<io::Error> for Abort {
     fn from(error: io::Error) -> Self {
@@ -236,6 +242,9 @@ impl From<io::Error> for Abort {
 pub(super) const RX_LIMIT: usize = 16 * 1024;
 impl Driver<'_> {
     pub(super) fn left(&self) -> Result<Duration, Abort> {
+        if self.cancel.is_some_and(|cancel| cancel()) {
+            return Err(Abort::Cancelled);
+        }
         let now = self.io.now();
         if now >= self.deadline {
             return Err(Abort::Deadline);
@@ -244,8 +253,20 @@ impl Driver<'_> {
     }
     pub(super) fn sleep(&mut self, duration: Duration) -> Result<(), Abort> {
         let duration = duration.min(self.left()?);
-        self.io.sleep(duration);
-        Ok(())
+        if self.cancel.is_none() {
+            self.io.sleep(duration);
+            return Ok(());
+        }
+        // Cancellable: wake every 20 ms to poll the cancel condition.
+        let until = self.io.now() + duration;
+        loop {
+            let now = self.io.now();
+            if now >= until {
+                return Ok(());
+            }
+            self.io.sleep((until - now).min(Duration::from_millis(20)));
+            self.left()?;
+        }
     }
     /// Retries partial writes; a write that makes no progress is an error.
     pub(super) fn write_all(&mut self, mut bytes: &[u8]) -> Result<(), Abort> {
@@ -382,6 +403,7 @@ impl Driver<'_> {
             self.drain(Duration::from_millis(200))?;
             // Release notes 2.69: three '+' in quick succession are accepted.
             self.write_all(b"+++")?;
+            self.plus_sent = true;
             if self.wait_for_plus_ok()? {
                 self.saw_plus_ok = true;
                 // Confirm: air data can contain "OK". In command mode the

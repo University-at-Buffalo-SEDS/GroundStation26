@@ -430,6 +430,60 @@ pub(super) async fn post_radio_modem_check(
             .into_response(),
     }
 }
+/// Link statistics: the station's host counters and the modem's own
+/// (`ATI7`) reads. See docs/backend/radio-link-stats.md.
+pub(super) async fn get_radio_link_stats(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = authorize_headers(&state, &headers, Permission::ViewData).await {
+        return response;
+    }
+    Json(crate::comms::radio_link_stats::status()).into_response()
+}
+/// Explicit operator request to read the modem's link statistics. Holds the
+/// radio about 3 s; refused unless the station is in Startup or Idle with
+/// nothing running, no Abort pending and no RRLS relay; cancelled by an Abort.
+pub(super) async fn post_radio_link_stats_read(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let principal = match authorize_headers(&state, &headers, Permission::SendCommands).await {
+        Ok(principal) => principal,
+        Err(response) => return response,
+    };
+    if principal.anonymous {
+        return (
+            StatusCode::UNAUTHORIZED,
+            "Sign in to read the radio link statistics.",
+        )
+            .into_response();
+    }
+    if !principal.allows_command_name("RadioModemCheck") {
+        return (
+            StatusCode::FORBIDDEN,
+            "RadioModemCheck command permission is required.",
+        )
+            .into_response();
+    }
+    // Re-evaluate now rather than trusting the 250 ms refresh.
+    crate::comms::rfd_modem::set_gate(crate::comms::rfd_modem::station_block_reason(&state));
+    crate::comms::radio_link_stats::set_gate(crate::comms::radio_link_stats::block_reason(&state));
+    match crate::comms::rfd_modem::request_link_stats_read(
+        crate::comms::radio_link_stats::ReadTrigger::Operator,
+    ) {
+        Ok(()) => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({"accepted": true})),
+        )
+            .into_response(),
+        Err(reason) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"accepted": false, "reason": reason})),
+        )
+            .into_response(),
+    }
+}
 pub(super) async fn get_network_diagnostics(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

@@ -602,6 +602,9 @@ async fn main() -> anyhow::Result<()> {
     crate::sequence_access::restore(&state);
     crate::panel_control::restore(&state);
     comms::rfd_modem::set_gate(comms::rfd_modem::station_block_reason(&state));
+    // Radio link statistics: host counters every 10 s, operator or opt-in
+    // idle-poll modem reads (comms::radio_link_stats).
+    comms::radio_link_stats::spawn(state.clone());
     {
         let state = state.clone();
         tokio::spawn(async move {

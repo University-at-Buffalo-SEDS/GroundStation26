@@ -6,6 +6,8 @@ pub(crate) mod ingress_hold;
 pub(crate) mod link_quality;
 #[path = "picofi_tcp.rs"]
 mod picofi_tcp;
+#[path = "comms/radio_link_stats.rs"]
+pub(crate) mod radio_link_stats;
 #[cfg(test)]
 #[path = "comms/retry_tracker_tests.rs"]
 pub(crate) mod retry_tracker_tests;

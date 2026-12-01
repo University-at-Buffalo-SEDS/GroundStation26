@@ -477,6 +477,76 @@ pub(super) async fn radio_modem(app: &axum::Router, out: &mut Fixtures) {
     assert_eq!(keys(&live), keys(&value), "the route serves this type");
     out.add("radio/modem", value);
 }
+/// `GET /api/radio/link_stats`. Process-wide like the modem route, so the
+/// fixture is the `Status` type filled with two operator reads of a SiK-format
+/// `ATI7` report and their derived intervals; the route must serve the same
+/// fields.
+pub(super) async fn radio_link_stats(app: &axum::Router, out: &mut Fixtures) {
+    use crate::comms::radio_link_stats::{
+        self as stats, HostInterval, HostTotals, ModemSample, ReadOutcome, ReadTrigger,
+    };
+    let report = |line: &str| stats::parse_ati7(&[line.to_string()]).unwrap();
+    let first = report(
+        "L/R RSSI: 182/176  L/R noise: 41/39 pkts: 37  txe=0 rxe=4 stx=0 srx=0 ecc=0/0 temp=38 dco=0",
+    );
+    let second = report(
+        "L/R RSSI: 176/0  L/R noise: 43/0 pkts: 412  txe=0 rxe=9 stx=0 srx=0 ecc=0/0 temp=39 dco=0",
+    );
+    let then = HostTotals {
+        good_frames: 5_000,
+        crc_failures: 7,
+        radio_rx_packets: Some(9_000),
+        radio_tx_packets: Some(3_000),
+        radio_tx_retries: Some(40),
+    };
+    let now = HostTotals {
+        good_frames: 5_430,
+        crc_failures: 10,
+        radio_rx_packets: Some(9_600),
+        radio_tx_packets: Some(3_200),
+        radio_tx_retries: Some(46),
+    };
+    let modem = stats::modem_delta(&first, &second, 60_000);
+    let host = stats::host_delta(&then, &now, 60_000);
+    let sample = ModemSample {
+        unix_ms: 1_700_000_060_000,
+        trigger: ReadTrigger::Operator,
+        outcome: ReadOutcome::Read,
+        summary: "modem link statistics read".into(),
+        identity: Some("RFD ASYNC 4.03 on RFD900X2".into()),
+        signal: Some(stats::signal(&second)),
+        counters: Some(second),
+        modem_interval: Some(modem),
+        host_interval: Some(host),
+        damaged_vs_lost: Some(stats::damaged_vs_lost(&modem, Some(&host))),
+        raw: vec!["L/R RSSI: 176/0  L/R noise: 43/0 pkts: 412  txe=0 rxe=9 stx=0 srx=0 ecc=0/0 temp=39 dco=0".into()],
+        radio_hold_ms: 2_950,
+        data_mode: "resumed",
+        host_totals: None,
+    };
+    let interval = HostInterval {
+        end_unix_ms: 1_700_000_060_000,
+        delta: stats::host_delta(&then, &now, 10_000),
+        modem_hold: true,
+    };
+    let status = stats::Status {
+        available: true,
+        read_allowed: true,
+        blocked_reason: None,
+        running: false,
+        poll_period_s: None,
+        host_period_ms: stats::HOST_PERIOD_MS,
+        last_read: Some(sample.clone()),
+        reads: vec![sample],
+        host_recent: vec![interval],
+        host_last_5_min: stats::sum_host(&[interval]),
+    };
+    let value = serde_json::to_value(status).unwrap();
+    let live = get_ok(app, "/api/radio/link_stats", Some("viewer")).await;
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&live), keys(&value), "the route serves this type");
+    out.add("radio/link-stats", value);
+}
 /// The proximity lock: on with a pad and someone in range (what is blocked
 /// and allowed, served by the station), one device ignored, and no pad
 /// (a warning only).

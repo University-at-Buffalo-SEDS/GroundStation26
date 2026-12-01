@@ -491,3 +491,12 @@ pub(crate) fn topology_observation() -> Option<TopologyObservation> {
     let mesh = shared.lock().unwrap();
     (mesh.role == Role::Primary).then(|| mesh.topology_observation(mesh.now()))
 }
+/// The recovery radio carries, or has been asked to carry, the RRLS relay:
+/// either role. A radio statistics read (command mode) must not pause it.
+pub(crate) fn relay_engaged() -> bool {
+    let Some((_, shared)) = RADIO.get() else {
+        return false;
+    };
+    let mesh = shared.lock().unwrap_or_else(|e| e.into_inner());
+    mesh.active(mesh.now()) || mesh.fallback
+}
