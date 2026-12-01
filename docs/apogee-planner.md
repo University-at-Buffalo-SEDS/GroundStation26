@@ -310,21 +310,34 @@ nominal pressure keeps the burn the team has seen.
 - Min fill: planner setting, default 3.0 kg (the 2026-10-31 fire burned with 4 kg; below
   ~3 kg the liquid phase is too short for a stable burn on this injector), and the
   window's bottom.
-- **Regulators** (`limits.regulators`): the supercharge is the nitrogen the N2 regulator
-  delivers, so the plan's pressure is never above the **N2 regulator set pressure**
-  (default 1000 psi); when the regulator is the binding limit the plan says so instead of
-  proposing more. An **N2O regulator** set below the N2O vapour pressure in the run tank
-  (default 750 psi) warns that the fill stalls before the planned mass. Both values come
-  from one function, `apogee_planner::regulators`, which reads the station parameters
-  (Settings > Ground Station, `n2_regulator_set_psi`, `n2o_regulator_set_psi`; the N2
-  value is `station_parameters::n2_supply_psi`, the regulator never above the N2 bottle),
-  with `limits.regulators.source` "station parameters". They are part of the plan's inputs
-  hash: changing either makes a computed plan stale, and "Set as fill targets" is refused
-  with both old and new values until the plan is computed again. The apply preview's
-  `supply_warnings` lists the station's own supply warning (word for word, from
-  `station_parameters::supply_warnings`) that the plan's nitrous pressure target would
-  raise against the N2O regulator; like every supply warning it informs and never
-  refuses.
+- **Regulators** (`limits.regulators`): N2 and N2O have separate regulators. The plan's
+  tank pressure target (the nitrous `target_pressure_psi`) is never above the regulator
+  that caps it, chosen by the station's **supercharge rule**
+  (`station_parameters::supply_warnings::tank_rule`, the same rule and words as the
+  station's supply warnings, [backend/station-parameters.md](backend/station-parameters.md)):
+  - **supercharged** (GSE Turbocharge configured: a maximum added nitrogen mass is set;
+    `limits.regulators.supercharge` `true`): the tank is raised by nitrogen, so the **N2
+    regulator set pressure** (default 1000 psi) caps it;
+  - **not supercharged** (Turbocharge off, the GSE default; `supercharge` `false`): the
+    tank reaches at most the **N2O regulator set pressure** (default 750 psi) and the N2O
+    vapour pressure, so the N2O regulator caps it (the limit sources say so);
+  - **not known** (`supercharge` `null`, e.g. on an RRLS): the N2 regulator, as the
+    station assumes.
+
+  When the regulator is the binding limit the plan says so instead of proposing more. An
+  N2O regulator set below the N2O vapour pressure in the run tank also warns that the fill
+  stalls before the planned mass. The values come from one function,
+  `apogee_planner::regulators`, which reads the station parameters (Settings > Ground
+  Station, `n2_regulator_set_psi`, `n2o_regulator_set_psi`; the N2 value is
+  `station_parameters::n2_supply_psi`, the regulator never above the N2 bottle), with
+  `limits.regulators.source` "station parameters", and the supercharge state from the GSE
+  settings (`supply_warnings::supercharge`). They are part of the plan's inputs hash:
+  changing a regulator or switching Turbocharge makes a computed plan stale, and "Set as
+  fill targets" is refused with the old and new values until the plan is computed again.
+  The apply preview's `supply_warnings` lists the station's own supply warning (word for
+  word, from `station_parameters::supply_warnings`, with the station's current supercharge
+  state) that the plan's nitrous pressure target would raise; like every supply warning it
+  informs and never refuses.
 - Max supercharge pressure: the lowest of the planner's MEOP setting (default 750 psi),
   `gse.pressure_ceiling_psi − gse.turbocharge_pressure_deadband_psi` when set (the
   Turbocharge controller refuses a target at or above the ceiling), and
@@ -390,7 +403,13 @@ until the rocket lands.
   `POST /api/fill_targets` uses (operator admission claim, permission, canonicalisation,
   atomic save, broadcast). Nothing else changes: the fill is not started. It refuses (409),
   never clamping, when:
-  - the plan's supercharge is above the N2 regulator set pressure now;
+  - the plan's tank pressure target is above the regulator that caps it now (the
+    supercharge rule above; the reason is the station's warning text, e.g. "The plan's
+    tank pressure target 905 psi is above the N2 regulator set pressure 800 psi; it
+    can't be reached (the tank is supercharged with nitrogen, so the N2 regulator caps
+    it). Raise the regulator setting and compute again, or set the targets by hand.");
+  - Turbocharge was switched on or off since the plan was computed ("Turbocharge was
+    switched since this plan was computed (tank not supercharged -> supercharged)");
   - either regulator set pressure changed since the plan was computed (the reason names
     the old and new values);
   - the plan's fill ± the fill tolerance is outside the Launch mass window now;

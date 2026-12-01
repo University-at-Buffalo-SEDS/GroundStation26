@@ -7,12 +7,26 @@ use super::*;
 use crate::station_mode::Mode;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+/// Supercharged (GSE Turbocharge configured): the N2 regulator caps the tank.
 fn regs(n2: Option<f64>, n2o: Option<f64>) -> solver::Regulators {
     solver::Regulators {
         n2_psi: n2,
         n2o_psi: n2o,
         source: "test".into(),
+        supercharge: Some(true),
     }
+}
+
+/// Configures GSE Turbocharge (a maximum added nitrogen mass), so the
+/// station supercharges the tank, or switches it off (the GSE default).
+fn set_turbocharge(state: &AppState, on: bool) {
+    state
+        .gse
+        .lock()
+        .unwrap()
+        .engine
+        .config
+        .turbocharge_max_added_mass_kg = on.then_some(0.3);
 }
 
 /// Saves station parameters through the normal edit path (as Settings >
@@ -97,6 +111,44 @@ fn the_n2_regulator_caps_the_supercharge_and_says_so() {
         solver::solve(&loose).supercharge_psi,
         solver::solve(&solver_input(2000.0)).supercharge_psi
     );
+}
+
+#[test]
+fn without_supercharge_the_n2o_regulator_caps_the_tank_pressure() {
+    let mut input = solver_input(2000.0);
+    input.regulators = solver::Regulators {
+        supercharge: Some(false),
+        ..regs(Some(3000.0), Some(700.0))
+    };
+    let s = solver::solve(&input);
+    assert!(s.supercharge_psi <= 700.0 + 1e-9, "{}", s.supercharge_psi);
+    assert!((s.limits.max_supercharge_psi - 700.0).abs() < 1e-9);
+    assert!(
+        s.limits
+            .limit_sources
+            .iter()
+            .any(|l| l.contains("N2O regulator set pressure 700 psi")),
+        "{:?}",
+        s.limits.limit_sources
+    );
+    assert!(
+        s.limits
+            .limit_sources
+            .iter()
+            .any(|l| l.contains("Turbocharge is off")),
+        "{:?}",
+        s.limits.limit_sources
+    );
+    // The N2 regulator does not cap an unsupercharged tank.
+    let mut n2_low = input.clone();
+    n2_low.regulators.n2_psi = Some(500.0);
+    assert_eq!(solver::solve(&n2_low).supercharge_psi, s.supercharge_psi);
+    // Supercharge state unknown: the N2 regulator, as the station assumes.
+    let unknown = solver::Regulators {
+        supercharge: None,
+        ..regs(Some(650.0), Some(700.0))
+    };
+    assert_eq!(unknown.tank_cap(), (Some(650.0), "N2 regulator"));
 }
 
 #[test]
@@ -542,7 +594,9 @@ async fn a_regulator_parameter_change_moves_the_cap_and_stales_the_plan() {
     use crate::station_parameters::{N2_REGULATOR_SET_PSI, N2O_REGULATOR_SET_PSI};
     crate::station_parameters::reset_for_test();
     let r = rig(Mode::Normal).await;
+    set_turbocharge(&r.state, true);
     let plan = compute(&r.state, Some(&principal(false, true))).unwrap();
+    assert_eq!(plan.solution.limits.regulators.supercharge, Some(true));
     assert_eq!(plan.solution.status, "ok");
     assert_eq!(
         plan.solution.limits.regulators.n2_psi,
@@ -588,27 +642,82 @@ async fn a_regulator_parameter_change_moves_the_cap_and_stales_the_plan() {
     crate::station_parameters::reset_for_test();
 }
 
+#[tokio::test]
+async fn without_turbocharge_the_n2o_regulator_caps_the_plan_and_switching_stales_it() {
+    use crate::station_parameters::{N2_REGULATOR_SET_PSI, N2O_REGULATOR_SET_PSI};
+    crate::station_parameters::reset_for_test();
+    let r = rig(Mode::Normal).await;
+    set_turbocharge(&r.state, false);
+    let plan = compute(&r.state, Some(&principal(false, true))).unwrap();
+    assert_eq!(plan.solution.limits.regulators.supercharge, Some(false));
+    let n2o = default_of(N2O_REGULATOR_SET_PSI);
+    assert!(plan.solution.limits.max_supercharge_psi <= n2o + 1e-9);
+    assert!(plan.solution.supercharge_psi <= n2o + 1e-9);
+    // The N2O regulator turned down below the plan: refused, with the
+    // station's wording and rule.
+    let lowered = (plan.solution.supercharge_psi - 50.0).round();
+    set_parameters(&r.state, json!({N2O_REGULATOR_SET_PSI: lowered}));
+    let before = r.state.fill_targets.lock().unwrap().clone();
+    let err = apply(&r.state, &principal(false, true), &plan.id).unwrap_err();
+    assert_eq!(err.0, StatusCode::CONFLICT);
+    assert!(
+        err.1.contains("is above the N2O regulator set pressure")
+            && err.1.contains("Turbocharge is off"),
+        "{}",
+        err.1
+    );
+    assert_eq!(*r.state.fill_targets.lock().unwrap(), before);
+    // The N2 regulator below the plan does not matter without supercharge.
+    set_parameters(
+        &r.state,
+        json!({N2O_REGULATOR_SET_PSI: null, N2_REGULATOR_SET_PSI: 400.0}),
+    );
+    let plan = compute(&r.state, Some(&principal(false, true))).unwrap();
+    assert!(plan.solution.supercharge_psi > 400.0);
+    assert_eq!(apply_preview(&r.state)["allowed"], true);
+    // Turbocharge switched on after computing: the plan is stale.
+    set_turbocharge(&r.state, true);
+    let err = apply(&r.state, &principal(false, true), &plan.id).unwrap_err();
+    assert!(
+        err.1.contains("tank pressure target") || err.1.contains("Turbocharge was switched"),
+        "{}",
+        err.1
+    );
+    assert_eq!(*r.state.fill_targets.lock().unwrap(), before);
+    crate::station_parameters::reset_for_test();
+}
+
 #[test]
 fn the_preview_words_supply_warnings_as_the_station_does() {
-    use crate::station_parameters::{N2O_REGULATOR_SET_PSI, supply_warnings};
+    use crate::station_parameters::{N2_REGULATOR_SET_PSI, N2O_REGULATOR_SET_PSI, supply_warnings};
     crate::station_parameters::reset_for_test();
-    let preview = supply_warnings_if_applied(800.0);
-    let station = supply_warnings::warnings(
-        &crate::station_parameters::current(),
-        &supply_warnings::Targets {
-            n2o_fill_psi: Some(800.0),
-            ..Default::default()
-        },
-    );
-    assert_eq!(station.len(), 1);
-    assert_eq!(station[0].regulator, N2O_REGULATOR_SET_PSI);
-    assert_eq!(preview, vec![station[0].message.clone()]);
-    assert!(supply_warnings_if_applied(740.0).is_empty());
+    for (supercharge, regulator, above) in [
+        (Some(false), N2O_REGULATOR_SET_PSI, 800.0),
+        (Some(true), N2_REGULATOR_SET_PSI, 1100.0),
+        (None, N2_REGULATOR_SET_PSI, 1100.0),
+    ] {
+        let preview = supply_warnings_if_applied(above, supercharge);
+        let station = supply_warnings::warnings(
+            &crate::station_parameters::current(),
+            &supply_warnings::Targets {
+                n2o_fill_psi: Some(above),
+                supercharge,
+                ..Default::default()
+            },
+        );
+        assert_eq!(station.len(), 1);
+        assert_eq!(station[0].regulator, regulator);
+        assert_eq!(preview, vec![station[0].message.clone()]);
+    }
+    // Default regulators: N2O 750, N2 1000 psi.
+    assert!(supply_warnings_if_applied(740.0, Some(false)).is_empty());
+    assert!(supply_warnings_if_applied(800.0, Some(true)).is_empty());
 }
 
 #[tokio::test]
 async fn set_as_fill_targets_refuses_above_the_regulator_and_outside_the_window() {
     let r = rig(Mode::Normal).await;
+    set_turbocharge(&r.state, true);
     let plan = compute(&r.state, Some(&principal(false, true))).unwrap();
     assert_eq!(plan.solution.status, "ok");
     let preview = apply_preview(&r.state);

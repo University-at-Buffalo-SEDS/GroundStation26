@@ -935,7 +935,10 @@ Station section key), `group` (one card per group), `unit`, `type` (`number`/`in
 `default`, `value`, `configured`, `help`, `edit_permission` (`send_commands`; `admin` reserved), `editable`
 for this account, `updated_at_ms`/`updated_by`, plus the list's `revision` and `warnings` (each fill or GSE
 pressure set point above its regulator's set pressure: `id`, `target`, `target_psi`, `regulator`,
-`regulator_label`, `regulator_psi`, `sections`, `message`; a warning only, also posted on the warnings
+`regulator_label`, `regulator_psi`, `sections`, `basis`, `message`; the nitrous tank target is checked
+against the N2 regulator when the tank is supercharged (GSE Turbocharge configured) or the state is not
+known, else against the N2O regulator, and `basis` names that rule (`supercharge`, `no_supercharge`,
+`supercharge_unknown`; `null` for nitrogen set points); a warning only, also posted on the warnings
 channel when it appears, changes or clears). `PUT /api/station/parameters`
 takes `{"expected_revision", "values": {id: number|null}}` (null = default), all or nothing: 400 malformed
 or unknown id, 403 without the parameter's permission, 409 stale revision (with `current`), 422 out of
