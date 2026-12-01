@@ -66,24 +66,24 @@
     {"id": "chamber_kg1000", "from": "chamber", "to": "kg1000", "kind": "mechanical", "points": [[1080, 390], [1080, 440]]}
   ],
   "readings": [
-    {"id": "fill_phase", "label": "Fill phase", "x": 24, "y": 6, "value": {"status": "fill_phase"}, "format": "text"},
-    {"id": "flight_state", "label": "Flight state", "x": 260, "y": 6, "value": {"status": "flight_state"}, "format": "text"},
+    {"id": "fill_phase", "label": "Fill phase", "x": 24, "y": 6, "value": {"status": "fill_phase"}, "format": "text", "priority": 2},
+    {"id": "flight_state", "label": "Flight state", "x": 260, "y": 6, "value": {"status": "flight_state"}, "format": "text", "priority": 1},
     {"id": "provenance", "label": "Data", "x": 500, "y": 6, "value": {"status": "provenance"}, "format": "text"},
     {"id": "fill_link", "label": "Fill system link (umbilical)", "x": 740, "y": 6, "value": {"status": "link:fill"}, "format": "text", "missing_text": "not reported by the station"},
     {"id": "relief", "label": "Relief (default)", "x": 880, "y": 118, "value": {"constant": 850, "assumed": true}, "unit": "psi"},
-    {"id": "tank_pt", "label": "Tank PT (VB)", "x": 830, "y": 170, "value": {"telemetry": "PRESSURE_TRANSDUCER_CALIBRATED", "sender": "VB"}, "unit": "psi", "precision": 0, "warn_above": 850},
-    {"id": "fill_mass", "label": "Fill mass (KG50)", "x": 830, "y": 218, "value": {"telemetry": "LOADCELL_50_WEIGHT_KG", "sender": "DAQ"}, "unit": "kg", "precision": 2},
-    {"id": "fill_pct", "label": "Fill level", "x": 830, "y": 266, "value": {"telemetry": "LOADCELL_FILL_PERCENT", "sender": "DAQ"}, "unit": "%", "precision": 0},
-    {"id": "igniter", "label": "Igniter (AB output)", "x": 1010, "y": 170, "value": {"telemetry": "VALVE_STATE", "index": 3}, "format": "bool", "true_text": "ON", "false_text": "Off"},
+    {"id": "tank_pt", "label": "Tank PT (VB)", "x": 830, "y": 170, "value": {"telemetry": "PRESSURE_TRANSDUCER_CALIBRATED", "sender": "VB"}, "unit": "psi", "precision": 0, "warn_above": 850, "priority": 3},
+    {"id": "fill_mass", "label": "Fill mass (KG50)", "x": 830, "y": 218, "value": {"telemetry": "LOADCELL_50_WEIGHT_KG", "sender": "DAQ"}, "unit": "kg", "precision": 2, "priority": 5},
+    {"id": "fill_pct", "label": "Fill level", "x": 830, "y": 266, "value": {"telemetry": "LOADCELL_FILL_PERCENT", "sender": "DAQ"}, "unit": "%", "precision": 0, "priority": 7},
+    {"id": "igniter", "label": "Igniter (AB output)", "x": 1010, "y": 170, "value": {"telemetry": "VALVE_STATE", "index": 3}, "format": "bool", "true_text": "ON", "false_text": "Off", "priority": 10},
     {"id": "igniter_sense", "label": "Igniter sense signal", "x": 1010, "y": 218, "value": {"telemetry": "IGNITER_SENSE_SIGNAL", "sender": "AB", "index": 1}, "unit": "V", "precision": 2},
     {"id": "igniter_current", "label": "Igniter current (no calibrated A)", "x": 1180, "y": 372, "value": {"telemetry": "IGNITER_SENSE_SIGNAL", "sender": "AB", "index": 2}, "unit": "A", "precision": 2, "missing_text": "n/a"},
-    {"id": "chamber_pt", "label": "Chamber PT (DAQ)", "x": 1180, "y": 280, "value": {"telemetry": "COMBUSTION_CHAMBER_PRESSURE", "sender": "DAQ"}, "unit": "psig", "precision": 0},
+    {"id": "chamber_pt", "label": "Chamber PT (DAQ)", "x": 1180, "y": 280, "value": {"telemetry": "COMBUSTION_CHAMBER_PRESSURE", "sender": "DAQ"}, "unit": "psig", "precision": 0, "priority": 4},
     {"id": "chamber_installed", "label": "Chamber PT installed", "x": 1180, "y": 326, "value": {"telemetry": "COMBUSTION_CHAMBER_PT_INSTALLED", "sender": "DAQ"}, "format": "bool", "true_text": "Yes", "false_text": "No"},
-    {"id": "fill_battery", "label": "Fill battery (GW)", "x": 200, "y": 548, "value": {"telemetry": "BATTERY_VOLTAGE", "sender": "GB"}, "unit": "V", "precision": 2, "warn_below": 13},
+    {"id": "fill_battery", "label": "Fill battery (GW)", "x": 200, "y": 548, "value": {"telemetry": "BATTERY_VOLTAGE", "sender": "GB"}, "unit": "V", "precision": 2, "warn_below": 13, "priority": 9},
     {"id": "daq_temp", "label": "DAQ ADC die temp", "x": 380, "y": 548, "value": {"telemetry": "DAQ_ADC_TEMPERATURE", "sender": "DAQ"}, "unit": "°C", "precision": 1},
-    {"id": "vb_battery", "label": "VB battery", "x": 1010, "y": 598, "value": {"telemetry": "BATTERY_VOLTAGE", "sender": "VB"}, "unit": "V", "precision": 2},
+    {"id": "vb_battery", "label": "VB battery", "x": 1010, "y": 598, "value": {"telemetry": "BATTERY_VOLTAGE", "sender": "VB"}, "unit": "V", "precision": 2, "priority": 8},
     {"id": "kg50_kg", "label": "KG50 load", "x": 604, "y": 534, "value": {"telemetry": "LOADCELL_50_WEIGHT_KG", "sender": "DAQ"}, "unit": "kg", "precision": 2},
     {"id": "kg1000_kg", "label": "KG1000 load", "x": 1000, "y": 494, "value": {"telemetry": "LOADCELL_WEIGHT_KG", "sender": "DAQ"}, "unit": "kg", "precision": 1},
-    {"id": "thrust", "label": "KG1000 force (× g)", "x": 1180, "y": 494, "value": {"telemetry": "LOADCELL_WEIGHT_KG", "sender": "DAQ", "scale": 9.80665}, "unit": "N", "precision": 0}
+    {"id": "thrust", "label": "KG1000 force (× g)", "x": 1180, "y": 494, "value": {"telemetry": "LOADCELL_WEIGHT_KG", "sender": "DAQ", "scale": 9.80665}, "unit": "N", "precision": 0, "priority": 6}
   ]
 }
