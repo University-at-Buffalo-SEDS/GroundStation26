@@ -188,13 +188,6 @@ pub const ENTRIES: &[Entry] = &[
         label: "Fire archive review",
         requires: &[&[SignedIn, SendCommands]],
     },
-    // Pairing is done in Administration.
-    Entry {
-        id: "station_pairing",
-        section: "network",
-        label: "Station pairing",
-        requires: &[&[Admin]],
-    },
     // POST /api/mission-settings/resolve: per key, positions need an
     // administrator, calibration keys calibration edit, the rest commands.
     Entry {
@@ -238,11 +231,48 @@ pub const ENTRIES: &[Entry] = &[
         label: "Firmware simulation",
         requires: &[&[Admin]],
     },
-    // Users, station locations and the FC launch site, pairing, permissions.
+    // The administration categories, each its own Settings section.
+    // /api/admin/users*: accounts, roles, permissions, command lists,
+    // calibration access, sign-in, passwords.
     Entry {
-        id: "administration",
-        section: "administration",
-        label: "Administration",
+        id: "users_and_permissions",
+        section: "users",
+        label: "Users and permissions",
+        requires: &[&[Admin]],
+    },
+    // /api/station/pairing/*: pair, confirm the code, cancel, unpair.
+    Entry {
+        id: "station_pairing",
+        section: "pairing",
+        label: "Station pairing",
+        requires: &[&[Admin]],
+    },
+    // POST /api/station_positions: stations, pad, FC launch site, rocket.
+    Entry {
+        id: "station_locations",
+        section: "locations",
+        label: "Station locations",
+        requires: &[&[Admin]],
+    },
+    // /api/admin/sequence-access.
+    Entry {
+        id: "sequence_access",
+        section: "sequence_access",
+        label: "Sequence access",
+        requires: &[&[Admin]],
+    },
+    // /api/admin/physical-panel (and its press test).
+    Entry {
+        id: "physical_panel",
+        section: "physical_panel",
+        label: "Physical panel",
+        requires: &[&[Admin]],
+    },
+    // POST /api/system/power: reboot, power off.
+    Entry {
+        id: "station_power",
+        section: "power",
+        label: "Station power",
         requires: &[&[Admin]],
     },
 ];

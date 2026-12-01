@@ -160,17 +160,6 @@
     },
     {
       "editable": true,
-      "id": "station_pairing",
-      "label": "Station pairing",
-      "requires": [
-        [
-          "admin"
-        ]
-      ],
-      "section": "network"
-    },
-    {
-      "editable": true,
       "id": "paired_settings",
       "label": "Paired settings",
       "requires": [
@@ -244,14 +233,69 @@
     },
     {
       "editable": true,
-      "id": "administration",
-      "label": "Administration",
+      "id": "users_and_permissions",
+      "label": "Users and permissions",
       "requires": [
         [
           "admin"
         ]
       ],
-      "section": "administration"
+      "section": "users"
+    },
+    {
+      "editable": true,
+      "id": "station_pairing",
+      "label": "Station pairing",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "pairing"
+    },
+    {
+      "editable": true,
+      "id": "station_locations",
+      "label": "Station locations",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "locations"
+    },
+    {
+      "editable": true,
+      "id": "sequence_access",
+      "label": "Sequence access",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "sequence_access"
+    },
+    {
+      "editable": true,
+      "id": "physical_panel",
+      "label": "Physical panel",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "physical_panel"
+    },
+    {
+      "editable": true,
+      "id": "station_power",
+      "label": "Station power",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "power"
     },
     {
       "editable": true,

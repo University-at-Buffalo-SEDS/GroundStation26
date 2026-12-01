@@ -307,6 +307,7 @@ pub(super) async fn action_policy(app: &axum::Router, state: &Arc<AppState>, out
         });
     }
     snapshot.controls.push(crate::sequences::ActionControl {
+        attempt_message: None,
         disabled_reason: None,
         cmd: "ToggleAvBayUnderglow".into(),
         enabled: true,

@@ -6,7 +6,7 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
     let pairing = match Pairing::load() {
         Ok(Some(pairing)) => pairing,
         Ok(None) => {
-            broker().lock().unwrap().status.reason="Pair this RRLS with the primary (Administration > Station pairing) for authenticated primary commands. Standalone hardware authority is unavailable.".into();
+            broker().lock().unwrap().status.reason="Pair this RRLS with the primary (Settings > Ground Station > Station pairing) for authenticated primary commands. Standalone hardware authority is unavailable.".into();
             return None;
         }
         Err(_) => {

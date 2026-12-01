@@ -43,6 +43,12 @@ pub enum BlinkMode {
 pub struct ActionControl {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled_reason: Option<String>,
+    /// Set when the only reason this control is disabled is one the
+    /// clients show when someone tries it, not beforehand (the proximity
+    /// lock): a short message for that attempt; `disabled_reason` holds the
+    /// detail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_message: Option<String>,
     pub cmd: String,
     pub enabled: bool,
     pub blink: BlinkMode,
@@ -644,6 +650,7 @@ mod network_note_tests {
     #[test]
     fn network_note_round_trips_and_is_omitted_when_absent() {
         let mut control = ActionControl {
+            attempt_message: None,
             disabled_reason: None,
             requested: None,
             network_note: None,

@@ -159,17 +159,6 @@
       "section": "flight"
     },
     {
-      "editable": false,
-      "id": "station_pairing",
-      "label": "Station pairing",
-      "requires": [
-        [
-          "admin"
-        ]
-      ],
-      "section": "network"
-    },
-    {
       "editable": true,
       "id": "paired_settings",
       "label": "Paired settings",
@@ -244,14 +233,69 @@
     },
     {
       "editable": false,
-      "id": "administration",
-      "label": "Administration",
+      "id": "users_and_permissions",
+      "label": "Users and permissions",
       "requires": [
         [
           "admin"
         ]
       ],
-      "section": "administration"
+      "section": "users"
+    },
+    {
+      "editable": false,
+      "id": "station_pairing",
+      "label": "Station pairing",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "pairing"
+    },
+    {
+      "editable": false,
+      "id": "station_locations",
+      "label": "Station locations",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "locations"
+    },
+    {
+      "editable": false,
+      "id": "sequence_access",
+      "label": "Sequence access",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "sequence_access"
+    },
+    {
+      "editable": false,
+      "id": "physical_panel",
+      "label": "Physical panel",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "physical_panel"
+    },
+    {
+      "editable": false,
+      "id": "station_power",
+      "label": "Station power",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "power"
     },
     {
       "editable": true,

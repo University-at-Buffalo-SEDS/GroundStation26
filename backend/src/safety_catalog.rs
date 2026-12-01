@@ -190,7 +190,6 @@ fn proximity_values(state: &AppState) -> Value {
         (s.blocks.arming, "arming"),
         (s.blocks.fill, "fill/pressurizing"),
         (s.blocks.launch, "launch/ignition"),
-        (s.blocks.manual_valves, "manual valve opens"),
     ]
     .into_iter()
     .filter_map(|(on, name)| on.then_some(name))

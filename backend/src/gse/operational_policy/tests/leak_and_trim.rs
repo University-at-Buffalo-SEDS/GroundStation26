@@ -389,6 +389,7 @@ async fn manual_handoff_preserves_reports_and_nitrous_crossflow_guard() {
     let mut policy = state.action_policy_snapshot();
     policy.controls.retain(|control| control.cmd != "Pilot");
     policy.controls.push(ActionControl {
+attempt_message: None,
         disabled_reason: None,
         requested: None,
         network_note: None,

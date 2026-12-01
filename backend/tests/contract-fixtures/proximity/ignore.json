@@ -8,6 +8,9 @@
     "NormallyOpen",
     "NitrogenClose",
     "NitrousClose",
+    "Nitrogen",
+    "Nitrous",
+    "Pilot",
     "ValveSelfTest",
     "NitrogenTest"
   ],
@@ -72,13 +75,10 @@
     "NitrogenTest",
     "ValveSelfTest",
     "Turbocharge",
-    "Nitrogen",
-    "Nitrous",
     "Launch",
     "GroundStationLaunch",
     "IgniterSequence",
-    "Igniter",
-    "Pilot"
+    "Igniter"
   ],
   "heartbeat_interval_s": 15,
   "pad": {
@@ -90,8 +90,7 @@
     "blocks": {
       "arming": true,
       "fill": true,
-      "launch": true,
-      "manual_valves": false
+      "launch": true
     },
     "enabled": true,
     "exempt_commands": [

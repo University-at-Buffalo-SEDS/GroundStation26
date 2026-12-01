@@ -109,6 +109,7 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
     policy.controls.retain(|c| c.cmd != "Turbocharge");
     let turbo_enabled = turbocharge::allowed(state, &rt, input);
     policy.controls.push(ActionControl {
+        attempt_message: None,
         disabled_reason: (!turbo_enabled).then(|| {
             turbocharge::configuration_reason(&rt)
                 .map(str::to_owned)
@@ -153,6 +154,7 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
             }))
         };
         policy.controls.push(ActionControl {
+            attempt_message: None,
             disabled_reason: reason,
             requested: None,
             network_note: None,
@@ -173,6 +175,7 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
             .controls
             .retain(|c| c.cmd != "ToggleGroundStationControl");
         policy.controls.push(ActionControl {
+            attempt_message: None,
             disabled_reason: None,
             requested: None,
             network_note: None,

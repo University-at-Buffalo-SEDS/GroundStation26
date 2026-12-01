@@ -406,7 +406,7 @@ in Testing mode with Simulation on, so it never competes with the FC replay.
 ### 7.4 Launch site (admin setting)
 
 - **Setting:** an admin sets the site as lat_deg, lon_deg, alt_msl_m, or resets
-  it to the FC's compiled default, in Administration > Station locations (the
+  it to the FC's compiled default, in Settings > Ground Station > Station locations (the
   Launch site row, beside the pad; typed or "Use this device's location"),
   saved with the other locations (`POST /api/station_positions`
   `launch_site`, docs/backend/station-positions.md) or directly with
@@ -612,7 +612,7 @@ real replay, estimator and state-machine code on the host.
    card. While this image is on the network, normal and test fire refuse
    Launch.
 2. If the test site is not the FC's compiled launch site, set it in Settings >
-   Ground Station > Administration > Station locations > Launch site (Admin). The replayed GPS must lie within ±1° of it.
+   Ground Station > Station locations > Launch site (Admin). The replayed GPS must lie within ±1° of it.
 3. In Settings > Station, switch the station to **Integrated ground test**
    (Admin), or use HITL with the HITL replay on.
 4. Power the full stack, and wait for FC, RF and PB to show ready.

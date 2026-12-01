@@ -1,6 +1,6 @@
 # Saved station positions
 
-Administration → Station locations stores independent GroundStation, RRLS,
+Settings → Ground Station → Station locations stores independent GroundStation, RRLS,
 pad and manual rocket coordinates, and the rocket mode. The same form edits
 the FC launch site (below), so every saved location is set in one place.
 

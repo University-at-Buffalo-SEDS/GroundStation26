@@ -22,8 +22,9 @@ The station decides. `GET /api/station/settings/access` (ViewData,
 - `id` names the control in the UI; `parameter:<id>` is a station parameter
   ([station-parameters.md](station-parameters.md)).
 - `section` is a Settings > Ground Station section key (`mission`,
-  `loadcells`, `sequences`, `flight`, `network`, `safety`, `mode`,
-  `administration`).
+  `loadcells`, `sequences`, `flight`, `network`, `safety`, `mode`, and the
+  administration categories `users`, `pairing`, `locations`,
+  `sequence_access`, `physical_panel`, `power`).
 - `requires` is the permission the setting's write handler enforces: any one
   inner list, with all of its needs together. Needs: `signed_in` (not
   anonymous), `send_commands`, `command:<name>` (`send_commands` and the
@@ -45,14 +46,18 @@ The station decides. `GET /api/station/settings/access` (ViewData,
 | `apogee_planner_settings` | flight | `admin` |
 | `apogee_planner_run`, `flight_sim`, `fire_review` | flight | `signed_in` + `send_commands` |
 | `los_prediction` | flight | `admin` |
-| `station_pairing` | network | `admin` |
 | `paired_settings` | network | `admin`, or `calibration_edit`, or `send_commands` |
 | `station_clocks` | network | `set_system_time` |
 | `proximity_participation` | safety | `signed_in` (this device's own choice) |
 | `proximity_settings` | safety | `admin` |
 | `station_mode` | mode | `signed_in` + `command:StationMode` |
 | `firmware_sim` | mode | `admin` |
-| `administration` | administration | `admin` (users, station locations and the FC launch site, pairing, permissions) |
+| `users_and_permissions` | users | `admin` (accounts, roles, permissions, command lists, calibration access, sign-in, passwords) |
+| `station_pairing` | pairing | `admin` (pair, verification code, cancel, unpair) |
+| `station_locations` | locations | `admin` (stations, pad, FC launch site, manual rocket position) |
+| `sequence_access` | sequence_access | `admin` |
+| `physical_panel` | physical_panel | `admin` (panel assignments, press test) |
+| `station_power` | power | `admin` (reboot, power off) |
 
 The list describes; it grants nothing. Every write handler keeps its own
 check and still refuses an unauthorised write (403). Status and explanation
