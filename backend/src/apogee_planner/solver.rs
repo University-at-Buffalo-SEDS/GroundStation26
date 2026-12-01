@@ -32,9 +32,12 @@ pub struct Input {
     pub nominal_supercharge_psi: f64,
     pub launch_ms: i64,
     pub dt: f64,
-    /// The station's regulator set pressures (psi). The supercharge is the
-    /// nitrogen the N2 regulator delivers, so it is never planned above it;
-    /// the N2O regulator only warns (a fill stalls below the vapour pressure).
+    /// The station's regulator set pressures (psi) and whether the tank is
+    /// supercharged. The tank pressure target is never planned above the
+    /// regulator that caps it (`Regulators::tank_cap`, the station's
+    /// `supply_warnings::tank_rule`): supercharged, the nitrogen the N2
+    /// regulator delivers; not supercharged, the N2O regulator. An N2O
+    /// regulator below the vapour pressure also warns (a fill stalls).
     pub regulators: Regulators,
     /// The Launch mass window (absolute kg, GSE `launch_mass_min_kg` ..
     /// `launch_mass_max_kg`): a fill target outside it could never launch.
@@ -51,6 +54,24 @@ pub struct Regulators {
     pub n2_psi: Option<f64>,
     pub n2o_psi: Option<f64>,
     pub source: String,
+    /// Whether the tank is supercharged with nitrogen (GSE Turbocharge
+    /// configured); `None`: not known (the N2 regulator is assumed).
+    #[serde(default)]
+    pub supercharge: Option<bool>,
+}
+
+impl Regulators {
+    /// The regulator that caps the tank pressure target, its set pressure
+    /// and name: the station's rule (`supply_warnings::tank_rule`).
+    pub fn tank_cap(&self) -> (Option<f64>, &'static str) {
+        let rule = crate::station_parameters::supply_warnings::tank_rule(self.supercharge);
+        let psi = if rule.regulator == crate::station_parameters::N2O_REGULATOR_SET_PSI {
+            self.n2o_psi
+        } else {
+            self.n2_psi
+        };
+        (psi, rule.regulator_name)
+    }
 }
 
 /// One factor of the uncertainty band: the apogee with the factor at -1σ and
@@ -206,11 +227,17 @@ pub fn limits(input: &Input) -> Limits {
     }
     let mut max_sc = input.max_supercharge_psi;
     let mut sources = input.limit_sources.clone();
-    if let Some(r) = input.regulators.n2_psi {
+    let (cap, cap_name) = input.regulators.tank_cap();
+    if let Some(r) = cap {
         sources.push(format!(
-            "N2 regulator set pressure {r:.0} psi ({})",
+            "{cap_name} set pressure {r:.0} psi ({})",
             input.regulators.source
         ));
+        if input.regulators.supercharge != Some(true) {
+            let rule =
+                crate::station_parameters::supply_warnings::tank_rule(input.regulators.supercharge);
+            sources.push(rule.reason.to_string());
+        }
         max_sc = max_sc.min(r);
     }
     Limits {
@@ -227,14 +254,16 @@ pub fn limits(input: &Input) -> Limits {
 
 /// Warnings about the regulators against the plan's pressures.
 fn regulator_warnings(input: &Input, lim: &Limits, warnings: &mut Vec<String>) {
-    if let Some(r) = input.regulators.n2_psi {
+    let (cap, cap_name) = input.regulators.tank_cap();
+    if let Some(r) = cap {
         if input.nominal_supercharge_psi > r + 1e-9 {
             warnings.push(format!(
-                "The nominal supercharge {:.0} psi is above the N2 regulator set pressure ({r:.0} psi): the plan stays at or below the regulator. Raise the regulator first to plan a higher supercharge.",
+                "The nominal supercharge {:.0} psi is above the {cap_name} set pressure ({r:.0} psi): the plan stays at or below the regulator. Raise the regulator first to plan a higher supercharge.",
                 input.nominal_supercharge_psi
             ));
         }
-        if r + 1e-9 < input.max_supercharge_psi {
+        // No nitrogen at all: only when the tank is supercharged (or may be).
+        if r + 1e-9 < input.max_supercharge_psi && input.regulators.supercharge != Some(false) {
             // Only worth saying when the regulator is what binds.
             if (lim.max_supercharge_psi - r).abs() < 1e-9 && r < lim.vapour_pressure_psi {
                 warnings.push(format!(
@@ -273,7 +302,8 @@ pub fn solve(input: &Input) -> Solution {
     let mut nominal = input.nominal_supercharge_psi.min(max_sc);
     let regulator_binds = input
         .regulators
-        .n2_psi
+        .tank_cap()
+        .0
         .is_some_and(|r| (r - max_sc).abs() < 1e-9 && r < input.max_supercharge_psi);
     if input.nominal_supercharge_psi > max_sc && !regulator_binds {
         warnings.push(format!(

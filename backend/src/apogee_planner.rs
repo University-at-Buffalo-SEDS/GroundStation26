@@ -645,9 +645,12 @@ fn pressure_limit(state: &AppState, settings: &Settings) -> (f64, Vec<String>) {
 /// parameters (Settings > Ground Station > Equipment): the N2 supply is the N2
 /// regulator's set pressure, never above the N2 bottle
 /// (`station_parameters::n2_supply_psi`), and the N2O regulator's set
-/// pressure. The one place the planner reads them; they are part of the
-/// plan's inputs hash, so changing one makes a computed plan stale.
-pub(crate) fn regulators(_state: &AppState) -> solver::Regulators {
+/// pressure; and whether the tank is supercharged (GSE Turbocharge
+/// configured, `supply_warnings::supercharge`), which picks the regulator
+/// that caps the tank pressure target (`supply_warnings::tank_rule`). The
+/// one place the planner reads them; they are part of the plan's inputs
+/// hash, so changing one makes a computed plan stale.
+pub(crate) fn regulators(state: &AppState) -> solver::Regulators {
     use crate::station_parameters::{self as sp, N2_BOTTLE_PSI, N2_REGULATOR_SET_PSI};
     let values = sp::current();
     let n2 = sp::n2_supply_psi(&values);
@@ -663,17 +666,23 @@ pub(crate) fn regulators(_state: &AppState) -> solver::Regulators {
         n2_psi: Some(n2).filter(|v| v.is_finite()),
         n2o_psi: Some(values.get(sp::N2O_REGULATOR_SET_PSI)).filter(|v| v.is_finite()),
         source,
+        supercharge: sp::supply_warnings::supercharge(state),
     }
 }
 
 /// The station's supply warnings the plan's nitrous targets would raise once
-/// applied (`station_parameters::supply_warnings`, word for word): only the
-/// nitrous set point changes, so only its warning is new here; the others are
-/// the station's own and are already shown with the station parameters.
-pub(crate) fn supply_warnings_if_applied(supercharge_psi: f64) -> Vec<String> {
+/// applied (`station_parameters::supply_warnings`, word for word, with the
+/// same supercharge rule): only the nitrous set point changes, so only its
+/// warning is new here; the others are the station's own and are already
+/// shown with the station parameters.
+pub(crate) fn supply_warnings_if_applied(
+    supercharge_psi: f64,
+    supercharge: Option<bool>,
+) -> Vec<String> {
     use crate::station_parameters::{self as sp, supply_warnings};
     let targets = supply_warnings::Targets {
         n2o_fill_psi: Some(supercharge_psi),
+        supercharge,
         ..Default::default()
     };
     supply_warnings::warnings(&sp::current(), &targets)
@@ -809,9 +818,11 @@ fn utc_text(ms: i64) -> String {
 }
 
 /// Why this plan's targets cannot be written now (beyond the station gate and
-/// the inputs check): unreachable, stale, a supercharge above the N2
-/// regulator, or a fill whose cutoff band leaves the Launch mass window. A
-/// plan is never clamped on apply: it is refused with the reason.
+/// the inputs check): unreachable, stale, a tank pressure target above the
+/// regulator that caps it (the station's supercharge rule: the N2 regulator
+/// when supercharged or not known, else the N2O regulator), or a fill whose
+/// cutoff band leaves the Launch mass window. A plan is never clamped on
+/// apply: it is refused with the reason.
 pub(crate) fn plan_refusal(state: &AppState, plan: &Plan, now: i64) -> Result<(), String> {
     if plan.solution.status != "ok" {
         return Err("The target is not reachable; this plan cannot be applied.".into());
@@ -820,16 +831,32 @@ pub(crate) fn plan_refusal(state: &AppState, plan: &Plan, now: i64) -> Result<()
         return Err("The plan is more than 30 minutes old: compute it again.".into());
     }
     let regs = regulators(state);
-    if let Some(r) = regs.n2_psi
+    if let Some(r) = regs.tank_cap().0
         && plan.solution.supercharge_psi > r + 1e-9
     {
         return Err(format!(
-            "The plan's supercharge {} psi is above the N2 regulator set pressure {} psi; it can't be reached. Raise the regulator setting and compute again, or set the targets by hand.",
-            crate::station_parameters::supply_warnings::psi(plan.solution.supercharge_psi.round()),
-            crate::station_parameters::supply_warnings::psi(r)
+            "{} Raise the regulator setting and compute again, or set the targets by hand.",
+            crate::station_parameters::supply_warnings::tank_message(
+                "The plan's tank pressure target",
+                plan.solution.supercharge_psi.round(),
+                r,
+                regs.supercharge
+            )
         ));
     }
     let planned = &plan.solution.limits.regulators;
+    if planned.supercharge != regs.supercharge {
+        let text = |v: Option<bool>| match v {
+            Some(true) => "supercharged",
+            Some(false) => "not supercharged",
+            None => "unknown",
+        };
+        return Err(format!(
+            "Turbocharge was switched since this plan was computed (tank {} -> {}): compute it again.",
+            text(planned.supercharge),
+            text(regs.supercharge)
+        ));
+    }
     if planned.n2_psi != regs.n2_psi || planned.n2o_psi != regs.n2o_psi {
         let text = |v: Option<f64>| {
             v.map_or("unset".to_string(), |v| {
@@ -872,7 +899,10 @@ pub(crate) fn apply_preview(state: &AppState) -> Value {
             nitrous_target_pressure_psi: plan.solution.supercharge_psi,
         },
         "warnings": plan.solution.warnings,
-        "supply_warnings": supply_warnings_if_applied(plan.solution.supercharge_psi),
+        "supply_warnings": supply_warnings_if_applied(
+            plan.solution.supercharge_psi,
+            crate::station_parameters::supply_warnings::supercharge(state),
+        ),
         "basis": format!(
             "Plan {} computed {} by {}: target {:.0} m AGL, {} weather, {}, motor {} from {} fire(s).",
             plan.id,
