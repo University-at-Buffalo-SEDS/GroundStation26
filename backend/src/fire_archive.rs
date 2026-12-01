@@ -97,6 +97,10 @@ pub(crate) struct FitInput {
     pub tank_psi_at_ignition: Option<f64>,
     pub supercharge_psi: Option<f64>,
     pub ambient_c: Option<f64>,
+    /// The N2O temperature at ignition and the ambient pressure (Pa, from the
+    /// record's weather), for the learned condition dependence (docs/model-learning.md).
+    pub tank_temp_c: Option<f64>,
+    pub ambient_pa: Option<f64>,
     pub impulse_ns: f64,
     pub impulse_sigma_ns: f64,
     /// Thrust (t s, N) and tank pressure (t s, psig) from the ignition reference, for the hybrid motor fit.
@@ -227,6 +231,12 @@ pub(crate) fn fit_inputs_in(data: &Path) -> Vec<FitInput> {
                 tank_psi_at_ignition: r.tank_psi_at_ignition,
                 supercharge_psi: r.supercharge_psi,
                 ambient_c: r.ambient_c,
+                tank_temp_c: r.tank_temp_c,
+                ambient_pa: r
+                    .weather
+                    .as_ref()
+                    .and_then(|w| w["surface_pressure_pa"].as_f64())
+                    .filter(|p| (50_000.0..=110_000.0).contains(p)),
                 impulse_ns: impulse,
                 impulse_sigma_ns: r
                     .impulse_sigma_ns

@@ -46,6 +46,42 @@ pub struct Input {
     /// the planned target keeps that margin inside the window, and the band
     /// includes it.
     pub fill_tolerance_kg: f64,
+    /// The accepted learned motor correction (docs/model-learning.md): an
+    /// impulse multiplier against the burn's conditions. None: the base motor.
+    pub motor_correction: Option<crate::model_learning::MotorCorrection>,
+    /// The accepted learned landing-dispersion scale (1: as modelled).
+    pub dispersion_scale: f64,
+}
+
+impl Input {
+    /// The learned impulse multiplier for a fill at a tank temperature and
+    /// pressure on this plan's weather (1 without a learned correction).
+    pub fn impulse_correction(&self, fill_kg: f64, tank_c: f64, psi: f64) -> f64 {
+        self.motor_correction.as_ref().map_or(1.0, |c| {
+            c.factor(&crate::model_learning::plan_conditions(
+                fill_kg,
+                tank_c,
+                psi,
+                &self.weather,
+            ))
+        })
+    }
+}
+
+/// Flies one fill and supercharge on the input's weather (with its learned
+/// correction): the flight and the motor's impulse.
+pub fn predict_fill(input: &Input, fill_kg: f64, psi: f64) -> (FlightResult, f64) {
+    let env = input.weather.environment(
+        input.cfg.environment.wind_shear_exponent,
+        input.cfg.environment.wind_profile_cap,
+    );
+    let mut cx = Ctx {
+        input,
+        env,
+        flights: 0,
+    };
+    let (r, impulse, _) = cx.fly(fill_kg, psi, 1.0, None, None);
+    (r, impulse)
 }
 
 /// Regulator set pressures and where they came from.
@@ -156,6 +192,7 @@ impl Ctx<'_> {
     ) -> (FlightResult, f64, f64) {
         let i = self.input;
         let tc = tank_c.unwrap_or(i.tank_c);
+        let impulse_factor = impulse_factor * i.impulse_correction(fill, tc, psi);
         let m = match &i.physics {
             Some(pm) => {
                 physics_motor_for_fill(&i.cfg, pm, fill, tc, psi, i.tank_volume_l, impulse_factor)

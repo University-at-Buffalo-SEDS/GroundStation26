@@ -282,6 +282,10 @@ pub struct Plan {
     /// fill, drag and the deployments.
     #[serde(default)]
     pub landing_zone: Option<Value>,
+    /// The accepted learned model version the plan flew (docs/model-learning.md);
+    /// absent: the base models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learned_model: Option<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -450,7 +454,18 @@ pub(crate) fn vehicle_geometry(state: &AppState) -> Option<Arc<crate::vehicle_ge
 
 /// The vehicle the station flies: vehicle.json with the imported .ork's
 /// vehicle and recovery (when one is imported) and the flight drag scale.
+/// With the accepted learned model version (docs/model-learning.md): its drag
+/// table and recovery.
 pub(crate) fn flight_config(state: &AppState) -> flight::Config {
+    let mut cfg = flight_config_base(state);
+    if let Some((_, p)) = crate::model_learning::active(state) {
+        p.apply_cfg(&mut cfg);
+    }
+    cfg
+}
+
+/// The vehicle without any learned model version (the learning's prior).
+pub(crate) fn flight_config_base(state: &AppState) -> flight::Config {
     let inner = rt(state).inner.lock().unwrap();
     let mut cfg = flight::Config::reference();
     if let Some(v) = &inner.vehicle {
@@ -475,6 +490,17 @@ pub(crate) fn predicted_landing(state: &AppState) -> Option<(f64, f64, f64, i64)
         l["alt_msl_m"].as_f64()?,
         a.applied_ms,
     ))
+}
+
+/// The applied plan, if any (the flight recorder keeps its predictions with the flight).
+pub(crate) fn applied_plan(state: &AppState) -> Option<Plan> {
+    rt(state)
+        .inner
+        .lock()
+        .unwrap()
+        .applied
+        .as_ref()
+        .map(|a| a.plan.clone())
 }
 
 /// The ascent of the applied plan (else the last plan) as flown by its flight
@@ -743,6 +769,14 @@ pub(crate) struct Prepared {
     weather_age_s: f64,
     settings: Settings,
     pub(crate) extra_warnings: Vec<String>,
+    /// The learned model version applied (None: the base models).
+    pub(crate) learned: Option<(u32, crate::model_learning::LearnedParams)>,
+}
+
+impl Prepared {
+    pub(crate) fn settings_motor_model(&self) -> String {
+        self.settings.motor_model.clone()
+    }
 }
 
 /// What a manual flight simulation changes in the planner's inputs: its own
@@ -802,7 +836,7 @@ pub(crate) fn apply_refusal(state: &AppState) -> Option<String> {
 }
 
 /// "2026-11-30 17:42 UTC".
-fn utc_text(ms: i64) -> String {
+pub(crate) fn utc_text(ms: i64) -> String {
     time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
         .map(|t| {
             format!(

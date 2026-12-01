@@ -174,8 +174,10 @@ impl Model {
             gust_mps: snap.gust_mps,
         }
     }
-    /// The station's model now: its vehicle, the weather a flight flies (a
-    /// forecast refreshed in flight wins over the plan's) and the planned ascent.
+    /// The station's model now: its vehicle (with the accepted learned model),
+    /// the weather a flight flies (a forecast refreshed in flight wins over the
+    /// plan's) and the planned ascent. The learned dispersion scale widens or
+    /// narrows the wind uncertainty.
     pub(crate) fn current(state: &AppState) -> Self {
         let (snap, choice) = planner::flight_weather(state);
         let mut m = Self::with_config(
@@ -185,6 +187,11 @@ impl Model {
         );
         m.planned_ascent = planner::planned_ascent(state);
         m.weather_basis = inflight::weather_basis(&snap, choice, now_ms());
+        if let Some(k) = crate::model_learning::active(state).and_then(|(_, p)| p.dispersion_scale)
+        {
+            m.wind_speed_rel = (m.wind_speed_rel * k).min(1.0);
+            m.wind_dir_deg *= k;
+        }
         m
     }
     /// The flight's own measurements on top: measured wind layers blended into
@@ -650,6 +657,7 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
     if !rocket_sender(&row.sender_id) {
         return;
     }
+    crate::model_learning::recorder::observe_row(row);
     let mut inner = rt().lock().unwrap();
     if row.data_type == "BAROMETER_DATA"
         && row.sender_id == "FC"
@@ -827,6 +835,14 @@ pub(crate) fn tick(state: &AppState) {
             .is_some_and(|o| in_flight(o.phase) && o.phase != FlightState::InFlight);
     let phase = current_phase(state);
     *SITE_ALT.lock().unwrap() = Some(planner::launch_site(state).alt_msl_m);
+    let local = state.local_flight_state_snapshot();
+    let phase_state = state
+        .fc_phase
+        .snapshot()
+        .map(|o| o.phase)
+        .filter(|p| in_flight(*p) || *p == FlightState::Landed)
+        .unwrap_or(local);
+    crate::model_learning::recorder::tick(state, flying, phase_state, now);
     let mut inner = rt().lock().unwrap();
     if phase.is_some() {
         inner.phase_seen = phase;
@@ -1061,6 +1077,9 @@ fn estimate_model(
             "alt_agl_m": round(alt, 1), "vu_mps": rate.map(|r| round(r, 1)),
             "dead_reckoned_s": round(el, 1), "position_sigma_m": round(model.fix_sigma_m, 1),
         }));
+    }
+    if let Some((v, _)) = crate::model_learning::active(state) {
+        items.push(json!({"kind": "learned_model", "version": v}));
     }
     items.push(json!({
         "kind": "deployments",

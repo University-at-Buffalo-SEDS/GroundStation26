@@ -8,6 +8,23 @@ pub(crate) fn prepare_with(
     state: &AppState,
     overrides: Option<&Overrides>,
 ) -> Result<Prepared, (StatusCode, String)> {
+    prepare_inner(state, overrides, true)
+}
+/// The planner's inputs without any learned model version: the base models
+/// the learning corrects (docs/model-learning.md).
+pub(crate) fn prepare_base(state: &AppState) -> Result<Prepared, (StatusCode, String)> {
+    prepare_inner(state, None, false)
+}
+fn prepare_inner(
+    state: &AppState,
+    overrides: Option<&Overrides>,
+    with_learned: bool,
+) -> Result<Prepared, (StatusCode, String)> {
+    let learned = if with_learned {
+        crate::model_learning::active(state)
+    } else {
+        None
+    };
     let now = overrides.and_then(|o| o.now_ms).unwrap_or_else(now_ms);
     let site = overrides
         .and_then(|o| o.site)
@@ -121,7 +138,14 @@ pub(crate) fn prepare_with(
     {
         cfg.recovery = r;
     }
-    let cd_scale = inner.calibration.cd_scale();
+    let mut cd_scale = inner.calibration.cd_scale();
+    if let Some((_, p)) = &learned {
+        p.apply_cfg(&mut cfg);
+        if !p.cd_mach.is_empty() {
+            // The learned drag table replaces the single flight-calibration scale.
+            cd_scale = 1.0;
+        }
+    }
     cfg.aero.cd_scale = cd_scale;
     let calibration_points = inner.calibration.points.len();
     let vehicle_ms = inner.vehicle.as_ref().map(|v| v.imported_ms);
@@ -140,6 +164,7 @@ pub(crate) fn prepare_with(
         "vehicle": vehicle_ms, "calibration": calibration_points, "fit": points, "site": site,
         "max_sc": max_sc, "nominal": nominal,
         "regulators": regulators, "window": window, "fill_tolerance": fill_tolerance,
+        "learned": learned.as_ref().map(|l| l.0),
     }))
     .unwrap_or_default());
     let weather_age_s = ((now - snapshot.fetched_ms).max(0) as f64) / 1000.0;
@@ -203,6 +228,11 @@ pub(crate) fn prepare_with(
         regulators,
         launch_mass_window_kg: window,
         fill_tolerance_kg: fill_tolerance,
+        motor_correction: learned.as_ref().and_then(|l| l.1.motor.clone()),
+        dispersion_scale: learned
+            .as_ref()
+            .and_then(|l| l.1.dispersion_scale)
+            .unwrap_or(1.0),
     };
     Ok(Prepared {
         physics_fit,
@@ -216,6 +246,7 @@ pub(crate) fn prepare_with(
         weather_age_s,
         settings,
         extra_warnings: extra,
+        learned,
     })
 }
 /// Computes a plan from the current settings and weather (blocking: run off the async runtime).
@@ -258,6 +289,10 @@ pub(crate) fn compute(
         physics_fit: p.physics_fit,
         residual_active: p.residual_active,
         landing_zone: None,
+        learned_model: p
+            .learned
+            .as_ref()
+            .map(|(v, l)| crate::model_learning::plan_note(*v, l)),
         settings: p.settings,
     };
     let mut plan = plan;
