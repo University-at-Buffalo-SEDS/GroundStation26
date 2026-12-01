@@ -528,6 +528,97 @@ ignition, `R_post` its settled value after the burn and `F(t)` the KG1000 readin
    The fire archive stores the tank trace as `tank.csv`; the motor fit uses it. No
    frontend view draws the overlay yet.
 
+7. **Computed motor data.** Besides the impulse, burn time, peak and average thrust and
+   the chamber peak and mean, every report carries `tank_psi_max` (the highest ox tank
+   pressure from 1.5 s before ignition to the end of the burn, 0.1 s medians),
+   `environment` (fill and tank pressure at ignition, the N2O temperature — measured, else
+   the saturation temperature of the ignition tank pressure, `n2o_temp_source` — and the
+   ambient temperature and pressure from the applied plan's weather when the capture
+   had one) and `phases` (section 8.1). The motor review (`GET /api/flight_review/...`,
+   the dashboard's Motor & flight tab) serves the report as it is, and its exports add
+   the phase rows and a "liquid → vapour" marker on the charts.
+
+### 8.1 Burn phases: liquid burn and vapour tail
+
+`backend/src/burn_report/phases.rs` (pure; the offline review runs the same file).
+A self-pressurised N2O tank holds its pressure while liquid is left: the liquid boils
+to replace what flows out and the pressure sags slowly. When the liquid runs out the
+tank holds only vapour, which expands as it flows: the pressure decay steepens several
+fold (the knee), the oxidiser flow falls, and the chamber pressure and the thrust drop to
+a decaying vapour tail.
+
+**Method.** On each channel (tank PT, chamber PT, thrust; 0.1 s / 0.05 s report curves,
+median-of-3/5 cleaned) a continuous two-segment least-squares fit (a hinge, break
+searched every 0.01 s) over a window from ignition + 0.3 s (chamber and thrust: after
+their startup peak) to where the channel has fallen to a calibrated fraction of its
+liquid-phase level. A knee counts when the slope after it is at least 2× the slope
+before (both falling) and the hinge removes at least 60 % of a straight line's squared
+residual. The tank's knee is the reference (every fire has the tank PT); a chamber or
+thrust knee within 0.35 s of it agrees and enters a weighted mean (weight: fit gain; thrust
+×0.6); a disagreeing one is reported and left out. Without a tank knee the chamber's,
+else the thrust's, is the transition. σ = the spread of the agreeing knees, at least
+0.10 s (the leave-one-out error below).
+
+| Value | Definition |
+|---|---|
+| `ignition_s` | thrust at 5 % of its peak, or chamber pressure 20 % of its rise, whichever first |
+| `liquid_start_s` | thrust (else chamber) reaches 80 % of its liquid-phase median: the startup transient is over |
+| `transition_s` ± `transition_sigma_s` | the liquid runs out (the knee) |
+| `burnout_s` | thrust (else chamber pressure above its baseline) last at 5 % of its peak; ignition to burnout is the report's burn time |
+| `tank_empty_s` | the tank falls below 5 psig (or 2 % of its start): the vapour flow ends |
+| `total_burn_s`, `liquid_burn_s`, `vapor_burn_s` | burnout − ignition, transition − ignition, burnout − transition |
+| `liquid_impulse_ns`, `vapor_impulse_ns`, `liquid_impulse_fraction` | the thrust curve integrated up to and after the transition |
+| `liquid_avg_thrust_n`, `vapor_avg_thrust_n` | phase impulse / phase duration |
+| `tank_psi_at_transition` | the tank pressure at the knee |
+| `confidence` (0-1), `confidence_label` | tank knee 0.45-0.65 by its sharpness, +0.15 per agreeing channel, −0.15 per disagreeing one; without a tank knee chamber 0.45, thrust 0.35; `high` ≥ 0.75, `medium` ≥ 0.5, `low`, `none` (no transition) |
+| `channels`, `evidence`, `notes` | the channels present; per channel the knee, slopes before/after, fit gain, window, whether used and why not; what was missing |
+| `markers` | `{t_s, label, kind}` for ignition, liquid start, transition, burnout, tank empty: a client draws them on the burn's charts as they are |
+| `detector_version` | bumped whenever a detected value can change (archived fires are recomputed) |
+
+Missing channels: without a chamber PT the transition rests on the tank (and the thrust)
+and the notes say so; without trusted thrust (the 10-31 fire's KG1000 never took load:
+`kg1000_no_load`) there is no impulse split and burnout comes from the chamber pressure;
+with the tank alone there is no burnout; with nothing, no phases.
+
+**Calibration on the recorded fires.** The station holds two hot fires (the GS Pi's
+recordings were checked: the others are cold-flow or bench sessions):
+2026-10-31 (tank and chamber PTs, no thrust) and 2026-11-16 (tank PT and thrust, chamber
+PT disconnected), committed as `burn_report/fixtures/fire_2026{1031,1116}_window.csv`.
+The marked transitions are the analyses' own: 10-31 5.46 s (the seed's "liquid phase about
+5.3 s" from the chamber rise at 0.16 s), 11-16 2.80 s (the 11-16 provenance's tank-pressure
+knee at 2.7 s on a time base 0.1 s after the valve). Each channel's window fraction is the
+middle of the widest run of values (0.20-0.80) whose knee is valid and within 0.20 s of
+the mark on every fire that has the channel: tank 0.40 (0.30-0.50 work on both fires),
+chamber 0.30 (10-31 only), thrust no value works on 11-16 (its liquid-phase thrust decays
+steadily), so it keeps the uncalibrated 0.50 and corroborates only. Leave-one-out
+(`phases_tests.rs`, `-- --nocapture` prints the tables):
+
+| Held out | Fractions from the other fire | Transition | Marked | Error |
+|---|---|---|---|---|
+| 2026-10-31 | tank 0.50, chamber 0.50 (uncalibrated) | 5.61 s | 5.46 s | +0.15 s |
+| 2026-11-16 | tank 0.40, chamber 0.30 | 2.83 s | 2.80 s | +0.03 s |
+
+With the calibration on both (the defaults), detector version 1:
+
+| Fire | Channels | Ignition | Transition | Error | Burnout | Tank empty | Liquid / vapour | Impulse liquid / vapour | Confidence |
+|---|---|---|---|---|---|---|---|---|---|
+| 2026-10-31 | tank (knee 5.61 s, slope −20 → −128 psi/s) + chamber (knee 5.45 s) | 0.15 s | 5.54 ± 0.11 s | +0.08 s | 6.05 s (chamber) | 8.75 s | 5.39 / 0.52 s | — (no thrust) | 0.80 high |
+| 2026-11-16 | tank (knee 2.83 s, −34 → −149 psi/s); thrust shows no knee | 0.15 s | 2.83 ± 0.10 s | +0.03 s | 5.90 s | 7.15 s | 2.68 / 3.07 s | 6531 / 2568 N·s (72 % liquid); average 2437 / 836 N | 0.65 medium |
+
+Two fires on two injector configurations (about 0.7 and 2 kg/s of ox) are little: the
+0.10 s σ floor and the tolerances say so, and the calibration should be repeated
+(`calibrate` in `phases_tests.rs`) as fires are added; a change of the defaults bumps
+`DETECTOR_VERSION`.
+
+**Synthetic burns** (a tank sagging linearly while liquid is left, then blowing down
+exponentially; chamber pressure following the tank and dropping to 45 % at the
+transition; thrust proportional; 1.5-5.5 s of liquid, 400 and 750 psig, 0-1 % noise):
+transition error −0.04 to −0.11 s (the hinge sits slightly early on a pure exponential
+tail; the real fires' gradual knees do not show it), burnout within 0.17 s, liquid impulse
+within 7 % (the 1.5 s burns; under 2.5 % from 2.7 s), all `high`. With 2-3 % noise and
+spikes the transition stays within 0.2 s. Missing channels: tank + thrust 0.80 (high),
+tank alone 0.65, chamber alone 0.45, thrust alone 0.35, all within 0.15 s.
+
 **Implementation notes** (`backend/src/burn_report.rs`, `burn_report/thrust.rs`,
 `burn_report/merge.rs`):
 
@@ -585,6 +676,18 @@ The supercharge recorded for a burn is the station's nitrous pressure target whe
 report was saved; ambient temperature and weather come from the launch capture's
 `details.apogee_plan` (`plan.weather`) when present.
 
+Derived data (section 8.1): each record stores `phases` (with its `detector_version`),
+`tank_psi_max` and `chamber_peak_psi`, and the traces they come from: `thrust.csv`,
+`tank.csv` and, when the chamber PT read, `chamber.csv` (0.1 s medians, psig). A record
+from a burn report takes the report's values. At start the station recomputes the phases
+of every record whose stored detector version is older than the current one (or that has
+none) from its stored traces, and fills a missing tank maximum or chamber peak; reviews
+are never touched. The 10-31 seed ships its tank and chamber traces for this. Served
+only: `environment`, the conditions at the fire from the record (`tank_temp_c` as
+`measured`, else the saturation temperature of `tank_psi_at_ignition`; `ambient_c`;
+the weather's surface pressure). The motor learning reads the phases of accepted fires
+(docs/model-learning.md, "Burn phases").
+
 ## 10. API
 
 | Route | Who | |
@@ -599,8 +702,8 @@ report was saved; ambient temperature and weather come from the launch capture's
 | `/api/model_learning/...` | see docs/model-learning.md | learned model versions (candidate, review, accept, roll back) and the flight records they learn from; a plan's `learned_model` names the version it flew |
 | `GET /api/apogee_planner/sim_environment` | view | weather snapshot for the sim |
 | `POST /api/apogee_planner/sim_environment/apply` | admin | write the plan's weather into the firmware sim's `conditions` |
-| `GET /api/burn_reports`, `GET /api/burn_reports/{id}` | view | burn reports (provisional/final) |
-| `GET /api/fire_archive` | view | archived fires |
+| `GET /api/burn_reports`, `GET /api/burn_reports/{id}` | view | burn reports (provisional/final); a report carries `tank_psi_max`, `environment` and `phases` (section 8.1) |
+| `GET /api/fire_archive` | view | archived fires, each with `phases`, `tank_psi_max`, `chamber_peak_psi` and the served `environment` |
 | `PATCH /api/fire_archive/{id}` | send commands | review: status, exclude_from_fit, notes, metadata |
 | `POST /api/fire_archive/import` | admin | import a past fire record |
 | `GET /api/flight_review/live` | view | the dashboard's Motor & flight tab: the open launch capture's motor values and flight summary from the live cache, and the newest saved launch capture |

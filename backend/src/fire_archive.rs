@@ -8,7 +8,7 @@
 //! import. Only records an operator accepted, that are not excluded and not
 //! simulated, enter the fit ([`fit_inputs`]).
 use crate::auth::Permission;
-use crate::burn_report::{BurnReport, thrust::Flag};
+use crate::burn_report::{BurnReport, Environment, phases::BurnPhases, thrust::Flag};
 use crate::state::AppState;
 use axum::{
     Json,
@@ -26,6 +26,7 @@ pub(crate) const DIR: &str = "fire_archive";
 const RECORD_FILE: &str = "fire.json";
 const CURVE_FILE: &str = "thrust.csv";
 const TANK_FILE: &str = "tank.csv";
+const CHAMBER_FILE: &str = "chamber.csv";
 static LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -73,12 +74,55 @@ pub struct FireRecord {
     /// Fuel burned (grain weighed before and after), kg: lets the fit adjust the regression law.
     pub fuel_used_kg: Option<f64>,
     pub review: Review,
+    /// Highest ox tank pressure around the burn and the chamber pressure peak, psig.
+    pub tank_psi_max: Option<f64>,
+    pub chamber_peak_psi: Option<f64>,
+    /// The burn's phases (`burn_report/phases.rs`), stored with the detector
+    /// version that found them; recomputed from the stored traces when the
+    /// detector changes ([`refresh_derived`]).
+    pub phases: Option<BurnPhases>,
     /// Served only: whether the fit uses this record now.
     #[serde(skip_deserializing)]
     pub in_fit: bool,
+    /// Served only: the conditions at the fire, from the record's fields.
+    #[serde(skip_deserializing)]
+    pub environment: Environment,
 }
 
 impl FireRecord {
+    /// The conditions at the fire: the measured N2O temperature, else the
+    /// saturation temperature of the ignition tank pressure; the ambient from
+    /// the record (`ambient_c`, the weather's surface pressure).
+    pub(crate) fn conditions(&self) -> Environment {
+        let mut e = Environment::from_burn(self.fill_kg, self.tank_psi_at_ignition);
+        if let Some(t) = self.tank_temp_c {
+            e.n2o_temp_c = Some(t);
+            e.n2o_temp_source = Some("measured".into());
+        }
+        e.ambient_c = self.ambient_c.or_else(|| {
+            self.weather
+                .as_ref()
+                .and_then(|w| w["surface_temp_c"].as_f64())
+        });
+        e.ambient_pa = self
+            .weather
+            .as_ref()
+            .and_then(|w| w["surface_pressure_pa"].as_f64())
+            .filter(|p| (50_000.0..=110_000.0).contains(p));
+        if e.ambient_c.is_some() || e.ambient_pa.is_some() {
+            e.ambient_source = Some("fire record".into());
+        }
+        e
+    }
+    /// Whether the stored thrust curve measured the burn (not a lower bound
+    /// from KG50 alone).
+    fn thrust_trusted(&self) -> bool {
+        self.impulse_ns.is_some_and(|i| i > 0.0)
+            && !self
+                .quality_flags
+                .iter()
+                .any(|f| f.code == "kg1000_no_load")
+    }
     fn usable(&self) -> bool {
         self.review.status == "accepted"
             && !self.review.exclude_from_fit
@@ -108,6 +152,8 @@ pub(crate) struct FitInput {
     pub tank: Vec<[f64; 2]>,
     pub grain: Option<String>,
     pub fuel_used_kg: Option<f64>,
+    /// The detected phases (None when the detector found no transition).
+    pub phases: Option<BurnPhases>,
 }
 
 pub(crate) fn data_dir(state: &AppState) -> PathBuf {
@@ -134,14 +180,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn save_record(data: &Path, record: &FireRecord, curve: Option<&str>) -> std::io::Result<()> {
-    save_record_with_tank(data, record, curve, None)
+    save_record_with_traces(data, record, curve, None, None)
 }
 
-fn save_record_with_tank(
+fn save_record_with_traces(
     data: &Path,
     record: &FireRecord,
     curve: Option<&str>,
     tank: Option<&str>,
+    chamber: Option<&str>,
 ) -> std::io::Result<()> {
     let folder = archive_dir(data).join(&record.id);
     std::fs::create_dir_all(&folder)?;
@@ -151,8 +198,12 @@ fn save_record_with_tank(
     if let Some(tank) = tank {
         write_atomic(&folder.join(TANK_FILE), tank.as_bytes())?;
     }
+    if let Some(chamber) = chamber {
+        write_atomic(&folder.join(CHAMBER_FILE), chamber.as_bytes())?;
+    }
     let mut stored = record.clone();
     stored.in_fit = false;
+    stored.environment = Environment::default();
     write_atomic(
         &folder.join(RECORD_FILE),
         &serde_json::to_vec_pretty(&stored).unwrap_or_default(),
@@ -173,6 +224,7 @@ pub(crate) fn load_all(data: &Path) -> Vec<FireRecord> {
         .collect();
     for r in &mut out {
         r.in_fit = r.usable();
+        r.environment = r.conditions();
     }
     out.sort_by(|a, b| b.date.cmp(&a.date).then(b.id.cmp(&a.id)));
     out
@@ -184,6 +236,7 @@ pub(crate) fn get(data: &Path, id: &str) -> Option<FireRecord> {
     }
     let mut r = read_record(&archive_dir(data).join(id))?;
     r.in_fit = r.usable();
+    r.environment = r.conditions();
     Some(r)
 }
 
@@ -194,6 +247,80 @@ pub(crate) fn curve(data: &Path, id: &str) -> Option<Vec<[f64; 2]>> {
 /// The fire's ox tank pressure trace (t s, psig), when the archive has one.
 pub(crate) fn tank_curve(data: &Path, id: &str) -> Option<Vec<[f64; 2]>> {
     read_pairs(data, id, TANK_FILE)
+}
+
+/// The fire's chamber pressure trace (t s, psig), when the chamber PT read.
+pub(crate) fn chamber_curve(data: &Path, id: &str) -> Option<Vec<[f64; 2]>> {
+    read_pairs(data, id, CHAMBER_FILE)
+}
+
+/// Fills in what is derived from the stored traces: the burn phases when
+/// missing or found by an older detector, the tank pressure maximum and the
+/// chamber peak when missing. Returns whether anything changed.
+fn derive(data: &Path, record: &mut FireRecord) -> bool {
+    use crate::burn_report::phases::DETECTOR_VERSION;
+    let tank = tank_curve(data, &record.id).unwrap_or_default();
+    let chamber = chamber_curve(data, &record.id).unwrap_or_default();
+    let mut changed = false;
+    if record.tank_psi_max.is_none()
+        && let Some(m) = tank
+            .iter()
+            .map(|p| p[1])
+            .filter(|v| v.is_finite())
+            .reduce(f64::max)
+    {
+        record.tank_psi_max = Some(m);
+        changed = true;
+    }
+    if record.chamber_peak_psi.is_none()
+        && let Some(m) = chamber
+            .iter()
+            .map(|p| p[1])
+            .filter(|v| v.is_finite())
+            .reduce(f64::max)
+    {
+        record.chamber_peak_psi = Some(m);
+        changed = true;
+    }
+    if record
+        .phases
+        .as_ref()
+        .is_none_or(|p| p.detector_version < DETECTOR_VERSION)
+    {
+        let thrust = if record.thrust_trusted() {
+            curve(data, &record.id).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if !(thrust.is_empty() && tank.is_empty() && chamber.is_empty()) {
+            record.phases = Some(crate::burn_report::detect_phases(
+                &thrust, &tank, &chamber, true,
+            ));
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Recomputes the derived data of every archived fire that needs it (a new
+/// detector version, a record from before the phases). Reviews are kept.
+pub(crate) fn refresh_derived(data: &Path) -> std::io::Result<usize> {
+    let _guard = LOCK.lock().unwrap();
+    let mut n = 0;
+    for entry in std::fs::read_dir(archive_dir(data))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let Some(mut record) = read_record(&entry.path()) else {
+            continue;
+        };
+        if safe_id(&record.id) && derive(data, &mut record) {
+            save_record(data, &record, None)?;
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 fn read_pairs(data: &Path, id: &str, file: &str) -> Option<Vec<[f64; 2]>> {
@@ -225,6 +352,7 @@ pub(crate) fn fit_inputs_in(data: &Path) -> Vec<FitInput> {
                 tank,
                 grain: r.grain.clone(),
                 fuel_used_kg: r.fuel_used_kg,
+                phases: r.phases.clone().filter(|p| p.transition_s.is_some()),
                 id: r.id,
                 label: r.label,
                 fill_kg: r.fill_kg.unwrap_or(0.0),
@@ -259,6 +387,7 @@ struct Seed {
     record: &'static str,
     curve: Option<&'static str>,
     tank: Option<&'static str>,
+    chamber: Option<&'static str>,
 }
 
 const SEEDS: &[Seed] = &[
@@ -271,12 +400,18 @@ const SEEDS: &[Seed] = &[
         tank: Some(include_str!(
             "../config/fire_archive_seed/2026-11-16_static_fire/tank.csv"
         )),
+        chamber: None,
     },
     Seed {
         id: "2026-10-31_static_fire",
         record: include_str!("../config/fire_archive_seed/2026-10-31_static_fire/fire.json"),
         curve: None,
-        tank: None,
+        tank: Some(include_str!(
+            "../config/fire_archive_seed/2026-10-31_static_fire/tank.csv"
+        )),
+        chamber: Some(include_str!(
+            "../config/fire_archive_seed/2026-10-31_static_fire/chamber.csv"
+        )),
     },
 ];
 
@@ -287,18 +422,20 @@ pub(crate) fn ensure_seeded(data: &Path) -> std::io::Result<usize> {
     let mut written = 0;
     for seed in SEEDS {
         if archive_dir(data).join(seed.id).join(RECORD_FILE).exists() {
-            // A seed archived before tank traces were shipped gets its trace (the record is left alone).
-            if let Some(tank) = seed.tank {
-                let path = archive_dir(data).join(seed.id).join(TANK_FILE);
-                if !path.exists() {
-                    write_atomic(&path, tank.as_bytes())?;
+            // A seed archived before its traces were shipped gets them (the record is left alone).
+            for (trace, file) in [(seed.tank, TANK_FILE), (seed.chamber, CHAMBER_FILE)] {
+                let path = archive_dir(data).join(seed.id).join(file);
+                if let Some(trace) = trace
+                    && !path.exists()
+                {
+                    write_atomic(&path, trace.as_bytes())?;
                 }
             }
             continue;
         }
         let record: FireRecord =
             serde_json::from_str(seed.record).map_err(std::io::Error::other)?;
-        save_record_with_tank(data, &record, seed.curve, seed.tank)?;
+        save_record_with_traces(data, &record, seed.curve, seed.tank, seed.chamber)?;
         written += 1;
     }
     Ok(written)
@@ -310,6 +447,11 @@ pub(crate) fn load_persisted(state: &AppState) {
         Ok(0) => {}
         Ok(n) => log::info!("fire archive: {n} seed fire(s) added"),
         Err(error) => log::warn!("fire archive seeds were not written: {error}"),
+    }
+    match refresh_derived(&data_dir(state)) {
+        Ok(0) => {}
+        Ok(n) => log::info!("fire archive: burn phases recomputed for {n} fire(s)"),
+        Err(error) => log::warn!("fire archive: derived data not refreshed: {error}"),
     }
 }
 
@@ -365,6 +507,13 @@ pub(crate) fn ingest(
     record.burn_time_s = Some(report.burn_time_s);
     record.peak_thrust_n = Some(report.peak_thrust_n);
     record.chamber_valid = report.chamber.as_ref().is_some_and(|c| c.valid);
+    record.chamber_peak_psi = report
+        .chamber
+        .as_ref()
+        .filter(|c| c.valid)
+        .map(|c| c.peak_psi);
+    record.tank_psi_max = report.tank_psi_max;
+    record.phases = report.phases.clone();
     record.result = manifest.result.clone();
     record.quality_flags = report.quality_flags.clone();
     record.simulated = report.simulated;
@@ -393,11 +542,19 @@ pub(crate) fn ingest(
         }
         csv
     });
-    save_record_with_tank(
+    let chamber = (!report.chamber_curve.is_empty()).then(|| {
+        let mut csv = String::from("t_s,chamber_psig\n");
+        for [t, p] in &report.chamber_curve {
+            csv.push_str(&format!("{t:.2},{p:.1}\n"));
+        }
+        csv
+    });
+    save_record_with_traces(
         data,
         &record,
         Some(&crate::burn_report::curve_csv(&report.curve)),
         tank.as_deref(),
+        chamber.as_deref(),
     )
     .map_err(|e| e.to_string())?;
     Ok(record.id)

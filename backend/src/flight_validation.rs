@@ -226,6 +226,7 @@ pub(crate) fn base(motor_model: &str) -> Base {
             launch_mass_window_kg: Some([4.0, 9.0]),
             fill_tolerance_kg: 0.07,
             motor_correction: None,
+            phase_correction: None,
             dispersion_scale: 1.0,
         },
     }

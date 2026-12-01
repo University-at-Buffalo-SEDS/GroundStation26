@@ -110,6 +110,70 @@ pub(crate) fn file_stem(label: &str) -> String {
 // ------------------------------------------------------------------ summaries
 
 /// Readable rows of the motor values (the dashboard section shows the same).
+/// The burn phase rows (`burn_report/phases.rs`).
+pub(crate) fn phase_lines(r: &crate::burn_report::BurnReport) -> Vec<(String, String)> {
+    let Some(p) = &r.phases else {
+        return vec![("Burn phases".into(), "not computed".into())];
+    };
+    let Some(tr) = p.transition_s else {
+        return vec![(
+            "Burn phases".into(),
+            format!("no liquid→vapour transition found ({})", p.notes.join("; ")),
+        )];
+    };
+    let mut rows = vec![
+        (
+            "Liquid → vapour".into(),
+            format!(
+                "T{tr:+.2} s ± {:.2} s, {} confidence ({}){}",
+                p.transition_sigma_s.unwrap_or_default(),
+                p.confidence_label,
+                p.evidence
+                    .iter()
+                    .filter(|e| e.used)
+                    .map(|e| e.channel.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" + "),
+                p.tank_psi_at_transition
+                    .map_or(String::new(), |v| format!(", tank {v:.0} psi"))
+            ),
+        ),
+        (
+            "Burn time total / liquid / vapour".into(),
+            format!(
+                "{} / {} / {}",
+                opt(p.total_burn_s, 2, "s"),
+                opt(p.liquid_burn_s, 2, "s"),
+                opt(p.vapor_burn_s, 2, "s")
+            ),
+        ),
+    ];
+    if p.liquid_impulse_ns.is_some() {
+        rows.push((
+            "Impulse liquid / vapour".into(),
+            format!(
+                "{} / {}{}",
+                opt(p.liquid_impulse_ns, 0, "N·s"),
+                opt(p.vapor_impulse_ns, 0, "N·s"),
+                p.liquid_impulse_fraction
+                    .map_or(String::new(), |f| format!(" ({:.0} % liquid)", f * 100.0))
+            ),
+        ));
+        rows.push((
+            "Average thrust liquid / vapour".into(),
+            format!(
+                "{} / {}",
+                opt(p.liquid_avg_thrust_n, 0, "N"),
+                opt(p.vapor_avg_thrust_n, 0, "N")
+            ),
+        ));
+    }
+    if let Some(t) = p.tank_empty_s {
+        rows.push(("Tank empty".into(), format!("T{t:+.2} s")));
+    }
+    rows
+}
+
 pub(crate) fn motor_lines(view: &MotorView) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     let Some(r) = &view.report else {
@@ -182,12 +246,40 @@ pub(crate) fn motor_lines(view: &MotorView) -> Vec<(String, String)> {
         },
     ));
     rows.push((
-        "Tank pressure start / end".into(),
+        "Tank pressure start / end / max".into(),
         format!(
-            "{} / {}",
+            "{} / {} / {}",
             opt(r.tank_psi_at_ignition, 0, "psi"),
-            opt(r.tank_psi_end, 0, "psi")
+            opt(r.tank_psi_end, 0, "psi"),
+            opt(r.tank_psi_max, 0, "psi")
         ),
+    ));
+    rows.extend(phase_lines(r));
+    let e = &r.environment;
+    rows.push((
+        "N2O at ignition".into(),
+        format!(
+            "{}{}",
+            opt(e.n2o_temp_c, 1, "°C"),
+            e.n2o_temp_source
+                .as_deref()
+                .map_or(String::new(), |s| format!(" ({s})"))
+        ),
+    ));
+    rows.push((
+        "Ambient".into(),
+        if e.ambient_c.is_none() && e.ambient_pa.is_none() {
+            "not recorded".into()
+        } else {
+            format!(
+                "{}, {}{}",
+                opt(e.ambient_c, 1, "°C"),
+                opt(e.ambient_pa.map(|p| p / 1000.0), 1, "kPa"),
+                e.ambient_source
+                    .as_deref()
+                    .map_or(String::new(), |s| format!(" ({s})"))
+            )
+        },
     ));
     rows.push((
         "Impulse terms".into(),

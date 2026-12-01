@@ -28,6 +28,7 @@ use std::sync::Mutex;
 
 mod flight_fit;
 mod motor_fit;
+mod phase_fit;
 pub(crate) mod recorder;
 mod routes;
 mod stats;
@@ -38,6 +39,7 @@ pub(crate) use flight_fit::FlightRecord;
 #[cfg(test)]
 pub(crate) use flight_fit::record_from_igt;
 pub(crate) use motor_fit::{Conditions, MotorCorrection};
+pub(crate) use phase_fit::{PhaseCorrection, model_phases as burn_phases};
 pub(crate) use routes::routes;
 
 pub(crate) const DIR: &str = "model_learning";
@@ -70,6 +72,8 @@ pub struct LearnedParams {
     pub recovery: LearnedRecovery,
     /// Multiplies the landing dispersion's wind uncertainty (1: as modelled).
     pub dispersion_scale: Option<f64>,
+    /// Liquid and vapour burn time multipliers against the burn's conditions.
+    pub phases: Option<PhaseCorrection>,
 }
 
 impl LearnedParams {
@@ -100,6 +104,7 @@ impl LearnedParams {
     pub(crate) fn apply_input(&self, input: &mut solver::Input) {
         self.apply_cfg(&mut input.cfg);
         input.motor_correction = self.motor.clone();
+        input.phase_correction = self.phases.clone();
         input.dispersion_scale = self.dispersion_scale.unwrap_or(1.0);
     }
     /// The components it learned, in words.
@@ -121,6 +126,9 @@ impl LearnedParams {
                     format!(" (conditions: {})", fitted.join(", "))
                 }
             ));
+        }
+        if let Some(p) = &self.phases {
+            out.push(format!("burn phase durations from {} fire(s)", p.fires()));
         }
         if !self.cd_mach.is_empty() {
             out.push(format!("drag against Mach ({} points)", self.cd_mach.len()));
@@ -319,6 +327,40 @@ pub(crate) fn flight_summary(r: &FlightRecord) -> Value {
 
 // ------------------------------------------------------------ candidate
 
+/// A fire's conditions as the motor sees them: the N2O temperature (the
+/// record's, else the saturation temperature of a self-pressurised tank's
+/// pressure, else ambient) and the tank pressure.
+fn fire_conditions(
+    f: &crate::fire_archive::FitInput,
+    base: &solver::Input,
+) -> (Conditions, f64, f64) {
+    let tank_c = f
+        .tank_temp_c
+        .or_else(|| {
+            // Self-pressurised: the tank pressure is the vapour pressure.
+            f.tank_psi_at_ignition
+                .filter(|_| f.supercharge_psi.is_none())
+                .map(|p| planner::n2o::saturation_temperature_c((p + 14.696) * 6894.757))
+        })
+        .or(f.ambient_c)
+        .unwrap_or(base.tank_c);
+    let psi = f
+        .supercharge_psi
+        .or(f.tank_psi_at_ignition)
+        .unwrap_or_else(|| planner::n2o::vapour_pressure_psig(tank_c));
+    (
+        Conditions {
+            n2o_temp_c: Some(tank_c),
+            tank_psi: Some(psi),
+            ambient_c: f.ambient_c,
+            ambient_kpa: f.ambient_pa.map(|p| p / 1000.0),
+            fill_kg: Some(f.fill_kg),
+        },
+        tank_c,
+        psi,
+    )
+}
+
 /// The fires' observations against the base motor model.
 fn fire_observations(
     inputs: &[crate::fire_archive::FitInput],
@@ -327,20 +369,7 @@ fn fire_observations(
     inputs
         .iter()
         .map(|f| {
-            let tank_c = f
-                .tank_temp_c
-                .or_else(|| {
-                    // Self-pressurised: the tank pressure is the vapour pressure.
-                    f.tank_psi_at_ignition
-                        .filter(|_| f.supercharge_psi.is_none())
-                        .map(|p| planner::n2o::saturation_temperature_c((p + 14.696) * 6894.757))
-                })
-                .or(f.ambient_c)
-                .unwrap_or(base.tank_c);
-            let psi = f
-                .supercharge_psi
-                .or(f.tank_psi_at_ignition)
-                .unwrap_or_else(|| planner::n2o::vapour_pressure_psig(tank_c));
+            let (cond, tank_c, psi) = fire_conditions(f, base);
             let fm = match &base.physics {
                 Some(pm) => planner::motor::physics_motor_for_fill(
                     &base.cfg,
@@ -364,19 +393,117 @@ fn fire_observations(
             motor_fit::FireObs {
                 id: f.id.clone(),
                 label: f.label.clone(),
-                cond: Conditions {
-                    n2o_temp_c: Some(tank_c),
-                    tank_psi: Some(psi),
-                    ambient_c: f.ambient_c,
-                    ambient_kpa: f.ambient_pa.map(|p| p / 1000.0),
-                    fill_kg: Some(f.fill_kg),
-                },
+                cond,
                 measured_ns: f.impulse_ns,
                 sigma_ns: f.impulse_sigma_ns,
                 model_ns: fm.impulse_ns,
             }
         })
         .collect()
+}
+
+/// The fires' detected phases against the physics motor's, and the fires
+/// that could not enter (no phases, no physics motor).
+fn phase_observations(
+    inputs: &[crate::fire_archive::FitInput],
+    base: &solver::Input,
+) -> (Vec<phase_fit::PhaseObs>, Vec<RejectedData>) {
+    let mut obs = Vec::new();
+    let mut rejected = Vec::new();
+    for f in inputs {
+        let reject = |reason: &str| RejectedData {
+            id: f.id.clone(),
+            component: "phases".into(),
+            reason: reason.into(),
+        };
+        let Some(p) = f.phases.as_ref().filter(|p| p.liquid_burn_s.is_some()) else {
+            rejected.push(reject("no liquid→vapour transition detected"));
+            continue;
+        };
+        let (cond, tank_c, psi) = fire_conditions(f, base);
+        let Some((ml, mv)) = base.model_phases(f.fill_kg, tank_c, psi) else {
+            rejected.push(reject("no physics motor to predict its phases"));
+            continue;
+        };
+        obs.push(phase_fit::PhaseObs {
+            id: f.id.clone(),
+            label: f.label.clone(),
+            cond,
+            liquid_s: p.liquid_burn_s.filter(|v| *v > 0.0),
+            vapor_s: p.vapor_burn_s.filter(|v| *v > 0.0),
+            sigma_s: p.transition_sigma_s.unwrap_or(0.1),
+            model_liquid_s: ml,
+            model_vapor_s: mv,
+        });
+    }
+    (obs, rejected)
+}
+
+/// Learns the phase-duration correction: the parameters, the quality, the
+/// rejected fires and the guards.
+pub(crate) fn learn_phases(
+    obs: &[phase_fit::PhaseObs],
+) -> (
+    Option<PhaseCorrection>,
+    Value,
+    Vec<RejectedData>,
+    Vec<String>,
+) {
+    let report = phase_fit::fit(obs);
+    let mut rejected = Vec::new();
+    let mut guards = Vec::new();
+    let mut quality = serde_json::Map::new();
+    for (name, label, r) in [
+        ("liquid", "liquid burn", &report.liquid),
+        ("vapor", "vapour burn", &report.vapor),
+    ] {
+        for (id, reason) in &r.rejected {
+            rejected.push(RejectedData {
+                id: id.clone(),
+                component: format!("phases.{name}"),
+                reason: reason.clone(),
+            });
+        }
+        guards.extend(r.held.iter().map(|h| format!("{label}: {h}")));
+        let per_fire: Vec<Value> = r
+            .used
+            .iter()
+            .map(|q| {
+                let o = obs.iter().find(|o| o.id == q.id);
+                let (measured, model) = o.map_or((None, None), |o| {
+                    if name == "liquid" {
+                        (o.liquid_s, Some(o.model_liquid_s))
+                    } else {
+                        (o.vapor_s, Some(o.model_vapor_s))
+                    }
+                });
+                json!({"id": q.id, "label": q.label, "measured_s": measured.map(|v| flight_fit::round(v, 3)),
+                       "model_s": model.map(|v| flight_fit::round(v, 3)),
+                       "before_pct": flight_fit::round(q.before_pct, 2), "after_pct": flight_fit::round(q.after_pct, 2),
+                       "z": flight_fit::round(q.z, 3)})
+            })
+            .collect();
+        quality.insert(name.into(), json!({
+            "fires": r.used.len(),
+            "rms_before_pct": flight_fit::round(r.rms_before_pct, 2),
+            "rms_after_pct": flight_fit::round(r.rms_after_pct, 2),
+            "intercept_pct": flight_fit::round((r.correction.coef[0].exp() - 1.0) * 100.0, 2),
+            "coefficients": motor_fit::FEATURES.iter().enumerate().map(|(j, f)| json!({
+                "condition": f.0, "label": f.1,
+                "effect_pct": flight_fit::round((r.correction.coef[j + 1].exp() - 1.0) * 100.0, 2),
+                "sigma_pct": flight_fit::round(r.correction.sigma[j + 1] * 100.0, 2),
+                "fitted": r.correction.fitted[j],
+            })).collect::<Vec<_>>(),
+            "per_fire": per_fire,
+            "held": r.held,
+        }));
+    }
+    (
+        report.correction(),
+        Value::Object(quality),
+        rejected,
+        guards,
+    )
 }
 
 /// Learns a parameter set from fires and flights against the base models.
@@ -494,9 +621,13 @@ fn reference_predictions(base: &solver::Input, params: Option<&LearnedParams>) -
                 p.apply_input(&mut input);
             }
             let (r, impulse) = solver::predict_fill(&input, fill, psi);
+            let (liquid, vapor) = input
+                .predicted_phases(fill, input.tank_c, psi)
+                .map_or((None, None), |(l, v)| (Some(flight_fit::round(l, 3)), Some(flight_fit::round(v, 3))));
             json!({"case": label, "fill_kg": fill, "supercharge_psi": psi,
                    "apogee_m": flight_fit::round(r.apogee_m, 1), "impulse_ns": flight_fit::round(impulse, 1),
-                   "drift_m": flight_fit::round(r.drift_m, 1)})
+                   "drift_m": flight_fit::round(r.drift_m, 1),
+                   "liquid_burn_s": liquid, "vapor_burn_s": vapor})
         })
         .collect()
 }
@@ -553,7 +684,14 @@ pub(crate) fn build_candidate(
         ));
     }
     let base_cfg = planner::flight_config_base(state);
-    let (params, quality, rejected, guards) = learn(&fires, &flights, &base_cfg);
+    let (mut params, mut quality, mut rejected, mut guards) = learn(&fires, &flights, &base_cfg);
+    let (phase_obs, phase_rejected) = phase_observations(&inputs, base);
+    let (phases, phase_quality, more_rejected, phase_guards) = learn_phases(&phase_obs);
+    params.phases = phases;
+    quality["phases"] = phase_quality;
+    rejected.extend(phase_rejected);
+    rejected.extend(more_rejected);
+    guards.extend(phase_guards);
     let _guard = LOCK.lock().unwrap();
     let mut store = load_store(&data);
     let active = store.active().map(|v| v.params.clone());

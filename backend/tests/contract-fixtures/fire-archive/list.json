@@ -1,0 +1,307 @@
+{
+  "fires": [
+    {
+      "ambient_c": null,
+      "applied_plan": null,
+      "burn_report_id": null,
+      "burn_time_s": 5.65,
+      "capture_id": "groundstation_recording_2026-11-17_00-59-46_065.db",
+      "chamber_peak_psi": null,
+      "chamber_valid": false,
+      "date": "2026-11-17",
+      "environment": {
+        "ambient_c": null,
+        "ambient_pa": null,
+        "ambient_source": null,
+        "fill_kg": 5.65,
+        "n2o_temp_c": -3.1,
+        "n2o_temp_source": "saturation",
+        "tank_psi_at_ignition": 404.1
+      },
+      "fill_after_kg": -6.56,
+      "fill_before_kg": null,
+      "fill_kg": 5.65,
+      "fuel_used_kg": null,
+      "grain": null,
+      "id": "2026-11-16_static_fire",
+      "impulse_ns": 9192.0,
+      "impulse_sigma_ns": 900.0,
+      "in_fit": true,
+      "label": "Static fire 2026-11-16 (GS recording 2026-11-17 00:59:46 UTC)",
+      "peak_thrust_n": 3294.8,
+      "phases": {
+        "burnout_s": 5.8,
+        "channels": [
+          "tank",
+          "thrust"
+        ],
+        "confidence": 0.8,
+        "confidence_label": "high",
+        "detector_version": 1,
+        "evidence": [
+          {
+            "channel": "tank",
+            "fit_gain": 0.988,
+            "knee_s": 2.83,
+            "note": "",
+            "slope_after": -148.74,
+            "slope_before": -33.9,
+            "used": true,
+            "window": [
+              0.45,
+              3.95
+            ]
+          },
+          {
+            "channel": "thrust",
+            "fit_gain": 0.695,
+            "knee_s": 2.95,
+            "note": "",
+            "slope_after": -1490.77,
+            "slope_before": -282.35,
+            "used": true,
+            "window": [
+              1.0,
+              3.55
+            ]
+          }
+        ],
+        "ignition_s": 0.15,
+        "liquid_avg_thrust_n": 2469.8,
+        "liquid_burn_s": 2.716,
+        "liquid_impulse_fraction": 0.731,
+        "liquid_impulse_ns": 6708.1,
+        "liquid_start_s": 0.25,
+        "markers": [
+          {
+            "kind": "ignition",
+            "label": "ignition",
+            "t_s": 0.15
+          },
+          {
+            "kind": "liquid_start",
+            "label": "liquid burn",
+            "t_s": 0.25
+          },
+          {
+            "kind": "transition",
+            "label": "liquid → vapour",
+            "t_s": 2.866
+          },
+          {
+            "kind": "burnout",
+            "label": "burnout",
+            "t_s": 5.8
+          },
+          {
+            "kind": "tank_empty",
+            "label": "tank empty",
+            "t_s": 7.15
+          }
+        ],
+        "notes": [
+          "no chamber pressure: the transition rests on the tank pressure and the thrust"
+        ],
+        "tank_empty_s": 7.15,
+        "tank_psi_at_transition": 300.4,
+        "total_burn_s": 5.65,
+        "transition_s": 2.866,
+        "transition_sigma_s": 0.1,
+        "vapor_avg_thrust_n": 842.6,
+        "vapor_burn_s": 2.934,
+        "vapor_impulse_ns": 2472.2
+      },
+      "quality_flags": [
+        {
+          "code": "kg1000_clamp",
+          "message": "KG1000 railed before ignition and swung between floor and clamp for the first 0.65 s (open lead) and in the 2.6-2.8 s cluster; 62 rail samples in the burn window",
+          "severity": "bad"
+        },
+        {
+          "code": "kg1000_startup_gap",
+          "message": "KG1000 unreadable until 0.65 s; bridged with an assumed ramp to the first good level (startup variants 8.14-9.66 kN s)",
+          "severity": "warn"
+        },
+        {
+          "code": "kg50_supply_dip_spikes",
+          "message": "11 KG50 spike samples during the burn (supply-dip/ground signature, docs/loadcell-investigation-2026-11.md 2.3); removed by the rolling median. Pre-burn KG50 read during the 11 V supply sag",
+          "severity": "warn"
+        },
+        {
+          "code": "gap_closing_transient",
+          "message": "KG50 reached its zero-load plateau at 0.19 s, inside the KG1000 startup gap",
+          "severity": "info"
+        },
+        {
+          "code": "drop_back",
+          "message": "rocket back on KG50 from 5.45 s; the vapour tail to 7.5 s is seen only by KG50",
+          "severity": "info"
+        },
+        {
+          "code": "kg50_slope",
+          "message": "KG50 slope 22 799 kg/V unverified (12 915 kg/V fit gives 8.27 kN s); the fill reading 5.65 kg is a GS reading, not a verified mass",
+          "severity": "warn"
+        }
+      ],
+      "result": "Static fire on the stand; chamber PT deliberately disconnected",
+      "review": {
+        "exclude_from_fit": false,
+        "notes": "Seeded from tools/flight_profile/motors/testfire_20261116.json (extract_thrust.py, KG50 unloading included): 9.19 kN s, range 7.6-10.1.",
+        "reviewed_by": "seed",
+        "reviewed_ms": null,
+        "status": "accepted"
+      },
+      "simulated": false,
+      "source": "seed",
+      "supercharge_psi": null,
+      "tank_psi_at_ignition": 404.1,
+      "tank_psi_max": 404.8,
+      "tank_temp_c": null,
+      "weather": null
+    },
+    {
+      "ambient_c": null,
+      "applied_plan": null,
+      "burn_report_id": null,
+      "burn_time_s": 6.0,
+      "capture_id": "groundstation_recording_2026-10-31_18-57-24_119.db",
+      "chamber_peak_psi": 40.6,
+      "chamber_valid": true,
+      "date": "2026-10-31",
+      "environment": {
+        "ambient_c": null,
+        "ambient_pa": null,
+        "ambient_source": null,
+        "fill_kg": 3.98,
+        "n2o_temp_c": -9.1,
+        "n2o_temp_source": "saturation",
+        "tank_psi_at_ignition": 341.6
+      },
+      "fill_after_kg": 0.66,
+      "fill_before_kg": null,
+      "fill_kg": 3.98,
+      "fuel_used_kg": null,
+      "grain": null,
+      "id": "2026-10-31_static_fire",
+      "impulse_ns": null,
+      "impulse_sigma_ns": null,
+      "in_fit": false,
+      "label": "Static fire 2026-10-31 (GS recording 2026-10-31 18:57:24 UTC)",
+      "peak_thrust_n": null,
+      "phases": {
+        "burnout_s": 6.05,
+        "channels": [
+          "tank",
+          "chamber"
+        ],
+        "confidence": 0.8,
+        "confidence_label": "high",
+        "detector_version": 1,
+        "evidence": [
+          {
+            "channel": "tank",
+            "fit_gain": 0.972,
+            "knee_s": 5.61,
+            "note": "",
+            "slope_after": -127.7,
+            "slope_before": -19.86,
+            "used": true,
+            "window": [
+              0.45,
+              6.45
+            ]
+          },
+          {
+            "channel": "chamber",
+            "fit_gain": 0.848,
+            "knee_s": 5.45,
+            "note": "",
+            "slope_after": -33.21,
+            "slope_before": -3.27,
+            "used": true,
+            "window": [
+              0.45,
+              5.65
+            ]
+          }
+        ],
+        "ignition_s": 0.15,
+        "liquid_avg_thrust_n": null,
+        "liquid_burn_s": 5.385,
+        "liquid_impulse_fraction": null,
+        "liquid_impulse_ns": null,
+        "liquid_start_s": 0.15,
+        "markers": [
+          {
+            "kind": "ignition",
+            "label": "ignition",
+            "t_s": 0.15
+          },
+          {
+            "kind": "liquid_start",
+            "label": "liquid burn",
+            "t_s": 0.15
+          },
+          {
+            "kind": "transition",
+            "label": "liquid → vapour",
+            "t_s": 5.535
+          },
+          {
+            "kind": "burnout",
+            "label": "burnout",
+            "t_s": 6.05
+          },
+          {
+            "kind": "tank_empty",
+            "label": "tank empty",
+            "t_s": 8.75
+          }
+        ],
+        "notes": [
+          "no trusted thrust: no impulse split, burnout from the chamber pressure"
+        ],
+        "tank_empty_s": 8.75,
+        "tank_psi_at_transition": 229.5,
+        "total_burn_s": 5.9,
+        "transition_s": 5.535,
+        "transition_sigma_s": 0.113,
+        "vapor_avg_thrust_n": null,
+        "vapor_burn_s": 0.515,
+        "vapor_impulse_ns": null
+      },
+      "quality_flags": [
+        {
+          "code": "kg1000_no_load",
+          "message": "KG50 sat on a flat -17.5 kg zero-load plateau (rocket lifted, 21.5 kg hanging) from 1 to 4.5 s, but KG1000 never responded: thrust above the hanging weight is unknown. Lower bound only: about 21.5 kg x g over the lifted time plus the KG50-only start and tail, roughly 1 kN s",
+          "severity": "bad"
+        },
+        {
+          "code": "chamber_pt",
+          "message": "chamber PT 43 psig startup peak, 38 decaying to 19 psig; liquid phase about 5.3 s",
+          "severity": "info"
+        },
+        {
+          "code": "kg50_supply_dip_spikes",
+          "message": "KG50 spikes to -31 kg during the burn (supply-dip signature)",
+          "severity": "warn"
+        }
+      ],
+      "result": "Static fire on the stand; KG1000 did not read",
+      "review": {
+        "exclude_from_fit": true,
+        "notes": "Lower bound only (KG1000 did not take load); kept for the record and the burn timing. Different injector/plumbing configuration from 11-16 (about 0.7 vs 2 kg/s ox flow).",
+        "reviewed_by": "seed",
+        "reviewed_ms": null,
+        "status": "rejected"
+      },
+      "simulated": false,
+      "source": "seed",
+      "supercharge_psi": null,
+      "tank_psi_at_ignition": 341.6,
+      "tank_psi_max": 342.9,
+      "tank_temp_c": null,
+      "weather": null
+    }
+  ]
+}

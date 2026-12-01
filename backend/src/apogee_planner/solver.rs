@@ -49,6 +49,9 @@ pub struct Input {
     /// The accepted learned motor correction (docs/model-learning.md): an
     /// impulse multiplier against the burn's conditions. None: the base motor.
     pub motor_correction: Option<crate::model_learning::MotorCorrection>,
+    /// The accepted learned burn phase correction: liquid and vapour burn
+    /// time multipliers against the burn's conditions. None: the model's.
+    pub phase_correction: Option<crate::model_learning::PhaseCorrection>,
     /// The accepted learned landing-dispersion scale (1: as modelled).
     pub dispersion_scale: f64,
 }
@@ -59,6 +62,42 @@ impl Input {
     pub fn impulse_correction(&self, fill_kg: f64, tank_c: f64, psi: f64) -> f64 {
         self.motor_correction.as_ref().map_or(1.0, |c| {
             c.factor(&crate::model_learning::plan_conditions(
+                fill_kg,
+                tank_c,
+                psi,
+                &self.weather,
+            ))
+        })
+    }
+}
+
+impl Input {
+    /// The physics motor's liquid and vapour burn times, s, for a fill, N2O
+    /// temperature and tank pressure (None without a physics motor).
+    pub fn model_phases(&self, fill_kg: f64, tank_c: f64, psi: f64) -> Option<(f64, f64)> {
+        let pm = self.physics.as_ref()?;
+        let (_, burn, _) = super::motor::physics_burn_for_fill(
+            &self.cfg,
+            pm,
+            fill_kg,
+            tank_c,
+            psi,
+            self.tank_volume_l,
+            1.0,
+        );
+        crate::model_learning::burn_phases(&burn)
+    }
+    /// [`Input::model_phases`] with the learned phase correction for those
+    /// conditions on this plan's weather.
+    pub fn predicted_phases(&self, fill_kg: f64, tank_c: f64, psi: f64) -> Option<(f64, f64)> {
+        let (l, v) = self.model_phases(fill_kg, tank_c, psi)?;
+        let (kl, kv) = self.phase_factors(fill_kg, tank_c, psi);
+        Some((l * kl, v * kv))
+    }
+    /// The learned liquid and vapour burn time multipliers (1 without them).
+    pub fn phase_factors(&self, fill_kg: f64, tank_c: f64, psi: f64) -> (f64, f64) {
+        self.phase_correction.as_ref().map_or((1.0, 1.0), |c| {
+            c.factors(&crate::model_learning::plan_conditions(
                 fill_kg,
                 tank_c,
                 psi,

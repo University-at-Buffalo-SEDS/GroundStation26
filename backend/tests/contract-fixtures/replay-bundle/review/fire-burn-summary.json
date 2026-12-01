@@ -2295,6 +2295,15 @@
           0.0
         ]
       ],
+      "environment": {
+        "ambient_c": null,
+        "ambient_pa": null,
+        "ambient_source": null,
+        "fill_kg": 6.0,
+        "n2o_temp_c": -3.4,
+        "n2o_temp_source": "saturation",
+        "tank_psi_at_ignition": 400.0
+      },
       "fill_after_kg": 0.0,
       "fill_at_ignition_kg": 6.0,
       "flags": [],
@@ -2312,6 +2321,84 @@
       "over_range_gap_s": 0.0,
       "oxidizer_kg": 6.0,
       "peak_thrust_n": 2200.3,
+      "phases": {
+        "burnout_s": 5.1,
+        "channels": [
+          "tank",
+          "thrust"
+        ],
+        "confidence": 0.35,
+        "confidence_label": "low",
+        "detector_version": 1,
+        "evidence": [
+          {
+            "channel": "tank",
+            "fit_gain": 0.0,
+            "knee_s": 0.89,
+            "note": "no clear knee: the slope goes from -0.0 to -0.0 per s",
+            "slope_after": -0.0,
+            "slope_before": -0.0,
+            "used": false,
+            "window": [
+              0.35,
+              11.95
+            ]
+          },
+          {
+            "channel": "thrust",
+            "fit_gain": 0.998,
+            "knee_s": 4.92,
+            "note": "",
+            "slope_after": -13372.67,
+            "slope_before": -1.83,
+            "used": true,
+            "window": [
+              1.45,
+              5.05
+            ]
+          }
+        ],
+        "ignition_s": 0.05,
+        "liquid_avg_thrust_n": 2163.6,
+        "liquid_burn_s": 4.87,
+        "liquid_impulse_fraction": 0.983,
+        "liquid_impulse_ns": 10536.8,
+        "liquid_start_s": 0.2,
+        "markers": [
+          {
+            "kind": "ignition",
+            "label": "ignition",
+            "t_s": 0.05
+          },
+          {
+            "kind": "liquid_start",
+            "label": "liquid burn",
+            "t_s": 0.2
+          },
+          {
+            "kind": "transition",
+            "label": "liquid → vapour",
+            "t_s": 4.92
+          },
+          {
+            "kind": "burnout",
+            "label": "burnout",
+            "t_s": 5.1
+          }
+        ],
+        "notes": [
+          "no chamber pressure: the transition rests on the tank pressure and the thrust",
+          "no tank pressure knee: the transition is from the chamber pressure or thrust alone"
+        ],
+        "tank_empty_s": null,
+        "tank_psi_at_transition": 400.0,
+        "total_burn_s": 5.05,
+        "transition_s": 4.92,
+        "transition_sigma_s": 0.1,
+        "vapor_avg_thrust_n": 1041.4,
+        "vapor_burn_s": 0.18,
+        "vapor_impulse_ns": 187.5
+      },
       "predicted": {
         "burn_time_s": 5.25999999999993,
         "chamber_curve": [
@@ -4668,6 +4755,7 @@
       ],
       "tank_psi_at_ignition": 400.0,
       "tank_psi_end": 400.0,
+      "tank_psi_max": 400.0,
       "total_impulse_ns": 10724.2
     },
     "report_origin": "computed",

@@ -819,6 +819,7 @@ pub(super) fn solver_input(target_m: f64) -> solver::Input {
         launch_mass_window_kg: None,
         fill_tolerance_kg: 0.0,
         motor_correction: None,
+        phase_correction: None,
         dispersion_scale: 1.0,
     }
 }

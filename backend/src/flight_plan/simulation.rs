@@ -34,8 +34,10 @@ pub(super) fn build_motor(r: &Resolved) -> (motor::FillMotor, Option<(hybrid::Bu
         ),
     }
 }
-/// Burn curves (every 0.05 s), with the thrust scaled as the flight flies it.
-pub(super) fn burn_json(burn: &hybrid::Burn, k: f64) -> Value {
+/// Burn curves (every 0.05 s), with the thrust scaled as the flight flies it,
+/// and the liquid and vapour burn times (the model's, and with the learned
+/// phase correction `phase_factors` when one is accepted).
+pub(super) fn burn_json(burn: &hybrid::Burn, k: f64, phase_factors: Option<(f64, f64)>) -> Value {
     const PSI: f64 = 6894.757;
     let end = burn.samples.last().map_or(0.0, |s| s.t);
     let ts = burn.times();
@@ -64,7 +66,16 @@ pub(super) fn burn_json(burn: &hybrid::Burn, k: f64) -> Value {
         t += 0.05;
     }
     let s = &burn.summary;
+    let phases = crate::model_learning::burn_phases(burn).map(|(l, v)| {
+        let (kl, kv) = phase_factors.unwrap_or((1.0, 1.0));
+        json!({
+            "model_liquid_burn_s": round(l, 3), "model_vapor_burn_s": round(v, 3),
+            "liquid_burn_s": round(l * kl, 3), "vapor_burn_s": round(v * kv, 3),
+            "burn_s": round(l * kl + v * kv, 3), "learned": phase_factors.is_some(),
+        })
+    });
     json!({
+        "phases": phases,
         "t_s": cols[0], "thrust_n": cols[1], "chamber_psi": cols[2], "tank_psi": cols[3],
         "mdot_ox_kg_s": cols[4], "mdot_fuel_kg_s": cols[5], "of_ratio": cols[6], "n2o_kg": cols[7],
         "thrust_factor": round(k, 4),
@@ -306,7 +317,13 @@ pub(crate) fn compute(
         "motor_model": if i.physics.is_some() { "physics" } else { "scaling" },
         "site": o,
         "thrust_curve": thrust_curve_json(&fm.motor),
-        "burn": burn.as_ref().map(|(b, k)| burn_json(b, *k)),
+        "burn": burn.as_ref().map(|(b, k)| burn_json(
+            b,
+            *k,
+            i.phase_correction
+                .is_some()
+                .then(|| i.phase_factors(r.fill_kg, i.tank_c, r.supercharge_psi)),
+        )),
     });
     let mut summary = json!({
         "fill_kg": r.fill_kg, "supercharge_psi": r.supercharge_psi, "tank_temp_c": round(i.tank_c, 2),

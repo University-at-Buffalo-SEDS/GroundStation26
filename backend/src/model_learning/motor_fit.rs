@@ -35,6 +35,33 @@ const MAX_B: f64 = 0.15;
 pub(crate) const MAX_ABS_LN: f64 = 0.25;
 const HUBER_K: f64 = 2.0;
 
+/// The fit's priors, gate and bounds, and how its rejections read: the
+/// impulse's ([`IMPULSE`]) or a burn phase duration's (`phase_fit.rs`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FitConfig {
+    pub prior_b0: f64,
+    pub prior_b: f64,
+    pub model_floor: f64,
+    pub gate_ln: f64,
+    pub max_b0: f64,
+    pub max_b: f64,
+    /// What is measured ("impulse", "liquid burn time") and what a gated
+    /// fire most likely is.
+    pub what: &'static str,
+    pub gate_reason: &'static str,
+}
+
+pub(crate) const IMPULSE: FitConfig = FitConfig {
+    prior_b0: PRIOR_B0,
+    prior_b: PRIOR_B,
+    model_floor: MODEL_FLOOR,
+    gate_ln: GATE_LN,
+    max_b0: MAX_B0,
+    max_b: MAX_B,
+    what: "impulse",
+    gate_reason: "a data problem (load-cell calibration, a partial burn), not a condition effect",
+};
+
 /// A burn's conditions; a missing one counts as the centre (no effect).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -90,13 +117,17 @@ pub struct MotorCorrection {
 }
 
 impl MotorCorrection {
-    fn ln(&self, c: &Conditions) -> f64 {
+    /// b0 + Σ b_j x_j, unclamped.
+    pub(crate) fn ln_raw(&self, c: &Conditions) -> f64 {
         let x = c.x();
         let mut v = self.coef.first().copied().unwrap_or(0.0);
         for j in 0..5 {
             v += self.coef.get(j + 1).copied().unwrap_or(0.0) * x[j];
         }
-        v.clamp(-MAX_ABS_LN, MAX_ABS_LN)
+        v
+    }
+    fn ln(&self, c: &Conditions) -> f64 {
+        self.ln_raw(c).clamp(-MAX_ABS_LN, MAX_ABS_LN)
     }
     /// The impulse multiplier for a burn's conditions.
     pub fn factor(&self, c: &Conditions) -> f64 {
@@ -141,7 +172,11 @@ fn rms(v: &[f64]) -> f64 {
 
 /// Weighted ridge least squares with Huber reweighting on `cols` (0 = the
 /// intercept, j = condition j-1). Returns (coefficients, covariance diagonal).
-fn ridge(rows: &[([f64; 5], f64, f64)], cols: &[usize]) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+fn ridge(
+    rows: &[([f64; 5], f64, f64)],
+    cols: &[usize],
+    cfg: &FitConfig,
+) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
     let p = cols.len();
     let feat = |x: &[f64; 5], c: usize| if c == 0 { 1.0 } else { x[c - 1] };
     let mut huber = vec![1.0; rows.len()];
@@ -151,7 +186,7 @@ fn ridge(rows: &[([f64; 5], f64, f64)], cols: &[usize]) -> Option<(Vec<f64>, Vec
         let mut a = vec![vec![0.0; p]; p];
         let mut b = vec![0.0; p];
         for (k, c) in cols.iter().enumerate() {
-            a[k][k] += 1.0 / if *c == 0 { PRIOR_B0 } else { PRIOR_B }.powi(2);
+            a[k][k] += 1.0 / if *c == 0 { cfg.prior_b0 } else { cfg.prior_b }.powi(2);
         }
         for (i, (x, r, s)) in rows.iter().enumerate() {
             let w = huber[i] / (s * s);
@@ -194,22 +229,33 @@ fn ridge(rows: &[([f64; 5], f64, f64)], cols: &[usize]) -> Option<(Vec<f64>, Vec
 
 /// Fits the correction to the fires (see the module docs for the guards).
 pub(crate) fn fit(obs: &[FireObs]) -> MotorFitReport {
+    fit_with(obs, &IMPULSE)
+}
+
+/// [`fit`] with another quantity's priors, gate and bounds: `measured_ns`,
+/// `sigma_ns` and `model_ns` then hold that quantity.
+pub(crate) fn fit_with(obs: &[FireObs], cfg: &FitConfig) -> MotorFitReport {
     let mut rejected = Vec::new();
     let mut keep: Vec<&FireObs> = Vec::new();
     for o in obs {
         if !(o.measured_ns > 0.0 && o.model_ns > 0.0) {
             rejected.push((
                 o.id.clone(),
-                "no impulse or no model prediction for its conditions".into(),
+                format!("no {} or no model prediction for its conditions", cfg.what),
             ));
             continue;
         }
         let r = (o.measured_ns / o.model_ns).ln();
-        if r.abs() > GATE_LN {
-            rejected.push((o.id.clone(), format!(
-                "measured impulse {:+.0} % from the model: a data problem (load-cell calibration, a partial burn), not a condition effect",
-                pct(r)
-            )));
+        if r.abs() > cfg.gate_ln {
+            rejected.push((
+                o.id.clone(),
+                format!(
+                    "measured {} {:+.0} % from the model: {}",
+                    cfg.what,
+                    pct(r),
+                    cfg.gate_reason
+                ),
+            ));
         } else {
             keep.push(o);
         }
@@ -218,7 +264,7 @@ pub(crate) fn fit(obs: &[FireObs]) -> MotorFitReport {
         let rows: Vec<([f64; 5], f64, f64)> = keep
             .iter()
             .map(|o| {
-                let s = ((o.sigma_ns / o.measured_ns).powi(2) + MODEL_FLOOR.powi(2)).sqrt();
+                let s = ((o.sigma_ns / o.measured_ns).powi(2) + cfg.model_floor.powi(2)).sqrt();
                 (o.cond.x(), (o.measured_ns / o.model_ns).ln(), s)
             })
             .collect();
@@ -251,7 +297,7 @@ pub(crate) fn fit(obs: &[FireObs]) -> MotorFitReport {
         let mut correction = MotorCorrection {
             coef: vec![0.0; 6],
             sigma: (0..6)
-                .map(|k| if k == 0 { PRIOR_B0 } else { PRIOR_B })
+                .map(|k| if k == 0 { cfg.prior_b0 } else { cfg.prior_b })
                 .collect(),
             fitted: vec![false; 5],
             fires: keep.len(),
@@ -259,10 +305,10 @@ pub(crate) fn fit(obs: &[FireObs]) -> MotorFitReport {
         let before: Vec<f64> = rows.iter().map(|r| r.1).collect();
         let mut after = before.clone();
         if !rows.is_empty()
-            && let Some((beta, cov, resid)) = ridge(&rows, &cols)
+            && let Some((beta, cov, resid)) = ridge(&rows, &cols, cfg)
         {
             for (k, c) in cols.iter().enumerate() {
-                let lim = if *c == 0 { MAX_B0 } else { MAX_B };
+                let lim = if *c == 0 { cfg.max_b0 } else { cfg.max_b };
                 correction.coef[*c] = beta[k].clamp(-lim, lim);
                 correction.sigma[*c] = cov[k].sqrt();
                 if *c > 0 {

@@ -42,7 +42,7 @@ There is one set of physics: the planner's own.
   the vehicle, the imported `.ork` if any, the drag calibration, the motor fit,
   the physics or scaling motor, the weather snapshot and the accepted learned
   model version (docs/model-learning.md: the motor's condition correction, the
-  drag table, the recovery and the dispersion scale). A manual run only
+  burn phase durations, the drag table, the recovery and the dispersion scale). A manual run only
   overrides the planner settings and site in a copy.
 - The trajectory comes from `flight::fly_traced`. That is `flight::fly` (the
   Rust port of `tools/flight_profile/flightsim.py`) with a trace attached. The
@@ -57,6 +57,10 @@ There is one set of physics: the planner's own.
 - Burn curves (physics motor) come from `hybrid::simulate` at 0.05 s:
   thrust, chamber and tank pressure, oxidizer and fuel mass flow, O/F and N2O
   mass. The thrust carries the learned-residual factor the flight flies.
+  `burn.phases` gives the model's liquid and vapour burn times
+  (`model_liquid_burn_s`, `model_vapor_burn_s`) and the predicted ones
+  (`liquid_burn_s`, `vapor_burn_s`, `burn_s`) with the accepted learned phase
+  correction (`learned: true`; docs/model-learning.md, "Burn phases").
 
 ### Dispersion
 
