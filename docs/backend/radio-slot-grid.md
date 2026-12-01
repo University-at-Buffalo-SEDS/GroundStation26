@@ -139,15 +139,16 @@ What applies in both modes: the operator Abort's ABORT copies repeat (in heard
 gaps, or in slot 0) with no 4.8 s cap until the rocket confirms Aborted.
 
 Why off: in the RFBoard26 full-bay network simulation (16 s, seven boards,
-image built from this branch) the station's uplink with the slot rules on was
-too small for its managed-variable traffic: the GroundStation underglow and
-buzzer 1-0-1 sequences and the managed-variable latency bound failed, where
-the heard-gap rules pass them (11 failed assertions against the 4 that dev
-also fails there). A fixed worst-case plan (RF air to 115 ms) leaves the
-station 120 + 49 B per turn where the heard gap allowed up to 345 B. Before the
-default changes: re-plan the gap against measured RF air ends (HITL item 1),
-or place the slots after RF's heard burst end when every ground node heard it,
-and re-run that simulation.
+simulator built from this branch, RF with the grid and beacon) the station's
+uplink with the slot rules on was too small for its managed-variable traffic.
+With them on, four assertions failed: the managed-variable latency bound and
+its reliable-delivery deadline, and the Flight Computer's GroundStation
+underglow and buzzer 1-0-1 sequences (2 of 3 updates). With them off the
+stage passes, as it does with this branch's dev base. A fixed worst-case plan
+(RF air to 115 ms) leaves the station 120 + 49 B per turn where the heard gap
+allowed up to 345 B. Before the default changes: re-plan the gap against
+measured RF air ends (bench item 1), or place the slots after RF's heard burst
+end when every ground node heard it, and re-run that simulation.
 
 ## Bench checklist (HITL, three RFD900x: GS, RRLS, rocket RF)
 
