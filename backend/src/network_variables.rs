@@ -348,6 +348,7 @@ fn persist(path: &Path, values: PersistentVariables) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn packet(data_type: &str, endpoint: &str, value: u8) -> Result<Packet> {
     packet_bytes(data_type, endpoint, Arc::from([value]))
 }
