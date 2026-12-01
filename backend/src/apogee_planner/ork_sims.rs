@@ -338,6 +338,7 @@ pub fn compare(root: &Element, base: &Config) -> Vec<Comparison> {
             temp_offset_k: 0.0,
             p_sl_pa: 101_325.0,
             wind: WindProfile::power_law(s.wind_mps, s.wind_from_deg, 0.0, 1.0),
+            gusts: None,
         };
         let motor = Motor::new(s.t.clone(), s.thrust.clone(), prop, 0.0, 0.0, 0.0);
         let r = flight::fly(&cfg, &env, &motor, 0.002);

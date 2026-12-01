@@ -68,10 +68,13 @@ class Wind:
 
     def __init__(self, speed_mps: float, from_deg: float, shear_exp: float,
                  gust_sigma: float, gust_tau_s: float, rng: random.Random, ref_h: float = 10.0,
-                 cap: float = 1.4):
+                 cap: float = 1.4, levels=None):
         to = math.radians(from_deg + 180.0)
         self.dir = (math.sin(to), math.cos(to))     # E, N unit
         self.speed, self.shear, self.ref_h, self.cap = speed_mps, shear_exp, ref_h, cap
+        # Winds aloft: [h AGL m, east m/s, north m/s] ascending, interpolated by components above
+        # 10 m, as the station's planner flies a forecast (apogee_planner/flight.rs WindProfile).
+        self.levels = [tuple(x) for x in (levels or []) if x[0] > ref_h]
         self.sigma, self.tau, self.rng = gust_sigma, max(gust_tau_s, 0.05), rng
         self.g = [0.0, 0.0, 0.0]
         self.t_last = 0.0
@@ -85,12 +88,24 @@ class Wind:
         self.g[1] = k * self.g[1] + s * self.rng.gauss(0, 1)
         self.g[2] = k * self.g[2] + 0.4 * s * self.rng.gauss(0, 1)
 
-    def at(self, h_agl: float):
+    def mean(self, h_agl: float):
+        if self.levels and h_agl > self.ref_h:
+            pts = [(self.ref_h, self.speed * self.dir[0], self.speed * self.dir[1])] + self.levels
+            if h_agl >= pts[-1][0]:
+                return pts[-1][1], pts[-1][2]
+            for a, b in zip(pts, pts[1:]):
+                if h_agl <= b[0]:
+                    x = (h_agl - a[0]) / (b[0] - a[0])
+                    return a[1] + (b[1] - a[1]) * x, a[2] + (b[2] - a[2]) * x
         prof = (max(h_agl, 1.0) / self.ref_h) ** self.shear
         sp = self.speed * min(prof, self.cap)
+        return sp * self.dir[0], sp * self.dir[1]
+
+    def at(self, h_agl: float):
+        e, n = self.mean(h_agl)
         gscale = min(1.0, max(h_agl, 0.0) / 5.0) if h_agl < 5 else 1.0
-        return (sp * self.dir[0] + self.g[0] * gscale,
-                sp * self.dir[1] + self.g[1] * gscale,
+        return (e + self.g[0] * gscale,
+                n + self.g[1] * gscale,
                 self.g[2] * gscale)
 
 
@@ -232,6 +247,19 @@ class Aero:
         self.wave_peak = a['transonic_wave_cd']
         self.m_crit = a['transonic_mach_start']
         self.cd_scale = a.get('cd_scale', 1.0)
+        # Learned drag against Mach ([Mach, multiplier] ascending; apogee_planner flight.rs mach_factor).
+        self.cd_mach = a.get('cd_mach') or []
+
+    def mach_factor(self, mach: float) -> float:
+        t = self.cd_mach
+        if not t:
+            return 1.0
+        if mach <= t[0][0]:
+            return t[0][1]
+        for a, b in zip(t, t[1:]):
+            if mach <= b[0]:
+                return a[1] + (b[1] - a[1]) * (mach - a[0]) / max(b[0] - a[0], 1e-9)
+        return t[-1][1]
 
     @staticmethod
     def _base(m: float) -> float:
@@ -251,7 +279,8 @@ class Aero:
         fin_te = self._base(mach) * self.fin_front
         x = (mach - self.m_crit) / 0.25
         wave = self.wave_peak * (0.0 if x <= 0 else (min(x, 1.0) ** 2 * (3 - 2 * min(x, 1.0))))
-        return self.cd_scale * (friction * self.k_prot + base + fin_le + fin_te + wave + self.cd_extra)
+        return self.cd_scale * self.mach_factor(mach) * (friction * self.k_prot + base + fin_le + fin_te + wave +
+                                                         self.cd_extra)
 
 
 # ------------------------------------------------------------ quaternions
@@ -379,8 +408,10 @@ def fly(cfg: dict, rng: random.Random, motor: Motor, record: bool = True,
     aero = Aero(v, a_cfg, motor.exit_d)
     site_msl, lat = env['site_msl_m'], env['site_lat_deg']
     dT = env['temp_offset_k']
+    p_sl = env.get('p_sl_pa', 101325.0)
     wind = Wind(env['wind_mps'], env['wind_from_deg'], env['wind_shear_exponent'],
-                env['gust_sigma_mps'], env['gust_tau_s'], rng, cap=env.get('wind_profile_cap', 1.4))
+                env['gust_sigma_mps'], env['gust_tau_s'], rng, cap=env.get('wind_profile_cap', 1.4),
+                levels=env.get('wind_levels'))
     m_dry = v['dry_mass_kg']
     resid = motor.prop_kg * cfg['motor'].get('residual_fraction', 0.0)
     if motor.prop_curve:
@@ -425,7 +456,7 @@ def fly(cfg: dict, rng: random.Random, motor: Motor, record: bool = True,
     m_desc = m_dry + resid
     while True:
         h = pos[2]
-        t_air, p_air, rho, a_snd, mu = atmosphere(site_msl + max(h, 0.0), dT)
+        t_air, p_air, rho, a_snd, mu = atmosphere(site_msl + max(h, 0.0), dT, p_sl)
         g = gravity(lat, site_msl + h)
         gvec = (0.0, 0.0, -g)
         tb = t - t_ign
@@ -507,7 +538,7 @@ def fly(cfg: dict, rng: random.Random, motor: Motor, record: bool = True,
             phase = 'drogue'
             ejection = ('drogue', t)
             deploy_t['drogue'] = t
-            rho_mid = atmosphere(site_msl + rec['drogue_rate_ref_alt_agl_m'], dT)[2]
+            rho_mid = atmosphere(site_msl + rec['drogue_rate_ref_alt_agl_m'], dT, p_sl)[2]
             chute_cda['drogue'] = chute_cda_from_rate(m_desc, rec['drogue_descent_mps'], rho_mid, g_pad) \
                 - rec['body_cda_descent_m2']
             kick = (rng.gauss(0, 1), rng.gauss(0, 1), rng.gauss(0, 1))
@@ -523,7 +554,7 @@ def fly(cfg: dict, rng: random.Random, motor: Motor, record: bool = True,
                 phase = 'main'
                 ejection = ('main', t)
                 deploy_t['main'] = t
-                rho_g = atmosphere(site_msl, dT)[2]
+                rho_g = atmosphere(site_msl, dT, p_sl)[2]
                 chute_cda['main'] = chute_cda_from_rate(m_desc, rec['main_descent_mps'], rho_g, g_pad) \
                     - rec['body_cda_descent_m2']
         if phase in ('drogue', 'main'):
