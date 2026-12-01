@@ -1,7 +1,7 @@
 //! The plan's inputs and bounds: regulators, the Launch mass window, the
 //! weather fetch (mocked HTTP, cache, offline fallback), the FC barometer, the
 //! fire selection, the .ork's recovery and stored simulations, the band factor
-//! by factor and the "Use as fill targets" checks.
+//! by factor and the "Set as fill targets" checks.
 use super::tests::{SWEET_V6, principal, rig, solver_input};
 use super::*;
 use crate::station_mode::Mode;
@@ -13,6 +13,21 @@ fn regs(n2: Option<f64>, n2o: Option<f64>) -> solver::Regulators {
         n2o_psi: n2o,
         source: "test".into(),
     }
+}
+
+/// Saves station parameters through the normal edit path (as Settings >
+/// Ground Station does), so the planner reads them as the station would.
+fn set_parameters(state: &AppState, values: serde_json::Value) {
+    let revision = state.station_parameters.list(None).revision;
+    let body = json!({"expected_revision": revision, "values": values});
+    state
+        .station_parameters
+        .update(&principal(false, true), body.to_string().as_bytes())
+        .unwrap();
+}
+
+fn default_of(id: &str) -> f64 {
+    crate::station_parameters::definition(id).unwrap().default
 }
 
 // ------------------------------------------------------------ solve
@@ -494,11 +509,15 @@ async fn the_view_serves_the_ork_check_recovery_limits_and_fires() {
     assert_eq!(v["recovery"]["source"], "vehicle.json");
     assert_eq!(
         v["station_limits"]["regulators"]["n2_psi"].as_f64(),
-        Some(DEFAULT_N2_REGULATOR_PSI)
+        Some(default_of(crate::station_parameters::N2_REGULATOR_SET_PSI))
     );
     assert_eq!(
         v["station_limits"]["regulators"]["n2o_psi"].as_f64(),
-        Some(DEFAULT_N2O_REGULATOR_PSI)
+        Some(default_of(crate::station_parameters::N2O_REGULATOR_SET_PSI))
+    );
+    assert_eq!(
+        v["station_limits"]["regulators"]["source"],
+        "station parameters"
     );
     assert!(v["available_fires"].is_array());
     import_ork(
@@ -516,10 +535,79 @@ async fn the_view_serves_the_ork_check_recovery_limits_and_fires() {
     assert!((p.input.cfg.recovery.main_descent_mps - 6.8).abs() < 0.2);
 }
 
-// ------------------------------------------------------------ Use as fill targets
+// ------------------------------------------------------------ Set as fill targets
 
 #[tokio::test]
-async fn use_as_fill_targets_refuses_above_the_regulator_and_outside_the_window() {
+async fn a_regulator_parameter_change_moves_the_cap_and_stales_the_plan() {
+    use crate::station_parameters::{N2_REGULATOR_SET_PSI, N2O_REGULATOR_SET_PSI};
+    crate::station_parameters::reset_for_test();
+    let r = rig(Mode::Normal).await;
+    let plan = compute(&r.state, Some(&principal(false, true))).unwrap();
+    assert_eq!(plan.solution.status, "ok");
+    assert_eq!(
+        plan.solution.limits.regulators.n2_psi,
+        Some(default_of(N2_REGULATOR_SET_PSI))
+    );
+    // The N2 regulator turned down: the plan's cap follows it.
+    set_parameters(&r.state, json!({N2_REGULATOR_SET_PSI: 600.0}));
+    let lower = compute(&r.state, None).unwrap();
+    assert_eq!(lower.solution.limits.regulators.n2_psi, Some(600.0));
+    assert!(lower.solution.limits.max_supercharge_psi <= 600.0 + 1e-9);
+    assert!(lower.solution.supercharge_psi <= 600.0 + 1e-9);
+    assert!(
+        lower
+            .solution
+            .limits
+            .limit_sources
+            .iter()
+            .any(|s| s.contains("N2 regulator set pressure 600 psi (station parameters)")),
+        "{:?}",
+        lower.solution.limits.limit_sources
+    );
+    assert_ne!(lower.inputs_hash, plan.inputs_hash);
+    // A regulator change that leaves the supercharge reachable still stales
+    // the plan: applying it is refused with the reason, nothing is written.
+    let before = r.state.fill_targets.lock().unwrap().clone();
+    set_parameters(&r.state, json!({N2O_REGULATOR_SET_PSI: 700.0}));
+    let err = apply(&r.state, &principal(false, true), &lower.id).unwrap_err();
+    assert_eq!(err.0, StatusCode::CONFLICT);
+    assert!(
+        err.1.contains("regulator set pressures changed"),
+        "{}",
+        err.1
+    );
+    assert!(err.1.contains("N2O 750 psi -> 700 psi"), "{}", err.1);
+    let preview = apply_preview(&r.state);
+    assert_eq!(preview["allowed"], false);
+    assert_eq!(preview["refusal"], err.1.as_str());
+    assert_eq!(*r.state.fill_targets.lock().unwrap(), before);
+    // Computed again, the plan applies.
+    let fresh = compute(&r.state, Some(&principal(false, true))).unwrap();
+    assert_eq!(fresh.solution.limits.regulators.n2o_psi, Some(700.0));
+    apply(&r.state, &principal(false, true), &fresh.id).unwrap();
+    crate::station_parameters::reset_for_test();
+}
+
+#[test]
+fn the_preview_words_supply_warnings_as_the_station_does() {
+    use crate::station_parameters::{N2O_REGULATOR_SET_PSI, supply_warnings};
+    crate::station_parameters::reset_for_test();
+    let preview = supply_warnings_if_applied(800.0);
+    let station = supply_warnings::warnings(
+        &crate::station_parameters::current(),
+        &supply_warnings::Targets {
+            n2o_fill_psi: Some(800.0),
+            ..Default::default()
+        },
+    );
+    assert_eq!(station.len(), 1);
+    assert_eq!(station[0].regulator, N2O_REGULATOR_SET_PSI);
+    assert_eq!(preview, vec![station[0].message.clone()]);
+    assert!(supply_warnings_if_applied(740.0).is_empty());
+}
+
+#[tokio::test]
+async fn set_as_fill_targets_refuses_above_the_regulator_and_outside_the_window() {
     let r = rig(Mode::Normal).await;
     let plan = compute(&r.state, Some(&principal(false, true))).unwrap();
     assert_eq!(plan.solution.status, "ok");
@@ -533,8 +621,11 @@ async fn use_as_fill_targets_refuses_above_the_regulator_and_outside_the_window(
             < 1e-9
     );
     // The regulator turned down below the plan's supercharge: refused with the reason.
-    TEST_REGULATORS
-        .with(|c| *c.borrow_mut() = Some(regs(Some(plan.solution.supercharge_psi - 50.0), None)));
+    let lowered = (plan.solution.supercharge_psi - 50.0).round();
+    set_parameters(
+        &r.state,
+        json!({crate::station_parameters::N2_REGULATOR_SET_PSI: lowered}),
+    );
     let before = r.state.fill_targets.lock().unwrap().clone();
     let err = apply(&r.state, &principal(false, true), &plan.id).unwrap_err();
     assert_eq!(err.0, StatusCode::CONFLICT);
@@ -547,8 +638,11 @@ async fn use_as_fill_targets_refuses_above_the_regulator_and_outside_the_window(
     );
     // Recomputed at the lower regulator, the plan stays at or below it.
     let again = compute(&r.state, None).unwrap();
-    assert!(again.solution.supercharge_psi <= plan.solution.supercharge_psi - 50.0 + 1e-9);
-    TEST_REGULATORS.with(|c| *c.borrow_mut() = None);
+    assert!(again.solution.supercharge_psi <= lowered + 1e-9);
+    set_parameters(
+        &r.state,
+        json!({crate::station_parameters::N2_REGULATOR_SET_PSI: null}),
+    );
     // The window narrowed below the plan's fill: refused.
     let plan = compute(&r.state, None).unwrap();
     {

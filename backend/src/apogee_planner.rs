@@ -641,30 +641,45 @@ fn pressure_limit(state: &AppState, settings: &Settings) -> (f64, Vec<String>) {
     (limit, sources)
 }
 
-/// Default regulator set pressures (psi) until the station's parameters
-/// provide them: the N2 regulator at 1000 psi, the N2O regulator at 750 psi.
-pub(crate) const DEFAULT_N2_REGULATOR_PSI: f64 = 1000.0;
-pub(crate) const DEFAULT_N2O_REGULATOR_PSI: f64 = 750.0;
-
-/// The regulator set pressures the plan must respect. The one place the
-/// planner reads them: wire it to the station parameters
-/// (`n2_regulator_set_psi`, `n2o_regulator_set_psi`) where they exist.
+/// The regulator set pressures the plan must respect, from the station
+/// parameters (Settings > Ground Station > Equipment): the N2 supply is the N2
+/// regulator's set pressure, never above the N2 bottle
+/// (`station_parameters::n2_supply_psi`), and the N2O regulator's set
+/// pressure. The one place the planner reads them; they are part of the
+/// plan's inputs hash, so changing one makes a computed plan stale.
 pub(crate) fn regulators(_state: &AppState) -> solver::Regulators {
-    #[cfg(test)]
-    if let Some(r) = TEST_REGULATORS.with(|c| c.borrow().clone()) {
-        return r;
-    }
+    use crate::station_parameters::{self as sp, N2_BOTTLE_PSI, N2_REGULATOR_SET_PSI};
+    let values = sp::current();
+    let n2 = sp::n2_supply_psi(&values);
+    let source = if values.get(N2_BOTTLE_PSI) < values.get(N2_REGULATOR_SET_PSI) {
+        format!(
+            "station parameters; the N2 bottle ({} psi) is below the N2 regulator set pressure",
+            sp::supply_warnings::psi(values.get(N2_BOTTLE_PSI))
+        )
+    } else {
+        "station parameters".to_string()
+    };
     solver::Regulators {
-        n2_psi: Some(DEFAULT_N2_REGULATOR_PSI),
-        n2o_psi: Some(DEFAULT_N2O_REGULATOR_PSI),
-        source: "station default".into(),
+        n2_psi: Some(n2).filter(|v| v.is_finite()),
+        n2o_psi: Some(values.get(sp::N2O_REGULATOR_SET_PSI)).filter(|v| v.is_finite()),
+        source,
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static TEST_REGULATORS: std::cell::RefCell<Option<solver::Regulators>> =
-        const { std::cell::RefCell::new(None) };
+/// The station's supply warnings the plan's nitrous targets would raise once
+/// applied (`station_parameters::supply_warnings`, word for word): only the
+/// nitrous set point changes, so only its warning is new here; the others are
+/// the station's own and are already shown with the station parameters.
+pub(crate) fn supply_warnings_if_applied(supercharge_psi: f64) -> Vec<String> {
+    use crate::station_parameters::{self as sp, supply_warnings};
+    let targets = supply_warnings::Targets {
+        n2o_fill_psi: Some(supercharge_psi),
+        ..Default::default()
+    };
+    supply_warnings::warnings(&sp::current(), &targets)
+        .into_iter()
+        .map(|w| w.message)
+        .collect()
 }
 
 /// The GSE Launch mass window (None when it is not a valid window) and the
@@ -809,8 +824,24 @@ pub(crate) fn plan_refusal(state: &AppState, plan: &Plan, now: i64) -> Result<()
         && plan.solution.supercharge_psi > r + 1e-9
     {
         return Err(format!(
-            "The plan's supercharge ({:.0} psi) is above the N2 regulator set pressure ({r:.0} psi): raise the regulator setting and compute again, or set the targets by hand.",
-            plan.solution.supercharge_psi
+            "The plan's supercharge {} psi is above the N2 regulator set pressure {} psi; it can't be reached. Raise the regulator setting and compute again, or set the targets by hand.",
+            crate::station_parameters::supply_warnings::psi(plan.solution.supercharge_psi.round()),
+            crate::station_parameters::supply_warnings::psi(r)
+        ));
+    }
+    let planned = &plan.solution.limits.regulators;
+    if planned.n2_psi != regs.n2_psi || planned.n2o_psi != regs.n2o_psi {
+        let text = |v: Option<f64>| {
+            v.map_or("unset".to_string(), |v| {
+                format!("{} psi", crate::station_parameters::supply_warnings::psi(v))
+            })
+        };
+        return Err(format!(
+            "The regulator set pressures changed since this plan was computed (N2 {} -> {}, N2O {} -> {}): compute it again.",
+            text(planned.n2_psi),
+            text(regs.n2_psi),
+            text(planned.n2o_psi),
+            text(regs.n2o_psi)
         ));
     }
     let (window, tol) = launch_window(state);
@@ -825,7 +856,7 @@ pub(crate) fn plan_refusal(state: &AppState, plan: &Plan, now: i64) -> Result<()
     Ok(())
 }
 
-/// What "Use as fill targets" would write for the last plan, and why it is
+/// What "Set as fill targets" would write for the last plan, and why it is
 /// refused now if it is (shown in the confirmation before the operator applies).
 pub(crate) fn apply_preview(state: &AppState) -> Value {
     let plan = rt(state).inner.lock().unwrap().last_plan.clone();
@@ -841,6 +872,7 @@ pub(crate) fn apply_preview(state: &AppState) -> Value {
             nitrous_target_pressure_psi: plan.solution.supercharge_psi,
         },
         "warnings": plan.solution.warnings,
+        "supply_warnings": supply_warnings_if_applied(plan.solution.supercharge_psi),
         "basis": format!(
             "Plan {} computed {} by {}: target {:.0} m AGL, {} weather, {}, motor {} from {} fire(s).",
             plan.id,
