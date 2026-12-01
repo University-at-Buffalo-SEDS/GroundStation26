@@ -387,23 +387,23 @@ mod tests {
         // A frequency change reuses the uploaded length: identical shape and CRC, no upload.
         let b = build(&src, Some(250.0), Some(a.samples)).unwrap();
         assert_eq!((a.samples, a.shape_crc), (b.samples, b.shape_crc));
-        let slow = play(&a, 1.0, 1.6, 10.0);
-        let fast = play(&b, 0.25, 2.0, 250.0);
+        let slow = play(&a, 0.9, 1.05, 10.0);
+        let fast = play(&b, 0.25, 1.5, 250.0);
         assert_eq!((slow.frequency_hz, fast.frequency_hz), (10.0, 250.0));
         assert_eq!(slow.update_hz, 10.0 * 512.0);
         assert_eq!(fast.update_hz, 250.0 * 512.0);
         let pin = |c: u16| waveform::code_to_volts(c);
-        // Peaks at a quarter period: 1.6 + 1.0 and 2.0 + 0.25 (one code of tolerance).
-        assert!((pin(slow.table[128]) - 2.6).abs() < 1e-3);
-        assert!((pin(slow.table[384]) - 0.6).abs() < 1e-3);
-        assert!((pin(fast.table[128]) - 2.25).abs() < 1e-3);
-        assert!((pin(fast.table[384]) - 1.75).abs() < 1e-3);
+        // Peaks at a quarter period: 1.05 + 0.9 and 1.5 + 0.25 (one code of tolerance).
+        assert!((pin(slow.table[128]) - 1.95).abs() < 1e-3);
+        assert!((pin(slow.table[384]) - 0.15).abs() < 1e-3);
+        assert!((pin(fast.table[128]) - 1.75).abs() < 1e-3);
+        assert!((pin(fast.table[384]) - 1.25).abs() < 1e-3);
         // Every sample is offset + amplitude x shape.
         for i in 0..512 {
             let s = f64::from(a.shape[i]) / 32767.0;
             assert_eq!(
                 fast.table[i],
-                waveform::volts_to_code(f64::from(2.0f32) + 0.25 * s)
+                waveform::volts_to_code(f64::from(1.5f32) + 0.25 * s)
             );
         }
         // Beyond 200 kS/s / 512 the length must change: a new shape is sampled.

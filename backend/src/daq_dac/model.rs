@@ -4,9 +4,14 @@ use serde::{Deserialize, Serialize};
 
 /// Connector volts = BUFFER_GAIN x DAC-pin volts (reworked OPA2994 x2 buffer).
 pub const BUFFER_GAIN: f64 = 2.0;
-/// Linear DAC pin range with the output buffer on.
-pub const DAC_MIN_V: f64 = 0.20;
-pub const DAC_MAX_V: f64 = 3.10;
+/// DAC pin output limit (DAQ-Board docs/dac-waveforms.md): it protects the
+/// analog inputs a DAC output can be looped into. The DAQ refuses any request
+/// outside it (result OUT_OF_RANGE) and the GS never sends one.
+pub const DAC_MIN_V: f64 = 0.10;
+pub const DAC_MAX_V: f64 = 2.00;
+/// Request tolerance at the limits (float32 sums can land a fraction of a
+/// microvolt past one; far below one code).
+pub const DAC_LIMIT_TOLERANCE_V: f64 = 1e-6;
 /// Load-cell amplifier gain (AMP1/AMP2), ADC-pin volts per input volt.
 pub const LOADCELL_GAIN: f64 = 100.9;
 /// Sweep spans this fraction of the valid range.
@@ -481,7 +486,7 @@ mod tests {
     fn sweep_levels_cover_five_to_ninety_five_percent_clamped_to_the_dac() {
         let t = target("mcp_ch2").unwrap();
         let levels = sweep_levels(t, t.model(1.0, Polarity::SMinus), 11);
-        // 0.12 V .. 2.28 V at the input = 0.06 .. 1.14 V pin; low end clamps to 0.20.
+        // 0.12 V .. 2.28 V at the input = 0.06 .. 1.14 V pin; low end clamps to 0.10.
         assert!(close(levels[0], DAC_MIN_V));
         assert!(close(*levels.last().unwrap(), 1.14));
         assert!(levels.windows(2).all(|w| w[1] > w[0]));
@@ -489,11 +494,11 @@ mod tests {
         let levels = sweep_levels(t, t.model(1.0, Polarity::SMinus), 11);
         assert!(close(levels[0], 0.66));
         assert!(close(*levels.last().unwrap(), DAC_MAX_V));
-        // Clamping collapses many high levels onto 3.10; they are dropped.
+        // Clamping collapses many high levels onto 2.00; they are dropped.
         assert!(levels.len() < 11);
         let t = target("internal_ch").unwrap();
         let levels = sweep_levels(t, t.model(1.0, Polarity::SMinus), 3);
-        assert!(close(levels[0], 0.345) && close(levels[2], 2.955));
+        assert!(close(levels[0], 0.195) && close(levels[2], 1.905));
         // Reverse polarity load cell with a 1/200 attenuator still ascends in pin volts.
         let t = target("loadcell_kg1000").unwrap();
         let levels = sweep_levels(t, t.model(0.005, Polarity::SPlus), 5);

@@ -93,6 +93,12 @@ pub(super) fn status_view(state: &AppState) -> StatusView {
             .as_ref()
             .is_some_and(|(_, age)| *age <= STATUS_FRESH_MS),
         any_active,
+        bench_output: status
+            .as_ref()
+            .is_some_and(|(s, _)| s.flags & wire::FLAG_BENCH_OUTPUT != 0),
+        guard_clamped: status
+            .as_ref()
+            .is_some_and(|(s, _)| s.flags & wire::FLAG_GUARD_CLAMPED != 0),
         buffer_gain: model::BUFFER_GAIN,
         dac_pin_range_v: [model::DAC_MIN_V, model::DAC_MAX_V],
         connector_range_v: [

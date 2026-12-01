@@ -85,7 +85,7 @@ fn enable_gate_names_every_refusal_and_allows_startup_and_idle() {
 }
 
 #[test]
-fn plan_command_converts_connector_volts_and_reports_clamps() {
+fn plan_command_converts_connector_volts_refuses_out_of_range_and_reports_clamps() {
     let (c, clamped) = plan_command(&dc_request(1, 2.0), 5).unwrap();
     assert_eq!(
         (c.channel, c.enable, c.sequence, c.lease_ms),
@@ -94,31 +94,60 @@ fn plan_command_converts_connector_volts_and_reports_clamps() {
     assert!((c.offset_v - 1.0).abs() < 1e-6 && c.amplitude_v == 0.0);
     assert!(clamped.is_empty());
 
-    let (c, clamped) = plan_command(&dc_request(0, 0.1), 5).unwrap();
-    assert!((c.offset_v - 0.2).abs() < 1e-6);
-    assert_eq!(clamped, vec!["offset"]);
+    // The limits themselves are accepted (0.10 and 2.00 V at the pin).
+    let (c, clamped) = plan_command(&dc_request(0, 0.2), 5).unwrap();
+    assert_eq!((c.offset_v, clamped.len()), (0.1, 0));
+    let (c, clamped) = plan_command(&dc_request(0, 4.0), 5).unwrap();
+    assert_eq!((c.offset_v, clamped.len()), (2.0, 0));
+    // Outside them: refused with the limits named, never clamped.
+    for offset in [0.1998, 4.0002, 0.0, -1.0, 9.0] {
+        let err = plan_command(&dc_request(0, offset), 5).unwrap_err();
+        assert!(
+            err.contains("0.10\u{2013}2.00 V at the DAC pin")
+                && err.contains("0.20\u{2013}4.00 V at P10"),
+            "{err}"
+        );
+    }
+    // DC ignores the amplitude.
+    let mut dc = dc_request(0, 2.0);
+    dc.amplitude_v = 50.0;
+    assert_eq!(plan_command(&dc, 5).unwrap().0.amplitude_v, 0.0);
 
     let sine = ConfigRequest {
         channel: 0,
         waveform: Waveform::Sine,
-        amplitude_v: 2.0,
-        offset_v: 1.0,
+        amplitude_v: 1.9,
+        offset_v: 2.1,
         frequency_hz: Some(50000.0),
         steps: None,
         dwell_ms: None,
         ..Default::default()
     };
+    // Pin 1.05 +/- 0.95 V spans the whole limit: accepted, as the DAQ applies it.
     let (c, clamped) = plan_command(&sine, 5).unwrap();
-    // Pin 0.5 V offset leaves 0.3 V of room below.
-    assert!((c.amplitude_v - 0.3).abs() < 1e-6);
+    assert_eq!(
+        (c.offset_v, c.amplitude_v),
+        waveform::clamp_pin(1.05, 0.95, true)
+    );
+    assert!((c.amplitude_v - 0.95).abs() < 1e-6);
     assert_eq!(c.frequency_hz, 10000.0);
-    assert_eq!(clamped, vec!["amplitude", "frequency"]);
+    assert_eq!(clamped, vec!["frequency"]);
+    for (offset, amplitude) in [(2.1, 1.9002), (3.0, 1.2), (1.0, 0.8002), (0.1998, 0.0)] {
+        let mut wide = sine.clone();
+        wide.offset_v = offset;
+        wide.amplitude_v = amplitude;
+        let err = plan_command(&wide, 5).unwrap_err();
+        assert!(
+            err.contains("is refused") && err.contains("DAC pin"),
+            "{err}"
+        );
+    }
 
     let stair = ConfigRequest {
         channel: 0,
         waveform: Waveform::Staircase,
         amplitude_v: 1.0,
-        offset_v: 3.0,
+        offset_v: 2.0,
         frequency_hz: None,
         steps: Some(640),
         dwell_ms: Some(5),
@@ -759,6 +788,25 @@ async fn api_gates_enable_never_gates_disable_and_answers_json() {
     )
     .await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
+    // Outside the output limit: 400 naming it, nothing queued.
+    let (code, value) = json(
+        api::post_config(
+            State(state.clone()),
+            headers.clone(),
+            body(r#"{"channel":0,"waveform":"sine","amplitude_v":1.0,"offset_v":3.5,"frequency_hz":1}"#),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(
+        value["error"]
+            .as_str()
+            .unwrap()
+            .contains("0.20\u{2013}4.00 V at P10"),
+        "{value}"
+    );
+    assert_eq!(router.export_runtime_stats().queues.tx_len, 0);
     // Allowed in Idle: queued once, kept as desired.
     let (code, value) =
         json(api::post_config(State(state.clone()), headers.clone(), body(config)).await).await;
@@ -773,8 +821,26 @@ async fn api_gates_enable_never_gates_disable_and_answers_json() {
     assert_eq!(view["flight_state"], "Idle");
     assert_eq!(view["daq_flight_state"], 1);
     assert_eq!(view["any_active"], true);
+    assert_eq!(
+        (&view["bench_output"], &view["guard_clamped"]),
+        (&serde_json::json!(false), &serde_json::json!(false))
+    );
+    let mut bench = status(0, [false; 2]);
+    bench.flags |= wire::FLAG_BENCH_OUTPUT | wire::FLAG_GUARD_CLAMPED;
+    state.network_health.lock().unwrap().observe_dac_status(
+        "DAQ",
+        &bench.encode(),
+        Instant::now(),
+        now as u64,
+    );
+    let (_, view) = json(api::get_status(State(state.clone()), headers.clone()).await).await;
+    assert_eq!(
+        (&view["bench_output"], &view["guard_clamped"]),
+        (&serde_json::json!(true), &serde_json::json!(true))
+    );
     assert_eq!(view["channels"][0]["desired"]["offset_v"], 2.0);
-    assert_eq!(view["connector_range_v"][1], 6.2);
+    assert_eq!(view["dac_pin_range_v"], serde_json::json!([0.1, 2.0]));
+    assert_eq!(view["connector_range_v"], serde_json::json!([0.2, 4.0]));
     assert!(
         view["inputs"]
             .as_array()
@@ -828,7 +894,7 @@ fn request(json: serde_json::Value) -> ConfigRequest {
 fn preview_reports_the_exact_table_and_achieved_frequency() {
     let v = api::preview(
         None,
-        &request(serde_json::json!({"channel": 0, "waveform": "square", "amplitude_v": 2.0, "offset_v": 3.2, "frequency_hz": 50.0, "duty_pct": 25.0})),
+        &request(serde_json::json!({"channel": 0, "waveform": "square", "amplitude_v": 1.4, "offset_v": 2.2, "frequency_hz": 50.0, "duty_pct": 25.0})),
     )
     .unwrap();
     assert_eq!(v["samples"], 256);
@@ -837,15 +903,31 @@ fn preview_reports_the_exact_table_and_achieved_frequency() {
     assert_eq!(v["duty_achieved_pct"], 25.0);
     let table = v["connector_v"].as_array().unwrap();
     assert_eq!(table.len(), 256);
-    assert!((table[0].as_f64().unwrap() - 5.2).abs() < 0.002);
-    assert!((table[200].as_f64().unwrap() - 1.2).abs() < 0.002);
-    // The CRC is what the DAQ reports (DAQ golden vector square50d25 is at 1.6 +/- 1.0 pin).
+    assert!((table[0].as_f64().unwrap() - 3.6).abs() < 0.002);
+    assert!((table[200].as_f64().unwrap() - 0.8).abs() < 0.002);
+    // The CRC is what the DAQ reports (DAQ golden vector square50d25 is at
+    // 1.05 +/- 0.95 pin, the whole limit, so both saturated codes).
     let golden = api::preview(
         None,
-        &request(serde_json::json!({"channel": 0, "waveform": "square", "amplitude_v": 2.0, "offset_v": 3.2, "frequency_hz": 50.0, "duty_pct": 25.0})),
+        &request(serde_json::json!({"channel": 0, "waveform": "square", "amplitude_v": 1.9, "offset_v": 2.1, "frequency_hz": 50.0, "duty_pct": 25.0})),
     )
     .unwrap();
-    assert_eq!(golden["table_crc"], "4C829B77");
+    assert_eq!(golden["table_crc"], "EA59EBFD");
+    let table = golden["connector_v"].as_array().unwrap();
+    assert!((table[0].as_f64().unwrap() - 4.0).abs() < 0.002);
+    assert!((table[200].as_f64().unwrap() - 0.2).abs() < 0.002);
+    // An out-of-range request has no preview: the 400 says why.
+    let err = api::preview(
+        None,
+        &request(serde_json::json!({"channel": 0, "waveform": "square", "amplitude_v": 2.0, "offset_v": 3.2, "frequency_hz": 50.0})),
+    )
+    .unwrap_err();
+    assert_eq!(err.0, axum::http::StatusCode::BAD_REQUEST);
+    assert!(
+        err.1.contains("0.10\u{2013}2.00 V at the DAC pin"),
+        "{}",
+        err.1
+    );
     // Chirp, sawtooth, noise and errors.
     let chirp = api::preview(
         None,
@@ -875,7 +957,7 @@ fn preview_reports_the_exact_table_and_achieved_frequency() {
     );
     let noise = api::preview(
         None,
-        &request(serde_json::json!({"channel": 0, "waveform": "noise", "amplitude_v": 1.0, "offset_v": 3.2, "frequency_hz": 1000.0})),
+        &request(serde_json::json!({"channel": 0, "waveform": "noise", "amplitude_v": 1.0, "offset_v": 2.0, "frequency_hz": 1000.0})),
     )
     .unwrap();
     assert_eq!(
@@ -906,8 +988,8 @@ fn custom_equation_follows_frequency_amplitude_offset_and_phase() {
         )
         .unwrap()
     };
-    let a = make(10.0, 2.0, 3.2, 0.0);
-    let b = make(100.0, 0.5, 4.0, 0.0);
+    let a = make(10.0, 1.4, 2.2, 0.0);
+    let b = make(100.0, 0.5, 3.0, 0.0);
     assert_eq!(a["shape_crc"], b["shape_crc"]);
     assert_eq!(a["upload_needed"], true);
     assert_eq!(
@@ -931,16 +1013,16 @@ fn custom_equation_follows_frequency_amplitude_offset_and_phase() {
         .map(|v| v.as_f64().unwrap())
         .collect();
     // Quarter period: offset + amplitude at P10 (one 1.6 mV code of tolerance).
-    assert!((va[128] - 5.2).abs() < 0.002 && (va[384] - 1.2).abs() < 0.002);
-    assert!((vb[128] - 4.5).abs() < 0.002 && (vb[384] - 3.5).abs() < 0.002);
+    assert!((va[128] - 3.6).abs() < 0.002 && (va[384] - 0.8).abs() < 0.002);
+    assert!((vb[128] - 3.5).abs() < 0.002 && (vb[384] - 2.5).abs() < 0.002);
     // A quarter-turn phase starts the period at the peak.
-    let p = make(10.0, 2.0, 3.2, 90.0);
-    assert!((p["connector_v"][0].as_f64().unwrap() - 5.2).abs() < 0.002);
+    let p = make(10.0, 1.4, 2.2, 90.0);
+    assert!((p["connector_v"][0].as_f64().unwrap() - 3.6).abs() < 0.002);
     assert_eq!(p["shape_crc"], a["shape_crc"]);
-    // An out-of-range shape clips and warns; amplitude clamps like any wave.
+    // An out-of-range shape clips and warns.
     let loud = api::preview(
         None,
-        &request(serde_json::json!({"channel": 0, "waveform": "arbitrary", "amplitude_v": 9.0, "offset_v": 3.3,
+        &request(serde_json::json!({"channel": 0, "waveform": "arbitrary", "amplitude_v": 1.0, "offset_v": 2.0,
             "frequency_hz": 5.0, "custom": {"kind": "expression", "expression": "2*sin(2*pi*x)"}})),
     )
     .unwrap();
@@ -951,11 +1033,19 @@ fn custom_equation_follows_frequency_amplitude_offset_and_phase() {
             .iter()
             .any(|w| w.as_str().unwrap().contains("clipped"))
     );
-    assert_eq!(loud["clamped"], serde_json::json!(["amplitude"]));
+    assert_eq!(loud["clamped"], serde_json::json!([]));
+    // Amplitude and offset are refused like any wave's.
+    let wide = api::preview(
+        None,
+        &request(serde_json::json!({"channel": 0, "waveform": "arbitrary", "amplitude_v": 9.0, "offset_v": 3.3,
+            "frequency_hz": 5.0, "custom": {"kind": "expression", "expression": "sin(2*pi*x)"}})),
+    )
+    .unwrap_err();
+    assert!(wide.1.contains("is refused"), "{}", wide.1);
     // Errors surface with their position.
     let err = api::preview(
         None,
-        &request(serde_json::json!({"channel": 0, "waveform": "arbitrary", "amplitude_v": 1.0, "offset_v": 3.0,
+        &request(serde_json::json!({"channel": 0, "waveform": "arbitrary", "amplitude_v": 1.0, "offset_v": 2.0,
             "frequency_hz": 5.0, "custom": {"kind": "expression", "expression": "sin(x) + os(1)"}})),
     )
     .unwrap_err();
