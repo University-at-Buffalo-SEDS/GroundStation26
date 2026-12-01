@@ -491,6 +491,7 @@ async fn recovery_websocket_policy_uses_primary_projection_and_new_signed_observ
         key_enabled: true,
         software_buttons_enabled: true,
         controls: vec![crate::sequences::ActionControl {
+            attempt_message: None,
             disabled_reason: None,
             requested: None,
             network_note: None,

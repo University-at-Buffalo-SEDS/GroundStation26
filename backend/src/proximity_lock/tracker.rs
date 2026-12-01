@@ -232,6 +232,7 @@ impl Tracker {
         drop_stale_verdicts(&mut inner, pad);
         let status = status_of(&inner, now, pad);
         status.active.then(|| Blocking {
+            short: short_refusal(&status),
             reason: status.reason.unwrap_or_default(),
             settings: inner.settings.clone(),
         })
@@ -253,6 +254,31 @@ impl Tracker {
         }
         event
     }
+}
+/// The short refusal for an active lock, naming who is near the pad (or,
+/// under "block", whose location is unknown).
+pub(super) fn short_refusal(status: &Status) -> String {
+    let named = |state: DeviceState| {
+        status
+            .devices
+            .iter()
+            .filter(|d| d.state == state && d.ignored.is_none())
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let near = named(DeviceState::InRange);
+    if !near.is_empty() {
+        return format!(
+            "Refused: proximity lock ({near} within {} m)",
+            status.settings.radius_m
+        );
+    }
+    let unknown = named(DeviceState::Unknown);
+    if !unknown.is_empty() {
+        return format!("Refused: proximity lock ({unknown} location unknown)");
+    }
+    "Refused: proximity lock".into()
 }
 /// The refusal for `cmd` now, or None. Used at every operator admission.
 pub(crate) fn refusal(state: &AppState, cmd: &TelemetryCommand) -> Option<String> {
@@ -303,7 +329,9 @@ pub(super) fn refuse(
         );
         Tracker::record(&mut inner, AuditKind::Refused, text);
     }
-    crate::web::emit_notification_warning(state, message.clone());
+    // Only the client that attempted it is told (the 409 body, and its own
+    // Actions tab); nothing is broadcast. The messages log keeps it.
+    crate::web::persist_message_db_only(state, message.clone());
     Some(message)
 }
 // ---------------------------------------------------------------------------
@@ -340,21 +368,7 @@ pub(crate) fn status(state: &AppState) -> Status {
         .proximity
         .status_at(Instant::now(), configured_pad(state))
 }
-/// The vehicle may hold pressure: a fill phase, Armed, or Turbocharge.
-pub(super) fn pressurized_phase(state: &AppState) -> Option<FlightState> {
-    let phase = state.local_flight_state_snapshot();
-    let filling = matches!(
-        phase,
-        FlightState::PreFill
-            | FlightState::FillTest
-            | FlightState::NitrogenFill
-            | FlightState::NitrousFill
-            | FlightState::Armed
-    );
-    (filling || crate::gse::turbocharge_active_nowait(state)).then_some(phase)
-}
-/// Audit the state transitions since the last call, warn about entries,
-/// expire the override, and publish when anything shown changed. Runs after
+/// Audit the state transitions since the last call, expire the override, and publish when anything shown changed. Runs after
 /// every report and change, and every second.
 pub(crate) fn refresh(state: &AppState) {
     refresh_at(state, Instant::now());

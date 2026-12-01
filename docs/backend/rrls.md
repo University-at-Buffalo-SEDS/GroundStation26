@@ -205,7 +205,7 @@ identity, independent of HTTP, HTTPS certificates, or a reverse proxy.
 
 **From the UI (no file copying).** Both stations need their radio roles and the
 RRLS must hear the primary. On each station an application administrator opens
-**Administration > Station pairing**, checks the station's own address (as apps
+**Settings > Ground Station > Station pairing**, checks the station's own address (as apps
 reach it, prefilled from the current connection) and selects **Start pairing**
 within five minutes of each other. The stations exchange keys over the radio
 and each shows the same six-digit code. Compare the two screens, type the code

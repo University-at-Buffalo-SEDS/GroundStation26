@@ -85,7 +85,12 @@ fn ids_are_unique_and_sections_are_the_settings_sections() {
                 "network",
                 "safety",
                 "mode",
-                "administration"
+                "users",
+                "pairing",
+                "locations",
+                "sequence_access",
+                "physical_panel",
+                "power"
             ]
             .contains(&setting.section.as_str()),
             "{}: unknown section {}",
@@ -145,7 +150,11 @@ fn an_operator_gets_what_its_permissions_allow() {
         "station_clocks",
         "proximity_settings",
         "firmware_sim",
-        "administration",
+        "users_and_permissions",
+        "station_locations",
+        "sequence_access",
+        "physical_panel",
+        "station_power",
     ] {
         assert!(
             !ids.contains(&id.to_string()),

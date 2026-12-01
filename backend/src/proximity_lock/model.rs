@@ -46,7 +46,6 @@ pub enum ActionClass {
     Arming,
     Fill,
     Launch,
-    ManualValves,
 }
 /// Every command name the lock can gate (toggles in their opening direction),
 /// before the exemptions.
@@ -60,13 +59,10 @@ pub const CLASSIFIED: &[&str] = &[
     "NitrogenTest",
     "ValveSelfTest",
     "Turbocharge",
-    "Nitrogen",
-    "Nitrous",
     "Launch",
     "GroundStationLaunch",
     "IgniterSequence",
     "Igniter",
-    "Pilot",
 ];
 /// The output key behind a toggle, as the station tracks it.
 pub(super) fn toggle_key(name: &str) -> Option<u8> {
@@ -460,6 +456,9 @@ impl Default for Tracker {
 }
 pub(super) struct Blocking {
     pub(super) reason: String,
+    /// The one short line shown where a refused command was attempted:
+    /// "Refused: proximity lock (rylan's browser within 150 m)".
+    pub(super) short: String,
     pub(super) settings: Settings,
 }
 pub(super) fn now_ms() -> i64 {

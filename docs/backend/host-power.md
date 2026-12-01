@@ -1,7 +1,7 @@
 # Power off and reboot the station
 
 Administrators can cleanly power off or reboot the station host from
-**Settings › Administration › Station power**. It applies only to the station
+**Settings › Ground Station › Station power**. It applies only to the station
 the app is connected to (the primary, or an RRLS for its own Pi); the panel
 names that station (`GS_STATION_NAME`, default "Ground Station" / "RRLS").
 

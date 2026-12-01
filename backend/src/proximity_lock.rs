@@ -30,7 +30,7 @@
 //! messages and `GET /api/proximity/audit`), with device names, never places.
 use crate::auth::{AuthPrincipal, Permission};
 use crate::state::AppState;
-use crate::types::{FlightState, TelemetryCommand};
+use crate::types::TelemetryCommand;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -101,11 +101,11 @@ pub struct Blocks {
     pub fill: bool,
     /// Launch sequences: Launch, GroundStationLaunch, igniter on/sequence.
     pub launch: bool,
-    /// Single manual valve opens (Nitrogen, Nitrous, PILOT). Off by default:
-    /// pad crew work valves by hand next to the vehicle. Valve self-test is
-    /// never refused.
-    #[serde(default)]
-    pub manual_valves: bool,
+    /// Retired: manual valve commands are never gated ([`NEVER_GATED`]).
+    /// Still read so a saved file or an older client's request with it
+    /// loads; ignored and no longer served.
+    #[serde(default, rename = "manual_valves", skip_serializing)]
+    pub retired_manual_valves: bool,
 }
 
 impl Default for Blocks {
@@ -114,15 +114,16 @@ impl Default for Blocks {
             arming: true,
             fill: true,
             launch: true,
-            manual_valves: false,
+            retired_manual_valves: false,
         }
     }
 }
 
-/// Safing commands the lock can never gate, whatever the settings say: the
-/// classification has no class for them ([`classify`] returns None). They
-/// are listed in the default exemptions too, so the served exemption list is
-/// complete, but removing them there changes nothing.
+/// Commands the lock can never gate, whatever the settings say: the
+/// classification has no class for them ([`classify`] returns None), and the
+/// station serves them first in `allowed_commands`. The safing commands, and
+/// every manual valve command (the single-valve opens and closes the valve
+/// controls send: pad crew work valves by hand next to the vehicle).
 pub const NEVER_GATED: &[&str] = &[
     "Abort",
     "CancelFill",
@@ -131,6 +132,9 @@ pub const NEVER_GATED: &[&str] = &[
     "NormallyOpen",
     "NitrogenClose",
     "NitrousClose",
+    "Nitrogen",
+    "Nitrous",
+    "Pilot",
 ];
 
 /// The default exemptions: the safing commands (never gated anyway), and the
@@ -207,12 +211,7 @@ impl Settings {
                 HEARTBEAT_TIMEOUT_RANGE_S.end()
             ));
         }
-        if self.enabled
-            && !(self.blocks.arming
-                || self.blocks.fill
-                || self.blocks.launch
-                || self.blocks.manual_valves)
-        {
+        if self.enabled && !(self.blocks.arming || self.blocks.fill || self.blocks.launch) {
             return Err("Choose at least one blocked action class, or turn the lock off.".into());
         }
         for (i, name) in self.exempt_commands.iter().enumerate() {
@@ -248,7 +247,6 @@ impl Settings {
             ActionClass::Arming => self.blocks.arming,
             ActionClass::Fill => self.blocks.fill,
             ActionClass::Launch => self.blocks.launch,
-            ActionClass::ManualValves => self.blocks.manual_valves,
         }
     }
 
@@ -276,11 +274,6 @@ impl Settings {
             ("arming", self.blocks.arming, next.blocks.arming),
             ("fill/pressurizing", self.blocks.fill, next.blocks.fill),
             ("launch/ignition", self.blocks.launch, next.blocks.launch),
-            (
-                "manual valve opens",
-                self.blocks.manual_valves,
-                next.blocks.manual_valves,
-            ),
         ] {
             if before != after {
                 out.push(format!("block {name} {}", on_off(after)));
@@ -339,7 +332,6 @@ pub fn classify(name: &str, opens: impl Fn(&str) -> bool) -> Option<ActionClass>
         "StartFill" | "ContinueFillSequence" | "NitrogenTest" | "Turbocharge" | "ValveSelfTest" => {
             Some(ActionClass::Fill)
         }
-        "Nitrogen" | "Nitrous" | "Pilot" => opens(name).then_some(ActionClass::ManualValves),
         "Launch" | "GroundStationLaunch" | "IgniterSequence" => Some(ActionClass::Launch),
         "Igniter" => opens(name).then_some(ActionClass::Launch),
         _ => None,
@@ -433,7 +425,8 @@ pub(crate) fn holds_automatic_arming(state: &AppState) -> bool {
         !std::mem::replace(&mut inner.arming_hold_announced, true)
     };
     if announce {
-        crate::web::emit_notification_warning(
+        // Logged, not broadcast: nobody attempted anything.
+        crate::web::persist_message_db_only(
             state,
             format!(
                 "Automatic Armed is held. {}. It continues when the lock clears.",
@@ -464,9 +457,12 @@ pub(crate) fn project_policy(state: &AppState, policy: &mut crate::sequences::Ac
             continue;
         }
         if control.enabled {
+            // The lock is the only reason: clients show the short line when
+            // someone tries the control, not beforehand.
             control.enabled = false;
             control.blink = crate::sequences::BlinkMode::None;
             control.disabled_reason = Some(format!("{}.", blocking.reason));
+            control.attempt_message = Some(blocking.short.clone());
         } else {
             let existing = control.disabled_reason.take().unwrap_or_default();
             control.disabled_reason = Some(if existing.is_empty() {
@@ -479,10 +475,8 @@ pub(crate) fn project_policy(state: &AppState, policy: &mut crate::sequences::Ac
 }
 
 pub(crate) fn refresh_at(state: &AppState, now: Instant) {
-    let mut notices: Vec<(bool, String)> = Vec::new();
     let mut audit_texts: Vec<AuditEvent> = Vec::new();
     let pad = configured_pad(state);
-    let pressurized = pressurized_phase(state);
     let (status, active_changed) = {
         let mut inner = state.proximity.inner.lock().unwrap();
         drop_stale_verdicts(&mut inner, pad);
@@ -508,7 +502,6 @@ pub(crate) fn refresh_at(state: &AppState, now: Instant) {
                 AuditKind::OverrideEnded,
                 text.clone(),
             ));
-            notices.push((false, text));
         }
         // Device ignores expire by themselves; the device counts again.
         let expired: Vec<String> = inner
@@ -532,7 +525,6 @@ pub(crate) fn refresh_at(state: &AppState, now: Instant) {
                 AuditKind::IgnoreEnded,
                 text.clone(),
             ));
-            notices.push((false, text));
         }
         let radius = settings.radius_m;
         let mut transitions = Vec::new();
@@ -590,27 +582,10 @@ pub(crate) fn refresh_at(state: &AppState, now: Instant) {
                 } else {
                     kind
                 };
-            audit_texts.push(Tracker::record(&mut inner, kind, text.clone()));
-            if !settings.enabled {
-                continue;
-            }
-            match current {
-                DeviceState::InRange => {
-                    let loud = pressurized.is_some();
-                    let tail = match pressurized {
-                        Some(phase) => format!(
-                            " while the vehicle may be pressurized ({phase:?}). New arming and pressurizing commands are refused; nothing is actuated automatically, the operation in progress continues under operator control."
-                        ),
-                        None => ". New arming and pressurizing commands are refused.".into(),
-                    };
-                    notices.push((loud, format!("Proximity lock: {text}{tail}")));
-                }
-                // An unknown device is not broadcast as a notice: the
-                // clients show it in their Actions tab, from the status, to
-                // the accounts that act on it, and it clears with a fresh
-                // fix. The audit above keeps the station's reason.
-                _ => {}
-            }
+            // Logged and audited only. Nothing about the lock is broadcast
+            // or shown until someone attempts a command it refuses (then
+            // only to them, at that command).
+            audit_texts.push(Tracker::record(&mut inner, kind, text));
         }
         let status = status_of(&inner, now, pad);
         let changed = std::mem::replace(&mut inner.was_active, status.active) != status.active;
@@ -619,12 +594,6 @@ pub(crate) fn refresh_at(state: &AppState, now: Instant) {
     for event in &audit_texts {
         log::info!("{}", event.text);
         crate::web::persist_message_db_only(state, event.text.clone());
-    }
-    for (loud, text) in notices {
-        if loud {
-            crate::web::emit_warning(state, text.clone());
-        }
-        crate::web::emit_notification_warning(state, text);
     }
     publish(state, status, active_changed);
 }

@@ -26,8 +26,8 @@ only while an operator runs a search, and the proximity lock does not use it.
 | Default | Off. An administrator opts the station in (Settings > Safety). |
 | Who takes part | Every signed-in device, once the station is opted in, unless its user opts out on that device. A denied location permission counts as opting out. |
 | What a device sends | `participating`, `in_range` (true / false / null = cannot tell), an accuracy class, the kind of reference, a heartbeat counter. Never a latitude, longitude, distance or bearing. |
-| What is refused | New **arming**, **fill sequence** and **launch sequence** commands (and, if an admin opts in, single manual valve opens), per class as configured, minus the exemptions. Served as `blocked_commands`. |
-| What is never refused | Abort, Pause fill, Cancel fill, Dump, NormallyOpen, the supply closes (`NEVER_GATED`, no class exists for them), plus Stop, vent, PILOT close, igniter off, Rewind, Reset, Recover and every FC evaluation/abort command (unclassified). By default also the valve self-test and the nitrogen pressure test (exempt; an administrator may gate them again). Served as `allowed_commands`. |
+| What is refused | New **arming**, **fill sequence** and **launch sequence** commands, per class as configured, minus the exemptions. Manual valve commands are never refused. Served as `blocked_commands`. |
+| What is never refused | The always-allowed set `NEVER_GATED` (no class exists for them, whatever the settings say): Abort, Pause fill, Cancel fill, Dump, NormallyOpen, NitrogenClose, NitrousClose, and the manual valve opens Nitrogen, Nitrous and Pilot (the single-valve toggles the valve controls send: pad crew work valves by hand next to the vehicle); plus Stop, vent, PILOT close, igniter off, Rewind, Reset, Recover and every FC evaluation/abort command (unclassified). By default also the valve self-test and the nitrogen pressure test (exempt; an administrator may gate them again). Served as `allowed_commands`. |
 | No pad set | With the lock on and no pad position saved, distance cannot be checked: nothing is refused for proximity, the status warns ("no pad location is set at the station, so distance cannot be checked … (warning only)"), devices near the pad are not detected and the automatic fill pause cannot trigger. Unknown devices only warn then, whatever the stale policy. |
 | Pad cleared or moved | An in-range or out-of-range report holds only for the pad it was measured against. When the pad is cleared every such report is dropped at once (the device shows "cannot tell: no pad location set at the station"), so an old "someone near the pad" never outlives the pad; when it is moved, devices are unknown until their next report. |
 | Already running | Continues, except a fill or turbocharge, which a confirmed in-range report pauses automatically (`auto_pause_fill`, see below). Nothing else is actuated. |
@@ -49,7 +49,7 @@ settings: configure the primary and the RRLS.
 | `exit_margin_m` | 30 | 5–500 | Hysteresis: a device in range leaves only beyond radius + margin (see below). |
 | `blocks.arming` | true | | Postinit, operator Advance (AdvanceFlightState / phase step), LIVE PYRO confirm, and the automatic Fill → Armed publication (which waits). |
 | `blocks.fill` | true | | Fill sequences: StartFill (and the recorded Fill), ContinueFillSequence, Turbocharge, and NitrogenTest and ValveSelfTest unless exempt. |
-| `blocks.manual_valves` | false | | A single Nitrogen, Nitrous or PILOT toggle that would open. Off by default so pad team can work valves by hand. |
+| `blocks.manual_valves` | — | | Retired: still accepted in a request or saved file and ignored, no longer served. Manual valve commands are never gated. |
 | `blocks.launch` | true | | Launch, GroundStationLaunch, IgniterSequence, Igniter that would turn on, Pilot that would open. Launch also needs Armed. |
 | `stale_policy` | `warn` | `warn` / `block` | What an unknown device does. |
 | `heartbeat_timeout_s` | 60 | 30–600 | A participating device silent this long is unknown. Devices report every 15 s. |
@@ -144,7 +144,8 @@ Where it applies (one decision, `proximity_lock::refusal`):
 
 The same reason is in the status (`reason`), the websocket frame
 `ProximityLock`, the About safety catalog (section "Personnel proximity
-lock", with the live state), and the clients' one-shot warning.
+lock", with the live state), and the line a client shows at a refused
+command when it is tried.
 
 ### Mid-fill: automatic pause
 
@@ -158,7 +159,8 @@ operator's Pause fill (`gse::pause_fill_for_proximity` runs
 path as the sequence card's Pause; the turbocharge ends and the engine closes
 every valve, supplies first). It is a warning and a notification to every
 client naming the devices and the radius (the station never knows a
-distance), and an audit event (`auto_paused`).
+distance), and an audit event (`auto_paused`): the station acted on the
+operation in progress.
 
 - Never resumes: the operator resumes (Start fill), which stays gated while
   someone is in range (or needs the override or an ignore).
@@ -169,18 +171,20 @@ distance), and an audit event (`auto_paused`).
   aborts, launch) is touched.
 - Checked after every report and every second (`proximity_lock::apply_auto_pause`).
 
-When a device enters range while the vehicle may hold pressure (PreFill,
-FillTest, NitrogenFill, NitrousFill, Armed, or Turbocharge active) the station
-also raises a **warning** and a notification naming the device. In other
-phases it is a notification. A participating device that becomes unknown is
-not broadcast as a notification or warning: it is in the status (`devices[]`
-with `state: "unknown"` and `unknown_reason`) and in the audit list. The
-clients show it in their Actions tab only, as one short line per device
-("Proximity lock: rylan's iPhone location is stale and won't be used.", the
-reason and policy behind the (i) button), to accounts with `send_commands`
-(administrators included) and to the device's own user (`user` equals the
-session's `username`). The status is pushed on every device state change, so
-the line goes away by itself when the device reports a fresh fix.
+**Nothing is announced until someone tries a refused command.** A device
+entering or leaving range, becoming unknown (stale or no location), opting
+out, an override or ignore expiring, and the automatic Armed hold are audit
+events and entries in the messages log only: no warning, notification or
+toast. When someone attempts a refused command, only that client is told:
+the 409 body above on `POST /api/command`, and in the action policy each
+control the lock alone disables carries `attempt_message`, the one short line
+the clients show at that control when it is tried ("Refused: proximity lock
+(rylan's browser within 150 m)", or "(… location unknown)" under `block`),
+with `disabled_reason` as the detail. A control also disabled for another
+reason has no `attempt_message` and shows its reasons as before. Clients
+may mark gated controls with a small lock badge; manual valve controls are
+never disabled or marked. The full status stays in Settings > Ground
+Station > Safety for anyone who looks.
 
 ### Stale or missing flags
 
@@ -188,8 +192,8 @@ A participating device that stops reporting (app killed, phone off, no
 signal) is unknown after `heartbeat_timeout_s`. Opted-out devices are never
 unknown.
 
-- **warn** (default): unknown devices are listed in the Actions tab (see
-  above), and do not block. A dead phone or a dropped connection
+- **warn** (default): unknown devices are listed in the status (Settings >
+  Safety), and do not block. A dead phone or a dropped connection
   does not stop the operation; the trade-off is that a person whose phone
   stopped reporting near the pad is not caught.
 - **block**: unknown devices block like a device in range until they report
@@ -218,11 +222,13 @@ Abort is never blocked either way.
 "…", "confirm": true}` (the UI shows a confirm dialog). While active the lock
 does not refuse and does not auto-pause, the
 condition is still evaluated and shown ("Proximity lock overridden by admin
-(8:30 left): pad team filling"), and the override is in the status, the
-clients' one-shot warning and the safety catalog.
+(8:30 left): pad team filling"), and the override is in the status and the
+safety catalog.
 `POST /api/proximity/override/end` (anyone with command permission) ends it
 early; otherwise it expires by itself and the lock applies again at once.
-Start, end and expiry are audit events and a warning/notification. Turning
+Start and an early end are audit events and a warning/notification (an
+operator deliberately changed what everyone may do); expiry is an audit event
+only. Turning
 the lock off ends it.
 
 **One device.** `POST /api/proximity/ignore {"id", "minutes": 1–30,

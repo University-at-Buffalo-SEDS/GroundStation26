@@ -728,6 +728,7 @@ pub(super) fn hitl_action_policy(valves: ValveSnapshot) -> ActionPolicyMsg {
         .map(|cmd| {
             let actuated = default_command_actuated(cmd).or_else(|| valves.actuated_for_cmd(cmd));
             ActionControl {
+                attempt_message: None,
                 disabled_reason: None,
                 requested: None,
                 network_note: None,

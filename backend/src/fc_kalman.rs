@@ -155,6 +155,7 @@ mod tests {
         assert!(refusal(&state, &TelemetryCommand::KalmanReset).is_some());
         let mut policy = state.action_policy.lock().unwrap().clone();
         policy.controls.push(crate::sequences::ActionControl {
+            attempt_message: None,
             disabled_reason: None,
             requested: None,
             network_note: None,

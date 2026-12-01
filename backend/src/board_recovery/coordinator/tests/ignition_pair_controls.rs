@@ -290,6 +290,7 @@ async fn ignition_pair_policy_disables_sequence_without_disabling_manual_off_cat
         ]
         .into_iter()
         .map(|name| crate::sequences::ActionControl {
+attempt_message: None,
             disabled_reason: None,
             requested: None,
             network_note: None,

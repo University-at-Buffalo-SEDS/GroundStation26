@@ -825,6 +825,7 @@ pub fn action_policy(state: &AppState) -> Option<ActionPolicyMsg> {
                         None => actuated,
                     };
                     ActionControl {
+                        attempt_message: None,
                         disabled_reason: None,
                         requested: netvar.map(|view| view.requested),
                         network_note: netvar.and_then(crate::sequences::network_output_note),

@@ -67,6 +67,9 @@ pub(super) fn cmd(name: &str) -> TelemetryCommand {
 /// Every client command name that the lock never refuses, whatever state.
 const SAFING: &[&str] = &[
     "Abort",
+    "Nitrogen",
+    "Nitrous",
+    "Pilot",
     "Dump",
     "NormallyOpen",
     "NitrogenClose",
@@ -127,12 +130,19 @@ fn classes_cover_arming_fill_and_launch_and_never_safing() {
     ] {
         assert_eq!(classify(name, opening), Some(ActionClass::Launch), "{name}");
     }
-    for name in ["Nitrogen", "Nitrous", "Pilot"] {
-        assert_eq!(
-            classify(name, opening),
-            Some(ActionClass::ManualValves),
-            "{name}"
-        );
+    // Manual valve commands are never gated, opening or closing.
+    for name in [
+        "Nitrogen",
+        "Nitrous",
+        "Pilot",
+        "NitrogenClose",
+        "NitrousClose",
+        "NormallyOpen",
+        "Dump",
+    ] {
+        assert_eq!(classify(name, opening), None, "{name}");
+        assert!(NEVER_GATED.contains(&name), "{name}");
+        assert!(!CLASSIFIED.contains(&name), "{name}");
     }
     // The valve self-test and nitrogen pressure test run on the pad with
     // people next to the vehicle: classified, but exempt by default.
@@ -168,6 +178,7 @@ fn classes_cover_arming_fill_and_launch_and_never_safing() {
             assert!(
                 classified
                     || SAFING.contains(name)
+                    || NEVER_GATED.contains(name)
                     || name.starts_with("Toggle")
                     || name.starts_with("Reinit"),
                 "{name} has no decision"
@@ -244,12 +255,24 @@ async fn in_range_refuses_each_enabled_class_and_never_safing() {
     );
     assert_eq!(refusal_at(&state, &cmd("NitrogenTest"), now), None);
     assert_eq!(refusal_at(&state, &TelemetryCommand::Nitrogen, now), None);
-    // Opted into: supply toggles open from an unknown/closed position: refused.
+    // Manual valve commands always run, even from a settings file or client
+    // that still asks to block them (the retired `manual_valves` flag).
     enable(
         &state,
         json!({"blocks": {"arming": true, "fill": true, "launch": true, "manual_valves": true}}),
     );
-    assert!(refusal_at(&state, &TelemetryCommand::Nitrogen, now).is_some());
+    for valve in [
+        TelemetryCommand::Nitrogen,
+        TelemetryCommand::Nitrous,
+        TelemetryCommand::Pilot,
+        TelemetryCommand::NitrogenClose,
+        TelemetryCommand::NitrousClose,
+        TelemetryCommand::NormallyOpen,
+        TelemetryCommand::Dump,
+    ] {
+        assert_eq!(refusal_at(&state, &valve, now), None, "{valve:?}");
+    }
+    assert!(refusal_at(&state, &TelemetryCommand::StartFill, now).is_some());
     assert_eq!(
         refusal_at(&state, &TelemetryCommand::ValveSelfTest, now),
         None
@@ -290,12 +313,9 @@ async fn in_range_refuses_each_enabled_class_and_never_safing() {
 }
 
 #[tokio::test]
-async fn an_open_supply_may_still_be_closed_by_its_toggle() {
+async fn manual_valve_commands_are_admitted_with_someone_in_range() {
     let state = crate::state::tests::test_app_state().await;
-    enable(
-        &state,
-        json!({"blocks": {"arming": true, "fill": true, "launch": true, "manual_valves": true}}),
-    );
+    enable(&state, json!({}));
     let now = Instant::now();
     send(
         &state,
@@ -304,16 +324,42 @@ async fn an_open_supply_may_still_be_closed_by_its_toggle() {
         now,
     )
     .unwrap();
+    assert!(status(&state).active);
+    // Opening or closing, from any position: never refused, and served as
+    // always allowed.
     let key = crate::rocket_commands::ActuatorBoardCommands::NitrogenOpen as u8;
-    assert!(primary_opens(&state, "Nitrogen"));
-    state.set_pending_umbilical_valve_state(key, true);
-    assert!(!primary_opens(&state, "Nitrogen"));
-    assert_eq!(
-        refusal_at(&state, &TelemetryCommand::Nitrogen, now),
-        None,
-        "the toggle now closes"
-    );
-    assert!(refusal_at(&state, &TelemetryCommand::Nitrous, now).is_some());
+    for held_open in [false, true] {
+        state.set_pending_umbilical_valve_state(key, held_open);
+        for valve in [
+            TelemetryCommand::Nitrogen,
+            TelemetryCommand::Nitrous,
+            TelemetryCommand::Pilot,
+            TelemetryCommand::NitrogenClose,
+            TelemetryCommand::NitrousClose,
+        ] {
+            assert_eq!(
+                admission_refusal(&state, &valve, Some("op")),
+                None,
+                "{valve:?}"
+            );
+        }
+    }
+    let allowed = status(&state).allowed_commands;
+    for name in [
+        "Nitrogen",
+        "Nitrous",
+        "Pilot",
+        "NitrogenClose",
+        "NitrousClose",
+    ] {
+        assert!(allowed.iter().any(|a| a == name), "{name}");
+    }
+    // A gated command is still refused, naming who is near the pad, and only
+    // the client that attempted it hears it (nothing broadcast).
+    let before = state.notifications_snapshot().len();
+    let refused = admission_refusal(&state, &TelemetryCommand::StartFill, Some("op")).unwrap();
+    assert!(refused.contains("Alex's iPhone"), "{refused}");
+    assert_eq!(state.notifications_snapshot().len(), before);
 }
 
 #[tokio::test]
@@ -907,6 +953,7 @@ async fn controls_are_disabled_with_the_reason_and_safing_stays_enabled() {
     .unwrap();
     let control =
         |cmd: &str, enabled: bool, actuated: Option<bool>| crate::sequences::ActionControl {
+            attempt_message: None,
             disabled_reason: None,
             cmd: cmd.into(),
             enabled,
@@ -949,8 +996,16 @@ async fn controls_are_disabled_with_the_reason_and_safing_stays_enabled() {
         fill.disabled_reason.as_deref(),
         Some("Proximity lock: 1 person within 150 m of the pad (Alex's iPhone).")
     );
-    assert!(get("Nitrogen").enabled, "an open supply's toggle closes it");
-    assert!(!get("Nitrous").enabled);
+    // The lock alone: the short line is shown only when someone tries it.
+    assert_eq!(
+        fill.attempt_message.as_deref(),
+        Some("Refused: proximity lock (Alex's iPhone within 150 m)")
+    );
+    // Manual valves are never disabled (or marked) for the lock.
+    for valve in ["Nitrogen", "Nitrous"] {
+        assert!(get(valve).enabled, "{valve}");
+        assert_eq!(get(valve).attempt_message, None, "{valve}");
+    }
     for safe in ["Abort", "Dump", "NitrousClose"] {
         assert!(get(safe).enabled, "{safe}");
     }
@@ -958,6 +1013,8 @@ async fn controls_are_disabled_with_the_reason_and_safing_stays_enabled() {
         get("Launch").disabled_reason.as_deref(),
         Some("Not Armed. Also: Proximity lock: 1 person within 150 m of the pad (Alex's iPhone).")
     );
+    // Disabled for another reason too: that reason is shown as before.
+    assert_eq!(get("Launch").attempt_message, None);
 }
 
 #[tokio::test]
@@ -1169,12 +1226,16 @@ async fn an_rrls_judges_forwarded_names_by_the_mirrored_controls() {
         None
     );
     assert_eq!(rrls_forward_refusal(&state, "Abort", Some("op")), None);
+    assert_eq!(
+        rrls_forward_refusal(&state, "Nitrous", Some("op")),
+        None,
+        "manual valves are never gated"
+    );
     assert!(
-        rrls_forward_refusal(&state, "Nitrous", Some("op"))
+        rrls_forward_refusal(&state, "StartFill", Some("op"))
             .unwrap()
             .contains("Alex's iPhone")
     );
-    assert!(rrls_forward_refusal(&state, "StartFill", Some("op")).is_some());
     assert!(rrls_forward_refusal(&state, "Launch", Some("op")).is_some());
 }
 

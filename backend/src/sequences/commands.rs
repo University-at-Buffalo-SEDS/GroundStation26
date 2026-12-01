@@ -385,6 +385,7 @@ pub fn default_action_policy() -> ActionPolicyMsg {
                 let enabled = is_station_utility_command(cmd)
                     || matches!(cmd, "Abort" | "Postinit" | "ResetSim");
                 ActionControl {
+                    attempt_message: None,
                     disabled_reason: None,
                     requested: None,
                     network_note: None,
@@ -428,6 +429,7 @@ pub(super) fn policy_with_overrides(
                 key_enabled
             };
             ActionControl {
+                attempt_message: None,
                 disabled_reason: None,
                 requested: None,
                 network_note: None,
