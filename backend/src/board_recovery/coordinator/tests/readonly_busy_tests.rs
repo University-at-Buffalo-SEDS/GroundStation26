@@ -50,7 +50,7 @@ fn actual_sdk_busy_uses_short_gate_without_spending_network_budget_or_replaying_
         .unwrap();
     reached.recv_timeout(Duration::from_secs(2)).unwrap();
     let at = 0;
-    let now = WallInstant::now();
+    let now = Stamp::now();
     let previous = now - Duration::from_secs(3);
     let mut refresh = ReadonlyQueryRefresh::default();
     refresh.last[at] = Some(previous);
@@ -94,7 +94,7 @@ fn generic_503_and_owner_409_keep_the_existing_two_second_attempt_cooldown() {
         StatusCode::CONFLICT.into_response(),
     ] {
         let mut refresh = ReadonlyQueryRefresh::default();
-        let now = WallInstant::now();
+        let now = Stamp::now();
         assert!(!refresh.record_response(0, now, &response));
         assert_eq!(refresh.last[0], Some(now));
         assert!(refresh.core_busy_last[0].is_none());
@@ -120,7 +120,7 @@ async fn actual_sdk_poll_skips_cooling_boards_and_advances_round_robin_after_eac
             .observe(board.sender_id(), WallInstant::now(), 100);
     }
     let mut refresh = ReadonlyQueryRefresh::default();
-    let now = WallInstant::now();
+    let now = Stamp::now();
     refresh.core_busy_last[0] = Some(now);
     refresh.last[1] = Some(now);
     // Each link has its own turn. Fill boards: AB first, then VB, whatever the

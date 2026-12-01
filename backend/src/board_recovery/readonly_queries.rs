@@ -4,14 +4,19 @@ use super::*;
 
 /// Background reads share a two-second budget with demand-triggered reads.
 /// No method here prepares, confirms, stops or recovers a board.
+///
+/// The budget and the core-busy gate are timed on `Stamp`, the model clock
+/// under the firmware simulator (wall time elsewhere): a Renode bay runs many
+/// times slower than real time, and a wall-clock two-second budget there
+/// queries each board several times per simulated second.
 #[derive(Default)]
 pub(crate) struct ReadonlyQueryRefresh {
-    pub(super) last: [Option<WallInstant>; 7],
+    pub(super) last: [Option<Stamp>; 7],
     /// Round-robin position per link: AV bay (RF FC PB) and umbilical (AB VB
     /// GB DAQ) each get their own turn, so fill-board queries never wait for
     /// the radio side's turn.
     pub(super) cursor: [usize; 2],
-    pub(super) core_busy_last: [Option<WallInstant>; 7],
+    pub(super) core_busy_last: [Option<Stamp>; 7],
     /// Background queries in a row that got no reply, per board.
     pub(super) misses: [u8; 7],
     /// No new AV-bay query while an Abort's umbilical readback is owed.
@@ -24,19 +29,14 @@ pub(crate) struct ReadonlyQueryRefresh {
     pub(super) av_bay_paused_since: Option<WallInstant>,
 }
 impl ReadonlyQueryRefresh {
-    pub(super) fn due(&self, at: usize, now: WallInstant) -> bool {
+    pub(super) fn due(&self, at: usize, now: Stamp) -> bool {
         readonly_query_due(self.last[at], now)
             && self.core_busy_last[at].is_none_or(|last| {
                 now.checked_duration_since(last)
                     .is_some_and(|age| age >= Duration::from_millis(250))
             })
     }
-    pub(super) fn record_response(
-        &mut self,
-        at: usize,
-        now: WallInstant,
-        response: &Response,
-    ) -> bool {
+    pub(super) fn record_response(&mut self, at: usize, now: Stamp, response: &Response) -> bool {
         if response
             .extensions()
             .get::<QueryAdmissionCoreBusy>()
@@ -56,7 +56,7 @@ impl ReadonlyQueryRefresh {
         let Some(at) = index(board) else {
             return false;
         };
-        let now = WallInstant::now();
+        let now = Stamp::now();
         if !self.due(at, now)
             || (self.av_bay_paused_since.is_some() && AV_BAY_INDICES.contains(&at))
         {
@@ -64,12 +64,11 @@ impl ReadonlyQueryRefresh {
         }
         // Never replace a query still awaiting its reply (for example the one
         // a recovery PREPARE is waiting on); it answers the same demand.
-        let stamp = Stamp::now();
         if state.board_recovery.inner.lock().unwrap().queries[at]
             .as_ref()
             .is_some_and(|query| {
                 !query.received
-                    && stamp
+                    && now
                         .checked_duration_since(query.sent)
                         .is_none_or(|age| age <= query_retry())
             })
@@ -229,8 +228,7 @@ impl ReadonlyQueryRefresh {
                 scope & (1 << at) != 0
                     && !link_held(at, av_bay_held)
                     && core_busy_last[at].is_none_or(|busy| {
-                        now.wall
-                            .checked_duration_since(busy)
+                        now.checked_duration_since(busy)
                             .is_some_and(|age| age >= Duration::from_millis(250))
                     })
                     && readonly_query_candidate(
@@ -240,9 +238,9 @@ impl ReadonlyQueryRefresh {
                         inner.queries[at].as_ref(),
                         now,
                     )
-                    && readonly_query_due_for(last[at], now.wall, seen)
+                    && readonly_query_due_for(last[at], now, seen)
                     && readonly_backoff_due(
-                        last[at],
+                        last[at].map(|last| last.wall),
                         now.wall,
                         effective_readonly_misses(
                             at,
@@ -353,11 +351,7 @@ pub(super) fn next_readonly_misses(previous: Option<&Query>, misses: u8) -> u8 {
 }
 /// A board network health marks unhealthy is re-queried this often.
 pub(super) const UNHEALTHY_REQUERY: Duration = Duration::from_secs(10);
-pub(super) fn readonly_query_due_for(
-    last: Option<WallInstant>,
-    now: WallInstant,
-    healthy: bool,
-) -> bool {
+pub(super) fn readonly_query_due_for(last: Option<Stamp>, now: Stamp, healthy: bool) -> bool {
     if healthy {
         return readonly_query_due(last, now);
     }
@@ -366,7 +360,7 @@ pub(super) fn readonly_query_due_for(
             .is_some_and(|age| age >= UNHEALTHY_REQUERY)
     })
 }
-pub(super) fn readonly_query_due(last: Option<WallInstant>, now: WallInstant) -> bool {
+pub(super) fn readonly_query_due(last: Option<Stamp>, now: Stamp) -> bool {
     last.is_none_or(|last| {
         now.checked_duration_since(last)
             .is_some_and(|age| age >= Duration::from_secs(2))

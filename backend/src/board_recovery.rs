@@ -39,19 +39,24 @@ pub(crate) use routes_status::*;
 /// Query/state validity follows explicit model monotonic time only when a
 /// simulation clock is configured. Human confirmation tickets use WallInstant
 /// separately; network UTC and router-time divisors never enter this clock.
+/// Background query pacing outside this module (`ActuatorReadbackRefresh`)
+/// uses it too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stamp {
+pub(crate) struct Stamp {
     wall: WallInstant,
     model_ms: Option<u64>,
 }
 impl Stamp {
-    fn now() -> Self {
+    pub(crate) fn now() -> Self {
         Self {
             wall: WallInstant::now(),
             model_ms: crate::simulation_clock_ms(),
         }
     }
-    fn checked_duration_since(self, earlier: Self) -> Option<Duration> {
+    pub(crate) fn wall(self) -> WallInstant {
+        self.wall
+    }
+    pub(crate) fn checked_duration_since(self, earlier: Self) -> Option<Duration> {
         match (self.model_ms, earlier.model_ms) {
             (Some(now), Some(start)) => now.checked_sub(start).map(Duration::from_millis),
             (None, None) => self.wall.checked_duration_since(earlier.wall),
@@ -466,11 +471,44 @@ mod per_link_poll_tests {
         assert_eq!(pick_per_link(&mut cursor, |at| at >= 3), vec![3]);
         assert!(pick_per_link(&mut cursor, |_| false).is_empty());
     }
+    /// Under the firmware simulator the background query budget runs on the
+    /// bay's model clock: a bay many times slower than real time must not be
+    /// queried at the wall rate. Without a model clock it is wall time.
+    #[test]
+    fn background_query_budget_follows_the_model_clock_when_configured() {
+        let wall = WallInstant::now();
+        let model = |wall_s: u64, model_ms: u64| Stamp {
+            wall: wall + Duration::from_secs(wall_s),
+            model_ms: Some(model_ms),
+        };
+        let start = model(0, 10_000);
+        // 30 s of wall time but only 1.999 s of bay time: not yet due.
+        assert!(!readonly_query_due(Some(start), model(30, 11_999)));
+        assert!(!readonly_query_due_for(
+            Some(start),
+            model(30, 11_999),
+            true
+        ));
+        assert!(!readonly_query_due_for(
+            Some(start),
+            model(60, 19_999),
+            false
+        ));
+        // Two seconds of bay time, however little wall time passed.
+        assert!(readonly_query_due(Some(start), model(0, 12_000)));
+        assert!(readonly_query_due_for(Some(start), model(0, 20_000), false));
+        let wall_only = |s: u64| Stamp {
+            wall: wall + Duration::from_secs(s),
+            model_ms: None,
+        };
+        assert!(!readonly_query_due(Some(wall_only(0)), wall_only(1)));
+        assert!(readonly_query_due(Some(wall_only(0)), wall_only(2)));
+    }
     /// A board network health marks unhealthy is re-asked every 10 s instead of
     /// never, so a board that comes back becomes fresh without an operator Query.
     #[test]
     fn an_unhealthy_board_is_re_queried_at_a_slower_cadence() {
-        let start = WallInstant::now();
+        let start = Stamp::now();
         assert!(readonly_query_due_for(None, start, false));
         assert!(!readonly_query_due_for(
             Some(start),
