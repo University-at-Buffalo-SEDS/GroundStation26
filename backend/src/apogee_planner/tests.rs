@@ -3,7 +3,7 @@ use crate::auth::{AuthPrincipal, CalibrationAccess, CommandAccess, Permissions, 
 use crate::station_mode::Mode;
 use std::io::Write;
 
-pub(super) fn principal(admin: bool, send: bool) -> AuthPrincipal {
+pub(crate) fn principal(admin: bool, send: bool) -> AuthPrincipal {
     AuthPrincipal {
         roles: if admin {
             vec![StreamRole::Admin]
@@ -913,13 +913,13 @@ fn the_planner_uses_the_fitted_model() {
 
 // ------------------------------------------------------------ approval flow
 
-pub(super) struct Rig {
-    pub(super) state: Arc<AppState>,
-    pub(super) fill_path: PathBuf,
+pub(crate) struct Rig {
+    pub(crate) state: Arc<AppState>,
+    pub(crate) fill_path: PathBuf,
     _mode: crate::runtime_mode::test_support::ThreadMode,
 }
 
-pub(super) async fn rig(mode: Mode) -> Rig {
+pub(crate) async fn rig(mode: Mode) -> Rig {
     let guard = crate::runtime_mode::test_support::thread_mode(mode);
     let state = crate::state::tests::test_app_state().await;
     let dir = temp_dir("apply");

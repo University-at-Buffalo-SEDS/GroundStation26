@@ -34,12 +34,12 @@ pub(crate) mod ork;
 pub(crate) mod ork_sims;
 #[cfg(test)]
 #[path = "apogee_planner/planning_tests.rs"]
-mod planning_tests;
+pub(crate) mod planning_tests;
 #[path = "apogee_planner/solver.rs"]
 pub(crate) mod solver;
 #[cfg(test)]
 #[path = "apogee_planner/tests.rs"]
-mod tests;
+pub(crate) mod tests;
 #[path = "apogee_planner/weather.rs"]
 pub(crate) mod weather;
 

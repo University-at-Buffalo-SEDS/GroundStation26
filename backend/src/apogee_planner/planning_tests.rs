@@ -289,13 +289,17 @@ fn wind_and_winds_aloft_lower_the_apogee_and_carry_the_landing_downwind() {
 
 // ------------------------------------------------------------ weather fetch
 
-struct Forecast {
-    hits: AtomicUsize,
-    fail: AtomicBool,
-    query: Mutex<String>,
+pub(crate) struct Forecast {
+    pub(crate) hits: AtomicUsize,
+    pub(crate) fail: AtomicBool,
+    pub(crate) query: Mutex<String>,
 }
 
-async fn forecast_server() -> (Arc<Forecast>, String) {
+/// Tests that point the forecast at a local server take this first: the
+/// server address is process-wide.
+pub(crate) static FORECAST_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(crate) async fn forecast_server() -> (Arc<Forecast>, String) {
     use axum::extract::RawQuery;
     let f = Arc::new(Forecast {
         hits: AtomicUsize::new(0),
@@ -331,6 +335,7 @@ async fn forecast_server() -> (Arc<Forecast>, String) {
 
 #[tokio::test]
 async fn the_forecast_is_fetched_once_cached_rate_limited_and_falls_back_offline() {
+    let _serial = FORECAST_TEST_LOCK.lock().await;
     let r = rig(Mode::Normal).await;
     let (server, base) = forecast_server().await;
     *weather::TEST_BASE_URL.lock().unwrap() = Some(base);
@@ -467,10 +472,7 @@ fn fire(id: &str, fill: f64, impulse: f64) -> crate::fire_archive::FitInput {
         ambient_c: Some(15.0),
         impulse_ns: impulse,
         impulse_sigma_ns: 0.05 * impulse,
-        thrust: Vec::new(),
-        tank: Vec::new(),
-        grain: None,
-        fuel_used_kg: None,
+        ..Default::default()
     }
 }
 

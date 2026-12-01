@@ -410,3 +410,246 @@ async fn simulate_validates_and_predicts() {
     assert!(simulate(&state, br#"{"last_fix": {"t_ms": 0, "lat_deg": 91, "lon_deg": 0, "alt_msl_m": 0}, "elapsed_s": 1}"#).is_err());
     assert!(simulate(&state, br#"{"last_fix": {"t_ms": 0, "lat_deg": 1, "lon_deg": 0, "alt_msl_m": 0}, "elapsed_s": 1, "phase": "orbit"}"#).is_err());
 }
+
+// ------------------------------------------------------------ in-flight data
+
+/// A drogue descent through a true wind profile, observed at 1 Hz by GPS
+/// (the drift observations the station builds from the fixes), and its landing.
+fn descent_in(
+    m: &Model,
+    true_wind: &flight::WindProfile,
+    from_h: f64,
+    rate_k: f64,
+) -> (Vec<DriftObs>, flight::Trace) {
+    let mut env = m.env.clone();
+    env.wind = true_wind.clone();
+    let mut tr = flight::Trace::new(1.0, 1.0);
+    flight::descend(
+        &m.cfg,
+        &env,
+        flight::DescentStart {
+            e: 0.0,
+            n: 0.0,
+            h: from_h,
+            t: 0.0,
+            drogue_in_s: None,
+            main_open: false,
+        },
+        flight::DescentScale {
+            drogue_rate: rate_k,
+            main_rate: rate_k,
+        },
+        0.05,
+        Some(&mut tr),
+    );
+    let obs = tr
+        .points
+        .windows(2)
+        .map(|w| {
+            let dt = w[1].t - w[0].t;
+            DriftObs {
+                t_ms: (w[1].t * 1000.0) as i64,
+                h_agl: 0.5 * (w[0].pos[2] + w[1].pos[2]),
+                ve: (w[1].pos[0] - w[0].pos[0]) / dt,
+                vn: (w[1].pos[1] - w[0].pos[1]) / dt,
+                vu: (w[1].pos[2] - w[0].pos[2]) / dt,
+            }
+        })
+        .collect();
+    (obs, tr)
+}
+
+/// The forecast is wrong (4 m/s from 300° against a true 9 m/s from 250°): the
+/// winds the rocket drifted with under the drogue replace the forecast where
+/// it has been and correct it below, and the landing predicted at a cut 60 s
+/// into the descent moves most of the way to the true landing.
+#[test]
+fn measured_winds_correct_a_wrong_forecast() {
+    let m = mock_model();
+    let truth = flight::WindProfile::power_law(9.0, 250.0, 0.14, 1.4);
+    let (obs, tr) = descent_in(&m, &truth, 3000.0, 1.0);
+    let land = tr.points.last().unwrap().pos;
+    let cut = tr.points.iter().find(|p| p.t >= 60.0).unwrap();
+    let (lat, lon) = m.origin.lat_lon(cut.pos[0], cut.pos[1]);
+    let fix = LastFix {
+        t_ms: (cut.t * 1000.0) as i64,
+        lat_deg: lat,
+        lon_deg: lon,
+        alt_msl_m: m.origin.alt_msl_m + cut.pos[2],
+        ve_mps: Some(cut.vel[0]),
+        vn_mps: Some(cut.vel[1]),
+        vu_mps: Some(cut.vel[2]),
+        source: None,
+    };
+    let seen: Vec<DriftObs> = obs.iter().filter(|o| o.t_ms <= fix.t_ms).copied().collect();
+    let err = |m: &Model| {
+        let p = predict(m, &fix, Some(Phase::Drogue), 0.0, 0, 1);
+        ((p.landing_en.0 - land[0]).powi(2) + (p.landing_en.1 - land[1]).powi(2)).sqrt()
+    };
+    let before = err(&m);
+    let mut learned = m.clone();
+    let items = learned.with_flight_data(&seen, fix.t_ms, Some(Phase::Drogue));
+    let after = err(&learned);
+    println!(
+        "landing error: forecast only {before:.0} m, with the measured winds {after:.0} m; {items:?}"
+    );
+    assert!(after < 0.6 * before, "{before} -> {after}");
+    assert!(
+        items.iter().any(|i| i["kind"] == "measured_wind"),
+        "{items:?}"
+    );
+    // The measured layers narrow the wind uncertainty.
+    assert!(learned.wind_speed_rel < m.wind_speed_rel);
+}
+
+/// The canopy falls 20 % faster than the vehicle's rate: the measured rate
+/// flies the rest of the descent, and the landing time follows.
+#[test]
+fn a_measured_descent_rate_flies_the_rest_of_the_descent() {
+    let m = mock_model();
+    let (obs, tr) = descent_in(&m, &m.env.wind, 2500.0, 1.2);
+    let cut = tr.points.iter().find(|p| p.t >= 30.0).unwrap();
+    let land_t = tr
+        .points
+        .iter()
+        .find(|p| p.pos[2] <= m.cfg.recovery.main_deploy_alt_agl_m)
+        .unwrap()
+        .t;
+    let (lat, lon) = m.origin.lat_lon(cut.pos[0], cut.pos[1]);
+    let fix = LastFix {
+        t_ms: (cut.t * 1000.0) as i64,
+        lat_deg: lat,
+        lon_deg: lon,
+        alt_msl_m: m.origin.alt_msl_m + cut.pos[2],
+        ve_mps: None,
+        vn_mps: None,
+        vu_mps: Some(cut.vel[2]),
+        source: None,
+    };
+    let seen: Vec<DriftObs> = obs.iter().filter(|o| o.t_ms <= fix.t_ms).copied().collect();
+    let mut learned = m.clone();
+    let items = learned.with_flight_data(&seen, fix.t_ms, Some(Phase::Drogue));
+    let rate = items.iter().find(|i| i["kind"] == "descent_rate").unwrap();
+    assert!(
+        (rate["scale"].as_f64().unwrap() - 1.2).abs() < 0.03,
+        "{rate}"
+    );
+    assert_eq!(learned.rate_scale.main_rate, 1.0, "the main is not out yet");
+    // Time to the main's altitude: the model's rate is 20 % late, the measured one is on time.
+    let to_main = |m: &Model| {
+        let tr = fly_from(
+            m,
+            &m.env,
+            m.rate_scale,
+            [0.0, 0.0, cut.pos[2]],
+            [0.0, 0.0, cut.vel[2]],
+            Some(Phase::Drogue),
+            1.0,
+        );
+        tr.events.iter().find(|e| e.0 == "main").unwrap().1 + cut.t
+    };
+    let (plain, measured) = (to_main(&m), to_main(&learned));
+    println!(
+        "main at {land_t:.1} s; predicted {plain:.1} s (model rate), {measured:.1} s (measured rate)"
+    );
+    assert!((measured - land_t).abs() < 2.0 && (plain - land_t).abs() > 5.0);
+}
+
+/// Packets without a position: the FC barometer's newer altitude re-anchors
+/// the estimate (the position dead-reckoned to that time, its uncertainty
+/// grown), and the basis says so.
+#[tokio::test]
+async fn the_barometer_reanchors_the_estimate() {
+    let root = crate::recording_export::tests::TestDirectory::new();
+    let state = crate::recording_export::tests::export_state(&root.0, true).await;
+    let site = planner::launch_site(&state);
+    let o = Origin {
+        lat_deg: site.lat_deg,
+        lon_deg: site.lon_deg,
+        alt_msl_m: site.alt_msl_m,
+    };
+    let fix = LastFix {
+        t_ms: 100_000,
+        lat_deg: o.lat_deg,
+        lon_deg: o.lon_deg,
+        alt_msl_m: site.alt_msl_m + 2000.0,
+        ve_mps: Some(3.0),
+        vn_mps: Some(0.0),
+        vu_mps: Some(-25.0),
+        source: Some("FC GPS".into()),
+    };
+    // 20 s later the barometer reads 1400 m (the model would say about 1500).
+    let baro: VecDeque<(i64, f64)> = (0..=6)
+        .map(|i| (117_000 + i * 500, 1475.0 - 25.0 * 0.5 * i as f64))
+        .collect();
+    let now = 125_000;
+    let (model, start, items) = estimate_model(&state, &fix, Some(Phase::Drogue), &[], &baro, now);
+    assert_eq!(start.t_ms, 120_000);
+    assert!(
+        (start.alt_msl_m - site.alt_msl_m - 1400.0).abs() < 1e-6,
+        "{start:?}"
+    );
+    assert!((start.vu_mps.unwrap() + 25.0).abs() < 0.5, "{start:?}");
+    assert!(model.fix_sigma_m > FIX_SIGMA_M, "dead-reckoned: wider");
+    let b = items.iter().find(|i| i["kind"] == "baro").unwrap();
+    assert_eq!(b["dead_reckoned_s"], 20.0);
+    assert!(items.iter().any(|i| i["kind"] == "weather"));
+    let text = basis(&fix, Some(Phase::Drogue), 25.0, "manual", false, &items);
+    assert!(
+        text.contains("FC barometer") && text.contains("Estimate, not a measurement"),
+        "{text}"
+    );
+    // An older barometer reading changes nothing.
+    let old: VecDeque<(i64, f64)> = [(99_000, 2010.0)].into_iter().collect();
+    let (_, start, items) = estimate_model(&state, &fix, Some(Phase::Drogue), &[], &old, now);
+    assert_eq!(start, fix);
+    assert!(!items.iter().any(|i| i["kind"] == "baro"));
+}
+
+/// In flight, with online weather on, the station refreshes an old forecast
+/// for the current hour (mocked forecast service), at most every 5 min; the
+/// estimate then flies the refreshed forecast over the plan's; on the pad, or
+/// with online weather off, nothing is fetched.
+#[tokio::test]
+async fn the_forecast_is_refreshed_in_flight() {
+    use crate::apogee_planner::planning_tests::{FORECAST_TEST_LOCK, forecast_server};
+    use crate::apogee_planner::tests::{principal, rig};
+    use std::sync::atomic::Ordering;
+    let _serial = FORECAST_TEST_LOCK.lock().await;
+    let r = rig(crate::station_mode::Mode::Normal).await;
+    let (server, base) = forecast_server().await;
+    *planner::weather::TEST_BASE_URL.lock().unwrap() = Some(base);
+    // A plan flown on manual weather, applied.
+    let plan = planner::compute(&r.state, Some(&principal(false, true))).unwrap();
+    planner::apply(&r.state, &principal(false, true), &plan.id).unwrap();
+    assert_eq!(planner::flight_weather(&r.state).1, "applied plan");
+    let now = now_ms();
+    // Online weather off: nothing.
+    *r.state.state.lock().unwrap() = FlightState::Descent;
+    assert!(!refresh_weather_in_flight(&r.state, now).await);
+    let mut s = planner::settings_snapshot(&r.state);
+    s.weather_source = "auto".into();
+    s.online_weather_enabled = true;
+    planner::update_settings(&r.state, &principal(true, true), s).unwrap();
+    // On the pad: nothing.
+    *r.state.state.lock().unwrap() = FlightState::Idle;
+    assert!(!refresh_weather_in_flight(&r.state, now).await);
+    assert_eq!(server.hits.load(Ordering::SeqCst), 0);
+    // In flight: one fetch, for the current hour.
+    *r.state.state.lock().unwrap() = FlightState::Descent;
+    assert!(refresh_weather_in_flight(&r.state, now).await);
+    assert_eq!(server.hits.load(Ordering::SeqCst), 1);
+    let (snap, choice) = planner::flight_weather(&r.state);
+    assert_eq!(snap.provider, "open_meteo");
+    assert!(choice.contains("since the plan"), "{choice}");
+    let m = Model::current(&r.state);
+    assert_eq!(m.weather_basis["provider"], "open_meteo");
+    // Fresh: no second fetch; failing service: the cache stays.
+    assert!(!refresh_weather_in_flight(&r.state, now + 60_000).await);
+    server.fail.store(true, Ordering::SeqCst);
+    assert!(
+        !refresh_weather_in_flight(&r.state, now + inflight::IN_FLIGHT_REFRESH_MS + 60_000).await
+    );
+    assert_eq!(planner::flight_weather(&r.state).0.provider, "open_meteo");
+    *planner::weather::TEST_BASE_URL.lock().unwrap() = None;
+}
