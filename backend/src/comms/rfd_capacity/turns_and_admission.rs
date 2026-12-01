@@ -122,6 +122,27 @@ impl Capacity {
             turn.slot_owner = owner.filter(|_| period == super::super::slot_grid::GRID_PERIOD_MS);
         }
     }
+    /// Ms until one of this link's slots is in its start window (0 while one
+    /// is), on the locked grid; capped at 10 (the worker's usual gap) and at
+    /// least 1 so a refused write is retried within the window.
+    pub(crate) fn ms_until_own_slot(&self, wall: Instant, virtual_ms: Option<u64>) -> Option<u64> {
+        use super::super::slot_grid::{self as grid, SLOTS, WRITE_START_WINDOW_MS};
+        let owner = self.gate()?.slot_owner?;
+        let (_, phase) = grid::grid_now(grid::local_ms(wall, virtual_ms))?;
+        let period = grid::GRID_PERIOD_MS;
+        let wait = SLOTS
+            .iter()
+            .filter(|slot| slot.owner == owner)
+            .map(|slot| {
+                if phase >= slot.open_ms && phase < slot.open_ms + WRITE_START_WINDOW_MS {
+                    0
+                } else {
+                    (slot.open_ms + period - phase) % period
+                }
+            })
+            .min()?;
+        Some(wait.clamp(1, 10))
+    }
     /// The frame being admitted bypasses the turn (set_turn_bypass).
     pub(crate) fn turn_bypassed(&self) -> bool {
         self.gate().is_some_and(|turn| turn.bypass)

@@ -260,6 +260,15 @@ impl CommsDevice for UartComms {
         Ok(None)
     }
 
+    fn radio_retry_gap_ms(&self) -> Option<u64> {
+        let wall = Instant::now();
+        let clock = crate::simulation_clock_ms();
+        let state = self.write_lock.lock().unwrap();
+        let cap = state.radio_capacity.as_ref()?;
+        cap.turn_slots_locked(wall, clock)
+            .then(|| cap.ms_until_own_slot(wall, clock))
+            .flatten()
+    }
     fn recovery_budget_configured(&self) -> bool {
         self.recovery
             .as_ref()

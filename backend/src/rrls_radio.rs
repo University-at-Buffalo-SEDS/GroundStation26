@@ -354,6 +354,17 @@ impl CommsDevice for RecoveryRadio {
         };
         device.is_some_and(|device| device.lock().unwrap().recovery_budget_configured())
     }
+    fn radio_retry_gap_ms(&self) -> Option<u64> {
+        let device = {
+            let state = self.shared.lock().unwrap();
+            if self.tx {
+                state.tx.clone()
+            } else {
+                state.rx.clone()
+            }
+        };
+        device.and_then(|device| device.lock().unwrap().radio_retry_gap_ms())
+    }
     fn service_background_mode(&mut self) -> TelemetryResult<()> {
         self.with_device(
             TelemetryError::Io("RRLS radio disconnected"),
