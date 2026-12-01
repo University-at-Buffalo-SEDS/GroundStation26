@@ -1258,6 +1258,15 @@ async fn unknown_devices_say_why() {
         "{:#?}",
         state.proximity.audit()
     );
+    // ...but it is not broadcast: the clients show it in the Actions tab,
+    // from the status, to the accounts that act on it.
+    assert!(
+        !state
+            .notifications_snapshot()
+            .iter()
+            .any(|n| n.message.contains("position unknown")),
+        "an unknown device is not a page-wide notification"
+    );
     // An unknown reason value is refused like any other bad field.
     let mut bad = report("phone-r", "rylan's iPhone", true, None);
     bad["cannot_tell"] = json!("somewhere");

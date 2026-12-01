@@ -209,6 +209,7 @@ impl Store {
                 pad: next.pad,
                 rocket: next.rocket,
                 rocket_mode: next.rocket_mode,
+                launch_site: None,
             },
             "paired station",
         )?;
@@ -309,6 +310,39 @@ pub struct Update {
     pub rocket: Option<Coordinate>,
     #[serde(default)]
     pub rocket_mode: RocketMode,
+    /// The FC launch site, edited in the same Station locations form:
+    /// absent leaves it unchanged, `null` resets it to the FC's compiled
+    /// default, `{lat_deg, lon_deg, alt_msl_m}` sets it. Not part of the
+    /// saved file or the paired-station document; it is the setting behind
+    /// `/api/fc/launch-site` (administrator, primary station only).
+    #[serde(default, deserialize_with = "present")]
+    pub launch_site: Option<Option<crate::launch_site::Site>>,
+}
+/// A present field, even `null`, is `Some`; an absent one stays `None`.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+/// The served document: the saved file plus the configured FC launch site
+/// (`null` while the FC uses its compiled default) and whether this station
+/// takes one (`launch_site_supported`: the primary, not the RRLS).
+fn served(state: &AppState, document: &Document) -> serde_json::Value {
+    let mut value = serde_json::to_value(document).unwrap_or_default();
+    if let Some(map) = value.as_object_mut() {
+        map.insert(
+            "launch_site".into(),
+            serde_json::to_value(crate::launch_site::configured(state)).unwrap_or_default(),
+        );
+        // The FC launch site is set at the primary station only.
+        map.insert(
+            "launch_site_supported".into(),
+            serde_json::Value::Bool(!crate::rrls::is_rrls()),
+        );
+    }
+    value
 }
 static STORE: OnceLock<Mutex<Option<Store>>> = OnceLock::new();
 fn store() -> &'static Mutex<Option<Store>> {
@@ -382,8 +416,9 @@ pub async fn get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Resp
     if let Err(e) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
         return e;
     }
-    match store().lock().unwrap().as_ref() {
-        Some(s) => Json(s.document.clone()).into_response(),
+    let document = store().lock().unwrap().as_ref().map(|s| s.document.clone());
+    match document {
+        Some(document) => Json(served(&state, &document)).into_response(),
         None => (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Cannot load saved station positions",
@@ -404,25 +439,51 @@ pub async fn set(
     if principal.anonymous || !principal.roles.contains(&StreamRole::Admin) {
         return (StatusCode::FORBIDDEN, "Application administrator required").into_response();
     }
-    let editor = principal.username.unwrap_or_else(|| "administrator".into());
-    match tokio::task::spawn_blocking(move || {
-        let mut guard = store().lock().unwrap();
-        let s = guard
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("Cannot load saved station positions"))?;
-        if request.expected_revision != s.document.revision {
-            return Ok::<_, anyhow::Error>(Err(()));
+    // A launch site change is checked before anything is saved, so a refused
+    // site never leaves the positions half applied.
+    let launch_site = request
+        .launch_site
+        .filter(|site| crate::launch_site::changes(&state, site.as_ref()));
+    if let Some(site) = &launch_site {
+        if let Err((status, error)) = crate::launch_site::authorize(&principal)
+            .and_then(|()| site.as_ref().map_or(Ok(()), crate::launch_site::check))
+        {
+            return (status, error).into_response();
         }
-        Ok(Ok(s.save(request, &editor)?))
+    }
+    let editor = principal
+        .username
+        .clone()
+        .unwrap_or_else(|| "administrator".into());
+    let shared = state.clone();
+    match tokio::task::spawn_blocking(move || {
+        let document = {
+            let mut guard = store().lock().unwrap();
+            let s = guard
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("Cannot load saved station positions"))?;
+            if request.expected_revision != s.document.revision {
+                return Ok::<_, anyhow::Error>(Err(None));
+            }
+            s.save(request, &editor)?
+        };
+        // Sending may wait out a briefly held SDK core.
+        if let Some(site) = launch_site {
+            if let Err(refusal) = crate::launch_site::apply(&shared, &principal, site) {
+                return Ok(Err(Some(refusal)));
+            }
+        }
+        Ok(Ok(document))
     })
     .await
     {
-        Ok(Ok(Ok(document))) => Json(document).into_response(),
-        Ok(Ok(Err(()))) => (
+        Ok(Ok(Ok(document))) => Json(served(&state, &document)).into_response(),
+        Ok(Ok(Err(None))) => (
             StatusCode::CONFLICT,
             "Positions changed elsewhere; reload before saving",
         )
             .into_response(),
+        Ok(Ok(Err(Some((status, error))))) => (status, error).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -450,6 +511,34 @@ mod tests {
             rrls: None,
             ..Default::default()
         }
+    }
+    #[test]
+    fn the_launch_site_field_is_absent_null_or_a_site() {
+        let absent: Update =
+            serde_json::from_str(r#"{"expected_revision":1,"ground_station":null,"rrls":null}"#)
+                .unwrap();
+        assert_eq!(absent.launch_site, None, "absent: unchanged");
+        let reset: Update = serde_json::from_str(
+            r#"{"expected_revision":1,"ground_station":null,"rrls":null,"launch_site":null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            reset.launch_site,
+            Some(None),
+            "null: back to the compiled default"
+        );
+        let set: Update = serde_json::from_str(
+            r#"{"expected_revision":1,"ground_station":null,"rrls":null,"launch_site":{"lat_deg":31.05,"lon_deg":-102.02,"alt_msl_m":880.0}}"#,
+        )
+        .unwrap();
+        assert_eq!(set.launch_site.unwrap().unwrap().alt_msl_m, 880.0);
+        // A site needs all three numbers.
+        assert!(
+            serde_json::from_str::<Update>(
+                r#"{"expected_revision":1,"ground_station":null,"rrls":null,"launch_site":{"lat_deg":31.05,"lon_deg":-102.02}}"#
+            )
+            .is_err()
+        );
     }
     #[test]
     fn pad_and_manual_rocket_are_stored_served_and_old_files_have_no_pad() {

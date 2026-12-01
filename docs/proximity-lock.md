@@ -172,8 +172,15 @@ distance), and an audit event (`auto_paused`).
 When a device enters range while the vehicle may hold pressure (PreFill,
 FillTest, NitrogenFill, NitrousFill, Armed, or Turbocharge active) the station
 also raises a **warning** and a notification naming the device. In other
-phases it is a notification. A participating device that becomes unknown is a
-notification (a warning during a fill under `block`).
+phases it is a notification. A participating device that becomes unknown is
+not broadcast as a notification or warning: it is in the status (`devices[]`
+with `state: "unknown"` and `unknown_reason`) and in the audit list. The
+clients show it in their Actions tab only, as one short line per device
+("Proximity lock: rylan's iPhone location is stale and won't be used.", the
+reason and policy behind the (i) button), to accounts with `send_commands`
+(administrators included) and to the device's own user (`user` equals the
+session's `username`). The status is pushed on every device state change, so
+the line goes away by itself when the device reports a fresh fix.
 
 ### Stale or missing flags
 
@@ -181,8 +188,8 @@ A participating device that stops reporting (app killed, phone off, no
 signal) is unknown after `heartbeat_timeout_s`. Opted-out devices are never
 unknown.
 
-- **warn** (default): unknown devices are a one-shot warning on the clients
-  and listed in the Actions tab, and do not block. A dead phone or a dropped connection
+- **warn** (default): unknown devices are listed in the Actions tab (see
+  above), and do not block. A dead phone or a dropped connection
   does not stop the operation; the trade-off is that a person whose phone
   stopped reporting near the pad is not caught.
 - **block**: unknown devices block like a device in range until they report

@@ -20,7 +20,8 @@ limits).
 4. The station keeps the values across restarts. Each change is a station message ("Station parameters changed by
    ...") and an audit entry.
 
-Accounts without command permission see the card read-only. The values are per station: an RRLS keeps its own.
+Accounts without command permission do not see the parameters at all (no read-only card); see
+[settings-access.md](settings-access.md). The values are per station: an RRLS keeps its own.
 
 ## Set point above a regulator (warning)
 

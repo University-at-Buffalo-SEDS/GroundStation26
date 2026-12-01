@@ -946,6 +946,16 @@ range; 200 returns the list. `GET /api/station/parameters/audit` lists the chang
 the list holds; no fill, vent, dump, abort or Launch decision reads these values. See
 `docs/backend/station-parameters.md`.
 
+### Settings access API
+
+`GET /api/station/settings/access` (ViewData, `Cache-Control: no-store`) returns `{"version": 1, "settings":
+[...]}`: every Settings > Ground Station setting with `id`, `section` (a Settings section key), `label`,
+`requires` (any one inner list, all of its needs together: `signed_in`, `send_commands`, `command:<name>`,
+`calibration_view`, `calibration_edit`, `set_system_time`, `admin`) and `editable` for this account
+(administrators: always). Station parameters are listed as `parameter:<id>`. The UI shows only editable settings
+and hides a section with none; it is a description only, and every write handler keeps its own check. See
+`docs/backend/settings-access.md`.
+
 ### Radio link statistics API
 
 `GET /api/radio/link_stats` (ViewData, also pushed) returns the AV-bay radio's link statistics:

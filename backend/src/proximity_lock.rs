@@ -605,16 +605,10 @@ pub(crate) fn refresh_at(state: &AppState, now: Instant) {
                     };
                     notices.push((loud, format!("Proximity lock: {text}{tail}")));
                 }
-                DeviceState::Unknown if previous.is_some() => notices.push((
-                    pressurized.is_some() && settings.stale_policy == StalePolicy::Block,
-                    format!(
-                        "Proximity lock: {text}. Unknown devices {}.",
-                        match settings.stale_policy {
-                            StalePolicy::Warn => "only warn",
-                            StalePolicy::Block => "block",
-                        }
-                    ),
-                )),
+                // An unknown device is not broadcast as a notice: the
+                // clients show it in their Actions tab, from the status, to
+                // the accounts that act on it, and it clears with a fresh
+                // fix. The audit above keeps the station's reason.
                 _ => {}
             }
         }

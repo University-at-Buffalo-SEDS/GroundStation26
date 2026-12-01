@@ -161,6 +161,7 @@ mod sequence_progress_service;
 mod sequence_progress_stage;
 mod sequence_stream;
 mod sequences;
+mod settings_access;
 mod sim_daq_cadence;
 mod sim_freshness;
 mod state;
