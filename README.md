@@ -122,6 +122,21 @@ shape change, regenerate with
 `GS_UPDATE_CONTRACT_FIXTURES=1 cargo test -p groundstation_backend contract_fixtures`,
 commit the files and refresh the UI's copy (`docs/backend/contract-fixtures.md`).
 
+## Test matrix
+
+Backend tests depend on the station mode (`GS_TEST_STATION_MODE`) and on the
+`firmware_sim` and `raspberry_pi` features, so a plain `cargo test` covers one
+cell only. Run every cell (four feature sets x five modes, plus the other
+workspace crates, rustfmt and the Python tests) locally with
+
+```bash
+python3 scripts/test_matrix.py --fmt --python
+python3 scripts/test_matrix.py -f raspberry_pi -m hitl   # one cell
+```
+
+Logs go to `target/test-matrix/`; `python3 scripts/check_warnings.py` covers
+warnings for the same feature sets.
+
 ## Run
 
 Build the frontend, then run the backend:
