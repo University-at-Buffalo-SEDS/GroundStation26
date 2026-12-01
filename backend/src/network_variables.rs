@@ -358,15 +358,25 @@ fn packet_bytes(data_type: &str, endpoint: &str, payload: Arc<[u8]>) -> Result<P
 
 /// A cosmetic output's write, stamped like a control: a board takes a
 /// station's timestamp as station time, and an RRLS host clock can be hours
-/// off (fullnet C-fix3, +1 h). The stamp is also kept above this station's
-/// own latest value of the variable (see [`rising_output_stamp`]).
+/// off (fullnet C-fix3, +1 h). Network UTC once established; before that the
+/// station's own UTC, the clock its network UTC is then taken from (the
+/// simulator's model clock, else the host clock), so the seed and early
+/// writes are in the same time domain as later ones. The stamp is also kept
+/// above this station's own latest value of the variable (see
+/// [`rising_output_stamp`]).
 pub(crate) fn network_output_packet(
     router: &Router,
     output: NetworkOutput,
     value: bool,
 ) -> Result<Packet> {
+    let fresh = crate::system_clock::required_control_network_stamp(router).unwrap_or_else(|_| {
+        Stamp::new(
+            router.network_time_epoch(),
+            crate::telemetry_task::procedure_clock::timestamp_ms(),
+        )
+    });
     let stamp = rising_output_stamp(
-        crate::system_clock::control_packet_stamp(router),
+        fresh,
         router
             .own_network_variable(crate::telemetry_schema::data_type(output.data_type()))
             .as_ref(),
@@ -386,7 +396,7 @@ pub(crate) fn network_output_packet(
 /// sender's updates by (epoch, timestamp) and silently drops an older one, so
 /// a write must never look older than the station's previous one. It would,
 /// whenever the clock behind the stamp changed underneath: the seed and any
-/// write made before network UTC carry the host wall clock, later writes
+/// write made before network UTC carried the host wall clock, later writes
 /// network UTC, and a host clock ahead of network time (a Pi without NTP, the
 /// simulator's 2026-01-01 network epoch) then had RF, PB and FC drop every
 /// later underglow and buzzer write.
