@@ -426,7 +426,9 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
                                     }
                                 }
                             }
-                            next_tx_allowed_at = TxDeadline::now().after(Duration::from_millis(COMMS_TX_GAP_MS));
+                            // On the radio slot grid: retry by the next slot opening.
+                            let retry_ms = comms.radio_retry_gap_ms().unwrap_or(COMMS_TX_GAP_MS);
+                            next_tx_allowed_at = TxDeadline::now().after(Duration::from_millis(retry_ms));
                             log_repeated_worker_error(
                                 &format!("{worker_name} comms worker send_data failed"),
                                 &e.to_string(),

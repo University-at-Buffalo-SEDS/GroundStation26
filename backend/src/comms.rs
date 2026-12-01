@@ -511,6 +511,12 @@ pub trait CommsDevice: Send {
     fn recovery_budget_configured(&self) -> bool {
         false
     }
+    /// After a refused write, how long the TX worker waits before trying
+    /// again (None: its usual gap). On the locked radio slot grid a slot's
+    /// start window is 3 ms, so the worker retries by the next slot opening.
+    fn radio_retry_gap_ms(&self) -> Option<u64> {
+        None
+    }
 
     /// True only when the last bounded receive exhausted its work budget.
     fn receive_budget_exhausted(&self) -> bool {

@@ -544,3 +544,27 @@ fn the_process_grid_locks_on_beacons_and_network_time() {
     );
     reset_for_test();
 }
+
+#[test]
+fn a_refused_write_is_retried_by_the_next_slot_opening() {
+    let wall = Instant::now();
+    lock_grid_for_test(Some((60_000, 0)));
+    let cap = slotted(SlotOwner::Station);
+    assert_eq!(
+        cap.ms_until_own_slot(wall, Some(60_000)),
+        Some(10),
+        "capped at the usual gap"
+    );
+    assert_eq!(cap.ms_until_own_slot(wall, Some(60_100)), Some(6));
+    assert_eq!(
+        cap.ms_until_own_slot(wall, Some(60_106)),
+        Some(1),
+        "in the window: retry at once"
+    );
+    assert_eq!(cap.ms_until_own_slot(wall, Some(60_170)), Some(6), "slot 2");
+    assert_eq!(cap.ms_until_own_slot(wall, Some(60_199)), Some(10));
+    let rrls = slotted(SlotOwner::Rrls);
+    assert_eq!(rrls.ms_until_own_slot(wall, Some(60_140)), Some(5));
+    lock_grid_for_test(None);
+    assert_eq!(cap.ms_until_own_slot(wall, Some(60_100)), None);
+}
