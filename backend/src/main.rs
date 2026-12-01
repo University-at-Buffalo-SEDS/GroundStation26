@@ -47,6 +47,7 @@ mod board_abort_history_writer;
 mod board_config_sync;
 mod board_recovery;
 mod buildings;
+mod bundle_cache;
 mod burn_report;
 mod checklists;
 mod client_settings;
@@ -58,6 +59,7 @@ mod control_ingress;
 mod core_busy;
 mod credits;
 mod deferred_abort;
+mod definitions;
 mod diagrams;
 #[cfg(test)]
 mod disk_stall;

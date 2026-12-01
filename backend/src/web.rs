@@ -318,6 +318,7 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         .merge(crate::client_settings::routes())
         .merge(crate::watch::routes())
         .merge(crate::diagrams::routes())
+        .merge(crate::definitions::routes())
         .merge(crate::vehicle_geometry::routes())
         .merge(crate::raw_stream::routes())
         .merge(crate::mission_sync::routes())
@@ -342,6 +343,8 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         .merge(crate::launch_history::api::routes())
         // anything that doesn’t match the above routes goes to the static files
         .fallback_service(static_dir)
+        // A new web build is picked up on the next load (bundle_cache).
+        .layer(axum::middleware::from_fn(crate::bundle_cache::headers))
         // Watch tokens reach only the watch status, map tiles, /api/command and logout.
         .layer(axum::middleware::from_fn(crate::watch::scope_watch_tokens))
         // Stream viewer tokens reach only the raw stream feed and their logout.

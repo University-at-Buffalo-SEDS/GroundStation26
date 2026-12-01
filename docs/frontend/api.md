@@ -645,6 +645,30 @@ Fixture: `backend/tests/contract-fixtures/vehicle/geometry.json`. The programme 
 from `/api/media-assets/program/vehicle-geometry?ticket=` when the state's
 `vehicle_geometry_hash` changes; the saved-replay state carries `vehicle_geometry`.
 
+### `GET /api/definitions/version`
+
+ViewData, `Cache-Control: no-store`. `{"layout":"<16 hex>","diagrams":"<16 hex>"}`: a
+content hash (FNV-1a 64) of what `GET /api/layout` (before the per-account action
+filter) and `GET /api/diagrams` would serve now. An edited layout or diagram file, a
+station mode switch or a Settings value the diagrams show (the regulator set
+pressures) changes it. The dashboard polls it every 10 s while the page shows and
+fetches only a definition whose version changed: the System overview rebuilds a view
+only when its topology's content changed (unchanged views keep their SVG and update
+values in place), and a changed layout is read again as after a mode switch. A
+station without the route (404) is not polled again until the app reloads.
+Fixture: `backend/tests/contract-fixtures/definitions/version.json` (hashes pinned to
+their format).
+
+### Web bundle caching
+
+The station serves the web dashboard from `frontend/dist/public` with a cache
+policy (`bundle_cache`): every HTML response (`/`, `/dashboard`, other SPA
+routes) is `Cache-Control: no-cache`, so the browser revalidates the document
+on each load and a new frontend build is used on the next load or Reload; files
+under `/assets/` whose name carries the build's content hash (`-dxh<hash>`)
+are `public, max-age=31536000, immutable`. Responses that set their own
+`Cache-Control` (the API, tiles, reports) keep it.
+
 ## Optional or Feature-Specific HTTP Endpoints
 
 Telemetry rates are compile-time board settings, not managed network variables.

@@ -59,8 +59,20 @@ Client side: Seds-Ground-Station-Frontend `src/telemetry_dashboard/live_diagrams
 ## Editing a topology
 
 The files are declarative JSON. Edit a file when the plumbing or the bay
-changes. The station serves the files from `GET /api/diagrams` (ViewData), and
-the dashboard picks them up on the next page load. No rebuild is needed.
+changes. The station serves the files from `GET /api/diagrams` (ViewData). No
+rebuild is needed.
+
+### Changes on the station
+
+`GET /api/definitions/version` (ViewData) answers a content hash of the layout and
+of the diagrams the station serves now (`definitions::current`). An open dashboard
+polls it every 10 s while the page shows; when the diagrams' hash changes it reads
+`GET /api/diagrams` again and rebuilds only a view whose topology changed. So an
+edited file, or a regulator set pressure changed in Settings, shows within about
+10 s without a reload, and an unchanged station keeps its diagram built once with
+values updated in place. A changed layout hash reads the layout again as after a
+mode switch. The app's Reload button starts the app over (a page reload in the
+browser, a fresh document in the native apps) and reads everything again.
 
 - `GS_DIAGRAMS_DIR` overrides the directory.
 - The file name must equal the topology `id`.
