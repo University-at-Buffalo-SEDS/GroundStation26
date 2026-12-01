@@ -18,9 +18,11 @@ independently.
 - [GSE sequences](backend/gse-sequences.md): grouped control and equipment scene.
 - [Per-account client settings](backend/client-settings.md): watch companion preferences
   synced to the signed-in account.
-- [Radio slot grid](backend/radio-slot-grid.md): RF's network-time turns, the GS/RRLS
-  numbered gap slots and their guard arithmetic, RF's beacon frame, and Abort
-  repetition on the radio until the rocket confirms Aborted (slot rules opt-in).
+- [Radio slot grid](backend/radio-slot-grid.md): RF's network-time turns, the GS
+  window and the RRLS slot with their guard arithmetic, RF's beacon frame, Abort
+  repetition on the radio until the rocket confirms Aborted, the
+  radio-independent MAC policy and link metric, and which Wi-Fi mesh practices
+  apply (slot rules on by default; `GS_RADIO_SLOTS=0` turns them off).
 - [Station parameters](backend/station-parameters.md): equipment values set ahead of time
   (N2 and N2O regulator set pressures, N2 bottle pressure), served as a generic list for
   Settings > Ground Station; API, permissions, audit and storage.

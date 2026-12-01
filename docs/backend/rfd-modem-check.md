@@ -20,7 +20,7 @@ S6=10 lets the modem start a packet 10 ms after the host goes quiet instead of
 
 Who transmits when is set by the turn grid: see
 [Radio slot grid](radio-slot-grid.md) (RF's 200 ms network-time turns, the
-GS/RRLS numbered gap slots, and the Abort's safety slot).
+GS window and the RRLS slot, and the Abort first in the GS window).
 
 The modem arbitrates the air itself (ASYNC, listen-before-talk, its own
 copies). Host pacing only keeps the modem's 4 KiB buffer from overflowing,
