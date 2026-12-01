@@ -567,19 +567,98 @@ static RADIO_SIDE: std::sync::OnceLock<sedsnet::router::RouterSideId> = std::syn
 pub(crate) fn set_radio_side(side: sedsnet::router::RouterSideId) {
     let _ = RADIO_SIDE.set(side);
 }
+pub(crate) fn radio_side() -> Option<sedsnet::router::RouterSideId> {
+    RADIO_SIDE.get().copied()
+}
 /// The frame the link estimate is stated for.
 const LINK_ESTIMATE_BYTES: u64 = 100;
-/// Once a second, give the router the radio side's airtime-aware cost: the
-/// time one 100 B frame takes from write to the end of its air, times the
-/// expected transmissions on RF's link (ETX from its beacons). Route
-/// selection then weighs the radio by airtime, as 802.11s weighs mesh links
-/// (SEDSnet `note_side_link_probe_sample`; SEDSnet 9's
-/// `set_side_link_estimate` takes the same numbers as a declared estimate).
+/// The latest check in `window` at which a write of `bytes` into an idle
+/// modem still ends on air by its deadline (ms into the turn).
+const fn latest_check_ms(window: Window, bytes: u64) -> u64 {
+    let span = write_span_us(bytes);
+    let deadline = window.deadline_ms * 1000;
+    if deadline < span + window.open_ms * 1000 {
+        window.open_ms
+    } else {
+        (deadline - span) / 1000
+    }
+}
+/// The station's link toward RF as the window plan gives it: (bytes per
+/// second, one-way latency in us) for a link with every frame delivered.
+/// `alone`: no RRLS heard, so four of every JOIN_TURN_EVERY turns run on to
+/// STATION_ALONE_DEADLINE_MS. The rate is what one write into an idle modem
+/// at the window's opening carries per turn (window_capacity), averaged over
+/// the turns; the latency is the mean wait of a frame queued at a random
+/// moment for a check at which a 100 B write still fits (a window of W ms
+/// per period P: (P - W)^2 / 2P), plus that write's span to the end of its
+/// air.
+pub(crate) const fn window_link_estimate(alone: bool) -> (u64, u64) {
+    let turns = if alone { JOIN_TURN_EVERY } else { 1 };
+    let mut bytes = 0;
+    let mut wait_us = 0;
+    let mut turn = 0;
+    while turn < turns {
+        let w = window(SlotOwner::Station, turn, alone);
+        bytes += window_capacity(w);
+        let open_ms = latest_check_ms(w, LINK_ESTIMATE_BYTES) - w.open_ms;
+        let closed_us = (GRID_PERIOD_MS - open_ms) * 1000;
+        wait_us += closed_us * closed_us / (2 * GRID_PERIOD_MS * 1000);
+        turn += 1;
+    }
+    (
+        bytes * 1000 / (GRID_PERIOD_MS * turns),
+        wait_us / turns + write_span_us(LINK_ESTIMATE_BYTES),
+    )
+}
+/// The declared estimate for RF's link quality `etx` (expected transmissions
+/// per delivered frame, from RF's beacons): the rate divided by it, and a
+/// turn of latency for each expected retransmission.
+pub(crate) fn link_estimate(alone: bool, etx: f64) -> (u64, u32) {
+    let (rate, latency_us) = window_link_estimate(alone);
+    let etx = if etx.is_finite() {
+        etx.clamp(1.0, 100.0)
+    } else {
+        1.0
+    };
+    let rate = ((rate as f64) / etx).round().max(1.0) as u64;
+    let latency = latency_us as f64 + (etx - 1.0) * (GRID_PERIOD_MS * 1000) as f64;
+    (rate, latency.round().min(f64::from(u32::MAX)) as u32)
+}
+/// The plan and link quality last declared (alone, etx).
+static DECLARED: std::sync::Mutex<Option<(bool, f64)>> = std::sync::Mutex::new(None);
+/// Declares the radio side's link estimate (SEDSnet 9
+/// `set_side_link_estimate`) for the window plan and RF's link quality.
+pub(crate) fn declare_link_estimate(
+    router: &sedsnet::router::Router,
+    alone: bool,
+    etx: f64,
+) -> sedsnet::TelemetryResult<()> {
+    let Some(side) = RADIO_SIDE.get().copied() else {
+        return Ok(());
+    };
+    let (rate, latency_us) = link_estimate(alone, etx);
+    router.set_side_link_estimate(side, rate, latency_us)?;
+    *DECLARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((alone, etx));
+    Ok(())
+}
+/// Whether the declared estimate is out of date: the plan changed, or RF's
+/// link quality moved by more than a tenth since it was declared.
+pub(crate) fn link_estimate_stale(declared: Option<(bool, f64)>, alone: bool, etx: f64) -> bool {
+    declared.is_none_or(|(was_alone, was_etx)| {
+        was_alone != alone || (etx - was_etx).abs() > was_etx * 0.1
+    })
+}
+/// Once a second, keep the radio side's declared estimate on the plan in use
+/// (an RRLS heard or gone changes the station's window) and on RF's link
+/// quality (ETX from its beacons), so route selection weighs the radio by
+/// airtime, as 802.11s weighs mesh links. Declared only when it changed.
 pub(crate) fn note_link_estimate(router: &sedsnet::router::Router, local: u64) {
     static LAST: AtomicU64 = AtomicU64::new(0);
-    let Some(side) = RADIO_SIDE.get().copied() else {
+    if RADIO_SIDE.get().is_none() {
         return;
-    };
+    }
     let last = LAST.load(Ordering::Acquire);
     if last != 0 && local.saturating_sub(last) < 1_000 {
         return;
@@ -589,12 +668,15 @@ pub(crate) fn note_link_estimate(router: &sedsnet::router::Router, local: u64) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .rf_link
-        .etx();
-    let Some(etx) = etx else {
-        return;
-    };
-    let duration_ms = (write_span_us(LINK_ESTIMATE_BYTES) as f64 * etx / 1000.0).ceil() as u64;
-    let _ = router.note_side_link_probe_sample(side, LINK_ESTIMATE_BYTES as usize, duration_ms);
+        .etx()
+        .unwrap_or(1.0);
+    let alone = rrls_absent(local);
+    let declared = *DECLARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if link_estimate_stale(declared, alone, etx) {
+        let _ = declare_link_estimate(router, alone, etx);
+    }
 }
 
 /// The MAC's state for the radio link statistics route.
@@ -620,6 +702,13 @@ pub(crate) struct MeshStatus {
     pub airtime_cost_100b_us: Option<u64>,
     /// AV-bay frames heard where the plan says RF is quiet.
     pub off_grid_frames: u64,
+    /// The radio side's declared link estimate (SEDSnet path scheduling):
+    /// the window plan's bytes per second over RF's ETX, and its one-way
+    /// latency.
+    pub link_estimate_bytes_per_s: Option<u64>,
+    pub link_estimate_latency_us: Option<u32>,
+    /// Packet FEC on the radio side (radio_fec); None before the router is up.
+    pub fec: Option<super::radio_fec::FecStatus>,
 }
 pub(crate) fn mesh_status() -> MeshStatus {
     let local = local_ms(Instant::now(), crate::simulation_clock_ms());
@@ -627,6 +716,10 @@ pub(crate) fn mesh_status() -> MeshStatus {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let heard = RRLS_HEARD_AT.load(Ordering::Acquire);
+    let declared = DECLARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .map(|(alone, etx)| link_estimate(alone, etx));
     MeshStatus {
         slots_enabled: slots_enabled(),
         grid_locked: network_ms(local).is_some() && lock.locked(local),
@@ -643,6 +736,9 @@ pub(crate) fn mesh_status() -> MeshStatus {
         rf_link_etx: lock.rf_link.etx(),
         airtime_cost_100b_us: lock.rf_link.airtime_cost_us(PHY, 100),
         off_grid_frames: lock.off_grid_total,
+        link_estimate_bytes_per_s: declared.map(|(rate, _)| rate),
+        link_estimate_latency_us: declared.map(|(_, latency)| latency),
+        fec: super::radio_fec::status(),
     }
 }
 

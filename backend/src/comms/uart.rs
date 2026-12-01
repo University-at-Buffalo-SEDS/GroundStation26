@@ -147,6 +147,38 @@ pub(super) struct UartWriteState {
     /// written: a link's first write of one is a new Abort there (see
     /// `UartWriteState::new_abort_write`), whatever other links carried it.
     pub(super) abort_written: VecDeque<u64>,
+    /// The grid turn whose window end last wrote FEC repairs
+    /// (`service_fec_flush`, once per turn).
+    pub(super) fec_flush_turn: Option<u64>,
+    /// FEC repairs this turn's writes completed, held for the end of the
+    /// station's window, and their turn (radio_fec).
+    pub(super) fec_held: Vec<Vec<u8>>,
+    pub(super) fec_held_turn: Option<u64>,
+}
+impl UartWriteState {
+    /// Repairs held at most per turn (a window carries a few writes).
+    pub(super) const FEC_HELD_MAX: usize = 4;
+    /// Holds a repair completed in `turn` for that turn's window end. Held
+    /// repairs of an earlier turn are dropped: a repair goes in the window of
+    /// the frames it protects or not at all.
+    pub(super) fn fec_hold(&mut self, turn: u64, repair: Vec<u8>) {
+        self.fec_drop_held_unless(Some(turn));
+        self.fec_held_turn = Some(turn);
+        if self.fec_held.len() >= Self::FEC_HELD_MAX {
+            let oldest = self.fec_held.remove(0);
+            radio_fec::note_skipped(oldest.len());
+        }
+        self.fec_held.push(repair);
+    }
+    /// Drops held repairs unless they belong to `turn`.
+    pub(super) fn fec_drop_held_unless(&mut self, turn: Option<u64>) {
+        if self.fec_held_turn != turn || turn.is_none() {
+            for repair in self.fec_held.drain(..) {
+                radio_fec::note_skipped(repair.len());
+            }
+            self.fec_held_turn = turn;
+        }
+    }
 }
 pub struct UartComms {
     #[cfg(target_os = "linux")]

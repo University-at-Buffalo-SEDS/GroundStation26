@@ -168,9 +168,17 @@ Contract fixture: `backend/tests/contract-fixtures/radio/link-stats.json`.
   ride on the RF board's existing boot-time modem check (the radio is already
   in command mode there, before RF joins the network), for one pad-time
   snapshot; same reporting limit.
-* **SEDSnet path estimates.** The SDK has `note_side_link_probe_sample` and
-  route weights, but with one radio side (direct and RRLS relay share it) and
-  reads at most once a minute on the pad, feeding RSSI or loss into path
-  selection would not change a decision. Revisit if a second radio side
-  exists.
+* **SEDSnet path estimates.** The station declares the radio side's link
+  estimate from the slot-grid window plan and RF's beacon ETX
+  (`mesh.link_estimate_bytes_per_s`, `mesh.link_estimate_latency_us`;
+  [radio-slot-grid.md](radio-slot-grid.md#link-metric-and-link-statistics)).
+  Feeding RSSI or the modem's loss counters into path selection would not
+  change a decision with one radio side (direct and RRLS relay share it).
+* **Packet FEC.** `mesh.fec` reports the radio side's FEC: `enabled`,
+  `active_repairs` (0: adaptive off apart from probes), `loss_permille` of
+  RF's frames (null until measured), `protected_frames`, `repairs_emitted`
+  (by the encoder), `repairs_written` / `repair_bytes_written`,
+  `repairs_skipped` / `repair_bytes_skipped` (did not fit the window, dropped),
+  and RF's repairs received, frames rebuilt and unrecoverable blocks
+  ([radio-slot-grid.md](radio-slot-grid.md#fec-in-the-window-budget)).
 * Confirm the ASYNC 4.03 `ATI7` format on the bench (read once, check `raw`).

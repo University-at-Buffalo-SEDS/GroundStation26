@@ -155,6 +155,8 @@ impl CommsDevice for UartComms {
         if self.recovery.is_some() && crate::rrls::is_rrls() {
             self.service_rrls_abort_repeat();
         }
+        // Radio FEC: an overdue block's repairs at the end of the window.
+        self.service_fec_flush();
         if self.recovery.is_some() {
             let due = ABORT_STATE_BURST
                 .lock()

@@ -187,6 +187,34 @@ impl Capacity {
             .slot_write_fits(bytes as u64, wall, virtual_ms)
         })
     }
+    /// FEC repairs behind a write may go now (TurnGate::repair_fits).
+    /// Outside the slot rules: never.
+    pub(crate) fn repair_fits(
+        &self,
+        base: usize,
+        total: usize,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+    ) -> bool {
+        self.gate().is_some_and(|turn| {
+            TurnGate {
+                bypass: false,
+                ..*turn
+            }
+            .repair_fits(base as u64, total as u64, wall, virtual_ms)
+        })
+    }
+    /// The station's window is at its end (TurnGate::window_end_turn).
+    pub(crate) fn window_end_turn(
+        &self,
+        bytes: usize,
+        lead_ms: u64,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+    ) -> Option<u64> {
+        self.gate()
+            .and_then(|turn| turn.window_end_turn(bytes as u64, lead_ms, wall, virtual_ms))
+    }
     /// An RRLS link outside takeover: the gate is kept but does not hold.
     pub(crate) fn set_turn_standby(&mut self, standby: bool) {
         if let Some(turn) = self.gate_mut() {

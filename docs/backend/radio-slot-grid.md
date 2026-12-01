@@ -194,12 +194,103 @@ RF's beacon is a free per-turn probe: each ground node counts the turn
 sequence numbers it missed and keeps RF's delivery ratio to it (exponentially
 weighted over 32 turns, about 6 s). The expected transmissions per delivered
 frame is ETX = 1 / delivery, and a frame's airtime cost is its air time × ETX
-(`mac_policy::LinkMetric`). Once a second the GS gives its router the radio
-side's airtime-aware cost (the write-to-air-end time of a 100 B frame × ETX)
-through SEDSnet's `note_side_link_probe_sample`, so route selection weighs the
-radio by airtime. `GET /api/radio/link_stats` reports it under `mesh`
-(see [radio link statistics](radio-link-stats.md)): the plan, whether an RRLS
-is heard, RF's beacon delivery, ETX and the airtime cost of 100 B.
+(`mac_policy::LinkMetric`). The radio side's declared link estimate (SEDSnet
+9 `set_side_link_estimate`) comes from this plan, not from fixed slot sizes:
+the bytes one write into an idle modem at the window's opening carries per
+turn (214 B with an RRLS heard; 339 B to 209 ms in four of five turns
+without one), divided by ETX, and as one-way latency the mean wait of a
+frame queued at a random moment for a check at which a 100 B write still
+fits ((P − W)² / 2P for a usable window of W ms per period P) plus that
+write's span to the end of its air, plus one turn per expected
+retransmission (`slot_grid::window_link_estimate`, `link_estimate`):
+
+| plan | rate | latency |
+| --- | --- | --- |
+| RRLS heard (window to 173 ms) | 1070 B/s | 120 ms |
+| no RRLS for 10 s (to 209 ms, every fifth turn to 173 ms) | 1570 B/s | 97 ms |
+
+The GS declares it at start (no RRLS heard yet) and again, checked once a
+second, whenever the plan changes or ETX moves by more than 10 %.
+`GET /api/radio/link_stats` reports under `mesh` (see
+[radio link statistics](radio-link-stats.md)): the plan, whether an RRLS is
+heard, RF's beacon delivery, ETX, the airtime cost of 100 B, the declared
+estimate (`link_estimate_bytes_per_s`, `link_estimate_latency_us`) and the
+FEC counters (`fec`, below).
+
+## FEC in the window budget
+
+SEDSnet 9 packet FEC runs on the radio side with `FecParams::RADIO`: one XOR
+repair per block of two frames (k = 2, r = 1), a partial block closes after
+400 ms, adaptive. A repair is the block's longest frame plus 14 B (2 B length,
+two 2 B tags, 4 B head, 4 B CRC) and rebuilds either frame of its block. On a
+compact-bundle side the router protects nothing itself; the writers do.
+
+**Station (`comms::radio_fec`).**
+
+- Every ordinary write on the locked grid is protected once it is on the
+  wire: a compact bundle or a single SDK frame. Not protected: Abort-critical
+  writes (ABORT, its FLIGHT_STATE=15, the Abort copies, an RRLS repeat),
+  receipt and command-contract writes, writes carrying a time sync frame
+  (repair bytes behind it in the same modem packet would move its air past
+  the transmit-complete stamp the time sync path model uses), and anything
+  off the grid.
+- The repairs a write completes are held for that turn only. At the end of
+  the window (within 12 ms of the latest check at which the held repairs, as
+  one write, still end on air by the window's deadline) the writer also
+  closes an overdue partial block (`fec_flush_side`, not forced) and writes
+  the held and overdue repairs in one UART write, as many as fit
+  (`TurnGate::repair_fits`):
+  - the write ends on air by the window's deadline, placed by the
+    `WindowCursor` behind everything written in the turn (repairs have no
+    oversize exception);
+  - no Abort is owed and unwritten in this turn;
+  - it never closes the safety slot: if the Abort pair still fitted behind
+    what was written, it still fits behind the repairs;
+  - the ordinary pacing would take a write now, and the UART is free.
+
+  The rest are dropped and counted; a repair is never carried into a later
+  turn. Data always takes the window first.
+- The repair bytes are written, so the window cursor, the air-share pacing
+  and the simulated wire charge them like any write: they bypass SEDSnet's
+  backlog model, not the window's budget.
+
+**RF (RFBoard26 `radio.c`).** RF protects the frames of its ordinary DMA
+batches and sends the repairs in the same turn only while they fit RF's
+remaining turn bytes and air budget; at the end of its write window it
+closes an overdue block the same way. Repairs that do not fit are dropped.
+
+**Adaptive.** Each sender adapts on the loss it measures of its peer's
+frames (from blocks whose repair arrived): below 2 % it stops repairs (a
+probe repair at most every 8 blocks and 1 s keeps the peer measuring), at
+3 % it resumes. On a clean link both ends settle at no repairs but probes.
+Station repairs matter for RF's adaptation: with the station sending none,
+RF never measures the uplink and keeps repairing on a clean link.
+
+**Air model** (`rf-mesh/fec_sim.py`, 20 channel hours per case, AW plan;
+per-air-packet loss; downlink per RF data frame):
+
+| profile | FEC | Abort p50 / p99 / p99.9 ms | MV write p50 / p99 ms | downlink % | gaps > 1 s per hour |
+| --- | --- | --- | --- | --- | --- |
+| bench | off | 143 / 259 / 402 | 175 / 554 | 98.7 | 0 |
+| bench | on (repairs at window end) | same as off | about the same as off | 98.7 | 0 |
+| flight | off | 157 / 1643 / 3828 | 196 / 2873 | 84.6 | 138 |
+| flight | on, repairs right behind their frames | 158 / 1810 / 3892 | 218 / 2944 | 85.0 | 136 |
+| flight | on (repairs at window end) | same as off | 196 / 2873 | 86.0 | 134 |
+| harsh | off | 206 / 5702 / 8397 | 356 / 9230 | 56.2 | 342 |
+| harsh | on, repairs right behind their frames | 208 / 5811 / 9305 | 480 / 10048 | 59.0 | 340 |
+| harsh | on (repairs at window end) | same as off | 346 / 9226 | 59.1 | about 340 |
+
+FEC never delays the Abort and never left one undelivered; it adds 1–3
+points of downlink under loss and does not shorten fades (gaps > 1 s barely
+change). The cost is RF's air: on a clean link probes take about 9 % of RF's
+air bytes, under heavy loss repairs about a third. The station's repairs
+rarely fit a 214 B window after its data and the safety-slot rule: thousands
+per hour are dropped, which the counters show and which is harmless. Writing
+repairs right behind the frames they protect (the first design) cost the
+station's managed-variable writes 22–124 ms at p50 for no more gain, so the
+station writes them at the window's end. A longer probe interval for the
+radio would cut RF's clean-link cost (SEDSnet `FEC_PROBE_INTERVAL_MS`, a
+library constant).
 
 ## MAC policy (radio-independent)
 
@@ -365,3 +456,14 @@ from the GS. The slot rules are on (default) unless a step says otherwise.
     delivery, the GS→RF command round trip (p50/p99) and managed-variable
     latency against the heard-gap rules (`GS_RADIO_SLOTS=0`) on the same bench
     for 10 minutes each.
+11. **FEC repair counters.** At each attenuator step, read
+    `GET /api/radio/link_stats` `mesh.fec` over 10 minutes: on the clean
+    step `active_repairs` 0 after the first minute and `repairs_written`
+    growing only by probes (at most one per 8 blocks and second); at about
+    10 % loss `active_repairs` 1, `recovered_frames` and RF's counterparts
+    (RF FEC debug counters) rising, `unrecoverable_blocks` small. Compare
+    `loss_permille` with the GS modem's own receive counters (`ATI7` before
+    and after the run) and with `rf_beacon_delivery`; record
+    `repairs_skipped`. On the logic analyser every repair write ends by the
+    window's deadline and never precedes an owed Abort copy in its turn;
+    repeat steps 4 and 5 with FEC on: the same Abort latency.

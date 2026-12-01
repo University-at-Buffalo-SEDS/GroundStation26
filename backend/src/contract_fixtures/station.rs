@@ -565,6 +565,22 @@ pub(super) async fn radio_link_stats(app: &axum::Router, out: &mut Fixtures) {
             rf_link_etx: Some(1.03),
             airtime_cost_100b_us: Some(15_450),
             off_grid_frames: 0,
+            link_estimate_bytes_per_s: Some(crate::comms::slot_grid::link_estimate(false, 1.03).0),
+            link_estimate_latency_us: Some(crate::comms::slot_grid::link_estimate(false, 1.03).1),
+            fec: Some(crate::comms::radio_fec::FecStatus {
+                enabled: true,
+                active_repairs: 0,
+                loss_permille: Some(4),
+                protected_frames: 1_840,
+                repairs_emitted: 31,
+                repairs_written: 29,
+                repair_bytes_written: 2_610,
+                repairs_skipped: 2,
+                repair_bytes_skipped: 180,
+                repairs_received: 27,
+                recovered_frames: 3,
+                unrecoverable_blocks: 0,
+            }),
             ..crate::comms::slot_grid::mesh_status()
         },
     };
