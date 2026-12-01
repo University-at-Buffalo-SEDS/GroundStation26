@@ -235,20 +235,6 @@ async fn exposed_flight_commands_transmit_to_the_discovered_rocket_side() {
         } else {
             None
         };
-        // Launch's fixture adds an RF recovery peer on its own side, a second
-        // path to the RF node next to this rocket_comms side. SEDSnet 9
-        // schedules a single-destination frame on one path (earliest expected
-        // delivery) instead of copying it to every path, so pin locally sent
-        // FLIGHT_COMMAND to the radio side under test (a typed route is an
-        // allowlist for its type only; the fixture's queries are untouched).
-        router
-            .set_typed_route(
-                None,
-                crate::telemetry_schema::data_type("FLIGHT_COMMAND"),
-                rocket_side,
-                true,
-            )
-            .expect("failed to pin FLIGHT_COMMAND to the rocket side");
 
         queue_locally_routed_flight_command(
             &state,
