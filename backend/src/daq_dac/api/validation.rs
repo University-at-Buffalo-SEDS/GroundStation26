@@ -100,11 +100,9 @@ pub(super) fn status_view(state: &AppState) -> StatusView {
             .as_ref()
             .is_some_and(|(s, _)| s.flags & wire::FLAG_GUARD_CLAMPED != 0),
         buffer_gain: model::BUFFER_GAIN,
+        // The limit is at the connector; the pin window derives from the gain.
         dac_pin_range_v: [model::DAC_MIN_V, model::DAC_MAX_V],
-        connector_range_v: [
-            model::DAC_MIN_V * model::BUFFER_GAIN,
-            model::DAC_MAX_V * model::BUFFER_GAIN,
-        ],
+        connector_range_v: [model::CONNECTOR_MIN_V, model::CONNECTOR_MAX_V],
         channels,
         inputs: TARGETS
             .iter()
@@ -227,7 +225,7 @@ pub(in crate::daq_dac) fn evaluate(
         warnings.push(format!(
             "{} needs an external attenuator: the DAC's lowest output ({} V) is above its {} V range. Enter the attenuator ratio k.",
             target.label,
-            fmt_num(model::DAC_MIN_V * model::BUFFER_GAIN),
+            fmt_num(model::CONNECTOR_MIN_V),
             fmt_num(target.valid_vin.1)
         ));
     }
