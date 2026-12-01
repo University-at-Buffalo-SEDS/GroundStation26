@@ -310,6 +310,14 @@ impl Presser {
             socket = Some(tx);
         } else if press == Press::Gpio {
             crate::gpio_panel::setup_gpio_panel(rig.state.clone()).unwrap();
+            // Setting a simulated input up again reads it low. The Pi build's
+            // Launch needs the all-buttons-enable switch (the Abort never
+            // does): put it back in its operating position, as the test
+            // state had it (`gpio::test_state_gpio`).
+            #[cfg(feature = "raspberry_pi")]
+            rig.state
+                .gpio
+                .set_input_for_test(crate::gpio_panel::ALL_BUTTONS_ENABLE_PIN, true);
         }
         Self {
             principal,
