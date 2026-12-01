@@ -31,7 +31,7 @@ the main station's direct-link health. RSSI is not used by this implementation.
 
 ## Operation
 
-**Radio slot.** On the locked turn grid ([radio slot grid](radio-slot-grid.md))
+**Radio slot.** With the slot rules on (`GS_RADIO_SLOTS=1`, off by default) and the turn grid locked ([radio slot grid](radio-slot-grid.md))
 a standby RRLS owns slot 1 of every 200 ms turn: its HEALTH, mesh control and
 its own frames go only there (relayed data keeps its pacing). It joins by
 locking the grid (network time and one RF beacon) and leaves by going silent;

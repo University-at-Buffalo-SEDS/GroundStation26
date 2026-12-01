@@ -119,7 +119,7 @@ pub(crate) struct TurnGate {
     packet_bytes: u32,
     /// Whose numbered gap slots this link writes in while the turn grid is
     /// locked (slot_grid): the station's direct link, or a standby RRLS.
-    /// None (relaying, takeover, another period, GS_RADIO_SLOTS=0): the
+    /// None (relaying, takeover, another period, slots not enabled): the
     /// heard-gap rules.
     slot_owner: Option<super::slot_grid::SlotOwner>,
     /// The turn (grid index) and the slots already used in it.

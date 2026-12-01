@@ -293,10 +293,18 @@ pub(crate) static GRID_LOCK: std::sync::Mutex<GridLock> = std::sync::Mutex::new(
     last_beacon: None,
     off_grid_total: 0,
 });
-/// GS_RADIO_SLOTS=0 keeps the heard-gap rules even with a locked grid.
+/// The slot rules are opt-in: GS_RADIO_SLOTS=1 (GS and RRLS processes).
+/// Off, a locked grid changes nothing on the ground: the heard-gap rules,
+/// with the sticky Abort copies, apply. They stay off by default until the
+/// full-bay simulation's station uplink passes with them (see
+/// docs/backend/radio-slot-grid.md "Status").
 pub(crate) fn slots_enabled() -> bool {
+    #[cfg(test)]
+    if TEST_GRID_OFFSET.with(|offset| offset.get()).is_some() {
+        return true;
+    }
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("GS_RADIO_SLOTS").map_or(true, |v| v != "0"))
+    *ENABLED.get_or_init(|| std::env::var("GS_RADIO_SLOTS").is_ok_and(|v| v == "1"))
 }
 /// The grid in use now: (turn index, ms into the turn), when slots are enabled
 /// and the grid is locked.
