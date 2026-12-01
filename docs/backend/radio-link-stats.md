@@ -151,6 +151,13 @@ filter `data_type` `GS_RADIO_LINK_HOST` / `GS_RADIO_MODEM_STATS`).
 `no_response`, `cancelled`, `failed`), `summary`, `identity`, `counters`,
 `signal`, `modem_interval`, `host_interval`, `damaged_vs_lost`, `raw`,
 `radio_hold_ms`, `data_mode` (`resumed`, `rebooted`, `untouched`, `unknown`).
+`mesh` is the MAC's view ([radio slot grid](radio-slot-grid.md) "Link metric"):
+`slots_enabled`, `grid_locked`, `phy`, `turn_period_ms`, the plan
+(`station_open_ms`, `station_deadline_ms`, `station_alone_deadline_ms`,
+`rrls_open_ms`, `rrls_deadline_ms`), `rrls_absent`, `rrls_heard_age_ms`,
+`rf_beacon_delivery` (share of RF's per-turn beacons heard, 0-1),
+`rf_link_etx`, `airtime_cost_100b_us` and `off_grid_frames` (null where not
+yet known).
 Contract fixture: `backend/tests/contract-fixtures/radio/link-stats.json`.
 
 ## Follow-ups

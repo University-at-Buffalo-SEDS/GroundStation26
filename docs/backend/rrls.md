@@ -31,15 +31,19 @@ the main station's direct-link health. RSSI is not used by this implementation.
 
 ## Operation
 
-**Radio slot.** With the slot rules on (`GS_RADIO_SLOTS=1`, off by default) and the turn grid locked ([radio slot grid](radio-slot-grid.md))
-a standby RRLS owns slot 1 of every 200 ms turn: its HEALTH, mesh control and
-its own frames go only there (relayed data keeps its pacing). It joins by
-locking the grid (network time and one RF beacon) and leaves by going silent;
-nothing is announced. While it hears the primary's operator Abort in the
-primary's slot 0 it repeats that ABORT in slot 1 every turn, stopping within
+**Radio slot.** With the slot rules on (the default; `GS_RADIO_SLOTS=0` turns
+them off) and the turn grid locked ([radio slot grid](radio-slot-grid.md)) a
+standby RRLS owns the last slot of every 200 ms turn (from 164 ms, air ended by
+205 ms): its HEALTH, mesh control and its own frames go only there (relayed
+data keeps its pacing). It joins by locking the grid (network time and one RF
+beacon) and leaves by going silent; nothing is announced. The primary keeps
+the slot clear from the first RRLS frame it hears until 10 s after the last
+(with no RRLS heard it uses that time itself, except in every fifth turn).
+While it hears the primary's operator Abort it repeats that ABORT in its slot
+every turn (in the same turn when it heard that turn's copy), stopping within
 1 s of the primary stopping (the rocket confirmed Aborted, or Reset). Its own
-operator's Abort also waits for slot 1 there. During a takeover, and while the
-primary relies on its relay, it keeps the heard-gap rules.
+operator's Abort also waits for its slot there. During a takeover, and while
+the primary relies on its relay, it keeps the heard-gap rules.
 
 Raw UART radio links default to `primary`, including a backend launched directly
 by systemd. `run_rrls.py` selects `GS_RRLS_ROLE=rrls` for the receiver/relay.

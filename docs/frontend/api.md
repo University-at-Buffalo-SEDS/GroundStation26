@@ -984,8 +984,9 @@ and hides a section with none; it is a description only, and every write handler
 
 `GET /api/radio/link_stats` (ViewData, also pushed) returns the AV-bay radio's link statistics:
 `available`, `read_allowed`, `blocked_reason`, `running`, `poll_period_s`, `host_period_ms`,
-`last_read`, `reads` (newest first), `host_recent` (10 s station intervals, newest first) and
-`host_last_5_min`. Host counters (frames taken and rejected by CRC, SEDSnet radio-side packets and
+`last_read`, `reads` (newest first), `host_recent` (10 s station intervals, newest first),
+`host_last_5_min` and `mesh` (the radio MAC's turn plan, whether an RRLS is heard, and RF's
+beacon delivery, ETX and airtime cost; see docs/backend/radio-link-stats.md). Host counters (frames taken and rejected by CRC, SEDSnet radio-side packets and
 reliable retries) are always on and never touch the modem. A read (`outcome`, `summary`, `identity`,
 `counters`, `signal`, `modem_interval`, `host_interval`, `damaged_vs_lost`, `raw`, `radio_hold_ms`,
 `data_mode`) is the modem's own `ATI7` report. `POST /api/radio/link_stats/read` (signed in,
