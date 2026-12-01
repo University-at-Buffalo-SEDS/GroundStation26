@@ -552,6 +552,7 @@ async fn contract_fixtures_match_the_backend() {
     auth(&app, &mut out).await;
     fc_estimator(&app, &mut out).await;
     vehicle_geometry(&app, &mut out).await;
+    definitions_version(&app, &mut out).await;
     live_summary(&app, &mut out).await;
     replay_export(&app, &mut out).await;
     replay_bundle(&root.0, &state, &app, &mut out).await;

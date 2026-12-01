@@ -173,6 +173,21 @@ pub(super) async fn station_modes(root: &Path, state: &Arc<AppState>, out: &mut 
         out.add(name, value);
     }
 }
+/// `GET /api/definitions/version`: content hashes of the layout and diagrams
+/// the dashboard polls to notice a station-side change (docs/live-diagrams.md).
+/// The hashes follow every layout edit, so they are pinned to their format.
+pub(super) async fn definitions_version(app: &axum::Router, out: &mut Fixtures) {
+    let mut value = get_ok(app, crate::definitions::PATH, Some("viewer")).await;
+    for key in ["layout", "diagrams"] {
+        let version = value[key].as_str().unwrap_or_default();
+        assert!(
+            version.len() == 16 && version.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{value}"
+        );
+    }
+    pin_fields(&mut value, &["layout", "diagrams"]);
+    out.add("definitions/version", value);
+}
 /// `GET /api/vehicle/geometry`: the built-in design's drawn geometry (docs/vehicle-geometry.md).
 pub(super) async fn vehicle_geometry(app: &axum::Router, out: &mut Fixtures) {
     out.add(
