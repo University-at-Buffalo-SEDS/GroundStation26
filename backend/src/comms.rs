@@ -204,8 +204,27 @@ fn note_sdk_wire_written(
     }
 }
 
+/// A read-only board status query: BOARD_RECOVERY_REQUEST with version 1
+/// and operation 0 (board_recovery::board_query; RECOVER, RESYNC and
+/// RESET_ANY carry operations 1-3). It is admitted as an ordinary frame, not
+/// at control capacity: in the full-bay network stage background queries to
+/// the AV bay waited 7-8 s for the control loans (bucket_wait_ms 7302/8502),
+/// and the ordered query stream held every other board's query behind them.
+/// A sealed or unreadable frame is not one (it keeps the control path).
+pub(crate) fn is_readonly_board_query(payload: &[u8]) -> bool {
+    serialize::peek_frame_info_unchecked(payload).is_ok_and(|info| {
+        info.envelope.ty == crate::telemetry_schema::data_type("BOARD_RECOVERY_REQUEST")
+    }) && serialize::unpack_packet(payload).is_ok_and(|packet| {
+        let body = packet.payload();
+        body.len() == 32 && body[0] == 1 && body[1] == 0
+    })
+}
+
 pub(crate) fn closes_radio_packet_batch(priority: u8, payload: &[u8]) -> bool {
-    if priority < 200 || sedsnet::side_peek::is_side_transport_frame(payload) {
+    if priority < 200
+        || sedsnet::side_peek::is_side_transport_frame(payload)
+        || is_readonly_board_query(payload)
+    {
         return false;
     }
     let Ok(info) = serialize::peek_frame_info(payload) else {
