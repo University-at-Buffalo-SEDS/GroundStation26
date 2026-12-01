@@ -25,6 +25,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
+pub(crate) use inflight::DriftObs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -48,6 +49,10 @@ const BOOST_CLIMB_SIGMA: f64 = 0.10;
 /// A GPS fix after the signal returns is compared for this long.
 const COMPARE_WINDOW_MS: i64 = 60_000;
 const HISTORY: usize = 10;
+/// While the signal holds, the landing estimate from the live data is refreshed this often.
+const TRACK_EVERY_MS: i64 = 2_000;
+
+mod inflight;
 
 // ------------------------------------------------------------ model
 
@@ -112,6 +117,17 @@ pub(crate) struct Model {
     /// The planned ascent (the applied plan's flight): a fix in the boost is
     /// flown on along it, since the motor is still burning.
     pub planned_ascent: Option<planner::PlannedAscent>,
+    /// The remaining descent's rates (1: the vehicle's; the measured rate
+    /// under the current canopy when the flight gave one).
+    pub rate_scale: flight::DescentScale,
+    /// 1σ of the start position (m): the GPS fix's, or larger when the
+    /// horizontal position was dead-reckoned to a newer barometer altitude.
+    pub fix_sigma_m: f64,
+    /// What the weather is and where it came from (the estimate's basis).
+    pub weather_basis: Value,
+    /// The forecast wind's 1σ and the gusts (m/s): how much a measured layer weighs.
+    pub wind_sigma_mps: f64,
+    pub gust_mps: f64,
 }
 
 impl Model {
@@ -151,16 +167,66 @@ impl Model {
                 15.0
             },
             planned_ascent: None,
+            rate_scale: flight::DescentScale::default(),
+            fix_sigma_m: FIX_SIGMA_M,
+            weather_basis: inflight::weather_basis(&snap, &snap.provider, snap.fetched_ms),
+            wind_sigma_mps: sig_w,
+            gust_mps: snap.gust_mps,
         }
     }
+    /// The station's model now: its vehicle, the weather a flight flies (a
+    /// forecast refreshed in flight wins over the plan's) and the planned ascent.
     pub(crate) fn current(state: &AppState) -> Self {
+        let (snap, choice) = planner::flight_weather(state);
         let mut m = Self::with_config(
             planner::flight_config(state),
-            &planner::current_weather(state),
+            &snap,
             planner::launch_site(state),
         );
         m.planned_ascent = planner::planned_ascent(state);
+        m.weather_basis = inflight::weather_basis(&snap, choice, now_ms());
         m
+    }
+    /// The flight's own measurements on top: measured wind layers blended into
+    /// the forecast, and the measured descent rate under the canopy at `t_ms`.
+    /// Returns the basis items they add.
+    pub(crate) fn with_flight_data(
+        &mut self,
+        obs: &[DriftObs],
+        t_ms: i64,
+        phase: Option<Phase>,
+    ) -> Vec<Value> {
+        let mut items = Vec::new();
+        let layers = inflight::layers(obs);
+        if !layers.is_empty() {
+            self.env.wind =
+                inflight::blend(&self.env.wind, &layers, self.wind_sigma_mps, self.gust_mps);
+            // Measured layers: the wind is known better where the rocket still has to fall through
+            // the forecast's corrected profile.
+            self.wind_speed_rel *= 0.6;
+            self.wind_dir_deg *= 0.6;
+            items.push(json!({
+                "kind": "measured_wind", "layers": layers.len(), "fixes": layers.iter().map(|l| l.3).sum::<usize>(),
+                "from_agl_m": round(layers[0].0 - inflight::LAYER_M / 2.0, 0),
+                "to_agl_m": round(layers[layers.len() - 1].0 + inflight::LAYER_M / 2.0, 0),
+            }));
+        }
+        let main = matches!(phase, Some(Phase::Main));
+        if matches!(phase, Some(Phase::Drogue | Phase::Main))
+            && let Some((k, measured, model)) =
+                inflight::rate_scale(&self.cfg, &self.env, obs, t_ms, main)
+        {
+            if main {
+                self.rate_scale.main_rate = k;
+            } else {
+                self.rate_scale.drogue_rate = k;
+            }
+            items.push(json!({
+                "kind": "descent_rate", "canopy": if main { "main" } else { "drogue" },
+                "measured_mps": round(measured, 1), "model_mps": round(model, 1), "scale": round(k, 3),
+            }));
+        }
+        items
     }
 }
 
@@ -385,15 +451,7 @@ pub(crate) fn predict(
     let (e0, n0) = m.origin.en(fix.lat_deg, fix.lon_deg);
     let start = [e0, n0, (fix.alt_msl_m - m.origin.alt_msl_m).max(0.0)];
     let vel = start_velocity(m, fix, phase);
-    let nominal = fly_from(
-        m,
-        &m.env,
-        flight::DescentScale::default(),
-        start,
-        vel,
-        phase,
-        1.0,
-    );
+    let nominal = fly_from(m, &m.env, m.rate_scale, start, vel, phase, 1.0);
     let (now, phase_now) = at(&nominal, elapsed_s);
     let land = nominal.points.last().map_or(start, |p| p.pos);
     let landing_t = nominal.points.last().map_or(0.0, |p| p.t);
@@ -407,12 +465,13 @@ pub(crate) fn predict(
             .scaled((1.0 + rng.normal() * m.wind_speed_rel).max(0.0))
             .rotated(rng.normal() * m.wind_dir_deg);
         let scale = flight::DescentScale {
-            drogue_rate: (1.0 + rng.normal() * DESCENT_RATE_SIGMA).max(0.5),
-            main_rate: (1.0 + rng.normal() * DESCENT_RATE_SIGMA).max(0.5),
+            drogue_rate: m.rate_scale.drogue_rate
+                * (1.0 + rng.normal() * DESCENT_RATE_SIGMA).max(0.5),
+            main_rate: m.rate_scale.main_rate * (1.0 + rng.normal() * DESCENT_RATE_SIGMA).max(0.5),
         };
         let s = [
-            start[0] + rng.normal() * FIX_SIGMA_M,
-            start[1] + rng.normal() * FIX_SIGMA_M,
+            start[0] + rng.normal() * m.fix_sigma_m,
+            start[1] + rng.normal() * m.fix_sigma_m,
             (start[2] + rng.normal() * FIX_SIGMA_M).max(0.0),
         ];
         let v = [
@@ -505,6 +564,7 @@ pub(crate) fn prediction_json(
         "station": station.map(|(a, b)| json!({"lat_deg": a, "lon_deg": b})),
         "from_station": from_station,
         "wind_source": m.wind_source,
+        "weather": m.weather_basis,
         "overlay": overlay,
     })
 }
@@ -552,6 +612,15 @@ struct Inner {
     comparison: Option<Value>,
     history: VecDeque<Value>,
     phase_seen: Option<Phase>,
+    /// This flight's drift under the canopies (GPS velocities), for the measured winds and rates.
+    drift: Vec<DriftObs>,
+    /// The FC barometer's altitude AGL (receipt ms, m), the last minute.
+    baro: VecDeque<(i64, f64)>,
+    /// Out of flight since (ms): a new flight starts a new drift record.
+    idle_since_ms: Option<i64>,
+    /// The landing estimate from the live data while the signal holds, and when.
+    tracking: Option<Value>,
+    tracked_ms: i64,
 }
 
 fn rt() -> &'static Mutex<Inner> {
@@ -582,6 +651,25 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
         return;
     }
     let mut inner = rt().lock().unwrap();
+    if row.data_type == "BAROMETER_DATA"
+        && row.sender_id == "FC"
+        && let Some(a) = row
+            .values
+            .get(crate::telemetry_schema::baro::ALTITUDE_M)
+            .copied()
+            .flatten()
+            .map(f64::from)
+            .filter(|a| a.is_finite())
+    {
+        inner.baro.push_back((row.timestamp_ms, a));
+        while inner
+            .baro
+            .front()
+            .is_some_and(|b| row.timestamp_ms - b.0 > 60_000)
+        {
+            inner.baro.pop_front();
+        }
+    }
     inner.last_packet_ms = Some(
         inner
             .last_packet_ms
@@ -602,13 +690,19 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
             && (lat != 0.0 || lon != 0.0)
         {
             let alt = v(2).unwrap_or(f64::NAN);
-            inner.fixes.push_back(Gps {
+            let gps = Gps {
                 t_ms: row.timestamp_ms,
                 lat,
                 lon,
                 alt,
                 rf: row.sender_id == "RF",
-            });
+            };
+            if let Some(o) = drift_obs(&inner.fixes, &gps)
+                && inner.drift.len() < 20_000
+            {
+                inner.drift.push(o);
+            }
+            inner.fixes.push_back(gps);
             while inner.fixes.len() > 64
                 || inner
                     .fixes
@@ -620,6 +714,36 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
         }
     }
 }
+
+/// A drift observation from a new fix and the newest earlier fix of the same
+/// sender 1-4 s before it (heights AGL from the launch site).
+fn drift_obs(fixes: &VecDeque<Gps>, g: &Gps) -> Option<DriftObs> {
+    if !g.alt.is_finite() {
+        return None;
+    }
+    let p = fixes.iter().rev().find(|f| {
+        f.rf == g.rf && g.t_ms - f.t_ms >= 1000 && g.t_ms - f.t_ms <= 4000 && f.alt.is_finite()
+    })?;
+    let dt = (g.t_ms - p.t_ms) as f64 / 1000.0;
+    let origin = Origin {
+        lat_deg: p.lat,
+        lon_deg: p.lon,
+        alt_msl_m: 0.0,
+    };
+    let (e, n) = origin.en(g.lat, g.lon);
+    let site = SITE_ALT.lock().unwrap().unwrap_or(0.0);
+    Some(DriftObs {
+        t_ms: g.t_ms,
+        h_agl: 0.5 * (g.alt + p.alt) - site,
+        ve: e / dt,
+        vn: n / dt,
+        vu: (g.alt - p.alt) / dt,
+    })
+}
+
+/// The launch site's altitude MSL, for the heights of the drift observations
+/// (set every tick from the station's launch site).
+static SITE_ALT: Mutex<Option<f64>> = Mutex::new(None);
 
 /// The newest fix with a velocity from the fixes 1-4 s before it.
 fn last_fix(fixes: &VecDeque<Gps>, origin: &Origin) -> Option<LastFix> {
@@ -702,9 +826,20 @@ pub(crate) fn tick(state: &AppState) {
             .snapshot()
             .is_some_and(|o| in_flight(o.phase) && o.phase != FlightState::InFlight);
     let phase = current_phase(state);
+    *SITE_ALT.lock().unwrap() = Some(planner::launch_site(state).alt_msl_m);
     let mut inner = rt().lock().unwrap();
     if phase.is_some() {
         inner.phase_seen = phase;
+    }
+    // A new flight (after a minute out of flight) starts a new drift record.
+    if flying {
+        if inner.idle_since_ms.is_some_and(|t| now - t > 60_000) {
+            inner.drift.clear();
+            inner.tracking = None;
+        }
+        inner.idle_since_ms = None;
+    } else if inner.idle_since_ms.is_none() {
+        inner.idle_since_ms = Some(now);
     }
     let timeout_ms = (inner.settings.timeout_s * 1000.0) as i64;
     // No position is silence too: packets without a GPS fix (barometer,
@@ -788,6 +923,36 @@ pub(crate) fn tick(state: &AppState) {
         inner.last_view = None;
         return;
     }
+    // While the signal holds: the landing estimate from the live data, so the
+    // hand-off to the loss-of-signal estimate is seamless.
+    if !silent && inner.predicting.is_none() && now - inner.tracked_ms >= TRACK_EVERY_MS {
+        inner.tracked_ms = now;
+        let drift = inner.drift.clone();
+        let baro = inner.baro.clone();
+        let fixes = inner.fixes.clone();
+        drop(inner);
+        let origin = Model::current(state).origin;
+        if let Some(fix) = last_fix(&fixes, &origin) {
+            let (model, start, items) = estimate_model(state, &fix, phase, &drift, &baro, now);
+            let age = ((now - start.t_ms) as f64 / 1000.0).max(0.0);
+            let p = predict(
+                &model,
+                &start,
+                phase,
+                age,
+                SAMPLES / 2,
+                (fix.t_ms as u64) ^ 0x7ac,
+            );
+            let full = prediction_json(&model, &start, &p, age, station_position(&model));
+            let tracking = json!({
+                "label": "Estimate from the live data", "advisory": true, "computed_ms": now,
+                "phase": full["phase"], "landing": full["landing"], "from_station": full["from_station"],
+                "estimate": {"basis": items},
+            });
+            rt().lock().unwrap().tracking = Some(tracking);
+        }
+        inner = rt().lock().unwrap();
+    }
     if silent && inner.predicting.is_none() {
         let model = Model::current(state);
         if let Some(fix) = last_fix(&inner.fixes, &model.origin) {
@@ -807,14 +972,27 @@ pub(crate) fn tick(state: &AppState) {
         }
     }
     if let Some((fix, ph, lost)) = inner.predicting.clone() {
+        let drift = inner.drift.clone();
+        let baro = inner.baro.clone();
         drop(inner);
-        let model = Model::current(state);
-        let age = (now - fix.t_ms) as f64 / 1000.0;
-        let p = predict(&model, &fix, ph, age, SAMPLES, (fix.t_ms as u64) ^ 0x5eed);
-        let mut view = prediction_json(&model, &fix, &p, age, station_position(&model));
+        let (model, start, items) = estimate_model(state, &fix, ph, &drift, &baro, now);
+        let age = (now - start.t_ms) as f64 / 1000.0;
+        let p = predict(&model, &start, ph, age, SAMPLES, (fix.t_ms as u64) ^ 0x5eed);
+        let mut view = prediction_json(&model, &start, &p, age, station_position(&model));
+        let fix_age = (now - fix.t_ms) as f64 / 1000.0;
         view["signal_lost_ms"] = json!(lost);
-        view["since_fix_s"] = json!(round(age, 1));
-        view["basis"] = json!(basis(&fix, ph, age, &model.wind_source, signal_silent));
+        view["since_fix_s"] = json!(round(fix_age, 1));
+        view["basis"] = json!(basis(
+            &fix,
+            ph,
+            fix_age,
+            &model.wind_source,
+            signal_silent,
+            &items
+        ));
+        view["estimate"] = json!({
+            "label": "Estimate, not a measurement", "advisory": true, "updated_ms": now, "basis": items,
+        });
         view["deployments_seen"] = json!({
             "drogue": matches!(ph, Some(Phase::Drogue | Phase::Main)),
             "main": matches!(ph, Some(Phase::Main)),
@@ -836,10 +1014,99 @@ pub(crate) fn tick(state: &AppState) {
     }
 }
 
+/// The model an estimate flies and the state it starts from: the station's
+/// model with this flight's measured winds and descent rate, started from the
+/// last GPS fix or, when the FC's barometer is newer, from its altitude with the
+/// horizontal position dead-reckoned to that time. The basis items say which.
+fn estimate_model(
+    state: &AppState,
+    fix: &LastFix,
+    ph: Option<Phase>,
+    drift: &[DriftObs],
+    baro: &VecDeque<(i64, f64)>,
+    now: i64,
+) -> (Model, LastFix, Vec<Value>) {
+    let mut model = Model::current(state);
+    let mut items = vec![json!({
+        "kind": "gps_fix", "source": fix.source, "t_ms": fix.t_ms,
+        "age_s": round((now - fix.t_ms) as f64 / 1000.0, 1), "alt_msl_m": round(fix.alt_msl_m, 1),
+    })];
+    items.push(model.weather_basis.clone());
+    items.extend(model.with_flight_data(drift, fix.t_ms, ph));
+    let mut start = fix.clone();
+    if !matches!(ph, Some(Phase::Boost))
+        && let Some((tb, alt, rate)) = inflight::baro_anchor(baro, fix.t_ms)
+    {
+        let el = (tb - fix.t_ms) as f64 / 1000.0;
+        let p = predict(&model, fix, ph, el, SAMPLES / 2, (fix.t_ms as u64) ^ 0xba50);
+        let (lat, lon) = model.origin.lat_lon(p.now_enu[0], p.now_enu[1]);
+        let sig = p
+            .now_ellipse
+            .map_or(0.0, |e| e.semi_major_m / CHI2_95.sqrt());
+        model.fix_sigma_m = (FIX_SIGMA_M.powi(2) + sig.powi(2)).sqrt();
+        start = LastFix {
+            t_ms: tb,
+            lat_deg: lat,
+            lon_deg: lon,
+            alt_msl_m: model.origin.alt_msl_m + alt,
+            ve_mps: fix.ve_mps,
+            vn_mps: fix.vn_mps,
+            vu_mps: rate.or(fix.vu_mps),
+            source: Some(
+                "FC barometer altitude; position dead-reckoned from the last GPS fix".into(),
+            ),
+        };
+        items.push(json!({
+            "kind": "baro", "t_ms": tb, "age_s": round((now - tb) as f64 / 1000.0, 1),
+            "alt_agl_m": round(alt, 1), "vu_mps": rate.map(|r| round(r, 1)),
+            "dead_reckoned_s": round(el, 1), "position_sigma_m": round(model.fix_sigma_m, 1),
+        }));
+    }
+    items.push(json!({
+        "kind": "deployments",
+        "drogue": matches!(ph, Some(Phase::Drogue | Phase::Main)),
+        "main": matches!(ph, Some(Phase::Main)),
+    }));
+    (model, start, items)
+}
+
 /// What the estimate stands on, in words.
-fn basis(fix: &LastFix, ph: Option<Phase>, age_s: f64, wind: &str, signal_silent: bool) -> String {
+fn basis(
+    fix: &LastFix,
+    ph: Option<Phase>,
+    age_s: f64,
+    wind: &str,
+    signal_silent: bool,
+    items: &[Value],
+) -> String {
+    let mut extra = String::new();
+    for i in items {
+        match i["kind"].as_str() {
+            Some("measured_wind") => extra.push_str(&format!(
+                " Winds measured on the way down between {} and {} m AGL replace the forecast there.",
+                i["from_agl_m"], i["to_agl_m"]
+            )),
+            Some("descent_rate") => extra.push_str(&format!(
+                " The {} descends at a measured {} m/s (model {}).",
+                i["canopy"].as_str().unwrap_or("canopy"),
+                i["measured_mps"],
+                i["model_mps"]
+            )),
+            Some("baro") => extra.push_str(&format!(
+                " Altitude from the FC barometer {} s ago; the position is dead-reckoned.",
+                i["age_s"]
+            )),
+            Some("weather") => extra.push_str(&format!(
+                " Weather: {} ({}, {} s old).",
+                i["provider"].as_str().unwrap_or(""),
+                i["choice"].as_str().unwrap_or(""),
+                i["age_s"]
+            )),
+            _ => {}
+        }
+    }
     format!(
-        "Estimate, not a measurement: flown from the last GPS fix ({:.0} m MSL, {:.0} s ago) in phase {}, {} weather. {}",
+        "Estimate, not a measurement: flown from the last GPS fix ({:.0} m MSL, {:.0} s ago) in phase {}, {} weather. {}{}",
         fix.alt_msl_m,
         age_s,
         ph.map(|p| format!("{p:?}").to_lowercase())
@@ -849,7 +1116,8 @@ fn basis(fix: &LastFix, ph: Option<Phase>, age_s: f64, wind: &str, signal_silent
             "No packets from the rocket."
         } else {
             "Packets still arrive but carry no position; a new fix replaces this estimate."
-        }
+        },
+        extra
     )
 }
 
@@ -896,6 +1164,7 @@ pub(crate) fn view(state: &AppState) -> Value {
         "last_fix": null, "signal_lost_ms": null, "since_fix_s": null, "phase": null, "predicted_now": null, "landing": null,
         "station": null, "from_station": null, "wind_source": null, "overlay": null,
         "comparison": inner.comparison, "history": inner.history,
+        "tracking": if st == "armed" { inner.tracking.clone() } else { None },
     });
     if st == "predicting"
         && let Some(view) = &inner.last_view
@@ -922,6 +1191,39 @@ pub(crate) fn watch_target() -> Option<(f64, f64, f64, i64)> {
     ))
 }
 
+/// Refreshes the forecast during a flight (docs/flight-plans.md, "In-flight
+/// data"): with online weather on and the source `auto` or `open_meteo`, a
+/// cached forecast older than 10 min is fetched again for the current hour, at
+/// most every 5 min. Offline, or refused, the estimate keeps flying the cache
+/// (or the plan's weather). Returns whether a new forecast arrived.
+pub(crate) async fn refresh_weather_in_flight(state: &AppState, now: i64) -> bool {
+    let flying = in_flight(state.local_flight_state_snapshot())
+        || state
+            .fc_phase
+            .snapshot()
+            .is_some_and(|o| in_flight(o.phase) && o.phase != FlightState::InFlight);
+    if !flying {
+        return false;
+    }
+    let (allowed, fetched) = planner::auto_weather(state);
+    if !allowed || fetched.is_some_and(|t| now - t < inflight::IN_FLIGHT_REFRESH_MS) {
+        return false;
+    }
+    match planner::fetch_weather_gap(state, Some(now), false, inflight::IN_FLIGHT_RETRY_MS).await {
+        Ok(snap) => {
+            log::info!(
+                "{LABEL}: forecast refreshed in flight (valid {} ms); the estimate flies it.",
+                snap.valid_time_ms
+            );
+            true
+        }
+        Err((_, e)) => {
+            log::debug!("{LABEL}: in-flight forecast refresh skipped: {e}");
+            false
+        }
+    }
+}
+
 pub(crate) fn spawn_tick(state: Arc<AppState>) {
     tokio::spawn(async move {
         let mut shutdown = state.shutdown_subscribe();
@@ -931,6 +1233,7 @@ pub(crate) fn spawn_tick(state: Arc<AppState>) {
                 _ = interval.tick() => {
                     let st = state.clone();
                     let _ = tokio::task::spawn_blocking(move || tick(&st)).await;
+                    refresh_weather_in_flight(&state, now_ms()).await;
                 }
                 _ = shutdown.recv() => break,
             }

@@ -43,6 +43,56 @@ pub(crate) fn current_weather(state: &AppState) -> weather::Snapshot {
                 .snapshot(site(state), now_ms(), now_ms())
         })
 }
+/// The weather a flight in progress flies (the loss-of-signal estimate): the
+/// applied plan's, else the last plan's, unless the cache holds a forecast
+/// fetched after it (refreshed in flight, docs/flight-plans.md) and the source
+/// is not `manual` — then that; with no plan, the cache, else the manual
+/// entry. Returns which one, in words.
+pub(crate) fn flight_weather(state: &AppState) -> (weather::Snapshot, &'static str) {
+    let inner = rt(state).inner.lock().unwrap();
+    let planned = inner
+        .applied
+        .as_ref()
+        .map(|a| (a.plan.weather.clone(), "applied plan"))
+        .or_else(|| {
+            inner
+                .last_plan
+                .as_ref()
+                .map(|p| (p.weather.clone(), "last plan"))
+        });
+    // With the source `manual` the operator keeps the plan's weather.
+    let cache = inner
+        .weather_cache
+        .clone()
+        .filter(|c| c.provider != "manual" && inner.settings.weather_source != "manual");
+    match (planned, cache) {
+        (Some((p, _)), Some(c)) if c.fetched_ms > p.fetched_ms => {
+            (c, "forecast refreshed since the plan")
+        }
+        (Some((p, why)), _) => (p, why),
+        (None, Some(c)) => (c, "cached forecast"),
+        (None, None) => (
+            inner
+                .settings
+                .manual_weather
+                .snapshot(site(state), now_ms(), now_ms()),
+            "manual entry",
+        ),
+    }
+}
+/// Whether the station may refresh the forecast by itself (source `auto` or
+/// `open_meteo`, online weather on) and the cached forecast's fetch time.
+pub(crate) fn auto_weather(state: &AppState) -> (bool, Option<i64>) {
+    let inner = rt(state).inner.lock().unwrap();
+    (
+        inner.settings.online_weather_enabled
+            && matches!(
+                inner.settings.weather_source.as_str(),
+                "auto" | "open_meteo"
+            ),
+        inner.weather_cache.as_ref().map(|c| c.fetched_ms),
+    )
+}
 pub(crate) fn sim_environment(state: &AppState) -> Value {
     let inner = rt(state).inner.lock().unwrap();
     let snap = inner
@@ -480,6 +530,21 @@ pub(crate) async fn fetch_weather(
     launch: Option<i64>,
     manual: bool,
 ) -> Result<weather::Snapshot, (StatusCode, String)> {
+    let gap = if manual {
+        weather::MIN_FETCH_INTERVAL_MS
+    } else {
+        weather::AUTO_REFRESH_MS
+    };
+    fetch_weather_gap(state, launch, manual, gap).await
+}
+/// [`fetch_weather`] with its own minimum gap since the last attempt (the
+/// in-flight refresh waits less than the pre-flight `auto` refresh).
+pub(crate) async fn fetch_weather_gap(
+    state: &AppState,
+    launch: Option<i64>,
+    manual: bool,
+    min_gap: i64,
+) -> Result<weather::Snapshot, (StatusCode, String)> {
     let now = now_ms();
     {
         let mut inner = rt(state).inner.lock().unwrap();
@@ -489,11 +554,6 @@ pub(crate) async fn fetch_weather(
                 "A forecast request is already running.".into(),
             ));
         }
-        let min_gap = if manual {
-            weather::MIN_FETCH_INTERVAL_MS
-        } else {
-            weather::AUTO_REFRESH_MS
-        };
         if let Some(last) = inner.last_fetch_attempt_ms
             && now - last < min_gap
         {
