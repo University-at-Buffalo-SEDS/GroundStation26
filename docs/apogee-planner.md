@@ -243,7 +243,7 @@ Providers:
 | `manual` (default) | none | Operator enters surface temperature, pressure (or "standard"), relative humidity, wind, gusts and an optional wind at 1 km/3 km. |
 | `open_meteo` | HTTPS GET `api.open-meteo.com/v1/forecast` | Free, no key. Off until an administrator enables "online weather". Flies the cached forecast. |
 | `cached` | none | The last fetched snapshot, with its age. |
-| `auto` | as `open_meteo` | Before a compute, refreshes a forecast that is missing or older than 30 min (online weather on). Flies the cache up to 12 h old, else the manual entry. |
+| `auto` | as `open_meteo` | Before a compute, refreshes a forecast that is missing or older than 30 min (online weather on). Flies the cache up to 12 h old, else the manual entry. In flight (also with `open_meteo`) the loss-of-signal estimate refreshes a forecast older than 10 min, at most every 5 min (docs/flight-plans.md, "In-flight data"). |
 | FC barometer | none | Not a source of its own: with `use_station_pressure` (default on), a fresh (< 2 min) BAROMETER_DATA pressure from the FC while the vehicle is on the pad (Startup..Armed) replaces the surface pressure. An explicit manual pressure wins. The FC's temperature is never used (it is the AV bay's). |
 
 **Offline fallback.** Whatever the source, the plan never fails for want of weather: no
@@ -254,7 +254,7 @@ forecast fetched in town is there at the field.
 
 **Rate limits.** One request at a time; a **Fetch** within 60 s of the last request
 returns the cache without a request; the `auto` refresh waits 30 min between attempts,
-failed ones included. Open-Meteo's free tier allows 10 000 requests a day.
+failed ones included; the in-flight refresh 5 min. Open-Meteo's free tier allows 10 000 requests a day.
 
 **Privacy.** The Open-Meteo request carries only the launch site rounded to 0.01°
 (~1 km), the hourly variables and `forecast_days`. No key, no station name, no user,
@@ -423,7 +423,12 @@ until the rocket lands.
   in `<data>/apogee_planner/applied.jsonl` with who, when, the full plan and its inputs.
 - The last applied plan goes into the next launch capture's manifest
   (`details.apogee_plan`) and into the fire archive record of that burn.
-- **After a flight** the planner shows predicted vs actual apogee (FC apogee if
+- **After a flight** the station records the flight for the model learning
+  (docs/model-learning.md, pending review); an accepted learned version refines the
+  motor's condition dependence, the drag against Mach (it replaces the drag scale
+  below), the recovery and the landing dispersion, and plans flown with it carry
+  `learned_model`.
+- The planner also shows predicted vs actual apogee (FC apogee if
   reported, else the GS flight maxima). "Add calibration point" solves the `cd_scale`
   that makes the model hit the actual apogee with the plan's weather, fill and supercharge
   (the motor from the current fit), and stores it; the planner uses the mean `cd_scale` of
@@ -591,6 +596,7 @@ report was saved; ambient temperature and weather come from the launch capture's
 | `POST /api/apogee_planner/apply` | send commands | `{plan_id}`; writes fill targets (gated, logged) |
 | `POST /api/apogee_planner/ork` / `DELETE` | admin | import a `.ork` (raw body) / back to the default vehicle |
 | `POST /api/apogee_planner/calibrate_flight` | send commands | `{actual_apogee_m?}` add a drag calibration point from the last flight |
+| `/api/model_learning/...` | see docs/model-learning.md | learned model versions (candidate, review, accept, roll back) and the flight records they learn from; a plan's `learned_model` names the version it flew |
 | `GET /api/apogee_planner/sim_environment` | view | weather snapshot for the sim |
 | `POST /api/apogee_planner/sim_environment/apply` | admin | write the plan's weather into the firmware sim's `conditions` |
 | `GET /api/burn_reports`, `GET /api/burn_reports/{id}` | view | burn reports (provisional/final) |
@@ -641,3 +647,9 @@ so a flight that reaches the prediction gives a drag scale of 1.
 **Motor fit.** The fit uses the 2026-11-16 static fire (9.19 kN·s, the only accepted fire
 with a curve); the synthetic two-fire case in `planning_tests` checks that the
 selection moves the fit.
+
+**End to end.** docs/flight-validation.md: the planner, the plan and an "actual" flight
+on the day's true weather with an unmodelled motor, drag and recovery (the station's model
+with gusts, or `tools/flight_profile/flightsim.py`), compared over generated scenarios,
+plus the replay of the recorded mock flights and test fires
+(`python3 scripts/validate_flight_plan.py`).

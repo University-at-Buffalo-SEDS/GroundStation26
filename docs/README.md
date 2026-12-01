@@ -38,6 +38,12 @@ independently.
 - [Replay bundles](backend/replay-bundle.md): `.gsreplay` export of one recording for replay with no station.
 - [Flight plans and loss-of-signal prediction](flight-plans.md): manual flight/burn simulations kept
   as predicted flights, and the drift prediction that guides recovery when the rocket goes quiet.
+- [Flight validation](flight-validation.md): the end-to-end harness (planner, plan, an
+  "actual" flight with injected weather and motor variations), its error statistics, and
+  the replay of recorded flights and test fires; `scripts/validate_flight_plan.py`.
+- [Model learning](model-learning.md): versioned, reviewed refits of the motor's condition
+  dependence, the drag against Mach, the recovery and the landing dispersion from test fires
+  and flown flights.
 - [Frontend contract fixtures](backend/contract-fixtures.md): real replies the UI decodes;
   how to regenerate and run them.
 - [Station mode switch](backend/station-modes.md): switch build and simulation
