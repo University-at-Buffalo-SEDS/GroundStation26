@@ -111,6 +111,83 @@ impl Capacity {
             turn.relaying = relaying;
         }
     }
+    /// Whose numbered gap slots this link writes in while the grid is locked
+    /// (None: the heard-gap rules). Only for the slot grid's period.
+    pub(crate) fn set_turn_slot_owner(
+        &mut self,
+        owner: Option<super::super::slot_grid::SlotOwner>,
+    ) {
+        let period = u64::from(self.turn_period_ms());
+        if let Some(turn) = self.gate_mut() {
+            turn.slot_owner = owner.filter(|_| period == super::super::slot_grid::GRID_PERIOD_MS);
+        }
+    }
+    /// The frame being admitted bypasses the turn (set_turn_bypass).
+    pub(crate) fn turn_bypassed(&self) -> bool {
+        self.gate().is_some_and(|turn| turn.bypass)
+    }
+    /// This link's safety slot is in its start window now (see TurnGate).
+    pub(crate) fn safety_slot_open(&self, wall: Instant, virtual_ms: Option<u64>) -> bool {
+        self.gate().is_some_and(|turn| {
+            TurnGate {
+                bypass: false,
+                ..*turn
+            }
+            .safety_slot_open(wall, virtual_ms)
+        })
+    }
+    /// This link writes in slots and the grid is locked now (any frame kind).
+    pub(crate) fn turn_slots_locked(&self, wall: Instant, virtual_ms: Option<u64>) -> bool {
+        self.gate().is_some_and(|turn| {
+            turn.slot_owner.is_some()
+                && !turn.relaying
+                && super::super::slot_grid::grid_now(super::super::slot_grid::local_ms(
+                    wall, virtual_ms,
+                ))
+                .is_some()
+        })
+    }
+    /// Whether a write of `bytes` (UART framed) fits the slot rules now: a
+    /// new write carries at most what its slot holds, and a frame joining a
+    /// slot's packet keeps the packet within it. A write larger than any of
+    /// this link's slots may start only in its largest slot (slot 0), where it
+    /// runs into the guard as any such write did before; it is never stranded.
+    /// Outside slot rules: always.
+    pub(crate) fn slot_write_fits(
+        &self,
+        bytes: usize,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+    ) -> bool {
+        use super::super::slot_grid::{SLOTS, slot_capacity};
+        let Some(turn) = self.gate() else {
+            return true;
+        };
+        let gate = TurnGate {
+            bypass: false,
+            ..*turn
+        };
+        let bytes = bytes as u64;
+        let joins = turn.slot_packet_bytes > 0
+            && u64::from(turn.packet_bytes) + bytes <= u64::from(turn.slot_packet_bytes);
+        match gate.slot_gate(wall, virtual_ms) {
+            None => true,
+            Some(false) => turn.slot_packet_bytes == 0 || joins,
+            Some(true) => {
+                let Some((_, slot)) = gate.slot_now(wall, virtual_ms) else {
+                    return true;
+                };
+                let cap = slot_capacity(slot);
+                let biggest = SLOTS
+                    .iter()
+                    .filter(|other| other.owner == slot.owner)
+                    .map(|other| slot_capacity(*other))
+                    .max()
+                    .unwrap_or(cap);
+                joins || bytes <= cap || (bytes > biggest && cap == biggest)
+            }
+        }
+    }
     /// An RRLS link outside takeover: the gate is kept but does not hold.
     pub(crate) fn set_turn_standby(&mut self, standby: bool) {
         if let Some(turn) = self.gate_mut() {
@@ -163,7 +240,8 @@ impl Capacity {
             if !gate.open(wall, virtual_ms) {
                 return false;
             }
-            if gate.relaying || gate.standby {
+            // A slot is fresh by construction: it is placed on the grid.
+            if gate.relaying || gate.standby || gate.slot_gate(wall, virtual_ms).is_some() {
                 return true;
             }
             gate.av_rx.or(gate.last_air_rx).is_none_or(|rx| {
