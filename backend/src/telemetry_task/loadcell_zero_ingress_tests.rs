@@ -282,10 +282,14 @@ async fn zero_case(case: &str) {
         }
     };
     let raw_kind = if kg50 { "KG50" } else { "KG1000" };
+    // The samples this sensor's automatic zero needs (KG50 100, KG1000 200):
+    // all but the last arrive first, the last one completes the capture.
+    let count = crate::auto_zero::sample_count(raw_kind) as u64;
+    let last_index = count - 1;
     let mut recorded_raw = 0;
     let mut recorded_sources = Vec::new();
     let expected_payload = payload_json_from_pkt(&first_owner);
-    for i in 0..199 {
+    for i in 0..last_index {
         std::fs::write(dir.join("clock"), (100000 + timestamp(i)).to_string()).unwrap();
         handle_packet(
             &state,
@@ -321,7 +325,7 @@ async fn zero_case(case: &str) {
         }
     }
     if case == "replay" {
-        std::fs::write(dir.join("clock"), (100001 + timestamp(198)).to_string()).unwrap();
+        std::fs::write(dir.join("clock"), (100001 + timestamp(last_index - 1)).to_string()).unwrap();
         // Deliberately invoke the handler directly with the SAME logical owner,
         // bypassing the router duplicate cache to test capture's own bound.
         handle_packet(&state, &db_tx, &overflow, first_owner.clone()).await;
@@ -350,7 +354,7 @@ async fn zero_case(case: &str) {
     tokio::time::sleep(Duration::from_millis(25)).await;
     assert!(
         state.auto_zero.lock().unwrap().pending(),
-        "199 distinct samples cannot satisfy the unchanged minimum"
+        "{last_index} distinct samples cannot satisfy the unchanged minimum"
     );
     assert!(saved_zero().is_none());
     if blocked {
@@ -360,8 +364,8 @@ async fn zero_case(case: &str) {
         {}
         assert_eq!(db_tx.capacity(), 0);
     }
-    std::fs::write(dir.join("clock"), (100000 + timestamp(199)).to_string()).unwrap();
-    let mut last = Box::pin(handle_packet(&state, &db_tx, &overflow, packet(199)));
+    std::fs::write(dir.join("clock"), (100000 + timestamp(last_index)).to_string()).unwrap();
+    let mut last = Box::pin(handle_packet(&state, &db_tx, &overflow, packet(last_index)));
     let late_start_fill_admitted = kg50 && state.is_command_allowed(&TelemetryCommand::StartFill);
     if blocked {
         // This child runs a single-thread executor. Poll the actual handler to
@@ -383,7 +387,7 @@ async fn zero_case(case: &str) {
             let ingress = crate::gse::mass_ingress_snapshot(&rt);
             assert_eq!(
                 ingress["source_timestamp_ms"].as_i64(),
-                Some(1767225700000 + timestamp(199) as i64),
+                Some(1767225700000 + timestamp(last_index) as i64),
                 "canonical calibrated mass must advance before raw/composite recorder backpressure"
             );
             if kg50 {
@@ -405,7 +409,7 @@ async fn zero_case(case: &str) {
         }
     })
     .await
-    .expect("200th live sample must reach capture independently of a blocked recorder");
+    .expect("the last needed live sample must reach capture independently of a blocked recorder");
     assert_eq!(
         saved_zero(),
         Some(0.2),
@@ -447,10 +451,10 @@ async fn zero_case(case: &str) {
     }
     assert_eq!(
         recorded_raw,
-        if case == "replay" { 201 } else { 200 },
+        if case == "replay" { count + 1 } else { count },
         "raw recording samples remain intact; capture dedup does not filter the recorder"
     );
-    let mut expected_sources: Vec<i64> = (0..200)
+    let mut expected_sources: Vec<i64> = (0..count)
         .map(|i| (1767225700000 + timestamp(i)) as i64)
         .collect();
     if case == "replay" {
@@ -463,8 +467,8 @@ async fn zero_case(case: &str) {
         "source capture timestamps must survive normalized rows unchanged"
     );
     println!(
-        "CASE {case}:200 distinct samples,last_at={}ms,stable band0kg,rawrecorded200,capture saved",
-        timestamp(199)
+        "CASE {case}:{count} distinct samples,last_at={}ms,stable band0kg,rawrecorded{count},capture saved",
+        timestamp(last_index)
     );
 }
 
@@ -715,7 +719,10 @@ async fn rejected_source_case(case: &str) {
     let mut raw_rows = 0;
     for i in 0..200u64 {
         std::fs::write(dir.join("clock"), (100000 + i * 25).to_string()).unwrap();
-        let source = 1767225700000 + i * 25 - if case == "stale_source" { 5000 } else { 0 };
+        // Stale: older than both the tare window (2 s) and the mass source
+        // capture window (VALVE_REPORT_FRESH_MS, 5 s, inclusive).
+        let stale_ms = gse_sequence::VALVE_REPORT_FRESH_MS + 1_000;
+        let source = 1767225700000 + i * 25 - if case == "stale_source" { stale_ms } else { 0 };
         let packet = Packet::new(
             crate::telemetry_schema::data_type("KG1000"),
             &[crate::telemetry_schema::endpoint("GROUND_STATION")],
