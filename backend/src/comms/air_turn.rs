@@ -67,6 +67,10 @@ pub(super) fn note_heard_frame(payload: &[u8]) {
         if source == Some(rfd_capacity::HeardSource::Station) {
             rrls_abort_repeat_note_heard(payload, local);
         }
+        // An RRLS's own frame: the station keeps the RRLS's slot clear.
+        if source.is_none() && !crate::rrls::is_rrls() {
+            slot_grid::note_rrls_heard(local);
+        }
     }
     if source != Some(rfd_capacity::HeardSource::AvBay) {
         return;
@@ -411,6 +415,26 @@ impl AbortGapCopies {
         self.last_copy = Some(now_ms);
         Some(bytes.clone())
     }
+    /// On the locked grid: the copy to write now, if one is due. One goes in
+    /// every turn's station window (`slot_open`: the window takes an Abort
+    /// now and no Abort-critical write went in it yet this turn).
+    pub(crate) fn take_due_slot(
+        &mut self,
+        now_ms: u64,
+        slot_open: bool,
+        sticky: bool,
+    ) -> Option<Vec<u8>> {
+        let (_, bytes, first) = self.current.as_ref()?;
+        if !sticky && now_ms.saturating_sub(*first) >= ABORT_GAP_COPY_WINDOW_MS {
+            self.current = None;
+            return None;
+        }
+        if !slot_open {
+            return None;
+        }
+        self.last_copy = Some(now_ms);
+        Some(bytes.clone())
+    }
     /// The SDK no longer holds the packet: every owner acknowledged it. A
     /// sticky operator Abort is not retired by acknowledgements: only the
     /// rocket's Aborted state (or the operator) ends it (abort_sticky_owed).
@@ -456,6 +480,20 @@ pub(crate) fn set_abort_sticky_owed(owed: bool) {
 }
 pub(crate) fn abort_sticky_owed() -> bool {
     ABORT_STICKY_OWED.load(std::sync::atomic::Ordering::Acquire)
+}
+/// The station owes the AV bay an Abort on the radio: an operator Abort not
+/// yet confirmed, or an Abort whose copies still run (an automatic Abort
+/// within ABORT_GAP_COPY_WINDOW_MS).
+pub(crate) fn abort_owed() -> bool {
+    abort_sticky_owed()
+        || ABORT_GAP_COPIES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|copies| copies.current.as_ref())
+            .is_some_and(|(_, _, first)| {
+                abort_state_now_ms().saturating_sub(*first) < ABORT_GAP_COPY_WINDOW_MS
+            })
 }
 pub(super) static ABORT_GAP_COPIES: std::sync::Mutex<Option<AbortGapCopies>> =
     std::sync::Mutex::new(None);
@@ -598,6 +636,25 @@ impl UartWriteState {
     pub(super) fn new_abort_write(&self, payload: &[u8]) -> bool {
         abort_critical_id(payload).is_some_and(|id| !self.abort_written.contains(&id))
     }
+    /// On the locked grid, an SDK re-send of an ABORT this link already wrote
+    /// in this turn's window (its first write, a gap copy or a re-send: the
+    /// same packet ID) is complete without a second write: the window carries
+    /// one Abort, and a held re-send would stall the station's uplink.
+    pub(super) fn abort_resend_absorbed(&self, payload: &[u8]) -> bool {
+        if SENDING_ABORT_GAP_COPY.load(std::sync::atomic::Ordering::Acquire)
+            || !is_abort_frame(payload)
+            || self.new_abort_write(payload)
+        {
+            return false;
+        }
+        let wall = Instant::now();
+        let clock = crate::simulation_clock_ms();
+        self.radio_capacity
+            .as_ref()
+            .is_some_and(|cap| cap.turn_slots_locked(wall, clock))
+            && slot_grid::grid_now(slot_grid::local_ms(wall, clock))
+                .is_some_and(|(turn, _)| slot_grid::abort_written_in(turn))
+    }
     pub(super) fn note_abort_critical_written(&mut self, payload: &[u8]) {
         let Some(id) = abort_critical_id(payload) else {
             return;
@@ -682,25 +739,37 @@ impl UartWriteState {
             .as_ref()
             .filter(|cap| cap.turn_slots_locked(wall, clock))
         {
-            // An SDK re-send of a packet whose gap copy just went waits: one
-            // copy per slot (the slot holds one Abort pair).
-            let copied = !self.new_abort_write(payload)
-                && ABORT_GAP_COPIES
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_ref()
-                    .is_some_and(|copies| copies.copied_recently(id, abort_state_now_ms()));
-            return if !copied && cap.safety_slot_open(wall, clock) {
+            // A re-send of an ABORT already copied this turn is absorbed
+            // before this (abort_resend_absorbed).
+            let _ = id;
+            return if cap.safety_slot_open(wall, clock) {
                 self.sync_turn(true, true);
                 Some(true)
             } else {
                 None
             };
         }
-        // This link's first write of the packet goes at once. AbortCopies and
-        // the gap copies are process-wide: another link that already carried
-        // the same Abort must not turn this link's first copy into a re-send.
+        // This link's first write of the packet: with the slot rules on and
+        // the station taking turns with RF (the grid not locked yet), it takes
+        // the station's next heard gap, never RF's air (an out-of-turn write
+        // met RF's burst more often than not); with them off, or no turns, it
+        // goes at once. AbortCopies and the gap copies are process-wide:
+        // another link that already carried the same Abort must not turn
+        // this link's first copy into a re-send.
         if self.new_abort_write(payload) {
+            let (turns, gap_open) = self
+                .radio_capacity
+                .as_ref()
+                .filter(|cap| cap.turn_gated())
+                .map_or((false, true), |cap| {
+                    (
+                        cap.turn_taking_now(wall, clock),
+                        cap.turn_gap_open(wall, clock),
+                    )
+                });
+            if first_abort_waits_for_gap(slot_grid::slots_enabled(), turns, gap_open) {
+                return None;
+            }
             self.sync_turn(true, true);
             return Some(true);
         }
@@ -736,6 +805,14 @@ impl UartWriteState {
             AbortWrite::Hold => None,
         }
     }
+}
+
+/// The first write of an Abort waits (for the station's heard gap after RF's
+/// air) only with the slot rules on, while the station takes turns with RF
+/// and the gap is not open now. With the rules off, or no turns (RF silent,
+/// relaying), it goes at once.
+pub(crate) fn first_abort_waits_for_gap(slots_enabled: bool, turns: bool, gap_open: bool) -> bool {
+    slots_enabled && turns && !gap_open
 }
 
 /// A standby RRLS repeats the station's operator Abort in its own slot

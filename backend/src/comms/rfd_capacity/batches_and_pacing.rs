@@ -350,7 +350,12 @@ impl Capacity {
         // otherwise ended the turn after one frame. The fullnet showed the
         // station's heartbeats, time sync and receipts starved that way (time
         // sync went stale in the park and the AV-bay clocks drifted).
-        (self.turn_paced(wall, virtual_ms) || Self::reached(self.next, wall, virtual_ms))
+        // On the locked grid the window bounds the station's air the same way.
+        (self.turn_paced(wall, virtual_ms)
+            || self
+                .gate()
+                .is_some_and(|turn| turn.slot_gate(wall, virtual_ms).is_some())
+            || Self::reached(self.next, wall, virtual_ms))
             && self.packet_ready(wall, virtual_ms)
     }
     /// Taking turns with the AV bay (not standby, not free-running).
@@ -384,18 +389,19 @@ impl Capacity {
                 },
             )
         };
-        // A packet started in a slot takes joining frames only while the
-        // slot's write can still hold them (slot_grid::slot_capacity): its
-        // start window plus the UART time of what the slot carries.
-        let slot_bytes = self
-            .gate()
-            .map_or(0, |turn| u64::from(turn.slot_packet_bytes));
-        let burst_ms = if slot_bytes > 0 {
-            super::super::slot_grid::WRITE_START_WINDOW_MS
-                + (slot_bytes * 10_000).div_ceil(u64::from(self.uart_baud))
-        } else {
-            self.effective_burst_ms()
-        };
+        // On the locked grid the window decides: frames join or start modem
+        // packets while they fit it (slot_write_fits places each against the
+        // air this link already wrote in the turn).
+        if let Some(open) = self.gate().and_then(|turn| {
+            TurnGate {
+                bypass: false,
+                ..*turn
+            }
+            .slot_gate(wall, virtual_ms)
+        }) {
+            return open || self.gate().is_some_and(|turn| turn.bypass);
+        }
+        let burst_ms = self.effective_burst_ms();
         let within_burst = self.packet_started.is_some_and(|(started, virtual_start)| {
             match (virtual_ms, virtual_start) {
                 (Some(now), Some(start)) => now.saturating_sub(start) < burst_ms,
@@ -406,11 +412,7 @@ impl Capacity {
         // share at the UART rate, less one small frame (port of 52c5c3a:
         // frames started up to 30 ms into the write took station writes to
         // about 430 B at fullnet p95, ending on RF's next burst).
-        let burst_bytes = if slot_bytes > 0 {
-            slot_bytes
-        } else {
-            burst_ms.saturating_mul(u64::from(self.uart_baud)) / 10_000
-        };
+        let burst_bytes = burst_ms.saturating_mul(u64::from(self.uart_baud)) / 10_000;
         let joins_burst = within_burst
             && self.gate().is_none_or(|turn| {
                 turn.bypass
@@ -586,6 +588,11 @@ impl Capacity {
                 _ => wall >= next_wall,
             }
         });
+        if framed_bytes > 0
+            && let Some(turn) = self.gate_mut()
+        {
+            turn.note_slot_write(wall, virtual_ms, framed_bytes as u64);
+        }
         if boundary_passed {
             self.packet_started = Some((wall, virtual_ms));
             if let Some(turn) = self.gate_mut() {

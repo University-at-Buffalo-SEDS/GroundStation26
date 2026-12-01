@@ -79,6 +79,16 @@ impl UartWriteState {
             } else {
                 (!crate::rrls::primary_relaying()).then_some(slot_grid::SlotOwner::Station)
             });
+            // The station's window: it runs on into the RRLS's slot only with
+            // no RRLS heard and no Abort owed, and an owed Abort goes first.
+            if !self.relay_link && slot_grid::slots_enabled() {
+                let local = slot_grid::local_ms(Instant::now(), crate::simulation_clock_ms());
+                let owed = abort_owed();
+                let abort_first = owed
+                    && slot_grid::grid_now(local)
+                        .is_some_and(|(turn, _)| !slot_grid::abort_written_in(turn));
+                cap.set_turn_slot_context(slot_grid::rrls_absent(local) && !owed, abort_first);
+            }
             cap.set_turn_bypass(bypass);
             cap.set_turn_mesh_own(false);
             // A standby RRLS's own frames wait (bounded) for quiet air.

@@ -1,82 +1,139 @@
 use super::*;
 
-/// The air a write of `bytes` started at `start_us` holds: earliest start,
-/// latest end (us, the writer's clock).
-fn air_span_us(start_us: u64, bytes: u64) -> (u64, u64) {
-    (
-        start_us + (SERIAL_BREAK_MS + TX_SETUP_MIN_MS) * 1000,
-        // write_span_us counts the whole start window as lateness.
-        start_us + write_span_us(bytes) - WRITE_START_WINDOW_MS * 1000,
-    )
+/// A tiny deterministic generator for the property checks below.
+struct XorShift(u64);
+impl XorShift {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n.max(1)
+    }
+}
+
+/// What the modem does with a run of writes (us into the turn, the writer's
+/// clock): bytes that reach it within S6 of the last join its open packet;
+/// a packet goes on air S6 after its last UART bit plus a 4-7 ms setup, after
+/// the packet before it, split at AIR_PACKET_MAX_BYTES. Returns each packet's
+/// (air start, air end).
+fn modem_air(writes: &[(u64, u64)], rng: &mut XorShift) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    let mut packet: Option<(u64, u64)> = None; // (bytes, last UART bit)
+    let flush = |packet: (u64, u64), out: &mut Vec<(u64, u64)>, rng: &mut XorShift| {
+        let setup = TX_SETUP_MIN_MS * 1000 + rng.below(PHY.tx_setup_jitter_ms * 1000 + 1);
+        let ready = packet.1 + SERIAL_BREAK_MS * 1000;
+        let start = ready.max(out.last().map_or(0, |last| last.1)) + setup;
+        out.push((start, start + air_us(packet.0)));
+    };
+    for &(at, bytes) in writes {
+        // The UART starts up to WRITE_LATENCY_MS after the check.
+        let begin = at + rng.below(WRITE_LATENCY_MS * 1000 + 1);
+        packet = Some(match packet {
+            Some((open, last)) if begin < last + SERIAL_BREAK_MS * 1000 => {
+                (open + bytes, begin.max(last) + uart_us(bytes))
+            }
+            Some(closed) => {
+                flush(closed, &mut out, rng);
+                (bytes, begin + uart_us(bytes))
+            }
+            None => (bytes, begin + uart_us(bytes)),
+        });
+    }
+    if let Some(open) = packet {
+        flush(open, &mut out, rng);
+    }
+    out
 }
 
 #[test]
-fn slot_plan_guards_hold() {
+fn window_plan_values() {
+    // The documented plan (docs/backend/radio-slot-grid.md "The turn").
+    assert_eq!(STATION_OPEN_MS, 106);
+    assert_eq!(RRLS_OPEN_MS, 164);
+    assert_eq!(STATION_DEADLINE_MS, 173);
+    assert_eq!(RRLS_DEADLINE_MS, 205);
+    assert_eq!(STATION_ALONE_DEADLINE_MS, 209);
+    let shared = window_capacity(window(SlotOwner::Station, 0, false));
+    let alone = window_capacity(window(SlotOwner::Station, 1, true));
+    let rrls = window_capacity(window(SlotOwner::Rrls, 1, false));
+    eprintln!(
+        "station {shared} B (alone {alone} B), RRLS {rrls} B, Abort by {ABORT_LATEST_OPEN_MS} ms"
+    );
+    assert!(shared >= 210, "{shared}");
+    assert!(alone >= 330, "{alone}");
+    assert!(rrls >= RRLS_SLOT_BYTES, "{rrls}");
+    assert!(ABORT_LATEST_OPEN_MS >= 126, "{ABORT_LATEST_OPEN_MS}");
+    // Join turns keep the RRLS's slot clear even with no RRLS heard.
+    assert_eq!(
+        window(SlotOwner::Station, 5, true).deadline_ms,
+        STATION_DEADLINE_MS
+    );
+}
+
+#[test]
+fn window_guards_hold() {
+    // Neighbouring air with each follower's clock off by its whole error
+    // budget (the station is the time source: error 0).
     let err = NETWORK_TIME_ERROR_MS * 1000;
     let margin = GUARD_MARGIN_MS * 1000;
-    // Every write that fits its slot, started anywhere in the start window,
-    // keeps its air clear of its neighbours with each node's clock off by its
-    // whole error budget (the station is the time source: error 0).
-    let station_err = |slot: &Slot| {
-        if slot.owner == SlotOwner::Rrls {
-            err
+    let earliest_air = |open_ms: u64| (open_ms + SERIAL_BREAK_MS + TX_SETUP_MIN_MS) * 1000;
+    // RF (late) -> station.
+    assert!(RF_AIR_END_MS * 1000 + err + margin <= earliest_air(STATION_OPEN_MS));
+    // Station -> RRLS (early).
+    assert!(STATION_DEADLINE_MS * 1000 + margin <= earliest_air(RRLS_OPEN_MS) - err);
+    // RRLS (late) -> RF's next turn (early).
+    let rf_next = (GRID_PERIOD_MS + SERIAL_BREAK_MS + TX_SETUP_MIN_MS) * 1000 - err;
+    assert!(RRLS_DEADLINE_MS * 1000 + err + margin <= rf_next);
+    // Station alone -> RF's next turn.
+    assert!(STATION_ALONE_DEADLINE_MS * 1000 + margin <= rf_next);
+}
+
+#[test]
+fn the_cursor_bounds_what_the_modem_puts_on_air() {
+    // Random runs of writes admitted by WindowCursor::fits, played through
+    // the modem model with random host latency and setup jitter: every air
+    // packet starts after the window opens (RF clear) and ends by the
+    // window's deadline.
+    let mut rng = XorShift(0x5eed_1234_9876_abcd);
+    for case in 0..4_000u64 {
+        let owner = if case % 3 == 0 {
+            SlotOwner::Rrls
         } else {
-            0
+            SlotOwner::Station
+        };
+        let w = window(owner, case, case % 2 == 0);
+        let mut cursor = WindowCursor::default();
+        let mut writes = Vec::new();
+        let mut t = w.open_ms * 1000 + rng.below(4_000);
+        while t < w.deadline_ms * 1000 {
+            let bytes = 1 + rng.below(160);
+            let phase_ms = t / 1000;
+            if cursor.fits(case, phase_ms, bytes, w) {
+                cursor.note(case, phase_ms * 1000, bytes, shared_deadline_ms(owner));
+                writes.push((phase_ms * 1000, bytes));
+                t = phase_ms * 1000 + uart_us(bytes) + rng.below(14_000);
+            } else {
+                t += 1_000;
+            }
         }
-    };
-    let mut previous_end = RF_AIR_END_MS * 1000 + err; // RF late
-    for slot in SLOTS {
-        let cap = slot_capacity(slot);
-        assert!(
-            cap >= slot.max_bytes || slot.index == 2,
-            "slot {} holds {} B",
-            slot.index,
-            cap
-        );
-        for bytes in [1, cap / 2, cap] {
-            for late in 0..WRITE_START_WINDOW_MS {
-                let start = (slot.open_ms + late) * 1000;
-                let (first, last) = air_span_us(start, bytes);
-                // Writer early/late by its error.
-                let first = first - station_err(&slot);
-                let last = last + station_err(&slot);
+        for _ in 0..8 {
+            for (start, end) in modem_air(&writes, &mut rng) {
                 assert!(
-                    first >= previous_end + margin,
-                    "slot {} {bytes} B starts {first} before {previous_end}",
-                    slot.index
+                    start >= (w.open_ms + SERIAL_BREAK_MS + TX_SETUP_MIN_MS) * 1000,
+                    "case {case}: air at {start} before the window"
                 );
                 assert!(
-                    last <= (slot.air_deadline_ms * 1000) + station_err(&slot),
-                    "slot {} {bytes} B ends past its deadline",
-                    slot.index
+                    end <= w.deadline_ms * 1000,
+                    "case {case}: air to {end} past {} ({writes:?})",
+                    w.deadline_ms
                 );
             }
         }
-        let (_, latest) = air_span_us((slot.open_ms + WRITE_START_WINDOW_MS) * 1000, cap);
-        previous_end = latest + station_err(&slot);
     }
-    // RF's next turn: earliest air (RF early by its error).
-    let rf_next = (GRID_PERIOD_MS + SERIAL_BREAK_MS + TX_SETUP_MIN_MS) * 1000 - err;
-    assert!(
-        previous_end + margin <= rf_next,
-        "slot 2 ends {previous_end}, RF {rf_next}"
-    );
 }
 
 #[test]
-fn slot_plan_values() {
-    // The documented plan (docs/backend/rfd-modem-check.md "Slot grid").
-    let open: Vec<u64> = SLOTS.iter().map(|s| s.open_ms).collect();
-    let caps: Vec<u64> = SLOTS.iter().map(|s| slot_capacity(*s)).collect();
-    assert_eq!(open, [106, 145, 176]);
-    assert!(
-        caps[0] >= SLOT0_BYTES && caps[1] >= SLOT1_BYTES && caps[2] >= 48,
-        "{caps:?}"
-    );
-}
-
-#[test]
-fn abort_pair_fits_the_safety_slot_and_the_abort_fits_the_rrls_slot() {
+fn abort_pair_fits_the_station_window_and_the_abort_fits_the_rrls_slot() {
     use sedsnet::packet::Packet;
     use std::sync::Arc;
     let ts = 1_800_000_000_123;
@@ -111,9 +168,9 @@ fn abort_pair_fits_the_safety_slot_and_the_abort_fits_the_rrls_slot() {
     };
     let pair = (wire(&abort) + wire(&state)) as u64;
     eprintln!("ABORT {} B, FLIGHT_STATE {} B", wire(&abort), wire(&state));
-    assert!(pair <= SLOT0_BYTES, "Abort pair {pair} B");
+    assert!(pair <= ABORT_PAIR_BYTES, "Abort pair {pair} B");
     assert!(
-        wire(&abort) as u64 <= SLOT1_BYTES,
+        wire(&abort) as u64 <= RRLS_SLOT_BYTES,
         "ABORT {} B",
         wire(&abort)
     );
@@ -227,30 +284,6 @@ fn off_grid_air_drops_the_lock_for_a_while() {
 }
 
 #[test]
-fn slots_open_only_in_their_start_windows_and_by_owner() {
-    assert_eq!(open_slot(SlotOwner::Station, 105), None);
-    assert_eq!(open_slot(SlotOwner::Station, 106).map(|s| s.index), Some(0));
-    assert_eq!(open_slot(SlotOwner::Station, 108).map(|s| s.index), Some(0));
-    assert_eq!(
-        open_slot(SlotOwner::Station, 109),
-        None,
-        "start window passed"
-    );
-    assert_eq!(
-        open_slot(SlotOwner::Station, 145),
-        None,
-        "slot 1 is the RRLS's"
-    );
-    assert_eq!(open_slot(SlotOwner::Rrls, 145).map(|s| s.index), Some(1));
-    assert_eq!(open_slot(SlotOwner::Rrls, 106), None);
-    assert_eq!(open_slot(SlotOwner::Station, 176).map(|s| s.index), Some(2));
-    for phase in 0..SLOTS[0].open_ms {
-        assert_eq!(open_slot(SlotOwner::Station, phase), None, "RF's window");
-        assert_eq!(open_slot(SlotOwner::Rrls, phase), None, "RF's window");
-    }
-}
-
-#[test]
 fn turn_phase_follows_network_time() {
     assert_eq!(turn_phase(1_800_000_000_000), (9_000_000_000, 0));
     assert_eq!(turn_phase(1_800_000_000_106), (9_000_000_000, 106));
@@ -305,30 +338,34 @@ fn slotted(owner: SlotOwner) -> crate::comms::rfd_capacity::Capacity {
 }
 
 #[test]
-fn station_writes_only_in_slots_0_and_2_once_each_turn() {
+fn the_station_writes_only_in_its_window() {
     let wall = Instant::now();
-    // Simulation ms 10_000 is the start of a turn.
+    // Simulation ms 10_000 is the start of a turn (turn 50: not a join turn).
     lock_grid_for_test(Some((10_000, 0)));
     let mut cap = slotted(SlotOwner::Station);
     // RF's AV-bay air keeps the heard-gap rules from mattering.
     cap.note_air_rx((wall, Some(10_090)));
-    for t in [
-        10_000, 10_050, 10_105, 10_110, 10_120, 10_145, 10_150, 10_175, 10_180, 10_199,
-    ] {
+    for t in [10_000, 10_050, 10_105, 10_175, 10_180, 10_199] {
         assert!(
             !cap.turn_gap_open(wall, Some(t)),
             "closed at phase {}",
             t - 10_000
         );
     }
-    assert!(cap.turn_gap_open(wall, Some(10_106)), "slot 0");
-    assert!(cap.turn_gap_open(wall, Some(10_176)), "slot 2");
-    // A write in slot 0 uses it; slot 2 stays.
-    assert!(cap.packet_ready(wall, Some(10_106)));
-    cap.committed(wall, Some(10_106), 40);
-    assert!(!cap.turn_gap_open(wall, Some(10_107)), "slot 0 used");
-    assert!(cap.turn_gap_open(wall, Some(10_176)), "slot 2 still free");
-    // Next turn: slot 0 again.
+    for t in [10_106, 10_120, 10_150] {
+        assert!(cap.turn_gap_open(wall, Some(t)), "open at {}", t - 10_000);
+    }
+    // Several frames go in one turn, packed back to back, while they fit.
+    let mut at = 10_106;
+    let mut sent = 0;
+    while cap.packet_ready(wall, Some(at)) && cap.slot_write_fits(60, wall, Some(at)) {
+        cap.committed(wall, Some(at), 60);
+        sent += 1;
+        at += 6;
+    }
+    assert!(sent >= 3, "{sent} frames of 60 B");
+    assert!(!cap.slot_write_fits(60, wall, Some(10_174)));
+    // Next turn: open again.
     assert!(cap.turn_gap_open(wall, Some(10_306)));
     // Unlocked: the heard-gap rules return (the quiet gap after RF's next
     // air is open at any phase).
@@ -338,70 +375,66 @@ fn station_writes_only_in_slots_0_and_2_once_each_turn() {
 }
 
 #[test]
-fn slots_hold_through_a_missed_burst() {
-    // Free-running: no AV-bay air heard for 600 ms, the grid still places
-    // the slots (the heard-gap rules would open at any phase after 1 s).
+fn with_no_rrls_the_station_window_runs_on_in_a_packet_of_its_own() {
     let wall = Instant::now();
     lock_grid_for_test(Some((20_000, 0)));
     let mut cap = slotted(SlotOwner::Station);
-    cap.note_air_rx((wall, Some(19_000)));
-    assert!(!cap.turn_gap_open(wall, Some(20_050)));
-    assert!(cap.turn_gap_open(wall, Some(20_106)));
-    assert!(!cap.turn_gap_open(wall, Some(20_160)));
+    cap.note_air_rx((wall, Some(19_990)));
+    // Turn 101 (20_200): not a join turn.
+    cap.set_turn_slot_context(true, false);
+    assert!(
+        cap.turn_gap_open(wall, Some(20_380)),
+        "open past the shared deadline"
+    );
+    cap.set_turn_slot_context(false, false);
+    assert!(!cap.turn_gap_open(wall, Some(20_380)), "RRLS heard: closed");
+    cap.set_turn_slot_context(true, false);
+    // 200 B at 106 end by the shared deadline; 100 B more joining that
+    // packet would not.
+    assert!(cap.slot_write_fits(200, wall, Some(20_306)));
+    cap.committed(wall, Some(20_306), 200);
+    assert!(
+        !cap.slot_write_fits(100, wall, Some(20_326)),
+        "would join the first packet past 175"
+    );
+    // Once the first packet closed (S6 after its last byte) it goes on its own.
+    assert!(cap.slot_write_fits(100, wall, Some(20_336)));
+    // A join turn (turn 105) keeps 175.
+    assert!(!cap.turn_gap_open(wall, Some(21_000 + 180)));
     lock_grid_for_test(None);
 }
 
 #[test]
-fn a_standby_rrls_writes_its_own_frames_only_in_slot_1() {
+fn an_owed_abort_goes_first_in_the_window() {
     let wall = Instant::now();
     lock_grid_for_test(Some((30_000, 0)));
-    let mut cap = slotted(SlotOwner::Rrls);
-    cap.set_turn_sense(true, wall, Some(30_000));
+    let mut cap = slotted(SlotOwner::Station);
+    cap.note_air_rx((wall, Some(29_990)));
+    cap.set_turn_slot_context(false, true);
+    assert!(!cap.turn_gap_open(wall, Some(30_106)), "the Abort first");
+    assert!(cap.safety_slot_open(wall, Some(30_106)));
     assert!(
-        !cap.turn_gap_open(wall, Some(30_106)),
-        "the station's slot 0"
+        !cap.turn_gap_open(wall, Some(30_000 + ABORT_LATEST_OPEN_MS)),
+        "held while the Abort could still go"
     );
-    assert!(cap.turn_gap_open(wall, Some(30_145)), "slot 1");
     assert!(
-        !cap.turn_gap_open(wall, Some(30_176)),
-        "the station's slot 2"
+        cap.turn_gap_open(wall, Some(30_001 + ABORT_LATEST_OPEN_MS)),
+        "past the Abort's latest start: routine frames go"
     );
-    // Relayed data keeps the RRLS's pacing (not held for a slot).
-    cap.set_turn_sense(false, wall, Some(30_176));
-    assert!(cap.turn_gap_open(wall, Some(30_176)));
+    // Written: the rest of the window is open.
+    cap.set_turn_slot_context(false, false);
+    assert!(cap.turn_gap_open(wall, Some(30_107)));
     lock_grid_for_test(None);
 }
 
 #[test]
-fn slot_writes_carry_what_their_slot_holds() {
-    let wall = Instant::now();
-    lock_grid_for_test(Some((40_000, 0)));
-    let cap = slotted(SlotOwner::Station);
-    let small = slot_capacity(SLOTS[2]) as usize;
-    assert!(cap.slot_write_fits(small, wall, Some(40_176)));
-    assert!(
-        !cap.slot_write_fits(small + 1, wall, Some(40_176)),
-        "waits for slot 0"
-    );
-    assert!(cap.slot_write_fits(SLOT0_BYTES as usize, wall, Some(40_106)));
-    // Larger than any slot: slot 0 takes it rather than strand it.
-    assert!(cap.slot_write_fits(400, wall, Some(40_106)));
-    lock_grid_for_test(None);
-    assert!(
-        cap.slot_write_fits(400, wall, Some(40_176)),
-        "no slot rules"
-    );
-}
-
-#[test]
-fn an_abort_goes_in_the_safety_slot_never_out_of_turn() {
-    // The gate's view (no process-wide state): the safety slot is open only
-    // in slot 0's start window, used or not.
+fn an_abort_goes_in_the_station_window_never_out_of_turn() {
+    // The gate's view (no process-wide state).
     let wall = Instant::now();
     lock_grid_for_test(Some((50_000, 0)));
     let mut cap = slotted(SlotOwner::Station);
     assert!(cap.turn_slots_locked(wall, Some(50_040)));
-    for phase in [0, 40, 105, 109, 145, 176, 199] {
+    for phase in [0, 40, 105, 140, 176, 199] {
         assert!(
             !cap.safety_slot_open(wall, Some(50_000 + phase)),
             "phase {phase}"
@@ -410,16 +443,25 @@ fn an_abort_goes_in_the_safety_slot_never_out_of_turn() {
     assert!(cap.safety_slot_open(wall, Some(50_106)));
     cap.committed(wall, Some(50_106), 40);
     assert!(
-        cap.safety_slot_open(wall, Some(50_107)),
-        "an Abort may join a used slot 0"
+        cap.safety_slot_open(wall, Some(50_110)),
+        "an Abort may follow 40 B in the window"
+    );
+    cap.committed(wall, Some(50_110), 150);
+    assert!(
+        !cap.safety_slot_open(wall, Some(50_125)),
+        "the Abort pair no longer ends by the station deadline"
     );
     let mut rrls = slotted(SlotOwner::Rrls);
-    rrls.set_turn_sense(true, wall, Some(50_145));
+    rrls.set_turn_sense(true, wall, Some(50_000 + RRLS_OPEN_MS));
     assert!(
-        rrls.safety_slot_open(wall, Some(50_145)),
-        "the RRLS's slot 1"
+        rrls.safety_slot_open(wall, Some(50_000 + RRLS_OPEN_MS)),
+        "the RRLS's slot"
     );
     assert!(!rrls.safety_slot_open(wall, Some(50_106)));
+    assert!(
+        !rrls.safety_slot_open(wall, Some(50_004 + RRLS_OPEN_MS)),
+        "its Abort no longer fits"
+    );
     lock_grid_for_test(None);
     assert!(!cap.turn_slots_locked(wall, Some(50_040)));
 
@@ -444,7 +486,7 @@ fn an_abort_goes_in_the_safety_slot_never_out_of_turn() {
         let before = quiet();
         let decision = state.sync_turn_for(&abort);
         let after_ms = local_ms(Instant::now(), crate::simulation_clock_ms());
-        if before && quiet() && after_ms.saturating_sub(now) < WRITE_START_WINDOW_MS {
+        if before && quiet() && after_ms.saturating_sub(now) < 2 {
             break Some(decision);
         }
         if started.elapsed() > std::time::Duration::from_secs(30) {
@@ -454,9 +496,10 @@ fn an_abort_goes_in_the_safety_slot_never_out_of_turn() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
     for (phase, expected, why) in [
-        (40, None, "held for slot 0"),
-        (176, None, "slot 2 is routine: still held"),
-        (106, Some(true), "slot 0: never held"),
+        (40, None, "held for the window"),
+        (176, None, "past the Abort's latest start: next turn"),
+        (106, Some(true), "the window: never held"),
+        (115, Some(true), "still in time"),
     ] {
         if let Some(decision) = decide(phase) {
             assert_eq!(decision, expected, "{why}");
@@ -466,7 +509,49 @@ fn an_abort_goes_in_the_safety_slot_never_out_of_turn() {
 }
 
 #[test]
-fn sticky_abort_copies_repeat_every_turn_until_confirmed() {
+fn a_standby_rrls_writes_its_own_frames_only_in_its_slot() {
+    let wall = Instant::now();
+    lock_grid_for_test(Some((60_000, 0)));
+    let mut cap = slotted(SlotOwner::Rrls);
+    cap.set_turn_sense(true, wall, Some(60_000));
+    assert!(
+        !cap.turn_gap_open(wall, Some(60_106)),
+        "the station's window"
+    );
+    assert!(!cap.turn_gap_open(wall, Some(60_000 + RRLS_OPEN_MS - 1)));
+    assert!(
+        cap.turn_gap_open(wall, Some(60_000 + RRLS_OPEN_MS)),
+        "its slot"
+    );
+    assert!(cap.slot_write_fits(RRLS_SLOT_BYTES as usize, wall, Some(60_000 + RRLS_OPEN_MS)));
+    assert!(!cap.slot_write_fits(RRLS_SLOT_BYTES as usize, wall, Some(60_002 + RRLS_OPEN_MS)));
+    // Relayed data keeps the RRLS's pacing (not held for a slot).
+    cap.set_turn_sense(false, wall, Some(60_106));
+    assert!(cap.turn_gap_open(wall, Some(60_106)));
+    lock_grid_for_test(None);
+}
+
+#[test]
+fn a_write_larger_than_the_window_starts_at_its_opening() {
+    let wall = Instant::now();
+    lock_grid_for_test(Some((40_000, 0)));
+    let mut cap = slotted(SlotOwner::Station);
+    cap.note_air_rx((wall, Some(39_990)));
+    // Larger than the window: it takes the opening rather than strand.
+    assert!(cap.slot_write_fits(512, wall, Some(40_106)));
+    assert!(!cap.slot_write_fits(512, wall, Some(40_110)));
+    // Not with an Abort owed.
+    cap.set_turn_slot_context(false, true);
+    assert!(!cap.slot_write_fits(512, wall, Some(40_306)));
+    lock_grid_for_test(None);
+    assert!(
+        cap.slot_write_fits(512, wall, Some(40_176)),
+        "no slot rules"
+    );
+}
+
+#[test]
+fn sticky_abort_copies_go_in_every_window_until_confirmed() {
     use crate::comms::{ABORT_GAP_COPY_WINDOW_MS, AbortGapCopies};
     let mut copies = AbortGapCopies::default();
     copies.note_written(42, b"abort", 1_000);
@@ -476,7 +561,9 @@ fn sticky_abort_copies_repeat_every_turn_until_confirmed() {
     let mut t = 1_000;
     while t < 1_000 + 3 * ABORT_GAP_COPY_WINDOW_MS {
         t += 200;
-        if copies.take_due_sticky(t, true, true).is_some() {
+        // A window that already carried the Abort this turn takes no copy.
+        assert!(copies.take_due_slot(t, false, true).is_none());
+        if copies.take_due_slot(t, true, true).is_some() {
             sent += 1;
         }
     }
@@ -485,21 +572,14 @@ fn sticky_abort_copies_repeat_every_turn_until_confirmed() {
         3 * ABORT_GAP_COPY_WINDOW_MS / 200,
         "one copy every turn, no cap"
     );
-    // Confirmed (every AV-bay board reads Aborted) or Reset: stops.
-    assert!(copies.take_due_sticky(t + 200, true, false).is_none());
-    // An automatic Abort (never sticky) keeps the window.
-    let mut copies = AbortGapCopies::default();
-    copies.note_written(43, b"abort", 0);
-    assert!(
-        copies
-            .take_due_sticky(ABORT_GAP_COPY_WINDOW_MS, true, false)
-            .is_none()
-    );
+    // Confirmed (every AV-bay board reads Aborted) or Reset: an automatic
+    // Abort's window applies, and it is long over.
+    assert!(copies.take_due_slot(t + 200, true, false).is_none());
     // Not sticky: retired on acknowledgement as before.
     let mut copies = AbortGapCopies::default();
     copies.note_written(44, b"abort", 0);
     copies.retire_unless_sticky(|_| false, false);
-    assert!(copies.take_due_sticky(200, true, false).is_none());
+    assert!(copies.take_due_slot(200, true, false).is_none());
 }
 
 #[test]
@@ -546,25 +626,66 @@ fn the_process_grid_locks_on_beacons_and_network_time() {
 }
 
 #[test]
-fn a_refused_write_is_retried_by_the_next_slot_opening() {
+fn a_refused_write_is_retried_by_the_window_opening() {
     let wall = Instant::now();
-    lock_grid_for_test(Some((60_000, 0)));
+    lock_grid_for_test(Some((70_000, 0)));
     let cap = slotted(SlotOwner::Station);
     assert_eq!(
-        cap.ms_until_own_slot(wall, Some(60_000)),
+        cap.ms_until_own_slot(wall, Some(70_000)),
         Some(10),
         "capped at the usual gap"
     );
-    assert_eq!(cap.ms_until_own_slot(wall, Some(60_100)), Some(6));
+    assert_eq!(cap.ms_until_own_slot(wall, Some(70_100)), Some(6));
     assert_eq!(
-        cap.ms_until_own_slot(wall, Some(60_106)),
+        cap.ms_until_own_slot(wall, Some(70_150)),
         Some(1),
         "in the window: retry at once"
     );
-    assert_eq!(cap.ms_until_own_slot(wall, Some(60_170)), Some(6), "slot 2");
-    assert_eq!(cap.ms_until_own_slot(wall, Some(60_199)), Some(10));
+    assert_eq!(cap.ms_until_own_slot(wall, Some(70_199)), Some(10));
     let rrls = slotted(SlotOwner::Rrls);
-    assert_eq!(rrls.ms_until_own_slot(wall, Some(60_140)), Some(5));
+    assert_eq!(
+        rrls.ms_until_own_slot(wall, Some(70_000 + RRLS_OPEN_MS - 6)),
+        Some(6)
+    );
     lock_grid_for_test(None);
-    assert_eq!(cap.ms_until_own_slot(wall, Some(60_100)), None);
+    assert_eq!(cap.ms_until_own_slot(wall, Some(70_100)), None);
+}
+
+#[test]
+fn the_first_abort_write_never_goes_out_of_turn_with_the_rules_on() {
+    use crate::comms::first_abort_waits_for_gap;
+    assert!(
+        first_abort_waits_for_gap(true, true, false),
+        "taking turns, gap closed: wait for it"
+    );
+    assert!(!first_abort_waits_for_gap(true, true, true), "the gap: go");
+    assert!(
+        !first_abort_waits_for_gap(true, false, false),
+        "no turns (RF silent, relaying): go"
+    );
+    assert!(
+        !first_abort_waits_for_gap(false, true, false),
+        "GS_RADIO_SLOTS=0: out of turn, as before"
+    );
+}
+
+#[test]
+fn the_slot_rules_are_on_unless_turned_off() {
+    assert!(slots_enabled_by(None));
+    assert!(slots_enabled_by(Some("1")));
+    assert!(slots_enabled_by(Some("")));
+    for off in ["0", " 0 ", "off", "FALSE", "no"] {
+        assert!(!slots_enabled_by(Some(off)), "{off:?}");
+    }
+}
+
+#[test]
+fn the_station_keeps_the_rrls_slot_clear_once_it_hears_an_rrls() {
+    reset_for_test();
+    assert!(rrls_absent(5_000));
+    note_rrls_heard(5_000);
+    assert!(!rrls_absent(5_001));
+    assert!(!rrls_absent(5_000 + RRLS_ABSENT_HOLD_MS - 1));
+    assert!(rrls_absent(5_000 + RRLS_ABSENT_HOLD_MS));
+    reset_for_test();
 }

@@ -93,6 +93,23 @@
     "trigger": "operator",
     "unix_ms": 1700000060000
   },
+  "mesh": {
+    "airtime_cost_100b_us": 15450,
+    "grid_locked": true,
+    "off_grid_frames": 0,
+    "phy": "RFD900x ASYNC",
+    "rf_beacon_delivery": 0.97,
+    "rf_link_etx": 1.03,
+    "rrls_absent": false,
+    "rrls_deadline_ms": 205,
+    "rrls_heard_age_ms": 350,
+    "rrls_open_ms": 164,
+    "slots_enabled": true,
+    "station_alone_deadline_ms": 209,
+    "station_deadline_ms": 173,
+    "station_open_ms": 106,
+    "turn_period_ms": 200
+  },
   "poll_period_s": null,
   "read_allowed": true,
   "reads": [

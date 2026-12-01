@@ -122,36 +122,39 @@ impl Capacity {
             turn.slot_owner = owner.filter(|_| period == super::super::slot_grid::GRID_PERIOD_MS);
         }
     }
-    /// Ms until one of this link's slots is in its start window (0 while one
-    /// is), on the locked grid; capped at 10 (the worker's usual gap) and at
-    /// least 1 so a refused write is retried within the window.
+    /// The station's window context for the frame being admitted: `alone`,
+    /// no RRLS heard for RRLS_ABSENT_HOLD_MS and no Abort owed; `abort_first`,
+    /// an owed Abort not yet written this turn (see TurnGate).
+    pub(crate) fn set_turn_slot_context(&mut self, alone: bool, abort_first: bool) {
+        if let Some(turn) = self.gate_mut() {
+            turn.slot_alone = alone;
+            turn.slot_abort_first = abort_first;
+        }
+    }
+    /// Ms until this link's window may take a frame, on the locked grid: 1
+    /// while it is open (a refused write is retried at once), otherwise until
+    /// it opens, capped at 10 (the worker's usual gap).
     pub(crate) fn ms_until_own_slot(&self, wall: Instant, virtual_ms: Option<u64>) -> Option<u64> {
-        use super::super::slot_grid::{self as grid, SLOTS, WRITE_START_WINDOW_MS};
-        let owner = self.gate()?.slot_owner?;
-        let (_, phase) = grid::grid_now(grid::local_ms(wall, virtual_ms))?;
-        let period = grid::GRID_PERIOD_MS;
-        let wait = SLOTS
-            .iter()
-            .filter(|slot| slot.owner == owner)
-            .map(|slot| {
-                if phase >= slot.open_ms && phase < slot.open_ms + WRITE_START_WINDOW_MS {
-                    0
-                } else {
-                    (slot.open_ms + period - phase) % period
-                }
-            })
-            .min()?;
+        let turn = self.gate()?;
+        let (_, phase, window) = turn.slot_window(wall, virtual_ms)?;
+        let period = super::super::slot_grid::GRID_PERIOD_MS;
+        let wait = if phase >= window.open_ms && phase < window.deadline_ms {
+            1
+        } else {
+            (window.open_ms + period - phase) % period
+        };
         Some(wait.clamp(1, 10))
     }
     /// The frame being admitted bypasses the turn (set_turn_bypass).
     pub(crate) fn turn_bypassed(&self) -> bool {
         self.gate().is_some_and(|turn| turn.bypass)
     }
-    /// This link's safety slot is in its start window now (see TurnGate).
+    /// An Abort-critical write may go in this link's window now (see TurnGate).
     pub(crate) fn safety_slot_open(&self, wall: Instant, virtual_ms: Option<u64>) -> bool {
         self.gate().is_some_and(|turn| {
             TurnGate {
                 bypass: false,
+                slot_abort_first: false,
                 ..*turn
             }
             .safety_slot_open(wall, virtual_ms)
@@ -168,46 +171,21 @@ impl Capacity {
                 .is_some()
         })
     }
-    /// Whether a write of `bytes` (UART framed) fits the slot rules now: a
-    /// new write carries at most what its slot holds, and a frame joining a
-    /// slot's packet keeps the packet within it. A write larger than any of
-    /// this link's slots may start only in its largest slot (slot 0), where it
-    /// runs into the guard as any such write did before; it is never stranded.
-    /// Outside slot rules: always.
+    /// Whether a write of `bytes` (UART framed) fits this link's window now
+    /// (TurnGate::slot_write_fits). Outside the slot rules: always.
     pub(crate) fn slot_write_fits(
         &self,
         bytes: usize,
         wall: Instant,
         virtual_ms: Option<u64>,
     ) -> bool {
-        use super::super::slot_grid::{SLOTS, slot_capacity};
-        let Some(turn) = self.gate() else {
-            return true;
-        };
-        let gate = TurnGate {
-            bypass: false,
-            ..*turn
-        };
-        let bytes = bytes as u64;
-        let joins = turn.slot_packet_bytes > 0
-            && u64::from(turn.packet_bytes) + bytes <= u64::from(turn.slot_packet_bytes);
-        match gate.slot_gate(wall, virtual_ms) {
-            None => true,
-            Some(false) => turn.slot_packet_bytes == 0 || joins,
-            Some(true) => {
-                let Some((_, slot)) = gate.slot_now(wall, virtual_ms) else {
-                    return true;
-                };
-                let cap = slot_capacity(slot);
-                let biggest = SLOTS
-                    .iter()
-                    .filter(|other| other.owner == slot.owner)
-                    .map(|other| slot_capacity(*other))
-                    .max()
-                    .unwrap_or(cap);
-                joins || bytes <= cap || (bytes > biggest && cap == biggest)
+        self.gate().is_none_or(|turn| {
+            TurnGate {
+                bypass: false,
+                ..*turn
             }
-        }
+            .slot_write_fits(bytes as u64, wall, virtual_ms)
+        })
     }
     /// An RRLS link outside takeover: the gate is kept but does not hold.
     pub(crate) fn set_turn_standby(&mut self, standby: bool) {

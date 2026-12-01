@@ -1,27 +1,32 @@
-//! Numbered gap slots on RF's network-time turn grid (radio mesh plan Part A,
+//! Write windows on RF's network-time turn grid (radio mesh plan Part A,
 //! steps 2-4; reports/Custom RF frontend mesh design.md A2.1).
 //!
 //! RF opens a turn at every multiple of `GRID_PERIOD_MS` of SEDSnet network
 //! time and starts UART writes only in the first `RF_WRITE_WINDOW_MS` of it,
 //! leading each turn with a beacon (an RF "RB" command frame). The gap after
-//! RF's air is numbered:
+//! RF's air belongs to the ground nodes:
 //!
-//! | slot | owner | carries |
+//! | ms after the boundary | owner | carries |
 //! |---|---|---|
-//! | 0 | station | the Abort (ABORT + its FLIGHT_STATE=15) first, then routine frames |
-//! | 1 | RRLS | its HEALTH and mesh control, and its repeat of the station's Abort |
-//! | 2 | station | small routine writes |
+//! | 106 .. air end 173 | station | the Abort (ABORT + its FLIGHT_STATE=15) first, then routine frames |
+//! | 173 .. 209 | station, only while no RRLS is heard | routine frames, in a modem packet of their own |
+//! | 164 .. air end 205 | RRLS | its HEALTH and mesh control, and its repeat of the station's Abort |
 //!
-//! A node writes only when one of its slots opens, on the grid it derives
-//! from network time, whether or not it heard this turn's burst, so a missed
-//! burst never puts a write at a random phase. The plan holds only while the
-//! grid is locked (`GridLock`): network time is available, RF's beacons say
-//! its turns follow the grid, and no AV-bay air is heard where the plan says
-//! RF is quiet. Otherwise every caller keeps the heard-gap rules of before.
+//! A node writes only inside its own window, on the grid it derives from
+//! network time, whether or not it heard this turn's burst, so a missed burst
+//! never puts a write at a random phase. Inside its window it writes as many
+//! frames and modem packets as end on air by the window's deadline: every
+//! write is placed against the latest air end of what the node already wrote
+//! in the turn (`WindowCursor`), with the modem's serial break, TX setup and
+//! air time at their bench worst cases. The plan holds only while the grid is
+//! locked (`GridLock`): network time is available, RF's beacons say its turns
+//! follow the grid, and no AV-bay air is heard where the plan says RF is
+//! quiet. Otherwise every caller keeps the heard-gap rules of before.
 //!
 //! All offsets are ms after the turn boundary on the writer's network clock.
-//! `slot_plan_guards_hold` checks the guard arithmetic below.
+//! `window_guards_hold` checks the guard arithmetic below.
 
+use super::mac_policy;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -37,81 +42,65 @@ pub(crate) const RF_WRITE_WINDOW_MS: u64 = 60;
 pub(crate) const RF_AIR_END_MS: u64 = 115;
 // RF's writes end before its air can, and its air ends before the gap.
 const _: () = assert!(RF_WRITE_WINDOW_MS < RF_AIR_END_MS && RF_AIR_END_MS < GRID_PERIOD_MS);
+/// The radio backend: the RFD900x in ASYNC mode (mac_policy::RFD900X_ASYNC).
+pub(crate) const PHY: mac_policy::Phy = mac_policy::RFD900X_ASYNC;
 /// ASYNC closes an air packet this long after the last UART byte (S6 = 10,
 /// profile `modem.serial_break_ms`).
-pub(crate) const SERIAL_BREAK_MS: u64 = 10;
-/// TX setup after the packet closes: 4 ms + 0..3 ms jitter (RFD900x2 ASYNC
-/// 4.03 bench, 2026-11-10; FirmwareSimulator SedsRadioMedium bench
-/// calibration).
-pub(crate) const TX_SETUP_MIN_MS: u64 = 4;
-pub(crate) const TX_SETUP_JITTER_MS: u64 = 3;
+pub(crate) const SERIAL_BREAK_MS: u64 = PHY.packet_close_ms;
+/// TX setup after the packet closes: 4 ms (+ 0..3 ms jitter, PHY).
+pub(crate) const TX_SETUP_MIN_MS: u64 = PHY.tx_setup_min_ms;
 /// Network-time error budget of a follower against the station (the time
-/// source): RF and the RRLS each. The report bounds it at a quarter of the
-/// slot guard (A2.1).
+/// source): RF and the RRLS each. RF sets its beacon's locked flag only while
+/// its own error bound is within this (RFBoard26 radio_turn_grid.h).
 pub(crate) const NETWORK_TIME_ERROR_MS: u64 = 4;
-/// A slot write must start within this long of the slot opening, or it waits
-/// for the next slot (host scheduling lateness; the radio worker polls every
-/// 1-2 ms).
-pub(crate) const WRITE_START_WINDOW_MS: u64 = 3;
+/// From the admission check to the write's first UART bit: the 1 ms grain of
+/// the grid clock plus the host's write latency (the check and the write run
+/// back to back under the writer's lock).
+pub(crate) const WRITE_LATENCY_MS: u64 = 2;
 /// Spare ms kept between neighbouring air spans.
 pub(crate) const GUARD_MARGIN_MS: u64 = 1;
-/// UART and air rates of the shipped profile, and the modem's per-packet air
-/// framing.
-pub(crate) const UART_BAUD: u64 = 115_200;
-pub(crate) const AIR_BPS: u64 = 64_000;
-pub(crate) const AIR_FRAMING_BYTES: u64 = 20;
+/// The RRLS's slot holds HEALTH or its Abort repeat (the ABORT alone, 79-81 B:
+/// its varint fields vary by a few bytes).
+pub(crate) const RRLS_SLOT_BYTES: u64 = 88;
+/// Budget for the Abort pair (ABORT and its FLIGHT_STATE=15, each in its RR
+/// envelope and UART frame: 112 B, see
+/// `abort_pair_fits_the_station_window_and_the_abort_fits_the_rrls_slot`).
+pub(crate) const ABORT_PAIR_BYTES: u64 = 120;
+pub(crate) const GRID: mac_policy::Grid = mac_policy::Grid {
+    period_ms: GRID_PERIOD_MS,
+    rf_air_end_ms: RF_AIR_END_MS,
+    time_error_ms: NETWORK_TIME_ERROR_MS,
+    write_latency_ms: WRITE_LATENCY_MS,
+    margin_ms: GUARD_MARGIN_MS,
+    rrls_slot_bytes: RRLS_SLOT_BYTES,
+    abort_pair_bytes: ABORT_PAIR_BYTES,
+};
+/// The turn plan (mac_policy::plan): RF, the station (the Abort first), the
+/// RRLS last, so an RRLS that hears the station's Abort copy repeats it in
+/// the same turn.
+pub(crate) const PLAN: mac_policy::Plan = mac_policy::plan(PHY, GRID);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlotOwner {
     Station,
     Rrls,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Slot {
-    pub index: u8,
-    pub owner: SlotOwner,
-    /// The slot opens for writes this many ms after the boundary.
-    pub open_ms: u64,
-    /// The latest air end allowed to a write started in the slot (ms after the
-    /// boundary, on the writer's clock).
-    pub air_deadline_ms: u64,
-    /// The bytes a write started at the slot's opening carries within it.
-    pub max_bytes: u64,
+
+/// UART time of `bytes` (8N1), us.
+pub(crate) const fn uart_us(bytes: u64) -> u64 {
+    PHY.host_us(bytes)
 }
-/// The station's safety slot is sized for the Abort pair (ABORT and its
-/// FLIGHT_STATE=15, each in its RR envelope and UART frame); the RRLS's for
-/// HEALTH or its Abort repeat. See `slot_plan_guards_hold`.
-pub(crate) const SLOT0_BYTES: u64 = 120;
-pub(crate) const SLOT1_BYTES: u64 = 80;
-/// Microseconds from a write's first UART byte to the latest end of its air:
-/// the start window, the UART time, S6, setup with jitter and the air time.
+/// Air time of `bytes` sent as one run of modem packets, us.
+pub(crate) const fn air_us(bytes: u64) -> u64 {
+    PHY.air_us(bytes)
+}
+/// Microseconds from the admission check of a write into an idle modem to the
+/// latest end of its air.
 pub(crate) const fn write_span_us(bytes: u64) -> u64 {
-    WRITE_START_WINDOW_MS * 1000
-        + bytes * 10_000_000 / UART_BAUD
-        + (SERIAL_BREAK_MS + TX_SETUP_MIN_MS + TX_SETUP_JITTER_MS) * 1000
-        + (bytes + AIR_FRAMING_BYTES) * 8_000_000 / AIR_BPS
+    PHY.write_span_us(bytes, WRITE_LATENCY_MS)
 }
-const fn ceil_ms(us: u64) -> u64 {
-    us.div_ceil(1000)
-}
-/// RF's next turn: its earliest air on the station's clock.
-pub(crate) const RF_NEXT_AIR_MS: u64 =
-    GRID_PERIOD_MS + SERIAL_BREAK_MS + TX_SETUP_MIN_MS - NETWORK_TIME_ERROR_MS;
-/// Slot 0 opens so its earliest air follows RF's latest air (RF may run
-/// NETWORK_TIME_ERROR_MS late; the station is the time source).
-const SLOT0_OPEN_MS: u64 =
-    RF_AIR_END_MS + NETWORK_TIME_ERROR_MS + GUARD_MARGIN_MS - SERIAL_BREAK_MS - TX_SETUP_MIN_MS;
-const SLOT0_END_MS: u64 = ceil_ms(SLOT0_OPEN_MS * 1000 + write_span_us(SLOT0_BYTES));
-/// Slot 1 (the RRLS, up to NETWORK_TIME_ERROR_MS early on the station's
-/// clock) opens so its earliest air follows slot 0's latest.
-const SLOT1_OPEN_MS: u64 =
-    SLOT0_END_MS + GUARD_MARGIN_MS + NETWORK_TIME_ERROR_MS - SERIAL_BREAK_MS - TX_SETUP_MIN_MS;
-/// Slot 1's latest air on the station's clock (the RRLS may run late).
-const SLOT1_END_MS: u64 =
-    ceil_ms(SLOT1_OPEN_MS * 1000 + write_span_us(SLOT1_BYTES)) + NETWORK_TIME_ERROR_MS;
-const SLOT2_OPEN_MS: u64 = SLOT1_END_MS + GUARD_MARGIN_MS - SERIAL_BREAK_MS - TX_SETUP_MIN_MS;
-const SLOT2_DEADLINE_MS: u64 = RF_NEXT_AIR_MS - GUARD_MARGIN_MS;
-/// The largest write that fits between `open_ms` and `deadline_ms`.
+/// The largest write into an idle modem, checked at `open_ms`, whose air ends
+/// by `deadline_ms`.
 pub(crate) const fn bytes_within(open_ms: u64, deadline_ms: u64) -> u64 {
     let mut n = 0;
     while n < 1024 && open_ms * 1000 + write_span_us(n + 1) <= deadline_ms * 1000 {
@@ -119,35 +108,189 @@ pub(crate) const fn bytes_within(open_ms: u64, deadline_ms: u64) -> u64 {
     }
     n
 }
-pub(crate) const SLOTS: [Slot; 3] = [
-    Slot {
-        index: 0,
-        owner: SlotOwner::Station,
-        open_ms: SLOT0_OPEN_MS,
-        air_deadline_ms: SLOT0_END_MS,
-        max_bytes: SLOT0_BYTES,
-    },
-    Slot {
-        index: 1,
-        owner: SlotOwner::Rrls,
-        open_ms: SLOT1_OPEN_MS,
-        // On the RRLS's own clock: its span, without the error added above.
-        air_deadline_ms: SLOT1_END_MS - NETWORK_TIME_ERROR_MS,
-        max_bytes: SLOT1_BYTES,
-    },
-    Slot {
-        index: 2,
-        owner: SlotOwner::Station,
-        open_ms: SLOT2_OPEN_MS,
-        air_deadline_ms: SLOT2_DEADLINE_MS,
-        max_bytes: bytes_within(SLOT2_OPEN_MS, SLOT2_DEADLINE_MS),
-    },
-];
-/// The safety slot of each owner: where an Abort goes.
-pub(crate) const fn safety_slot(owner: SlotOwner) -> u8 {
+pub(crate) const RF_NEXT_AIR_MS: u64 = PLAN.rf_next_air_ms;
+pub(crate) const STATION_OPEN_MS: u64 = PLAN.station_open_ms;
+pub(crate) const RRLS_DEADLINE_MS: u64 = PLAN.rrls_deadline_ms;
+pub(crate) const RRLS_OPEN_MS: u64 = PLAN.rrls_open_ms;
+pub(crate) const STATION_DEADLINE_MS: u64 = PLAN.station_deadline_ms;
+pub(crate) const STATION_ALONE_DEADLINE_MS: u64 = PLAN.station_alone_deadline_ms;
+pub(crate) const ABORT_LATEST_OPEN_MS: u64 = PLAN.abort_latest_open_ms;
+const _: () = assert!(
+    STATION_OPEN_MS < ABORT_LATEST_OPEN_MS
+        && STATION_DEADLINE_MS < RRLS_OPEN_MS + SERIAL_BREAK_MS + TX_SETUP_MIN_MS
+        && RRLS_DEADLINE_MS + NETWORK_TIME_ERROR_MS < RF_NEXT_AIR_MS
+        && STATION_ALONE_DEADLINE_MS < RF_NEXT_AIR_MS
+);
+/// Every JOIN_TURN_EVERY-th turn the station keeps to STATION_DEADLINE_MS even
+/// with no RRLS heard, so an RRLS that joins is heard within a second.
+pub(crate) const JOIN_TURN_EVERY: u64 = 5;
+/// The station uses the RRLS's part of the turn only once it has heard no
+/// RRLS frame for this long.
+pub(crate) const RRLS_ABSENT_HOLD_MS: u64 = 10_000;
+
+/// A node's write window in one turn: writes are checked from `open_ms` and
+/// their air ends by `deadline_ms` (the writer's clock).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Window {
+    pub owner: SlotOwner,
+    pub open_ms: u64,
+    pub deadline_ms: u64,
+}
+/// The window of `owner` in `turn`. `alone`: the station has heard no RRLS
+/// for RRLS_ABSENT_HOLD_MS and owes no Abort (station only).
+pub(crate) const fn window(owner: SlotOwner, turn: u64, alone: bool) -> Window {
     match owner {
-        SlotOwner::Station => 0,
-        SlotOwner::Rrls => 1,
+        SlotOwner::Station => Window {
+            owner,
+            open_ms: STATION_OPEN_MS,
+            deadline_ms: if alone && turn % JOIN_TURN_EVERY != 0 {
+                STATION_ALONE_DEADLINE_MS
+            } else {
+                STATION_DEADLINE_MS
+            },
+        },
+        SlotOwner::Rrls => Window {
+            owner,
+            open_ms: RRLS_OPEN_MS,
+            deadline_ms: RRLS_DEADLINE_MS,
+        },
+    }
+}
+/// The bytes one write into an idle modem at the window's opening carries.
+pub(crate) const fn window_capacity(window: Window) -> u64 {
+    bytes_within(window.open_ms, window.deadline_ms)
+}
+/// The deadline that keeps the RRLS's slot clear (the station's own part of
+/// the turn; the RRLS's whole slot).
+pub(crate) const fn shared_deadline_ms(owner: SlotOwner) -> u64 {
+    match owner {
+        SlotOwner::Station => STATION_DEADLINE_MS,
+        SlotOwner::Rrls => RRLS_DEADLINE_MS,
+    }
+}
+/// What an Abort-critical write of `owner` must fit (station: the Abort pair;
+/// RRLS: its ABORT repeat).
+pub(crate) const fn abort_bytes(owner: SlotOwner) -> u64 {
+    match owner {
+        SlotOwner::Station => ABORT_PAIR_BYTES,
+        SlotOwner::Rrls => RRLS_SLOT_BYTES,
+    }
+}
+
+/// Where a node's writes in its window of one turn end on air at the latest.
+/// The modem joins bytes that reach it within S6 of each other into one air
+/// packet; a later write is a packet of its own, sent after the earlier ones.
+/// Each write is placed both ways and the later end is kept, so the bound
+/// holds whatever the modem made of a write near the S6 boundary.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WindowCursor {
+    turn: Option<u64>,
+    /// Latest air end of everything written this turn (us into the turn).
+    end_us: u64,
+    /// The packet still open: its bytes, its last UART bit at the earliest
+    /// and at the latest, and the latest air end of the packets before it.
+    packet_bytes: u64,
+    uart_end_min_us: u64,
+    uart_end_us: u64,
+    before_us: u64,
+    /// The open packet may end past the shared deadline: frames may join it.
+    packet_extends: bool,
+}
+/// A write placed by `WindowCursor::place`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Placement {
+    /// Latest end of its air (us into the turn).
+    pub end_us: u64,
+    /// It may join the open packet (reaches the modem within S6 of it).
+    pub joins: bool,
+    /// The open packet ends past the shared deadline already.
+    pub packet_extends: bool,
+    /// It surely joins the open packet.
+    pub must_join: bool,
+}
+impl WindowCursor {
+    fn in_turn(&self, turn: u64) -> Self {
+        if self.turn == Some(turn) {
+            *self
+        } else {
+            Self {
+                turn: Some(turn),
+                ..Self::default()
+            }
+        }
+    }
+    /// Nothing written in `turn` yet.
+    pub(crate) fn idle(&self, turn: u64) -> bool {
+        self.in_turn(turn).end_us == 0
+    }
+    /// `bytes` checked at `phase_us` of `turn`. The write's first UART bit
+    /// leaves between `phase_us` and WRITE_LATENCY_MS later. It surely joins
+    /// the open packet when even its latest start is within S6 of the open
+    /// packet's earliest last bit, and surely starts a packet of its own when
+    /// even its earliest start is S6 past the latest; in between both
+    /// readings are placed and the later end counts.
+    pub(crate) fn place(&self, turn: u64, phase_us: u64, bytes: u64) -> Placement {
+        let c = self.in_turn(turn);
+        let latest = phase_us + WRITE_LATENCY_MS * 1000;
+        let break_us = SERIAL_BREAK_MS * 1000;
+        let setup_us = PHY.setup_max_us();
+        let may_join = c.packet_bytes > 0 && phase_us < c.uart_end_us + break_us;
+        let must_join = may_join && latest < c.uart_end_min_us + break_us;
+        // A packet of its own, after everything written before.
+        let own = (latest + uart_us(bytes) + break_us).max(c.end_us) + setup_us + air_us(bytes);
+        let joined = if may_join {
+            (latest.max(c.uart_end_us) + uart_us(bytes) + break_us).max(c.before_us)
+                + setup_us
+                + air_us(c.packet_bytes + bytes)
+        } else {
+            0
+        };
+        Placement {
+            end_us: if must_join { joined } else { own.max(joined) },
+            joins: may_join,
+            packet_extends: may_join && c.packet_extends,
+            must_join,
+        }
+    }
+    /// Records `bytes` written at `phase_us` of `turn`.
+    pub(crate) fn note(&mut self, turn: u64, phase_us: u64, bytes: u64, shared_deadline_ms: u64) {
+        let placed = self.place(turn, phase_us, bytes);
+        let mut c = self.in_turn(turn);
+        let latest = phase_us + WRITE_LATENCY_MS * 1000;
+        if placed.joins {
+            // Joined for sure, or maybe: then the packet may also have closed
+            // before this write, so what joins it later goes after all of
+            // the air bounded so far (the larger packet and the later start
+            // are both kept: an upper bound either way).
+            if !placed.must_join {
+                c.before_us = c.end_us;
+            }
+            c.packet_bytes += bytes;
+            c.uart_end_min_us = phase_us.max(c.uart_end_min_us) + uart_us(bytes);
+            c.uart_end_us = latest.max(c.uart_end_us) + uart_us(bytes);
+        } else {
+            c.before_us = c.end_us;
+            c.packet_bytes = bytes;
+            c.uart_end_min_us = phase_us + uart_us(bytes);
+            c.uart_end_us = latest + uart_us(bytes);
+            c.packet_extends = false;
+        }
+        c.end_us = c.end_us.max(placed.end_us);
+        c.packet_extends |= placed.end_us > shared_deadline_ms * 1000;
+        *self = c;
+    }
+    /// Whether `bytes` checked at `phase_ms` of `turn` fit `window`: they end
+    /// on air by its deadline, and air past the shared deadline (the station
+    /// with no RRLS heard) is only in a modem packet that ends there anyway,
+    /// so an RRLS the station has not heard can cost it only that packet.
+    pub(crate) fn fits(&self, turn: u64, phase_ms: u64, bytes: u64, window: Window) -> bool {
+        if phase_ms < window.open_ms {
+            return false;
+        }
+        let placed = self.place(turn, phase_ms * 1000, bytes);
+        let shared_us = shared_deadline_ms(window.owner) * 1000;
+        placed.end_us <= window.deadline_ms * 1000
+            && (placed.end_us <= shared_us || !placed.joins || placed.packet_extends)
     }
 }
 
@@ -250,10 +393,13 @@ pub(crate) struct GridLock {
     holdoff_until: Option<u64>,
     pub(crate) last_beacon: Option<(u64, Beacon)>,
     pub(crate) off_grid_total: u64,
+    /// RF's link to this node, from the beacons it heard (one per turn).
+    pub(crate) rf_link: mac_policy::LinkMetric,
 }
 impl GridLock {
     pub(crate) fn note_beacon(&mut self, local: u64, beacon: Beacon) {
         self.last_beacon = Some((local, beacon));
+        self.rf_link.note_probe(beacon.turn_seq);
         if beacon.flags & BEACON_FLAG_LOCKED != 0 {
             self.beacon_locked_at = Some(local);
         } else {
@@ -292,19 +438,34 @@ pub(crate) static GRID_LOCK: std::sync::Mutex<GridLock> = std::sync::Mutex::new(
     holdoff_until: None,
     last_beacon: None,
     off_grid_total: 0,
+    rf_link: mac_policy::LinkMetric::NEW,
 });
-/// The slot rules are opt-in: GS_RADIO_SLOTS=1 (GS and RRLS processes).
-/// Off, a locked grid changes nothing on the ground: the heard-gap rules,
-/// with the sticky Abort copies, apply. They stay off by default until the
-/// full-bay simulation's station uplink passes with them (see
-/// docs/backend/radio-slot-grid.md "Status").
+/// The slot rules are on by default (GS and RRLS processes);
+/// `GS_RADIO_SLOTS=0` turns them off as a fallback. Off, a locked grid
+/// changes nothing on the ground: the heard-gap rules apply, with the sticky
+/// Abort copies and the first Abort write out of turn as before the grid.
+/// Unit tests see them on only on a thread that locked a grid, so the
+/// heard-gap tests keep their rules.
 pub(crate) fn slots_enabled() -> bool {
     #[cfg(test)]
-    if TEST_GRID_OFFSET.with(|offset| offset.get()).is_some() {
-        return true;
+    {
+        TEST_GRID_OFFSET.with(|offset| offset.get()).is_some()
     }
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("GS_RADIO_SLOTS").is_ok_and(|v| v == "1"))
+    #[cfg(not(test))]
+    {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| slots_enabled_by(std::env::var("GS_RADIO_SLOTS").ok().as_deref()))
+    }
+}
+/// `GS_RADIO_SLOTS` turns the slot rules off only when it reads 0 (or off,
+/// false, no).
+pub(crate) fn slots_enabled_by(value: Option<&str>) -> bool {
+    !value.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
 }
 /// The grid in use now: (turn index, ms into the turn), when slots are enabled
 /// and the grid is locked.
@@ -364,16 +525,125 @@ pub(crate) fn note_heard(payload: &[u8], av_bay: bool, local: u64) {
         lock.note_av_bay_air(local, turn_phase(net).1);
     }
 }
-/// The slot of `owner` open now at ms `phase` of the turn, if any.
-pub(crate) fn open_slot(owner: SlotOwner, phase: u64) -> Option<Slot> {
-    SLOTS.iter().copied().find(|slot| {
-        slot.owner == owner && phase >= slot.open_ms && phase < slot.open_ms + WRITE_START_WINDOW_MS
-    })
+
+// --- Who else writes, and the station's owed Abort --------------------------
+
+/// Local ms (+1) when this station last heard an RRLS frame; 0 = never.
+static RRLS_HEARD_AT: AtomicU64 = AtomicU64::new(0);
+/// A frame from an RRLS was heard at local ms `local`.
+pub(crate) fn note_rrls_heard(local: u64) {
+    if RRLS_HEARD_AT.swap(local + 1, Ordering::AcqRel) == 0 {
+        log::info!("radio slot grid: an RRLS is heard; the station keeps its slot clear");
+    }
 }
-/// The bytes one write started in `slot` may carry (its start window's
-/// lateness is already in `write_span_us`).
-pub(crate) const fn slot_capacity(slot: Slot) -> u64 {
-    bytes_within(slot.open_ms, slot.air_deadline_ms)
+/// The station's window may run on into the RRLS's slot: no RRLS frame heard
+/// for RRLS_ABSENT_HOLD_MS (and never, in a process that is itself an RRLS,
+/// which does not use the station's window).
+pub(crate) fn rrls_absent(local: u64) -> bool {
+    match RRLS_HEARD_AT.load(Ordering::Acquire) {
+        0 => true,
+        at => local.saturating_sub(at - 1) >= RRLS_ABSENT_HOLD_MS,
+    }
+}
+/// Grid turn (+1) in which this station last wrote an Abort-critical frame
+/// (ABORT, a copy of it, or the Abort's FLIGHT_STATE=15); 0 = none.
+static ABORT_WRITTEN_TURN: AtomicU64 = AtomicU64::new(0);
+/// An Abort-critical write went out at local ms `local`.
+pub(crate) fn note_abort_written(local: u64) {
+    if let Some((turn, _)) = grid_now(local) {
+        ABORT_WRITTEN_TURN.store(turn + 1, Ordering::Release);
+    }
+}
+/// Whether this station already wrote an Abort-critical frame in `turn`.
+pub(crate) fn abort_written_in(turn: u64) -> bool {
+    ABORT_WRITTEN_TURN.load(Ordering::Acquire) == turn + 1
+}
+
+// --- Link metric and status ---------------------------------------------------
+
+/// The radio side the station's router uses for the AV bay, for the link
+/// estimate below.
+static RADIO_SIDE: std::sync::OnceLock<sedsnet::router::RouterSideId> = std::sync::OnceLock::new();
+pub(crate) fn set_radio_side(side: sedsnet::router::RouterSideId) {
+    let _ = RADIO_SIDE.set(side);
+}
+/// The frame the link estimate is stated for.
+const LINK_ESTIMATE_BYTES: u64 = 100;
+/// Once a second, give the router the radio side's airtime-aware cost: the
+/// time one 100 B frame takes from write to the end of its air, times the
+/// expected transmissions on RF's link (ETX from its beacons). Route
+/// selection then weighs the radio by airtime, as 802.11s weighs mesh links
+/// (SEDSnet `note_side_link_probe_sample`; SEDSnet 9's
+/// `set_side_link_estimate` takes the same numbers as a declared estimate).
+pub(crate) fn note_link_estimate(router: &sedsnet::router::Router, local: u64) {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let Some(side) = RADIO_SIDE.get().copied() else {
+        return;
+    };
+    let last = LAST.load(Ordering::Acquire);
+    if last != 0 && local.saturating_sub(last) < 1_000 {
+        return;
+    }
+    LAST.store(local.max(1), Ordering::Release);
+    let etx = GRID_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .rf_link
+        .etx();
+    let Some(etx) = etx else {
+        return;
+    };
+    let duration_ms = (write_span_us(LINK_ESTIMATE_BYTES) as f64 * etx / 1000.0).ceil() as u64;
+    let _ = router.note_side_link_probe_sample(side, LINK_ESTIMATE_BYTES as usize, duration_ms);
+}
+
+/// The MAC's state for the radio link statistics route.
+#[derive(Clone, Debug, serde::Serialize)]
+pub(crate) struct MeshStatus {
+    pub slots_enabled: bool,
+    pub grid_locked: bool,
+    pub phy: &'static str,
+    pub turn_period_ms: u64,
+    pub station_open_ms: u64,
+    pub station_deadline_ms: u64,
+    pub station_alone_deadline_ms: u64,
+    pub rrls_open_ms: u64,
+    pub rrls_deadline_ms: u64,
+    /// No RRLS heard for RRLS_ABSENT_HOLD_MS: the station may use the RRLS's
+    /// part of the turn.
+    pub rrls_absent: bool,
+    pub rrls_heard_age_ms: Option<u64>,
+    /// RF's beacons this node heard (delivery ratio, ETX), and the expected
+    /// air time of a 100 B frame on that link.
+    pub rf_beacon_delivery: Option<f64>,
+    pub rf_link_etx: Option<f64>,
+    pub airtime_cost_100b_us: Option<u64>,
+    /// AV-bay frames heard where the plan says RF is quiet.
+    pub off_grid_frames: u64,
+}
+pub(crate) fn mesh_status() -> MeshStatus {
+    let local = local_ms(Instant::now(), crate::simulation_clock_ms());
+    let lock = GRID_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let heard = RRLS_HEARD_AT.load(Ordering::Acquire);
+    MeshStatus {
+        slots_enabled: slots_enabled(),
+        grid_locked: network_ms(local).is_some() && lock.locked(local),
+        phy: PHY.name,
+        turn_period_ms: GRID_PERIOD_MS,
+        station_open_ms: STATION_OPEN_MS,
+        station_deadline_ms: STATION_DEADLINE_MS,
+        station_alone_deadline_ms: STATION_ALONE_DEADLINE_MS,
+        rrls_open_ms: RRLS_OPEN_MS,
+        rrls_deadline_ms: RRLS_DEADLINE_MS,
+        rrls_absent: rrls_absent(local),
+        rrls_heard_age_ms: (heard != 0).then(|| local.saturating_sub(heard - 1)),
+        rf_beacon_delivery: lock.rf_link.delivery(),
+        rf_link_etx: lock.rf_link.etx(),
+        airtime_cost_100b_us: lock.rf_link.airtime_cost_us(PHY, 100),
+        off_grid_frames: lock.off_grid_total,
+    }
 }
 
 #[cfg(test)]
@@ -383,6 +653,8 @@ pub(crate) fn reset_for_test() {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = GridLock::default();
     NET_VALID.store(false, Ordering::Release);
     NET_SAMPLED_AT.store(u64::MAX, Ordering::Release);
+    RRLS_HEARD_AT.store(0, Ordering::Release);
+    ABORT_WRITTEN_TURN.store(0, Ordering::Release);
 }
 
 #[cfg(test)]

@@ -556,6 +556,17 @@ pub(super) async fn radio_link_stats(app: &axum::Router, out: &mut Fixtures) {
         reads: vec![sample],
         host_recent: vec![interval],
         host_last_5_min: stats::sum_host(&[interval]),
+        mesh: crate::comms::slot_grid::MeshStatus {
+            slots_enabled: true,
+            grid_locked: true,
+            rrls_absent: false,
+            rrls_heard_age_ms: Some(350),
+            rf_beacon_delivery: Some(0.97),
+            rf_link_etx: Some(1.03),
+            airtime_cost_100b_us: Some(15_450),
+            off_grid_frames: 0,
+            ..crate::comms::slot_grid::mesh_status()
+        },
     };
     let value = serde_json::to_value(status).unwrap();
     let live = get_ok(app, "/api/radio/link_stats", Some("viewer")).await;
