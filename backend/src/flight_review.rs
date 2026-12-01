@@ -220,6 +220,9 @@ fn archive_report(
             );
             burn_report::predict_for(fill, tank_c, sc, record.grain.as_deref(), 99_000.0)
         }),
+        tank_psi_max: record.tank_psi_max,
+        phases: record.phases.clone(),
+        environment: record.conditions(),
     }
 }
 

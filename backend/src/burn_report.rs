@@ -30,6 +30,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 pub(crate) mod merge;
+pub(crate) mod phases;
+#[cfg(test)]
+pub(crate) mod phases_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod thrust;
@@ -134,6 +137,87 @@ pub struct BurnReport {
     /// window that was not bridged, s.
     #[serde(default)]
     pub over_range_gap_s: f64,
+    /// Highest ox tank pressure from 1.5 s before the ignition reference to
+    /// the end of the burn (0.1 s medians), psig.
+    #[serde(default)]
+    pub tank_psi_max: Option<f64>,
+    /// The burn's phases: ignition, liquid burn, liquid→vapour transition,
+    /// vapour tail, burnout (`phases.rs`, docs/apogee-planner.md section 8.1).
+    #[serde(default)]
+    pub phases: Option<phases::BurnPhases>,
+    /// The conditions at the fire.
+    #[serde(default)]
+    pub environment: Environment,
+}
+
+/// The conditions at the fire: the fill and N2O state from the burn's own
+/// data; the ambient from the weather the station planned with, when it did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Environment {
+    pub fill_kg: Option<f64>,
+    pub tank_psi_at_ignition: Option<f64>,
+    /// N2O temperature at ignition, °C, and where it comes from (`measured`,
+    /// or `saturation` of the ignition tank pressure: self-pressurised N2O).
+    pub n2o_temp_c: Option<f64>,
+    pub n2o_temp_source: Option<String>,
+    pub ambient_c: Option<f64>,
+    pub ambient_pa: Option<f64>,
+    /// Where the ambient comes from (`applied plan weather`).
+    pub ambient_source: Option<String>,
+}
+
+impl Environment {
+    /// The fill and N2O state from a report's own values.
+    pub(crate) fn from_burn(fill_kg: Option<f64>, tank_psig: Option<f64>) -> Self {
+        let n2o = tank_psig.filter(|p| *p > 20.0).map(|p| {
+            use crate::apogee_planner::hybrid;
+            ((hybrid::tsat((p + 14.696) * hybrid::PSI) - 273.15) * 10.0).round() / 10.0
+        });
+        Self {
+            fill_kg,
+            tank_psi_at_ignition: tank_psig,
+            n2o_temp_c: n2o,
+            n2o_temp_source: n2o.map(|_| "saturation".into()),
+            ..Default::default()
+        }
+    }
+    /// The ambient from an applied plan (`details.apogee_plan` of a capture).
+    pub(crate) fn with_plan(mut self, plan: Option<&serde_json::Value>) -> Self {
+        let Some(plan) = plan else { return self };
+        let weather = plan
+            .pointer("/plan/weather")
+            .or_else(|| plan.pointer("/weather"));
+        if let Some(w) = weather {
+            self.ambient_c = w["surface_temp_c"].as_f64();
+            self.ambient_pa = w["surface_pressure_pa"]
+                .as_f64()
+                .filter(|p| (50_000.0..=110_000.0).contains(p));
+            if self.ambient_c.is_some() || self.ambient_pa.is_some() {
+                self.ambient_source = Some("applied plan weather".into());
+            }
+        }
+        self
+    }
+}
+
+/// The phases of a burn from its report curves: the thrust only when the
+/// load cells measured it (`kg1000_no_load` leaves a lower bound only).
+pub(crate) fn detect_phases(
+    curve: &[[f64; 2]],
+    tank: &[[f64; 2]],
+    chamber: &[[f64; 2]],
+    thrust_trusted: bool,
+) -> phases::BurnPhases {
+    phases::detect(
+        &phases::Channels {
+            thrust: if thrust_trusted { curve } else { &[] },
+            tank,
+            chamber,
+            valve_open_s: Some(0.0),
+        },
+        &phases::Params::default(),
+    )
 }
 
 /// An over-range stretch this short is bridged by the curve (its samples are
@@ -594,6 +678,28 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         ));
     }
     let chamber_valid = chamber.as_ref().is_some_and(|c| c.valid);
+    let tank_curve = binned(&tank, 12.0);
+    let chamber_curve = if chamber_valid {
+        binned(&chamber_rel, 12.0)
+    } else {
+        Vec::new()
+    };
+    let curve: Vec<[f64; 2]> = thrust.curve.iter().map(|(t, f)| [*t, *f]).collect();
+    let thrust_trusted = !thrust.flags.iter().any(|f| f.code == "kg1000_no_load");
+    let phases = detect_phases(&curve, &tank_curve, &chamber_curve, thrust_trusted);
+    let tank_psi_max = {
+        let mut bins: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
+        for (t, v) in tank
+            .iter()
+            .filter(|(t, _)| *t >= -1.5 && *t <= thrust.burn_end_s.max(0.5))
+        {
+            bins.entry((*t / 0.1).floor() as i64).or_default().push(*v);
+        }
+        bins.into_values()
+            .filter_map(median)
+            .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))
+            .map(|p| (p * 10.0).round() / 10.0)
+    };
     // The stand's ambient is not measured here: a standard 99 kPa site (the spec's test_ambient_pa).
     let predicted = tank_at.and_then(|p| predict(thrust.kg50_pre_kg, p, 99_000.0));
     let consumed = thrust.kg50_pre_kg - thrust.kg50_post_kg;
@@ -655,7 +761,7 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
             .filter(|f| f.severity != "info")
             .map(|f| f.code.clone())
             .collect(),
-        curve: thrust.curve.iter().map(|(t, f)| [*t, *f]).collect(),
+        curve,
         propellant_consumed_kg: consumed,
         isp_s: isp,
         fill_at_ignition_kg: Some((thrust.kg50_pre_kg * 1000.0).round() / 1000.0),
@@ -673,15 +779,17 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         kg50_term_ns: thrust.kg50_term_ns,
         startup_fill_impulse_ns: thrust.startup_fill_impulse_ns,
         archive_id: None,
-        tank_curve: binned(&tank, 12.0),
-        chamber_curve: if chamber_valid {
-            binned(&chamber_rel, 12.0)
-        } else {
-            Vec::new()
-        },
+        tank_curve,
+        chamber_curve,
         predicted,
         impulse_lower_bound,
         over_range_gap_s: over_range_gap_ms as f64 / 1000.0,
+        tank_psi_max,
+        phases: Some(phases),
+        environment: Environment::from_burn(
+            Some((thrust.kg50_pre_kg * 1000.0).round() / 1000.0),
+            tank_at.map(|p| (p * 10.0).round() / 10.0),
+        ),
     })
 }
 
@@ -1030,6 +1138,7 @@ pub(crate) async fn recompute_folder_in(
         .get("apogee_plan")
         .cloned()
         .filter(|v| !v.is_null());
+    report.environment = std::mem::take(&mut report.environment).with_plan(plan.as_ref());
     report.archive_id =
         crate::fire_archive::ingest(data, &report, &manifest, plan, supercharge_psi)
             .map_err(|e| log::warn!("fire archive: {e}"))

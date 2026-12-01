@@ -420,3 +420,87 @@ async fn routes_serve_review_and_guard_the_archive() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// The seeds' phases come from their stored traces, carry the detector
+/// version, agree with the burn reports of the same fires, and are
+/// recomputed when the stored version is older; reviews are kept.
+#[test]
+fn archived_fires_get_their_burn_phases_and_recompute_on_a_new_detector() {
+    use crate::burn_report::phases::DETECTOR_VERSION;
+    let data = temp("phases");
+    ensure_seeded(&data).unwrap();
+    assert_eq!(refresh_derived(&data).unwrap(), 2, "both seeds derived");
+    assert_eq!(refresh_derived(&data).unwrap(), 0, "idempotent");
+    let fires = load_all(&data);
+    let nov = fires
+        .iter()
+        .find(|f| f.id == "2026-11-16_static_fire")
+        .unwrap();
+    let oct = fires
+        .iter()
+        .find(|f| f.id == "2026-10-31_static_fire")
+        .unwrap();
+    let pn = nov.phases.as_ref().expect("11-16 phases");
+    let po = oct
+        .phases
+        .as_ref()
+        .expect("10-31 phases from its tank and chamber traces");
+    assert_eq!(
+        (pn.detector_version, po.detector_version),
+        (DETECTOR_VERSION, DETECTOR_VERSION)
+    );
+    // The same transition as the burn reports computed from the raw windows.
+    let rn = crate::burn_report::tests::real_fire_report()
+        .phases
+        .unwrap();
+    let ro = crate::burn_report::phases_tests::fire_1031_report()
+        .phases
+        .unwrap();
+    for (a, b, name) in [(pn, &rn, "11-16"), (po, &ro, "10-31")] {
+        let (ta, tb) = (a.transition_s.unwrap(), b.transition_s.unwrap());
+        assert!((ta - tb).abs() < 0.1, "{name}: archive {ta} report {tb}");
+    }
+    // 10-31: no thrust curve (KG1000 never took load), the chamber PT read.
+    assert!(po.liquid_impulse_ns.is_none() && po.channels.contains(&"chamber".to_string()));
+    assert!(
+        oct.chamber_peak_psi.is_some_and(|p| p > 40.0),
+        "{:?}",
+        oct.chamber_peak_psi
+    );
+    assert!(nov.tank_psi_max.is_some_and(|p| (p - 404.8).abs() < 1.0));
+    assert!(pn.liquid_impulse_ns.is_some() && pn.vapor_impulse_ns.is_some());
+    // Environment: saturation N2O temperature of the ignition tank pressure.
+    assert_eq!(
+        nov.environment.n2o_temp_source.as_deref(),
+        Some("saturation")
+    );
+    assert!(
+        nov.environment
+            .n2o_temp_c
+            .is_some_and(|t| (t + 3.1).abs() < 0.6)
+    );
+    assert_eq!(nov.environment.fill_kg, Some(5.65));
+    // The fit inputs carry the phases.
+    let fit = fit_inputs_in(&data);
+    assert!(
+        fit[0]
+            .phases
+            .as_ref()
+            .is_some_and(|p| p.transition_s.is_some())
+    );
+    // An older detector version is recomputed; the review stays.
+    let path = data
+        .join(DIR)
+        .join("2026-11-16_static_fire")
+        .join(RECORD_FILE);
+    let mut stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    stored["phases"]["detector_version"] = 0.into();
+    stored["phases"]["transition_s"] = 1.0.into();
+    stored["review"]["notes"] = "kept".into();
+    std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    assert_eq!(refresh_derived(&data).unwrap(), 1);
+    let again = get(&data, "2026-11-16_static_fire").unwrap();
+    assert_eq!(again.phases.as_ref().unwrap(), pn);
+    assert_eq!(again.review.notes, "kept");
+}

@@ -527,6 +527,19 @@ pub(super) async fn cameras(root: &Path, state: &Arc<AppState>, out: &mut Fixtur
     out.add("cameras/stop", stop.1);
     relay.abort();
 }
+/// `fire-archive/list`: the seeded archive with its derived data (burn
+/// phases, tank maximum, chamber peak, the served environment), as a viewer
+/// reads it.
+async fn fire_archive(state: &Arc<AppState>, app: &axum::Router, out: &mut Fixtures) {
+    let data = crate::fire_archive::data_dir(state);
+    crate::fire_archive::ensure_seeded(&data).unwrap();
+    crate::fire_archive::refresh_derived(&data).unwrap();
+    out.add(
+        "fire-archive/list",
+        get_ok(app, "/api/fire_archive", Some("viewer")).await,
+    );
+}
+
 #[tokio::test]
 async fn contract_fixtures_match_the_backend() {
     let _mode = thread_mode(Mode::Normal);
@@ -557,6 +570,7 @@ async fn contract_fixtures_match_the_backend() {
     replay_export(&app, &mut out).await;
     replay_bundle(&root.0, &state, &app, &mut out).await;
     flight_plans(&state, &app, &mut out).await;
+    fire_archive(&state, &app, &mut out).await;
     recovery_search(&app, &mut out).await;
     terrain_and_phases(&app, &mut out).await;
     studio(&root.0, &state, &mut out).await;

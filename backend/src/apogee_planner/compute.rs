@@ -229,6 +229,7 @@ fn prepare_inner(
         launch_mass_window_kg: window,
         fill_tolerance_kg: fill_tolerance,
         motor_correction: learned.as_ref().and_then(|l| l.1.motor.clone()),
+        phase_correction: learned.as_ref().and_then(|l| l.1.phases.clone()),
         dispersion_scale: learned
             .as_ref()
             .and_then(|l| l.1.dispersion_scale)

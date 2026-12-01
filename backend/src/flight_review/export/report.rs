@@ -409,6 +409,9 @@ pub(crate) async fn motor_bundle(
     let mut markers: Vec<(f64, String)> = vec![(0.0, "ignition".into())];
     if let Some(r) = &view.report {
         markers.push((r.burn_end_s, "burn end".into()));
+        if let Some(t) = r.phases.as_ref().and_then(|p| p.transition_s) {
+            markers.push((t, "liquid → vapour".into()));
+        }
     }
     let xlabel = format!("t (s) from {zero_name}");
     let charts = vec![

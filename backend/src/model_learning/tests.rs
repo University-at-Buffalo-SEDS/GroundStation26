@@ -729,3 +729,187 @@ async fn the_station_records_its_flights_for_review() {
         "{obs:?}"
     );
 }
+
+// ------------------------------------------------------------ burn phases
+
+/// The true dependence of the synthetic fires' phase durations on the
+/// conditions, against the model (ln units per standardised unit): the
+/// liquid burn 15 % shorter than modelled, a further 6 % shorter per 10 °C of
+/// N2O and 4 % longer per 2 kg of fill; the vapour tail 40 % longer, 8 %
+/// longer per 10 °C.
+const TRUE_LIQUID: [f64; 6] = [-0.16, -0.06, 0.0, 0.0, 0.0, 0.04];
+const TRUE_VAPOR: [f64; 6] = [0.34, 0.08, 0.0, 0.0, 0.0, 0.0];
+
+fn ln_of(b: &[f64; 6], c: &Conditions) -> f64 {
+    let x = c.x();
+    b[0] + (0..5).map(|j| b[j + 1] * x[j]).sum::<f64>()
+}
+
+/// `n` fires whose detected durations scatter by the transition's 0.1 s.
+fn synthetic_phase_fires(n: usize, seed: u64) -> Vec<phase_fit::PhaseObs> {
+    let mut r = Rng::new(seed);
+    (0..n)
+        .map(|i| {
+            let cond = random_conditions(&mut r);
+            let fill = cond.fill_kg.unwrap();
+            let model_liquid = 0.55 * fill + 0.4 * r.uniform();
+            let model_vapor = 1.6 + 0.6 * r.uniform();
+            let tr_err = 0.1 * r.normal();
+            phase_fit::PhaseObs {
+                id: format!("fire-{i}"),
+                label: format!("synthetic {i}"),
+                liquid_s: Some(model_liquid * ln_of(&TRUE_LIQUID, &cond).exp() + tr_err),
+                vapor_s: Some(
+                    model_vapor * ln_of(&TRUE_VAPOR, &cond).exp() - tr_err + 0.03 * r.normal(),
+                ),
+                sigma_s: 0.1,
+                model_liquid_s: model_liquid,
+                model_vapor_s: model_vapor,
+                cond,
+            }
+        })
+        .collect()
+}
+
+/// Held-out RMS error (%) of the learned liquid and vapour factors.
+fn phase_error_pct(c: Option<&PhaseCorrection>) -> (f64, f64) {
+    let mut r = Rng::new(98);
+    let (mut el, mut ev) = (0.0, 0.0);
+    let n = 400;
+    for _ in 0..n {
+        let cond = random_conditions(&mut r);
+        let (kl, kv) = c.map_or((1.0, 1.0), |c| c.factors(&cond));
+        el += ((kl / ln_of(&TRUE_LIQUID, &cond).exp() - 1.0) * 100.0).powi(2);
+        ev += ((kv / ln_of(&TRUE_VAPOR, &cond).exp() - 1.0) * 100.0).powi(2);
+    }
+    ((el / n as f64).sqrt(), (ev / n as f64).sqrt())
+}
+
+/// More fires, better burn time and phase split predictions: the held-out
+/// error of the learned liquid and vapour factors falls as the archive
+/// grows, and with 48 fires the coefficients are near the truth.
+#[test]
+fn phase_durations_converge_with_more_fires() {
+    let base = phase_error_pct(None);
+    println!("| fires | liquid factor error % | vapour factor error % |");
+    println!("|---|---|---|");
+    println!("| 0 (model) | {:.2} | {:.2} |", base.0, base.1);
+    let mut errs = Vec::new();
+    for n in [1, 3, 6, 12, 24, 48] {
+        let (mut el, mut ev) = (0.0, 0.0);
+        for seed in 0..5 {
+            let (c, quality, rejected, _) = learn_phases(&synthetic_phase_fires(n, 2_000 + seed));
+            assert!(rejected.is_empty(), "{rejected:?}");
+            assert_eq!(quality["liquid"]["fires"], n);
+            let (l, v) = phase_error_pct(c.as_ref());
+            el += l / 5.0;
+            ev += v / 5.0;
+        }
+        println!("| {n} | {el:.2} | {ev:.2} |");
+        errs.push((el, ev));
+    }
+    assert!(
+        errs[0].0 < base.0 && errs[0].1 < base.1,
+        "{errs:?} vs {base:?}"
+    );
+    for w in errs.windows(2) {
+        assert!(w[1].0 < w[0].0 + 0.3 && w[1].1 < w[0].1 + 0.3, "{errs:?}");
+    }
+    assert!(errs[5].0 < 2.0 && errs[5].1 < 2.0, "{errs:?}");
+    let (c, ..) = learn_phases(&synthetic_phase_fires(48, 11));
+    let c = c.unwrap();
+    for (got, want) in c.liquid.as_ref().unwrap().coef.iter().zip(TRUE_LIQUID) {
+        assert!((got - want).abs() < 0.03, "liquid {got} vs {want}");
+    }
+    for (got, want) in c.vapor.as_ref().unwrap().coef.iter().zip(TRUE_VAPOR) {
+        assert!((got - want).abs() < 0.03, "vapour {got} vs {want}");
+    }
+}
+
+/// A missed knee (a liquid burn half the model's) is rejected at the gate;
+/// with one fire only the bias moves (every condition held).
+#[test]
+fn a_missed_knee_cannot_wreck_the_phase_model() {
+    let mut fires = synthetic_phase_fires(12, 5);
+    let (clean, ..) = learn_phases(&fires);
+    let mut bad = fires[0].clone();
+    bad.id = "missed-knee".into();
+    bad.liquid_s = Some(bad.model_liquid_s * 0.3);
+    fires.push(bad);
+    let (c, _, rejected, _) = learn_phases(&fires);
+    assert!(
+        rejected
+            .iter()
+            .any(|r| r.id == "missed-knee" && r.component == "phases.liquid"),
+        "{rejected:?}"
+    );
+    let (a, b) = (clean.unwrap(), c.unwrap());
+    for (x, y) in a.liquid.unwrap().coef.iter().zip(b.liquid.unwrap().coef) {
+        assert!((x - y).abs() < 0.01, "{x} vs {y}");
+    }
+    let (one, _, _, guards) = learn_phases(&synthetic_phase_fires(1, 6));
+    let one = one.unwrap();
+    assert!(one.liquid.as_ref().unwrap().fitted.iter().all(|f| !f));
+    assert!(
+        guards
+            .iter()
+            .any(|g| g.starts_with("liquid burn: fill mass")),
+        "{guards:?}"
+    );
+}
+
+/// The seeded 2026-11-16 fire enters the phase learning through the real
+/// planner base (physics motor) and the candidate carries the correction,
+/// its quality and the reference predictions' phase durations; a flight
+/// plan flown with the accepted version reports the learned durations.
+#[tokio::test]
+async fn accepted_fires_teach_the_burn_phases_through_the_review_flow() {
+    use crate::apogee_planner::tests::rig;
+    let r = rig(crate::station_mode::Mode::Normal).await;
+    let state = &r.state;
+    let data = data_dir(state);
+    crate::fire_archive::ensure_seeded(&data).unwrap();
+    crate::fire_archive::refresh_derived(&data).unwrap();
+    let prepared = planner::prepare_base(state).unwrap();
+    let inputs = crate::fire_archive::fit_inputs(state);
+    let (obs, rejected) = phase_observations(&inputs, &prepared.input);
+    assert!(rejected.is_empty(), "{rejected:?}");
+    assert_eq!(obs.len(), 1);
+    let o = &obs[0];
+    println!(
+        "11-16: liquid {:?} s (model {:.2}), vapour {:?} s (model {:.2})",
+        o.liquid_s, o.model_liquid_s, o.vapor_s, o.model_vapor_s
+    );
+    assert!(o.liquid_s.is_some_and(|l| (2.4..2.9).contains(&l)));
+    assert!(o.model_liquid_s > 1.0 && o.model_vapor_s > 0.3);
+    let cand = build_candidate(state, Some("op".into())).unwrap();
+    let phases = cand.params.phases.as_ref().expect("a phase correction");
+    assert_eq!(phases.fires(), 1);
+    assert_eq!(cand.quality["phases"]["liquid"]["fires"], 1);
+    assert!(
+        cand.params
+            .components()
+            .iter()
+            .any(|c| c.contains("burn phase durations"))
+    );
+    let case = &cand.changes["cases"][0];
+    assert!(case["after"]["liquid_burn_s"].as_f64().is_some(), "{case}");
+    // The learned liquid duration moves toward the measurement (prior-shrunk).
+    let (kl, _) = phases.factors(&o.cond);
+    let measured_ratio = o.liquid_s.unwrap() / o.model_liquid_s;
+    assert!(
+        (kl - 1.0).signum() == (measured_ratio - 1.0).signum()
+            && (kl - 1.0).abs() < (measured_ratio - 1.0).abs() + 1e-9,
+        "factor {kl} vs measured ratio {measured_ratio}"
+    );
+    let now = 1;
+    accept(&data, cand.version, Some("op".into()), "", true, now).unwrap();
+    let prepared = planner::prepare_with(state, None).unwrap();
+    assert!(prepared.input.phase_correction.is_some());
+    let (l0, _) = prepared.input.model_phases(6.0, 10.0, 650.0).unwrap();
+    let (l1, _) = prepared.input.predicted_phases(6.0, 10.0, 650.0).unwrap();
+    assert!(
+        (l1 / l0 - 1.0).signum() == (kl - 1.0).signum(),
+        "{l0} → {l1}"
+    );
+}
