@@ -677,6 +677,27 @@ pub(crate) fn note_link_estimate(router: &sedsnet::router::Router, local: u64) {
     if link_estimate_stale(declared, alone, etx) {
         let _ = declare_link_estimate(router, alone, etx);
     }
+    trace_fec(local);
+}
+/// Simulator trace (GS_SIM_TRACE_RELIABLE): the radio's FEC counters every
+/// 5 s, so a full-bay run shows repairs written, dropped and decoded.
+fn trace_fec(local: u64) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if !*ENABLED.get_or_init(|| std::env::var_os("GS_SIM_TRACE_RELIABLE").is_some()) {
+        return;
+    }
+    let last = LAST.load(Ordering::Acquire);
+    if last != 0 && local.saturating_sub(last) < 5_000 {
+        return;
+    }
+    LAST.store(local.max(1), Ordering::Release);
+    if let Some(fec) = super::radio_fec::status() {
+        log::info!(
+            "full-bay radio FEC grid_locked={} {fec:?}",
+            mesh_status().grid_locked
+        );
+    }
 }
 
 /// The MAC's state for the radio link statistics route.
