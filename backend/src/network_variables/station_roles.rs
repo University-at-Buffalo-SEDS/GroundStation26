@@ -267,16 +267,11 @@ pub(super) fn initialize_for_role_seed(router: &Router, observer: bool, seed: bo
             guard.durable = true;
         }
     }
-    router.seed_managed_variable(packet(
-        UNDERGLOW_TYPE,
-        "AV_BAY_UNDERGLOW_OWNER",
-        u8::from(underglow_enabled()),
-    )?)?;
-    router.seed_managed_variable(packet(
-        FLIGHT_BUZZER_TYPE,
-        "FLIGHT_CONTROLLER",
-        u8::from(flight_buzzer_enabled()),
-    )?)?;
+    // Seeded with the stamp the station's writes carry, so a board that is
+    // given the seed and then a write orders them the same way.
+    for output in NetworkOutput::ALL {
+        router.seed_managed_variable(network_output_packet(router, output, output.requested())?)?;
+    }
     // Retained Launch is history, never a fresh launch intent on restart.
     // Unknown board proofs and partial admission must not execute it again.
     if let Some(packet) = retained_non_launch_packet()? {

@@ -709,6 +709,118 @@ fn cosmetic_variables_confirm_from_any_network_publisher_without_an_owner_board(
     }
 }
 
+/// The station's underglow and buzzer writes are ordered after its earlier
+/// ones on every board, also when the clock behind the stamp changes: the
+/// seed and a write before network UTC carry the host wall clock, later
+/// writes network UTC, and network UTC here is eleven months behind the host
+/// (the simulator's 2026-01-01 epoch). The boards' SDK orders one sender's
+/// updates by (epoch, timestamp), so RF, PB and FC dropped every later write.
+#[test]
+fn cosmetic_writes_reach_a_board_after_network_time_lands_behind_the_host_clock() {
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "cosmetic_writes_reach_a_board_after_network_time_lands_behind_the_host_clock",
+    ) {
+        return;
+    }
+    crate::telemetry_schema::initialize().unwrap();
+    let gs = Arc::new(Router::new(
+        RouterConfig::new([]).with_sender(Board::GroundStation.sender_id()),
+    ));
+    initialize_for_role_seed(&gs, false, true).unwrap();
+    let board = Arc::new(Router::new(RouterConfig::new([]).with_sender("RF")));
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    for output in NetworkOutput::ALL {
+        let ty = crate::telemetry_schema::data_type(output.data_type());
+        board
+            .enable_network_variable(ty, NetworkVariablePermissions::READ_ONLY)
+            .unwrap();
+        let observed = observed.clone();
+        board
+            .on_network_variable_update(ty, move |packet| {
+                observed.lock().unwrap().push((output, packet.payload()[0]));
+                Ok(())
+            })
+            .unwrap();
+    }
+    let board_rx = board.clone();
+    gs.add_side_packet("to-rf", move |packet| board_rx.rx_from_side(packet, 0));
+    let gs_rx = gs.clone();
+    board.add_side_packet("to-gs", move |packet| gs_rx.rx_from_side(packet, 0));
+    let deliver = || {
+        gs.process_all_queues().unwrap();
+        board.process_all_queues().unwrap();
+        gs.process_all_queues().unwrap();
+    };
+    assert!(gs.network_time_ms().is_none());
+    for output in NetworkOutput::ALL {
+        set_network_output(&gs, output, true, "startup").unwrap();
+    }
+    deliver();
+    let wall_ms = get_current_timestamp_ms();
+    gs.try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(
+        1_767_225_600_000,
+    ))
+    .unwrap();
+    assert!(gs.network_time_ms().unwrap() + 86_400_000 < wall_ms);
+    for value in [false, true] {
+        for output in NetworkOutput::ALL {
+            set_network_output(&gs, output, value, "round").unwrap();
+        }
+        deliver();
+    }
+    let observed = observed.lock().unwrap();
+    for output in NetworkOutput::ALL {
+        let values: Vec<u8> = observed
+            .iter()
+            .filter(|(seen, _)| *seen == output)
+            .map(|(_, value)| *value)
+            .collect();
+        assert_eq!(values, vec![1, 0, 1], "{output:?}");
+    }
+}
+
+#[test]
+fn a_cosmetic_write_stamp_orders_after_the_stations_own_latest_value() {
+    crate::telemetry_schema::initialize().unwrap();
+    let own = |epoch: u16, ms: u64| {
+        packet_bytes_at(
+            UNDERGLOW_TYPE,
+            "AV_BAY_UNDERGLOW_OWNER",
+            Arc::from([1u8]),
+            ms,
+        )
+        .unwrap()
+        .with_time_epoch(epoch)
+    };
+    let fresh = Stamp::new(0, 1_767_225_600_000);
+    // No earlier value, or an older one: the control stamp as it is.
+    assert_eq!(rising_output_stamp(fresh, None), fresh);
+    assert_eq!(
+        rising_output_stamp(fresh, Some(&own(0, 1_767_225_599_000))),
+        fresh
+    );
+    // A later epoch orders first, whatever its timestamp.
+    let stepped = Stamp::new(1, 5);
+    assert_eq!(
+        rising_output_stamp(stepped, Some(&own(0, 1_796_000_000_000))),
+        stepped
+    );
+    // Not after the station's own value: just after it, in its epoch.
+    assert_eq!(
+        rising_output_stamp(fresh, Some(&own(0, 1_796_000_000_000))),
+        Stamp::new(0, 1_796_000_000_001)
+    );
+    assert_eq!(
+        rising_output_stamp(fresh, Some(&own(0, 1_767_225_600_000))),
+        Stamp::new(0, 1_767_225_600_001)
+    );
+    assert_eq!(
+        rising_output_stamp(Stamp::new(1, 9), Some(&own(2, 3))),
+        Stamp::new(2, 4)
+    );
+}
+
 #[test]
 fn fc_health_outputs_are_read_only_from_the_tagged_word() {
     let mut words = [0u32; 24];

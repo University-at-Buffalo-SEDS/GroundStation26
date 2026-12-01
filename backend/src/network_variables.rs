@@ -358,18 +358,48 @@ fn packet_bytes(data_type: &str, endpoint: &str, payload: Arc<[u8]>) -> Result<P
 
 /// A cosmetic output's write, stamped like a control: a board takes a
 /// station's timestamp as station time, and an RRLS host clock can be hours
-/// off (fullnet C-fix3, +1 h).
+/// off (fullnet C-fix3, +1 h). The stamp is also kept above this station's
+/// own latest value of the variable (see [`rising_output_stamp`]).
 pub(crate) fn network_output_packet(
     router: &Router,
     output: NetworkOutput,
     value: bool,
 ) -> Result<Packet> {
-    packet_bytes_at(
+    let stamp = rising_output_stamp(
+        crate::system_clock::control_packet_stamp(router),
+        router
+            .own_network_variable(crate::telemetry_schema::data_type(output.data_type()))
+            .as_ref(),
+    );
+    Ok(packet_bytes_at(
         output.data_type(),
         output.endpoint(),
         Arc::from([u8::from(value)]),
-        crate::system_clock::control_packet_timestamp_ms(router),
-    )
+        stamp.ms.max(0) as u64,
+    )?
+    .with_time_epoch(stamp.epoch))
+}
+
+/// The stamp for a new cosmetic-output write: `fresh`, unless that would not
+/// order after `own`, this station's latest value of the variable (its seed or
+/// its last write), and then just after `own`. Every router orders one
+/// sender's updates by (epoch, timestamp) and silently drops an older one, so
+/// a write must never look older than the station's previous one. It would,
+/// whenever the clock behind the stamp changed underneath: the seed and any
+/// write made before network UTC carry the host wall clock, later writes
+/// network UTC, and a host clock ahead of network time (a Pi without NTP, the
+/// simulator's 2026-01-01 network epoch) then had RF, PB and FC drop every
+/// later underglow and buzzer write.
+pub(crate) fn rising_output_stamp(fresh: Stamp, own: Option<&Packet>) -> Stamp {
+    let Some(own) = own else {
+        return fresh;
+    };
+    let own_ms = i64::try_from(own.timestamp()).unwrap_or(i64::MAX);
+    if (fresh.epoch, fresh.ms) > (own.time_epoch(), own_ms) {
+        fresh
+    } else {
+        Stamp::new(own.time_epoch(), own_ms.saturating_add(1))
+    }
 }
 
 /// The single FLIGHT_STATE wire funnel. Only set (a) is ever built here; the
