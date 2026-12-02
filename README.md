@@ -36,7 +36,7 @@ see the
 
 - Rust: install from https://rustup.rs/
 - `dioxus-cli`: install with `cargo install dioxus-cli`
-- SEDSnet 10.0.0, pinned from crates.io. The untracked workspace lockfile is local build state; this release uses the
+- SEDSnet 10.0.1, pinned from crates.io. The untracked workspace lockfile is local build state; this release uses the
   same networking version as the firmware.
 
 The frontend uses Dioxus. No separate WASM toolchain workflow is needed beyond the Rust targets used by `build.py`.
@@ -181,7 +181,7 @@ every value to both physical links. Managed underglow, startup-buzzer, flight-st
 cached on disk; their last authoritative values are restored when GroundStation restarts and are resynchronized when
 boards join or reboot.
 
-Networking uses the published crates.io SEDSnet 10.0.0 release, the same release the boards build from SEDSnet main. SEDSnet 9 and 10 nodes cannot exchange data frames: the whole stack moves together. Firmware send rates are configured with the board
+Networking uses the published crates.io SEDSnet 10.0.1 release, the same release the boards build from SEDSnet main. SEDSnet 9 and 10 nodes cannot exchange data frames: the whole stack moves together. Firmware send rates are configured with the board
 repositories' compile-time macros. Shutdown is latched: workers starting after the initial shutdown request still
 receive it, so a fast service stop cannot leave a late router or database worker waiting indefinitely. Backend tests
 cover the late-subscriber case in normal, HITL, and test-fire modes.
