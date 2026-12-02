@@ -604,8 +604,11 @@ fn actual_sdk_exchange_requires_application_reply_after_delivery_ack() {
         exchange.terminal.is_none(),
         "Delivery ACK is not actual completion"
     );
-    // A replay of the same SDK packet is ACK-only: it cannot poll the
-    // asynchronous owner. A fresh transport envelope preserves command UTC.
+    // SEDSnet 10 stamps every frame a router originates with its own origin,
+    // so an application re-send of the identical SDK packet is a new frame
+    // and reaches the handler again (SDK retransmissions keep their origin
+    // and stay ACK-only). The coordinator therefore sends the request once
+    // and polls with a fresh envelope that preserves command UTC.
     host.tx_queue(exchange.packet(now).unwrap().clone())
         .unwrap();
     for _ in 0..20 {
@@ -618,7 +621,7 @@ fn actual_sdk_exchange_requires_application_reply_after_delivery_ack() {
             host.rx_packed_from_side(&bytes, hs).unwrap();
         }
     }
-    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(requests.lock().unwrap().len(), 2);
     host.tx_queue(exchange.poll_packet(now).unwrap()).unwrap();
     for _ in 0..20 {
         host.process_all_queues_with_timeout(0).unwrap();
@@ -630,10 +633,10 @@ fn actual_sdk_exchange_requires_application_reply_after_delivery_ack() {
             host.rx_packed_from_side(&bytes, hs).unwrap();
         }
     }
-    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert_eq!(requests.lock().unwrap().len(), 3);
     {
         let captured = requests.lock().unwrap();
-        assert_eq!(captured[0].timestamp(), captured[1].timestamp());
+        assert_eq!(captured[0].timestamp(), captured[2].timestamp());
     }
     board.tx_queue(reply(&exchange, 0, 0x3e, 9)).unwrap();
     for _ in 0..20 {

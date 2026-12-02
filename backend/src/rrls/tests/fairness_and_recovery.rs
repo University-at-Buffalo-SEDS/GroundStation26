@@ -241,7 +241,8 @@ fn fair_metadata_cannot_overtake_real_sdt_chunk_bootstrap_and_compact_followers(
     let output = captured.clone();
     let source = Router::new_with_clock(RouterConfig::new([]).with_sender("FC"), Box::new(|| 0));
     // A point-to-point radio side uses header templates (SEDSnet 7).
-    // 41-byte frames carry the 41-byte canonical frame whole, so its FULL
+    // 45-byte frames carry the 45-byte canonical frame whole (41 bytes before
+    // SEDSnet 10 added the 4-byte origin), so its FULL
     // template install (3 bytes longer) is chunked and the compact
     // follower is not.
     source.add_side_packed_with_options(
@@ -253,7 +254,7 @@ fn fair_metadata_cannot_overtake_real_sdt_chunk_bootstrap_and_compact_followers(
             Ok(())
         },
         sedsnet::router::RouterSideOptions::default()
-            .with_small_packet_transport(41)
+            .with_small_packet_transport(45)
             .with_point_to_point(),
     );
     for timestamp in [1, 2] {
@@ -294,7 +295,7 @@ fn fair_metadata_cannot_overtake_real_sdt_chunk_bootstrap_and_compact_followers(
         )]),
         Box::new(|| 0),
     );
-    let side = receiver.add_side_packed_small_packets("radio", |_| Ok(()), 48);
+    let side = receiver.add_side_packed_small_packets("radio", |_| Ok(()), 52);
     let mut mesh = Mesh::new(Role::Rrls, 2);
     mesh.incoming(true, &health(1, 0, false), 0);
     mesh.incoming(false, &independent_address(0), 0);

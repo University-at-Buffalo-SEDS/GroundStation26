@@ -227,7 +227,8 @@ fn late_sibling_actual_uart_captured117_and_metadata_limits() {
         state.radio_capacity = Some(cap);
     }
     // Each captured SDK frame travels in the self-checked mesh envelope
-    // (one marker byte) inside the 4-byte link header: 48 + 55 UART bytes.
+    // (one marker byte) inside the 4-byte link header: 50 + 57 UART bytes
+    // (SEDSnet 10 adds a 2-byte unstamped origin to each captured frame).
     let frame_len =
         |p: &[u8]| p.len() + RAW_UART_FRAME_HEADER_SIZE + crate::rrls::RR_SELF_CHECKED_OVERHEAD;
     let (und_len, fc_len) = (frame_len(&und), frame_len(&fc));
@@ -237,10 +238,10 @@ fn late_sibling_actual_uart_captured117_and_metadata_limits() {
     uart.send_data_with_priority(&und, 255).unwrap();
     let mut first = vec![0; und_len];
     peer.read_exact(&mut first).unwrap();
-    set_clock(30060);
+    set_clock(30061);
     assert!(!uart.transmit_ready_for(255, &fc));
     assert!(uart.send_data_with_priority(&fc, 255).is_err());
-    set_clock(30061);
+    set_clock(30062);
     assert!(uart.transmit_ready_for(255, &fc));
     assert!(!uart.transmit_ready_for(255, &und));
     let ordered = serialize::pack_packet_with_reliable(
@@ -301,11 +302,12 @@ fn late_sibling_actual_uart_captured117_and_metadata_limits() {
     assert_eq!(second, expected(&fc));
     assert!(!uart.transmit_ready_for(255, &und));
     assert!(!uart.transmit_ready_for(255, &fc));
-    // The pair's air debt: (48+16) + (55+16) bytes at 15% of 64 kbit/s.
+    // The pair's air debt: (50+16) + (57+16) bytes at 15% of 64 kbit/s
+    // (48 + 55 UART bytes and clear at 30145 before SEDSnet 10's origin).
     // (Under the 8-byte RR v1 envelope the same pair was 55+62 = 117 UART
     // bytes and cleared at 30156.)
-    set_clock(30144);
+    set_clock(30146);
     assert!(!uart.transmit_ready_for(255, &fc));
-    set_clock(30145);
+    set_clock(30147);
     assert!(uart.transmit_ready_for(255, &fc));
 }
