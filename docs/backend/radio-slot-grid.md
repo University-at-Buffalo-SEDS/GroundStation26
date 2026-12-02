@@ -361,6 +361,29 @@ slot rules off and with the first plan. On the radio, RF received about as
 many frames as the station wrote (209 against 210 writes in a traced run).
 
 
+Read-only status queries (BOARD_RECOVERY_REQUEST, operation 0) are now
+admitted as ordinary frames, not at control capacity: in later traced runs
+background queries to the AV bay waited 7–8 s for the control loans
+(bucket_wait_ms 7302 and 8502), and the ordered query stream held every
+other board's query behind them. RECOVER, RESYNC and RESET_ANY keep the
+control path; an Abort's readback query keeps its critical turn; the
+poller still asks no new AV-bay query while one is pending in the SDK.
+
+**With packet FEC** (simulator dev f7652fe on the v0.4.18 base, RFBoard26
+d16f72f with radio FEC, the other boards' dev including ActuatorBoard26
+2d07d4f): with the station at 07c2ec4 (FEC and the query change) four
+network stages passed, 4 of 4, and one diagnostic run passed every
+assertion except a deliberate one that prints the station's FEC trace:
+grid locked, 42 station frames protected, 28 repairs emitted, 14 written
+and 14 dropped at the window's end (no room), 50 of RF's repairs received
+and 6 frames rebuilt from them, measured loss 60 ‰, no unrecoverable block.
+RF wrote 45–52 repairs and dropped 3–8 per 16 s run. The declared estimate
+read 1570 B/s and 97 ms (no RRLS in the bay). With the station at the FEC
+commit before the query change, the RFBoard26 test suite (9 stages) and four
+network stages passed on the same simulator and boards (5 of 5), and 3 of 4
+on the older simulator and boards; that failure was the drain stall above
+(flight state unconverged on every board, fill-link boards included).
+
 ### Air model (`rf-mesh/windows_sim.py`, after mac_sim.py, 4000 Aborts and commands per channel, one hour of downlink)
 
 Abort latency from the press to its end on air at RF; command RTT to the
