@@ -28,9 +28,11 @@ pub(crate) use validation::*;
 
 pub(super) type ApiError = (StatusCode, String);
 
+/// Channel c is the DAQ's board output OUTc+1 (DAQ-Board Core/Inc/daq_dac_map.h,
+/// docs/dac-validation.md): P10 crosses the MCU channels, so OUT1 is pin 5.
 const CHANNEL_LABELS: [&str; 2] = [
-    "DAC1 OUT1 (PA4) -> P10 pin 2",
-    "DAC1 OUT2 (PA5) -> P10 pin 5",
+    "OUT1 -> P10 pin 5 (PA5, DAC1 OUT2)",
+    "OUT2 -> P10 pin 2 (PA4, DAC1 OUT1)",
 ];
 /// Validation warns when the target has been silent this long.
 const SILENT_MS: i64 = 3_000;

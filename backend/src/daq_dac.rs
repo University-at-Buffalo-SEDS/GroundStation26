@@ -105,7 +105,7 @@ pub(crate) fn plan_command(
 ) -> Result<(Command, Vec<&'static str>), String> {
     if request.channel > 1 {
         return Err(format!(
-            "DAC channel {} does not exist; use 0 (P10 pin 2) or 1 (P10 pin 5).",
+            "DAC channel {} does not exist; use 0 (OUT1, P10 pin 5) or 1 (OUT2, P10 pin 2).",
             request.channel
         ));
     }
