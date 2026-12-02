@@ -55,7 +55,16 @@ Why it matters:
 
 - this file is where the backend process is wired together
 
-SEDSnet sides (SEDSnet 9.0):
+SEDSnet 10.0 (the boards' release; 9.x and 10.0 nodes cannot exchange data
+frames). Every application frame a router originates carries its origin
+(boot epoch and sequence) and one per-source anti-replay window judges all of
+a source's frames, so a copy of a best-effort frame is dropped too. The host
+draws its boot epoch from the operating system; nothing is called at start.
+An application that re-sends an identical `Packet` sends a new frame with its
+own origin, which the receiver delivers again: the recovery coordinator sends
+a request once and polls with fresh envelopes (`board_recovery::exchange`).
+
+SEDSnet sides:
 
 | Side | Packet FEC | Declared link estimate | Derivation |
 | --- | --- | --- | --- |
