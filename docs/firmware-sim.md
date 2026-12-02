@@ -324,6 +324,9 @@ Additions since the MVP:
   GPDMA source table and SystemCoreClock, so any waveform or table the firmware plays reaches the patched input
   through the real acquisition path (MCP CH2-5, HVAIN1/2, P6 differential, KG1000/KG50 amplifiers with an
   attenuator; SAR inputs are not modelled). Control `patch: {dac1, dac2, dac1_attenuation, dac2_attenuation}`;
+  `dac1`/`dac2` are the DAQ's board outputs OUT1/OUT2, the same numbering as DAC channels 0/1 of `/api/daq/dac`
+  (OUT1 is P10 pin 5, driven by PA5 = DAC1 OUT2; DAQ-Board docs/dac-validation.md). This needs a simulator whose
+  plant maps them so (FirmwareSimulator `DacParams::mcu_channel`); an older plant reads `dac1` from PA4 (OUT2);
   fault `p10_inputs_swapped` latches the buffer to a rail (the unreworked board). The table is sampled every 10 ms of
   plant time normally and every 1 ms while a patch is active (see the DAQ frame engine section).
 * **AB current sense**: the N2O/N2 solenoid and igniter channels (ADC1) read current while energized; fault
