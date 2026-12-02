@@ -665,7 +665,8 @@ def dac_patch(st: Station, check, result, frequency_hz=20.0, target=None, attenu
         # amplitude, so stay well below a quarter of the stream rate
         frequency_hz = min(frequency_hz, 2.0)
     st.api("/api/firmware-sim/control", {"patch": {"dac1": target, "dac1_attenuation": attenuation}})
-    config = {"channel": 0, "waveform": "sine", "amplitude_v": 1.0, "offset_v": 1.5, "frequency_hz": frequency_hz}
+    # the station refuses DAC output outside 0.10-2.00 V at P10 (backend daq_dac): 0.25-1.75 V
+    config = {"channel": 0, "waveform": "sine", "amplitude_v": 0.75, "offset_v": 1.0, "frequency_hz": frequency_hz}
 
     def configured():
         # the DAQ refuses DAC output until it knows the flight state (shortly after the network comes up)
