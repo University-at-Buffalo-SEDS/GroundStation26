@@ -571,3 +571,73 @@ async fn an_unattended_client_uploads_with_a_narrow_token_over_http() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+/// A real HTFP export (analog_tears f272f7e, gs_sd_export.py): 40 AD7193
+/// conversions at about 600/s alternating ch0 (kg50_v) and ch1 (kg1000_v,
+/// with tank_pressure_v and load_kg), fractional monotonic_ms, empty raw
+/// fields on the derived load_kg rows.
+#[test]
+fn a_real_htfp_export_is_accepted_merged_and_replayed_as_written() {
+    const REAL: &str = include_str!("fixtures/HTFP_LAUNCH_0001_f272f7e.CSV");
+    let root = temp_root("upload-real");
+    let fire = capture(&root, EventKind::Launch, "fire", T0 - 60_000, T0 + 90_000);
+    let (path, _) = staged(&root, REAL);
+    let file = validate(&path, NAME).expect("accepted");
+    assert_eq!(
+        (
+            file.board,
+            file.launch,
+            file.first_utc,
+            file.last_utc,
+            file.rows
+        ),
+        ("HTFP", true, T0, T0 + 65, 80),
+        "every data row is on network time"
+    );
+    let format = validate_external(&path, "HTFP").unwrap();
+    assert_eq!(format.tick_hz, Some(1_000_000));
+    assert!(!format.tank_pressure_disabled);
+    // The burn report reads the three sensors, never load_kg.
+    let rows = merge::read_external_csv(&path).unwrap();
+    let of = |c: Channel| {
+        rows.iter()
+            .filter(|(ch, _)| *ch == c)
+            .map(|(_, s)| s.value)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of(Channel::Kg1000), vec![223.0; 20]);
+    assert_eq!(of(Channel::Kg50), vec![-0.5; 20]);
+    assert_eq!(of(Channel::Tank), vec![600.0; 20]);
+    assert_eq!(rows.len(), 60);
+    // The replay shows every row, load_kg as HTFP_SD_LOAD_KG.
+    let (replay, local) =
+        crate::recording_replay::sources::read_sd_file("HTFP", &path, 1_000).unwrap();
+    assert_eq!((replay.len(), local), (80, 0));
+    let count = |t: &str| replay.iter().filter(|r| r.data_type == t).count();
+    for t in [
+        "HTFP_SD_KG1000_V",
+        "HTFP_SD_KG50_V",
+        "HTFP_SD_TANK_PRESSURE_V",
+        "HTFP_SD_LOAD_KG",
+    ] {
+        assert_eq!(count(t), 20, "{t}");
+    }
+    assert!(
+        replay
+            .iter()
+            .filter(|r| r.data_type == "HTFP_SD_LOAD_KG")
+            .all(|r| r.values == vec![229.15_f32] && r.sender_id == "HTFP_SD")
+    );
+    // Uploaded: matched to the fire, saved unchanged.
+    let out = upload(&root, &[], NAME, REAL, None);
+    assert_eq!(out.status, "matched", "{}", out.message);
+    assert_eq!(
+        std::fs::read_to_string(fire.join("board_sd/HTFP").join(NAME)).unwrap(),
+        REAL
+    );
+    let m = read_manifest(&fire).unwrap();
+    assert_eq!(
+        m.board_sd[0].sd_format.as_ref().unwrap().firmware,
+        "htfp-2.0"
+    );
+}
