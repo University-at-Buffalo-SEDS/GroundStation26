@@ -173,7 +173,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--terrain-max-zoom", type=int, default=None, metavar="Z",
-        help="Deepest DEM zoom (MAP_TERRAIN_MAX_ZOOM, default 12, at most 15).",
+        help="Deepest DEM zoom (MAP_TERRAIN_MAX_ZOOM, default 13, at most 15).",
     )
     parser.add_argument(
         "--no-buildings", action="store_true",

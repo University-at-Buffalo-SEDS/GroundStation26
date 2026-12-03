@@ -22,8 +22,10 @@ static LAYER: OnceLock<Layer> = OnceLock::new();
 
 pub(crate) const TERRAIN_BASE_URL: &str =
     "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
-/// Default DEM depth: ~32 m pixels at 31° N, plenty under 30-150 m mesh spacing.
-pub(crate) const DEFAULT_TERRAIN_MAX_ZOOM: u32 = 12;
+/// Default DEM depth: ~14 m pixels at 43° N (~16 m at 31° N), the 3D map's finer near grid
+/// (3 km at ~23 m around its centre) is sampled from it. Zoom 13 over the default high-detail
+/// regions is ~180 tiles, ~14 MB; z0-12 tiles already saved are kept (docs/backend/terrain.md).
+pub(crate) const DEFAULT_TERRAIN_MAX_ZOOM: u32 = 13;
 /// Terrarium's deepest native zoom.
 pub(crate) const TERRAIN_MAX_NATIVE_ZOOM: u32 = 15;
 /// The DEM covers North America only at these coarse zooms; deeper zooms
@@ -157,7 +159,7 @@ pub(crate) fn terrain_bounds(profile: Profile, z: u32) -> &'static [Bounds] {
     }
 }
 
-/// MAP_TERRAIN_MAX_ZOOM (default 12, at most 15).
+/// MAP_TERRAIN_MAX_ZOOM (default 13, at most 15).
 pub(crate) fn terrain_max_zoom(value: Option<&str>) -> Result<u32> {
     let z = match value {
         Some(raw) => raw
@@ -232,7 +234,7 @@ mod tests {
 
     #[test]
     fn terrain_zoom_is_bounded_by_the_source() {
-        assert_eq!(terrain_max_zoom(None).unwrap(), 12);
+        assert_eq!(terrain_max_zoom(None).unwrap(), 13);
         assert_eq!(terrain_max_zoom(Some("15")).unwrap(), 15);
         assert!(terrain_max_zoom(Some("16")).is_err());
         assert!(terrain_max_zoom(Some("x")).is_err());
