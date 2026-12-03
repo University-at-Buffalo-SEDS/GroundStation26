@@ -95,6 +95,8 @@ mod history_policy;
 mod history_startup_path;
 mod host_power;
 mod host_temperature;
+/// TEMPORARY: the HTFP chamber PT stands in for the DAQ's (DAQ under repair).
+mod htfp_chamber_feed;
 mod htfp_live;
 mod i18n;
 mod igniter_fire_confirm;

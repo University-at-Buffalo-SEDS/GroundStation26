@@ -9,7 +9,8 @@ This page is the station-side contract for:
 1. the one definition of the 1000 kg load including the KG50 unloading;
 2. streaming HTFP samples into the station live (`POST /api/ingest/live/HTFP`);
 3. the tank pressure source the station uses per fire (Valve Board or HTFP),
-   and (3.1) the chamber pressure source (DAQ or HTFP);
+   and (3.1) the chamber pressure source (DAQ or HTFP), with (3.2) the
+   TEMPORARY stand-in of the HTFP chamber PT in the DAQ chamber channel;
 4. how the HTFP UI follows the station's launch clock to open and close its
    launch file.
 
@@ -382,6 +383,8 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
   (1000 kg, 50 kg, load, tank pressure, chamber pressure, and the selected
   fire tank pressure).
 * Nothing else: no derived value, calibration or decision reads `HTFP_LIVE`.
+  (Temporarily, the chamber value also stands in for the DAQ chamber PT in
+  `COMBUSTION_CHAMBER_PRESSURE` while the DAQ is silent: section 3.2.)
 
 `GET /api/ingest/live/HTFP` (`view_data` or `upload_board_data`) returns the stream status:
 `connected` (a batch in the last 2 s), `stream_id`, `last_batch_age_ms`,
@@ -538,7 +541,8 @@ and `chamber_pt_suspect`. Live it adds `fire_t0_utc_ms`, `fire_final`,
   at T+1.5 s); never back. The pick, a switch and the window's close go out
   as operator notifications ("Fire chamber pressure source: …"). Outside a
   fire window the same rule is shown unlatched over the last 60 s. There is
-  no selected chamber trace; the HTFP chamber value is `HTFP_LIVE[4]`.
+  no selected chamber trace; the HTFP chamber value is `HTFP_LIVE[4]` (and,
+  temporarily, the DAQ chamber channel's stand-in: section 3.2).
 * **After the fire** (`chamber_source::select`, called by the burn report,
   T0 = the ignition reference): the DAQ PT is the merged DAQ SD
   `chamber_pressure_v` rows and the station's `COMBUSTION_CHAMBER_PRESSURE`
@@ -551,6 +555,53 @@ only. They never feed Abort, automatic abort, the DAQ's dead chamber PT
 check, sequencing, the safety task or any other automatic action; the DAQ's
 own chamber alerts (`chamber_no_signal`, the CRITICAL over range in the burn)
 come from the DAQ's own readings as before.
+
+### 3.2 TEMPORARY: the HTFP chamber PT in the DAQ chamber channel
+
+**Temporary, while the DAQ board is being repaired; to be removed.** So that
+the existing chamber pressure plots, diagrams, watch item, layouts,
+recordings and exports have a chamber source for testing, the HTFP chamber
+PT is fed into the DAQ chamber channel. Everything is in one module,
+`backend/src/htfp_chamber_feed.rs`; removing it means deleting that file, its
+`mod` line in `main.rs` and the call sites that name `htfp_chamber_feed`
+(`htfp_live.rs`, `burn_report.rs`, `recording_replay/sources.rs`). The UI is
+unchanged: it already draws `COMBUSTION_CHAMBER_PRESSURE` from `DAQ`.
+
+* **Live.** While the chamber source (section 3.1) is `htfp` and the DAQ
+  publishes no `COMBUSTION_CHAMBER_PRESSURE` row at all (value or empty, for
+  example a chamber PT marked not installed) for 1 s, each 20 ms HTFP display
+  bin with a chamber value is also published and recorded as
+  `COMBUSTION_CHAMBER_PRESSURE` from `DAQ`: the same psig, the HTFP sample's
+  timestamp. One DAQ chamber row stops the feed, so the two sources never
+  share the channel; a healthy DAQ chamber PT is never fed over, and an HTFP
+  in the `ox_tank` or `off` role feeds nothing. The start and the stop go out
+  as operator notifications ("Chamber pressure: showing the HTFP chamber PT
+  ..."). Recorded rows carry `payload_json` `{"fed_from":"HTFP"}`, which
+  the CSV exports keep; live, `chamber_pressure_source` says `source: htfp`
+  with `daq_present: false`.
+* **Board SD.** In a merged (`merge-sd.*`) or SD-only replay, the
+  `chamber_pressure_v` rows of an HTFP launch file (role `chamber`) also
+  replay as `COMBUSTION_CHAMBER_PRESSURE` from `HTFP_SD` (beside the HTFP's
+  own `HTFP_SD_CHAMBER_PRESSURE_V`), unless the replay holds a DAQ chamber
+  reading (DAQ telemetry or a DAQ SD file; fed rows aside).
+
+**Safety.** Fed rows are display and record only. They never pass through
+the telemetry task, so no protection, Abort, automatic abort, dead chamber PT
+check (`chamber_no_signal` is the DAQ's own input-health report), over-range
+alert, fill or Launch gate, sequence or alert condition can see them. They
+never make the DAQ chamber PT look present or healthy: the chamber source
+rule's DAQ side skips them on the broadcast, and the burn report leaves them
+out (the live cache by `is_injected`, recordings by the payload marker), so
+its DAQ chamber PT stays the DAQ's. Tests:
+`htfp_chamber_feed::tests` (the decision, and every reader of the channel
+with why the fed rows are safe there),
+`htfp_live::tests::the_htfp_chamber_pt_feeds_the_daq_chamber_channel_only_without_the_daq`,
+`htfp_live::tests::fed_rows_never_make_the_daq_chamber_pt_look_present`,
+`recording_replay::replay_modes_tests::htfp_sd_chamber_rows_stand_in_for_the_daq_chamber_pt_only_without_it`.
+
+Known limit: the UI's offline review of an exported recording (a port of the
+burn report) does not know the marker and takes fed rows for the DAQ
+chamber PT; the station's own burn report does not.
 
 ## 4. Launch clock: opening and closing the HTFP launch file
 
