@@ -58,6 +58,9 @@ independently.
   external board (the HTFP) writes, uploading any board's SD files without a recording id
   (`/api/board_sd/uploads`, board data upload tokens, permission `upload_board_data`),
   matching to the fire, and the one-tank-PT-per-fire rule.
+- [HTFP live ingest](integration/htfp-live-ingest.md): the 1000 kg load with the KG50
+  unloading, streaming HTFP samples (`/api/ingest/live/HTFP`, the same tokens), the
+  tank pressure source per fire and the launch clock for the HTFP launch file.
 - [Station power](backend/host-power.md): admin power off / reboot and the one-time
   host helper setup.
 

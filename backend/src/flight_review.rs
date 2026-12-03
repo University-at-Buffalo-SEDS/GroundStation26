@@ -211,7 +211,7 @@ fn archive_report(
         archive_id: Some(record.id.clone()),
         tank_curve: Vec::new(),
         chamber_curve: Vec::new(),
-        tank_source: None,
+        tank_pressure_source: None,
         tank_secondary_curve: Vec::new(),
         // the hybrid motor model for the archived conditions (fill, tank, supercharge, ambient, grain)
         predicted: record.fill_kg.and_then(|fill| {

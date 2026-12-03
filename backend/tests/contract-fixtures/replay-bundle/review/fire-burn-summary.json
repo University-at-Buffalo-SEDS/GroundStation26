@@ -4273,7 +4273,7 @@
         },
         {
           "code": "tank_pt_suspect",
-          "message": "tank pressure: Valve Board PT flat: does not move through the burn and no HTFP tank PT (no readings around the burn): its readings are suspect",
+          "message": "tank pressure: Valve Board PT flat (bit-identical for 3 s past T0), the HTFP tank PT absent (no reading for 1 s): the Valve Board PT is used, its readings are suspect",
           "severity": "warn"
         }
       ],
@@ -4762,16 +4762,18 @@
           400.0
         ]
       ],
+      "tank_pressure_source": {
+        "htfp": "absent",
+        "reason": "Valve Board PT flat (bit-identical for 3 s past T0), the HTFP tank PT absent (no reading for 1 s): the Valve Board PT is used, its readings are suspect",
+        "secondary": null,
+        "source": "valve_board",
+        "tank_pt_suspect": true,
+        "valve_board": "flat"
+      },
       "tank_psi_at_ignition": 400.0,
       "tank_psi_end": 400.0,
       "tank_psi_max": 400.0,
       "tank_secondary_curve": [],
-      "tank_source": {
-        "htfp": "absent",
-        "reason": "Valve Board PT flat: does not move through the burn and no HTFP tank PT (no readings around the burn): its readings are suspect",
-        "used": "valve_board",
-        "valve_board": "flat"
-      },
       "total_impulse_ns": 10724.2
     },
     "report_origin": "computed",

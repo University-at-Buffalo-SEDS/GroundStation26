@@ -22,12 +22,14 @@
   "tank_pressure_source": {
     "fire_final": false,
     "fire_t0_utc_ms": null,
+    "htfp": "healthy",
     "htfp_present": true,
-    "htfp_pressure_disabled": false,
     "reason": "fixture-reason",
+    "secondary": null,
     "source": "htfp",
-    "valve_board_present": false,
-    "valve_board_problem": "fixture-valve_board_problem"
+    "tank_pt_suspect": false,
+    "valve_board": "absent",
+    "valve_board_present": false
   },
   "tank_psi_ignored": 0,
   "tank_psi_missing": 0

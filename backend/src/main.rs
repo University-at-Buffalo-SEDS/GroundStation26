@@ -175,6 +175,7 @@ mod station_pairing;
 mod station_parameters;
 mod station_state;
 mod system_clock;
+mod tank_source;
 mod tclock;
 mod telemetry_db;
 mod telemetry_provenance;

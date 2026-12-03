@@ -478,7 +478,7 @@ External clients (the HTFP) read T0 as `anchor_timestamp_ms + duration_ms` for `
 
 ### `POST /api/ingest/live/HTFP`, `GET /api/ingest/live/HTFP`
 
-Live HTFP load-cell and tank PT batches (Bearer, `upload_board_data`; status needs `view_data`). Samples are recorded as `HTFP_LIVE` (sender `HTFP`) and shown as 20 ms means; they never feed any automatic decision. Payload, replies and limits: `docs/integration/htfp-live-ingest.md`.
+Live HTFP load-cell and tank PT batches (Bearer, `upload_board_data`, a board data upload token works; status needs `view_data` or `upload_board_data`). Samples are recorded as `HTFP_LIVE` (sender `HTFP`) and shown as 20 ms means; they never feed any automatic decision. Payload, replies and limits: `docs/integration/htfp-live-ingest.md`.
 
 ### `GET /api/gps`
 

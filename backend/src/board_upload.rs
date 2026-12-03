@@ -89,6 +89,9 @@ pub fn routes() -> Router<Arc<AppState>> {
 fn upload_token_allowed(method: &Method, path: &str) -> bool {
     path == UPLOADS_PATH
         || path.starts_with("/api/board_sd/uploads/")
+        // HTFP live ingest: the batches and the stream status
+        // (docs/integration/htfp-live-ingest.md section 2).
+        || ((method == Method::POST || method == Method::GET) && path == crate::htfp_live::ROUTE)
         || (method == Method::POST && path == "/api/auth/logout")
 }
 

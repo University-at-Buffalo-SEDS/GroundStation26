@@ -383,6 +383,17 @@ fn upload_tokens_reach_only_the_upload_endpoints() {
         "/api/board_sd/uploads/abc"
     ));
     assert!(upload_token_allowed(&Method::POST, "/api/auth/logout"));
+    // The HTFP live ingest takes the same token: batches and stream status.
+    assert!(upload_token_allowed(&Method::POST, "/api/ingest/live/HTFP"));
+    assert!(upload_token_allowed(&Method::GET, "/api/ingest/live/HTFP"));
+    assert!(!upload_token_allowed(
+        &Method::DELETE,
+        "/api/ingest/live/HTFP"
+    ));
+    assert!(!upload_token_allowed(
+        &Method::POST,
+        "/api/ingest/live/HTFP/x"
+    ));
     for path in [
         "/api/command",
         "/api/recordings/store",
@@ -415,8 +426,14 @@ async fn an_unattended_client_uploads_with_a_narrow_token_over_http() {
     use crate::recording_export::tests::{TestDirectory, export_state};
     use axum::body::{Body, to_bytes};
     use tower::ServiceExt;
+    // The live ingest part below uses the process-wide ingest state.
+    let _live = crate::htfp_live::tests::TEST_LOCK.lock().await;
+    crate::htfp_live::reset_for_test();
     let dir = TestDirectory::new();
-    let state = export_state(&dir.0, false).await;
+    let mut state = export_state(&dir.0, false).await;
+    // Room in the recorder queue for the live samples.
+    let (db_tx, _db_rx) = tokio::sync::mpsc::channel(4_096);
+    std::sync::Arc::get_mut(&mut state).unwrap().db_queue_tx = db_tx;
     std::fs::write(
         dir.0.join("auth.json"),
         serde_json::json!({"version":1,"anonymous":{"view_data":false},"users":[
@@ -439,6 +456,7 @@ async fn an_unattended_client_uploads_with_a_narrow_token_over_http() {
     let app = Router::new()
         .route("/api/recordings/store", get(|| async { "reached" }))
         .merge(routes())
+        .merge(crate::htfp_live::routes())
         .layer(axum::middleware::from_fn(scope_upload_tokens))
         .with_state(state.clone());
     let call = |method: &str, uri: &str, token: &str, ty: Option<&str>, body: Body| {
@@ -545,6 +563,27 @@ async fn an_unattended_client_uploads_with_a_narrow_token_over_http() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = call("GET", TOKENS_PATH, &token, None, Body::empty()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    // The same token streams HTFP live samples and reads the stream status.
+    let now = crate::telemetry_task::displayed_network_utc_ms();
+    let live = crate::htfp_live::tests::batch(
+        "token-test",
+        (0..3)
+            .map(|i| crate::htfp_live::tests::sample(now - 10 + i))
+            .collect(),
+    );
+    let (status, text) = call(
+        "POST",
+        crate::htfp_live::ROUTE,
+        &token,
+        Some("application/json"),
+        Body::from(serde_json::to_string(&live).unwrap()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("\"accepted\":3"), "{text}");
+    let (status, text) = call("GET", crate::htfp_live::ROUTE, &token, None, Body::empty()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("\"stream_id\":\"token-test\""), "{text}");
     // Revoked: refused.
     let revoke = format!(
         "/api/admin/upload-tokens/{}/revoke",
