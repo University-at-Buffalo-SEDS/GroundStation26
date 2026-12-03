@@ -437,7 +437,10 @@ The station serves it offline (`docs/backend/terrain.md`).
 After the DEM, `./download_map.py` runs `map_downloader --buildings`: OpenStreetMap
 building footprints with heights (`height`, else `building:levels` at 3 m per
 level, else 3–6 m by type; `min_height` / `building:min_level` for raised
-parts) for the selected high-detail regions **only** (`MAP_REGIONS`, the
+parts) and their appearance (type, levels, wall and roof material, roof shape
+and colours, in the optional `building_appearance` table; bundles saved
+without it stay valid and gain it chunk by chunk as chunks are refetched,
+`--refresh-older-than DAYS`) for the selected high-detail regions **only** (`MAP_REGIONS`, the
 GroundStation defaults, or the RRLS boxes; never the North America base
 coverage). Data © OpenStreetMap contributors, ODbL 1.0; the attribution is
 stored in the bundle and served by the station (`GET /api/credits`).

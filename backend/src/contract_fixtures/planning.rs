@@ -372,7 +372,18 @@ pub(super) async fn terrain_and_phases(app: &axum::Router, out: &mut Fixtures) {
         crate::buildings::tests::temp_bundle("fixture", &[((bx, by), 2), ((bx + 1, by), 1)]).await;
     out.add(
         "buildings/area",
-        crate::buildings::area(&bundle.store, 42.7004, -77.1941, 1_500.0, 1_000).await,
+        crate::buildings::area(&bundle.store, 42.7004, -77.1941, 1_500.0, 1_000, false).await,
+    );
+    // A newer bundle's tiles with their appearance, as a v2 client asks.
+    let looks = crate::buildings::tests::temp_bundle_with(
+        "fixture-v2",
+        &[((bx, by), 2), ((bx + 1, by), 1)],
+        true,
+    )
+    .await;
+    out.add(
+        "buildings/area-v2",
+        crate::buildings::area(&looks.store, 42.7004, -77.1941, 1_500.0, 1_000, true).await,
     );
     out.add("credits/station", get_ok(app, "/api/credits", None).await);
     let rows = nominal_10k_rows();

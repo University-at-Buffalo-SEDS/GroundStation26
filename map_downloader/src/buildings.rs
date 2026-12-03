@@ -13,6 +13,9 @@
 //! - `building_chunks(z, x, y, buildings, fetched_at)`: completed fetch chunks
 //!   (z12, split down to z14 when Overpass times out or a reply is too large),
 //!   so a stopped run resumes where it left off;
+//! - `building_appearance(z, x, y, tile_crc, data)`: optional, one row per tile
+//!   with any appearance tag (zlib `gs26-bldg-look-v1`, see [`appearance`]);
+//!   bundles saved before it have none and stay valid as they are;
 //! - `metadata(key, value)`: format, tile zoom, extent, source, attribution, licence.
 //!
 //! Each building is stored once, in the z15 tile holding its centroid (a fetch
@@ -34,7 +37,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod appearance;
 mod overpass;
+pub(crate) use appearance::*;
 pub(crate) use overpass::*;
 
 /// Storage tile zoom (about 0.9 x 0.9 km at 42 deg N).
@@ -243,6 +248,8 @@ pub(crate) struct Footprint {
     pub height_m: f32,
     pub min_height_m: f32,
     pub part: bool,
+    /// Type, levels, materials, roof shape and colours (crate::buildings::appearance).
+    pub look: Appearance,
 }
 
 impl Footprint {
@@ -433,6 +440,7 @@ pub(crate) fn parse_overpass(body: &[u8]) -> Result<Vec<Footprint>> {
             _ => continue,
         };
         let (height_m, min_height_m) = heights(tags);
+        let look = appearance(tags);
         for ring in rings {
             if let Some(ring) = simplify(&ring) {
                 out.push(Footprint {
@@ -440,6 +448,7 @@ pub(crate) fn parse_overpass(body: &[u8]) -> Result<Vec<Footprint>> {
                     height_m,
                     min_height_m,
                     part,
+                    look,
                 });
             }
         }
@@ -479,7 +488,7 @@ pub(crate) fn tile_xy(lon: f64, lat: f64, z: u32) -> (f64, f64) {
     )
 }
 
-fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+pub(crate) fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 {
         out.push((v as u8) | 0x80);
         v >>= 7;
@@ -648,6 +657,8 @@ pub(crate) async fn init_bundle(
         "CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS building_tiles (z INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, count INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (z, x, y)) WITHOUT ROWID",
         "CREATE TABLE IF NOT EXISTS building_chunks (z INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, buildings INTEGER NOT NULL, fetched_at INTEGER NOT NULL, PRIMARY KEY (z, x, y)) WITHOUT ROWID",
+        // Added later: older bundles gain the empty table and keep their tiles.
+        "CREATE TABLE IF NOT EXISTS building_appearance (z INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, tile_crc INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (z, x, y)) WITHOUT ROWID",
     ] {
         sqlx::query(sql).execute(&mut *tx).await?;
     }
@@ -666,6 +677,7 @@ pub(crate) async fn init_bundle(
         ("format", FORMAT.to_string()),
         ("version", "1".to_string()),
         ("encoding", format!("zlib({ENCODING})")),
+        ("appearance_encoding", format!("zlib({LOOK_ENCODING})")),
         ("tile_zoom", TILE_ZOOM.to_string()),
         ("extent", (EXTENT as u32).to_string()),
         ("source", SOURCE_NAME.to_string()),
@@ -768,9 +780,21 @@ pub(crate) async fn save_chunk(
             blob.len() <= MAX_TILE_BLOB_BYTES,
             "buildings tile {TILE_ZOOM}/{x}/{y} exceeds the 4 MiB storage limit"
         );
+        let look = match encode_looks(list) {
+            Some(raw) => {
+                ensure!(
+                    decode_looks(&raw)?.len() == list.len(),
+                    "buildings appearance failed its round trip"
+                );
+                let packed = compress(&raw)?;
+                bytes += packed.len();
+                Some((tile_crc(&blob), packed))
+            }
+            None => None,
+        };
         bytes += blob.len();
         buildings += list.len() as u64;
-        rows.push((x, y, list.len(), blob));
+        rows.push((x, y, list.len(), blob, look));
     }
     crate::storage::ensure_space(
         directory,
@@ -785,16 +809,19 @@ pub(crate) async fn save_chunk(
     // its z15 tiles and the records of it, its split children and its parents.
     let shift = TILE_ZOOM - chunk.0;
     let (x0, y0, side) = (chunk.1 << shift, chunk.2 << shift, 1u32 << shift);
-    sqlx::query(
+    for sql in [
         "DELETE FROM building_tiles WHERE z = ? AND x BETWEEN ? AND ? AND y BETWEEN ? AND ?",
-    )
-    .bind(i64::from(TILE_ZOOM))
-    .bind(i64::from(x0))
-    .bind(i64::from(x0 + side - 1))
-    .bind(i64::from(y0))
-    .bind(i64::from(y0 + side - 1))
-    .execute(&mut *tx)
-    .await?;
+        "DELETE FROM building_appearance WHERE z = ? AND x BETWEEN ? AND ? AND y BETWEEN ? AND ?",
+    ] {
+        sqlx::query(sql)
+            .bind(i64::from(TILE_ZOOM))
+            .bind(i64::from(x0))
+            .bind(i64::from(x0 + side - 1))
+            .bind(i64::from(y0))
+            .bind(i64::from(y0 + side - 1))
+            .execute(&mut *tx)
+            .await?;
+    }
     for z in CHUNK_ZOOM.min(chunk.0)..=MAX_SPLIT_ZOOM.max(chunk.0) {
         let (lo_x, hi_x, lo_y, hi_y) = if z >= chunk.0 {
             let k = z - chunk.0;
@@ -819,7 +846,7 @@ pub(crate) async fn save_chunk(
         .execute(&mut *tx)
         .await?;
     }
-    for (x, y, count, blob) in rows {
+    for (x, y, count, blob, look) in rows {
         sqlx::query(
             "INSERT OR REPLACE INTO building_tiles (z, x, y, count, data) VALUES (?, ?, ?, ?, ?)",
         )
@@ -830,6 +857,18 @@ pub(crate) async fn save_chunk(
         .bind(blob)
         .execute(&mut *tx)
         .await?;
+        if let Some((crc, data)) = look {
+            sqlx::query(
+                "INSERT OR REPLACE INTO building_appearance (z, x, y, tile_crc, data) VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(i64::from(TILE_ZOOM))
+            .bind(i64::from(x))
+            .bind(i64::from(y))
+            .bind(i64::from(crc))
+            .bind(data)
+            .execute(&mut *tx)
+            .await?;
+        }
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1200,12 +1239,17 @@ pub(crate) async fn prune(
             crate::prune::before_step(pool, budget, directory, reserve).await?;
             let mut tx = pool.begin().await?;
             for &(x, y) in batch {
-                sqlx::query("DELETE FROM building_tiles WHERE z = ? AND x = ? AND y = ?")
-                    .bind(i64::from(TILE_ZOOM))
-                    .bind(i64::from(x))
-                    .bind(i64::from(y))
-                    .execute(&mut *tx)
-                    .await?;
+                for sql in [
+                    "DELETE FROM building_tiles WHERE z = ? AND x = ? AND y = ?",
+                    "DELETE FROM building_appearance WHERE z = ? AND x = ? AND y = ?",
+                ] {
+                    sqlx::query(sql)
+                        .bind(i64::from(TILE_ZOOM))
+                        .bind(i64::from(x))
+                        .bind(i64::from(y))
+                        .execute(&mut *tx)
+                        .await?;
+                }
             }
             tx.commit().await?;
             crate::prune::after_step(pool, budget).await?;
