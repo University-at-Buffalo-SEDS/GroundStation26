@@ -1402,3 +1402,161 @@ async fn trust_reason_is_served_for_each_cause() {
     f.advance(2_100);
     assert_eq!(reason(&f), "stale");
 }
+
+impl Fixture {
+    /// The row is active (a resolved row leaves the current conditions).
+    fn degraded_row(&self) -> bool {
+        overpressure::publish_degraded(&self.state);
+        self.state
+            .alert_conditions
+            .current_state(crate::alert_conditions::Key::TankOverpressureProtectionDegraded)
+            == Some(crate::alert_conditions::ConditionState::Active)
+    }
+    fn refused_while_degraded(&self, cmd: TelemetryCommand) -> Option<String> {
+        overpressure::degraded_refusal(&self.state.gse.lock().unwrap(), &cmd)
+    }
+}
+
+/// The persistent "protection degraded" status row: raised while the tank
+/// pressure is untrusted, with the reason; resolved only by fresh, trusted
+/// data; never raised before any reading.
+#[tokio::test]
+async fn protection_degraded_row_follows_trust() {
+    let mut f = Fixture::boot().await;
+    crate::alert_condition_runtime::restore_empty_for_test(&f.state);
+    assert!(!f.degraded_row(), "nothing seen yet");
+    // A steady 800 psi at start: untrusted for the stable window.
+    f.sample(800.0);
+    assert!(f.degraded_row());
+    let message = f
+        .state
+        .alert_conditions
+        .snapshot()
+        .records
+        .iter()
+        .rfind(|c| c.key == "tank_overpressure_protection_degraded:VB")
+        .map(|c| c.message.clone())
+        .expect("row");
+    assert!(
+        message.starts_with(overpressure::DEGRADED_PREFIX) && message.contains("not trusted yet"),
+        "{message}"
+    );
+    for _ in 0..overpressure::TRUST_STABLE_MS / 20 - 1 {
+        f.sample(800.0);
+    }
+    assert!(f.degraded_row(), "just inside the window");
+    f.sample(800.0);
+    assert!(!f.degraded_row(), "trusted after the window");
+    // A Valve Board sensor report raises it again until trusted data.
+    f.board("Valve Board overpressure sensor invalid, raw ADC 4095 [F3]");
+    assert!(f.degraded_row());
+    f.sample(700.0);
+    assert!(!f.degraded_row());
+    // An invalid reading, and staleness, too.
+    f.sample(f32::NAN);
+    assert!(f.degraded_row());
+    f.sample(700.0);
+    assert!(!f.degraded_row());
+    f.advance(2_100);
+    assert!(f.degraded_row(), "stale");
+}
+
+/// While degraded: fill start/resume, N2 pressurisation and Turbocharge are
+/// refused with the reason; Abort, vent, dump and supply closes never are.
+#[tokio::test]
+async fn protection_degraded_refuses_only_what_raises_tank_pressure() {
+    let mut f = Fixture::boot().await;
+    f.sample(1_990.0);
+    for cmd in [
+        TelemetryCommand::StartFill,
+        TelemetryCommand::NitrogenTest,
+        TelemetryCommand::Turbocharge,
+    ] {
+        let reason = f.refused_while_degraded(cmd.clone()).expect("refused");
+        assert!(
+            reason.contains("started above the abort pressure"),
+            "{reason}"
+        );
+        assert_eq!(command_allowed(&f.state, &cmd), Some(false), "{cmd:?}");
+        let shown = command_refusal_reason(&f.state, &cmd).unwrap_or_default();
+        assert!(
+            shown.starts_with(overpressure::DEGRADED_PREFIX),
+            "{cmd:?}: {shown}"
+        );
+    }
+    for cmd in [
+        TelemetryCommand::Abort,
+        TelemetryCommand::NormallyOpen,
+        TelemetryCommand::Dump,
+        TelemetryCommand::NitrogenClose,
+        TelemetryCommand::NitrousClose,
+        TelemetryCommand::PauseFill,
+        TelemetryCommand::CancelFill,
+    ] {
+        assert_eq!(f.refused_while_degraded(cmd.clone()), None, "{cmd:?}");
+    }
+    // The policy the UI renders carries the same reason.
+    let mut policy = f.state.action_policy_snapshot();
+    decorate_policy(&f.state, &mut policy);
+    for cmd in ["StartFill", "NitrogenTest", "Turbocharge"] {
+        let control = policy.controls.iter().find(|c| c.cmd == cmd).expect(cmd);
+        assert!(!control.enabled, "{cmd}");
+        assert!(
+            control
+                .disabled_reason
+                .as_deref()
+                .is_some_and(|r| r.starts_with(overpressure::DEGRADED_PREFIX)),
+            "{cmd}: {:?}",
+            control.disabled_reason
+        );
+    }
+    // Trusted again at about 0 psi: nothing refused by it.
+    let mut psi = 1_990.0f32;
+    while psi > 0.0 {
+        psi = (psi - 100.0).max(0.0);
+        f.quiet_sample(psi, 20);
+    }
+    // The trend (250 ms low-pass) follows this fast fade down to 0.
+    for _ in 0..100 {
+        f.quiet_sample(0.0, 20);
+    }
+    assert!(
+        f.refused_while_degraded(TelemetryCommand::StartFill)
+            .is_none()
+    );
+}
+
+/// A running fill pauses with the supplies closed (then every valve) once
+/// protection is degraded; nothing relieves or aborts.
+#[tokio::test]
+async fn protection_degraded_pauses_a_running_fill_with_supplies_closed() {
+    let mut f = Fixture::new().await;
+    f.sample(600.0);
+    f.state.gse.lock().unwrap().engine.status.phase = Phase::Filling;
+    f.sample(f32::NAN);
+    tick(&f.state, true);
+    pump_test_link(&f.state, &f.peer);
+    let rt = f.state.gse.lock().unwrap();
+    assert!(
+        matches!(rt.engine.status.phase, Phase::PauseSetup | Phase::Paused),
+        "{:?}",
+        rt.engine.status.phase
+    );
+    assert!(
+        rt.engine
+            .status
+            .message
+            .contains("tank overpressure protection degraded"),
+        "{}",
+        rt.engine.status.message
+    );
+    drop(rt);
+    let (nitrous, nitrogen) = (f.position(NITROUS_CLOSE), f.position(NITROGEN_CLOSE));
+    assert!(
+        nitrous.is_some() && nitrogen.is_some(),
+        "{:?}",
+        f.commands()
+    );
+    assert!(!f.has(DUMP_OPEN) && !f.has(VENT_OPEN) && !f.has(PILOT_OPEN) && !f.has(AB_ABORT));
+    assert!(f.latch().is_none() && !f.state.abort_indicator_latched());
+}

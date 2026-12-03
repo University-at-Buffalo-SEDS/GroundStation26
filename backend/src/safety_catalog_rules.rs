@@ -118,6 +118,22 @@ const TANK: &[Spec] = &[
         ],
     },
     Spec {
+        id: "overpressure-degraded",
+        title: "Tank overpressure protection degraded",
+        summary: "While the tank pressure is not trusted (Tank pressure trust), a persistent alarm row says why, and starting or resuming a nitrous fill, N2 pressurisation and Turbocharge are refused with that reason. A running fill, N2 pressurisation or Turbocharge pauses with the supplies closed first, then every valve.",
+        details: &[
+            "The alarm clears only on fresh, trusted tank pressure. It is not raised before any reading has been seen.",
+            "Abort, vent, dump, supply closes, Pause and Cancel are never refused by it.",
+        ],
+        modes: ALL,
+        enforced_in: &[
+            "backend/src/gse/overpressure.rs:Monitor::degraded",
+            "backend/src/gse/overpressure.rs:degraded_refusal",
+            "backend/src/gse.rs:pause_while_protection_degraded",
+        ],
+        config_keys: &[],
+    },
+    Spec {
         id: "overpressure-latch",
         title: "Overpressure latched error",
         summary: "The error stays latched until an operator acknowledges it with a fresh reading below {gse.overpressure_relief_psi} psi (POST /api/gse/overpressure/acknowledge). Acknowledging commands nothing.",

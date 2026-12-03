@@ -548,6 +548,56 @@ impl Monitor {
             Level::Normal
         }
     }
+    /// Why tank overpressure protection is degraded, if it is: the station
+    /// does not trust the tank pressure after a reading or a Valve Board
+    /// sensor report, so a real overpressure would only close the supplies.
+    /// Clears only on fresh, trusted data. Nothing seen yet (no Valve Board)
+    /// is not degraded protection; the fill prerequisites refuse that.
+    // Safety catalog (About safety): overpressure-degraded. Keep backend/src/safety_catalog_rules.rs in step.
+    pub(crate) fn degraded(&self, now: u64) -> Option<String> {
+        if self.trusted || (self.last_sample_at.is_none() && self.board_sensor.is_none()) {
+            return None;
+        }
+        let board = self
+            .board_sensor
+            .as_ref()
+            .filter(|b| now.saturating_sub(b.at_ms) <= SENSOR_FAULT_SHOW_MS);
+        let why = if self.settling() {
+            "the tank pressure made an implausible step (transducer disconnected or floating?)"
+                .to_string()
+        } else if self.invalid_at.is_some() && self.invalid_at == self.last_sample_at {
+            "the tank pressure reading is invalid (NaN, negative or at the 2000 psi clamp)"
+                .to_string()
+        } else if self
+            .last_valid
+            .is_none_or(|last| now.saturating_sub(last.at_ms) > FRESH_MS)
+        {
+            "no fresh tank pressure reading".to_string()
+        } else if let Some(b) = board {
+            format!(
+                "the Valve Board reports its tank pressure sensor {}",
+                match b.code {
+                    'F' => "invalid",
+                    'S' => "stale",
+                    'I' => "implausible or disconnected",
+                    _ => "untrusted",
+                }
+            )
+        } else if self.startup_high {
+            format!(
+                "the tank pressure started above the abort pressure and must hold stable for {} s or reach about 0 psi",
+                TRUST_STABLE_MS as f64 / 1000.0
+            )
+        } else {
+            format!(
+                "the tank pressure is not trusted yet (it must hold stable for {} s, or read below {TRUST_FLOOR_PSI:.0} psi)",
+                TRUST_STABLE_MS as f64 / 1000.0
+            )
+        };
+        Some(format!(
+            "{DEGRADED_PREFIX}: {why}. Nitrous fill, N2 pressurisation and Turbocharge are refused until it is trusted again; Abort, vent and dump stay available."
+        ))
+    }
     /// Trust already earned (a fill climbed through the floor), for tests
     /// that start mid-session.
     #[cfg(test)]
@@ -608,6 +658,63 @@ impl Monitor {
         self.board.as_ref().is_some_and(|b| {
             matches!(b.code, 'R' | 'P' | 'A') && now.saturating_sub(b.at_ms) <= BOARD_FRESH_MS
         })
+    }
+}
+
+/// Start of the degraded-protection alarm text and of the fill pause reason.
+pub(crate) const DEGRADED_PREFIX: &str = "Tank overpressure protection degraded";
+
+/// Commands that would raise the tank pressure: refused while protection is
+/// degraded. Abort, vent, dump, supply closes, pause and cancel never are.
+fn raises_tank_pressure(cmd: &TelemetryCommand) -> bool {
+    matches!(
+        cmd,
+        TelemetryCommand::StartFill
+            | TelemetryCommand::FillWithRecording { .. }
+            | TelemetryCommand::NitrogenTest
+            | TelemetryCommand::Turbocharge
+    )
+}
+/// The refusal for `cmd` while tank overpressure protection is degraded.
+pub(crate) fn degraded_refusal(rt: &Runtime, cmd: &TelemetryCommand) -> Option<String> {
+    if !raises_tank_pressure(cmd) {
+        return None;
+    }
+    rt.overpressure.lock().degraded(rt.now())
+}
+/// Raise or clear the persistent "protection degraded" status row. Called on
+/// every GSE tick, after the monitor has judged the latest readings.
+pub(crate) fn publish_degraded(state: &AppState) {
+    use crate::alert_conditions::{ConditionState, Key};
+    let reason = {
+        let rt = state.gse.lock().unwrap();
+        let now = rt.now();
+        rt.overpressure.lock().degraded(now)
+    };
+    let key = Key::TankOverpressureProtectionDegraded;
+    let active = state.alert_conditions.current_state(key) == Some(ConditionState::Active);
+    let at_ms = crate::telemetry_task::get_current_timestamp_ms() as i64;
+    match reason {
+        Some(message) if !active => {
+            log::warn!("{message}");
+            let _ = crate::alert_condition_runtime::observe(
+                state,
+                key,
+                ConditionState::Active,
+                message,
+                at_ms,
+            );
+        }
+        None if active => {
+            let _ = crate::alert_condition_runtime::observe(
+                state,
+                key,
+                ConditionState::Resolved,
+                "Tank overpressure protection restored: the tank pressure is trusted again".into(),
+                at_ms,
+            );
+        }
+        _ => {}
     }
 }
 

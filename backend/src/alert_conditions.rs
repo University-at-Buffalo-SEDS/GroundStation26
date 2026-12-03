@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const HISTORY_PER_SEVERITY: usize = 500;
-pub const MAX_KEYS: usize = 18;
+pub const MAX_KEYS: usize = 19;
 const MAX_PENDING_JOURNAL: usize = 64;
 const MAX_BOOTSTRAP_TRANSITIONS: usize = 64;
 const MAX_BOOTSTRAP_DETAIL_BYTES: usize = 32 * 1024;
@@ -101,6 +101,9 @@ pub enum Key {
     BoardAbort(BoardKey),
     GatewayLowVoltage,
     StationHeartbeatEnqueue,
+    /// The station does not trust the Valve Board tank pressure, so its
+    /// overpressure protection only closes the supplies.
+    TankOverpressureProtectionDegraded,
 }
 impl Key {
     pub fn wire(self) -> String {
@@ -109,6 +112,9 @@ impl Key {
             Self::BoardAbort(board) => format!("board_abort:{}", board.sender()),
             Self::GatewayLowVoltage => "gateway_low_voltage:GB".into(),
             Self::StationHeartbeatEnqueue => "station_heartbeat_enqueue".into(),
+            Self::TankOverpressureProtectionDegraded => {
+                "tank_overpressure_protection_degraded:VB".into()
+            }
         }
     }
     pub fn from_wire(key: &str) -> Option<Self> {
@@ -121,11 +127,17 @@ impl Key {
         match key {
             "gateway_low_voltage:GB" => Some(Self::GatewayLowVoltage),
             "station_heartbeat_enqueue" => Some(Self::StationHeartbeatEnqueue),
+            "tank_overpressure_protection_degraded:VB" => {
+                Some(Self::TankOverpressureProtectionDegraded)
+            }
             _ => None,
         }
     }
     fn severity(self) -> Severity {
-        if matches!(self, Self::BoardAbort(_)) {
+        if matches!(
+            self,
+            Self::BoardAbort(_) | Self::TankOverpressureProtectionDegraded
+        ) {
             Severity::Error
         } else {
             Severity::Warning
@@ -136,6 +148,7 @@ impl Key {
             Self::BoardOffline(board) | Self::BoardAbort(board) => board.sender(),
             Self::GatewayLowVoltage => "GB",
             Self::StationHeartbeatEnqueue => "station",
+            Self::TankOverpressureProtectionDegraded => "VB",
         }
     }
 }
