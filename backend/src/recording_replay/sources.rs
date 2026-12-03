@@ -537,6 +537,7 @@ async fn build_capture(
             return Err(SourceError::NotFound.into());
         }
         let mut budget = MAX_SD_ROWS;
+        let mut fed = Vec::new();
         for (board, _name, file) in files {
             let (sd_rows, _local) = {
                 let file = file.clone();
@@ -544,6 +545,12 @@ async fn build_capture(
             };
             budget = budget.saturating_sub(sd_rows.len());
             insert_sd_rows(&db, &sd_rows).await?;
+            fed.extend(crate::htfp_chamber_feed::sd_rows(&sd_rows));
+        }
+        // TEMPORARY (htfp_chamber_feed): the HTFP chamber PT stands in for
+        // the DAQ's when the replay holds no DAQ chamber reading.
+        if !fed.is_empty() && !crate::htfp_chamber_feed::replay_has_daq_chamber(&db).await? {
+            insert_sd_rows(&db, &fed).await?;
         }
     }
     Ok(db)

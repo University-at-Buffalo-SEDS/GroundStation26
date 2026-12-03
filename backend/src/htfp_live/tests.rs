@@ -561,23 +561,31 @@ async fn chamber_role_batches_are_recorded_and_reported_with_the_chamber_source(
     assert_eq!(reply["tank_pressure_source"]["htfp"], "disabled_at_source");
     assert_eq!(reply["flags"], serde_json::json!([]));
     let written = drain(&mut rx);
-    assert_eq!(
-        written.len(),
-        50,
-        "no selected tank trace from a chamber PT"
-    );
+    let (own, fed): (Vec<_>, Vec<_>) = written
+        .iter()
+        .partition(|(_, kind, sender, _)| kind == DATA_TYPE && sender == SOURCE);
+    assert_eq!(own.len(), 50, "no selected tank trace from a chamber PT");
     assert!(
-        written
-            .iter()
-            .all(|(_, kind, sender, values)| kind == DATA_TYPE
-                && sender == SOURCE
-                && values == "[12.5,-3.0,15.5,null,350.0]")
+        own.iter()
+            .all(|(_, _, _, values)| values == "[12.5,-3.0,15.5,null,350.0]")
     );
+    // TEMPORARY (htfp_chamber_feed): with no DAQ, the 20 ms bins also feed
+    // the DAQ chamber channel; nothing else is written.
+    assert!(!fed.is_empty());
+    assert!(fed.iter().all(|(_, kind, sender, values)| kind
+        == crate::htfp_chamber_feed::DATA_TYPE
+        && sender == "DAQ"
+        && values == "[350.0]"));
     let shown: Vec<_> = cached(&state)
         .into_iter()
         .filter(|r| r.sender_id == SOURCE)
         .collect();
     assert!(!shown.is_empty());
+    assert!(
+        cached(&state)
+            .iter()
+            .all(|r| r.sender_id == SOURCE || crate::htfp_chamber_feed::is_injected(r))
+    );
     assert!(
         shown
             .iter()
@@ -637,16 +645,19 @@ async fn htfp_chamber_pressure_never_reaches_any_automatic_action() {
     // Shown and recorded as the fire's chamber source, nothing more.
     assert_eq!(reply["chamber_pressure_source"]["source"], "htfp");
     assert!(reply["chamber_pressure_source"]["fire_t0_utc_ms"].is_i64());
-    // Only the HTFP's own rows were recorded and shown: no
-    // COMBUSTION_CHAMBER_* row, no DAQ input-health or alert row.
+    // Only the HTFP's own rows were recorded and shown, plus (TEMPORARY,
+    // htfp_chamber_feed) their fed copies in COMBUSTION_CHAMBER_PRESSURE: no
+    // other COMBUSTION_CHAMBER_* row, no DAQ input-health or alert row.
     assert!(
-        drain(&mut rx)
-            .iter()
-            .all(|(_, kind, sender, _)| kind == DATA_TYPE && sender == SOURCE)
+        drain(&mut rx).iter().all(
+            |(_, kind, sender, _)| (kind == DATA_TYPE && sender == SOURCE)
+                || (kind == crate::htfp_chamber_feed::DATA_TYPE && sender == "DAQ")
+        )
     );
     for row in cached(&state) {
         assert!(
-            row.sender_id == SOURCE && row.data_type == DATA_TYPE,
+            (row.sender_id == SOURCE && row.data_type == DATA_TYPE)
+                || crate::htfp_chamber_feed::is_injected(&row),
             "unexpected live row {} {}",
             row.sender_id,
             row.data_type
@@ -666,7 +677,10 @@ async fn htfp_chamber_pressure_never_reaches_any_automatic_action() {
     for note in &notes {
         assert!(
             note.message.starts_with("Fire chamber pressure source")
-                || note.message.starts_with("Fire tank pressure source"),
+                || note.message.starts_with("Fire tank pressure source")
+                || note
+                    .message
+                    .starts_with("Chamber pressure: showing the HTFP"),
             "{}",
             note.message
         );
@@ -723,6 +737,7 @@ async fn htfp_chamber_pressure_never_reaches_any_automatic_action() {
                 "ChamberSource",
                 "HTFP_LIVE",
                 "chamber_psi",
+                "htfp_chamber_feed",
             ]
             .iter()
             .any(|name| line.contains(name));
@@ -748,4 +763,200 @@ fn documented_example_request_is_a_valid_batch() {
     check_batch(&batch).unwrap();
     let accepted = validate(&batch, None);
     assert_eq!(accepted.counts.accepted, batch.samples.len());
+}
+
+/// Database writes with their payload.
+fn drain_with_payload(rx: &mut mpsc::Receiver<DbQueueItem>) -> Vec<(i64, String, String, String)> {
+    let mut out = Vec::new();
+    while let Ok(DbQueueItem::Write(DbWrite::Telemetry {
+        timestamp_ms,
+        data_type,
+        sender_id,
+        payload_json,
+        ..
+    })) = rx.try_recv()
+    {
+        out.push((timestamp_ms, data_type, sender_id, payload_json));
+    }
+    out
+}
+
+fn fed_rows(state: &AppState) -> Vec<TelemetryRow> {
+    cached(state)
+        .into_iter()
+        .filter(|r| r.data_type == "COMBUSTION_CHAMBER_PRESSURE")
+        .collect()
+}
+
+/// TEMPORARY (htfp_chamber_feed): the HTFP chamber PT is fed into the DAQ
+/// chamber channel only in the chamber role and only without a DAQ chamber PT.
+#[tokio::test]
+async fn the_htfp_chamber_pt_feeds_the_daq_chamber_channel_only_without_the_daq() {
+    let _guard = TEST_LOCK.lock().await;
+    // Role chamber, no DAQ: every 20 ms chamber bin, same psig and time,
+    // shown and recorded as COMBUSTION_CHAMBER_PRESSURE from DAQ, marked.
+    reset_for_test();
+    let root = TestDirectory::new();
+    let (state, mut rx) = station(&root, 4_096).await;
+    let now = now_ms();
+    let mut b = chamber_batch("feed", (0..100).map(|i| sample(now - 110 + i)).collect());
+    for (i, s) in b.samples.iter_mut().enumerate() {
+        s.chamber_psi = Some(300.0 + i as f64);
+    }
+    let (code, _, reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&b).unwrap(),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    assert_eq!(reply["chamber_pressure_source"]["source"], "htfp");
+    let htfp: Vec<_> = cached(&state)
+        .into_iter()
+        .filter(|r| r.sender_id == SOURCE)
+        .collect();
+    let fed = fed_rows(&state);
+    assert_eq!(fed.len(), htfp.len());
+    assert!(fed.len() >= 4, "{}", fed.len());
+    for (f, h) in fed.iter().zip(&htfp) {
+        assert_eq!(f.sender_id, "DAQ");
+        assert_eq!(f.timestamp_ms, h.timestamp_ms);
+        assert_eq!(f.values, vec![h.values[4]]);
+        assert!(crate::htfp_chamber_feed::is_injected(f));
+    }
+    let recorded: Vec<_> = drain_with_payload(&mut rx)
+        .into_iter()
+        .filter(|(_, kind, _, _)| kind == "COMBUSTION_CHAMBER_PRESSURE")
+        .collect();
+    assert_eq!(recorded.len(), fed.len());
+    assert!(
+        recorded
+            .iter()
+            .all(|(_, _, sender, payload)| sender == "DAQ"
+                && payload == crate::htfp_chamber_feed::PAYLOAD)
+    );
+    assert!(state.notifications_snapshot().iter().any(|n| {
+        n.message
+            .starts_with("Chamber pressure: showing the HTFP chamber PT")
+    }));
+
+    // A healthy DAQ chamber PT: nothing fed.
+    reset_for_test();
+    let root = TestDirectory::new();
+    let (state, mut rx) = station(&root, 4_096).await;
+    {
+        let mut ingest = ingest();
+        ingest.chamber.observe_daq_installed(true);
+        let clock = clock_ms();
+        for t in (clock - 1_000..=clock).step_by(20) {
+            ingest.chamber.observe_daq_pressure(t, Some(15.0));
+            ingest.chamber.observe_daq_range_status(t, Some(0.0));
+        }
+        crate::htfp_chamber_feed::observe_daq_row(clock);
+    }
+    let now = now_ms();
+    let b = chamber_batch(
+        "feed-daq",
+        (0..100).map(|i| sample(now - 110 + i)).collect(),
+    );
+    let (code, _, reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&b).unwrap(),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    assert_eq!(reply["chamber_pressure_source"]["source"], "daq");
+    assert!(fed_rows(&state).is_empty());
+    assert!(
+        drain_with_payload(&mut rx)
+            .iter()
+            .all(|(_, kind, _, _)| kind == DATA_TYPE)
+    );
+
+    // The tank role and off: nothing fed.
+    for role in [PressureRole::OxTank, PressureRole::Off] {
+        reset_for_test();
+        let root = TestDirectory::new();
+        let (state, mut rx) = station(&root, 4_096).await;
+        let now = now_ms();
+        let mut b = batch(
+            "feed-role",
+            (0..100).map(|i| sample(now - 110 + i)).collect(),
+        );
+        b.pressure_role = Some(role);
+        b.tank_pressure_disabled = None;
+        if role == PressureRole::Off {
+            for s in &mut b.samples {
+                s.tank_psi = None;
+            }
+        }
+        let (code, _, reply) = post(
+            &state,
+            Some("htfp-token"),
+            serde_json::to_string(&b).unwrap(),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{role:?} {reply}");
+        assert!(fed_rows(&state).is_empty(), "{role:?}");
+        assert!(
+            drain_with_payload(&mut rx)
+                .iter()
+                .all(|(_, kind, _, _)| kind != "COMBUSTION_CHAMBER_PRESSURE"),
+            "{role:?}"
+        );
+    }
+}
+
+/// TEMPORARY (htfp_chamber_feed): the fed rows go out on the live broadcast
+/// as DAQ rows, yet the chamber source rule's DAQ side (the service reading
+/// that broadcast) never takes them for the DAQ chamber PT.
+#[tokio::test]
+async fn fed_rows_never_make_the_daq_chamber_pt_look_present() {
+    let _guard = TEST_LOCK.lock().await;
+    reset_for_test();
+    let root = TestDirectory::new();
+    let (mut state, _rx) = station(&root, 4_096).await;
+    Arc::get_mut(&mut state).unwrap().ws_tx = tokio::sync::broadcast::channel(4_096).0;
+    let mut seen = state.ws_tx.subscribe();
+    let (stop_tx, stop_rx) = tokio::sync::broadcast::channel(1);
+    let task = tokio::spawn(service(state.clone(), stop_rx));
+    // Let the service subscribe first.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    for round in 0..3i64 {
+        let now = now_ms();
+        let b = chamber_batch(
+            "feed-loop",
+            (0..100).map(|i| sample(now - 110 + i + round)).collect(),
+        );
+        let (code, _, reply) = post(
+            &state,
+            Some("htfp-token"),
+            serde_json::to_string(&b).unwrap(),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+        assert_eq!(reply["chamber_pressure_source"]["source"], "htfp");
+        assert_eq!(reply["chamber_pressure_source"]["daq_present"], false);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let mut broadcast_fed = 0;
+    while let Ok(row) = seen.try_recv() {
+        if row.data_type == "COMBUSTION_CHAMBER_PRESSURE" && row.sender_id == "DAQ" {
+            broadcast_fed += 1;
+        }
+    }
+    assert!(broadcast_fed > 0, "the fed rows were broadcast");
+    let status = status(&state, now_ms());
+    assert!(!status.chamber_pressure_source.daq_present);
+    assert_eq!(
+        status.chamber_pressure_source.selected.daq,
+        crate::chamber_source::Health::Absent
+    );
+    assert_eq!(status.chamber_pressure_source.selected.source, "htfp");
+    // And the feed kept feeding: its own rows never stopped it.
+    let fed = fed_rows(&state).len();
+    assert!(fed >= broadcast_fed && fed > 8, "{fed}");
+    let _ = stop_tx.send(());
+    task.await.unwrap();
 }

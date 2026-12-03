@@ -690,6 +690,16 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     drop(guard);
     announce(state, message);
     announce(state, chamber_message);
+    // TEMPORARY (htfp_chamber_feed): the HTFP chamber PT stands in for the
+    // DAQ's in the DAQ chamber channel while that channel is silent.
+    let feed_message = crate::htfp_chamber_feed::feed_live(
+        state,
+        &reply.chamber_pressure_source,
+        clock,
+        &rows,
+        db_reserve(state),
+    );
+    announce(state, feed_message);
     for row in rows {
         publish(state, row);
     }
@@ -887,8 +897,11 @@ pub(crate) async fn service(
                     }
                 }
                 // The DAQ's own chamber PT rows: the DAQ side of the
-                // chamber source rule (read only).
+                // chamber source rule (read only). The HTFP rows fed into
+                // the DAQ chamber channel (TEMPORARY, htfp_chamber_feed) are
+                // not the DAQ's and fall through.
                 Ok(row) if row.sender_id == daq
+                    && !crate::htfp_chamber_feed::is_injected(&row)
                     && matches!(
                         row.data_type.as_str(),
                         "COMBUSTION_CHAMBER_PRESSURE"
@@ -901,6 +914,7 @@ pub(crate) async fn service(
                     let mut guard = ingest();
                     match row.data_type.as_str() {
                         "COMBUSTION_CHAMBER_PRESSURE" => {
+                            crate::htfp_chamber_feed::observe_daq_row(now);
                             guard.chamber.observe_daq_pressure(now, value)
                         }
                         "COMBUSTION_CHAMBER_RANGE_STATUS" => {
@@ -924,6 +938,7 @@ pub(crate) async fn service(
 #[cfg(test)]
 pub(crate) fn reset_for_test() {
     *ingest() = Ingest::default();
+    crate::htfp_chamber_feed::reset_for_test();
 }
 
 #[cfg(test)]

@@ -804,6 +804,110 @@ async fn capture_merges_board_sd_on_network_time_and_overlays_the_burn_report() 
 
 /// A fire archive entry replays its thrust curve (its capture is gone) in the
 /// test fire view, with the curve as the overlay.
+/// TEMPORARY (htfp_chamber_feed): an HTFP launch file's chamber rows also
+/// replay as COMBUSTION_CHAMBER_PRESSURE (sender HTFP_SD) while the replay
+/// holds no DAQ chamber reading; never beside the DAQ's.
+#[tokio::test]
+async fn htfp_sd_chamber_rows_stand_in_for_the_daq_chamber_pt_only_without_it() {
+    let _live = thread_mode(Mode::Normal);
+    let h = harness().await;
+    let tf = mode_row("test_fire", "hardware", false, false);
+    write_segment(
+        &h.root,
+        T0 - 30_000,
+        &[
+            (T0 - 30_000, "GS", "GS_STATION_MODE", None, Some(&tf)),
+            (
+                T0 + 1_000,
+                "DAQ",
+                "LOADCELL_WEIGHT_KG",
+                Some("[10.0]"),
+                None,
+            ),
+            // A fed live row (the HTFP's, marked) is no DAQ reading.
+            (
+                T0 + 1_100,
+                "DAQ",
+                "COMBUSTION_CHAMBER_PRESSURE",
+                Some("[349.0]"),
+                Some(crate::htfp_chamber_feed::PAYLOAD),
+            ),
+        ],
+    )
+    .await;
+    let saved = materialize(
+        &h.root,
+        &capture(EventKind::Launch, "test_fire", "hardware", T0, T0 + 3_000),
+        T0 + 30_000,
+    )
+    .await
+    .unwrap();
+    let line = |t: i64, sensor: &str, v: f64| {
+        format!(
+            "{t},{},{sensor},{v},,,,network,,,{},1000000,{}",
+            t - T0 + 5_000,
+            (t - T0 + 5_000) * 1000,
+            t - T0
+        )
+    };
+    attach_board_file(
+        &saved.folder,
+        "HTFP",
+        "HTFP_LAUNCH_0001.CSV",
+        &[
+            line(T0 + 1_500, "chamber_pressure_v", 350.0),
+            line(T0 + 1_520, "chamber_pressure_v", 351.0),
+            line(T0 + 1_520, "kg1000_v", 5.0),
+        ],
+        None,
+    );
+    let merged = format!("merge-sd.{}", saved.id);
+    let series = |rows: &[Value], sender: &str| -> Vec<(i64, f64)> {
+        let mut v: Vec<(i64, f64)> = rows
+            .iter()
+            .filter(|r| r["sender_id"] == sender && r["data_type"] == "COMBUSTION_CHAMBER_PRESSURE")
+            .map(|r| {
+                (
+                    r["timestamp_ms"].as_i64().unwrap(),
+                    r["values"][0].as_f64().unwrap(),
+                )
+            })
+            .collect();
+        v.sort_by_key(|p| p.0);
+        v
+    };
+    let rows = h
+        .rows(
+            &merged,
+            &["COMBUSTION_CHAMBER_PRESSURE", "HTFP_SD_CHAMBER_PRESSURE_V"],
+        )
+        .await;
+    assert_eq!(
+        series(&rows, "HTFP_SD"),
+        vec![(T0 + 1_500, 350.0), (T0 + 1_520, 351.0)]
+    );
+    assert_eq!(series(&rows, "DAQ"), vec![(T0 + 1_100, 349.0)]);
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["data_type"] == "HTFP_SD_CHAMBER_PRESSURE_V")
+            .count(),
+        2,
+        "the HTFP's own rows stay"
+    );
+    // With the DAQ's chamber PT in the replay (its SD file): not fed.
+    attach_board_file(
+        &saved.folder,
+        "DAQ",
+        "DAQ_LAUNCH_0001.CSV",
+        &[line(T0 + 1_500, "chamber_pressure_v", 340.0)],
+        None,
+    );
+    sources::clear_cache().await;
+    let rows = h.rows(&merged, &["COMBUSTION_CHAMBER_PRESSURE"]).await;
+    assert!(series(&rows, "HTFP_SD").is_empty());
+    assert_eq!(series(&rows, "DAQ_SD"), vec![(T0 + 1_500, 340.0)]);
+}
+
 #[tokio::test]
 async fn fire_archive_entry_replays_its_thrust_curve() {
     let _live = thread_mode(Mode::Normal);

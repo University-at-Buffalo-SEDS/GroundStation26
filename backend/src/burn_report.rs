@@ -1143,10 +1143,12 @@ fn live_tick(state: &Arc<AppState>, now: i64) {
         let mut inputs = Inputs::default();
         {
             let cache = state.recent_telemetry_cache.lock().unwrap();
-            for row in cache
-                .iter()
-                .filter(|r| r.timestamp_ms >= capture.window_start_ms)
-            {
+            // TEMPORARY (htfp_chamber_feed): the HTFP rows fed into the DAQ
+            // chamber channel are not the DAQ chamber PT.
+            for row in cache.iter().filter(|r| {
+                r.timestamp_ms >= capture.window_start_ms
+                    && !crate::htfp_chamber_feed::is_injected(r)
+            }) {
                 let values: Vec<Option<f64>> = row
                     .marked_values()
                     .iter()
@@ -1209,11 +1211,13 @@ async fn read_capture_telemetry(db_path: &Path, inputs: &mut Inputs) -> anyhow::
     } else {
         "NULL"
     };
+    // TEMPORARY (htfp_chamber_feed): not the fed HTFP chamber rows.
+    let not_fed = crate::htfp_chamber_feed::sql_not_fed(&pool).await;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT COALESCE(source_timestamp_ms, timestamp_ms) AS t, data_type, COALESCE(sender_id,'') AS sender, \
          COALESCE(values_json,'[]') AS v, {over_range} AS over_range FROM telemetry WHERE data_type IN \
          ('LOADCELL_WEIGHT_KG','LOADCELL_50_WEIGHT_KG','PRESSURE_TRANSDUCER_CALIBRATED','COMBUSTION_CHAMBER_PRESSURE','VALVE_STATE') \
-         ORDER BY t"
+         {not_fed} ORDER BY t"
     )))
     .fetch_all(&pool)
     .await?;
