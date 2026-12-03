@@ -95,7 +95,8 @@ pub(super) async fn htfp_live(out: &mut Fixtures) {
     );
     chamber.seq = Some(12);
     chamber.pressure_role = Some(crate::chamber_source::PressureRole::Chamber);
-    chamber.tank_pressure_disabled = None;
+    // As the HTFP sends it: the tank flag set too, which agrees with the role.
+    chamber.tank_pressure_disabled = Some(true);
     out.add(
         "integration/htfp-live-request-chamber",
         serde_json::to_value(&chamber).unwrap(),
@@ -122,6 +123,34 @@ pub(super) async fn htfp_live(out: &mut Fixtures) {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     out.add("integration/htfp-live-reply-role-contradiction", reply);
+
+    // The PT off, as the HTFP sends it: no pressure_role, the tank flag set, and
+    // no pressure field in the samples.
+    let mut off = chamber.clone();
+    off.seq = Some(13);
+    off.pressure_role = None;
+    off.tank_pressure_disabled = Some(true);
+    for (i, s) in off.samples.iter_mut().enumerate() {
+        s.chamber_psi = None;
+        s.tank_psi = None;
+        s.utc_ms = T0 + 5 + i as i64;
+    }
+    out.add(
+        "integration/htfp-live-request-off",
+        serde_json::to_value(&off).unwrap(),
+    );
+    for (i, s) in off.samples.iter_mut().enumerate() {
+        s.utc_ms = now + i as i64;
+    }
+    let (status, _, mut reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&off).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    pin_fields(&mut reply, VOLATILE);
+    out.add("integration/htfp-live-reply-off", reply);
 
     crate::htfp_live::reset_for_test();
     let busy_root = TestDirectory::new();
