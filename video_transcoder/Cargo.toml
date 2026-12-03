@@ -13,8 +13,8 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json", "r
 ring = "0.17.14"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-tokio = { version = "1.53.3", features = ["full"] }
+tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["io", "rt"] }
-url = "2.5.8"
+url = "2.5.9"
 
 [workspace]
