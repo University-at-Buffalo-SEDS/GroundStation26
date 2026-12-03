@@ -453,6 +453,13 @@ pub(super) async fn send_held_launch(state: Arc<AppState>, router: Arc<Router>, 
     }
     #[cfg(test)]
     held_launch_tests::before_send(&state);
+    if matches!(
+        cmd,
+        TelemetryCommand::Launch | TelemetryCommand::GroundStationLaunch
+    ) {
+        // Display only: lets a following igniter current rise confirm the fire.
+        crate::igniter_fire_confirm::note_fire(&state);
+    }
     match cmd {
         TelemetryCommand::Launch => {
             if !launch_goes_to_flight_computer() {

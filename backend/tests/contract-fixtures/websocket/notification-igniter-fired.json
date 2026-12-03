@@ -1,0 +1,11 @@
+{
+  "data": {
+    "action_cmd": null,
+    "action_label": null,
+    "id": 1,
+    "message": "Igniter fired: current rose to 5.9 A (estimated)",
+    "persistent": false,
+    "timestamp_ms": 1
+  },
+  "ty": "Notification"
+}

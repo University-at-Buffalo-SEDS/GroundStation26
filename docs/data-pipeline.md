@@ -284,7 +284,7 @@ filters. Nothing rewrites a recording file.
 | Type | Payload | Rate | GS handling |
 | --- | --- | --- | --- |
 | `UMBILICAL_STATUS` | u8[2] | 500 ms plus on change (`Core/Src/main_task.c:47`) | as for VB |
-| `AB_IGNITER_SENSE` | u32[12] | at most 5 Hz | `igniter_sense` tracker; rows `IGNITER_SENSE_STATUS` and `IGNITER_SENSE_SIGNAL` (counts, V, A) |
+| `AB_IGNITER_SENSE` | u32[12] | at most 5 Hz | `igniter_sense` tracker; rows `IGNITER_SENSE_STATUS` and `IGNITER_SENSE_SIGNAL` (counts, V, A); feeds the display-only "Igniter fired" notification (docs/igniter-sense.md) |
 | `AB_FILL_DRIVE_STATUS`, `AB_FILL_MOTION_STATUS_V2` | u8[40], u8[56] | on query | `actuator_plumbing` |
 
 ### 2.5 Gateway board

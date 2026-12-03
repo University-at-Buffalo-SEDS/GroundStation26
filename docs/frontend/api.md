@@ -583,6 +583,9 @@ reboot; boot confirmation happens on the board after restart.
 Purpose:
 
 - Seed the latest 200 in-memory operator events into Notification Center. Never show these snapshot entries as popups.
+- Every notification is information. Only the live `Notification` WebSocket frame pops up; the popup auto-dismisses
+  (5 s, paused while the operator hovers, touches, focuses or presses it). Example: the "Igniter fired: current rose to
+  X A (estimated)" notice (`docs/igniter-sense.md`).
 
 Expected response:
 

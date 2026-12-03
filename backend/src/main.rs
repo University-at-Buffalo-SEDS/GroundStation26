@@ -97,6 +97,7 @@ mod host_power;
 mod host_temperature;
 mod htfp_live;
 mod i18n;
+mod igniter_fire_confirm;
 mod igniter_sense;
 mod ignition_pair;
 mod igt;

@@ -152,3 +152,96 @@ async fn igniter_sense_actual_wire_ingress_records_original_signal_and_exact_met
         "read-only sense/ADC errors emit no commands"
     );
 }
+
+/// Feeds AB_IGNITER_SENSE samples with the given raw counts through the
+/// actual ingress, each a new scan sequence.
+async fn feed_igniter_counts(
+    state: &Arc<AppState>,
+    db_tx: &mpsc::Sender<DbQueueItem>,
+    sequence: &mut u32,
+    counts: &[u32],
+) {
+    let overflow = test_db_overflow();
+    let now = recording_network_utc_ms()
+        .and_then(|n| n.try_into().ok())
+        .unwrap_or_else(get_current_timestamp_ms);
+    for &raw in counts {
+        *sequence += 1;
+        let words = [1_u32, 11, 7, 0, *sequence, 1_000 + *sequence * 200, 0, raw, 3300, 20, 100, 1];
+        let packet = Packet::new(
+            crate::telemetry_schema::data_type("AB_IGNITER_SENSE"),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "AB",
+            now,
+            words
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>()
+                .into(),
+        )
+        .unwrap();
+        let rows = handle_packet(state, db_tx, &overflow, packet).await;
+        assert!(rows.iter().any(|row| row.data_type == "IGNITER_SENSE_SIGNAL"));
+    }
+}
+
+fn igniter_fired_notices(state: &AppState) -> Vec<String> {
+    state
+        .notifications_snapshot()
+        .into_iter()
+        .map(|n| n.message)
+        .filter(|m| m.starts_with("Igniter fired"))
+        .collect()
+}
+
+#[tokio::test]
+async fn igniter_fire_with_current_rise_raises_one_info_notification() {
+    let (db_tx, _db_rx) = mpsc::channel(256);
+    let (state, mut commands) = test_app_state_with_cmd_rx(db_tx.clone()).await;
+    let mut sequence = 0;
+    // Idle at mid-rail with a few counts of noise, then the fire, then the
+    // firing current: 215 counts is ~5.9 A of the ratiometric estimate.
+    feed_igniter_counts(&state, &db_tx, &mut sequence, &[2048, 2050, 2046, 2049, 2047]).await;
+    crate::igniter_fire_confirm::note_fire(&state);
+    feed_igniter_counts(&state, &db_tx, &mut sequence, &[2049, 2263, 2263, 2263, 2263]).await;
+    let notices = igniter_fired_notices(&state);
+    assert_eq!(notices, ["Igniter fired: current rose to 5.9 A (estimated)"]);
+    let notice = state
+        .notifications_snapshot()
+        .into_iter()
+        .find(|n| n.message.starts_with("Igniter fired"))
+        .unwrap();
+    assert!(!notice.persistent, "an information popup that auto-dismisses");
+    assert_eq!((notice.action_label, notice.action_cmd), (None, None));
+    assert!(commands.try_recv().is_err(), "display only: no command");
+}
+
+#[tokio::test]
+async fn igniter_fire_without_rise_rise_without_fire_and_noise_raise_nothing() {
+    let (db_tx, _db_rx) = mpsc::channel(256);
+    // Fired, but the current never rises (open igniter circuit).
+    let (state, _commands) = test_app_state_with_cmd_rx(db_tx.clone()).await;
+    let mut sequence = 0;
+    feed_igniter_counts(&state, &db_tx, &mut sequence, &[2048; 5]).await;
+    crate::igniter_fire_confirm::note_fire(&state);
+    feed_igniter_counts(&state, &db_tx, &mut sequence, &[2049, 2047, 2050, 2048, 2046, 2049]).await;
+    assert!(igniter_fired_notices(&state).is_empty());
+    // A current rise nobody commanded.
+    let (state, _commands) = test_app_state_with_cmd_rx(db_tx.clone()).await;
+    let mut sequence = 0;
+    feed_igniter_counts(&state, &db_tx, &mut sequence, &[2048, 2048, 2048, 2263, 2263, 2263]).await;
+    assert!(igniter_fired_notices(&state).is_empty());
+    // Fired, with only noise and one-sample spikes on the sense line.
+    let (state, _commands) = test_app_state_with_cmd_rx(db_tx.clone()).await;
+    let mut sequence = 0;
+    feed_igniter_counts(&state, &db_tx, &mut sequence, &[2048, 2058, 2038, 2048]).await;
+    crate::igniter_fire_confirm::note_fire(&state);
+    feed_igniter_counts(
+        &state,
+        &db_tx,
+        &mut sequence,
+        &[2080, 2016, 2200, 2048, 2200, 2079, 2017, 4095, 2048],
+    )
+    .await;
+    assert!(igniter_fired_notices(&state).is_empty());
+}
