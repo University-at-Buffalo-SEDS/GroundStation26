@@ -127,11 +127,18 @@ labels; the burn report ignores them and the replay shows them.
 
 ### 2.5 The derived load column (`load_kg`)
 
-`load_kg = kg1000 + max(0, -kg50)` for the same instant: the 50 kg cell is
-fully unloaded before the 1000 kg cell sees anything, so a negative KG50
-reading counts toward the thrust load. It is optional and informational: the
-station stores it with the file and shows it in the replay, but the burn
-report never reads it. The report computes the thrust from `kg1000_v` and
+The board's derived thrust load for the same instant, in kg, with the
+definition of the live ingest (`docs/integration/htfp-live-ingest.md`
+section 1, `thrust_load.rs`): KG1000 plus the KG50 unloading relative to the
+KG50 reference before T0, which outside a fire window is exactly
+`kg1000 + max(0, -kg50)` (the 50 kg cell is fully unloaded before the 1000 kg
+cell sees anything, so a negative KG50 reading counts toward the load). Its
+row has `value` and `calibrated_value` and empty raw fields; write it with the
+`kg1000_v` sample it belongs to.
+
+It is optional and informational: the station stores it with the file and
+shows it in the replay (`HTFP_SD_LOAD_KG`), but the burn report never reads
+it and never checks it. The report computes the thrust from `kg1000_v` and
 `kg50_v` itself, relative to the pre-ignition KG50 level
 (`burn_report/thrust.rs`: thrust = g·(F + (R_pre − R) − burned)), the same
 computation as for DAQ data, so a board need not get the derivation right for
@@ -180,8 +187,12 @@ This exact file (`docs/integration/examples/HTFP_LAUNCH_0001.CSV`) is parsed,
 uploaded and matched by the test
 `board_upload::tests::the_documented_example_is_this_file_and_the_station_accepts_it`,
 which also checks that this block is the file verbatim. T0 is
-2027-01-15 08:00:00 UTC; at T+1 s the 50 kg cell reads −0.5 kg, so
-`load_kg` is 223.0 + 0.5.
+2027-01-15 08:00:00 UTC; at T+1 s the 50 kg cell reads −0.5 kg. Its
+`load_kg` rows use the outside-fire form `kg1000 + max(0, -kg50)` (223.0 + 0.5);
+a real HTFP writes the live definition (section 2.5) and the station accepts
+either. A real HTFP export (analog_tears f272f7e,
+`backend/src/board_upload/fixtures/HTFP_LAUNCH_0001_f272f7e.CSV`) is checked
+by `a_real_htfp_export_is_accepted_merged_and_replayed_as_written`.
 
 ```csv
 timestamp_ms,monotonic_ms,sensor,value,raw_adc_code,raw_value,calibrated_value,time_source,adc_temperature_c,adc_temperature_code,uptime_ticks,uptime_frequency_hz,record_sequence
