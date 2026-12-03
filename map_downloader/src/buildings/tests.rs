@@ -199,6 +199,7 @@ fn tiles_round_trip_compactly() {
         height_m: 12.3,
         min_height_m: 1.5,
         part: false,
+        look: Appearance::default(),
     };
     let raw = encode_tile(TILE_ZOOM, x, y, &[b.clone(), b.clone()]);
     assert!(raw.len() < 40, "{}", raw.len());
@@ -259,6 +260,7 @@ fn chunking_assigns_each_building_once_and_tracks_splits() {
         height_m: 6.0,
         min_height_m: 0.0,
         part: false,
+        look: Appearance::default(),
     };
     let mut outside = inside.clone();
     for p in &mut outside.ring {
@@ -312,6 +314,7 @@ async fn saved_chunks_resume_and_count_toward_the_rrls_budget() {
         height_m: 9.0,
         min_height_m: 0.0,
         part: false,
+        look: Appearance::default(),
     };
     let tiles = tiles_for_chunk(chunk, &[cell], vec![b]);
     assert_eq!(
@@ -358,6 +361,7 @@ fn building_at(lon: f64, lat: f64) -> Footprint {
         height_m: 9.0,
         min_height_m: 0.0,
         part: false,
+        look: Appearance::default(),
     }
 }
 

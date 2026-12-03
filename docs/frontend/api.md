@@ -398,11 +398,14 @@ Purpose:
 Shapes, sources, attribution and fallbacks: `docs/backend/terrain.md` (and the
 UI's `docs/backend-contract.md` section 12).
 
-`GET /api/buildings?lat=&lon=&radius_m=&max_buildings=` (view_data) returns the
+`GET /api/buildings?lat=&lon=&radius_m=&max_buildings=&encoding=gs26-bldg-v2` (view_data) returns the
 offline OpenStreetMap buildings around a point for the 3D view (high-detail
 regions only; `available: false` with no bundle), `GET /buildings/15/{x}/{y}.bin`
-one raw tile (204 when none), and `GET /api/credits` (no permission) the
-station's credits list for the About page: `docs/backend/buildings.md`. The recorded equivalent of the
+one raw tile (204 when none; `?encoding=gs26-bldg-v2` too), and `GET /api/credits` (no permission) the
+station's credits list for the About page: `docs/backend/buildings.md`. With
+`encoding=gs26-bldg-v2` each tile saved with appearance (type, levels, materials,
+roof shape, colours) comes as `GSB2`, the rest as `GSB1`; without it the reply is
+v1 as before. The recorded equivalent of the
 phases is `GET /api/recordings/{id}/replay/trajectory` (`phases`, `events`,
 per-point `phase`).
 

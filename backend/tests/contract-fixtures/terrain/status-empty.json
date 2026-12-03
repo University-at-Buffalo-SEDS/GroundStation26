@@ -1,5 +1,6 @@
 {
   "buildings": {
+    "appearance_tiles": 0,
     "attribution": "Buildings: © OpenStreetMap contributors",
     "available": false,
     "buildings": 0,

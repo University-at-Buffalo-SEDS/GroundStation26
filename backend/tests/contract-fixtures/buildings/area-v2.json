@@ -1,0 +1,31 @@
+{
+  "appearance_tiles": 2,
+  "attribution": "Buildings: © OpenStreetMap contributors",
+  "available": true,
+  "buildings": 3,
+  "encoding": "gs26-bldg-v2-base64",
+  "extent": 4096,
+  "format": "gs26.buildings",
+  "lat_deg": 42.7004,
+  "license": "Open Database License (ODbL) 1.0",
+  "lon_deg": -77.1941,
+  "radius_m": 1500.0,
+  "source": "OpenStreetMap (via the Overpass API)",
+  "tile_zoom": 15,
+  "tiles": [
+    {
+      "count": 2,
+      "data": "R1NCMgJ4AATIAcgBUAAAUE8AeAAE6ALIAVAAAFBPAAsBAgFpAwMBiqS4",
+      "x": 9357,
+      "y": 12077
+    },
+    {
+      "count": 1,
+      "data": "R1NCMgF4AATIAcgBUAAAUE8ACwECAQ==",
+      "x": 9358,
+      "y": 12077
+    }
+  ],
+  "truncated": false,
+  "version": 1
+}
