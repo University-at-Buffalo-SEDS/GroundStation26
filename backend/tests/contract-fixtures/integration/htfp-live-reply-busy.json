@@ -4,6 +4,7 @@
   "code": "busy",
   "duplicates": 0,
   "flags": [],
+  "kg50_missing": 0,
   "last_accepted_utc_ms": null,
   "launch_clock": {
     "anchor_timestamp_ms": null,

@@ -2,6 +2,7 @@
   "batches": 1,
   "clock_skew_ms": 1,
   "connected": true,
+  "kg50_absent": false,
   "last_accepted_utc_ms": 1,
   "last_batch_age_ms": 1,
   "refused": 1,
@@ -21,6 +22,7 @@
   "totals": {
     "accepted": 5,
     "duplicates": 0,
+    "kg50_missing": 0,
     "out_of_range": 0,
     "tank_psi_ignored": 0,
     "tank_psi_missing": 1

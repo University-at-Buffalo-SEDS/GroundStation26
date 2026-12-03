@@ -27,7 +27,7 @@ pub(super) async fn htfp_live(out: &mut Fixtures) {
             .map(|i| crate::htfp_live::SampleIn {
                 utc_ms: T0 + i,
                 kg1000: 0.42 + i as f64 * 0.01,
-                kg50: 7.95,
+                kg50: Some(7.95),
                 load_kg: 0.42 + i as f64 * 0.01,
                 tank_psi: Some(612.4),
             })

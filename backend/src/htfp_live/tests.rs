@@ -12,7 +12,7 @@ pub(crate) fn sample(utc_ms: i64) -> SampleIn {
     SampleIn {
         utc_ms,
         kg1000: 12.5,
-        kg50: -3.0,
+        kg50: Some(-3.0),
         load_kg: 15.5,
         tank_psi: Some(610.0),
     }
@@ -25,6 +25,7 @@ pub(crate) fn batch(stream_id: &str, samples: Vec<SampleIn>) -> Batch {
         stream_id: stream_id.into(),
         seq: Some(1),
         tank_pressure_disabled: false,
+        kg50_absent: false,
         samples,
     }
 }
@@ -132,6 +133,7 @@ fn validation_drops_duplicates_and_out_of_range_samples() {
             out_of_range: 1,
             tank_psi_missing: 1,
             tank_psi_ignored: 0,
+            kg50_missing: 0,
         }
     );
     assert_eq!(accepted.samples[1].2, None);
@@ -147,6 +149,31 @@ fn validation_drops_duplicates_and_out_of_range_samples() {
     assert_eq!(accepted.counts.tank_psi_missing, 0);
     assert_eq!(accepted.counts.tank_psi_ignored, 1);
     assert!(accepted.samples.iter().all(|s| s.2.is_none()));
+}
+
+#[test]
+fn an_absent_50_kg_cell_is_no_fault_but_a_missing_value_is() {
+    let mut b = batch("s", vec![sample(1), sample(2)]);
+    b.samples[0].kg50 = None;
+    let accepted = validate(&b, None);
+    assert_eq!(
+        (accepted.counts.accepted, accepted.counts.kg50_missing),
+        (1, 1)
+    );
+    b.kg50_absent = true;
+    let accepted = validate(&b, None);
+    assert_eq!(
+        (accepted.counts.accepted, accepted.counts.kg50_missing),
+        (2, 0)
+    );
+    assert!(accepted.samples.iter().all(|s| s.1[1].is_nan()));
+    let mut stream = Stream::default();
+    let rows = stream.display_rows(&[
+        (0, [1.0, f32::NAN, 1.0], None),
+        (25, [1.0, f32::NAN, 1.0], None),
+    ]);
+    assert_eq!(rows[0].values[1], None);
+    assert_eq!(rows[0].values[0], Some(1.0));
 }
 
 #[test]
@@ -350,7 +377,7 @@ async fn htfp_values_never_reach_station_safety_state() {
     let mut b = batch("safety", (0..100).map(|i| sample(now - 100 + i)).collect());
     for s in &mut b.samples {
         s.tank_psi = Some(1_400.0); // over any relief threshold
-        s.kg50 = 9.0;
+        s.kg50 = Some(9.0);
     }
     let (status, _, _) = post(
         &state,
