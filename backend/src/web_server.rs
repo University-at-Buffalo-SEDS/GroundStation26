@@ -192,11 +192,9 @@ fn identity(config: &Config) -> Result<(PathBuf, PathBuf)> {
 }
 
 pub async fn serve(app: Router, config: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
-    // Both crypto providers can exist through dependencies. Choose explicitly.
-    // rustls 0.23.48 deprecates the ring provider (no post-quantum key
-    // exchange); the station keeps it until the provider is chosen on purpose.
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Choose the process-wide rustls provider explicitly: aws-lc-rs (also the
+    // one reqwest uses), with post-quantum hybrid key exchange preferred.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let tls = if config.https.is_some() {
         let config = config.clone();
         let (cert, key) = tokio::task::spawn_blocking(move || identity(&config)).await??;
