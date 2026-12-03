@@ -50,6 +50,15 @@ pub const MAX_EXTENT_M: f64 = 60_000.0;
 pub const DEFAULT_EXTENT_M: f64 = 12_000.0;
 /// At most this many distinct source tiles are decoded for one grid.
 const MAX_GRID_TILES: usize = 64;
+/// Grids sample zoom 12 or finer where it is cached and within the tile budget,
+/// even when a coarser zoom matches their spacing: Terrarium's zoom 11 and
+/// coarser tiles are offset about half a pixel against zoom 12 and finer
+/// (measured December 2026 at Yosemite Valley and Mount Washington: zoom 11
+/// matches the zoom 15 surface only when sampled 20-23 m further west, and
+/// 2x2 means of zoom 12 only when shifted one zoom 12 pixel; zoom 12 and 13
+/// are aligned). On steep ground that is tens of metres of height, and a
+/// step where the finer zoom 13 block meets the coarse grid.
+pub const MIN_ALIGNED_ZOOM: u32 = 12;
 /// A missing tile is filled from an ancestor at most this many levels up.
 const MAX_ANCESTOR_DEPTH: u32 = 6;
 /// Tiles checked per zoom by a coverage check (strided above this).
@@ -392,7 +401,8 @@ pub async fn build_heightmap(
         return Err("no DEM tiles are cached on this station".into());
     };
     let spacing = extent_m / f64::from(size - 1);
-    let mut zoom = zoom_for_spacing(lat, spacing, stored_max.min(DEM_MAX_ZOOM));
+    let deepest = stored_max.min(DEM_MAX_ZOOM);
+    let mut zoom = zoom_for_spacing(lat, spacing, deepest).max(MIN_ALIGNED_ZOOM.min(deepest));
     // Bound the decoded tile count: the grid's span in tiles at zoom z.
     let span_tiles = |z: u32| {
         let tiles_across = extent_m / (256.0 * metres_per_pixel(lat, z)) + 2.0;
@@ -898,6 +908,62 @@ pub(crate) mod tests {
             values[16 * 33 + 16]
         );
         assert!(map.min_m >= 800.0 && map.max_m <= 1056.0);
+    }
+
+    /// The tiles of zoom z covering a square of `extent_m` around the test site, each flat at `metres`.
+    fn flat_tiles(z: u32, extent_m: f64, metres: f32) -> Vec<((u32, u32, u32), Vec<u8>)> {
+        let (lat, lon) = (31.758, -102.046);
+        let (n, w) = local_to_gps(lat, lon, -extent_m / 2.0, extent_m / 2.0);
+        let (s, e) = local_to_gps(lat, lon, extent_m / 2.0, -extent_m / 2.0);
+        let ((x0, y0), (x1, y1)) = (tile_xy(n, w, z), tile_xy(s, e, z));
+        let png = encode_terrarium(256, 256, |_, _| metres);
+        let mut out = Vec::new();
+        for x in x0 as u32..=x1 as u32 {
+            for y in y0 as u32..=y1 as u32 {
+                out.push(((z, x, y), png.clone()));
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn grids_skip_the_offset_zoom_11_when_zoom_12_is_cached() {
+        // The 12 km grid's 94 m spacing matches zoom 11, but Terrarium's zoom 11 is offset half a
+        // pixel against zoom 12+: the station samples zoom 12 (an aligned zoom) when it has it.
+        let mut tiles = flat_tiles(11, 12_000.0, 1100.0);
+        tiles.extend(flat_tiles(12, 12_000.0, 1200.0));
+        tiles.extend(flat_tiles(13, 3_000.0, 1300.0));
+        let temp = temp_store("aligned", &tiles).await;
+        assert_eq!(zoom_for_spacing(31.758, 93.75, 13), 11);
+        let map = build_heightmap(&temp.store, 31.758, -102.046, 12_000.0, 129)
+            .await
+            .unwrap();
+        assert_eq!((map.zoom, map.exact_fraction), (12, 1.0));
+        assert!(
+            decode_values(&map)
+                .iter()
+                .all(|v| (v - 1200.0).abs() < 0.06)
+        );
+        // Finer grids keep the zoom matching their spacing (13 for 23 m, 12 for phones' 47 m).
+        let near = build_heightmap(&temp.store, 31.758, -102.046, 3_000.0, 129)
+            .await
+            .unwrap();
+        assert_eq!((near.zoom, near.exact_fraction), (13, 1.0));
+        let phone = build_heightmap(&temp.store, 31.758, -102.046, 3_000.0, 65)
+            .await
+            .unwrap();
+        assert_eq!(phone.zoom, 12);
+        // A grid too large for zoom 12's tile budget still uses a coarser zoom.
+        let wide = build_heightmap(&temp.store, 31.758, -102.046, 60_000.0, 129)
+            .await
+            .unwrap();
+        assert!(wide.zoom <= 11, "{}", wide.zoom);
+        // A station that stops at zoom 11 still serves zoom 11.
+        let coarse = temp_store("coarse", &flat_tiles(11, 12_000.0, 1100.0)).await;
+        let map = build_heightmap(&coarse.store, 31.758, -102.046, 12_000.0, 129)
+            .await
+            .unwrap();
+        assert_eq!((map.zoom, map.exact_fraction), (11, 1.0));
     }
 
     #[tokio::test]
