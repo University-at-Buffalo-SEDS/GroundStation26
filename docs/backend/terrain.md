@@ -24,11 +24,50 @@ deepest native zoom is 15. The attribution lines are listed in `GET
 
 `python3 download_map.py` downloads the imagery and then the DEM for the same
 regions (`--regions` / the picker). `--no-terrain` skips the DEM,
-`--terrain-only` refreshes only the DEM, `--terrain-max-zoom Z` (default 12,
+`--terrain-only` refreshes only the DEM, `--terrain-max-zoom Z` (default 13,
 at most 15; `MAP_TERRAIN_MAX_ZOOM`) sets its depth. The DEM covers North
-America at zooms 0–6 and the high-detail regions below that, about 5,000
+America at zooms 0–6 and the high-detail regions below that, about 5,200
 tiles at the default depth for the default regions (a few hundred MB at
-most). It goes to `backend/data/maps/<region>/terrain.sqlite3`
+most).
+
+### Depth near the station
+
+The UI draws its 12 km ground from a 129-sample grid (about 94 m between
+samples), and the inner 3 km around the ground's centre from a second request
+of that square (`extent_m` = 3,000: about 23 m, 47 m on phones), so hills
+close to the camera keep their shape. The station picks the zoom that matches
+each grid's spacing: zoom 11 for the outer grid and zoom 13 (about 14 m a
+pixel at 43° N, 16 m at 32° N) for the inner one, which in the US is USGS
+3DEP data. The default depth was 12 until December 2026 and is 13 now: a
+resumed download adds the zoom 13 tiles over the high-detail regions and keeps
+every tile it already has (nothing is fetched again); a station without them
+fills the inner grid from zoom 12 (`exact_fraction` 0), as before.
+
+Measured on Terrarium tiles (December 2026; per km² of ground, PNG as stored):
+
+| Zoom | m / pixel (43° N) | URRG (hilly) | UB North (flat) | Midland launch |
+| --- | --- | --- | --- | --- |
+| 12 | 28 | 2.1 KiB | 1.6 KiB | 1.2 KiB |
+| 13 | 14 | 7.7 KiB | 5.2 KiB | 4.2 KiB |
+| 14 | 7 | 27 KiB | 17 KiB | 12 KiB |
+| 15 | 3.5 | 85 KiB | 48 KiB | 30 KiB |
+
+Zoom 13 over the default regions (UB, URRG, Midland city and launch, about
+2,000 km²) is 183 tiles, about 14 MB; zoom 14 would be 638 tiles, about
+40 MB. How far each mesh is from the zoom 14 surface (bilinear between its
+samples):
+
+| Grid spacing | URRG rms / p99 / max | UB North | Midland |
+| --- | --- | --- | --- |
+| 94 m (outer grid) | 1.5 / 6.3 / 25.5 m | 0.3 / 1.5 / 6.4 m | 0.1 / 0.5 / 1.9 m |
+| 47 m (inner grid, phones) | 0.8 / 3.4 / 14.2 m | 0.2 / 0.8 / 4.3 m | 0.1 / 0.2 / 1.0 m |
+| 23 m (inner grid) | 0.4 / 1.8 / 8.3 m | 0.1 / 0.4 / 3.4 m | 0.0 / 0.1 / 0.5 m |
+
+Zoom 12 resampled to zoom 14 is within 0.6 m rms (2.5 m p99, 6.3 m max) at
+URRG and under 0.1 m rms at UB North and Midland, so zoom 13 is enough for a
+23 m grid and zoom 14 would add size without changing what the UI can draw.
+The flat sites (UB North, Midland) look the same; hilly ground (URRG's creek
+valleys, slopes up to 47°) keeps ridges and gullies a 94 m grid smooths away. It goes to `backend/data/maps/<region>/terrain.sqlite3`
 (`MAP_TERRAIN_BUNDLE_PATH` overrides), same schema as `tiles.sqlite3`, with
 the same resume, reserve and validation rules (map_downloader/README.md).
 The RRLS profile downloads its three boxes and shares the dataset budget.
@@ -43,7 +82,8 @@ The RRLS profile downloads its three boxes and shares the dataset budget.
 | `GET /api/flight_phases` | view_data | the live flight's phases, events and rocket track |
 
 `GET /api/terrain/heightmap`: `extent_m` 200–60,000 (default 12,000), `size`
-2–257 (default 129). The station picks the zoom whose pixels match the
+2–257 (default 129). The UI asks twice around the same point: 12,000 m and,
+for the inner quarter, 3,000 m (size 129, 65 on phones). The station picks the zoom whose pixels match the
 sample spacing (at most 64 source tiles, zoom ≤ the deepest cached),
 fills a missing tile from its nearest cached ancestor (up to 6 levels) and
 samples bilinearly. Rows run north to south, columns west to east, samples

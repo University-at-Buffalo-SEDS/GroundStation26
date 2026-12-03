@@ -424,8 +424,9 @@ keyless; attribution: Mapzen/Tilezen terrain sources, SRTM, USGS 3DEP,
 GMTED2010, ETOPO1 and others, see
 <https://github.com/tilezen/joerd/blob/master/docs/attribution.md>). It covers
 North America at zooms 0–6 and the selected high-detail regions (`MAP_REGIONS`)
-from zoom 7 to `MAP_TERRAIN_MAX_ZOOM` (default 12, at most 15), about 5,000
-tiles for the default regions. Tiles go to their own bundle,
+from zoom 7 to `MAP_TERRAIN_MAX_ZOOM` (default 13, at most 15), about 5,200
+tiles for the default regions (zoom 13 adds 183 tiles, about 14 MB, for the 3D
+map's finer grid near its centre; a resumed run fetches only those). Tiles go to their own bundle,
 `terrain.sqlite3` beside `tiles.sqlite3` (`MAP_TERRAIN_BUNDLE_PATH`
 overrides), direct-to-DB only, with the same resume, validation, body cap,
 reserve and bandwidth rules. `--no-terrain` skips it, `--terrain-only` runs

@@ -605,10 +605,10 @@ mod tests {
             |z| layer::default_bounds_for(Layer::Terrain, Profile::GroundStation, z),
             layer::default_max_zoom(Layer::Terrain),
         );
-        let (x, y) = tile_at(-102.046, 31.758, 12);
-        assert!(!outside(&default, 12, x, y));
         let (x, y) = tile_at(-102.046, 31.758, 13);
-        assert!(outside(&default, 13, x, y));
+        assert!(!outside(&default, 13, x, y));
+        let (x, y) = tile_at(-102.046, 31.758, 14);
+        assert!(outside(&default, 14, x, y));
         let (x, y) = tile_at(-90.0, 45.0, 6);
         assert!(!outside(&default, 6, x, y));
         let (x, y) = tile_at(-90.0, 45.0, 7);
