@@ -26,6 +26,7 @@ macro_rules! gs_debug_println {
 
 mod startup_config;
 mod startup_links;
+mod validation_delivery;
 pub(crate) use startup_config::*;
 use startup_links::*;
 
@@ -1670,9 +1671,10 @@ async fn main() -> anyhow::Result<()> {
                         // The pending counter is global. Drain the preceding FC
                         // command and startup calibration first so their ACKs
                         // cannot be mislabeled as managed-variable latency.
-                        if !wait_for_validation_idle(&validation_router).await {
-                            break;
-                        }
+                        // A drain failure is logged there; the round is still
+                        // sent, because skipping it would leave every board on
+                        // the previous round's values.
+                        wait_for_validation_idle(&validation_router).await;
                         let expected_types = [
                             flight_states
                                 .get(round)
@@ -1749,21 +1751,28 @@ async fn main() -> anyhow::Result<()> {
                             // evidence (retry expiry can also remove a pending entry).
                             // The mandatory audit_obligations.py gate charges every
                             // accepted ID from its own API request to ALL owner receipts.
-                            if !wait_for_validation_idle(&validation_router).await {
-                                break;
+                            if wait_for_validation_idle(&validation_router).await {
+                                log::info!(
+                                    "full-bay qualified round {} settled; per-ID500ms ALL-owner audit remains REQUIRED, no latency pass inferred",
+                                    round + 1
+                                );
                             }
-                            log::info!(
-                                "full-bay qualified round {} settled; per-ID500ms ALL-owner audit remains REQUIRED, no latency pass inferred",
-                                round + 1
-                            );
-                        } else if !wait_for_validation_reliable_delivery(
-                            &validation_router,
-                            "managed-variable round",
-                            &expected_types,
-                        )
-                        .await
-                        {
-                            break;
+                        } else {
+                            // A late or missed round is already reported as a
+                            // latency failure. The remaining rounds still go
+                            // out: they are what converge every board.
+                            let outcome = wait_for_validation_reliable_delivery(
+                                &validation_router,
+                                "managed-variable round",
+                                &expected_types,
+                            )
+                            .await;
+                            if !outcome.within_bound() {
+                                log::warn!(
+                                    "full-bay managed-variable round {} ended {outcome:?}; continuing with the remaining rounds",
+                                    round + 1
+                                );
+                            }
                         }
                     }
                     let traffic_started = ValidationInstant::now();
@@ -2173,19 +2182,17 @@ async fn main() -> anyhow::Result<()> {
                     }
                     flush_command_tx(&soak_router, "full-bay RF soak tx");
                     drop(command_claim);
-                    if !wait_for_validation_reliable_delivery(
-                        &soak_router,
-                        "RF soak round",
-                        &before,
-                    )
-                    .await
+                    // A late round is reported as a latency failure; the soak
+                    // continues so later rounds still reach the boards.
+                    if wait_for_validation_reliable_delivery(&soak_router, "RF soak round", &before)
+                        .await
+                        .within_bound()
                     {
-                        return;
+                        log::info!(
+                            "full-bay RF soak control acknowledged: round {}/{rounds}, sample {target_sample}",
+                            round_index + 1
+                        );
                     }
-                    log::info!(
-                        "full-bay RF soak control acknowledged: round {}/{rounds}, sample {target_sample}",
-                        round_index + 1
-                    );
                 }
                 for (slot, board, ty, command) in command_probe::validation_commands(open) {
                     let generation_before = soak_status.lock().unwrap().generation(slot, open);
