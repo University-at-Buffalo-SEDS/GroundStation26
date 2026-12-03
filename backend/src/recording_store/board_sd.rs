@@ -114,6 +114,38 @@ pub struct SdFormat {
     /// the board's tank PT off; its absence is not a fault).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tank_pressure_disabled: bool,
+    /// External-board files: `pressure_role=ox_tank|chamber|off`, what the
+    /// board's one PT measures, as written (empty: not given; see
+    /// [`SdFormat::pressure_role`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pressure_role: String,
+    /// The line has a `tank_pressure_disabled` key (`0` included): checked
+    /// against `pressure_role` on upload.
+    #[serde(skip)]
+    pub tank_pressure_disabled_given: bool,
+}
+
+impl SdFormat {
+    /// The board PT's role: `pressure_role`, else `off` when
+    /// `tank_pressure_disabled=1`, else `ox_tank`. `Err` for an unknown role
+    /// or one that contradicts `tank_pressure_disabled`.
+    pub(crate) fn pressure_role(&self) -> Result<crate::chamber_source::PressureRole, String> {
+        use crate::chamber_source::PressureRole;
+        let role = if self.pressure_role.is_empty() {
+            None
+        } else {
+            Some(PressureRole::parse(&self.pressure_role).ok_or_else(|| {
+                format!(
+                    "pressure_role={} is not one of ox_tank, chamber, off",
+                    self.pressure_role
+                )
+            })?)
+        };
+        // An explicit tank_pressure_disabled=0 also counts as given.
+        let disabled = (self.tank_pressure_disabled || self.tank_pressure_disabled_given)
+            .then_some(self.tank_pressure_disabled);
+        PressureRole::resolve(role, disabled)
+    }
 }
 
 /// Parses one `# seds-sd,...` line (None for any other line).
@@ -135,8 +167,10 @@ pub(crate) fn parse_sd_format_line(line: &str) -> Option<SdFormat> {
             "tick_hz" => out.tick_hz = value.trim().parse().ok(),
             "schema" => out.schema = value.trim().into(),
             "tank_pressure_disabled" => {
-                out.tank_pressure_disabled = matches!(value.trim(), "1" | "true")
+                out.tank_pressure_disabled = matches!(value.trim(), "1" | "true");
+                out.tank_pressure_disabled_given = true;
             }
+            "pressure_role" => out.pressure_role = value.trim().into(),
             _ => {}
         }
     }

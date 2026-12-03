@@ -29,10 +29,12 @@ pub(super) async fn htfp_live(out: &mut Fixtures) {
                 kg50: Some(7.95),
                 load_kg: 0.42 + i as f64 * 0.01,
                 tank_psi: Some(612.4),
+                chamber_psi: None,
             })
             .collect(),
     );
     example.seq = Some(4711);
+    example.pressure_role = Some(crate::chamber_source::PressureRole::OxTank);
     out.add(
         "integration/htfp-live-request",
         serde_json::to_value(&example).unwrap(),
@@ -76,6 +78,50 @@ pub(super) async fn htfp_live(out: &mut Fixtures) {
     assert_eq!(status, StatusCode::OK);
     pin_fields(&mut reply, VOLATILE);
     out.add("integration/htfp-live-status", reply);
+
+    // The HTFP PT as the combustion chamber PT (pressure_role chamber).
+    let mut chamber = batch(
+        "htfp-boot-3f2b",
+        (0..5)
+            .map(|i| crate::htfp_live::SampleIn {
+                utc_ms: T0 + i,
+                kg1000: 0.42 + i as f64 * 0.01,
+                kg50: Some(7.95),
+                load_kg: 0.42 + i as f64 * 0.01,
+                tank_psi: None,
+                chamber_psi: Some(14.2),
+            })
+            .collect(),
+    );
+    chamber.seq = Some(12);
+    chamber.pressure_role = Some(crate::chamber_source::PressureRole::Chamber);
+    chamber.tank_pressure_disabled = None;
+    out.add(
+        "integration/htfp-live-request-chamber",
+        serde_json::to_value(&chamber).unwrap(),
+    );
+    for (i, s) in chamber.samples.iter_mut().enumerate() {
+        s.utc_ms = now - 5 + i as i64;
+    }
+    let (status, _, mut reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&chamber).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    pin_fields(&mut reply, VOLATILE);
+    out.add("integration/htfp-live-reply-chamber", reply);
+    let mut contradiction = chamber.clone();
+    contradiction.tank_pressure_disabled = Some(false);
+    let (status, _, reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&contradiction).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    out.add("integration/htfp-live-reply-role-contradiction", reply);
 
     crate::htfp_live::reset_for_test();
     let busy_root = TestDirectory::new();

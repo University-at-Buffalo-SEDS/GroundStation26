@@ -1,15 +1,19 @@
 //! Live HTFP (hybrid test-fire package) ingest: an external board streams
-//! its load cells and tank PT to the station in HTTP POST batches
-//! (docs/integration/htfp-live-ingest.md).
+//! its load cells and its one PT to the station in HTTP POST batches
+//! (docs/integration/htfp-live-ingest.md). The PT's `pressure_role` says
+//! whether it is the ox tank PT (`tank_psi`), the combustion chamber PT
+//! (`chamber_psi`) or off.
 //!
 //! Every accepted sample is recorded at full rate (`HTFP_LIVE`, sender
 //! `HTFP`); the live display gets 20 ms means, the DAQ load-cell rate.
 //! HTFP values are display and record only: they never reach the telemetry
-//! task, the overpressure monitor, Abort, fill, the Launch mass gate or any
-//! other automatic decision. The handler only takes short locks of its own,
-//! never awaits the database queue (a full queue is a 503 to the client), and
-//! leaves half of that queue free for the station's own telemetry.
+//! task, the overpressure monitor, Abort, fill, the Launch mass gate, the
+//! DAQ's dead chamber PT check, sequencing or any other automatic decision.
+//! The handler only takes short locks of its own, never awaits the database
+//! queue (a full queue is a 503 to the client), and leaves half of that queue
+//! free for the station's own telemetry.
 use crate::auth::Permission;
+use crate::chamber_source::PressureRole;
 use crate::state::AppState;
 use crate::telemetry_db::{DbQueueItem, DbWrite, LaunchClockMsg};
 use crate::types::TelemetryRow;
@@ -20,6 +24,7 @@ use axum::{Json, Router, routing};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub(crate) mod chamber_source;
 pub(crate) mod tank_source;
 
 pub const SOURCE: &str = "HTFP";
@@ -47,6 +52,7 @@ pub const KG1000_RANGE: (f64, f64) = (-200.0, 1_500.0);
 pub const KG50_RANGE: (f64, f64) = (-100.0, 150.0);
 pub const LOAD_RANGE: (f64, f64) = (-200.0, 1_700.0);
 pub const TANK_PSI_RANGE: (f64, f64) = (-50.0, 2_500.0);
+pub const CHAMBER_PSI_RANGE: (f64, f64) = (-50.0, 2_500.0);
 const STREAM_ID_MAX: usize = 64;
 /// The stream counts as connected for this long after its last batch.
 const CONNECTED_MS: i64 = 2_000;
@@ -60,8 +66,12 @@ pub struct SampleIn {
     #[serde(default)]
     pub kg50: Option<f64>,
     pub load_kg: f64,
-    #[serde(default)]
+    /// Only with `pressure_role` `ox_tank` (omitted or null otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tank_psi: Option<f64>,
+    /// Only with `pressure_role` `chamber` (omitted or null otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chamber_psi: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -72,8 +82,14 @@ pub struct Batch {
     pub stream_id: String,
     #[serde(default)]
     pub seq: Option<u64>,
-    #[serde(default)]
-    pub tank_pressure_disabled: bool,
+    /// What the HTFP's PT measures (absent: `ox_tank`, or `off` when
+    /// `tank_pressure_disabled` is true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_role: Option<PressureRole>,
+    /// The older form of `pressure_role != ox_tank`; when both are sent they
+    /// must agree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tank_pressure_disabled: Option<bool>,
     /// The HTFP has no calibrated 50 kg cell: `kg50` is omitted and
     /// `load_kg` is KG1000 alone. Not a fault.
     #[serde(default)]
@@ -81,13 +97,23 @@ pub struct Batch {
     pub samples: Vec<SampleIn>,
 }
 
+impl Batch {
+    /// The batch's pressure role (`Err`: `pressure_role` and
+    /// `tank_pressure_disabled` contradict each other).
+    pub fn role(&self) -> Result<PressureRole, String> {
+        PressureRole::resolve(self.pressure_role, self.tank_pressure_disabled)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Counts {
     pub accepted: usize,
     pub duplicates: usize,
     pub out_of_range: usize,
+    /// Samples without `tank_psi` in the `ox_tank` role (accepted).
     pub tank_psi_missing: usize,
-    pub tank_psi_ignored: usize,
+    /// Samples without `chamber_psi` in the `chamber` role (accepted).
+    pub chamber_psi_missing: usize,
     /// Samples without `kg50` while `kg50_absent` is false (dropped).
     pub kg50_missing: usize,
 }
@@ -115,6 +141,7 @@ pub struct Reply {
     /// T0 in GS network UTC ms (None while idle or without a UTC anchor).
     pub t0_utc_ms: Option<i64>,
     pub tank_pressure_source: tank_source::Choice,
+    pub chamber_pressure_source: chamber_source::Choice,
 }
 
 /// One display bin of accepted samples.
@@ -127,6 +154,8 @@ struct Bin {
     kg50_n: u32,
     tank_sum: f64,
     tank_n: u32,
+    chamber_sum: f64,
+    chamber_n: u32,
 }
 impl Bin {
     fn row(&self) -> TelemetryRow {
@@ -140,6 +169,7 @@ impl Bin {
                 (self.kg50_n > 0).then(|| (self.sums[1] / f64::from(self.kg50_n)) as f32),
                 Some((self.sums[2] / n) as f32),
                 (self.tank_n > 0).then(|| (self.tank_sum / f64::from(self.tank_n)) as f32),
+                (self.chamber_n > 0).then(|| (self.chamber_sum / f64::from(self.chamber_n)) as f32),
             ],
             over_range: 0,
             over_range_low: 0,
@@ -152,7 +182,7 @@ pub struct Stream {
     stream_id: String,
     last_accepted_utc_ms: Option<i64>,
     bin: Option<Bin>,
-    tank_pressure_disabled: bool,
+    pressure_role: PressureRole,
     kg50_absent: bool,
     last_batch_ms: Option<i64>,
     last_skew_ms: Option<i64>,
@@ -164,10 +194,33 @@ pub struct Stream {
     rate_samples: u32,
 }
 
+/// One accepted sample.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading {
+    pub utc_ms: i64,
+    /// kg1000, kg50 (NaN when absent), load_kg.
+    pub cells: [f32; 3],
+    pub tank_psi: Option<f32>,
+    pub chamber_psi: Option<f32>,
+}
+
+impl Reading {
+    /// The recorded `HTFP_LIVE` values.
+    fn values(&self) -> [Option<f32>; 5] {
+        [
+            Some(self.cells[0]),
+            Some(self.cells[1]).filter(|x| x.is_finite()),
+            Some(self.cells[2]),
+            self.tank_psi,
+            self.chamber_psi,
+        ]
+    }
+}
+
 /// The validated part of a batch.
 #[derive(Debug, PartialEq)]
 pub struct Accepted {
-    pub samples: Vec<(i64, [f32; 3], Option<f32>)>,
+    pub samples: Vec<Reading>,
     pub counts: Counts,
 }
 
@@ -175,8 +228,12 @@ fn in_range(v: f64, (lo, hi): (f64, f64)) -> bool {
     v.is_finite() && v >= lo && v <= hi
 }
 
-/// Per-sample validation against the stream's last accepted time.
+/// Per-sample validation against the stream's last accepted time (the
+/// pressure role already checked by [`check_batch`]).
 pub fn validate(batch: &Batch, last_accepted_utc_ms: Option<i64>) -> Accepted {
+    let role = batch.role().unwrap_or_default();
+    let tank_on = role == PressureRole::OxTank;
+    let chamber_on = role == PressureRole::Chamber;
     let mut counts = Counts::default();
     let mut last = last_accepted_utc_ms;
     let mut samples = Vec::with_capacity(batch.samples.len());
@@ -190,37 +247,35 @@ pub fn validate(batch: &Batch, last_accepted_utc_ms: Option<i64>) -> Accepted {
             counts.kg50_missing += 1;
             continue;
         }
-        let tank_ok = s.tank_psi.is_none_or(|p| in_range(p, TANK_PSI_RANGE));
+        let tank = s.tank_psi.filter(|_| tank_on);
+        let chamber = s.chamber_psi.filter(|_| chamber_on);
         if !(in_range(s.kg1000, KG1000_RANGE)
             && kg50.is_none_or(|v| in_range(v, KG50_RANGE))
             && in_range(s.load_kg, LOAD_RANGE)
-            && (tank_ok || batch.tank_pressure_disabled))
+            && tank.is_none_or(|p| in_range(p, TANK_PSI_RANGE))
+            && chamber.is_none_or(|p| in_range(p, CHAMBER_PSI_RANGE)))
         {
             counts.out_of_range += 1;
             continue;
         }
-        let tank = if batch.tank_pressure_disabled {
-            if s.tank_psi.is_some() {
-                counts.tank_psi_ignored += 1;
-            }
-            None
-        } else {
-            if s.tank_psi.is_none() {
-                counts.tank_psi_missing += 1;
-            }
-            s.tank_psi.map(|p| p as f32)
-        };
+        if tank_on && tank.is_none() {
+            counts.tank_psi_missing += 1;
+        }
+        if chamber_on && chamber.is_none() {
+            counts.chamber_psi_missing += 1;
+        }
         last = Some(s.utc_ms);
         counts.accepted += 1;
-        samples.push((
-            s.utc_ms,
-            [
+        samples.push(Reading {
+            utc_ms: s.utc_ms,
+            cells: [
                 s.kg1000 as f32,
                 kg50.map_or(f32::NAN, |v| v as f32),
                 s.load_kg as f32,
             ],
-            tank,
-        ));
+            tank_psi: tank.map(|p| p as f32),
+            chamber_psi: chamber.map(|p| p as f32),
+        });
     }
     Accepted { samples, counts }
 }
@@ -253,6 +308,33 @@ pub fn check_batch(batch: &Batch) -> Result<(), (StatusCode, &'static str, Strin
             "stream_id",
             format!("stream_id must be 1-{STREAM_ID_MAX} characters of A-Z a-z 0-9 - _ . :"),
         ));
+    }
+    let role = batch
+        .role()
+        .map_err(|message| (StatusCode::BAD_REQUEST, "pressure_role", message))?;
+    for (field, sent, allowed) in [
+        (
+            "tank_psi",
+            batch.samples.iter().any(|s| s.tank_psi.is_some()),
+            PressureRole::OxTank,
+        ),
+        (
+            "chamber_psi",
+            batch.samples.iter().any(|s| s.chamber_psi.is_some()),
+            PressureRole::Chamber,
+        ),
+    ] {
+        if sent && role != allowed {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "pressure_role",
+                format!(
+                    "{field} is sent only with pressure_role \"{}\"; this batch's role is \"{}\" (omit {field} or send it as null)",
+                    allowed.as_str(),
+                    role.as_str()
+                ),
+            ));
+        }
     }
     if batch.samples.len() > MAX_SAMPLES_PER_BATCH {
         return Err((
@@ -303,9 +385,10 @@ impl Stream {
     }
 
     /// Fold accepted samples into display bins; returns the completed bins.
-    fn display_rows(&mut self, samples: &[(i64, [f32; 3], Option<f32>)]) -> Vec<TelemetryRow> {
+    fn display_rows(&mut self, samples: &[Reading]) -> Vec<TelemetryRow> {
         let mut rows = Vec::new();
-        for (t, v, tank) in samples {
+        for r in samples {
+            let (t, v) = (&r.utc_ms, &r.cells);
             let index = t.div_euclid(DISPLAY_BIN_MS);
             if self.bin.as_ref().is_some_and(|b| b.index != index)
                 && let Some(done) = self.bin.take()
@@ -326,9 +409,13 @@ impl Stream {
             if v[1].is_finite() {
                 bin.kg50_n += 1;
             }
-            if let Some(p) = tank {
-                bin.tank_sum += f64::from(*p);
+            if let Some(p) = r.tank_psi {
+                bin.tank_sum += f64::from(p);
                 bin.tank_n += 1;
+            }
+            if let Some(p) = r.chamber_psi {
+                bin.chamber_sum += f64::from(p);
+                bin.chamber_n += 1;
             }
         }
         rows
@@ -339,6 +426,7 @@ impl Stream {
 struct Ingest {
     stream: Stream,
     selector: tank_source::Selector,
+    chamber: chamber_source::Selector,
 }
 
 static INGEST: OnceLock<Mutex<Ingest>> = OnceLock::new();
@@ -430,7 +518,13 @@ fn reply_json(status: StatusCode, reply: &Reply) -> Response {
 pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusCode, Reply) {
     let (launch_clock, t0) = launch_clock_parts(state);
     let mut guard = ingest();
-    let Ingest { stream, selector } = &mut *guard;
+    let Ingest {
+        stream,
+        selector,
+        chamber,
+    } = &mut *guard;
+    // check_batch refused a contradiction.
+    let role = batch.role().unwrap_or_default();
     if stream.stream_id != batch.stream_id {
         // A new stream (HTFP restart): its clock restarts the dedupe.
         *stream = Stream {
@@ -439,11 +533,14 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         };
     }
     stream.last_batch_ms = Some(now);
-    stream.tank_pressure_disabled = batch.tank_pressure_disabled;
+    stream.pressure_role = role;
     stream.kg50_absent = batch.kg50_absent;
     let clock = clock_ms();
-    selector.observe_htfp(clock, batch.tank_pressure_disabled);
+    selector.observe_htfp(clock, role.tank_pressure_disabled());
+    chamber.observe_htfp(role);
     let (choice, message) = selector.evaluate(clock, t0, tank_source::vb_trust(state));
+    announce(state, message);
+    let (chamber_choice, message) = chamber.evaluate(clock, t0);
     announce(state, message);
     let newest = batch.samples.iter().map(|s| s.utc_ms).max();
     let skew = newest.map(|t| now - t);
@@ -463,6 +560,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         launch_clock,
         t0_utc_ms: t0,
         tank_pressure_source: choice,
+        chamber_pressure_source: chamber_choice,
     };
     let refuse = |stream: &mut Stream,
                   mut reply: Reply,
@@ -529,22 +627,16 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         );
     }
     let mut recorded = 0usize;
-    for (t, v, tank) in &accepted.samples {
-        let values = [
-            Some(v[0]),
-            Some(v[1]).filter(|x| x.is_finite()),
-            Some(v[2]),
-            *tank,
-        ];
+    for r in &accepted.samples {
         if state
             .db_queue_tx
-            .try_send(telemetry_write(*t, DATA_TYPE, SOURCE, &values))
+            .try_send(telemetry_write(r.utc_ms, DATA_TYPE, SOURCE, &r.values()))
             .is_err()
         {
             break;
         }
         recorded += 1;
-        stream.last_accepted_utc_ms = Some(*t);
+        stream.last_accepted_utc_ms = Some(r.utc_ms);
     }
     let mut counts = accepted.counts;
     let partial = recorded < accepted.samples.len();
@@ -554,7 +646,10 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         (&mut stream.totals.duplicates, counts.duplicates),
         (&mut stream.totals.out_of_range, counts.out_of_range),
         (&mut stream.totals.tank_psi_missing, counts.tank_psi_missing),
-        (&mut stream.totals.tank_psi_ignored, counts.tank_psi_ignored),
+        (
+            &mut stream.totals.chamber_psi_missing,
+            counts.chamber_psi_missing,
+        ),
         (&mut stream.totals.kg50_missing, counts.kg50_missing),
     ] {
         *total += add;
@@ -566,10 +661,21 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         clock,
         accepted.samples[..recorded]
             .iter()
-            .filter_map(|(t, _, tank)| tank.map(|psi| (*t, psi))),
+            .filter_map(|r| r.tank_psi.map(|psi| (r.utc_ms, psi))),
     );
     let (choice, message) = selector.evaluate(clock, t0, tank_source::vb_trust(state));
     reply.tank_pressure_source = choice;
+    // The recorded chamber readings: the HTFP side of the chamber rule
+    // (display and record only).
+    chamber.observe_htfp_chamber(
+        clock,
+        accepted.samples[..recorded]
+            .iter()
+            .filter(|r| r.chamber_psi.is_some())
+            .count(),
+    );
+    let (chamber_choice, chamber_message) = chamber.evaluate(clock, t0);
+    reply.chamber_pressure_source = chamber_choice;
     let rows = stream.display_rows(&accepted.samples[..recorded]);
     let selected = selector.current() == tank_source::Source::Htfp;
     let mut selected_rows = Vec::new();
@@ -583,6 +689,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     }
     drop(guard);
     announce(state, message);
+    announce(state, chamber_message);
     for row in rows {
         publish(state, row);
     }
@@ -599,6 +706,9 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     }
     if reply.counts.tank_psi_missing > 0 {
         reply.flags.push("tank_psi_missing");
+    }
+    if reply.counts.chamber_psi_missing > 0 {
+        reply.flags.push("chamber_psi_missing");
     }
     if partial {
         reply.status = "partial";
@@ -660,20 +770,26 @@ pub struct Status {
     pub last_batch_age_ms: Option<i64>,
     pub last_accepted_utc_ms: Option<i64>,
     pub clock_skew_ms: Option<i64>,
+    /// The last batch's pressure role (`ox_tank` before any batch).
+    pub pressure_role: PressureRole,
+    /// `pressure_role != ox_tank`.
     pub tank_pressure_disabled: bool,
     pub kg50_absent: bool,
     pub batches: u64,
     pub refused: u64,
     pub totals: Counts,
     pub tank_pressure_source: tank_source::Choice,
+    pub chamber_pressure_source: chamber_source::Choice,
 }
 
 pub(crate) fn status(state: &AppState, now: i64) -> Status {
     let (_, t0) = launch_clock_parts(state);
     let mut guard = ingest();
+    let clock = clock_ms();
     let (choice, message) = guard
         .selector
-        .evaluate(clock_ms(), t0, tank_source::vb_trust(state));
+        .evaluate(clock, t0, tank_source::vb_trust(state));
+    let (chamber_choice, chamber_message) = guard.chamber.evaluate(clock, t0);
     let s = &guard.stream;
     let status = Status {
         source: SOURCE,
@@ -682,15 +798,18 @@ pub(crate) fn status(state: &AppState, now: i64) -> Status {
         last_batch_age_ms: s.last_batch_ms.map(|t| now - t),
         last_accepted_utc_ms: s.last_accepted_utc_ms,
         clock_skew_ms: s.last_skew_ms,
-        tank_pressure_disabled: s.tank_pressure_disabled,
+        pressure_role: s.pressure_role,
+        tank_pressure_disabled: s.pressure_role.tank_pressure_disabled(),
         kg50_absent: s.kg50_absent,
         batches: s.batches,
         refused: s.refused,
         totals: s.totals.clone(),
         tank_pressure_source: choice,
+        chamber_pressure_source: chamber_choice,
     };
     drop(guard);
     announce(state, message);
+    announce(state, chamber_message);
     status
 }
 
@@ -717,8 +836,9 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     )
 }
 
-/// Feeds the Valve Board tank PT into the source selector and keeps the
-/// selected-source trace and the per-fire choice current while HTFP is quiet.
+/// Feeds the Valve Board tank PT and the DAQ chamber PT into the source
+/// selectors and keeps the selected tank trace and the per-fire choices
+/// current while HTFP is quiet.
 /// It only reads the live broadcast (lagging drops its own copies, never the
 /// station's) and takes no lock the safety path holds.
 pub(crate) async fn service(
@@ -729,16 +849,23 @@ pub(crate) async fn service(
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(200));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let valve_board = crate::types::Board::ValveBoard.sender_id();
+    let daq = crate::types::Board::DaqBoard.sender_id();
     loop {
         tokio::select! {
             _ = shutdown_rx.recv() => break,
             _ = tick.tick() => {
                 let (_, t0) = launch_clock_parts(&state);
-                let message = ingest()
-                    .selector
-                    .evaluate(clock_ms(), t0, tank_source::vb_trust(&state))
-                    .1;
+                let clock = clock_ms();
+                let (message, chamber_message) = {
+                    let mut guard = ingest();
+                    let message = guard
+                        .selector
+                        .evaluate(clock, t0, tank_source::vb_trust(&state))
+                        .1;
+                    (message, guard.chamber.evaluate(clock, t0).1)
+                };
                 announce(&state, message);
+                announce(&state, chamber_message);
             }
             row = rows.recv() => match row {
                 Ok(row) if row.sender_id == valve_board
@@ -757,6 +884,33 @@ pub(crate) async fn service(
                     };
                     if emit && let Some(psi) = psi {
                         publish_selected(&state, tank_source::Source::ValveBoard, row.timestamp_ms, psi);
+                    }
+                }
+                // The DAQ's own chamber PT rows: the DAQ side of the
+                // chamber source rule (read only).
+                Ok(row) if row.sender_id == daq
+                    && matches!(
+                        row.data_type.as_str(),
+                        "COMBUSTION_CHAMBER_PRESSURE"
+                            | "COMBUSTION_CHAMBER_RANGE_STATUS"
+                            | "COMBUSTION_CHAMBER_PT_INSTALLED"
+                    ) =>
+                {
+                    let value = row.values.first().copied().flatten();
+                    let now = clock_ms();
+                    let mut guard = ingest();
+                    match row.data_type.as_str() {
+                        "COMBUSTION_CHAMBER_PRESSURE" => {
+                            guard.chamber.observe_daq_pressure(now, value)
+                        }
+                        "COMBUSTION_CHAMBER_RANGE_STATUS" => {
+                            guard.chamber.observe_daq_range_status(now, value)
+                        }
+                        _ => {
+                            if let Some(v) = value {
+                                guard.chamber.observe_daq_installed(v != 0.0);
+                            }
+                        }
                     }
                 }
                 Ok(_) => {}

@@ -1,7 +1,8 @@
 # External board SD files: format, upload and merge
 
 How a board that is not on SEDSnet (first the HTFP, the hybrid test-fire
-package with its 1000 kg cell, 50 kg cell and tank PT) writes its fire files so
+package with its 1000 kg cell, 50 kg cell and one PT, the ox tank PT or the
+combustion chamber PT by its pressure role) writes its fire files so
 the Ground Station merges them with the fire, and how any board's SD files
 (DAQ, FC, HTFP) reach the station without anyone naming a recording. The
 same board's live stream during the fire, the 1000 kg load definition and the
@@ -11,7 +12,8 @@ Code: `backend/src/board_upload.rs` (upload, matching, waiting files, upload
 tokens), `backend/src/recording_store/board_sd.rs` (attaching to a capture),
 `backend/src/burn_report/merge.rs` (reading the rows),
 `backend/src/tank_source.rs` (one tank PT per fire, the rule shared with the
-live ingest). Tests:
+live ingest), `backend/src/chamber_source.rs` (the pressure role and one
+chamber PT per fire). Tests:
 `backend/src/board_upload/tests.rs`, `backend/src/burn_report/tests.rs`.
 
 ## 1. What happens to a file
@@ -81,11 +83,15 @@ Keys of the format line (`key=value`, comma separated, any order after
 | `firmware` | no | the writer's revision, informational |
 | `tick_hz` | no | the rate of `uptime_ticks`, informational |
 | `schema` | no | informational |
-| `tank_pressure_disabled` | no | `1` (or `true`) when the operator turned the board's tank PT off: the file has no `tank_pressure_v` rows and the station does not treat that as a fault (section 6). Absent or `0`: the tank PT is on |
+| `pressure_role` | no | what the board's one PT measures: `ox_tank` (rows `tank_pressure_v`), `chamber` (rows `chamber_pressure_v`) or `off` (no PT rows). Absent: `ox_tank`, or `off` with `tank_pressure_disabled=1`. Sections 6 and 6.1; the role table is in [htfp-live-ingest.md](htfp-live-ingest.md) |
+| `tank_pressure_disabled` | no | the older form of `pressure_role != ox_tank`: `1` (or `true`) when the board's PT is not the tank PT; the file has no `tank_pressure_v` rows and the station does not treat that as a fault (section 6). When both keys are present they must agree (`pressure_role=chamber` or `off` with `1`, `ox_tank` with `0`) |
 
 The station rejects (`invalid`, section 5.3) a file whose line 1 differs,
 whose format line is missing, has another `format`/`version`, or names a
-board other than the file name's. It keeps every other `#` line unchanged
+board other than the file name's; whose `pressure_role` is unknown or
+contradicts `tank_pressure_disabled`; or that has rows of a PT its role does
+not have (`tank_pressure_v` outside `ox_tank`, `chamber_pressure_v` outside
+`chamber`; the reason names the line). It keeps every other `#` line unchanged
 with the file.
 
 ### 2.3 Data rows (columns)
@@ -119,7 +125,8 @@ so the station reads an HTFP file and a DAQ file the same way:
 | --- | --- | --- | --- | --- |
 | `kg1000_v` | **yes** | ADC-pin volts | kg | the 1000 kg cell (HTFP: AD7193 ch1), calibrated with the board's KG1000 calibration, tared |
 | `kg50_v` | **yes** | ADC-pin volts | kg | the 50 kg cell (HTFP: AD7193 ch0), calibrated, tared |
-| `tank_pressure_v` | no (section 6) | ADC-pin volts | psig | the ox tank PT (HTFP: STM32 ADC). The label is the station's tank-pressure name (`tank_pressure`, the Valve Board PT's `PRESSURE_TRANSDUCER_CALIBRATED`) with the DAQ's unit suffix; the DAQ's `valve_pressure_psi` stays the Valve Board's own |
+| `tank_pressure_v` | only with `pressure_role=ox_tank` (section 6) | ADC-pin volts | psig | the ox tank PT (HTFP: STM32 ADC). The label is the station's tank-pressure name (`tank_pressure`, the Valve Board PT's `PRESSURE_TRANSDUCER_CALIBRATED`) with the DAQ's unit suffix; the DAQ's `valve_pressure_psi` stays the Valve Board's own |
+| `chamber_pressure_v` | only with `pressure_role=chamber` (section 6.1) | ADC-pin volts | psig | the combustion chamber PT (HTFP: the same STM32 ADC input). The same label as the DAQ's chamber PT |
 | `load_kg` | no | (empty) | kg | the derived load, section 2.5 |
 
 The load-cell units are the DAQ's: `raw_value` is volts at the ADC pin (the
@@ -234,7 +241,7 @@ timestamp_ms,monotonic_ms,sensor,value,raw_adc_code,raw_value,calibrated_value,t
 | --- | --- | --- |
 | DAQ | `DAQ_LAUNCH_*.CSV` (its `/LAUNCH` folder) and ordinary `DAQ_*.CSV` (lead-up only) | `kg1000_v`, `kg50_v` (and the older `kg1000_network`, `kg50_network`), `chamber_pressure_v`, `valve_pressure_psi` (the Valve Board PT) |
 | FC | `irec_LAUNCH-*.csv` and ordinary `irec-*.csv` (lead-up only) | everything, in the merged replay; the burn report uses none |
-| HTFP | `HTFP_LAUNCH_*.CSV` | `kg1000_v`, `kg50_v`, `tank_pressure_v` |
+| HTFP | `HTFP_LAUNCH_*.CSV` | `kg1000_v`, `kg50_v`, and by its `pressure_role` `tank_pressure_v` or `chamber_pressure_v` |
 
 DAQ and FC files are taken in their own formats (no `format=external` line
 needed). Every board's file needs network-UTC rows.
@@ -412,7 +419,7 @@ Health of a PT, first match wins (field values in `valve_board` / `htfp`):
 | Health | When |
 | --- | --- |
 | `absent` | no reading for more than 1 s |
-| `disabled_at_source` | the HTFP says `tank_pressure_disabled` ("Tank PT connected to the HTFP" unticked in the HTFP UI): the HTFP is **not a candidate**, and this is never a fault |
+| `disabled_at_source` | the HTFP's `pressure_role` is not `ox_tank` (`chamber` or `off`, or the older `tank_pressure_disabled`): the HTFP is **not a candidate**, and this is never a fault |
 | `sensor_fault` | Valve Board only: an `F` (invalid), `S` (stale) or `I` (implausible) tank PT report (`gse/overpressure.rs`) from 60 s before the fire window to its end; live, also while the station does not trust the Valve Board PT as `invalid`, `implausible` or `valve_board_untrusted` |
 | `railed` | half or more of the readings of the last second at or beyond -25 / 1990 psi (the 0-2000 psi PT's ends) or invalid / over range (needs a whole second, at least 5 readings) |
 | `floating` | half or more of the readings of the last second under **40 psi**, judged only **in the fire window before T0**, where the tank is full; live, also while the station does not trust the Valve Board PT as `floating` |
@@ -483,10 +490,11 @@ section 3):
   rows of the DAQ file; the HTFP PT is the `tank_pressure_v` rows of its
   file. Fault reports are the station's recorded `F`/`S`/`I` alerts and the Valve
   Board's `[U]` (untrusted reading) reports.
-* An HTFP file whose format line says `tank_pressure_disabled=1` has no
-  `tank_pressure_v` rows, and the HTFP PT is `disabled_at_source`, not
-  `absent`, never a fault. The live ingest uses the same name
-  (`"tank_pressure_disabled": true`) and the same rule.
+* An HTFP file whose PT is not the tank PT (`pressure_role=chamber` or `off`,
+  or `tank_pressure_disabled=1`) has no `tank_pressure_v` rows, and the HTFP
+  PT is `disabled_at_source`, not `absent`, never a fault. The live ingest
+  uses the same names (`"pressure_role"`, `"tank_pressure_disabled": true`)
+  and the same rule.
 * The burn report carries `tank_pressure_source` (the fields above);
   `tank_curve`, `tank_psi_at_ignition`, `tank_psi_end`, `tank_psi_max`, the
   prediction and the N2O temperature come from the chosen source only;
@@ -495,3 +503,40 @@ section 3):
   `tank_pt_suspect` (warn) when a Valve Board PT that is not healthy is used.
 * The capture shows the choice too: its manifest's
   `details.tank_pressure_source` holds the same object.
+
+## 6.1 Chamber pressure: one source per fire
+
+**The rule** (`backend/src/chamber_source.rs`; the same text is in
+[htfp-live-ingest.md](htfp-live-ingest.md) section 3.1). A fire uses exactly
+**one** combustion chamber PT: the **DAQ chamber PT** when it is installed and
+healthy, else the **HTFP PT** in its `chamber` role, else the DAQ chamber PT
+anyway, marked suspect. They are never summed or averaged; the other one
+stays recorded and shown as the secondary trace. The health values (`daq` /
+`htfp`: `healthy`, `absent`, `not_installed`, `disabled_at_source`,
+`over_range`, `no_signal`, `invalid`), the decision table and the live
+adapter are in [htfp-live-ingest.md](htfp-live-ingest.md) section 3.1.
+
+After the fire (`chamber_source::select`, called by the burn report, T0 =
+the ignition reference), judged from 1.5 s before ignition to 1 s after the
+burn (at least 3 s):
+
+* The DAQ chamber PT is the DAQ file's `chamber_pressure_v` rows merged with
+  the station's `COMBUSTION_CHAMBER_PRESSURE` telemetry (DAQ SD preferred);
+  the HTFP chamber PT is the `chamber_pressure_v` rows of an HTFP file with
+  `pressure_role=chamber`. The HTFP's rows are never merged into the DAQ's.
+* A PT is `absent` without readings across the span (or with a gap over 1 s
+  in it), `over_range` with an over-range (`inf` / `-inf`) reading in it, and
+  `no_signal` when its burn peak is no more than 5 psi over its pre-ignition
+  level (the burn report's `chamber_pt_invalid`). An HTFP file in another
+  role makes the HTFP PT `disabled_at_source`, never a fault.
+* The burn report carries `chamber_pressure_source` (`source` `daq`, `htfp`
+  or `none`, `reason`, `daq`, `htfp`, `secondary`, `chamber_pt_suspect`);
+  `chamber`, `chamber_curve`, the `chamber_pt_invalid` and
+  `chamber_over_range` flags and the burn phases come from the chosen source
+  only; `chamber_secondary_curve` holds the other source's 0.1 s medians for
+  display; the flags are `chamber_pt_htfp` (info) when the HTFP PT is used
+  and `chamber_pt_suspect` (info) when a DAQ chamber PT that is not healthy
+  is used. The capture's manifest has it as `details.chamber_pressure_source`.
+* Display and record only: the HTFP chamber value never feeds Abort,
+  automatic abort, the DAQ's dead chamber PT check, sequencing or any other
+  automatic action.

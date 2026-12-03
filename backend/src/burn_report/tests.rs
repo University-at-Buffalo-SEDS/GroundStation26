@@ -919,8 +919,20 @@ fn over_range_thrust_samples_are_bridged_or_reported_never_integrated() {
 }
 
 /// An HTFP launch file (docs/integration/external-board-sd-format.md) at
-/// 200 Hz: the stand's load cells as volts records plus the tank PT.
+/// 200 Hz: the stand's load cells as volts records plus the tank PT, or with
+/// `chamber` its PT as the chamber PT (`pressure_role=chamber`).
 fn add_htfp_file(folder: &Path, m: &mut Manifest, stand: &Stand, tank: bool, disabled: bool) {
+    add_htfp_file_with(folder, m, stand, tank, disabled, false);
+}
+
+fn add_htfp_file_with(
+    folder: &Path,
+    m: &mut Manifest,
+    stand: &Stand,
+    tank: bool,
+    disabled: bool,
+    chamber: bool,
+) {
     let fast = Stand {
         hz: 200.0,
         ..*stand
@@ -938,10 +950,10 @@ fn add_htfp_file(folder: &Path, m: &mut Manifest, stand: &Stand, tank: bool, dis
     let mut csv = format!(
         "{}\n# seds-sd,format=external,version=1,board=HTFP{}\n",
         crate::board_upload::SD_CSV_HEADER,
-        if disabled {
-            ",tank_pressure_disabled=1"
-        } else {
-            ""
+        match (disabled, chamber) {
+            (_, true) => ",pressure_role=chamber",
+            (true, false) => ",tank_pressure_disabled=1",
+            _ => "",
         }
     );
     let mut seq = 0;
@@ -959,6 +971,13 @@ fn add_htfp_file(folder: &Path, m: &mut Manifest, stand: &Stand, tank: bool, dis
         if tank {
             // 700 psig falling to 300 through the burn.
             row("tank_pressure_v", 700.0 - 80.0 * t.clamp(0.0, 5.0));
+        }
+        if chamber {
+            // 350 psig through the burn.
+            row(
+                "chamber_pressure_v",
+                if (0.1..5.0).contains(t) { 350.0 } else { 2.0 },
+            );
         }
     }
     std::fs::write(dir.join("HTFP_LAUNCH_0001.CSV"), &csv).unwrap();
@@ -1191,4 +1210,107 @@ fn reference_window_is_the_live_load_reference_window() {
     let pre = super::thrust::Config::default().pre_window;
     let window = crate::thrust_load::REFERENCE_WINDOW_MS;
     assert_eq!((window.0 as f64 / 1000.0, window.1 as f64 / 1000.0), pre);
+}
+
+/// An HTFP file in the chamber role: its PT is the fire's chamber PT when the
+/// DAQ has none (and no tank PT candidate); the DAQ's chamber PT, when it
+/// reads, is used before it and the HTFP's is the secondary trace.
+#[tokio::test]
+async fn an_htfp_chamber_pt_is_the_chamber_source_when_the_daq_has_none() {
+    let root = temp_root("htfp-chamber");
+    let folder = capture_folder(&root, "2027-01-15_11-00-00_launch", "test_fire", false).await;
+    let mut m = crate::recording_store::read_manifest(&folder).unwrap();
+    let stand = Stand {
+        hanging_kg: 40.0,
+        prop_kg: 6.0,
+        tare: -34.0,
+        gap_s: 0.03,
+        hz: 40.0,
+    };
+    add_htfp_file_with(&folder, &mut m, &stand, false, false, true);
+    std::fs::write(
+        folder.join(MANIFEST_FILE),
+        serde_json::to_vec_pretty(&m).unwrap(),
+    )
+    .unwrap();
+    let report = recompute_folder_in(&root, &folder, Some(700.0))
+        .await
+        .unwrap()
+        .unwrap();
+    let source = report.chamber_pressure_source.clone().unwrap();
+    assert_eq!(source.source, "htfp", "{}", source.reason);
+    assert_eq!(source.daq, crate::chamber_source::Health::Absent);
+    assert_eq!(source.htfp, crate::chamber_source::Health::Healthy);
+    assert_eq!(source.secondary, None);
+    let chamber = report.chamber.clone().unwrap();
+    assert!(chamber.valid && chamber.peak_psi == 350.0, "{chamber:?}");
+    assert!(report.chamber_curve.iter().any(|[_, p]| *p == 350.0));
+    assert!(report.chamber_secondary_curve.is_empty());
+    assert!(
+        report
+            .quality_flags
+            .iter()
+            .any(|f| f.code == "chamber_pt_htfp" && f.severity == "info")
+    );
+    // The HTFP is no tank PT candidate in this role, never a fault.
+    let tank = report.tank_pressure_source.clone().unwrap();
+    assert_eq!(tank.htfp, tank_source::Health::DisabledAtSource);
+    assert_eq!(report.status, Status::Final);
+    assert!(report.coverage.htfp_rows > 1000);
+    let m = crate::recording_store::read_manifest(&folder).unwrap();
+    assert_eq!(m.details["chamber_pressure_source"]["source"], "htfp");
+
+    // With the DAQ's chamber PT reading the burn, the DAQ's is used.
+    let mut inputs = Inputs::default();
+    let mut daq = Vec::new();
+    for i in -400..800 {
+        let t_ms = T0 + i * 10;
+        let t = i as f64 / 100.0;
+        daq.push((
+            Channel::Chamber,
+            Sample {
+                t_ms,
+                value: if (0.1..5.0).contains(&t) { 300.0 } else { 1.0 },
+                source: Source::DaqSd,
+            },
+        ));
+    }
+    let folder_rows = external_rows(&folder, &m);
+    assert_eq!(folder_rows.1, crate::chamber_source::PressureRole::Chamber);
+    inputs.merge_daq(daq);
+    inputs.merge_external(folder_rows.0, folder_rows.1);
+    let (k1k, k50, _) = burn(
+        &stand,
+        |t: f64| {
+            if (0.1..5.0).contains(&t) { 2200.0 } else { 0.0 }
+        },
+    );
+    for ((t, f), (_, r)) in k1k.iter().zip(&k50) {
+        let ms = T0 + (t * 1000.0).round() as i64;
+        inputs.push_gs(ms, "LOADCELL_WEIGHT_KG", "DAQ", &[Some(*f)]);
+        inputs.push_gs(ms, "LOADCELL_50_WEIGHT_KG", "DAQ", &[Some(*r)]);
+    }
+    let meta = Meta {
+        id: "x".into(),
+        capture_id: None,
+        capture_label: "fire".into(),
+        mode: "test_fire".into(),
+        simulated: false,
+        created_ms: 0,
+    };
+    let report = compute(&inputs, meta).unwrap();
+    let source = report.chamber_pressure_source.unwrap();
+    assert_eq!(
+        (source.source.as_str(), source.secondary.as_deref()),
+        ("daq", Some("htfp")),
+        "{}",
+        source.reason
+    );
+    assert_eq!(report.chamber.unwrap().peak_psi, 300.0);
+    assert!(
+        report
+            .chamber_secondary_curve
+            .iter()
+            .any(|[_, p]| *p == 350.0)
+    );
 }

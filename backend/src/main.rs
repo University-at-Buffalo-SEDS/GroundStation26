@@ -51,6 +51,7 @@ mod board_upload;
 mod buildings;
 mod bundle_cache;
 mod burn_report;
+mod chamber_source;
 mod checklists;
 mod client_settings;
 mod command_probe;

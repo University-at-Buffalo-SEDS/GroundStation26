@@ -1,5 +1,18 @@
 {
   "accepted": 0,
+  "chamber_pressure_source": {
+    "chamber_pt_suspect": false,
+    "daq": "absent",
+    "daq_present": false,
+    "fire_final": false,
+    "fire_t0_utc_ms": null,
+    "htfp": "disabled_at_source",
+    "htfp_present": false,
+    "reason": "fixture-reason",
+    "secondary": null,
+    "source": "none"
+  },
+  "chamber_psi_missing": 0,
   "clock_skew_ms": 1,
   "code": "busy",
   "duplicates": 0,
@@ -31,6 +44,5 @@
     "valve_board": "absent",
     "valve_board_present": false
   },
-  "tank_psi_ignored": 0,
   "tank_psi_missing": 0
 }

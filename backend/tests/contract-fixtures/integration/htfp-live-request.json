@@ -1,5 +1,6 @@
 {
   "kg50_absent": false,
+  "pressure_role": "ox_tank",
   "samples": [
     {
       "kg1000": 0.42,

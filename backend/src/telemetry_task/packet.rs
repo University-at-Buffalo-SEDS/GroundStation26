@@ -190,6 +190,13 @@ pub(super) async fn handle_packet_inner(
                         emit_warning(state, alert.text);
                     }
                 }
+                // The fire's chamber PT source (display and record only):
+                // one lock-free store, after the alerting above.
+                if chamber_pt_installed
+                    && report.active & crate::daq_input_health::Fault::ChamberNoSignal.bit() != 0
+                {
+                    crate::htfp_live::chamber_source::note_daq_no_signal();
+                }
             }
         }
         return Vec::new();
