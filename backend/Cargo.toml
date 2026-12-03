@@ -19,14 +19,15 @@ gs-camera-discovery = { path = "../shared/camera_discovery" }
 gse_sequence = { path = "../shared/gse_sequence" }
 axum = { workspace = true, features = ["ws"] }
 axum-server = { version = "0.8.0", features = ["tls-rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rcgen = "0.14.10"
 tokio.workspace = true
 serde_json.workspace = true
 rppal = { git = "https://gitlab.rylanswebsite.com/rylan-meilutis/rppal.git", branch = "main", optional = true }
 SEDSnet = { version = "10.0.1" }
 
-sqlx = { version = "0.9.0", features = ["runtime-tokio", "tls-rustls-ring", "sqlite"] }
+# SQLite only: no network TLS, so no sqlx TLS backend.
+sqlx = { version = "0.9.0", features = ["runtime-tokio", "sqlite"] }
 
 anyhow = "1.0.104"
 tower = { version = "0.5.3", features = ["util"] }
