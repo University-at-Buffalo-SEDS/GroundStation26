@@ -244,12 +244,20 @@ The PT as the chamber PT (`integration/htfp-live-request-chamber.json`):
   "stream_id": "htfp-boot-3f2b",
   "seq": 12,
   "pressure_role": "chamber",
+  "tank_pressure_disabled": true,
   "samples": [
     {"utc_ms": 1767225600000, "kg1000": 0.42, "kg50": 7.95, "load_kg": 0.42, "chamber_psi": 14.2},
     {"utc_ms": 1767225600001, "kg1000": 0.43, "kg50": 7.95, "load_kg": 0.43, "chamber_psi": 14.2}
   ]
 }
 ```
+
+`"tank_pressure_disabled": true` agrees with `chamber` and may be sent or left
+out. The HTFP sends it, and leaves `pressure_role` out for `ox_tank` and
+`off`, so those batches read the same to a station without `pressure_role`.
+The PT off (`integration/htfp-live-request-off.json`, reply
+`integration/htfp-live-reply-off.json`): no `pressure_role`,
+`"tank_pressure_disabled": true` and no pressure field in the samples.
 
 Timestamps are GS network time: sync the HTFP clock from
 `GET /api/network_time` (`timestamp_ms`) or from `server_utc_ms` in each reply.

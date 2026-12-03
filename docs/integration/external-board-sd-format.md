@@ -203,6 +203,10 @@ a real HTFP writes the live definition (section 2.5) and the station accepts
 either. A real HTFP export (analog_tears f272f7e,
 `backend/src/board_upload/fixtures/HTFP_LAUNCH_0001_f272f7e.CSV`) is checked
 by `a_real_htfp_export_is_accepted_merged_and_replayed_as_written`.
+The same fire with the PT as the chamber PT, as the HTFP writes it
+(`tank_pressure_disabled=1,pressure_role=chamber` and `chamber_pressure_v`
+rows), is `docs/integration/examples/chamber/HTFP_LAUNCH_0001.CSV`, checked by
+`the_documented_chamber_example_is_accepted_as_the_chamber_pt`.
 
 ```csv
 timestamp_ms,monotonic_ms,sensor,value,raw_adc_code,raw_value,calibrated_value,time_source,adc_temperature_c,adc_temperature_code,uptime_ticks,uptime_frequency_hz,record_sequence

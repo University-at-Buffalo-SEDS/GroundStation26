@@ -4,6 +4,10 @@ use crate::burn_report::tests::{T0, manifest, temp_root};
 
 /// The example in docs/integration/external-board-sd-format.md.
 const EXAMPLE: &str = include_str!("../../../docs/integration/examples/HTFP_LAUNCH_0001.CSV");
+/// The same fire with the HTFP PT as the chamber PT, exactly as the HTFP writes
+/// it (`tank_pressure_disabled=1,pressure_role=chamber`, `chamber_pressure_v` rows).
+const CHAMBER_EXAMPLE: &str =
+    include_str!("../../../docs/integration/examples/chamber/HTFP_LAUNCH_0001.CSV");
 const DOC: &str = include_str!("../../../docs/integration/external-board-sd-format.md");
 const NAME: &str = "HTFP_LAUNCH_0001.CSV";
 
@@ -101,6 +105,36 @@ fn the_documented_example_is_this_file_and_the_station_accepts_it() {
         .map(|(_, s)| s.value)
         .collect::<Vec<_>>();
     assert_eq!(kg50, vec![8.3, 8.3, 4.86, -0.5, -0.5]);
+}
+
+#[test]
+fn the_documented_chamber_example_is_accepted_as_the_chamber_pt() {
+    use crate::chamber_source::PressureRole;
+    assert!(
+        DOC.contains("docs/integration/examples/chamber/HTFP_LAUNCH_0001.CSV"),
+        "the doc names the chamber example"
+    );
+    let root = temp_root("upload-chamber-example");
+    capture(&root, EventKind::Launch, "fire", T0 - 60_000, T0 + 90_000);
+    let out = upload(&root, &[], NAME, CHAMBER_EXAMPLE, None);
+    assert_eq!(out.status, "matched", "{}", out.message);
+    let m = read_manifest(&events_dir(&root).join("launch/fire")).unwrap();
+    let format = m.board_sd[0].sd_format.clone().unwrap();
+    assert!(format.tank_pressure_disabled);
+    assert_eq!(format.pressure_role(), Ok(PressureRole::Chamber));
+    let (path, _) = staged(&root, CHAMBER_EXAMPLE);
+    let rows = merge::read_external_csv(&path).unwrap();
+    let chamber = rows
+        .iter()
+        .filter(|(c, _)| *c == Channel::Chamber)
+        .map(|(_, s)| s.value)
+        .collect::<Vec<_>>();
+    assert_eq!(chamber, vec![0.0, 0.0, 310.0, 325.0, 325.2]);
+    assert_eq!(rows.iter().filter(|(c, _)| *c == Channel::Tank).count(), 0);
+    assert!(
+        rows.iter().all(|(_, s)| s.source == merge::Source::HtfpSd),
+        "HTFP chamber rows keep their own provenance"
+    );
 }
 
 #[test]
