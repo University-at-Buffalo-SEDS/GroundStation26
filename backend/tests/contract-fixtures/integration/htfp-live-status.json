@@ -1,0 +1,28 @@
+{
+  "batches": 1,
+  "clock_skew_ms": 1,
+  "connected": true,
+  "last_accepted_utc_ms": 1,
+  "last_batch_age_ms": 1,
+  "refused": 1,
+  "source": "HTFP",
+  "stream_id": "htfp-boot-3f2a",
+  "tank_pressure_disabled": false,
+  "tank_pressure_source": {
+    "fire_final": false,
+    "fire_t0_utc_ms": null,
+    "htfp_present": true,
+    "htfp_pressure_disabled": false,
+    "reason": "fixture-reason",
+    "source": "htfp",
+    "valve_board_present": false,
+    "valve_board_problem": "fixture-valve_board_problem"
+  },
+  "totals": {
+    "accepted": 5,
+    "duplicates": 0,
+    "out_of_range": 0,
+    "tank_psi_ignored": 0,
+    "tank_psi_missing": 1
+  }
+}

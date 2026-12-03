@@ -1506,7 +1506,8 @@
         "channels": [
           "1000kg",
           "50kg",
-          "Pressure Transducer"
+          "Pressure Transducer",
+          "HTFP"
         ],
         "subtabs": [
           {
@@ -1537,6 +1538,21 @@
                 "data_type": "LOADCELL_WEIGHT_KG",
                 "labels": [
                   "Calibrated"
+                ],
+                "channels": [
+                  0
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "Load (1000 kg + 50 kg unloading)",
+                "data_type": "LOADCELL_THRUST_LOAD_KG",
+                "labels": [
+                  "Load (1000 kg + 50 kg unloading)"
                 ],
                 "channels": [
                   0
@@ -1600,6 +1616,16 @@
               {
                 "label": "Calibrated",
                 "data_type": "LOADCELL_WEIGHT_KG",
+                "index": 0,
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "label": "Load (1000 kg + 50 kg unloading)",
+                "data_type": "LOADCELL_THRUST_LOAD_KG",
                 "index": 0,
                 "display_filter": {
                   "enabled": true,
@@ -1887,6 +1913,190 @@
             ],
             "chart": {
               "enabled": true
+            }
+          },
+          {
+            "id": "loadcell_htfp",
+            "label": "HTFP",
+            "data_type": "HTFP_LIVE",
+            "sender_id": "HTFP",
+            "channels": [
+              "HTFP 1000 kg",
+              "HTFP 50 kg",
+              "HTFP load",
+              "HTFP tank pressure"
+            ],
+            "chart_groups": [
+              {
+                "title": "HTFP 1000 kg (kg)",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP",
+                "labels": [
+                  "HTFP 1000 kg (kg)"
+                ],
+                "channels": [
+                  0
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "HTFP 50 kg (kg)",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP",
+                "labels": [
+                  "HTFP 50 kg (kg)"
+                ],
+                "channels": [
+                  1
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "HTFP Load (1000 kg + 50 kg unloading)",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP",
+                "labels": [
+                  "HTFP Load (1000 kg + 50 kg unloading)"
+                ],
+                "channels": [
+                  2
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "HTFP tank pressure (psi)",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP",
+                "labels": [
+                  "HTFP tank pressure (psi)"
+                ],
+                "channels": [
+                  3
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "Fire tank pressure, selected source (psi)",
+                "data_type": "TANK_PRESSURE_SELECTED_PSI",
+                "sender_id": "GS",
+                "labels": [
+                  "Fire tank pressure, selected source (psi)"
+                ],
+                "channels": [
+                  0
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              }
+            ],
+            "summary_items": [
+              {
+                "label": "HTFP 1000 kg",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP",
+                "index": 0,
+                "formatter": {
+                  "kind": "number",
+                  "precision": 2,
+                  "suffix": " kg"
+                },
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "label": "HTFP 50 kg",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP",
+                "index": 1,
+                "formatter": {
+                  "kind": "number",
+                  "precision": 2,
+                  "suffix": " kg"
+                },
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "label": "HTFP load",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP",
+                "index": 2,
+                "formatter": {
+                  "kind": "number",
+                  "precision": 2,
+                  "suffix": " kg"
+                },
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "label": "HTFP tank pressure",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP",
+                "index": 3,
+                "formatter": {
+                  "kind": "number",
+                  "precision": 2,
+                  "suffix": " psi"
+                },
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "label": "Selected tank pressure",
+                "data_type": "TANK_PRESSURE_SELECTED_PSI",
+                "sender_id": "GS",
+                "index": 0,
+                "formatter": {
+                  "kind": "number",
+                  "precision": 2,
+                  "suffix": " psi"
+                },
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              }
+            ],
+            "chart": {
+              "enabled": true
+            },
+            "display_filter": {
+              "enabled": true,
+              "kind": "time_average",
+              "window_ms": 500
             }
           }
         ],
@@ -2483,6 +2693,21 @@
                 }
               },
               {
+                "title": "Load (1000 kg + 50 kg unloading)",
+                "data_type": "LOADCELL_THRUST_LOAD_KG",
+                "labels": [
+                  "Load (1000 kg + 50 kg unloading)"
+                ],
+                "channels": [
+                  0
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
                 "title": "Fill %",
                 "data_type": "LOADCELL_FILL_PERCENT",
                 "labels": [
@@ -2535,6 +2760,16 @@
               {
                 "label": "Calibrated",
                 "data_type": "LOADCELL_WEIGHT_KG",
+                "index": 0,
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "label": "Load (1000 kg + 50 kg unloading)",
+                "data_type": "LOADCELL_THRUST_LOAD_KG",
                 "index": 0,
                 "display_filter": {
                   "enabled": true,

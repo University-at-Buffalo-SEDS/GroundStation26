@@ -558,6 +558,7 @@ async fn test_fire_capture_review_and_motor_bundle() {
         "motor_summary.json",
         "motor_summary.txt",
         "thrust_curve.csv",
+        "load_with_kg50_unloading.csv",
         "loadcells_calibrated.csv",
         "loadcells_raw.csv",
         "chamber_pt.csv",

@@ -590,6 +590,7 @@ async fn contract_fixtures_match_the_backend() {
     station_parameters(&app, &mut out).await;
     settings_access(&app, &mut out).await;
     board_sd_uploads(&state, &app, &mut out).await;
+    htfp_live(&mut out).await;
     drop(_mode);
     board_abort_hitl(&mut out).await;
     self_test_confirmation(&mut out).await;

@@ -1,0 +1,373 @@
+# HTFP live ingest, the 1000 kg load and the launch clock
+
+The HTFP (hybrid test-fire package) is an external STM32 board with its own
+PyQt UI: a 1000 kg cell, a 50 kg cell and a tank PT, streamed over a SiK
+radio to the HTFP UI. This page is the station-side contract for:
+
+1. the one definition of the 1000 kg load including the KG50 unloading;
+2. streaming HTFP samples into the station live (`POST /api/ingest/live/HTFP`);
+3. the tank pressure source the station uses per fire (Valve Board or HTFP);
+4. how the HTFP UI follows the station's launch clock to open and close its
+   launch file.
+
+SD-card files and their automatic upload after the fire are in
+[external-board-sd-format.md](external-board-sd-format.md); both use the
+board name `HTFP`, the permission `upload_board_data` and the flag
+`tank_pressure_disabled`.
+
+**Safety.** HTFP values are display and record only. They never feed
+overpressure protection, Abort, automatic abort, fill, fill cutoff or trim,
+the Launch mass gate, or any other automatic decision. The ingest handler
+runs in its own HTTP task, takes only its own short locks, never waits on the
+station's database queue (a busy recorder is a `503` to the client) and keeps
+half of that queue free for the station's own telemetry, so it cannot delay
+the safety task or a manual Abort. The tank source selector reads the Valve
+Board PT from the live display broadcast and notes Valve Board PT fault
+reports with a lock-free store; it changes nothing the protection uses.
+
+Code: `backend/src/thrust_load.rs` (load definition),
+`backend/src/htfp_live.rs` (ingest, status), `backend/src/htfp_live/tank_source.rs`
+(tank source per fire). Fixtures: `backend/tests/contract-fixtures/integration/htfp-live-*.json`.
+
+## 1. One definition: the 1000 kg load with the KG50 unloading
+
+**How the stand is loaded.** The rocket hangs from the 50 kg fill cell
+(KG50). KG50 is tared immediately before fill with the empty rocket hanging
+and the lines connected (docs/loadcell-investigation-2026-11.md), so during
+fill and at ignition it reads the loaded propellant (the fill mass: KG50 is the
+default `FillSource`; usual fill 8-8.5 kg). Thrust first unloads KG50: from
+its pre-ignition value down through its tare (propellant weight carried) and
+on to its zero-load plateau, which is below the tare by the empty rocket's
+hanging weight (2026-11-16: pre-ignition +5.65 kg, plateau -38.23 kg). Only
+then does the rocket press the 1000 kg cell (KG1000).
+
+A **negative KG50 reading** therefore means the rocket weighs less on KG50
+than it did empty at tare: thrust is carrying the whole propellant load plus
+that much of the dry rocket. `max(0, -KG50)` alone misses the propellant part
+of the unloading (the 5-8.5 kg between the pre-ignition reading and the tare),
+so inside a fire the reference is the pre-ignition KG50.
+
+**The definition (HTFP copies this exactly):**
+
+```text
+load_kg(t) = KG1000(t) + max(0, KG50_ref - KG50(t))
+
+KG50_ref = median of KG50 over [T0 - 3.0 s, T0 - 0.2 s]   while T0 - 0.2 s <= t <= T0 + 20 s
+           (fewer than 5 samples there: the newest KG50 sample before T0 - 0.2 s; none: 0)
+         = 0, the tared KG50 zero                         otherwise (no launch clock, before
+                                                           T0 - 0.2 s, after T0 + 20 s)
+
+KG1000, KG50: calibrated kg of the same instant. KG50(t) is the newest KG50
+sample at or before t, at most 250 ms older; without one the load is invalid
+(not KG1000 alone).
+T0: the station launch clock's T0 (section 4).
+```
+
+Outside a fire window this is exactly `KG1000 + max(0, -KG50)`. The raw cells
+stay visible and recorded unchanged; the fill mass, fill cutoff and trim and the
+Launch mass gate keep using the KG50 mass as before.
+
+Where it is used:
+
+| Place | Data |
+| --- | --- |
+| Live, DAQ cells | derived row `LOADCELL_THRUST_LOAD_KG` (sender `DAQ`), next to every `LOADCELL_WEIGHT_KG`; recorded like it. Data › Loadcell › 1000kg shows it as "Load (1000 kg + 50 kg unloading)". |
+| Live, HTFP | the HTFP computes `load_kg` with this definition and sends it (section 2); recorded in `HTFP_LIVE[2]`. |
+| Motor export | `load_with_kg50_unloading.csv` in the motor bundle (Flight review), from the merged cells (DAQ SD preferred), T0 = the burn report's ignition reference. |
+| Burn report | `thrust = g * (KG1000 + (R_pre - KG50) - burned)`, `R_pre` over the same window. |
+
+**Live and the burn report differ, deliberately, in three ways:**
+
+1. The burn report subtracts the burned propellant (`burned(t) = (R_pre -
+   R_post) * impulse fraction(t)`), which needs the settled post-burn KG50. Live
+   data cannot know it, so after the burn the live load keeps the burned
+   propellant mass (`R_pre - R_post`, about 12 kg on 2026-11-16) as an offset
+   until T0 + 20 s, and then the tare offset (`max(0, -KG50)`).
+2. The burn report does not clamp the KG50 difference at zero (an impact
+   spike on drop-back is flagged instead); live clamps it so that KG50 noise
+   above its reference before ignition never adds phantom load.
+3. The burn report's T0 is its ignition reference (main valve open), found
+   from the data; live uses the launch clock's T0 (the countdown end, or the
+   first observed T+ anchor if earlier). Both use the same reference window
+   (`thrust_load::REFERENCE_WINDOW_MS`, the burn report's `pre_window`).
+
+**DAQ SD.** The DAQ sends raw volts live, so the station computes the load;
+the DAQ firmware needs no change. The DAQ SD launch file carries calibrated
+`kg1000_kg`/`kg50_kg` rows (DAQ-side calibration) besides the volts; the
+motor export applies this definition to the merged SD and network cells. A
+DAQ SD file resolved into a recording gets `LOADCELL_WEIGHT_KG` and
+`LOADCELL_50_WEIGHT_KG` rows only, not `LOADCELL_THRUST_LOAD_KG`.
+
+## 2. Live ingest: `POST /api/ingest/live/HTFP`
+
+### Why HTTP POST batches
+
+The station records through one bounded database queue; a batch either fits
+above the reserve or is refused, which maps directly onto HTTP status codes
+and `Retry-After`. Each batch is independent and idempotent (samples at or
+before the last accepted `utc_ms` are dropped), so a client resends after any
+failure without session state, reconnect logic or application-level acks. It
+uses the existing Bearer authorization per request, and 5-10 requests per
+second on a kept-alive connection is cheap. A WebSocket would need its own
+ack/flow-control protocol for the same guarantees. The launch clock comes back
+in every reply (section 4), so the HTFP needs no second connection while
+streaming.
+
+### Auth and permission
+
+`Authorization: Bearer <token>` with the permission **`upload_board_data`**
+("Upload and stream board data"). It grants no view or command access, and
+anonymous access never has it. Administrators hold it.
+
+Creating a token, either:
+
+* **Board data upload token** (unattended clients, preferred): an
+  administrator issues one in Admin › Board data upload tokens or with
+  `POST /api/admin/upload-tokens` `{"label": "HTFP UI", "ttl_hours": 720}`; the
+  reply's `token` (`gsu1.…`) is shown once (external-board-sd-format.md
+  section 5.1). It works for this endpoint and the SD upload.
+* **An account**: an administrator creates an account (Admin › Users, or
+  `POST /api/admin/users/create` with `"permissions": {"upload_board_data": true}`,
+  plus `"view_data": true` if the same login should also read
+  `GET /api/launch_clock` and `GET /api/ingest/live/HTFP`). The HTFP logs in
+  with the challenge flow (`POST /api/auth/challenge`, `POST /api/auth/login`)
+  and uses the session token until it expires (`session_ttl_seconds`, default
+  14 days); on `401` it logs in again.
+
+`GET /api/ingest/live/HTFP` (stream status) needs `view_data`.
+
+### Request
+
+`Content-Type: application/json`, at most 256 KiB, at most 1000 samples.
+Send every 100-200 ms (100-200 samples at 1 kHz). An empty `samples` array is
+a valid heartbeat (it returns the launch clock and tank source).
+
+JSON Schema:
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gs26.htfp-live.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "source", "stream_id", "samples"],
+  "properties": {
+    "schema": {"const": "gs26.htfp-live.v1"},
+    "source": {"const": "HTFP"},
+    "stream_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+                  "description": "New value per HTFP UI start; a new stream restarts duplicate tracking"},
+    "seq": {"type": ["integer", "null"], "minimum": 0, "description": "Echoed back; optional"},
+    "tank_pressure_disabled": {"type": "boolean", "default": false,
+                  "description": "The operator turned the HTFP tank PT off (Valve Board PT used); missing tank_psi is then no fault"},
+    "samples": {
+      "type": "array", "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["utc_ms", "kg1000", "kg50", "load_kg"],
+        "properties": {
+          "utc_ms": {"type": "integer", "description": "GS network UTC ms of the sample, strictly increasing"},
+          "kg1000": {"type": "number", "minimum": -200, "maximum": 1500},
+          "kg50": {"type": "number", "minimum": -100, "maximum": 150},
+          "load_kg": {"type": "number", "minimum": -200, "maximum": 1700,
+                      "description": "kg1000 with the KG50 unloading, section 1"},
+          "tank_psi": {"type": ["number", "null"], "minimum": -50, "maximum": 2500,
+                       "description": "Omit or null when tank_pressure_disabled"}
+        }
+      }
+    }
+  }
+}
+```
+
+Example (`integration/htfp-live-request.json`):
+
+```json
+{
+  "schema": "gs26.htfp-live.v1",
+  "source": "HTFP",
+  "stream_id": "htfp-boot-3f2a",
+  "seq": 4711,
+  "tank_pressure_disabled": false,
+  "samples": [
+    {"utc_ms": 1767225600000, "kg1000": 0.42, "kg50": 7.95, "load_kg": 0.42, "tank_psi": 612.4},
+    {"utc_ms": 1767225600001, "kg1000": 0.43, "kg50": 7.95, "load_kg": 0.43, "tank_psi": 612.4}
+  ]
+}
+```
+
+Timestamps are GS network time: sync the HTFP clock from
+`GET /api/network_time` (`timestamp_ms`) or from `server_utc_ms` in each reply.
+
+### Validation
+
+* Structure (`schema`, `source`, `stream_id`, unknown fields, JSON numbers):
+  the whole batch is refused with `400`. More than 1000 samples: `413`.
+* Per sample, dropped and counted, the rest of the batch accepted:
+  - `utc_ms` at or before the stream's last accepted sample (a resend, or out
+    of order inside the batch): `duplicates`;
+  - a value outside its range above, or a `tank_psi` outside its range while
+    pressure is enabled: `out_of_range`.
+* `tank_psi` missing while `tank_pressure_disabled` is false: the sample is
+  accepted and counted in `tank_psi_missing` (a fault indicator). With
+  `tank_pressure_disabled: true` a missing value is no fault and a value sent
+  anyway is dropped (`tank_psi_ignored`).
+* Clock skew, `clock_skew_ms = GS network now - newest utc_ms` (positive: late):
+  - -250 ms to +5 s: accepted;
+  - -2 s to -250 ms, or +5 s to +30 s: accepted, `flags` has `clock_skew`;
+  - beyond: the batch is refused with `409 clock_skew`; resync the clock (a
+    batch more than 30 s late is not useful live; it belongs in the SD upload).
+
+### Responses
+
+| Status | `status` / `code` | Meaning, client action |
+| --- | --- | --- |
+| `200` | `ok` | Accepted (see counts and `flags`). Continue. |
+| `400` | `error` / `invalid_json`, `schema`, `source`, `stream_id` | Fix the client; do not resend. |
+| `401` | (text) | No or expired token: log in again or use a valid token. |
+| `403` | (text) | Token lacks `upload_board_data`. |
+| `409` | `error` / `clock_skew` | Resync from `server_utc_ms`, then send new samples. |
+| `409` | `error` / `not_primary` | This is an RRLS relay; stream to the primary station. |
+| `413` | `error` / `batch_too_large`, or a body over 256 KiB | Send smaller batches. |
+| `429` | `error` / `rate_limited` | Over the rate limit: wait `retry_after_ms`, resend the same batch. |
+| `503` | `error` / `busy`, or `partial` / `busy` | The recorder is busy: wait `retry_after_ms` (also `Retry-After` in seconds), resend everything after `last_accepted_utc_ms`. |
+
+Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
+
+```json
+{
+  "status": "ok",
+  "seq": 4711,
+  "accepted": 5, "duplicates": 0, "out_of_range": 0, "tank_psi_missing": 1, "tank_psi_ignored": 0,
+  "last_accepted_utc_ms": 1767225600004,
+  "server_utc_ms": 1767225600090,
+  "clock_skew_ms": 86,
+  "flags": ["tank_psi_missing"],
+  "retry_after_ms": null,
+  "max_samples_per_batch": 1000,
+  "launch_clock": {"kind": "t_minus", "anchor_timestamp_ms": 1767225590000, "duration_ms": 10000},
+  "t0_utc_ms": 1767225600000,
+  "tank_pressure_source": {
+    "source": "valve_board", "reason": "Valve Board PT present and healthy",
+    "fire_t0_utc_ms": 1767225600000, "fire_final": false,
+    "valve_board_present": true, "valve_board_problem": null,
+    "htfp_present": true, "htfp_pressure_disabled": false
+  }
+}
+```
+
+Errors add `code` and `message`; the `400`/`413` structural errors are only
+`{"status": "error", "code", "message"}`.
+
+### Rate limits and backpressure
+
+* At most 20 batches and 2500 samples per second (one-second window), 1000
+  samples and 256 KiB per batch. Over the limit: `429`, `retry_after_ms` 500.
+* The recorder takes a batch only when the station's database queue keeps at
+  least half its capacity free after it; otherwise `503 busy`. A batch that
+  filled it midway is `503 partial`: the samples up to `last_accepted_utc_ms`
+  are recorded.
+* Resending is always safe: everything at or before `last_accepted_utc_ms` is
+  dropped as a duplicate. Keep unacknowledged samples in a bounded buffer (for
+  example 10 s) and drop the oldest when it overflows; the SD upload after the
+  fire is the complete record.
+
+### What the station does with the samples
+
+* Records every accepted sample at full rate: one row per sample, data type
+  `HTFP_LIVE`, sender `HTFP`, timestamp `utc_ms`, values
+  `[kg1000, kg50, load_kg, tank_psi or null]`. Rolling recording and event
+  captures (launch, abort, sequences) include them like any telemetry; the CSV
+  and report exports list them as channels `HTFP_LIVE[0..3]`.
+* Shows 20 ms means live (the DAQ load-cell rate) in Data › Loadcell › HTFP
+  (1000 kg, 50 kg, load, tank pressure, and the selected fire tank pressure).
+* Nothing else: no derived value, calibration or decision reads `HTFP_LIVE`.
+
+`GET /api/ingest/live/HTFP` (`view_data`) returns the stream status:
+`connected` (a batch in the last 2 s), `stream_id`, `last_batch_age_ms`,
+`last_accepted_utc_ms`, `clock_skew_ms`, `tank_pressure_disabled`, `batches`,
+`refused`, `totals` (the counts above) and `tank_pressure_source`.
+
+## 3. Tank pressure source per fire
+
+The station uses **one** ox tank pressure source per fire: the **Valve Board
+PT** (`OX_TANK_PRESSURE` from `VB`) when it is present and healthy, else the
+**HTFP PT**. They are never summed or averaged; the other stays recorded as
+the secondary trace (`OX_TANK_PRESSURE`/`VB` or `HTFP_LIVE[3]`).
+
+Live (this page; the SD/upload side and the burn report apply the same rule
+to merged files, external-board-sd-format.md section 6):
+
+* The fire window is T0 - 15 s to T0 + 20 s. At its start the Valve Board PT
+  is used unless, in the last 60 s, the board reported a tank PT fault (`F`
+  invalid, `S` stale, `I` implausible, as `gse/overpressure.rs` records them),
+  or the PT was railed (5 consecutive readings at or beyond -25/1990 psi, or
+  invalid), flat (bit-identical readings for 3 s), or absent (no reading in
+  1 s). Inside the window a reading under 20 psi for 1 s is floating.
+* If the Valve Board PT fails one of those during the window and the HTFP is
+  streaming pressure, the fire switches to the HTFP PT and stays on it for the
+  rest of the fire (never back).
+* If the HTFP has `tank_pressure_disabled`, or is not streaming, the Valve
+  Board PT is kept even when suspect (the reason says so).
+* The choice and its reason go out as an operator notification and are
+  recorded as a message when the fire's source is picked, when it switches,
+  and when the window closes ("Fire tank pressure recorded from …"). The
+  selected trace is recorded at 20 ms as `TANK_PRESSURE_SELECTED_PSI`
+  (sender `GS`, values `[psi, source]`, source 1 = Valve Board, 2 = HTFP).
+  Every ingest reply and the status carry `tank_pressure_source`.
+* Outside a fire window the same rule is shown live without latching.
+
+The HTFP tank PT stream stays an **operator setting in the HTFP UI** ("Tank
+pressure from: HTFP / off (valve board)", default on). The station does not
+drive it: it chooses per fire, and the HTFP PT is the fallback when the Valve
+Board PT is faulted, which may only show during the burn.
+
+## 4. Launch clock: opening and closing the HTFP launch file
+
+`GET /api/launch_clock` (Bearer, `view_data`) returns
+`{"kind", "anchor_timestamp_ms", "duration_ms"}` (`backend/src/state.rs`
+`launch_clock_for_transition`, `state/launch_clock.rs`,
+`telemetry_task/procedure_clock.rs`). There are no `t_minus`/`t_plus`
+duration fields; `kind` is `"idle"`, `"t_minus"` or `"t_plus"`:
+
+| `kind` | `anchor_timestamp_ms` | `duration_ms` | T0 |
+| --- | --- | --- | --- |
+| `idle` | null | null | none |
+| `t_minus` | station UTC ms when the countdown started (Launch accepted) | the countdown length, 10000 | `anchor + duration` |
+| `t_plus` | T0 in station UTC ms | null | `anchor` |
+
+So `duration_ms` is **not** "ms to T0" in a live station: it is the whole
+countdown length and stays 10000; the time to T0 is
+`anchor + duration - network_now`. The ingest reply's `t0_utc_ms` gives T0
+directly. Only in the simulator's model clock (`procedure_clock` with a
+virtual clock) is the reply anchorless: `anchor_timestamp_ms` null and
+`duration_ms` the remaining (`t_minus`) or elapsed (`t_plus`) ms at the moment
+of the reply. Handle both: with an anchor use it; without, use
+`receipt + duration` (`t_minus`) or `receipt - duration` (`t_plus`).
+
+Semantics to rely on:
+
+* `t_minus` is never restarted by a repeated Launch; `t_plus` is final for the
+  launch. On `t_minus` → `t_plus` the T+ anchor is `min(countdown end,
+  observed pilot opening)`, so T0 can move **earlier** once; recompute the
+  close time from the latest T0.
+* A station clock reset (after an abort) returns the clock to `idle`, also
+  from `t_minus`: keep the file to the close of the window you already opened
+  (T0 + 20 s of the last T0 you saw), as the DAQ does.
+* Opening at `max(T0 - 15 s, now)` and closing at T0 + 20 s is the DAQ's
+  window (docs/backend/daq-launch-logging.md): the DAQ opens when the clock
+  arrives (Launch acceptance, about 10 s before T0, never more than 15 s) and
+  closes at T0 + 20 s. Keep a 15 s rolling pre-roll buffer so a file opened at
+  T-10 s still covers T-15 s.
+
+**Better signals than polling:**
+
+* While streaming live: every `POST /api/ingest/live/HTFP` reply (5-10 per
+  second) carries `launch_clock` and `t0_utc_ms`; an empty batch is a
+  heartbeat. This is the recommended trigger: no extra connection.
+* Push: the station WebSocket `GET /ws?token=<token>` (`view_data`) sends
+  `{"ty": "LaunchClock", "data": {"kind", "anchor_timestamp_ms",
+  "duration_ms"}}` on connect and on every change. It also carries all live
+  telemetry (`TelemetryBatch` frames, several per second), which the client
+  must read and discard.
+* Otherwise polling `GET /api/launch_clock` at 2-4 Hz is fine.

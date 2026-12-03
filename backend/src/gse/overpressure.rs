@@ -946,6 +946,11 @@ pub(crate) fn board_warning(state: &Arc<AppState>, text: &str) -> Option<String>
         && !state
             .board_recovery
             .apply_requested_within(crate::types::Board::ValveBoard, SENSOR_STALE_RECOVERY_GRACE);
+    // Tank pressure source choice for the fire record (htfp_live): a
+    // lock-free note, display and record only, before any protection lock.
+    if "FSI".contains(code) && (code != 'S' || quiet_period_over) {
+        crate::htfp_live::tank_source::note_board_fault(code);
+    }
     let protection = &state.gse.overpressure;
     let sent = {
         // The board acts by itself: adopting its report waits for a Launch

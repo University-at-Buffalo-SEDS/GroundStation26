@@ -474,6 +474,12 @@ Frontend expectations:
 - Once `t_plus` starts, the backend preserves the first T0 anchor and ignores all later attempts to reset it to idle, restart `t_minus`, or re-anchor `t_plus`.
 - Clients should keep displaying `T- 00:00.00` at countdown completion until the backend sends `t_plus`.
 
+External clients (the HTFP) read T0 as `anchor_timestamp_ms + duration_ms` for `t_minus` and `anchor_timestamp_ms` for `t_plus`; `duration_ms` is the countdown length, not the time left. Under the simulator's model clock the anchor is null and `duration_ms` is the remaining/elapsed time at the reply. See `docs/integration/htfp-live-ingest.md` section 4.
+
+### `POST /api/ingest/live/HTFP`, `GET /api/ingest/live/HTFP`
+
+Live HTFP load-cell and tank PT batches (Bearer, `upload_board_data`; status needs `view_data`). Samples are recorded as `HTFP_LIVE` (sender `HTFP`) and shown as 20 ms means; they never feed any automatic decision. Payload, replies and limits: `docs/integration/htfp-live-ingest.md`.
+
 ### `GET /api/gps`
 
 Purpose:

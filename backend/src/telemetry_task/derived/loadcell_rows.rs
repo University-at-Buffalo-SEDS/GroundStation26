@@ -277,10 +277,18 @@ pub(in crate::telemetry_task) fn prepare_derived_loadcell_rows(
             loadcell::DERIVED_WEIGHT_DATA_TYPE,
             vec![Some(calibrated_value)],
         )],
-        loadcell::RAW_LOADCELL_DATA_TYPE_50KG => vec![(
-            loadcell::DERIVED_WEIGHT_50_DATA_TYPE,
-            vec![Some(calibrated_value)],
-        )],
+        loadcell::RAW_LOADCELL_DATA_TYPE_50KG => {
+            // Uncalibrated KG50 is a raw display fallback, never a mass.
+            if cfg.extra_channels.contains_key("kg50") {
+                crate::thrust_load::with_live(sample.sender_id, |live| {
+                    live.observe_kg50(sample.ts_ms, calibrated_value)
+                });
+            }
+            vec![(
+                loadcell::DERIVED_WEIGHT_50_DATA_TYPE,
+                vec![Some(calibrated_value)],
+            )]
+        }
         loadcell::RAW_PRESSURE_TRANSDUCER_DATA_TYPE => {
             state.gse.lock().unwrap().observe_pressure_source(
                 Some(calibrated_value),
@@ -323,6 +331,15 @@ pub(in crate::telemetry_task) fn prepare_derived_loadcell_rows(
         ));
     }
 
+    if calibration_sensor_id == loadcell::RAW_LOADCELL_DATA_TYPE_1000KG {
+        // The 1000 kg load including the KG50 unloading (thrust_load.rs);
+        // display and record only, never the fill mass.
+        let t0 = crate::telemetry_task::launch_clock_t0_ms(&state.launch_clock_snapshot());
+        let load = crate::thrust_load::with_live(sample.sender_id, |live| {
+            live.load(sample.ts_ms, calibrated_value, t0)
+        });
+        rows.push((crate::thrust_load::DERIVED_DATA_TYPE, vec![load]));
+    }
     let config_json = serde_json::json!({"calibration":cfg,
         "fill_targets":fill_targets,"flight_state":format!("{:?}", *state.state.lock().unwrap())})
     .to_string();
@@ -346,6 +363,9 @@ pub(super) fn railed_loadcell_rows(
     let mut rows = vec![(kind, vec![None])];
     if is_fill_source {
         rows.push((loadcell::DERIVED_FILL_PERCENT_DATA_TYPE, vec![None]));
+    }
+    if sensor == loadcell::RAW_LOADCELL_DATA_TYPE_1000KG {
+        rows.push((crate::thrust_load::DERIVED_DATA_TYPE, vec![None]));
     }
     rows
 }

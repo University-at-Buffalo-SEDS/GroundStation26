@@ -1,0 +1,97 @@
+//! HTFP live ingest (docs/integration/htfp-live-ingest.md): the documented
+//! request and the handler's replies.
+
+use super::*;
+use crate::htfp_live::tests::{TEST_LOCK, batch, post, sample, station};
+
+/// Times in a reply that follow the wall clock, and texts that name a
+/// Valve Board fault another test may have reported moments ago.
+const VOLATILE: &[&str] = &[
+    "utc_ms",
+    "server_utc_ms",
+    "clock_skew_ms",
+    "last_accepted_utc_ms",
+    "last_batch_age_ms",
+    "reason",
+    "valve_board_problem",
+    "message",
+];
+
+pub(super) async fn htfp_live(out: &mut Fixtures) {
+    let _guard = TEST_LOCK.lock().await;
+    crate::htfp_live::reset_for_test();
+    // The request as an HTFP client sends it (fixed times, 1 kHz).
+    let mut example = batch(
+        "htfp-boot-3f2a",
+        (0..5)
+            .map(|i| crate::htfp_live::SampleIn {
+                utc_ms: T0 + i,
+                kg1000: 0.42 + i as f64 * 0.01,
+                kg50: 7.95,
+                load_kg: 0.42 + i as f64 * 0.01,
+                tank_psi: Some(612.4),
+            })
+            .collect(),
+    );
+    example.seq = Some(4711);
+    out.add(
+        "integration/htfp-live-request",
+        serde_json::to_value(&example).unwrap(),
+    );
+
+    let root = TestDirectory::new();
+    let (state, _rx) = station(&root, 4_096).await;
+    let now = crate::telemetry_task::displayed_network_utc_ms();
+    let mut ok = batch(
+        "htfp-boot-3f2a",
+        (0..5).map(|i| sample(now - 10 + i)).collect(),
+    );
+    ok.samples[4].tank_psi = None;
+    let (status, _, mut reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&ok).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    pin_fields(&mut reply, VOLATILE);
+    out.add("integration/htfp-live-reply-ok", reply);
+
+    let ahead = batch("htfp-boot-3f2a", vec![sample(now + 60_000)]);
+    let (status, _, mut reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&ahead).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    pin_fields(&mut reply, VOLATILE);
+    out.add("integration/htfp-live-reply-clock-skew", reply);
+
+    let (status, _, reply) = post(&state, Some("htfp-token"), "{}".into()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    out.add("integration/htfp-live-reply-invalid", reply);
+
+    let app = crate::htfp_live::routes().with_state(state.clone());
+    let (status, mut reply) = call(app, "GET", crate::htfp_live::ROUTE, Some("viewer"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    pin_fields(&mut reply, VOLATILE);
+    out.add("integration/htfp-live-status", reply);
+
+    crate::htfp_live::reset_for_test();
+    let busy_root = TestDirectory::new();
+    let (busy, _rx) = station(&busy_root, 64).await;
+    let full = batch(
+        "htfp-boot-3f2a",
+        (0..40).map(|i| sample(now - 50 + i)).collect(),
+    );
+    let (status, _, mut reply) = post(
+        &busy,
+        Some("htfp-token"),
+        serde_json::to_string(&full).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    pin_fields(&mut reply, VOLATILE);
+    out.add("integration/htfp-live-reply-busy", reply);
+}

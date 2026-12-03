@@ -1891,7 +1891,8 @@
           "channels": [
             "1000kg",
             "50kg",
-            "Pressure Transducer"
+            "Pressure Transducer",
+            "HTFP"
           ],
           "chart": {
             "enabled": false
@@ -1956,6 +1957,28 @@
                   "scale_mode": null,
                   "sender_id": null,
                   "title": "Calibrated"
+                },
+                {
+                  "channels": [
+                    0
+                  ],
+                  "chart_series": null,
+                  "data_type": "LOADCELL_THRUST_LOAD_KG",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "Load (1000 kg + 50 kg unloading)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": null,
+                  "title": "Load (1000 kg + 50 kg unloading)"
                 },
                 {
                   "channels": [
@@ -2055,6 +2078,24 @@
                   "formatter": null,
                   "index": 0,
                   "label": "Calibrated",
+                  "sender_id": null,
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "LOADCELL_THRUST_LOAD_KG",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "formatter": null,
+                  "index": 0,
+                  "label": "Load (1000 kg + 50 kg unloading)",
                   "sender_id": null,
                   "show_min_max": null
                 },
@@ -2446,6 +2487,263 @@
                   "index": 0,
                   "label": "Outside rated 0–1000 psig range (1=yes)",
                   "sender_id": "DAQ",
+                  "show_min_max": null
+                }
+              ]
+            },
+            {
+              "boolean_labels": null,
+              "channel_boolean_labels": null,
+              "channel_formatters": null,
+              "channels": [
+                "HTFP 1000 kg",
+                "HTFP 50 kg",
+                "HTFP load",
+                "HTFP tank pressure"
+              ],
+              "chart": {
+                "enabled": true
+              },
+              "chart_groups": [
+                {
+                  "channels": [
+                    0
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "HTFP 1000 kg (kg)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP",
+                  "title": "HTFP 1000 kg (kg)"
+                },
+                {
+                  "channels": [
+                    1
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "HTFP 50 kg (kg)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP",
+                  "title": "HTFP 50 kg (kg)"
+                },
+                {
+                  "channels": [
+                    2
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "HTFP Load (1000 kg + 50 kg unloading)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP",
+                  "title": "HTFP Load (1000 kg + 50 kg unloading)"
+                },
+                {
+                  "channels": [
+                    3
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "HTFP tank pressure (psi)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP",
+                  "title": "HTFP tank pressure (psi)"
+                },
+                {
+                  "channels": [
+                    0
+                  ],
+                  "chart_series": null,
+                  "data_type": "TANK_PRESSURE_SELECTED_PSI",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "Fire tank pressure, selected source (psi)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "GS",
+                  "title": "Fire tank pressure, selected source (psi)"
+                }
+              ],
+              "data_type": "HTFP_LIVE",
+              "display_filter": {
+                "alpha": null,
+                "cutoff_hz": null,
+                "deadband": null,
+                "enabled": true,
+                "kind": "time_average",
+                "max_rate_per_sec": null,
+                "window_ms": 500
+              },
+              "id": "loadcell_htfp",
+              "label": "HTFP",
+              "sender_id": "HTFP",
+              "show_min_max": null,
+              "summary_items": [
+                {
+                  "boolean_labels": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "formatter": {
+                    "kind": "number",
+                    "precision": 2,
+                    "prefix": null,
+                    "suffix": " kg"
+                  },
+                  "index": 0,
+                  "label": "HTFP 1000 kg",
+                  "sender_id": "HTFP",
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "formatter": {
+                    "kind": "number",
+                    "precision": 2,
+                    "prefix": null,
+                    "suffix": " kg"
+                  },
+                  "index": 1,
+                  "label": "HTFP 50 kg",
+                  "sender_id": "HTFP",
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "formatter": {
+                    "kind": "number",
+                    "precision": 2,
+                    "prefix": null,
+                    "suffix": " kg"
+                  },
+                  "index": 2,
+                  "label": "HTFP load",
+                  "sender_id": "HTFP",
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "formatter": {
+                    "kind": "number",
+                    "precision": 2,
+                    "prefix": null,
+                    "suffix": " psi"
+                  },
+                  "index": 3,
+                  "label": "HTFP tank pressure",
+                  "sender_id": "HTFP",
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "TANK_PRESSURE_SELECTED_PSI",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "formatter": {
+                    "kind": "number",
+                    "precision": 2,
+                    "prefix": null,
+                    "suffix": " psi"
+                  },
+                  "index": 0,
+                  "label": "Selected tank pressure",
+                  "sender_id": "GS",
                   "show_min_max": null
                 }
               ]
@@ -3239,6 +3537,28 @@
                     0
                   ],
                   "chart_series": null,
+                  "data_type": "LOADCELL_THRUST_LOAD_KG",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "Load (1000 kg + 50 kg unloading)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": null,
+                  "title": "Load (1000 kg + 50 kg unloading)"
+                },
+                {
+                  "channels": [
+                    0
+                  ],
+                  "chart_series": null,
                   "data_type": "LOADCELL_FILL_PERCENT",
                   "display_filter": {
                     "alpha": null,
@@ -3332,6 +3652,24 @@
                   "formatter": null,
                   "index": 0,
                   "label": "Calibrated",
+                  "sender_id": null,
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "LOADCELL_THRUST_LOAD_KG",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "formatter": null,
+                  "index": 0,
+                  "label": "Load (1000 kg + 50 kg unloading)",
                   "sender_id": null,
                   "show_min_max": null
                 },
