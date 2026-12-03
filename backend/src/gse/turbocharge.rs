@@ -21,11 +21,12 @@ pub(crate) fn observe_valve_pressure_ingress(
     else {
         return;
     };
+    // NaN, negative or the 2000 psi clamp: no pressure (overpressure::valid_psi).
     let value = values
         .first()
         .copied()
         .flatten()
-        .filter(|v| v.is_finite() && *v >= 0.0);
+        .filter(|v| super::overpressure::valid_psi(*v));
     let mut rt = state.gse.lock().unwrap();
     let source = Stamp::new(receipt.source_epoch, source_ms);
     if rt.last_valve_pressure_source_ms.is_some_and(|last| {

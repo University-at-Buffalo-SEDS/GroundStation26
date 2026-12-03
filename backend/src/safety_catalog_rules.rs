@@ -73,7 +73,7 @@ const TANK: &[Spec] = &[
         details: &[
             "The fault shows in the GSE panel and in /api/gse/status (overpressure.sensor), with the Valve Board's own sensor reports (invalid, stale, implausible).",
             "Acknowledging an overpressure latch is refused while readings settle.",
-            "A genuine high reading after an implausible step still trips, delayed by the settle time.",
+            "An implausible step also drops trust (see Tank pressure trust): a genuine high reading after it trips once it has held stable for {station.overpressure_trust_stable_ms} ms, then for the sustained time.",
         ],
         modes: ALL,
         enforced_in: &[
@@ -84,6 +84,37 @@ const TANK: &[Spec] = &[
             "station.overpressure_max_step_psi",
             "station.overpressure_step_ms",
             "station.overpressure_settle_ms",
+            "station.overpressure_trust_stable_ms",
+        ],
+    },
+    Spec {
+        id: "overpressure-trust",
+        title: "Tank pressure trust",
+        summary: "A valve-board reading trips relief or abort only while the series is trusted; while it is untrusted (including a floating, disconnected transducer) nothing automatic acts on the tank pressure: no relief, no Actuator Board overpressure abort, no main valve, no Abort. Trust is lost on the first reading after the station or the Valve Board starts (a gap over {station.pressure_fresh_ms} ms), an invalid reading (NaN, negative, or the {station.overpressure_full_scale_psi} psi clamp of a railed or disconnected transducer), an implausible step, or a Valve Board sensor report (invalid, stale, implausible, untrusted).",
+        details: &[
+            "Trust is judged on a {station.overpressure_trust_filter_ms} ms low-pass trend, not single samples: the PT reads with up to 20 psi of noise, connected or floating. It is earned by the trend held stable for {station.overpressure_trust_stable_ms} ms at or above {station.overpressure_trust_floor_psi} psi (never more than {station.overpressure_trust_stable_drop_psi} psi below its highest in the window), the trend at or below {station.overpressure_trust_zero_psi} psi, or the trend below {station.overpressure_trust_floor_psi} psi.",
+            "When the first reading after a start is above the abort pressure, only the stable window or about 0 psi earn trust: a transducer unplugged at power-up reads full scale and fades to 0, which keeps restarting the window, so it is trusted only at 0 psi.",
+            "The reading that earns trust restarts the sustained time: a trip always needs that long of trusted readings. Real steady pressure at start trips the window plus the sustained time after its first reading.",
+            "An untrusted reading at or above {gse.overpressure_relief_psi} psi for the sustained time only closes Nitrous and Nitrogen (before Launch) and warns. That is not an abort: no Dump or Vent relief, no Actuator Board abort, no main valve, no Abort.",
+            "A jump that then holds, and a slow rise, are accepted as pressure once stable. A fill interrupted by one glitch above the floor keeps rising, which the window accepts, so its protection returns {station.overpressure_trust_stable_ms} ms later.",
+            "/api/gse/status serves ox_tank_pt_trusted and ox_tank_pt_untrusted_reason (untrusted_startup, floating, invalid, stale, implausible, valve_board_untrusted).",
+            "The floor is the N2O regulator setting (lowered to the relief pressure if that is configured lower). The Valve Board applies the same rule with the same values.",
+        ],
+        modes: ALL,
+        enforced_in: &[
+            "backend/src/gse/overpressure.rs:Monitor::observe",
+            "backend/src/gse/overpressure.rs:decide",
+            "backend/src/gse/overpressure.rs:board_warning",
+        ],
+        config_keys: &[
+            "station.pressure_fresh_ms",
+            "station.overpressure_trust_filter_ms",
+            "station.overpressure_trust_stable_ms",
+            "station.overpressure_trust_stable_drop_psi",
+            "station.overpressure_trust_zero_psi",
+            "station.overpressure_trust_floor_psi",
+            "station.overpressure_full_scale_psi",
+            "gse.overpressure_relief_psi",
         ],
     },
     Spec {
@@ -803,7 +834,7 @@ const BOARDS: &[Spec] = &[
         details: &[
             "The Actuator Board takes its Abort from the Valve Board's overpressure abort command (automatic ACTUATOR_COMMAND 16, sent at 850 psi) and also treats the Valve Board's tank overpressure automatic Abort report as overpressure, in Startup too. It ignores either after Launch and when stale after a board recovery.",
             "The station sends the same Actuator Board overpressure abort at its own relief and immediately at its abort pressure; its broadcast Abort still follows the 3 s main-valve window.",
-            "Stale, invalid or implausible pressure (a step over 150 psi per 20 ms, then 1 s to settle) only reports. The Valve Board relief clears on a GS acknowledgement once a fresh sample is below 850 psi; any Abort (Valve Board or Actuator Board) needs Reset all boards.",
+            "Stale, invalid or implausible pressure (a step over 150 psi per 20 ms, then 1 s to settle) only reports, and drops trust: a reading trips only while trusted, by the same rule as the station (Tank pressure trust). An untrusted reading at 850 psi for 250 ms only closes Nitrogen and Nitrous and reports \"untrusted, not acted on\". Invalid samples go out as NaN. The Valve Board relief clears on a GS acknowledgement once a fresh sample is below 850 psi; any Abort (Valve Board or Actuator Board) needs Reset all boards.",
         ],
         modes: ALL,
         enforced_in: &[

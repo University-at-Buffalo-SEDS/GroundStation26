@@ -252,7 +252,7 @@ The DAQ publishes every MCP3564R input as volts = code × VREF / 2^23. The P6 ×
 
 | Type | Payload | Rate (VB source) | GS handling | Derived | Units |
 | --- | --- | --- | --- | --- | --- |
-| `OX_TANK_PRESSURE` (oxidiser tank PT) | f32[1] | 50 Hz, latest of a 500 Hz ADC (`VALVE_PRESSURE_REPORT_HZ 50`, `Core/Inc/telemetry_rates.h:6`) | generic; `gse::observe_valve_pressure_ingress`; `gse::overpressure::evaluate` | `PRESSURE_TRANSDUCER_CALIBRATED` through the `iadc` calibration | psi |
+| `OX_TANK_PRESSURE` (oxidiser tank PT) | f32[1] | 50 Hz, latest of a 500 Hz ADC (`VALVE_PRESSURE_REPORT_HZ 50`, `Core/Inc/telemetry_rates.h:6`) | generic; `gse::observe_valve_pressure_ingress`; `gse::overpressure::evaluate`. NaN (an invalid sample), negative and the 2000 psi clamp are no reading: the runtime and legacy-sequence pressure are cleared, no calibrated row is derived, and the overpressure monitor drops its trust (safety catalog `overpressure-trust`) | `PRESSURE_TRANSDUCER_CALIBRATED` through the `iadc` calibration | psi |
 | `VALVE_PRESSURE_SD_V1` | u8[44] | about 62.5 batches/s, to the DAQ only | not received by the GS; logged on the DAQ SD as `valve_pressure_psi` | | |
 | `UMBILICAL_STATUS` | u8[2] | every 500 ms plus on change (`UMBILICAL_STATUS_PERIOD_TICKS`, `Core/Src/main_thread.c:30`) | `validate_umbilical_status`, `persist_umbilical_status` | valve state | |
 | `BATTERY_VOLTAGE` / `BATTERY_CURRENT` | f32[1] | 1 s | generic; `emit_derived_battery_rows` | battery %, drop rate, remaining time | V, A |

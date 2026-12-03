@@ -23,6 +23,24 @@
 //! operator and in the status, never a trip; readings must then settle for
 //! `SETTLE_MS` before they count again. The Valve Board applies the same rules.
 //!
+//! A reading must also be trusted ("alive") before it can trip; the Valve
+//! Board applies the same rule. Trust is lost on the first reading after the
+//! station starts or after a gap longer than the freshness window (what a
+//! Valve Board reboot looks like here), on any invalid reading (NaN, negative,
+//! or at the `FULL_SCALE_PSI` clamp), on an implausible step and on a Valve
+//! Board sensor report (F, S, I, U). It is judged on a low-passed trend (the PT
+//! reads with up to 20 psi of noise) and earned by (A) a stable window with
+//! the trend at or above the floor (`TRUST_STABLE_MS`, the trend never more
+//! than `TRUST_STABLE_DROP_PSI` below its highest), (B) the trend at or below
+//! `TRUST_ZERO_PSI`, or (C) the trend below `TRUST_FLOOR_PSI` unless the first
+//! reading after that start was above the abort pressure. The earning reading
+//! restarts the sustain. While untrusted nothing automatic acts on the
+//! pressure; the supply close below is not an abort. An untrusted reading at or above relief for
+//! `SUSTAIN_MS` only closes Nitrous and Nitrogen and tells the operator: no
+//! relief, no Actuator Board abort, no main valve, no Abort. A disconnected
+//! transducer reads full scale at power-up and fades to 0: its fade restarts
+//! the window, so it earns trust only at about 0 psi.
+//!
 //! Once Launch is admitted or Fire is committed (T0 onward) the main valve is
 //! already open for firing: the monitor only logs and alarms, never commands.
 //! The latch never re-closes anything automatically; the operator
@@ -58,6 +76,70 @@ const SENSOR_STALE_RECONNECT_GRACE: std::time::Duration = std::time::Duration::f
 const SENSOR_STALE_RECOVERY_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 /// A sample older than this is stale and neither counts nor clears a streak.
 const FRESH_MS: u64 = 2000;
+/// Trust floor, route (C): 750 psi is the N2O supply regulator setting, and a
+/// fill climbs through it from below. Lowered to the relief pressure when a
+/// lower relief is configured. Same value as the Valve Board.
+pub(crate) const TRUST_FLOOR_PSI: f32 = 750.0;
+/// Trust is judged on the trend, not on single samples: the PT reads with up
+/// to 20 psi of noise, connected or floating. The trend is a first-order
+/// low-pass of the valid readings with this time constant (about 12 samples
+/// at 50 Hz), restarted from the reading after any trust loss.
+pub(crate) const TRUST_FILTER_MS: u64 = 250;
+/// Route (A): this long of valid readings with no implausible step, the trend
+/// at or above the floor and never more than `TRUST_STABLE_DROP_PSI` below its
+/// highest in the window. Three times the implausible settle, far longer than
+/// a 2-3 sample solenoid spike. 30 psi is 1.5 times the 20 psi peak noise on a
+/// trend whose own noise is a few psi; over 3 s it is 10 psi/s, so only a fade
+/// slower than that above relief (a time constant over about 85 s) would look
+/// stable. Below the floor (C) applies instead; an exponential fade's tail
+/// near 0 looks stable. Same values as the Valve Board.
+pub(crate) const TRUST_STABLE_MS: u64 = 3_000;
+pub(crate) const TRUST_STABLE_DROP_PSI: f32 = 30.0;
+/// Route (B): an empty tank read with its 20 psi of noise. The only route
+/// below the floor when the first reading after a start was above abort.
+pub(crate) const TRUST_ZERO_PSI: f32 = 30.0;
+/// A second implausible step within this long of the previous one is the
+/// signature of a floating (disconnected) input, not a single glitch.
+const FLOATING_REPEAT_MS: u64 = 5_000;
+
+/// Why the tank PT is not trusted, as served in `ox_tank_pt_untrusted_reason`
+/// for the tank-source selection and the operator.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum UntrustCause {
+    /// Station or Valve Board start (or a gap): not yet stable, at 0 psi or
+    /// below the floor.
+    Startup,
+    /// Repeated implausible steps, or the Valve Board reports it disconnected.
+    Floating,
+    /// NaN, negative or the 2000 psi clamp, or a Valve Board invalid report.
+    Invalid,
+    /// No fresh reading, or a Valve Board stale report.
+    Stale,
+    /// One implausible step.
+    Implausible,
+    /// The Valve Board reports it does not trust the reading ([U]).
+    ValveBoardUntrusted,
+}
+impl UntrustCause {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Startup => "untrusted_startup",
+            Self::Floating => "floating",
+            Self::Invalid => "invalid",
+            Self::Stale => "stale",
+            Self::Implausible => "implausible",
+            Self::ValveBoardUntrusted => "valve_board_untrusted",
+        }
+    }
+}
+/// The Valve Board clamps its conversion to 0..2000 psi: a value at full scale
+/// is a clamped (railed) conversion, never a measurement.
+pub(crate) const FULL_SCALE_PSI: f32 = 2000.0;
+
+/// A tank reading that can be pressure: finite, not negative, below the clamp.
+pub(crate) fn valid_psi(psi: f32) -> bool {
+    psi.is_finite() && psi >= 0.0 && psi < FULL_SCALE_PSI
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum AbortStage {
@@ -118,15 +200,34 @@ pub(crate) struct Monitor {
     /// I implausible), shown to the operator; never a trip.
     pub(crate) board_sensor: Option<BoardReport>,
     board_ack_at: Option<u64>,
+    /// The series climbed plausibly from below the trust floor with no invalid
+    /// reading, gap, implausible step or board sensor report since: only then
+    /// may a reading trip relief or abort.
+    pub(crate) trusted: bool,
+    /// The untrusted supply close ran for this excursion above relief.
+    untrusted_acted: bool,
+    /// Capture time of the last invalid reading (NaN, negative, full scale).
+    pub(crate) invalid_at: Option<u64>,
+    /// The first reading after the start (station start or a gap) was seen.
+    startup_seen: bool,
+    /// It was above the abort pressure: trust only by (A) or (B).
+    startup_high: bool,
+    /// Route (A) window: its start and the highest trend in it.
+    window: Option<(u64, f32)>,
+    /// Low-passed valid readings (`TRUST_FILTER_MS`); None after trust loss.
+    pub(crate) trend: Option<f32>,
+    /// Why trust was last lost; None before any loss (station start).
+    cause: Option<UntrustCause>,
+    last_implausible_at: Option<u64>,
 }
 
 /// The Valve Board enforces the same rules autonomously (fixed 850/950 psi,
 /// 3 s; this station's configuration does not change them) and reports them
 /// as WARNING text such as "Valve Board overpressure relief: 912 psi [R3]".
 /// The tag is the stage (R relief, P main valve open, A Abort, L launch
-/// alarm, C acknowledged, F/S/I sensor invalid/stale/implausible) and the
-/// trip number. A
-/// live latch is re-announced every second.
+/// alarm, C acknowledged, F/S/I sensor invalid/stale/implausible, U untrusted
+/// reading at relief, not acted on) and the trip number. A live latch is
+/// re-announced every second.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BoardReport {
     pub(crate) code: char,
@@ -147,7 +248,7 @@ pub(crate) fn parse_board_report(text: &str) -> Option<(char, u32, u32)> {
     let body = text.strip_prefix(BOARD_PREFIX)?.strip_suffix(']')?;
     let open = body.rfind(" [")?;
     let mut tag = body[open + 2..].chars();
-    let code = tag.next().filter(|c| "RPALCFSI".contains(*c))?;
+    let code = tag.next().filter(|c| "RPALCFSIU".contains(*c))?;
     let trip = tag.as_str().parse().ok()?;
     let psi = if code == 'S' {
         0
@@ -166,6 +267,9 @@ pub(crate) enum Level {
     Normal,
     Relief(f32),
     Abort(f32),
+    /// An untrusted reading held at or above relief: close the supplies and
+    /// tell the operator, nothing else.
+    Untrusted(f32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -281,26 +385,71 @@ impl Protection {
     }
 }
 
+/// A capture inside the freshness window, valid or not.
+fn current(sample: Option<Sample>, now: u64) -> Option<Sample> {
+    sample.filter(|s| s.at_ms <= now && now - s.at_ms <= FRESH_MS)
+}
 fn fresh(sample: Option<Sample>, now: u64) -> Option<Sample> {
-    sample.filter(|s| s.value.is_finite() && s.at_ms <= now && now - s.at_ms <= FRESH_MS)
+    current(sample, now).filter(|s| valid_psi(s.value))
 }
 
 impl Monitor {
     /// Count each new fresh sample once. Returns the sustained level.
     // Safety catalog (About safety): overpressure-debounce, overpressure-plausibility. Keep backend/src/safety_catalog_rules.rs in step.
     pub(crate) fn observe(&mut self, sample: Option<Sample>, now: u64, t: &Thresholds) -> Level {
-        let Some(sample) = fresh(sample, now) else {
+        // No valid reading for longer than the freshness window: like the
+        // board's stale fault, trust is lost. (Before any reading the series
+        // is untrusted already.)
+        if self
+            .last_valid
+            .is_some_and(|last| now.saturating_sub(last.at_ms) > FRESH_MS)
+        {
+            self.lose_trust(UntrustCause::Stale);
+            self.startup_seen = false;
+        }
+        let Some(sample) = current(sample, now) else {
             return Level::Normal;
         };
         if self.last_sample_at.is_some_and(|last| sample.at_ms <= last) {
             return Level::Normal;
         }
         self.last_sample_at = Some(sample.at_ms);
+        if !valid_psi(sample.value) {
+            // Railed, NaN or negative: a sensor fault, never pressure.
+            self.lose_trust(UntrustCause::Invalid);
+            self.invalid_at = Some(sample.at_ms);
+            self.relief_since = None;
+            self.abort_since = None;
+            return Level::Normal;
+        }
+        if self
+            .last_valid
+            .is_some_and(|last| sample.at_ms - last.at_ms > FRESH_MS)
+        {
+            // A gap: the Valve Board may have restarted.
+            self.lose_trust(UntrustCause::Stale);
+            self.startup_seen = false;
+        }
+        if !self.startup_seen {
+            self.startup_seen = true;
+            self.startup_high = sample.value > t.abort_psi;
+        }
         let previous = self.last_valid.replace(sample);
         let gap = previous.map(|p| sample.at_ms - p.at_ms);
+        let mut implausible = false;
         if let (Some(p), Some(gap)) = (previous, gap) {
             let limit = MAX_STEP_PSI * gap.max(STEP_MS) as f32 / STEP_MS as f32;
             if (sample.value - p.value).abs() > limit {
+                implausible = true;
+                let repeated = self
+                    .last_implausible_at
+                    .is_some_and(|at| sample.at_ms - at <= FLOATING_REPEAT_MS);
+                self.last_implausible_at = Some(sample.at_ms);
+                self.lose_trust(if repeated {
+                    UntrustCause::Floating
+                } else {
+                    UntrustCause::Implausible
+                });
                 self.settle_from = Some(sample.at_ms);
                 let fault = self.sensor_fault.get_or_insert(SensorFault {
                     from_psi: p.value,
@@ -318,6 +467,24 @@ impl Monitor {
                 fault.count = fault.count.saturating_add(1);
             }
         }
+        // The trend: a first-order low-pass on capture time, restarted from
+        // this reading after any trust loss.
+        let trend = match (self.trend, gap) {
+            (Some(trend), Some(gap)) => {
+                let dt = gap.max(1) as f32;
+                trend + (sample.value - trend) * dt / (TRUST_FILTER_MS as f32 + dt)
+            }
+            _ => sample.value,
+        };
+        self.trend = Some(trend);
+        // Route (A) window: restarts at an implausible step and whenever the
+        // trend falls more than the tolerance below its highest in the window.
+        self.window = match self.window {
+            Some((from, max)) if !implausible && trend >= max - TRUST_STABLE_DROP_PSI => {
+                Some((from, max.max(trend)))
+            }
+            _ => Some((sample.at_ms, trend)),
+        };
         if self
             .settle_from
             .is_some_and(|from| sample.at_ms - from >= SETTLE_MS)
@@ -340,8 +507,36 @@ impl Monitor {
             }
             since.is_some_and(|from| sample.at_ms - from >= SUSTAIN_MS)
         };
+        // Trust is earned only here, on a settled, plausible reading, all on
+        // the trend. The sustain then starts afresh on trusted readings;
+        // trips themselves stay on raw readings.
+        let floor = TRUST_FLOOR_PSI.min(t.relief_psi);
+        let stable = self
+            .window
+            .is_some_and(|(from, _)| sample.at_ms - from >= TRUST_STABLE_MS);
+        if !self.trusted
+            && ((trend >= floor && stable)
+                || trend <= TRUST_ZERO_PSI
+                || (!self.startup_high && trend < floor))
+        {
+            self.trusted = true;
+            self.cause = None;
+            self.startup_high = false;
+            self.relief_since = None;
+            self.abort_since = None;
+        }
+        if trend < t.relief_psi {
+            self.untrusted_acted = false;
+        }
         let relief = sustained(&mut self.relief_since, sample.value >= t.relief_psi);
         let abort = sustained(&mut self.abort_since, sample.value >= t.abort_psi);
+        if !self.trusted {
+            if relief && !self.untrusted_acted && self.latch.is_none() {
+                self.untrusted_acted = true;
+                return Level::Untrusted(sample.value);
+            }
+            return Level::Normal;
+        }
         if let Some(latch) = &mut self.latch {
             latch.peak_psi = latch.peak_psi.max(sample.value);
         }
@@ -352,6 +547,28 @@ impl Monitor {
         } else {
             Level::Normal
         }
+    }
+    /// Trust already earned (a fill climbed through the floor), for tests
+    /// that start mid-session.
+    #[cfg(test)]
+    pub(crate) fn trust_for_test(&mut self) {
+        self.trusted = true;
+        self.startup_seen = true;
+    }
+    /// Invalid, stale or implausible readings, or a board sensor report: the
+    /// series is no longer alive.
+    pub(crate) fn lose_trust(&mut self, cause: UntrustCause) {
+        self.trusted = false;
+        self.window = None;
+        self.trend = None;
+        self.cause = Some(cause);
+    }
+    /// Why the tank PT is not trusted now (None while trusted).
+    pub(crate) fn untrusted_reason(&self) -> Option<UntrustCause> {
+        (!self.trusted).then(|| match self.cause {
+            Some(cause) if !self.startup_high => cause,
+            _ => UntrustCause::Startup,
+        })
     }
     /// Readings are settling after an implausible step: they are neither
     /// trip nor acknowledgement evidence.
@@ -632,6 +849,25 @@ impl Monitor {
                     step.valves = vec![(0, false)];
                     step.abort = true;
                 }
+            }
+            (None, Level::Untrusted(psi)) => {
+                let message = if burn {
+                    format!(
+                        "Tank pressure {psi:.0} psi >= {:.0} but the reading is untrusted (not yet stable, at 0 psi or below {:.0} psi since the start or the last sensor fault): not acted on. No automatic valve action after T0.",
+                        thresholds.relief_psi,
+                        TRUST_FLOOR_PSI.min(thresholds.relief_psi)
+                    )
+                } else {
+                    // Only the harmless part: nothing can keep filling.
+                    step.valves = vec![(4, false), (3, false)];
+                    format!(
+                        "Tank pressure {psi:.0} psi >= {:.0} but the reading is untrusted (not yet stable, at 0 psi or below {:.0} psi since the start or the last sensor fault): not acted on. Nitrous and Nitrogen closed; no relief, no Abort. Check the tank pressure transducer.",
+                        thresholds.relief_psi,
+                        TRUST_FLOOR_PSI.min(thresholds.relief_psi)
+                    )
+                };
+                log::warn!("{message}");
+                step.alarms.push(message);
             }
             (None, Level::Normal) => {}
         }
@@ -976,8 +1212,18 @@ pub(crate) fn board_warning(state: &Arc<AppState>, text: &str) -> Option<String>
             .is_none_or(|b| b.code != code || b.trip != trip);
         match code {
             'C' => monitor.board = None,
-            'F' | 'S' | 'I' => {
-                // A sensor fault is reported, never adopted as a trip.
+            'F' | 'S' | 'I' | 'U' => {
+                // A sensor fault is reported, never adopted as a trip, and the
+                // station no longer trusts the series either.
+                monitor.lose_trust(match code {
+                    'F' => UntrustCause::Invalid,
+                    'S' => UntrustCause::Stale,
+                    'I' => UntrustCause::Floating,
+                    _ => UntrustCause::ValveBoardUntrusted,
+                });
+                if code == 'S' {
+                    monitor.startup_seen = false;
+                }
                 let repeat = monitor.board_sensor.as_ref().is_some_and(|b| {
                     b.code == code && now.saturating_sub(b.at_ms) < SENSOR_FAULT_SHOW_MS
                 });
@@ -993,6 +1239,9 @@ pub(crate) fn board_warning(state: &Arc<AppState>, text: &str) -> Option<String>
                 return (!repeat).then(|| match code {
                     'I' => format!(
                         "{display}. Tank pressure sensor implausible or not connected (reading {psi} psi); not an overpressure."
+                    ),
+                    'U' => format!(
+                        "{display}. The Valve Board closed Nitrogen and Nitrous only: it does not trust the reading yet. Check the tank pressure transducer."
                     ),
                     _ => display,
                 });
@@ -1245,6 +1494,11 @@ pub(crate) fn acknowledge(state: &AppState) -> Result<(), String> {
 pub(super) fn decorate_status(rt: &Runtime, vb_connected: bool, response: &mut serde_json::Value) {
     let monitor = rt.overpressure.lock().clone();
     response["overpressure_latched"] = serde_json::json!(monitor.latched());
+    // Whether automatic protection may act on the Valve Board tank PT, and
+    // why not: for the operator and the tank-source selection.
+    response["ox_tank_pt_trusted"] = serde_json::json!(monitor.trusted);
+    response["ox_tank_pt_untrusted_reason"] =
+        serde_json::json!(monitor.untrusted_reason().map(UntrustCause::as_str));
     response["overpressure"] =
         monitor
             .latch
@@ -1292,6 +1546,10 @@ fn sensor_status(monitor: &Monitor, now: u64, vb_connected: bool) -> serde_json:
                 "Valve Board: tank pressure sensor invalid (raw ADC {}); not an overpressure.",
                 b.psi
             ),
+            'U' => format!(
+                "Valve Board: tank pressure reading {} psi untrusted, not acted on (Nitrogen and Nitrous closed only).",
+                b.psi
+            ),
             _ => "Valve Board: tank pressure sensor stale; overpressure protection has no reading."
                 .to_string(),
         }),
@@ -1301,6 +1559,7 @@ fn sensor_status(monitor: &Monitor, now: u64, vb_connected: bool) -> serde_json:
         "fault": message.is_some(),
         "implausible": station.is_some() || board.is_some_and(|b| b.code == 'I'),
         "settling": monitor.settling(),
+        "trusted": monitor.trusted,
         "message": message,
         "station": station.map(|f| serde_json::json!({
             "from_psi": f.from_psi,

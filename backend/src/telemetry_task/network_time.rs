@@ -276,13 +276,17 @@ pub(crate) fn recording_network_utc_ms() -> Option<i64> {
         .try_into()
         .ok()
 }
-/// The Valve Board tank pressure of a packet, exactly as it is recorded.
+/// The Valve Board tank pressure of a packet: the psi of a valid reading, NaN
+/// for an invalid one (NaN on the wire, negative, or at the 2000 psi clamp),
+/// None when the packet carries no value. The overpressure monitor needs the
+/// invalid ones: they drop its trust in the series.
 pub(crate) fn valve_pressure_psi(packet: &Packet) -> Option<f32> {
-    telemetry_f32_values(packet)?
-        .first()
-        .copied()
-        .flatten()
-        .filter(|psi| psi.is_finite() && *psi >= 0.0)
+    let value = telemetry_f32_values(packet)?.first().copied()?;
+    Some(
+        value
+            .filter(|psi| crate::gse::overpressure::valid_psi(*psi))
+            .unwrap_or(f32::NAN),
+    )
 }
 pub(crate) fn displayed_network_utc_ms() -> i64 {
     recording_network_utc_ms().unwrap_or_else(|| get_current_timestamp_ms() as i64)

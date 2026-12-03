@@ -19,6 +19,8 @@ struct Rig {
 impl Rig {
     async fn new() -> Self {
         let state = crate::state::tests::test_app_state().await;
+        // Mid-session: these cases exercise the Abort paths, not pressure trust.
+        state.gse.overpressure.lock().trust_for_test();
         let observed = state.clone();
         let sent = Arc::new(Mutex::new(Vec::new()));
         let audit = |observe: Option<Arc<AppState>>| {

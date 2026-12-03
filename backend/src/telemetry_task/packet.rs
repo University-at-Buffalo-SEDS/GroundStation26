@@ -858,7 +858,13 @@ pub(super) async fn handle_packet_inner(
                 ) {
                     return None;
                 }
-                let raw_value = values.first().copied().flatten()?;
+                let raw_value = match values.first().copied() {
+                    Some(Some(value)) => value,
+                    // An invalid tank reading (NaN on the wire) still clears
+                    // the last good one: nothing may keep deciding on it.
+                    Some(None) if kind == crate::telemetry_schema::OX_TANK_PRESSURE => f32::NAN,
+                    _ => return None,
+                };
                 prepare_derived_loadcell_rows(
                     state,
                     &DerivedLoadcellSample {

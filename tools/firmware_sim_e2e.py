@@ -296,7 +296,7 @@ def fill(st: Station, check, nitrous_kg=5.0):
     q0 = vb_psi(st)
     st.sleep(5)
     q1 = vb_psi(st)
-    check("VB tank PT does not rise with the QD disconnected (valve still open)", code == 200 and q1 is not None and abs(q1 - q0) < 8,
+    check("VB tank PT does not rise with the QD disconnected (valve still open)", code == 200 and q0 is not None and q1 is not None and abs(q1 - q0) < 8,
           before=q0, after=q1, ab_valve_open=st.plant().get("valves", {}).get("nitrogen"))
     st.api("/api/firmware-sim/control", {"plant": {"qd_connected": True}})
     st.command("NitrogenClose")
