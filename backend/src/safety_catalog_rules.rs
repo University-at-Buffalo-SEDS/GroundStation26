@@ -761,9 +761,9 @@ const INTERLOCKS: &[Spec] = &[
         id: "igniter-sense",
         title: "Igniter sense",
         summary: "The Actuator Board's igniter sense voltage is shown live (fresh, stale or ADC fault). It is information for the operator and does not gate Launch.",
-        details: &[],
+        details: &["When an igniter fire is commanded (Igniter, Igniter sequence, Launch, or the board reporting its igniter on) and the sensed current then rises at least 1.0 A from its idle reading on two consecutive fresh samples within 16 s, the station shows one information notification \"Igniter fired: current rose to X A (estimated)\" that auto-dismisses. A fire without that rise shows nothing; it never changes sequencing, abort or firing."],
         modes: ALL,
-        enforced_in: &["backend/src/igniter_sense.rs"],
+        enforced_in: &["backend/src/igniter_sense.rs", "backend/src/igniter_fire_confirm.rs"],
         config_keys: &[],
     },
     Spec {

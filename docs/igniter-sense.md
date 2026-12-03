@@ -1,6 +1,6 @@
 # Igniter sense telemetry
 
-The actuator samples `Igniter_ADC` (PA2 / ADC1_IN3, regular scan rank 3) with the existing normal DMA scan. Acquisition continues in all states; safety evaluation and its existing Abort eligibility retain their original state gate. This feature neither changes outputs nor confirms firing or continuity.
+The actuator samples `Igniter_ADC` (PA2 / ADC1_IN3, regular scan rank 3) with the existing normal DMA scan. Acquisition continues in all states; safety evaluation and its existing Abort eligibility retain their original state gate. This feature never changes outputs and never confirms continuity; its only firing-related use is the display-only notification described under Fired confirmation.
 
 The fitted schematic profile is ACS71240LLCBTR-045B5 powered at 3.3 V, with a unity TLV8811 buffer. Allegro specifies 4.5–5.5 V operation for this sensor variant. Calibrated amperes are therefore unavailable (`model_supply_mismatch`). ADC counts and signal volts remain useful electrical observations. Do not apply the nominal 5 V sensitivity, infer zero current, or infer current from an output command. Correcting the hardware requires checking the entire sensor/buffer/ADC range, rather than simply raising the sensor supply.
 
@@ -13,6 +13,17 @@ Signal voltage uses the existing VREFINT measurement and the actual factory 3.0 
 The ground station retains the exact raw packet and records derived `IGNITER_SENSE_SIGNAL` values (raw counts, signal volts, unavailable amperes, exact owner metadata) and `IGNITER_SENSE_STATUS` (freshness, ages, capability and owner/observation metadata). Original sample UTC is retained when known. Boot/sequence/uptime ownership, original monotonic age, received freshness and reset floors reject stale restamping; unknown clocks remain explicit. Old firmware without the type remains supported and shows no reported capability.
 
 The Data tab provides a read-only Igniter sense panel plus separate ADC/voltage graphs, including a fallback tab for existing saved layouts. History stays labelled recorded; it never becomes a live electrical confirmation. Capability mismatch is persistent configuration information rather than a repeated global error. No special startup flags are required.
+
+## Fired confirmation (information notification)
+
+When an igniter fire is commanded and the sensed current then rises, the station raises one information notification, `Igniter fired: current rose to X A (estimated)`, through the ordinary notification path (`GET /api/notifications`, the live `Notification` WebSocket frame; `persistent: false`, no action). The app shows it as an information popup that auto-dismisses like every live notification. It is display only: it never gates, sequences, aborts or fires anything (`backend/src/igniter_fire_confirm.rs`).
+
+- **Fire evidence** (any one arms the pairing; later evidence for the same fire extends it): the operator's Igniter command when it turns the igniter on, the HITL Igniter sequence command, a Launch or GroundStationLaunch dispatch, and the Actuator Board's umbilical status reporting its igniter output on.
+- **Idle baseline**: the median of the fresh sense samples received in the 5 s before the evidence, at least 3 of them. The sensor's zero is not calibrated (see above), so only a change from the idle reading counts. Without a baseline no confirmation is raised.
+- **Rise**: the estimated current differs from the baseline by at least 1.0 A on 2 consecutive fresh samples. 1.0 A is about 36 ADC counts (29 mV): many times the few counts of ADC and sensor noise, far above a continuity or idle current (milliamps), and well below a firing current (amperes; the firmware simulator models a 2.5 ohm igniter on the 14.8 V pack, about 6 A). Either polarity counts because the direction of the bidirectional sensor on the fitted board has not been measured. A single-sample spike, stale, rail or ADC-fault samples never confirm.
+- **Window**: 16 s from the latest evidence: the AB starts its igniter 4.25 s after admitting a launch and holds it 10 s, plus margin. One notification per window. X is the largest rise above idle among the confirming samples.
+
+A fire without the rise raises nothing; no warning exists for that case. A current rise without any fire evidence raises nothing.
 
 ## ADC recovery
 

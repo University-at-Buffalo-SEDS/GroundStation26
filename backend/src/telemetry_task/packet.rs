@@ -622,16 +622,32 @@ pub(super) async fn handle_packet_inner(
         )
         .max(0) as u64;
         let receipt = std::time::Instant::now();
+        let mut fired = None;
         let observation = pkt.data_as_u32().ok().and_then(|words| {
             // All SDK/config/clock work precedes this short pure tracker lock.
-            state.igniter_sense.lock().unwrap().observe(
+            let mut tracker = state.igniter_sense.lock().unwrap();
+            let observed = tracker.observe(
                 source_is_actuator,
                 &words,
                 pkt.timestamp(),
                 source_now,
                 receipt,
-            )
+            );
+            // Each new sample (never a republication) feeds the display-only
+            // "Igniter fired" pairing; only a fresh one carries a current.
+            if let Some(signal) = observed.as_ref().and_then(|o| {
+                o.signal.as_ref().map(|s| {
+                    s.amps
+                        .filter(|_| o.status == crate::igniter_sense::Status::Fresh)
+                })
+            }) {
+                fired = tracker.fire.sample(receipt, signal);
+            }
+            observed
         });
+        if let Some(rise) = fired {
+            state.add_notification(crate::igniter_fire_confirm::message(rise));
+        }
         let mut rows = Vec::new();
         if let Some(observed) = observation {
             // Six16-bit limbs retain boot+sequence exactly in JSON f32 values;

@@ -392,6 +392,9 @@ pub async fn telemetry_task(
                                     cmd as u8,
                                     "Igniter command",
                                 );
+                                if !is_on {
+                                    crate::igniter_fire_confirm::note_fire(&state);
+                                }
                                 gs_debug_println!("Igniter command sent {:?}", cmd);
                             }
                         TelemetryCommand::IgniterSequence if crate::runtime_mode::is_hitl() => {
@@ -407,6 +410,7 @@ pub async fn telemetry_task(
                                         &payload,
                                     );
                                     flush_command_tx(&router, "IgniterSequence command tx");
+                                    crate::igniter_fire_confirm::note_fire(&state);
                                   }
                                 }
                                 gs_debug_println!("IgniterSequence command processed");

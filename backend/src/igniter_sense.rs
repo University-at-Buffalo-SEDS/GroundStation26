@@ -43,6 +43,8 @@ struct Owner {
 pub(crate) struct Tracker {
     owner: Option<Owner>,
     reset_after: Option<Instant>,
+    /// Display-only "Igniter fired" pairing (igniter_fire_confirm.rs).
+    pub(crate) fire: crate::igniter_fire_confirm::FireConfirm,
 }
 pub(crate) struct Observation {
     pub capability: Option<u8>,

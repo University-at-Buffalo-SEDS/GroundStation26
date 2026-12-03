@@ -575,6 +575,7 @@ async fn contract_fixtures_match_the_backend() {
     rrls_status(&app, &mut out).await;
     auth(&app, &mut out).await;
     fc_estimator(&app, &mut out).await;
+    igniter_fired_notification(&state, &app, &mut out).await;
     vehicle_geometry(&app, &mut out).await;
     definitions_version(&app, &mut out).await;
     live_summary(&app, &mut out).await;

@@ -178,6 +178,47 @@ pub(super) async fn fc_estimator(app: &axum::Router, out: &mut Fixtures) {
     pin_fields(&mut value, &["report_age_ms", "running_for_ms"]);
     out.add("fc-estimator/get", value);
 }
+/// The "Igniter fired" information notice (docs/igniter-sense.md): the live
+/// `Notification` frame (one popup that auto-dismisses) and its entry in
+/// `GET /api/notifications`, produced by the actual pairing of a fire with
+/// the current-sense rise.
+pub(super) async fn igniter_fired_notification(
+    state: &AppState,
+    app: &axum::Router,
+    out: &mut Fixtures,
+) {
+    let start = std::time::Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let rise = {
+        let mut tracker = state.igniter_sense.lock().unwrap();
+        let fire = &mut tracker.fire;
+        for i in 0..5 {
+            fire.sample(at(i * 200), Some(0.02));
+        }
+        fire.fire_evidence(at(1_000));
+        fire.sample(at(1_200), Some(5.92));
+        fire.sample(at(1_400), Some(5.92)).expect("fire confirmed")
+    };
+    state.add_notification(crate::igniter_fire_confirm::message(rise));
+    let notice = state
+        .notifications_snapshot()
+        .into_iter()
+        .rfind(|n| n.message.starts_with("Igniter fired"))
+        .unwrap();
+    let mut frame = serde_json::to_value(WsOutMsg::Notification(notice)).unwrap();
+    pin_fields(&mut frame, &["id", "timestamp_ms"]);
+    out.add("websocket/notification-igniter-fired", frame);
+    let list = get_ok(app, "/api/notifications", Some("viewer")).await;
+    let mut entry = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["message"].as_str().unwrap().starts_with("Igniter fired"))
+        .unwrap()
+        .clone();
+    pin_fields(&mut entry, &["id", "timestamp_ms"]);
+    out.add("notifications/igniter-fired", json!([entry]));
+}
 /// `POST /api/gse/self-test-confirmation`: the isolation checkbox's request as
 /// the station decodes it (the UI checks that it sends exactly this), and the
 /// station's reply.
