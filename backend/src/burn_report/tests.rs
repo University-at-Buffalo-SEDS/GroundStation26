@@ -1123,3 +1123,10 @@ fn the_tank_source_is_the_healthy_valve_board_pt_else_the_htfp_never_both() {
     let only = select(&[], &htfp, 0, false, 5.0);
     assert_eq!((only.used.as_str(), only.secondary), ("htfp", None));
 }
+
+#[test]
+fn reference_window_is_the_live_load_reference_window() {
+    let pre = super::thrust::Config::default().pre_window;
+    let window = crate::thrust_load::REFERENCE_WINDOW_MS;
+    assert_eq!((window.0 as f64 / 1000.0, window.1 as f64 / 1000.0), pre);
+}

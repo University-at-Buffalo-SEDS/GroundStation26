@@ -4,7 +4,8 @@
 //! - `README.txt`, `provenance.json`;
 //! - `motor_summary.json` (the burn report, the prediction, the window) and
 //!   `motor_summary.txt` (the same, readable);
-//! - `thrust_curve.csv` (+ `predicted_thrust_curve.csv`);
+//! - `thrust_curve.csv` (+ `predicted_thrust_curve.csv`),
+//!   `load_with_kg50_unloading.csv`;
 //! - `loadcells_calibrated.csv` (KG1000/KG50 kg, DAQ SD merged in, source per
 //!   sample), `loadcells_raw.csv` (pin volts), `chamber_pt.csv`,
 //!   `chamber_pt_raw.csv`, `tank_pt.csv`, `tank_pt_raw.csv`,

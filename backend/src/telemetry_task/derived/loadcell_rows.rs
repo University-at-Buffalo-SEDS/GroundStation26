@@ -280,7 +280,7 @@ pub(in crate::telemetry_task) fn prepare_derived_loadcell_rows(
         loadcell::RAW_LOADCELL_DATA_TYPE_50KG => {
             // Uncalibrated KG50 is a raw display fallback, never a mass.
             if cfg.extra_channels.contains_key("kg50") {
-                crate::thrust_load::with_live(sample.sender_id, |live| {
+                with_thrust_load(sample.sender_id, |live| {
                     live.observe_kg50(sample.ts_ms, calibrated_value)
                 });
             }
@@ -335,7 +335,7 @@ pub(in crate::telemetry_task) fn prepare_derived_loadcell_rows(
         // The 1000 kg load including the KG50 unloading (thrust_load.rs);
         // display and record only, never the fill mass.
         let t0 = crate::telemetry_task::launch_clock_t0_ms(&state.launch_clock_snapshot());
-        let load = crate::thrust_load::with_live(sample.sender_id, |live| {
+        let load = with_thrust_load(sample.sender_id, |live| {
             live.load(sample.ts_ms, calibrated_value, t0)
         });
         rows.push((crate::thrust_load::DERIVED_DATA_TYPE, vec![load]));
@@ -543,4 +543,18 @@ pub(in crate::telemetry_task) async fn emit_derived_loadcell_rows(
         )
         .await;
     }
+}
+
+static THRUST_LOAD: OnceLock<Mutex<HashMap<String, crate::thrust_load::Live>>> = OnceLock::new();
+
+/// The live 1000 kg load tracker of `sender` (thrust_load.rs).
+fn with_thrust_load<R>(sender: &str, f: impl FnOnce(&mut crate::thrust_load::Live) -> R) -> R {
+    let mut map = THRUST_LOAD
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !map.contains_key(sender) && map.len() >= 16 {
+        map.clear();
+    }
+    f(map.entry(sender.to_string()).or_default())
 }

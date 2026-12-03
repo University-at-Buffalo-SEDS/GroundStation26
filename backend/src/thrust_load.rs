@@ -18,14 +18,15 @@
 //! With the tared reference the term is `max(0, -KG50)`: KG50 below its tare.
 //! Inside a fire window the pre-ignition reference also counts the
 //! propellant part of the unloading, which `max(0, -KG50)` would miss.
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
+//!
+//! Self-contained (std only): the UI's offline review keeps an exact copy
+//! (Seds-Ground-Station-Frontend `scripts/check_review_port.py`).
+use std::collections::VecDeque;
 
 /// The derived row (sender: the board that sent the cells).
 pub const DERIVED_DATA_TYPE: &str = "LOADCELL_THRUST_LOAD_KG";
 /// KG50 reference window, relative to T0: the burn report's `pre_window`
-/// (`burn_report/thrust.rs` is shared verbatim with the UI's offline review,
-/// so it keeps its literal; a test holds the two equal).
+/// (`burn_report/tests.rs` holds the two equal).
 pub const REFERENCE_WINDOW_MS: (i64, i64) = (-3_000, -200);
 /// The fire window ends with the DAQ launch file, at T0 + 20 s.
 pub const FIRE_WINDOW_END_MS: i64 = 20_000;
@@ -139,20 +140,6 @@ impl Live {
     }
 }
 
-static LIVE: OnceLock<Mutex<HashMap<String, Live>>> = OnceLock::new();
-
-/// Live tracker of `sender`.
-pub fn with_live<R>(sender: &str, f: impl FnOnce(&mut Live) -> R) -> R {
-    let mut map = LIVE
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !map.contains_key(sender) && map.len() >= 16 {
-        map.clear();
-    }
-    f(map.entry(sender.to_string()).or_default())
-}
-
 /// `(t_ms, load_kg)` for every KG1000 sample, pairing each with the newest
 /// KG50 at most [`PAIR_MAX_AGE_MS`] older (recorded or SD data, sorted or not).
 pub fn series(kg1000: &[(i64, f64)], kg50: &[(i64, f64)], t0_ms: Option<i64>) -> Vec<(i64, f64)> {
@@ -236,18 +223,6 @@ mod tests {
         assert_eq!(reference_kg([(t0, 1.0)], t0), 0.0);
         let window: Vec<_> = (0..9).map(|i| (t0 - 2_500 + i * 100, i as f64)).collect();
         assert_eq!(reference_kg(window, t0), 4.0);
-    }
-
-    #[test]
-    fn reference_window_is_the_burn_report_pre_window() {
-        let pre = crate::burn_report::thrust::Config::default().pre_window;
-        assert_eq!(
-            (
-                REFERENCE_WINDOW_MS.0 as f64 / 1000.0,
-                REFERENCE_WINDOW_MS.1 as f64 / 1000.0
-            ),
-            pre
-        );
     }
 
     #[test]
