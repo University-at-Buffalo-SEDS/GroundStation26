@@ -131,6 +131,133 @@ fn the_tank_pressure_disabled_flag_is_read_from_the_format_line() {
     );
 }
 
+/// The example with its PT as the chamber PT (or off): `pressure_role` on the
+/// format line and the tank rows renamed (or dropped).
+fn with_role(role: &str, sensor: Option<&str>) -> String {
+    EXAMPLE
+        .replace(
+            "tick_hz=1000",
+            &format!("tick_hz=1000,pressure_role={role}"),
+        )
+        .lines()
+        .filter_map(|l| match sensor {
+            _ if !l.contains("tank_pressure_v,") => Some(l.to_string()),
+            Some(sensor) => Some(l.replace("tank_pressure_v,", &format!("{sensor},"))),
+            None => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_pressure_role_decides_which_pt_rows_a_file_may_hold() {
+    use crate::chamber_source::PressureRole;
+    let role = |line: &str| {
+        board_sd::parse_sd_format_line(line)
+            .unwrap()
+            .pressure_role()
+    };
+    let base = "# seds-sd,format=external,version=1,board=HTFP";
+    assert_eq!(role(base), Ok(PressureRole::OxTank));
+    assert_eq!(
+        role(&format!("{base},tank_pressure_disabled=1")),
+        Ok(PressureRole::Off)
+    );
+    assert_eq!(
+        role(&format!("{base},pressure_role=chamber")),
+        Ok(PressureRole::Chamber)
+    );
+    assert_eq!(
+        role(&format!(
+            "{base},pressure_role=chamber,tank_pressure_disabled=1"
+        )),
+        Ok(PressureRole::Chamber)
+    );
+    assert!(
+        role(&format!(
+            "{base},pressure_role=chamber,tank_pressure_disabled=0"
+        ))
+        .is_err()
+    );
+    assert!(
+        role(&format!(
+            "{base},pressure_role=ox_tank,tank_pressure_disabled=1"
+        ))
+        .is_err()
+    );
+    assert!(role(&format!("{base},pressure_role=cc")).is_err());
+
+    let root = temp_root("upload-role");
+    capture(&root, EventKind::Launch, "fire", T0 - 60_000, T0 + 90_000);
+    // The chamber PT: chamber_pressure_v rows, attached and merged.
+    let chamber = with_role("chamber", Some("chamber_pressure_v"));
+    let out = upload(&root, &[], NAME, &chamber, None);
+    assert_eq!(out.status, "matched", "{}", out.message);
+    let m = read_manifest(&events_dir(&root).join("launch/fire")).unwrap();
+    let format = m.board_sd[0].sd_format.clone().unwrap();
+    assert_eq!(format.pressure_role, "chamber");
+    assert_eq!(format.pressure_role(), Ok(PressureRole::Chamber));
+    let path = queue_dir(&root).join("chamber.csv");
+    std::fs::write(&path, &chamber).unwrap();
+    let rows = merge::read_external_csv(&path).unwrap();
+    assert_eq!(
+        rows.iter().filter(|(c, _)| *c == Channel::Chamber).count(),
+        5
+    );
+    assert_eq!(rows.iter().filter(|(c, _)| *c == Channel::Tank).count(), 0);
+    // Off: neither PT's rows.
+    assert!(validate(&path, NAME).is_ok());
+    for (text, why) in [
+        (with_role("chamber", None), None),
+        (with_role("off", None), None),
+        (
+            with_role("off", Some("tank_pressure_v")),
+            Some("tank_pressure_v"),
+        ),
+        (
+            with_role("off", Some("chamber_pressure_v")),
+            Some("chamber_pressure_v"),
+        ),
+        (
+            with_role("chamber", Some("tank_pressure_v")),
+            Some("tank_pressure_v"),
+        ),
+        (
+            with_role("ox_tank", Some("chamber_pressure_v")),
+            Some("chamber_pressure_v"),
+        ),
+        (
+            EXAMPLE.replace(
+                "tick_hz=1000",
+                "tick_hz=1000,pressure_role=chamber,tank_pressure_disabled=0",
+            ),
+            Some("contradicts"),
+        ),
+        (
+            EXAMPLE.replace("tick_hz=1000", "tick_hz=1000,pressure_role=tank"),
+            Some("not one of"),
+        ),
+    ] {
+        std::fs::write(&path, &text).unwrap();
+        match (validate(&path, NAME), why) {
+            (Ok(_), None) => {}
+            (Err(message), Some(why)) => assert!(message.contains(why), "{message}"),
+            (other, why) => panic!("{why:?}: {other:?}"),
+        }
+    }
+    // The upload answers invalid with the reason.
+    let out = upload(
+        &root,
+        &[],
+        "HTFP_LAUNCH_0002.CSV",
+        &with_role("off", Some("tank_pressure_v")),
+        None,
+    );
+    assert_eq!(out.status, "invalid");
+    assert!(out.message.contains("pressure_role=off"), "{}", out.message);
+    let _ = std::fs::remove_file(path);
+}
+
 #[test]
 fn an_upload_attaches_to_the_fire_it_overlaps_and_a_repeat_changes_nothing() {
     let root = temp_root("upload-match");

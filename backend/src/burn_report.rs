@@ -17,10 +17,15 @@
 //! - **Tank pressure:** one source per fire, the Valve Board PT when present
 //!   and healthy, else the HTFP's (`tank_pressure_source`, the rule in `tank_source.rs`);
 //!   never summed or averaged.
+//! - **Chamber pressure:** one source per fire, the DAQ chamber PT when
+//!   present and healthy, else the HTFP's in its `chamber` pressure role
+//!   (`chamber_pressure_source`, the rule in `chamber_source.rs`); never
+//!   summed or averaged.
 //!
 //! Each saved report feeds the fire archive as a pending record; HITL or
 //! simulator reports are marked simulated and kept out of the motor fit.
 use crate::auth::Permission;
+use crate::chamber_source;
 use crate::recording_store::{CAPTURE_FILE, EventKind, MANIFEST_FILE, Manifest};
 use crate::state::AppState;
 use crate::tank_source;
@@ -168,6 +173,14 @@ pub struct BurnReport {
     /// never combined with the chosen one.
     #[serde(default)]
     pub tank_secondary_curve: Vec<[f64; 2]>,
+    /// Which chamber PT `chamber`, `chamber_curve` and the chamber flags come
+    /// from, and why (`crate::chamber_source`, the same rule as live).
+    #[serde(default)]
+    pub chamber_pressure_source: Option<chamber_source::ChamberSource>,
+    /// The other chamber PT (`chamber_pressure_source.secondary`), 0.1 s bin
+    /// medians: shown, never combined with the chosen one.
+    #[serde(default)]
+    pub chamber_secondary_curve: Vec<[f64; 2]>,
 }
 
 /// The conditions at the fire: the fill and N2O state from the burn's own
@@ -431,8 +444,15 @@ pub(crate) struct Inputs {
     /// An external board's (HTFP) tank PT: a second tank source, never merged
     /// into [`Channel::Tank`] (the Valve Board's).
     pub htfp_tank: Vec<Sample>,
-    /// The external board's file says `tank_pressure_disabled=1`.
+    /// The external board's file says its PT is not the tank PT
+    /// (`pressure_role` `chamber` or `off`, or `tank_pressure_disabled=1`).
     pub htfp_tank_disabled: bool,
+    /// An external board's (HTFP) chamber PT: a second chamber source, never
+    /// merged into [`Channel::Chamber`] (the DAQ's).
+    pub htfp_chamber: Vec<Sample>,
+    /// The external board's file says its PT is not the chamber PT
+    /// (`pressure_role` other than `chamber`).
+    pub htfp_chamber_disabled: bool,
     /// Valve Board tank PT sensor fault reports (F/S/I warnings) seen, network ms.
     pub vb_sensor_faults: Vec<i64>,
 }
@@ -472,19 +492,26 @@ impl Inputs {
         }
     }
     /// Merges an external board's SD rows in after the DAQ's: for the load
-    /// cells and the chamber the order is DAQ SD, then the external board,
-    /// then the station's telemetry; its tank PT stays a separate source.
-    pub(crate) fn merge_external(&mut self, rows: Vec<(Channel, Sample)>, tank_disabled: bool) {
-        self.htfp_tank_disabled |= tank_disabled;
+    /// cells the order is DAQ SD, then the external board, then the station's
+    /// telemetry; its PT (tank or chamber, by its `role`) stays a separate
+    /// source.
+    pub(crate) fn merge_external(
+        &mut self,
+        rows: Vec<(Channel, Sample)>,
+        role: chamber_source::PressureRole,
+    ) {
+        self.htfp_tank_disabled |= role != chamber_source::PressureRole::OxTank;
+        self.htfp_chamber_disabled = role != chamber_source::PressureRole::Chamber;
         let mut ext: HashMap<Channel, Vec<Sample>> = HashMap::new();
         for (channel, sample) in rows {
-            if channel == Channel::Tank {
-                self.htfp_tank.push(sample);
-            } else {
-                ext.entry(channel).or_default().push(sample);
+            match channel {
+                Channel::Tank => self.htfp_tank.push(sample),
+                Channel::Chamber => self.htfp_chamber.push(sample),
+                _ => ext.entry(channel).or_default().push(sample),
             }
         }
         self.htfp_tank.sort_by_key(|s| s.t_ms);
+        self.htfp_chamber.sort_by_key(|s| s.t_ms);
         for (channel, ext) in ext {
             let current = self.channels.remove(&channel).unwrap_or_default();
             let (sd, gs): (Vec<Sample>, Vec<Sample>) =
@@ -671,7 +698,62 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
             ));
         }
     }
-    let chamber_gaps = gaps(Channel::Chamber);
+    // One chamber PT per fire: the DAQ's when installed and healthy, else
+    // the HTFP's (role chamber); the other is kept as the secondary trace.
+    let with_markers = |series: &[Sample]| -> Vec<(f64, f64)> {
+        let mut v: Vec<(f64, f64)> = series
+            .iter()
+            .filter(|s| s.t_ms >= t0 - PRE_MS && s.t_ms <= t0 + POST_MS && !s.value.is_nan())
+            .map(|s| ((s.t_ms - t0) as f64 / 1000.0, s.value))
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v
+    };
+    let chamber_choice = chamber_source::select(
+        &with_markers(inputs.series(Channel::Chamber)),
+        &with_markers(&inputs.htfp_chamber),
+        inputs.htfp_chamber_disabled,
+        thrust.burn_end_s,
+    );
+    let (chamber_series, secondary_chamber_series) =
+        if chamber_choice.source == chamber_source::HTFP {
+            (&inputs.htfp_chamber[..], inputs.series(Channel::Chamber))
+        } else {
+            (inputs.series(Channel::Chamber), &inputs.htfp_chamber[..])
+        };
+    let finite = |series: &[Sample]| -> Vec<(f64, f64)> {
+        with_markers(series)
+            .into_iter()
+            .filter(|(_, v)| v.is_finite())
+            .collect()
+    };
+    let chamber_secondary_curve = if chamber_choice.secondary.is_some() {
+        binned(&finite(secondary_chamber_series), 12.0)
+    } else {
+        Vec::new()
+    };
+    if chamber_choice.source == chamber_source::HTFP {
+        flags.push(Flag::new(
+            "chamber_pt_htfp",
+            "info",
+            format!("chamber pressure from the HTFP: {}", chamber_choice.reason),
+        ));
+    } else if chamber_choice.chamber_pt_suspect {
+        flags.push(Flag::new(
+            "chamber_pt_suspect",
+            "info",
+            format!("chamber pressure: {}", chamber_choice.reason),
+        ));
+    }
+    let chamber_gaps = {
+        let mut series: Vec<Sample> = chamber_series
+            .iter()
+            .filter(|s| s.t_ms >= t0 - PRE_MS && s.t_ms <= t0 + POST_MS)
+            .copied()
+            .collect();
+        series.sort_by_key(|s| s.t_ms);
+        over_range_gaps(&series)
+    };
     if !chamber_gaps.is_empty() {
         let ms: i64 = chamber_gaps
             .iter()
@@ -736,7 +818,7 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
             .map(|p| p.1)
             .collect(),
     );
-    let chamber_rel = rel(Channel::Chamber);
+    let chamber_rel = finite(chamber_series);
     let chamber = (!chamber_rel.is_empty()).then(|| {
         let base = median(
             chamber_rel
@@ -818,6 +900,7 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         + inputs
             .htfp_tank
             .iter()
+            .chain(&inputs.htfp_chamber)
             .filter(|s| (s.t_ms - t0).abs() <= POST_MS)
             .count();
     let coverage = Coverage {
@@ -894,6 +977,8 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         ),
         tank_pressure_source: Some(tank_choice),
         tank_secondary_curve,
+        chamber_pressure_source: Some(chamber_choice),
+        chamber_secondary_curve,
     })
 }
 
@@ -1167,20 +1252,30 @@ async fn read_capture_telemetry(db_path: &Path, inputs: &mut Inputs) -> anyhow::
     Ok(())
 }
 
-/// Network-UTC rows of the external boards' (HTFP) attached files, and
-/// whether any of them says `tank_pressure_disabled=1`.
-pub(crate) fn external_rows(folder: &Path, manifest: &Manifest) -> (Vec<(Channel, Sample)>, bool) {
+/// Network-UTC rows of the external boards' (HTFP) attached files, and the
+/// role of the board's PT (`chamber` when any file says so, else `off` when
+/// any file turns the tank PT off, else `ox_tank`).
+pub(crate) fn external_rows(
+    folder: &Path,
+    manifest: &Manifest,
+) -> (Vec<(Channel, Sample)>, chamber_source::PressureRole) {
+    use chamber_source::PressureRole;
     let mut rows = Vec::new();
-    let mut tank_disabled = false;
+    let mut role = PressureRole::OxTank;
     for entry in manifest
         .board_sd
         .iter()
         .filter(|e| crate::recording_store::board_sd::EXTERNAL_BOARDS.contains(&e.board.as_str()))
     {
-        tank_disabled |= entry
-            .sd_format
-            .as_ref()
-            .is_some_and(|f| f.tank_pressure_disabled);
+        // Uploads were checked; an unreadable role counts as off.
+        let file_role = entry.sd_format.as_ref().map_or(PressureRole::OxTank, |f| {
+            f.pressure_role().unwrap_or(PressureRole::Off)
+        });
+        role = match (role, file_role) {
+            (PressureRole::Chamber, _) | (_, PressureRole::Chamber) => PressureRole::Chamber,
+            (PressureRole::Off, _) | (_, PressureRole::Off) => PressureRole::Off,
+            _ => PressureRole::OxTank,
+        };
         let dir = folder
             .join(crate::recording_store::board_sd::BOARD_SD_DIR)
             .join(&entry.board);
@@ -1191,7 +1286,7 @@ pub(crate) fn external_rows(folder: &Path, manifest: &Manifest) -> (Vec<(Channel
             }
         }
     }
-    (rows, tank_disabled)
+    (rows, role)
 }
 
 pub(crate) fn daq_rows(folder: &Path, manifest: &Manifest) -> Vec<(Channel, Sample)> {
@@ -1254,7 +1349,7 @@ pub(crate) async fn recompute_folder_in(
     }
     let folder_owned = folder.to_path_buf();
     let manifest_owned = manifest.clone();
-    let (daq, (external, tank_disabled)) = tokio::task::spawn_blocking(move || {
+    let (daq, (external, htfp_role)) = tokio::task::spawn_blocking(move || {
         (
             daq_rows(&folder_owned, &manifest_owned),
             external_rows(&folder_owned, &manifest_owned),
@@ -1262,7 +1357,7 @@ pub(crate) async fn recompute_folder_in(
     })
     .await?;
     inputs.merge_daq(daq);
-    inputs.merge_external(external, tank_disabled);
+    inputs.merge_external(external, htfp_role);
     let folder_name = folder
         .file_name()
         .and_then(|n| n.to_str())
@@ -1302,6 +1397,14 @@ pub(crate) async fn recompute_folder_in(
         crate::recording_store::board_sd::set_detail(
             folder,
             "tank_pressure_source",
+            serde_json::to_value(choice).unwrap_or_default(),
+        )?;
+    }
+    if let Some(choice) = &report.chamber_pressure_source {
+        // ... and its chamber PT source.
+        crate::recording_store::board_sd::set_detail(
+            folder,
+            "chamber_pressure_source",
             serde_json::to_value(choice).unwrap_or_default(),
         )?;
     }

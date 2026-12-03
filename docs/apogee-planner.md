@@ -522,6 +522,14 @@ ignition, `R_post` its settled value after the burn and `F(t)` the KG1000 readin
    ([external board SD format](integration/external-board-sd-format.md) section 6). The
    other is `tank_secondary_curve`; the choice and its reason are in
    `tank_pressure_source` and in the capture manifest's `details.tank_pressure_source`.
+3b. **One chamber PT per fire** (`chamber_pressure_source`): the DAQ chamber PT when
+   present and healthy (not over range, a pressure rise in the burn), else the HTFP's
+   PT in its `chamber` pressure role; never summed or averaged; the same rule as live
+   ([external board SD format](integration/external-board-sd-format.md) section 6.1).
+   `chamber`, `chamber_curve` and the chamber flags come from the chosen PT; the other
+   is `chamber_secondary_curve`; the choice and its reason are in
+   `chamber_pressure_source` and in the capture manifest's
+   `details.chamber_pressure_source`.
 4. Outputs: total impulse, burn time (5 % of peak), peak and average thrust, the curve,
    propellant consumed (fill reading at ignition minus after), effective Isp, chamber
    pressure stats if the chamber PT is valid, uncertainty, and quality flags (KG1000
@@ -712,7 +720,7 @@ the weather's surface pressure). The motor learning reads the phases of accepted
 | `/api/model_learning/...` | see docs/model-learning.md | learned model versions (candidate, review, accept, roll back) and the flight records they learn from; a plan's `learned_model` names the version it flew |
 | `GET /api/apogee_planner/sim_environment` | view | weather snapshot for the sim |
 | `POST /api/apogee_planner/sim_environment/apply` | admin | write the plan's weather into the firmware sim's `conditions` |
-| `GET /api/burn_reports`, `GET /api/burn_reports/{id}` | view | burn reports (provisional/final); a report carries `tank_psi_max`, `environment`, `phases` (section 8.1), `tank_pressure_source` and `tank_secondary_curve` (section 8, 3a) |
+| `GET /api/burn_reports`, `GET /api/burn_reports/{id}` | view | burn reports (provisional/final); a report carries `tank_psi_max`, `environment`, `phases` (section 8.1), `tank_pressure_source` and `tank_secondary_curve` (section 8, 3a), `chamber_pressure_source` and `chamber_secondary_curve` (3b) |
 | `POST /api/board_sd/uploads?filename=` (and `GET`, `/{upload_id}`, `/{upload_id}/attach`) | upload board data | any board's SD file, matched to its fire with no recording id; docs/integration/external-board-sd-format.md |
 | `GET /api/fire_archive` | view | archived fires, each with `phases`, `tank_psi_max`, `chamber_peak_psi` and the served `environment` |
 | `PATCH /api/fire_archive/{id}` | send commands | review: status, exclude_from_fit, notes, metadata |

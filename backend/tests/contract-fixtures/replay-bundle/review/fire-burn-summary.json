@@ -1870,6 +1870,15 @@
       "capture_label": "Launch",
       "chamber": null,
       "chamber_curve": [],
+      "chamber_pressure_source": {
+        "chamber_pt_suspect": false,
+        "daq": "absent",
+        "htfp": "absent",
+        "reason": "no chamber PT: DAQ absent (no reading for 1 s), HTFP absent (no reading for 1 s)",
+        "secondary": null,
+        "source": "none"
+      },
+      "chamber_secondary_curve": [],
       "coverage": {
         "daq_rows": 6000,
         "daq_sd": true,

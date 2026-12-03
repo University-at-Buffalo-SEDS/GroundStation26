@@ -1924,7 +1924,8 @@
               "HTFP 1000 kg",
               "HTFP 50 kg",
               "HTFP load",
-              "HTFP tank pressure"
+              "HTFP tank pressure",
+              "HTFP chamber pressure"
             ],
             "chart_groups": [
               {
@@ -1984,6 +1985,22 @@
                 ],
                 "channels": [
                   3
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "HTFP chamber pressure (psi)",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP",
+                "labels": [
+                  "HTFP chamber pressure (psi)"
+                ],
+                "channels": [
+                  4
                 ],
                 "display_filter": {
                   "enabled": true,
@@ -2062,6 +2079,22 @@
                 "data_type": "HTFP_LIVE",
                 "sender_id": "HTFP",
                 "index": 3,
+                "formatter": {
+                  "kind": "number",
+                  "precision": 2,
+                  "suffix": " psi"
+                },
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "label": "HTFP chamber pressure",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP",
+                "index": 4,
                 "formatter": {
                   "kind": "number",
                   "precision": 2,

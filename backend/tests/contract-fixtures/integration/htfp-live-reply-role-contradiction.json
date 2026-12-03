@@ -1,0 +1,5 @@
+{
+  "code": "pressure_role",
+  "message": "tank_pressure_disabled=false contradicts pressure_role=chamber: tank_pressure_disabled must be true for that role (or leave it out)",
+  "status": "error"
+}

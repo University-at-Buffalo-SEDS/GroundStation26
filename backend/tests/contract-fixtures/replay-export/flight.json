@@ -2499,7 +2499,8 @@
                 "HTFP 1000 kg",
                 "HTFP 50 kg",
                 "HTFP load",
-                "HTFP tank pressure"
+                "HTFP tank pressure",
+                "HTFP chamber pressure"
               ],
               "chart": {
                 "enabled": true
@@ -2592,6 +2593,28 @@
                   "scale_mode": null,
                   "sender_id": "HTFP",
                   "title": "HTFP tank pressure (psi)"
+                },
+                {
+                  "channels": [
+                    4
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "HTFP chamber pressure (psi)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP",
+                  "title": "HTFP chamber pressure (psi)"
                 },
                 {
                   "channels": [
@@ -2720,6 +2743,29 @@
                   },
                   "index": 3,
                   "label": "HTFP tank pressure",
+                  "sender_id": "HTFP",
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "formatter": {
+                    "kind": "number",
+                    "precision": 2,
+                    "prefix": null,
+                    "suffix": " psi"
+                  },
+                  "index": 4,
+                  "label": "HTFP chamber pressure",
                   "sender_id": "HTFP",
                   "show_min_max": null
                 },

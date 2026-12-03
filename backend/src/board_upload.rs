@@ -431,6 +431,39 @@ pub(crate) fn validate_external(path: &Path, board: &str) -> Result<board_sd::Sd
             format.board
         ));
     }
+    let role = format.pressure_role()?;
+    // The PT's rows must match its role: tank_pressure_v only as the ox tank
+    // PT, chamber_pressure_v only as the chamber PT, neither when off.
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    for (number, line) in BufReader::new(file).lines().enumerate().skip(1) {
+        let line = line.map_err(|e| e.to_string())?;
+        if line.starts_with('#') {
+            continue;
+        }
+        let sensor = line
+            .split(',')
+            .nth(2)
+            .map(|s| s.trim().trim_matches('"'))
+            .unwrap_or_default();
+        let allowed = match sensor {
+            "tank_pressure_v" => crate::chamber_source::PressureRole::OxTank,
+            "chamber_pressure_v" => crate::chamber_source::PressureRole::Chamber,
+            _ => continue,
+        };
+        if role != allowed {
+            return Err(format!(
+                "line {}: {sensor} rows belong to pressure_role={} but the # seds-sd line says pressure_role={}{}",
+                number + 1,
+                allowed.as_str(),
+                role.as_str(),
+                if format.pressure_role.is_empty() {
+                    " (no pressure_role: ox_tank, or off with tank_pressure_disabled=1)"
+                } else {
+                    ""
+                }
+            ));
+        }
+    }
     Ok(format)
 }
 

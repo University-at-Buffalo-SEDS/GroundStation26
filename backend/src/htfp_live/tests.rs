@@ -15,6 +15,17 @@ pub(crate) fn sample(utc_ms: i64) -> SampleIn {
         kg50: Some(-3.0),
         load_kg: 15.5,
         tank_psi: Some(610.0),
+        chamber_psi: None,
+    }
+}
+
+/// A reading as `validate` accepts it (display bins).
+fn reading(utc_ms: i64, cells: [f32; 3], tank_psi: Option<f32>) -> Reading {
+    Reading {
+        utc_ms,
+        cells,
+        tank_psi,
+        chamber_psi: None,
     }
 }
 
@@ -24,7 +35,8 @@ pub(crate) fn batch(stream_id: &str, samples: Vec<SampleIn>) -> Batch {
         source: SOURCE.into(),
         stream_id: stream_id.into(),
         seq: Some(1),
-        tank_pressure_disabled: false,
+        pressure_role: None,
+        tank_pressure_disabled: Some(false),
         kg50_absent: false,
         samples,
     }
@@ -132,23 +144,23 @@ fn validation_drops_duplicates_and_out_of_range_samples() {
             duplicates: 1,
             out_of_range: 1,
             tank_psi_missing: 1,
-            tank_psi_ignored: 0,
+            chamber_psi_missing: 0,
             kg50_missing: 0,
         }
     );
-    assert_eq!(accepted.samples[1].2, None);
+    assert_eq!(accepted.samples[1].tank_psi, None);
     // Everything at or before the stream's last accepted time is a duplicate.
     assert_eq!(validate(&b, Some(1_004)).counts.duplicates, 5);
-    // Pressure disabled at the source: absence is no fault, a value is ignored.
+    // Pressure disabled at the source: absence is no fault.
     let mut b = batch("s", vec![sample(1), sample(2)]);
-    b.tank_pressure_disabled = true;
-    b.samples[0].tank_psi = None;
-    b.samples[1].tank_psi = Some(9_999.0);
+    b.tank_pressure_disabled = Some(true);
+    for s in &mut b.samples {
+        s.tank_psi = None;
+    }
     let accepted = validate(&b, None);
     assert_eq!(accepted.counts.accepted, 2);
     assert_eq!(accepted.counts.tank_psi_missing, 0);
-    assert_eq!(accepted.counts.tank_psi_ignored, 1);
-    assert!(accepted.samples.iter().all(|s| s.2.is_none()));
+    assert!(accepted.samples.iter().all(|s| s.tank_psi.is_none()));
 }
 
 #[test]
@@ -166,11 +178,11 @@ fn an_absent_50_kg_cell_is_no_fault_but_a_missing_value_is() {
         (accepted.counts.accepted, accepted.counts.kg50_missing),
         (2, 0)
     );
-    assert!(accepted.samples.iter().all(|s| s.1[1].is_nan()));
+    assert!(accepted.samples.iter().all(|s| s.cells[1].is_nan()));
     let mut stream = Stream::default();
     let rows = stream.display_rows(&[
-        (0, [1.0, f32::NAN, 1.0], None),
-        (25, [1.0, f32::NAN, 1.0], None),
+        reading(0, [1.0, f32::NAN, 1.0], None),
+        reading(25, [1.0, f32::NAN, 1.0], None),
     ]);
     assert_eq!(rows[0].values[1], None);
     assert_eq!(rows[0].values[0], Some(1.0));
@@ -213,7 +225,7 @@ fn display_rows_are_twenty_ms_means() {
     let mut stream = Stream::default();
     let samples: Vec<_> = (0..100)
         .map(|i| {
-            (
+            reading(
                 i as i64,
                 [i as f32, 0.0, 1.0],
                 (i % 2 == 0).then_some(600.0),
@@ -230,7 +242,7 @@ fn display_rows_are_twenty_ms_means() {
         rows.iter()
             .all(|r| r.sender_id == SOURCE && r.data_type == DATA_TYPE)
     );
-    let rows = stream.display_rows(&[(100, [1.0, 1.0, 1.0], None)]);
+    let rows = stream.display_rows(&[reading(100, [1.0, 1.0, 1.0], None)]);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].timestamp_ms, 99);
 }
@@ -294,7 +306,7 @@ async fn samples_are_recorded_at_full_rate_and_resends_are_dropped() {
         && sender == "GS"
         && values == "[610.0,2.0]"));
     assert_eq!(written[0].0, start);
-    assert_eq!(written[0].3, "[12.5,-3.0,15.5,610.0]");
+    assert_eq!(written[0].3, "[12.5,-3.0,15.5,610.0,null]");
     // The display gets 20 ms means only.
     let shown = cached(&state)
         .iter()
@@ -406,22 +418,323 @@ async fn status_reports_the_stream_and_tank_source() {
     let root = TestDirectory::new();
     let (state, _rx) = station(&root, 1_024).await;
     let mut b = batch("status", vec![sample(now_ms())]);
-    b.tank_pressure_disabled = true;
-    let _ = post(
+    b.tank_pressure_disabled = Some(true);
+    b.samples[0].tank_psi = None;
+    let (code, _, reply) = post(
         &state,
         Some("htfp-token"),
         serde_json::to_string(&b).unwrap(),
     )
     .await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
     let status = status(&state, now_ms());
     assert!(status.connected);
     assert!(status.tank_pressure_disabled);
+    assert_eq!(
+        status.pressure_role,
+        PressureRole::Off,
+        "the older flag alone"
+    );
     assert_eq!(status.stream_id.as_deref(), Some("status"));
     assert_eq!(status.totals.accepted, 1);
     assert_eq!(
         status.tank_pressure_source.selected.htfp,
         crate::tank_source::Health::DisabledAtSource
     );
+    assert_eq!(
+        status.chamber_pressure_source.selected.htfp,
+        crate::chamber_source::Health::DisabledAtSource
+    );
+}
+
+/// A batch in the chamber role: `chamber_psi` samples.
+fn chamber_batch(stream_id: &str, samples: Vec<SampleIn>) -> Batch {
+    let mut b = batch(stream_id, samples);
+    b.pressure_role = Some(PressureRole::Chamber);
+    b.tank_pressure_disabled = None;
+    for s in &mut b.samples {
+        s.tank_psi = None;
+        s.chamber_psi = Some(350.0);
+    }
+    b
+}
+
+#[test]
+fn the_pressure_role_decides_which_pressure_field_a_sample_may_carry() {
+    let roles = |b: &Batch| (b.role(), check_batch(b).map_err(|e| e.1));
+    // Existing senders: no role, the older flag or none.
+    let b = batch("r", vec![sample(1)]);
+    assert_eq!(roles(&b), (Ok(PressureRole::OxTank), Ok(())));
+    let mut b = batch("r", vec![sample(1)]);
+    b.tank_pressure_disabled = None;
+    assert_eq!(b.role(), Ok(PressureRole::OxTank));
+    // Chamber role: chamber_psi only.
+    let b = chamber_batch("r", vec![sample(1), sample(2)]);
+    assert_eq!(roles(&b), (Ok(PressureRole::Chamber), Ok(())));
+    let accepted = validate(&b, None);
+    assert_eq!(accepted.counts.accepted, 2);
+    assert_eq!(
+        (
+            accepted.counts.tank_psi_missing,
+            accepted.counts.chamber_psi_missing
+        ),
+        (0, 0)
+    );
+    assert!(
+        accepted
+            .samples
+            .iter()
+            .all(|r| r.chamber_psi == Some(350.0) && r.tank_psi.is_none())
+    );
+    assert_eq!(
+        accepted.samples[0].values(),
+        [Some(12.5), Some(-3.0), Some(15.5), None, Some(350.0)]
+    );
+    // A missing chamber value is counted, one out of range dropped.
+    let mut b = chamber_batch("r", vec![sample(1), sample(2), sample(3)]);
+    b.samples[0].chamber_psi = None;
+    b.samples[1].chamber_psi = Some(9_999.0);
+    let accepted = validate(&b, None);
+    assert_eq!(
+        (
+            accepted.counts.accepted,
+            accepted.counts.chamber_psi_missing,
+            accepted.counts.out_of_range
+        ),
+        (2, 1, 1)
+    );
+    // A pressure field that does not match the role is a 400.
+    let mut b = chamber_batch("r", vec![sample(1)]);
+    b.samples[0].tank_psi = Some(600.0);
+    let err = check_batch(&b).unwrap_err();
+    assert_eq!((err.0, err.1), (StatusCode::BAD_REQUEST, "pressure_role"));
+    assert!(
+        err.2.contains("tank_psi") && err.2.contains("chamber"),
+        "{}",
+        err.2
+    );
+    let mut b = batch("r", vec![sample(1)]);
+    b.samples[0].chamber_psi = Some(300.0);
+    assert_eq!(check_batch(&b).unwrap_err().1, "pressure_role");
+    let mut b = batch("r", vec![sample(1)]);
+    b.pressure_role = Some(PressureRole::Off);
+    b.tank_pressure_disabled = None;
+    assert!(check_batch(&b).unwrap_err().2.contains("tank_psi"));
+    b.samples[0].tank_psi = None;
+    assert_eq!(roles(&b), (Ok(PressureRole::Off), Ok(())));
+    // The older flag must agree with the role when both are sent.
+    let mut b = chamber_batch("r", vec![sample(1)]);
+    b.tank_pressure_disabled = Some(false);
+    let err = check_batch(&b).unwrap_err();
+    assert_eq!((err.0, err.1), (StatusCode::BAD_REQUEST, "pressure_role"));
+    assert!(err.2.contains("contradicts"), "{}", err.2);
+    b.tank_pressure_disabled = Some(true);
+    assert!(check_batch(&b).is_ok());
+    // JSON: unknown roles are refused, null pressure values are absent.
+    let json = r#"{"schema":"gs26.htfp-live.v1","source":"HTFP","stream_id":"r","pressure_role":"tank","samples":[]}"#;
+    assert!(serde_json::from_str::<Batch>(json).is_err());
+    let json = r#"{"schema":"gs26.htfp-live.v1","source":"HTFP","stream_id":"r","pressure_role":"off","samples":[{"utc_ms":1,"kg1000":1,"kg50":1,"load_kg":1,"tank_psi":null,"chamber_psi":null}]}"#;
+    let b: Batch = serde_json::from_str(json).unwrap();
+    assert!(check_batch(&b).is_ok());
+}
+
+#[tokio::test]
+async fn chamber_role_batches_are_recorded_and_reported_with_the_chamber_source() {
+    let _guard = TEST_LOCK.lock().await;
+    reset_for_test();
+    let root = TestDirectory::new();
+    let (state, mut rx) = station(&root, 1_024).await;
+    let now = now_ms();
+    let b = chamber_batch("chamber", (0..50).map(|i| sample(now - 60 + i)).collect());
+    let (code, _, reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&b).unwrap(),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    // No DAQ chamber PT here: the HTFP's is the chamber source; the HTFP is
+    // no tank PT candidate (never a fault).
+    assert_eq!(reply["chamber_pressure_source"]["source"], "htfp");
+    assert_eq!(reply["chamber_pressure_source"]["daq"], "absent");
+    assert_eq!(reply["chamber_pressure_source"]["htfp_present"], true);
+    assert_eq!(reply["tank_pressure_source"]["htfp"], "disabled_at_source");
+    assert_eq!(reply["flags"], serde_json::json!([]));
+    let written = drain(&mut rx);
+    assert_eq!(
+        written.len(),
+        50,
+        "no selected tank trace from a chamber PT"
+    );
+    assert!(
+        written
+            .iter()
+            .all(|(_, kind, sender, values)| kind == DATA_TYPE
+                && sender == SOURCE
+                && values == "[12.5,-3.0,15.5,null,350.0]")
+    );
+    let shown: Vec<_> = cached(&state)
+        .into_iter()
+        .filter(|r| r.sender_id == SOURCE)
+        .collect();
+    assert!(!shown.is_empty());
+    assert!(
+        shown
+            .iter()
+            .all(|r| r.values[3].is_none() && r.values[4] == Some(350.0))
+    );
+    let status = status(&state, now_ms());
+    assert_eq!(status.pressure_role, PressureRole::Chamber);
+    assert!(status.tank_pressure_disabled);
+    assert_eq!(
+        status.chamber_pressure_source.selected.source,
+        crate::chamber_source::HTFP
+    );
+    let json = serde_json::to_value(&status).unwrap();
+    assert_eq!(json["pressure_role"], "chamber");
+    assert_eq!(json["chamber_pressure_source"]["htfp"], "healthy");
+}
+
+/// The HTFP chamber value is display and record only: an absurd chamber
+/// pressure in a fire window leaves every station chamber signal, the DAQ's
+/// dead chamber PT check, Abort and the sequences untouched, and nothing
+/// automatic refers to it.
+#[tokio::test]
+async fn htfp_chamber_pressure_never_reaches_any_automatic_action() {
+    let _guard = TEST_LOCK.lock().await;
+    reset_for_test();
+    let root = TestDirectory::new();
+    let (state, mut rx) = station(&root, 1_024).await;
+    // In the burn: T+1 s on the station's launch clock.
+    *state.launch_clock.lock().unwrap() = crate::telemetry_db::LaunchClockMsg {
+        kind: crate::telemetry_db::LaunchClockKind::TPlus,
+        anchor_timestamp_ms: Some(clock_ms() - 1_000),
+        duration_ms: None,
+    };
+    let notes_before: std::collections::HashSet<u64> = state
+        .notifications_snapshot()
+        .iter()
+        .map(|n| n.id)
+        .collect();
+    let no_signal_before = chamber_source::daq_no_signal();
+    let now = now_ms();
+    let mut b = chamber_batch(
+        "cc-safety",
+        (0..200).map(|i| sample(now - 210 + i)).collect(),
+    );
+    for (i, s) in b.samples.iter_mut().enumerate() {
+        // Over any chamber limit, then a dead 0 psig: neither may act.
+        s.chamber_psi = Some(if i < 100 { 2_499.0 } else { 0.0 });
+    }
+    let (code, _, reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&b).unwrap(),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{reply}");
+    assert!(reply["t0_utc_ms"].is_i64(), "{reply}");
+    // Shown and recorded as the fire's chamber source, nothing more.
+    assert_eq!(reply["chamber_pressure_source"]["source"], "htfp");
+    assert!(reply["chamber_pressure_source"]["fire_t0_utc_ms"].is_i64());
+    // Only the HTFP's own rows were recorded and shown: no
+    // COMBUSTION_CHAMBER_* row, no DAQ input-health or alert row.
+    assert!(
+        drain(&mut rx)
+            .iter()
+            .all(|(_, kind, sender, _)| kind == DATA_TYPE && sender == SOURCE)
+    );
+    for row in cached(&state) {
+        assert!(
+            row.sender_id == SOURCE && row.data_type == DATA_TYPE,
+            "unexpected live row {} {}",
+            row.sender_id,
+            row.data_type
+        );
+    }
+    // The DAQ's no-signal note (the dead chamber PT check's input to the
+    // selector) is only ever written by the DAQ's input-health ingress.
+    assert_eq!(chamber_source::daq_no_signal(), no_signal_before);
+    // No abort, alert or warning: the only operator messages are the fire's
+    // source choices. The station's own safety state is untouched.
+    let notes: Vec<_> = state
+        .notifications_snapshot()
+        .into_iter()
+        .filter(|n| !notes_before.contains(&n.id))
+        .collect();
+    assert!(!notes.is_empty());
+    for note in &notes {
+        assert!(
+            note.message.starts_with("Fire chamber pressure source")
+                || note.message.starts_with("Fire tank pressure source"),
+            "{}",
+            note.message
+        );
+    }
+    assert_eq!(*state.latest_ox_tank_pressure.lock().unwrap(), None);
+    assert_eq!(*state.latest_fill_mass_kg.lock().unwrap(), None);
+    // Nothing automatic refers to the HTFP chamber value or its source:
+    // the safety, abort, fill, sequencing and telemetry code may only hand
+    // the DAQ's own no-signal fault to the chamber selector.
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut checked = 0;
+    let mut stack: Vec<std::path::PathBuf> = std::fs::read_dir(&src)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            [
+                "gse",
+                "safety_task",
+                "sequences",
+                "sequence_",
+                "automatic_",
+                "abort",
+                "deferred_abort",
+                "board_abort",
+                "manual_abort",
+                "telemetry_task",
+                "daq_input_health",
+                "network_health",
+                "fill_",
+                "launch_mode_gate",
+                "operator_",
+                "rocket_commands",
+                "control_ingress",
+            ]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        })
+        .collect();
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            stack.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            continue;
+        }
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        checked += 1;
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let mentions = [
+                "chamber_source::",
+                "::chamber_source",
+                "ChamberSource",
+                "HTFP_LIVE",
+                "chamber_psi",
+            ]
+            .iter()
+            .any(|name| line.contains(name));
+            assert!(
+                !mentions || line.contains("htfp_live::chamber_source::note_daq_no_signal()"),
+                "{}:{}: automatic code refers to the HTFP: {line}",
+                path.display(),
+                n + 1
+            );
+        }
+    }
+    assert!(checked > 100, "{checked} files checked");
 }
 
 #[test]

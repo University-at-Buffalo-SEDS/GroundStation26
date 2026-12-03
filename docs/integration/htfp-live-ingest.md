@@ -1,36 +1,62 @@
 # HTFP live ingest, the 1000 kg load and the launch clock
 
 The HTFP (hybrid test-fire package) is an external STM32 board with its own
-PyQt UI: a 1000 kg cell, a 50 kg cell and a tank PT, streamed over a SiK
-radio to the HTFP UI. This page is the station-side contract for:
+PyQt UI: a 1000 kg cell, a 50 kg cell and one PT, streamed over a SiK
+radio to the HTFP UI. The PT's **pressure role** says what it measures: the
+ox tank (`ox_tank`), the combustion chamber (`chamber`) or nothing (`off`).
+This page is the station-side contract for:
 
 1. the one definition of the 1000 kg load including the KG50 unloading;
 2. streaming HTFP samples into the station live (`POST /api/ingest/live/HTFP`);
-3. the tank pressure source the station uses per fire (Valve Board or HTFP);
+3. the tank pressure source the station uses per fire (Valve Board or HTFP),
+   and (3.1) the chamber pressure source (DAQ or HTFP);
 4. how the HTFP UI follows the station's launch clock to open and close its
    launch file.
 
 SD-card files and their automatic upload after the fire are in
 [external-board-sd-format.md](external-board-sd-format.md); both use the
 board name `HTFP`, the permission `upload_board_data` and its upload tokens
-(described there, section 5.1), the flag `tank_pressure_disabled`, the load
-definition of section 1 here and the one tank-source rule (section 3 here,
-section 6 there).
+(described there, section 5.1), the pressure role (`pressure_role`, with the
+older flag `tank_pressure_disabled`), the load definition of section 1 here
+and the one tank-source and chamber-source rules (sections 3 and 3.1 here,
+sections 6 and 6.1 there).
+
+**The pressure role**, the same live and on the SD card:
+
+| `pressure_role` | Pressure field (live / SD sensor) | Tank source rule | Chamber source rule |
+| --- | --- | --- | --- |
+| `ox_tank` | `tank_psi` / `tank_pressure_v` | the HTFP PT is a candidate (section 3) | HTFP `disabled_at_source` |
+| `chamber` | `chamber_psi` / `chamber_pressure_v` | HTFP `disabled_at_source`, never a fault | the HTFP PT is a candidate (section 3.1) |
+| `off` | none | HTFP `disabled_at_source`, never a fault | HTFP `disabled_at_source` |
+
+Absent, the role is `ox_tank`, unless `tank_pressure_disabled` is true, which
+then means `off` (so senders that predate the role keep working). When both
+are sent, `tank_pressure_disabled` must equal `pressure_role != ox_tank`; a
+contradiction is refused (live: `400 pressure_role`; SD: `invalid`). A
+pressure field that does not match the role is refused the same way.
 
 **Safety.** HTFP values are display and record only. They never feed
 overpressure protection, Abort, automatic abort, fill, fill cutoff or trim,
-the Launch mass gate, or any other automatic decision. The ingest handler
+the Launch mass gate, the DAQ's dead chamber PT check (`chamber_no_signal`),
+sequencing or any other automatic decision; the HTFP chamber value included
+(test `htfp_live::tests::htfp_chamber_pressure_never_reaches_any_automatic_action`). The ingest handler
 runs in its own HTTP task, takes only its own short locks, never waits on the
 station's database queue (a busy recorder is a `503` to the client) and keeps
 half of that queue free for the station's own telemetry, so it cannot delay
 the safety task or a manual Abort. The tank source selector reads the Valve
 Board PT from the live display broadcast and notes Valve Board PT fault
-reports with a lock-free store; it changes nothing the protection uses.
+reports with a lock-free store; it changes nothing the protection uses. The
+chamber source selector likewise reads the DAQ's own chamber rows from the
+broadcast and notes the DAQ's `chamber_no_signal` fault with a lock-free
+store after the DAQ input-health alerting; nothing reads its choice but the
+HTFP status, the ingest replies and the operator messages.
 
 Code: `backend/src/thrust_load.rs` (load definition),
 `backend/src/htfp_live.rs` (ingest, status), `backend/src/tank_source.rs` (the
 tank-source rule) and `backend/src/htfp_live/tank_source.rs` (its live
-adapter, per fire). Fixtures: `backend/tests/contract-fixtures/integration/htfp-live-*.json`.
+adapter, per fire), `backend/src/chamber_source.rs` (the pressure role and
+the chamber-source rule) and `backend/src/htfp_live/chamber_source.rs` (its
+live adapter). Fixtures: `backend/tests/contract-fixtures/integration/htfp-live-*.json`.
 
 ## 1. One definition: the 1000 kg load with the KG50 unloading
 
@@ -144,7 +170,8 @@ clock, so the token alone is enough to stream.
 
 `Content-Type: application/json`, at most 256 KiB, at most 1000 samples.
 Send every 100-200 ms (100-200 samples at 1 kHz). An empty `samples` array is
-a valid heartbeat (it returns the launch clock and tank source).
+a valid heartbeat (it returns the launch clock and the tank and chamber
+sources).
 
 JSON Schema:
 
@@ -161,8 +188,10 @@ JSON Schema:
     "stream_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,64}$",
                   "description": "New value per HTFP UI start; a new stream restarts duplicate tracking"},
     "seq": {"type": ["integer", "null"], "minimum": 0, "description": "Echoed back; optional"},
-    "tank_pressure_disabled": {"type": "boolean", "default": false,
-                  "description": "The operator turned the HTFP tank PT off (Valve Board PT used); missing tank_psi is then no fault"},
+    "pressure_role": {"enum": ["ox_tank", "chamber", "off"],
+                  "description": "What the HTFP PT measures. Absent: ox_tank, or off when tank_pressure_disabled is true"},
+    "tank_pressure_disabled": {"type": "boolean",
+                  "description": "Older form of pressure_role != ox_tank (HTFP not a tank PT candidate, missing tank_psi no fault); when both are sent they must agree"},
     "kg50_absent": {"type": "boolean", "default": false,
                   "description": "The HTFP has no calibrated 50 kg cell: kg50 is omitted and load_kg is kg1000; no fault"},
     "samples": {
@@ -179,7 +208,9 @@ JSON Schema:
           "load_kg": {"type": "number", "minimum": -200, "maximum": 1700,
                       "description": "kg1000 with the KG50 unloading, section 1"},
           "tank_psi": {"type": ["number", "null"], "minimum": -50, "maximum": 2500,
-                       "description": "Omit or null when tank_pressure_disabled"}
+                       "description": "Only with pressure_role ox_tank; omit or null otherwise"},
+          "chamber_psi": {"type": ["number", "null"], "minimum": -50, "maximum": 2500,
+                          "description": "Only with pressure_role chamber; omit or null otherwise"}
         }
       }
     }
@@ -195,10 +226,27 @@ Example (`integration/htfp-live-request.json`):
   "source": "HTFP",
   "stream_id": "htfp-boot-3f2a",
   "seq": 4711,
+  "pressure_role": "ox_tank",
   "tank_pressure_disabled": false,
   "samples": [
     {"utc_ms": 1767225600000, "kg1000": 0.42, "kg50": 7.95, "load_kg": 0.42, "tank_psi": 612.4},
     {"utc_ms": 1767225600001, "kg1000": 0.43, "kg50": 7.95, "load_kg": 0.43, "tank_psi": 612.4}
+  ]
+}
+```
+
+The PT as the chamber PT (`integration/htfp-live-request-chamber.json`):
+
+```json
+{
+  "schema": "gs26.htfp-live.v1",
+  "source": "HTFP",
+  "stream_id": "htfp-boot-3f2b",
+  "seq": 12,
+  "pressure_role": "chamber",
+  "samples": [
+    {"utc_ms": 1767225600000, "kg1000": 0.42, "kg50": 7.95, "load_kg": 0.42, "chamber_psi": 14.2},
+    {"utc_ms": 1767225600001, "kg1000": 0.43, "kg50": 7.95, "load_kg": 0.43, "chamber_psi": 14.2}
   ]
 }
 ```
@@ -208,21 +256,28 @@ Timestamps are GS network time: sync the HTFP clock from
 
 ### Validation
 
-* Structure (`schema`, `source`, `stream_id`, unknown fields, JSON numbers):
-  the whole batch is refused with `400`. More than 1000 samples: `413`.
+* Structure (`schema`, `source`, `stream_id`, unknown fields, JSON numbers,
+  an unknown `pressure_role`): the whole batch is refused with `400`. More
+  than 1000 samples: `413`.
+* Pressure role: `pressure_role` and `tank_pressure_disabled` that contradict
+  each other, or any sample with a `tank_psi` value outside the `ox_tank`
+  role or a `chamber_psi` value outside the `chamber` role (null counts as
+  omitted): the whole batch is refused with `400 pressure_role` and a
+  message naming the field and the role
+  (`integration/htfp-live-reply-role-contradiction.json`).
 * Per sample, dropped and counted, the rest of the batch accepted:
   - `utc_ms` at or before the stream's last accepted sample (a resend, or out
     of order inside the batch): `duplicates`;
-  - a value outside its range above, or a `tank_psi` outside its range while
-    pressure is enabled: `out_of_range`.
+  - a value outside its range above (`tank_psi` and `chamber_psi` included):
+    `out_of_range`.
 * `kg50` missing while `kg50_absent` is false: the sample is dropped and
   counted in `kg50_missing` (its `load_kg` has no defined unloading term).
   With `kg50_absent: true` a missing `kg50` is no fault, a value sent anyway
   is ignored, and the station records `kg50` as null.
-* `tank_psi` missing while `tank_pressure_disabled` is false: the sample is
-  accepted and counted in `tank_psi_missing` (a fault indicator). With
-  `tank_pressure_disabled: true` a missing value is no fault and a value sent
-  anyway is dropped (`tank_psi_ignored`).
+* `tank_psi` missing in the `ox_tank` role, or `chamber_psi` missing in the
+  `chamber` role: the sample is accepted and counted in `tank_psi_missing` /
+  `chamber_psi_missing` (fault indicators, also in `flags`). In the other
+  roles the field's absence is no fault.
 * Clock skew, `clock_skew_ms = GS network now - newest utc_ms` (positive: late):
   - -250 ms to +5 s: accepted;
   - -2 s to -250 ms, or +5 s to +30 s: accepted, `flags` has `clock_skew`;
@@ -234,7 +289,7 @@ Timestamps are GS network time: sync the HTFP clock from
 | Status | `status` / `code` | Meaning, client action |
 | --- | --- | --- |
 | `200` | `ok` | Accepted (see counts and `flags`). Continue. |
-| `400` | `error` / `invalid_json`, `schema`, `source`, `stream_id` | Fix the client; do not resend. |
+| `400` | `error` / `invalid_json`, `schema`, `source`, `stream_id`, `pressure_role` | Fix the client; do not resend. |
 | `401` | (text) | No or expired token: log in again or use a valid token. |
 | `403` | (text) | Token lacks `upload_board_data`. |
 | `409` | `error` / `clock_skew` | Resync from `server_utc_ms`, then send new samples. |
@@ -249,7 +304,7 @@ Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
 {
   "status": "ok",
   "seq": 4711,
-  "accepted": 5, "duplicates": 0, "out_of_range": 0, "tank_psi_missing": 1, "tank_psi_ignored": 0,
+  "accepted": 5, "duplicates": 0, "out_of_range": 0, "tank_psi_missing": 1, "chamber_psi_missing": 0,
   "kg50_missing": 0,
   "last_accepted_utc_ms": 1767225600004,
   "server_utc_ms": 1767225600090,
@@ -265,6 +320,13 @@ Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
     "tank_pt_suspect": false,
     "fire_t0_utc_ms": 1767225600000, "fire_final": false,
     "valve_board_present": true, "htfp_present": true
+  },
+  "chamber_pressure_source": {
+    "source": "daq", "reason": "DAQ chamber PT installed and healthy",
+    "daq": "healthy", "htfp": "disabled_at_source", "secondary": null,
+    "chamber_pt_suspect": false,
+    "fire_t0_utc_ms": 1767225600000, "fire_final": false,
+    "daq_present": true, "htfp_present": false
   }
 }
 ```
@@ -295,23 +357,30 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
 * After `409 clock_skew`: drop the batch and resync the clock (the HTFP uses
   the shortest round trip of its last 10 `server_utc_ms` replies).
 * `tank_pressure_disabled` follows the operator setting; `kg50_absent` is set
-  when the HTFP has no calibrated 50 kg cell.
+  when the HTFP has no calibrated 50 kg cell. A client with the pressure role
+  sends `pressure_role` (and may keep sending the agreeing
+  `tank_pressure_disabled`).
 
 ### What the station does with the samples
 
 * Records every accepted sample at full rate: one row per sample, data type
   `HTFP_LIVE`, sender `HTFP`, timestamp `utc_ms`, values
-  `[kg1000, kg50 or null, load_kg, tank_psi or null]`. Rolling recording and event
-  captures (launch, abort, sequences) include them like any telemetry; the CSV
-  and report exports list them as channels `HTFP_LIVE[0..3]`.
+  `[kg1000, kg50 or null, load_kg, tank_psi or null, chamber_psi or null]`
+  (recordings made before the pressure role have the first four). Rolling
+  recording and event captures (launch, abort, sequences) include them like
+  any telemetry; the CSV and report exports list them as channels
+  `HTFP_LIVE[0..4]`.
 * Shows 20 ms means live (the DAQ load-cell rate) in Data › Loadcell › HTFP
-  (1000 kg, 50 kg, load, tank pressure, and the selected fire tank pressure).
+  (1000 kg, 50 kg, load, tank pressure, chamber pressure, and the selected
+  fire tank pressure).
 * Nothing else: no derived value, calibration or decision reads `HTFP_LIVE`.
 
 `GET /api/ingest/live/HTFP` (`view_data` or `upload_board_data`) returns the stream status:
 `connected` (a batch in the last 2 s), `stream_id`, `last_batch_age_ms`,
-`last_accepted_utc_ms`, `clock_skew_ms`, `tank_pressure_disabled`, `kg50_absent`, `batches`,
-`refused`, `totals` (the counts above) and `tank_pressure_source`.
+`last_accepted_utc_ms`, `clock_skew_ms`, `pressure_role` (the last batch's,
+`ox_tank` before any), `tank_pressure_disabled` (`pressure_role != ox_tank`),
+`kg50_absent`, `batches`, `refused`, `totals` (the counts above),
+`tank_pressure_source` and `chamber_pressure_source`.
 
 ## 3. Tank pressure source per fire
 
@@ -327,7 +396,7 @@ Health of a PT, first match wins (field values in `valve_board` / `htfp`):
 | Health | When |
 | --- | --- |
 | `absent` | no reading for more than 1 s |
-| `disabled_at_source` | the HTFP says `tank_pressure_disabled` ("Tank PT connected to the HTFP" unticked in the HTFP UI): the HTFP is **not a candidate**, and this is never a fault |
+| `disabled_at_source` | the HTFP's `pressure_role` is not `ox_tank` (`chamber` or `off`, or the older `tank_pressure_disabled`): the HTFP is **not a candidate**, and this is never a fault |
 | `sensor_fault` | Valve Board only: an `F` (invalid), `S` (stale) or `I` (implausible) tank PT report (`gse/overpressure.rs`) from 60 s before the fire window to its end; live, also while the station does not trust the Valve Board PT as `invalid`, `implausible` or `valve_board_untrusted` |
 | `railed` | half or more of the readings of the last second at or beyond -25 / 1990 psi (the 0-2000 psi PT's ends) or invalid / over range (needs a whole second, at least 5 readings) |
 | `floating` | half or more of the readings of the last second under **40 psi**, judged only **in the fire window before T0**, where the tank is full; live, also while the station does not trust the Valve Board PT as `floating` |
@@ -409,10 +478,71 @@ Live specifics (the SD files and the burn report:
   `valve_board_present` and `htfp_present`.
 
 Whether the HTFP tank PT is a candidate is the **operator's setting in the
-HTFP UI** ("Tank PT connected to the HTFP", remembered; unticked sends
-`tank_pressure_disabled`). The station does not drive it: it chooses per
-fire, and the HTFP PT is the fallback when the Valve Board PT is faulted,
-which may only show during the burn.
+HTFP UI** (its pressure role, remembered; anything but `ox_tank` sends
+`pressure_role` `chamber` or `off`, and `tank_pressure_disabled: true`). The
+station does not drive it: it chooses per fire, and the HTFP PT is the
+fallback when the Valve Board PT is faulted, which may only show during the
+burn.
+
+### 3.1 Chamber pressure source per fire
+
+**The rule** (`backend/src/chamber_source.rs`; the same text is in
+[external-board-sd-format.md](external-board-sd-format.md) section 6.1). A
+fire uses exactly **one** combustion chamber PT: the **DAQ chamber PT** when
+it is installed and healthy, else the **HTFP PT** in its `chamber` role. They
+are never summed or averaged; the other one stays recorded and shown as the
+secondary trace.
+
+Health of a chamber PT, first match wins (field values in `daq` / `htfp`):
+
+| Health | When |
+| --- | --- |
+| `not_installed` | DAQ, live: the station's chamber PT setting says none is connected (`COMBUSTION_CHAMBER_PT_INSTALLED` 0) |
+| `disabled_at_source` | HTFP: its `pressure_role` is not `chamber`; never a fault |
+| `absent` | no reading for more than 1 s (after the fire: in the judged span, or a gap over 1 s in it) |
+| `over_range` | an over-range reading (ADC beyond full scale, the ±inf marker): live, in the last 60 s or since 60 s before the fire window; after the fire, in the judged span |
+| `no_signal` | DAQ, live: the DAQ's `chamber_no_signal` input fault (DAQ_INPUT_HEALTH, raised by the DAQ only in the burn); after the fire, either PT: no pressure rise (burn peak no more than 5 psi over the pre-ignition level, the burn report's `chamber_pt_invalid`) |
+| `invalid` | DAQ, live: `COMBUSTION_CHAMBER_RANGE_STATUS` outside the PT's nominal range (0-1000 psig, 0-5 V) for a whole second |
+| `healthy` | none of these |
+
+The decision, the same everywhere:
+
+1. the DAQ chamber PT when it is `healthy`;
+2. else the HTFP chamber PT when it is usable (not `absent`, not
+   `disabled_at_source`), `reason` naming the DAQ PT's problem;
+3. else the DAQ chamber PT anyway when it is usable (not `absent`, not
+   `not_installed`), with `chamber_pt_suspect: true` (and the burn report's
+   `chamber_pt_suspect` info flag);
+4. else `none`.
+
+It is reported as `chamber_pressure_source`, the same shape as
+`tank_pressure_source`: `source` (`daq`, `htfp`, `none`), `reason`, `daq`,
+`htfp` (the health values above), `secondary` (the other source, or null)
+and `chamber_pt_suspect`. Live it adds `fire_t0_utc_ms`, `fire_final`,
+`daq_present` and `htfp_present`, exactly like the tank's.
+
+* **Live** (`htfp_live/chamber_source.rs`, T0 = the launch clock's): the DAQ
+  PT is `COMBUSTION_CHAMBER_PRESSURE` (with `COMBUSTION_CHAMBER_RANGE_STATUS`
+  and `COMBUSTION_CHAMBER_PT_INSTALLED`) from `DAQ` as it arrives; the HTFP
+  PT is present while a batch with `chamber_psi` was recorded in the last
+  second. Picked when the fire window opens and switched **once**, from the
+  DAQ PT to the HTFP PT (for example when the DAQ raises `chamber_no_signal`
+  at T+1.5 s); never back. The pick, a switch and the window's close go out
+  as operator notifications ("Fire chamber pressure source: …"). Outside a
+  fire window the same rule is shown unlatched over the last 60 s. There is
+  no selected chamber trace; the HTFP chamber value is `HTFP_LIVE[4]`.
+* **After the fire** (`chamber_source::select`, called by the burn report,
+  T0 = the ignition reference): the DAQ PT is the merged DAQ SD
+  `chamber_pressure_v` rows and the station's `COMBUSTION_CHAMBER_PRESSURE`
+  telemetry; the HTFP PT is its file's `chamber_pressure_v` rows (role
+  `chamber`). Judged from 1.5 s before ignition to 1 s after the burn (at
+  least 3 s).
+
+**Safety.** The choice and the HTFP chamber value are display and record
+only. They never feed Abort, automatic abort, the DAQ's dead chamber PT
+check, sequencing, the safety task or any other automatic action; the DAQ's
+own chamber alerts (`chamber_no_signal`, the CRITICAL over range in the burn)
+come from the DAQ's own readings as before.
 
 ## 4. Launch clock: opening and closing the HTFP launch file
 

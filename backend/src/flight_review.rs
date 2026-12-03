@@ -213,6 +213,8 @@ fn archive_report(
         chamber_curve: Vec::new(),
         tank_pressure_source: None,
         tank_secondary_curve: Vec::new(),
+        chamber_pressure_source: None,
+        chamber_secondary_curve: Vec::new(),
         // the hybrid motor model for the archived conditions (fill, tank, supercharge, ambient, grain)
         predicted: record.fill_kg.and_then(|fill| {
             let (tank_c, sc) = crate::apogee_planner::hybrid_fit::conditions(
