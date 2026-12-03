@@ -1,0 +1,15 @@
+{
+  "already": false,
+  "board": null,
+  "bytes": 0,
+  "candidates": [],
+  "capture": null,
+  "data_from_ms": null,
+  "data_to_ms": null,
+  "file": "HTFP_LAUNCH_0003.CSV",
+  "matched_by": null,
+  "message": "format=daq version=1 is not supported: use format=external,version=1",
+  "rows": 0,
+  "status": "invalid",
+  "upload_id": null
+}

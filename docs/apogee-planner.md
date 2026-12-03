@@ -511,7 +511,16 @@ ignition, `R_post` its settled value after the burn and `F(t)` the KG1000 readin
 3. When it arrives the report is recomputed as **final** from the merged series: both
    sources aligned on network time, the DAQ SD rows preferred for the load cells (full
    rate, lossless), gaps filled from whichever source has data, provenance kept per
-   sample.
+   sample. An HTFP launch file uploaded to the capture
+   ([external board SD format](integration/external-board-sd-format.md)) also makes it
+   final; its load cells come after the DAQ's and before the telemetry
+   (`coverage.htfp_sd`, `htfp_rows`). Any board's file can be uploaded from Recordings ›
+   Board SD files and is matched to the fire by itself.
+3a. **One tank PT per fire** (`tank_source`): the Valve Board PT when present and
+   healthy (no F/S/I sensor fault report in the fire window, not railed at 2000 psi, not
+   floating near 0, not flat), else the HTFP's; never summed or averaged. The other is
+   `tank_secondary_curve`; the choice and its reason are in `tank_source` and in the
+   capture manifest's `details.tank_pressure_source`.
 4. Outputs: total impulse, burn time (5 % of peak), peak and average thrust, the curve,
    propellant consumed (fill reading at ignition minus after), effective Isp, chamber
    pressure stats if the chamber PT is valid, uncertainty, and quality flags (KG1000
@@ -628,8 +637,8 @@ tank alone 0.65, chamber alone 0.45, thrust alone 0.35, all within 0.15 s.
   materialized; the final report when a DAQ launch file is attached
   (`recording_store::board_sd::offer_file` queues the folder). A final report is
   never replaced by a provisional one; an unchanged recompute raises no second
-  notification. After a restart, captures with a DAQ file but no final report are
-  recomputed.
+  notification. After a restart, captures with a DAQ or HTFP file but no final report
+  are recomputed.
 - The ignition reference is the first VB `VALVE_STATE` main-valve open with load-cell
   data around it, else the first clear KG50 unloading (3 kg below its 3 s median) or
   KG1000 load, minus 0.15 s.
@@ -702,7 +711,8 @@ the weather's surface pressure). The motor learning reads the phases of accepted
 | `/api/model_learning/...` | see docs/model-learning.md | learned model versions (candidate, review, accept, roll back) and the flight records they learn from; a plan's `learned_model` names the version it flew |
 | `GET /api/apogee_planner/sim_environment` | view | weather snapshot for the sim |
 | `POST /api/apogee_planner/sim_environment/apply` | admin | write the plan's weather into the firmware sim's `conditions` |
-| `GET /api/burn_reports`, `GET /api/burn_reports/{id}` | view | burn reports (provisional/final); a report carries `tank_psi_max`, `environment` and `phases` (section 8.1) |
+| `GET /api/burn_reports`, `GET /api/burn_reports/{id}` | view | burn reports (provisional/final); a report carries `tank_psi_max`, `environment`, `phases` (section 8.1), `tank_source` and `tank_secondary_curve` (section 8, 3a) |
+| `POST /api/board_sd/uploads?filename=` (and `GET`, `/{upload_id}`, `/{upload_id}/attach`) | upload board data | any board's SD file, matched to its fire with no recording id; docs/integration/external-board-sd-format.md |
 | `GET /api/fire_archive` | view | archived fires, each with `phases`, `tank_psi_max`, `chamber_peak_psi` and the served `environment` |
 | `PATCH /api/fire_archive/{id}` | send commands | review: status, exclude_from_fit, notes, metadata |
 | `POST /api/fire_archive/import` | admin | import a past fire record |

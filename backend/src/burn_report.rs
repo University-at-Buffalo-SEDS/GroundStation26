@@ -10,7 +10,12 @@
 //! - **Final:** when the DAQ's SD launch file is attached to the capture
 //!   (`recording_store::board_sd::offer_file`) the report is recomputed from
 //!   the merged DAQ SD + telemetry series (DAQ preferred for the load cells
-//!   and the chamber PT) and marked final.
+//!   and the chamber PT) and marked final. An external board's launch file
+//!   (the HTFP's, docs/integration/external-board-sd-format.md) is merged
+//!   the same way (after the DAQ's, before the telemetry) and also makes it
+//!   final.
+//! - **Tank pressure:** one source per fire, the Valve Board PT when present
+//!   and healthy, else the HTFP's (`tank_source`); never summed or averaged.
 //!
 //! Each saved report feeds the fire archive as a pending record; HITL or
 //! simulator reports are marked simulated and kept out of the motor fit.
@@ -33,6 +38,7 @@ pub(crate) mod merge;
 pub(crate) mod phases;
 #[cfg(test)]
 pub(crate) mod phases_tests;
+pub(crate) mod tank_source;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod thrust;
@@ -69,6 +75,11 @@ pub struct Coverage {
     pub gs_telemetry: bool,
     pub daq_rows: usize,
     pub gs_rows: usize,
+    /// An external board's (HTFP) SD launch file is merged.
+    #[serde(default)]
+    pub htfp_sd: bool,
+    #[serde(default)]
+    pub htfp_rows: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -148,6 +159,14 @@ pub struct BurnReport {
     /// The conditions at the fire.
     #[serde(default)]
     pub environment: Environment,
+    /// Which tank PT `tank_curve` and the tank values come from, and why
+    /// (`tank_source.rs`).
+    #[serde(default)]
+    pub tank_source: Option<tank_source::TankSource>,
+    /// The other tank PT (`tank_source.secondary`), 0.1 s bin medians: shown,
+    /// never combined with the chosen one.
+    #[serde(default)]
+    pub tank_secondary_curve: Vec<[f64; 2]>,
 }
 
 /// The conditions at the fire: the fill and N2O state from the burn's own
@@ -408,6 +427,13 @@ pub(crate) struct Inputs {
     pub channels: HashMap<Channel, Vec<Sample>>,
     /// Main valve open (VB VALVE_STATE valve 0) times seen.
     pub valve_open_ms: Vec<i64>,
+    /// An external board's (HTFP) tank PT: a second tank source, never merged
+    /// into [`Channel::Tank`] (the Valve Board's).
+    pub htfp_tank: Vec<Sample>,
+    /// The external board's file says `tank_pressure_disabled=1`.
+    pub htfp_tank_disabled: bool,
+    /// Valve Board tank PT sensor fault reports (F/S/I warnings) seen, network ms.
+    pub vb_sensor_faults: Vec<i64>,
 }
 
 impl Inputs {
@@ -442,6 +468,30 @@ impl Inputs {
                 value,
                 source: Source::GsTelemetry,
             });
+        }
+    }
+    /// Merges an external board's SD rows in after the DAQ's: for the load
+    /// cells and the chamber the order is DAQ SD, then the external board,
+    /// then the station's telemetry; its tank PT stays a separate source.
+    pub(crate) fn merge_external(&mut self, rows: Vec<(Channel, Sample)>, tank_disabled: bool) {
+        self.htfp_tank_disabled |= tank_disabled;
+        let mut ext: HashMap<Channel, Vec<Sample>> = HashMap::new();
+        for (channel, sample) in rows {
+            if channel == Channel::Tank {
+                self.htfp_tank.push(sample);
+            } else {
+                ext.entry(channel).or_default().push(sample);
+            }
+        }
+        self.htfp_tank.sort_by_key(|s| s.t_ms);
+        for (channel, ext) in ext {
+            let current = self.channels.remove(&channel).unwrap_or_default();
+            let (sd, gs): (Vec<Sample>, Vec<Sample>) =
+                current.into_iter().partition(|s| s.source == Source::DaqSd);
+            let merged = merge::merge(&merge::merge(&sd, &ext), &gs);
+            if !merged.is_empty() {
+                self.channels.insert(channel, merged);
+            }
         }
     }
     /// Merges DAQ SD rows in, per channel, keeping the preferred source.
@@ -635,7 +685,52 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
             ),
         ));
     }
-    let tank = rel(Channel::Tank);
+    // One tank PT per fire: the Valve Board's when present and healthy,
+    // else the HTFP's; the other is kept as the secondary trace.
+    let vb_tank = rel(Channel::Tank);
+    let htfp_tank: Vec<(f64, f64)> = inputs
+        .htfp_tank
+        .iter()
+        .filter(|s| s.t_ms >= t0 - PRE_MS && s.t_ms <= t0 + POST_MS && s.value.is_finite())
+        .map(|s| ((s.t_ms - t0) as f64 / 1000.0, s.value))
+        .collect();
+    let vb_faults = inputs
+        .vb_sensor_faults
+        .iter()
+        .filter(|t| **t >= t0 - PRE_MS && **t <= t0 + POST_MS)
+        .count();
+    let tank_choice = tank_source::select(
+        &vb_tank,
+        &htfp_tank,
+        vb_faults,
+        inputs.htfp_tank_disabled,
+        thrust.burn_end_s,
+    );
+    let (tank, secondary_tank) = if tank_choice.used == tank_source::HTFP {
+        (htfp_tank, vb_tank)
+    } else {
+        (vb_tank, htfp_tank)
+    };
+    let tank_secondary_curve = if tank_choice.secondary.is_some() {
+        binned(&secondary_tank, 12.0)
+    } else {
+        Vec::new()
+    };
+    if tank_choice.used == tank_source::HTFP {
+        flags.push(Flag::new(
+            "tank_pt_htfp",
+            "info",
+            format!("tank pressure from the HTFP: {}", tank_choice.reason),
+        ));
+    } else if tank_choice.used == tank_source::VALVE_BOARD
+        && tank_choice.valve_board != tank_source::Health::Healthy
+    {
+        flags.push(Flag::new(
+            "tank_pt_suspect",
+            "warn",
+            format!("tank pressure: {}", tank_choice.reason),
+        ));
+    }
     let tank_at = median(
         tank.iter()
             .filter(|(t, _)| *t >= -1.5 && *t <= -0.05)
@@ -720,13 +815,21 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
             .filter(|s| s.source == source && (s.t_ms - t0).abs() <= POST_MS)
             .count()
     };
+    let htfp_rows = count(Source::HtfpSd)
+        + inputs
+            .htfp_tank
+            .iter()
+            .filter(|s| (s.t_ms - t0).abs() <= POST_MS)
+            .count();
     let coverage = Coverage {
         daq_sd: count(Source::DaqSd) > 0,
         gs_telemetry: count(Source::GsTelemetry) > 0,
         daq_rows: count(Source::DaqSd),
         gs_rows: count(Source::GsTelemetry),
+        htfp_sd: htfp_rows > 0,
+        htfp_rows,
     };
-    if !coverage.daq_sd {
+    if !coverage.daq_sd && !coverage.htfp_sd {
         flags.push(Flag::new("telemetry_only", "info", "computed from the station telemetry alone; the DAQ SD launch file has not been merged yet"));
     }
     if meta.simulated {
@@ -736,7 +839,7 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
             "HITL or simulator data: excluded from the motor fit by default",
         ));
     }
-    let status = if coverage.daq_sd {
+    let status = if coverage.daq_sd || coverage.htfp_sd {
         Status::Final
     } else {
         Status::Provisional
@@ -790,6 +893,8 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
             Some((thrust.kg50_pre_kg * 1000.0).round() / 1000.0),
             tank_at.map(|p| (p * 10.0).round() / 10.0),
         ),
+        tank_source: Some(tank_choice),
+        tank_secondary_curve,
     })
 }
 
@@ -885,8 +990,13 @@ pub(crate) fn tick(state: &Arc<AppState>, root: &Path) {
             rt.scanned = true;
             // After a restart: captures with a DAQ file but no final report.
             for folder in flight_folders(root) {
-                let has_daq = crate::recording_store::read_manifest(&folder)
-                    .is_some_and(|m| m.board_sd.iter().any(|e| e.board == "DAQ"));
+                let has_daq = crate::recording_store::read_manifest(&folder).is_some_and(|m| {
+                    m.board_sd.iter().any(|e| {
+                        e.board == "DAQ"
+                            || crate::recording_store::board_sd::EXTERNAL_BOARDS
+                                .contains(&e.board.as_str())
+                    })
+                });
                 let final_saved = read_report(&folder).is_some_and(|r| r.status == Status::Final);
                 if has_daq && !final_saved && !rt.queue.contains(&folder) {
                     rt.queue.push(folder);
@@ -1044,8 +1154,44 @@ async fn read_capture_telemetry(db_path: &Path, inputs: &mut Inputs) -> anyhow::
             &values,
         );
     }
+    // Valve Board tank PT sensor fault reports (F/S/I), as the station
+    // recorded them (gse::overpressure::board_warning).
+    let faults: Vec<i64> = sqlx::query_scalar(
+        "SELECT timestamp_ms FROM alerts WHERE message LIKE 'Valve Board overpressure sensor%'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap_or_default();
+    inputs.vb_sensor_faults.extend(faults);
     pool.close().await;
     Ok(())
+}
+
+/// Network-UTC rows of the external boards' (HTFP) attached files, and
+/// whether any of them says `tank_pressure_disabled=1`.
+pub(crate) fn external_rows(folder: &Path, manifest: &Manifest) -> (Vec<(Channel, Sample)>, bool) {
+    let mut rows = Vec::new();
+    let mut tank_disabled = false;
+    for entry in manifest
+        .board_sd
+        .iter()
+        .filter(|e| crate::recording_store::board_sd::EXTERNAL_BOARDS.contains(&e.board.as_str()))
+    {
+        tank_disabled |= entry
+            .sd_format
+            .as_ref()
+            .is_some_and(|f| f.tank_pressure_disabled);
+        let dir = folder
+            .join(crate::recording_store::board_sd::BOARD_SD_DIR)
+            .join(&entry.board);
+        for name in std::iter::once(&entry.file).chain(entry.lead_up_file.iter()) {
+            match merge::read_external_csv(&dir.join(name)) {
+                Ok(mut r) => rows.append(&mut r),
+                Err(error) => log::warn!("burn report: cannot read {name}: {error}"),
+            }
+        }
+    }
+    (rows, tank_disabled)
 }
 
 pub(crate) fn daq_rows(folder: &Path, manifest: &Manifest) -> Vec<(Channel, Sample)> {
@@ -1108,8 +1254,15 @@ pub(crate) async fn recompute_folder_in(
     }
     let folder_owned = folder.to_path_buf();
     let manifest_owned = manifest.clone();
-    let daq = tokio::task::spawn_blocking(move || daq_rows(&folder_owned, &manifest_owned)).await?;
+    let (daq, (external, tank_disabled)) = tokio::task::spawn_blocking(move || {
+        (
+            daq_rows(&folder_owned, &manifest_owned),
+            external_rows(&folder_owned, &manifest_owned),
+        )
+    })
+    .await?;
     inputs.merge_daq(daq);
+    inputs.merge_external(external, tank_disabled);
     let folder_name = folder
         .file_name()
         .and_then(|n| n.to_str())
@@ -1144,6 +1297,14 @@ pub(crate) async fn recompute_folder_in(
             .map_err(|e| log::warn!("fire archive: {e}"))
             .ok();
     save(folder, &report)?;
+    if let Some(choice) = &report.tank_source {
+        // The capture shows the fire's tank PT source too.
+        crate::recording_store::board_sd::set_detail(
+            folder,
+            "tank_pressure_source",
+            serde_json::to_value(choice).unwrap_or_default(),
+        )?;
+    }
     if previous
         .is_some_and(|p| p.status == report.status && p.total_impulse_ns == report.total_impulse_ns)
     {

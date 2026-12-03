@@ -54,6 +54,10 @@ independently.
   from the UI by a controlled restart, on the primary and the RRLS.
 - [Always-on recording](backend/rolling-recording.md): the rolling ring, protected
   event captures, disk policy and the recordings API.
+- [External board SD files](integration/external-board-sd-format.md): the file format an
+  external board (the HTFP) writes, uploading any board's SD files without a recording id
+  (`/api/board_sd/uploads`, board data upload tokens, permission `upload_board_data`),
+  matching to the fire, and the one-tank-PT-per-fire rule.
 - [Station power](backend/host-power.md): admin power off / reboot and the one-time
   host helper setup.
 

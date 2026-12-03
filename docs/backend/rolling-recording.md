@@ -115,8 +115,9 @@ Actions tab.
 
 ## Board SD launch files
 
-FC (`irec_LAUNCH-*.csv`) and DAQ (`DAQ_LAUNCH_*.CSV`) launch files follow the
-GS launch capture automatically, in every station mode (launch, HITL run or,
+FC (`irec_LAUNCH-*.csv`), DAQ (`DAQ_LAUNCH_*.CSV`) and external-board
+(`HTFP_LAUNCH_*.CSV`, [external board SD format](../integration/external-board-sd-format.md))
+launch files follow the GS launch capture automatically, in every station mode (launch, HITL run or,
 without a launch capture, the integrated ground test capture):
 
 * **DAQ, over the network.** When a launch capture (not a HITL run) is saved, the station
@@ -126,6 +127,14 @@ without a launch capture, the integrated ground test capture):
 * **FC (and DAQ), by SD import.** The FC does not serve its card over the
   network; a launch file imported against any recording (Data Export › SD
   recovery) is matched as well. The SD import itself is unchanged.
+* **Any board, by upload.** `POST /api/board_sd/uploads?filename=<name>`
+  (Recordings › Board SD files, or an unattended client with a board data
+  upload token, permission `upload_board_data`) takes one file with no
+  recording id; the station matches it to its fire, waits for a capture still
+  recording, or lists candidates when several or none fit (`matched`,
+  `pending`, `ambiguous`, `no_capture`, `invalid`). Details, the HTFP file
+  format and the token endpoints:
+  [external board SD format](../integration/external-board-sd-format.md).
 * **Matching.** A file's network-UTC rows (`time_source=network`) must
   overlap a capture window (±5 s); a launch or HITL capture wins over an
   overlapping ground-test capture. Files with only local time cannot be

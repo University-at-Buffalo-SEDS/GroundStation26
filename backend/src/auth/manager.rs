@@ -306,6 +306,9 @@ impl AuthManager {
             if is_watch_token(token) {
                 return self.authorize_watch(db, token, required).await;
             }
+            if is_upload_token(token) {
+                return self.authorize_upload_token(db, token, required).await;
+            }
             let row = sqlx::query(
                 r#"
                 SELECT username, session_type, can_view_data, can_send_commands, expires_at_ms
@@ -347,6 +350,7 @@ impl AuthManager {
                 voice_transmit: false,
                 camera_publish: false,
                 sign_checklists: false,
+                upload_board_data: false,
             }
             .normalized();
 
@@ -369,6 +373,7 @@ impl AuthManager {
             permissions.voice_transmit = current.voice_transmit && current.view_data;
             permissions.camera_publish = current.camera_publish && current.view_data;
             permissions.sign_checklists = current.sign_checklists && current.view_data;
+            permissions.upload_board_data = current.upload_board_data;
             let (command_access, calibration_access) = configured_user_access(&config, &username);
             let principal = AuthPrincipal {
                 roles: user.roles.clone(),
@@ -397,6 +402,7 @@ impl AuthManager {
         permissions.voice_transmit = false;
         permissions.camera_publish = false;
         permissions.sign_checklists = false;
+        permissions.upload_board_data = false;
         if !permissions.allows(required) {
             return Err(AuthFailure::Unauthorized(
                 "authentication required".to_string(),
@@ -440,6 +446,7 @@ impl AuthManager {
                         voice_transmit: false,
                         camera_publish: false,
                         sign_checklists: false,
+                        upload_board_data: false,
                         ..config.anonymous.normalized()
                     },
                     expires_at_ms: None,

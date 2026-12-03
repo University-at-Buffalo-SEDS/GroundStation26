@@ -1,6 +1,8 @@
-//! Merging the DAQ SD launch file with the station's live telemetry.
+//! Merging the DAQ SD launch file (and an external board's, such as the
+//! HTFP's: docs/integration/external-board-sd-format.md) with the station's
+//! live telemetry.
 //!
-//! Both are on network time (the DAQ's rows carry `time_source = network`,
+//! All are on network time (the DAQ's rows carry `time_source = network`,
 //! the station's rows their source timestamp). Per channel, the preferred
 //! source's samples are kept as they are and the other source fills only
 //! the stretches the preferred one does not cover. Every sample keeps its
@@ -14,6 +16,8 @@ use std::path::Path;
 pub enum Source {
     DaqSd,
     GsTelemetry,
+    /// An external board's SD launch file (`HTFP_LAUNCH_*.CSV`).
+    HtfpSd,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,6 +63,17 @@ impl Channel {
             Self::Kg50 => &["kg50_network", "kg50_v"],
             Self::Tank => &["valve_pressure_psi"],
             Self::Chamber => &["chamber_pressure_raw_volts_psi", "chamber_pressure_v"],
+        }
+    }
+    /// The external-board SD format's labels of this channel: the same
+    /// per-sample volts records as the DAQ's (`raw_value` ADC-pin volts,
+    /// `value` and `calibrated_value` kg or psig) and the board's own tank PT.
+    pub(crate) fn external_sensors(self) -> &'static [&'static str] {
+        match self {
+            Self::Kg1000 => &["kg1000_v"],
+            Self::Kg50 => &["kg50_v"],
+            Self::Tank => &["tank_pressure_v"],
+            Self::Chamber => &["chamber_pressure_v"],
         }
     }
     /// The DAQ samples its load cells and the chamber PT itself; the tank PT
@@ -118,14 +133,37 @@ pub(crate) fn read_daq_csv(path: &Path) -> std::io::Result<Vec<(Channel, Sample)
 }
 
 pub(crate) fn parse_daq_line(line: &str) -> Option<(Channel, Sample)> {
+    parse_sd_line(line, Source::DaqSd)
+}
+
+/// Network-UTC rows of the four channels from an external board's SD file.
+pub(crate) fn read_external_csv(path: &Path) -> std::io::Result<Vec<(Channel, Sample)>> {
+    let reader = BufReader::new(std::fs::File::open(path)?);
+    let mut out = Vec::new();
+    for line in reader.lines() {
+        let line = line?;
+        if line.is_empty() || line.starts_with('#') || line.starts_with("timestamp_ms") {
+            continue;
+        }
+        if let Some(row) = parse_sd_line(&line, Source::HtfpSd) {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// One board SD row of a known sensor on network time.
+pub(crate) fn parse_sd_line(line: &str, source: Source) -> Option<(Channel, Sample)> {
     let fields = csv_fields(line);
     if fields.len() < 8 || fields[7].trim() != "network" {
         return None;
     }
     let sensor = fields[2].trim();
-    let channel = Channel::ALL
-        .into_iter()
-        .find(|c| c.daq_sensors().contains(&sensor))?;
+    let channel = Channel::ALL.into_iter().find(|c| match source {
+        Source::DaqSd => c.daq_sensors().contains(&sensor),
+        Source::HtfpSd => c.external_sensors().contains(&sensor),
+        Source::GsTelemetry => false,
+    })?;
     let t_ms = fields[0].trim().parse::<i64>().ok()?;
     // `inf` / `-inf` is an over-range bin (format v4): kept as the marker.
     let value = [3usize, 6]
@@ -137,7 +175,7 @@ pub(crate) fn parse_daq_line(line: &str) -> Option<(Channel, Sample)> {
         Sample {
             t_ms,
             value,
-            source: Source::DaqSd,
+            source,
         },
     ))
 }

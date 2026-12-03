@@ -77,9 +77,11 @@ macro_rules! permission_set {
 }
 
 mod manager;
+mod upload_tokens;
 mod users;
 #[cfg(test)]
 use manager::*;
+pub use upload_tokens::*;
 pub use users::*;
 
 permission_set! {
@@ -89,6 +91,7 @@ permission_set! {
     voice_transmit => VoiceTransmit,
     camera_publish => CameraPublish,
     sign_checklists => SignChecklists,
+    upload_board_data => UploadBoardData,
 }
 
 impl Permissions {
@@ -117,6 +120,9 @@ impl Permissions {
             Permission::VoiceTransmit => normalized.view_data && normalized.voice_transmit,
             Permission::CameraPublish => normalized.view_data && normalized.camera_publish,
             Permission::SignChecklists => normalized.view_data && normalized.sign_checklists,
+            // Uploading board SD files needs no view access: an unattended
+            // board client holds this alone (docs/integration/external-board-sd-format.md).
+            Permission::UploadBoardData => normalized.upload_board_data,
         }
     }
 }
@@ -383,6 +389,7 @@ mod stream_role_tests {
                 voice_transmit: false,
                 camera_publish: false,
                 sign_checklists: false,
+                upload_board_data: false,
             },
             expires_at_ms: None,
             anonymous,

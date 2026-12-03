@@ -1874,7 +1874,9 @@
         "daq_rows": 6000,
         "daq_sd": true,
         "gs_rows": 1798,
-        "gs_telemetry": true
+        "gs_telemetry": true,
+        "htfp_rows": 0,
+        "htfp_sd": false
       },
       "created_ms": 1767225600000,
       "curve": [
@@ -2306,7 +2308,9 @@
       },
       "fill_after_kg": 0.0,
       "fill_at_ignition_kg": 6.0,
-      "flags": [],
+      "flags": [
+        "tank_pt_suspect"
+      ],
       "fuel_kg": null,
       "id": "review.event.launch.2027-01-15_09-00-00_fire.db",
       "ignition_ms": 1800000000000,
@@ -4266,6 +4270,11 @@
           "code": "kg50_slope",
           "message": "the KG50 term scales with the fill-cell slope, which has not been verified with a known mass on the stand",
           "severity": "info"
+        },
+        {
+          "code": "tank_pt_suspect",
+          "message": "tank pressure: Valve Board PT flat: does not move through the burn and no HTFP tank PT (no readings around the burn): its readings are suspect",
+          "severity": "warn"
         }
       ],
       "simulated": false,
@@ -4756,6 +4765,13 @@
       "tank_psi_at_ignition": 400.0,
       "tank_psi_end": 400.0,
       "tank_psi_max": 400.0,
+      "tank_secondary_curve": [],
+      "tank_source": {
+        "htfp": "absent",
+        "reason": "Valve Board PT flat: does not move through the burn and no HTFP tank PT (no readings around the burn): its readings are suspect",
+        "used": "valve_board",
+        "valve_board": "flat"
+      },
       "total_impulse_ns": 10724.2
     },
     "report_origin": "computed",

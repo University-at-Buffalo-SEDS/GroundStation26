@@ -1,0 +1,28 @@
+timestamp_ms,monotonic_ms,sensor,value,raw_adc_code,raw_value,calibrated_value,time_source,adc_temperature_c,adc_temperature_code,uptime_ticks,uptime_frequency_hz,record_sequence
+# seds-sd,format=external,version=1,board=HTFP,firmware=htfp-1.0.0,tick_hz=1000
+# seds-sd-records,kg1000_v:v=kg:a=code:r=V:c=kg,kg50_v:v=kg:a=code:r=V:c=kg,tank_pressure_v:v=psig:a=code:r=V:c=psig,load_kg:v=kg
+# calibration,kg1000_slope=400,kg1000_intercept=0,kg50_c0=0,kg50_c1=20,kg50_c2=0,kg50_c3=0,kg50_c4=0,kg50_tare=0,tank_slope_psi_per_v=250,tank_intercept_psi=-125,loadcell_input=adc_volts
+# channel=kg1000_v,source_node=HTFP,adc=AD7193,adc_channel=1,raw_units=V,converted_units=kg,sample_rate_hz=1000
+# channel=kg50_v,source_node=HTFP,adc=AD7193,adc_channel=0,raw_units=V,converted_units=kg,sample_rate_hz=1000
+# channel=tank_pressure_v,source_node=HTFP,adc=STM32_ADC,raw_units=V,converted_units=psig,sample_rate_hz=1000
+# channel=load_kg,source_node=HTFP,derived=kg1000_plus_kg50_unloading,converted_units=kg
+1799999999000,49000,kg1000_v,1.2,10066,0.003,1.2,network,,,49000,1000,0
+1799999999000,49000,kg50_v,8.3,1392509,0.415,8.3,network,,,49000,1000,1
+1799999999000,49000,tank_pressure_v,700.0,4095,3.3,700.0,network,,,49000,1000,2
+1799999999000,49000,load_kg,1.2,,,1.2,network,,,49000,1000,3
+1800000000000,50000,kg1000_v,1.2,10066,0.003,1.2,network,,,50000,1000,4
+1800000000000,50000,kg50_v,8.3,1392509,0.415,8.3,network,,,50000,1000,5
+1800000000000,50000,tank_pressure_v,700.0,4095,3.3,700.0,network,,,50000,1000,6
+1800000000000,50000,load_kg,1.2,,,1.2,network,,,50000,1000,7
+1800000000500,50500,kg1000_v,221.4,1857238,0.5535,221.4,network,,,50500,1000,8
+1800000000500,50500,kg50_v,4.86,815373,0.243,4.86,network,,,50500,1000,9
+1800000000500,50500,tank_pressure_v,650.0,3847,3.1,650.0,network,,,50500,1000,10
+1800000000500,50500,load_kg,221.4,,,221.4,network,,,50500,1000,11
+1800000001000,51000,kg1000_v,223.0,1870660,0.5575,223.0,network,,,51000,1000,12
+1800000001000,51000,kg50_v,-0.5,-83886,-0.025,-0.5,network,,,51000,1000,13
+1800000001000,51000,tank_pressure_v,600.0,3599,2.9,600.0,network,,,51000,1000,14
+1800000001000,51000,load_kg,223.5,,,223.5,network,,,51000,1000,15
+1800000001001,51001,kg1000_v,223.04,1870995,0.5576,223.04,network,,,51001,1000,16
+1800000001001,51001,kg50_v,-0.5,-83886,-0.025,-0.5,network,,,51001,1000,17
+1800000001001,51001,tank_pressure_v,600.0,3599,2.9,600.0,network,,,51001,1000,18
+1800000001001,51001,load_kg,223.54,,,223.54,network,,,51001,1000,19

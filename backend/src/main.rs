@@ -46,6 +46,7 @@ mod board_abort_history;
 mod board_abort_history_writer;
 mod board_config_sync;
 mod board_recovery;
+mod board_upload;
 mod buildings;
 mod bundle_cache;
 mod burn_report;

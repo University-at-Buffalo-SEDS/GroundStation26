@@ -39,6 +39,7 @@
     "send_commands": true,
     "set_system_time": false,
     "sign_checklists": false,
+    "upload_board_data": false,
     "view_data": true,
     "voice_transmit": false
   },
