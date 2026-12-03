@@ -1025,8 +1025,8 @@ async fn an_htfp_file_makes_the_report_final_and_its_tank_pt_replaces_a_flat_val
     );
     // The capture's Valve Board PT reads a constant 400 psi: flat, so the
     // HTFP's tank PT is used and the Valve Board's stays the secondary trace.
-    let source = report.tank_source.clone().unwrap();
-    assert_eq!(source.used, "htfp");
+    let source = report.tank_pressure_source.clone().unwrap();
+    assert_eq!(source.source, "htfp");
     assert_eq!(source.valve_board, tank_source::Health::Flat);
     assert_eq!(source.htfp, tank_source::Health::Healthy);
     assert_eq!(source.secondary.as_deref(), Some("valve_board"));
@@ -1042,7 +1042,7 @@ async fn an_htfp_file_makes_the_report_final_and_its_tank_pt_replaces_a_flat_val
     );
     // The capture says so too.
     let m = crate::recording_store::read_manifest(&folder).unwrap();
-    assert_eq!(m.details["tank_pressure_source"]["used"], "htfp");
+    assert_eq!(m.details["tank_pressure_source"]["source"], "htfp");
     assert_eq!(m.details["trigger_flight_state"], 7, "other details kept");
 }
 
@@ -1068,8 +1068,8 @@ async fn an_htfp_file_with_its_tank_pt_off_leaves_the_valve_board_pt_without_a_f
         .await
         .unwrap()
         .unwrap();
-    let source = report.tank_source.unwrap();
-    assert_eq!(source.used, "valve_board");
+    let source = report.tank_pressure_source.unwrap();
+    assert_eq!(source.source, "valve_board");
     assert_eq!(source.htfp, tank_source::Health::DisabledAtSource);
     assert_eq!(source.secondary, None);
     assert!(report.tank_secondary_curve.is_empty());
@@ -1091,13 +1091,13 @@ fn the_tank_source_is_the_healthy_valve_board_pt_else_the_htfp_never_both() {
     let htfp = falling(700.0);
     let both = select(&vb, &htfp, 0, false, 5.0);
     assert_eq!(
-        (both.used.as_str(), both.secondary.as_deref()),
+        (both.source.as_str(), both.secondary.as_deref()),
         ("valve_board", Some("htfp"))
     );
     // A sensor fault report in the fire window: the HTFP.
     let faulted = select(&vb, &htfp, 1, false, 5.0);
     assert_eq!(
-        (faulted.used.as_str(), faulted.valve_board),
+        (faulted.source.as_str(), faulted.valve_board),
         ("htfp", Health::SensorFault)
     );
     // Floating (0 with spikes) and railed (2000 psi) Valve Board PTs.
@@ -1112,16 +1112,78 @@ fn the_tank_source_is_the_healthy_valve_board_pt_else_the_htfp_never_both() {
     );
     let railed: Vec<(f64, f64)> = vb.iter().map(|(t, _)| (*t, 2000.0)).collect();
     let r = select(&railed, &htfp, 0, false, 5.0);
-    assert_eq!((r.used.as_str(), r.valve_board), ("htfp", Health::Railed));
+    assert_eq!((r.source.as_str(), r.valve_board), ("htfp", Health::Railed));
     // No HTFP tank: the Valve Board PT even when suspect, said so.
     let alone = select(&railed, &[], 0, true, 5.0);
-    assert_eq!(alone.used, "valve_board");
+    assert_eq!(alone.source, "valve_board");
     assert!(alone.reason.contains("suspect"));
+    assert!(alone.tank_pt_suspect && !both.tank_pt_suspect);
     // Neither.
-    assert_eq!(select(&[], &[], 0, false, 5.0).used, "none");
+    assert_eq!(select(&[], &[], 0, false, 5.0).source, "none");
     // No Valve Board data at all: the HTFP, no secondary.
     let only = select(&[], &htfp, 0, false, 5.0);
-    assert_eq!((only.used.as_str(), only.secondary), ("htfp", None));
+    assert_eq!((only.source.as_str(), only.secondary), ("htfp", None));
+}
+
+#[test]
+fn flat_needs_the_burn_and_a_full_tank_and_floating_needs_the_minutes_before_t0() {
+    use crate::tank_source::{Health, assess};
+    // A quiet PT repeating itself at rest is not flat; the same through the
+    // burn is.
+    let steady = |until: f64, value: f64| -> Vec<(f64, f64)> {
+        (-15..=60)
+            .map(|i| i as f64 * 0.1)
+            .map(|t| (t, if t < until { value } else { 700.0 - 60.0 * t }))
+            .collect()
+    };
+    assert_eq!(assess(&steady(0.0, 700.0), 5.0), Health::Healthy);
+    assert_eq!(assess(&steady(9.0, 700.0), 5.0), Health::Flat);
+    // A drained tank reading a constant 0 after the burn is not flat (and
+    // not floating: that is judged before T0 only).
+    let drained: Vec<(f64, f64)> = (-15..=60)
+        .map(|i| i as f64 * 0.1)
+        .map(|t| {
+            (
+                t,
+                if t < 2.0 {
+                    700.0 - 300.0 * t.max(0.0)
+                } else {
+                    0.0
+                },
+            )
+        })
+        .collect();
+    assert_eq!(assess(&drained, 2.0), Health::Healthy);
+    // A gap over 1 s inside the judged window: absent.
+    let gappy: Vec<(f64, f64)> = steady(0.0, 700.0)
+        .into_iter()
+        .filter(|(t, _)| !(1.0..2.5).contains(t))
+        .collect();
+    assert_eq!(assess(&gappy, 5.0), Health::Absent);
+}
+
+#[test]
+fn twenty_psi_of_noise_is_neither_floating_nor_flat() {
+    use crate::tank_source::{Health, assess};
+    // The Valve Board PT's noise: up to ±20 psi, connected or floating.
+    let noise = |i: i32| ((i * 37).rem_euclid(41) - 20) as f64;
+    let at = |f: &dyn Fn(f64) -> f64| -> Vec<(f64, f64)> {
+        (-15..=60)
+            .map(|i| (i as f64 * 0.1, f(i as f64 * 0.1) + noise(i)))
+            .collect()
+    };
+    // Connected, the tank full and draining: healthy.
+    assert_eq!(
+        assess(&at(&|t| 700.0 - 60.0 * t.clamp(0.0, 5.0)), 5.0),
+        Health::Healthy
+    );
+    // Connected, the tank full and a constant pressure through the burn
+    // (a stuck regulator, say): noisy, so not flat.
+    assert_eq!(assess(&at(&|_| 700.0), 5.0), Health::Healthy);
+    // A connected PT reading 50 psi before T0 is above the floating margin.
+    assert_eq!(assess(&at(&|_| 50.0), 5.0), Health::Healthy);
+    // Floating: about 0 ± 20 psi before T0.
+    assert_eq!(assess(&at(&|_| 0.0), 5.0), Health::Floating);
 }
 
 #[test]

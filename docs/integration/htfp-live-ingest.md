@@ -12,8 +12,10 @@ radio to the HTFP UI. This page is the station-side contract for:
 
 SD-card files and their automatic upload after the fire are in
 [external-board-sd-format.md](external-board-sd-format.md); both use the
-board name `HTFP`, the permission `upload_board_data` and the flag
-`tank_pressure_disabled`.
+board name `HTFP`, the permission `upload_board_data` and its upload tokens
+(described there, section 5.1), the flag `tank_pressure_disabled`, the load
+definition of section 1 here and the one tank-source rule (section 3 here,
+section 6 there).
 
 **Safety.** HTFP values are display and record only. They never feed
 overpressure protection, Abort, automatic abort, fill, fill cutoff or trim,
@@ -26,8 +28,9 @@ Board PT from the live display broadcast and notes Valve Board PT fault
 reports with a lock-free store; it changes nothing the protection uses.
 
 Code: `backend/src/thrust_load.rs` (load definition),
-`backend/src/htfp_live.rs` (ingest, status), `backend/src/htfp_live/tank_source.rs`
-(tank source per fire). Fixtures: `backend/tests/contract-fixtures/integration/htfp-live-*.json`.
+`backend/src/htfp_live.rs` (ingest, status), `backend/src/tank_source.rs` (the
+tank-source rule) and `backend/src/htfp_live/tank_source.rs` (its live
+adapter, per fire). Fixtures: `backend/tests/contract-fixtures/integration/htfp-live-*.json`.
 
 ## 1. One definition: the 1000 kg load with the KG50 unloading
 
@@ -124,26 +127,18 @@ streaming.
 
 ### Auth and permission
 
-`Authorization: Bearer <token>` with the permission **`upload_board_data`**
-("Upload and stream board data"). It grants no view or command access, and
-anonymous access never has it. Administrators hold it.
+`Authorization: Bearer <token>` with the permission **`upload_board_data`**.
+The permission, the board data upload tokens (`gsu1.…`) and accounts are
+described once, for both this endpoint and the SD upload, in
+[external-board-sd-format.md](external-board-sd-format.md) section 5.1. In
+short: an administrator issues an upload token (Admin › Board data upload
+tokens, or `POST /api/admin/upload-tokens`); it reaches
+`POST /api/ingest/live/HTFP`, `GET /api/ingest/live/HTFP` and the SD upload
+endpoints, nothing else. Every reply carries `server_utc_ms` and the launch
+clock, so the token alone is enough to stream.
 
-Creating a token, either:
-
-* **Board data upload token** (unattended clients, preferred): an
-  administrator issues one in Admin › Board data upload tokens or with
-  `POST /api/admin/upload-tokens` `{"label": "HTFP UI", "ttl_hours": 720}`; the
-  reply's `token` (`gsu1.…`) is shown once (external-board-sd-format.md
-  section 5.1). It works for this endpoint and the SD upload.
-* **An account**: an administrator creates an account (Admin › Users, or
-  `POST /api/admin/users/create` with `"permissions": {"upload_board_data": true}`,
-  plus `"view_data": true` if the same login should also read
-  `GET /api/launch_clock` and `GET /api/ingest/live/HTFP`). The HTFP logs in
-  with the challenge flow (`POST /api/auth/challenge`, `POST /api/auth/login`)
-  and uses the session token until it expires (`session_ttl_seconds`, default
-  14 days); on `401` it logs in again.
-
-`GET /api/ingest/live/HTFP` (stream status) needs `view_data`.
+`GET /api/ingest/live/HTFP` (stream status) takes `view_data` or
+`upload_board_data`.
 
 ### Request
 
@@ -266,9 +261,10 @@ Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
   "t0_utc_ms": 1767225600000,
   "tank_pressure_source": {
     "source": "valve_board", "reason": "Valve Board PT present and healthy",
+    "valve_board": "healthy", "htfp": "healthy", "secondary": "htfp",
+    "tank_pt_suspect": false,
     "fire_t0_utc_ms": 1767225600000, "fire_final": false,
-    "valve_board_present": true, "valve_board_problem": null,
-    "htfp_present": true, "htfp_pressure_disabled": false
+    "valve_board_present": true, "htfp_present": true
   }
 }
 ```
@@ -312,44 +308,96 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
   (1000 kg, 50 kg, load, tank pressure, and the selected fire tank pressure).
 * Nothing else: no derived value, calibration or decision reads `HTFP_LIVE`.
 
-`GET /api/ingest/live/HTFP` (`view_data`) returns the stream status:
+`GET /api/ingest/live/HTFP` (`view_data` or `upload_board_data`) returns the stream status:
 `connected` (a batch in the last 2 s), `stream_id`, `last_batch_age_ms`,
 `last_accepted_utc_ms`, `clock_skew_ms`, `tank_pressure_disabled`, `kg50_absent`, `batches`,
 `refused`, `totals` (the counts above) and `tank_pressure_source`.
 
 ## 3. Tank pressure source per fire
 
-The station uses **one** ox tank pressure source per fire: the **Valve Board
-PT** (`OX_TANK_PRESSURE` from `VB`) when it is present and healthy, else the
-**HTFP PT**. They are never summed or averaged; the other stays recorded as
-the secondary trace (`OX_TANK_PRESSURE`/`VB` or `HTFP_LIVE[3]`).
+**The rule** (`backend/src/tank_source.rs`; the same text is in
+[htfp-live-ingest.md](htfp-live-ingest.md) section 3 and
+[external-board-sd-format.md](external-board-sd-format.md) section 6). A fire
+uses exactly **one** ox tank PT: the **Valve Board PT** when it is present and
+healthy, else the **HTFP PT** when it is a candidate. They are never summed or
+averaged; the other one stays recorded and shown as the secondary trace.
 
-Live (this page; the SD/upload side and the burn report apply the same rule
-to merged files, external-board-sd-format.md section 6):
+Health of a PT, first match wins (field values in `valve_board` / `htfp`):
 
-* The fire window is T0 - 15 s to T0 + 20 s. At its start the Valve Board PT
-  is used unless, in the last 60 s, the board reported a tank PT fault (`F`
-  invalid, `S` stale, `I` implausible, as `gse/overpressure.rs` records them),
-  or the PT was railed (5 consecutive readings at or beyond -25/1990 psi, or
-  invalid), flat (bit-identical readings for 3 s), or absent (no reading in
-  1 s). Inside the window a reading under 20 psi for 1 s is floating.
-* If the Valve Board PT fails one of those during the window and the HTFP is
-  streaming pressure, the fire switches to the HTFP PT and stays on it for the
-  rest of the fire (never back).
-* If the HTFP has `tank_pressure_disabled`, or is not streaming, the Valve
-  Board PT is kept even when suspect (the reason says so).
+| Health | When |
+| --- | --- |
+| `absent` | no reading for more than 1 s |
+| `disabled_at_source` | the HTFP says `tank_pressure_disabled` ("Tank PT connected to the HTFP" unticked in the HTFP UI): the HTFP is **not a candidate**, and this is never a fault |
+| `sensor_fault` | Valve Board only: an `F` (invalid), `S` (stale) or `I` (implausible) tank PT report (`gse/overpressure.rs`) from 60 s before the fire window to its end |
+| `railed` | half or more of the readings of the last second at or beyond -25 / 1990 psi (the 0-2000 psi PT's ends) or invalid / over range (needs a whole second, at least 5 readings) |
+| `floating` | half or more of the readings of the last second under **40 psi**, judged only **in the fire window before T0**, where the tank is full |
+| `flat` | bit-identical readings of at least 40 psi for 3 s (at least 10 readings) lasting past T0 |
+| `healthy` | none of these |
+
+**Noise.** The Valve Board tank PT has up to **±20 psi** of noise, connected
+or floating. A floating input reads about 0 ± 20 psi, and so does a connected
+PT on a vented tank, so floating is never judged at rest and its threshold is
+twice the noise (40 psi) while the tank must be pressurized. A connected PT's
+noise never repeats one value for 3 s, so only a stuck sensor reads flat; a
+drained tank reading about 0 after the burn is not flat.
+
+The fire window is T0 - 15 s to T0 + 20 s (the DAQ launch file's). The
+decision, the same everywhere:
+
+1. the Valve Board PT when it is `healthy`;
+2. else the HTFP PT when it is usable (not `absent`, not
+   `disabled_at_source`), `reason` naming the Valve Board's problem;
+3. else the Valve Board PT anyway when it has readings, with
+   `tank_pt_suspect: true` (and the burn report's `tank_pt_suspect` warning
+   flag);
+4. else `none`.
+
+Both sides report it as `tank_pressure_source` with the same fields:
+`source` (`valve_board`, `htfp`, `none`), `reason`, `valve_board`, `htfp`
+(the health values above), `secondary` (the other source, or null) and
+`tank_pt_suspect`. The two adapters differ only in when they judge:
+
+* **Live** (`htfp_live/tank_source.rs`, T0 = the launch clock's): the source
+  is picked when the fire window opens and switched **once**, from the Valve
+  Board PT to the HTFP PT, if the Valve Board PT fails during the window
+  while the HTFP is usable; never back. Outside a fire window the same rule
+  is shown unlatched over the last 60 s (without floating and flat, which
+  need a T0).
+* **After the fire** (`tank_source::select`, called by the burn report on the
+  merged telemetry and SD files, T0 = the burn report's ignition reference):
+  the readings from 1.5 s before ignition to 1 s after the burn (at least
+  3 s), absent also meaning a gap over 1 s anywhere in that span.
+
+**Safety.** The choice is display and record only. HTFP pressure never feeds
+overpressure protection, Abort, automatic abort, fill or any other automatic
+action. A Valve Board PT judged `floating` is not real data and is never used
+for automatic abort: the station's Valve Board PT trust status reads this
+health (`valve_board` in the live `tank_pressure_source`, from the one shared
+`Health::classify`). Choosing the tank source changes nothing the overpressure
+protection or Abort uses.
+
+Live specifics (the SD files and the burn report:
+[external-board-sd-format.md](external-board-sd-format.md) section 6):
+
+* The Valve Board PT is `OX_TANK_PRESSURE` from `VB` as it arrives; the HTFP
+  PT is `tank_psi` of the recorded samples, present while a batch with tank
+  pressure arrived in the last second. The secondary trace stays recorded
+  (`OX_TANK_PRESSURE`/`VB` or `HTFP_LIVE[3]`).
 * The choice and its reason go out as an operator notification and are
   recorded as a message when the fire's source is picked, when it switches,
   and when the window closes ("Fire tank pressure recorded from …"). The
   selected trace is recorded at 20 ms as `TANK_PRESSURE_SELECTED_PSI`
   (sender `GS`, values `[psi, source]`, source 1 = Valve Board, 2 = HTFP).
-  Every ingest reply and the status carry `tank_pressure_source`.
-* Outside a fire window the same rule is shown live without latching.
+* Every ingest reply and the status carry `tank_pressure_source`: the fields
+  above plus `fire_t0_utc_ms` (the fire it belongs to, null outside a
+  window), `fire_final` (the window closed; this is the fire's record),
+  `valve_board_present` and `htfp_present`.
 
-The HTFP tank PT stream stays an **operator setting in the HTFP UI** ("Tank
-pressure from: HTFP / off (valve board)", default on). The station does not
-drive it: it chooses per fire, and the HTFP PT is the fallback when the Valve
-Board PT is faulted, which may only show during the burn.
+Whether the HTFP tank PT is a candidate is the **operator's setting in the
+HTFP UI** ("Tank PT connected to the HTFP", remembered; unticked sends
+`tank_pressure_disabled`). The station does not drive it: it chooses per
+fire, and the HTFP PT is the fallback when the Valve Board PT is faulted,
+which may only show during the burn.
 
 ## 4. Launch clock: opening and closing the HTFP launch file
 

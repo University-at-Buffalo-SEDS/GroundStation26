@@ -560,6 +560,16 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         *total += add;
     }
     stream.batches += 1;
+    // The recorded tank readings feed the HTFP side of the source rule; the
+    // reply carries the choice with them.
+    selector.observe_htfp_tank(
+        clock,
+        accepted.samples[..recorded]
+            .iter()
+            .filter_map(|(t, _, tank)| tank.map(|psi| (*t, psi))),
+    );
+    let (choice, message) = selector.evaluate(clock, t0);
+    reply.tank_pressure_source = choice;
     let rows = stream.display_rows(&accepted.samples[..recorded]);
     let selected = selector.current() == tank_source::Source::Htfp;
     let mut selected_rows = Vec::new();
@@ -572,6 +582,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         }
     }
     drop(guard);
+    announce(state, message);
     for row in rows {
         publish(state, row);
     }
@@ -682,8 +693,13 @@ pub(crate) fn status(state: &AppState, now: i64) -> Status {
 }
 
 async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    // A viewer, or the streaming client itself (an upload token holds only
+    // upload_board_data).
     if let Err(response) =
         crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+        && crate::web::authorize_headers(&state, &headers, Permission::UploadBoardData)
+            .await
+            .is_err()
     {
         return response;
     }

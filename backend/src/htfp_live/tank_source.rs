@@ -1,35 +1,20 @@
-//! One ox-tank pressure source per fire (docs/integration/htfp-live-ingest.md,
-//! "Tank pressure source"): the Valve Board PT (`OX_TANK_PRESSURE` from `VB`)
-//! when it is present and healthy, else the HTFP tank PT. The two are never
-//! summed or averaged; the other stays recorded as a secondary trace.
+//! The live adapter of the one tank pressure source rule (`crate::tank_source`,
+//! docs/integration/htfp-live-ingest.md section 3): the Valve Board PT
+//! (`OX_TANK_PRESSURE` from `VB`) when it is present and healthy, else the
+//! HTFP tank PT, chosen per fire as it happens and latched: a fire switches
+//! from the Valve Board PT to the HTFP PT at most once, never back.
 //!
 //! Display and record only. Nothing here feeds overpressure, abort, fill or
 //! any other safety decision, and the Valve Board fault note this module
 //! takes from `gse/overpressure.rs` is a lock-free store that never waits.
+use crate::tank_source::{
+    self as rule, FAULT_LOOKBACK_MS, FIRE_POST_MS, FIRE_PRE_MS, Health, Phase, TankSource, Tracker,
+};
 use serde::Serialize;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 
 /// Selected-source trace (sender `GS`): `[psi, source code]`.
 pub const SELECTED_DATA_TYPE: &str = "TANK_PRESSURE_SELECTED_PSI";
-/// The fire window, as the DAQ launch file: T0 - 15 s to T0 + 20 s.
-pub const PRE_ROLL_MS: i64 = 15_000;
-pub const POST_MS: i64 = 20_000;
-/// A source is present when its last sample is at most this old.
-pub const PRESENT_MS: i64 = 1_000;
-/// Before a window, a Valve Board fault this recent disqualifies it.
-pub const FAULT_RECENT_MS: i64 = 60_000;
-/// The VB PT reads 0-2000 psi: beyond these it is at a rail.
-pub const RAIL_LOW_PSI: f32 = -25.0;
-pub const RAIL_HIGH_PSI: f32 = 1_990.0;
-/// Consecutive railed readings that make the PT railed.
-pub const RAIL_SAMPLES: u32 = 5;
-/// In a fire window the tank is pressurized: under this for this long, the
-/// input is floating (a disconnected input reads about 0).
-pub const FLOATING_PSI: f32 = 20.0;
-pub const FLOATING_MS: i64 = 1_000;
-/// Bit-identical readings for this long (and at least this many) are flat.
-pub const FLAT_MS: i64 = 3_000;
-pub const FLAT_MIN_SAMPLES: u32 = 10;
 /// Selected-trace decimation (the DAQ load-cell display rate).
 pub const SELECTED_BIN_MS: i64 = 20;
 
@@ -55,6 +40,13 @@ impl Source {
             Self::None => "none",
         }
     }
+    fn of(choice: &TankSource) -> Self {
+        match choice.source.as_str() {
+            rule::VALVE_BOARD => Self::ValveBoard,
+            rule::HTFP => Self::Htfp,
+            _ => Self::None,
+        }
+    }
 }
 
 static BOARD_FAULT_AT: AtomicI64 = AtomicI64::new(i64::MIN);
@@ -78,46 +70,42 @@ pub(crate) fn board_fault() -> Option<(i64, char)> {
     (at != i64::MIN).then_some((at, code))
 }
 
-fn fault_name(code: char) -> &'static str {
-    match code {
-        'F' => "invalid (F)",
-        'S' => "stale (S)",
-        _ => "implausible (I)",
-    }
-}
-
+/// The live `tank_pressure_source`: the rule's fields plus the fire it
+/// belongs to and what is streaming now.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Choice {
-    pub source: Source,
-    pub reason: String,
+    #[serde(flatten)]
+    pub selected: TankSource,
     /// T0 of the fire this choice belongs to (None outside a fire window).
     pub fire_t0_utc_ms: Option<i64>,
     /// The fire window has closed and this is the fire's recorded choice.
     pub fire_final: bool,
     pub valve_board_present: bool,
-    pub valve_board_problem: Option<String>,
     pub htfp_present: bool,
-    pub htfp_pressure_disabled: bool,
+}
+
+impl Choice {
+    pub fn source(&self) -> Source {
+        Source::of(&self.selected)
+    }
 }
 
 #[derive(Clone, Debug)]
 struct Fire {
     t0: i64,
-    source: Source,
-    reason: String,
+    selected: TankSource,
     closed: bool,
 }
 
 #[derive(Default, Debug)]
 pub struct Selector {
-    vb_last: Option<i64>,
-    /// (since, value, samples) of the current run of identical readings.
-    vb_run: Option<(i64, f32, u32)>,
-    vb_bad: Option<(i64, String)>,
-    vb_rail_run: u32,
-    vb_low_since: Option<i64>,
-    htfp_last: Option<i64>,
+    vb: Tracker,
+    htfp: Tracker,
+    /// Arrival of the last HTFP batch carrying tank pressure.
+    htfp_arrival: Option<i64>,
     htfp_disabled: bool,
+    /// The launch clock's T0 at the last evaluation (judges floating and flat).
+    t0: Option<i64>,
     fire: Option<Fire>,
     last_selected_bin: Option<(Source, i64)>,
     last_choice: Option<Source>,
@@ -126,116 +114,57 @@ pub struct Selector {
 impl Selector {
     /// One Valve Board `OX_TANK_PRESSURE` reading (None: over range/invalid).
     pub fn observe_valve_board(&mut self, now: i64, psi: Option<f32>) {
-        self.vb_last = Some(now);
-        let Some(psi) = psi.filter(|p| p.is_finite()) else {
-            self.vb_bad = Some((now, "Valve Board PT reading invalid or over range".into()));
-            self.vb_run = None;
-            self.vb_low_since = None;
-            return;
-        };
-        if (RAIL_LOW_PSI..RAIL_HIGH_PSI).contains(&psi) {
-            self.vb_rail_run = 0;
-        } else {
-            self.vb_rail_run += 1;
-            if self.vb_rail_run >= RAIL_SAMPLES {
-                self.vb_bad = Some((now, format!("Valve Board PT at a rail ({psi:.0} psi)")));
-            }
-        }
-        if psi < FLOATING_PSI {
-            self.vb_low_since.get_or_insert(now);
-        } else {
-            self.vb_low_since = None;
-        }
-        match &mut self.vb_run {
-            Some((since, value, count)) if value.to_bits() == psi.to_bits() => {
-                *count += 1;
-                if now - *since >= FLAT_MS && *count >= FLAT_MIN_SAMPLES {
-                    self.vb_bad = Some((
-                        now,
-                        format!(
-                            "Valve Board PT flat at {psi:.1} psi for {:.1} s",
-                            (now - *since) as f64 / 1000.0
-                        ),
-                    ));
-                }
-            }
-            _ => self.vb_run = Some((now, psi, 1)),
-        }
+        self.vb
+            .observe(now, psi.map(f64::from), Phase::of(now, self.t0));
     }
 
-    /// An HTFP batch: whether it carried tank pressure, and the source flag.
-    pub fn observe_htfp(&mut self, now: i64, pressure_disabled: bool) {
-        self.htfp_last = Some(now);
+    /// An HTFP batch arrived; `pressure_disabled` is its source flag.
+    pub fn observe_htfp(&mut self, _now: i64, pressure_disabled: bool) {
         self.htfp_disabled = pressure_disabled;
     }
 
-    fn vb_present(&self, now: i64) -> bool {
-        self.vb_last.is_some_and(|t| now - t <= PRESENT_MS)
-    }
-    fn htfp_available(&self, now: i64) -> bool {
-        !self.htfp_disabled && self.htfp_last.is_some_and(|t| now - t <= PRESENT_MS)
-    }
-    /// Why the Valve Board PT is not usable for events at or after `since`.
-    fn vb_problem(&self, now: i64, since: i64, fault: Option<(i64, char)>) -> Option<String> {
-        self.vb_problem_in(now, since, fault, false)
-    }
-    /// `in_window`: inside a fire window, where a low reading is floating.
-    fn vb_problem_in(
-        &self,
-        now: i64,
-        since: i64,
-        fault: Option<(i64, char)>,
-        in_window: bool,
-    ) -> Option<String> {
-        if in_window && let Some(low) = self.vb_low_since.filter(|low| now - low >= FLOATING_MS) {
-            return Some(format!(
-                "Valve Board PT floating (under {FLOATING_PSI:.0} psi for {:.1} s in the fire window)",
-                (now - low) as f64 / 1000.0
-            ));
+    /// The HTFP tank readings of a batch (sample network UTC ms, psi).
+    pub fn observe_htfp_tank(&mut self, now: i64, readings: impl IntoIterator<Item = (i64, f32)>) {
+        let mut any = false;
+        for (t, psi) in readings {
+            self.htfp
+                .observe(t, Some(f64::from(psi)), Phase::of(t, self.t0));
+            any = true;
         }
-        if let Some((_, code)) = fault.filter(|(at, _)| *at >= since && *at <= now) {
-            return Some(format!(
-                "Valve Board reported its tank PT {}",
-                fault_name(code)
-            ));
+        if any {
+            self.htfp_arrival = Some(now);
         }
-        if let Some((_, why)) = self.vb_bad.as_ref().filter(|(at, _)| *at >= since) {
-            return Some(why.clone());
-        }
-        (!self.vb_present(now)).then(|| "no Valve Board OX_TANK_PRESSURE in the last 1 s".into())
     }
 
-    fn pick(
-        &self,
-        now: i64,
-        since: i64,
-        fault: Option<(i64, char)>,
-        in_window: bool,
-    ) -> (Source, String) {
-        match self.vb_problem_in(now, since, fault, in_window) {
-            None => (
-                Source::ValveBoard,
-                "Valve Board PT present and healthy".into(),
-            ),
-            Some(problem) if self.htfp_available(now) => {
-                (Source::Htfp, format!("{problem}; HTFP PT used"))
-            }
-            Some(problem) if self.vb_present(now) => (
-                Source::ValveBoard,
-                format!("{problem}, but no HTFP tank pressure is available"),
-            ),
-            Some(problem) => (
-                Source::None,
-                format!(
-                    "{problem}; HTFP tank pressure {}",
-                    if self.htfp_disabled {
-                        "disabled at the source"
-                    } else {
-                        "not streaming"
-                    }
-                ),
-            ),
-        }
+    fn htfp_present(&self, now: i64) -> bool {
+        !self.htfp_disabled
+            && self
+                .htfp_arrival
+                .is_some_and(|t| now - t <= rule::ABSENT_MS)
+    }
+
+    /// Both sources' health for problems seen at or after `since`.
+    fn health(&self, now: i64, since: i64, fault: Option<(i64, char)>) -> (Health, Health) {
+        let vb = Health::classify(
+            !self.vb.present(now),
+            fault.is_some_and(|(at, _)| at >= since && at <= now),
+            self.vb.problem_since(since),
+        );
+        let htfp = if self.htfp_disabled {
+            Health::DisabledAtSource
+        } else {
+            Health::classify(
+                !self.htfp_present(now),
+                false,
+                self.htfp.problem_since(since),
+            )
+        };
+        (vb, htfp)
+    }
+
+    fn pick(&self, now: i64, since: i64, fault: Option<(i64, char)>) -> TankSource {
+        let (vb, htfp) = self.health(now, since, fault);
+        rule::choose(vb, htfp)
     }
 
     /// The current choice, and an operator message when it changed (the
@@ -251,87 +180,90 @@ impl Selector {
         t0: Option<i64>,
         fault: Option<(i64, char)>,
     ) -> (Choice, Option<String>) {
+        self.t0 = t0;
         let mut message = None;
-        let window = t0.filter(|t0| now >= t0 - PRE_ROLL_MS && now <= t0 + POST_MS);
+        let window = t0.filter(|t0| now >= t0 - FIRE_PRE_MS && now <= t0 + FIRE_POST_MS);
         if let Some(t0) = window {
-            let since_window = t0 - PRE_ROLL_MS;
-            let fire = match self.fire.take() {
+            // Faults and reading problems count from 60 s before the window.
+            let since = t0 - FIRE_PRE_MS - FAULT_LOOKBACK_MS;
+            let mut fire = match self.fire.take() {
                 // A corrected T0 (the first T+ anchor) is the same fire.
                 Some(fire) if !fire.closed || fire.t0 == t0 => Fire { t0, ..fire },
                 _ => {
-                    let (source, reason) = self.pick(now, now - FAULT_RECENT_MS, fault, true);
+                    let selected = self.pick(now, since, fault);
                     message = Some(format!(
-                        "Fire tank pressure source: {} ({reason}).",
-                        source.label()
+                        "Fire tank pressure source: {} ({}).",
+                        Source::of(&selected).label(),
+                        selected.reason
                     ));
                     Fire {
                         t0,
-                        source,
-                        reason,
+                        selected,
                         closed: false,
                     }
                 }
             };
-            let mut fire = fire;
             fire.closed = false;
-            let problem = self.vb_problem_in(now, since_window, fault, true);
-            let switch = match fire.source {
-                Source::ValveBoard => problem.is_some() && self.htfp_available(now),
-                Source::None => true,
+            let now_selected = self.pick(now, since, fault);
+            let switch = match Source::of(&fire.selected) {
+                // Never back: once on the HTFP PT, the fire stays there.
                 Source::Htfp => false,
+                Source::ValveBoard => Source::of(&now_selected) == Source::Htfp,
+                Source::None => Source::of(&now_selected) != Source::None,
             };
             if switch {
-                let (source, reason) = if fire.source == Source::None {
-                    self.pick(now, since_window, fault, true)
-                } else {
-                    (
-                        Source::Htfp,
-                        format!(
-                            "{} at T{:+.1} s; HTFP PT for the rest of this fire",
-                            problem.unwrap_or_default(),
-                            (now - t0) as f64 / 1000.0
-                        ),
-                    )
-                };
-                if source != fire.source {
-                    message = Some(format!(
-                        "Fire tank pressure source switched to {} ({reason}).",
-                        source.label()
-                    ));
-                    fire.source = source;
-                    fire.reason = reason;
+                let mut selected = now_selected;
+                if Source::of(&fire.selected) == Source::ValveBoard {
+                    selected.reason = format!(
+                        "{} (from T{:+.1} s, for the rest of this fire)",
+                        selected.reason,
+                        (now - t0) as f64 / 1000.0
+                    );
                 }
+                message = Some(format!(
+                    "Fire tank pressure source switched to {} ({}).",
+                    Source::of(&selected).label(),
+                    selected.reason
+                ));
+                fire.selected = selected;
+            } else if Source::of(&fire.selected) == Source::of(&now_selected) {
+                // Still on the Valve Board PT (healthy or suspect), or the
+                // HTFP's: how each source looks now.
+                if Source::of(&fire.selected) == Source::ValveBoard {
+                    fire.selected = now_selected;
+                } else {
+                    fire.selected.valve_board = now_selected.valve_board;
+                    fire.selected.htfp = now_selected.htfp;
+                }
+            } else {
+                // Latched on a source that is gone now: keep it, show both.
+                fire.selected.valve_board = now_selected.valve_board;
+                fire.selected.htfp = now_selected.htfp;
             }
             self.fire = Some(fire);
         } else if let Some(fire) = self.fire.as_mut().filter(|f| !f.closed) {
             fire.closed = true;
             message = Some(format!(
                 "Fire tank pressure recorded from {} ({}).",
-                fire.source.label(),
-                fire.reason
+                Source::of(&fire.selected).label(),
+                fire.selected.reason
             ));
         }
-        let (source, reason, fire_t0, fire_final) = match (&self.fire, window) {
-            (Some(fire), Some(_)) => (fire.source, fire.reason.clone(), Some(fire.t0), false),
+        let (selected, fire_t0, fire_final) = match (&self.fire, window) {
+            (Some(fire), Some(_)) => (fire.selected.clone(), Some(fire.t0), false),
             (Some(fire), None) if fire.closed && t0 == Some(fire.t0) => {
-                (fire.source, fire.reason.clone(), Some(fire.t0), true)
+                (fire.selected.clone(), Some(fire.t0), true)
             }
-            _ => {
-                let (source, reason) = self.pick(now, now - FAULT_RECENT_MS, fault, false);
-                (source, reason, None, false)
-            }
+            _ => (self.pick(now, now - FAULT_LOOKBACK_MS, fault), None, false),
         };
-        self.last_choice = Some(source);
         let choice = Choice {
-            source,
-            reason,
+            selected,
             fire_t0_utc_ms: fire_t0,
             fire_final,
-            valve_board_present: self.vb_present(now),
-            valve_board_problem: self.vb_problem(now, now - FAULT_RECENT_MS, fault),
-            htfp_present: self.htfp_last.is_some_and(|t| now - t <= PRESENT_MS),
-            htfp_pressure_disabled: self.htfp_disabled,
+            valve_board_present: self.vb.present(now),
+            htfp_present: self.htfp_present(now),
         };
+        self.last_choice = Some(choice.source());
         (choice, message)
     }
 
@@ -367,14 +299,27 @@ mod tests {
         }
     }
 
+    /// A streaming HTFP with a healthy tank PT up to `now`.
+    fn htfp(sel: &mut Selector, now: i64) {
+        sel.observe_htfp(now, false);
+        sel.observe_htfp_tank(
+            now,
+            (now - 100..=now)
+                .step_by(10)
+                .map(|t| (t, 600.0 + (t % 7) as f32)),
+        );
+    }
+
     #[test]
     fn healthy_valve_board_is_the_fire_source() {
         let mut sel = Selector::default();
         vb(&mut sel, T0 - 20_000, T0 - 15_000);
-        sel.observe_htfp(T0 - 15_000, false);
+        htfp(&mut sel, T0 - 15_000);
         let (choice, message) = sel.evaluate_with(T0 - 15_000, Some(T0), None);
-        assert_eq!(choice.source, Source::ValveBoard);
+        assert_eq!(choice.source(), Source::ValveBoard);
         assert_eq!(choice.fire_t0_utc_ms, Some(T0));
+        assert_eq!(choice.selected.secondary.as_deref(), Some("htfp"));
+        assert!(!choice.selected.tank_pt_suspect);
         assert!(message.unwrap().contains("Valve Board PT"));
         // Window closes: the fire's record names one source.
         vb(&mut sel, T0 - 14_950, T0 + 20_000);
@@ -386,31 +331,36 @@ mod tests {
         );
         let (choice, message) = sel.evaluate_with(T0 + 20_100, Some(T0), None);
         assert!(choice.fire_final && message.is_none());
-        assert_eq!(choice.source, Source::ValveBoard);
+        assert_eq!(choice.source(), Source::ValveBoard);
     }
 
     #[test]
     fn valve_board_fault_in_the_window_switches_to_htfp_and_latches() {
         let mut sel = Selector::default();
         vb(&mut sel, T0 - 16_000, T0 - 1_000);
-        sel.observe_htfp(T0 - 1_000, false);
+        htfp(&mut sel, T0 - 1_000);
         assert_eq!(
-            sel.evaluate_with(T0 - 1_000, Some(T0), None).0.source,
+            sel.evaluate_with(T0 - 1_000, Some(T0), None).0.source(),
             Source::ValveBoard
         );
         // The board reports its PT invalid at T+1 s.
         let fault = Some((T0 + 1_000, 'F'));
         vb(&mut sel, T0 - 950, T0 + 1_000);
-        sel.observe_htfp(T0 + 1_000, false);
+        htfp(&mut sel, T0 + 1_000);
         let (choice, message) = sel.evaluate_with(T0 + 1_000, Some(T0), fault);
-        assert_eq!(choice.source, Source::Htfp);
-        assert!(choice.reason.contains("invalid (F)"), "{}", choice.reason);
+        assert_eq!(choice.source(), Source::Htfp);
+        assert_eq!(choice.selected.valve_board, Health::SensorFault);
+        assert!(
+            choice.selected.reason.contains("T+1.0 s"),
+            "{}",
+            choice.selected.reason
+        );
         assert!(message.unwrap().contains("switched to HTFP PT"));
         // A healthy VB later never switches the fire back.
         vb(&mut sel, T0 + 1_050, T0 + 5_000);
-        sel.observe_htfp(T0 + 5_000, false);
+        htfp(&mut sel, T0 + 5_000);
         assert_eq!(
-            sel.evaluate_with(T0 + 5_000, Some(T0), fault).0.source,
+            sel.evaluate_with(T0 + 5_000, Some(T0), None).0.source(),
             Source::Htfp
         );
     }
@@ -419,76 +369,137 @@ mod tests {
     fn faulted_valve_board_before_the_window_starts_the_fire_on_htfp() {
         let mut sel = Selector::default();
         vb(&mut sel, T0 - 20_000, T0 - 15_000);
-        sel.observe_htfp(T0 - 15_000, false);
+        htfp(&mut sel, T0 - 15_000);
         let fault = Some((T0 - 40_000, 'I'));
         let (choice, _) = sel.evaluate_with(T0 - 15_000, Some(T0), fault);
-        assert_eq!(choice.source, Source::Htfp);
-        // HTFP pressure disabled at the source: the faulted VB is all there is.
+        assert_eq!(choice.source(), Source::Htfp);
+        // HTFP pressure disabled at the source: the faulted VB is all there
+        // is, used and marked suspect.
         let mut sel = Selector::default();
         vb(&mut sel, T0 - 20_000, T0 - 15_000);
         sel.observe_htfp(T0 - 15_000, true);
         let (choice, _) = sel.evaluate_with(T0 - 15_000, Some(T0), fault);
-        assert_eq!(choice.source, Source::ValveBoard);
-        assert!(choice.htfp_pressure_disabled);
-        assert!(choice.reason.contains("no HTFP tank pressure"));
+        assert_eq!(choice.source(), Source::ValveBoard);
+        assert_eq!(choice.selected.htfp, Health::DisabledAtSource);
+        assert!(choice.selected.tank_pt_suspect);
+        assert!(choice.selected.reason.contains("suspect"));
+        // The JSON names match the burn report's.
+        let json = serde_json::to_value(&choice).unwrap();
+        assert_eq!(json["source"], "valve_board");
+        assert_eq!(json["htfp"], "disabled_at_source");
+        assert_eq!(json["valve_board"], "sensor_fault");
+        assert_eq!(json["tank_pt_suspect"], true);
     }
 
     #[test]
-    fn flat_rail_and_absent_valve_board_are_problems() {
+    fn flat_rail_floating_and_absent_valve_board_are_problems() {
+        // Bit-identical through T0 for 3 s: flat, only once the burn starts.
         let mut sel = Selector::default();
-        for i in 0..80 {
-            sel.observe_valve_board(i * 50, Some(612.5));
+        sel.evaluate_with(T0 - 3_000, Some(T0), None);
+        for i in 0..=40 {
+            sel.observe_valve_board(T0 - 3_000 + i * 50, Some(612.5));
         }
-        sel.observe_htfp(4_000, false);
-        let (choice, _) = sel.evaluate_with(4_000, None, None);
-        assert_eq!(choice.source, Source::Htfp);
-        assert!(choice.reason.contains("flat"), "{}", choice.reason);
-
-        let mut sel = Selector::default();
-        sel.observe_valve_board(0, Some(1_995.0));
-        assert!(
-            sel.evaluate_with(0, None, None)
-                .0
-                .valve_board_problem
-                .is_none()
+        htfp(&mut sel, T0 - 1_000);
+        assert_eq!(
+            sel.evaluate_with(T0 - 1_000, Some(T0), None).0.source(),
+            Source::ValveBoard,
+            "repeating itself at rest is not flat"
         );
-        for t in 1..RAIL_SAMPLES as i64 {
-            sel.observe_valve_board(t * 50, Some(1_995.0 + t as f32));
+        for i in 41..=80 {
+            sel.observe_valve_board(T0 - 3_000 + i * 50, Some(612.5));
         }
-        let (choice, _) = sel.evaluate_with(250, None, None);
-        assert!(choice.valve_board_problem.unwrap().contains("rail"));
-        // A vented reading is fine at rest but floating in a fire window.
+        htfp(&mut sel, T0 + 1_000);
+        let (choice, _) = sel.evaluate_with(T0 + 1_000, Some(T0), None);
+        assert_eq!(choice.source(), Source::Htfp);
+        assert_eq!(choice.selected.valve_board, Health::Flat);
+
+        // Half the readings of a second at a rail: railed.
         let mut sel = Selector::default();
+        for i in 0..10 {
+            sel.observe_valve_board(i * 50, Some(500.0 + i as f32));
+        }
+        sel.observe_valve_board(500, Some(1_995.0));
+        assert_eq!(
+            sel.evaluate_with(500, None, None).0.selected.valve_board,
+            Health::Healthy
+        );
+        for i in 11..=22 {
+            sel.observe_valve_board(i * 50, if i % 2 == 0 { None } else { Some(1_995.0) });
+        }
+        let (choice, _) = sel.evaluate_with(1_100, None, None);
+        assert_eq!(choice.selected.valve_board, Health::Railed);
+
+        // A vented reading is fine at rest but floating before T0 in a fire window.
+        let mut sel = Selector::default();
+        for t in 0..30 {
+            sel.observe_valve_board(T0 - 50_000 + t * 50, Some(2.0 + (t % 3) as f32));
+        }
+        assert_eq!(
+            sel.evaluate_with(T0 - 48_550, None, None)
+                .0
+                .selected
+                .valve_board,
+            Health::Healthy
+        );
+        let mut sel = Selector::default();
+        sel.evaluate_with(T0 - 3_000, Some(T0), None);
         for t in 0..30 {
             sel.observe_valve_board(T0 - 3_000 + t * 50, Some(2.0 + (t % 3) as f32));
         }
-        sel.observe_htfp(T0 - 1_550, false);
-        assert!(
-            sel.evaluate_with(T0 - 1_550, None, None)
-                .0
-                .valve_board_problem
-                .is_none()
-        );
+        htfp(&mut sel, T0 - 1_550);
         let (choice, message) = sel.evaluate_with(T0 - 1_550, Some(T0), None);
-        assert_eq!(choice.source, Source::Htfp, "{}", choice.reason);
-        assert!(
-            message
-                .unwrap()
-                .starts_with("Fire tank pressure source: HTFP PT")
-        );
-        let mut sel = Selector::default();
-        sel.observe_valve_board(0, None);
-        assert!(
-            sel.evaluate_with(0, None, None)
-                .0
-                .valve_board_problem
-                .is_some()
-        );
+        assert_eq!(choice.source(), Source::Htfp, "{}", choice.selected.reason);
+        assert_eq!(choice.selected.valve_board, Health::Floating);
+        assert!(message.unwrap().contains("switched to HTFP PT"));
 
+        // Nothing at all.
         let mut sel = Selector::default();
         let (choice, _) = sel.evaluate_with(10_000, None, None);
-        assert_eq!(choice.source, Source::None);
-        assert!(choice.reason.contains("not streaming"));
+        assert_eq!(choice.source(), Source::None);
+        assert_eq!(
+            (choice.selected.valve_board, choice.selected.htfp),
+            (Health::Absent, Health::Absent)
+        );
+    }
+
+    #[test]
+    fn twenty_psi_of_noise_floats_only_before_t0_never_at_rest() {
+        // The Valve Board PT's noise: up to ±20 psi, connected or floating.
+        let noisy = |t: i64, psi: f32| psi + ((t / 50 * 37).rem_euclid(41) - 20) as f32;
+        // A vented tank at rest reads 0 ± 20 psi: healthy, not floating.
+        let mut sel = Selector::default();
+        for t in (0..3_000).step_by(50) {
+            sel.observe_valve_board(t, Some(noisy(t, 0.0)));
+        }
+        assert_eq!(
+            sel.evaluate_with(2_950, None, None).0.selected.valve_board,
+            Health::Healthy
+        );
+        // The full tank with that noise, through the window: healthy.
+        let mut sel = Selector::default();
+        sel.evaluate_with(T0 - 15_000, Some(T0), None);
+        for t in (T0 - 15_000..T0 + 3_000).step_by(50) {
+            sel.observe_valve_board(t, Some(noisy(t, 700.0)));
+        }
+        htfp(&mut sel, T0 + 2_950);
+        let (choice, _) = sel.evaluate_with(T0 + 2_950, Some(T0), None);
+        assert_eq!(
+            choice.source(),
+            Source::ValveBoard,
+            "{}",
+            choice.selected.reason
+        );
+        assert_eq!(choice.selected.valve_board, Health::Healthy);
+        // Floating (0 ± 20 psi) in the window before T0: floating.
+        let mut sel = Selector::default();
+        sel.evaluate_with(T0 - 15_000, Some(T0), None);
+        for t in (T0 - 15_000..T0 - 13_000).step_by(50) {
+            sel.observe_valve_board(t, Some(noisy(t, 0.0)));
+        }
+        htfp(&mut sel, T0 - 13_050);
+        let (choice, _) = sel.evaluate_with(T0 - 13_050, Some(T0), None);
+        assert_eq!(choice.selected.valve_board, Health::Floating);
+        assert_eq!(choice.source(), Source::Htfp);
     }
 
     #[test]

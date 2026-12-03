@@ -15,13 +15,15 @@
 //!   the same way (after the DAQ's, before the telemetry) and also makes it
 //!   final.
 //! - **Tank pressure:** one source per fire, the Valve Board PT when present
-//!   and healthy, else the HTFP's (`tank_source`); never summed or averaged.
+//!   and healthy, else the HTFP's (`tank_pressure_source`, the rule in `tank_source.rs`);
+//!   never summed or averaged.
 //!
 //! Each saved report feeds the fire archive as a pending record; HITL or
 //! simulator reports are marked simulated and kept out of the motor fit.
 use crate::auth::Permission;
 use crate::recording_store::{CAPTURE_FILE, EventKind, MANIFEST_FILE, Manifest};
 use crate::state::AppState;
+use crate::tank_source;
 use axum::{
     Json,
     extract::{Path as AxPath, State},
@@ -38,7 +40,6 @@ pub(crate) mod merge;
 pub(crate) mod phases;
 #[cfg(test)]
 pub(crate) mod phases_tests;
-pub(crate) mod tank_source;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod thrust;
@@ -160,10 +161,10 @@ pub struct BurnReport {
     #[serde(default)]
     pub environment: Environment,
     /// Which tank PT `tank_curve` and the tank values come from, and why
-    /// (`tank_source.rs`).
+    /// (`crate::tank_source`, the same rule as live).
     #[serde(default)]
-    pub tank_source: Option<tank_source::TankSource>,
-    /// The other tank PT (`tank_source.secondary`), 0.1 s bin medians: shown,
+    pub tank_pressure_source: Option<tank_source::TankSource>,
+    /// The other tank PT (`tank_pressure_source.secondary`), 0.1 s bin medians: shown,
     /// never combined with the chosen one.
     #[serde(default)]
     pub tank_secondary_curve: Vec<[f64; 2]>,
@@ -697,7 +698,7 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
     let vb_faults = inputs
         .vb_sensor_faults
         .iter()
-        .filter(|t| **t >= t0 - PRE_MS && **t <= t0 + POST_MS)
+        .filter(|t| tank_source::fault_counts(**t, t0))
         .count();
     let tank_choice = tank_source::select(
         &vb_tank,
@@ -706,7 +707,7 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         inputs.htfp_tank_disabled,
         thrust.burn_end_s,
     );
-    let (tank, secondary_tank) = if tank_choice.used == tank_source::HTFP {
+    let (tank, secondary_tank) = if tank_choice.source == tank_source::HTFP {
         (htfp_tank, vb_tank)
     } else {
         (vb_tank, htfp_tank)
@@ -716,15 +717,13 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
     } else {
         Vec::new()
     };
-    if tank_choice.used == tank_source::HTFP {
+    if tank_choice.source == tank_source::HTFP {
         flags.push(Flag::new(
             "tank_pt_htfp",
             "info",
             format!("tank pressure from the HTFP: {}", tank_choice.reason),
         ));
-    } else if tank_choice.used == tank_source::VALVE_BOARD
-        && tank_choice.valve_board != tank_source::Health::Healthy
-    {
+    } else if tank_choice.tank_pt_suspect {
         flags.push(Flag::new(
             "tank_pt_suspect",
             "warn",
@@ -893,7 +892,7 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
             Some((thrust.kg50_pre_kg * 1000.0).round() / 1000.0),
             tank_at.map(|p| (p * 10.0).round() / 10.0),
         ),
-        tank_source: Some(tank_choice),
+        tank_pressure_source: Some(tank_choice),
         tank_secondary_curve,
     })
 }
@@ -1297,7 +1296,7 @@ pub(crate) async fn recompute_folder_in(
             .map_err(|e| log::warn!("fire archive: {e}"))
             .ok();
     save(folder, &report)?;
-    if let Some(choice) = &report.tank_source {
+    if let Some(choice) = &report.tank_pressure_source {
         // The capture shows the fire's tank PT source too.
         crate::recording_store::board_sd::set_detail(
             folder,

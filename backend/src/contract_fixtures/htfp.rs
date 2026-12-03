@@ -13,7 +13,6 @@ const VOLATILE: &[&str] = &[
     "last_accepted_utc_ms",
     "last_batch_age_ms",
     "reason",
-    "valve_board_problem",
     "message",
 ];
 

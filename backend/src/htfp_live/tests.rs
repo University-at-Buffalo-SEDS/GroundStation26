@@ -418,7 +418,10 @@ async fn status_reports_the_stream_and_tank_source() {
     assert!(status.tank_pressure_disabled);
     assert_eq!(status.stream_id.as_deref(), Some("status"));
     assert_eq!(status.totals.accepted, 1);
-    assert!(status.tank_pressure_source.htfp_pressure_disabled);
+    assert_eq!(
+        status.tank_pressure_source.selected.htfp,
+        crate::tank_source::Health::DisabledAtSource
+    );
 }
 
 #[test]
