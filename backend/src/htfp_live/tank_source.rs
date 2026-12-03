@@ -5,8 +5,9 @@
 //! from the Valve Board PT to the HTFP PT at most once, never back.
 //!
 //! Display and record only. Nothing here feeds overpressure, abort, fill or
-//! any other safety decision, and the Valve Board fault note this module
-//! takes from `gse/overpressure.rs` is a lock-free store that never waits.
+//! any other safety decision. What this module takes from
+//! `gse/overpressure.rs` (the Valve Board fault note and the station's Valve
+//! Board PT trust, [`VbTrust`]) is read lock-free and never waits.
 use crate::tank_source::{
     self as rule, FAULT_LOOKBACK_MS, FIRE_POST_MS, FIRE_PRE_MS, Health, Phase, TankSource, Tracker,
 };
@@ -68,6 +69,65 @@ pub(crate) fn board_fault() -> Option<(i64, char)> {
     let at = BOARD_FAULT_AT.load(Ordering::Relaxed);
     let code = char::from_u32(BOARD_FAULT_CODE.load(Ordering::Relaxed))?;
     (at != i64::MIN).then_some((at, code))
+}
+
+/// The station's Valve Board tank PT trust (`gse/overpressure.rs`,
+/// `ox_tank_pt_untrusted_reason`), read lock-free per evaluation. While it is
+/// untrusted because the PT is floating, or invalid, implausible or untrusted
+/// by the Valve Board itself, the Valve Board PT is not healthy for the fire:
+/// `floating`, or `sensor_fault` for the others. Just after a start
+/// (`Startup`, about 0 psi) or with no fresh reading (`Stale`, which `absent`
+/// covers) it is left to the readings, so a fire start never flips on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum VbTrust {
+    Startup = 0,
+    Trusted = 1,
+    Stale = 2,
+    Floating = 3,
+    Invalid = 4,
+    Implausible = 5,
+    ValveBoardUntrusted = 6,
+}
+impl VbTrust {
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Trusted,
+            2 => Self::Stale,
+            3 => Self::Floating,
+            4 => Self::Invalid,
+            5 => Self::Implausible,
+            6 => Self::ValveBoardUntrusted,
+            _ => Self::Startup,
+        }
+    }
+    /// The station's `ox_tank_pt_untrusted_reason` value.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Startup => "untrusted_startup",
+            Self::Trusted => "trusted",
+            Self::Stale => "stale",
+            Self::Floating => "floating",
+            Self::Invalid => "invalid",
+            Self::Implausible => "implausible",
+            Self::ValveBoardUntrusted => "valve_board_untrusted",
+        }
+    }
+    /// The readings' class this trust imposes, if any.
+    fn floating(self) -> bool {
+        self == Self::Floating
+    }
+    /// A sensor fault this trust imposes.
+    fn sensor_fault(self) -> bool {
+        matches!(
+            self,
+            Self::Invalid | Self::Implausible | Self::ValveBoardUntrusted
+        )
+    }
+}
+/// The station's trust of the Valve Board tank PT (no lock).
+pub(crate) fn vb_trust(state: &crate::state::AppState) -> VbTrust {
+    state.gse.overpressure.tank_source_trust()
 }
 
 /// The live `tank_pressure_source`: the rule's fields plus the fire it
@@ -143,12 +203,21 @@ impl Selector {
                 .is_some_and(|t| now - t <= rule::ABSENT_MS)
     }
 
-    /// Both sources' health for problems seen at or after `since`.
-    fn health(&self, now: i64, since: i64, fault: Option<(i64, char)>) -> (Health, Health) {
+    /// Both sources' health for problems seen at or after `since`, with the
+    /// station's Valve Board PT trust now.
+    fn health(
+        &self,
+        now: i64,
+        since: i64,
+        fault: Option<(i64, char)>,
+        trust: VbTrust,
+    ) -> (Health, Health) {
         let vb = Health::classify(
             !self.vb.present(now),
-            fault.is_some_and(|(at, _)| at >= since && at <= now),
-            self.vb.problem_since(since),
+            fault.is_some_and(|(at, _)| at >= since && at <= now) || trust.sensor_fault(),
+            self.vb
+                .problem_since(since)
+                .or(trust.floating().then_some(Health::Floating)),
         );
         let htfp = if self.htfp_disabled {
             Health::DisabledAtSource
@@ -162,23 +231,50 @@ impl Selector {
         (vb, htfp)
     }
 
-    fn pick(&self, now: i64, since: i64, fault: Option<(i64, char)>) -> TankSource {
-        let (vb, htfp) = self.health(now, since, fault);
-        rule::choose(vb, htfp)
+    fn pick(&self, now: i64, since: i64, fault: Option<(i64, char)>, trust: VbTrust) -> TankSource {
+        let (vb, htfp) = self.health(now, since, fault, trust);
+        let mut choice = rule::choose(vb, htfp);
+        if trust.sensor_fault() || trust.floating() {
+            choice.reason = format!(
+                "{} [station Valve Board PT trust: {}]",
+                choice.reason,
+                trust.reason()
+            );
+        }
+        choice
     }
 
     /// The current choice, and an operator message when it changed (the
     /// fire's source was picked or switched, or its window closed).
-    pub fn evaluate(&mut self, now: i64, t0: Option<i64>) -> (Choice, Option<String>) {
-        self.evaluate_with(now, t0, board_fault())
+    /// `trust`: the station's Valve Board PT trust ([`vb_trust`]).
+    pub fn evaluate(
+        &mut self,
+        now: i64,
+        t0: Option<i64>,
+        trust: VbTrust,
+    ) -> (Choice, Option<String>) {
+        self.evaluate_full(now, t0, board_fault(), trust)
     }
 
-    /// [`Selector::evaluate`] with the Valve Board's last fault report given.
+    /// [`Selector::evaluate`] with the Valve Board's last fault report given
+    /// and the Valve Board PT trusted (tests).
+    #[cfg(test)]
     pub fn evaluate_with(
         &mut self,
         now: i64,
         t0: Option<i64>,
         fault: Option<(i64, char)>,
+    ) -> (Choice, Option<String>) {
+        self.evaluate_full(now, t0, fault, VbTrust::Trusted)
+    }
+
+    /// [`Selector::evaluate`] with the fault report and the trust given.
+    pub fn evaluate_full(
+        &mut self,
+        now: i64,
+        t0: Option<i64>,
+        fault: Option<(i64, char)>,
+        trust: VbTrust,
     ) -> (Choice, Option<String>) {
         self.t0 = t0;
         let mut message = None;
@@ -190,7 +286,7 @@ impl Selector {
                 // A corrected T0 (the first T+ anchor) is the same fire.
                 Some(fire) if !fire.closed || fire.t0 == t0 => Fire { t0, ..fire },
                 _ => {
-                    let selected = self.pick(now, since, fault);
+                    let selected = self.pick(now, since, fault, trust);
                     message = Some(format!(
                         "Fire tank pressure source: {} ({}).",
                         Source::of(&selected).label(),
@@ -204,7 +300,7 @@ impl Selector {
                 }
             };
             fire.closed = false;
-            let now_selected = self.pick(now, since, fault);
+            let now_selected = self.pick(now, since, fault, trust);
             let switch = match Source::of(&fire.selected) {
                 // Never back: once on the HTFP PT, the fire stays there.
                 Source::Htfp => false,
@@ -254,7 +350,11 @@ impl Selector {
             (Some(fire), None) if fire.closed && t0 == Some(fire.t0) => {
                 (fire.selected.clone(), Some(fire.t0), true)
             }
-            _ => (self.pick(now, now - FAULT_LOOKBACK_MS, fault), None, false),
+            _ => (
+                self.pick(now, now - FAULT_LOOKBACK_MS, fault, trust),
+                None,
+                false,
+            ),
         };
         let choice = Choice {
             selected,
@@ -509,5 +609,101 @@ mod tests {
         assert!(!sel.selected_due(Source::Htfp, 19));
         assert!(sel.selected_due(Source::Htfp, 20));
         assert!(sel.selected_due(Source::ValveBoard, 21));
+    }
+
+    /// The station's Valve Board PT trust feeds the Valve Board PT health:
+    /// floating, or a sensor fault for invalid, implausible and the Valve
+    /// Board's own [U]; a start (about 0 psi) or a stale reading does not.
+    #[test]
+    fn station_trust_marks_the_valve_board_pt_unhealthy_only_when_not_real() {
+        for (trust, health) in [
+            (VbTrust::Trusted, Health::Healthy),
+            (VbTrust::Startup, Health::Healthy),
+            (VbTrust::Stale, Health::Healthy),
+            (VbTrust::Floating, Health::Floating),
+            (VbTrust::Invalid, Health::SensorFault),
+            (VbTrust::Implausible, Health::SensorFault),
+            (VbTrust::ValveBoardUntrusted, Health::SensorFault),
+        ] {
+            let mut sel = Selector::default();
+            vb(&mut sel, T0 - 20_000, T0 - 15_000);
+            htfp(&mut sel, T0 - 15_000);
+            let (choice, message) = sel.evaluate_full(T0 - 15_000, Some(T0), None, trust);
+            assert_eq!(choice.selected.valve_board, health, "{trust:?}");
+            let expected = if health == Health::Healthy {
+                Source::ValveBoard
+            } else {
+                Source::Htfp
+            };
+            assert_eq!(choice.source(), expected, "{trust:?}");
+            if health != Health::Healthy {
+                assert!(
+                    choice.selected.reason.contains(trust.reason())
+                        && message.unwrap().contains("HTFP PT"),
+                    "{trust:?}: {}",
+                    choice.selected.reason
+                );
+                assert_eq!(choice.selected.secondary.as_deref(), Some("valve_board"));
+            }
+        }
+        // No HTFP: the Valve Board PT is used anyway, suspect.
+        let mut sel = Selector::default();
+        vb(&mut sel, T0 - 20_000, T0 - 15_000);
+        let (choice, _) = sel.evaluate_full(T0 - 15_000, Some(T0), None, VbTrust::Floating);
+        assert_eq!(choice.source(), Source::ValveBoard);
+        assert!(choice.selected.tank_pt_suspect);
+        // Outside a fire the same rule is shown, unlatched.
+        let mut sel = Selector::default();
+        vb(&mut sel, T0 - 70_000, T0 - 60_000);
+        htfp(&mut sel, T0 - 60_000);
+        let (choice, _) = sel.evaluate_full(T0 - 60_000, None, None, VbTrust::Invalid);
+        assert_eq!(choice.source(), Source::Htfp);
+        let (choice, _) = sel.evaluate_full(T0 - 60_000, None, None, VbTrust::Trusted);
+        assert_eq!(choice.source(), Source::ValveBoard);
+    }
+
+    /// A fire on the trusted Valve Board PT switches once to the HTFP PT when
+    /// the station stops trusting it in the window, and never back.
+    #[test]
+    fn losing_station_trust_in_the_fire_window_switches_once() {
+        let mut sel = Selector::default();
+        vb(&mut sel, T0 - 20_000, T0 - 15_000);
+        htfp(&mut sel, T0 - 15_000);
+        let (choice, _) = sel.evaluate_full(T0 - 15_000, Some(T0), None, VbTrust::Trusted);
+        assert_eq!(choice.source(), Source::ValveBoard);
+        vb(&mut sel, T0 - 14_950, T0 - 5_000);
+        htfp(&mut sel, T0 - 5_000);
+        let (choice, message) = sel.evaluate_full(T0 - 5_000, Some(T0), None, VbTrust::Implausible);
+        assert_eq!(choice.source(), Source::Htfp);
+        assert!(
+            message
+                .unwrap()
+                .starts_with("Fire tank pressure source switched to HTFP PT")
+        );
+        vb(&mut sel, T0 - 4_950, T0 - 1_000);
+        htfp(&mut sel, T0 - 1_000);
+        let (choice, message) = sel.evaluate_full(T0 - 1_000, Some(T0), None, VbTrust::Trusted);
+        assert_eq!(choice.source(), Source::Htfp, "never back");
+        assert!(message.is_none());
+    }
+
+    #[test]
+    fn trust_round_trips_through_its_atomic_encoding() {
+        for trust in [
+            VbTrust::Startup,
+            VbTrust::Trusted,
+            VbTrust::Stale,
+            VbTrust::Floating,
+            VbTrust::Invalid,
+            VbTrust::Implausible,
+            VbTrust::ValveBoardUntrusted,
+        ] {
+            assert_eq!(VbTrust::from_u8(trust as u8), trust);
+        }
+        assert_eq!(
+            VbTrust::from_u8(0),
+            VbTrust::Startup,
+            "nothing published yet"
+        );
     }
 }

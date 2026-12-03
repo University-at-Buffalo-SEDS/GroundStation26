@@ -307,6 +307,10 @@ struct Shared {
     owed: Mutex<Vec<Owed>>,
     turn: Mutex<()>,
     watch: watch::Watch,
+    /// The Valve Board tank PT trust, for the tank-source rule
+    /// (`htfp_live::tank_source::VbTrust` as u8): written with the monitor
+    /// held, read without any lock.
+    tank_source_trust: std::sync::atomic::AtomicU8,
 }
 /// What a decision does to the runtime. Whoever takes the GSE lock next finds
 /// it done, so no automatic owner acts after the monitor owns the valves.
@@ -378,6 +382,32 @@ impl Protection {
     }
     pub(crate) fn board_owns(&self, now: u64) -> bool {
         self.lock().board_owns(now)
+    }
+    /// The Valve Board tank PT trust as the fire tank-source rule reads it:
+    /// one atomic load, never waits.
+    pub(crate) fn tank_source_trust(&self) -> crate::htfp_live::tank_source::VbTrust {
+        crate::htfp_live::tank_source::VbTrust::from_u8(
+            self.0
+                .tank_source_trust
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+    /// Publish the monitor's trust for the tank-source rule. Called with the
+    /// monitor held, after every decision and board sensor report.
+    fn note_trust(&self, monitor: &Monitor) {
+        use crate::htfp_live::tank_source::VbTrust;
+        let trust = match monitor.untrusted_reason() {
+            None => VbTrust::Trusted,
+            Some(UntrustCause::Startup) => VbTrust::Startup,
+            Some(UntrustCause::Stale) => VbTrust::Stale,
+            Some(UntrustCause::Floating) => VbTrust::Floating,
+            Some(UntrustCause::Invalid) => VbTrust::Invalid,
+            Some(UntrustCause::Implausible) => VbTrust::Implausible,
+            Some(UntrustCause::ValveBoardUntrusted) => VbTrust::ValveBoardUntrusted,
+        };
+        self.0
+            .tank_source_trust
+            .store(trust as u8, std::sync::atomic::Ordering::Relaxed);
     }
     #[cfg(test)]
     pub(crate) fn settling(&self) -> bool {
@@ -614,11 +644,11 @@ impl Monitor {
         self.cause = Some(cause);
     }
     /// Why the tank PT is not trusted now (None while trusted).
+    /// Why the tank PT is not trusted now (None while trusted). The cause of
+    /// the last trust loss wins; `Startup` only when there was none (the
+    /// first readings after the station started).
     pub(crate) fn untrusted_reason(&self) -> Option<UntrustCause> {
-        (!self.trusted).then(|| match self.cause {
-            Some(cause) if !self.startup_high => cause,
-            _ => UntrustCause::Startup,
-        })
+        (!self.trusted).then(|| self.cause.unwrap_or(UntrustCause::Startup))
     }
     /// Readings are settling after an implausible step: they are neither
     /// trip nor acknowledgement evidence.
@@ -1024,6 +1054,7 @@ fn act(state: &Arc<AppState>) -> Vec<Sent> {
                 continue;
             }
             let mut step = monitor.decide(sample, published.now(), &published.thresholds, burn);
+            protection.note_trust(&monitor);
             owe(protection, &mut step);
             break step;
         };
@@ -1331,6 +1362,7 @@ pub(crate) fn board_warning(state: &Arc<AppState>, text: &str) -> Option<String>
                 if code == 'S' {
                     monitor.startup_seen = false;
                 }
+                protection.note_trust(&monitor);
                 let repeat = monitor.board_sensor.as_ref().is_some_and(|b| {
                     b.code == code && now.saturating_sub(b.at_ms) < SENSOR_FAULT_SHOW_MS
                 });

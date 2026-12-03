@@ -1560,3 +1560,38 @@ async fn protection_degraded_pauses_a_running_fill_with_supplies_closed() {
     assert!(!f.has(DUMP_OPEN) && !f.has(VENT_OPEN) && !f.has(PILOT_OPEN) && !f.has(AB_ABORT));
     assert!(f.latch().is_none() && !f.state.abort_indicator_latched());
 }
+
+/// The monitor publishes its trust, lock-free, for the fire tank-source rule
+/// (htfp_live::tank_source::VbTrust), on every decision and board report.
+#[tokio::test]
+async fn trust_is_published_for_the_tank_source_rule() {
+    use crate::htfp_live::tank_source::VbTrust;
+    let trust = |f: &Fixture| f.state.gse.overpressure.tank_source_trust();
+    let mut f = Fixture::boot().await;
+    assert_eq!(trust(&f), VbTrust::Startup);
+    f.sample(1_990.0);
+    assert_eq!(trust(&f), VbTrust::Startup, "a start alone");
+    let mut f = Fixture::boot().await;
+    f.sample(0.0);
+    assert_eq!(trust(&f), VbTrust::Trusted);
+    f.sample(f32::NAN);
+    assert_eq!(trust(&f), VbTrust::Invalid);
+    f.sample(300.0);
+    assert_eq!(trust(&f), VbTrust::Trusted);
+    f.sample(700.0);
+    assert_eq!(trust(&f), VbTrust::Implausible);
+    f.quiet_sample(300.0, 3_000);
+    f.quiet_sample(900.0, 20);
+    assert_eq!(trust(&f), VbTrust::Floating);
+    f.quiet_sample(300.0, 20);
+    assert_eq!(trust(&f), VbTrust::Floating, "the step back down, settling");
+    f.advance(2_100);
+    assert_eq!(trust(&f), VbTrust::Stale);
+    let mut f = Fixture::boot().await;
+    f.sample(100.0);
+    assert_eq!(trust(&f), VbTrust::Trusted);
+    f.board("Valve Board overpressure reading untrusted, not acted on: 1990 psi [U0]");
+    assert_eq!(trust(&f), VbTrust::ValveBoardUntrusted);
+    f.board("Valve Board overpressure sensor implausible or disconnected: 1038 psi [I0]");
+    assert_eq!(trust(&f), VbTrust::Floating);
+}

@@ -1153,10 +1153,11 @@ async fn read_capture_telemetry(db_path: &Path, inputs: &mut Inputs) -> anyhow::
             &values,
         );
     }
-    // Valve Board tank PT sensor fault reports (F/S/I), as the station
-    // recorded them (gse::overpressure::board_warning).
+    // Valve Board tank PT sensor fault reports (F/S/I) and its untrusted
+    // reading reports (U), as the station recorded them
+    // (gse::overpressure::board_warning).
     let faults: Vec<i64> = sqlx::query_scalar(
-        "SELECT timestamp_ms FROM alerts WHERE message LIKE 'Valve Board overpressure sensor%'",
+        "SELECT timestamp_ms FROM alerts WHERE message LIKE 'Valve Board overpressure sensor%' OR message LIKE 'Valve Board overpressure reading untrusted%'",
     )
     .fetch_all(&pool)
     .await
