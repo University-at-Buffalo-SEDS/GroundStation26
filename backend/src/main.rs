@@ -185,6 +185,7 @@ mod thermal_fit;
 mod thermal_settling;
 mod types;
 mod unpin;
+mod valve_board_zero;
 mod valve_report_health;
 mod vehicle_geometry;
 mod voice;

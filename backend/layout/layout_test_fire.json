@@ -537,6 +537,378 @@
         }
       },
       {
+        "id": "VALVE_BOARD_SENSORS",
+        "label": "Valve board sensors",
+        "channels": [
+          "Power rails",
+          "Digital signals"
+        ],
+        "subtabs": [
+          {
+            "id": "valve_power_rails",
+            "label": "Power rails",
+            "data_type": "VALVE_POWER_RAILS",
+            "sender_id": "VB",
+            "channels": [
+              "12 V rail",
+              "Battery (VBATT)",
+              "7 V rail",
+              "7 V dump rail",
+              "3.3 V rail",
+              "Total current",
+              "U6 differential",
+              "U6 no-load zero",
+              "VBATT at zero"
+            ],
+            "chart_groups": [
+              {
+                "title": "Rails (V)",
+                "data_type": "VALVE_POWER_RAILS",
+                "sender_id": "VB",
+                "labels": [
+                  "12 V rail",
+                  "Battery (VBATT)",
+                  "7 V rail",
+                  "7 V dump rail",
+                  "3.3 V rail"
+                ],
+                "channels": [
+                  0,
+                  1,
+                  2,
+                  3,
+                  4
+                ],
+                "chart_series": [
+                  {
+                    "data_type": "VALVE_POWER_RAILS",
+                    "sender_id": "VB",
+                    "index": 0,
+                    "label": "12 V rail"
+                  },
+                  {
+                    "data_type": "VALVE_POWER_RAILS",
+                    "sender_id": "VB",
+                    "index": 1,
+                    "label": "Battery (VBATT)"
+                  },
+                  {
+                    "data_type": "VALVE_POWER_RAILS",
+                    "sender_id": "VB",
+                    "index": 2,
+                    "label": "7 V rail"
+                  },
+                  {
+                    "data_type": "VALVE_POWER_RAILS",
+                    "sender_id": "VB",
+                    "index": 3,
+                    "label": "7 V dump rail"
+                  },
+                  {
+                    "data_type": "VALVE_POWER_RAILS",
+                    "sender_id": "VB",
+                    "index": 4,
+                    "label": "3.3 V rail"
+                  }
+                ]
+              },
+              {
+                "title": "Total current (A)",
+                "data_type": "VALVE_POWER_RAILS",
+                "sender_id": "VB",
+                "labels": [
+                  "Total current"
+                ],
+                "channels": [
+                  5
+                ],
+                "chart_series": [
+                  {
+                    "data_type": "VALVE_POWER_RAILS",
+                    "sender_id": "VB",
+                    "index": 5,
+                    "label": "Total current"
+                  }
+                ]
+              },
+              {
+                "title": "U6 differential and zero (V)",
+                "data_type": "VALVE_POWER_RAILS",
+                "sender_id": "VB",
+                "labels": [
+                  "U6 differential",
+                  "U6 no-load zero"
+                ],
+                "channels": [
+                  6,
+                  7
+                ],
+                "chart_series": [
+                  {
+                    "data_type": "VALVE_POWER_RAILS",
+                    "sender_id": "VB",
+                    "index": 6,
+                    "label": "U6 differential"
+                  },
+                  {
+                    "data_type": "VALVE_POWER_RAILS",
+                    "sender_id": "VB",
+                    "index": 7,
+                    "label": "U6 no-load zero"
+                  }
+                ]
+              }
+            ],
+            "summary_items": [
+              {
+                "data_type": "VALVE_POWER_RAILS",
+                "sender_id": "VB",
+                "index": 0,
+                "label": "12 V rail",
+                "formatter": {
+                  "kind": "number",
+                  "precision": 3,
+                  "suffix": " V"
+                }
+              },
+              {
+                "data_type": "VALVE_POWER_RAILS",
+                "sender_id": "VB",
+                "index": 1,
+                "label": "Battery (VBATT)",
+                "formatter": {
+                  "kind": "number",
+                  "precision": 3,
+                  "suffix": " V"
+                }
+              },
+              {
+                "data_type": "VALVE_POWER_RAILS",
+                "sender_id": "VB",
+                "index": 2,
+                "label": "7 V rail",
+                "formatter": {
+                  "kind": "number",
+                  "precision": 3,
+                  "suffix": " V"
+                }
+              },
+              {
+                "data_type": "VALVE_POWER_RAILS",
+                "sender_id": "VB",
+                "index": 3,
+                "label": "7 V dump rail",
+                "formatter": {
+                  "kind": "number",
+                  "precision": 3,
+                  "suffix": " V"
+                }
+              },
+              {
+                "data_type": "VALVE_POWER_RAILS",
+                "sender_id": "VB",
+                "index": 4,
+                "label": "3.3 V rail",
+                "formatter": {
+                  "kind": "number",
+                  "precision": 3,
+                  "suffix": " V"
+                }
+              },
+              {
+                "data_type": "VALVE_POWER_RAILS",
+                "sender_id": "VB",
+                "index": 5,
+                "label": "Total current",
+                "formatter": {
+                  "kind": "number",
+                  "precision": 3,
+                  "suffix": " A"
+                }
+              },
+              {
+                "data_type": "VALVE_POWER_RAILS",
+                "sender_id": "VB",
+                "index": 6,
+                "label": "U6 differential",
+                "formatter": {
+                  "kind": "number",
+                  "precision": 5,
+                  "suffix": " V"
+                }
+              },
+              {
+                "data_type": "VALVE_POWER_RAILS",
+                "sender_id": "VB",
+                "index": 7,
+                "label": "U6 no-load zero",
+                "formatter": {
+                  "kind": "number",
+                  "precision": 5,
+                  "suffix": " V"
+                }
+              },
+              {
+                "data_type": "VALVE_POWER_RAILS",
+                "sender_id": "VB",
+                "index": 8,
+                "label": "VBATT at zero",
+                "formatter": {
+                  "kind": "number",
+                  "precision": 2,
+                  "suffix": " V"
+                }
+              }
+            ],
+            "channel_formatters": [
+              {
+                "precision": 3,
+                "suffix": " V"
+              },
+              {
+                "precision": 3,
+                "suffix": " V"
+              },
+              {
+                "precision": 3,
+                "suffix": " V"
+              },
+              {
+                "precision": 3,
+                "suffix": " V"
+              },
+              {
+                "precision": 3,
+                "suffix": " V"
+              },
+              {
+                "precision": 3,
+                "suffix": " A"
+              },
+              {
+                "precision": 5,
+                "suffix": " V"
+              },
+              {
+                "precision": 5,
+                "suffix": " V"
+              },
+              {
+                "precision": 2,
+                "suffix": " V"
+              }
+            ],
+            "chart": {
+              "enabled": true
+            }
+          },
+          {
+            "id": "valve_signals",
+            "label": "Digital signals",
+            "data_type": "VALVE_SIGNALS",
+            "sender_id": "VB",
+            "channels": [
+              "Continuity",
+              "N.O. signal",
+              "Dump signal",
+              "Pilot signal",
+              "Pilot command"
+            ],
+            "channel_boolean_labels": [
+              {
+                "true_label": "Closed",
+                "false_label": "Open",
+                "unknown_label": "Unknown"
+              },
+              {
+                "true_label": "High",
+                "false_label": "Low",
+                "unknown_label": "Unknown"
+              },
+              {
+                "true_label": "High",
+                "false_label": "Low",
+                "unknown_label": "Unknown"
+              },
+              {
+                "true_label": "High",
+                "false_label": "Low",
+                "unknown_label": "Unknown"
+              },
+              {
+                "true_label": "On",
+                "false_label": "Off",
+                "unknown_label": "Unknown"
+              }
+            ],
+            "show_min_max": false,
+            "chart_groups": [
+              {
+                "title": "Digital signals (0/1)",
+                "data_type": "VALVE_SIGNALS",
+                "sender_id": "VB",
+                "labels": [
+                  "Continuity",
+                  "N.O. signal",
+                  "Dump signal",
+                  "Pilot signal",
+                  "Pilot command"
+                ],
+                "channels": [
+                  0,
+                  1,
+                  2,
+                  3,
+                  4
+                ],
+                "chart_series": [
+                  {
+                    "data_type": "VALVE_SIGNALS",
+                    "sender_id": "VB",
+                    "index": 0,
+                    "label": "Continuity"
+                  },
+                  {
+                    "data_type": "VALVE_SIGNALS",
+                    "sender_id": "VB",
+                    "index": 1,
+                    "label": "N.O. signal"
+                  },
+                  {
+                    "data_type": "VALVE_SIGNALS",
+                    "sender_id": "VB",
+                    "index": 2,
+                    "label": "Dump signal"
+                  },
+                  {
+                    "data_type": "VALVE_SIGNALS",
+                    "sender_id": "VB",
+                    "index": 3,
+                    "label": "Pilot signal"
+                  },
+                  {
+                    "data_type": "VALVE_SIGNALS",
+                    "sender_id": "VB",
+                    "index": 4,
+                    "label": "Pilot command"
+                  }
+                ]
+              }
+            ],
+            "chart": {
+              "enabled": true
+            },
+            "display_filter": {
+              "enabled": false,
+              "kind": "raw"
+            }
+          }
+        ],
+        "chart": {
+          "enabled": true
+        }
+      },
+      {
         "id": "LOADCELL",
         "label": "Loadcell",
         "channels": [

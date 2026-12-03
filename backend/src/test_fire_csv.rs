@@ -6,6 +6,11 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 const TEST_FIRE_HEADER: u16 = 172;
+/// Columns of every row: the 19 GSE columns, then the Valve Board's digital
+/// levels (`VALVE_SIGNALS`, 19..=23) and rails (`VALVE_POWER_RAILS`, 24..=28).
+const COLUMNS: usize = 29;
+const VALVE_SIGNALS_COLUMN: usize = 19;
+const VALVE_RAILS_COLUMN: usize = 24;
 
 #[derive(Default)]
 struct ChamberSample {
@@ -74,7 +79,9 @@ pub async fn export_recording_csv(
             'BATTERY_VOLTAGE',
             'PRESSURE_TRANSDUCER_CALIBRATED',
             'LOADCELL_WEIGHT_KG',
-            'DAQ_POWER_MONITOR'
+            'DAQ_POWER_MONITOR',
+            'VALVE_SIGNALS',
+            'VALVE_POWER_RAILS'
         )
         ORDER BY id ASC
         "#
@@ -120,12 +127,12 @@ pub async fn export_recording_csv(
     let mut writer = std::io::BufWriter::new(std::fs::File::create(csv_path)?);
     writeln!(
         writer,
-        "Rx_Timestamp,Header,Seq,Timestamp,1000kg ADC (V),Tank Pressure Raw,Battery Voltage,CRC,1000kg Calibrated,Weight,Thrust,Tank Pressure Calibrated,50kg ADC (V),50kg Calibrated,ADC Temperature C,Chamber Pressure (psig),Chamber Connector Voltage (V),DAQ Input Voltage (V),DAQ Input Current (A)"
+        "Rx_Timestamp,Header,Seq,Timestamp,1000kg ADC (V),Tank Pressure Raw,Battery Voltage,CRC,1000kg Calibrated,Weight,Thrust,Tank Pressure Calibrated,50kg ADC (V),50kg Calibrated,ADC Temperature C,Chamber Pressure (psig),Chamber Connector Voltage (V),DAQ Input Voltage (V),DAQ Input Current (A),Pilot Command,Continuity,N.O. Signal,Dump Signal,Pilot Signal,VB 12V Rail (V),VB 7V Rail (V),VB 7V Dump Rail (V),VB 3.3V Rail (V),VB Total Current (A)"
     )?;
     // Load-cell coefficients are kg = f(ADC-pin volts): m in kg/V, b in kg.
     writeln!(
         writer,
-        "CALIBRATION,,,,\"{} (kg/V)\",\"{}\",,,,,,,,,,,,",
+        "CALIBRATION,,,,\"{} (kg/V)\",\"{}\",,,,,,,,,,,,,,,,,,,,,,",
         linear_formula(calibration.ch1.m, calibration.ch1.b),
         linear_formula(calibration.iadc.m, calibration.iadc.b)
     )?;
@@ -133,7 +140,7 @@ pub async fn export_recording_csv(
     let kg50 = crate::loadcell::kg50_daq_coefficients(calibration).map_err(anyhow::Error::msg)?;
     writeln!(
         writer,
-        "CALIBRATION_50KG,,,,,,,,,,,,\"c0={};c1={};c2={};c3={};c4={};x0={};tare={} (x in V)\",,,,,,",
+        "CALIBRATION_50KG,,,,,,,,,,,,\"c0={};c1={};c2={};c3={};c4={};x0={};tare={} (x in V)\",,,,,,,,,,,,,,,,",
         kg50[0], kg50[1], kg50[2], kg50[3], kg50[4], kg50[5], kg50[6]
     )?;
     let mut state = ExportState::default();
@@ -177,11 +184,36 @@ pub async fn export_recording_csv(
             "DAQ_POWER_MONITOR" if row.get::<&str, _>("sender_id") == "DAQ" => {
                 let rx_timestamp: String = row.get("rx_timestamp");
                 let source_timestamp_ms: i64 = row.get("source_timestamp_ms");
-                let mut fields = vec![String::new(); 19];
+                let mut fields = vec![String::new(); COLUMNS];
                 fields[0] = rx_timestamp;
                 fields[3] = source_timestamp_ms.to_string();
                 fields[17] = display_opt(values.get(2).copied().flatten());
                 fields[18] = display_opt(values.get(3).copied().flatten());
+                writeln!(writer, "{}", fields.join(","))?;
+            }
+            // The Valve Board's levels and rails get rows of their own at
+            // their own source time, like the DAQ supply: the pilot command
+            // edge lines up with the load-cell and PT rows around it.
+            "VALVE_SIGNALS" | "VALVE_POWER_RAILS" if row.get::<&str, _>("sender_id") == "VB" => {
+                let rx_timestamp: String = row.get("rx_timestamp");
+                let source_timestamp_ms: i64 = row.get("source_timestamp_ms");
+                let mut fields = vec![String::new(); COLUMNS];
+                fields[0] = rx_timestamp;
+                fields[3] = source_timestamp_ms.to_string();
+                let value = |index: usize| values.get(index).copied().flatten();
+                if data_type == "VALVE_SIGNALS" {
+                    // Wire order: continuity, N.O., dump, pilot signal, pilot
+                    // command; the export puts the command first.
+                    for (column, index) in [4usize, 0, 1, 2, 3].into_iter().enumerate() {
+                        fields[VALVE_SIGNALS_COLUMN + column] = display_opt(value(index));
+                    }
+                } else {
+                    // 12 V, 7 V, 7 V dump, 3.3 V, total current (VBATT stays
+                    // in Battery Voltage).
+                    for (column, index) in [0usize, 2, 3, 4, 5].into_iter().enumerate() {
+                        fields[VALVE_RAILS_COLUMN + column] = display_opt(value(index));
+                    }
+                }
                 writeln!(writer, "{}", fields.join(","))?;
             }
             "PRESSURE_TRANSDUCER_CALIBRATED" => {
@@ -230,7 +262,7 @@ pub async fn export_recording_csv(
                     });
                 writeln!(
                     writer,
-                    "{},{},{},{},,,,,,,,,{},{},{},,,,",
+                    "{},{},{},{},,,,,,,,,{},{},{},,,,,,,,,,,,,,",
                     rx_timestamp,
                     TEST_FIRE_HEADER,
                     seq % 256,
@@ -285,7 +317,7 @@ pub async fn export_recording_csv(
                 let over = Some(raw_loadcell).filter(|v| v.is_infinite());
                 writeln!(
                     writer,
-                    "{},{},{},{},{},{},{},{},{},{},{},{},,,{},{},{},,",
+                    "{},{},{},{},{},{},{},{},{},{},{},{},,,{},{},{},,,,,,,,,,,,",
                     rx_timestamp,
                     TEST_FIRE_HEADER,
                     seq % 256,
@@ -451,9 +483,9 @@ mod tests {
             .map(|line| line.split(',').collect())
             .collect();
         assert_eq!(samples.len(), 2);
-        assert_eq!(samples[0].len(), 19);
-        assert_eq!(samples[0][15..], ["", "", "", ""]);
-        assert_eq!(samples[1][15..], ["", "", "", ""]);
+        assert_eq!(samples[0].len(), COLUMNS);
+        assert!(samples[0][15..].iter().all(|f| f.is_empty()));
+        assert!(samples[1][15..].iter().all(|f| f.is_empty()));
         assert_eq!(samples[0][3], "9000");
         assert_eq!(samples[0][12..14], ["0.0625", "3"]);
         assert_eq!(samples[0][14], ""); // No invented ADC temperature.
@@ -492,6 +524,15 @@ mod tests {
             (3, "KG1000", 9004, "[0.5]", "DAQ"),
             (4, "DAQ_POWER_MONITOR", 9006, "[1.01,0.24,11.1,null]", "DAQ"),
             (5, "DAQ_POWER_MONITOR", 9007, "[1,1,99,9]", "VB"),
+            (6, "VALVE_SIGNALS", 9008, "[1,0,1,0,1]", "VB"),
+            (
+                7,
+                "VALVE_POWER_RAILS",
+                9009,
+                "[12.1,14.8,7.02,7.01,3.31,0.4,0.0018,null,null]",
+                "VB",
+            ),
+            (8, "VALVE_SIGNALS", 9010, "[1,1,1,1,1]", "DAQ"),
         ] {
             sqlx::query("INSERT INTO telemetry VALUES (?, ?, ?, ?, ?, '[]', ?)")
                 .bind(id)
@@ -515,8 +556,23 @@ mod tests {
         let csv = std::fs::read_to_string(&csv_path).unwrap();
         let header: Vec<&str> = csv.lines().next().unwrap().split(',').collect();
         assert_eq!(
-            header[17..],
+            header[17..19],
             ["DAQ Input Voltage (V)", "DAQ Input Current (A)"]
+        );
+        assert_eq!(
+            header[19..],
+            [
+                "Pilot Command",
+                "Continuity",
+                "N.O. Signal",
+                "Dump Signal",
+                "Pilot Signal",
+                "VB 12V Rail (V)",
+                "VB 7V Rail (V)",
+                "VB 7V Dump Rail (V)",
+                "VB 3.3V Rail (V)",
+                "VB Total Current (A)"
+            ]
         );
         let rows: Vec<Vec<&str>> = csv
             .lines()
@@ -526,17 +582,31 @@ mod tests {
         // The two CALIBRATION rows quote formulas that contain commas, so only
         // the data rows split into exactly one field per column.
         let data = &rows[2..];
-        assert!(data.iter().all(|row| row.len() == 19), "{csv}");
+        assert!(data.iter().all(|row| row.len() == COLUMNS), "{csv}");
         assert_eq!(
             data.len(),
-            4,
-            "one row per KG1000 and per DAQ supply sample"
+            6,
+            "one row per KG1000, DAQ supply and Valve Board sample"
         );
         assert_eq!([data[0][3], data[0][4], data[0][17]], ["9000", "0.5", ""]);
         assert_eq!([data[1][1], data[1][3], data[1][4]], ["", "9002", ""]);
-        assert_eq!(data[1][17..], ["14.2", "0.5"]);
+        assert_eq!(data[1][17..19], ["14.2", "0.5"]);
         assert_eq!([data[2][3], data[2][4]], ["9004", "0.5"]);
         assert_eq!([data[3][3], data[3][17], data[3][18]], ["9006", "11.1", ""]);
+        // Valve Board rows: the pilot command first, then continuity, N.O.,
+        // dump and pilot signal; the rails without VBATT. A DAQ sender's
+        // VALVE_SIGNALS is not the Valve Board's.
+        assert_eq!(data[4][3], "9008");
+        assert_eq!(data[4][19..24], ["1", "1", "0", "1", "0"]);
+        assert!(
+            data[4][4..19]
+                .iter()
+                .chain(&data[4][24..])
+                .all(|f| f.is_empty())
+        );
+        assert_eq!(data[5][3], "9009");
+        assert_eq!(data[5][24..], ["12.1", "7.02", "7.01", "3.31", "0.4"]);
+        assert!(data[5][4..24].iter().all(|f| f.is_empty()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
