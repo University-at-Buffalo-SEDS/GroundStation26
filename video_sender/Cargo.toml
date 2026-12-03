@@ -6,7 +6,7 @@ license-file.workspace = true
 
 [dependencies]
 gs-camera-discovery = { path = "../shared/camera_discovery" }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

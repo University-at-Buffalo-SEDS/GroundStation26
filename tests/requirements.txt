@@ -2,4 +2,4 @@
 # The standard library covers most tests; these enable the XLSX/PDF report
 # checks, which skip with a reason when a module is absent.
 -r ../backend/report-requirements.txt
-pypdf>=5,<7
+pypdf>=7.2,<8

@@ -222,7 +222,7 @@ fn rendered_record(now: &mut DeferredNow, record: &Record<'_>) -> String {
     let render = |now: &mut DeferredNow, thread: &str| {
         format!(
             "{} {:<5} [{}] {}:{} {}",
-            now.now().format("%Y-%m-%d %H:%M:%S%.3f%:z"),
+            now.format("%Y-%m-%d %H:%M:%S%.3f%:z"),
             record.level(),
             thread,
             file,
@@ -377,7 +377,6 @@ pub(crate) mod queue_tests {
         let thread = done.recv_timeout(Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(20));
         let logged_by = DeferredNow::new()
-            .now()
             .format("%Y-%m-%d %H:%M:%S%.3f")
             .to_string();
         std::thread::sleep(Duration::from_millis(20));

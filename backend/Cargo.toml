@@ -18,7 +18,7 @@ paired_settings = { path = "../shared/paired_settings", features = ["sqlite-jour
 gs-camera-discovery = { path = "../shared/camera_discovery" }
 gse_sequence = { path = "../shared/gse_sequence" }
 axum = { workspace = true, features = ["ws"] }
-axum-server = { version = "0.8.0", features = ["tls-rustls-no-provider"] }
+axum-server = { version = "0.9.2", features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rcgen = "0.14.10"
 tokio.workspace = true
@@ -27,12 +27,12 @@ rppal = { git = "https://gitlab.rylanswebsite.com/rylan-meilutis/rppal.git", bra
 SEDSnet = { version = "10.0.1" }
 
 # SQLite only: no network TLS, so no sqlx TLS backend.
-sqlx = { version = "0.9.0", features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"] }
 
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["fs", "compression-full"] }
-rand = "0.10.3"
+rand = "0.10.4"
 serde = { version = "1.0.229", features = ["derive"] }
 serialport = "4.10.1"
 crc32fast = "1"
@@ -47,8 +47,8 @@ base64 = "0.23.1"
 ring = "0.17.14"
 reqwest = { version = "0.13.5", default-features = true, features = ["json", "rustls"] }
 whatlang = "0.18.0"
-flexi_logger = "0.31.10"
-log = "0.4.34"
+flexi_logger = "0.32.0"
+log = "0.4.35"
 time = { version = "0.3.55", features = ["formatting", "macros", "parsing"] }
 opus = "0.4.0"
 codec2 = "0.3.1"
