@@ -59,6 +59,9 @@ pub fn command_refusal_reason(state: &AppState, cmd: &TelemetryCommand) -> Optio
     if overpressure::command_allowed(&rt, cmd) == Some(false) {
         return Some("The tank overpressure latch owns the valves; only relief-direction controls are available.".into());
     }
+    if let Some(reason) = overpressure::degraded_refusal(&rt, cmd) {
+        return Some(reason);
+    }
     if let Some(reason) = supply_refusal(state, &rt, cmd) {
         return Some(reason.into());
     }
@@ -107,12 +110,15 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
     let rt = state.gse.lock().unwrap();
     let input = rt.input(is_prelaunch, interlock(state, policy));
     policy.controls.retain(|c| c.cmd != "Turbocharge");
-    let turbo_enabled = turbocharge::allowed(state, &rt, input);
+    // Tank overpressure protection degraded: nothing that raises tank pressure.
+    let degraded = rt.overpressure.lock().degraded(rt.now());
+    let turbo_enabled = degraded.is_none() && turbocharge::allowed(state, &rt, input);
     policy.controls.push(ActionControl {
         attempt_message: None,
         disabled_reason: (!turbo_enabled).then(|| {
-            turbocharge::configuration_reason(&rt)
-                .map(str::to_owned)
+            degraded
+                .clone()
+                .or_else(|| turbocharge::configuration_reason(&rt).map(str::to_owned))
                 .or_else(|| {
                     rt.engine
                         .refusal_reason(Action::StartFill, input)
@@ -141,10 +147,15 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
         let enabled =
             enabled && (crate::runtime_mode::is_hitl() || operational_action_allowed(&rt, action));
         let waits = action == Action::StartFill && fill_waits;
-        let enabled = enabled && !waits;
+        let refused_degraded = degraded
+            .clone()
+            .filter(|_| matches!(action, Action::StartFill | Action::NitrogenTest));
+        let enabled = enabled && !waits && refused_degraded.is_none();
         policy.controls.retain(|c| c.cmd != cmd);
         // Say why it is disabled: the engine names the missing step.
-        let reason = if waits {
+        let reason = if let Some(reason) = refused_degraded {
+            Some(reason)
+        } else if waits {
             Some(RETIREMENT_PENDING.into())
         } else if enabled {
             None

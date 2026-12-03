@@ -186,6 +186,28 @@ and `nitrogen_overridden` alongside actual `nitrogen_passed`. Reset operation
 checks from Idle to begin a new cycle. Older version-1 qualification files migrate
 without inventing an override or dropping valid evidence.
 
+### Tank overpressure protection degraded
+
+While the station does not trust the Valve Board tank pressure (safety catalog
+`overpressure-trust`: after an invalid, stale or implausible reading, a Valve
+Board sensor report, or a start above the abort pressure), a real overpressure
+would only close the supplies. The station then:
+
+- serves a persistent status row, alert condition
+  `tank_overpressure_protection_degraded:VB` (severity error, source VB) in
+  `GET /api/alert_conditions` and the `AlertConditions` WebSocket message, whose
+  message says why. It resolves only on fresh, trusted data;
+- refuses starting or resuming a nitrous fill (`StartFill`, recorded fill),
+  N2 pressurisation (`NitrogenTest`, including Resume of a paused test) and
+  `Turbocharge`, with that message as the refusal and as the controls'
+  `disabled_reason`;
+- pauses a running fill, N2 pressurisation or Turbocharge once, as a failure
+  pause: supplies closed first, then every valve, for Resume or Cancel.
+
+Abort, vent, dump, supply closes, Pause and Cancel are never refused by it.
+Before any tank reading has been seen (no Valve Board yet) it is not raised;
+the fill prerequisites already require fresh pressure.
+
 ## Physical panel
 
 `grouped_panel=true` maps the existing five-button cluster as below; LEDs follow the

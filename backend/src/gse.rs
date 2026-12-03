@@ -247,6 +247,9 @@ fn tick_inner(state: &Arc<AppState>, interlock: bool) {
     {
         return;
     }
+    if pause_while_protection_degraded(state, interlock) {
+        return;
+    }
     if turbocharge::tick(state, interlock) {
         return;
     }
@@ -434,6 +437,45 @@ fn tick_inner(state: &Arc<AppState>, interlock: bool) {
     apply(state, effects);
 }
 
+/// Tank overpressure protection degraded: a running nitrous fill, N2
+/// pressurisation or Turbocharge pauses with the supplies (then every valve)
+/// closed, once; the operator resumes once the tank pressure is trusted.
+// Safety catalog (About safety): overpressure-degraded. Keep backend/src/safety_catalog_rules.rs in step.
+fn pause_while_protection_degraded(state: &Arc<AppState>, interlock: bool) -> bool {
+    let is_prelaunch = prelaunch(state);
+    let effects = {
+        let mut rt = state.gse.lock().unwrap();
+        let now = rt.now();
+        if rt.overpressure.lock().degraded(now).is_none() {
+            return false;
+        }
+        let raising = rt.fill_trim.is_some()
+            || rt.turbocharge.is_some()
+            || matches!(
+                rt.engine.status.phase,
+                Phase::NitrogenSetup
+                    | Phase::Raising
+                    | Phase::Settling
+                    | Phase::Holding
+                    | Phase::FillSetup
+                    | Phase::Filling
+                    | Phase::Turbocharge
+            );
+        if !raising {
+            return false;
+        }
+        let input = rt.input(is_prelaunch, interlock);
+        log::warn!("pausing the sequence: tank overpressure protection degraded");
+        pause_for_failure(
+            &mut rt,
+            input,
+            "tank overpressure protection degraded (tank pressure not trusted)",
+        )
+    };
+    apply(state, effects);
+    true
+}
+
 /// A sequence failure that is not a physical hazard. Retire any trim or
 /// Turbocharge controller, close both supplies, then every valve, and hold
 /// Paused with fresh board confirmation for the operator (Resume, Cancel or
@@ -464,6 +506,9 @@ pub(super) fn pause_for_failure(rt: &mut Runtime, input: Inputs, reason: &str) -
 pub fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool> {
     if let Some(allowed) = overpressure::command_allowed(&state.gse.lock().unwrap(), cmd) {
         return Some(allowed);
+    }
+    if overpressure::degraded_refusal(&state.gse.lock().unwrap(), cmd).is_some() {
+        return Some(false);
     }
     if matches!(
         crate::sequences::command_name(cmd),
@@ -655,6 +700,14 @@ fn handle_command_inner(
         state.add_temporary_notification(
             "Blocked: a tank overpressure error holds dump and vent open; acknowledge it after pressure drops",
         );
+        return true;
+    }
+    let degraded = overpressure::degraded_refusal(&state.gse.lock().unwrap(), cmd);
+    if let Some(reason) = degraded {
+        state.add_temporary_notification(format!(
+            "{} blocked: {reason}",
+            crate::sequences::command_name(cmd)
+        ));
         return true;
     }
     if matches!(cmd, TelemetryCommand::Abort) {

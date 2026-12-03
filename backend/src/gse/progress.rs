@@ -409,6 +409,11 @@ pub(crate) fn controls(state: &AppState) -> Option<wire::RunControls> {
         },
         _ => Err("This sequence cannot resume".into()),
     };
+    // Tank overpressure protection degraded: no fill or N2 pressurisation.
+    let resume = resume.and_then(|()| match rt.overpressure.lock().degraded(input.now_ms) {
+        Some(reason) if matches!(kind, Kind::Fill | Kind::NitrogenTest) => Err(reason),
+        _ => Ok(()),
+    });
     let resume = resume.and_then(|()| match retired {
         Ok(true) => Ok(()),
         Ok(false) => Err(super::RETIREMENT_PENDING.into()),

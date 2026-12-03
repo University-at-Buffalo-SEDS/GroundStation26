@@ -425,6 +425,7 @@ mod tests {
             "overpressure-debounce",
             "overpressure-plausibility",
             "overpressure-trust",
+            "overpressure-degraded",
             "overpressure-latch",
             "nitrous-overfill",
             "failure-pause",

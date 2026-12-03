@@ -115,6 +115,12 @@ pub(crate) fn resume_test_under_dispatch(state: &Arc<AppState>) -> Result<(), St
     let effects = {
         let mut rt = state.gse.lock().unwrap();
         let paused = rt.engine.paused_test().ok_or("No paused test")?;
+        if paused == gse_sequence::PausedTest::NitrogenTest
+            && let Some(reason) =
+                overpressure::degraded_refusal(&rt, &TelemetryCommand::NitrogenTest)
+        {
+            return Err(reason);
+        }
         if !crate::runtime_mode::is_hitl() {
             let action = match paused {
                 gse_sequence::PausedTest::ValveSelfTest => Action::SelfTest,
@@ -338,6 +344,7 @@ pub fn tick(state: &Arc<AppState>, interlock: bool) {
     state.gse.lock().unwrap().adopt_nitrous_target(configured);
     // Overpressure precedes cold flow, sequences, pause and hold logic.
     overpressure::evaluate(state);
+    overpressure::publish_degraded(state);
     if state.gse.lock().unwrap().overpressure.owns_valves() {
         flush_effects(state);
         return;
