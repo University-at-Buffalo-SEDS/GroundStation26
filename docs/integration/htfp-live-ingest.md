@@ -63,6 +63,15 @@ sample at or before t, at most 250 ms older; without one the load is invalid
 T0: the station launch clock's T0 (section 4).
 ```
 
+* **No GS launch clock** (a stand-alone HTFP fire): T0 is the HTFP's own
+  pilot-valve opening from its firing sequence. This matches the station,
+  whose T0 becomes the first observed pilot opening when that is earlier than
+  the countdown end. Whenever the GS clock is not `idle`, use the GS T0.
+* **No calibrated 50 kg cell** on the HTFP: `load_kg = KG1000` and the live
+  batches say `"kg50_absent": true` (section 2). The "no KG50 sample within
+  250 ms makes the load invalid" rule applies only to a calibrated cell that
+  went stale.
+
 Outside a fire window this is exactly `KG1000 + max(0, -KG50)`. The raw cells
 stay visible and recorded unchanged; the fill mass, fill cutoff and trim and the
 Launch mass gate keep using the KG50 mass as before.
@@ -159,16 +168,19 @@ JSON Schema:
     "seq": {"type": ["integer", "null"], "minimum": 0, "description": "Echoed back; optional"},
     "tank_pressure_disabled": {"type": "boolean", "default": false,
                   "description": "The operator turned the HTFP tank PT off (Valve Board PT used); missing tank_psi is then no fault"},
+    "kg50_absent": {"type": "boolean", "default": false,
+                  "description": "The HTFP has no calibrated 50 kg cell: kg50 is omitted and load_kg is kg1000; no fault"},
     "samples": {
       "type": "array", "maxItems": 1000,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["utc_ms", "kg1000", "kg50", "load_kg"],
+        "required": ["utc_ms", "kg1000", "load_kg"],
         "properties": {
           "utc_ms": {"type": "integer", "description": "GS network UTC ms of the sample, strictly increasing"},
           "kg1000": {"type": "number", "minimum": -200, "maximum": 1500},
-          "kg50": {"type": "number", "minimum": -100, "maximum": 150},
+          "kg50": {"type": ["number", "null"], "minimum": -100, "maximum": 150,
+                   "description": "Required unless kg50_absent; omit or null when kg50_absent"},
           "load_kg": {"type": "number", "minimum": -200, "maximum": 1700,
                       "description": "kg1000 with the KG50 unloading, section 1"},
           "tank_psi": {"type": ["number", "null"], "minimum": -50, "maximum": 2500,
@@ -208,6 +220,10 @@ Timestamps are GS network time: sync the HTFP clock from
     of order inside the batch): `duplicates`;
   - a value outside its range above, or a `tank_psi` outside its range while
     pressure is enabled: `out_of_range`.
+* `kg50` missing while `kg50_absent` is false: the sample is dropped and
+  counted in `kg50_missing` (its `load_kg` has no defined unloading term).
+  With `kg50_absent: true` a missing `kg50` is no fault, a value sent anyway
+  is ignored, and the station records `kg50` as null.
 * `tank_psi` missing while `tank_pressure_disabled` is false: the sample is
   accepted and counted in `tank_psi_missing` (a fault indicator). With
   `tank_pressure_disabled: true` a missing value is no fault and a value sent
@@ -239,6 +255,7 @@ Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
   "status": "ok",
   "seq": 4711,
   "accepted": 5, "duplicates": 0, "out_of_range": 0, "tank_psi_missing": 1, "tank_psi_ignored": 0,
+  "kg50_missing": 0,
   "last_accepted_utc_ms": 1767225600004,
   "server_utc_ms": 1767225600090,
   "clock_skew_ms": 86,
@@ -272,11 +289,23 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
   example 10 s) and drop the oldest when it overflows; the SD upload after the
   fire is the complete record.
 
+### The HTFP client (analog_tears f272f7e), as agreed
+
+* `POST /api/ingest/live/HTFP` every 150 ms with a board data upload token;
+  an empty batch is a heartbeat; `launch_clock` and `t0_utc_ms` come from the
+  replies.
+* After `429` or `503`: wait `retry_after_ms` and resend everything after
+  `last_accepted_utc_ms` (duplicates are dropped).
+* After `409 clock_skew`: drop the batch and resync the clock (the HTFP uses
+  the shortest round trip of its last 10 `server_utc_ms` replies).
+* `tank_pressure_disabled` follows the operator setting; `kg50_absent` is set
+  when the HTFP has no calibrated 50 kg cell.
+
 ### What the station does with the samples
 
 * Records every accepted sample at full rate: one row per sample, data type
   `HTFP_LIVE`, sender `HTFP`, timestamp `utc_ms`, values
-  `[kg1000, kg50, load_kg, tank_psi or null]`. Rolling recording and event
+  `[kg1000, kg50 or null, load_kg, tank_psi or null]`. Rolling recording and event
   captures (launch, abort, sequences) include them like any telemetry; the CSV
   and report exports list them as channels `HTFP_LIVE[0..3]`.
 * Shows 20 ms means live (the DAQ load-cell rate) in Data › Loadcell › HTFP
@@ -285,7 +314,7 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
 
 `GET /api/ingest/live/HTFP` (`view_data`) returns the stream status:
 `connected` (a batch in the last 2 s), `stream_id`, `last_batch_age_ms`,
-`last_accepted_utc_ms`, `clock_skew_ms`, `tank_pressure_disabled`, `batches`,
+`last_accepted_utc_ms`, `clock_skew_ms`, `tank_pressure_disabled`, `kg50_absent`, `batches`,
 `refused`, `totals` (the counts above) and `tank_pressure_source`.
 
 ## 3. Tank pressure source per fire

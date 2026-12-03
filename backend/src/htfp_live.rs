@@ -56,7 +56,9 @@ const CONNECTED_MS: i64 = 2_000;
 pub struct SampleIn {
     pub utc_ms: i64,
     pub kg1000: f64,
-    pub kg50: f64,
+    /// Omitted or null only when the batch says `kg50_absent`.
+    #[serde(default)]
+    pub kg50: Option<f64>,
     pub load_kg: f64,
     #[serde(default)]
     pub tank_psi: Option<f64>,
@@ -72,6 +74,10 @@ pub struct Batch {
     pub seq: Option<u64>,
     #[serde(default)]
     pub tank_pressure_disabled: bool,
+    /// The HTFP has no calibrated 50 kg cell: `kg50` is omitted and
+    /// `load_kg` is KG1000 alone. Not a fault.
+    #[serde(default)]
+    pub kg50_absent: bool,
     pub samples: Vec<SampleIn>,
 }
 
@@ -82,6 +88,8 @@ pub struct Counts {
     pub out_of_range: usize,
     pub tank_psi_missing: usize,
     pub tank_psi_ignored: usize,
+    /// Samples without `kg50` while `kg50_absent` is false (dropped).
+    pub kg50_missing: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -116,6 +124,7 @@ struct Bin {
     last_ms: i64,
     n: u32,
     sums: [f64; 3],
+    kg50_n: u32,
     tank_sum: f64,
     tank_n: u32,
 }
@@ -128,7 +137,7 @@ impl Bin {
             sender_id: SOURCE.into(),
             values: vec![
                 Some((self.sums[0] / n) as f32),
-                Some((self.sums[1] / n) as f32),
+                (self.kg50_n > 0).then(|| (self.sums[1] / f64::from(self.kg50_n)) as f32),
                 Some((self.sums[2] / n) as f32),
                 (self.tank_n > 0).then(|| (self.tank_sum / f64::from(self.tank_n)) as f32),
             ],
@@ -144,6 +153,7 @@ pub struct Stream {
     last_accepted_utc_ms: Option<i64>,
     bin: Option<Bin>,
     tank_pressure_disabled: bool,
+    kg50_absent: bool,
     last_batch_ms: Option<i64>,
     last_skew_ms: Option<i64>,
     totals: Counts,
@@ -175,9 +185,14 @@ pub fn validate(batch: &Batch, last_accepted_utc_ms: Option<i64>) -> Accepted {
             counts.duplicates += 1;
             continue;
         }
+        let kg50 = if batch.kg50_absent { None } else { s.kg50 };
+        if !batch.kg50_absent && s.kg50.is_none() {
+            counts.kg50_missing += 1;
+            continue;
+        }
         let tank_ok = s.tank_psi.is_none_or(|p| in_range(p, TANK_PSI_RANGE));
         if !(in_range(s.kg1000, KG1000_RANGE)
-            && in_range(s.kg50, KG50_RANGE)
+            && kg50.is_none_or(|v| in_range(v, KG50_RANGE))
             && in_range(s.load_kg, LOAD_RANGE)
             && (tank_ok || batch.tank_pressure_disabled))
         {
@@ -199,7 +214,11 @@ pub fn validate(batch: &Batch, last_accepted_utc_ms: Option<i64>) -> Accepted {
         counts.accepted += 1;
         samples.push((
             s.utc_ms,
-            [s.kg1000 as f32, s.kg50 as f32, s.load_kg as f32],
+            [
+                s.kg1000 as f32,
+                kg50.map_or(f32::NAN, |v| v as f32),
+                s.load_kg as f32,
+            ],
             tank,
         ));
     }
@@ -300,7 +319,12 @@ impl Stream {
             bin.last_ms = *t;
             bin.n += 1;
             for (sum, value) in bin.sums.iter_mut().zip(v) {
-                *sum += f64::from(*value);
+                if value.is_finite() {
+                    *sum += f64::from(*value);
+                }
+            }
+            if v[1].is_finite() {
+                bin.kg50_n += 1;
             }
             if let Some(p) = tank {
                 bin.tank_sum += f64::from(*p);
@@ -416,6 +440,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     }
     stream.last_batch_ms = Some(now);
     stream.tank_pressure_disabled = batch.tank_pressure_disabled;
+    stream.kg50_absent = batch.kg50_absent;
     let clock = clock_ms();
     selector.observe_htfp(clock, batch.tank_pressure_disabled);
     let (choice, message) = selector.evaluate(clock, t0);
@@ -505,7 +530,12 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     }
     let mut recorded = 0usize;
     for (t, v, tank) in &accepted.samples {
-        let values = [Some(v[0]), Some(v[1]), Some(v[2]), *tank];
+        let values = [
+            Some(v[0]),
+            Some(v[1]).filter(|x| x.is_finite()),
+            Some(v[2]),
+            *tank,
+        ];
         if state
             .db_queue_tx
             .try_send(telemetry_write(*t, DATA_TYPE, SOURCE, &values))
@@ -525,6 +555,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         (&mut stream.totals.out_of_range, counts.out_of_range),
         (&mut stream.totals.tank_psi_missing, counts.tank_psi_missing),
         (&mut stream.totals.tank_psi_ignored, counts.tank_psi_ignored),
+        (&mut stream.totals.kg50_missing, counts.kg50_missing),
     ] {
         *total += add;
     }
@@ -551,6 +582,9 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     reply.last_accepted_utc_ms = ingest().stream.last_accepted_utc_ms;
     if reply.counts.out_of_range > 0 {
         reply.flags.push("out_of_range");
+    }
+    if reply.counts.kg50_missing > 0 {
+        reply.flags.push("kg50_missing");
     }
     if reply.counts.tank_psi_missing > 0 {
         reply.flags.push("tank_psi_missing");
@@ -616,6 +650,7 @@ pub struct Status {
     pub last_accepted_utc_ms: Option<i64>,
     pub clock_skew_ms: Option<i64>,
     pub tank_pressure_disabled: bool,
+    pub kg50_absent: bool,
     pub batches: u64,
     pub refused: u64,
     pub totals: Counts,
@@ -635,6 +670,7 @@ pub(crate) fn status(state: &AppState, now: i64) -> Status {
         last_accepted_utc_ms: s.last_accepted_utc_ms,
         clock_skew_ms: s.last_skew_ms,
         tank_pressure_disabled: s.tank_pressure_disabled,
+        kg50_absent: s.kg50_absent,
         batches: s.batches,
         refused: s.refused,
         totals: s.totals.clone(),
