@@ -256,7 +256,18 @@ The DAQ publishes every MCP3564R input as volts = code × VREF / 2^23. The P6 ×
 | `VALVE_PRESSURE_SD_V1` | u8[44] | about 62.5 batches/s, to the DAQ only | not received by the GS; logged on the DAQ SD as `valve_pressure_psi` | | |
 | `UMBILICAL_STATUS` | u8[2] | every 500 ms plus on change (`UMBILICAL_STATUS_PERIOD_TICKS`, `Core/Src/main_thread.c:30`) | `validate_umbilical_status`, `persist_umbilical_status` | valve state | |
 | `BATTERY_VOLTAGE` / `BATTERY_CURRENT` | f32[1] | 1 s | generic; `emit_derived_battery_rows` | battery %, drop rate, remaining time | V, A |
-| `WARNING` | string | event | `gse::auto_vent::board_warning`, `gse::overpressure::board_warning` | | |
+| `VALVE_POWER_RAILS` | f32[9]: 12 V, VBATT, 7 V, 7 V dump, 3.3 V (V); total current (A); U6 V1−V2 at the pins, stored no-load zero (V, NaN when none); VBATT at the zero capture (V) | 1 s, after each LTC2990 pass | generic | | V, A |
+| `VALVE_SIGNALS` | f32[5], 0/1: continuity, N.O. signal, dump signal, umbilical pilot signal, pilot solenoid command | on any change (checked every 20 ms) and every 1 s | generic | | 0/1 |
+| `WARNING` | string | event | `gse::auto_vent::board_warning`, `gse::overpressure::board_warning`; the current-zero result (`Valve Board current zero captured: …` / `… refused: …`) is an ordinary alert | | |
+
+The Data tab serves both new types under **Valve board sensors** (layout
+`VALVE_BOARD_SENSORS`: rails with units, levels as Closed/Open, High/Low,
+On/Off). `POST /api/valve_board/current_zero` (command and calibration-edit
+permission, primary station only; `valve_board_zero.rs`) queues
+`VALVE_COMMAND` 17: the VB captures its U6 no-load zero only in Startup or
+Idle, not aborted, pilot off, and reports the result as a `WARNING`
+(ValveBoard26 `docs/hardware/total-current-sense.md`). The VB's Hall current
+sense is saturated as built and is never reported.
 
 `OX_TANK_PRESSURE` was named `FUEL_TANK_PRESSURE` before 2026-11 (it was always the
 oxidiser tank PT). The station schema keeps the legacy type (its own name-derived wire
@@ -409,7 +420,7 @@ Defaults come from `EventKind::default_policy` (`recording_store.rs`):
 
 - An administrator can change every value. Limits: pre/post ≤ 4 h; max 60 s to 24 h (`recording_store.rs`).
 - Captures are never deleted automatically.
-- In test fire and IGT modes each capture also gets the GSE CSV `recording.csv`, written by `test_fire_csv::export_recording_csv` (`recording_store::run_due`).
+- In test fire and IGT modes each capture also gets the GSE CSV `recording.csv`, written by `test_fire_csv::export_recording_csv` (`recording_store::run_due`). After the 19 GSE columns it has `Pilot Command, Continuity, N.O. Signal, Dump Signal, Pilot Signal` (each `VALVE_SIGNALS` row) and `VB 12V Rail (V), VB 7V Rail (V), VB 7V Dump Rail (V), VB 3.3V Rail (V), VB Total Current (A)` (each `VALVE_POWER_RAILS` row), on rows of their own at the VB source time, like the DAQ supply rows.
 
 ### 3.3 Board SD attachments (`recording_store/board_sd.rs`)
 
@@ -771,7 +782,7 @@ The two rate columns cover different things:
 | FC baro | `barometer_sample` (25 Hz ODR); `BARO` every 50 ms | `BAROMETER_DATA` at 5 Hz |
 | FC Kalman | `EKF` / `DKF` per filter output | `ASCENT_STATE` / `DESCENT_STATE` at 5 Hz |
 | GPS | none (RF has no SD) | `GPS_DATA` 1 Hz (RF) |
-| VB/AB valves, igniter sense, batteries | none (no SD on VB, AB, GW, RF or PB) | as received (§2.3–2.7) |
+| VB/AB valves, igniter sense, batteries, VB rails and digital levels | none (no SD on VB, AB, GW, RF or PB) | as received (§2.3–2.7) |
 
 Sources: DAQ-Board `docs/sd-record-format.md` and `Core/Inc/daq_rates.h`; FlightComputer26 `Core/Inc/fcconfig.h:30` and `Core/Inc/telemetry_rate.h:10`.
 

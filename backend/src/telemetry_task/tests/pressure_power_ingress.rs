@@ -98,7 +98,7 @@ async fn chamber_testfire_csv_joins_actual_recorded_rows_without_duplicates_or_o
         "Rx_Timestamp,Header,Seq,Timestamp,1000kg ADC (V),Tank Pressure Raw,Battery Voltage,CRC,1000kg Calibrated,Weight,Thrust,Tank Pressure Calibrated,50kg ADC (V),50kg Calibrated,ADC Temperature C"
     );
     assert_eq!(
-        &header[15..],
+        &header[15..19],
         &[
             "Chamber Pressure (psig)",
             "Chamber Connector Voltage (V)",
@@ -116,7 +116,7 @@ async fn chamber_testfire_csv_joins_actual_recorded_rows_without_duplicates_or_o
         4,
         "one original loadcell sample each; combined and projection are not extra samples"
     );
-    assert!(data.iter().all(|row| row.len() == 19));
+    assert!(data.iter().all(|row| row.len() == 29));
     assert_eq!(&data[0][15..17], &["", ""], "absent pressure is not zero");
     assert_eq!(&data[1][15..17], &["1000", "5"]);
     assert_eq!(
