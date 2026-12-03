@@ -777,3 +777,108 @@ pub(super) async fn station_parameters(app: &axum::Router, out: &mut Fixtures) {
     assert_eq!(code, StatusCode::OK, "{reset}");
     crate::station_parameters::reset_for_test();
 }
+/// Board SD uploads without a recording id (docs/integration/external-board-sd-format.md):
+/// the documented HTFP example matched to its fire, a repeat, a file no
+/// capture covers (waiting for the operator), an invalid file, the waiting
+/// list, and a board data upload token issued and listed.
+pub(super) async fn board_sd_uploads(
+    state: &Arc<AppState>,
+    app: &axum::Router,
+    out: &mut Fixtures,
+) {
+    const EXAMPLE: &str = include_str!("../../../docs/integration/examples/HTFP_LAUNCH_0001.CSV");
+    // 30 days after the other fixtures' fires, so only this capture fits.
+    const SHIFT: i64 = 30 * 86_400_000;
+    let shifted = |days: i64| {
+        EXAMPLE
+            .lines()
+            .map(|l| match l.split_once(',') {
+                Some((ts, rest)) if ts.bytes().all(|b| b.is_ascii_digit()) => format!(
+                    "{},{rest}",
+                    ts.parse::<i64>().unwrap() + SHIFT + days * 86_400_000
+                ),
+                _ => l.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    };
+    let root = crate::recording_export::directory(state);
+    let folder = crate::recording_store::events_dir(&root)
+        .join("launch")
+        .join("2027-02-14_08-00-00_launch");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut m =
+        crate::burn_report::tests::manifest("2027-02-14_08-00-00_launch", "test_fire", json!({}));
+    m.event_start_ms += SHIFT;
+    m.event_end_ms += SHIFT;
+    m.window_start_ms += SHIFT;
+    m.window_end_ms += SHIFT;
+    m.saved_at_ms += SHIFT;
+    std::fs::write(
+        folder.join(crate::recording_store::MANIFEST_FILE),
+        serde_json::to_vec_pretty(&m).unwrap(),
+    )
+    .unwrap();
+    let post = |name: &str, text: String| {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/api/board_sd/uploads?filename={name}"))
+            .header("Authorization", "Bearer administrator-token")
+            .header("Content-Type", "text/csv")
+            .body(Body::from(text))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+        }
+    };
+    let pin = |mut value: Value| {
+        pin_fields(&mut value, &["uploaded_ms", "created_ms", "expires_at_ms"]);
+        value
+    };
+    let (status, matched) = post("HTFP_LAUNCH_0001.CSV", shifted(0)).await;
+    assert_eq!(status, StatusCode::OK, "{matched}");
+    out.add("board-sd/upload-matched", matched);
+    let (status, again) = post("HTFP_LAUNCH_0001.CSV", shifted(0)).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    out.add("board-sd/upload-already", again);
+    // A day later: no fire capture covers it.
+    let later = shifted(1);
+    let (status, none) = post("HTFP_LAUNCH_0002.CSV", later).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{none}");
+    out.add("board-sd/upload-no-capture", none);
+    let (status, invalid) = post(
+        "HTFP_LAUNCH_0003.CSV",
+        shifted(0).replace("format=external", "format=daq"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{invalid}");
+    out.add("board-sd/upload-invalid", invalid);
+    out.add(
+        "board-sd/uploads",
+        pin(get_ok(app, "/api/board_sd/uploads", Some("administrator")).await),
+    );
+    let (status, mut grant) = call(
+        app.clone(),
+        "POST",
+        "/api/admin/upload-tokens",
+        Some("administrator"),
+        Some(json!({"label": "HTFP UI", "ttl_hours": 720})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    assert!(grant["token"].as_str().unwrap().starts_with("gsu1."));
+    grant["token"] = json!("gsu1.TOKEN");
+    let id = grant["id"].as_str().unwrap().to_owned();
+    grant["id"] = json!("0123456789abcdef");
+    out.add("board-sd/upload-token-issued", pin(grant));
+    let mut list = get_ok(app, "/api/admin/upload-tokens", Some("administrator")).await;
+    replace_text(&mut list, &[(id, "0123456789abcdef")]);
+    out.add("board-sd/upload-tokens", pin(list));
+}

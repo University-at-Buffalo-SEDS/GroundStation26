@@ -26,6 +26,7 @@ fn operator() -> crate::auth::AuthPrincipal {
             voice_transmit: false,
             camera_publish: false,
             sign_checklists: false,
+            upload_board_data: false,
         },
         expires_at_ms: None,
         anonymous: false,

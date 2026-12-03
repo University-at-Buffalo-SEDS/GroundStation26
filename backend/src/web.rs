@@ -333,6 +333,7 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         .merge(crate::los_predict::routes())
         .merge(crate::model_learning::routes())
         .merge(crate::burn_report::routes())
+        .merge(crate::board_upload::routes())
         .merge(crate::flight_review::routes())
         .merge(crate::fire_archive::routes())
         .merge(crate::proximity_lock::routes())
@@ -351,6 +352,10 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         // Stream viewer tokens reach only the raw stream feed and their logout.
         .layer(axum::middleware::from_fn(
             crate::raw_stream::scope_stream_tokens,
+        ))
+        // Board data upload tokens reach only the board-data upload endpoints.
+        .layer(axum::middleware::from_fn(
+            crate::board_upload::scope_upload_tokens,
         ))
         .with_state(state)
 }

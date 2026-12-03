@@ -110,6 +110,14 @@ pub(crate) async fn capture_task(
         crate::sd_download::fc::tick(&state, &root);
         // Pending DAQ lead-up fetches (also after a restart) run in the background.
         ticks = ticks.wrapping_add(1);
+        if ticks % 15 == 0 {
+            // Uploaded board files waiting for a capture that closed.
+            let root_owned = root.clone();
+            let open = crate::board_upload::open_captures(&state);
+            tokio::task::spawn_blocking(move || {
+                crate::board_upload::process_waiting(&root_owned, &open)
+            });
+        }
         if ticks % 15 == 0 && crate::sd_download::leadup::pending(&root) {
             tokio::spawn(crate::sd_download::leadup::run(state.clone()));
         }
@@ -147,9 +155,12 @@ pub(crate) async fn run_due(state: &AppState, root: &Path) -> Vec<Result<Capture
                 ) {
                     // Board SD launch files follow the launch capture: attach any
                     // already downloaded, then fetch the DAQ's over the network.
+                    // Uploaded files waiting for this capture to close follow.
                     let root_owned = root.to_path_buf();
+                    let open = crate::board_upload::open_captures(state);
                     let _ = tokio::task::spawn_blocking(move || {
-                        board_sd::rescan_downloads(&root_owned)
+                        board_sd::rescan_downloads(&root_owned);
+                        crate::board_upload::process_waiting(&root_owned, &open);
                     })
                     .await;
                     // In every mode (HITL, integrated ground test and test fire

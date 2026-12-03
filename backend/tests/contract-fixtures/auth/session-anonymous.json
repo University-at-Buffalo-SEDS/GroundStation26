@@ -36,6 +36,7 @@
     "send_commands": false,
     "set_system_time": false,
     "sign_checklists": false,
+    "upload_board_data": false,
     "view_data": false,
     "voice_transmit": false
   },

@@ -1,0 +1,25 @@
+{
+  "already": false,
+  "board": "HTFP",
+  "bytes": 2474,
+  "candidates": [],
+  "capture": {
+    "burn_report_id": "launch.2027-02-14_08-00-00_launch",
+    "covers_file": true,
+    "event_type": "launch",
+    "id": "event.launch.2027-02-14_08-00-00_launch.db",
+    "label": "Launch",
+    "open": false,
+    "overlap_ms": 2001,
+    "window_end_ms": 1802592090000,
+    "window_start_ms": 1802591940000
+  },
+  "data_from_ms": 1802591999000,
+  "data_to_ms": 1802592001001,
+  "file": "HTFP_LAUNCH_0001.CSV",
+  "matched_by": "utc_window",
+  "message": "HTFP_LAUNCH_0001.CSV attached to \"Launch\"; its burn report is being recomputed with it",
+  "rows": 20,
+  "status": "matched",
+  "upload_id": "9958c35b6ac17712fe0973c55b940e4d1043f4714bfc54dc35ebf08484986e58"
+}

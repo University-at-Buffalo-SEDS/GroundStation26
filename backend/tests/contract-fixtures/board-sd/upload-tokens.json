@@ -1,0 +1,12 @@
+[
+  {
+    "created_ms": 1,
+    "expires_at_ms": 1,
+    "id": "0123456789abcdef",
+    "issuer": "administrator",
+    "label": "HTFP UI",
+    "permissions": [
+      "upload_board_data"
+    ]
+  }
+]

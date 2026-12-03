@@ -917,3 +917,209 @@ fn over_range_thrust_samples_are_bridged_or_reported_never_integrated() {
             .unwrap();
     assert!(sample.value.is_infinite() && sample.value > 0.0);
 }
+
+/// An HTFP launch file (docs/integration/external-board-sd-format.md) at
+/// 200 Hz: the stand's load cells as volts records plus the tank PT.
+fn add_htfp_file(folder: &Path, m: &mut Manifest, stand: &Stand, tank: bool, disabled: bool) {
+    let fast = Stand {
+        hz: 200.0,
+        ..*stand
+    };
+    let (k1k, k50, _) = burn(
+        &fast,
+        |t: f64| {
+            if (0.1..5.0).contains(&t) { 2200.0 } else { 0.0 }
+        },
+    );
+    let dir = folder
+        .join(crate::recording_store::board_sd::BOARD_SD_DIR)
+        .join("HTFP");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut csv = format!(
+        "{}\n# seds-sd,format=external,version=1,board=HTFP{}\n",
+        crate::board_upload::SD_CSV_HEADER,
+        if disabled {
+            ",tank_pressure_disabled=1"
+        } else {
+            ""
+        }
+    );
+    let mut seq = 0;
+    for ((t, f), (_, r)) in k1k.iter().zip(&k50).filter(|((t, _), _)| *t <= 10.0) {
+        let ms = T0 + (t * 1000.0).round() as i64;
+        let mut row = |sensor: &str, v: f64| {
+            csv.push_str(&format!(
+                "{ms},{ms},{sensor},{v},,{},{v},network,,,{ms},1000,{seq}\n",
+                v / 400.0
+            ));
+            seq += 1;
+        };
+        row("kg1000_v", *f);
+        row("kg50_v", *r);
+        if tank {
+            // 700 psig falling to 300 through the burn.
+            row("tank_pressure_v", 700.0 - 80.0 * t.clamp(0.0, 5.0));
+        }
+    }
+    std::fs::write(dir.join("HTFP_LAUNCH_0001.CSV"), &csv).unwrap();
+    m.board_sd
+        .push(crate::recording_store::board_sd::BoardSdEntry {
+            board: "HTFP".into(),
+            file: "HTFP_LAUNCH_0001.CSV".into(),
+            bytes: csv.len() as u64,
+            sha256: "h".into(),
+            data_from_ms: T0 - 5_000,
+            data_to_ms: T0 + 10_000,
+            rows: seq,
+            matched_by: "utc_window".into(),
+            source: "upload".into(),
+            lead_up_file: None,
+            lead_up_from_ms: None,
+            lead_up_rows: 0,
+            link: None,
+            sd_format: crate::recording_store::board_sd::parse_sd_format_line(
+                csv.lines().nth(1).unwrap(),
+            ),
+            relay: None,
+            igt_dataset: None,
+        });
+}
+
+#[tokio::test]
+async fn an_htfp_file_makes_the_report_final_and_its_tank_pt_replaces_a_flat_valve_board_pt() {
+    let root = temp_root("htfp");
+    let folder = capture_folder(&root, "2027-01-15_09-00-00_launch", "test_fire", false).await;
+    let mut m = crate::recording_store::read_manifest(&folder).unwrap();
+    let stand = Stand {
+        hanging_kg: 40.0,
+        prop_kg: 6.0,
+        tare: -34.0,
+        gap_s: 0.03,
+        hz: 40.0,
+    };
+    add_htfp_file(&folder, &mut m, &stand, true, false);
+    std::fs::write(
+        folder.join(MANIFEST_FILE),
+        serde_json::to_vec_pretty(&m).unwrap(),
+    )
+    .unwrap();
+    let report = recompute_folder_in(&root, &folder, Some(700.0))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.status, Status::Final);
+    assert!(report.coverage.htfp_sd && report.coverage.htfp_rows > 1000);
+    assert!(!report.coverage.daq_sd);
+    assert!(
+        !report
+            .quality_flags
+            .iter()
+            .any(|f| f.code == "telemetry_only"),
+        "the HTFP file is a board SD source"
+    );
+    let truth = 2200.0 * 4.9;
+    assert!(
+        (report.total_impulse_ns - truth).abs() / truth < 0.05,
+        "{}",
+        report.total_impulse_ns
+    );
+    // The capture's Valve Board PT reads a constant 400 psi: flat, so the
+    // HTFP's tank PT is used and the Valve Board's stays the secondary trace.
+    let source = report.tank_source.clone().unwrap();
+    assert_eq!(source.used, "htfp");
+    assert_eq!(source.valve_board, tank_source::Health::Flat);
+    assert_eq!(source.htfp, tank_source::Health::Healthy);
+    assert_eq!(source.secondary.as_deref(), Some("valve_board"));
+    assert!(source.reason.contains("flat"), "{}", source.reason);
+    assert_eq!(report.tank_psi_at_ignition, Some(700.0));
+    assert!(report.tank_secondary_curve.iter().all(|[_, p]| *p == 400.0));
+    assert!(!report.tank_secondary_curve.is_empty());
+    assert!(
+        report
+            .quality_flags
+            .iter()
+            .any(|f| f.code == "tank_pt_htfp")
+    );
+    // The capture says so too.
+    let m = crate::recording_store::read_manifest(&folder).unwrap();
+    assert_eq!(m.details["tank_pressure_source"]["used"], "htfp");
+    assert_eq!(m.details["trigger_flight_state"], 7, "other details kept");
+}
+
+#[tokio::test]
+async fn an_htfp_file_with_its_tank_pt_off_leaves_the_valve_board_pt_without_a_fault() {
+    let root = temp_root("htfp-off");
+    let folder = capture_folder(&root, "2027-01-15_10-00-00_launch", "test_fire", false).await;
+    let mut m = crate::recording_store::read_manifest(&folder).unwrap();
+    let stand = Stand {
+        hanging_kg: 40.0,
+        prop_kg: 6.0,
+        tare: -34.0,
+        gap_s: 0.03,
+        hz: 40.0,
+    };
+    add_htfp_file(&folder, &mut m, &stand, false, true);
+    std::fs::write(
+        folder.join(MANIFEST_FILE),
+        serde_json::to_vec_pretty(&m).unwrap(),
+    )
+    .unwrap();
+    let report = recompute_folder_in(&root, &folder, Some(700.0))
+        .await
+        .unwrap()
+        .unwrap();
+    let source = report.tank_source.unwrap();
+    assert_eq!(source.used, "valve_board");
+    assert_eq!(source.htfp, tank_source::Health::DisabledAtSource);
+    assert_eq!(source.secondary, None);
+    assert!(report.tank_secondary_curve.is_empty());
+    assert_eq!(report.status, Status::Final);
+}
+
+#[test]
+fn the_tank_source_is_the_healthy_valve_board_pt_else_the_htfp_never_both() {
+    use tank_source::{Health, select};
+    let falling = |from: f64| -> Vec<(f64, f64)> {
+        (-30..60)
+            .map(|i| {
+                let t = i as f64 * 0.1;
+                (t, from - 60.0 * t.clamp(0.0, 5.0))
+            })
+            .collect()
+    };
+    let vb = falling(720.0);
+    let htfp = falling(700.0);
+    let both = select(&vb, &htfp, 0, false, 5.0);
+    assert_eq!(
+        (both.used.as_str(), both.secondary.as_deref()),
+        ("valve_board", Some("htfp"))
+    );
+    // A sensor fault report in the fire window: the HTFP.
+    let faulted = select(&vb, &htfp, 1, false, 5.0);
+    assert_eq!(
+        (faulted.used.as_str(), faulted.valve_board),
+        ("htfp", Health::SensorFault)
+    );
+    // Floating (0 with spikes) and railed (2000 psi) Valve Board PTs.
+    let floating: Vec<(f64, f64)> = vb
+        .iter()
+        .enumerate()
+        .map(|(i, (t, _))| (*t, if i % 9 == 0 { 1500.0 } else { 0.3 }))
+        .collect();
+    assert_eq!(
+        select(&floating, &htfp, 0, false, 5.0).valve_board,
+        Health::Floating
+    );
+    let railed: Vec<(f64, f64)> = vb.iter().map(|(t, _)| (*t, 2000.0)).collect();
+    let r = select(&railed, &htfp, 0, false, 5.0);
+    assert_eq!((r.used.as_str(), r.valve_board), ("htfp", Health::Railed));
+    // No HTFP tank: the Valve Board PT even when suspect, said so.
+    let alone = select(&railed, &[], 0, true, 5.0);
+    assert_eq!(alone.used, "valve_board");
+    assert!(alone.reason.contains("suspect"));
+    // Neither.
+    assert_eq!(select(&[], &[], 0, false, 5.0).used, "none");
+    // No Valve Board data at all: the HTFP, no secondary.
+    let only = select(&[], &htfp, 0, false, 5.0);
+    assert_eq!((only.used.as_str(), only.secondary), ("htfp", None));
+}

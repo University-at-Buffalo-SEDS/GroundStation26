@@ -1,0 +1,415 @@
+# External board SD files: format, upload and merge
+
+How a board that is not on SEDSnet (first the HTFP, the hybrid test-fire
+package with its 1000 kg cell, 50 kg cell and tank PT) writes its fire files so
+the Ground Station merges them with the fire, and how any board's SD files
+(DAQ, FC, HTFP) reach the station without anyone naming a recording.
+
+Code: `backend/src/board_upload.rs` (upload, matching, waiting files, upload
+tokens), `backend/src/recording_store/board_sd.rs` (attaching to a capture),
+`backend/src/burn_report/merge.rs` (reading the rows),
+`backend/src/burn_report/tank_source.rs` (one tank PT per fire). Tests:
+`backend/src/board_upload/tests.rs`, `backend/src/burn_report/tests.rs`.
+
+## 1. What happens to a file
+
+1. The file is uploaded (section 5): from the Recordings panel by an operator,
+   or by the board's own client with an upload token.
+2. The station reads its network-UTC rows and finds the fire capture they
+   overlap (section 4). No recording id is needed.
+3. The file is saved unchanged in `<capture>/board_sd/<BOARD>/<file>` and
+   listed in the capture manifest's `board_sd`, exactly like a DAQ launch file
+   downloaded over the network.
+4. The burn report of that capture is recomputed at once from every merged
+   source (station telemetry, DAQ SD, HTFP SD): thrust, impulse, burn time,
+   tank and chamber pressure. With any board SD launch file it is **final**.
+5. The merged replay (`merge-sd.<capture id>`) shows the file's rows: DAQ
+   load cells, chamber PT and the Valve Board PT as the station's own types
+   (sender `DAQ_SD`); any other board's rows as `<BOARD>_SD_<SENSOR>`
+   (`HTFP_SD_KG1000_V`, `HTFP_SD_TANK_PRESSURE_V`, `HTFP_SD_LOAD_KG`).
+
+**The Valve Board PT file.** The Valve Board has no SD card. It sends its PT
+samples (SEDSnet datatype `VALVE_PRESSURE_SD_V1`, 4 ms capture period) to the
+DAQ, which writes them into its own SD files as sensor `valve_pressure_psi`
+(`# channel=valve_pressure_psi,source_node=VB,datatype=VALVE_PRESSURE_SD_V1,...`).
+Uploading the DAQ's launch file (`DAQ_LAUNCH_*.CSV`) is therefore how the
+Valve Board PT is reconciled with the fire on site: those rows fill every gap
+of the radio telemetry of the same PT.
+
+## 2. The external-board file format (version 1)
+
+The SEDS SD long CSV the DAQ writes (DAQ-Board `Core/Inc/sd_record_format.h`,
+`docs/sd-record-format.md`): one sample per row, one header line, then `#`
+metadata lines, then data rows. UTF-8 (ASCII in practice), `LF` or `CRLF`
+line ends, no byte-order mark needed (one is ignored), comma separated,
+RFC 4180 quoting allowed (the station unquotes `"..."`).
+
+### 2.1 File name
+
+`<BOARD>_LAUNCH_<n>.CSV`, for the HTFP `HTFP_LAUNCH_0001.CSV`,
+`HTFP_LAUNCH_0002.CSV`, ...: 1-96 characters of `A-Z a-z 0-9 _ - .`, not
+starting with `.`, ending in `.csv` or `.CSV`. Use a new `<n>` for every
+fire: a second file with the same name attached to the same capture replaces
+the first one's entry. `_LAUNCH` marks a fire file; a name without it is an
+ordinary file, which only supplies the minute before an attached launch file
+of the same board (lead-up) and is never matched to a fire on its own.
+
+Known external boards: `HTFP` (`board_sd::EXTERNAL_BOARDS`; another board is
+one entry there).
+
+### 2.2 Header lines
+
+| Line | Required | Content |
+| --- | --- | --- |
+| 1 | **yes** | the column header, exactly: `timestamp_ms,monotonic_ms,sensor,value,raw_adc_code,raw_value,calibrated_value,time_source,adc_temperature_c,adc_temperature_code,uptime_ticks,uptime_frequency_hz,record_sequence` |
+| within the first 17 lines | **yes** | the format line: `# seds-sd,format=external,version=1,board=HTFP` followed by optional keys (below) |
+| any `#` line | recommended | `# seds-sd-records,...`: one entry per sensor, `label:v=<unit of value>:a=code:r=<unit of raw_value>:c=<unit of calibrated_value>`. Informational. Never write `v=ovr` (that DAQ marker means the `value` column holds an over-range flag; in this format `value` is the reading) |
+| any `#` line | recommended | `# calibration,<key>=<value>,...`: the coefficients the board converted with (for the HTFP: `kg1000_slope`, `kg1000_intercept`, `kg50_c0`..`kg50_c4`, `kg50_tare`, `tank_slope_psi_per_v`, `tank_intercept_psi`, `loadcell_input=adc_volts`). Kept with the file; the station does not reconvert |
+| any `#` line | recommended | `# channel=<sensor>,source_node=HTFP,adc=...,adc_channel=...,raw_units=V,converted_units=kg,sample_rate_hz=1000`: one per sensor |
+
+Keys of the format line (`key=value`, comma separated, any order after
+`# seds-sd,`):
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `format` | **yes** | `external` |
+| `version` | **yes** | `1` |
+| `board` | **yes** | the board name, the same as the file name's prefix (`HTFP`) |
+| `firmware` | no | the writer's revision, informational |
+| `tick_hz` | no | the rate of `uptime_ticks`, informational |
+| `schema` | no | informational |
+| `tank_pressure_disabled` | no | `1` (or `true`) when the operator turned the board's tank PT off: the file has no `tank_pressure_v` rows and the station does not treat that as a fault (section 6). Absent or `0`: the tank PT is on |
+
+The station rejects (`invalid`, section 5.3) a file whose line 1 differs,
+whose format line is missing, has another `format`/`version`, or names a
+board other than the file name's. It keeps every other `#` line unchanged
+with the file.
+
+### 2.3 Data rows (columns)
+
+| # | Column | Required | Content |
+| --- | --- | --- | --- |
+| 0 | `timestamp_ms` | **yes** | integer: network UTC, ms since 1970 (section 3) when `time_source=network`; otherwise the board's uptime ms |
+| 1 | `monotonic_ms` | **yes** | the board's uptime, ms (integer or decimal), non-decreasing in one file |
+| 2 | `sensor` | **yes** | the sensor label (section 2.4) |
+| 3 | `value` | **yes** | the calibrated reading in the sensor's converted unit (kg, psig), decimal; `inf` / `-inf` when the ADC was over range (the station leaves those samples out of the curve and flags the gap); may be empty when `calibrated_value` holds it |
+| 4 | `raw_adc_code` | no | the ADC code (integer) |
+| 5 | `raw_value` | recommended | the raw reading in its raw unit: ADC-pin volts for every sensor here |
+| 6 | `calibrated_value` | recommended | the same number as `value` |
+| 7 | `time_source` | **yes** | `network` (the row is on network UTC and is used) or `local` (no UTC yet: kept in the file, never aligned or used) |
+| 8 | `adc_temperature_c` | no | empty, or the ADC die temperature |
+| 9 | `adc_temperature_code` | no | empty, or its code |
+| 10 | `uptime_ticks` | no | the board's tick count at the sample |
+| 11 | `uptime_frequency_hz` | no | the tick rate |
+| 12 | `record_sequence` | recommended | an integer that increases by one per row of the file (gaps show lost rows) |
+
+All 13 columns are present in every row (empty fields allowed where the table
+says so). Rows of different sensors may interleave in any order; rows of one
+sensor are in time order.
+
+### 2.4 Sensor names and units
+
+The DAQ's own labels (DAQ-Board `Core/Src/sd_card.c`, `<sensor>_<unit of raw_value>`),
+so the station reads an HTFP file and a DAQ file the same way:
+
+| Sensor | Required | `raw_value` | `value` / `calibrated_value` | Meaning |
+| --- | --- | --- | --- | --- |
+| `kg1000_v` | **yes** | ADC-pin volts | kg | the 1000 kg cell (HTFP: AD7193 ch1), calibrated with the board's KG1000 calibration, tared |
+| `kg50_v` | **yes** | ADC-pin volts | kg | the 50 kg cell (HTFP: AD7193 ch0), calibrated, tared |
+| `tank_pressure_v` | no (section 6) | ADC-pin volts | psig | the ox tank PT (HTFP: STM32 ADC). The label is the station's tank-pressure name (`tank_pressure`, the Valve Board PT's `PRESSURE_TRANSDUCER_CALIBRATED`) with the DAQ's unit suffix; the DAQ's `valve_pressure_psi` stays the Valve Board's own |
+| `load_kg` | no | (empty) | kg | the derived load, section 2.5 |
+
+The load-cell units are the DAQ's: `raw_value` is volts at the ADC pin (the
+DAQ's `loadcell_input=adc_volts`), `value` is the calibrated mass in kg the
+board's own UI shows. The station uses `value` (else `calibrated_value`) and
+never reconverts `raw_value`. Other sensors may be added with their own
+labels; the burn report ignores them and the replay shows them.
+
+### 2.5 The derived load column (`load_kg`)
+
+`load_kg = kg1000 + max(0, -kg50)` for the same instant: the 50 kg cell is
+fully unloaded before the 1000 kg cell sees anything, so a negative KG50
+reading counts toward the thrust load. It is optional and informational: the
+station stores it with the file and shows it in the replay, but the burn
+report never reads it. The report computes the thrust from `kg1000_v` and
+`kg50_v` itself, relative to the pre-ignition KG50 level
+(`burn_report/thrust.rs`: thrust = g·(F + (R_pre − R) − burned)), the same
+computation as for DAQ data, so a board need not get the derivation right for
+the impulse to be right.
+
+### 2.6 Time base: network UTC
+
+`timestamp_ms` of a `network` row is the time on the **station's** network
+clock (the clock every SEDSnet board and the station's telemetry use), in ms.
+The station aligns rows by that number alone: there is no per-file offset and
+no fitting. Matching to a capture tolerates ±5 s; the merge into the burn
+report and the replay uses the timestamps as they are, so their error is the
+board's alignment error (keep it under 10 ms; the thrust curve is binned at
+20 ms and the ignition reference is the Valve Board's main-valve open).
+
+A board off SEDSnet (the HTFP) gets the station's clock through its client:
+
+1. `GET /api/network_time` (Bearer, `view_data`) answers
+   `{"timestamp_ms": <station network UTC>}`.
+2. Note the client's monotonic clock just before the request (`t0`) and when the
+   answer arrives (`t1`). `offset = timestamp_ms − (t0 + t1) / 2` against the
+   client's own clock. Take the sample with the smallest `t1 − t0` of about 10,
+   refresh every minute, and drop samples with a round trip over 200 ms.
+3. Stamp every sample `client_clock + offset`, with `time_source=network`.
+   Before the first good sample, write `time_source=local` (those rows are
+   kept, never aligned).
+
+The HTFP's launch file covers T0 − 15 s to T+20 s (the DAQ's window). The
+station's launch capture spans the whole launch with 10 min before and 5 min
+after (the default capture policy, Recordings › settings), so the file falls
+well inside it.
+
+### 2.7 Limits
+
+| Limit | Value |
+| --- | --- |
+| File size | 256 MiB per upload (`GS_BOARD_UPLOAD_MAX_BYTES`, up to 4 GiB); a launch window at 1 kHz on three sensors plus `load_kg` is about 15 MB |
+| Sample rate | up to 1 kHz per sensor (the burn report bins at 20 ms; faster adds nothing) |
+| Rows per capture | the merged replay reads at most 4,000,000 board SD rows per capture over all its files |
+| Files | one launch file per board per fire; at most 64 uploaded files waiting for a capture or an operator choice on the station (section 5.4) |
+| Waiting time | a file waiting for an operator choice is dropped after 7 days |
+
+### 2.8 Example
+
+This exact file (`docs/integration/examples/HTFP_LAUNCH_0001.CSV`) is parsed,
+uploaded and matched by the test
+`board_upload::tests::the_documented_example_is_this_file_and_the_station_accepts_it`,
+which also checks that this block is the file verbatim. T0 is
+2027-01-15 08:00:00 UTC; at T+1 s the 50 kg cell reads −0.5 kg, so
+`load_kg` is 223.0 + 0.5.
+
+```csv
+timestamp_ms,monotonic_ms,sensor,value,raw_adc_code,raw_value,calibrated_value,time_source,adc_temperature_c,adc_temperature_code,uptime_ticks,uptime_frequency_hz,record_sequence
+# seds-sd,format=external,version=1,board=HTFP,firmware=htfp-1.0.0,tick_hz=1000
+# seds-sd-records,kg1000_v:v=kg:a=code:r=V:c=kg,kg50_v:v=kg:a=code:r=V:c=kg,tank_pressure_v:v=psig:a=code:r=V:c=psig,load_kg:v=kg
+# calibration,kg1000_slope=400,kg1000_intercept=0,kg50_c0=0,kg50_c1=20,kg50_c2=0,kg50_c3=0,kg50_c4=0,kg50_tare=0,tank_slope_psi_per_v=250,tank_intercept_psi=-125,loadcell_input=adc_volts
+# channel=kg1000_v,source_node=HTFP,adc=AD7193,adc_channel=1,raw_units=V,converted_units=kg,sample_rate_hz=1000
+# channel=kg50_v,source_node=HTFP,adc=AD7193,adc_channel=0,raw_units=V,converted_units=kg,sample_rate_hz=1000
+# channel=tank_pressure_v,source_node=HTFP,adc=STM32_ADC,raw_units=V,converted_units=psig,sample_rate_hz=1000
+# channel=load_kg,source_node=HTFP,derived=kg1000_plus_kg50_unloading,converted_units=kg
+1799999999000,49000,kg1000_v,1.2,10066,0.003,1.2,network,,,49000,1000,0
+1799999999000,49000,kg50_v,8.3,1392509,0.415,8.3,network,,,49000,1000,1
+1799999999000,49000,tank_pressure_v,700.0,4095,3.3,700.0,network,,,49000,1000,2
+1799999999000,49000,load_kg,1.2,,,1.2,network,,,49000,1000,3
+1800000000000,50000,kg1000_v,1.2,10066,0.003,1.2,network,,,50000,1000,4
+1800000000000,50000,kg50_v,8.3,1392509,0.415,8.3,network,,,50000,1000,5
+1800000000000,50000,tank_pressure_v,700.0,4095,3.3,700.0,network,,,50000,1000,6
+1800000000000,50000,load_kg,1.2,,,1.2,network,,,50000,1000,7
+1800000000500,50500,kg1000_v,221.4,1857238,0.5535,221.4,network,,,50500,1000,8
+1800000000500,50500,kg50_v,4.86,815373,0.243,4.86,network,,,50500,1000,9
+1800000000500,50500,tank_pressure_v,650.0,3847,3.1,650.0,network,,,50500,1000,10
+1800000000500,50500,load_kg,221.4,,,221.4,network,,,50500,1000,11
+1800000001000,51000,kg1000_v,223.0,1870660,0.5575,223.0,network,,,51000,1000,12
+1800000001000,51000,kg50_v,-0.5,-83886,-0.025,-0.5,network,,,51000,1000,13
+1800000001000,51000,tank_pressure_v,600.0,3599,2.9,600.0,network,,,51000,1000,14
+1800000001000,51000,load_kg,223.5,,,223.5,network,,,51000,1000,15
+1800000001001,51001,kg1000_v,223.04,1870995,0.5576,223.04,network,,,51001,1000,16
+1800000001001,51001,kg50_v,-0.5,-83886,-0.025,-0.5,network,,,51001,1000,17
+1800000001001,51001,tank_pressure_v,600.0,3599,2.9,600.0,network,,,51001,1000,18
+1800000001001,51001,load_kg,223.54,,,223.54,network,,,51001,1000,19
+```
+
+## 3. Other boards through the same path
+
+| Board | File | Rows the station uses |
+| --- | --- | --- |
+| DAQ | `DAQ_LAUNCH_*.CSV` (its `/LAUNCH` folder) and ordinary `DAQ_*.CSV` (lead-up only) | `kg1000_v`, `kg50_v` (and the older `kg1000_network`, `kg50_network`), `chamber_pressure_v`, `valve_pressure_psi` (the Valve Board PT) |
+| FC | `irec_LAUNCH-*.csv` and ordinary `irec-*.csv` (lead-up only) | everything, in the merged replay; the burn report uses none |
+| HTFP | `HTFP_LAUNCH_*.CSV` | `kg1000_v`, `kg50_v`, `tank_pressure_v` |
+
+DAQ and FC files are taken in their own formats (no `format=external` line
+needed). Every board's file needs network-UTC rows.
+
+## 4. Matching a file to its fire
+
+The file's network-UTC span is its first to last `time_source=network`
+`timestamp_ms`. Capture windows are widened by 5 s on each side for the
+board's clock slack. The same rules apply to an operator's upload and to an
+unattended client's:
+
+1. A launch, HITL or ground-test capture **still recording** overlaps the
+   span: the file **waits** for it (`pending`) and is attached when that
+   capture is saved, automatically (section 5.4).
+2. Otherwise the saved **launch and HITL** captures the span overlaps
+   (ground-test captures only when no launch or HITL capture does). Exactly
+   one: **matched**.
+3. Several: the one whose window holds the whole span, if exactly one does,
+   is matched; otherwise the file is **ambiguous** and waits for the operator
+   to choose among the candidates listed.
+4. None: **no capture**. The file waits with the nearest captures listed
+   (launch, HITL, ground test and manual, nearest first) for the operator to
+   choose; an operator may save a manual capture covering the time first.
+
+An operator's choice (`capture=` on the upload, or the attach endpoint) can
+name any saved capture; it is recorded as `matched_by: operator`. Automatic
+matches are `matched_by: utc_window`.
+
+## 5. Uploading
+
+### 5.1 Permission and tokens
+
+Every upload endpoint needs the permission **`upload_board_data`** ("Upload
+board data"). Administrators hold it; an administrator can grant it to an
+account in Admin › Users. It does not include `view_data`: a holder can upload
+and read back its uploads' status, nothing else.
+
+An unattended client uses a **board data upload token**: a Bearer token
+`gsu1.<random>` that an administrator issues in Admin › Board data upload
+tokens (or `POST /api/admin/upload-tokens`). It holds only
+`upload_board_data`, reaches only `/api/board_sd/uploads*` (and its logout;
+every other endpoint answers 403, and a token in a `?token=` query is
+refused), and stays valid while it is unexpired (1 h to 365 d, default 30 d),
+not revoked, and its issuer is still an enabled administrator. Only its
+SHA-256 is stored; the token is shown once.
+
+| Endpoint | Who | Body / answer |
+| --- | --- | --- |
+| `POST /api/admin/upload-tokens` | administrator | `{"label": "HTFP UI", "ttl_hours": 720}` → `{"id","token","label","issuer","created_ms","expires_at_ms","permissions":["upload_board_data"]}` |
+| `GET /api/admin/upload-tokens` | administrator | the same without `token`, every unexpired token |
+| `POST /api/admin/upload-tokens/{id}/revoke` | administrator | `{"revoked": 1}` |
+
+The HTFP UI also reads `GET /api/launch_clock` and `GET /api/network_time`,
+which need `view_data`: give it an account with `view_data` for those and the
+upload token for the upload, or one account holding both permissions.
+
+### 5.2 `POST /api/board_sd/uploads`
+
+```
+POST /api/board_sd/uploads?filename=HTFP_LAUNCH_0001.CSV[&capture=event.launch.<folder>.db]
+Authorization: Bearer gsu1.…
+Content-Type: text/csv
+<the file's bytes, unchanged>
+```
+
+* `filename` (required): the file's name (section 2.1).
+* `capture` (optional): the operator's choice, a saved capture's recording id.
+* Body: the raw file, not multipart. `Content-Type` must be `text/csv`,
+  `text/plain`, `application/csv` or `application/octet-stream` (parameters
+  such as `; charset=utf-8` allowed), else 415.
+* Idempotent: the upload id is the file's SHA-256. The same bytes again change
+  nothing and answer the current state with `"already": true` (the existing
+  match, or the waiting status, re-evaluated).
+
+```sh
+curl -sS -X POST \
+  -H "Authorization: Bearer $GS_UPLOAD_TOKEN" \
+  -H "Content-Type: text/csv" \
+  --data-binary @HTFP_LAUNCH_0001.CSV \
+  "http://<station>/api/board_sd/uploads?filename=HTFP_LAUNCH_0001.CSV"
+```
+
+### 5.3 Answers
+
+Every answer to a file (2xx and 422) is one JSON object:
+
+```json
+{
+  "status": "matched",
+  "upload_id": "<sha-256 of the file>",
+  "file": "HTFP_LAUNCH_0001.CSV",
+  "board": "HTFP",
+  "bytes": 2875,
+  "data_from_ms": 1799999999000,
+  "data_to_ms": 1800000001001,
+  "rows": 20,
+  "already": false,
+  "capture": {
+    "id": "event.launch.2027-01-15_08-00-00_launch.db",
+    "event_type": "launch",
+    "label": "Launch",
+    "window_start_ms": 1799999940000,
+    "window_end_ms": 1800000090000,
+    "overlap_ms": 2001,
+    "covers_file": true,
+    "open": false,
+    "burn_report_id": "launch.2027-01-15_08-00-00_launch"
+  },
+  "matched_by": "utc_window",
+  "candidates": [],
+  "message": "HTFP_LAUNCH_0001.CSV attached to \"Launch\"; its burn report is being recomputed with it"
+}
+```
+
+| `status` | HTTP | Meaning | Client action |
+| --- | --- | --- | --- |
+| `matched` | 200 | attached to `capture` (`already`: it was before) | done |
+| `lead_up` | 200 | an ordinary file: supplied the minute before an attached launch file | done |
+| `pending` | 202 | the fire capture is still recording (`capture.open`, no `id` yet); kept and attached when it is saved | done (poll `GET …/{upload_id}` to see the match) |
+| `ambiguous` | 202 | several fires fit; kept; `candidates` lists them | done; an operator chooses |
+| `no_capture` | 202 | no fire fits; kept; `candidates` lists the nearest captures | done; an operator chooses (an ordinary file is not kept) |
+| `invalid` | 422 | the file cannot go through this path; `message` says why (name, header, format line, board, no network-UTC rows) | fix the writer; do not retry the same bytes |
+
+Other answers are plain text: 400 (no `filename`, empty or interrupted body),
+401/403 (token), 413 (over the size limit, also from `Content-Length`), 415
+(content type), 429 (64 files already waiting), 507 (the station's disk reserve
+reached). Retry 5xx later with the same bytes; it stays idempotent.
+
+### 5.4 While the capture is still being written
+
+The HTFP closes its file at T+20 s and uploads it at once; the station's launch
+capture is still recording then (it runs until the launch ends plus its
+post-roll, 5 min by default, and is copied out of the ring a few seconds
+later). The upload answers `pending`
+(202) and the file waits in `recordings/board_sd_uploads/`. When the capture is
+saved, the station places every waiting `pending` file by the rules of section
+4 (also re-checked every 15 s and after a restart), so it is matched,
+ambiguous or no_capture exactly as if it had been uploaded after the capture
+closed. A retry of the same bytes while it waits answers `pending` with
+`already: true`. Nothing is merged into a capture before it is saved.
+
+### 5.5 Waiting files
+
+| Endpoint | Answer |
+| --- | --- |
+| `GET /api/board_sd/uploads` | `{"uploads": [waiting files], "max_bytes", "max_waiting", "boards"}`; a waiting file has `upload_id`, `file`, `board`, `bytes`, `data_from_ms`, `data_to_ms`, `rows`, `uploaded_ms`, `uploaded_by`, `status` (`pending`, `ambiguous`, `no_capture`), `message`, `candidates` |
+| `GET /api/board_sd/uploads/{upload_id}` | the upload's current answer (section 5.3): waiting, or `matched` with its capture; 404 when unknown |
+| `POST /api/board_sd/uploads/{upload_id}/attach` | `{"capture": "<recording id>"}`: the operator's choice; answers like an upload (404 for an unknown capture) |
+| `DELETE /api/board_sd/uploads/{upload_id}` | drops a waiting file (204) |
+
+## 6. Tank pressure: one source per fire
+
+A fire can have two ox tank PTs: the Valve Board's (live telemetry plus the
+`valve_pressure_psi` rows of the DAQ file) and the HTFP's (`tank_pressure_v`).
+The burn report uses exactly one (`burn_report/tank_source.rs`):
+
+1. the **Valve Board PT** when it is present and healthy;
+2. else the **HTFP PT** when the HTFP file has it;
+3. else the Valve Board PT anyway, flagged `tank_pt_suspect` (its readings are
+   suspect), or none.
+
+Healthy means, from 1.5 s before ignition to 1 s after the burn: no Valve Board
+sensor fault report (`F` invalid, `S` stale, `I` implausible warnings, as the
+station records them, `gse/overpressure.rs`) from 10 s before to 30 s after
+ignition; not railed (half or more readings ≥ 1990 psi, the 2000 psi end of
+scale); not floating (median under 20 psi: a disconnected input reads about 0
+with spikes); not flat (5-95 % spread under 2 psi through a burn over 0.5 s).
+
+The two are never summed or averaged. The report carries:
+
+* `tank_source`: `{"used": "valve_board" | "htfp" | "none", "reason": "...",
+  "valve_board": <health>, "htfp": <health>, "secondary": "htfp" | "valve_board" | null}`,
+  health one of `healthy`, `absent`, `disabled_at_source`, `sensor_fault`,
+  `railed`, `floating`, `flat`;
+* `tank_curve`, `tank_psi_at_ignition`, `tank_psi_end`, `tank_psi_max`,
+  the prediction and the N2O temperature from the chosen source only;
+* `tank_secondary_curve`: the other source's 0.1 s medians, for display;
+* the flag `tank_pt_htfp` (info) when the HTFP PT is used.
+
+The capture shows the choice too: its manifest's
+`details.tank_pressure_source` holds the same `tank_source` object.
+
+**`tank_pressure_disabled`.** The HTFP's tank PT stream is an operator
+setting in the HTFP UI ("Tank pressure from: HTFP / off (valve board)",
+default on); the station does not drive it. When it is off the file's format
+line carries `tank_pressure_disabled=1`, the file has no `tank_pressure_v`
+rows, and the station records the HTFP PT as `disabled_at_source`, not
+`absent`, never a fault. The live ingest of HTFP samples uses the same name
+(`"tank_pressure_disabled": true`) and the same rule. The station only
+chooses per fire; it never tells the HTFP to stop sending pressure, because
+the HTFP PT is the fallback when the Valve Board PT is faulted, which may only
+show during the burn.

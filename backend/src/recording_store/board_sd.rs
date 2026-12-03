@@ -21,7 +21,7 @@ use std::io::{BufRead, BufReader, Write};
 pub(crate) const LEAD_UP_MS: i64 = 60_000;
 pub(crate) const BOARD_SD_DIR: &str = "board_sd";
 /// Clock slack between a board's network UTC and the station's.
-const MATCH_SLACK_MS: i64 = 5_000;
+pub(crate) const MATCH_SLACK_MS: i64 = 5_000;
 static MANIFEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,9 +34,10 @@ pub struct BoardSdEntry {
     pub data_from_ms: i64,
     pub data_to_ms: i64,
     pub rows: u64,
-    /// `utc_window`: its network-UTC rows overlap the capture window.
+    /// `utc_window`: its network-UTC rows overlap the capture window;
+    /// `operator`: an upload the operator assigned to this capture.
     pub matched_by: String,
-    /// `network_download` or `sd_import`.
+    /// `network_download`, `sd_import` or `upload` (`board_upload`).
     pub source: String,
     #[serde(default)]
     pub lead_up_file: Option<String>,
@@ -109,6 +110,10 @@ pub struct SdFormat {
     pub tick_hz: Option<u64>,
     #[serde(default)]
     pub schema: String,
+    /// External-board files: `tank_pressure_disabled=1` (the operator turned
+    /// the board's tank PT off; its absence is not a fault).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tank_pressure_disabled: bool,
 }
 
 /// Parses one `# seds-sd,...` line (None for any other line).
@@ -129,6 +134,9 @@ pub(crate) fn parse_sd_format_line(line: &str) -> Option<SdFormat> {
             "firmware" => out.firmware = value.trim().into(),
             "tick_hz" => out.tick_hz = value.trim().parse().ok(),
             "schema" => out.schema = value.trim().into(),
+            "tank_pressure_disabled" => {
+                out.tank_pressure_disabled = matches!(value.trim(), "1" | "true")
+            }
             _ => {}
         }
     }
@@ -180,8 +188,19 @@ pub(crate) struct BoardFile {
     pub rows: u64,
 }
 
-/// FC files start with `irec`, DAQ files with `DAQ`; launch files carry
-/// `_LAUNCH`. Anything else is not a board SD log.
+/// External boards that write the external-board SD format
+/// (docs/integration/external-board-sd-format.md): files named
+/// `<BOARD>_LAUNCH_<n>.CSV` whose `# seds-sd` line says `format=external`.
+pub(crate) const EXTERNAL_BOARDS: [&str; 1] = ["HTFP"];
+
+/// Every board whose SD files a capture can hold (`board_sd/<BOARD>/`).
+pub(crate) fn known_board(board: &str) -> bool {
+    matches!(board, "FC" | "DAQ") || EXTERNAL_BOARDS.contains(&board)
+}
+
+/// FC files start with `irec`, DAQ files with `DAQ`, an external board's
+/// with its name (`HTFP`); launch files carry `_LAUNCH`. Anything else is not
+/// a board SD log.
 pub(crate) fn classify_name(name: &str) -> Option<(&'static str, bool)> {
     let upper = name.to_ascii_uppercase();
     if !upper.ends_with(".CSV") {
@@ -191,6 +210,11 @@ pub(crate) fn classify_name(name: &str) -> Option<(&'static str, bool)> {
         "FC"
     } else if upper.starts_with("DAQ") {
         "DAQ"
+    } else if let Some(board) = EXTERNAL_BOARDS
+        .into_iter()
+        .find(|b| upper.starts_with(&format!("{b}_")))
+    {
+        board
     } else {
         return None;
     };
@@ -294,7 +318,7 @@ pub(crate) fn sha256_hex(path: &Path) -> std::io::Result<String> {
         .collect())
 }
 
-fn safe_name(name: &str) -> bool {
+pub(crate) fn safe_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 96
         && name
@@ -384,6 +408,24 @@ fn update_manifest(
     Ok(true)
 }
 
+/// Sets `details.<key>` of a capture's manifest (unchanged values are not rewritten).
+pub(crate) fn set_detail(
+    folder: &Path,
+    key: &str,
+    value: serde_json::Value,
+) -> std::io::Result<bool> {
+    update_manifest(folder, |m| {
+        if m.details.get(key) == Some(&value) {
+            return false;
+        }
+        if !m.details.is_object() {
+            m.details = serde_json::json!({});
+        }
+        m.details[key] = value;
+        true
+    })
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
     /// Saved into this capture folder (or already there).
@@ -414,7 +456,6 @@ pub(crate) fn offer_file_with(
     name: &str,
     provenance: &Provenance,
 ) -> std::io::Result<Vec<Outcome>> {
-    let source = provenance.source.as_str();
     if !safe_name(name) {
         return Ok(vec![Outcome::Ignored]);
     }
@@ -443,6 +484,24 @@ pub(crate) fn offer_file_with(
         );
         return Ok(vec![Outcome::NoCapture]);
     };
+    attach_into(root, &folder, path, name, &file, provenance, "utc_window")
+}
+
+/// Saves a scanned board launch file into `folder` (unchanged, beside its
+/// manifest entry), cuts or fetches its lead-up and queues the burn report.
+/// `matched_by` is `utc_window` (automatic) or `operator` (an upload the
+/// operator assigned to this capture).
+pub(crate) fn attach_into(
+    root: &Path,
+    folder: &Path,
+    path: &Path,
+    name: &str,
+    file: &BoardFile,
+    provenance: &Provenance,
+    matched_by: &str,
+) -> std::io::Result<Vec<Outcome>> {
+    let source = provenance.source.as_str();
+    let folder = folder.to_path_buf();
     let board_dir = folder.join(BOARD_SD_DIR).join(file.board);
     std::fs::create_dir_all(&board_dir)?;
     let sha = sha256_hex(path)?;
@@ -482,7 +541,7 @@ pub(crate) fn offer_file_with(
             data_from_ms: file.first_utc,
             data_to_ms: file.last_utc,
             rows: file.rows,
-            matched_by: "utc_window".into(),
+            matched_by: matched_by.into(),
             source: source.into(),
             lead_up_file: None,
             lead_up_from_ms: None,
@@ -693,7 +752,7 @@ pub(crate) fn rescan_downloads(root: &Path) {
 
 /// Validated path of an attached board file (or its lead-up) in a capture.
 pub(crate) fn attached_path(capture_db: &Path, board: &str, name: &str) -> Option<PathBuf> {
-    if !matches!(board, "FC" | "DAQ") || !safe_name(name) {
+    if !known_board(board) || !safe_name(name) {
         return None;
     }
     let path = capture_db
