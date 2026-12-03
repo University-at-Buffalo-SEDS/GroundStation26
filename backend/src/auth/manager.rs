@@ -402,6 +402,7 @@ impl AuthManager {
         permissions.voice_transmit = false;
         permissions.camera_publish = false;
         permissions.sign_checklists = false;
+        // Anonymous access never uploads or streams board data.
         permissions.upload_board_data = false;
         if !permissions.allows(required) {
             return Err(AuthFailure::Unauthorized(

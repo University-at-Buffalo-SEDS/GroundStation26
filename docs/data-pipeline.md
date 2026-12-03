@@ -122,7 +122,7 @@ Health types bypass the cap.
 
 | SEDSnet type | Payload | Rate at GS | GS decoder | Rows recorded and shown | Units |
 | --- | --- | --- | --- | --- | --- |
-| `KG1000` | f32[1]: 20 ms bin of the 3-sample median of the 1000 kg cell | 50/s, shared with `DAQ_LOADCELL_CHAMBER` | generic f32 path (`telemetry_task/derived/packet_values.rs` `telemetry_rows_from_packet_values`) | `KG1000`; derived `LOADCELL_WEIGHT_KG`; `LOADCELL_FILL_PERCENT` when the fill source is KG1000 | ADC-pin V; kg; % |
+| `KG1000` | f32[1]: 20 ms bin of the 3-sample median of the 1000 kg cell | 50/s, shared with `DAQ_LOADCELL_CHAMBER` | generic f32 path (`telemetry_task/derived/packet_values.rs` `telemetry_rows_from_packet_values`) | `KG1000`; derived `LOADCELL_WEIGHT_KG`; `LOADCELL_THRUST_LOAD_KG` (the 1000 kg load with the KG50 unloading, `thrust_load.rs`, docs/integration/htfp-live-ingest.md section 1; display and record only); `LOADCELL_FILL_PERCENT` when the fill source is KG1000 | ADC-pin V; kg; % |
 | `DAQ_LOADCELL_CHAMBER` | f32[3]: [KG1000, chamber psig, chamber connector V], both 20 ms bins of the same centre. Sent in the KG1000 slot when the chamber bin matches | 50/s, shared | `telemetry_task/derived/packet_values.rs` `chamber_pressure_rows` | raw `DAQ_LOADCELL_CHAMBER`, `KG1000`, `COMBUSTION_CHAMBER_PRESSURE`, `COMBUSTION_CHAMBER_VOLTAGE`, `COMBUSTION_CHAMBER_RANGE_STATUS`, `COMBUSTION_CHAMBER_PT_INSTALLED`, plus the KG1000 derived rows | V; psig; V; 0/1 |
 | `KG50` | f32[1]: AMP2 (CH1), 50 ms bin of the 5-sample median | 20/s, shared with `DAQ_KG50_SELECTED` | `loadcell::selected_kg50_value` | `KG50`; derived `LOADCELL_50_WEIGHT_KG`; `LOADCELL_FILL_PERCENT` (default fill source) | V; kg; % |
 | `DAQ_KG50_SELECTED` | f32[2]: [source, value]; source 1 = P6 differential | 20/s, shared. Sent instead of `KG50` when the DAQ input is not AMP2 (`Core/Src/daq_thread.c` `daq_offer_live_report`) | `loadcell::selected_kg50_value` | recorded as `KG50` (8-byte payload); same derived rows | V |
@@ -184,7 +184,7 @@ only to about ±1.05 × VREF and codes clip at ±2 × VREF, DS20006391C §5.6).
   `DAQ_SDADC_VOLTAGES` [0..5]. `DAQ_ADC_TEMPERATURE` goes NaN instead.
 - **Station pipeline.** For those DAQ types the ±Inf markers are kept
   (`telemetry_f32_values_marked`). A derived row from an over-range input is
-  over range as well: `LOADCELL_WEIGHT_KG`, `LOADCELL_50_WEIGHT_KG`,
+  over range as well: `LOADCELL_WEIGHT_KG`, `LOADCELL_THRUST_LOAD_KG`, `LOADCELL_50_WEIGHT_KG`,
   `LOADCELL_FILL_PERCENT`, and `COMBUSTION_CHAMBER_PRESSURE`/`_VOLTAGE`/`_RANGE_STATUS`.
   No number is ever computed from a marker, and the fill mass reads `None`.
 - **Rows.** `TelemetryRow` (WebSocket, `/api/recent`, the NDJSON stream),
@@ -335,8 +335,9 @@ which lands in the messages table like any other FC message.
 `backend/layout/layout.json`, `layout_hitl.json` and `layout_test_fire.json` hold the same DAQ views:
 
 - **Data, Loadcell:**
-  - 1000kg: `KG1000`, `LOADCELL_WEIGHT_KG`, `LOADCELL_FILL_PERCENT`, `DAQ_ADC_TEMPERATURE`.
+  - 1000kg: `KG1000`, `LOADCELL_WEIGHT_KG`, `LOADCELL_THRUST_LOAD_KG` ("Load (1000 kg + 50 kg unloading)"), `LOADCELL_FILL_PERCENT`, `DAQ_ADC_TEMPERATURE`.
   - 50kg: `KG50`, `LOADCELL_50_WEIGHT_KG`, `DAQ_ADC_TEMPERATURE`.
+  - HTFP: `HTFP_LIVE` (sender `HTFP`: 1000 kg, 50 kg, load, tank psi) and `TANK_PRESSURE_SELECTED_PSI` (sender `GS`), from the live ingest (docs/integration/htfp-live-ingest.md).
   - Chamber pressure: `COMBUSTION_CHAMBER_*`.
 - **Data, DAQ analog:** SAR inputs (8), SDADC inputs (6), Current sensors (4), Power monitor (4), and the two load-cell subtabs.
 - **State tab, Fill Metrics:** `LOADCELL_WEIGHT_KG` and `LOADCELL_FILL_PERCENT`.

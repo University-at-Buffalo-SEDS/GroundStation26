@@ -1,0 +1,5 @@
+{
+  "code": "invalid_json",
+  "message": "missing field `schema` at line 1 column 2",
+  "status": "error"
+}

@@ -93,6 +93,7 @@ mod history_policy;
 mod history_startup_path;
 mod host_power;
 mod host_temperature;
+mod htfp_live;
 mod i18n;
 mod igniter_sense;
 mod ignition_pair;
@@ -184,6 +185,7 @@ mod test_fire_csv;
 mod testing_board_lifecycle;
 mod thermal_fit;
 mod thermal_settling;
+mod thrust_load;
 mod types;
 mod unpin;
 mod valve_board_zero;
@@ -1455,6 +1457,11 @@ async fn main() -> anyhow::Result<()> {
     crate::los_predict::spawn_tick(state.clone());
     crate::recovery_search::spawn_tick(state.clone());
     let _valve_report_health = tokio::spawn(crate::valve_report_health::service(
+        state.clone(),
+        state.shutdown_subscribe(),
+    ));
+    // HTFP tank pressure source selection (display and record only).
+    let _htfp_live = tokio::spawn(crate::htfp_live::service(
         state.clone(),
         state.shutdown_subscribe(),
     ));

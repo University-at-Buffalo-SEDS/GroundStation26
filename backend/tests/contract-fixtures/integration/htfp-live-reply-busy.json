@@ -1,0 +1,33 @@
+{
+  "accepted": 0,
+  "clock_skew_ms": 1,
+  "code": "busy",
+  "duplicates": 0,
+  "flags": [],
+  "last_accepted_utc_ms": null,
+  "launch_clock": {
+    "anchor_timestamp_ms": null,
+    "duration_ms": null,
+    "kind": "idle"
+  },
+  "max_samples_per_batch": 1000,
+  "message": "fixture-message",
+  "out_of_range": 0,
+  "retry_after_ms": 500,
+  "seq": 1,
+  "server_utc_ms": 1,
+  "status": "error",
+  "t0_utc_ms": null,
+  "tank_pressure_source": {
+    "fire_final": false,
+    "fire_t0_utc_ms": null,
+    "htfp_present": true,
+    "htfp_pressure_disabled": false,
+    "reason": "fixture-reason",
+    "source": "htfp",
+    "valve_board_present": false,
+    "valve_board_problem": "fixture-valve_board_problem"
+  },
+  "tank_psi_ignored": 0,
+  "tank_psi_missing": 0
+}

@@ -253,6 +253,11 @@ async fn selected_1000kg_fill_uses_absolute_mass_without_changing_recorded_weigh
     assert_eq!(raw[0].values, vec![Some(0.0625)]);
     assert_eq!(ws.try_recv().unwrap().values, vec![Some(-4.25)]);
     assert_eq!(ws.try_recv().unwrap().values, vec![Some(42.5)]);
+    // Then the 1000 kg load with the KG50 unloading (thrust_load.rs).
+    assert_eq!(
+        ws.try_recv().unwrap().data_type,
+        crate::thrust_load::DERIVED_DATA_TYPE
+    );
     assert_eq!(*state.latest_fill_mass_kg.lock().unwrap(), Some(4.25));
     // A changed target changes only the derived percentage, never the
     // recorded signed sensor value or the selected absolute mass.
@@ -272,6 +277,11 @@ async fn selected_1000kg_fill_uses_absolute_mass_without_changing_recorded_weigh
     assert_eq!(raw[0].values, vec![Some(0.0625)]);
     assert_eq!(ws.try_recv().unwrap().values, vec![Some(-4.25)]);
     assert_eq!(ws.try_recv().unwrap().values, vec![Some(53.125)]);
+    // Then the 1000 kg load with the KG50 unloading (thrust_load.rs).
+    assert_eq!(
+        ws.try_recv().unwrap().data_type,
+        crate::thrust_load::DERIVED_DATA_TYPE
+    );
     assert_eq!(*state.latest_fill_mass_kg.lock().unwrap(), Some(4.25));
     let pkt = Packet::new(
         crate::telemetry_schema::data_type("KG50"),

@@ -120,8 +120,9 @@ impl Permissions {
             Permission::VoiceTransmit => normalized.view_data && normalized.voice_transmit,
             Permission::CameraPublish => normalized.view_data && normalized.camera_publish,
             Permission::SignChecklists => normalized.view_data && normalized.sign_checklists,
-            // Uploading board SD files needs no view access: an unattended
-            // board client holds this alone (docs/integration/external-board-sd-format.md).
+            // Unattended board clients (HTFP live ingest, SD upload) need no
+            // other permission; this grants no view or command access
+            // (docs/integration/external-board-sd-format.md section 5.1).
             Permission::UploadBoardData => normalized.upload_board_data,
         }
     }

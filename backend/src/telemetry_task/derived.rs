@@ -683,7 +683,10 @@ mod loadcell_rail_tests {
     fn railed_rows_publish_invalid_weight_and_fill() {
         assert_eq!(
             railed_loadcell_rows("KG1000", false),
-            vec![(loadcell::DERIVED_WEIGHT_DATA_TYPE, vec![None])]
+            vec![
+                (loadcell::DERIVED_WEIGHT_DATA_TYPE, vec![None]),
+                (crate::thrust_load::DERIVED_DATA_TYPE, vec![None]),
+            ]
         );
         assert_eq!(
             railed_loadcell_rows("KG50", true),

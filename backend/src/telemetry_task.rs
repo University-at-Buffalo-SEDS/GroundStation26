@@ -468,7 +468,7 @@ async fn reset_testing_simulation(state: &Arc<AppState>) {
 }
 
 /// T0 on the station's launch clock (None while idle).
-fn launch_clock_t0_ms(clock: &crate::telemetry_db::LaunchClockMsg) -> Option<i64> {
+pub(crate) fn launch_clock_t0_ms(clock: &crate::telemetry_db::LaunchClockMsg) -> Option<i64> {
     use crate::telemetry_db::LaunchClockKind;
     match clock.kind {
         LaunchClockKind::Idle => None,
