@@ -20,7 +20,21 @@ struct Fixture {
     now: u64,
 }
 impl Fixture {
+    /// Mid-session: a fill already climbed through the trust floor, so the
+    /// threshold, debounce and latch cases exercise trusted readings.
     async fn new() -> Self {
+        let f = Self::boot().await;
+        f.state
+            .gse
+            .lock()
+            .unwrap()
+            .overpressure
+            .lock()
+            .trust_for_test();
+        f
+    }
+    /// Station start: the first reading is untrusted.
+    async fn boot() -> Self {
         let (state, sent, peer) = button_test_state().await;
         {
             let mut rt = state.gse.lock().unwrap();
@@ -953,10 +967,24 @@ async fn implausible_step_resets_timers_settles_and_then_still_protects() {
         "settled 1000 ms after the step"
     );
     assert_eq!(f.status()["overpressure"]["sensor"]["settling"], false);
-    // A genuine high reading is delayed by settle time + sustain, never lost.
+    // Untrusted after the step: at the sustain only the supplies close.
     for _ in 0..12 {
         f.sample(1038.0);
-        assert!(f.latch().is_none());
+        assert!(f.latch().is_none() && f.commands().is_empty());
+    }
+    f.sample(1038.0);
+    assert_eq!(
+        f.commands(),
+        [NITROUS_CLOSE, NITROGEN_CLOSE].map(|(k, c)| (k.to_string(), c))
+    );
+    assert!(f.latch().is_none() && !f.state.abort_indicator_latched());
+    // Held stable for the 2 s trust window from the step it is accepted as
+    // pressure (audit path (a)) and trips after a fresh sustain.
+    // Trusted at the window (sample 150, 3000 ms), tripping 13 samples
+    // (260 ms) later.
+    for _ in 0..(overpressure::TRUST_STABLE_MS / 20 - 64) + 13 {
+        f.sample(1038.0);
+        assert!(f.latch().is_none() && !f.has(DUMP_OPEN));
     }
     f.sample(1038.0);
     assert!(f.has(PILOT_OPEN) && f.latch().is_some());
@@ -1079,4 +1107,298 @@ async fn board_implausible_sensor_report_is_shown_once_and_never_adopted() {
         status["overpressure"]["sensor"]["valve_board"]["value"],
         1038
     );
+}
+
+impl Fixture {
+    fn trusted(&self) -> bool {
+        self.state.gse.lock().unwrap().overpressure.lock().trusted
+    }
+    /// Nothing but the untrusted supply closes was commanded: no relief, no
+    /// Actuator Board abort, no main valve, no latch, no Abort.
+    fn only_supply_closes(&self) -> bool {
+        self.commands()
+            .iter()
+            .all(|(k, c)| k == "ACTUATOR_COMMAND" && (*c == 12 || *c == 13))
+            && self.latch().is_none()
+            && !self.state.abort_indicator_latched()
+    }
+    /// A climb at `step` psi per 20 ms from `from` to 900 psi, with the PT's
+    /// noise, until relief trips. Returns (start of the last unbroken run of
+    /// readings at or above 850 psi, time relief tripped, time trusted).
+    fn climb_to_relief(&mut self, from: f32, step: f32, noise: &mut Noise) -> (u64, u64, u64) {
+        let (mut psi, mut run, mut trusted) = (from, None, None);
+        let start = self.now;
+        while !self.has(DUMP_OPEN) {
+            psi = (psi + step).min(900.0);
+            let read = (psi + noise.next()).max(0.0);
+            self.sample(read);
+            run = if read >= 850.0 {
+                run.or(Some(self.now))
+            } else {
+                None
+            };
+            if self.trusted() && trusted.is_none() {
+                trusted = Some(self.now);
+            }
+            assert!(self.now - start < 60_000, "never tripped");
+        }
+        (run.unwrap(), self.now, trusted.unwrap())
+    }
+}
+
+/// The PT's measured noise: up to 20 psi either way, connected or floating
+/// (deterministic).
+struct Noise(u32);
+impl Noise {
+    fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((self.0 >> 8) % 41) as f32 - 20.0
+    }
+}
+
+/// Rylan's bench observation: the PT unplugged at power-up reads full scale,
+/// then fades to 0 over time. Rail (the clamped 2000 psi of today's boards and
+/// NaN of the next), an exponential decay, then 0. Nothing but the supply
+/// closes; trust only at about 0 psi; then a real fill trips as usual.
+#[tokio::test]
+async fn powerup_rail_then_fade_never_trips_and_is_trusted_at_zero() {
+    for tau in [400.0f32, 1_500.0, 4_000.0, 30_000.0] {
+        let mut f = Fixture::boot().await;
+        for _ in 0..50 {
+            f.quiet_sample(overpressure::FULL_SCALE_PSI, 20);
+        }
+        for _ in 0..25 {
+            f.quiet_sample(f32::NAN, 20);
+        }
+        assert!(!f.trusted());
+        let (start, mut trusted_at) = (f.now, None);
+        let mut noise = Noise(tau as u32);
+        while f.now - start < 12 * tau as u64 + 3_000 {
+            let t = (f.now + 20 - start) as f32;
+            f.quiet_sample((1_979.0 * (-t / tau).exp() + noise.next()).max(0.0), 20);
+            assert!(f.latch().is_none(), "tau {tau}: tripped on the fade");
+            if f.trusted() && trusted_at.is_none() {
+                trusted_at = f.state.gse.lock().unwrap().overpressure.lock().trend;
+            }
+        }
+        pump_test_link(&f.state, &f.peer);
+        assert!(f.only_supply_closes(), "tau {tau}: {:?}", f.commands());
+        assert!(f.has(NITROUS_CLOSE) && f.has(NITROGEN_CLOSE), "tau {tau}");
+        assert!(
+            trusted_at.is_some_and(|psi| psi <= overpressure::TRUST_ZERO_PSI),
+            "tau {tau}: {trusted_at:?}"
+        );
+        let (at850, relief, _) = f.climb_to_relief(0.0, 4.0, &mut noise);
+        assert!(relief >= at850 + SUSTAIN && relief < at850 + SUSTAIN + 20);
+    }
+}
+
+/// Real pressure when the station starts (or the Valve Board restarts):
+/// untrusted at first, only the supplies close at relief; trusted after the
+/// 2 s stable window, then a trip needs a fresh 250 ms sustain.
+#[tokio::test]
+async fn steady_pressure_at_start_is_protected_after_the_window() {
+    for level in [1_000.0f32, 900.0, 800.0] {
+        let mut f = Fixture::boot().await;
+        let first = f.now + 20;
+        let mut trusted = None;
+        let mut noise = Noise(level as u32);
+        while (f.now + 20).saturating_sub(first) < overpressure::TRUST_STABLE_MS + 400
+            && !f.has(DUMP_OPEN)
+        {
+            f.sample(level + noise.next());
+            if f.trusted() && trusted.is_none() {
+                trusted = Some(f.now);
+            }
+            if trusted.is_none() {
+                assert!(f.only_supply_closes(), "{level}: {:?}", f.commands());
+            }
+        }
+        let trusted = trusted.expect("trusted");
+        assert!(trusted >= first + overpressure::TRUST_STABLE_MS);
+        assert!(trusted < first + overpressure::TRUST_STABLE_MS + 20);
+        if level >= 850.0 {
+            assert!(f.has(NITROUS_CLOSE) && f.has(NITROGEN_CLOSE));
+            assert!(f.now >= trusted + SUSTAIN && f.now < trusted + SUSTAIN + 20);
+            assert_relief_order(&f);
+            assert_eq!(f.has(PILOT_OPEN), level >= 950.0, "{level}");
+        } else {
+            assert!(f.commands().is_empty() && f.latch().is_none());
+            let (at850, relief, _) = f.climb_to_relief(level, 2.0, &mut noise);
+            assert!(relief >= at850 + SUSTAIN && relief < at850 + SUSTAIN + 20);
+        }
+    }
+}
+
+/// A real fill interrupted by one invalid reading above the floor (NaN or the
+/// 2000 psi clamp): the climb after it is a rise, which the stable window
+/// accepts, so protection is back 2 s later; meanwhile only the supplies
+/// close. A fill from 0 is unchanged.
+#[tokio::test]
+async fn fill_glitch_regains_protection_after_the_window() {
+    for (glitch, at) in [(f32::NAN, 800.0f32), (2_000.0, 840.0)] {
+        let mut f = Fixture::boot().await;
+        let mut noise = Noise(at as u32);
+        let mut psi = 0.0f32;
+        while psi < at {
+            psi += 2.0;
+            f.quiet_sample((psi + noise.next()).max(0.0), 20);
+        }
+        assert!(f.trusted() && f.commands().is_empty());
+        f.sample(glitch);
+        assert!(!f.trusted());
+        let back = f.now + 20;
+        // Climbing at 20 psi/s, with the PT's noise: protection returns after
+        // the window, and the trip then needs the usual sustain.
+        let (run850, relief, trusted) = f.climb_to_relief(at, 0.4, &mut noise);
+        assert!(trusted >= back + overpressure::TRUST_STABLE_MS);
+        assert!(trusted < back + overpressure::TRUST_STABLE_MS + 20);
+        let from = run850.max(trusted);
+        assert!(
+            relief >= from + SUSTAIN && relief < from + SUSTAIN + 20,
+            "{at}: {relief} vs {from}"
+        );
+    }
+    let mut f = Fixture::boot().await;
+    let mut noise = Noise(7);
+    let (at850, relief, _) = f.climb_to_relief(0.0, 1.0, &mut noise);
+    assert!(relief >= at850 + SUSTAIN && relief < at850 + SUSTAIN + 20);
+}
+
+/// The station side of the rail: a 2000 psi (clamped) or NaN reading is
+/// invalid on ingress and in the monitor, never pressure and never trusted,
+/// so a railed, floating PT neither relieves nor broadcasts Abort.
+#[tokio::test]
+async fn railed_or_nan_tank_pressure_is_invalid_and_never_trips() {
+    let packet = |psi: f32| {
+        sedsnet::packet::Packet::new(
+            crate::telemetry_schema::data_type("OX_TANK_PRESSURE"),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "VB",
+            crate::telemetry_task::get_current_timestamp_ms(),
+            Arc::from(psi.to_le_bytes().to_vec().into_boxed_slice()),
+        )
+        .unwrap()
+    };
+    let psi = |value: f32| crate::telemetry_task::valve_pressure_psi(&packet(value)).unwrap();
+    assert_eq!(psi(1_999.0), 1_999.0);
+    assert_eq!(psi(0.0), 0.0);
+    for invalid in [2_000.0, 2_500.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert!(psi(invalid).is_nan(), "{invalid}");
+    }
+    for boot in [true, false] {
+        let mut f = if boot {
+            Fixture::boot().await
+        } else {
+            Fixture::new().await
+        };
+        for i in 0..500 {
+            f.quiet_sample(if i % 2 == 0 { 2_000.0 } else { f32::NAN }, 20);
+        }
+        pump_test_link(&f.state, &f.peer);
+        assert!(f.commands().is_empty() && f.latch().is_none() && !f.trusted());
+        assert!(!f.state.abort_indicator_latched());
+    }
+}
+
+/// Solenoid spikes (2-3 samples) on a real steady 840 psi never trip; each
+/// restarts the window, and protection returns 2 s after the last.
+#[tokio::test]
+async fn solenoid_spikes_never_trip_and_protection_returns() {
+    let mut f = Fixture::new().await;
+    let mut noise = Noise(840);
+    for _ in 0..50 {
+        f.quiet_sample(840.0 + noise.next(), 20);
+    }
+    for k in 0..30 {
+        for _ in 0..2 + k % 2 {
+            f.quiet_sample(1_038.0 + noise.next(), 20);
+        }
+        for _ in 0..40 {
+            f.quiet_sample(840.0 + noise.next(), 20);
+        }
+    }
+    pump_test_link(&f.state, &f.peer);
+    assert!(f.commands().is_empty() && f.latch().is_none() && !f.trusted());
+    for _ in 0..overpressure::TRUST_STABLE_MS / 20 - 40 {
+        f.quiet_sample(840.0 + noise.next(), 20);
+    }
+    assert!(!f.trusted());
+    f.quiet_sample(840.0 + noise.next(), 20);
+    assert!(f.trusted());
+}
+
+/// The Valve Board's [U] report: parsed, shown, never adopted as a trip, and
+/// the station stops trusting the series too.
+#[tokio::test]
+async fn board_untrusted_report_is_shown_never_adopted_and_drops_trust() {
+    assert_eq!(
+        overpressure::parse_board_report(
+            "Valve Board overpressure reading untrusted, not acted on: 1990 psi [U0]"
+        ),
+        Some(('U', 1990, 0))
+    );
+    let mut f = Fixture::new().await;
+    f.sample(300.0);
+    assert!(f.trusted());
+    let shown = f
+        .board("Valve Board overpressure reading untrusted, not acted on: 1990 psi [U0]")
+        .expect("shown");
+    assert!(shown.contains("Nitrogen and Nitrous only"), "{shown}");
+    assert!(f.commands().is_empty() && f.latch().is_none() && !f.trusted());
+    assert_eq!(
+        f.status()["overpressure"]["sensor"]["valve_board"]["code"],
+        "U"
+    );
+    assert_eq!(f.status()["overpressure"]["sensor"]["trusted"], false);
+    assert_eq!(f.status()["ox_tank_pt_trusted"], false);
+    assert_eq!(
+        f.status()["ox_tank_pt_untrusted_reason"],
+        "valve_board_untrusted"
+    );
+    // Re-earned below the floor.
+    f.sample(300.0);
+    assert!(f.trusted());
+    assert_eq!(f.status()["ox_tank_pt_trusted"], true);
+    assert!(f.status()["ox_tank_pt_untrusted_reason"].is_null());
+}
+
+/// After Launch admission an untrusted reading only alarms: no supply close.
+#[tokio::test]
+async fn untrusted_reading_after_launch_admission_commands_nothing() {
+    let mut f = Fixture::boot().await;
+    f.state
+        .launch_history
+        .lock()
+        .unwrap()
+        .inhibit_automatic_actions()
+        .unwrap();
+    for _ in 0..30 {
+        f.sample(1_000.0);
+    }
+    assert!(f.commands().is_empty() && f.latch().is_none());
+}
+
+/// The trust state the tank-source selection reads: `ox_tank_pt_trusted` and
+/// `ox_tank_pt_untrusted_reason`.
+#[tokio::test]
+async fn trust_reason_is_served_for_each_cause() {
+    let reason = |f: &Fixture| f.status()["ox_tank_pt_untrusted_reason"].clone();
+    let mut f = Fixture::boot().await;
+    assert_eq!(reason(&f), "untrusted_startup");
+    f.sample(1_990.0);
+    assert_eq!(reason(&f), "untrusted_startup");
+    let mut f = Fixture::new().await;
+    f.sample(300.0);
+    assert_eq!(f.status()["ox_tank_pt_trusted"], true);
+    f.sample(f32::NAN);
+    assert_eq!(reason(&f), "invalid");
+    f.sample(300.0);
+    f.sample(700.0);
+    assert_eq!(reason(&f), "implausible");
+    f.quiet_sample(300.0, 3_000);
+    f.quiet_sample(900.0, 20);
+    assert_eq!(reason(&f), "floating", "a second step within 5 s");
+    f.advance(2_100);
+    assert_eq!(reason(&f), "stale");
 }

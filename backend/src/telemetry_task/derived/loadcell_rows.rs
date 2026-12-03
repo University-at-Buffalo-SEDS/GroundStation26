@@ -140,6 +140,24 @@ pub(in crate::telemetry_task) fn prepare_derived_loadcell_rows(
         sample.sender_id,
         sample.ts_ms,
     );
+    // An invalid Valve Board tank reading (NaN, negative, or at the 2000 psi
+    // clamp of a railed or disconnected transducer) is no pressure: the last
+    // good value is cleared and no calibrated row is derived.
+    if calibration_sensor_id == loadcell::RAW_PRESSURE_TRANSDUCER_DATA_TYPE
+        && calibration_sensor_id != sample.sensor_id
+        && !crate::gse::overpressure::valid_psi(sample.raw_value)
+    {
+        let _ = state.loadcell_processing.filter(
+            &cfg,
+            sample.sender_id,
+            calibration_sensor_id,
+            sample.ts_ms,
+            f32::NAN,
+        );
+        state.gse.lock().unwrap().observe_pressure(None);
+        *state.latest_ox_tank_pressure.lock().unwrap() = None;
+        return None;
+    }
     // An over-range input (±Inf marker from the DAQ) carries no value: the
     // derived weight (and fill percentage) are published as over range, the
     // filters and zero/noise captures see no sample, and the operator alert
