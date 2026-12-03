@@ -249,6 +249,94 @@ mod tests {
         }
     }
 
+    /// The 2026-11-16 static fire as the station recorded it (raw ADC counts,
+    /// receive times in ms). The recording opens 144 ms before the Launch
+    /// dispatch, so the station's earlier idle stream is stood in for by a
+    /// real 2 min idle stretch from the same recording (its noisiest), placed
+    /// just before the first fire sample.
+    #[test]
+    fn real_static_fire_confirms_with_margin_and_idle_never_does() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "test-fixtures/igniter-sense-static-fire-2026-11-16.json"
+        ))
+        .unwrap();
+        let rows = |key: &str| -> Vec<(u64, f32)> {
+            fixture[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    let counts = row[1].as_f64().unwrap() as f32;
+                    (
+                        row[0].as_u64().unwrap(),
+                        crate::igniter_sense::estimated_amps(counts),
+                    )
+                })
+                .collect()
+        };
+        let (idle, fire) = (rows("idle"), rows("fire"));
+        let dispatch = fixture["launch_dispatch_ms"].as_u64().unwrap();
+        let idle_end = idle.last().unwrap().0 + 200;
+        let start = Instant::now();
+        let at = |ms: u64| start + MS(ms);
+
+        // Idle noise: far under the threshold, and fire evidence at any idle
+        // moment never confirms.
+        let mut levels: Vec<f32> = idle.iter().map(|(_, a)| *a).collect();
+        levels.sort_by(f32::total_cmp);
+        let median = levels[levels.len() / 2];
+        let worst = levels
+            .iter()
+            .map(|a| (a - median).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < RISE_THRESHOLD_A / 3.0, "idle noise {worst} A");
+        let mut c = FireConfirm::default();
+        for (i, (ms, amps)) in idle.iter().enumerate() {
+            if i % 25 == 24 {
+                c.fire_evidence(at(*ms));
+            }
+            assert_eq!(c.sample(at(*ms), Some(*amps)), None, "idle {ms} ms");
+        }
+
+        // The fire: Launch dispatch, igniter on ~4.3 s later, open at ~9.4 s
+        // when the motor lit.
+        let mut c = FireConfirm::default();
+        for (ms, amps) in &idle {
+            c.sample(at(*ms), Some(*amps));
+        }
+        let mut confirmed = Vec::new();
+        let mut on = Vec::new();
+        let mut dispatched = false;
+        for (ms, amps) in &fire {
+            if *ms > dispatch && !dispatched {
+                c.fire_evidence(at(idle_end + dispatch));
+                dispatched = true;
+            }
+            if let Some(rise) = c.sample(at(idle_end + ms), Some(*amps)) {
+                confirmed.push((ms - dispatch, rise));
+            }
+            if (amps - median).abs() >= RISE_THRESHOLD_A {
+                on.push((amps - median).abs());
+            }
+        }
+        assert_eq!(
+            confirmed.len(),
+            1,
+            "exactly one confirmation: {confirmed:?}"
+        );
+        let (after_ms, rise) = confirmed[0];
+        // Second igniter-on sample, 4.49 s after the dispatch.
+        assert!((4_400..4_600).contains(&after_ms), "{after_ms} ms");
+        assert_eq!(
+            message(rise),
+            "Igniter fired: current rose to 5.3 A (estimated)"
+        );
+        // 25 igniter-on samples (~5 s), the weakest still 2.6x the threshold.
+        assert_eq!(on.len(), 25);
+        let weakest = on.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(weakest > 2.5 * RISE_THRESHOLD_A, "weakest {weakest} A");
+    }
+
     #[test]
     fn no_idle_baseline_means_no_confirmation() {
         // Fire before the sense stream had idle samples: an offset reading
