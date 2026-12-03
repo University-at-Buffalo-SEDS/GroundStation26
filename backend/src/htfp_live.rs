@@ -443,7 +443,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     stream.kg50_absent = batch.kg50_absent;
     let clock = clock_ms();
     selector.observe_htfp(clock, batch.tank_pressure_disabled);
-    let (choice, message) = selector.evaluate(clock, t0);
+    let (choice, message) = selector.evaluate(clock, t0, tank_source::vb_trust(state));
     announce(state, message);
     let newest = batch.samples.iter().map(|s| s.utc_ms).max();
     let skew = newest.map(|t| now - t);
@@ -568,7 +568,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
             .iter()
             .filter_map(|(t, _, tank)| tank.map(|psi| (*t, psi))),
     );
-    let (choice, message) = selector.evaluate(clock, t0);
+    let (choice, message) = selector.evaluate(clock, t0, tank_source::vb_trust(state));
     reply.tank_pressure_source = choice;
     let rows = stream.display_rows(&accepted.samples[..recorded]);
     let selected = selector.current() == tank_source::Source::Htfp;
@@ -671,7 +671,9 @@ pub struct Status {
 pub(crate) fn status(state: &AppState, now: i64) -> Status {
     let (_, t0) = launch_clock_parts(state);
     let mut guard = ingest();
-    let (choice, message) = guard.selector.evaluate(clock_ms(), t0);
+    let (choice, message) = guard
+        .selector
+        .evaluate(clock_ms(), t0, tank_source::vb_trust(state));
     let s = &guard.stream;
     let status = Status {
         source: SOURCE,
@@ -732,7 +734,10 @@ pub(crate) async fn service(
             _ = shutdown_rx.recv() => break,
             _ = tick.tick() => {
                 let (_, t0) = launch_clock_parts(&state);
-                let message = ingest().selector.evaluate(clock_ms(), t0).1;
+                let message = ingest()
+                    .selector
+                    .evaluate(clock_ms(), t0, tank_source::vb_trust(&state))
+                    .1;
                 announce(&state, message);
             }
             row = rows.recv() => match row {

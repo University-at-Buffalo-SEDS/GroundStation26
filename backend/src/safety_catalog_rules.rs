@@ -97,7 +97,7 @@ const TANK: &[Spec] = &[
             "The reading that earns trust restarts the sustained time: a trip always needs that long of trusted readings. Real steady pressure at start trips the window plus the sustained time after its first reading.",
             "An untrusted reading at or above {gse.overpressure_relief_psi} psi for the sustained time only closes Nitrous and Nitrogen (before Launch) and warns. That is not an abort: no Dump or Vent relief, no Actuator Board abort, no main valve, no Abort.",
             "A jump that then holds, and a slow rise, are accepted as pressure once stable. A fill interrupted by one glitch above the floor keeps rising, which the window accepts, so its protection returns {station.overpressure_trust_stable_ms} ms later.",
-            "/api/gse/status serves ox_tank_pt_trusted and ox_tank_pt_untrusted_reason (untrusted_startup, floating, invalid, stale, implausible, valve_board_untrusted).",
+            "/api/gse/status serves ox_tank_pt_trusted and ox_tank_pt_untrusted_reason (untrusted_startup, floating, invalid, stale, implausible, valve_board_untrusted). The fire tank-source choice reads it: floating marks the Valve Board PT floating, invalid, implausible and valve_board_untrusted mark it a sensor fault, so the fire uses the HTFP PT when one is usable; a start or a stale reading does not (docs/integration/htfp-live-ingest.md section 3).",
             "The floor is the N2O regulator setting (lowered to the relief pressure if that is configured lower). The Valve Board applies the same rule with the same values.",
         ],
         modes: ALL,

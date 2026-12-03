@@ -413,9 +413,9 @@ Health of a PT, first match wins (field values in `valve_board` / `htfp`):
 | --- | --- |
 | `absent` | no reading for more than 1 s |
 | `disabled_at_source` | the HTFP says `tank_pressure_disabled` ("Tank PT connected to the HTFP" unticked in the HTFP UI): the HTFP is **not a candidate**, and this is never a fault |
-| `sensor_fault` | Valve Board only: an `F` (invalid), `S` (stale) or `I` (implausible) tank PT report (`gse/overpressure.rs`) from 60 s before the fire window to its end |
+| `sensor_fault` | Valve Board only: an `F` (invalid), `S` (stale) or `I` (implausible) tank PT report (`gse/overpressure.rs`) from 60 s before the fire window to its end; live, also while the station does not trust the Valve Board PT as `invalid`, `implausible` or `valve_board_untrusted` |
 | `railed` | half or more of the readings of the last second at or beyond -25 / 1990 psi (the 0-2000 psi PT's ends) or invalid / over range (needs a whole second, at least 5 readings) |
-| `floating` | half or more of the readings of the last second under **40 psi**, judged only **in the fire window before T0**, where the tank is full |
+| `floating` | half or more of the readings of the last second under **40 psi**, judged only **in the fire window before T0**, where the tank is full; live, also while the station does not trust the Valve Board PT as `floating` |
 | `flat` | bit-identical readings of at least 40 psi for 3 s (at least 10 readings) lasting past T0 |
 | `healthy` | none of these |
 
@@ -453,20 +453,36 @@ Both sides report it as `tank_pressure_source` with the same fields:
   the readings from 1.5 s before ignition to 1 s after the burn (at least
   3 s), absent also meaning a gap over 1 s anywhere in that span.
 
+**Station trust.** The live adapter also reads the station's Valve Board PT
+trust (`gse/overpressure.rs`, safety catalog `overpressure-trust`; served as
+`ox_tank_pt_trusted` / `ox_tank_pt_untrusted_reason` in `/api/gse/status`),
+one lock-free load per evaluation. While the station does not trust the
+Valve Board PT because it is `floating` (repeated implausible steps, or the
+Valve Board's `I` report), the Valve Board PT's health is `floating`; for
+`invalid`, `implausible` or `valve_board_untrusted` (the Valve Board's own
+`[U]`) it is `sensor_fault`. The fire then uses the HTFP PT when one is
+usable, and the `reason` names the trust (`[station Valve Board PT trust:
+…]`). `untrusted_startup` (just after a start, about 0 psi) and `stale`
+(which `absent` covers) leave the health to the readings, so a fire start
+never flips on them. After the fire, the burn report counts the Valve
+Board's recorded `[U]` reports with its `F`/`S`/`I` ones.
+
 **Safety.** The choice is display and record only. HTFP pressure never feeds
 overpressure protection, Abort, automatic abort, fill or any other automatic
-action. A Valve Board PT judged `floating` is not real data and is never used
-for automatic abort: the station's Valve Board PT trust status reads this
-health (`valve_board` in the live `tank_pressure_source`, from the one shared
-`Health::classify`). Choosing the tank source changes nothing the overpressure
-protection or Abort uses.
+action. Nothing automatic acts on an untrusted Valve Board PT either: while
+the station or the Valve Board does not trust it (floating included), their
+overpressure protection only closes the supplies and warns, never relieves
+or aborts (safety catalog `overpressure-trust`). That is the overpressure
+monitor's own rule; it does not read the tank-source choice, and choosing
+the tank source changes nothing the overpressure protection or Abort uses.
 
 After-the-fire specifics (live: [htfp-live-ingest.md](htfp-live-ingest.md)
 section 3):
 
 * The Valve Board PT is its live telemetry plus the `valve_pressure_psi`
   rows of the DAQ file; the HTFP PT is the `tank_pressure_v` rows of its
-  file. Fault reports are the station's recorded `F`/`S`/`I` alerts.
+  file. Fault reports are the station's recorded `F`/`S`/`I` alerts and the Valve
+  Board's `[U]` (untrusted reading) reports.
 * An HTFP file whose format line says `tank_pressure_disabled=1` has no
   `tank_pressure_v` rows, and the HTFP PT is `disabled_at_source`, not
   `absent`, never a fault. The live ingest uses the same name
