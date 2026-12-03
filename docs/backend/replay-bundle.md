@@ -158,7 +158,14 @@ Options:
   (2–30 km), 129 × 129 samples (about 45 KB, capped at 1 MiB). It is added
   only when the station has DEM tiles for the area (docs/backend/terrain.md);
   `manifest.terrain` records `{included, bytes, extent_m, size, zoom, source,
-  attribution}` or `{included: false, reason}`. `terrain=0` leaves it out.
+  attribution, near, buildings}` or `{included: false, reason}`. `terrain=0`
+  leaves it out. With it, as the 3D map draws the same ground:
+  `terrain/heightmap-near.json`, the finer grid of the inner quarter (same
+  centre and size, a quarter of the side; `near: true`), and
+  `buildings/area.json`, the station's buildings over the square
+  (`GET /api/buildings?…&radius_m=<extent / 2, at most 8,000>&max_buildings=15000&encoding=gs26-bldg-v2`,
+  at most 4 MiB; `buildings` is their count, 0 when it has none there), each
+  only when the station has it.
 
 The trajectory entry (`derived/trajectory.json`) carries the flight-phase
 segmentation (`phases`, `events`, a `phase` on each point;

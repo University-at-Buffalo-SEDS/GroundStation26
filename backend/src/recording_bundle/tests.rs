@@ -194,3 +194,26 @@ fn tiles_cover_the_coordinate() {
     assert_eq!(tile_of(0.0, 0.0, 1), (1, 1));
     assert_eq!(tile_of(31.758, -102.046, 14), (3547, 6666));
 }
+
+#[test]
+fn the_near_grid_and_buildings_follow_the_heightmap_square() {
+    let points = vec![
+        json!({"latitude": 31.758, "longitude": -102.046}),
+        json!({"latitude": 31.770, "longitude": -102.046}),
+    ];
+    let (route, extent) = terrain_route(&points).unwrap();
+    assert_eq!(extent, 5_000.0);
+    let (near, buildings) = terrain_extra_routes(&route, extent).unwrap();
+    assert_eq!(
+        near,
+        "/api/terrain/heightmap?lat=31.758&lon=-102.046&extent_m=1250&size=129"
+    );
+    assert_eq!(
+        buildings,
+        "/api/buildings?lat=31.758&lon=-102.046&radius_m=2500&max_buildings=15000&encoding=gs26-bldg-v2"
+    );
+    // A 30 km square asks for buildings within the station's 8 km limit.
+    let (_, wide) = terrain_extra_routes(&route.replace("5000", "30000"), 30_000.0).unwrap();
+    assert!(wide.contains("radius_m=8000&"));
+    assert!(terrain_extra_routes("/api/terrain/heightmap", 2_000.0).is_none());
+}

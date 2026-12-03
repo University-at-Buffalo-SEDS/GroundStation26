@@ -39,6 +39,9 @@ const MAX_ENTRY_BYTES: usize = 96 << 20;
 /// The terrain heightmap entry is at most this large (a 129 x 129 grid is about 45 KB).
 const MAX_TERRAIN_BYTES: usize = 1 << 20;
 const TERRAIN_GRID_SIZE: u32 = 129;
+/// The buildings entry (`GET /api/buildings` around the track) is at most this large.
+const MAX_BUILDINGS_BYTES: usize = 4 << 20;
+const BUILDINGS_MAX: u32 = 15_000;
 /// The views the replay page offers (`/replay/layout?view=`).
 const REPLAY_VIEWS: [&str; 5] = [
     "normal",
@@ -239,6 +242,29 @@ fn tile_of(lat: f64, lon: f64, z: u32) -> (u32, u32) {
 
 /// The heightmap request for a track: centred on its first fix (the pad),
 /// wide enough for the whole track plus a margin, 2..30 km.
+/// The 3D map's finer grid of the heightmap's inner quarter (same centre and
+/// size, a quarter of the side) and the station's buildings with their
+/// appearance over the heightmap's square, for a heightmap `route`.
+fn terrain_extra_routes(route: &str, extent_m: f64) -> Option<(String, String)> {
+    let query = route.split_once('?')?.1;
+    let param = |key: &str| {
+        query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
+    };
+    let (lat, lon) = (param("lat")?, param("lon")?);
+    Some((
+        format!(
+            "/api/terrain/heightmap?lat={lat}&lon={lon}&extent_m={}&size={TERRAIN_GRID_SIZE}",
+            extent_m / 4.0
+        ),
+        format!(
+            "/api/buildings?lat={lat}&lon={lon}&radius_m={}&max_buildings={BUILDINGS_MAX}&encoding=gs26-bldg-v2",
+            (extent_m / 2.0).min(crate::buildings::MAX_RADIUS_M)
+        ),
+    ))
+}
+
 fn terrain_route(points: &[Value]) -> Option<(String, f64)> {
     let fix = |p: &Value| Some((p["latitude"].as_f64()?, p["longitude"].as_f64()?));
     let (lat0, lon0) = points.iter().find_map(fix)?;
@@ -257,6 +283,54 @@ fn terrain_route(points: &[Value]) -> Option<(String, f64)> {
         ),
         extent,
     ))
+}
+
+/// Beside an included heightmap: its finer near grid (`terrain/heightmap-near.json`)
+/// and the buildings over it (`buildings/area.json`), each only when the station has
+/// them; `terrain` records `near` and `buildings` (count, 0 when none).
+async fn add_terrain_extras(
+    entries: &mut Entries,
+    terrain: &mut Value,
+    router: &axum::Router,
+    headers: &HeaderMap,
+    route: &str,
+    extent_m: f64,
+) {
+    let Some((near_route, buildings_route)) = terrain_extra_routes(route, extent_m) else {
+        return;
+    };
+    let available = |bytes: &[u8]| {
+        serde_json::from_slice::<Value>(bytes)
+            .ok()
+            .filter(|v| v["available"] == true)
+    };
+    terrain["near"] = false.into();
+    if let Ok(bytes) = fetch(router, headers, &near_route).await
+        && bytes.len() <= MAX_TERRAIN_BYTES
+        && available(&bytes).is_some()
+    {
+        terrain["near"] = true.into();
+        entries.add(
+            "terrain/heightmap-near.json",
+            bytes,
+            "application/json",
+            Some(&near_route),
+        );
+    }
+    terrain["buildings"] = 0.into();
+    if let Ok(bytes) = fetch(router, headers, &buildings_route).await
+        && bytes.len() <= MAX_BUILDINGS_BYTES
+        && let Some(doc) = available(&bytes)
+        && doc["buildings"].as_u64().unwrap_or(0) > 0
+    {
+        terrain["buildings"] = doc["buildings"].clone();
+        entries.add(
+            "buildings/area.json",
+            bytes,
+            "application/json",
+            Some(&buildings_route),
+        );
+    }
 }
 
 struct Entry {
@@ -776,6 +850,15 @@ pub(crate) async fn build(
                         "application/json",
                         Some(&route),
                     );
+                    add_terrain_extras(
+                        &mut entries,
+                        &mut terrain,
+                        &router,
+                        headers,
+                        &route,
+                        extent_m,
+                    )
+                    .await;
                 } else {
                     terrain = json!({"included": false, "reason": value["reason"]});
                 }
