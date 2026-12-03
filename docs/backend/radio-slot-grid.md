@@ -384,6 +384,15 @@ network stages passed on the same simulator and boards (5 of 5), and 3 of 4
 on the older simulator and boards; that failure was the drain stall above
 (flight state unconverged on every board, fill-link boards included).
 
+That unconverged flight state was the harness, not the boards. A round that
+missed its 500 ms bound (or a drain that stalled before one) ended the
+managed-variable sequence, so the last `1` of `1,0,1` was never sent and
+every board stayed on round 2's `0`; the boards' update counters stopped at
+round 2 in those runs. The station now reports the miss (the latency
+assertions still fail), follows the late round until it settles
+(`validation_delivery.rs`), and sends the remaining rounds, so the boards
+converge regardless.
+
 ### Air model (`rf-mesh/windows_sim.py`, after mac_sim.py, 4000 Aborts and commands per channel, one hour of downlink)
 
 Abort latency from the press to its end on air at RF; command RTT to the

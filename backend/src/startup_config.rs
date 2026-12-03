@@ -185,11 +185,16 @@ pub(super) async fn wait_for_validation_idle(router: &sedsnet::router::Router) -
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
+/// Follows one round's reliable delivery to completion. A missed latency
+/// bound is logged (and fails the run's latency assertions) but never ends
+/// the observation early, and the caller keeps going: the later rounds are
+/// what bring every board to the final values.
 pub(super) async fn wait_for_validation_reliable_delivery(
     router: &sedsnet::router::Router,
     label: &str,
     tx_before: &[(sedsnet::config::DataType, u64)],
-) -> bool {
+) -> crate::validation_delivery::RoundDelivery {
+    use crate::validation_delivery::{DeliveryStep, DeliveryTracker, RoundDelivery};
     let started = ValidationInstant::now();
     let latency_limit_ms =
         validation_latency_limit_ms("GS_SIM_MANAGED_VARIABLE_MAX_LATENCY_MS", 2_500);
@@ -209,7 +214,8 @@ pub(super) async fn wait_for_validation_reliable_delivery(
     } else {
         Duration::from_millis(100)
     };
-    let mut delivery_ms = None;
+    let mut tracker = DeliveryTracker::new(latency_limit_ms, minimum_observation_ms, timeout_ms);
+    let mut deadline_reported = false;
     let mut last_pending = Vec::new();
     loop {
         let stats = router.export_runtime_stats();
@@ -244,42 +250,41 @@ pub(super) async fn wait_for_validation_reliable_delivery(
             && transmission_counts
                 .iter()
                 .all(|(_, before, after)| after > before);
-        if delivered {
-            delivery_ms.get_or_insert(elapsed_ms);
-        }
-        // An empty pending table is not proof of an ACK: retry exhaustion
-        // removes entries too. Fail at the delivery deadline while the
-        // outstanding destinations are still observable, before retry expiry
-        // can be mistaken for successful completion.
-        if delivery_ms.is_none() && elapsed_ms > latency_limit_ms {
-            log::error!(
-                "full-bay reliable delivery missed latency deadline for {label}: {elapsed_ms} ms > {latency_limit_ms} ms, {pending} destination ACK(s) pending, per-type tx before/after={transmission_counts:?}, pending deliveries={details:?}"
-            );
-            return false;
-        }
-        // Completion is an event: once all transmissions and their ACKs have
-        // finished, later heartbeats/schema work cannot undo that event or
-        // turn its latency into the length of an unrelated quiet interval.
-        if elapsed_ms >= minimum_observation_ms
-            && let Some(delivery_ms) = delivery_ms
-        {
-            if delivery_ms > latency_limit_ms {
+        match tracker.observe(elapsed_ms, delivered) {
+            DeliveryStep::Waiting => {}
+            DeliveryStep::DeadlineMissed => {
+                deadline_reported = true;
                 log::error!(
-                    "full-bay reliable delivery exceeded latency bound for {label}: {delivery_ms} ms > {latency_limit_ms} ms"
+                    "full-bay reliable delivery missed latency deadline for {label}: {elapsed_ms} ms > {latency_limit_ms} ms, {pending} destination ACK(s) pending, per-type tx before/after={transmission_counts:?}, pending deliveries={details:?}; still following the round"
                 );
-                return false;
             }
-            log::info!(
-                "full-bay managed-variable latency within bound: {delivery_ms} ms <= {latency_limit_ms} ms ({label}); observed for {elapsed_ms} ms; first completion recorded; per-type tx before/after={transmission_counts:?}"
-            );
-            return true;
-        }
-        if validation_elapsed_ms(started) >= timeout_ms {
-            log::error!(
-                "full-bay reliable delivery timed out for {label}: {pending} destination ACK(s) pending, tx queue depth {}, per-type tx before/after={transmission_counts:?}",
-                stats.queues.tx_len,
-            );
-            return false;
+            DeliveryStep::Done(outcome @ RoundDelivery::WithinBound { delivery_ms }) => {
+                log::info!(
+                    "full-bay managed-variable latency within bound: {delivery_ms} ms <= {latency_limit_ms} ms ({label}); observed for {elapsed_ms} ms; first completion recorded; per-type tx before/after={transmission_counts:?}"
+                );
+                return outcome;
+            }
+            DeliveryStep::Done(outcome @ RoundDelivery::Late { delivery_ms }) => {
+                if deadline_reported {
+                    // The miss is already on record; this only says the
+                    // round settled (ACK or retry exhaustion).
+                    log::warn!(
+                        "full-bay reliable delivery for {label} settled late at {delivery_ms} ms (bound {latency_limit_ms} ms); per-type tx before/after={transmission_counts:?}"
+                    );
+                } else {
+                    log::error!(
+                        "full-bay reliable delivery exceeded latency bound for {label}: {delivery_ms} ms > {latency_limit_ms} ms"
+                    );
+                }
+                return outcome;
+            }
+            DeliveryStep::Done(outcome @ RoundDelivery::TimedOut) => {
+                log::error!(
+                    "full-bay reliable delivery timed out for {label}: {pending} destination ACK(s) pending, tx queue depth {}, per-type tx before/after={transmission_counts:?}",
+                    stats.queues.tx_len,
+                );
+                return outcome;
+            }
         }
         tokio::time::sleep(poll_interval).await;
     }
