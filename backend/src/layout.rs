@@ -2,6 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+mod data_config;
+mod normalize;
+pub use data_config::*;
+pub(crate) use normalize::*;
+
 const DEFAULT_LAYOUT_PATH: &str = "layout/layout.json";
 const DEFAULT_HITL_LAYOUT_PATH: &str = "layout/layout_hitl.json";
 const DEFAULT_TEST_FIRE_LAYOUT_PATH: &str = "layout/layout_test_fire.json";
@@ -9,7 +14,22 @@ const DEFAULT_TEST_FIRE_LAYOUT_PATH: &str = "layout/layout_test_fire.json";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LayoutConfig {
     #[serde(default)]
+    pub flight_phase_version: u8,
+    #[serde(default)]
     pub test_fire_mode: bool,
+    /// Integrated ground test (served layout only; omitted when false).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub igt_mode: bool,
+    /// Live-diagram view per station mode (`normal`, `hitl`, `test_fire`,
+    /// `testing`, `integrated_ground_test`): a topology id from
+    /// `backend/layout/diagrams/`. A mode not listed gets
+    /// [`crate::diagrams::default_view`]. docs/live-diagrams.md.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub live_diagrams: std::collections::BTreeMap<String, String>,
+    /// The view for the mode this layout is served in (resolved from
+    /// `live_diagrams`); the dashboard's Live diagrams tab opens it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_diagram: Option<String>,
     pub version: u32,
     #[serde(default)]
     pub branding: BrandingConfig,
@@ -25,6 +45,80 @@ pub struct LayoutConfig {
     pub state_tab: StateTabLayout,
     #[serde(default)]
     pub battery: BatteryLayoutConfig,
+    /// Which telemetry rows are GPS fixes and where latitude, longitude and
+    /// altitude sit in them (map tracking, vehicle view, replay track).
+    /// Omitted: the UI's built-in GPS types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gps: Option<GpsLayout>,
+    /// Telemetry bindings of the watch companion's items, by item id
+    /// (`docs/backend/watch-direct.md`); an item not listed keeps its built-in
+    /// channels. The watch status (`/api/watch/status`) reads the same list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watch_items: Vec<WatchItemBinding>,
+    /// The few readings the phone app shows on its lock-screen live status
+    /// (iOS Live Activity, Android ongoing notification), in order, at most
+    /// [`MAX_LIVE_SUMMARY_ITEMS`]. The station chooses them, with their labels
+    /// and units, so the app names no vehicle channel itself. Omitted: the
+    /// live status shows state, T-clock and abort only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_summary: Vec<LiveSummaryItem>,
+}
+
+/// Readings a lock-screen live status has room for.
+pub const MAX_LIVE_SUMMARY_ITEMS: usize = 4;
+
+/// One reading on the phone's lock-screen live status: the newest finite
+/// value of `channels`, shown as `label` `value` `unit` with `decimals`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveSummaryItem {
+    pub label: String,
+    /// Display unit of the channel values as stored (no conversion).
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default = "default_live_summary_decimals")]
+    pub decimals: u8,
+    pub channels: Vec<WatchChannel>,
+}
+
+fn default_live_summary_decimals() -> u8 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpsLayout {
+    /// Data types carrying a fix, in preference order.
+    pub data_types: Vec<String>,
+    #[serde(default)]
+    pub lat_index: usize,
+    #[serde(default = "default_gps_lon_index")]
+    pub lon_index: usize,
+    #[serde(default = "default_gps_alt_index")]
+    pub alt_index: usize,
+}
+
+fn default_gps_lon_index() -> usize {
+    1
+}
+
+fn default_gps_alt_index() -> usize {
+    2
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatchItemBinding {
+    pub id: String,
+    /// The newest finite value of these channels is shown.
+    pub channels: Vec<WatchChannel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatchChannel {
+    pub data_type: String,
+    /// Only rows from this board; omitted: any sender.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_id: Option<String>,
+    #[serde(default)]
+    pub index: usize,
 }
 
 fn default_main_tabs() -> Vec<String> {
@@ -351,324 +445,6 @@ pub enum DataChartScaleMode {
     PerSeries,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DataSummaryItem {
-    pub label: String,
-    pub data_type: String,
-    pub index: usize,
-    pub sender_id: Option<String>,
-    pub formatter: Option<ValueFormatter>,
-    pub boolean_labels: Option<BooleanLabels>,
-    pub show_min_max: Option<bool>,
-    #[serde(default)]
-    pub display_filter: Option<DataDisplayFilter>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DataDisplayFilter {
-    #[serde(default = "default_data_display_filter_enabled")]
-    pub enabled: bool,
-    pub kind: DataDisplayFilterKind,
-    #[serde(default)]
-    pub window_ms: Option<u64>,
-    #[serde(default)]
-    pub cutoff_hz: Option<f32>,
-    #[serde(default)]
-    pub alpha: Option<f32>,
-    #[serde(default)]
-    pub deadband: Option<f32>,
-    #[serde(default)]
-    pub max_rate_per_sec: Option<f32>,
-}
-
-fn default_data_display_filter_enabled() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DataDisplayFilterKind {
-    Raw,
-    TimeAverage,
-    LowPass,
-    HighPass,
-    ExponentialAverage,
-    Median,
-    MinMax,
-    Deadband,
-    RateLimit,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct BatteryLayoutConfig {
-    #[serde(default)]
-    pub estimator: BatteryEstimatorConfig,
-    #[serde(default)]
-    pub sources: Vec<BatterySourceConfig>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BatteryEstimatorConfig {
-    #[serde(default = "default_battery_window_seconds")]
-    pub window_seconds: u64,
-    #[serde(default = "default_battery_min_drop_rate_v_per_min")]
-    pub min_drop_rate_v_per_min: f32,
-}
-
-impl Default for BatteryEstimatorConfig {
-    fn default() -> Self {
-        Self {
-            window_seconds: default_battery_window_seconds(),
-            min_drop_rate_v_per_min: default_battery_min_drop_rate_v_per_min(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BatterySourceConfig {
-    pub id: String,
-    pub label: String,
-    pub sender_id: String,
-    #[serde(default = "default_battery_input_data_type")]
-    pub input_data_type: String,
-    pub percent_data_type: String,
-    pub drop_rate_data_type: String,
-    pub remaining_minutes_data_type: String,
-    pub empty_voltage: f32,
-    pub full_voltage: f32,
-    #[serde(default = "default_battery_curve_exponent")]
-    pub curve_exponent: f32,
-}
-
-fn default_battery_window_seconds() -> u64 {
-    300
-}
-
-fn default_battery_min_drop_rate_v_per_min() -> f32 {
-    0.000001
-}
-
-fn default_battery_input_data_type() -> String {
-    "BATTERY_VOLTAGE".to_string()
-}
-
-fn default_battery_curve_exponent() -> f32 {
-    1.0
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DataTabChart {
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ActionsTabLayout {
-    #[serde(default)]
-    pub disable_actions_by_default: bool,
-    #[serde(default = "default_show_flight_setup")]
-    pub show_flight_setup: bool,
-    #[serde(default = "default_show_fill_targets")]
-    pub show_fill_targets: bool,
-    #[serde(default = "default_fill_targets_require_actions_enabled")]
-    pub fill_targets_require_actions_enabled: bool,
-    pub actions: Vec<ActionSpec>,
-}
-
-fn default_show_flight_setup() -> bool {
-    true
-}
-
-fn default_show_fill_targets() -> bool {
-    true
-}
-
-fn default_fill_targets_require_actions_enabled() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ActionSpec {
-    #[serde(default)]
-    pub group: String,
-    pub label: String,
-    pub cmd: String,
-    pub border: String,
-    pub bg: String,
-    pub fg: String,
-    #[serde(default)]
-    pub illuminated: bool,
-    #[serde(default)]
-    pub spacer_before: bool,
-    #[serde(default)]
-    pub spacer_after: bool,
-    #[serde(default)]
-    pub new_row_before: bool,
-    #[serde(default)]
-    pub new_row_after: bool,
-    #[serde(default)]
-    pub spacer_row_before: bool,
-    #[serde(default)]
-    pub spacer_row_after: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StateTabLayout {
-    pub states: Vec<StateLayout>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StateLayout {
-    pub states: Vec<String>,
-    pub sections: Vec<StateSection>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StateSection {
-    pub title: Option<String>,
-    pub widgets: Vec<StateWidget>,
-    pub style: Option<StateSectionStyle>,
-    #[serde(default)]
-    pub value_layout: StateSectionValueLayout,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum StateSectionValueLayout {
-    #[default]
-    Auto,
-    Vertical,
-    Horizontal,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StateWidget {
-    pub kind: StateWidgetKind,
-    pub data_type: Option<String>,
-    pub chart_series: Option<Vec<ChartSeriesSpec>>,
-    pub items: Option<Vec<SummaryItem>>,
-    pub chart_title: Option<String>,
-    pub width: Option<f64>,
-    pub height: Option<f64>,
-    #[serde(default)]
-    pub full_width: bool,
-    #[serde(default)]
-    pub width_fraction: Option<f64>,
-    pub actions: Option<Vec<String>>,
-    pub valves: Option<Vec<SummaryItem>>,
-    pub valve_colors: Option<ValveColorSet>,
-    pub boolean_labels: Option<BooleanLabels>,
-    pub valve_labels: Option<Vec<BooleanLabels>>,
-    pub summary_style: Option<SummaryCardStyle>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChartSeriesSpec {
-    pub data_type: String,
-    pub index: usize,
-    pub sender_id: Option<String>,
-    pub label: Option<String>,
-    #[serde(default)]
-    pub display_filter: Option<DataDisplayFilter>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BooleanLabels {
-    pub true_label: String,
-    pub false_label: String,
-    pub unknown_label: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ValveColor {
-    pub bg: String,
-    pub border: String,
-    pub fg: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ValveColorSet {
-    pub open: Option<ValveColor>,
-    pub closed: Option<ValveColor>,
-    pub unknown: Option<ValveColor>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SummaryItem {
-    pub label: String,
-    pub index: usize,
-    pub formatter: Option<ValueFormatter>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StateSectionStyle {
-    pub background: Option<String>,
-    pub border: Option<String>,
-    pub title_color: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SummaryCardStyle {
-    pub background: Option<String>,
-    pub border: Option<String>,
-    pub label_color: Option<String>,
-    pub value_color: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ValueFormatter {
-    pub kind: Option<ValueFormatKind>,
-    pub precision: Option<usize>,
-    pub prefix: Option<String>,
-    pub suffix: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ValueFormatKind {
-    #[default]
-    Number,
-    Integer,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StateWidgetKind {
-    BoardStatus,
-    Summary,
-    Chart,
-    ValveState,
-    Map,
-    Actions,
-}
-
-pub fn layout_path() -> PathBuf {
-    if let Ok(path) = std::env::var("GS_LAYOUT_PATH") {
-        return PathBuf::from(path);
-    }
-
-    default_layout_path(presentation_mode())
-}
-
-// A recovery station displays the primary's current/last-known mode. This
-// never changes local execution capabilities or the RRLS read-only command gate.
-fn presentation_mode() -> crate::station_mode::Mode {
-    if crate::rrls::is_rrls() {
-        crate::station_mode::snapshot()
-            .effective_mode
-            .unwrap_or(crate::station_mode::Mode::Normal)
-    } else {
-        crate::station_mode::local_mode()
-    }
-}
-pub(crate) fn default_layout_path(mode: crate::station_mode::Mode) -> PathBuf {
-    let relative = match mode {
-        crate::station_mode::Mode::Hitl => DEFAULT_HITL_LAYOUT_PATH,
-        crate::station_mode::Mode::TestFire => DEFAULT_TEST_FIRE_LAYOUT_PATH,
-        _ => DEFAULT_LAYOUT_PATH,
-    };
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative)
-}
-
 #[cfg(test)]
 mod observer_mode_layout_tests {
     use super::*;
@@ -689,251 +465,8 @@ mod observer_mode_layout_tests {
     }
 }
 
-pub fn load_layout() -> Result<LayoutConfig, String> {
-    let path = layout_path();
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read layout file {path:?}: {e}"))?;
-    let mut layout: LayoutConfig =
-        serde_json::from_str(&raw).map_err(|e| format!("Invalid layout JSON: {e}"))?;
-    apply_runtime_layout_overrides(&mut layout);
-    Ok(layout)
-}
-
-fn apply_runtime_layout_overrides(layout: &mut LayoutConfig) {
-    let mode = presentation_mode();
-    layout.test_fire_mode = mode == crate::station_mode::Mode::TestFire;
-    if crate::rrls::is_rrls() {
-        layout.branding.app_name = Some("RRLS".into());
-        layout.branding.dashboard_title = Some("RRLS".into());
-    }
-    ensure_gse_sequence_actions(layout);
-    for (cmd, label) in [
-        ("ToggleAvBayUnderglow", "AV Bay Underglow"),
-        ("ToggleFlightBuzzer", "Flight Buzzer"),
-        ("ResetTClock", "Reset T-clock"),
-        ("ResetFlightState", "Reset flight state to Idle"),
-    ] {
-        if cmd == "ResetFlightState" && mode != crate::station_mode::Mode::Hitl {
-            continue;
-        }
-        if !layout
-            .actions_tab
-            .actions
-            .iter()
-            .any(|action| action.cmd == cmd)
-        {
-            layout.actions_tab.actions.push(
-                serde_json::from_value(serde_json::json!({
-                    "cmd": cmd, "label": label, "group": "Operator recovery",
-                    "border": "#f59e0b", "bg": "#451a03", "fg": "#fef3c7"
-                }))
-                .expect("valid operator recovery action"),
-            );
-        }
-    }
-    if mode != crate::station_mode::Mode::Testing {
-        return;
-    }
-    if layout
-        .actions_tab
-        .actions
-        .iter()
-        .any(|action| action.cmd == "ResetSim")
-    {
-        return;
-    }
-    layout.actions_tab.actions.insert(
-        0,
-        ActionSpec {
-            group: "Recording".into(),
-            label: "Reset Sim".to_string(),
-            cmd: "ResetSim".to_string(),
-            border: "#38bdf8".to_string(),
-            bg: "#082f49".to_string(),
-            fg: "#e0f2fe".to_string(),
-            illuminated: false,
-            spacer_before: false,
-            spacer_after: false,
-            new_row_before: false,
-            new_row_after: true,
-            spacer_row_before: false,
-            spacer_row_after: true,
-        },
-    );
-}
-
-const GSE_SEQUENCE_ACTIONS: [(&str, &str); 5] = [
-    ("StartFill", "Start fill"),
-    ("PauseFill", "Pause fill"),
-    ("CancelFill", "Cancel fill"),
-    ("NitrogenTest", "Nitrogen test"),
-    ("ValveSelfTest", "Valve self-test"),
-];
-
-fn is_ground_action_state(state: &str) -> bool {
-    matches!(
-        state,
-        "Startup" | "Idle" | "PreFill" | "FillTest" | "NitrogenFill" | "NitrousFill" | "Armed"
-    )
-}
-
-/// All clients (including embedded state widgets) resolve commands from this
-/// catalog. Frontend-only injection into ActionsTab leaves those widgets empty.
-fn ensure_gse_sequence_actions(layout: &mut LayoutConfig) {
-    let mut sequence = Vec::new();
-    for (cmd, label) in GSE_SEQUENCE_ACTIONS {
-        let mut spec =
-            if let Some(index) = layout.actions_tab.actions.iter().position(|a| a.cmd == cmd) {
-                layout.actions_tab.actions.remove(index)
-            } else {
-                serde_json::from_value::<ActionSpec>(serde_json::json!({
-                    "cmd": cmd, "label": label, "border": "#38bdf8",
-                    "bg": "#082f49", "fg": "#e0f2fe", "illuminated": true
-                }))
-                .expect("valid built-in GSE action")
-            };
-        spec.group = "GSE sequence actions".into();
-        sequence.push(spec);
-    }
-    sequence.append(&mut layout.actions_tab.actions);
-    layout.actions_tab.actions = sequence;
-    // Stock layouts share sections between filling and Aborted. Split those
-    // selections so adding prelaunch commands does not alter abort/flight views.
-    let mut ground_layouts = Vec::new();
-    for state in &mut layout.state_tab.states {
-        if state.states.iter().any(|s| is_ground_action_state(s))
-            && !state.states.iter().all(|s| is_ground_action_state(s))
-        {
-            let mut ground = state.clone();
-            ground.states.retain(|s| is_ground_action_state(s));
-            state.states.retain(|s| !is_ground_action_state(s));
-            ground_layouts.push(ground);
-        }
-    }
-    layout.state_tab.states.extend(ground_layouts);
-    for state in &mut layout.state_tab.states {
-        // Do not introduce ground commands into flight/recovery views.
-        if !state.states.iter().all(|s| {
-            matches!(
-                s.as_str(),
-                "Startup"
-                    | "Idle"
-                    | "PreFill"
-                    | "FillTest"
-                    | "NitrogenFill"
-                    | "NitrousFill"
-                    | "Armed"
-            )
-        }) {
-            continue;
-        }
-        for section in &mut state.sections {
-            for widget in &mut section.widgets {
-                let Some(actions) = widget.actions.as_mut() else {
-                    continue;
-                };
-                if !actions.iter().any(|cmd| {
-                    matches!(
-                        cmd.as_str(),
-                        "Dump" | "NormallyOpen" | "Pilot" | "Nitrogen" | "Nitrous" | "StartFill"
-                    )
-                }) {
-                    continue;
-                }
-                let mut grouped: Vec<String> = GSE_SEQUENCE_ACTIONS
-                    .iter()
-                    .map(|(cmd, _)| (*cmd).into())
-                    .collect();
-                grouped.extend(
-                    actions
-                        .iter()
-                        .filter(|cmd| !GSE_SEQUENCE_ACTIONS.iter().any(|(new, _)| new == cmd))
-                        .cloned(),
-                );
-                *actions = grouped;
-            }
-        }
-    }
-}
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gse_commands_are_available_in_all_layouts_and_prelaunch_valve_widgets() {
-        for source in [
-            include_str!("../layout/layout.json"),
-            include_str!("../layout/layout_hitl.json"),
-            include_str!("../layout/layout_test_fire.json"),
-        ] {
-            let mut layout: LayoutConfig = serde_json::from_str(source).unwrap();
-            ensure_gse_sequence_actions(&mut layout);
-            let once = serde_json::to_value(&layout).unwrap();
-            ensure_gse_sequence_actions(&mut layout);
-            assert_eq!(once, serde_json::to_value(&layout).unwrap());
-            for (cmd, _) in GSE_SEQUENCE_ACTIONS {
-                assert_eq!(
-                    layout
-                        .actions_tab
-                        .actions
-                        .iter()
-                        .filter(|a| a.cmd == cmd)
-                        .count(),
-                    1
-                );
-            }
-            let mut checked = 0;
-            for state in &layout.state_tab.states {
-                if !state.states.iter().all(|s| {
-                    matches!(
-                        s.as_str(),
-                        "Startup"
-                            | "Idle"
-                            | "PreFill"
-                            | "FillTest"
-                            | "NitrogenFill"
-                            | "NitrousFill"
-                            | "Armed"
-                    )
-                }) {
-                    continue;
-                }
-                for widget in state.sections.iter().flat_map(|s| &s.widgets) {
-                    if let Some(actions) = &widget.actions {
-                        if actions.iter().any(|s| s == "Nitrous") {
-                            checked += 1;
-                            for (cmd, _) in GSE_SEQUENCE_ACTIONS {
-                                assert!(actions.iter().any(|s| s == cmd));
-                            }
-                        }
-                    }
-                }
-            }
-            assert!(checked > 0);
-        }
-    }
-
-    #[test]
-    fn layout_json_is_valid() {
-        let layout = load_layout().expect("layout should parse");
-        assert!(layout.version >= 1);
-        assert!(!layout.connection_tab.sections.is_empty());
-        assert!(!layout.actions_tab.actions.is_empty());
-        assert!(!layout.data_tab.tabs.is_empty());
-        assert!(!layout.state_tab.states.is_empty());
-    }
-
-    #[cfg(feature = "testing")]
-    #[test]
-    fn testing_layout_includes_reset_sim_action() {
-        let layout = load_layout().expect("layout should parse");
-        assert!(
-            layout
-                .actions_tab
-                .actions
-                .iter()
-                .any(|action| action.cmd == "ResetSim")
-        );
-    }
-}
+mod vehicle_binding_tests;

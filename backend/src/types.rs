@@ -1,8 +1,22 @@
 use serde::{Deserialize, Serialize};
 
+mod board_status;
+mod network;
+pub use board_status::*;
+pub use network::*;
+
+/// Every variant exists in every station mode. Client commands that only
+/// exist in HITL (or HITL and test fire) are refused when deserialized in
+/// another mode, with the same "unknown variant" error the per-mode builds
+/// gave, so the wire contract per mode is unchanged.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 #[repr(u8)]
 pub enum TelemetryCommand {
+    #[serde(skip)]
+    OperatorPhase {
+        intent: crate::operator_phase::Intent,
+    },
     Postinit,
     Launch,
     Dump,
@@ -10,370 +24,557 @@ pub enum TelemetryCommand {
     NormallyOpen,
     Pilot,
     Igniter,
-    #[cfg(feature = "hitl_mode")]
     IgniterSequence,
     RetractPlumbing,
     Nitrogen,
     NitrogenClose,
     Nitrous,
     NitrousClose,
-    StartWritingNow,
-    StartWritingLastTwoMinutes,
-    PauseWritingDb,
-    StopWritingDb,
     ResetSim,
     ContinueFillSequence,
-    MonitorAltitude,
-    RevokeMonitorAltitude,
-    ConsecutiveSamples,
-    RevokeConsecutiveSamples,
-    ResetFailures,
-    RevokeResetFailures,
-    ValidateMeasms,
-    RevokeValidateMeasms,
-    #[cfg(any(feature = "hitl_mode", feature = "test_fire_mode"))]
     GroundStationLaunch,
-    #[cfg(feature = "hitl_mode")]
     ToggleButtonInterlock,
-    #[cfg(feature = "hitl_mode")]
     ToggleGroundStationControl,
-    #[cfg(feature = "hitl_mode")]
     ToggleLaunchInterlock,
-    #[cfg(feature = "hitl_mode")]
+    TogglePlumbingDelayInterlock,
+    ToggleChecklistInterlock,
+    ToggleSupplyInterlock,
+    ToggleBoardStateProofInterlock,
     TogglePhysicalLaunchMode,
     ToggleAvBayUnderglow,
     ToggleFlightBuzzer,
-    #[cfg(feature = "hitl_mode")]
     ResetLaunchLatch,
-    #[cfg(feature = "hitl_mode")]
     ResetFlightState,
     ResetTClock,
-    #[cfg(feature = "hitl_mode")]
     DeployParachute,
-    #[cfg(feature = "hitl_mode")]
     ExpandParachute,
-    #[cfg(feature = "hitl_mode")]
-    EvaluationRelax,
-    #[cfg(feature = "hitl_mode")]
-    EvaluationFocus,
-    #[cfg(feature = "hitl_mode")]
-    EvaluationAbort,
-    #[cfg(feature = "hitl_mode")]
     ReinitSensors,
-    #[cfg(feature = "hitl_mode")]
     ReinitBarometer,
-    #[cfg(feature = "hitl_mode")]
-    EnableIMU,
-    #[cfg(feature = "hitl_mode")]
+    ReinitIMU,
     DisableIMU,
-    #[cfg(any(feature = "hitl_mode", feature = "test_fire_mode"))]
+    /// Kalman: stop / reset (FC bytes 34/35), every mode with an FC; refused
+    /// once the station's Launch was sent (`fc_kalman`).
+    KalmanStop,
+    KalmanReset,
+    /// Kalman: start (FC byte 36), HITL only.
+    KalmanStart,
     AdvanceFlightState,
-    #[cfg(any(feature = "hitl_mode", feature = "test_fire_mode"))]
     RewindFlightState,
-    #[cfg(feature = "hitl_mode")]
-    AbortAfter100,
-    #[cfg(feature = "hitl_mode")]
-    AbortAfter40,
-    #[cfg(feature = "hitl_mode")]
-    AbortAfter250,
-    #[cfg(feature = "hitl_mode")]
-    ReinitAfter15,
-    #[cfg(feature = "hitl_mode")]
-    ReinitAfter30,
-    #[cfg(feature = "hitl_mode")]
-    ReinitAfter50,
     StartFill,
+    /// Retained pre-auth Fill admission; never accepted from a client.
+    #[serde(skip)]
+    FillWithRecording {
+        origin: std::sync::Arc<crate::fill_recording::Origin>,
+    },
     PauseFill,
     CancelFill,
     ValveSelfTest,
     NitrogenTest,
+    Turbocharge,
+    /// Integrated ground test only (docs/integrated-ground-test.md). Enter
+    /// and LIVE PYRO are deserializable so the refusal names them, but only
+    /// the ticketed `/api/igt/confirm` flow sends them.
+    IgtEnter,
+    IgtLivePyro,
+    IgtDryRun,
+    IgtExit,
+    /// Re-attempt the FC's SD mount and log file (FC byte 33, both images).
+    FcSdRetry,
+    /// Original physical EDGE identity only; never deserialized from a client.
+    #[serde(skip)]
+    ColdFlowPanelRelease {
+        key: crate::sequence_progress::RunKey,
+        generation: u64,
+        awaiting_at_edge: bool,
+    },
     /// Internal producer intent; never accepted as a client command.
     #[serde(skip)]
-    AutomaticAbort,
+    // Production SafetyTask uses direct claimed TX; retain this queued-intent
+    // boundary for its real-worker regression without adding production delay.
+    #[cfg_attr(not(test), allow(dead_code))]
+    AutomaticAbort {
+        generation: u64,
+    },
+    /// Authenticated server admission envelope; never accepted from a client.
+    #[serde(skip)]
+    QueuedOperator {
+        recovery_origin: Option<crate::operator_queue::manual_origin::Origin>,
+        generation: u64,
+        launch_revision: Option<u64>,
+        command: Box<TelemetryCommand>,
+        plumbing_origin: Option<crate::actuator_plumbing::MotionOrigin>,
+        /// An admitted Launch press: holds station mode changes until the
+        /// worker is done with it or the queued command is discarded.
+        launch_hold: Option<crate::launch_mode_gate::LaunchHold>,
+    },
+    #[serde(skip)]
+    AutomaticNitrogenClose {
+        generation: u64,
+    },
+    #[serde(skip)]
+    AutomaticNitrousClose {
+        generation: u64,
+    },
+}
+
+impl Serialize for TelemetryCommand {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        TelemetryCommand::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for TelemetryCommand {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let command = TelemetryCommand::deserialize(deserializer)?;
+        let mode = crate::runtime_mode::current();
+        if command.available_in(mode) {
+            Ok(command)
+        } else {
+            Err(serde::de::Error::unknown_variant(
+                crate::sequences::command_name(&command),
+                client_command_names(mode),
+            ))
+        }
+    }
+}
+
+/// Client-deserializable variants in declaration order, as serde lists them
+/// in an "unknown variant" error for the given mode.
+const NORMAL_CLIENT_COMMANDS: &[&str] = &[
+    "Postinit",
+    "Launch",
+    "Dump",
+    "Abort",
+    "NormallyOpen",
+    "Pilot",
+    "Igniter",
+    "RetractPlumbing",
+    "Nitrogen",
+    "NitrogenClose",
+    "Nitrous",
+    "NitrousClose",
+    "ResetSim",
+    "ContinueFillSequence",
+    "ToggleAvBayUnderglow",
+    "ToggleFlightBuzzer",
+    "ResetTClock",
+    "ReinitSensors",
+    "ReinitBarometer",
+    "ReinitIMU",
+    "DisableIMU",
+    "KalmanStop",
+    "KalmanReset",
+    "StartFill",
+    "PauseFill",
+    "CancelFill",
+    "ValveSelfTest",
+    "NitrogenTest",
+    "Turbocharge",
+    "FcSdRetry",
+];
+const IGT_CLIENT_COMMANDS: &[&str] = &[
+    "Postinit",
+    "Launch",
+    "Dump",
+    "Abort",
+    "NormallyOpen",
+    "Pilot",
+    "Igniter",
+    "RetractPlumbing",
+    "Nitrogen",
+    "NitrogenClose",
+    "Nitrous",
+    "NitrousClose",
+    "ResetSim",
+    "ContinueFillSequence",
+    "ToggleAvBayUnderglow",
+    "ToggleFlightBuzzer",
+    "ResetTClock",
+    "ReinitSensors",
+    "ReinitBarometer",
+    "ReinitIMU",
+    "DisableIMU",
+    "KalmanStop",
+    "KalmanReset",
+    "StartFill",
+    "PauseFill",
+    "CancelFill",
+    "ValveSelfTest",
+    "NitrogenTest",
+    "Turbocharge",
+    "IgtEnter",
+    "IgtLivePyro",
+    "IgtDryRun",
+    "IgtExit",
+    "FcSdRetry",
+];
+const TEST_FIRE_CLIENT_COMMANDS: &[&str] = &[
+    "Postinit",
+    "Launch",
+    "Dump",
+    "Abort",
+    "NormallyOpen",
+    "Pilot",
+    "Igniter",
+    "RetractPlumbing",
+    "Nitrogen",
+    "NitrogenClose",
+    "Nitrous",
+    "NitrousClose",
+    "ResetSim",
+    "ContinueFillSequence",
+    "GroundStationLaunch",
+    "ToggleAvBayUnderglow",
+    "ToggleFlightBuzzer",
+    "ResetTClock",
+    "AdvanceFlightState",
+    "RewindFlightState",
+    "StartFill",
+    "PauseFill",
+    "CancelFill",
+    "ValveSelfTest",
+    "NitrogenTest",
+    "Turbocharge",
+];
+const HITL_CLIENT_COMMANDS: &[&str] = &[
+    "Postinit",
+    "Launch",
+    "Dump",
+    "Abort",
+    "NormallyOpen",
+    "Pilot",
+    "Igniter",
+    "IgniterSequence",
+    "RetractPlumbing",
+    "Nitrogen",
+    "NitrogenClose",
+    "Nitrous",
+    "NitrousClose",
+    "ResetSim",
+    "ContinueFillSequence",
+    "GroundStationLaunch",
+    "ToggleButtonInterlock",
+    "ToggleGroundStationControl",
+    "ToggleLaunchInterlock",
+    "TogglePlumbingDelayInterlock",
+    "ToggleChecklistInterlock",
+    "ToggleSupplyInterlock",
+    "ToggleBoardStateProofInterlock",
+    "TogglePhysicalLaunchMode",
+    "ToggleAvBayUnderglow",
+    "ToggleFlightBuzzer",
+    "ResetLaunchLatch",
+    "ResetFlightState",
+    "ResetTClock",
+    "DeployParachute",
+    "ExpandParachute",
+    "ReinitSensors",
+    "ReinitBarometer",
+    "ReinitIMU",
+    "DisableIMU",
+    "KalmanStop",
+    "KalmanReset",
+    "KalmanStart",
+    "AdvanceFlightState",
+    "RewindFlightState",
+    "StartFill",
+    "PauseFill",
+    "CancelFill",
+    "ValveSelfTest",
+    "NitrogenTest",
+    "Turbocharge",
+    "IgtEnter",
+    "IgtLivePyro",
+    "IgtDryRun",
+    "IgtExit",
+    "FcSdRetry",
+];
+pub(crate) fn client_command_names(mode: crate::station_mode::Mode) -> &'static [&'static str] {
+    use crate::station_mode::Mode;
+    match mode {
+        Mode::Hitl => HITL_CLIENT_COMMANDS,
+        Mode::TestFire => TEST_FIRE_CLIENT_COMMANDS,
+        Mode::Normal | Mode::Testing => NORMAL_CLIENT_COMMANDS,
+        Mode::IntegratedGroundTest => IGT_CLIENT_COMMANDS,
+    }
+}
+
+impl TelemetryCommand {
+    /// Whether the build for `mode` had this variant.
+    pub(crate) fn available_in(&self, mode: crate::station_mode::Mode) -> bool {
+        use crate::station_mode::Mode;
+        match self {
+            TelemetryCommand::GroundStationLaunch
+            | TelemetryCommand::AdvanceFlightState
+            | TelemetryCommand::RewindFlightState => matches!(mode, Mode::Hitl | Mode::TestFire),
+            TelemetryCommand::IgtEnter
+            | TelemetryCommand::IgtLivePyro
+            | TelemetryCommand::IgtDryRun
+            | TelemetryCommand::IgtExit => matches!(mode, Mode::IntegratedGroundTest | Mode::Hitl),
+            // The FC is present in every mode but test fire.
+            TelemetryCommand::FcSdRetry
+            | TelemetryCommand::ReinitSensors
+            | TelemetryCommand::ReinitBarometer
+            | TelemetryCommand::ReinitIMU
+            | TelemetryCommand::DisableIMU
+            | TelemetryCommand::KalmanStop
+            | TelemetryCommand::KalmanReset => mode != Mode::TestFire,
+            TelemetryCommand::OperatorPhase { .. }
+            | TelemetryCommand::IgniterSequence
+            | TelemetryCommand::ToggleButtonInterlock
+            | TelemetryCommand::ToggleGroundStationControl
+            | TelemetryCommand::ToggleLaunchInterlock
+            | TelemetryCommand::TogglePlumbingDelayInterlock
+            | TelemetryCommand::ToggleChecklistInterlock
+            | TelemetryCommand::ToggleSupplyInterlock
+            | TelemetryCommand::ToggleBoardStateProofInterlock
+            | TelemetryCommand::TogglePhysicalLaunchMode
+            | TelemetryCommand::ResetLaunchLatch
+            | TelemetryCommand::ResetFlightState
+            | TelemetryCommand::DeployParachute
+            | TelemetryCommand::ExpandParachute
+            | TelemetryCommand::KalmanStart => mode == Mode::Hitl,
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
 #[repr(u8)]
 pub enum FlightState {
-    Startup,
-    Idle,
-    PreFill,
-    FillTest,
-    NitrogenFill,
-    NitrousFill,
-    Armed,
-    Launch,
-    Ascent,
-    Coast,
-    Apogee,
-    ParachuteDeploy,
-    Descent,
-    Landed,
-    Recovery,
-    Aborted,
+    Startup = 0,
+    Idle = 1,
+    PreFill = 2,
+    FillTest = 3,
+    NitrogenFill = 4,
+    NitrousFill = 5,
+    Armed = 6,
+    Launch = 7,
+    Ascent = 8,
+    Coast = 9,
+    Apogee = 10,
+    #[serde(alias = "ParachuteDeploy")]
+    Descent = 11,
+    Reefing = 12,
+    Landed = 13,
+    Recovery = 14,
+    Aborted = 15,
+    /// The FC is flying (its Ascent..Reefing). Network value 16; the FC's
+    /// detailed phase reaches the GS only through its own state report.
+    InFlight = 16,
 }
 
-#[allow(clippy::enum_variant_names)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// The only FLIGHT_STATE values that may ever be on the network (the
+/// state-split contract, set (a)). Every GS FLIGHT_STATE write is built from
+/// one of these; fill sub-phases and turbocharge stay GS-internal.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Hash)]
 #[repr(u8)]
-pub enum Board {
-    GroundStation,
-    FlightComputer,
-    RFBoard,
-    PowerBoard,
-    ValveBoard,
-    GatewayBoard,
-    ActuatorBoard,
-    DaqBoard,
+pub enum NetworkFlightState {
+    Startup = 0,
+    Idle = 1,
+    Fill = 2,
+    Armed = 6,
+    Launch = 7,
+    Landed = 13,
+    Aborted = 15,
+    InFlight = 16,
 }
 
-impl Board {
-    pub const ALL: &'static [Board] = &[
-        Board::GroundStation,
-        Board::FlightComputer,
-        Board::RFBoard,
-        Board::PowerBoard,
-        Board::ValveBoard,
-        Board::GatewayBoard,
-        Board::ActuatorBoard,
-        Board::DaqBoard,
+impl NetworkFlightState {
+    pub const ALL: [NetworkFlightState; 8] = [
+        Self::Startup,
+        Self::Idle,
+        Self::Fill,
+        Self::Armed,
+        Self::Launch,
+        Self::Landed,
+        Self::Aborted,
+        Self::InFlight,
     ];
-
-    pub fn as_str(&self) -> &'static str {
+    /// A set-(a) wire byte; retired and unknown values are None.
+    pub fn from_u8(value: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| *state as u8 == value)
+    }
+    pub fn label(self) -> &'static str {
         match self {
-            Board::GroundStation => "Ground Station",
-            Board::FlightComputer => "Flight Computer",
-            Board::RFBoard => "RF Board",
-            Board::PowerBoard => "Power Board",
-            Board::ValveBoard => "Valve Board",
-            Board::GatewayBoard => "Gateway Board",
-            Board::ActuatorBoard => "Actuator Board",
-            Board::DaqBoard => "DAQ Board",
+            Self::Startup => "Startup",
+            Self::Idle => "Idle",
+            Self::Fill => "Fill",
+            Self::Armed => "Armed",
+            Self::Launch => "Launch",
+            Self::Landed => "Landed",
+            Self::Aborted => "Aborted",
+            Self::InFlight => "In flight",
         }
     }
-
-    pub fn sender_id(&self) -> &'static str {
+    /// The GS-internal state a received network value means when the GS has
+    /// no finer detail of its own: Fill starts at PreFill.
+    pub fn local(self) -> FlightState {
         match self {
-            Board::GroundStation => "GS",
-            Board::FlightComputer => "FC",
-            Board::RFBoard => "RF",
-            Board::PowerBoard => "PB",
-            Board::ValveBoard => "VB",
-            Board::GatewayBoard => "GB",
-            Board::ActuatorBoard => "AB",
-            Board::DaqBoard => "DAQ",
-        }
-    }
-
-    pub fn from_sender_id(sender: &str) -> Option<Board> {
-        match sender {
-            "GS" => Some(Board::GroundStation),
-            "FC" => Some(Board::FlightComputer),
-            "RF" => Some(Board::RFBoard),
-            "PB" => Some(Board::PowerBoard),
-            "VB" => Some(Board::ValveBoard),
-            "GW" | "GB" => Some(Board::GatewayBoard),
-            "AB" => Some(Board::ActuatorBoard),
-            "DAQ" | "DAQB" => Some(Board::DaqBoard),
-            _ => None,
+            Self::Startup => FlightState::Startup,
+            Self::Idle => FlightState::Idle,
+            Self::Fill => FlightState::PreFill,
+            Self::Armed => FlightState::Armed,
+            Self::Launch => FlightState::Launch,
+            Self::Landed => FlightState::Landed,
+            Self::Aborted => FlightState::Aborted,
+            Self::InFlight => FlightState::InFlight,
         }
     }
 }
 
-pub fn canonical_sender_id(sender: &str) -> &str {
-    match sender {
-        "GW" => Board::GatewayBoard.sender_id(),
-        "DAQB" => Board::DaqBoard.sender_id(),
-        _ => sender,
+impl FlightState {
+    /// What this GS-internal (or FC-detailed) state is on the network.
+    pub fn network(self) -> NetworkFlightState {
+        use FlightState as F;
+        match self {
+            F::Startup => NetworkFlightState::Startup,
+            F::Idle => NetworkFlightState::Idle,
+            F::PreFill | F::FillTest | F::NitrogenFill | F::NitrousFill => NetworkFlightState::Fill,
+            F::Armed => NetworkFlightState::Armed,
+            F::Launch => NetworkFlightState::Launch,
+            F::Ascent | F::Coast | F::Apogee | F::Descent | F::Reefing | F::InFlight => {
+                NetworkFlightState::InFlight
+            }
+            F::Landed | F::Recovery => NetworkFlightState::Landed,
+            F::Aborted => NetworkFlightState::Aborted,
+        }
+    }
+    /// The GS-only fill sub-phase, None outside Fill.
+    pub fn fill_phase(self) -> Option<FlightState> {
+        matches!(
+            self,
+            FlightState::PreFill
+                | FlightState::FillTest
+                | FlightState::NitrogenFill
+                | FlightState::NitrousFill
+        )
+        .then_some(self)
+    }
+    /// Ascent..Reefing, or InFlight when the FC's detailed phase is unknown.
+    pub fn is_in_flight(self) -> bool {
+        self.network() == NetworkFlightState::InFlight
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BoardStatusEntry {
-    pub board: Board,
-    #[serde(default)]
-    pub board_label: String,
-    pub sender_id: String,
-    pub seen: bool,
-    #[serde(default)]
-    pub packet_count: u64,
-    pub last_seen_ms: Option<u64>,
-    pub age_ms: Option<u64>,
-}
+#[cfg(test)]
+mod flight_state_wire_tests {
+    use super::*;
+    use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BoardStatusMsg {
-    pub boards: Vec<BoardStatusEntry>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum NetworkTopologyNodeKind {
-    Router,
-    Endpoint,
-    Side,
-    Board,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum NetworkTopologyStatus {
-    Online,
-    Offline,
-    Simulated,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
-pub struct NetworkTopologyNode {
-    pub id: String,
-    pub label: String,
-    pub kind: NetworkTopologyNodeKind,
-    pub status: NetworkTopologyStatus,
-    pub group: String,
-    pub sender_id: Option<String>,
-    /// Last evidence from this sender, not a cached topology refresh.
-    #[serde(default)]
-    pub last_seen_ms: Option<u64>,
-    /// Monotonic age at snapshot time; independent of wall-clock corrections.
-    #[serde(default)]
-    pub age_ms: Option<u64>,
-    #[serde(default)]
-    pub endpoints: Vec<String>,
-    #[serde(default = "default_true")]
-    pub show_in_details: bool,
-    pub detail: Option<String>,
-    #[serde(default)]
-    pub stats: Option<NetworkTopologyStats>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Default)]
-pub struct NetworkTopologyStats {
-    #[serde(default)]
-    pub packets_sent: u64,
-    #[serde(default)]
-    pub packets_received: u64,
-    #[serde(default)]
-    pub bytes_sent: u64,
-    #[serde(default)]
-    pub bytes_received: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
-pub struct NetworkTopologyLink {
-    pub source: String,
-    pub target: String,
-    pub label: Option<String>,
-    pub status: NetworkTopologyStatus,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Default, Hash)]
-pub struct BoardDiagnostics {
-    pub version: u32,
-    pub received_age_ms: u64,
-    pub uptime_ticks: u64,
-    pub uptime_frequency_hz: u32,
-    pub reset_flags: u32,
-    pub watchdog_missing_mask: u32,
-    pub heap_live_bytes: Option<u32>,
-    pub heap_peak_bytes: Option<u32>,
-    pub heap_region_bytes: Option<u32>,
-    pub allocation_failures: Option<u32>,
-    pub admission_refusals: u32,
-    pub can_rx_drops: Option<u32>,
-    pub can_tx_rejected: Option<u32>,
-    pub uart_rx_drops: Option<u32>,
-    pub tx_queue_high_water: Option<u32>,
-    pub sd_accepted_records: Option<u32>,
-    pub sd_processed_records: Option<u32>,
-    pub sd_rejected_records: Option<u32>,
-    pub sd_flushed_records: Option<u32>,
-    pub sd_write_errors: Option<u32>,
-    pub sd_max_write_ms: Option<u32>,
-    pub adc_overruns: Option<u32>,
-    pub diagnostic_send_failures: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Default, Hash)]
-pub struct NetworkBoardHealthEntry {
-    #[serde(default)]
-    pub diagnostics: Option<BoardDiagnostics>,
-    pub sender_id: String,
-    pub healthy: bool,
-    pub age_ms: u64,
-    pub last_seen_ms: u64,
-    pub disconnects: u64,
-    pub reconnects: u64,
-    pub rx_observations: u64,
-    pub observed_ms: u64,
-    pub offline_ms: u64,
-    pub longest_outage_ms: u64,
-    pub current_outage_ms: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Default)]
-pub struct NetworkTopologyMsg {
-    #[serde(default)]
-    pub health: Vec<NetworkBoardHealthEntry>,
-    pub generated_ms: u64,
-    #[serde(default)]
-    pub simulated: bool,
-    #[serde(default)]
-    pub nodes: Vec<NetworkTopologyNode>,
-    #[serde(default)]
-    pub links: Vec<NetworkTopologyLink>,
-    #[serde(default)]
-    pub traffic: Option<NetworkTrafficSnapshot>,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-pub fn u8_to_flight_state(value: u8) -> Option<FlightState> {
-    match value {
-        0 => Some(FlightState::Startup),
-        1 => Some(FlightState::Idle),
-        2 => Some(FlightState::PreFill),
-        3 => Some(FlightState::FillTest),
-        4 => Some(FlightState::NitrogenFill),
-        5 => Some(FlightState::NitrousFill),
-        6 => Some(FlightState::Armed),
-        7 => Some(FlightState::Launch),
-        8 => Some(FlightState::Ascent),
-        9 => Some(FlightState::Coast),
-        10 => Some(FlightState::Apogee),
-        11 => Some(FlightState::ParachuteDeploy),
-        12 => Some(FlightState::Descent),
-        13 => Some(FlightState::Landed),
-        14 => Some(FlightState::Recovery),
-        15 => Some(FlightState::Aborted),
-        _ => None,
+    #[test]
+    fn every_wire_state_matches_the_captured_fc_producer_contract() {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("test-fixtures/fc-global-state-contract.json"))
+                .unwrap();
+        for (wire, expected) in contract["global_states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            let state = u8_to_flight_state(wire as u8).unwrap();
+            assert_eq!(state as usize, wire);
+            assert_eq!(serde_json::to_value(state).unwrap(), *expected);
+        }
+        assert_eq!(u8_to_flight_state(16), Some(FlightState::InFlight));
+        assert_eq!(u8_to_flight_state(17), None);
+        assert_eq!(u8_to_flight_state(255), None);
+        let legacy: FlightState = serde_json::from_str("\"ParachuteDeploy\"").unwrap();
+        assert_eq!(legacy, FlightState::Descent);
+        assert_eq!(legacy as u8, 11);
     }
-}
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TelemetryRow {
-    pub timestamp_ms: i64,
-    pub data_type: String,
-    #[serde(default)]
-    pub sender_id: String,
-    pub values: Vec<Option<f32>>,
-}
+    /// The state-split contract: only set (a) is ever built for the wire.
+    #[test]
+    fn every_local_state_maps_to_a_set_a_network_value() {
+        let set_a = [0u8, 1, 2, 6, 7, 13, 15, 16];
+        let network: Vec<u8> = NetworkFlightState::ALL.iter().map(|s| *s as u8).collect();
+        assert_eq!(network, set_a);
+        for code in 0..=16u8 {
+            let local = u8_to_flight_state(code).unwrap();
+            assert!(set_a.contains(&(local.network() as u8)), "{local:?}");
+        }
+        use FlightState as F;
+        for fill in [F::PreFill, F::FillTest, F::NitrogenFill, F::NitrousFill] {
+            assert_eq!(fill.network(), NetworkFlightState::Fill);
+            assert_eq!(fill.fill_phase(), Some(fill));
+        }
+        for flying in [
+            F::Ascent,
+            F::Coast,
+            F::Apogee,
+            F::Descent,
+            F::Reefing,
+            F::InFlight,
+        ] {
+            assert_eq!(flying.network(), NetworkFlightState::InFlight);
+            assert!(flying.is_in_flight());
+        }
+        assert_eq!(F::Recovery.network(), NetworkFlightState::Landed);
+        assert_eq!(F::Idle.fill_phase(), None);
+        for state in NetworkFlightState::ALL {
+            assert_eq!(state.local().network(), state);
+        }
+    }
 
-/// Ground Station router counters, sampled before WebSocket batching.
-#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Default)]
-pub struct NetworkTrafficSnapshot {
-    pub interval_ms: u64,
-    pub sides: Vec<NetworkTrafficSide>,
-}
+    #[test]
+    fn retired_wire_values_map_to_the_nearest_network_value_and_log_once() {
+        let sender = "FC";
+        assert_eq!(
+            network_flight_state_from_wire(16, sender),
+            Some(NetworkFlightState::InFlight)
+        );
+        assert_eq!(
+            network_flight_state_from_wire(2, sender),
+            Some(NetworkFlightState::Fill)
+        );
+        for (value, expected) in [
+            (3, NetworkFlightState::Fill),
+            (4, NetworkFlightState::Fill),
+            (5, NetworkFlightState::Fill),
+            (8, NetworkFlightState::InFlight),
+            (9, NetworkFlightState::InFlight),
+            (10, NetworkFlightState::InFlight),
+            (11, NetworkFlightState::InFlight),
+            (12, NetworkFlightState::InFlight),
+            (14, NetworkFlightState::Landed),
+        ] {
+            assert_eq!(
+                network_flight_state_from_wire(value, sender),
+                Some(expected),
+                "{value}"
+            );
+            assert_ne!(
+                retired_flight_states_seen_for_test() & (1 << value),
+                0,
+                "{value} logged"
+            );
+            assert!(
+                !note_retired_flight_state(value, sender, expected),
+                "{value} is logged only once"
+            );
+        }
+        assert_eq!(network_flight_state_from_wire(17, sender), None);
+        assert_eq!(network_flight_state_from_wire(255, sender), None);
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Default)]
-pub struct NetworkTrafficSide {
-    pub side_id: usize,
-    pub name: String,
-    pub ingress_enabled: bool,
-    pub egress_enabled: bool,
-    pub totals: NetworkTopologyStats,
-    /// Absent until two samples exist, or if the side/counters reset.
-    pub delta: Option<NetworkTopologyStats>,
+    #[test]
+    fn legacy_phase_settings_preserve_numeric_meaning_without_repeated_migration() {
+        let mut phases = BTreeMap::from([("ParachuteDeploy".into(), 11), ("Descent".into(), 12)]);
+        normalize_phase_map(&mut phases, 0).unwrap();
+        assert_eq!(
+            phases,
+            BTreeMap::from([("Descent".into(), 11), ("Reefing".into(), 12)])
+        );
+        let migrated = phases.clone();
+        normalize_phase_map(&mut phases, FLIGHT_PHASE_VERSION).unwrap();
+        assert_eq!(phases, migrated);
+        let mut conflict = BTreeMap::from([("Descent".into(), 1), ("Reefing".into(), 2)]);
+        let original = conflict.clone();
+        assert!(normalize_phase_map(&mut conflict, 0).is_err());
+        assert_eq!(conflict, original);
+        assert!(normalize_phase_map(&mut conflict, 2).is_err());
+        assert_eq!(conflict, original);
+    }
 }

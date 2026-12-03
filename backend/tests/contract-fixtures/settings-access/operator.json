@@ -1,0 +1,335 @@
+{
+  "settings": [
+    {
+      "editable": true,
+      "id": "flight_profile",
+      "label": "Flight and weather profile",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "mission"
+    },
+    {
+      "editable": true,
+      "id": "fill_targets",
+      "label": "Fill targets",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "mission"
+    },
+    {
+      "editable": false,
+      "id": "auto_zero",
+      "label": "Loadcell zero",
+      "requires": [
+        [
+          "send_commands",
+          "calibration_edit"
+        ]
+      ],
+      "section": "loadcells"
+    },
+    {
+      "editable": false,
+      "id": "kg50_input",
+      "label": "50 kg input",
+      "requires": [
+        [
+          "calibration_edit"
+        ]
+      ],
+      "section": "loadcells"
+    },
+    {
+      "editable": true,
+      "id": "fill_source",
+      "label": "Fill cutoff loadcell",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "loadcells"
+    },
+    {
+      "editable": false,
+      "id": "mcp_vref",
+      "label": "DAQ ADC reference",
+      "requires": [
+        [
+          "calibration_edit"
+        ]
+      ],
+      "section": "loadcells"
+    },
+    {
+      "editable": false,
+      "id": "sensor_calibration",
+      "label": "Sensor calibration",
+      "requires": [
+        [
+          "calibration_view"
+        ]
+      ],
+      "section": "loadcells"
+    },
+    {
+      "editable": true,
+      "id": "gse_config",
+      "label": "GSE sequences and limits",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "sequences"
+    },
+    {
+      "editable": false,
+      "id": "plumbing_drive",
+      "label": "Plumbing drive",
+      "requires": [
+        [
+          "command:RetractPlumbing"
+        ]
+      ],
+      "section": "sequences"
+    },
+    {
+      "editable": false,
+      "id": "apogee_planner_settings",
+      "label": "Apogee planner settings",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "flight"
+    },
+    {
+      "editable": true,
+      "id": "apogee_planner_run",
+      "label": "Apogee planner",
+      "requires": [
+        [
+          "signed_in",
+          "send_commands"
+        ]
+      ],
+      "section": "flight"
+    },
+    {
+      "editable": true,
+      "id": "flight_sim",
+      "label": "Flight simulations",
+      "requires": [
+        [
+          "signed_in",
+          "send_commands"
+        ]
+      ],
+      "section": "flight"
+    },
+    {
+      "editable": false,
+      "id": "los_prediction",
+      "label": "Signal loss prediction",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "flight"
+    },
+    {
+      "editable": true,
+      "id": "fire_review",
+      "label": "Fire archive review",
+      "requires": [
+        [
+          "signed_in",
+          "send_commands"
+        ]
+      ],
+      "section": "flight"
+    },
+    {
+      "editable": true,
+      "id": "paired_settings",
+      "label": "Paired settings",
+      "requires": [
+        [
+          "admin"
+        ],
+        [
+          "calibration_edit"
+        ],
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "network"
+    },
+    {
+      "editable": false,
+      "id": "station_clocks",
+      "label": "Station clocks",
+      "requires": [
+        [
+          "set_system_time"
+        ]
+      ],
+      "section": "network"
+    },
+    {
+      "editable": true,
+      "id": "proximity_participation",
+      "label": "Proximity lock on this device",
+      "requires": [
+        [
+          "signed_in"
+        ]
+      ],
+      "section": "safety"
+    },
+    {
+      "editable": false,
+      "id": "proximity_settings",
+      "label": "Proximity lock settings",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "safety"
+    },
+    {
+      "editable": true,
+      "id": "station_mode",
+      "label": "Operating mode",
+      "requires": [
+        [
+          "signed_in",
+          "command:StationMode"
+        ]
+      ],
+      "section": "mode"
+    },
+    {
+      "editable": false,
+      "id": "firmware_sim",
+      "label": "Firmware simulation",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "mode"
+    },
+    {
+      "editable": false,
+      "id": "users_and_permissions",
+      "label": "Users and permissions",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "users"
+    },
+    {
+      "editable": false,
+      "id": "station_pairing",
+      "label": "Station pairing",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "pairing"
+    },
+    {
+      "editable": false,
+      "id": "station_locations",
+      "label": "Station locations",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "locations"
+    },
+    {
+      "editable": false,
+      "id": "sequence_access",
+      "label": "Sequence access",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "sequence_access"
+    },
+    {
+      "editable": false,
+      "id": "physical_panel",
+      "label": "Physical panel",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "physical_panel"
+    },
+    {
+      "editable": false,
+      "id": "station_power",
+      "label": "Station power",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "power"
+    },
+    {
+      "editable": true,
+      "id": "parameter:n2_regulator_set_psi",
+      "label": "N2 regulator set pressure",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "mission"
+    },
+    {
+      "editable": true,
+      "id": "parameter:n2o_regulator_set_psi",
+      "label": "N2O regulator set pressure",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "mission"
+    },
+    {
+      "editable": true,
+      "id": "parameter:n2_bottle_psi",
+      "label": "N2 bottle pressure",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "mission"
+    }
+  ],
+  "version": 1
+}

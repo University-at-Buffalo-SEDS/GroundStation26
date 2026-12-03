@@ -1,0 +1,933 @@
+//! Fire archive: one protected record per motor burn, for the motor-model fit
+//! (docs/apogee-planner.md section 9).
+//!
+//! `<data>/fire_archive/<id>/fire.json` + `thrust.csv`, outside the rolling
+//! store and the event captures, never deleted automatically. Records come
+//! from burn reports (pending review), from the seeds shipped with the
+//! station (the 2026-11-16 and 2026-10-31 fires) or from an administrator's
+//! import. Only records an operator accepted, that are not excluded and not
+//! simulated, enter the fit ([`fit_inputs`]).
+use crate::auth::Permission;
+use crate::burn_report::{BurnReport, Environment, phases::BurnPhases, thrust::Flag};
+use crate::state::AppState;
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{Path as AxPath, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub(crate) const DIR: &str = "fire_archive";
+const RECORD_FILE: &str = "fire.json";
+const CURVE_FILE: &str = "thrust.csv";
+const TANK_FILE: &str = "tank.csv";
+const CHAMBER_FILE: &str = "chamber.csv";
+static LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Review {
+    /// `pending`, `accepted` or `rejected`.
+    pub status: String,
+    pub exclude_from_fit: bool,
+    pub notes: String,
+    pub reviewed_by: Option<String>,
+    pub reviewed_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FireRecord {
+    pub id: String,
+    pub label: String,
+    /// `YYYY-MM-DD` (UTC).
+    pub date: String,
+    /// `seed`, `burn_report` or `import`.
+    pub source: String,
+    pub burn_report_id: Option<String>,
+    pub capture_id: Option<String>,
+    /// The station's fill reading at ignition (KG50, GS calibration).
+    pub fill_kg: Option<f64>,
+    pub fill_before_kg: Option<f64>,
+    pub fill_after_kg: Option<f64>,
+    pub tank_psi_at_ignition: Option<f64>,
+    pub tank_temp_c: Option<f64>,
+    pub supercharge_psi: Option<f64>,
+    pub ambient_c: Option<f64>,
+    pub weather: Option<serde_json::Value>,
+    pub impulse_ns: Option<f64>,
+    pub impulse_sigma_ns: Option<f64>,
+    pub burn_time_s: Option<f64>,
+    pub peak_thrust_n: Option<f64>,
+    pub chamber_valid: bool,
+    pub result: Option<String>,
+    pub applied_plan: Option<serde_json::Value>,
+    pub quality_flags: Vec<Flag>,
+    pub simulated: bool,
+    /// Grain the motor burned (a name in the hybrid motor spec's `grains`); None = the spec's fire default.
+    pub grain: Option<String>,
+    /// Fuel burned (grain weighed before and after), kg: lets the fit adjust the regression law.
+    pub fuel_used_kg: Option<f64>,
+    pub review: Review,
+    /// Highest ox tank pressure around the burn and the chamber pressure peak, psig.
+    pub tank_psi_max: Option<f64>,
+    pub chamber_peak_psi: Option<f64>,
+    /// The burn's phases (`burn_report/phases.rs`), stored with the detector
+    /// version that found them; recomputed from the stored traces when the
+    /// detector changes ([`refresh_derived`]).
+    pub phases: Option<BurnPhases>,
+    /// Served only: whether the fit uses this record now.
+    #[serde(skip_deserializing)]
+    pub in_fit: bool,
+    /// Served only: the conditions at the fire, from the record's fields.
+    #[serde(skip_deserializing)]
+    pub environment: Environment,
+}
+
+impl FireRecord {
+    /// The conditions at the fire: the measured N2O temperature, else the
+    /// saturation temperature of the ignition tank pressure; the ambient from
+    /// the record (`ambient_c`, the weather's surface pressure).
+    pub(crate) fn conditions(&self) -> Environment {
+        let mut e = Environment::from_burn(self.fill_kg, self.tank_psi_at_ignition);
+        if let Some(t) = self.tank_temp_c {
+            e.n2o_temp_c = Some(t);
+            e.n2o_temp_source = Some("measured".into());
+        }
+        e.ambient_c = self.ambient_c.or_else(|| {
+            self.weather
+                .as_ref()
+                .and_then(|w| w["surface_temp_c"].as_f64())
+        });
+        e.ambient_pa = self
+            .weather
+            .as_ref()
+            .and_then(|w| w["surface_pressure_pa"].as_f64())
+            .filter(|p| (50_000.0..=110_000.0).contains(p));
+        if e.ambient_c.is_some() || e.ambient_pa.is_some() {
+            e.ambient_source = Some("fire record".into());
+        }
+        e
+    }
+    /// Whether the stored thrust curve measured the burn (not a lower bound
+    /// from KG50 alone).
+    fn thrust_trusted(&self) -> bool {
+        self.impulse_ns.is_some_and(|i| i > 0.0)
+            && !self
+                .quality_flags
+                .iter()
+                .any(|f| f.code == "kg1000_no_load")
+    }
+    fn usable(&self) -> bool {
+        self.review.status == "accepted"
+            && !self.review.exclude_from_fit
+            && !self.simulated
+            && self.fill_kg.is_some_and(|m| m > 0.0)
+            && self.impulse_ns.is_some_and(|i| i > 0.0)
+    }
+}
+
+/// One accepted fire as the motor fit sees it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FitInput {
+    pub id: String,
+    pub label: String,
+    pub fill_kg: f64,
+    pub tank_psi_at_ignition: Option<f64>,
+    pub supercharge_psi: Option<f64>,
+    pub ambient_c: Option<f64>,
+    /// The N2O temperature at ignition and the ambient pressure (Pa, from the
+    /// record's weather), for the learned condition dependence (docs/model-learning.md).
+    pub tank_temp_c: Option<f64>,
+    pub ambient_pa: Option<f64>,
+    pub impulse_ns: f64,
+    pub impulse_sigma_ns: f64,
+    /// Thrust (t s, N) and tank pressure (t s, psig) from the ignition reference, for the hybrid motor fit.
+    pub thrust: Vec<[f64; 2]>,
+    pub tank: Vec<[f64; 2]>,
+    pub grain: Option<String>,
+    pub fuel_used_kg: Option<f64>,
+    /// The detected phases (None when the detector found no transition).
+    pub phases: Option<BurnPhases>,
+}
+
+pub(crate) fn data_dir(state: &AppState) -> PathBuf {
+    crate::recording_export::directory(state)
+}
+
+fn archive_dir(data: &Path) -> PathBuf {
+    data.join(DIR)
+}
+
+fn safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 96
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("partial");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::File::open(&tmp)?.sync_all()?;
+    std::fs::rename(tmp, path)
+}
+
+fn save_record(data: &Path, record: &FireRecord, curve: Option<&str>) -> std::io::Result<()> {
+    save_record_with_traces(data, record, curve, None, None)
+}
+
+fn save_record_with_traces(
+    data: &Path,
+    record: &FireRecord,
+    curve: Option<&str>,
+    tank: Option<&str>,
+    chamber: Option<&str>,
+) -> std::io::Result<()> {
+    let folder = archive_dir(data).join(&record.id);
+    std::fs::create_dir_all(&folder)?;
+    if let Some(curve) = curve {
+        write_atomic(&folder.join(CURVE_FILE), curve.as_bytes())?;
+    }
+    if let Some(tank) = tank {
+        write_atomic(&folder.join(TANK_FILE), tank.as_bytes())?;
+    }
+    if let Some(chamber) = chamber {
+        write_atomic(&folder.join(CHAMBER_FILE), chamber.as_bytes())?;
+    }
+    let mut stored = record.clone();
+    stored.in_fit = false;
+    stored.environment = Environment::default();
+    write_atomic(
+        &folder.join(RECORD_FILE),
+        &serde_json::to_vec_pretty(&stored).unwrap_or_default(),
+    )
+}
+
+fn read_record(folder: &Path) -> Option<FireRecord> {
+    serde_json::from_slice(&std::fs::read(folder.join(RECORD_FILE)).ok()?).ok()
+}
+
+/// Every record, newest first, with `in_fit` filled in.
+pub(crate) fn load_all(data: &Path) -> Vec<FireRecord> {
+    let mut out: Vec<FireRecord> = std::fs::read_dir(archive_dir(data))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| read_record(&e.path()))
+        .collect();
+    for r in &mut out {
+        r.in_fit = r.usable();
+        r.environment = r.conditions();
+    }
+    out.sort_by(|a, b| b.date.cmp(&a.date).then(b.id.cmp(&a.id)));
+    out
+}
+
+pub(crate) fn get(data: &Path, id: &str) -> Option<FireRecord> {
+    if !safe_id(id) {
+        return None;
+    }
+    let mut r = read_record(&archive_dir(data).join(id))?;
+    r.in_fit = r.usable();
+    r.environment = r.conditions();
+    Some(r)
+}
+
+pub(crate) fn curve(data: &Path, id: &str) -> Option<Vec<[f64; 2]>> {
+    read_pairs(data, id, CURVE_FILE)
+}
+
+/// The fire's ox tank pressure trace (t s, psig), when the archive has one.
+pub(crate) fn tank_curve(data: &Path, id: &str) -> Option<Vec<[f64; 2]>> {
+    read_pairs(data, id, TANK_FILE)
+}
+
+/// The fire's chamber pressure trace (t s, psig), when the chamber PT read.
+pub(crate) fn chamber_curve(data: &Path, id: &str) -> Option<Vec<[f64; 2]>> {
+    read_pairs(data, id, CHAMBER_FILE)
+}
+
+/// Fills in what is derived from the stored traces: the burn phases when
+/// missing or found by an older detector, the tank pressure maximum and the
+/// chamber peak when missing. Returns whether anything changed.
+fn derive(data: &Path, record: &mut FireRecord) -> bool {
+    use crate::burn_report::phases::DETECTOR_VERSION;
+    let tank = tank_curve(data, &record.id).unwrap_or_default();
+    let chamber = chamber_curve(data, &record.id).unwrap_or_default();
+    let mut changed = false;
+    if record.tank_psi_max.is_none()
+        && let Some(m) = tank
+            .iter()
+            .map(|p| p[1])
+            .filter(|v| v.is_finite())
+            .reduce(f64::max)
+    {
+        record.tank_psi_max = Some(m);
+        changed = true;
+    }
+    if record.chamber_peak_psi.is_none()
+        && let Some(m) = chamber
+            .iter()
+            .map(|p| p[1])
+            .filter(|v| v.is_finite())
+            .reduce(f64::max)
+    {
+        record.chamber_peak_psi = Some(m);
+        changed = true;
+    }
+    if record
+        .phases
+        .as_ref()
+        .is_none_or(|p| p.detector_version < DETECTOR_VERSION)
+    {
+        let thrust = if record.thrust_trusted() {
+            curve(data, &record.id).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if !(thrust.is_empty() && tank.is_empty() && chamber.is_empty()) {
+            record.phases = Some(crate::burn_report::detect_phases(
+                &thrust, &tank, &chamber, true,
+            ));
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Recomputes the derived data of every archived fire that needs it (a new
+/// detector version, a record from before the phases). Reviews are kept.
+pub(crate) fn refresh_derived(data: &Path) -> std::io::Result<usize> {
+    let _guard = LOCK.lock().unwrap();
+    let mut n = 0;
+    for entry in std::fs::read_dir(archive_dir(data))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let Some(mut record) = read_record(&entry.path()) else {
+            continue;
+        };
+        if safe_id(&record.id) && derive(data, &mut record) {
+            save_record(data, &record, None)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+fn read_pairs(data: &Path, id: &str, file: &str) -> Option<Vec<[f64; 2]>> {
+    if !safe_id(id) {
+        return None;
+    }
+    let text = std::fs::read_to_string(archive_dir(data).join(id).join(file)).ok()?;
+    Some(
+        text.lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with("t_s"))
+            .filter_map(|l| {
+                let (t, f) = l.split_once(',')?;
+                Some([t.trim().parse().ok()?, f.trim().parse().ok()?])
+            })
+            .collect(),
+    )
+}
+
+pub(crate) fn fit_inputs_in(data: &Path) -> Vec<FitInput> {
+    load_all(data)
+        .into_iter()
+        .filter(FireRecord::usable)
+        .map(|r| {
+            let impulse = r.impulse_ns.unwrap_or(0.0);
+            let thrust = curve(data, &r.id).unwrap_or_default();
+            let tank = tank_curve(data, &r.id).unwrap_or_default();
+            FitInput {
+                thrust,
+                tank,
+                grain: r.grain.clone(),
+                fuel_used_kg: r.fuel_used_kg,
+                phases: r.phases.clone().filter(|p| p.transition_s.is_some()),
+                id: r.id,
+                label: r.label,
+                fill_kg: r.fill_kg.unwrap_or(0.0),
+                tank_psi_at_ignition: r.tank_psi_at_ignition,
+                supercharge_psi: r.supercharge_psi,
+                ambient_c: r.ambient_c,
+                tank_temp_c: r.tank_temp_c,
+                ambient_pa: r
+                    .weather
+                    .as_ref()
+                    .and_then(|w| w["surface_pressure_pa"].as_f64())
+                    .filter(|p| (50_000.0..=110_000.0).contains(p)),
+                impulse_ns: impulse,
+                impulse_sigma_ns: r
+                    .impulse_sigma_ns
+                    .filter(|s| *s > 0.0)
+                    .unwrap_or(0.1 * impulse),
+            }
+        })
+        .collect()
+}
+
+/// Accepted, not excluded, not simulated fires for the motor fit.
+pub(crate) fn fit_inputs(state: &AppState) -> Vec<FitInput> {
+    fit_inputs_in(&data_dir(state))
+}
+
+// ------------------------------------------------------------------ seeds
+
+struct Seed {
+    id: &'static str,
+    record: &'static str,
+    curve: Option<&'static str>,
+    tank: Option<&'static str>,
+    chamber: Option<&'static str>,
+}
+
+const SEEDS: &[Seed] = &[
+    Seed {
+        id: "2026-11-16_static_fire",
+        record: include_str!("../config/fire_archive_seed/2026-11-16_static_fire/fire.json"),
+        curve: Some(include_str!(
+            "../config/fire_archive_seed/2026-11-16_static_fire/thrust.csv"
+        )),
+        tank: Some(include_str!(
+            "../config/fire_archive_seed/2026-11-16_static_fire/tank.csv"
+        )),
+        chamber: None,
+    },
+    Seed {
+        id: "2026-10-31_static_fire",
+        record: include_str!("../config/fire_archive_seed/2026-10-31_static_fire/fire.json"),
+        curve: None,
+        tank: Some(include_str!(
+            "../config/fire_archive_seed/2026-10-31_static_fire/tank.csv"
+        )),
+        chamber: Some(include_str!(
+            "../config/fire_archive_seed/2026-10-31_static_fire/chamber.csv"
+        )),
+    },
+];
+
+/// Writes the shipped fires that are not in the archive yet (an operator's
+/// review of a seed is never overwritten).
+pub(crate) fn ensure_seeded(data: &Path) -> std::io::Result<usize> {
+    let _guard = LOCK.lock().unwrap();
+    let mut written = 0;
+    for seed in SEEDS {
+        if archive_dir(data).join(seed.id).join(RECORD_FILE).exists() {
+            // A seed archived before its traces were shipped gets them (the record is left alone).
+            for (trace, file) in [(seed.tank, TANK_FILE), (seed.chamber, CHAMBER_FILE)] {
+                let path = archive_dir(data).join(seed.id).join(file);
+                if let Some(trace) = trace
+                    && !path.exists()
+                {
+                    write_atomic(&path, trace.as_bytes())?;
+                }
+            }
+            continue;
+        }
+        let record: FireRecord =
+            serde_json::from_str(seed.record).map_err(std::io::Error::other)?;
+        save_record_with_traces(data, &record, seed.curve, seed.tank, seed.chamber)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+/// Called once at start, beside the other persisted settings.
+pub(crate) fn load_persisted(state: &AppState) {
+    match ensure_seeded(&data_dir(state)) {
+        Ok(0) => {}
+        Ok(n) => log::info!("fire archive: {n} seed fire(s) added"),
+        Err(error) => log::warn!("fire archive seeds were not written: {error}"),
+    }
+    match refresh_derived(&data_dir(state)) {
+        Ok(0) => {}
+        Ok(n) => log::info!("fire archive: burn phases recomputed for {n} fire(s)"),
+        Err(error) => log::warn!("fire archive: derived data not refreshed: {error}"),
+    }
+}
+
+// ------------------------------------------------------------------ ingest
+
+fn utc_date(ms: i64) -> (String, String) {
+    let t = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    (
+        format!("{:04}-{:02}-{:02}", t.year(), u8::from(t.month()), t.day()),
+        format!("{:02}{:02}{:02}", t.hour(), t.minute(), t.second()),
+    )
+}
+
+/// A burn report was saved: create or update its pending record. Returns the
+/// record id.
+pub(crate) fn ingest(
+    data: &Path,
+    report: &BurnReport,
+    manifest: &crate::recording_store::Manifest,
+    applied_plan: Option<serde_json::Value>,
+    supercharge_psi: Option<f64>,
+) -> Result<String, String> {
+    let _guard = LOCK.lock().unwrap();
+    let existing = load_all(data)
+        .into_iter()
+        .find(|r| r.burn_report_id.as_deref() == Some(report.id.as_str()));
+    let (date, hms) = utc_date(report.ignition_ms);
+    let mut record = existing.unwrap_or_else(|| FireRecord {
+        id: format!("{date}_{hms}_{}", manifest.event_type.id()),
+        label: format!("{} {date} {hms} UTC", manifest.event_type.title()),
+        date: date.clone(),
+        source: "burn_report".into(),
+        burn_report_id: Some(report.id.clone()),
+        simulated: report.simulated,
+        review: Review {
+            status: "pending".into(),
+            // An over-range thrust gap leaves only a lower-bound impulse (the
+            // report's `*_over_range` quality flag says where): kept out of
+            // the motor fit until the operator reviews it.
+            exclude_from_fit: report.simulated || report.impulse_lower_bound,
+            ..Default::default()
+        },
+        supercharge_psi,
+        ..Default::default()
+    });
+    record.capture_id = report.capture_id.clone();
+    record.fill_kg = report.fill_at_ignition_kg;
+    record.fill_after_kg = report.fill_after_kg;
+    record.tank_psi_at_ignition = report.tank_psi_at_ignition;
+    record.impulse_ns = Some(report.total_impulse_ns);
+    record.impulse_sigma_ns = Some(report.impulse_sigma_ns);
+    record.burn_time_s = Some(report.burn_time_s);
+    record.peak_thrust_n = Some(report.peak_thrust_n);
+    record.chamber_valid = report.chamber.as_ref().is_some_and(|c| c.valid);
+    record.chamber_peak_psi = report
+        .chamber
+        .as_ref()
+        .filter(|c| c.valid)
+        .map(|c| c.peak_psi);
+    record.tank_psi_max = report.tank_psi_max;
+    record.phases = report.phases.clone();
+    record.result = manifest.result.clone();
+    record.quality_flags = report.quality_flags.clone();
+    record.simulated = report.simulated;
+    if let Some(plan) = applied_plan {
+        if record.ambient_c.is_none() {
+            record.ambient_c = plan
+                .pointer("/plan/weather/surface_temp_c")
+                .or_else(|| plan.pointer("/weather/surface_temp_c"))
+                .and_then(|v| v.as_f64());
+        }
+        if record.weather.is_none() {
+            record.weather = plan
+                .pointer("/plan/weather")
+                .or_else(|| plan.pointer("/weather"))
+                .cloned();
+        }
+        record.applied_plan = Some(plan);
+    }
+    if !safe_id(&record.id) {
+        return Err(format!("bad fire id {}", record.id));
+    }
+    let tank = (!report.tank_curve.is_empty()).then(|| {
+        let mut csv = String::from("t_s,tank_psig\n");
+        for [t, p] in &report.tank_curve {
+            csv.push_str(&format!("{t:.2},{p:.1}\n"));
+        }
+        csv
+    });
+    let chamber = (!report.chamber_curve.is_empty()).then(|| {
+        let mut csv = String::from("t_s,chamber_psig\n");
+        for [t, p] in &report.chamber_curve {
+            csv.push_str(&format!("{t:.2},{p:.1}\n"));
+        }
+        csv
+    });
+    save_record_with_traces(
+        data,
+        &record,
+        Some(&crate::burn_report::curve_csv(&report.curve)),
+        tank.as_deref(),
+        chamber.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(record.id)
+}
+
+// ------------------------------------------------------------------ review
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Patch {
+    pub status: Option<String>,
+    pub exclude_from_fit: Option<bool>,
+    pub notes: Option<String>,
+    pub label: Option<String>,
+    pub fill_kg: Option<f64>,
+    pub ambient_c: Option<f64>,
+    pub tank_psi_at_ignition: Option<f64>,
+    pub supercharge_psi: Option<f64>,
+    pub fuel_used_kg: Option<f64>,
+    pub grain: Option<String>,
+}
+
+fn finite(v: Option<f64>, name: &str) -> Result<(), String> {
+    match v {
+        Some(x) if !x.is_finite() => Err(format!("{name} must be a finite number")),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn apply_patch(
+    data: &Path,
+    id: &str,
+    patch: Patch,
+    actor: &str,
+    now_ms: i64,
+) -> Result<(FireRecord, String), (StatusCode, String)> {
+    let _guard = LOCK.lock().unwrap();
+    let mut record = get(data, id).ok_or((StatusCode::NOT_FOUND, "No such fire.".to_string()))?;
+    let bad = |e: String| (StatusCode::BAD_REQUEST, e);
+    for (v, n) in [
+        (patch.fill_kg, "fill_kg"),
+        (patch.ambient_c, "ambient_c"),
+        (patch.tank_psi_at_ignition, "tank_psi_at_ignition"),
+        (patch.supercharge_psi, "supercharge_psi"),
+        (patch.fuel_used_kg, "fuel_used_kg"),
+    ] {
+        finite(v, n).map_err(bad)?;
+    }
+    if let Some(g) = &patch.grain {
+        if crate::apogee_planner::hybrid::spec()["grains"]
+            .get(g.as_str())
+            .is_none()
+        {
+            return Err(bad(format!(
+                "unknown grain {g} (see tools/flight_profile/motors/hybrid_motor.json grains)"
+            )));
+        }
+    }
+    let mut changes = Vec::new();
+    if let Some(status) = patch.status {
+        if !matches!(status.as_str(), "pending" | "accepted" | "rejected") {
+            return Err(bad("status must be pending, accepted or rejected".into()));
+        }
+        changes.push(format!("status {}→{status}", record.review.status));
+        record.review.status = status;
+    }
+    if let Some(x) = patch.exclude_from_fit {
+        changes.push(format!("exclude_from_fit {x}"));
+        record.review.exclude_from_fit = x;
+    }
+    if let Some(n) = patch.notes {
+        record.review.notes = n.chars().take(4000).collect();
+        changes.push("notes".into());
+    }
+    if let Some(l) = patch.label {
+        record.label = l.chars().take(200).collect();
+        changes.push("label".into());
+    }
+    let mut set = |field: &mut Option<f64>, v: Option<f64>, name: &str| {
+        if let Some(v) = v {
+            changes.push(format!("{name} {v}"));
+            *field = Some(v);
+        }
+    };
+    set(&mut record.fill_kg, patch.fill_kg, "fill_kg");
+    set(&mut record.ambient_c, patch.ambient_c, "ambient_c");
+    set(
+        &mut record.tank_psi_at_ignition,
+        patch.tank_psi_at_ignition,
+        "tank_psi_at_ignition",
+    );
+    set(
+        &mut record.supercharge_psi,
+        patch.supercharge_psi,
+        "supercharge_psi",
+    );
+    set(&mut record.fuel_used_kg, patch.fuel_used_kg, "fuel_used_kg");
+    if let Some(g) = patch.grain {
+        changes.push(format!("grain {g}"));
+        record.grain = Some(g);
+    }
+    record.review.reviewed_by = Some(actor.to_owned());
+    record.review.reviewed_ms = Some(now_ms);
+    save_record(data, &record, None)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    record.in_fit = record.usable();
+    let text = format!(
+        "Fire archive {} reviewed by {actor}: {}.",
+        record.id,
+        changes.join(", ")
+    );
+    Ok((record, text))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Import {
+    pub label: String,
+    pub date: String,
+    #[serde(default)]
+    pub id: Option<String>,
+    pub fill_kg: f64,
+    pub impulse_ns: f64,
+    #[serde(default)]
+    pub impulse_sigma_ns: Option<f64>,
+    #[serde(default)]
+    pub fill_before_kg: Option<f64>,
+    #[serde(default)]
+    pub fill_after_kg: Option<f64>,
+    #[serde(default)]
+    pub tank_psi_at_ignition: Option<f64>,
+    #[serde(default)]
+    pub tank_temp_c: Option<f64>,
+    #[serde(default)]
+    pub supercharge_psi: Option<f64>,
+    #[serde(default)]
+    pub ambient_c: Option<f64>,
+    #[serde(default)]
+    pub weather: Option<serde_json::Value>,
+    #[serde(default)]
+    pub burn_time_s: Option<f64>,
+    #[serde(default)]
+    pub peak_thrust_n: Option<f64>,
+    #[serde(default)]
+    pub chamber_valid: bool,
+    #[serde(default)]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub curve: Vec<[f64; 2]>,
+}
+
+pub(crate) fn import(
+    data: &Path,
+    body: Import,
+    actor: &str,
+    now_ms: i64,
+) -> Result<FireRecord, (StatusCode, String)> {
+    let bad = |e: &str| (StatusCode::BAD_REQUEST, e.to_string());
+    let date_ok = body.date.len() == 10
+        && body.date.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        });
+    if !date_ok {
+        return Err(bad("date must be YYYY-MM-DD"));
+    }
+    if !(body.fill_kg.is_finite()
+        && body.fill_kg > 0.0
+        && body.impulse_ns.is_finite()
+        && body.impulse_ns > 0.0)
+    {
+        return Err(bad("fill_kg and impulse_ns must be positive numbers"));
+    }
+    if body
+        .curve
+        .iter()
+        .any(|[t, f]| !t.is_finite() || !f.is_finite())
+    {
+        return Err(bad("curve values must be finite"));
+    }
+    let slug: String = body
+        .label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .take(40)
+        .collect();
+    let id = body
+        .id
+        .clone()
+        .unwrap_or_else(|| format!("{}_{slug}", body.date));
+    if !safe_id(&id) {
+        return Err(bad("id may hold only letters, digits, '-' and '_'"));
+    }
+    let _guard = LOCK.lock().unwrap();
+    if archive_dir(data).join(&id).exists() {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("A fire with id {id} already exists."),
+        ));
+    }
+    let record = FireRecord {
+        id,
+        label: body.label,
+        date: body.date,
+        source: "import".into(),
+        fill_kg: Some(body.fill_kg),
+        fill_before_kg: body.fill_before_kg,
+        fill_after_kg: body.fill_after_kg,
+        tank_psi_at_ignition: body.tank_psi_at_ignition,
+        tank_temp_c: body.tank_temp_c,
+        supercharge_psi: body.supercharge_psi,
+        ambient_c: body.ambient_c,
+        weather: body.weather,
+        impulse_ns: Some(body.impulse_ns),
+        impulse_sigma_ns: body.impulse_sigma_ns,
+        burn_time_s: body.burn_time_s,
+        peak_thrust_n: body.peak_thrust_n,
+        chamber_valid: body.chamber_valid,
+        result: body.result,
+        review: Review {
+            status: "pending".into(),
+            notes: body.notes,
+            reviewed_by: Some(actor.into()),
+            reviewed_ms: Some(now_ms),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let csv = (!body.curve.is_empty()).then(|| crate::burn_report::curve_csv(&body.curve));
+    save_record(data, &record, csv.as_deref())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(record)
+}
+
+// ------------------------------------------------------------------ routes
+
+fn error(status: StatusCode, text: impl Into<String>) -> Response {
+    (status, Json(json!({"error": text.into()}))).into_response()
+}
+
+async fn get_list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
+        return response;
+    }
+    let data = data_dir(&state);
+    let fires = tokio::task::spawn_blocking(move || load_all(&data))
+        .await
+        .unwrap_or_default();
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "fires": fires })),
+    )
+        .into_response()
+}
+
+async fn get_thrust(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+) -> Response {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
+        return response;
+    }
+    let data = data_dir(&state);
+    match tokio::task::spawn_blocking(move || {
+        curve(&data, &id).map(|c| (c, tank_curve(&data, &id).unwrap_or_default()))
+    })
+    .await
+    .ok()
+    .flatten()
+    {
+        Some(c) => Json(json!({ "curve": c.0, "tank": c.1 })).into_response(),
+        None => error(StatusCode::NOT_FOUND, "No thrust curve for that fire."),
+    }
+}
+
+async fn patch_fire(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+    body: Bytes,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
+            Ok(p) => p,
+            Err(response) => return response,
+        };
+    if principal.anonymous || !principal.permissions.send_commands {
+        return error(
+            StatusCode::FORBIDDEN,
+            "Reviewing fires needs command permission.",
+        );
+    }
+    let patch: Patch = match serde_json::from_slice(&body) {
+        Ok(p) => p,
+        Err(e) => return error(StatusCode::BAD_REQUEST, format!("Bad review: {e}")),
+    };
+    let actor = principal.username.clone().unwrap_or_default();
+    let data = data_dir(&state);
+    let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
+    match tokio::task::spawn_blocking(move || apply_patch(&data, &id, patch, &actor, now)).await {
+        Ok(Ok((record, text))) => {
+            log::info!("{text}");
+            crate::web::persist_message_db_only(&state, text);
+            Json(record).into_response()
+        }
+        Ok(Err((status, text))) => error(status, text),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Review failed."),
+    }
+}
+
+async fn post_import(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
+            Ok(p) => p,
+            Err(response) => return response,
+        };
+    if principal.anonymous || !principal.is_admin() {
+        return error(
+            StatusCode::FORBIDDEN,
+            "Only an administrator may import fires.",
+        );
+    }
+    let parsed: Import = match serde_json::from_slice(&body) {
+        Ok(p) => p,
+        Err(e) => return error(StatusCode::BAD_REQUEST, format!("Bad fire record: {e}")),
+    };
+    let actor = principal.username.clone().unwrap_or_default();
+    let data = data_dir(&state);
+    let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
+    let actor_log = actor.clone();
+    match tokio::task::spawn_blocking(move || import(&data, parsed, &actor, now)).await {
+        Ok(Ok(record)) => {
+            crate::web::persist_message_db_only(
+                &state,
+                format!("Fire archive {} imported by {actor_log}.", record.id),
+            );
+            (StatusCode::CREATED, Json(record)).into_response()
+        }
+        Ok(Err((status, text))) => error(status, text),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Import failed."),
+    }
+}
+
+pub(crate) fn routes() -> axum::Router<Arc<AppState>> {
+    axum::Router::new()
+        .route("/api/fire_archive", axum::routing::get(get_list))
+        .route("/api/fire_archive/import", axum::routing::post(post_import))
+        .route("/api/fire_archive/{id}", axum::routing::patch(patch_fire))
+        .route(
+            "/api/fire_archive/{id}/thrust",
+            axum::routing::get(get_thrust),
+        )
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

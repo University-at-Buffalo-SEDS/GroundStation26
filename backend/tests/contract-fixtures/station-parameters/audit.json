@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "at_ms": 1,
+      "by": "operator",
+      "from": 1000.0,
+      "id": "n2_regulator_set_psi",
+      "label": "N2 regulator set pressure",
+      "reset": false,
+      "to": 900.0
+    },
+    {
+      "at_ms": 1,
+      "by": "operator",
+      "from": 750.0,
+      "id": "n2o_regulator_set_psi",
+      "label": "N2O regulator set pressure",
+      "reset": false,
+      "to": 650.0
+    }
+  ]
+}

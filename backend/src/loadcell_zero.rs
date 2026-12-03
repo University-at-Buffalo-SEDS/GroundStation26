@@ -71,12 +71,12 @@ impl Moments {
             (s.timestamp_ms - self.first_ms) as f64 / 1000.0,
         ];
         let delta = std::array::from_fn::<_, 3, _>(|i| values[i] - self.mean[i]);
-        for i in 0..3 {
-            self.mean[i] += delta[i] / self.n as f64;
+        for (i, value) in delta.iter().enumerate() {
+            self.mean[i] += value / self.n as f64;
         }
-        for i in 0..3 {
-            for j in 0..3 {
-                self.cov[i][j] += delta[i] * (values[j] - self.mean[j]);
+        for (i, delta_value) in delta.iter().enumerate() {
+            for (j, value) in values.iter().enumerate() {
+                self.cov[i][j] += delta_value * (value - self.mean[j]);
             }
         }
         true
@@ -218,17 +218,45 @@ pub struct Status {
     pub elapsed_s: u64,
     pub requested_duration_s: u64,
     pub rejected_samples: u64,
+    /// Over-range samples (DAQ ±Inf marker) seen during the capture; any
+    /// makes the capture invalid.
+    pub over_range_samples: u64,
     pub dropped_samples: u64,
     pub csv_path: String,
     pub report_path: String,
     pub error: Option<String>,
     pub report: Report,
 }
+/// Original source time is distinct from the receipt timestamp retained in CSV.
+/// A capture follows one selected DAQ channel; another channel cannot advance it.
+pub struct SourceSample<'a> {
+    pub sender: &'a str,
+    pub sensor: &'a str,
+    pub timestamp_ms: i64,
+    pub source_timestamp_ms: Option<i64>,
+    /// Time-base epoch of `source_timestamp_ms`: sources order by
+    /// (epoch, timestamp).
+    pub source_epoch: u16,
+    pub received_network_ms: i64,
+    pub raw: f32,
+    pub temperature: Option<f32>,
+}
 struct Session {
     status: Arc<Mutex<Status>>,
     tx: SyncSender<Sample>,
     stop: Arc<AtomicBool>,
     dropped: Arc<AtomicU64>,
+    last_source_ms: Option<crate::network_stamp::Stamp>,
+    /// MCP3564R reference (V) of the calibration the capture started under:
+    /// the volts it averages are in this reference.
+    mcp_vref_v: f32,
+}
+/// A long zero captured under one MCP3564R reference cannot be applied to a
+/// calibration converted to another.
+pub fn reference_changed_message(captured: f32, current: f32) -> String {
+    format!(
+        "This zero capture was taken at DAQ MCP3564R reference {captured} V but the station reference is now {current} V. Nothing was applied: run the capture again."
+    )
 }
 #[derive(Default)]
 pub struct Service {
@@ -286,7 +314,12 @@ impl Service {
         let dir = std::env::var_os("GS_ZERO_CAPTURE_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("calibration/zero_captures")
+                // Unit tests keep captures out of the checkout.
+                #[cfg(test)]
+                let base = crate::loadcell::test_scratch_root();
+                #[cfg(not(test))]
+                let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+                base.join("calibration/zero_captures")
             });
         self.start_in_dir_calibrated(sensor, duration_s, dir, cfg)
     }
@@ -337,6 +370,7 @@ impl Service {
         let worker_stop = stop.clone();
         let worker_dropped = dropped.clone();
         let sensor = sensor.to_string();
+        let mcp_vref_v = cfg.mcp_vref_v;
         std::thread::Builder::new()
             .name("loadcell-zero-capture".into())
             .spawn(move || {
@@ -347,7 +381,7 @@ impl Service {
                 let result = (|| -> std::io::Result<()> {
                     writeln!(
                         file,
-                        "timestamp_ms,known_load_kg,raw_value,adc_temperature_c"
+                        "timestamp_ms,known_load_kg,adc_volts,adc_temperature_c"
                     )?;
                     let mut last_flush = Instant::now();
                     while !worker_stop.load(Ordering::Relaxed)
@@ -406,8 +440,16 @@ impl Service {
             tx,
             stop,
             dropped,
+            last_source_ms: None,
+            mcp_vref_v,
         });
         Ok(result)
+    }
+    /// The MCP3564R reference the capture `id` was taken under.
+    pub fn captured_mcp_vref_v(&self, id: &str) -> Option<f32> {
+        let slot = self.session.lock().unwrap();
+        let session = slot.as_ref()?;
+        (session.status.lock().unwrap().session_id == id).then_some(session.mcp_vref_v)
     }
     pub fn stop(&self, id: &str) -> Result<(), String> {
         let slot = self.session.lock().unwrap();
@@ -418,6 +460,12 @@ impl Service {
         s.stop.store(true, Ordering::Relaxed);
         Ok(())
     }
+    pub fn observe_source(&self, sample: SourceSample<'_>) {
+        self.observe_inner(sample, true);
+    }
+    // Existing statistics fixtures deliberately supply synthetic sample times.
+    // Production ingress must always supply original source provenance.
+    #[cfg(test)]
     pub fn observe(
         &self,
         sender: &str,
@@ -426,30 +474,81 @@ impl Service {
         raw: f32,
         temperature: Option<f32>,
     ) {
-        if sender != "DAQ" {
+        self.observe_inner(
+            SourceSample {
+                sender,
+                sensor,
+                timestamp_ms,
+                source_timestamp_ms: None,
+                source_epoch: 0,
+                received_network_ms: timestamp_ms,
+                raw,
+                temperature,
+            },
+            false,
+        );
+    }
+    fn observe_inner(&self, sample: SourceSample<'_>, require_source: bool) {
+        if sample.sender != "DAQ" {
             return;
         }
-        let slot = self.session.lock().unwrap();
-        let Some(s) = slot.as_ref() else {
+        let mut slot = self.session.lock().unwrap();
+        let Some(s) = slot.as_mut() else {
             return;
         };
         let mut status = s.status.lock().unwrap();
-        if !status.running || status.sensor_id != sensor {
+        if !status.running || status.sensor_id != sample.sensor {
             return;
         }
-        if !raw.is_finite() || temperature.is_none_or(|v| !v.is_finite()) {
+        let source_valid = !require_source
+            || sample.source_timestamp_ms.is_some_and(|source| {
+                source >= 0
+                    && s.last_source_ms.is_none_or(|last| {
+                        crate::network_stamp::Stamp::new(sample.source_epoch, source) > last
+                    })
+                    && if source >= 1_577_836_800_000
+                        && sample.received_network_ms >= 1_577_836_800_000
+                    {
+                        sample
+                            .received_network_ms
+                            .checked_sub(source)
+                            .is_some_and(|age| (-100..=2000).contains(&age))
+                    } else {
+                        true
+                    }
+            });
+        if sample.raw.is_infinite() {
+            // Over range: never averaged in, and the capture is refused.
+            status.over_range_samples += 1;
+            status.rejected_samples += 1;
+            status.error = Some(crate::over_range::capture_refusal(
+                &status.sensor_id,
+                status.over_range_samples as usize,
+            ));
+            return;
+        }
+        if !source_valid
+            || !sample.raw.is_finite()
+            || sample.temperature.is_none_or(|value| !value.is_finite())
+        {
             status.rejected_samples += 1;
             return;
         }
         if s.tx
             .try_send(Sample {
-                timestamp_ms,
-                raw: raw as f64,
-                temperature: temperature.unwrap() as f64,
+                timestamp_ms: sample.timestamp_ms,
+                raw: sample.raw as f64,
+                temperature: sample.temperature.unwrap() as f64,
             })
             .is_err()
         {
             s.dropped.fetch_add(1, Ordering::Relaxed);
+        } else if require_source {
+            // Only accepted source observations advance this capture. Replays,
+            // stale inputs and queue refusals cannot refresh its provenance.
+            s.last_source_ms = sample
+                .source_timestamp_ms
+                .map(|ms| crate::network_stamp::Stamp::new(sample.source_epoch, ms));
         }
     }
     pub fn apply(
@@ -465,6 +564,12 @@ impl Service {
         }
         if !tau_ms.is_finite() || !(0.0..=2000.0).contains(&tau_ms) {
             return Err("Filter time constant must be 0–2000 ms (0 disables)".into());
+        }
+        let captured_vref = self
+            .captured_mcp_vref_v(id)
+            .ok_or("Capture changed; refresh status")?;
+        if captured_vref != cfg.mcp_vref_v {
+            return Err(reference_changed_message(captured_vref, cfg.mcp_vref_v));
         }
         let r = &s.report;
         if thermal {
@@ -483,6 +588,7 @@ impl Service {
                     reference_c: reference,
                     raw_per_c: r.raw_per_c as f32,
                     points: vec![],
+                    fitted_mcp_vref_v: Some(captured_vref),
                 },
             );
         }
@@ -722,6 +828,18 @@ mod lifecycle_tests {
                 .apply(&status.session_id, &mut cfg, true, 100.)
                 .is_err()
         );
+        // Taken at the nominal reference: not applicable to a calibration
+        // converted to another one, and nothing is changed.
+        let mut converted = cfg.clone();
+        crate::loadcell::mcp_reference::set_reference(&mut converted, 2.2).unwrap();
+        let before = serde_json::to_value(&converted).unwrap();
+        let err = service
+            .apply(&status.session_id, &mut converted, false, 100.)
+            .unwrap_err();
+        assert!(err.contains("2.4 V") && err.contains("2.2 V"), "{err}");
+        assert_eq!(serde_json::to_value(&converted).unwrap(), before);
+        assert_eq!(service.captured_mcp_vref_v(&status.session_id), Some(2.4));
+        assert_eq!(service.captured_mcp_vref_v("wrong-id"), None);
         service
             .apply(&status.session_id, &mut cfg, false, 100.)
             .unwrap();
@@ -731,3 +849,6 @@ mod lifecycle_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod source_provenance_tests;

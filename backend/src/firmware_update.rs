@@ -2,7 +2,7 @@ use crate::types::Board;
 use sedsnet::router::{P2pStreamEventKind, P2pStreamId, Router};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
@@ -38,8 +38,7 @@ pub enum FirmwareUpdatePhase {
     Beginning,
     Transferring,
     Finishing,
-    Rebooting,
-    Completed,
+    PreparedRebootUnverified,
     Cancelling,
     Cancelled,
     Failed,
@@ -54,7 +53,6 @@ impl FirmwareUpdatePhase {
                 | Self::Beginning
                 | Self::Transferring
                 | Self::Finishing
-                | Self::Rebooting
                 | Self::Cancelling
         )
     }
@@ -83,7 +81,31 @@ struct JobEntry {
     cancel: Arc<AtomicBool>,
 }
 
+#[derive(Default)]
+struct TransferLifecycle {
+    in_flight: AtomicUsize,
+    poisoned: AtomicBool,
+}
+struct TransferLease {
+    lifecycle: Arc<TransferLifecycle>,
+    completed: bool,
+}
+impl TransferLease {
+    fn complete(&mut self) {
+        self.completed = true;
+    }
+}
+impl Drop for TransferLease {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.lifecycle.poisoned.store(true, Ordering::Release);
+        }
+        self.lifecycle.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 struct FirmwareUpdateManager {
+    shutdown_closed: AtomicBool,
+    lifecycle: Arc<TransferLifecycle>,
     jobs: Mutex<HashMap<u64, JobEntry>>,
     next_id: AtomicU64,
     next_source_port: AtomicU16,
@@ -108,12 +130,20 @@ struct OtaResponse {
 impl FirmwareUpdateManager {
     fn new() -> Self {
         Self {
+            shutdown_closed: AtomicBool::new(false),
+            lifecycle: Arc::new(TransferLifecycle::default()),
             jobs: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             next_source_port: AtomicU16::new(SOURCE_PORT_FIRST),
         }
     }
 
+    fn seal_shutdown_and_is_quiescent(&self) -> bool {
+        let _jobs = self.jobs.lock().expect("firmware update jobs poisoned");
+        self.shutdown_closed.store(true, Ordering::Release);
+        self.lifecycle.in_flight.load(Ordering::Acquire) == 0
+            && !self.lifecycle.poisoned.load(Ordering::Acquire)
+    }
     fn next_source_port(&self) -> u16 {
         self.next_source_port
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |port| {
@@ -131,14 +161,28 @@ impl FirmwareUpdateManager {
         board: Board,
         filename: String,
         total_bytes: usize,
-    ) -> Result<(u64, Arc<AtomicBool>), String> {
+    ) -> Result<(u64, Arc<AtomicBool>, TransferLease), String> {
         let mut jobs = self.jobs.lock().expect("firmware update jobs poisoned");
+        if self.shutdown_closed.load(Ordering::Acquire) {
+            return Err("ground station is shutting down".into());
+        }
+
         if let Some(active) = jobs.values().find(|job| job.status.phase.is_active()) {
             return Err(format!(
                 "firmware update {} for {} is already active",
                 active.status.id, active.status.board
             ));
         }
+        self.lifecycle
+            .in_flight
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                count.checked_add(1)
+            })
+            .map_err(|_| "firmware producer ownership exhausted")?;
+        let lease = TransferLease {
+            lifecycle: self.lifecycle.clone(),
+            completed: false,
+        };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let now_ms = now_ms();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -163,7 +207,7 @@ impl FirmwareUpdateManager {
                 cancel: cancel.clone(),
             },
         );
-        Ok((id, cancel))
+        Ok((id, cancel, lease))
     }
 
     fn update(
@@ -265,10 +309,19 @@ pub fn start_update(
         ));
     }
 
-    let (id, cancel) = MANAGER.create_job(board, filename, firmware.len())?;
+    let (id, cancel, lease) = MANAGER.create_job(board, filename, firmware.len())?;
     let status = MANAGER.get(id).expect("new firmware update must exist");
-    tokio::spawn(run_update(id, router, board, firmware, cancel));
+    tokio::spawn(run_owned_transfer(
+        lease,
+        run_update(id, router, board, firmware, cancel),
+    ));
+
     Ok(status)
+}
+
+async fn run_owned_transfer(mut lease: TransferLease, work: impl std::future::Future<Output = ()>) {
+    work.await;
+    lease.complete();
 }
 
 pub fn update_status(id: u64) -> Option<FirmwareUpdateStatus> {
@@ -449,20 +502,15 @@ async fn run_update_inner(
             wait_for_response(&mut event_rx, stream_id, board.sender_id(), OTA_OP_FINISH).await?;
         ensure_ota_ok(finish)?;
         update_started = false;
-        MANAGER.update(
-            id,
-            FirmwareUpdatePhase::Rebooting,
-            firmware.len(),
-            Some(finish.max_patch_size),
-            "firmware accepted; board is rebooting",
-        );
         let _ = router.close_p2p_stream(stream_id);
+        // FINISH OK certifies preparation only. No transaction-correlated
+        // boot/image identity is observed here; Launch can suppress the reset.
         MANAGER.update(
             id,
-            FirmwareUpdatePhase::Completed,
+            FirmwareUpdatePhase::PreparedRebootUnverified,
             firmware.len(),
             Some(finish.max_patch_size),
-            "firmware accepted and reboot requested",
+            "Patch prepared; reset requested, but reboot and running image are not verified. Launch may prevent reset. Verify the board before another explicit update.",
         );
         Ok(())
     }
@@ -717,225 +765,91 @@ pub fn parse_board_target(raw: &str) -> Option<Board> {
 }
 
 #[cfg(test)]
-mod tests {
+mod tests;
+
+/// Never cancels an admitted firmware transfer merely to create a Clean seal.
+pub(crate) fn seal_shutdown_and_is_quiescent() -> bool {
+    MANAGER.seal_shutdown_and_is_quiescent()
+}
+
+#[cfg(test)]
+mod shutdown_owner_tests {
     use super::*;
-    use sedsnet::router::{P2pStreamEvent, RouterConfig};
-
-    #[test]
-    fn parses_ota_response() {
-        let mut bytes = [0_u8; 13];
-        bytes[0] = OTA_OP_CHUNK | OTA_RESPONSE_FLAG;
-        bytes[5..9].copy_from_slice(&240_u32.to_le_bytes());
-        bytes[9..13].copy_from_slice(&24_576_u32.to_le_bytes());
-        let response = parse_response(&bytes).expect("valid response");
-        assert_eq!(response.opcode, 0x82);
-        assert_eq!(response.status, 0);
-        assert_eq!(response.expected_offset, 240);
-        assert_eq!(response.max_patch_size, 24_576);
-    }
-
-    #[test]
-    fn maps_all_remote_board_targets() {
-        for (raw, expected) in [
-            ("FC", Board::FlightComputer),
-            ("rf-board", Board::RFBoard),
-            ("Power Board", Board::PowerBoard),
-            ("VB", Board::ValveBoard),
-            ("GW", Board::GatewayBoard),
-            ("actuator_board", Board::ActuatorBoard),
-            ("DAQB", Board::DaqBoard),
-        ] {
-            assert_eq!(parse_board_target(raw), Some(expected));
-        }
-    }
-
-    #[test]
-    fn ota_chunks_fit_receivers_and_flash_programming_units() {
-        assert_eq!(OTA_MAX_CHUNK, 112);
-        assert_eq!(OTA_MAX_CHUNK % 16, 0);
-        assert!(OTA_MAX_CHUNK + 5 <= 128);
-        let image = vec![0u8; 1001];
-        for (index, chunk) in image.chunks(OTA_MAX_CHUNK).enumerate() {
-            assert_eq!((index * OTA_MAX_CHUNK) % 16, 0);
-            assert!(chunk.len() <= 112);
-        }
-    }
-
-    #[test]
-    fn strips_paths_and_unsafe_filename_characters() {
-        assert_eq!(
-            validate_firmware_filename("../../build/fw update.seds").unwrap(),
-            "fwupdate.seds"
-        );
-    }
-
-    #[test]
-    fn rejects_non_seds_firmware_artifacts() {
-        for filename in ["firmware.bin", "firmware.delta", "firmware.seds.zip", ""] {
-            assert!(validate_firmware_filename(filename).is_err(), "{filename}");
-        }
-        assert_eq!(
-            validate_firmware_filename("FIRMWARE.SEDS").unwrap(),
-            "FIRMWARE.SEDS"
-        );
-    }
-
-    #[test]
-    fn exposes_every_checked_in_live_ota_receiver() {
-        for board in [
-            Board::RFBoard,
-            Board::PowerBoard,
-            Board::ValveBoard,
-            Board::GatewayBoard,
-            Board::ActuatorBoard,
-            Board::DaqBoard,
-            Board::FlightComputer,
-        ] {
-            assert!(supports_live_ota(board), "{}", board.as_str());
-        }
-        assert!(!supports_live_ota(Board::GroundStation));
-    }
-
-    #[test]
-    fn validates_launchcore_delta_artifacts_and_rejects_recovery_images() {
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-        let mut delta = vec![0_u8; LAUNCHCORE_DELTA_HEADER_SIZE + 1];
-        delta[0..4].copy_from_slice(&LAUNCHCORE_DELTA_MAGIC.to_le_bytes());
-        delta[4..6].copy_from_slice(&LAUNCHCORE_DELTA_VERSION.to_le_bytes());
-        delta[6..8].copy_from_slice(&(LAUNCHCORE_DELTA_HEADER_SIZE as u16).to_le_bytes());
-        let delta_size = delta.len() as u32;
-        delta[8..12].copy_from_slice(&delta_size.to_le_bytes());
-        delta[12..16].copy_from_slice(&2048_u32.to_le_bytes());
-        delta[24..28].copy_from_slice(&1_u32.to_le_bytes());
-        delta[28..32].copy_from_slice(&(LAUNCHCORE_DELTA_HEADER_SIZE as u32).to_le_bytes());
-        let header_crc = crc32(&delta[..96]);
-        delta[96..100].copy_from_slice(&header_crc.to_le_bytes());
-        validate_live_ota_artifact(&delta).unwrap();
-
-        let mut recovery = vec![0_u8; 256];
-        recovery[0..4].copy_from_slice(&LAUNCHCORE_IMAGE_MAGIC.to_le_bytes());
-        assert!(
-            validate_live_ota_artifact(&recovery)
-                .unwrap_err()
-                .contains("UART bootloader recovery")
-        );
-
-        delta[8..12].copy_from_slice(&999_u32.to_le_bytes());
-        assert!(validate_live_ota_artifact(&delta).is_err());
-    }
-
     #[tokio::test]
-    async fn transfers_firmware_over_a_routed_p2p_stream() {
-        #[derive(Default)]
-        struct MockOta {
-            declared_size: usize,
-            bytes: Vec<u8>,
-            finished: bool,
-        }
+    async fn actual_async_wrapper_success_panic_and_cancellation_have_distinct_receipts() {
+        let manager = FirmwareUpdateManager::new();
+        let (_, _, lease) = manager
+            .create_job(Board::DaqBoard, "mock.seds".into(), 1)
+            .unwrap();
+        tokio::spawn(run_owned_transfer(lease, async {}))
+            .await
+            .unwrap();
+        assert!(manager.seal_shutdown_and_is_quiescent());
+        let manager = FirmwareUpdateManager::new();
+        let (_, _, lease) = manager
+            .create_job(Board::DaqBoard, "mock.seds".into(), 1)
+            .unwrap();
+        assert!(
+            tokio::spawn(run_owned_transfer(lease, async {
+                panic!("mock async producer panic")
+            }))
+            .await
+            .is_err()
+        );
+        assert_eq!(manager.lifecycle.in_flight.load(Ordering::Acquire), 0);
+        assert!(!manager.seal_shutdown_and_is_quiescent());
+        let manager = FirmwareUpdateManager::new();
+        let (_, _, lease) = manager
+            .create_job(Board::DaqBoard, "mock.seds".into(), 1)
+            .unwrap();
+        let task = tokio::spawn(run_owned_transfer(lease, std::future::pending()));
+        tokio::task::yield_now().await;
+        assert!(!manager.seal_shutdown_and_is_quiescent());
+        task.abort();
+        assert!(task.await.is_err());
+        assert_eq!(manager.lifecycle.in_flight.load(Ordering::Acquire), 0);
+        assert!(!manager.seal_shutdown_and_is_quiescent());
+    }
 
-        fn response(opcode: u8, status: u32, offset: usize) -> [u8; 13] {
-            let mut response = [0_u8; 13];
-            response[0] = opcode | OTA_RESPONSE_FLAG;
-            response[1..5].copy_from_slice(&status.to_le_bytes());
-            response[5..9].copy_from_slice(&(offset as u32).to_le_bytes());
-            response[9..13].copy_from_slice(&4096_u32.to_le_bytes());
-            response
-        }
-
-        let client = Arc::new(Router::new(
-            RouterConfig::default()
-                .with_hostname("GS")
-                .with_static_address(0x1001),
-        ));
-        let server = Arc::new(Router::new(
-            RouterConfig::default()
-                .with_hostname("AB")
-                .with_static_address(0x1002),
-        ));
-        let server_rx = server.clone();
-        client.add_side_packet("to-ab", move |packet| server_rx.rx_from_side(packet, 0));
-        let client_rx = client.clone();
-        server.add_side_packet("to-gs", move |packet| client_rx.rx_from_side(packet, 0));
-
-        client.announce_discovery().expect("client discovery");
-        server.announce_discovery().expect("server discovery");
-        for _ in 0..3 {
-            client.process_all_queues().expect("client queues");
-            server.process_all_queues().expect("server queues");
-        }
-        assert!(client.resolve_hostname("AB").is_some());
-
-        let received = Arc::new(Mutex::new(MockOta::default()));
-        let received_for_handler = received.clone();
-        let server_for_handler = server.clone();
-        server
-            .bind_p2p_stream_port(OTA_STREAM_PORT, move |event: P2pStreamEvent<'_>| {
-                if event.kind != P2pStreamEventKind::Data || event.payload.is_empty() {
-                    return Ok(());
-                }
-                let opcode = event.payload[0];
-                let mut state = received_for_handler.lock().expect("mock OTA state");
-                let status = match opcode {
-                    OTA_OP_BEGIN_DELTA if event.payload.len() == 5 => {
-                        state.declared_size = u32::from_le_bytes(
-                            event.payload[1..5].try_into().expect("declared size"),
-                        ) as usize;
-                        state.bytes.clear();
-                        0
-                    }
-                    OTA_OP_CHUNK if event.payload.len() >= 6 => {
-                        let offset = u32::from_le_bytes(
-                            event.payload[1..5].try_into().expect("chunk offset"),
-                        ) as usize;
-                        if offset != state.bytes.len() {
-                            3
-                        } else {
-                            state.bytes.extend_from_slice(&event.payload[5..]);
-                            0
-                        }
-                    }
-                    OTA_OP_FINISH
-                        if state.bytes.len() == state.declared_size && event.payload.len() == 1 =>
-                    {
-                        state.finished = true;
-                        0
-                    }
-                    OTA_OP_ABORT => 0,
-                    _ => 1,
-                };
-                let reply = response(opcode, status, state.bytes.len());
-                drop(state);
-                server_for_handler.send_p2p_stream(event.stream_id, &reply)
+    #[test]
+    fn held_job_and_late_admission_cannot_claim_quiescence() {
+        let manager = FirmwareUpdateManager::new();
+        let (_, _, mut lease) = manager
+            .create_job(Board::DaqBoard, "mock.seds".into(), 1)
+            .unwrap();
+        assert!(!manager.seal_shutdown_and_is_quiescent());
+        assert!(
+            manager
+                .create_job(Board::DaqBoard, "late.seds".into(), 1)
+                .err()
+                .unwrap()
+                .contains("shutting down")
+        );
+        lease.completed = true;
+        drop(lease);
+        assert!(manager.seal_shutdown_and_is_quiescent());
+    }
+    #[test]
+    fn panicked_or_dropped_wrapper_is_poisoned_after_count_returns_zero() {
+        let manager = FirmwareUpdateManager::new();
+        let (_, _, lease) = manager
+            .create_job(Board::DaqBoard, "mock.seds".into(), 1)
+            .unwrap();
+        assert!(
+            std::thread::spawn(move || {
+                let _lease = lease;
+                panic!("mock OTA owner panic");
             })
-            .expect("bind mock OTA service");
-
-        let pumping = Arc::new(AtomicBool::new(true));
-        let pumping_task = pumping.clone();
-        let pump_client = client.clone();
-        let pump_server = server.clone();
-        let pump = tokio::spawn(async move {
-            while pumping_task.load(Ordering::Relaxed) {
-                pump_client.process_all_queues().expect("client pump");
-                pump_server.process_all_queues().expect("server pump");
-                tokio::task::yield_now().await;
-            }
-        });
-
-        let firmware = (0..250_u16).map(|value| value as u8).collect::<Vec<_>>();
-        run_update_inner(
-            u64::MAX,
-            &client,
-            Board::ActuatorBoard,
-            &firmware,
-            &Arc::new(AtomicBool::new(false)),
-        )
-        .await
-        .expect("OTA transfer should complete");
-        pumping.store(false, Ordering::Relaxed);
-        pump.await.expect("router pump task");
-
-        let received = received.lock().expect("mock OTA result");
-        assert_eq!(received.bytes, firmware);
-        assert!(received.finished);
+            .join()
+            .is_err()
+        );
+        assert_eq!(manager.lifecycle.in_flight.load(Ordering::Acquire), 0);
+        assert!(!manager.seal_shutdown_and_is_quiescent());
+        let manager = FirmwareUpdateManager::new();
+        let (_, _, lease) = manager
+            .create_job(Board::DaqBoard, "mock.seds".into(), 1)
+            .unwrap();
+        drop(lease);
+        assert!(!manager.seal_shutdown_and_is_quiescent());
     }
 }

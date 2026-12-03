@@ -1,13 +1,52 @@
+use crate::network_stamp::Stamp;
 use crate::telemetry_task::get_current_timestamp_ms;
-use crate::types::Board;
+use crate::types::{Board, FlightState, NetworkFlightState};
 use anyhow::{Context, Result};
 use sedsnet::packet::Packet;
 use sedsnet::router::{NetworkVariablePermissions, Router};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+
+mod daq_calibration;
+mod flight_state;
+mod network_output;
+mod station_roles;
+pub use daq_calibration::*;
+pub use flight_state::*;
+pub use network_output::*;
+pub use station_roles::*;
+
+// One durable desired revision, not a periodic route/clock refresh. An older
+// in-flight submission must never clear or replace a newer T0/reset request.
+#[derive(Default)]
+struct PendingDaqClock {
+    desired: Option<([u64; 2], u64)>,
+    highest_revision: u64,
+}
+impl PendingDaqClock {
+    fn record(&mut self, pair: [u64; 2], revision: u64) {
+        if revision >= self.highest_revision {
+            self.highest_revision = revision;
+            self.desired = Some((pair, revision));
+        }
+    }
+    fn accepted(&mut self, snapshot: ([u64; 2], u64)) {
+        if self.desired == Some(snapshot) {
+            self.desired = None;
+        }
+    }
+}
+static PENDING_DAQ_CLOCK: Mutex<PendingDaqClock> = Mutex::new(PendingDaqClock {
+    desired: None,
+    highest_revision: 0,
+});
+static DAQ_CLOCK_RETRY_FAILURES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static DAQ_CLOCK_RETRY_WARNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 const DEFAULT_CACHE_PATH: &str = "backend/data/network_variables.json";
 const UNDERGLOW_TYPE: &str = "AV_BAY_UNDERGLOW";
@@ -15,6 +54,7 @@ const FLIGHT_BUZZER_TYPE: &str = "FLIGHT_BUZZER";
 const FLIGHT_STATE_TYPE: &str = "FLIGHT_STATE";
 const DAQ_CALIBRATION_TYPE: &str = "DAQ_LOADCELL_CALIBRATION";
 const DAQ_KG50_CALIBRATION_TYPE: &str = "DAQ_KG50_CALIBRATION";
+const DAQ_MCP_REFERENCE_TYPE: &str = "DAQ_MCP_REFERENCE";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 struct PersistentVariables {
@@ -24,8 +64,18 @@ struct PersistentVariables {
     flight_buzzer: bool,
     #[serde(default)]
     flight_state: u8,
+    /// Original network timestamp; zero denotes an unknown legacy origin.
+    #[serde(default)]
+    flight_state_stamp: u64,
+    /// Time-base epoch of `flight_state_stamp` (records written before
+    /// SEDSnet 6 read as epoch 0). At boot the router's epoch is raised to it
+    /// so a re-sent retained state never names an epoch the network left.
+    #[serde(default)]
+    flight_state_epoch: u16,
     #[serde(default)]
     daq_log_clock: [u64; 2],
+    #[serde(default)]
+    daq_log_clock_stamp: u64,
     #[serde(default)]
     daq_log_last_session: u64,
 }
@@ -34,30 +84,176 @@ struct VariableStore {
     path: PathBuf,
     values: PersistentVariables,
     durable: bool,
+    revision: u64,
+    automatic_idle: Option<AutomaticLiveIdentity>,
+    /// `values.flight_state`, for readers that must not wait for a save.
+    saved_flight_state: Arc<AtomicU8>,
 }
 
 impl VariableStore {
     fn new(path: PathBuf) -> Self {
         let persisted = read_persisted(&path);
+        let values = persisted.unwrap_or_else(default_values);
         Self {
             path,
-            values: persisted.unwrap_or_else(default_values),
+            saved_flight_state: Arc::new(AtomicU8::new(values.flight_state)),
+            values,
             durable: persisted.is_some(),
+            revision: 1,
+            automatic_idle: None,
         }
     }
 
     fn commit(&mut self, values: PersistentVariables) -> Result<()> {
+        // Mutation identity is cancellation only. Exhaustion retires ordinary
+        // automatic publication, never existing critical durable writers.
+        self.revision = self.revision.saturating_add(1);
         if self.durable && self.values == values {
             return Ok(());
         }
         persist(&self.path, values)?;
         self.values = values;
+        self.saved_flight_state
+            .store(values.flight_state, Ordering::Release);
         self.durable = true;
+        Ok(())
+    }
+    fn commit_flight_state(&mut self, values: PersistentVariables) -> Result<()> {
+        self.commit(values)?;
+        self.automatic_idle = None;
         Ok(())
     }
 }
 
-static STORE: OnceLock<Mutex<VariableStore>> = OnceLock::new();
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AutomaticIdleSnapshot {
+    revision: u64,
+    state: u8,
+    stamp: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AutomaticIdleIdentity {
+    pub(crate) packet_id: u64,
+    pub(crate) timestamp: u64,
+    pub(crate) generation: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutomaticLiveIdentity {
+    Idle(AutomaticIdleIdentity),
+    Phase(AutomaticPhaseIdentity),
+}
+impl AutomaticLiveIdentity {
+    fn original(self) -> AutomaticIdleIdentity {
+        match self {
+            Self::Idle(identity) => identity,
+            Self::Phase(identity) => identity.original,
+        }
+    }
+    fn phase(self) -> u8 {
+        match self {
+            Self::Idle(_) => 1,
+            Self::Phase(identity) => identity.phase,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AutomaticPhaseIdentity {
+    pub(crate) original: AutomaticIdleIdentity,
+    pub(crate) phase: u8,
+}
+#[derive(Clone, Copy)]
+pub(crate) struct AutomaticPhaseSnapshot {
+    revision: u64,
+    state: u8,
+    stamp: u64,
+    live: Option<AutomaticLiveIdentity>,
+}
+pub(crate) fn capture_automatic_phase_store(
+    expected: u8,
+    generation: u64,
+) -> Option<AutomaticPhaseSnapshot> {
+    let guard = STORE.get()?.try_lock().ok()?;
+    if guard.revision >= u64::MAX - 1
+        || expected > 6
+        || guard.values.flight_state > 6
+        || guard.automatic_idle.is_some_and(|live| {
+            live.phase() != expected || live.original().generation != generation
+        })
+    {
+        return None;
+    }
+    Some(AutomaticPhaseSnapshot {
+        revision: guard.revision,
+        state: guard.values.flight_state,
+        stamp: guard.values.flight_state_stamp,
+        live: guard.automatic_idle,
+    })
+}
+pub(crate) fn automatic_phase_packet(router: &Router, phase: u8) -> Result<Packet> {
+    anyhow::ensure!(
+        (1..=6).contains(&phase),
+        "invalid automatic prelaunch phase"
+    );
+    flight_state_wire_packet(network_phase(phase)?, control_stamp(router)?)
+}
+pub(crate) struct AutomaticIdleStoreGuard<'a>(std::sync::MutexGuard<'a, VariableStore>);
+impl AutomaticIdleStoreGuard<'_> {
+    pub(crate) fn matches_phase(&self, expected: AutomaticPhaseSnapshot) -> bool {
+        expected.revision < u64::MAX - 1
+            && self.0.revision == expected.revision
+            && (self.0.values.flight_state, self.0.values.flight_state_stamp)
+                == (expected.state, expected.stamp)
+            && self.0.automatic_idle == expected.live
+    }
+    pub(crate) fn admitted_phase(&mut self, identity: AutomaticPhaseIdentity) {
+        self.0.revision += 1; // prevalidated by matches_phase; never wrap/allocate
+        self.0.automatic_idle = Some(AutomaticLiveIdentity::Phase(identity));
+    }
+
+    pub(crate) fn matches(&self, expected: AutomaticIdleSnapshot) -> bool {
+        expected.revision != u64::MAX
+            && self.0.revision == expected.revision
+            && (self.0.values.flight_state, self.0.values.flight_state_stamp)
+                == (expected.state, expected.stamp)
+            && expected.state == 0
+            && self.0.automatic_idle.is_none()
+    }
+    pub(crate) fn admitted(&mut self, identity: AutomaticIdleIdentity) {
+        self.0.revision = self.0.revision.saturating_add(1);
+        self.0.automatic_idle = Some(AutomaticLiveIdentity::Idle(identity));
+    }
+}
+pub(crate) fn capture_automatic_idle_store() -> Option<AutomaticIdleSnapshot> {
+    // Main initializes STORE before constructing AppState/workers. Missing
+    // initialization is not permission to perform file IO in event capture.
+    let guard = STORE.get()?.lock().ok()?;
+    (guard.revision != u64::MAX && guard.values.flight_state == 0 && guard.automatic_idle.is_none())
+        .then_some(AutomaticIdleSnapshot {
+            revision: guard.revision,
+            state: guard.values.flight_state,
+            stamp: guard.values.flight_state_stamp,
+        })
+}
+pub(crate) fn try_automatic_idle_store() -> Option<AutomaticIdleStoreGuard<'static>> {
+    STORE.get()?.try_lock().ok().map(AutomaticIdleStoreGuard)
+}
+pub(crate) fn automatic_idle_packet(router: &Router) -> Result<Packet> {
+    flight_state_wire_packet(NetworkFlightState::Idle, control_stamp(router)?)
+}
+pub(crate) fn automatic_idle_batch_limits() -> sedsnet::router::ManagedBatchPreparationLimits {
+    // Nine actual registered variables, one original, and a complete registry
+    // headroom. No runtime growth/reservation or fallback admission.
+    sedsnet::router::ManagedBatchPreparationLimits {
+        max_batch_packets: 1,
+        max_snapshot_types: 19,
+        max_snapshot_entries: 19,
+        max_original_payload_bytes: 1,
+        max_snapshot_logical_bytes: 1024 * 1024,
+    }
+}
+
+static STORE: OnceLock<crate::unpin::Mutex<VariableStore>> = OnceLock::new();
+static SAVED_FLIGHT_STATE: OnceLock<Arc<AtomicU8>> = OnceLock::new();
 static NETWORK_VARIABLE_NONCE: AtomicU16 = AtomicU16::new(1);
 
 fn cache_path() -> PathBuf {
@@ -94,7 +290,9 @@ fn read_persisted(path: &Path) -> Option<PersistentVariables> {
     fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .filter(|values: &PersistentVariables| values.flight_state <= 15)
+        .filter(|values: &PersistentVariables| {
+            crate::types::u8_to_flight_state(values.flight_state).is_some()
+        })
 }
 
 #[cfg(test)]
@@ -116,15 +314,24 @@ fn default_values() -> PersistentVariables {
             .filter(|value| *value <= 15)
             .unwrap_or(0),
         daq_log_clock: [0, 0],
+        flight_state_stamp: 0,
+        flight_state_epoch: 0,
+        daq_log_clock_stamp: 0,
         daq_log_last_session: 0,
     }
 }
 
-fn store() -> &'static Mutex<VariableStore> {
-    STORE.get_or_init(|| Mutex::new(VariableStore::new(cache_path())))
+fn store() -> &'static crate::unpin::Mutex<VariableStore> {
+    STORE.get_or_init(|| {
+        let store = VariableStore::new(cache_path());
+        let _ = SAVED_FLIGHT_STATE.set(store.saved_flight_state.clone());
+        crate::unpin::Mutex::new(store)
+    })
 }
 
 fn persist(path: &Path, values: PersistentVariables) -> Result<()> {
+    #[cfg(test)]
+    crate::disk_stall::wait(crate::disk_stall::Site::Variables);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| {
             format!(
@@ -141,16 +348,146 @@ fn persist(path: &Path, values: PersistentVariables) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn packet(data_type: &str, endpoint: &str, value: u8) -> Result<Packet> {
     packet_bytes(data_type, endpoint, Arc::from([value]))
 }
 
 fn packet_bytes(data_type: &str, endpoint: &str, payload: Arc<[u8]>) -> Result<Packet> {
+    packet_bytes_at(data_type, endpoint, payload, get_current_timestamp_ms())
+}
+
+/// A cosmetic output's write, stamped like a control: a board takes a
+/// station's timestamp as station time, and an RRLS host clock can be hours
+/// off (fullnet C-fix3, +1 h). Network UTC once established; before that the
+/// station's own UTC, the clock its network UTC is then taken from (the
+/// simulator's model clock, else the host clock), so the seed and early
+/// writes are in the same time domain as later ones. The stamp is also kept
+/// above this station's own latest value of the variable (see
+/// [`rising_output_stamp`]).
+pub(crate) fn network_output_packet(
+    router: &Router,
+    output: NetworkOutput,
+    value: bool,
+) -> Result<Packet> {
+    let fresh = crate::system_clock::required_control_network_stamp(router).unwrap_or_else(|_| {
+        Stamp::new(
+            router.network_time_epoch(),
+            crate::telemetry_task::procedure_clock::timestamp_ms(),
+        )
+    });
+    let stamp = rising_output_stamp(
+        fresh,
+        router
+            .own_network_variable(crate::telemetry_schema::data_type(output.data_type()))
+            .as_ref(),
+    );
+    Ok(packet_bytes_at(
+        output.data_type(),
+        output.endpoint(),
+        Arc::from([u8::from(value)]),
+        stamp.ms.max(0) as u64,
+    )?
+    .with_time_epoch(stamp.epoch))
+}
+
+/// The stamp for a new cosmetic-output write: `fresh`, unless that would not
+/// order after `own`, this station's latest value of the variable (its seed or
+/// its last write), and then just after `own`. Every router orders one
+/// sender's updates by (epoch, timestamp) and silently drops an older one, so
+/// a write must never look older than the station's previous one. It would,
+/// whenever the clock behind the stamp changed underneath: the seed and any
+/// write made before network UTC carried the host wall clock, later writes
+/// network UTC, and a host clock ahead of network time (a Pi without NTP, the
+/// simulator's 2026-01-01 network epoch) then had RF, PB and FC drop every
+/// later underglow and buzzer write.
+pub(crate) fn rising_output_stamp(fresh: Stamp, own: Option<&Packet>) -> Stamp {
+    let Some(own) = own else {
+        return fresh;
+    };
+    let own_ms = i64::try_from(own.timestamp()).unwrap_or(i64::MAX);
+    if (fresh.epoch, fresh.ms) > (own.time_epoch(), own_ms) {
+        fresh
+    } else {
+        Stamp::new(own.time_epoch(), own_ms.saturating_add(1))
+    }
+}
+
+/// The single FLIGHT_STATE wire funnel. Only set (a) is ever built here; the
+/// store keeps the GS-internal phase, and fill sub-phases leave as Fill.
+/// A FLIGHT_STATE write stamped `stamp`: its timestamp with the time-base
+/// epoch it was taken in, so boards order it by (epoch, timestamp) also when
+/// it is re-sent after a network clock step.
+fn flight_state_wire_packet(state: NetworkFlightState, stamp: Stamp) -> Result<Packet> {
+    note_flight_state_wire(state);
+    build_flight_state_packet(state, stamp)
+}
+/// A FLIGHT_STATE write goes on the wire.
+fn note_flight_state_wire(state: NetworkFlightState) {
+    // The simulator's set-(a) wire assertion reads this line.
+    log::info!(
+        "FLIGHT_STATE wire value={} ({})",
+        state as u8,
+        state.label()
+    );
+    SETTLE.lock().unwrap().last_write = Some(std::time::Instant::now());
+}
+fn build_flight_state_packet(state: NetworkFlightState, stamp: Stamp) -> Result<Packet> {
+    Ok(packet_bytes_at(
+        FLIGHT_STATE_TYPE,
+        "FLIGHT_STATE",
+        Arc::from([state as u8]),
+        stamp.ms.max(0) as u64,
+    )?
+    .with_time_epoch(stamp.epoch))
+}
+
+/// A fresh control stamp from the station's network clock (with its epoch).
+fn control_stamp(router: &Router) -> Result<Stamp> {
+    Ok(crate::system_clock::required_control_network_stamp(router)?)
+}
+/// A stored (GS-internal) phase as it goes on the wire.
+fn network_phase(phase: u8) -> Result<NetworkFlightState> {
+    crate::types::u8_to_flight_state(phase)
+        .map(FlightState::network)
+        .ok_or_else(|| anyhow::anyhow!("invalid flight-state value {phase}"))
+}
+
+fn packet_bytes_at(
+    data_type: &str,
+    endpoint: &str,
+    payload: Arc<[u8]>,
+    timestamp: u64,
+) -> Result<Packet> {
+    packet_from(data_type, endpoint, payload, timestamp, station_sender())
+}
+
+/// The sender every network variable this station writes carries: an RRLS
+/// writes only in a takeover, and its writes must neither pass as the
+/// primary's (whose FLIGHT_STATE handler seeds its desired state from "GS",
+/// and whose same-sender writes the SDK orders against an RRLS write by
+/// timestamp alone) nor lose the re-send rules, which re-send only this
+/// router's own latest value. RF, FC and PB accept "RRLS" as a station.
+fn station_sender() -> &'static str {
+    if crate::rrls::is_rrls() {
+        "RRLS"
+    } else {
+        Board::GroundStation.sender_id()
+    }
+}
+
+fn packet_from(
+    data_type: &str,
+    endpoint: &str,
+    payload: Arc<[u8]>,
+    timestamp: u64,
+    sender: &str,
+) -> Result<Packet> {
     Ok(Packet::new(
         crate::telemetry_schema::data_type(data_type),
         &[crate::telemetry_schema::endpoint(endpoint)],
-        Board::GroundStation.sender_id(),
-        get_current_timestamp_ms(),
+        sender,
+        timestamp,
         payload,
     )?
     .with_nonce(NETWORK_VARIABLE_NONCE.fetch_add(1, Ordering::Relaxed)))
@@ -160,987 +497,8 @@ pub fn initialize(router: &Router) -> Result<()> {
     initialize_for_role(router, crate::rrls::is_rrls())
 }
 
-fn initialize_for_role(router: &Router, observer: bool) -> Result<()> {
-    for data_type in [
-        UNDERGLOW_TYPE,
-        FLIGHT_BUZZER_TYPE,
-        FLIGHT_STATE_TYPE,
-        DAQ_CALIBRATION_TYPE,
-        DAQ_KG50_CALIBRATION_TYPE,
-        "DAQ_LOG_CLOCK",
-        "DAQ_THERMAL_CALIBRATION",
-        "DAQ_FILTER_CALIBRATION",
-        "DAQ_KG50_INPUT",
-    ] {
-        router.enable_network_variable(
-            crate::telemetry_schema::data_type(data_type),
-            if observer {
-                NetworkVariablePermissions::READ_ONLY
-            } else {
-                NetworkVariablePermissions::READ_WRITE
-            },
-        )?;
-    }
-    router.on_network_variable_update(
-        crate::telemetry_schema::data_type(FLIGHT_STATE_TYPE),
-        |packet| {
-            let state =
-                packet
-                    .payload()
-                    .first()
-                    .copied()
-                    .ok_or(sedsnet::TelemetryError::HandlerError(
-                        "empty flight-state network variable",
-                    ))?;
-            if state > 15 {
-                return Err(sedsnet::TelemetryError::HandlerError(
-                    "out-of-range flight-state network variable",
-                ));
-            }
-            let mut guard = store()
-                .lock()
-                .expect("network-variable store lock poisoned");
-            let mut next = guard.values;
-            next.flight_state = state;
-            guard.commit(next).map_err(|err| {
-                log::warn!("failed to persist inbound flight-state network variable: {err}");
-                sedsnet::TelemetryError::HandlerError(
-                    "persist inbound flight-state network variable",
-                )
-            })
-        },
-    )?;
-    // RRLS receives the primary's values. Seeding its local disk defaults as
-    // GS-owned packets creates competing managed-variable refresh traffic,
-    // even though the recovery transport ultimately discards those packets.
-    if observer {
-        return Ok(());
-    }
-    {
-        let mut guard = store()
-            .lock()
-            .expect("network-variable store lock poisoned");
-        if !guard.path.exists() {
-            persist(&guard.path, guard.values)?;
-            guard.durable = true;
-        }
-    }
-    router.seed_managed_variable(packet(
-        UNDERGLOW_TYPE,
-        "AV_BAY_UNDERGLOW_OWNER",
-        u8::from(underglow_enabled()),
-    )?)?;
-    router.seed_managed_variable(packet(
-        FLIGHT_BUZZER_TYPE,
-        "FLIGHT_CONTROLLER",
-        u8::from(flight_buzzer_enabled()),
-    )?)?;
-    router.seed_managed_variable(packet(FLIGHT_STATE_TYPE, "FLIGHT_STATE", flight_state())?)?;
-    let selected = crate::loadcell::load_or_default();
-    router.seed_managed_variable(packet(
-        "DAQ_KG50_INPUT",
-        "SD_CARD",
-        selected.kg50_input.wire(),
-    )?)?;
-    let calibration = crate::loadcell::amp2_calibration(&selected);
-    router.seed_managed_variable(calibration_packet(&calibration)?)?;
-    router.seed_managed_variable(kg50_calibration_packet(&calibration)?)?;
-    router.seed_managed_variable(cached_daq_log_clock_packet()?)?;
-    router.seed_managed_variable(thermal_packet(&calibration)?)?;
-    router.seed_managed_variable(filter_packet(&calibration)?)?;
-    Ok(())
-}
-
-pub fn publish_current(router: &Router) -> Result<()> {
-    let request = crate::qualification_requests::Request::begin("publish_current");
-    request.submit(
-        router,
-        packet(
-            UNDERGLOW_TYPE,
-            "AV_BAY_UNDERGLOW_OWNER",
-            u8::from(underglow_enabled()),
-        )?,
-    )?;
-    request.submit(
-        router,
-        packet(
-            FLIGHT_BUZZER_TYPE,
-            "FLIGHT_CONTROLLER",
-            u8::from(flight_buzzer_enabled()),
-        )?,
-    )?;
-    request.submit(
-        router,
-        packet(FLIGHT_STATE_TYPE, "FLIGHT_STATE", flight_state())?,
-    )?;
-    set_daq_calibration(router, &crate::loadcell::load_or_default())?;
-    request.submit(router, cached_daq_log_clock_packet()?)?;
-    Ok(())
-}
-
-pub fn toggle_underglow(router: &Router) -> Result<bool> {
-    let enabled = !underglow_enabled();
-    set_underglow(router, enabled)?;
-    Ok(enabled)
-}
-
-pub fn set_underglow(router: &Router, enabled: bool) -> Result<()> {
-    let request = crate::qualification_requests::Request::begin("set_underglow");
-    {
-        let mut guard = store()
-            .lock()
-            .expect("network-variable store lock poisoned");
-        let mut next = guard.values;
-        next.av_bay_underglow = enabled;
-        guard.commit(next)?;
-    }
-    request.submit(
-        router,
-        packet(UNDERGLOW_TYPE, "AV_BAY_UNDERGLOW_OWNER", u8::from(enabled))?,
-    )?;
-    Ok(())
-}
-
-#[allow(dead_code)] // Used by the optional direct-command compatibility path.
-pub fn toggle_flight_buzzer(router: &Router) -> Result<bool> {
-    let enabled = !flight_buzzer_enabled();
-    set_flight_buzzer(router, enabled)?;
-    Ok(enabled)
-}
-
-pub fn set_flight_buzzer(router: &Router, enabled: bool) -> Result<()> {
-    let request = crate::qualification_requests::Request::begin("set_flight_buzzer");
-    {
-        let mut guard = store()
-            .lock()
-            .expect("network-variable store lock poisoned");
-        let mut next = guard.values;
-        next.flight_buzzer = enabled;
-        guard.commit(next)?;
-    }
-    request.submit(
-        router,
-        packet(FLIGHT_BUZZER_TYPE, "FLIGHT_CONTROLLER", u8::from(enabled))?,
-    )?;
-    Ok(())
-}
-
-pub fn set_flight_state(router: &Router, state: u8) -> Result<()> {
-    let request = crate::qualification_requests::Request::begin("set_flight_state");
-    anyhow::ensure!(state <= 15, "invalid flight-state value {state}");
-    {
-        let mut guard = store()
-            .lock()
-            .expect("network-variable store lock poisoned");
-        let mut next = guard.values;
-        next.flight_state = state;
-        guard.commit(next)?;
-    }
-    request.submit(router, packet(FLIGHT_STATE_TYPE, "FLIGHT_STATE", state)?)?;
-    Ok(())
-}
-
-fn filter_packet(cfg: &crate::loadcell::LoadcellCalibrationFile) -> Result<Packet> {
-    crate::loadcell::validate_thermal(cfg).map_err(anyhow::Error::msg)?;
-    let payload: Vec<u8> = ["KG1000", "KG50"]
-        .iter()
-        .flat_map(|sensor| {
-            cfg.noise
-                .get(*sensor)
-                .map(|n| n.tau_ms)
-                .unwrap_or(0.)
-                .to_le_bytes()
-        })
-        .collect();
-    packet_bytes("DAQ_FILTER_CALIBRATION", "SD_CARD", Arc::from(payload))
-}
-
-fn thermal_packet(cfg: &crate::loadcell::LoadcellCalibrationFile) -> Result<Packet> {
-    crate::loadcell::validate_thermal(cfg).map_err(anyhow::Error::msg)?;
-    let mut payload = Vec::with_capacity(16);
-    for sensor in ["KG1000", "KG50"] {
-        let t = cfg.thermal.get(sensor).cloned().unwrap_or_default();
-        payload.extend_from_slice(&t.reference_c.to_le_bytes());
-        payload.extend_from_slice(&t.raw_per_c.to_le_bytes());
-    }
-    packet_bytes("DAQ_THERMAL_CALIBRATION", "SD_CARD", Arc::from(payload))
-}
-
-fn calibration_packet(cfg: &crate::loadcell::LoadcellCalibrationFile) -> Result<Packet> {
-    let values = [
-        cfg.ch1.m.unwrap_or(1.0),
-        cfg.ch1.b.unwrap_or(0.0)
-            - cfg
-                .ch1_zero_raw
-                .map(|z| cfg.ch1.m.unwrap_or(1.0) * z + cfg.ch1.b.unwrap_or(0.0))
-                .unwrap_or(0.0),
-        cfg.iadc.m.unwrap_or(1.0),
-        cfg.iadc.b.unwrap_or(0.0),
-    ];
-    anyhow::ensure!(
-        values.iter().all(|value| value.is_finite()),
-        "DAQ calibration contains a non-finite coefficient"
-    );
-    let mut payload = Vec::with_capacity(16);
-    for value in values {
-        payload.extend_from_slice(&value.to_le_bytes());
-    }
-    packet_bytes(DAQ_CALIBRATION_TYPE, "SD_CARD", Arc::from(payload))
-}
-
-fn kg50_calibration_packet(cfg: &crate::loadcell::LoadcellCalibrationFile) -> Result<Packet> {
-    let values = crate::loadcell::kg50_daq_coefficients(cfg).map_err(anyhow::Error::msg)?;
-    let payload: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-    packet_bytes(DAQ_KG50_CALIBRATION_TYPE, "SD_CARD", Arc::from(payload))
-}
-
-pub fn set_daq_calibration(
-    router: &Router,
-    cfg: &crate::loadcell::LoadcellCalibrationFile,
-) -> Result<()> {
-    let request = crate::qualification_requests::Request::begin("set_daq_calibration");
-    let selected_input = cfg.kg50_input;
-    let amp2 = crate::loadcell::amp2_calibration(cfg);
-    let cfg = &amp2;
-    let thermal = thermal_packet(cfg)?;
-    let filter = filter_packet(cfg)?;
-    let kg50 = kg50_calibration_packet(cfg)?;
-    request.submit(router, calibration_packet(cfg)?)?;
-    request.submit(router, kg50)?;
-    request.submit(router, thermal)?;
-    request.submit(router, filter)?;
-    request.submit(
-        router,
-        packet("DAQ_KG50_INPUT", "SD_CARD", selected_input.wire())?,
-    )?;
-    Ok(())
-}
-
-fn daq_log_clock_payload(
-    session: u64,
-    clock: &crate::telemetry_db::LaunchClockMsg,
-    launch_now: i64,
-    network_now: i64,
-) -> Result<Vec<u8>> {
-    use crate::telemetry_db::LaunchClockKind;
-    let deadline = if clock.kind == LaunchClockKind::Idle {
-        0
-    } else {
-        let anchor = clock
-            .anchor_timestamp_ms
-            .context("Launch clock has no anchor")?;
-        let countdown = if clock.kind == LaunchClockKind::TMinus {
-            clock.duration_ms.unwrap_or(0)
-        } else {
-            0
-        };
-        let deadline = network_now
-            .saturating_add(anchor.saturating_sub(launch_now))
-            .saturating_add(countdown)
-            .saturating_add(120_000);
-        anyhow::ensure!(
-            (315_532_800_000..4_354_819_200_000).contains(&deadline),
-            "Set GroundStation/network UTC before timestamped DAQ launch logging"
-        );
-        deadline as u64
-    };
-    let session = if deadline == 0 { 0 } else { session };
-    anyhow::ensure!(
-        deadline == 0 || session != 0,
-        "DAQ launch session must be nonzero"
-    );
-    Ok([session.to_le_bytes(), deadline.to_le_bytes()].concat())
-}
-
-fn cached_daq_log_clock_packet() -> Result<Packet> {
-    let values = store()
-        .lock()
-        .expect("network-variable store lock poisoned")
-        .values
-        .daq_log_clock;
-    packet_bytes(
-        "DAQ_LOG_CLOCK",
-        "SD_CARD",
-        Arc::from([values[0].to_le_bytes(), values[1].to_le_bytes()].concat()),
-    )
-}
-
-pub fn next_daq_log_session(anchor_ms: i64) -> u64 {
-    let values = store()
-        .lock()
-        .expect("network-variable store lock poisoned")
-        .values;
-    let last = values.daq_log_last_session.max(values.daq_log_clock[0]);
-    (anchor_ms.max(1) as u64).max(last.saturating_add(1))
-}
-
-fn usable_daq_utc(network_ms: Option<u64>, wall_ms: i64) -> i64 {
-    network_ms
-        .and_then(|ms| i64::try_from(ms).ok())
-        .filter(|ms| (315_532_800_000..4_354_819_200_000).contains(ms))
-        .unwrap_or(wall_ms)
-}
-
-pub fn set_daq_log_clock(
-    router: &Router,
-    session: u64,
-    clock: &crate::telemetry_db::LaunchClockMsg,
-) -> Result<()> {
-    let request = crate::qualification_requests::Request::begin("set_daq_log_clock");
-    let launch_now = crate::telemetry_task::procedure_clock::timestamp_ms();
-    let network_now = usable_daq_utc(
-        router.network_time().and_then(|t| t.unix_time_ms),
-        launch_now,
-    );
-
-    let payload = daq_log_clock_payload(session, clock, launch_now, network_now)?;
-    // Preserve the absolute deadline, not a fresh countdown on service restart.
-    // Drop the disk-cache lock before entering SEDSNet (callbacks may use it).
-    {
-        let mut guard = store()
-            .lock()
-            .expect("network-variable store lock poisoned");
-        let mut next = guard.values;
-        next.daq_log_clock = [
-            u64::from_le_bytes(payload[..8].try_into().unwrap()),
-            u64::from_le_bytes(payload[8..].try_into().unwrap()),
-        ];
-        next.daq_log_last_session = next.daq_log_last_session.max(session);
-        guard.commit(next)?;
-    }
-    request.submit(
-        router,
-        packet_bytes("DAQ_LOG_CLOCK", "SD_CARD", Arc::from(payload))?,
-    )?;
-    Ok(())
-}
-
 #[cfg(test)]
-fn toggle_persisted(store: &mut VariableStore) -> Result<bool> {
-    let mut next = store.values;
-    next.av_bay_underglow = !next.av_bay_underglow;
-    store.commit(next)?;
-    Ok(store.values.av_bay_underglow)
-}
-
-#[cfg(test)]
-fn set_persisted_flight_state(store: &mut VariableStore, state: u8) -> Result<()> {
-    anyhow::ensure!(state <= 15, "invalid flight-state value {state}");
-    let mut next = store.values;
-    next.flight_state = state;
-    store.commit(next)
-}
-
-pub fn underglow_enabled() -> bool {
-    store()
-        .lock()
-        .expect("network-variable store lock poisoned")
-        .values
-        .av_bay_underglow
-}
-
-pub fn flight_buzzer_enabled() -> bool {
-    store()
-        .lock()
-        .expect("network-variable store lock poisoned")
-        .values
-        .flight_buzzer
-}
-
-pub fn flight_state() -> u8 {
-    store()
-        .lock()
-        .expect("network-variable store lock poisoned")
-        .values
-        .flight_state
-}
-
-/// Qualification uses the engine's completed-sample marker to distinguish a
-/// fresh isolated boot from a process restart with intentionally retained data.
-/// Production startup never calls this check or changes the cached state.
-pub(crate) fn verify_normal_qualification_boot() -> Result<()> {
-    let marker = std::env::var_os("FIRMWARE_SIM_SAMPLE_FILE")
-        .context("normal qualification requires the engine sample marker")?;
-    let completed = fs::read_to_string(marker)
-        .context("read normal qualification sample marker")?
-        .trim().parse::<usize>().context("parse normal qualification sample marker")?;
-    verify_qualification_boot_cache(&cache_path(), completed, flight_state())
-}
-
-fn verify_qualification_boot_cache(path: &Path, completed: usize, actual: u8) -> Result<()> {
-    let cached = read_persisted(path);
-    if completed == 0 {
-        anyhow::ensure!(cached.is_none(), "fresh normal qualification requires an isolated empty cache");
-        anyhow::ensure!(actual == 0, "fresh normal qualification must boot actual Startup0");
-    } else {
-        let cached = cached.context("restarted normal qualification requires valid retained state")?;
-        anyhow::ensure!(actual == cached.flight_state,
-            "restarted normal qualification must restore the exact persisted flight state");
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use sedsnet::router::{EndpointHandler, RouterConfig};
-
-    #[test]
-    fn qualification_requires_fresh_startup_zero_and_exact_restart_restoration() {
-        let root = std::env::temp_dir().join(format!("gs-qualified-boot-{}-{}", std::process::id(), rand::random::<u64>()));
-        let path = root.join("variables.json");
-        assert!(verify_qualification_boot_cache(&path, 0, 0).is_ok());
-        assert!(verify_qualification_boot_cache(&path, 0, 1).is_err());
-        assert!(verify_qualification_boot_cache(&path, 4, 0).is_err());
-        let mut first = VariableStore::new(path.clone());
-        first.commit(PersistentVariables { flight_state: 1, ..PersistentVariables::default() }).unwrap();
-        let restored = VariableStore::new(path.clone());
-        assert!(verify_qualification_boot_cache(&path, 4, restored.values.flight_state).is_ok());
-        assert!(verify_qualification_boot_cache(&path, 8, 1).is_ok());
-        assert!(verify_qualification_boot_cache(&path, 4, 0).is_err());
-        assert!(verify_qualification_boot_cache(&path, 0, 1).is_err());
-        fs::write(&path, "invalid retained cache").unwrap();
-        assert!(verify_qualification_boot_cache(&path, 4, 0).is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn default_cache_is_owned_by_each_test_process_and_explicit_paths_are_preserved() {
-        const CHILD: &str = "GS_NETWORK_CACHE_ISOLATION_TEST_CHILD";
-        const NAME: &str = "network_variables::tests::default_cache_is_owned_by_each_test_process_and_explicit_paths_are_preserved";
-        const MARKER: &str = "GS_NETWORK_CACHE_RESULT ";
-        if let Ok(value) = std::env::var(CHILD) {
-            let state = value.parse::<u8>().unwrap();
-            let path = cache_path();
-            // Fail before writing anything if the old shared production default is selected.
-            assert_ne!(path, PathBuf::from(DEFAULT_CACHE_PATH));
-            assert!(path.starts_with(std::env::temp_dir()));
-            assert_eq!(
-                cache_path(),
-                path,
-                "one process must retain one default store"
-            );
-            persist(
-                &path,
-                PersistentVariables {
-                    flight_state: state,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            println!("{MARKER}{}", serde_json::json!({"path":path,"state":state}));
-            return;
-        }
-        let root = std::env::temp_dir().join(format!(
-            "network-cache-owner-proof-{}-{}",
-            std::process::id(),
-            rand::random::<u128>()
-        ));
-        let explicit = root.join("explicit.json");
-        let mut children = Vec::new();
-        for state in [1u8, 2, 3] {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            child
-                .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
-                .env(CHILD, state.to_string());
-            if state == 3 {
-                child.env("GS_NETWORK_VARIABLE_CACHE", &explicit);
-            } else {
-                child.env_remove("GS_NETWORK_VARIABLE_CACHE");
-            }
-            children.push(
-                child
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .spawn()
-                    .unwrap(),
-            );
-        }
-        let mut paths = Vec::new();
-        let outputs = children
-            .into_iter()
-            .map(|child| child.wait_with_output().unwrap())
-            .collect::<Vec<_>>();
-        for (index, output) in outputs.into_iter().enumerate() {
-            assert!(
-                output.status.success(),
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let stdout = String::from_utf8(output.stdout).unwrap();
-            let row = stdout
-                .lines()
-                .find_map(|line| line.split_once(MARKER).map(|(_, row)| row))
-                .expect("child cache ownership report");
-            let row: serde_json::Value = serde_json::from_str(row).unwrap();
-            let path = PathBuf::from(row["path"].as_str().unwrap());
-            assert_eq!(
-                load(&path).flight_state,
-                index as u8 + 1,
-                "another test process must not replace this process's cache"
-            );
-            paths.push(path);
-        }
-        assert_ne!(
-            paths[0], paths[1],
-            "forked tests must not share json or json.tmp paths"
-        );
-        assert_eq!(
-            paths[2], explicit,
-            "explicit restart-test/config paths remain unchanged"
-        );
-        for path in &paths[..2] {
-            fs::remove_dir_all(path.parent().unwrap()).unwrap();
-        }
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn daq_clock_ignores_uptime_and_overflow_but_preserves_valid_network_utc() {
-        let wall = 1_800_000_000_000;
-        for invalid in [None, Some(0), Some(500_000), Some(u64::MAX)] {
-            assert_eq!(usable_daq_utc(invalid, wall), wall);
-        }
-        assert_eq!(usable_daq_utc(Some(wall as u64 + 1234), wall), wall + 1234);
-        let router = Router::new(RouterConfig::new([]));
-        crate::telemetry_task::refresh_host_network_time(&router, wall as u64);
-        let utc = router.network_time().unwrap().unix_time_ms.unwrap();
-        assert!((wall as u64..wall as u64 + 1000).contains(&utc));
-    }
-
-    #[test]
-    fn daq_deadline_uses_t_zero_not_launch_button_or_reconnect_time() {
-        use crate::telemetry_db::{LaunchClockKind, LaunchClockMsg};
-        let now = 1_800_000_000_000;
-        let clock = crate::state::launch_countdown_clock(now);
-        let decode = |bytes: Vec<u8>| -> (u64, u64) {
-            (
-                u64::from_le_bytes(bytes[..8].try_into().unwrap()),
-                u64::from_le_bytes(bytes[8..].try_into().unwrap()),
-            )
-        };
-        let expected = (17, (now + 130_000) as u64);
-        assert_eq!(
-            decode(daq_log_clock_payload(17, &clock, now, now).unwrap()),
-            expected
-        );
-        assert_eq!(
-            decode(daq_log_clock_payload(17, &clock, now + 50_000, now + 50_000).unwrap()),
-            expected
-        );
-        let pilot = LaunchClockMsg {
-            kind: LaunchClockKind::TPlus,
-            anchor_timestamp_ms: Some(now + 10_000),
-            duration_ms: None,
-        };
-        assert_eq!(
-            decode(daq_log_clock_payload(17, &pilot, now + 10_000, now + 10_000).unwrap()),
-            expected
-        );
-        assert_eq!(
-            decode(daq_log_clock_payload(17, &LaunchClockMsg::idle(), now, now).unwrap()),
-            (0, 0)
-        );
-        assert!(daq_log_clock_payload(0, &clock, now, now).is_err());
-        assert!(daq_log_clock_payload(17, &crate::state::launch_countdown_clock(0), 0, 0).is_err());
-    }
-
-    #[test]
-    fn model_virtual_utc_deadline_is_stable_across_pause_and_late_ascent() {
-        use crate::telemetry_db::{LaunchClockKind, LaunchClockMsg};
-        let epoch = 1_767_225_600_000i64;
-        let start = epoch + 100_000;
-        let clock = crate::state::launch_countdown_clock(start);
-        let deadline = |clock: &LaunchClockMsg, now: i64| {
-            let bytes = daq_log_clock_payload(17, clock, now, now).unwrap();
-            u64::from_le_bytes(bytes[8..].try_into().unwrap())
-        };
-        let expected = (start + 130_000) as u64;
-        assert_eq!(deadline(&clock, start), expected);
-        assert_eq!(deadline(&clock, start + 833), expected);
-        assert_eq!(deadline(&clock, start + 833), expected); // paused model
-        let ascent = LaunchClockMsg {
-            kind: LaunchClockKind::TPlus,
-            anchor_timestamp_ms: Some(start + 10_000),
-            duration_ms: None,
-        };
-        assert_eq!(deadline(&ascent, start + 10_000), expected);
-        assert_eq!(deadline(&ascent, start + 12_500), expected);
-    }
-
-    #[test]
-    fn daq_launch_cache_survives_groundstation_restart_without_extending_run() {
-        let path = std::env::temp_dir().join(format!("gs-daq-clock-{}.json", std::process::id()));
-        let values = PersistentVariables {
-            daq_log_clock: [123, 1_800_000_130_000],
-            ..Default::default()
-        };
-        persist(&path, values).unwrap();
-        assert_eq!(load(&path).daq_log_clock, values.daq_log_clock);
-        persist(&path, PersistentVariables::default()).unwrap();
-        assert_eq!(load(&path).daq_log_clock, [0, 0]);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn daq_retained_launch_clock_recovers_after_either_router_restarts() {
-        crate::telemetry_schema::initialize().unwrap();
-        let ty = crate::telemetry_schema::data_type("DAQ_LOG_CLOCK");
-        let ground_link: Arc<Mutex<Option<Arc<Router>>>> = Default::default();
-        let daq_link: Arc<Mutex<Option<Arc<Router>>>> = Default::default();
-        let observed: Arc<Mutex<Vec<Vec<u8>>>> = Default::default();
-        let expected: Vec<u8> = [123u64.to_le_bytes(), 1_800_000_130_000u64.to_le_bytes()].concat();
-        let make_ground = || {
-            let r = Arc::new(Router::new(RouterConfig::new([]).with_sender("GS")));
-            r.enable_network_variable(ty, NetworkVariablePermissions::READ_WRITE)
-                .unwrap();
-            r.seed_managed_variable(
-                packet_bytes("DAQ_LOG_CLOCK", "SD_CARD", Arc::from(expected.clone())).unwrap(),
-            )
-            .unwrap();
-            let link = daq_link.clone();
-            r.add_side_packet("fill", move |p| {
-                let receiver = link.lock().unwrap().clone();
-                receiver.map_or(Ok(()), |r| r.rx_from_side(p, 0))
-            });
-            r
-        };
-        let make_daq = || {
-            let r = Arc::new(Router::new(RouterConfig::new([]).with_sender("DAQ")));
-            r.enable_network_variable(ty, NetworkVariablePermissions::READ_ONLY)
-                .unwrap();
-            let observations = observed.clone();
-            r.on_network_variable_update(ty, move |p| {
-                observations.lock().unwrap().push(p.payload().to_vec());
-                Ok(())
-            })
-            .unwrap();
-            let link = ground_link.clone();
-            r.add_side_packet("can", move |p| {
-                let receiver = link.lock().unwrap().clone();
-                receiver.map_or(Ok(()), |r| r.rx_from_side(p, 0))
-            });
-            r
-        };
-        let mut ground = make_ground();
-        let mut daq = make_daq();
-        for round in 0..3 {
-            if round == 1 {
-                *ground_link.lock().unwrap() = None;
-                ground = make_ground();
-            }
-            if round == 2 {
-                *daq_link.lock().unwrap() = None;
-                daq = make_daq();
-            }
-            *ground_link.lock().unwrap() = Some(ground.clone());
-            *daq_link.lock().unwrap() = Some(daq.clone());
-            if round == 2 {
-                observed.lock().unwrap().clear();
-            }
-            ground.announce_discovery().unwrap();
-            daq.announce_discovery().unwrap();
-            daq.request_managed_variable(ty).unwrap();
-            for _ in 0..32 {
-                ground.process_all_queues().unwrap();
-                daq.process_all_queues().unwrap();
-            }
-            assert_eq!(
-                observed.lock().unwrap().last(),
-                Some(&expected),
-                "restart round {round}"
-            );
-            // Also prove the new GS instance can deliver a changed clock, not
-            // merely that DAQ still remembers the value from before restart.
-            let changed: Vec<u8> =
-                [124u64.to_le_bytes(), 1_800_000_140_000u64.to_le_bytes()].concat();
-            ground
-                .set_network_variable(
-                    packet_bytes("DAQ_LOG_CLOCK", "SD_CARD", Arc::from(changed.clone())).unwrap(),
-                )
-                .unwrap();
-            for _ in 0..32 {
-                ground.process_all_queues().unwrap();
-                daq.process_all_queues().unwrap();
-            }
-            assert_eq!(observed.lock().unwrap().last(), Some(&changed));
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            ground
-                .set_network_variable(
-                    packet_bytes("DAQ_LOG_CLOCK", "SD_CARD", Arc::from(expected.clone())).unwrap(),
-                )
-                .unwrap();
-            for _ in 0..32 {
-                ground.process_all_queues().unwrap();
-                daq.process_all_queues().unwrap();
-            }
-        }
-        // Release simulated cable endpoints; callbacks must not leak routers.
-        *ground_link.lock().unwrap() = None;
-        *daq_link.lock().unwrap() = None;
-    }
-
-    #[test]
-    fn legacy_rate_cache_preserves_only_runtime_settings() {
-        let values: PersistentVariables = serde_json::from_str(
-            r#"{"av_bay_underglow":true,"flight_buzzer":true,"flight_state":6,"rf_telemetry_rate_hz":2,"fc_telemetry_rate_hz":4}"#,
-        ).unwrap();
-        assert!(values.av_bay_underglow);
-        assert!(values.flight_buzzer);
-        assert_eq!(values.flight_state, 6);
-        let saved = serde_json::to_value(values).unwrap();
-        assert!(saved.get("rf_telemetry_rate_hz").is_none());
-        assert!(saved.get("fc_telemetry_rate_hz").is_none());
-    }
-
-    #[test]
-    fn missing_cache_defaults_to_off() {
-        let path = std::env::temp_dir().join(format!(
-            "gs26-missing-network-vars-{}.json",
-            std::process::id()
-        ));
-        assert!(!load(&path).av_bay_underglow);
-    }
-
-    #[test]
-    fn persisted_cache_round_trips() {
-        let path =
-            std::env::temp_dir().join(format!("gs26-network-vars-{}.json", std::process::id()));
-        persist(
-            &path,
-            PersistentVariables {
-                av_bay_underglow: true,
-                flight_buzzer: true,
-                flight_state: 6,
-                daq_log_clock: [0, 0],
-                daq_log_last_session: 0,
-            },
-        )
-        .unwrap();
-        assert!(load(&path).av_bay_underglow);
-        assert!(load(&path).flight_buzzer);
-        assert_eq!(load(&path).flight_state, 6);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn persisted_toggle_survives_two_process_style_reloads() {
-        let path = std::env::temp_dir().join(format!(
-            "gs26-network-vars-toggle-{}.json",
-            std::process::id()
-        ));
-        persist(
-            &path,
-            PersistentVariables {
-                av_bay_underglow: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-
-        let mut first_restart = VariableStore::new(path.clone());
-        assert!(!toggle_persisted(&mut first_restart).unwrap());
-        assert!(!load(&path).av_bay_underglow);
-
-        let mut second_restart = VariableStore::new(path.clone());
-        assert!(toggle_persisted(&mut second_restart).unwrap());
-        assert!(load(&path).av_bay_underglow);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn flight_state_changes_survive_process_style_reloads() {
-        let path = std::env::temp_dir().join(format!(
-            "gs26-flight-state-restarts-{}.json",
-            std::process::id()
-        ));
-        persist(&path, PersistentVariables::default()).unwrap();
-
-        for expected in [1, 0, 1] {
-            let mut restarted = VariableStore::new(path.clone());
-            set_persisted_flight_state(&mut restarted, expected).unwrap();
-            assert_eq!(load(&path).flight_state, expected);
-        }
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn corrupt_out_of_range_flight_state_fails_safe() {
-        let path = std::env::temp_dir().join(format!(
-            "gs26-invalid-flight-state-{}.json",
-            std::process::id()
-        ));
-        fs::write(&path, br#"{"flight_state":255}"#).unwrap();
-        assert_eq!(load(&path).flight_state, 0);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn network_variable_reaches_a_read_only_avionics_peer() {
-        crate::telemetry_schema::initialize().unwrap();
-        let source = Arc::new(Router::new(
-            RouterConfig::new([]).with_sender(Board::GroundStation.sender_id()),
-        ));
-        let peer = Arc::new(Router::new(RouterConfig::new([]).with_sender("RF")));
-        let ty = crate::telemetry_schema::data_type(UNDERGLOW_TYPE);
-        source
-            .enable_network_variable(ty, NetworkVariablePermissions::READ_WRITE)
-            .unwrap();
-        peer.enable_network_variable(ty, NetworkVariablePermissions::READ_ONLY)
-            .unwrap();
-
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let observed_callback = observed.clone();
-        peer.on_network_variable_update(ty, move |packet| {
-            observed_callback
-                .lock()
-                .unwrap()
-                .push(packet.payload().to_vec());
-            Ok(())
-        })
-        .unwrap();
-
-        let peer_rx = peer.clone();
-        source.add_side_packet("to-rf", move |packet| peer_rx.rx_from_side(packet, 0));
-        let source_rx = source.clone();
-        peer.add_side_packet("to-gs", move |packet| source_rx.rx_from_side(packet, 0));
-
-        source
-            .set_network_variable(packet(UNDERGLOW_TYPE, "AV_BAY_UNDERGLOW_OWNER", 1).unwrap())
-            .unwrap();
-        source.process_all_queues().unwrap();
-        peer.process_all_queues().unwrap();
-        assert_eq!(*observed.lock().unwrap(), vec![vec![1]]);
-    }
-
-    #[test]
-    fn flight_buzzer_targets_only_the_discovered_flight_controller() {
-        crate::telemetry_schema::initialize().unwrap();
-        let packet = packet(FLIGHT_BUZZER_TYPE, "FLIGHT_CONTROLLER", 1).unwrap();
-        assert_eq!(
-            packet.endpoints(),
-            &[crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER")]
-        );
-        assert_eq!(packet.payload(), &[1]);
-    }
-
-    #[test]
-    fn kg50_calibration_packet_has_separate_type_and_tare() {
-        crate::telemetry_schema::initialize().unwrap();
-        let mut cfg = crate::loadcell::LoadcellCalibrationFile::default();
-        cfg.extra_channels.insert(
-            "kg50".into(),
-            crate::loadcell::GenericCalibrationChannel {
-                linear: crate::loadcell::ChannelLinear {
-                    m: Some(2.0),
-                    b: Some(1.0),
-                },
-                zero_raw: Some(3.0),
-                ..Default::default()
-            },
-        );
-        let packet = kg50_calibration_packet(&cfg).unwrap();
-        assert_eq!(
-            packet.data_type(),
-            crate::telemetry_schema::data_type("DAQ_KG50_CALIBRATION")
-        );
-        assert_eq!(
-            packet.endpoints(),
-            &[crate::telemetry_schema::endpoint("SD_CARD")]
-        );
-        let decoded: Vec<f32> = packet
-            .payload()
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-            .collect();
-        assert_eq!(decoded, vec![1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 7.0]);
-        assert_eq!(calibration_packet(&cfg).unwrap().payload().len(), 16);
-    }
-
-    #[test]
-    fn daq_calibration_packet_contains_all_linear_coefficients() {
-        crate::telemetry_schema::initialize().unwrap();
-        let mut cfg = crate::loadcell::LoadcellCalibrationFile::default();
-        cfg.ch1.m = Some(2.0);
-        cfg.ch1.b = Some(-3.0);
-        cfg.iadc.m = Some(4.5);
-        cfg.iadc.b = Some(6.0);
-        let packet = calibration_packet(&cfg).unwrap();
-        let decoded: Vec<f32> = packet
-            .payload()
-            .chunks_exact(4)
-            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
-            .collect();
-        assert_eq!(decoded, vec![2.0, -3.0, 4.5, 6.0]);
-    }
-
-    #[test]
-    fn rrls_startup_has_no_gs_owned_defaults_and_cannot_publish_controls() {
-        crate::telemetry_schema::initialize().unwrap();
-        let observer = Router::new(RouterConfig::new([]).with_sender("RRLS"));
-        initialize_for_role(&observer, true).unwrap();
-        for name in [UNDERGLOW_TYPE, FLIGHT_BUZZER_TYPE, FLIGHT_STATE_TYPE] {
-            let ty = crate::telemetry_schema::data_type(name);
-            assert!(observer.get_cached_network_variable(ty).unwrap().is_none());
-        }
-        assert!(
-            observer
-                .set_network_variable(packet(FLIGHT_STATE_TYPE, "FLIGHT_STATE", 0).unwrap())
-                .is_err()
-        );
-        observer.process_all_queues().unwrap();
-        assert!(
-            observer
-                .get_cached_network_variable(crate::telemetry_schema::data_type(FLIGHT_STATE_TYPE))
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn flight_state_network_variable_reaches_a_read_only_avionics_peer() {
-        crate::telemetry_schema::initialize().unwrap();
-        let source = Arc::new(Router::new(
-            RouterConfig::new([]).with_sender(Board::GroundStation.sender_id()),
-        ));
-        let peer = Arc::new(Router::new(
-            RouterConfig::new([EndpointHandler::new_packet_handler(
-                crate::telemetry_schema::endpoint("FLIGHT_STATE"),
-                |_packet| Ok(()),
-            )])
-            .with_sender("FC"),
-        ));
-        let ty = crate::telemetry_schema::data_type(FLIGHT_STATE_TYPE);
-        source
-            .enable_network_variable(ty, NetworkVariablePermissions::READ_WRITE)
-            .unwrap();
-        peer.enable_network_variable(ty, NetworkVariablePermissions::READ_ONLY)
-            .unwrap();
-
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let observed_callback = observed.clone();
-        peer.on_network_variable_update(ty, move |packet| {
-            observed_callback.lock().unwrap().push(packet.payload()[0]);
-            Ok(())
-        })
-        .unwrap();
-        let peer_rx = peer.clone();
-        source.add_side_packet("to-fc", move |packet| peer_rx.rx_from_side(packet, 0));
-        let source_rx = source.clone();
-        peer.add_side_packet("to-gs", move |packet| source_rx.rx_from_side(packet, 0));
-
-        for state in [1, 0, 1] {
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            source
-                .set_network_variable(packet(FLIGHT_STATE_TYPE, "FLIGHT_STATE", state).unwrap())
-                .unwrap();
-            source.process_all_queues().unwrap();
-            peer.process_all_queues().unwrap();
-        }
-        assert_eq!(*observed.lock().unwrap(), vec![1, 0, 1]);
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod thermal_wire_tests {
@@ -1165,558 +523,119 @@ mod thermal_wire_tests {
         );
         let values: Vec<f32> = p
             .payload()
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
             .collect();
         assert_eq!(values, vec![20., 0.25, 0., 0.]);
     }
 }
 
 #[cfg(test)]
-mod persistence_callback_tests {
-    use super::*;
-    #[test]
-    fn bootstrap_cache_without_discovered_readers_is_not_an_operational_receipt() {
-        const NAME: &str = "network_variables::persistence_callback_tests::bootstrap_cache_without_discovered_readers_is_not_an_operational_receipt";
-        if !isolated(NAME) {
-            return;
-        }
-        use sedsnet::router::RouterConfig;
-        use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-        crate::telemetry_schema::initialize().unwrap();
-        let names = [
-            FLIGHT_STATE_TYPE,
-            UNDERGLOW_TYPE,
-            FLIGHT_BUZZER_TYPE,
-            DAQ_CALIBRATION_TYPE,
-            DAQ_KG50_CALIBRATION_TYPE,
-            "DAQ_LOG_CLOCK",
-            "DAQ_THERMAL_CALIBRATION",
-            "DAQ_FILTER_CALIBRATION",
-            "DAQ_KG50_INPUT",
-        ];
-        let now = Arc::new(AtomicU64::new(0));
-        let clock = now.clone();
-        let source = Arc::new(Router::new_with_clock(
-            RouterConfig::new([]).with_sender("GS"),
-            Box::new(move || clock.load(Ordering::Relaxed)),
-        ));
-        initialize_for_role(&source, false).unwrap();
-        let clock = now.clone();
-        let peer = Arc::new(Router::new_with_clock(
-            RouterConfig::new([]).with_sender("DAQ"),
-            Box::new(move || clock.load(Ordering::Relaxed)),
-        ));
-        for name in names {
-            peer.enable_network_variable(
-                crate::telemetry_schema::data_type(name),
-                NetworkVariablePermissions::READ_ONLY,
-            )
-            .unwrap();
-        }
-        // Phase0 matches real bootstrap: sides exist, no RX worker/discovery yet.
-        let phase = Arc::new(AtomicU8::new(0));
-        let held = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-        let delivery_phase = phase.clone();
-        let received = held.clone();
-        let target = peer.clone();
-        source.add_side_packed("rocket_comms", move |bytes| {
-            match delivery_phase.load(Ordering::Relaxed) {
-                0 => Ok(()),
-                1 => target.rx_packed_from_side(bytes, 0),
-                _ => {
-                    received.lock().unwrap().push(bytes.to_vec());
-                    Ok(())
-                }
-            }
-        });
-        source.add_side_packed("umbilical_comms", |_| Ok(()));
-        let target = source.clone();
-        peer.add_side_packed("GS", move |bytes| target.rx_packed_from_side(bytes, 0));
-        assert_eq!(source.export_runtime_stats().sides.len(), 2);
-        assert!(
-            source
-                .export_topology()
-                .routes
-                .iter()
-                .all(|route| route.announcers.is_empty())
-        );
-        crate::qualification_requests::prime_initial_cache(&source, || {
-            let expected = if std::env::var("GS_SIM_POLICY_CORRECT_CONTROLS").as_deref() == Ok("1")
-                && std::env::var("GS_SIM_TRACE_API_REQUESTS").as_deref() == Ok("1")
-            {
-                Some(1)
-            } else {
-                None
-            };
-            assert_eq!(
-                crate::qualification_requests::bootstrap_phase_for_test(),
-                expected
-            );
-            assert_eq!(
-                std::thread::spawn(crate::qualification_requests::bootstrap_phase_for_test)
-                    .join()
-                    .unwrap(),
-                None,
-                "other threads must never inherit bootstrap exception"
-            );
-            publish_current(&source)
+mod persistence_callback_tests;
+
+/// Read a legacy durable pair without stamping or inferring its launch T0.
+pub fn persisted_daq_log_clock() -> Option<[u64; 2]> {
+    let guard = store()
+        .lock()
+        .expect("network-variable store lock poisoned");
+    guard.durable.then_some(guard.values.daq_log_clock)
+}
+
+mod network_confirmation;
+
+#[cfg(test)]
+#[path = "network_variables/takeover_confirm_tests.rs"]
+mod takeover_confirm_tests;
+
+#[cfg(test)]
+#[path = "network_variables/daq_clock_tests.rs"]
+mod daq_clock_tests;
+
+/// Retry the current durable metadata only with a live host admission lease.
+/// Closing admission pauses retries without changing their original revision.
+pub(crate) fn retry_pending_daq_log_clock_for_state(
+    state: &crate::state::AppState,
+    router: &Router,
+) -> Result<bool> {
+    let generation = crate::gse::automatic_generation(state);
+    let Some(_claim) = crate::gse::claim_operator_dispatch(state, generation) else {
+        return Ok(false);
+    };
+    retry_pending_daq_log_clock(router)
+}
+#[cfg(test)]
+mod clock_admission_tests;
+
+#[cfg(test)]
+#[path = "network_variables/unknown_origin_tests.rs"]
+mod unknown_origin_tests;
+
+#[cfg(test)]
+mod automatic_idle_tests;
+
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AutomaticIdleTestSnapshot {
+    values: PersistentVariables,
+    revision: u64,
+    volatile: Option<AutomaticLiveIdentity>,
+    bytes: Option<Vec<u8>>,
+}
+#[cfg(test)]
+pub(crate) fn automatic_idle_test_snapshot() -> AutomaticIdleTestSnapshot {
+    let guard = store().lock().unwrap();
+    AutomaticIdleTestSnapshot {
+        values: guard.values,
+        revision: guard.revision,
+        volatile: guard.automatic_idle,
+        bytes: fs::read(&guard.path).ok(),
+    }
+}
+
+#[cfg(test)]
+impl AutomaticIdleTestSnapshot {
+    #[cfg(not(feature = "firmware_sim"))]
+    pub(crate) fn live_phase_identity(&self) -> Option<AutomaticPhaseIdentity> {
+        self.volatile.map(|live| AutomaticPhaseIdentity {
+            original: live.original(),
+            phase: live.phase(),
         })
-        .unwrap();
-        assert_eq!(
-            crate::qualification_requests::bootstrap_phase_for_test(),
-            None,
-            "phase must seal before any operational setter"
-        );
-        let bootstrap = names.map(|name| {
-            source
-                .get_cached_network_variable(crate::telemetry_schema::data_type(name))
-                .unwrap()
-                .unwrap()
-        });
-        assert!(source.export_reliable_pending_stats().is_empty());
-        println!(
-            "LIFECYCLE_BOOT cached9, packedSides2, knownAnnouncers0, API success, pendingOwners0; no end-to-end ACK implied"
-        );
-        phase.store(1, Ordering::Relaxed);
-        now.store(1000, Ordering::Relaxed);
-        peer.announce_discovery().unwrap();
-        source.announce_discovery().unwrap();
-        for _ in 0..30 {
-            source.process_all_queues().unwrap();
-            peer.process_all_queues().unwrap();
-        }
-        for (name, original) in names.iter().zip(&bootstrap) {
-            let ty = crate::telemetry_schema::data_type(name);
-            peer.request_managed_variable(ty).unwrap();
-            for _ in 0..8 {
-                source.process_all_queues().unwrap();
-                peer.process_all_queues().unwrap();
-            }
-            let value = peer.get_cached_network_variable(ty).unwrap().unwrap();
-            assert_eq!(
-                value.payload(),
-                original.payload(),
-                "bootstrap latest value {name}"
-            );
-            assert_eq!(
-                value.packet_id(),
-                original.packet_id(),
-                "bootstrap identity retained {name}"
-            );
-        }
-        assert!(
-            source
-                .export_topology()
-                .routes
-                .iter()
-                .any(|route| !route.announcers.is_empty())
-        );
-        println!(
-            "LIFECYCLE_DISCOVERY all9 real peer caches converge to original boot PacketIDs via discovery/managed refresh; separate from operational500ms"
-        );
-        phase.store(2, Ordering::Relaxed);
-        now.store(1100, Ordering::Relaxed);
-        set_flight_state(&source, 1).unwrap();
-        let pending = source.export_reliable_pending_stats();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(
-            pending[0].data_type,
-            crate::telemetry_schema::data_type(FLIGHT_STATE_TYPE)
-        );
-        assert_eq!(pending[0].pending_destinations.len(), 1);
-        println!(
-            "LIFECYCLE_OPERATIONAL one new State1 ID{} has one frozen owner; accepted UART-buffer bytes alone are not an ACK",
-            pending[0].packet_id
-        );
-        phase.store(1, Ordering::Relaxed);
-        for bytes in held.lock().unwrap().drain(..) {
-            peer.rx_packed_from_side(&bytes, 0).unwrap();
-        }
-        for _ in 0..8 {
-            source.process_all_queues().unwrap();
-            peer.process_all_queues().unwrap();
-        }
-        assert!(source.export_reliable_pending_stats().is_empty());
     }
-    #[test]
-    fn policy_qualified_actual_sdk_all_owner_receipts() {
-        const NAME: &str = "network_variables::persistence_callback_tests::policy_qualified_actual_sdk_all_owner_receipts";
-        if !isolated(NAME) {
-            return;
-        }
-        use sedsnet::router::{EndpointHandler, RouterConfig};
-        crate::telemetry_schema::initialize().unwrap();
-        let clock = || Box::new(|| crate::simulation_clock_ms().unwrap_or(0));
-        let source = Arc::new(Router::new_with_clock(
-            RouterConfig::new([]).with_sender("GS"),
-            clock(),
-        ));
-        let ty = crate::telemetry_schema::data_type(FLIGHT_STATE_TYPE);
-        for name in [FLIGHT_STATE_TYPE, UNDERGLOW_TYPE, FLIGHT_BUZZER_TYPE] {
-            source
-                .enable_network_variable(
-                    crate::telemetry_schema::data_type(name),
-                    NetworkVariablePermissions::READ_WRITE,
-                )
-                .unwrap();
-        }
-        let mut peers = Vec::new();
-        for (side, name) in ["RF", "FC"].into_iter().enumerate() {
-            let cosmetic = if name == "RF" {
-                "AV_BAY_UNDERGLOW_OWNER"
-            } else {
-                "FLIGHT_CONTROLLER"
-            };
-            let handlers = [
-                EndpointHandler::new_packet_handler(
-                    crate::telemetry_schema::endpoint("FLIGHT_STATE"),
-                    |_| Ok(()),
-                ),
-                EndpointHandler::new_packet_handler(
-                    crate::telemetry_schema::endpoint(cosmetic),
-                    |_| Ok(()),
-                ),
-            ];
-            let peer = Arc::new(Router::new_with_clock(
-                RouterConfig::new(handlers).with_sender(name),
-                clock(),
-            ));
-            for kind in [FLIGHT_STATE_TYPE, UNDERGLOW_TYPE, FLIGHT_BUZZER_TYPE] {
-                peer.enable_network_variable(
-                    crate::telemetry_schema::data_type(kind),
-                    NetworkVariablePermissions::READ_ONLY,
-                )
-                .unwrap();
-            }
-            let remote = peer.clone();
-            source.add_side_packed(name, move |bytes| remote.rx_packed_from_side(bytes, 0));
-            let primary = source.clone();
-            peer.add_side_packed("GS", move |bytes| primary.rx_packed_from_side(bytes, side));
-            peers.push(peer);
-        }
-        for p in &peers {
-            p.announce_discovery().unwrap();
-        }
-        source.announce_discovery().unwrap();
-        for _ in 0..8 {
-            source.process_all_queues().unwrap();
-            for p in &peers {
-                p.process_all_queues().unwrap();
-            }
-        }
-        let mut ids = std::collections::BTreeSet::new();
-        let states =
-            crate::qualification_requests::policy_states(cfg!(feature = "hitl_mode"), &[1, 0, 1])
-                .unwrap();
-        for (round, state) in states.into_iter().enumerate() {
-            crate::qualification_requests::in_controlled_round(round + 1, || {
-                set_flight_state(&source, state).unwrap();
-                set_underglow(&source, round != 1).unwrap();
-                set_flight_buzzer(&source, round != 1).unwrap();
-            });
-            ids.insert(
-                source
-                    .get_cached_network_variable(ty)
-                    .unwrap()
-                    .unwrap()
-                    .packet_id(),
-            );
-            for _ in 0..8 {
-                source.process_all_queues().unwrap();
-                for p in &peers {
-                    p.process_all_queues().unwrap();
-                }
-            }
-            assert!(source.export_reliable_pending_stats().is_empty());
-            for p in &peers {
-                assert_eq!(
-                    p.get_cached_network_variable(ty)
-                        .unwrap()
-                        .unwrap()
-                        .payload(),
-                    &[state]
-                );
-            }
-        }
-        assert_eq!(ids.len(), 3);
+    pub(crate) fn durable_unchanged(&self, previous: &Self) -> bool {
+        self.values == previous.values && self.bytes == previous.bytes
     }
+}
+
+#[cfg(test)]
+mod republish_backoff_tests {
+    use super::*;
+    /// Faithful bench run (S5=10, downlink lost): AV_BAY_UNDERGLOW and
+    /// FLIGHT_BUZZER republishes exhausted their ordered retries every
+    /// 10-15 s (90 frames each in 75 s) with the FC unreachable. Automatic
+    /// republishes now back off 10 -> 20 -> 30 s; an operator request
+    /// publishes at once and starts over.
     #[test]
-    fn policy_qualified_real_setters_publish_distinct_stable_idle_and_cosmetics() {
-        const NAME: &str = "network_variables::persistence_callback_tests::policy_qualified_real_setters_publish_distinct_stable_idle_and_cosmetics";
-        if !isolated(NAME) {
-            return;
-        }
-        crate::telemetry_schema::initialize().unwrap();
-        let router = Router::new_with_clock(
-            sedsnet::router::RouterConfig::new([]).with_sender("GS"),
-            Box::new(|| crate::simulation_clock_ms().unwrap_or(0)),
-        );
-        initialize_for_role(&router, false).unwrap();
-        let sent = Arc::new(Mutex::new(Vec::new()));
-        let output = sent.clone();
-        router.add_side_packet("captured-owner", move |packet| {
-            output.lock().unwrap().push(packet.clone());
-            Ok(())
-        });
-        router.clear_queues();
-        sent.lock().unwrap().clear();
-        let states =
-            crate::qualification_requests::policy_states(cfg!(feature = "hitl_mode"), &[1, 0, 1])
-                .unwrap();
-        for (round, (state, enabled)) in states.iter().zip([true, false, true]).enumerate() {
-            crate::qualification_requests::in_controlled_round(round + 1, || {
-                set_flight_state(&router, *state).unwrap();
-                set_underglow(&router, enabled).unwrap();
-                set_flight_buzzer(&router, enabled).unwrap();
-            });
-        }
-        let packets = sent.lock().unwrap();
-        for (name, expected) in [
-            (FLIGHT_STATE_TYPE, states),
-            (UNDERGLOW_TYPE, vec![1, 0, 1]),
-            (FLIGHT_BUZZER_TYPE, vec![1, 0, 1]),
-        ] {
-            let selected = packets
-                .iter()
-                .filter(|p| p.data_type() == crate::telemetry_schema::data_type(name))
-                .collect::<Vec<_>>();
-            assert_eq!(selected.len(), 3);
-            assert_eq!(
-                selected.iter().map(|p| p.payload()[0]).collect::<Vec<_>>(),
-                expected
-            );
-            let ids = selected
-                .iter()
-                .map(|p| p.packet_id())
-                .collect::<std::collections::BTreeSet<_>>();
-            assert_eq!(
-                ids.len(),
-                3,
-                "unchanged stableIdle must never coalesce explicit control IDs"
-            );
-        }
-    }
-    #[test]
-    fn repeated_sdk_flight_state_refreshes_keep_the_successfully_persisted_cache() {
-        const CHILD: &str = "GS_NETWORK_VARIABLE_PERSISTENCE_PROOF_CHILD";
-        const NAME: &str = "network_variables::persistence_callback_tests::repeated_sdk_flight_state_refreshes_keep_the_successfully_persisted_cache";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
-                .env(CHILD, "1")
-                .env_remove("GS_NETWORK_VARIABLE_CACHE")
-                .output()
-                .unwrap();
+    fn automatic_republish_backs_off_while_unconfirmed_and_resets_on_a_fresh_request() {
+        let second = std::time::Duration::from_secs(1);
+        let mut t = std::time::Instant::now();
+        let mut backoff = RepublishBackoff::default();
+        assert!(backoff.due(t), "the first republish is not held");
+        backoff.republished(t);
+        for wait in [10u32, 20, 30, 30] {
             assert!(
-                output.status.success(),
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
+                !backoff.due(t + second * wait - std::time::Duration::from_millis(1)),
+                "{wait}"
             );
-            println!("{}", String::from_utf8_lossy(&output.stdout));
-            return;
+            t += second * wait;
+            assert!(backoff.due(t), "{wait}");
+            backoff.republished(t);
         }
-        crate::telemetry_schema::initialize().unwrap();
-        let router = Router::new(sedsnet::router::RouterConfig::new([]).with_sender("RRLS"));
-        initialize_for_role(&router, true).unwrap();
-        let callbacks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let observed = callbacks.clone();
-        router
-            .on_network_variable_update(
-                crate::telemetry_schema::data_type(FLIGHT_STATE_TYPE),
-                move |_| {
-                    observed.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                },
-            )
-            .unwrap();
-        router
-            .rx(&packet(FLIGHT_STATE_TYPE, "FLIGHT_STATE", 1).unwrap())
-            .unwrap();
-        let path = store().lock().unwrap().path.clone();
-        assert_eq!(load(&path).flight_state, 1);
-        let mut rewrites = 0;
-        let mut callback_us = Vec::new();
-        for _ in 0..8 {
-            let mut tagged = fs::read(&path).unwrap();
-            tagged.extend_from_slice(b"     ");
-            fs::write(&path, &tagged).unwrap(); // Valid JSON whitespace detects an application replacement.
-            let now = std::time::Instant::now();
-            router
-                .rx(&packet(FLIGHT_STATE_TYPE, "FLIGHT_STATE", 1).unwrap())
-                .unwrap();
-            callback_us.push(now.elapsed().as_micros());
-            rewrites += usize::from(fs::read(&path).unwrap() != tagged);
-        }
-        println!(
-            "PERSISTENCE_PROOF {}",
-            serde_json::json!({"callbacks":callbacks.load(Ordering::SeqCst),"same_state_refreshes":8,"redundant_replacements":rewrites,"callback_us":callback_us})
-        );
-        assert_eq!(
-            callbacks.load(Ordering::SeqCst),
-            9,
-            "exercise actual unchanged SDK notifications"
-        );
-        assert_eq!(
-            rewrites, 0,
-            "successfully durable same-state refreshes must not rewrite the JSON cache"
-        );
-        // A same-value durable refresh must not even attempt the write path.
-        // A directory at the exact temporary-file name deterministically rejects writes.
-        let temporary = path.with_extension("json.tmp");
-        fs::create_dir(&temporary).unwrap();
-        router
-            .rx(&packet(FLIGHT_STATE_TYPE, "FLIGHT_STATE", 1).unwrap())
-            .unwrap();
-        let failed = router.rx(&packet(FLIGHT_STATE_TYPE, "FLIGHT_STATE", 2).unwrap());
+        backoff.reset();
         assert!(
-            failed.is_err(),
-            "changed update must retain the existing SDK persistence failure"
+            backoff.due(t),
+            "a fresh operator request or a confirmation starts over"
         );
-        assert_eq!(
-            flight_state(),
-            1,
-            "failed rename/write must not publish an uncommitted in-memory value"
-        );
-        assert_eq!(load(&path).flight_state, 1);
-        fs::remove_dir(&temporary).unwrap();
-        router
-            .rx(&packet(FLIGHT_STATE_TYPE, "FLIGHT_STATE", 2).unwrap())
-            .unwrap();
-        assert_eq!(
-            flight_state(),
-            2,
-            "same incoming value must retry after IO recovers"
-        );
-        assert_eq!(load(&path).flight_state, 2);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    fn isolated(name: &str) -> bool {
-        const CHILD: &str = "GS_VARIABLE_COMMIT_ISOLATED_TEST";
-        if std::env::var(CHILD).ok().as_deref() == Some(name) {
-            return true;
-        }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture", "--test-threads=1"])
-            .env(CHILD, name)
-            .env_remove("GS_NETWORK_VARIABLE_CACHE")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        false
-    }
-
-    #[test]
-    fn first_unchanged_sdk_state_still_creates_a_missing_durable_cache() {
-        const NAME: &str = "network_variables::persistence_callback_tests::first_unchanged_sdk_state_still_creates_a_missing_durable_cache";
-        if !isolated(NAME) {
-            return;
-        }
-        crate::telemetry_schema::initialize().unwrap();
-        let router = Router::new(sedsnet::router::RouterConfig::new([]).with_sender("RRLS"));
-        initialize_for_role(&router, true).unwrap();
-        let path = store().lock().unwrap().path.clone();
-        assert!(!path.exists());
-        let current = flight_state();
-        assert!(!store().lock().unwrap().durable);
-        router
-            .rx(&packet(FLIGHT_STATE_TYPE, "FLIGHT_STATE", current).unwrap())
-            .unwrap();
-        assert!(path.exists());
-        assert_eq!(load(&path).flight_state, current);
-        assert!(store().lock().unwrap().durable);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn equal_durable_local_commands_still_publish_distinct_fresh_packets() {
-        const NAME: &str = "network_variables::persistence_callback_tests::equal_durable_local_commands_still_publish_distinct_fresh_packets";
-        if !isolated(NAME) {
-            return;
-        }
-        crate::telemetry_schema::initialize().unwrap();
-        let router = Router::new(sedsnet::router::RouterConfig::new([]).with_sender("GS"));
-        initialize_for_role(&router, false).unwrap();
-        let sent = Arc::new(Mutex::new(Vec::new()));
-        let output = sent.clone();
-        let ty = crate::telemetry_schema::data_type(FLIGHT_STATE_TYPE);
-        router.add_side_packet("owner", move |packet| {
-            if packet.data_type() == ty {
-                output.lock().unwrap().push(packet.clone());
-            }
-            Ok(())
-        });
-        router.clear_queues();
-        sent.lock().unwrap().clear();
-        set_flight_state(&router, 1).unwrap();
-        set_flight_state(&router, 1).unwrap();
-        let packets = sent.lock().unwrap();
-        assert_eq!(
-            packets.len(),
-            2,
-            "disk suppression must never coalesce network commands"
-        );
-        assert_ne!(packets[0].packet_id(), packets[1].packet_id());
-        assert_eq!(packets[0].payload(), &[1]);
-        assert_eq!(packets[1].payload(), &[1]);
-        assert!(packets[1].timestamp() >= packets[0].timestamp());
-    }
-
-    #[test]
-    fn failed_store_commit_is_atomic_for_every_cached_field_and_retries() {
-        let path = std::env::temp_dir()
-            .join(format!(
-                "variable-atomic-{}-{}",
-                std::process::id(),
-                rand::random::<u128>()
-            ))
-            .join("cache.json");
-        let original = PersistentVariables {
-            av_bay_underglow: true,
-            flight_buzzer: true,
-            flight_state: 4,
-            daq_log_clock: [7, 123456],
-            daq_log_last_session: 7,
-        };
-        persist(&path, original).unwrap();
-        let mut state = VariableStore::new(path.clone());
-        assert!(state.durable);
-        let replacement = PersistentVariables {
-            av_bay_underglow: false,
-            flight_buzzer: false,
-            flight_state: 5,
-            daq_log_clock: [8, 123789],
-            daq_log_last_session: 8,
-        };
-        let temporary = path.with_extension("json.tmp");
-        fs::create_dir(&temporary).unwrap();
-        assert!(state.commit(replacement).is_err());
-        assert_eq!(state.values, original);
-        assert!(state.durable);
-        assert_eq!(load(&path), original);
-        fs::remove_dir(&temporary).unwrap();
-        state.commit(replacement).unwrap();
-        assert_eq!(state.values, replacement);
-        assert_eq!(load(&path), replacement);
-        // Also fail after a successful temporary-file write, at rename itself.
-        let saved = path.with_extension("saved");
-        fs::rename(&path, &saved).unwrap();
-        fs::create_dir(&path).unwrap();
-        assert!(state.commit(original).is_err());
-        assert_eq!(state.values, replacement);
-        assert_eq!(load(&saved), replacement);
-        fs::remove_dir(&path).unwrap();
-        fs::rename(&saved, &path).unwrap();
-        state.commit(original).unwrap();
-        assert_eq!(state.values, original);
-        assert_eq!(load(&path), original);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

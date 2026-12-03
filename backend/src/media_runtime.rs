@@ -119,7 +119,10 @@ impl VideoRuntime {
         std::fs::write(&config, CONFIG)?;
         let binary = std::env::var_os("GS_MEDIAMTX_BINARY").map(PathBuf::from);
         let host = std::env::var("GS_VIDEO_HOST").unwrap_or_default();
-        let child_password = password.clone();
+        let auth_url = relay_auth_url(
+            std::env::var("GS_VIDEO_AUTH_URL").ok().as_deref(),
+            std::env::var("GS_BIND_ADDRESS").ok().as_deref(),
+        )?;
         let task = tokio::spawn(async move {
             loop {
                 let result: Result<()> = async {
@@ -127,7 +130,7 @@ impl VideoRuntime {
                         Some(path) => path.clone(),
                         None => install(&directory).await?,
                     };
-                    let mut child = receiver_command(&executable, &config, &child_password, &host)
+                    let mut child = receiver_command(&executable, &config, &auth_url, &host)
                         .spawn().context("starting MediaMTX")?;
                     log::info!("managed MediaMTX started; RTSP :8554, WebRTC :8189; relay API/HLS/signaling on loopback");
                     let status = child.wait().await?;
@@ -192,7 +195,28 @@ fn persistent_password(path: &Path) -> Result<String> {
     }
 }
 
-fn receiver_command(binary: &Path, config: &Path, password: &str, host: &str) -> Command {
+/// Where the relay asks the station about each publish and read: this
+/// backend's own HTTP listener, over loopback when it listens on all
+/// interfaces.
+fn relay_auth_url(explicit: Option<&str>, bind: Option<&str>) -> Result<String> {
+    if let Some(url) = explicit.filter(|url| !url.is_empty()) {
+        return Ok(url.to_owned());
+    }
+    let mut address: std::net::SocketAddr = bind
+        .unwrap_or("0.0.0.0:3000")
+        .parse()
+        .context("invalid GS_BIND_ADDRESS")?;
+    if address.ip().is_unspecified() {
+        address.set_ip(if address.is_ipv4() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            std::net::Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    Ok(format!("http://{address}/api/video/relay-auth"))
+}
+
+fn receiver_command(binary: &Path, config: &Path, auth_url: &str, host: &str) -> Command {
     let mut command = Command::new(binary);
     command
         .arg(config)
@@ -207,13 +231,9 @@ fn receiver_command(binary: &Path, config: &Path, password: &str, host: &str) ->
         )
         .env("MTX_WEBRTCIPSFROMINTERFACES", "yes")
         .env("MTX_WEBRTCADDITIONALHOSTS", host)
-        .env("MTX_AUTHINTERNALUSERS_0_USER", "camera")
-        .env("MTX_AUTHINTERNALUSERS_0_PASS", password)
-        .env("MTX_AUTHINTERNALUSERS_0_PERMISSIONS_0_ACTION", "publish")
-        .env("MTX_AUTHINTERNALUSERS_1_USER", "groundstation")
-        .env("MTX_AUTHINTERNALUSERS_1_PASS", password)
-        .env("MTX_AUTHINTERNALUSERS_1_PERMISSIONS_0_ACTION", "read")
-        .env("MTX_AUTHINTERNALUSERS_1_PERMISSIONS_1_ACTION", "api");
+        // Credentials stay with the station, which answers each request.
+        .env("MTX_AUTHMETHOD", "http")
+        .env("MTX_AUTHHTTPADDRESS", auth_url);
     command
 }
 
@@ -327,7 +347,7 @@ mod tests {
         let command = receiver_command(
             Path::new("mediamtx"),
             Path::new("config.yml"),
-            "test-secret",
+            "http://127.0.0.1:3000/api/video/relay-auth",
             "192.168.7.3",
         );
         let env: std::collections::HashMap<_, _> = command
@@ -338,22 +358,71 @@ mod tests {
         assert_eq!(env["MTX_APIADDRESS"], "127.0.0.1:9997");
         assert_eq!(env["MTX_HLSADDRESS"], "127.0.0.1:8888");
         assert_eq!(env["MTX_WEBRTCADDRESS"], "127.0.0.1:8889");
-        assert_eq!(env["MTX_AUTHINTERNALUSERS_0_PASS"], "test-secret");
-        assert_eq!(env["MTX_AUTHINTERNALUSERS_1_PASS"], "test-secret");
+        // The station decides every publish (cameras are opt-in); the relay
+        // holds no credentials of its own.
+        assert_eq!(env["MTX_AUTHMETHOD"], "http");
         assert_eq!(
-            env["MTX_AUTHINTERNALUSERS_0_PERMISSIONS_0_ACTION"],
-            "publish"
+            env["MTX_AUTHHTTPADDRESS"],
+            "http://127.0.0.1:3000/api/video/relay-auth"
+        );
+        assert!(
+            !env.keys()
+                .any(|key| key.starts_with("MTX_AUTHINTERNALUSERS"))
         );
         assert_eq!(env["MTX_WEBRTCADDITIONALHOSTS"], "192.168.7.3");
-        assert!(!command.as_std().get_args().any(|arg| arg == "test-secret"));
+    }
+
+    #[test]
+    fn relay_asks_this_station_over_loopback() {
+        assert_eq!(
+            relay_auth_url(None, None).unwrap(),
+            "http://127.0.0.1:3000/api/video/relay-auth"
+        );
+        assert_eq!(
+            relay_auth_url(None, Some("0.0.0.0:8080")).unwrap(),
+            "http://127.0.0.1:8080/api/video/relay-auth"
+        );
+        assert_eq!(
+            relay_auth_url(None, Some("[::]:3000")).unwrap(),
+            "http://[::1]:3000/api/video/relay-auth"
+        );
+        assert_eq!(
+            relay_auth_url(None, Some("192.168.3.7:3000")).unwrap(),
+            "http://192.168.3.7:3000/api/video/relay-auth"
+        );
+        assert_eq!(
+            relay_auth_url(Some("http://web:3000/x"), Some("0.0.0.0:3000")).unwrap(),
+            "http://web:3000/x"
+        );
+        assert!(relay_auth_url(None, Some("nonsense")).is_err());
+        let lines: Vec<&str> = CONFIG.lines().map(str::trim_end).collect();
+        assert!(lines.contains(&"authMethod: http"));
+        assert!(
+            lines.contains(&"authHTTPExclude: []"),
+            "API requests need credentials too"
+        );
+        assert!(
+            lines.contains(&"  source: publisher"),
+            "no on-demand or always-on sources"
+        );
+        for key in ["runOnInit", "runOnDemand", "sourceOnDemand"] {
+            assert!(
+                !CONFIG.contains(key),
+                "{key} would start a camera without an operator"
+            );
+        }
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_kills_the_owned_child() {
         // An inert substitute, never download or run MediaMTX during unit tests.
-        let mut command =
-            receiver_command(Path::new("/bin/sh"), Path::new("-c"), "test-secret", "");
+        let mut command = receiver_command(
+            Path::new("/bin/sh"),
+            Path::new("-c"),
+            "http://127.0.0.1:9/",
+            "",
+        );
         let child = command.arg("exec sleep 60").spawn().unwrap();
         let pid = child.id().unwrap() as libc::pid_t;
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();

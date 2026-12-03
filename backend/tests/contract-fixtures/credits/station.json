@@ -1,0 +1,61 @@
+{
+  "credits": [
+    {
+      "id": "imagery",
+      "kind": "map_data",
+      "license": "Esri terms of use",
+      "name": "Esri World Imagery",
+      "text": "Imagery: Esri, Maxar, Earthstar Geographics and the GIS User Community",
+      "url": "https://www.esri.com/en-us/legal/terms/full-master-agreement"
+    },
+    {
+      "id": "terrain",
+      "kind": "map_data",
+      "license": "Open data, attribution required",
+      "name": "AWS Terrain Tiles (Terrarium)",
+      "text": "Terrain: Mapzen/Tilezen Terrain Tiles via AWS Open Data (SRTM, USGS 3DEP, GMTED2010, ETOPO1 and others)",
+      "url": "https://github.com/tilezen/joerd/blob/master/docs/attribution.md"
+    },
+    {
+      "id": "buildings",
+      "kind": "map_data",
+      "license": "Open Database License (ODbL) 1.0",
+      "name": "OpenStreetMap (via the Overpass API)",
+      "text": "Buildings: © OpenStreetMap contributors",
+      "url": "https://www.openstreetmap.org/copyright"
+    },
+    {
+      "id": "tokio",
+      "kind": "software",
+      "license": "MIT",
+      "name": "Tokio",
+      "text": "Tokio asynchronous runtime",
+      "url": "https://tokio.rs"
+    },
+    {
+      "id": "axum",
+      "kind": "software",
+      "license": "MIT",
+      "name": "Axum",
+      "text": "Axum web framework",
+      "url": "https://github.com/tokio-rs/axum"
+    },
+    {
+      "id": "sqlx",
+      "kind": "software",
+      "license": "MIT or Apache-2.0",
+      "name": "SQLx",
+      "text": "SQLx database toolkit",
+      "url": "https://github.com/launchbadge/sqlx"
+    },
+    {
+      "id": "sqlite",
+      "kind": "software",
+      "license": "Public domain",
+      "name": "SQLite",
+      "text": "SQLite database engine",
+      "url": "https://sqlite.org/copyright.html"
+    }
+  ],
+  "version": 1
+}

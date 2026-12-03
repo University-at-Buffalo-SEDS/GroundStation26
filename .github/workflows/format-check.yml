@@ -1,0 +1,28 @@
+name: Format and layout check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install rustfmt
+        run: rustup toolchain install stable --profile minimal --component rustfmt
+      - name: Rust formatting (workspace and path dependencies)
+        run: cargo +stable fmt --all --check
+      - name: Rust formatting (video transcoder)
+        run: cargo +stable fmt --manifest-path video_transcoder/Cargo.toml --all --check
+      - name: Source file size limit
+        run: python3 -m unittest tests.test_source_file_size

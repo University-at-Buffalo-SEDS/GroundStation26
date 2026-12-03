@@ -1,4 +1,5 @@
 //! Shared checklists: per-item transactions, durable completion, administrator templates.
+use crate::unpin::Mutex;
 use crate::{
     auth::{Permission, StreamRole},
     state::AppState,
@@ -14,14 +15,12 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, OnceLock},
 };
-#[cfg(not(feature = "hitl_mode"))]
 pub(crate) mod paired;
 // Shared wire definitions also serve the bounded paired-checklist model.
 // They are data only: importing a completion never invokes an engine transition.
 pub use paired_settings::checklists::{CompletionSource, Sequence};
-#[cfg(any(test, not(feature = "hitl_mode")))]
 #[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CompletionAction {
@@ -32,7 +31,6 @@ pub(crate) enum CompletionAction {
     },
     Clear,
 }
-#[cfg(any(test, not(feature = "hitl_mode")))]
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CompletionEvent {
@@ -67,8 +65,24 @@ pub struct Checklist {
 }
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub struct Signoff {
+    pub checklist_id: String,
+    pub checklist_title: String,
+    pub signed_by: String,
+    pub signed_at_ms: i64,
+    pub content_digest: String,
+    pub signed_revision: u64,
+    #[serde(default)]
+    pub invalidated_at_ms: Option<i64>,
+    #[serde(default)]
+    pub invalidation_reason: Option<String>,
+}
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Document {
     pub revision: u64,
+    #[serde(default)]
+    pub signoffs: Vec<Signoff>,
     #[serde(default)]
     completion_events: Vec<String>,
     pub enforce_before_launch: bool,
@@ -78,6 +92,7 @@ impl Default for Document {
     fn default() -> Self {
         Self {
             revision: 0,
+            signoffs: Vec::new(),
             completion_events: Vec::new(),
             enforce_before_launch: false,
             checklists: [
@@ -160,6 +175,21 @@ impl Default for Document {
 }
 impl Document {
     fn validate(&self) -> Result<(), String> {
+        if self.signoffs.len() > 1024
+            || self.signoffs.iter().any(|signature| {
+                !valid_id(&signature.checklist_id)
+                    || signature.signed_by.is_empty()
+                    || signature.signed_by.len() > 256
+                    || signature.checklist_title.len() > 120
+                    || signature.content_digest.len() != 64
+                    || !signature
+                        .content_digest
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit())
+            })
+        {
+            return Err("Invalid checklist sign-off audit history".into());
+        }
         if self.completion_events.len() > 128
             || self.completion_events.iter().any(|id| !valid_id(id))
             || self.completion_events.iter().collect::<HashSet<_>>().len()
@@ -217,15 +247,75 @@ impl Document {
         let missing: Vec<_> = self
             .checklists
             .iter()
-            .filter(|c| c.required_before_launch && c.items.iter().any(|i| !i.checked))
+            .filter(|c| {
+                c.required_before_launch
+                    && (c.items.iter().any(|i| !i.checked) || !self.signed_off(c))
+            })
             .map(|c| c.title.as_str())
             .collect();
         (!missing.is_empty()).then(|| {
             format!(
-                "Complete required checklists before launch: {}",
+                "Complete and sign off required checklists before launch: {}",
                 missing.join(", ")
             )
         })
+    }
+    fn signed_off(&self, list: &Checklist) -> bool {
+        let digest = checklist_digest(list);
+        !list.items.is_empty()
+            && list.items.iter().all(|item| item.checked)
+            && self.signoffs.iter().any(|signature| {
+                signature.checklist_id == list.id
+                    && signature.invalidated_at_ms.is_none()
+                    && signature.content_digest == digest
+            })
+    }
+    fn preserve_signoffs(&mut self, old: &Document, now: i64) {
+        // Audit metadata comes only from the server. Changes invalidate an
+        // approval permanently, even if the prior contents are restored later.
+        self.signoffs = old.signoffs.clone();
+        for signature in &mut self.signoffs {
+            if signature.invalidated_at_ms.is_none()
+                && !self.checklists.iter().any(|list| {
+                    list.id == signature.checklist_id
+                        && checklist_digest(list) == signature.content_digest
+                })
+            {
+                signature.invalidated_at_ms = Some(now);
+                signature.invalidation_reason =
+                    Some("Checklist contents or completion changed".into());
+            }
+        }
+    }
+    fn sign(&mut self, request: &Sign, actor: &str, now: i64) -> Result<(), String> {
+        if request.revision != self.revision {
+            return Err("Checklists changed; review the latest version before signing".into());
+        }
+        let list = self
+            .checklists
+            .iter()
+            .find(|list| list.id == request.checklist_id)
+            .ok_or("Checklist no longer exists")?;
+        if list.items.is_empty() || list.items.iter().any(|item| !item.checked) {
+            return Err("Complete every checklist item before signing off".into());
+        }
+        if self.signed_off(list) {
+            return Err("Checklist is already signed off".into());
+        }
+        if self.signoffs.len() >= 1024 {
+            return Err("Sign-off audit history is full; archive this checklist document before adding approvals".into());
+        }
+        self.signoffs.push(Signoff {
+            checklist_id: list.id.clone(),
+            checklist_title: list.title.clone(),
+            signed_by: actor.into(),
+            signed_at_ms: now,
+            content_digest: checklist_digest(list),
+            signed_revision: self.revision,
+            invalidated_at_ms: None,
+            invalidation_reason: None,
+        });
+        Ok(())
     }
     fn check(&mut self, request: &Check, actor: &str, now: i64) -> Result<(), String> {
         let item = self
@@ -244,7 +334,6 @@ impl Document {
         item.completed_at_ms = request.checked.then_some(now);
         Ok(())
     }
-    #[cfg(any(test, not(feature = "hitl_mode")))]
     fn complete_sequence(&mut self, sequence: Sequence, now: i64) -> bool {
         let mut changed = false;
         for item in self.checklists.iter_mut().flat_map(|list| &mut list.items) {
@@ -261,7 +350,6 @@ impl Document {
         }
         changed
     }
-    #[cfg(any(test, not(feature = "hitl_mode")))]
     fn clear_sequence_completions(&mut self) -> bool {
         let mut changed = false;
         for item in self.checklists.iter_mut().flat_map(|list| &mut list.items) {
@@ -281,6 +369,7 @@ impl Document {
         }
         // Receipt history is server-owned, including when an older UI omits it.
         next.completion_events = self.completion_events.clone();
+        next.signoffs = self.signoffs.clone();
         next.validate()?;
         // Completion metadata is server-owned. Changed wording invalidates completion.
         for list in &mut next.checklists {
@@ -309,6 +398,16 @@ impl Document {
         *self = next;
         Ok(())
     }
+}
+fn checklist_digest(list: &Checklist) -> String {
+    ring::digest::digest(
+        &ring::digest::SHA256,
+        &serde_json::to_vec(list).expect("checklist serialization"),
+    )
+    .as_ref()
+    .iter()
+    .map(|byte| format!("{byte:02x}"))
+    .collect()
 }
 fn valid_id(s: &str) -> bool {
     !s.is_empty()
@@ -342,6 +441,7 @@ fn serialize_document(document: &Document) -> Result<Vec<u8>, String> {
     serde_json::to_writer_pretty(&mut writer, document).map_err(|error| error.to_string())?;
     Ok(writer.0)
 }
+#[derive(Clone)]
 struct Store {
     path: PathBuf,
     document: Document,
@@ -377,12 +477,28 @@ impl Store {
     ) -> Result<Document, String> {
         let mut next = self.document.clone();
         operation(&mut next)?;
+        let signatures = next.signoffs.clone();
+        next.preserve_signoffs(
+            &self.document,
+            crate::telemetry_task::get_current_timestamp_ms() as i64,
+        );
+        // Only a sign operation appends; template editing replaces client audit
+        // with server history before reaching here.
+        next.signoffs
+            .extend(signatures.into_iter().skip(self.document.signoffs.len()));
         next.validate()?;
         next.revision = self
             .document
             .revision
             .checked_add(1)
             .ok_or("Checklist revision overflow")?;
+        self.persist(next)
+    }
+    /// Writes `next` durably (temporary file, fsync, rename, directory fsync)
+    /// and only then makes it this store's document. On failure the document
+    /// is unchanged, so `document` is always what the file holds.
+    fn persist(&mut self, next: Document) -> Result<Document, String> {
+        next.validate()?;
         let data = serialize_document(&next)?;
         let parent = self
             .path
@@ -402,6 +518,8 @@ impl Store {
                 .write(true)
                 .open(&tmp)?;
             file.write_all(&data)?;
+            #[cfg(test)]
+            crate::disk_stall::wait(crate::disk_stall::Site::Checklists);
             file.sync_all()?;
             std::fs::rename(&tmp, &self.path)?;
             std::fs::File::open(parent)?.sync_all()?;
@@ -415,26 +533,100 @@ impl Store {
         Ok(next)
     }
 }
+// The station's checklist document.
+//
+// `STORE` holds the authoritative in-memory copy and is only ever locked for
+// in-memory work: readers (the Launch gate in `launch_block`, every
+// action-policy refresh, the Launch sends and the routes) never wait on disk.
+// Writers go through `mutate`, which serializes them on `WRITER` and performs
+// the durable write on a private copy with `STORE` released. Lock order:
+// (GSE runtime) -> `WRITER` -> `STORE`; nothing holding `WRITER` or `STORE`
+// takes the GSE runtime lock.
+//
+// What callers see:
+// - A write returns only after its document is durable (or with the write's
+//   error), exactly as before. A caller may therefore wait for its own (and an
+//   earlier queued) write, but never blocks readers while it does.
+// - The in-memory document changes only after the file holds it: readers
+//   during an in-flight write see the last durable document, never one that a
+//   failed write could still lose. A failed write leaves memory unchanged.
+// - Writes are applied one at a time, each to the newest durable document, so
+//   an older document can never overwrite a newer one on disk.
 static STORE: OnceLock<Mutex<Result<Store, String>>> = OnceLock::new();
+static WRITER: Mutex<()> = Mutex::new(());
 fn store() -> &'static Mutex<Result<Store, String>> {
-    STORE.get_or_init(|| {
-        Mutex::new(Store::open(
-            std::env::var_os("GS_CHECKLISTS_FILE")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("backend/data/checklists.json")),
-        ))
-    })
+    STORE.get_or_init(|| Mutex::new(Store::open(store_path())))
 }
-fn access<T>(f: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
-    let mut guard = store().lock().map_err(|_| "Checklist store unavailable")?;
-    match guard.as_mut() {
+/// The checklist document file: `GS_CHECKLISTS_FILE`, else the station default.
+fn store_path() -> PathBuf {
+    std::env::var_os("GS_CHECKLISTS_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(default_store_path)
+}
+fn default_store_path() -> PathBuf {
+    #[cfg(not(test))]
+    {
+        PathBuf::from("backend/data/checklists.json")
+    }
+    // Every in-process test shares this one process-wide store, and every
+    // action-policy refresh reads it under the store lock. The default path is
+    // inside the source tree, so tests that record or reset sequence
+    // completions fsynced (and carried between runs) a shared file there while
+    // holding that lock; a slow disk stalled every other test's policy refresh
+    // for seconds and aged its freshness windows. Tests never touch operator
+    // data: an unconfigured test process gets its own private file instead.
+    #[cfg(test)]
+    {
+        static PATH: OnceLock<PathBuf> = OnceLock::new();
+        PATH.get_or_init(|| {
+            std::env::temp_dir()
+                .join(format!(
+                    "groundstation-checklists-test-{}-{}",
+                    std::process::id(),
+                    rand::random::<u128>()
+                ))
+                .join("checklists.json")
+        })
+        .clone()
+    }
+}
+/// Reads the in-memory document. Never waits on disk I/O: `STORE` is only held
+/// for in-memory work.
+fn access<T>(f: impl FnOnce(&Store) -> Result<T, String>) -> Result<T, String> {
+    let guard = store().lock().map_err(|_| "Checklist store unavailable")?;
+    match guard.as_ref() {
         Ok(store) => f(store),
         Err(error) => Err(error.clone()),
     }
 }
+/// Holds off other checklist writers (not readers) while a write is prepared,
+/// written and published.
+fn writer() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    WRITER
+        .lock()
+        .map_err(|_| "Checklist store unavailable".into())
+}
+/// Runs a checklist write on a private copy of the store with `STORE`
+/// released, then publishes that copy. `Store::persist` changes the copy's
+/// document only once the file holds it, so the published document is always
+/// the durable one, also when `f` fails after (or before) writing.
+fn mutate<T>(f: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
+    let _writer = writer()?;
+    let mut working = access(|store| Ok(store.clone()))?;
+    let result = f(&mut working);
+    let mut guard = store().lock().map_err(|_| "Checklist store unavailable")?;
+    if let Ok(store) = guard.as_mut() {
+        *store = working;
+    }
+    result
+}
+/// Why the checklists hold Launch. Never waits on disk I/O (see `STORE`): the
+/// command loop reaches it through the Launch sends and through the policy
+/// refresh that precedes queueing an Abort.
 pub fn launch_block() -> Option<String> {
-    #[cfg(not(feature = "hitl_mode"))]
-    if let Some(reason) = paired::extra_launch_block() {
+    if !crate::runtime_mode::is_hitl()
+        && let Some(reason) = paired::extra_launch_block()
+    {
         return Some(reason);
     }
     access(|s| Ok(s.document.launch_block()))
@@ -442,11 +634,9 @@ pub fn launch_block() -> Option<String> {
 }
 /// Called only after a successful, durably recorded sequence completion.
 /// It is deliberately event-driven: refreshing/restarting never rechecks a manually cleared item.
-#[cfg(not(feature = "hitl_mode"))]
 pub(crate) fn sequence_completed(event: &CompletionEvent) -> Result<(), String> {
-    access(|store| store.record_sequence(event))
+    mutate(|store| store.record_sequence(event))
 }
-#[cfg(any(test, not(feature = "hitl_mode")))]
 impl Store {
     fn record_sequence(&mut self, event: &CompletionEvent) -> Result<(), String> {
         if !valid_id(&event.id) {
@@ -498,12 +688,11 @@ impl Store {
         Ok(())
     }
 }
-#[cfg(not(feature = "hitl_mode"))]
 pub(crate) fn reset_sequence_completions() -> Result<(), String> {
     if paired::requested() {
         return Ok(());
     } // Explicit reset events are durable in local qualification.
-    access(|store| {
+    mutate(|store| {
         let mut next = store.document.clone();
         if next.clear_sequence_completions() {
             store.update(|document| {
@@ -521,6 +710,147 @@ struct Check {
     item_id: String,
     checked: bool,
 }
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Sign {
+    checklist_id: String,
+    revision: u64,
+}
+async fn sign_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<Sign>,
+) -> Response {
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::SignChecklists).await {
+            Ok(principal) if !principal.anonymous => principal,
+            Ok(_) => {
+                return (StatusCode::FORBIDDEN, "Sign in to sign off a checklist").into_response();
+            }
+            Err(error) => return error,
+        };
+    if !crate::runtime_mode::is_hitl()
+        && let Some(reason) = paired::extra_launch_block()
+    {
+        return (StatusCode::CONFLICT, reason).into_response();
+    }
+    if !crate::runtime_mode::is_hitl() && paired::requested() {
+        let result = paired::sign(
+            &request,
+            principal.username.as_deref().expect("authenticated signer"),
+            crate::telemetry_task::get_current_timestamp_ms() as i64,
+        )
+        .await;
+        if result.is_ok() {
+            crate::sequences::refresh_action_policy_now(&state);
+        }
+        return response(result);
+    }
+    let result = mutate(|store| {
+        store.update(|document| {
+            document.sign(
+                &request,
+                principal
+                    .username
+                    .as_deref()
+                    .expect("authenticated checklist signer"),
+                crate::telemetry_task::get_current_timestamp_ms() as i64,
+            )
+        })
+    });
+    if result.is_ok() {
+        crate::sequences::refresh_action_policy_now(&state);
+    }
+    response(result)
+}
+async fn export_lists(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(error) = principal(&state, &headers, false).await {
+        return error;
+    }
+    match access(|store| Ok(store.document.clone())) {
+        Ok(document) => (
+            [(
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=checklists.json",
+            )],
+            Json(document),
+        )
+            .into_response(),
+        Err(error) => (StatusCode::CONFLICT, error).into_response(),
+    }
+}
+fn signoff_csv(document: &Document) -> String {
+    fn cell(value: &str) -> String {
+        let safe = if value.trim_start().starts_with(['=', '+', '-', '@']) {
+            format!("'{value}")
+        } else {
+            value.into()
+        };
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    }
+    let mut csv = "checklist_id,checklist_title,status,signed_by,signed_at_ms,signed_revision,content_digest,invalidated_at_ms,invalidation_reason\r\n".to_owned();
+    for list in &document.checklists {
+        let history: Vec<_> = document
+            .signoffs
+            .iter()
+            .filter(|signature| signature.checklist_id == list.id)
+            .collect();
+        if history.is_empty() {
+            csv.push_str(&format!(
+                "{},{},unsigned,,,,,,\r\n",
+                cell(&list.id),
+                cell(&list.title)
+            ));
+        }
+    }
+    for signature in &document.signoffs {
+        let columns: [&str; 9] = [
+            &signature.checklist_id,
+            &signature.checklist_title,
+            if signature.invalidated_at_ms.is_some() {
+                "invalidated"
+            } else {
+                "signed_off"
+            },
+            &signature.signed_by,
+            &signature.signed_at_ms.to_string(),
+            &signature.signed_revision.to_string(),
+            &signature.content_digest,
+            &signature
+                .invalidated_at_ms
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            signature.invalidation_reason.as_deref().unwrap_or(""),
+        ];
+        let row = columns.map(cell).join(",");
+        csv.push_str(&row);
+        csv.push_str("\r\n");
+    }
+    csv
+}
+async fn export_signoffs(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(error) = principal(&state, &headers, false).await {
+        return error;
+    }
+    match access(|store| Ok(signoff_csv(&store.document))) {
+        Ok(csv) => (
+            [
+                (axum::http::header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    "attachment; filename=checklist-signoffs.csv",
+                ),
+            ],
+            csv,
+        )
+            .into_response(),
+        Err(error) => (StatusCode::CONFLICT, error).into_response(),
+    }
+}
+#[expect(
+    clippy::result_large_err,
+    reason = "Axum HTTP helpers retain the explicit Response rejection API without boxing or changing endpoint behavior"
+)]
 async fn principal(
     state: &Arc<AppState>,
     headers: &HeaderMap,
@@ -557,8 +887,7 @@ async fn check_item(
         Ok(p) => p,
         Err(e) => return e,
     };
-    #[cfg(not(feature = "hitl_mode"))]
-    if paired::requested() {
+    if !crate::runtime_mode::is_hitl() && paired::requested() {
         let result = paired::check(
             &request,
             p.username.as_deref().unwrap_or("operator"),
@@ -570,7 +899,7 @@ async fn check_item(
         }
         return response(result);
     }
-    let result = access(|s| {
+    let result = mutate(|s| {
         s.update(|doc| {
             doc.check(
                 &request,
@@ -592,15 +921,14 @@ async fn edit_lists(
     if let Err(e) = principal(&state, &headers, true).await {
         return e;
     }
-    #[cfg(not(feature = "hitl_mode"))]
-    if paired::requested() {
+    if !crate::runtime_mode::is_hitl() && paired::requested() {
         let result = paired::edit(request, &state).await;
         if result.is_ok() {
             crate::sequences::refresh_action_policy_now(&state);
         }
         return response(result);
     }
-    let result = access(|s| s.update(|doc| doc.edit(request)));
+    let result = mutate(|s| s.update(|doc| doc.edit(request)));
     if result.is_ok() {
         crate::sequences::refresh_action_policy_now(&state);
     }
@@ -609,243 +937,38 @@ async fn edit_lists(
 pub fn routes() -> Router<Arc<AppState>> {
     let router = Router::new()
         .route("/api/checklists", get(get_lists).post(edit_lists))
-        .route("/api/checklists/check", post(check_item));
-    #[cfg(not(feature = "hitl_mode"))]
-    let router = router.merge(paired::routes());
-    router
+        .route("/api/checklists/check", post(check_item))
+        .route("/api/checklists/sign", post(sign_list))
+        .route("/api/checklists/export", get(export_lists))
+        .route("/api/checklists/export.csv", get(export_signoffs));
+    router.merge(paired::routes().route_layer(axum::middleware::from_fn(paired_routes_mode_gate)))
+}
+/// The shared-checklist routes only existed outside HITL. In HITL they answer
+/// as the old HITL build's static-file fallback did: 404 for GET/HEAD and 405
+/// for any other method.
+async fn paired_routes_mode_gate(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if crate::runtime_mode::is_hitl() {
+        let status = if matches!(
+            *request.method(),
+            axum::http::Method::GET | axum::http::Method::HEAD
+        ) {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::METHOD_NOT_ALLOWED
+        };
+        return (
+            status,
+            crate::runtime_mode::unavailable("Shared checklists"),
+        )
+            .into_response();
+    }
+    next.run(request).await
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn temp() -> PathBuf {
-        std::env::temp_dir()
-            .join(format!("gs-checklists-{}", rand::random::<u64>()))
-            .join("checklists.json")
-    }
-    #[test]
-    fn serialized_file_limit_rejects_escaped_templates_without_mutation() {
-        let path = temp();
-        let mut store = Store::open(path.clone()).unwrap();
-        store.update(|_| Ok(())).unwrap();
-        let before = store.document.clone();
-        let bytes = std::fs::read(&path).unwrap();
-        let mut large = Document::default();
-        large.checklists.clear();
-        for list in 0..8 {
-            large.checklists.push(Checklist {
-                id: format!("list-{list}"),
-                title: "Escaped content".into(),
-                required_before_launch: false,
-                items: (0..128)
-                    .map(|item| Item {
-                        id: format!("item-{item}"),
-                        text: "\u{1}".repeat(500),
-                        checked: false,
-                        complete_on: None,
-                        completion_source: None,
-                        completed_by: None,
-                        completed_at_ms: None,
-                    })
-                    .collect(),
-            });
-        }
-        large.validate().unwrap();
-        let error = store
-            .update(|next| {
-                *next = large;
-                Ok(())
-            })
-            .unwrap_err();
-        assert!(error.contains(FILE_LIMIT_ERROR), "{error}");
-        assert_eq!(store.document, before);
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert_eq!(Store::open(path.clone()).unwrap().document, before);
-        assert_eq!(
-            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
-            1
-        );
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-    #[test]
-    fn serialized_writer_accepts_exact_limit_and_refuses_extra_byte() {
-        use std::io::Write;
-        let mut writer = DocumentWriter::default();
-        for _ in 0..128 {
-            writer.write_all(&[b' '; 8192]).unwrap();
-        }
-        assert_eq!(writer.0.len(), MAX_FILE_BYTES);
-        assert!(writer.write_all(b"x").is_err());
-        assert_eq!(writer.0.len(), MAX_FILE_BYTES);
-    }
-    #[test]
-    fn read_accepts_exact_limit_and_rejects_larger_file_without_overwrite() {
-        let path = temp();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let original = Document::default();
-        let mut data = serialize_document(&original).unwrap();
-        data.resize(MAX_FILE_BYTES, b' ');
-        std::fs::write(&path, &data).unwrap();
-        assert_eq!(Store::open(path.clone()).unwrap().document, original);
-        data.push(b' ');
-        std::fs::write(&path, &data).unwrap();
-        assert!(
-            Store::open(path.clone())
-                .err()
-                .unwrap()
-                .contains(FILE_LIMIT_ERROR)
-        );
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().len(),
-            (MAX_FILE_BYTES + 1) as u64
-        );
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-    #[test]
-    fn concurrent_item_updates_survive_restart_and_record_actors() {
-        let path = temp();
-        let mut store = Store::open(path.clone()).unwrap();
-        for (i, user) in [(0, "alice"), (1, "bob")] {
-            store
-                .update(|d| {
-                    d.check(
-                        &Check {
-                            checklist_id: "setup".into(),
-                            item_id: format!("setup-{i}"),
-                            checked: true,
-                        },
-                        user,
-                        123,
-                    )
-                })
-                .unwrap();
-        }
-        let recovered = Store::open(path.clone()).unwrap();
-        assert!(
-            recovered.document.checklists[0]
-                .items
-                .iter()
-                .all(|i| i.checked)
-        );
-        assert_eq!(
-            recovered.document.checklists[0].items[1]
-                .completed_by
-                .as_deref(),
-            Some("bob")
-        );
-        assert_eq!(recovered.document.revision, 2);
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-    #[test]
-    fn launch_requirements_are_modular_and_recovery_does_not_block() {
-        let mut d = Document::default();
-        d.enforce_before_launch = true;
-        assert!(d.launch_block().is_some());
-        for l in &mut d.checklists {
-            if l.required_before_launch {
-                for i in &mut l.items {
-                    i.checked = true
-                }
-            }
-        }
-        assert!(d.launch_block().is_none());
-        assert!(!d.checklists[3].items[0].checked);
-        let mut extra = d.checklists[0].clone();
-        extra.id = "extra".into();
-        extra.title = "Extra procedure".into();
-        extra.items[0].checked = false;
-        d.checklists.push(extra);
-        assert!(d.launch_block().unwrap().contains("Extra procedure"));
-    }
-    #[test]
-    fn stale_admin_edits_cannot_erase_checkmarks_and_changed_text_invalidates_completion() {
-        let mut d = Document::default();
-        let stale = d.clone();
-        d.check(
-            &Check {
-                checklist_id: "setup".into(),
-                item_id: "setup-0".into(),
-                checked: true,
-            },
-            "alice",
-            1,
-        )
-        .unwrap();
-        d.revision += 1;
-        assert!(d.edit(stale).is_err());
-        let mut next = d.clone();
-        next.checklists[0].items[0].text = "Different safety check".into();
-        d.edit(next).unwrap();
-        assert!(!d.checklists[0].items[0].checked);
-        assert!(d.checklists[0].items[0].completed_by.is_none());
-    }
-    #[test]
-    fn invalid_templates_and_corrupt_store_are_not_overwritten() {
-        let mut d = Document::default();
-        d.checklists.push(d.checklists[0].clone());
-        assert!(d.validate().is_err());
-        let path = temp();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, b"invalid").unwrap();
-        assert!(Store::open(path.clone()).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-    #[test]
-    fn failed_persistence_does_not_change_memory() {
-        let path = temp();
-        std::fs::create_dir_all(&path).unwrap();
-        let mut store = Store {
-            path: path.clone(),
-            document: Document::default(),
-        };
-        assert!(
-            store
-                .update(|d| {
-                    d.enforce_before_launch = true;
-                    Ok(())
-                })
-                .is_err()
-        );
-        assert_eq!(store.document, Document::default());
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-    #[tokio::test]
-    async fn signed_in_collaborators_can_check_but_only_admins_can_edit_templates() {
-        use crate::recording_export::tests::{TestDirectory, export_state};
-        let root = TestDirectory::new();
-        let state = export_state(&root.0, true).await;
-        std::fs::write(root.0.join("auth.json"),serde_json::json!({"users":[
-            {"username":"administrator","roles":["admin"],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true}},
-            {"username":"collaborator","roles":[],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true}}
-        ]}).to_string()).unwrap();
-        for (token, name) in [
-            ("checklist-admin", "administrator"),
-            ("checklist-crew", "collaborator"),
-        ] {
-            sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)").bind(token).bind(name).execute(&state.auth_db).await.unwrap();
-        }
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            axum::http::header::AUTHORIZATION,
-            "Bearer checklist-crew".parse().unwrap(),
-        );
-        assert!(principal(&state, &headers, false).await.is_ok());
-        assert_eq!(
-            principal(&state, &headers, true)
-                .await
-                .err()
-                .unwrap()
-                .status(),
-            StatusCode::FORBIDDEN
-        );
-        headers.insert(
-            axum::http::header::AUTHORIZATION,
-            "Bearer checklist-admin".parse().unwrap(),
-        );
-        assert!(principal(&state, &headers, true).await.is_ok());
-        assert!(principal(&state, &HeaderMap::new(), false).await.is_err());
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod automation_tests {
@@ -1015,55 +1138,4 @@ mod outbox_receipt_tests {
 }
 
 #[cfg(test)]
-mod workflow_event_tests {
-    use super::*;
-    #[test]
-    fn fire_clears_only_cold_flow_and_late_receipt_replay_cannot_resurrect_it() {
-        let path = std::env::temp_dir().join(format!(
-            "gse-fire-checklist-{}.json",
-            rand::random::<u128>()
-        ));
-        let mut store = Store::open(path.clone()).unwrap();
-        let event = CompletionEvent {
-            id: "cold-flow-result".into(),
-            sequence: Sequence::NitrogenTest,
-            at_ms: 1,
-            action: CompletionAction::Passed,
-        };
-        store.record_sequence(&event).unwrap();
-        store
-            .update(|d| {
-                d.complete_sequence(Sequence::ValveSelfTest, 2);
-                Ok(())
-            })
-            .unwrap();
-        store
-            .record_sequence(&CompletionEvent {
-                id: "fire-consume".into(),
-                at_ms: 3,
-                action: CompletionAction::Clear,
-                ..event.clone()
-            })
-            .unwrap();
-        store = Store::open(path.clone()).unwrap();
-        store.record_sequence(&event).unwrap();
-        let list = store.document.checklists.last().unwrap();
-        assert!(list.items[0].checked);
-        assert!(!list.items[1].checked);
-        store
-            .record_sequence(&CompletionEvent {
-                id: "reviewed-override".into(),
-                at_ms: 4,
-                action: CompletionAction::Override {
-                    operator: "alice".into(),
-                },
-                ..event
-            })
-            .unwrap();
-        assert_eq!(
-            store.document.checklists.last().unwrap().items[1].completion_source,
-            Some(CompletionSource::ManualOverride)
-        );
-        std::fs::remove_file(path).unwrap();
-    }
-}
+mod workflow_event_tests;

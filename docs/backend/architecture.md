@@ -55,7 +55,36 @@ Why it matters:
 
 - this file is where the backend process is wired together
 
+SEDSnet 10.0 (the boards' release; 9.x and 10.0 nodes cannot exchange data
+frames). Every application frame a router originates carries its origin
+(boot epoch and sequence) and one per-source anti-replay window judges all of
+a source's frames, so a copy of a best-effort frame is dropped too. The host
+draws its boot epoch from the operating system; nothing is called at start.
+An application that re-sends an identical `Packet` sends a new frame with its
+own origin, which the receiver delivers again: the recovery coordinator sends
+a request once and polls with fresh envelopes (`board_recovery::exchange`).
+
+SEDSnet sides:
+
+| Side | Packet FEC | Declared link estimate | Derivation |
+| --- | --- | --- | --- |
+| `rocket_comms` (RFD900x radio) | `FecParams::RADIO` (`startup_config::rocket_router_side_options`); the radio writer protects and repairs ([radio-slot-grid.md](radio-slot-grid.md#fec-in-the-window-budget)) | from the window plan: 1070 B/s, 120 ms one way with an RRLS heard; 1570 B/s, 97 ms with none (rate / ETX, + one turn per expected retransmission) | What one write into an idle modem at the station window's opening carries per 200 ms turn (214 B to the 173 ms air end; 339 B to 209 ms in four of five turns without an RRLS), and the mean wait for a check at which a 100 B write still fits plus its span (`slot_grid::window_link_estimate`). Re-declared when the plan changes (RRLS heard or gone) or RF's beacon ETX moves by more than 10 %. |
+| `umbilical_comms` (Pico-Fi UART) | `FecParams::AUTO` (the default) | 100 000 B/s, 2 ms one way | 1 Mbaud 8N1 = 10 bits per byte |
+
+The link estimates feed SEDSnet's per-frame path scheduling (earliest expected
+delivery) when a board is reachable both over the umbilical and the radio;
+measurement refines them. On a side that offers compact bundles the router
+protects nothing itself: the station's radio writer protects each ordinary
+write and sends the repairs at the end of its window
+(`comms::radio_fec`, [radio-slot-grid.md](radio-slot-grid.md#fec-in-the-window-budget)).
+Off the locked grid (heard-gap rules, relaying, `GS_RADIO_SLOTS=0`) the GS
+sends no repairs on the radio; received repairs are always decoded. The RRLS
+process sends none; its listener's
+shadow side is receive-only and needs no estimate.
+
 ### `backend/src/state.rs`
+
+Layout: `state.rs` defines `AppState`; its methods are grouped by concern under `state/` (`boards.rs`, `launch_clock.rs`, `umbilical_and_flight.rs`, `notifications_and_policy.rs`, `recording_and_caches.rs`) and its tests under `state/tests/`.
 
 Role:
 
@@ -79,6 +108,8 @@ Why it matters:
 
 ### `backend/src/telemetry_task.rs`
 
+Layout: `telemetry_task.rs` holds shared constants and helpers; the main loop is `telemetry_task/main_loop.rs`, packet handling `telemetry_task/packet.rs`, launch dispatch `telemetry_task/launch.rs`, network time `telemetry_task/network_time.rs`, database batches `telemetry_task/db_batch.rs`, and the radio worker threads `telemetry_task/radio_io/`.
+
 Role:
 
 - live telemetry ingest and state update engine
@@ -97,6 +128,8 @@ Why it matters:
 - this is the main bridge from device/network traffic into backend state and UI-visible outputs
 
 ### `backend/src/web.rs`
+
+Layout: `web.rs` builds the router; handlers live by area under `web/` (`auth_routes.rs`, `config_routes.rs`, `calibration_routes.rs`, `status_routes.rs`, `firmware_routes.rs`, `commands.rs`, `alerts.rs`, `tiles.rs`, `recent.rs`) and the WebSocket in `web/ws.rs`, `web/ws_session.rs` and `web/ws_control.rs`.
 
 Role:
 

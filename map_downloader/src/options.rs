@@ -4,7 +4,13 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 pub(crate) struct Options {
     pub test: bool,
+    /// Download the Terrarium DEM (crate::layer) instead of the imagery.
+    pub terrain: bool,
+    /// Download OpenStreetMap buildings (crate::buildings) for the high-detail regions.
+    pub buildings: bool,
     pub repairs: BTreeSet<(u32, u32, u32)>,
+    /// Print the planned/pending counts of every phase (no network, no writes).
+    pub plan: bool,
 }
 impl Options {
     pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Self> {
@@ -13,6 +19,12 @@ impl Options {
         while let Some(arg) = args.next() {
             if arg == "--test" {
                 out.test = true;
+            } else if arg == "--terrain" {
+                out.terrain = true;
+            } else if arg == "--plan" {
+                out.plan = true;
+            } else if arg == "--buildings" {
+                out.buildings = true;
             } else if arg == "--repair-tile" {
                 let value = args
                     .next()
@@ -29,6 +41,14 @@ impl Options {
             );
         }
         ensure!(
+            !(out.buildings && (out.terrain || !out.repairs.is_empty())),
+            "--buildings runs on its own (not with --terrain or --repair-tile)"
+        );
+        ensure!(
+            !out.plan || !(out.test || out.terrain || out.buildings || !out.repairs.is_empty()),
+            "--plan runs on its own; it reports every phase"
+        );
+        ensure!(
             !out.test || out.repairs.is_empty(),
             "--test and --repair-tile cannot be combined; --test never writes map data"
         );
@@ -42,6 +62,14 @@ impl Options {
         direct: bool,
         bundle: bool,
     ) -> Result<()> {
+        ensure!(
+            !self.buildings || self.test || (direct && bundle),
+            "--buildings downloads only into its bundle (buildings.sqlite3); remove --via-tiles/--no-bundle"
+        );
+        ensure!(
+            !self.terrain || self.test || (direct && bundle),
+            "--terrain downloads only into its direct-to-DB bundle (terrain.sqlite3); remove --via-tiles/--no-bundle"
+        );
         if self.repairs.is_empty() {
             return Ok(());
         }
@@ -56,7 +84,7 @@ impl Options {
         for &(z, x, y) in &self.repairs {
             ensure!(z <= max_zoom, "repair zoom exceeds MAP_MAX_ZOOM");
             ensure!(
-                profile.bounds(z).iter().any(|bounds| {
+                crate::layer::bounds(profile, z).iter().any(|bounds| {
                     let (a, b, c, d) = crate::tile_range_for_bounds(*bounds, z);
                     x >= a && x <= b && y >= c && y <= d
                 }),
@@ -103,6 +131,70 @@ mod tests {
             assert!(parse(&args).is_err());
         }
         assert!(Options::parse((0..33).map(|x| format!("--repair-tile=6/{x}/0"))).is_err());
+    }
+    #[test]
+    fn terrain_flag_requires_the_direct_bundle() {
+        let p = parse(&["--terrain"]).unwrap();
+        assert!(p.terrain && !p.test);
+        assert!(
+            p.validate(crate::profile::Profile::GroundStation, 12, true, true, true)
+                .is_ok()
+        );
+        assert!(
+            p.validate(
+                crate::profile::Profile::GroundStation,
+                12,
+                true,
+                false,
+                false
+            )
+            .is_err()
+        );
+        let probe = parse(&["--test", "--terrain"]).unwrap();
+        assert!(
+            probe
+                .validate(
+                    crate::profile::Profile::GroundStation,
+                    12,
+                    true,
+                    false,
+                    false
+                )
+                .is_ok()
+        );
+    }
+    #[test]
+    fn buildings_flag_runs_alone_into_its_bundle() {
+        let p = parse(&["--buildings"]).unwrap();
+        assert!(p.buildings && !p.terrain);
+        assert!(
+            p.validate(crate::profile::Profile::Rrls, 17, true, true, true)
+                .is_ok()
+        );
+        assert!(
+            p.validate(
+                crate::profile::Profile::GroundStation,
+                17,
+                true,
+                false,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            parse(&["--test", "--buildings"])
+                .unwrap()
+                .validate(
+                    crate::profile::Profile::GroundStation,
+                    17,
+                    true,
+                    false,
+                    false
+                )
+                .is_ok()
+        );
+        assert!(parse(&["--buildings", "--terrain"]).is_err());
+        assert!(parse(&["--buildings", "--repair-tile", "0/0/0"]).is_err());
     }
     #[test]
     fn repair_keeps_profile_zoom_and_resume_interlocks() {

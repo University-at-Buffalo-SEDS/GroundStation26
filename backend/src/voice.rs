@@ -1,8 +1,15 @@
-//! Bounded local WebSocket crew voice, with an opt-in RRLS Opus bridge.
-//! Camera/video and voice recording are outside the radio voice path.
+//! Bounded local WebSocket voice chat, with an opt-in RRLS Codec2 radio bridge.
+//! Camera/video recording is outside the radio voice path; voice chat is
+//! recorded only when the deployment opts in (`voice/recorder.rs`).
 use crate::{auth::Permission, state::AppState};
+#[path = "voice/floor.rs"]
+mod floor;
+#[path = "voice/pairing.rs"]
+mod pairing;
 #[path = "voice/program.rs"]
 mod program;
+#[path = "voice/recorder.rs"]
+pub(crate) mod recorder;
 use axum::{
     Router,
     extract::{
@@ -13,19 +20,79 @@ use axum::{
     routing::get,
 };
 use base64::Engine;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
 use tokio::sync::{Mutex, mpsc};
 
 const FRAME_BYTES: usize = 640; // mono signed PCM16 little endian, 16 kHz, 20 ms
-const MAX_PEERS: usize = 12;
+const FRAME_SAMPLES: usize = FRAME_BYTES / 2;
+/// Largest Opus packet accepted for one 20 ms frame (24 kbit/s needs ~60 B).
+const MAX_OPUS_BYTES: usize = 400;
+/// Opus bit rate the station encodes PCM speakers at for Opus listeners.
+const OPUS_BITRATE: i32 = 24_000;
+/// Sender id of audio received over the RRLS radio bridge.
+const RADIO_SPEAKER: u32 = 0xffff_fffe;
+
+/// Audio encoding of one participant's binary frames, chosen in the `auth`
+/// message. Browsers use PCM16 (640 B per 20 ms); the watch apps use Opus
+/// (one packet per 20 ms, 16 kHz mono) to save radio time and battery. The
+/// station decodes Opus to PCM16 for the shared pipeline (relay to PCM
+/// listeners, audience program, radio bridge) and sends each listener audio
+/// in its own codec, so both kinds share one channel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Codec {
+    #[default]
+    Pcm16,
+    Opus,
+}
+
+fn opus_encoder() -> Option<opus::Encoder> {
+    let mut encoder =
+        opus::Encoder::new(16_000, opus::Channels::Mono, opus::Application::Voip).ok()?;
+    encoder
+        .set_bitrate(opus::Bitrate::Bits(OPUS_BITRATE))
+        .ok()?;
+    Some(encoder)
+}
+
+/// One 20 ms PCM16 frame to an Opus packet; the encoder is created on first use.
+fn opus_encode(encoder: &mut Option<opus::Encoder>, pcm: &[u8]) -> Option<Vec<u8>> {
+    if encoder.is_none() {
+        *encoder = opus_encoder();
+    }
+    let samples: Vec<i16> = pcm
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    let mut out = [0u8; MAX_OPUS_BYTES];
+    let n = encoder.as_mut()?.encode(&samples, &mut out).ok()?;
+    Some(out[..n].to_vec())
+}
+
+/// One Opus packet to exactly one 20 ms PCM16 frame; anything else is refused.
+fn opus_decode(decoder: &mut opus::Decoder, packet: &[u8]) -> Option<Vec<u8>> {
+    if packet.is_empty() || packet.len() > MAX_OPUS_BYTES {
+        return None;
+    }
+    let mut samples = [0i16; FRAME_SAMPLES];
+    let n = decoder.decode(packet, &mut samples, false).ok()?;
+    (n == FRAME_SAMPLES).then(|| samples.iter().flat_map(|s| s.to_le_bytes()).collect())
+}
+
+fn framed(speaker: u32, payload: &[u8]) -> Message {
+    let mut packet = Vec::with_capacity(4 + payload.len());
+    packet.extend_from_slice(&speaker.to_le_bytes());
+    packet.extend_from_slice(payload);
+    Message::Binary(packet.into())
+}
 
 struct AudioFrame {
     sequence: u64,
@@ -63,6 +130,15 @@ impl VoiceHub {
         self.history.lock().await.commentary_enabled
     }
     async fn capture(&self, speaker: u32, pcm: &[u8]) {
+        recorder::submit(
+            if speaker == RADIO_SPEAKER {
+                "radio"
+            } else {
+                "crew"
+            },
+            speaker,
+            pcm,
+        );
         self.capture_source(speaker, pcm, false).await;
     }
     async fn capture_program(&self, speaker: u32, pcm: &[u8]) {
@@ -128,30 +204,232 @@ impl VoiceHub {
 
 struct Peer {
     name: String,
-    transmitting: bool,
+    /// Stamp of this participant's floor request (`transmitting: true`);
+    /// `None` when it is not asking to talk.
+    wants_since: Option<u64>,
+    /// Stamp of the floor grant: only on-air talkers are forwarded (`floor`).
+    on_air_since: Option<u64>,
+    /// Application administrator: may override the floor (`floor` rule 4).
+    priority: bool,
+    /// Last voiced frame, or the floor grant (the quiet-yield clock).
+    last_voiced: std::time::Instant,
+    /// Floor state last sent to this participant.
+    floor_sent: FloorState,
     radio_enabled: bool,
+    codec: Codec,
+    /// Echo-avoidance group (`auth::voice_device_group`): a phone session and
+    /// the watch it linked share one.
+    group: String,
+    /// Joined with a watch token.
+    watch: bool,
+    /// Watch floor claim (see `pairing`); `None` when yielded or not a watch.
+    active_since: Option<u64>,
+    /// Paused because a watch of the same group holds the floor.
+    held: bool,
+    /// Audio to this listener: bounded to about 320 ms, oldest kept, excess
+    /// dropped.
     tx: mpsc::Sender<Message>,
+    /// Control messages (floor, roster, handoff…): a separate queue sent
+    /// first, so a backlog of audio never drops a floor change.
+    ctl: mpsc::Sender<Message>,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum FloorState {
+    #[default]
+    Idle,
+    Waiting,
+    OnAir,
+}
+
+impl Peer {
+    fn floor_state(&self) -> FloorState {
+        match (self.on_air_since, self.wants_since) {
+            (Some(_), Some(_)) => FloorState::OnAir,
+            (None, Some(_)) => FloorState::Waiting,
+            _ => FloorState::Idle,
+        }
+    }
+    fn member(&self, id: u32) -> pairing::Member<'_> {
+        pairing::Member {
+            id,
+            group: &self.group,
+            watch: self.watch,
+            active_since: self.active_since,
+        }
+    }
+}
+
 struct VoiceState {
     app: Arc<AppState>,
     hub: Arc<VoiceHub>,
     peers: Mutex<BTreeMap<u32, Peer>>,
     next: AtomicU32,
+    /// Monotonic stamps for watch claims and floor requests/grants.
+    claims: AtomicU64,
     program_slots: Arc<tokio::sync::Semaphore>,
+    limits: floor::Limits,
 }
 
+/// Sends one 20 ms frame of `speaker` to every listener it may reach (see
+/// `pairing`), in each listener's codec. `speaker_opus` is the speaker's own
+/// Opus packet when it sent one; PCM speakers are encoded once per frame
+/// with `encoder` and only when some listener uses Opus.
+fn fan_out(
+    peers: &BTreeMap<u32, Peer>,
+    speaker: &pairing::Member<'_>,
+    pcm: &[u8],
+    speaker_opus: Option<&[u8]>,
+    encoder: &mut Option<opus::Encoder>,
+) {
+    let held: std::collections::BTreeSet<u32> = peers
+        .iter()
+        .filter(|(_, p)| p.held)
+        .map(|(id, _)| *id)
+        .collect();
+    let mut pcm_packet: Option<Message> = None;
+    let mut opus_packet: Option<Option<Message>> = None;
+    for (id, peer) in peers {
+        if !pairing::delivers(speaker, &peer.member(*id), &held) {
+            continue;
+        }
+        let packet = match peer.codec {
+            Codec::Pcm16 => Some(
+                pcm_packet
+                    .get_or_insert_with(|| framed(speaker.id, pcm))
+                    .clone(),
+            ),
+            Codec::Opus => opus_packet
+                .get_or_insert_with(|| match speaker_opus {
+                    Some(packet) => Some(framed(speaker.id, packet)),
+                    None => opus_encode(encoder, pcm).map(|p| framed(speaker.id, &p)),
+                })
+                .clone(),
+        };
+        if let Some(packet) = packet {
+            let _ = peer.tx.try_send(packet);
+        }
+    }
+}
+
+/// Recomputes who is held (`pairing::held`) and who is on air
+/// (`floor::select`), stops a newly held peer's microphone, tells each peer
+/// whose hold or floor state changed, and sends the roster when anything did.
+fn rebalance(peers: &mut BTreeMap<u32, Peer>, max_talkers: usize, stamps: &AtomicU64) {
+    let mut changed = false;
+    let held = {
+        let members: Vec<_> = peers.iter().map(|(id, p)| p.member(*id)).collect();
+        pairing::held(&members)
+    };
+    for (id, peer) in peers.iter_mut() {
+        let now_held = held.contains(id);
+        if now_held == peer.held {
+            continue;
+        }
+        changed = true;
+        peer.held = now_held;
+        if now_held {
+            peer.wants_since = None;
+            peer.radio_enabled = false;
+            crate::radio_voice::release(*id);
+        }
+        let _ = peer.ctl.try_send(text(serde_json::json!({
+            "type": "handoff",
+            "held": now_held,
+            "by": if now_held { "watch" } else { "" },
+        })));
+    }
+    let now = std::time::Instant::now();
+    let candidates: Vec<_> = peers
+        .iter()
+        .map(|(id, p)| floor::Candidate {
+            id: *id,
+            wants_since: p.wants_since,
+            on_air_since: p.on_air_since,
+            priority: p.priority,
+            quiet_ms: u64::try_from(now.saturating_duration_since(p.last_voiced).as_millis())
+                .unwrap_or(u64::MAX),
+        })
+        .collect();
+    let decision = floor::select(&candidates, max_talkers, floor::QUIET_YIELD_MS);
+    let talkers = decision.on_air.len();
+    for (candidate, (id, peer)) in candidates.iter().zip(peers.iter_mut()) {
+        let on_air = decision.on_air.contains(id);
+        let displaced = decision.displaced.contains(id);
+        if displaced {
+            // Back of the queue; on air again when a slot frees.
+            peer.wants_since = Some(stamps.fetch_add(1, Ordering::Relaxed));
+        }
+        if on_air != peer.on_air_since.is_some() {
+            peer.on_air_since = on_air.then(|| stamps.fetch_add(1, Ordering::Relaxed));
+            if on_air {
+                peer.last_voiced = now;
+            } else {
+                crate::radio_voice::release(*id);
+            }
+        }
+        let state = peer.floor_state();
+        if state != peer.floor_sent || displaced {
+            changed = true;
+            peer.floor_sent = state;
+            let reason = displaced.then(|| {
+                if candidate.quiet_ms >= floor::QUIET_YIELD_MS {
+                    "quiet"
+                } else {
+                    "priority"
+                }
+            });
+            let _ = peer.ctl.try_send(text(serde_json::json!({
+                "type": "floor",
+                "state": state,
+                "reason": reason,
+                "talkers": talkers,
+                "max_talkers": max_talkers,
+            })));
+        }
+    }
+    if changed {
+        roster(peers);
+    }
+}
+
+/// Voice chat routes with the channel limits from `GS_VOICE_MAX_PARTICIPANTS`
+/// and `GS_VOICE_MAX_TALKERS` (`floor::Limits`).
 pub fn routes(app: Arc<AppState>, hub: Arc<VoiceHub>) -> Router<Arc<AppState>> {
+    routes_with_limits(app, hub, floor::Limits::from_env())
+}
+
+fn routes_with_limits(
+    app: Arc<AppState>,
+    hub: Arc<VoiceHub>,
+    limits: floor::Limits,
+) -> Router<Arc<AppState>> {
+    log::info!(
+        "voice chat: up to {} participants, {} on air at once",
+        limits.max_participants,
+        limits.max_talkers
+    );
     let voice_state = Arc::new(VoiceState {
         app,
         hub,
         peers: Mutex::new(BTreeMap::new()),
         next: AtomicU32::new(1),
+        claims: AtomicU64::new(1),
         program_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+        limits,
     });
     if crate::rrls::voice_status().0 {
         let weak = Arc::downgrade(&voice_state);
         let mut audio = crate::radio_voice::subscribe();
         tokio::spawn(async move {
+            let mut encoder = None;
+            let radio = pairing::Member {
+                id: RADIO_SPEAKER,
+                group: "radio",
+                watch: false,
+                active_since: None,
+            };
             loop {
                 let frame = match audio.recv().await {
                     Ok(frame) => frame,
@@ -164,18 +442,22 @@ pub fn routes(app: Arc<AppState>, hub: Arc<VoiceHub>) -> Router<Arc<AppState>> {
                 let Some(state) = weak.upgrade() else {
                     break;
                 };
-                for pcm in frame.pcm.chunks_exact(320) {
-                    let mut packet = Vec::with_capacity(4 + FRAME_BYTES);
-                    packet.extend_from_slice(&0xffff_fffeu32.to_le_bytes());
-                    for sample in pcm {
-                        packet.extend_from_slice(&sample.to_le_bytes());
+                // A radio packet holds 320 ms. Browsers keep under 200 ms
+                // queued per speaker, so release it at real time after a
+                // 60 ms head start instead of in one burst.
+                for (index, pcm) in frame.pcm.as_chunks::<320>().0.iter().enumerate() {
+                    if index >= 3 {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
                     }
-                    let bytes = packet[4..].to_vec();
-                    let packet = Message::Binary(packet.into());
-                    for peer in state.peers.lock().await.values() {
-                        let _ = peer.tx.try_send(packet.clone());
-                    }
-                    state.hub.capture(0xffff_fffe, &bytes).await;
+                    let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+                    fan_out(
+                        &*state.peers.lock().await,
+                        &radio,
+                        &bytes,
+                        None,
+                        &mut encoder,
+                    );
+                    state.hub.capture(RADIO_SPEAKER, &bytes).await;
                 }
             }
         });
@@ -236,7 +518,7 @@ async fn capabilities(
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
     let mut response = match crate::web::authorize_headers(&state.app, &headers, Permission::ViewData).await {
-        Ok(p) => axum::Json(serde_json::json!({"can_transmit":!p.anonymous && p.permissions.allows(Permission::VoiceTransmit),"can_listen":!p.anonymous&&p.permissions.allows(Permission::VoiceTransmit),"can_commentate":!p.anonymous&&p.can_manage_stream(),"commentary_enabled":state.hub.commentary_enabled().await,"broadcast_enabled":state.hub.enabled().await,"radio":crate::radio_voice::status()})).into_response(),
+        Ok(p) => axum::Json(serde_json::json!({"can_transmit":!p.anonymous && p.permissions.allows(Permission::VoiceTransmit),"can_listen":!p.anonymous&&p.permissions.allows(Permission::VoiceTransmit),"can_commentate":!p.anonymous&&p.can_manage_stream(),"max_participants":state.limits.max_participants,"max_talkers":state.limits.max_talkers,"commentary_enabled":state.hub.commentary_enabled().await,"broadcast_enabled":state.hub.enabled().await,"radio":crate::radio_voice::status()})).into_response(),
         Err(response) => response,
     };
     response.headers_mut().insert(
@@ -255,22 +537,41 @@ async fn upgrade(State(state): State<Arc<VoiceState>>, ws: WebSocketUpgrade) -> 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Control {
-    Auth { token: String },
-    Transmitting { enabled: bool },
-    Radio { enabled: bool },
+    Auth {
+        token: String,
+        /// Binary frame encoding; PCM16 when absent (browsers).
+        #[serde(default)]
+        codec: Codec,
+    },
+    Transmitting {
+        enabled: bool,
+    },
+    Radio {
+        enabled: bool,
+    },
+    /// A watch claims (`true`) or yields (`false`) its group's floor; the
+    /// paired phone is held while a watch holds it. Ignored for browsers.
+    Active {
+        enabled: bool,
+    },
     Ping,
 }
 
 fn text(value: serde_json::Value) -> Message {
     Message::Text(value.to_string().into())
 }
+/// `transmitting` is on air (forwarded); `waiting` is asking for the floor.
+fn roster_message(peers: &BTreeMap<u32, Peer>) -> Message {
+    text(
+        serde_json::json!({"type":"roster", "peers":peers.iter().map(|(id,p)| {
+        let state = p.floor_state();
+        serde_json::json!({"id":id,"name":p.name,"transmitting":state == FloorState::OnAir,"waiting":state == FloorState::Waiting,"device":if p.watch {"watch"} else {"web"}})}).collect::<Vec<_>>() }),
+    )
+}
 fn roster(peers: &BTreeMap<u32, Peer>) {
-    let message = text(
-        serde_json::json!({"type":"roster", "peers":peers.iter().map(|(id,p)|
-        serde_json::json!({"id":id,"name":p.name,"transmitting":p.transmitting})).collect::<Vec<_>>() }),
-    );
+    let message = roster_message(peers);
     for peer in peers.values() {
-        let _ = peer.tx.try_send(message.clone());
+        let _ = peer.ctl.try_send(message.clone());
     }
 }
 
@@ -284,9 +585,9 @@ async fn reject(socket: &mut WebSocket, reason: &str) {
 
 async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
     // Authenticate in the first frame: login tokens never appear in URLs or proxy logs.
-    let token = match tokio::time::timeout(Duration::from_secs(5), socket.recv()).await {
+    let (token, codec) = match tokio::time::timeout(Duration::from_secs(5), socket.recv()).await {
         Ok(Some(Ok(Message::Text(raw)))) => match serde_json::from_str::<Control>(&raw) {
-            Ok(Control::Auth { token }) if !token.is_empty() => token,
+            Ok(Control::Auth { token, codec }) if !token.is_empty() => (token, codec),
             _ => {
                 reject(&mut socket, "Sign in before joining voice").await;
                 return;
@@ -300,12 +601,7 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
         .authorize_token(&state.app.auth_db, Some(&token), Permission::ViewData)
         .await
     {
-        Ok(p)
-            if !p.anonymous
-                && p.permissions.allows(Permission::VoiceTransmit) =>
-        {
-            p
-        }
+        Ok(p) if !p.anonymous && p.permissions.allows(Permission::VoiceTransmit) => p,
         _ => {
             reject(
                 &mut socket,
@@ -316,69 +612,138 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
         }
     };
     let mut can_transmit = principal.permissions.allows(Permission::VoiceTransmit);
+    let mut priority = principal.is_admin();
+    let limits = state.limits;
+    let watch = crate::auth::is_watch_token(&token);
+    let group = crate::auth::voice_device_group(&state.app.auth_db, &token).await;
+    let mut decoder = match codec {
+        Codec::Opus => match opus::Decoder::new(16_000, opus::Channels::Mono) {
+            Ok(decoder) => Some(decoder),
+            Err(_) => {
+                reject(&mut socket, "Opus voice is unavailable on this station").await;
+                return;
+            }
+        },
+        Codec::Pcm16 => None,
+    };
+    // This speaker's frames encoded once for every Opus listener.
+    let mut encoder: Option<opus::Encoder> = None;
     let id = state.next.fetch_add(1, Ordering::Relaxed);
     let (tx, mut rx) = mpsc::channel(16); // bounded to about 320 ms of audio per listener
+    let (ctl, mut ctl_rx) = mpsc::channel(64);
     {
         let mut peers = state.peers.lock().await;
-        if peers.len() >= MAX_PEERS {
+        if peers.len() >= limits.max_participants {
             drop(peers);
-            reject(&mut socket, "Voice channel is full (12 participants)").await;
+            let reason = format!(
+                "Voice channel is full ({} participants)",
+                limits.max_participants
+            );
+            reject(&mut socket, &reason).await;
             return;
         }
-        let _ = tx.try_send(text(
-            serde_json::json!({"type":"joined","id":id,"sample_rate":16000}),
-        ));
+        let _ = ctl.try_send(text(serde_json::json!({
+            "type":"joined","id":id,"sample_rate":16000,"codec":codec,
+            "frame_samples":FRAME_SAMPLES,"device":if watch {"watch"} else {"web"},
+            "max_participants":limits.max_participants,"max_talkers":limits.max_talkers
+        })));
         peers.insert(
             id,
             Peer {
-                name: principal.username.unwrap_or_else(|| "Crew".into()),
-                transmitting: false,
+                name: principal
+                    .username
+                    .clone()
+                    .unwrap_or_else(|| "Participant".into()),
+                wants_since: None,
+                on_air_since: None,
+                priority,
+                last_voiced: std::time::Instant::now(),
+                floor_sent: FloorState::Idle,
                 radio_enabled: false,
+                codec,
+                group,
+                watch,
+                // A watch takes its group's floor when it joins.
+                active_since: watch.then(|| state.claims.fetch_add(1, Ordering::Relaxed)),
+                held: false,
                 tx,
+                ctl,
             },
         );
-        roster(&peers);
+        rebalance(&mut peers, limits.max_talkers, &state.claims);
     }
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     let mut last_message = tokio::time::Instant::now();
     let mut budget = RateLimit::new();
     loop {
         tokio::select! {
+            biased;
+            control = ctl_rx.recv() => {
+                let Some(message) = control else { break; };
+                if !matches!(tokio::time::timeout(Duration::from_secs(2), socket.send(message)).await, Ok(Ok(()))) { break; }
+            }
             incoming = socket.recv() => {
                 let Some(Ok(message)) = incoming else { break; };
                 last_message = tokio::time::Instant::now();
                 match message {
                     Message::Binary(bytes) => {
-                        if !budget.accept() || bytes.len() != FRAME_BYTES { break; }
-                        let peers = state.peers.lock().await;
-                        if !can_transmit || !peers.get(&id).is_some_and(|p| p.transmitting) { continue; }
-                        let radio=peers.get(&id).is_some_and(|p|p.radio_enabled);
-                        let mut packet = Vec::with_capacity(4 + FRAME_BYTES);
-                        packet.extend_from_slice(&id.to_le_bytes()); packet.extend_from_slice(&bytes);
-                        let packet = Message::Binary(packet.into());
-                        for (other, peer) in peers.iter() {
-                            if *other != id { let _ = peer.tx.try_send(packet.clone()); }
+                        if !budget.accept() { break; }
+                        let (pcm, own_opus) = match decoder.as_mut() {
+                            None if bytes.len() == FRAME_BYTES => (bytes.to_vec(), None),
+                            None => break,
+                            Some(decoder) => match opus_decode(decoder, &bytes) {
+                                Some(pcm) => (pcm, Some(&bytes[..])),
+                                None => break,
+                            },
+                        };
+                        let mut peers = state.peers.lock().await;
+                        let Some(me) = peers.get_mut(&id) else { break; };
+                        // Only on-air talkers are forwarded (`floor`).
+                        if !can_transmit || me.on_air_since.is_none() || me.held { continue; }
+                        if floor::rms(&pcm) >= floor::QUIET_RMS {
+                            me.last_voiced = std::time::Instant::now();
                         }
+                        let me = &peers[&id];
+                        let radio = me.radio_enabled;
+                        fan_out(&peers, &me.member(id), &pcm, own_opus, &mut encoder);
                         drop(peers);
-                        state.hub.capture(id, &bytes).await;
-                        if radio {crate::radio_voice::submit(id,&bytes);}
+                        state.hub.capture(id, &pcm).await;
+                        if radio {crate::radio_voice::submit(id,&pcm);}
                     }
                     Message::Text(raw) => {
                         if !budget.accept() { break; }
                         match serde_json::from_str::<Control>(&raw) {
                             Ok(Control::Transmitting { enabled }) => {
                                 let mut peers = state.peers.lock().await;
-                                if let Some(peer) = peers.get_mut(&id) { peer.transmitting = enabled && can_transmit; }
-                                roster(&peers);
+                                if let Some(peer) = peers.get_mut(&id) {
+                                    if enabled && can_transmit && !peer.held {
+                                        if peer.wants_since.is_none() {
+                                            peer.wants_since = Some(state.claims.fetch_add(1, Ordering::Relaxed));
+                                        }
+                                    } else {
+                                        peer.wants_since = None;
+                                    }
+                                    if enabled && peer.held {
+                                        let _ = peer.ctl.try_send(text(serde_json::json!({"type":"handoff","held":true,"by":"watch"})));
+                                    }
+                                }
+                                rebalance(&mut peers, limits.max_talkers, &state.claims);
                                 drop(peers);
                                 if !enabled {crate::radio_voice::release(id);}
                             }
+                            Ok(Control::Active { enabled }) => {
+                                let mut peers = state.peers.lock().await;
+                                if let Some(peer) = peers.get_mut(&id).filter(|p| p.watch) {
+                                    peer.active_since = enabled.then(|| state.claims.fetch_add(1, Ordering::Relaxed));
+                                }
+                                rebalance(&mut peers, limits.max_talkers, &state.claims);
+                            }
                             Ok(Control::Radio{enabled})=>{
-                                let allowed=enabled && can_transmit && crate::rrls::voice_status().1;
                                 let mut peers=state.peers.lock().await;
+                                let allowed=enabled && can_transmit && crate::rrls::voice_status().1 && !peers.get(&id).is_some_and(|p|p.held);
                                 if let Some(peer)=peers.get_mut(&id) {
                                     peer.radio_enabled=allowed;
-                                    let _=peer.tx.try_send(text(serde_json::json!({"type":"radio_state","enabled":allowed})));
+                                    let _=peer.ctl.try_send(text(serde_json::json!({"type":"radio_state","enabled":allowed})));
                                 }
                                 drop(peers);
                                 if !allowed {crate::radio_voice::release(id);}
@@ -399,8 +764,23 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                 if last_message.elapsed() > Duration::from_secs(40) { break; }
                 let current=match state.app.auth.authorize_token(&state.app.auth_db,Some(&token),Permission::ViewData).await {Ok(p) if !p.anonymous && p.permissions.allows(Permission::VoiceTransmit)=>p,_=>break};
                 can_transmit=current.permissions.allows(Permission::VoiceTransmit);
-                if !can_transmit {if let Some(peer)=state.peers.lock().await.get_mut(&id){peer.transmitting=false;peer.radio_enabled=false;}crate::radio_voice::release(id);}
-                roster(&*state.peers.lock().await);
+                priority=current.is_admin();
+                {
+                    let mut peers = state.peers.lock().await;
+                    if let Some(peer) = peers.get_mut(&id) {
+                        peer.priority = priority;
+                        if !can_transmit {peer.wants_since=None;peer.radio_enabled=false;}
+                    }
+                    // Frees the slots of quiet talkers for waiters; sends
+                    // the roster to everyone only when something changed.
+                    rebalance(&mut peers, limits.max_talkers, &state.claims);
+                    // Everyone refreshes its own roster once a second (one
+                    // message per peer, not one per peer pair).
+                    if let Some(peer) = peers.get(&id) {
+                        let _ = peer.ctl.try_send(roster_message(&peers));
+                    }
+                }
+                if !can_transmit {crate::radio_voice::release(id);}
                 let radio=crate::radio_voice::status();
                 if radio["available"].as_bool()!=Some(true) {
                     if let Some(peer)=state.peers.lock().await.get_mut(&id) {peer.radio_enabled=false;}
@@ -415,7 +795,8 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
     crate::radio_voice::release(id);
     let mut peers = state.peers.lock().await;
     peers.remove(&id);
-    roster(&peers);
+    // Leaving releases a phone this watch held and frees a floor slot.
+    rebalance(&mut peers, limits.max_talkers, &state.claims);
 }
 
 struct RateLimit {
@@ -440,188 +821,4 @@ impl RateLimit {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn audience_audio_is_delayed_and_disable_discards_private_history() {
-        let hub = VoiceHub::default();
-        hub.capture(1, &[0; FRAME_BYTES]).await;
-        assert!(hub.history.lock().await.frames.is_empty());
-        hub.set_mix(true, false).await;
-        hub.capture(1, &[0; FRAME_BYTES]).await;
-        assert_eq!(
-            hub.audience_batch(0, 3).await["frames"]
-                .as_array()
-                .unwrap()
-                .len(),
-            0
-        );
-        hub.history.lock().await.frames[0].created =
-            std::time::Instant::now() - Duration::from_millis(5510);
-        let batch = hub.audience_batch(0, 3).await;
-        assert_eq!(batch["frames"].as_array().unwrap().len(), 1);
-        assert_eq!(
-            hub.audience_batch(batch["cursor"].as_u64().unwrap(), 3)
-                .await["frames"]
-                .as_array()
-                .unwrap()
-                .len(),
-            0
-        );
-        hub.set_mix(false, false).await;
-        assert!(hub.history.lock().await.frames.is_empty());
-        hub.capture(1, &[0; FRAME_BYTES]).await;
-        hub.set_mix(true, false).await;
-        assert_eq!(
-            hub.audience_batch(0, 3).await["frames"]
-                .as_array()
-                .unwrap()
-                .len(),
-            0
-        );
-    }
-
-    #[tokio::test]
-    async fn voice_status_uses_current_admin_role_without_explicit_voice_grant() {
-        use crate::recording_export::tests::{TestDirectory, export_state};
-        let root = TestDirectory::new();
-        let app = export_state(&root.0, true).await;
-        let save = |role: &str, disabled: bool| {
-            std::fs::write(root.0.join("auth.json"), serde_json::json!({
-                "anonymous":{"view_data":true},
-                "users":[{"username":"administrator","roles":[role],"password":{"salt_b64":"","hash_b64":""},
-                    "permissions":{"view_data":false,"send_commands":false,"voice_transmit":false},"disabled":disabled}]
-            }).to_string()).unwrap();
-        };
-        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('voice-admin-test','administrator','session',0,0,0,9999999999999)")
-            .execute(&app.auth_db).await.unwrap();
-        let state = Arc::new(VoiceState {
-            app,
-            hub: Arc::new(VoiceHub::default()),
-            peers: Mutex::new(BTreeMap::new()),
-            next: AtomicU32::new(1),
-            program_slots: Arc::new(tokio::sync::Semaphore::new(4)),
-        });
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            axum::http::header::AUTHORIZATION,
-            "Bearer voice-admin-test".parse().unwrap(),
-        );
-        save("admin", false);
-        let response = capabilities(State(state.clone()), headers.clone()).await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-        assert_eq!(
-            response.headers()[axum::http::header::CACHE_CONTROL],
-            "no-store"
-        );
-        let body = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["can_transmit"], true);
-        // Revocation is effective without replacing or reissuing the session.
-        save("stream_admin", false);
-        assert_eq!(
-            capabilities(State(state.clone()), headers.clone())
-                .await
-                .status(),
-            axum::http::StatusCode::FORBIDDEN
-        );
-        save("admin", true);
-        assert_eq!(
-            capabilities(State(state), headers).await.status(),
-            axum::http::StatusCode::UNAUTHORIZED
-        );
-    }
-
-    #[tokio::test]
-    async fn voice_requires_explicit_current_permission_even_for_operators_and_stream_admins() {
-        use crate::recording_export::tests::{TestDirectory, export_state};
-        let root = TestDirectory::new();
-        let state = export_state(&root.0, true).await;
-        let save = |allowed: bool, disabled: bool, view: bool| {
-            std::fs::write(root.0.join("auth.json"), serde_json::json!({
-                "anonymous":{"view_data":true,"voice_transmit":true},
-                "users":[{"username":"speaker","roles":["stream_admin"],"password":{"salt_b64":"","hash_b64":""},
-                    "permissions":{"view_data":view,"send_commands":false,"voice_transmit":allowed},"disabled":disabled}]
-            }).to_string()).unwrap();
-        };
-        save(false, false, true);
-        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('voice-test','speaker','session',1,1,0,9999999999999)")
-            .execute(&state.auth_db).await.unwrap();
-        assert!(
-            state
-                .auth
-                .authorize_token(
-                    &state.auth_db,
-                    Some("voice-test"),
-                    Permission::VoiceTransmit
-                )
-                .await
-                .is_err()
-        );
-        save(true, false, true);
-        assert!(
-            state
-                .auth
-                .authorize_token(
-                    &state.auth_db,
-                    Some("voice-test"),
-                    Permission::VoiceTransmit
-                )
-                .await
-                .is_ok()
-        );
-        assert!(
-            state
-                .auth
-                .authorize_token(&state.auth_db, None, Permission::VoiceTransmit)
-                .await
-                .is_err()
-        );
-        for settings in [
-            (false, false, true),
-            (true, true, true),
-            (true, false, false),
-        ] {
-            save(settings.0, settings.1, settings.2);
-            assert!(
-                state
-                    .auth
-                    .authorize_token(
-                        &state.auth_db,
-                        Some("voice-test"),
-                        Permission::VoiceTransmit
-                    )
-                    .await
-                    .is_err()
-            );
-        }
-    }
-    #[test]
-    fn audio_and_control_are_bounded() {
-        let mut limiter = RateLimit::new();
-        for _ in 0..100 {
-            assert!(limiter.accept());
-        }
-        assert!(!limiter.accept());
-        assert!(
-            serde_json::from_str::<Control>(r#"{"type":"transmitting","enabled":true,"id":3}"#)
-                .is_err()
-        );
-    }
-    #[test]
-    fn slow_listener_queue_is_bounded() {
-        let (tx, _rx) = mpsc::channel(16);
-        for _ in 0..16 {
-            assert!(
-                tx.try_send(Message::Binary(vec![0; FRAME_BYTES].into()))
-                    .is_ok()
-            );
-        }
-        assert!(
-            tx.try_send(Message::Binary(vec![0; FRAME_BYTES].into()))
-                .is_err()
-        );
-    }
-}
+mod tests;

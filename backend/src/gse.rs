@@ -1,12 +1,34 @@
+use crate::rocket_commands::{ActuatorBoardCommands, ValveBoardCommands};
+pub(crate) mod auto_vent;
+pub(crate) mod cold_flow;
+pub(crate) mod mode_switch;
+pub(crate) mod overpressure;
+#[cfg(test)]
+mod overpressure_tests;
+pub(crate) mod progress;
+mod turbocharge;
+use crate::network_stamp::Stamp;
+#[cfg(all(test, feature = "firmware_sim"))]
+pub(crate) use turbocharge::mass_ingress_snapshot;
+pub(crate) use turbocharge::{mass_calibration_signature, observe_valve_pressure_ingress};
+mod automatic_abort;
+mod owner;
+pub use owner::Owner;
 #[cfg(test)]
 mod rrls_http_tests;
-mod automatic_abort;
-pub(crate) use automatic_abort::claim_automatic_abort;
-#[cfg(not(feature = "hitl_mode"))]
+// Verified recovery coordinator uses the same bounded owner primitives.
+pub(crate) mod reset_generation;
+pub(crate) use automatic_abort::{
+    AutomaticAbortClaim, Decision as AbortDecision, ModeSwitchHold, decide_automatic_abort,
+    decide_liveness_abort, hold_for_mode_switch, send_claimed as send_automatic_abort,
+};
+#[cfg(test)]
+pub(crate) use automatic_abort::{
+    claim_automatic_abort, claim_automatic_abort_for_generation, tests::lock_free_for_callback,
+};
 mod operational_policy;
-#[cfg(not(feature = "hitl_mode"))]
 use operational_policy::*;
-#[cfg(not(feature = "hitl_mode"))]
+mod launch_undo;
 mod operational;
 use crate::{
     auth::Permission,
@@ -22,12 +44,69 @@ use axum::{
     routing::get,
 };
 use gse_sequence::{Action, Config, Effects, Engine, Inputs, Phase, Sample, ValveState};
-#[cfg(not(feature = "hitl_mode"))]
 use gse_sequence::{
     qd_wait::{QdStatus, QdWait},
     qualification::{Fault, Milestone},
 };
-use std::{sync::Arc, time::Instant};
+pub(crate) use launch_undo::{
+    LaunchAttempt, UNDONE_MESSAGE as LAUNCH_UNDONE_MESSAGE, undo_unsent_launch,
+};
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+mod abort_clear;
+mod automatic_commit;
+mod commands;
+mod dispatch_claims;
+mod fire_intent;
+mod gates;
+mod launch_queue;
+mod operator_record;
+mod operator_reset;
+mod overrides;
+mod policy;
+mod routes;
+mod runtime;
+mod stop_admission;
+mod tick;
+pub(crate) use abort_clear::*;
+pub(crate) use automatic_commit::*;
+pub use commands::*;
+pub(crate) use dispatch_claims::*;
+pub(crate) use fire_intent::*;
+pub(crate) use gates::*;
+pub(crate) use launch_queue::*;
+pub(crate) use operator_record::*;
+pub use operator_reset::*;
+use overrides::*;
+pub use policy::*;
+pub use routes::*;
+pub use runtime::*;
+pub(crate) use stop_admission::*;
+pub use tick::*;
+
+// Serialize effect preparation/admission with manual handoff. Transport
+// processing happens after this gate is released (callbacks may reenter GSE).
+static DISPATCH_GATE: crate::unpin::Mutex<()> = crate::unpin::Mutex::new(());
+/// Take the dispatch gate. It guards no data, so a panic while another path
+/// held it leaves nothing inconsistent; poisoning must never stop a later
+/// Stop, Abort or ordinary dispatch.
+fn dispatch_gate() -> std::sync::MutexGuard<'static, ()> {
+    DISPATCH_GATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+/// Nonwaiting form: None only while another owner holds the gate. A poisoned
+/// gate counts as acquired, never as Busy.
+fn try_dispatch_gate() -> Option<std::sync::MutexGuard<'static, ()>> {
+    match DISPATCH_GATE.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
 
 const KEYS: [u8; 5] = [0, 1, 2, 9, 10];
 const OPEN: [u8; 5] = [0, 1, 2, 9, 10];
@@ -40,1859 +119,36 @@ const ACTIONS: [(&str, Action); 5] = [
     ("NitrogenTest", Action::NitrogenTest),
 ];
 
-pub struct Runtime {
-    pub engine: Engine,
-    #[cfg(not(feature = "hitl_mode"))]
-    operational: operational::Operational,
-    clock: Instant,
-    pressure: Option<Sample>,
-    valves: [Option<ValveState>; 5],
-    mass: Option<Sample>,
-    fill_cutoff: crate::sequences::FillCutoff,
-    ground_station_control: bool,
-    #[cfg(not(feature = "hitl_mode"))]
-    automatic_abort_in_flight: bool,
-}
-impl Default for Runtime {
-    fn default() -> Self {
-        #[cfg(not(any(test, feature = "hitl_mode")))]
-        crate::checklists::paired::preflight();
-        Self {
-            engine: Engine::default(),
-            #[cfg(not(feature = "hitl_mode"))]
-            operational: Default::default(),
-            clock: Instant::now(),
-            pressure: None,
-            valves: [None; 5],
-            mass: None,
-            fill_cutoff: Default::default(),
-            ground_station_control: true,
-            #[cfg(not(feature = "hitl_mode"))]
-            automatic_abort_in_flight: false,
-        }
-    }
-}
-fn sequence_clock_ms(elapsed_ms: u64, simulated_ms: Option<u64>) -> u64 {
-    simulated_ms.unwrap_or(elapsed_ms)
-}
-
-impl Runtime {
-    /// Imported calibration must not invalidate an active or already-qualified
-    /// procedure. Retain it as pending until the operator returns to Idle and
-    /// explicitly clears qualification. Never clear evidence automatically.
-    pub fn calibration_import_allowed(&self) -> bool {
-        #[cfg(feature = "hitl_mode")]
-        {
-            false
-        }
-        #[cfg(not(feature = "hitl_mode"))]
-        {
-            self.engine.status.phase == Phase::Idle
-                && !self.engine.active()
-                && self.operational.saved.qualification.stage()
-                    == gse_sequence::qualification::MissionStage::Idle
-                && ![
-                    Milestone::SelfTest,
-                    Milestone::NitrogenTest,
-                    Milestone::FillTarget,
-                ]
-                .into_iter()
-                .any(|m| self.operational.saved.qualification.completed(m))
-        }
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    pub(crate) fn checklist_definition_edit_allowed(&self) -> bool {
-        self.calibration_import_allowed()
-            && !self.operational.running
-            && self.operational.saved.pending_checklists.is_empty()
-            && self.operational.saved.qualification.fault().is_none()
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    pub(crate) fn checklist_template_bound(&self) -> bool {
-        crate::checklists::paired::qualification_allowed(
-            self.operational.saved.checklist_digest.as_deref(),
-            self.operational.has_checklist_evidence(),
-        )
-    }
-    fn fresh_mass(&self, now_ms: u64) -> Option<Sample> {
-        self.mass
-            .filter(|m| m.at_ms <= now_ms && now_ms - m.at_ms <= 2000)
-    }
-    pub fn observe_mass(&mut self, value: Option<f32>) {
-        self.mass = value.filter(|v| v.is_finite()).map(|value| Sample {
-            value,
-            at_ms: self.now(),
-        });
-    }
-    fn now(&self) -> u64 {
-        sequence_clock_ms(
-            self.clock.elapsed().as_millis() as u64,
-            crate::simulation_clock_ms(),
-        )
-    }
-    pub fn observe_pressure(&mut self, value: Option<f32>) {
-        self.pressure = value.filter(|p| p.is_finite()).map(|value| Sample {
-            value,
-            at_ms: self.now(),
-        });
-    }
-    pub fn observe_valve(&mut self, key: u8, open: bool) {
-        if let Some(i) = KEYS.iter().position(|k| *k == key) {
-            self.valves[i] = Some(ValveState {
-                open,
-                at_ms: self.now(),
-            });
-        }
-    }
-    fn input(&self, prelaunch: bool, interlock: bool) -> Inputs {
-        Inputs {
-            now_ms: self.now(),
-            pressure: self.pressure,
-            valves: self.valves,
-            prelaunch,
-            interlock,
-        }
-    }
-}
-fn prelaunch(state: &AppState) -> bool {
-    prelaunch_flight_state(*state.state.lock().unwrap())
-}
-fn prelaunch_flight_state(state: FlightState) -> bool {
-    #[cfg(feature = "hitl_mode")]
-    if matches!(state, FlightState::Startup | FlightState::Armed) {
-        return true;
-    }
-    matches!(
-        state,
-        FlightState::Idle
-            | FlightState::Armed
-            | FlightState::PreFill
-            | FlightState::FillTest
-            | FlightState::NitrogenFill
-            | FlightState::NitrousFill
-    )
-}
-fn config_path() -> std::path::PathBuf {
-    std::env::var_os("GS_GSE_CONFIG")
-        .map(Into::into)
-        .unwrap_or_else(|| {
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config/gse_sequence.json")
-        })
-}
-pub(crate) fn persist_settings(config: &Config) -> Result<(), String> {
-    config.validate_settings()?;
-    let path = config_path();
-    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("upload");
-    let mut persisted = config.clone();
-    persisted.dry_self_test_confirmed = false;
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(&persisted).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    std::fs::rename(tmp, path).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-pub fn initialize(state: &AppState) {
-    #[cfg(not(feature = "hitl_mode"))]
-    {
-        let path = std::env::var_os("GS_GSE_QUALIFICATION")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| config_path().with_file_name("gse_qualification.json"));
-        let mut rt = state.gse.lock().unwrap();
-        rt.operational.path = Some(path.clone());
-        match operational::Saved::load(&path) {
-            Ok(saved) => {
-                if saved.qualification.nitrogen_satisfied() {
-                    rt.engine.status.nitrogen_passed =
-                        saved.qualification.completed(Milestone::NitrogenTest);
-                    rt.engine.status.nitrogen_overridden =
-                        saved.qualification.nitrogen_override().is_some();
-                    rt.engine.status.self_test_locked = true;
-                    rt.engine.status.baseline = saved.baseline.clone();
-                    rt.engine.status.phase = Phase::Passed;
-                    rt.engine.claimed = true;
-                }
-                if saved.qualification.stage() == gse_sequence::qualification::MissionStage::Fire {
-                    rt.engine.claimed = true;
-                    rt.engine.status.message = "Fire was already committed; manual reset is required before a new operation".into();
-                }
-                rt.operational.run_generation = saved.qualification.generation();
-                rt.operational.saved = saved;
-                if let Err(error) = rt
-                    .operational
-                    .persist()
-                    .and_then(|()| rt.operational.flush_checklists())
-                {
-                    log::error!(
-                        "Qualification storage unavailable; automatic actions blocked: {error}"
-                    );
-                }
-            }
-            Err(error) => {
-                rt.operational
-                    .saved
-                    .qualification
-                    .latch(Fault::MissingTelemetry);
-                rt.operational.persist_error = Some(error.clone());
-                log::error!("Cannot restore GSE qualification; manual reset required: {error}");
-            }
-        }
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    {
-        let claimed = {
-            let mut rt = state.gse.lock().unwrap();
-            let claimed = rt.operational.saved.automatic_abort_claimed;
-            if claimed {
-                rt.operational.running = false;
-                rt.operational.startup_configured = true;
-                rt.engine.claimed = true;
-                rt.engine.status.phase = Phase::Fault;
-                rt.engine.status.message = "Automatic abort remains latched; clear GSE abort before another operation".into();
-            }
-            claimed
-        };
-        if claimed { state.set_local_flight_state(FlightState::Aborted); }
-    }
-    match std::fs::read(config_path())
-        .map_err(|e| e.to_string())
-        .and_then(|b| serde_json::from_slice::<Config>(&b).map_err(|e| e.to_string()))
-    {
-        Ok(mut config) => {
-            config.dry_self_test_confirmed = false;
-            state.gse.lock().unwrap().engine.config = config;
-        }
-        Err(err) => log::warn!(
-            "GSE configuration not loaded; automatic actions require configuration: {err}"
-        ),
-    }
-}
-pub fn claimed(state: &AppState) -> bool {
-    state.gse.lock().unwrap().engine.claimed
-}
-pub fn active(state: &AppState) -> bool {
-    state.gse.lock().unwrap().engine.active()
-}
-// A filled-tank hold remains Engine-active after operational Fire is
-// committed. Actual pilot feedback must still advance its launch countdown.
-fn pilot_clock_allowed(engine_active: bool, fire_committed: bool, hitl_mode: bool) -> bool {
-    !engine_active || (!hitl_mode && fire_committed)
-}
-pub(crate) fn pilot_report_can_advance_launch_clock(state: &AppState) -> bool {
-    let runtime = state.gse.lock().unwrap();
-    #[cfg(feature = "hitl_mode")]
-    let fire_committed = false;
-    #[cfg(not(feature = "hitl_mode"))]
-    let fire_committed = runtime.operational.saved.qualification.stage()
-        == gse_sequence::qualification::MissionStage::Fire;
-    pilot_clock_allowed(
-        runtime.engine.active(),
-        fire_committed,
-        cfg!(feature = "hitl_mode"),
-    )
-}
-fn action(cmd: &TelemetryCommand) -> Option<Action> {
-    match cmd {
-        TelemetryCommand::StartFill => Some(Action::StartFill),
-        TelemetryCommand::PauseFill => Some(Action::PauseFill),
-        TelemetryCommand::CancelFill => Some(Action::CancelFill),
-        TelemetryCommand::ValveSelfTest => Some(Action::SelfTest),
-        TelemetryCommand::NitrogenTest => Some(Action::NitrogenTest),
-        _ => None,
-    }
-}
-pub fn valve_command(cmd: &TelemetryCommand) -> bool {
-    matches!(
-        cmd,
-        TelemetryCommand::Dump
-            | TelemetryCommand::NormallyOpen
-            | TelemetryCommand::Pilot
-            | TelemetryCommand::Nitrogen
-            | TelemetryCommand::Nitrous
-            | TelemetryCommand::NitrogenClose
-            | TelemetryCommand::NitrousClose
-    )
-}
-
-pub fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool> {
-    let is_prelaunch = prelaunch(state);
-    let policy = state.action_policy_snapshot();
-    let rt = state.gse.lock().unwrap();
-    if let Some(action) = action(cmd) {
-        #[cfg(feature = "hitl_mode")]
-        {
-            let _ = (action, is_prelaunch);
-            // Admit the request, not the actuation: handle_command still
-            // enforces every engine prerequisite before emitting effects.
-            return Some(is_prelaunch && interlock(state, &policy));
-        }
-        #[cfg(not(feature = "hitl_mode"))]
-        return Some(
-            operational_action_allowed(&rt, action)
-                && rt
-                    .engine
-                    .allows(action, rt.input(is_prelaunch, interlock(state, &policy))),
-        );
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    if rt.operational.saved.qualification.fault().is_some() && valve_command(cmd) {
-        return Some(matches!(
-            cmd,
-            TelemetryCommand::NitrogenClose | TelemetryCommand::NitrousClose
-        ));
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    if matches!(
-        crate::sequences::command_name(cmd),
-        "Launch" | "GroundStationLaunch" | "RetractPlumbing"
-    ) {
-        return Some(
-            is_prelaunch
-                && interlock(state, &policy)
-                && operational_launch_allowed(state, &rt)
-                && (crate::sequences::command_name(cmd) == "RetractPlumbing"
-                    || cfg!(feature = "test_fire_mode")
-                    || !matches!(
-                        rt.operational.qd.status(rt.now()),
-                        QdStatus::NotStarted | QdStatus::AckTimedOut
-                    )),
-        );
-    }
-    if rt.engine.active()
-        && (["GroundStationLaunch", "IgniterSequence"]
-            .contains(&crate::sequences::command_name(cmd))
-            || valve_command(cmd)
-            || matches!(
-                cmd,
-                TelemetryCommand::Launch
-                    | TelemetryCommand::Igniter
-                    | TelemetryCommand::Postinit
-                    | TelemetryCommand::RetractPlumbing
-            ))
-    {
-        return Some(false);
-    }
-    None
-}
-fn interlock(state: &AppState, policy: &ActionPolicyMsg) -> bool {
-    #[cfg(feature = "hitl_mode")]
-    {
-        let _ = policy;
-        state.hitl_button_interlock_satisfied()
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    {
-        let _ = state;
-        policy.key_enabled && policy.software_buttons_enabled
-    }
-}
-fn sequence_button_enabled(engine: &Engine, action: Action, input: Inputs) -> bool {
-    #[cfg(feature = "hitl_mode")]
-    {
-        input.prelaunch
-            && input.interlock
-            && (action != Action::SelfTest
-                || (engine.config.dry_self_test_confirmed
-                    && !engine.status.self_test_locked
-                    && !engine.active()))
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    engine.allows(action, input)
-}
-
-pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
-    let is_prelaunch = prelaunch(state);
-    let rt = state.gse.lock().unwrap();
-    let input = rt.input(is_prelaunch, interlock(state, policy));
-    for (cmd, action) in ACTIONS {
-        // HITL buttons accept a sequence request whenever manual controls are
-        // unlocked. Execution still goes through Engine::allows/request below.
-        let enabled = sequence_button_enabled(&rt.engine, action, input);
-        #[cfg(not(feature = "hitl_mode"))]
-        let enabled = enabled && operational_action_allowed(&rt, action);
-        policy.controls.retain(|c| c.cmd != cmd);
-        policy.controls.push(ActionControl {
-            cmd: cmd.into(),
-            enabled,
-            blink: BlinkMode::None,
-            actuated: Some(match action {
-                Action::StartFill => rt.engine.status.phase == Phase::Filling,
-                Action::PauseFill => rt.engine.status.phase == Phase::Paused,
-                Action::NitrogenTest => rt.engine.status.nitrogen_passed,
-                _ => false,
-            }),
-        });
-    }
-    #[cfg(feature = "hitl_mode")]
-    {
-        policy
-            .controls
-            .retain(|c| c.cmd != "ToggleGroundStationControl");
-        policy.controls.push(ActionControl {
-            cmd: "ToggleGroundStationControl".into(),
-            enabled: true,
-            blink: BlinkMode::None,
-            actuated: Some(rt.ground_station_control),
-        });
-    }
-    if rt.engine.active() {
-        for c in &mut policy.controls {
-            if [
-                "Dump",
-                "NormallyOpen",
-                "Pilot",
-                "Nitrogen",
-                "Nitrous",
-                "Launch",
-                "GroundStationLaunch",
-                "Igniter",
-                "IgniterSequence",
-                "Postinit",
-                "RetractPlumbing",
-            ]
-            .contains(&c.cmd.as_str())
-            {
-                c.enabled = false;
-                c.blink = BlinkMode::None;
-            }
-        }
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    {
-        let ready = input.prelaunch && input.interlock && operational_launch_allowed(state, &rt);
-        for control in &mut policy.controls {
-            if matches!(
-                control.cmd.as_str(),
-                "Launch" | "GroundStationLaunch" | "RetractPlumbing"
-            ) {
-                control.enabled = ready
-                    && (control.cmd == "RetractPlumbing"
-                        || cfg!(feature = "test_fire_mode")
-                        || !matches!(
-                            rt.operational.qd.status(rt.now()),
-                            QdStatus::NotStarted | QdStatus::AckTimedOut
-                        ));
-                control.blink = if rt.operational.qd.queued() {
-                    BlinkMode::Fast
-                } else {
-                    BlinkMode::None
-                };
-            }
-        }
-    }
-}
-
-fn apply(state: &Arc<AppState>, effects: Effects) {
-    if !effects.valves.is_empty() {
-        if let Some(router) = state.topology_router.get() {
-            for (index, open) in effects.valves {
-                let kind = crate::telemetry_schema::data_type(if index < 3 {
-                    "VALVE_COMMAND"
-                } else {
-                    "ACTUATOR_COMMAND"
-                });
-                let payload = if open { OPEN[index] } else { CLOSE[index] };
-                if let Err(err) = crate::telemetry_task::queue_controller_command(router, kind, &[payload]) {
-                    log::error!("GSE command failed: {err}");
-                    let recovery = {
-                        let mut rt = state.gse.lock().unwrap();
-                        let now = rt.now();
-                        #[cfg(not(feature = "hitl_mode"))]
-                        {
-                            rt.operational
-                                .saved
-                                .qualification
-                                .latch(Fault::MissingTelemetry);
-                            rt.operational.running = false;
-                            rt.operational.qd = QdWait::default();
-                            let _ = rt.operational.persist();
-                        }
-                        rt.engine.fault(now, "Command transport failed")
-                    };
-                    // Best effort closes only; never continue opening a supply after an error.
-                    for (index, _) in recovery.valves.into_iter().filter(|(index, _)| *index >= 3) {
-                        let _ = crate::telemetry_task::queue_controller_command(
-                            router,
-                            crate::telemetry_schema::data_type("ACTUATOR_COMMAND"),
-                            &[CLOSE[index]],
-                        );
-                    }
-                    state.add_notification(
-                        "GSE command transport failed. Verify supply valves are closed.",
-                    );
-                    crate::telemetry_task::flush_command_tx(router, "GSE supply close recovery");
-                    return;
-                }
-                log::info!(
-                    "GSE command queued phase={:?} valve={} requested={} type={} payload={:02x}",
-                    state.gse.lock().unwrap().engine.status.phase,
-                    ["Pilot", "Vent", "Dump", "Nitrogen", "Nitrous"][index],
-                    if open { "open" } else { "closed" },
-                    if index < 3 {
-                        "VALVE_COMMAND"
-                    } else {
-                        "ACTUATOR_COMMAND"
-                    },
-                    payload,
-                );
-                state.set_pending_umbilical_valve_state(KEYS[index], open);
-            }
-            crate::telemetry_task::flush_command_tx(router, "GSE sequence");
-        } else {
-            let mut rt = state.gse.lock().unwrap();
-            let now = rt.now();
-            #[cfg(not(feature = "hitl_mode"))]
-            {
-                rt.operational
-                    .saved
-                    .qualification
-                    .latch(Fault::TopologyLost);
-                rt.operational.running = false;
-                let _ = rt.operational.persist();
-            }
-            rt.engine
-                .fault(now, "No hardware command router is available");
-            drop(rt);
-            state.add_notification("GSE sequence failed: no hardware command router is available");
-            return;
-        }
-    }
-    if let Some(message) = effects.notification {
-        // Completed state transitions are informational, not unresolved alarms.
-        // Keep faults persistent until acknowledged, but do not replay ordinary
-        // pause/cancel/pass/self-test notices every time a client reconnects.
-        let persistent = state.gse.lock().unwrap().engine.status.phase == Phase::Fault;
-        state.add_notification_with_persistence(message, persistent);
-    }
-}
-pub fn handle_command(state: &Arc<AppState>, cmd: &TelemetryCommand) -> bool {
-    #[cfg(not(feature = "hitl_mode"))]
-    if handle_operational_command(state, cmd) {
-        return true;
-    }
-    #[cfg(feature = "hitl_mode")]
-    if matches!(cmd, TelemetryCommand::ToggleGroundStationControl) {
-        let enabled = {
-            let mut rt = state.gse.lock().unwrap();
-            rt.ground_station_control = !rt.ground_station_control;
-            rt.fill_cutoff.reset();
-            rt.ground_station_control
-        };
-        state.add_temporary_notification(if enabled {
-            "Ground station automatic fill cutoff enabled"
-        } else {
-            "Ground station automatic fill cutoff disabled; operator must stop filling"
-        });
-        crate::sequences::refresh_action_policy_now(state);
-        return true;
-    }
-    if let Some(action) = action(cmd) {
-        let is_prelaunch = prelaunch(state);
-        let policy = state.action_policy_snapshot();
-        let nitrous_target = state.fill_targets_snapshot().nitrous.target_pressure_psi;
-        let result = {
-            let mut rt = state.gse.lock().unwrap();
-            #[cfg(not(feature = "hitl_mode"))]
-            if !operational_action_allowed(&rt, action) {
-                rt.engine.status.message =
-                    "Complete prerequisites in order and wait for stable fill-system routes".into();
-                return true;
-            }
-            if action == Action::StartFill && !rt.engine.active() {
-                rt.engine.nitrous_target_psi = nitrous_target;
-            }
-            let input = rt.input(is_prelaunch, interlock(state, &policy));
-            if action == Action::StartFill
-                && rt.ground_station_control
-                && rt.fresh_mass(input.now_ms).is_none()
-            {
-                Err("Automatic fill requires fresh calibrated fill weight before starting".into())
-            } else {
-                let result = rt.engine.request(action, input);
-                #[cfg(not(feature = "hitl_mode"))]
-                if result.is_ok() {
-                    rt.operational.running = true;
-                    rt.operational.run_generation = rt.operational.saved.qualification.generation();
-                    rt.operational.target_reached = None;
-                    if action == Action::StartFill {
-                        if let Err(error) = rt.operational.begin_fill() {
-                            rt.operational.running = false;
-                            let now = rt.now();
-                            return {
-                                let effects = rt
-                                    .engine
-                                    .fault(now, &format!("Fill stage could not be saved: {error}"));
-                                drop(rt);
-                                apply(state, effects);
-                                true
-                            };
-                        }
-                    }
-                }
-                result
-            }
-        };
-        match result {
-            Ok(effects) => apply(state, effects),
-            Err(err) => {
-                state.gse.lock().unwrap().engine.status.message = err.clone();
-                state.add_notification(err);
-            }
-        }
-        crate::sequences::refresh_action_policy_now(state);
-        return true;
-    }
-    if matches!(cmd, TelemetryCommand::Abort) && active(state) {
-        let effects = {
-            let mut rt = state.gse.lock().unwrap();
-            let now = rt.now();
-            rt.engine.fault(now, "Operator abort")
-        };
-        apply(state, effects);
-    } else if valve_command(cmd) {
-        #[cfg(feature = "hitl_mode")]
-        state.gse.lock().unwrap().engine.manual_override();
-    }
-    false
-}
-#[cfg(not(feature = "hitl_mode"))]
-fn remember_automatic_cutoff_target(runtime: &mut Runtime, mass: f32, target: f32) {
-    // The stop and qualification candidate must agree on the existing target
-    // tolerance. A pressure plateau alone must never qualify a short fill.
-    if target.is_finite() && target > 0.0 && runtime.fill_cutoff.target_met(mass, target) {
-        runtime.operational.target_reached = Some(target);
-    }
-}
-pub fn tick(state: &Arc<AppState>, interlock: bool) {
-    #[cfg(not(feature = "hitl_mode"))]
-    if operational_tick(state, interlock) {
-        return;
-    }
-    let is_prelaunch = prelaunch(state);
-    let target = state.fill_targets_snapshot().nitrous.target_mass_kg;
-    let effects = {
-        let mut rt = state.gse.lock().unwrap();
-        let input = rt.input(is_prelaunch, interlock);
-        #[cfg(not(feature = "hitl_mode"))]
-        let previous_phase = rt.engine.status.phase;
-        let effects = rt.engine.tick(input);
-        #[cfg(not(feature = "hitl_mode"))]
-        complete_operational_milestones(&mut rt, previous_phase);
-        if rt.engine.status.phase != Phase::Filling || !rt.ground_station_control {
-            rt.fill_cutoff.reset();
-            effects
-        } else {
-            let mass = rt.fresh_mass(input.now_ms);
-            match (mass, input.pressure) {
-                (Some(m), Some(p)) => {
-                    if rt
-                        .fill_cutoff
-                        .reached(Instant::now(), m.value, p.value, target)
-                    {
-                        #[cfg(not(feature = "hitl_mode"))]
-                        remember_automatic_cutoff_target(&mut rt, m.value, target);
-                        match rt.engine.request(Action::PauseFill, input) {
-                            Ok(mut stopped) => {
-                                stopped.notification = Some("Automatic fill cutoff: target weight reached or fill stabilized. Closing supplies and vent; waiting for valve acknowledgements.".into());
-                                stopped
-                            }
-                            Err(_) => effects,
-                        }
-                    } else {
-                        effects
-                    }
-                }
-                _ => rt.engine.fault(
-                    input.now_ms,
-                    "Automatic fill stopped: fresh calibrated fill weight is required",
-                ),
-            }
-        }
-    };
-    apply(state, effects);
-    #[cfg(not(feature = "hitl_mode"))]
-    publish_qualified_flight_armed(state);
-}
-
-/// The existing five-valve hardware cluster can be switched as one group.
-pub fn panel_name(state: &AppState, name: &str) -> String {
-    if !state.gse.lock().unwrap().engine.config.grouped_panel {
-        return name.into();
-    }
-    match name {
-        "Dump" => "CancelFill",
-        "NormallyOpen" => "PauseFill",
-        "Pilot" => "ValveSelfTest",
-        "Nitrogen" => "NitrogenTest",
-        "Nitrous" => "StartFill",
-        other => other,
-    }
-    .into()
-}
-pub fn panel_command(state: &AppState, cmd: TelemetryCommand) -> TelemetryCommand {
-    let name = panel_name(state, crate::sequences::command_name(&cmd));
-    serde_json::from_value(serde_json::Value::String(name)).unwrap_or(cmd)
-}
-pub fn routes() -> Router<Arc<AppState>> {
-    Router::new()
-        .route(
-            "/api/gse/config",
-            get(get_config).put(save_config).post(save_config),
-        )
-        .route("/api/gse/status", get(status))
-        .route(
-            "/api/gse/cold-flow/override",
-            axum::routing::post(override_cold_flow),
-        )
-        .route("/api/gse/abort/clear", axum::routing::post(clear_abort))
-        .route(
-            "/api/gse/qualification/reset",
-            axum::routing::post(reset_qualification),
-        )
-        .route(
-            "/api/gse/self-test-confirmation",
-            axum::routing::post(self_test_confirmation),
-        )
-}
-#[derive(serde::Deserialize, serde::Serialize)]
-struct SelfTestConfirmation {
-    confirmed: bool,
-}
-async fn self_test_confirmation(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(request): Json<SelfTestConfirmation>,
-) -> Response {
-    let principal =
-        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
-            Ok(p) => p,
-            Err(e) => return e,
-        };
-    if let Err(error) = require_primary_operational_station() {
-        return error.into_response();
-    }
-    if !principal.allows_command_name("ValveSelfTest") {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    {
-        let mut rt = state.gse.lock().unwrap();
-        if rt.engine.active() || (request.confirmed && rt.engine.status.self_test_locked) {
-            return (StatusCode::CONFLICT,"Self-test confirmation is locked during a sequence or after nitrogen testing starts").into_response();
-        }
-        rt.engine.config.dry_self_test_confirmed = request.confirmed;
-    }
-    crate::sequences::refresh_action_policy_now(&state);
-    Json(request).into_response()
-}
-async fn get_config(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(e) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        return e;
-    }
-    Json(state.gse.lock().unwrap().engine.config.clone()).into_response()
-}
-async fn save_config(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(config): Json<Config>,
-) -> Response {
-    if let Err(e) = crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await
-    {
-        return e;
-    }
-    if let Err(err) = config.validate_settings() {
-        return (StatusCode::BAD_REQUEST, err).into_response();
-    }
-    let result = (|| -> Result<(), (StatusCode, String)> {
-        let mut rt = state.gse.lock().unwrap();
-        if rt.engine.active() {
-            return Err((StatusCode::CONFLICT, "Stop the active sequence before editing GSE configuration".into()));
-        }
-        // Bulk settings may preserve or revoke consent, but never grant it.
-        // Compare and assign under this same lock so an intervening nitrogen
-        // test cannot have its invalidated confirmation revived by stale UI.
-        if config.dry_self_test_confirmed && !rt.engine.config.dry_self_test_confirmed {
-            return Err((StatusCode::FORBIDDEN,
-                "Grant dry self-test confirmation through its dedicated control".into()));
-        }
-        #[cfg(not(feature = "hitl_mode"))]
-        {
-            let mut before = rt.engine.config.clone();
-            let mut after = config.clone();
-            before.dry_self_test_confirmed = false;
-            after.dry_self_test_confirmed = false;
-            before.grouped_panel = after.grouped_panel;
-            if before != after
-                && rt
-                    .operational
-                    .saved
-                    .qualification
-                    .completed(Milestone::SelfTest)
-            {
-                return Err((StatusCode::CONFLICT, "Reset operation checks before changing test pressure limits".into()));
-            }
-        }
-        persist_settings(&config).map_err(|error| (StatusCode::CONFLICT, error))?;
-        rt.engine.config = config;
-        #[cfg(feature = "hitl_mode")]
-        {
-            rt.engine.status.nitrogen_passed = false;
-        }
-        Ok(())
-    })();
-    match result {
-        Ok(()) => {
-            crate::sequences::refresh_action_policy_now(&state);
-            Json(state.gse.lock().unwrap().engine.config.clone()).into_response()
-        }
-        Err(error) => error.into_response(),
-    }
-}
-async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(e) = crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-        return e;
-    }
-    let flight_state = *state.state.lock().unwrap();
-    let prelaunch = prelaunch_flight_state(flight_state);
-    let interlock = interlock(&state, &state.action_policy_snapshot());
-    let mut response = serde_json::to_value(state.gse.lock().unwrap().engine.status.clone())
-        .expect("GSE status is serializable");
-    let mode = crate::station_mode::snapshot();
-    response["operating_mode"] = serde_json::to_value(&mode).expect("mode serializable");
-    response["request_gate"] = serde_json::json!({
-        "hitl_mode": cfg!(feature = "hitl_mode"),
-        "flight_state": flight_state,
-        "prelaunch": prelaunch,
-        "button_interlock_satisfied": interlock,
-    });
-    response["dry_self_test_confirmed"] = serde_json::json!(
-        state
-            .gse
-            .lock()
-            .unwrap()
-            .engine
-            .config
-            .dry_self_test_confirmed
-    );
-    response["configuration_error"] =
-        serde_json::json!(state.gse.lock().unwrap().engine.config.validate().err());
-    response["physical_panel"] = crate::gpio_panel::panel_indicators(&state);
-    #[cfg(not(feature = "hitl_mode"))]
-    {
-        let rt = state.gse.lock().unwrap();
-        response["qualification"] =
-            serde_json::to_value(&rt.operational.saved.qualification).unwrap();
-        response["mission_stage"] =
-            serde_json::to_value(rt.operational.saved.qualification.stage()).unwrap();
-        response["topology_stable"] = serde_json::json!(rt.operational.topology_stable);
-        response["storage_error"] = serde_json::json!(rt.operational.persist_error);
-        response["automatic_abort_claimed"] = serde_json::json!(rt.operational.saved.automatic_abort_claimed);
-        response["launch_queued"] = serde_json::json!(rt.operational.qd.queued());
-        response["qd"] = serde_json::json!(format!("{:?}", rt.operational.qd.status(rt.now())));
-    }
-    Json(response).into_response()
-}
-
-#[cfg(test)]
-mod tests {
-    #[cfg(not(feature = "hitl_mode"))]
-    #[test]
-    fn template_switch_waits_for_local_reset_receipts() {
-        let mut runtime = super::Runtime::default();
-        assert!(runtime.checklist_definition_edit_allowed());
-        runtime
-            .operational
-            .saved
-            .pending_checklists
-            .push(crate::checklists::CompletionEvent {
-                id: "0".repeat(80),
-                sequence: crate::checklists::Sequence::ValveSelfTest,
-                at_ms: 0,
-                action: crate::checklists::CompletionAction::Clear,
-            });
-        assert!(!runtime.checklist_definition_edit_allowed());
-        runtime.operational.saved.pending_checklists.clear();
-        assert!(runtime.checklist_definition_edit_allowed());
-    }
-    #[test]
-    fn committed_fire_pilot_clock_advances_a_paused_hold_but_qualification_does_not() {
-        let mut engine = Engine::default();
-        engine.status.phase = Phase::Paused;
-        assert!(
-            engine.active(),
-            "The filled-tank hold still owns GSE controls"
-        );
-        assert!(!pilot_clock_allowed(engine.active(), false, false));
-        assert!(pilot_clock_allowed(engine.active(), true, false));
-        // The former !Engine::active guard rejected this genuine Fire case.
-        let old_guard_allowed = !engine.active();
-        assert!(!old_guard_allowed);
-    }
-    #[cfg(feature = "hitl_mode")]
-    #[tokio::test]
-    async fn hitl_pilot_clock_wrapper_keeps_the_original_active_engine_guard() {
-        let state = crate::state::tests::test_app_state().await;
-        state.gse.lock().unwrap().engine.status.phase = Phase::Paused;
-        assert!(!pilot_report_can_advance_launch_clock(&state));
-        state.gse.lock().unwrap().engine.status.phase = Phase::Idle;
-        assert!(pilot_report_can_advance_launch_clock(&state));
-    }
-    #[test]
-    fn pilot_clock_guard_preserves_hitl_and_inactive_behavior() {
-        for fire in [false, true] {
-            assert!(!pilot_clock_allowed(true, fire, true));
-            assert!(pilot_clock_allowed(false, fire, true));
-            assert!(pilot_clock_allowed(false, fire, false));
-        }
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    #[test]
-    fn quantized_automatic_target_cutoff_keeps_the_existing_qualification_tolerance() {
-        let mut runtime = Runtime::default();
-        let target = 5.0;
-        let quantized_mass = target * 0.996;
-        assert!(quantized_mass < target);
-        assert!(runtime.fill_cutoff.target_met(quantized_mass, target));
-        remember_automatic_cutoff_target(&mut runtime, quantized_mass, target);
-        assert_eq!(runtime.operational.target_reached, Some(target));
-        assert!(
-            !runtime
-                .operational
-                .saved
-                .qualification
-                .completed(Milestone::FillTarget),
-            "The candidate alone must not grant qualification before fresh mass and valve ACKs"
-        );
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    #[test]
-    fn below_target_plateau_and_invalid_inputs_do_not_record_a_fill_target() {
-        for (mass, target) in [
-            (4.9, 5.0),
-            (f32::NAN, 5.0),
-            (f32::INFINITY, 5.0),
-            (5.0, f32::NAN),
-            (5.0, f32::INFINITY),
-            (0.0, 0.0),
-            (-5.0, -5.0),
-        ] {
-            let mut runtime = Runtime::default();
-            remember_automatic_cutoff_target(&mut runtime, mass, target);
-            assert_eq!(runtime.operational.target_reached, None, "{mass}/{target}");
-        }
-    }
-    #[test]
-    fn sequence_clock_uses_only_explicit_simulation_time() {
-        assert_eq!(super::sequence_clock_ms(25_000, Some(1_000)), 1_000);
-        assert_eq!(super::sequence_clock_ms(26_000, Some(1_000)), 1_000);
-        assert_eq!(super::sequence_clock_ms(27_000, Some(2_000)), 2_000);
-        assert_eq!(super::sequence_clock_ms(25_000, None), 25_000);
-    }
-
-    use super::*;
-
-    #[tokio::test]
-    async fn clear_abort_rejects_non_aborted_and_active_sequences() {
-        let state = crate::state::tests::test_app_state().await;
-        for phase in [
-            FlightState::Idle,
-            FlightState::NitrousFill,
-            FlightState::Launch,
-            FlightState::Ascent,
-        ] {
-            *state.state.lock().unwrap() = phase;
-            assert_eq!(
-                clear_ground_abort(&state).unwrap_err().0,
-                StatusCode::CONFLICT
-            );
-            assert_eq!(state.local_flight_state_snapshot(), phase);
-        }
-        *state.state.lock().unwrap() = FlightState::Aborted;
-        state.gse.lock().unwrap().engine.status.phase = Phase::BaselineSetup;
-        assert_eq!(
-            clear_ground_abort(&state).unwrap_err().0,
-            StatusCode::CONFLICT
-        );
-        assert_eq!(state.local_flight_state_snapshot(), FlightState::Aborted);
-    }
-
-    #[tokio::test]
-    async fn clear_abort_publishes_idle_without_output_commands() {
-        let (state, sent, peer) = button_test_state().await;
-        *state.state.lock().unwrap() = FlightState::Aborted;
-        crate::network_variables::set_flight_state(
-            state.topology_router.get().unwrap(),
-            FlightState::Aborted as u8,
-        )
-        .unwrap();
-        let clock = state.launch_clock_snapshot();
-        #[cfg(not(feature = "hitl_mode"))]
-        let path = std::env::temp_dir().join(format!("gs-clear-abort-{}.json", std::process::id()));
-        {
-            let mut rt = state.gse.lock().unwrap();
-            rt.engine.fault(0, "Operator abort");
-            rt.engine.config.dry_self_test_confirmed = true;
-            #[cfg(not(feature = "hitl_mode"))]
-            {
-                rt.operational.path = Some(path.clone());
-                rt.operational
-                    .saved
-                    .qualification
-                    .latch(Fault::TopologyLost);
-            }
-        }
-        clear_ground_abort(&state).unwrap();
-        for _ in 0..10 {
-            tick(&state, true);
-        }
-        pump_test_link(&state, &peer);
-        let cached = state
-            .topology_router
-            .get()
-            .unwrap()
-            .cached_managed_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
-            .expect("reconnecting nodes need a replacement managed value");
-        assert_eq!(cached.payload(), &[FlightState::Idle as u8]);
-        assert_eq!(state.local_flight_state_snapshot(), FlightState::Idle);
-        // The persisted default store is process-global and other parallel
-        // tests legitimately update it through their independent AppStates.
-        // The router cache above is this station's reconnection contract.
-        assert_eq!(state.launch_clock_snapshot(), clock);
-        assert!(
-            sent.lock().unwrap().is_empty(),
-            "clearing must not actuate outputs"
-        );
-        let rt = state.gse.lock().unwrap();
-        assert_eq!(rt.engine.status.phase, Phase::Idle);
-        assert!(!rt.engine.config.dry_self_test_confirmed);
-        #[cfg(not(feature = "hitl_mode"))]
-        {
-            let saved = operational::Saved::load(&path).unwrap();
-            assert!(saved.qualification.fault().is_none());
-            assert!(!saved.qualification.completed(Milestone::SelfTest));
-            assert_eq!(saved.qualification.generation(), 1);
-            assert!(rt.operational.startup_configured);
-            std::fs::remove_file(path).unwrap();
-        }
-    }
-
-    pub(super) type TestCommands = Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
-
-    pub(super) async fn button_test_state()
-    -> (Arc<AppState>, TestCommands, Arc<sedsnet::router::Router>) {
-        let state = crate::state::tests::test_app_state().await;
-        *state.state.lock().unwrap() = FlightState::Idle;
-        let sent: TestCommands = Default::default();
-        let endpoints = [
-            ("VALVE_BOARD", "VALVE_COMMAND"),
-            ("ACTUATOR_BOARD", "ACTUATOR_COMMAND"),
-        ]
-        .map(|(endpoint, name)| {
-            let sent = sent.clone();
-            sedsnet::router::EndpointHandler::new_packet_handler(
-                crate::telemetry_schema::endpoint(endpoint),
-                move |packet: &sedsnet::packet::Packet| {
-                    sent.lock()
-                        .unwrap()
-                        .push((name.into(), packet.payload().to_vec()));
-                    Ok(())
-                },
-            )
-        });
-        let peer = Arc::new(sedsnet::router::Router::new(
-            sedsnet::router::RouterConfig::new(endpoints).with_sender("GSE_TEST"),
-        ));
-        let router = Arc::new(sedsnet::router::Router::new(
-            sedsnet::router::RouterConfig::new([]).with_sender("GS"),
-        ));
-        let ground_weak = Arc::downgrade(&router);
-        let ground_ingress = Arc::new(std::sync::OnceLock::new());
-        let ingress = ground_ingress.clone();
-        let options = sedsnet::router::RouterSideOptions {
-            // Match the deployed CAN/I2C and RF sides: no hop ACKs;
-            // ordered end-to-end command ACKs still drive this test link.
-            reliable_enabled: false,
-            link_local_enabled: true,
-            ..Default::default()
-        }
-        .with_small_packet_transport(128);
-        let peer_side = peer.add_side_packed_with_options(
-            "test_ground",
-            move |bytes| {
-                ground_weak
-                    .upgrade()
-                    .unwrap()
-                    .rx_packed_from_side(bytes, *ingress.get().unwrap())
-            },
-            options.clone(),
-        );
-        let receiver = peer.clone();
-        let ground_side = router.add_side_packed_with_options(
-            "test_fill",
-            move |bytes| receiver.rx_packed_from_side(bytes, peer_side),
-            options,
-        );
-        ground_ingress.set(ground_side).unwrap();
-        peer.announce_discovery().unwrap();
-        peer.process_all_queues_with_timeout(0).unwrap();
-        state.topology_router.set(router).unwrap();
-        {
-            let mut rt = state.gse.lock().unwrap();
-            rt.engine.config.maximum_zero_offset_psi = Some(8.0);
-            rt.observe_pressure(Some(0.0));
-            rt.observe_mass(Some(0.0));
-        }
-        (state, sent, peer)
-    }
-
-    pub(super) fn pump_test_link(state: &AppState, peer: &sedsnet::router::Router) {
-        // Ordered command delivery requires the receiver's protocol ACK queue
-        // to be serviced too, just as the board's telemetry worker does.
-        for _ in 0..20 {
-            peer.process_all_queues_with_timeout(0).unwrap();
-            state
-                .topology_router
-                .get()
-                .unwrap()
-                .process_all_queues_with_timeout(0)
-                .unwrap();
-        }
-    }
-
-    pub(super) fn confirm_test_valves(state: &AppState, valves: [bool; 5]) {
-        let mut rt = state.gse.lock().unwrap();
-        for (key, open) in KEYS.into_iter().zip(valves) {
-            rt.observe_valve(key, open);
-        }
-        rt.observe_pressure(Some(0.0));
-        rt.observe_mass(Some(0.0));
-    }
-
-    #[tokio::test]
-    #[cfg(feature = "hitl_mode")]
-    async fn nitrogen_button_enters_baseline_and_requests_safe_valve_configuration() {
-        let (state, sent, peer) = button_test_state().await;
-        // Decode the command name emitted by the frontend button.
-        let cmd: TelemetryCommand = serde_json::from_str("\"NitrogenTest\"").unwrap();
-        assert_eq!(command_allowed(&state, &cmd), Some(true));
-        assert!(handle_command(&state, &cmd));
-        pump_test_link(&state, &peer);
-        assert_eq!(
-            state.gse.lock().unwrap().engine.status.phase,
-            Phase::BaselineSetup
-        );
-        assert_eq!(
-            *sent.lock().unwrap(),
-            vec![
-                ("ACTUATOR_COMMAND".into(), vec![12]),
-                ("ACTUATOR_COMMAND".into(), vec![13]),
-                ("VALVE_COMMAND".into(), vec![3]),
-                ("VALVE_COMMAND".into(), vec![1]),
-                ("VALVE_COMMAND".into(), vec![2]),
-            ]
-        );
-        for (key, expected) in KEYS.into_iter().zip(gse_sequence::RELIEVED) {
-            assert_eq!(state.get_pending_umbilical_valve_state(key), Some(expected));
-        }
-        confirm_test_valves(&state, gse_sequence::RELIEVED);
-        tick(&state, true);
-        assert_eq!(
-            state.gse.lock().unwrap().engine.status.phase,
-            Phase::Baseline
-        );
-    }
-
-    #[tokio::test]
-    #[cfg(feature = "hitl_mode")]
-    async fn fill_button_requires_nitrogen_pass_then_opens_only_after_confirmations_and_stops_at_mass()
-     {
-        let (state, sent, peer) = button_test_state().await;
-        let cmd: TelemetryCommand = serde_json::from_str("\"StartFill\"").unwrap();
-        assert!(handle_command(&state, &cmd));
-        pump_test_link(&state, &peer);
-        assert_eq!(state.gse.lock().unwrap().engine.status.phase, Phase::Idle);
-        assert!(state.get_pending_umbilical_valve_state(10).is_none());
-        assert!(sent.lock().unwrap().is_empty());
-        {
-            // The full nitrogen progression is covered by the sequence-engine test.
-            let mut rt = state.gse.lock().unwrap();
-            rt.engine.status.phase = Phase::Passed;
-            rt.engine.status.nitrogen_passed = true;
-            rt.engine.status.baseline = Some(gse_sequence::Baseline {
-                average_psi: 0.0,
-                min_psi: 0.0,
-                max_psi: 0.0,
-                noise_psi: 0.1,
-                samples: 50,
-            });
-        }
-        assert!(handle_command(&state, &cmd));
-        pump_test_link(&state, &peer);
-        {
-            let rt = state.gse.lock().unwrap();
-            assert_eq!(rt.engine.status.phase, Phase::FillSetup);
-            assert_eq!(
-                rt.engine.nitrous_target_psi,
-                state.fill_targets_snapshot().nitrous.target_pressure_psi
-            );
-        }
-        assert_eq!(state.get_pending_umbilical_valve_state(10), Some(false));
-        tick(&state, true);
-        assert_eq!(
-            state.gse.lock().unwrap().engine.status.phase,
-            Phase::FillSetup
-        );
-        confirm_test_valves(&state, gse_sequence::FILL_READY);
-        tick(&state, true);
-        pump_test_link(&state, &peer);
-        assert_eq!(
-            state.gse.lock().unwrap().engine.status.phase,
-            Phase::Filling
-        );
-        assert_eq!(state.get_pending_umbilical_valve_state(10), Some(true));
-        assert!(
-            sent.lock()
-                .unwrap()
-                .contains(&("ACTUATOR_COMMAND".into(), vec![10]))
-        );
-        let target = state.fill_targets_snapshot().nitrous.target_mass_kg;
-        state.gse.lock().unwrap().observe_mass(Some(target));
-        tick(&state, true);
-        pump_test_link(&state, &peer);
-        assert_eq!(
-            state.gse.lock().unwrap().engine.status.phase,
-            Phase::PauseSetup
-        );
-        assert_eq!(state.get_pending_umbilical_valve_state(10), Some(false));
-        assert!(
-            sent.lock()
-                .unwrap()
-                .iter()
-                .rev()
-                .take(5)
-                .any(|(kind, data)| kind == "ACTUATOR_COMMAND" && data == &[13])
-        );
-        confirm_test_valves(&state, gse_sequence::CLOSED);
-        tick(&state, true);
-        assert_eq!(state.gse.lock().unwrap().engine.status.phase, Phase::Paused);
-    }
-
-    #[tokio::test]
-    #[cfg(feature = "hitl_mode")]
-    async fn button_rejections_are_visible_and_do_not_enqueue_valve_actions() {
-        for cmd in [TelemetryCommand::NitrogenTest, TelemetryCommand::StartFill] {
-            let (state, sent, peer) = button_test_state().await;
-            state
-                .gse
-                .lock()
-                .unwrap()
-                .engine
-                .config
-                .maximum_zero_offset_psi = None;
-            assert!(handle_command(&state, &cmd));
-            pump_test_link(&state, &peer);
-            let rt = state.gse.lock().unwrap();
-            assert_eq!(rt.engine.status.phase, Phase::Idle);
-            assert!(rt.engine.status.message.contains("empty-tank PT offset"));
-            drop(rt);
-            for key in KEYS {
-                assert!(state.get_pending_umbilical_valve_state(key).is_none());
-            }
-            assert!(sent.lock().unwrap().is_empty());
-        }
-    }
-
-    #[test]
-    fn fill_nitrogen_and_self_test_commands_remain_registered_in_every_mode() {
-        for (name, command, expected) in [
-            ("StartFill", TelemetryCommand::StartFill, Action::StartFill),
-            ("PauseFill", TelemetryCommand::PauseFill, Action::PauseFill),
-            (
-                "CancelFill",
-                TelemetryCommand::CancelFill,
-                Action::CancelFill,
-            ),
-            (
-                "NitrogenTest",
-                TelemetryCommand::NitrogenTest,
-                Action::NitrogenTest,
-            ),
-            (
-                "ValveSelfTest",
-                TelemetryCommand::ValveSelfTest,
-                Action::SelfTest,
-            ),
-        ] {
-            assert!(ACTIONS.contains(&(name, expected)));
-            assert_eq!(action(&command), Some(expected));
-        }
-    }
-
-    #[test]
-    fn hitl_covers_all_prelaunch_states_but_never_flight_or_recovery() {
-        for state in [
-            FlightState::Idle,
-            FlightState::PreFill,
-            FlightState::FillTest,
-            FlightState::NitrogenFill,
-            FlightState::NitrousFill,
-        ] {
-            assert!(prelaunch_flight_state(state));
-        }
-        assert!(prelaunch_flight_state(FlightState::Armed));
-        assert_eq!(
-            prelaunch_flight_state(FlightState::Startup),
-            cfg!(feature = "hitl_mode")
-        );
-        for state in [
-            FlightState::Launch,
-            FlightState::Ascent,
-            FlightState::Coast,
-            FlightState::Apogee,
-            FlightState::ParachuteDeploy,
-            FlightState::Descent,
-            FlightState::Landed,
-            FlightState::Recovery,
-            FlightState::Aborted,
-        ] {
-            assert!(!prelaunch_flight_state(state));
-        }
-        #[cfg(feature = "hitl_mode")]
-        for (_, action) in ACTIONS {
-            let rt = Runtime::default();
-            assert!(!sequence_button_enabled(
-                &rt.engine,
-                action,
-                rt.input(false, true)
-            ));
-        }
-    }
-
-    #[test]
-    fn automatic_fill_defaults_on_and_rejects_stale_or_invalid_weight() {
-        let mut rt = Runtime::default();
-        assert!(rt.ground_station_control);
-        assert!(rt.fresh_mass(0).is_none());
-        rt.observe_mass(Some(f32::NAN));
-        assert!(rt.mass.is_none());
-        rt.mass = Some(Sample {
-            value: 10.0,
-            at_ms: 100,
-        });
-        assert!(rt.fresh_mass(2100).is_some());
-        assert!(rt.fresh_mass(2101).is_none());
-        assert!(rt.fresh_mass(99).is_none());
-    }
-
-    #[test]
-    fn button_availability_does_not_bypass_sequence_safety() {
-        let mut rt = Runtime::default();
-        let input = rt.input(true, true);
-        for (_, action) in ACTIONS {
-            #[cfg(feature = "hitl_mode")]
-            assert_eq!(
-                sequence_button_enabled(&rt.engine, action, input),
-                action != Action::SelfTest
-            );
-            #[cfg(not(feature = "hitl_mode"))]
-            assert_eq!(
-                sequence_button_enabled(&rt.engine, action, input),
-                rt.engine.allows(action, input)
-            );
-        }
-        let before = rt.engine.status.phase;
-        assert!(
-            rt.engine
-                .request(Action::NitrogenTest, input)
-                .unwrap_err()
-                .contains("empty-tank PT offset")
-        );
-        assert_eq!(rt.engine.status.phase, before);
-        rt.engine.config.dry_self_test_confirmed = true;
-        #[cfg(feature = "hitl_mode")]
-        {
-            assert!(sequence_button_enabled(&rt.engine, Action::SelfTest, input));
-            rt.engine.status.self_test_locked = true;
-            assert!(!sequence_button_enabled(
-                &rt.engine,
-                Action::SelfTest,
-                input
-            ));
-            for (_, action) in ACTIONS {
-                assert!(!sequence_button_enabled(
-                    &rt.engine,
-                    action,
-                    rt.input(true, false)
-                ));
-            }
-        }
-    }
-}
-
-/// Status receipt is checked before the next sequence tick; never wait five
-/// seconds to react to an incompatible supply opening during nitrous fill.
-pub fn report_safety(state: &Arc<AppState>) {
-    #[cfg(not(feature = "hitl_mode"))]
-    check_report_safety(state);
-    #[cfg(feature = "hitl_mode")]
-    let _ = state;
-}
-pub fn qd_confirmation(state: &AppState, sender: &str, key: u8, open: bool, source_ms: u64) {
-    #[cfg(not(feature = "hitl_mode"))]
-    if sender == crate::types::Board::ActuatorBoard.sender_id()
-        && key == crate::rocket_commands::ActuatorBoardCommands::RetractPlumbing as u8
-        && open
-    {
-        let mut rt = state.gse.lock().unwrap();
-        if rt
-            .operational
-            .qd_dispatch_utc_ms
-            .is_some_and(|sent| source_ms > sent)
-        {
-            let now = rt.now();
-            rt.operational.qd.confirm(now);
-        }
-    }
-    #[cfg(feature = "hitl_mode")]
-    let _ = (state, sender, key, open, source_ms);
-}
-/// RRLS relays telemetry and shared settings but cannot change live operation.
-fn require_primary_operational_station() -> Result<(), (StatusCode, String)> {
-    if crate::rrls::is_rrls() {
-        Err((StatusCode::FORBIDDEN, "Live GSE operations are read-only on RRLS".into()))
-    } else {
-        Ok(())
-    }
-}
-/// Operator recovery only: never dispatch a valve, ignition or launch command.
-fn clear_ground_abort(state: &Arc<AppState>) -> Result<(), (StatusCode, String)> {
-    require_primary_operational_station()?;
-    #[cfg(not(feature = "hitl_mode"))]
-    let _clear_reservation;
-    #[allow(unused_mut)] // Operational recovery mutates this guard outside HITL.
-    let mut rt = state.gse.lock().unwrap();
-    let aborted = *state.state.lock().unwrap() == FlightState::Aborted;
-    #[cfg(not(feature = "hitl_mode"))]
-    let aborted = aborted || (rt.operational.saved.automatic_abort_claimed
-        && matches!(state.local_flight_state_snapshot(), FlightState::Startup | FlightState::Idle | FlightState::Armed));
-    if !aborted {
-        return Err((StatusCode::CONFLICT, "GroundStation is not aborted".into()));
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    {
-        if rt.automatic_abort_in_flight {
-            return Err((StatusCode::CONFLICT, "Automatic abort dispatch is still in progress".into()));
-        }
-        _clear_reservation = automatic_abort::reserve_abort_clear(state, &mut rt);
-    }
-    // Preserve the existing validation priority even before a router exists.
-    if rt.engine.active() {
-        return Err((StatusCode::CONFLICT, "Stop the active sequence first".into()));
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    if rt.operational.running {
-        return Err((StatusCode::CONFLICT, "Stop the active sequence first".into()));
-    }
-    // Reservation excludes new automatic producers and Fire while ownership is
-    // inspected. Do not hold GSE across router/transport locks or callbacks.
-    drop(rt);
-    let router = state.topology_router.get().ok_or((
-        StatusCode::SERVICE_UNAVAILABLE, "Network is not initialized".into(),
-    ))?;
-    #[cfg(not(feature = "hitl_mode"))]
-    if router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type("ABORT"))
-        || state.has_pending_transport_tx()
-    {
-        return Err((StatusCode::CONFLICT,
-            "Abort delivery is still pending; retry after the network drains".into()));
-    }
-    #[allow(unused_mut)] // Operational recovery mutates this guard outside HITL.
-    let mut rt = state.gse.lock().unwrap();
-    if rt.engine.active() {
-        return Err((
-            StatusCode::CONFLICT,
-            "Stop the active sequence first".into(),
-        ));
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    {
-        if rt.operational.running {
-            return Err((
-                StatusCode::CONFLICT,
-                "Stop the active sequence first".into(),
-            ));
-        }
-        // Invalidate delayed completions and require explicit requalification.
-        rt.operational
-            .saved
-            .qualification
-            .reset()
-            .map_err(|e| (StatusCode::CONFLICT, e.into()))?;
-        rt.operational.saved.baseline = None;
-        rt.operational.saved.fill_target_kg = None;
-        rt.operational.saved.pending_checklists.clear();
-        rt.operational.saved.checklist_digest = None;
-        rt.operational.queue_checklist_reset();
-        rt.operational
-            .persist()
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        crate::checklists::reset_sequence_completions()
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        rt.operational.persist_error = None;
-        rt.operational.qd = QdWait::default();
-        rt.operational.qd_dispatch_utc_ms = None;
-        // Do not restart automatic boot valve setup during abort recovery.
-        // The next explicit self-test establishes and checks its own baseline.
-        rt.operational.startup_configured = true;
-    }
-    // Update the persisted managed value as well as the local/UI state, so
-    // discovery and reconnection cannot replay this station's old abort value.
-    drop(rt);
-    crate::network_variables::set_flight_state(router, FlightState::Idle as u8)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let mut rt = state.gse.lock().unwrap();
-    #[cfg(not(feature = "hitl_mode"))]
-    rt.operational.clear_automatic_abort_claim()
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let config = rt.engine.config.clone();
-    rt.engine = Engine::default();
-    rt.engine.config = config;
-    rt.engine.config.dry_self_test_confirmed = false;
-    drop(rt);
-    state.set_local_flight_state(FlightState::Idle);
-    crate::sequences::refresh_action_policy_now(state);
-    state.broadcast_action_policy_snapshot();
-    Ok(())
-}
-
-async fn clear_abort(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let principal =
-        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
-            Ok(p) => p,
-            Err(error) => return error,
-        };
-    if !principal.allows_command_name("ValveSelfTest") {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    match clear_ground_abort(&state) {
-        Ok(()) => Json(serde_json::json!({"cleared": true})).into_response(),
-        Err(error) => error.into_response(),
-    }
-}
-
-async fn reset_qualification(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let principal =
-        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
-            Ok(p) => p,
-            Err(error) => return error,
-        };
-    if let Err(error) = require_primary_operational_station() {
-        return error.into_response();
-    }
-    if !principal.allows_command_name("ValveSelfTest") {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    #[cfg(feature = "hitl_mode")]
-    {
-        return (
-            StatusCode::CONFLICT,
-            "Operational qualification is not used in HITL",
-        )
-            .into_response();
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    {
-        if !matches!(
-            *state.state.lock().unwrap(),
-            FlightState::Startup | FlightState::Idle
-        ) {
-            return (
-                StatusCode::CONFLICT,
-                "Return to Idle before resetting qualification",
-            )
-                .into_response();
-        }
-        let mut rt = state.gse.lock().unwrap();
-        if rt.operational.running {
-            return (StatusCode::CONFLICT, "Stop the active sequence first").into_response();
-        }
-        if let Err(error) = rt.operational.saved.qualification.reset() {
-            return (StatusCode::CONFLICT, error).into_response();
-        }
-        rt.operational.saved.pending_checklists.clear();
-        rt.operational.saved.checklist_digest = None;
-        rt.operational.queue_checklist_reset();
-        rt.operational.saved.baseline = None;
-        rt.operational.saved.fill_target_kg = None;
-        rt.operational.persist_error = None;
-        rt.operational.qd = QdWait::default();
-        let config = rt.engine.config.clone();
-        rt.engine = Engine::default();
-        rt.engine.config = config;
-        rt.engine.config.dry_self_test_confirmed = false;
-        rt.operational.startup_configured = false;
-        if let Err(error) = rt.operational.persist() {
-            return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response();
-        }
-        if let Err(error) = crate::checklists::reset_sequence_completions() {
-            rt.operational.persist_error = Some(error.clone());
-            return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response();
-        }
-        drop(rt);
-        crate::sequences::refresh_action_policy_now(&state);
-        Json(serde_json::json!({"reset":true})).into_response()
-    }
-}
-
-#[cfg(all(test, not(feature = "hitl_mode")))]
-pub(crate) fn set_operational_prerequisites_for_test(state: &AppState) {
-    let mut rt = state.gse.lock().unwrap();
-    rt.operational.topology_stable = true;
-    rt.operational.startup_configured = true;
-    rt.operational
-        .saved
-        .qualification
-        .complete(Milestone::SelfTest, 0)
-        .unwrap();
-}
-
-/// All GroundStation automatic abort producers share this stage boundary.
-/// Manual Abort remains a separate operator command.
-pub fn automatic_abort_allowed(state: &AppState) -> bool {
-    #[cfg(feature = "hitl_mode")]
-    { let _ = state; true }
-    #[cfg(not(feature = "hitl_mode"))]
-    {
-        let rt = state.gse.lock().unwrap();
-        automatic_abort::stage_allows_automatic_abort(&rt, state.local_flight_state_snapshot())
-    }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ColdFlowOverrideRequest {
-    reason: String,
-}
-async fn override_cold_flow(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(request): Json<ColdFlowOverrideRequest>,
-) -> Response {
-    let principal =
-        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
-            Ok(principal) => principal,
-            Err(error) => return error,
-        };
-    if let Err(error) = require_primary_operational_station() {
-        return error.into_response();
-    }
-    if principal.anonymous || !principal.allows_command_name("NitrogenTest") {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    #[cfg(feature = "hitl_mode")]
-    {
-        let _ = request.reason;
-        (
-            StatusCode::CONFLICT,
-            "Operational cold-flow overrides are not used in HITL",
-        )
-            .into_response()
-    }
-    #[cfg(not(feature = "hitl_mode"))]
-    {
-        match apply_cold_flow_override(
-            &state,
-            principal.username.as_deref().unwrap_or(""),
-            &request.reason,
-        ) {
-            Ok(()) => {
-                crate::sequences::refresh_action_policy_now(&state);
-                Json(serde_json::json!({"overridden":true})).into_response()
-            }
-            Err(error) => (StatusCode::CONFLICT, error).into_response(),
-        }
-    }
-}
-#[cfg(not(feature = "hitl_mode"))]
-fn apply_cold_flow_override(
-    state: &Arc<AppState>,
-    operator: &str,
-    reason: &str,
-) -> Result<(), String> {
-    if !matches!(
-        *state.state.lock().unwrap(),
-        FlightState::Startup | FlightState::Idle
-    ) {
-        return Err("Return to Idle before overriding cold flow".into());
-    }
-    let mut rt = state.gse.lock().unwrap();
-    let now = rt.now();
-    if rt.operational.running
-        || rt.engine.active()
-        || !rt.operational.topology_stable
-        || !rt.operational.startup_configured
-        || rt.operational.persist_error.is_some()
-        || !interlock(state, &state.action_policy_snapshot())
-    {
-        return Err(
-            "Override requires stable connections, interlock and no active sequence".into(),
-        );
-    }
-    let baseline = rt
-        .operational
-        .saved
-        .baseline
-        .clone()
-        .ok_or("Run the valve self-test to record an empty-tank baseline first")?;
-    if !rt
-        .pressure
-        .is_some_and(|p| p.at_ms <= now && now - p.at_ms <= 2000 && baseline.is_zero(p.value))
-        || ![3, 4].into_iter().all(|i| {
-            rt.valves[i].is_some_and(|v| !v.open && v.at_ms <= now && now - v.at_ms <= 2000)
-        })
-    {
-        return Err(
-            "Override requires fresh zero-band pressure and both supply valves confirmed closed"
-                .into(),
-        );
-    }
-    rt.operational
-        .override_cold_flow(gse_sequence::qualification::ColdFlowOverride {
-            operator: operator.into(),
-            reason: reason.into(),
-            at_ms: crate::telemetry_task::get_current_timestamp_ms() as i64,
-        })?;
-    rt.engine.status.nitrogen_overridden = true;
-    rt.engine.status.nitrogen_passed = false;
-    rt.engine.status.baseline = Some(baseline);
-    rt.engine.status.phase = Phase::Passed;
-    rt.engine.status.self_test_locked = true;
-    rt.engine.claimed = true;
-    rt.engine.status.message =
-        "Cold-flow requirement overridden by operator; fresh fill interlocks still apply".into();
-    Ok(())
-}
-/// Commit once before dispatch, so service restart never repeats an irreversible Fire intent.
-#[cfg(not(feature = "hitl_mode"))]
-pub(crate) fn commit_fire_intent(state: &Arc<AppState>) -> Result<(), String> {
-    let mut rt = state.gse.lock().unwrap();
-    if rt.operational.saved.automatic_abort_claimed || rt.automatic_abort_in_flight {
-        return Err("Automatic abort is pending; clear GSE abort before Fire".into());
-    }
-    if !prelaunch(state)
-        || !operational_launch_allowed(state, &rt)
-        || !interlock(state, &state.action_policy_snapshot())
-    {
-        return Err("Fire prerequisites changed; launch was not dispatched".into());
-    }
-    if !cfg!(feature = "test_fire_mode")
-        && !matches!(rt.operational.qd.status(rt.now()), QdStatus::Ready)
-    {
-        return Err("Quick disconnect is not acknowledged and settled".into());
-    }
-    rt.operational.commit_fire()?;
-    rt.engine.claimed = true;
-    // From this point even a checklist-storage failure must not re-arm the operation.
-    let checklist_result = rt.operational.flush_checklists();
-    drop(rt);
-    state.set_local_flight_state(FlightState::Launch);
-    checklist_result.map_err(|error| {
-        format!("Fire intent saved, but checklist update failed; manual recovery required: {error}")
+/// Presentation only: retain current observed open/closed values without
+/// inventing confirmation from commanded targets or expired observations.
+fn completion_valve_snapshot(input: Inputs) -> [Option<bool>; 5] {
+    input.valves.map(|value| {
+        value
+            .filter(|value| {
+                value.at_ms <= input.now_ms
+                    && input.now_ms - value.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS
+            })
+            .map(|value| value.open)
     })
 }
 
-#[cfg(all(test, not(feature = "hitl_mode")))]
-pub(crate) fn armed_fixture_for_test(
-    state: &Arc<AppState>,
-    router: &Arc<sedsnet::router::Router>,
-) -> std::path::PathBuf {
-    use crate::types::Board;
-    state.set_local_flight_state(FlightState::Armed);
-    let side = router.add_side_packed("test_fixture_other_boards", |_| Ok(()));
-    let mut endpoints = vec![crate::telemetry_schema::endpoint("ACTUATOR_BOARD")];
-    if !cfg!(feature = "test_fire_mode") {
-        endpoints.push(crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"));
-    }
-    let announce = sedsnet::discovery::build_discovery_announce("GB", 123, &endpoints).unwrap();
-    router
-        .rx_packed_from_side(&sedsnet::wire_format::pack_packet(&announce), side)
-        .unwrap();
-    router.process_all_queues_with_timeout(0).unwrap();
-    if state.topology_router.get().is_none() {
-        state.topology_router.set(router.clone()).unwrap();
-    }
-    for board in [
-        Board::GatewayBoard,
-        Board::ValveBoard,
-        Board::ActuatorBoard,
-        Board::DaqBoard,
-    ] {
-        state.mark_board_seen(
-            board.sender_id(),
-            crate::telemetry_task::get_current_timestamp_ms(),
-        );
-    }
-    if !cfg!(feature = "test_fire_mode") {
-        state.mark_board_seen("FC", crate::telemetry_task::get_current_timestamp_ms());
-        crate::antenna::observe(&crate::types::TelemetryRow {
-            timestamp_ms: crate::telemetry_task::get_current_timestamp_ms() as i64,
-            data_type: "GPS_DATA".into(),
-            sender_id: "RF".into(),
-            values: vec![Some(43.0), Some(-78.0), Some(150.0)],
-        });
-    }
-    let path =
-        std::env::temp_dir().join(format!("gse-armed-fixture-{}.json", rand::random::<u128>()));
-    let target = state.fill_targets_snapshot().nitrous.target_mass_kg;
-    let mut rt = state.gse.lock().unwrap();
-    rt.clock = Instant::now() - std::time::Duration::from_secs(10);
-    rt.operational.path = Some(path.clone());
-    rt.operational.topology_stable = true;
-    rt.operational.startup_configured = true;
-    rt.operational.saved.baseline = Some(gse_sequence::Baseline {
-        average_psi: 0.0,
-        min_psi: 0.0,
-        max_psi: 0.0,
-        noise_psi: 0.1,
-        samples: 50,
-    });
-    for milestone in [
-        Milestone::SelfTest,
-        Milestone::NitrogenTest,
-        Milestone::FillTarget,
-    ] {
-        rt.operational
-            .saved
-            .qualification
-            .complete(milestone, 0)
-            .unwrap();
-    }
-    rt.operational.saved.fill_target_kg = Some(target);
-    rt.operational.qd.dispatched(0);
-    rt.operational.qd.confirm(1);
-    rt.operational.persist().unwrap();
-    rt.engine.status.phase = Phase::Paused;
-    rt.observe_pressure(Some(0.0));
-    rt.observe_mass(Some(target));
-    for key in KEYS {
-        rt.observe_valve(key, false);
-    }
-    drop(rt);
-    let mut policy = state.action_policy_snapshot();
-    policy.key_enabled = true;
-    policy.software_buttons_enabled = true;
-    state.set_action_policy(policy);
-    path
-}
+#[cfg(test)]
+#[path = "gse/status_envelope_tests.rs"]
+mod status_envelope_tests;
+
+#[cfg(test)]
+#[path = "gse/status_presentation_tests.rs"]
+mod status_presentation_tests;
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod mission_calibration_guard_tests {
     use super::*;
-    #[cfg(not(feature = "hitl_mode"))]
     #[test]
     fn imported_calibration_waits_for_idle_and_explicit_qualification_reset() {
+        crate::mode_suite!(Normal, TestFire, Testing);
         let mut runtime = Runtime::default();
         assert!(runtime.calibration_import_allowed());
         runtime.engine.status.phase = Phase::BaselineSetup;
@@ -1909,9 +165,1025 @@ mod mission_calibration_guard_tests {
         runtime.operational.saved.qualification.reset().unwrap();
         assert!(runtime.calibration_import_allowed());
     }
-    #[cfg(feature = "hitl_mode")]
     #[test]
     fn hitl_does_not_import_paired_calibration() {
+        crate::mode_suite!(Hitl);
         assert!(!Runtime::default().calibration_import_allowed());
+    }
+}
+
+#[cfg(test)]
+mod valve_capture_tests;
+
+#[cfg(test)]
+mod operator_admission_tests;
+
+#[cfg(test)]
+mod recovery_generation_tests;
+
+#[cfg(test)]
+mod final_launch_admission_tests;
+
+#[cfg(test)]
+mod retained_stop_fence_tests;
+
+#[cfg(test)]
+mod explicit_fc_stop_tests;
+
+#[cfg(test)]
+mod pre_target_tests;
+
+#[cfg(test)]
+#[path = "gse/packed_owner_diagnostic.rs"]
+mod packed_owner_diagnostic;
+
+#[cfg(test)]
+mod recovery_quiescence_tests;
+
+#[cfg(test)]
+mod recovery_http_quiescence_tests;
+
+#[cfg(test)]
+pub(crate) mod nonwaiting_admission_tests;
+
+#[cfg(test)]
+#[path = "gse/fill_resume_tests.rs"]
+mod fill_resume_tests;
+#[cfg(test)]
+#[path = "gse/launch_mass_window_tests.rs"]
+mod launch_mass_window_tests;
+
+#[cfg(test)]
+#[path = "gse/pause_resume_tests.rs"]
+mod pause_resume_tests;
+
+#[cfg(test)]
+mod local_stop_priority_tests {
+    include!("gse/local_stop_priority_tests.rs");
+}
+#[cfg(test)]
+#[path = "gse/manual_stop_safing_tests.rs"]
+mod manual_stop_safing_tests;
+
+#[cfg(test)]
+mod sequence_access_tests {
+    include!("gse/sequence_access_tests.rs");
+}
+
+#[cfg(test)]
+mod launch_preparation_contention_tests;
+
+#[cfg(test)]
+mod undeliverable_command_tests;
+
+// The safety catalog (safety_catalog_rules.rs `enforced_in`) cites the
+// functions below by this file's path, so they stay here.
+fn tick_inner(state: &Arc<AppState>, interlock: bool) {
+    if state
+        .launch_history
+        .lock()
+        .unwrap()
+        .automatic_actions_inhibited()
+    {
+        return;
+    }
+    if pause_while_protection_degraded(state, interlock) {
+        return;
+    }
+    if turbocharge::tick(state, interlock) {
+        return;
+    }
+    if turbocharge::guard_closed_pressure(state) {
+        return;
+    }
+    let hitl = crate::runtime_mode::is_hitl();
+    if !hitl && operational_tick(state, interlock) {
+        return;
+    }
+    let is_prelaunch = prelaunch(state);
+    let target = state.fill_targets_snapshot().nitrous.target_mass_kg;
+    let effects = {
+        let mut rt = state.gse.lock().unwrap();
+        let input = rt.input(is_prelaunch, interlock);
+        if rt
+            .progress
+            .current()
+            .is_some_and(|s| s.kind == crate::sequence_progress::Kind::Fill)
+        {
+            rt.progress_fill_target_kg = Some(target);
+        }
+        let previous_phase = rt.engine.status.phase;
+        // Overfill relief belongs to automatic fill only.
+        rt.engine.manual_fill_control = !rt.ground_station_control || rt.manual_control;
+        if let Some(mut controller) = rt.fill_trim.take() {
+            let mass = rt.fresh_mass(input.now_ms);
+            let update = controller.tick(input, mass);
+            let reporting_trim = controller.progress_observation();
+            let reporting_view = rt.engine.progress_observation(input);
+            rt.progress.observe_trim(
+                reporting_trim,
+                reporting_view,
+                mass,
+                input.now_ms,
+                update.fault.as_deref(),
+                crate::sequence_progress_service::now_ms(),
+            );
+            if let Some(message) = update.fault.clone().filter(|_| update.hazard) {
+                if !hitl {
+                    rt.operational
+                        .saved
+                        .qualification
+                        .latch(Fault::ValveMismatch);
+                    rt.operational.running = false;
+                    let _ = rt.operational.persist();
+                }
+                // Backend owns the established emergency relief policy for a
+                // hazard: close both supplies and open vent/dump without ACK gating.
+                rt.engine.fault(input.now_ms, &message)
+            } else if let Some(message) = update.fault {
+                // Every other trim failure pauses closed for the operator.
+                pause_for_failure(&mut rt, input, &message)
+            } else if update.completed {
+                let inventory_retired = turbocharge::liquid_inventory_requalified(&mut rt);
+                if let Err(error) = inventory_retired {
+                    rt.engine.status.message = format!(
+                        "Fill closed; old Turbocharge inventory record could not be retired: {error}"
+                    );
+                    rt.progress_failed_current();
+                }
+                // The trim, not the engine, closed the valves: hold Paused with
+                // that closed configuration as the engine's command, or a
+                // paused tick checks the fill's earlier vent/nitrous opening.
+                rt.engine.hold_settled_fill(
+                    input,
+                    "Fill mass settled within tolerance; all valves confirmed closed",
+                );
+                rt.engine.status.valves = completion_valve_snapshot(input);
+                if !hitl {
+                    if let Some(mass) = mass {
+                        remember_automatic_cutoff_target(&mut rt, mass.value, target);
+                    }
+                    complete_operational_milestones(&mut rt, Phase::PauseSetup, input);
+                } else {
+                    rt.progress.complete(
+                        crate::sequence_progress_projection::TerminalProof::VerifiedFillTrim {
+                            trim: reporting_trim,
+                            input,
+                        },
+                        crate::sequence_progress_service::now_ms(),
+                    );
+                }
+                let mut effects = update.effects;
+                effects.notification = Some("Fill complete: settled mass is within tolerance and all valves are confirmed closed".into());
+                effects
+            } else {
+                rt.engine.status.message =
+                    format!("Final fill mass verification: {:?}", controller.phase());
+                rt.fill_trim = Some(controller);
+                update.effects
+            }
+        } else {
+            let progress_before = hitl.then(|| rt.engine.progress_observation(input));
+            let phase_before = rt.engine.status.phase;
+            let effects = turbocharge::pressure_cutoff(&mut rt, input)
+                .unwrap_or_else(|| rt.engine.tick(input));
+            // A failed nitrogen test that the operator dumped ends Failed.
+            if phase_before == Phase::Dumping && rt.engine.status.phase == Phase::Cancelled {
+                rt.progress_failed_current();
+            }
+            if let Some(progress_before) = progress_before {
+                let after = rt.engine.progress_observation(input);
+                rt.progress_observe(input, crate::sequence_progress_projection::Cause::Tick);
+                let kind = match (progress_before.phase, after.phase) {
+                    (Phase::SelfFinish, Phase::Idle) => {
+                        Some(crate::sequence_progress::Kind::ValveSelfTest)
+                    }
+                    (Phase::Dumping, Phase::Passed) => {
+                        Some(crate::sequence_progress::Kind::NitrogenTest)
+                    }
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    rt.progress.complete(
+                        crate::sequence_progress_projection::TerminalProof::EngineCompleted {
+                            kind,
+                            before: progress_before,
+                            after,
+                        },
+                        crate::sequence_progress_service::now_ms(),
+                    );
+                }
+            }
+            if !hitl {
+                // A long step (a dump to zero, a hold) changes no phase; keep
+                // its live watch on the current tank and valve reports, as
+                // HITL does above.
+                if rt.engine.status.phase == previous_phase && rt.engine.active() {
+                    rt.progress_observe(input, crate::sequence_progress_projection::Cause::Tick);
+                }
+                complete_operational_milestones(&mut rt, previous_phase, input);
+            }
+            if rt.engine.status.phase != Phase::Filling || !rt.ground_station_control {
+                rt.fill_cutoff.reset();
+                effects
+            } else if let Some(mass) = rt.fresh_mass(input.now_ms) {
+                if fill_stop_reached(&rt.engine.config, mass.value, target) {
+                    match rt
+                        .engine
+                        .config
+                        .pressure_limit(rt.engine.nitrous_target_psi, 50.0)
+                        .and_then(|limit| {
+                            gse_sequence::fill_trim::Controller::start(
+                                input.now_ms,
+                                target,
+                                limit,
+                                &rt.engine.config,
+                            )
+                        }) {
+                        Ok((controller, mut effects)) => {
+                            rt.engine.manual_override();
+                            rt.engine.status.phase = Phase::PauseSetup;
+                            rt.engine.claimed = true;
+                            rt.engine.status.message =
+                                "Closing supplies and vent before settled mass verification".into();
+                            let reporting_trim = controller.progress_observation();
+                            let reporting_view = rt.engine.progress_observation(input);
+                            rt.progress.observe_trim(
+                                reporting_trim,
+                                reporting_view,
+                                Some(mass),
+                                input.now_ms,
+                                None,
+                                crate::sequence_progress_service::now_ms(),
+                            );
+                            rt.fill_trim = Some(controller);
+                            effects.notification = Some("Automatic fill cutoff: closing valves, then settling and verifying final mass".into());
+                            effects
+                        }
+                        Err(error) => pause_for_failure(&mut rt, input, &error),
+                    }
+                } else {
+                    effects
+                }
+            } else {
+                pause_for_failure(
+                    &mut rt,
+                    input,
+                    "Automatic fill stopped: fresh calibrated fill weight is required",
+                )
+            }
+        }
+    };
+    apply(state, effects);
+}
+
+/// Tank overpressure protection degraded: a running nitrous fill, N2
+/// pressurisation or Turbocharge pauses with the supplies (then every valve)
+/// closed, once; the operator resumes once the tank pressure is trusted.
+// Safety catalog (About safety): overpressure-degraded. Keep backend/src/safety_catalog_rules.rs in step.
+fn pause_while_protection_degraded(state: &Arc<AppState>, interlock: bool) -> bool {
+    let is_prelaunch = prelaunch(state);
+    let effects = {
+        let mut rt = state.gse.lock().unwrap();
+        let now = rt.now();
+        if rt.overpressure.lock().degraded(now).is_none() {
+            return false;
+        }
+        let raising = rt.fill_trim.is_some()
+            || rt.turbocharge.is_some()
+            || matches!(
+                rt.engine.status.phase,
+                Phase::NitrogenSetup
+                    | Phase::Raising
+                    | Phase::Settling
+                    | Phase::Holding
+                    | Phase::FillSetup
+                    | Phase::Filling
+                    | Phase::Turbocharge
+            );
+        if !raising {
+            return false;
+        }
+        let input = rt.input(is_prelaunch, interlock);
+        log::warn!("pausing the sequence: tank overpressure protection degraded");
+        pause_for_failure(
+            &mut rt,
+            input,
+            "tank overpressure protection degraded (tank pressure not trusted)",
+        )
+    };
+    apply(state, effects);
+    true
+}
+
+/// A sequence failure that is not a physical hazard. Retire any trim or
+/// Turbocharge controller, close both supplies, then every valve, and hold
+/// Paused with fresh board confirmation for the operator (Resume, Cancel or
+/// manual valves). Never opens vent or dump and never latches a
+/// qualification fault; Launch stays refused until the operator acknowledges.
+pub(super) fn pause_for_failure(rt: &mut Runtime, input: Inputs, reason: &str) -> Effects {
+    if let Some(mut controller) = rt.fill_trim.take() {
+        controller.cancel();
+    }
+    if rt.turbocharge.take().is_some() {
+        rt.turbo_evidence = None;
+    }
+    let effects = rt.engine.pause_for_failure(input.now_ms, reason);
+    if rt.engine.status.phase == Phase::PauseSetup {
+        if !crate::runtime_mode::is_hitl() {
+            rt.operational.running = true;
+            rt.operational.target_reached = None;
+        }
+        rt.progress_observe(
+            input,
+            crate::sequence_progress_projection::Cause::PauseAccepted,
+        );
+    }
+    effects
+}
+
+// Safety catalog (About safety): launch-turbocharge, supply-interlock. Keep backend/src/safety_catalog_rules.rs in step.
+pub fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool> {
+    if let Some(allowed) = overpressure::command_allowed(&state.gse.lock().unwrap(), cmd) {
+        return Some(allowed);
+    }
+    if overpressure::degraded_refusal(&state.gse.lock().unwrap(), cmd).is_some() {
+        return Some(false);
+    }
+    if matches!(
+        crate::sequences::command_name(cmd),
+        "Launch" | "GroundStationLaunch" | "IgniterSequence"
+    ) && turbocharge_active_nowait(state)
+    {
+        return Some(false);
+    }
+    let cold_flow_active = cold_flow::active(state);
+    if cold_flow_active && !cold_flow::manual_handoff(cmd) {
+        // An owned cold-flow run excludes competing automation, not unrelated
+        // operator controls. Physical manual controls retire that run below.
+        if action(cmd).is_some()
+            || matches!(
+                cmd,
+                TelemetryCommand::Launch | TelemetryCommand::Turbocharge
+            )
+            || crate::sequences::command_name(cmd) == "GroundStationLaunch"
+            || crate::sequences::command_name(cmd) == "IgniterSequence"
+        {
+            return Some(matches!(
+                cmd,
+                TelemetryCommand::CancelFill
+                    | TelemetryCommand::PauseFill
+                    | TelemetryCommand::Abort
+            ));
+        }
+    }
+    if matches!(cmd, TelemetryCommand::PauseFill) && state.gse.lock().unwrap().turbocharge.is_some()
+    {
+        return Some(prelaunch(state) && interlock(state, &state.action_policy_snapshot()));
+    }
+
+    if matches!(cmd, TelemetryCommand::StartFill) && fill_resume_awaits_retirement(state) {
+        return Some(false);
+    }
+    if matches!(cmd, TelemetryCommand::Turbocharge) {
+        let rt = state.gse.lock().unwrap();
+        let input = rt.input(
+            prelaunch(state),
+            interlock(state, &state.action_policy_snapshot()),
+        );
+        return Some(turbocharge::allowed(state, &rt, input));
+    }
+
+    let is_prelaunch = prelaunch(state);
+    let policy = state.action_policy_snapshot();
+    let rt = state.gse.lock().unwrap();
+    if let Some(action) = action(cmd) {
+        if crate::runtime_mode::is_hitl() {
+            // Admit the request, not the actuation: handle_command still
+            // enforces every engine prerequisite before emitting effects. A
+            // refusal the button already shows (the self-test isolation
+            // confirmation) is refused here too, with its reason, instead of
+            // answering "ok" and doing nothing.
+            let input = rt.input(is_prelaunch, interlock(state, &policy));
+            return Some(sequence_button_enabled(&rt.engine, action, input));
+        }
+        return Some(
+            operational_action_allowed(&rt, action)
+                && rt
+                    .engine
+                    .allows(action, rt.input(is_prelaunch, interlock(state, &policy))),
+        );
+    }
+    if !crate::runtime_mode::is_hitl()
+        && rt.operational.saved.qualification.fault().is_some()
+        && valve_command(cmd)
+    {
+        return Some(matches!(
+            cmd,
+            TelemetryCommand::NitrogenClose | TelemetryCommand::NitrousClose
+        ));
+    }
+    // A manual handoff never grants an opening that the retained physical
+    // supply interlock forbids. Explicit/toggle closes remain available.
+    if supply_refusal(state, &rt, cmd).is_some() {
+        return Some(false);
+    }
+    if !crate::runtime_mode::is_hitl()
+        && matches!(
+            crate::sequences::command_name(cmd),
+            "Launch" | "GroundStationLaunch" | "RetractPlumbing"
+        )
+    {
+        return Some(
+            is_prelaunch
+                && interlock(state, &policy)
+                && operational_launch_allowed(state, &rt)
+                && (crate::sequences::command_name(cmd) == "RetractPlumbing"
+                    || crate::runtime_mode::is_test_fire_or_igt()
+                    || !matches!(
+                        rt.operational.qd.status(rt.now()),
+                        QdStatus::NotStarted | QdStatus::AckTimedOut
+                    )),
+        );
+    }
+    if rt.engine.active()
+        && !(cold_flow_active && cold_flow::manual_handoff(cmd))
+        && (["GroundStationLaunch", "IgniterSequence"]
+            .contains(&crate::sequences::command_name(cmd))
+            || matches!(
+                cmd,
+                TelemetryCommand::Launch
+                    | TelemetryCommand::Igniter
+                    | TelemetryCommand::Postinit
+                    | TelemetryCommand::RetractPlumbing
+            ))
+    {
+        return Some(false);
+    }
+    None
+}
+
+/// Why the launch journal refuses Launch: a real earlier attempt, or an
+/// unfinished recovery that still inhibits automation. None when clear.
+// Safety catalog (About safety): launch-lock-reset. Keep backend/src/safety_catalog_rules.rs in step.
+pub(crate) fn launch_journal_block(history: &crate::launch_history::Store) -> Option<&'static str> {
+    if history.launch_locked() {
+        Some(LAUNCH_LOCKED_MESSAGE)
+    } else if history.automatic_actions_inhibited() {
+        Some(LAUNCH_RECOVERY_UNFINISHED_MESSAGE)
+    } else {
+        None
+    }
+}
+
+/// All GroundStation automatic abort producers share this stage boundary.
+/// Manual Abort remains a separate operator command. Waits for no disk and no
+/// lock held across one; while a Launch is being saved the answer is no.
+pub fn automatic_abort_allowed(state: &AppState) -> bool {
+    !automatic_abort_superseded(state) && automatic_abort::abort_boundary(state) == Some(true)
+}
+
+pub(crate) fn queue_prepared_launch_packets(
+    state: &AppState,
+    router: &sedsnet::router::Router,
+    ticket: LaunchAdmission,
+    packets: Vec<sedsnet::packet::Packet>,
+    prepared: Option<crate::network_variables::PreparedLaunchState>,
+) -> Result<usize, String> {
+    queue_prepared_launch_packets_counted(state, router, ticket, packets, prepared)
+        .map_err(|error| error.message)
+}
+
+pub(crate) fn abort_safe_control(kind: sedsnet::config::DataType, payload: &[u8]) -> bool {
+    if payload.len() != 1 {
+        return false;
+    }
+    if kind == crate::telemetry_schema::data_type("FLIGHT_COMMAND") {
+        // No flight-computer command passes a latched Abort. (The operator
+        // Evaluation Abort that did is retired: Reset all boards cancels the
+        // FC's evaluation as part of its reset to Startup.)
+        return false;
+    }
+    let command = payload[0] & 0x7f;
+    if kind == crate::telemetry_schema::data_type("VALVE_COMMAND") {
+        command == ValveBoardCommands::PilotClose as u8
+            || command == ValveBoardCommands::NormallyOpenOpen as u8
+            || command == ValveBoardCommands::DumpOpen as u8
+    } else if kind == crate::telemetry_schema::data_type("ACTUATOR_COMMAND") {
+        command == ActuatorBoardCommands::IgniterOff as u8
+            || command == ActuatorBoardCommands::NitrogenClose as u8
+            || command == ActuatorBoardCommands::NitrousClose as u8
+            // Tank overpressure: the AB enters its Abort safe state (all
+            // outputs off). Automatic origin only; never a manual control.
+            || payload[0] == overpressure::AB_ABORT_PAYLOAD
+    } else {
+        false
+    }
+}
+
+fn handle_command_inner(
+    state: &Arc<AppState>,
+    cmd: &TelemetryCommand,
+    plumbing_origin: Option<crate::actuator_plumbing::MotionOrigin>,
+    launch_revision: Option<u64>,
+) -> bool {
+    // Admin "launch sequence only": every path into the engine (operator,
+    // recorded fill, automatic zero then fill, resume) is refused here too.
+    if let Some(reason) = crate::sequence_access::refusal(state, cmd) {
+        state.add_temporary_notification(format!(
+            "{} blocked: {reason}",
+            crate::sequences::command_name(cmd)
+        ));
+        return true;
+    }
+    if overpressure::command_allowed(&state.gse.lock().unwrap(), cmd) == Some(false) {
+        state.add_temporary_notification(
+            "Blocked: a tank overpressure error holds dump and vent open; acknowledge it after pressure drops",
+        );
+        return true;
+    }
+    let degraded = overpressure::degraded_refusal(&state.gse.lock().unwrap(), cmd);
+    if let Some(reason) = degraded {
+        state.add_temporary_notification(format!(
+            "{} blocked: {reason}",
+            crate::sequences::command_name(cmd)
+        ));
+        return true;
+    }
+    if matches!(cmd, TelemetryCommand::Abort) {
+        // Engine may already be Fault/inactive while its operational owner is
+        // still retained. Retire it even on that path and before ColdFlow's
+        // early return; this emits no outputs or additional Abort packets.
+        state.gse.lock().unwrap().retire_automation_owner_for_stop();
+    }
+    if cold_flow::handle_under_dispatch(state, cmd) {
+        return true;
+    }
+    if matches!(cmd, TelemetryCommand::Turbocharge) {
+        turbocharge::request(state);
+        return true;
+    }
+    if matches!(
+        cmd,
+        TelemetryCommand::PauseFill | TelemetryCommand::CancelFill | TelemetryCommand::Abort
+    ) {
+        let mut rt = state.gse.lock().unwrap();
+        let turbo_active = rt.turbocharge.take().is_some();
+        if turbo_active {
+            rt.turbo_evidence = None;
+            if matches!(
+                cmd,
+                TelemetryCommand::PauseFill | TelemetryCommand::CancelFill
+            ) {
+                rt.engine.status.phase = Phase::Filling;
+            }
+        } else if !matches!(cmd, TelemetryCommand::PauseFill) {
+            rt.turbo_evidence = None;
+        }
+    }
+    // Admission and handoff share the effect gate: a supply report may have
+    // changed since the outer command worker checked the policy.
+    if valve_command(cmd) && !state.is_command_allowed(cmd) {
+        state.add_temporary_notification(
+            "Manual valve command blocked: current interlock or supply safety state changed",
+        );
+        return true;
+    }
+    if !crate::runtime_mode::is_hitl()
+        && handle_operational_command(state, cmd, plumbing_origin, launch_revision)
+    {
+        return true;
+    }
+    if crate::runtime_mode::is_hitl() && matches!(cmd, TelemetryCommand::ToggleGroundStationControl)
+    {
+        let enabled = {
+            let mut rt = state.gse.lock().unwrap();
+            rt.ground_station_control = !rt.ground_station_control;
+            state.phase_control_selected.store(
+                rt.ground_station_control,
+                std::sync::atomic::Ordering::Release,
+            );
+            rt.phase_control_revision = rt.phase_control_revision.saturating_add(1);
+            state.phase_control_revision.store(
+                rt.phase_control_revision,
+                std::sync::atomic::Ordering::Release,
+            );
+            if !rt.ground_station_control && rt.fill_trim.is_some() {
+                rt.cancel_automation_for_manual();
+                rt.engine.status.message =
+                    "Automatic mass trim disabled; operator controls the current valve states"
+                        .into();
+            }
+            rt.fill_cutoff.reset();
+            rt.ground_station_control
+        };
+        state.add_temporary_notification(if enabled {
+            "Ground station automatic fill cutoff enabled"
+        } else {
+            "Ground station automatic fill cutoff disabled; operator must stop filling"
+        });
+        crate::sequences::refresh_action_policy_under_dispatch(state);
+        return true;
+    }
+    if let Some(action) = action(cmd) {
+        // Capture ownership outside GSE. Run-key reservation below is atomic only,
+        // and happens after actual non-noop engine admission.
+        let progress_admission = LaunchAdmission::capture(state);
+        let is_prelaunch = prelaunch(state);
+        let policy = state.action_policy_snapshot();
+        let nitrous_target = state.fill_targets_snapshot().nitrous.target_pressure_psi;
+        let progress_mass_target = state.fill_targets_snapshot().nitrous.target_mass_kg;
+        let fill_retirement = if action == Action::StartFill {
+            fill_resume_retirement(state)
+        } else {
+            Ok(false)
+        };
+        let fill_waits = fill_retirement != Ok(false);
+        let fill_waits_busy = fill_retirement.is_err();
+        let result = {
+            let mut rt = state.gse.lock().unwrap();
+            if !crate::runtime_mode::is_hitl() && !operational_action_allowed(&rt, action) {
+                rt.engine.status.message =
+                    "Complete prerequisites in order and wait for stable fill-system routes".into();
+                return true;
+            }
+            if action == Action::StartFill && !rt.engine.active() {
+                rt.engine.nitrous_target_psi = nitrous_target;
+            }
+            let input = rt.input(is_prelaunch, interlock(state, &policy));
+            if matches!(action, Action::PauseFill | Action::CancelFill) && rt.fill_trim.is_some() {
+                if let Some(mut controller) = rt.fill_trim.take() {
+                    controller.cancel();
+                }
+                rt.engine.status.phase = Phase::Filling;
+            }
+            if action == Action::StartFill
+                && rt.ground_station_control
+                && rt.valve_pressure.is_some_and(|p| {
+                    p.value >= nitrous_target
+                        && p.at_ms <= input.now_ms
+                        && input.now_ms - p.at_ms <= 2000
+                })
+            {
+                Err(
+                    "Nitrous pressure is already at its target; automatic fill remains paused"
+                        .into(),
+                )
+            } else if action == Action::StartFill
+                && rt.ground_station_control
+                && rt.fresh_mass(input.now_ms).is_none()
+            {
+                Err("Automatic fill requires fresh calibrated fill weight before starting".into())
+            } else if action == Action::StartFill
+                && fill_waits
+                && fill_resume_candidate(&rt, input, progress_mass_target)
+            {
+                // A held SDK core decided nothing; the operator's Resume retries.
+                Err(if fill_waits_busy {
+                    ROUTER_CORE_BUSY
+                } else {
+                    RETIREMENT_PENDING
+                }
+                .into())
+            } else {
+                let previous_phase = rt.engine.status.phase;
+                let resuming_fill = previous_phase == Phase::Paused
+                    && rt.progress.current().is_some_and(|s| {
+                        s.kind == crate::sequence_progress::Kind::Fill && !s.outcome.terminal()
+                    });
+                let mass = rt.fresh_mass(input.now_ms);
+                let result = if action == Action::StartFill {
+                    match rt.engine.request_fill(input, mass, progress_mass_target) {
+                        Ok(gse_sequence::fill_resume::FillStart::Noop) => {
+                            rt.engine.status.message = "Fill unchanged: weight is within 0.2 kg of the configured target or above it".into();
+                            return true;
+                        }
+                        Ok(gse_sequence::fill_resume::FillStart::Started(effects)) => Ok(effects),
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    rt.engine.request(action, input)
+                };
+                if result.is_ok() {
+                    let reserved = state
+                        .sequence_progress
+                        .reserve(progress_admission.generation)
+                        .ok()
+                        .map(|key| (key, progress_admission));
+                    if action == Action::StartFill {
+                        rt.progress_fill_target_kg = Some(progress_mass_target);
+                    }
+                    rt.manual_control = false;
+                    use crate::{sequence_progress::Kind, sequence_progress_projection::Cause};
+                    let kind = match action {
+                        Action::SelfTest => Some(Kind::ValveSelfTest),
+                        Action::NitrogenTest => Some(Kind::NitrogenTest),
+                        Action::StartFill if !resuming_fill => Some(Kind::Fill),
+                        _ => None,
+                    };
+                    if let Some(kind) = kind {
+                        rt.progress_start(reserved, kind, input);
+                    } else {
+                        rt.progress_observe(
+                            input,
+                            match action {
+                                Action::PauseFill => Cause::PauseAccepted,
+                                Action::CancelFill => Cause::CancelAccepted,
+                                _ => Cause::ResumeAccepted,
+                            },
+                        );
+                    }
+                }
+                if !crate::runtime_mode::is_hitl() && result.is_ok() {
+                    rt.operational.running = true;
+                    rt.operational.run_generation = rt.operational.saved.qualification.generation();
+                    rt.operational.target_reached = None;
+                    if action == Action::StartFill
+                        && let Err(error) = rt.operational.begin_fill()
+                    {
+                        rt.operational.running = false;
+                        return {
+                            let effects = pause_for_failure(
+                                &mut rt,
+                                input,
+                                &format!("Fill stage could not be saved: {error}"),
+                            );
+                            drop(rt);
+                            apply(state, effects);
+                            true
+                        };
+                    }
+                }
+                result
+            }
+        };
+        match result {
+            Ok(effects) => apply(state, effects),
+            Err(err) => {
+                state.gse.lock().unwrap().engine.status.message = err.clone();
+                state.add_notification(err);
+            }
+        }
+        crate::sequences::refresh_action_policy_under_dispatch(state);
+        return true;
+    }
+    if matches!(cmd, TelemetryCommand::Abort) && active(state) {
+        let effects = {
+            let mut rt = state.gse.lock().unwrap();
+            let now = rt.now();
+            rt.fill_trim = None;
+            rt.engine.fault(now, "Operator abort")
+        };
+        apply(state, effects);
+    } else if valve_command(cmd) {
+        let mut rt = state.gse.lock().unwrap();
+        rt.cancel_automation_for_manual();
+    }
+    false
+}
+
+async fn clear_abort(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let admission_generation = capture_operator_origin(&state).unwrap_or(0);
+    let principal =
+        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
+            Ok(p) => p,
+            Err(error) => return error,
+        };
+    if crate::rrls::is_rrls() {
+        // RRLS has no authority of its own: ask the primary over the signed proxy.
+        return crate::command_proxy::submit(
+            &state,
+            &principal,
+            crate::web::bearer_token_from_headers(&headers),
+            crate::command_proxy::Operation::Command("ClearGseAbort".into()),
+        )
+        .await;
+    }
+    if !principal.allows_command_name("ValveSelfTest") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(_claim) = claim_operator_dispatch(&state, admission_generation) else {
+        return (
+            StatusCode::CONFLICT,
+            crate::board_recovery::coordinator::admission_closed_message(&state, "Clear GSE abort"),
+        )
+            .into_response();
+    };
+    // A held SDK core decided nothing: check and clear again, briefly.
+    match clear_ground_abort_waiting_out_core(&state).await {
+        Ok(()) => Json(serde_json::json!({"cleared": true})).into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+/// Recover station's RAM commit: clear the station's own Abort latch and, when
+/// the station is Aborted, move it to `next` (Startup, or Idle in HITL). Only
+/// bounded RAM changes under the dispatch gate and the Stop owners, the same
+/// order as a local Stop's commit, so a Stop or a board Abort either lands
+/// before this (and it refuses) or after it (and latches again). Nothing is
+/// sent to any board here. Returns the state it left (None: only the latch
+/// was cleared, the station was already in Startup or Idle).
+// Safety catalog (About safety): recover-station. Keep backend/src/safety_catalog_rules.rs in step.
+pub(crate) fn commit_station_recovery(
+    state: &AppState,
+    basis: StationRecoveryBasis,
+    next: FlightState,
+) -> Result<Option<FlightState>, &'static str> {
+    let _dispatch = dispatch_gate();
+    if state
+        .shutdown_requested
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err("The ground station is shutting down.");
+    }
+    if state
+        .operator_admission_barrier
+        .load(std::sync::atomic::Ordering::Acquire)
+        != 0
+        || basis.generation != automatic_generation(state)
+    {
+        return Err("A board recovery or reset started; check the station and try again.");
+    }
+    if state.board_abort.abort_revision() != basis.abort_revision {
+        return Err("A board reported Abort while this was being checked; recover it first.");
+    }
+    state
+        .manual_abort_intent
+        .admit_if_unchanged(basis.manual_epoch, || {
+            state.deferred_abort.admit_if_no_manual_since(basis.observed_manual_epoch, || {
+                let mut current = state.state.lock().unwrap();
+                let previous = *current;
+                let moved = match previous {
+                    FlightState::Aborted => {
+                        *current = next;
+                        Some(previous)
+                    }
+                    FlightState::Startup | FlightState::Idle => None,
+                    _ => return Err("The station left Aborted, Startup or Idle; check it and try again."),
+                };
+                state.set_abort_indicator_latched(false);
+                Ok(moved)
+            })
+        })
+        .flatten()
+        .ok_or("A Stop or Abort arrived while this was being checked; the station stays aborted.")?
+}
+
+pub(crate) fn overpressure_holds_abort(state: &AppState) -> bool {
+    let rt = state.gse.lock().unwrap();
+    let now = rt.now();
+    rt.overpressure.latched() || rt.overpressure.board_owns(now)
+}
+
+// Safety catalog (About safety): key-interlock. Keep backend/src/safety_catalog_rules.rs in step.
+fn interlock(state: &AppState, policy: &ActionPolicyMsg) -> bool {
+    if crate::runtime_mode::is_hitl() {
+        state.hitl_button_interlock_satisfied()
+    } else {
+        policy.key_enabled && policy.software_buttons_enabled
+    }
+}
+
+/// Up-front refusals for a Launch press: what `queue_admitted_launch_packets`
+/// would refuse once the intent is saved and Launch locked. Checked before
+/// anything is saved or prepared; every one is checked again at SDK admission.
+pub(crate) fn launch_preflight(
+    state: &AppState,
+    router: &sedsnet::router::Router,
+) -> Result<(), String> {
+    simulated_launch_preflight(state)?;
+    if !crate::ignition_pair::same_router(state, router) {
+        return Err(OTHER_ROUTER_REFUSAL.into());
+    }
+    launch_network_time(router)
+}
+
+/// The board-state half of `with_launch_admission`, checked under the dispatch
+/// gate immediately before a Launch intent is saved, for proofs that outlast
+/// the save. A refusal here saves nothing and leaves Launch unlocked.
+fn admit_launch_intent(state: &AppState, ticket: LaunchAdmission) -> Result<(), String> {
+    let pair = crate::ignition_pair::proof_enforced(state);
+    let ahead = crate::ignition_pair::LAUNCH_COMMIT_ALLOWANCE;
+    state.board_abort.admit_launch_ahead(
+        state,
+        launch_proof_boards(state, pair),
+        ticket.board_abort_revision,
+        ahead,
+        || (),
+    )?;
+    if pair {
+        launch_pair_proof(state, ahead)
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn queue_controller_with_launch_revision(
+    state: &AppState,
+    router: &sedsnet::router::Router,
+    kind: sedsnet::config::DataType,
+    payload: &[u8],
+    launch_revision: Option<u64>,
+) -> sedsnet::TelemetryResult<bool> {
+    let ticket = if crate::board_abort::controller_can_launch(kind, payload) {
+        let Ok(ticket) = LaunchAdmission::capture_for_launch(state, launch_revision) else {
+            return Ok(false);
+        };
+        ticket
+    } else {
+        LaunchAdmission::capture(state)
+    };
+    let pair_command = crate::ignition_pair::packet_requires_pair(kind, payload);
+    let pair_required = pair_command && crate::ignition_pair::proof_enforced(state);
+    if pair_command && !crate::ignition_pair::same_router(state, router) {
+        return Ok(false);
+    }
+    let packet = crate::telemetry_task::controller_packet(router, kind, payload)?;
+    // Only the explicit hardware abort-safe directions bypass the fence.
+    if abort_safe_control(kind, payload) {
+        router.tx_queue(packet)?;
+        return Ok(true);
+    }
+    if manual_stop_pending(state) {
+        return Ok(false);
+    }
+    #[cfg(test)]
+    nonwaiting_admission_tests::after_prepared_packet(state, &packet);
+    let started = Instant::now();
+    loop {
+        if state.abort_indicator_latched() {
+            return Ok(false);
+        }
+        let route_token = if pair_required {
+            if !state.board_abort.ignition_pair_current() {
+                state.board_abort.request_queries(
+                    crate::board_abort::required_mask(state) | crate::ignition_pair::REQUIRED_MASK,
+                );
+                return Ok(false);
+            }
+            Some(
+                crate::ignition_pair::capture_route_token(state)
+                    .map_err(sedsnet::TelemetryError::Io)?,
+            )
+        } else {
+            None
+        };
+        let attempt_packet = packet.clone();
+        let offer = || {
+            if let Some(token) = route_token {
+                crate::ignition_pair::validate_route_token(state, token)
+                    .map_err(sedsnet::TelemetryError::Io)?;
+            }
+            router.try_tx_queue(attempt_packet)
+        };
+        let result = if crate::board_abort::controller_can_launch(kind, payload) {
+            state
+                .board_abort
+                .admit_launch(
+                    state,
+                    crate::board_abort::required_mask(state)
+                        | if pair_required {
+                            crate::ignition_pair::REQUIRED_MASK
+                        } else {
+                            0
+                        },
+                    ticket.board_abort_revision,
+                    || with_stop_admission(state, ticket, offer),
+                )
+                .and_then(|v| v.map_err(|error| error.to_string()))
+        } else if pair_command {
+            with_stop_admission(state, ticket, || {
+                state
+                    .board_abort
+                    .admit_ignition(ticket.board_abort_revision, pair_required, offer)
+            })
+            .and_then(|result| result)
+            .map_err(str::to_string)
+        } else {
+            with_stop_admission(state, ticket, offer).map_err(|error| error.to_string())
+        };
+        match result {
+            Ok(Err(sedsnet::TelemetryError::Io("router core busy")))
+                if admission_window_elapsed(state, started)
+                    < std::time::Duration::from_millis(100) =>
+            {
+                #[cfg(test)]
+                nonwaiting_admission_tests::core_busy_refused(state);
+                #[cfg(test)]
+                nonwaiting_admission_tests::launch_retry_boundary(state);
+                // No SDK owner exists. Sleep outside board/Stop locks and
+                // retry this exact original packet/ticket, never a new intent.
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Ok(result) => {
+                return result.map(|()| {
+                    if kind == crate::telemetry_schema::data_type("FLIGHT_COMMAND") {
+                        crate::operator_command_resend::note_queued(router, packet.packet_id());
+                    }
+                    true
+                });
+            }
+            Err(_) => return Ok(false),
+        }
     }
 }

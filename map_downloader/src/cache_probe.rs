@@ -113,7 +113,7 @@ mod tests {
             .await
             .unwrap();
         let mut pending = std::collections::HashSet::from([(0, 0), (1, 0), (1, 1), (0, 1)]);
-        crate::remove_saved_coords(&db, 1, &mut pending)
+        crate::remove_saved_coords(&db, 1, &[crate::plan::ALL], &mut pending, 0)
             .await
             .unwrap();
         assert_eq!(

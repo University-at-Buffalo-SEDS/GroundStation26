@@ -36,7 +36,7 @@ see the
 
 - Rust: install from https://rustup.rs/
 - `dioxus-cli`: install with `cargo install dioxus-cli`
-- SEDSNet v4.0.32, pinned from crates.io. The untracked workspace lockfile is local build state; this release uses the
+- SEDSnet 10.0.1, pinned from crates.io. The untracked workspace lockfile is local build state; this release uses the
   same networking version as the firmware.
 
 The frontend uses Dioxus. No separate WASM toolchain workflow is needed beyond the Rust targets used by `build.py`.
@@ -63,16 +63,20 @@ Build the default web frontend plus backend:
 python3 build.py
 ```
 
-Common local build modes:
+Common local builds:
 
 ```bash
-python3 build.py testing
-python3 build.py hitl-mode
 python3 build.py backend_only
 python3 build.py frontend_web
 python3 build.py debug
 python3 build.py --frontend-dev
 ```
+
+One backend binary holds every station mode (normal, HITL, test fire and
+testing); the mode is chosen when the backend starts and can be switched from
+the UI while the station is idle (`docs/backend/station-modes.md`). The old
+`testing`, `hitl-mode` and `test-fire-mode` build arguments are still accepted
+and build the same binary.
 
 `--frontend-dev` selects the frontend's `dev` branch; the default selects `main`.
 The branch cache is fast-forwarded, then both builds use a detached copy of that
@@ -86,7 +90,7 @@ Scoped build entry points:
 
 ```bash
 python3 backend/build.py
-python3 backend/build.py testing
+python3 backend/build.py pi_build
 ```
 
 Docker images:
@@ -94,7 +98,7 @@ Docker images:
 ```bash
 python3 build.py docker
 python3 build.py docker pi_build
-python3 build.py docker testing
+python3 build.py docker testing          # image starts in testing mode
 python3 build.py docker --frontend-dev
 ```
 
@@ -102,11 +106,36 @@ python3 build.py docker --frontend-dev
 
 - Documentation index: `docs/README.md`
 - Frontend/backend API contract: `docs/frontend/api.md`
+- Frontend contract fixtures (regenerate and run): `docs/backend/contract-fixtures.md`
 - Frontend architecture: `docs/frontend/architecture.md`
 - Backend architecture: `docs/backend/architecture.md`
 - Backend I2C transport: `docs/backend/i2c.md`
 - Shared contracts: `docs/shared/contracts.md`
 - System overview: `docs/system/overview.md`
+
+## Frontend contract tests
+
+`backend/tests/contract-fixtures/` holds real backend replies and websocket
+frames that the UI repository decodes with its own types. Check them with
+`cargo test -p groundstation_backend contract_fixtures`; after an intended
+shape change, regenerate with
+`GS_UPDATE_CONTRACT_FIXTURES=1 cargo test -p groundstation_backend contract_fixtures`,
+commit the files and refresh the UI's copy (`docs/backend/contract-fixtures.md`).
+
+## Test matrix
+
+Backend tests depend on the station mode (`GS_TEST_STATION_MODE`) and on the
+`firmware_sim` and `raspberry_pi` features, so a plain `cargo test` covers one
+cell only. Run every cell (four feature sets x five modes, plus the other
+workspace crates, rustfmt and the Python tests) locally with
+
+```bash
+python3 scripts/test_matrix.py --fmt --python
+python3 scripts/test_matrix.py -f raspberry_pi -m hitl   # one cell
+```
+
+Logs go to `target/test-matrix/`; `python3 scripts/check_warnings.py` covers
+warnings for the same feature sets.
 
 ## Run
 
@@ -116,17 +145,22 @@ Build the frontend, then run the backend:
 python3 run_groundstation.py
 ```
 
-Enable simulator/testing mode:
+Start in simulator/testing mode (sets `GS_STATION_MODE=testing`):
 
 ```bash
 python3 run_groundstation.py --testing
 ```
 
-Enable HITL mode:
+Start in HITL mode (`--test-fire-mode` starts in test fire):
 
 ```bash
 python3 run_groundstation.py --hitl-mode
 ```
+
+Without a flag the backend starts in normal mode. The backend itself reads
+`GS_STATION_MODE` (`normal`, `hitl`, `test_fire`, `testing`); a mode switched
+from the UI is saved in `data/station-mode/selection.json` and is used on the
+next start instead.
 
 Legacy positional forms still work:
 
@@ -137,7 +171,8 @@ python3 run_groundstation.py hitl-mode
 
 Mode notes:
 
-- `testing` enables the flight simulator and uses `backend/calibration/loadcell_calibration_testing.json`.
+- `testing` enables the flight simulator (unless `GS_SIM_MODE=0`; fixed at start) and uses
+  `backend/calibration/loadcell_calibration_testing.json`.
 - `hitl-mode` is for hardware-in-the-loop testing. It uses the HITL layout, ignores the key interlock, starts in
   `Startup`, and does not run the normal fill sequence state machine.
 
@@ -146,10 +181,10 @@ every value to both physical links. Managed underglow, startup-buzzer, flight-st
 cached on disk; their last authoritative values are restored when GroundStation restarts and are resynchronized when
 boards join or reboot.
 
-Networking uses the published crates.io SEDSNet v4.0.33 release. Firmware send rates are configured with the board
+Networking uses the published crates.io SEDSnet 10.0.1 release, the same release the boards build from SEDSnet main. SEDSnet 9 and 10 nodes cannot exchange data frames: the whole stack moves together. Firmware send rates are configured with the board
 repositories' compile-time macros. Shutdown is latched: workers starting after the initial shutdown request still
 receive it, so a fast service stop cannot leave a late router or database worker waiting indefinitely. Backend tests
-cover the late-subscriber case in normal, HITL, and test-fire builds.
+cover the late-subscriber case in normal, HITL, and test-fire modes.
 
 ## Frontend / Backend Notes
 

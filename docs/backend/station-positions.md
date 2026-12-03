@@ -1,10 +1,63 @@
 # Saved station positions
 
-Administration → Station locations stores independent GroundStation and RRLS
-coordinates. Enter latitude/longitude, optionally altitude, or press **Use this
-device’s location** under the relevant station. Location access runs only after
-that action; denial leaves the draft intact. Save applies both positions, and
-Clear removes a position only after Save.
+Settings → Ground Station → Station locations stores independent GroundStation, RRLS,
+pad and manual rocket coordinates, and the rocket mode. The same form edits
+the FC launch site (below), so every saved location is set in one place.
+
+- **Pad**: the personnel proximity lock's geofence centre
+  ([../proximity-lock.md](../proximity-lock.md)). Nothing else reads it. A
+  file from before the pad existed loads with no pad (the lock then refuses
+  the gated commands and the clients warn once that it is not set); the
+  rocket position is never copied in.
+- **Launch site** (primary station only): the FC's launch site
+  ([../integrated-ground-test.md](../integrated-ground-test.md) 7.4), the
+  centre of its GPS acceptance window and altitude window. Latitude,
+  longitude and altitude in metres above sea level (required; a device's
+  altitude is filled when it reports one and should be checked). It is not
+  stored in this file and not shared with a paired station; the station
+  keeps it as before (`data/fc_launch_site.json`) and sends it to the FC.
+  Clearing the row resets it to the FC's compiled default. Saving a changed
+  launch site asks for confirmation first, with the source and accuracy.
+- **Rocket** and `rocket_mode`: the manual rocket position and when it is
+  served as the rocket position in `GET /api/antenna/status`: `auto`
+  (default; a fresh rocket GPS fix wins as soon as it arrives, else the
+  manual position, else the last stale fix), `manual` (the manual position
+  only) or `gps` (live GPS only, as before). A manual rocket position has
+  `manual: true`, `age_ms: 0` and source "Saved rocket (…)". It feeds what
+  the rocket position already fed (the map, antenna aiming, link prediction,
+  the watch) and nothing else: the launch GPS-lock check
+  (`antenna::rocket_launch_fix_locked`) reads the live fix only, and no
+  flight, fill or abort logic reads the served rocket position.
+
+The station rows: Enter latitude/longitude (a decimal comma such as `43,02` is
+accepted), optionally altitude, or press **Use this device’s location** under the
+relevant station. Location access runs only after that action and makes a single
+fresh request (no watch, high accuracy, no cached fix, 20 s device timeout and a
+30 s overall limit that also covers an unanswered permission prompt). The result
+only fills that station's draft, labelled with its accuracy; denial, timeout or an
+unavailable location leaves the draft intact with a specific message. Nothing is
+stored until Save. Save applies both rows, and Clear removes a position only after
+Save. Each row shows whether it was typed or copied from a device, and the page
+shows when and by whom positions were last saved.
+
+Where the device location comes from:
+
+- Web: the browser's geolocation. It needs a secure context, so open the station
+  over `https://` (port 443, self-signed certificate); over plain HTTP on port
+  3000 the button explains this instead of failing silently. `localhost` counts
+  as secure.
+- Android app: the WebView's geolocation (HTTPS scheme, location runtime
+  permission from `AndroidManifest.xml`).
+- Desktop apps and iOS: the WebView does not grant page geolocation, so the app
+  asks the operating system once — GeoClue on Linux, the Windows location service,
+  and CoreLocation on macOS/iOS (`NSLocationWhenInUseUsageDescription`). Denied
+  or restricted access is reported as such.
+
+If a save meets HTTP 409 because positions changed elsewhere (another
+administrator or a paired-station import), rows the operator did not edit are
+refreshed with the newly saved values and edited rows keep their draft; the
+operator saves again explicitly. A row edited on both sides is named so the
+operator can choose to replace it or Reload.
 
 The backend persists positions atomically in `backend/config/station_positions.json`
 (or `GS_STATION_POSITIONS_PATH`). The file is runtime configuration, excluded from
@@ -14,12 +67,25 @@ Application administrators may edit; telemetry viewers may read.
 `GET /api/antenna/status` is the canonical map/alignment snapshot: fresh live GPS
 wins, then a saved static position, then the last stale live fix. Saved positions
 have `manual: true` and a source label distinguishing typed coordinates from a
-copied device location. They never create a rocket GPS lock or masquerade as a
+copied device location. The map tab polls this snapshot and draws GS and RRLS
+badges (solid for live GPS, dashed for a saved fallback) with a legend giving
+coordinates, provenance, accuracy and fix age. They never create a rocket GPS lock or masquerade as a
 live radio GPS report. Optional saved altitude has unknown datum and does not
 claim a valid antenna elevation reference.
 
-`GET /api/station_positions` returns the saved configuration and revision;
-`POST` takes `expected_revision`, `ground_station` and `rrls`. Each coordinate
+`GET /api/station_positions` returns the saved configuration and revision,
+plus `launch_site` (the configured FC launch site `{lat_deg, lon_deg,
+alt_msl_m}`, or `null` while the FC uses its compiled default) and
+`launch_site_supported` (`false` on the RRLS, which does not set it);
+`POST` takes `expected_revision`, `ground_station`, `rrls`, `pad`, `rocket`
+and `rocket_mode` (the whole document: an omitted row is cleared) and an
+optional `launch_site`: absent leaves it unchanged, `null` resets it, a site
+sets it. A launch site that differs from the configured one needs an
+administrator on the primary station and the FC's limits (|lat| ≤ 90,
+|lon| ≤ 180, −500..9000 m MSL); it is checked before anything is saved (403
+or 400), then applied as `PUT /api/fc/launch-site` would. The response has
+the same shape as `GET`.
+`GET /api/antenna/status` also carries `pad` (the saved pad, `manual: true`). Each coordinate
 contains `latitude`, `longitude`, optional `altitude_m`/`accuracy_m`, and source
 `manual` or `device_location`.
 
@@ -34,6 +100,8 @@ sequence qualification. Automatic station GPS remains separate from saved
 configuration.
 
 The isolated `station_positions_preview` example and
-`tests/station-positions-browser.mjs` test bounds, synthetic device location,
-reload persistence, concurrent-edit rejection, explicit removal, location denial,
-and touch layouts at 320, 390, 844 and 1280 pixels without a real station or GPS.
+`tests/station-positions-browser.mjs` test bounds, decimal commas, synthetic device
+location (success, denied, timeout, unavailable, unanswered prompt, insecure
+page), the single-request options, reload persistence, per-row conflict merging,
+explicit removal, and touch layouts at 320, 390, 844 and 1280 pixels without a
+real station or GPS.

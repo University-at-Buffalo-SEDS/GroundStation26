@@ -1,0 +1,109 @@
+{
+  "active": false,
+  "allowed_commands": [
+    "Abort",
+    "CancelFill",
+    "PauseFill",
+    "Dump",
+    "NormallyOpen",
+    "NitrogenClose",
+    "NitrousClose",
+    "Nitrogen",
+    "Nitrous",
+    "Pilot",
+    "ValveSelfTest",
+    "NitrogenTest"
+  ],
+  "blocked_commands": [
+    "Postinit",
+    "AdvanceFlightState",
+    "IgtLivePyro",
+    "KalmanStart",
+    "StartFill",
+    "ContinueFillSequence",
+    "Turbocharge",
+    "Launch",
+    "GroundStationLaunch",
+    "IgniterSequence",
+    "Igniter"
+  ],
+  "condition": false,
+  "counts": {
+    "ignored": 1,
+    "in_range": 0,
+    "opted_out": 0,
+    "reporting": 1,
+    "unknown": 0
+  },
+  "devices": [
+    {
+      "accuracy": "high",
+      "background": true,
+      "id": "2861dbd91dd1",
+      "ignored": {
+        "by": "administrator",
+        "expires_ms": 1,
+        "reason": "phone left in the trailer",
+        "remaining_s": 1
+      },
+      "last_report_ms": 1,
+      "name": "operator's iPhone",
+      "platform": "ios",
+      "reference": "pad",
+      "state": "in_range",
+      "user": "operator"
+    },
+    {
+      "accuracy": "high",
+      "background": true,
+      "id": "50019e6e9c29",
+      "last_report_ms": 1,
+      "name": "viewer's Pixel",
+      "platform": "ios",
+      "reference": "pad",
+      "state": "out_of_range",
+      "user": "viewer"
+    }
+  ],
+  "gateable_commands": [
+    "Postinit",
+    "AdvanceFlightState",
+    "IgtLivePyro",
+    "KalmanStart",
+    "StartFill",
+    "ContinueFillSequence",
+    "NitrogenTest",
+    "ValveSelfTest",
+    "Turbocharge",
+    "Launch",
+    "GroundStationLaunch",
+    "IgniterSequence",
+    "Igniter"
+  ],
+  "heartbeat_interval_s": 15,
+  "pad": {
+    "lat_deg": 31.0,
+    "lon_deg": -102.0
+  },
+  "settings": {
+    "auto_pause_fill": true,
+    "blocks": {
+      "arming": true,
+      "fill": true,
+      "launch": true
+    },
+    "enabled": true,
+    "exempt_commands": [
+      "Abort",
+      "CancelFill",
+      "PauseFill",
+      "ValveSelfTest",
+      "NitrogenTest"
+    ],
+    "exit_margin_m": 30,
+    "heartbeat_timeout_s": 60,
+    "radius_m": 150,
+    "stale_policy": "warn"
+  },
+  "summary": "Proximity lock: 1 device reporting, 0 opted out, 1 ignored (operator's iPhone)"
+}

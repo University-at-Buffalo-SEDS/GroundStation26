@@ -1,0 +1,48 @@
+{
+  "accepted": 0,
+  "chamber_pressure_source": {
+    "chamber_pt_suspect": false,
+    "daq": "absent",
+    "daq_present": false,
+    "fire_final": false,
+    "fire_t0_utc_ms": null,
+    "htfp": "disabled_at_source",
+    "htfp_present": false,
+    "reason": "fixture-reason",
+    "secondary": null,
+    "source": "none"
+  },
+  "chamber_psi_missing": 0,
+  "clock_skew_ms": 1,
+  "code": "busy",
+  "duplicates": 0,
+  "flags": [],
+  "kg50_missing": 0,
+  "last_accepted_utc_ms": null,
+  "launch_clock": {
+    "anchor_timestamp_ms": null,
+    "duration_ms": null,
+    "kind": "idle"
+  },
+  "max_samples_per_batch": 1000,
+  "message": "fixture-message",
+  "out_of_range": 0,
+  "retry_after_ms": 500,
+  "seq": 1,
+  "server_utc_ms": 1,
+  "status": "error",
+  "t0_utc_ms": null,
+  "tank_pressure_source": {
+    "fire_final": false,
+    "fire_t0_utc_ms": null,
+    "htfp": "absent",
+    "htfp_present": false,
+    "reason": "fixture-reason",
+    "secondary": null,
+    "source": "none",
+    "tank_pt_suspect": false,
+    "valve_board": "absent",
+    "valve_board_present": false
+  },
+  "tank_psi_missing": 0
+}

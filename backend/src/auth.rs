@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const USERS_FILE_VERSION: u32 = 1;
@@ -23,30 +24,82 @@ const PBKDF2_OUTPUT_LEN: usize = 32;
 static PENDING_LOGIN_CHALLENGES: LazyLock<Mutex<HashMap<String, PendingLoginChallenge>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
-pub struct Permissions {
-    #[serde(default)]
-    pub view_data: bool,
-    #[serde(default)]
-    pub send_commands: bool,
-    #[serde(default)]
-    pub set_system_time: bool,
-    #[serde(default)]
-    pub voice_transmit: bool,
-    #[serde(default)]
-    pub camera_publish: bool,
+/// Declares every grantable permission exactly once. The flag struct, the
+/// `Permission` enum, `Permission::ALL` and `Permissions::all()` are all
+/// generated from this one list, so an application administrator (who always
+/// receives `Permissions::all()`) cannot be missing a permission added later.
+macro_rules! permission_set {
+    ($($field:ident => $variant:ident),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+        pub struct Permissions {
+            $(#[serde(default)] pub $field: bool,)+
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Permission {
+            $($variant,)+
+        }
+
+        impl Permission {
+            /// Every permission, in declaration order.
+            #[allow(dead_code)]
+            pub const ALL: &'static [Permission] = &[$(Permission::$variant,)+];
+
+            /// The stored/serialized flag name for this permission.
+            #[allow(dead_code)]
+            pub const fn field_name(self) -> &'static str {
+                match self {
+                    $(Permission::$variant => stringify!($field),)+
+                }
+            }
+        }
+
+        impl Permissions {
+            /// Every permission granted; the only grant an administrator holds.
+            pub const fn all() -> Self {
+                Self { $($field: true,)+ }
+            }
+
+            /// The raw stored flag, without dependency normalization.
+            #[allow(dead_code)]
+            pub const fn flag(self, permission: Permission) -> bool {
+                match permission {
+                    $(Permission::$variant => self.$field,)+
+                }
+            }
+
+            /// Grants held by both sides (paired sessions, revocation).
+            pub const fn intersect(self, other: Self) -> Self {
+                Self { $($field: self.$field && other.$field,)+ }
+            }
+        }
+    };
+}
+
+mod manager;
+mod upload_tokens;
+mod users;
+#[cfg(test)]
+use manager::*;
+pub use upload_tokens::*;
+pub use users::*;
+
+permission_set! {
+    view_data => ViewData,
+    send_commands => SendCommands,
+    set_system_time => SetSystemTime,
+    voice_transmit => VoiceTransmit,
+    camera_publish => CameraPublish,
+    sign_checklists => SignChecklists,
+    upload_board_data => UploadBoardData,
 }
 
 impl Permissions {
+    /// Effective permissions for an account. Administrators always hold every
+    /// permission regardless of the stored flags; other roles use their flags.
     pub fn for_roles(self, roles: &[StreamRole]) -> Self {
         if roles.contains(&StreamRole::Admin) {
-            Self {
-                view_data: true,
-                send_commands: true,
-                set_system_time: true,
-                voice_transmit: true,
-                camera_publish: true,
-            }
+            Self::all()
         } else {
             self.normalized()
         }
@@ -66,6 +119,11 @@ impl Permissions {
             Permission::SetSystemTime => normalized.set_system_time,
             Permission::VoiceTransmit => normalized.view_data && normalized.voice_transmit,
             Permission::CameraPublish => normalized.view_data && normalized.camera_publish,
+            Permission::SignChecklists => normalized.view_data && normalized.sign_checklists,
+            // Unattended board clients (HTFP live ingest, SD upload) need no
+            // other permission; this grants no view or command access
+            // (docs/integration/external-board-sd-format.md section 5.1).
+            Permission::UploadBoardData => normalized.upload_board_data,
         }
     }
 }
@@ -83,6 +141,15 @@ impl CommandAccess {
             .into_iter()
             .map(|cmd| cmd.trim().to_string())
             .filter(|cmd| !cmd.is_empty())
+            // FC byte 19 was named EnableIMU before it was renamed ReinitIMU:
+            // an account that allowed it keeps allowing it.
+            .map(|cmd| {
+                if cmd == "EnableIMU" {
+                    "ReinitIMU".to_string()
+                } else {
+                    cmd
+                }
+            })
             .collect();
         self.allowed_commands.sort();
         self.allowed_commands.dedup();
@@ -109,15 +176,6 @@ impl CalibrationAccess {
         }
         self
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Permission {
-    ViewData,
-    SendCommands,
-    SetSystemTime,
-    VoiceTransmit,
-    CameraPublish,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,6 +248,7 @@ pub struct SessionStatus {
     pub station_role: &'static str,
     pub station_pairing: Option<crate::station_pairing::Public>,
     pub operating_mode: crate::station_mode::Snapshot,
+    pub command_proxy: crate::command_proxy::Status,
     pub roles: Vec<StreamRole>,
     pub authenticated: bool,
     pub username: Option<String>,
@@ -215,8 +274,32 @@ pub struct AuthPrincipal {
 }
 
 impl AuthPrincipal {
+    /// A signed-in application administrator.
+    pub fn is_admin(&self) -> bool {
+        !self.anonymous && self.roles.contains(&StreamRole::Admin)
+    }
+
+    /// Every authenticated principal is finished here. An administrator always
+    /// holds every permission, unrestricted commands and full calibration
+    /// access; no stored flag, stale session row or paired claim can narrow it.
+    /// Station/mode/proxy admission rules are enforced separately and still apply.
+    fn with_role_authority(mut self) -> Self {
+        if self.is_admin() {
+            self.permissions = Permissions::all();
+            self.command_access = CommandAccess::default();
+            self.calibration_access = CalibrationAccess {
+                view: true,
+                edit: true,
+            };
+            self.roles.retain(|role| *role != StreamRole::StreamViewer);
+        }
+        self
+    }
+
     pub fn can_publish_camera(&self) -> bool {
-        !self.anonymous && (self.roles.contains(&StreamRole::Admin) || self.permissions.allows(Permission::CameraPublish))
+        !self.anonymous
+            && (self.roles.contains(&StreamRole::Admin)
+                || self.permissions.allows(Permission::CameraPublish))
     }
 
     pub fn can_manage_stream(&self) -> bool {
@@ -250,6 +333,7 @@ impl AuthPrincipal {
             },
             station_pairing: crate::station_pairing::public(),
             operating_mode: crate::station_mode::snapshot(),
+            command_proxy: crate::command_proxy::status(),
             roles: self.roles.clone(),
             authenticated: !self.anonymous,
             username: self.username.clone(),
@@ -305,6 +389,8 @@ mod stream_role_tests {
                 set_system_time: false,
                 voice_transmit: false,
                 camera_publish: false,
+                sign_checklists: false,
+                upload_board_data: false,
             },
             expires_at_ms: None,
             anonymous,
@@ -333,6 +419,9 @@ mod stream_role_tests {
         assert_eq!(p.command_access.allowed_commands, vec!["StreamControl"]);
     }
 }
+
+#[cfg(test)]
+mod admin_authority_tests;
 
 #[derive(Debug)]
 pub enum AuthFailure {
@@ -390,693 +479,5 @@ struct PendingLoginChallenge {
 #[derive(Debug, Clone)]
 pub struct AuthManager {
     path: PathBuf,
-}
-
-impl AuthManager {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    #[allow(dead_code)]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub fn ensure_file(&self) -> Result<(), String> {
-        if self.path.exists() {
-            return Ok(());
-        }
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let raw = serde_json::to_string_pretty(&UsersFile::default()).map_err(|e| e.to_string())?;
-        fs::write(&self.path, raw).map_err(|e| e.to_string())
-    }
-
-    /// Serialize every in-process account edit and atomically replace the file.
-    pub fn update_users<T>(
-        &self,
-        update: impl FnOnce(&mut UsersFile) -> Result<T, String>,
-    ) -> Result<T, String> {
-        static WRITE: Mutex<()> = Mutex::new(());
-        let _guard = WRITE
-            .lock()
-            .map_err(|_| "Account update lock unavailable")?;
-        let mut config = self.load_users_file()?;
-        let result = update(&mut config)?;
-        let parent = self.path.parent().ok_or("Missing accounts directory")?;
-        let temporary = parent.join(format!(
-            ".users-{}.upload",
-            URL_SAFE_NO_PAD.encode(generate_random_bytes(12))
-        ));
-        let save = (|| -> Result<(), String> {
-            let mut options = std::fs::OpenOptions::new();
-            options.create_new(true).write(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&temporary).map_err(|e| e.to_string())?;
-            use std::io::Write;
-            file.write_all(&serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
-            file.sync_all().map_err(|e| e.to_string())?;
-            std::fs::rename(&temporary, &self.path).map_err(|e| e.to_string())?;
-            std::fs::File::open(parent)
-                .and_then(|file| file.sync_all())
-                .map_err(|e| e.to_string())
-        })();
-        if save.is_err() {
-            let _ = std::fs::remove_file(&temporary);
-        }
-        save?;
-        Ok(result)
-    }
-
-    pub fn load_users_file(&self) -> Result<UsersFile, String> {
-        self.ensure_file()?;
-        let raw = fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
-        let mut config = serde_json::from_str::<UsersFile>(&raw).map_err(|e| e.to_string())?;
-        config.anonymous = config.anonymous.normalized();
-        config.anonymous_command_access = config.anonymous_command_access.normalized();
-        config.anonymous_calibration_access = config.anonymous_calibration_access.normalized();
-        for user in &mut config.users {
-            user.permissions = user.permissions.normalized();
-            user.command_access = user.command_access.clone().normalized();
-            user.calibration_access = user.calibration_access.normalized();
-        }
-        Ok(config)
-    }
-
-    pub async fn create_login_challenge(
-        &self,
-        req: LoginChallengeRequest,
-    ) -> Result<LoginChallengeResponse, AuthFailure> {
-        let requested_username = req.username.trim();
-        if requested_username.is_empty() {
-            return Err(AuthFailure::Unauthorized(
-                "invalid username or password".to_string(),
-            ));
-        }
-
-        let config = self
-            .load_users_file()
-            .map_err(|e| AuthFailure::Internal(format!("failed to load users.json: {e}")))?;
-        let user = config
-            .users
-            .iter()
-            .find(|user| user.username.eq_ignore_ascii_case(requested_username));
-
-        let salt_b64 = user
-            .map(|user| user.password.salt_b64.clone())
-            .unwrap_or_else(|| B64.encode(generate_random_bytes(16)));
-        let iterations = user
-            .map(|user| user.password.iterations.max(1))
-            .unwrap_or(DEFAULT_PBKDF2_ITERATIONS);
-        let algorithm = user
-            .map(|user| user.password.algorithm.clone())
-            .unwrap_or_else(default_password_algorithm);
-
-        cleanup_expired_login_challenges();
-        let challenge_id = URL_SAFE_NO_PAD.encode(generate_random_bytes(LOGIN_CHALLENGE_BYTES));
-        let server_nonce_b64 = URL_SAFE_NO_PAD.encode(generate_random_bytes(LOGIN_CHALLENGE_BYTES));
-        let pending = PendingLoginChallenge {
-            username_normalized: normalize_username(requested_username),
-            server_nonce_b64: server_nonce_b64.clone(),
-            issued_at_ms: now_ms(),
-        };
-        if let Ok(mut challenges) = PENDING_LOGIN_CHALLENGES.lock() {
-            challenges.insert(challenge_id.clone(), pending);
-        }
-
-        Ok(LoginChallengeResponse {
-            challenge_id,
-            algorithm,
-            iterations,
-            salt_b64,
-            server_nonce_b64,
-        })
-    }
-
-    pub async fn login(
-        &self,
-        db: &SqlitePool,
-        req: LoginRequest,
-    ) -> Result<LoginResponse, AuthFailure> {
-        let requested_username = req.username.trim();
-        let username_normalized = normalize_username(requested_username);
-        if requested_username.is_empty() || req.challenge_id.trim().is_empty() {
-            return Err(AuthFailure::Unauthorized(
-                "invalid username or password".to_string(),
-            ));
-        }
-
-        let challenge = consume_login_challenge(req.challenge_id.trim(), &username_normalized)?;
-        let config = self
-            .load_users_file()
-            .map_err(|e| AuthFailure::Internal(format!("failed to load users.json: {e}")))?;
-        let user = config
-            .users
-            .iter()
-            .find(|user| user.username.eq_ignore_ascii_case(requested_username))
-            .ok_or_else(|| AuthFailure::Unauthorized("invalid username or password".to_string()))?;
-
-        if user.disabled {
-            return Err(AuthFailure::Forbidden("user is disabled".to_string()));
-        }
-        verify_login_proof(
-            &user.password,
-            &username_normalized,
-            req.challenge_id.trim(),
-            &challenge.server_nonce_b64,
-            req.client_nonce_b64.trim(),
-            req.remember_me,
-            req.proof_b64.trim(),
-        )
-        .map_err(|_| AuthFailure::Unauthorized("invalid username or password".to_string()))?;
-
-        create_session_for_user(db, &config, user, req.remember_me).await
-    }
-
-    pub async fn logout(&self, db: &SqlitePool, token: &str) -> Result<(), AuthFailure> {
-        let token = token.trim();
-        if token.starts_with("paired1.") {
-            let pairing = crate::station_pairing::Pairing::load()
-                .ok()
-                .flatten()
-                .ok_or_else(|| AuthFailure::Unauthorized("unpaired session".into()))?;
-            let claims = pairing
-                .verify(token, now_ms())
-                .map_err(|_| AuthFailure::Unauthorized("invalid paired session".into()))?;
-            // A destination may validate a portable session without a local row.
-            // Keep a tombstone until expiry so logout cannot resurrect it.
-            sqlx::query("INSERT INTO auth_sessions (token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES (?,?,'revoked',0,0,'[]',?,?) ON CONFLICT(token) DO UPDATE SET session_type='revoked',can_view_data=0,can_send_commands=0")
-                .bind(token).bind(claims.username).bind(now_ms()).bind(claims.expires_at_ms)
-                .execute(db).await.map_err(|_| AuthFailure::Internal("failed to revoke paired session".into()))?;
-            return Ok(());
-        }
-        sqlx::query("DELETE FROM auth_sessions WHERE token = ?")
-            .bind(token)
-            .execute(db)
-            .await
-            .map_err(|e| AuthFailure::Internal(format!("failed to remove session: {e}")))?;
-        Ok(())
-    }
-
-    fn authorize_paired(
-        &self,
-        token: &str,
-        row: Option<&sqlx::sqlite::SqliteRow>,
-        required: Permission,
-    ) -> Result<AuthPrincipal, AuthFailure> {
-        let unauthorized = || AuthFailure::Unauthorized("invalid or revoked paired session".into());
-        let pairing = crate::station_pairing::Pairing::load()
-            .ok()
-            .flatten()
-            .ok_or_else(unauthorized)?;
-        let claims = pairing
-            .verify(token, now_ms())
-            .map_err(|_| unauthorized())?;
-        if row.is_some_and(|r| r.get::<String, _>("session_type") == "revoked")
-            || claims.issuer == pairing.public.station_id && row.is_none()
-        {
-            return Err(unauthorized());
-        }
-        let config = self
-            .load_users_file()
-            .map_err(|_| AuthFailure::Internal("could not load accounts".into()))?;
-        let user = config
-            .users
-            .iter()
-            .find(|u| u.username.eq_ignore_ascii_case(&claims.username) && !u.disabled)
-            .ok_or_else(unauthorized)?;
-        let local = user.permissions.for_roles(&user.roles);
-        let roles: Vec<_> = user
-            .roles
-            .iter()
-            .copied()
-            .filter(|r| claims.roles.contains(r))
-            .collect();
-        let permissions = Permissions {
-            view_data: claims.permissions.view_data && local.view_data,
-            send_commands: claims.permissions.send_commands && local.send_commands,
-            set_system_time: claims.permissions.set_system_time && local.set_system_time,
-            voice_transmit: claims.permissions.voice_transmit && local.voice_transmit,
-            camera_publish: claims.permissions.camera_publish && local.camera_publish,
-        };
-        if !permissions.allows(required) {
-            return Err(AuthFailure::Forbidden(
-                "paired account lacks permission".into(),
-            ));
-        }
-        let (local_commands, local_calibration) = configured_user_access(&config, &user.username);
-        let mut allowed_commands = intersect_commands(
-            &claims.command_access.allowed_commands,
-            &local_commands.allowed_commands,
-        );
-        // An empty list means unrestricted, so an empty intersection must use a
-        // non-command sentinel rather than accidentally expanding permissions.
-        if !claims.command_access.allowed_commands.is_empty()
-            && !local_commands.allowed_commands.is_empty()
-            && allowed_commands.is_empty()
-        {
-            allowed_commands.push("__no_paired_commands__".into());
-        }
-        let local_expiry = claims.issued_at_ms.saturating_add(
-            (config.session_ttl_seconds.min(i64::MAX as u64 / 1000) as i64).saturating_mul(1000),
-        );
-        let expires = claims.expires_at_ms.min(local_expiry);
-        if expires <= now_ms() {
-            return Err(unauthorized());
-        }
-        Ok(AuthPrincipal {
-            roles,
-            username: Some(user.username.clone()),
-            permissions,
-            expires_at_ms: Some(expires),
-            anonymous: false,
-            session_type: Some(
-                if claims.remembered {
-                    "remembered"
-                } else {
-                    "session"
-                }
-                .into(),
-            ),
-            command_access: CommandAccess { allowed_commands },
-            calibration_access: CalibrationAccess {
-                view: claims.calibration_access.view && local_calibration.view,
-                edit: claims.calibration_access.edit && local_calibration.edit,
-            },
-        })
-    }
-
-    pub async fn authorize_token(
-        &self,
-        db: &SqlitePool,
-        token: Option<&str>,
-        required: Permission,
-    ) -> Result<AuthPrincipal, AuthFailure> {
-        self.cleanup_expired_sessions(db).await?;
-
-        if let Some(token) = token.filter(|token| !token.trim().is_empty()) {
-            let token = token.trim();
-            let row = sqlx::query(
-                r#"
-                SELECT username, session_type, can_view_data, can_send_commands, expires_at_ms
-                     , allowed_commands_json
-                FROM auth_sessions
-                WHERE token = ?
-                LIMIT 1
-                "#,
-            )
-            .bind(token.trim())
-            .fetch_optional(db)
-            .await
-            .map_err(|e| AuthFailure::Internal(format!("failed to query session: {e}")))?;
-
-            if token.starts_with("paired1.") {
-                return self.authorize_paired(token, row.as_ref(), required);
-            }
-            let Some(row) = row else {
-                return Err(AuthFailure::Unauthorized(
-                    "invalid session token".to_string(),
-                ));
-            };
-
-            let expires_at_ms = row.get::<i64, _>("expires_at_ms");
-            if expires_at_ms <= now_ms() {
-                let _ = sqlx::query("DELETE FROM auth_sessions WHERE token = ?")
-                    .bind(token.trim())
-                    .execute(db)
-                    .await;
-                return Err(AuthFailure::Unauthorized(
-                    "session token expired".to_string(),
-                ));
-            }
-
-            let mut permissions = Permissions {
-                view_data: row.get::<i64, _>("can_view_data") != 0,
-                send_commands: row.get::<i64, _>("can_send_commands") != 0,
-                set_system_time: false,
-                voice_transmit: false,
-                camera_publish: false,
-            }
-            .normalized();
-
-            let config = self
-                .load_users_file()
-                .map_err(|e| AuthFailure::Internal(format!("failed to load users.json: {e}")))?;
-            let username = row.get::<String, _>("username");
-            let user = config
-                .users
-                .iter()
-                .find(|u| u.username.eq_ignore_ascii_case(&username) && !u.disabled)
-                .ok_or_else(|| AuthFailure::Unauthorized("Account disabled or removed".into()))?;
-            // Application admins inherit full application access. Removing that
-            // role or disabling the account is checked against the current file.
-            let current = user.permissions.for_roles(&user.roles);
-            if user.roles.contains(&StreamRole::Admin) {
-                permissions = current;
-            } else {
-                permissions.view_data &= current.view_data;
-                permissions.send_commands &= current.send_commands;
-                permissions.set_system_time = current.set_system_time;
-                permissions.voice_transmit = current.voice_transmit && current.view_data;
-                permissions.camera_publish = current.camera_publish && current.view_data;
-            }
-            if !permissions.allows(required) {
-                return Err(AuthFailure::Forbidden(
-                    "session does not have the required permission".into(),
-                ));
-            }
-            let (command_access, calibration_access) = configured_user_access(&config, &username);
-
-            return Ok(AuthPrincipal {
-                roles: user.roles.clone(),
-                username: Some(username),
-                permissions,
-                expires_at_ms: Some(expires_at_ms),
-                anonymous: false,
-                session_type: Some(row.get::<String, _>("session_type")),
-                command_access,
-                calibration_access,
-            });
-        }
-
-        let config = self
-            .load_users_file()
-            .map_err(|e| AuthFailure::Internal(format!("failed to load users.json: {e}")))?;
-        let mut permissions = config.anonymous.normalized();
-        permissions.set_system_time = false;
-        permissions.voice_transmit = false;
-        permissions.camera_publish = false;
-        if !permissions.allows(required) {
-            return Err(AuthFailure::Unauthorized(
-                "authentication required".to_string(),
-            ));
-        }
-
-        Ok(AuthPrincipal {
-            roles: Vec::new(),
-            username: None,
-            permissions,
-            expires_at_ms: None,
-            anonymous: true,
-            session_type: None,
-            command_access: config.anonymous_command_access,
-            calibration_access: config.anonymous_calibration_access,
-        })
-    }
-
-    pub async fn session_status(
-        &self,
-        db: &SqlitePool,
-        token: Option<&str>,
-    ) -> Result<SessionStatus, AuthFailure> {
-        match self.authorize_token(db, token, Permission::ViewData).await {
-            Ok(principal) => Ok(principal.session_status()),
-            Err(AuthFailure::Unauthorized(_)) => {
-                let config = self.load_users_file().map_err(|e| {
-                    AuthFailure::Internal(format!("failed to load users.json: {e}"))
-                })?;
-                Ok(AuthPrincipal {
-                    roles: Vec::new(),
-                    username: None,
-                    permissions: Permissions {
-                        voice_transmit: false,
-                camera_publish: false,
-                        ..config.anonymous.normalized()
-                    },
-                    expires_at_ms: None,
-                    anonymous: true,
-                    session_type: None,
-                    command_access: config.anonymous_command_access,
-                    calibration_access: config.anonymous_calibration_access,
-                }
-                .session_status())
-            }
-            Err(err) => Err(err),
-        }
-    }
-
-    pub async fn cleanup_expired_sessions(&self, db: &SqlitePool) -> Result<(), AuthFailure> {
-        sqlx::query("DELETE FROM auth_sessions WHERE expires_at_ms <= ?")
-            .bind(now_ms())
-            .execute(db)
-            .await
-            .map_err(|e| AuthFailure::Internal(format!("failed to cleanup sessions: {e}")))?;
-        Ok(())
-    }
-}
-
-async fn create_session_for_user(
-    db: &SqlitePool,
-    config: &UsersFile,
-    user: &UserRecord,
-    remember_me: bool,
-) -> Result<LoginResponse, AuthFailure> {
-    let now_ms = now_ms();
-    let expires_at_ms =
-        now_ms + (config.session_ttl_seconds.min(i64::MAX as u64 / 1000) as i64 * 1000);
-    let permissions = user.permissions.for_roles(&user.roles);
-    let (command_access, calibration_access) = configured_user_access(config, &user.username);
-    let session_type = if remember_me { "remembered" } else { "session" };
-    let token = match crate::station_pairing::Pairing::load()
-        .map_err(|_| AuthFailure::Internal("station pairing configuration invalid".into()))?
-    {
-        Some(pairing) => pairing
-            .token(&crate::station_pairing::Claims {
-                installation_id: pairing.public.installation_id.clone(),
-                issuer: pairing.public.station_id.clone(),
-                username: user.username.clone(),
-                issued_at_ms: now_ms,
-                expires_at_ms,
-                nonce: generate_token(),
-                roles: user.roles.clone(),
-                permissions,
-                command_access: command_access.clone(),
-                calibration_access,
-                remembered: remember_me,
-            })
-            .map_err(|_| AuthFailure::Internal("could not create paired session".into()))?,
-        None => generate_token(),
-    };
-    let allowed_commands_json = serde_json::to_string(&command_access.allowed_commands)
-        .map_err(|e| AuthFailure::Internal(format!("failed to serialize command access: {e}")))?;
-
-    sqlx::query(
-        r#"
-        INSERT INTO auth_sessions (
-            token, username, session_type, can_view_data, can_send_commands, allowed_commands_json, created_at_ms, expires_at_ms
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        "#,
-    )
-    .bind(&token)
-    .bind(&user.username)
-    .bind(session_type)
-    .bind(permissions.view_data as i64)
-    .bind(permissions.send_commands as i64)
-    .bind(allowed_commands_json)
-    .bind(now_ms)
-    .bind(expires_at_ms)
-    .execute(db)
-    .await
-    .map_err(|e| AuthFailure::Internal(format!("failed to create session: {e}")))?;
-
-    Ok(LoginResponse {
-        token,
-        session: AuthPrincipal {
-            roles: user.roles.clone(),
-            username: Some(user.username.clone()),
-            permissions,
-            expires_at_ms: Some(expires_at_ms),
-            anonymous: false,
-            session_type: Some(session_type.to_string()),
-            command_access,
-            calibration_access,
-        }
-        .session_status(),
-    })
-}
-
-fn normalize_username(username: &str) -> String {
-    username.trim().to_ascii_lowercase()
-}
-
-fn cleanup_expired_login_challenges() {
-    let cutoff = now_ms() - LOGIN_CHALLENGE_TTL_MS;
-    if let Ok(mut challenges) = PENDING_LOGIN_CHALLENGES.lock() {
-        challenges.retain(|_, challenge| challenge.issued_at_ms >= cutoff);
-    }
-}
-
-fn consume_login_challenge(
-    challenge_id: &str,
-    expected_username_normalized: &str,
-) -> Result<PendingLoginChallenge, AuthFailure> {
-    cleanup_expired_login_challenges();
-    let challenge = PENDING_LOGIN_CHALLENGES
-        .lock()
-        .map_err(|_| AuthFailure::Internal("failed to access login challenges".to_string()))?
-        .remove(challenge_id)
-        .ok_or_else(|| AuthFailure::Unauthorized("invalid username or password".to_string()))?;
-
-    if challenge.username_normalized != expected_username_normalized {
-        return Err(AuthFailure::Unauthorized(
-            "invalid username or password".to_string(),
-        ));
-    }
-    if challenge.issued_at_ms + LOGIN_CHALLENGE_TTL_MS < now_ms() {
-        return Err(AuthFailure::Unauthorized(
-            "invalid username or password".to_string(),
-        ));
-    }
-    Ok(challenge)
-}
-
-fn auth_proof_message(
-    username_normalized: &str,
-    challenge_id: &str,
-    server_nonce_b64: &str,
-    client_nonce_b64: &str,
-    remember_me: bool,
-) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(&AuthProofPayload {
-        username: username_normalized,
-        challenge_id,
-        server_nonce_b64,
-        client_nonce_b64,
-        remember_me,
-    })
-    .map_err(|e| e.to_string())
-}
-
-fn verify_login_proof(
-    record: &PasswordHashRecord,
-    username_normalized: &str,
-    challenge_id: &str,
-    server_nonce_b64: &str,
-    client_nonce_b64: &str,
-    remember_me: bool,
-    proof_b64: &str,
-) -> Result<(), String> {
-    if record.algorithm != default_password_algorithm() {
-        return Err("unsupported password hash algorithm".to_string());
-    }
-    let verifier = B64
-        .decode(record.hash_b64.as_bytes())
-        .map_err(|e| e.to_string())?;
-    let message = auth_proof_message(
-        username_normalized,
-        challenge_id,
-        server_nonce_b64,
-        client_nonce_b64,
-        remember_me,
-    )?;
-    let key = hmac::Key::new(hmac::HMAC_SHA256, &verifier);
-    let provided = URL_SAFE_NO_PAD
-        .decode(proof_b64.as_bytes())
-        .map_err(|e| e.to_string())?;
-    hmac::verify(&key, &message, &provided).map_err(|_| "invalid login proof".to_string())
-}
-
-#[allow(dead_code)]
-pub fn create_password_hash(password: &str) -> Result<PasswordHashRecord, String> {
-    let salt = generate_random_bytes(16);
-    let hash = derive_pbkdf2(password.as_bytes(), &salt, DEFAULT_PBKDF2_ITERATIONS)?;
-    Ok(PasswordHashRecord {
-        algorithm: default_password_algorithm(),
-        iterations: DEFAULT_PBKDF2_ITERATIONS,
-        salt_b64: B64.encode(salt),
-        hash_b64: B64.encode(hash),
-    })
-}
-
-#[allow(dead_code)]
-pub fn verify_password(record: &PasswordHashRecord, password: &str) -> Result<(), String> {
-    if record.algorithm != default_password_algorithm() {
-        return Err("unsupported password hash algorithm".to_string());
-    }
-    let salt = B64
-        .decode(record.salt_b64.as_bytes())
-        .map_err(|e| e.to_string())?;
-    let expected = B64
-        .decode(record.hash_b64.as_bytes())
-        .map_err(|e| e.to_string())?;
-    let iterations = NonZeroU32::new(record.iterations.max(1))
-        .ok_or_else(|| "invalid PBKDF2 iteration count".to_string())?;
-    pbkdf2::verify(
-        pbkdf2::PBKDF2_HMAC_SHA256,
-        iterations,
-        &salt,
-        password.as_bytes(),
-        &expected,
-    )
-    .map_err(|_| "password verification failed".to_string())
-}
-
-#[allow(dead_code)]
-fn derive_pbkdf2(
-    password: &[u8],
-    salt: &[u8],
-    iterations: u32,
-) -> Result<[u8; PBKDF2_OUTPUT_LEN], String> {
-    let mut out = [0u8; PBKDF2_OUTPUT_LEN];
-    let iterations = NonZeroU32::new(iterations.max(1))
-        .ok_or_else(|| "invalid PBKDF2 iteration count".to_string())?;
-    pbkdf2::derive(
-        pbkdf2::PBKDF2_HMAC_SHA256,
-        iterations,
-        salt,
-        password,
-        &mut out,
-    );
-    Ok(out)
-}
-
-fn intersect_commands(source: &[String], destination: &[String]) -> Vec<String> {
-    if source.is_empty() {
-        destination.to_vec()
-    } else if destination.is_empty() {
-        source.to_vec()
-    } else {
-        source
-            .iter()
-            .filter(|c| destination.contains(c))
-            .cloned()
-            .collect()
-    }
-}
-
-fn generate_token() -> String {
-    URL_SAFE_NO_PAD.encode(generate_random_bytes(32))
-}
-
-fn generate_random_bytes(len: usize) -> Vec<u8> {
-    let mut bytes = vec![0u8; len];
-    let rng = ring::rand::SystemRandom::new();
-    ring::rand::SecureRandom::fill(&rng, &mut bytes).expect("secure random failure");
-    bytes
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-fn default_users_file_version() -> u32 {
-    USERS_FILE_VERSION
-}
-
-fn default_session_ttl_seconds() -> u64 {
-    DEFAULT_SESSION_TTL_SECONDS
-}
-
-fn default_password_algorithm() -> String {
-    "pbkdf2_sha256".to_string()
+    last_cleanup_ms: Arc<AtomicI64>,
 }

@@ -27,6 +27,11 @@ must remain.
 Broadcast, dashboard-view editing and voice controls are linked from the
 administration area. Other roles retain their explicit permissions. Creating an account
 starts with viewing permission only; grant command access deliberately.
+`upload_board_data` ("Upload and stream board data") lets an external board
+client such as the HTFP stream live samples and upload its SD files; it grants
+no view or command access and anonymous access never holds it. Administrators
+also issue board data upload tokens (`gsu1.`) holding only this permission
+(docs/integration/external-board-sd-format.md section 5.1).
 
 ## Terminal management over SSH
 

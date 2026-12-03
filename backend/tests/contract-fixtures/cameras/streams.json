@@ -1,0 +1,20 @@
+[
+  {
+    "id": "pad-wide",
+    "live": true,
+    "name": "pad-wide",
+    "running": true
+  },
+  {
+    "id": "infield",
+    "live": false,
+    "name": "infield",
+    "running": false
+  },
+  {
+    "id": "tower",
+    "live": false,
+    "name": "tower",
+    "running": true
+  }
+]
