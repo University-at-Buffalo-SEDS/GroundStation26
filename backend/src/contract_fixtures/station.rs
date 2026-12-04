@@ -259,6 +259,19 @@ pub(super) async fn flight_state(app: &axum::Router, state: &Arc<AppState>, out:
     out.add("websocket/flight-state-in-flight", frame);
     *state.state.lock().unwrap() = before;
 }
+/// `GET /api/launch_clock` on an idle station: no anchor, and the countdown
+/// length the next Launch runs (the UI header's idle `T- 00:10`).
+pub(super) async fn launch_clock(app: &axum::Router, state: &Arc<AppState>, out: &mut Fixtures) {
+    let before = std::mem::replace(
+        &mut *state.launch_clock.lock().unwrap(),
+        crate::telemetry_db::LaunchClockMsg::idle(),
+    );
+    out.add(
+        "launch-clock/get-idle",
+        get_ok(app, "/api/launch_clock", Some("viewer")).await,
+    );
+    *state.launch_clock.lock().unwrap() = before;
+}
 /// `GET /api/action_policy` and the websocket `ActionPolicy` frame, with a
 /// network-variable output that has a `network_note`.
 pub(super) async fn action_policy(app: &axum::Router, state: &Arc<AppState>, out: &mut Fixtures) {

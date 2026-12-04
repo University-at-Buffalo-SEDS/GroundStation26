@@ -657,7 +657,7 @@ duration fields; `kind` is `"idle"`, `"t_minus"` or `"t_plus"`:
 
 | `kind` | `anchor_timestamp_ms` | `duration_ms` | T0 |
 | --- | --- | --- | --- |
-| `idle` | null | null | none |
+| `idle` | null | the countdown length the next Launch runs, 10000 | none |
 | `t_minus` | station UTC ms when the countdown started (Launch accepted) | the countdown length, 10000 | `anchor + duration` |
 | `t_plus` | T0 in station UTC ms | null | `anchor` |
 
