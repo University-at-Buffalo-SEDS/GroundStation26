@@ -11,8 +11,48 @@ use std::{
     future::Future,
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
+
+/// How a device paired with this station reaches it
+/// (docs/integration/device-pairing.md): the listening ports and the
+/// SHA-256 of the HTTPS leaf certificate (DER), so a device can pin it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Published {
+    pub http_port: u16,
+    pub https_port: Option<u16>,
+    pub tls_cert_sha256: Option<String>,
+}
+static PUBLISHED: OnceLock<Published> = OnceLock::new();
+/// What [`serve`] listens on; before it starts (tests), the configured HTTP
+/// port and no HTTPS.
+pub fn published() -> Published {
+    PUBLISHED.get().cloned().unwrap_or_else(|| Published {
+        http_port: std::env::var("GS_BIND_ADDRESS")
+            .ok()
+            .and_then(|a| a.parse::<SocketAddr>().ok())
+            .map_or(3000, |a| a.port()),
+        https_port: None,
+        tls_cert_sha256: None,
+    })
+}
+/// SHA-256 (hex) of the first certificate in a PEM file: the leaf.
+pub(crate) fn leaf_der_sha256(pem: &str) -> Option<String> {
+    use base64::Engine;
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    let start = pem.find(BEGIN)? + BEGIN.len();
+    let end = start + pem[start..].find(END)?;
+    let body: String = pem[start..end]
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .ok()?;
+    (!der.is_empty()).then(|| hash(&der))
+}
 
 #[derive(Clone)]
 pub struct Config {
@@ -195,9 +235,13 @@ pub async fn serve(app: Router, config: Config, shutdown: impl Future<Output = (
     // Choose the process-wide rustls provider explicitly: aws-lc-rs (also the
     // one reqwest uses), with post-quantum hybrid key exchange preferred.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let mut tls_cert_sha256 = None;
     let tls = if config.https.is_some() {
         let config = config.clone();
         let (cert, key) = tokio::task::spawn_blocking(move || identity(&config)).await??;
+        tls_cert_sha256 = std::fs::read_to_string(&cert)
+            .ok()
+            .and_then(|pem| leaf_der_sha256(&pem));
         Some(
             RustlsConfig::from_pem_file(cert, key)
                 .await
@@ -220,6 +264,14 @@ pub async fn serve(app: Router, config: Config, shutdown: impl Future<Output = (
         None
     };
     log::info!("HTTP listening on {}", http.local_addr()?);
+    let _ = PUBLISHED.set(Published {
+        http_port: http.local_addr()?.port(),
+        https_port: match &https {
+            Some(listener) => Some(listener.local_addr()?.port()),
+            None => None,
+        },
+        tls_cert_sha256,
+    });
     struct DiscoveryGuard(tokio::task::JoinHandle<()>);
     impl Drop for DiscoveryGuard {
         fn drop(&mut self) {
@@ -251,13 +303,16 @@ pub async fn serve(app: Router, config: Config, shutdown: impl Future<Output = (
     let http_server = axum_server::from_tcp(http)?
         .acceptor(NoDelayAcceptor::new())
         .handle(http_handle.clone())
-        .serve(app.clone().into_make_service());
+        .serve(
+            app.clone()
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        );
     let https_server = async {
         if let (Some(listener), Some(tls)) = (https, tls) {
             axum_server::from_tcp(listener)?
                 .acceptor(RustlsAcceptor::new(tls).acceptor(NoDelayAcceptor::new()))
                 .handle(https_handle.clone())
-                .serve(app.into_make_service())
+                .serve(app.into_make_service_with_connect_info::<SocketAddr>())
                 .await
         } else {
             std::future::pending::<std::io::Result<()>>().await
@@ -288,6 +343,30 @@ mod tests {
             names: vec!["localhost".into(), "127.0.0.1".into()],
             custom_pair: None,
         }
+    }
+    #[test]
+    fn the_published_fingerprint_is_the_sha256_of_the_leaf_der() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["localhost".into()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let pem = cert.pem();
+        let expected = hash(cert.der());
+        assert_eq!(leaf_der_sha256(&pem), Some(expected.clone()));
+        // The leaf is the first certificate of a chain.
+        let other = rcgen::CertificateParams::new(vec!["other".into()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        assert_eq!(
+            leaf_der_sha256(&format!("{pem}{}", other.pem())),
+            Some(expected)
+        );
+        assert_eq!(leaf_der_sha256("not a certificate"), None);
+        // Before the server starts: the configured HTTP port, no HTTPS.
+        assert_eq!(published().https_port, None);
+        assert_eq!(published().tls_cert_sha256, None);
     }
     #[test]
     fn identity_persists_and_rotates_for_new_names_and_expiry() {

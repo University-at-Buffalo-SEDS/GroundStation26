@@ -1,0 +1,6 @@
+{
+  "code": "rate_limited",
+  "message": "Too many pairing attempts; wait and try again.",
+  "retry_after_ms": 1,
+  "status": "error"
+}

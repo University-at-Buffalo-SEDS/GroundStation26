@@ -63,6 +63,7 @@ mod core_busy;
 mod credits;
 mod deferred_abort;
 mod definitions;
+mod device_pairing;
 mod diagrams;
 #[cfg(test)]
 mod disk_stall;
@@ -478,6 +479,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let state = Arc::new(AppState {
         resource_push: Default::default(),
+        device_pairing: Default::default(),
         fill_recording: Default::default(),
         control_ingress: Arc::new(Default::default()),
         ring_buffer: Arc::new(crate::unpin::Mutex::new(RingBuffer::new(

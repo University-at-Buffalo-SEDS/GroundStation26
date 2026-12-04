@@ -316,9 +316,15 @@ access and anonymous access never holds it: a holder can upload and stream
 board data and read back its uploads' and its stream's status, nothing else.
 
 An unattended client uses a **board data upload token**: a Bearer token
-`gsu1.<random>` that an administrator issues in the UI under Data Export tab ›
+`gsu1.<random>`. A device gets one by **pairing** ([device-pairing.md](device-pairing.md)):
+an administrator shows a one-time code under Settings › Ground Station ›
+Pairing › Pair extra hardware, the device's operator enters it on the device
+(HTFP UI: Pair with station) and the device claims its token with
+`POST /api/pairing/claim` (no sign-in; label `"<kind>: <device name>"`, valid
+365 d by default, re-pairing the device revokes its earlier token). An
+administrator can also issue one by hand in the UI under Data Export tab ›
 Recordings › Upload board SD files › Board data upload tokens (administrators)
-(or `POST /api/admin/upload-tokens`). It holds only
+(or `POST /api/admin/upload-tokens`). Both are the same token: it holds only
 `upload_board_data` and reaches only:
 
 * `/api/board_sd/uploads` and `/api/board_sd/uploads/*` (this page);
@@ -334,7 +340,7 @@ SHA-256 is stored; the token is shown once.
 | Endpoint | Who | Body / answer |
 | --- | --- | --- |
 | `POST /api/admin/upload-tokens` | administrator | `{"label": "HTFP UI", "ttl_hours": 720}` → `{"id","token","label","issuer","created_ms","expires_at_ms","permissions":["upload_board_data"]}` |
-| `GET /api/admin/upload-tokens` | administrator | the same without `token`, every unexpired token |
+| `GET /api/admin/upload-tokens` | administrator | the same without `token`, every unexpired token, with `"paired": {"kind","device_name","device_id"}` for a token pairing issued (null otherwise) |
 | `POST /api/admin/upload-tokens/{id}/revoke` | administrator | `{"revoked": 1}` |
 
 The HTFP UI needs nothing else while it streams: every live-ingest reply

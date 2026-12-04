@@ -31,7 +31,9 @@ starts with viewing permission only; grant command access deliberately.
 client such as the HTFP stream live samples and upload its SD files; it grants
 no view or command access and anonymous access never holds it. Administrators
 also issue board data upload tokens (`gsu1.`) holding only this permission
-(docs/integration/external-board-sd-format.md section 5.1).
+(docs/integration/external-board-sd-format.md section 5.1), or pair a device
+such as the HTFP UI so it receives its own (Settings › Ground Station ›
+Pairing › Pair extra hardware; docs/integration/device-pairing.md).
 
 ## Terminal management over SSH
 

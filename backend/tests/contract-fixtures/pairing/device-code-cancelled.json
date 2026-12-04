@@ -1,0 +1,12 @@
+{
+  "claimed_at_ms": null,
+  "device_name": null,
+  "expires_at_ms": 1,
+  "expires_in_ms": 1,
+  "id": "0123456789abcdef",
+  "kind": "HTFP",
+  "label": null,
+  "reason": "Cancelled by an administrator.",
+  "state": "cancelled",
+  "token_id": null
+}

@@ -343,6 +343,7 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         .merge(crate::recovery_search::routes())
         .merge(crate::radio_reject_test::routes())
         .merge(crate::station_pairing::manage::routes())
+        .merge(crate::device_pairing::routes())
         .merge(crate::launch_history::api::routes())
         // anything that doesn’t match the above routes goes to the static files
         .fallback_service(static_dir)

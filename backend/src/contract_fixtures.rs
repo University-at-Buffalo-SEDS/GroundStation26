@@ -36,12 +36,14 @@ use tower::ServiceExt;
 #[path = "contract_fixtures_sd.rs"]
 pub(crate) mod sd;
 
+mod device_pairing;
 mod htfp;
 mod planning;
 mod pushed;
 mod replay;
 mod reports;
 mod station;
+use device_pairing::*;
 use htfp::*;
 use planning::*;
 use pushed::*;

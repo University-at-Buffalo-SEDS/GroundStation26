@@ -32,6 +32,18 @@ fn valid_upload_id(id: &str) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct UploadScope {
     label: String,
+    /// Set on a token a device received by pairing (`device_pairing`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<PairedDevice>,
+}
+
+/// The device a paired upload token was issued to
+/// (docs/integration/device-pairing.md). Not a secret.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PairedDevice {
+    pub kind: String,
+    pub device_name: String,
+    pub device_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -55,6 +67,9 @@ pub struct UploadTokenInfo {
     pub created_ms: i64,
     pub expires_at_ms: i64,
     pub permissions: Vec<&'static str>,
+    /// The paired device, for a token issued by pairing; null for one an
+    /// administrator issued by hand.
+    pub paired: Option<PairedDevice>,
 }
 
 fn granted() -> Vec<&'static str> {
@@ -80,6 +95,74 @@ impl AuthManager {
             .username
             .clone()
             .ok_or_else(|| AuthFailure::Forbidden("Application administrator required".into()))?;
+        self.store_upload_token(db, &username, label, ttl_hours, None)
+            .await
+    }
+
+    /// Issues the upload token a paired device claimed with its code
+    /// (`device_pairing`). `issuer` is the administrator who created the
+    /// code; it must still be an enabled administrator. A token issued
+    /// earlier to the same device (`kind` and `device_id`) is revoked first.
+    pub async fn issue_paired_upload_token(
+        &self,
+        db: &SqlitePool,
+        issuer: &str,
+        device: PairedDevice,
+        ttl_hours: Option<u64>,
+    ) -> Result<(UploadTokenGrant, u64), AuthFailure> {
+        let config = self
+            .load_users_file()
+            .map_err(|e| AuthFailure::Internal(format!("failed to load users.json: {e}")))?;
+        if !config.users.iter().any(|u| {
+            u.username.eq_ignore_ascii_case(issuer)
+                && !u.disabled
+                && u.roles.contains(&StreamRole::Admin)
+        }) {
+            return Err(AuthFailure::Forbidden(
+                "the administrator who created the pairing code is no longer an administrator"
+                    .into(),
+            ));
+        }
+        let revoked = self
+            .revoke_paired_device_tokens(db, &device.kind, &device.device_id)
+            .await?;
+        let label = format!("{}: {}", device.kind, device.device_name);
+        let label: String = label.chars().take(UPLOAD_LABEL_MAX).collect();
+        let grant = self
+            .store_upload_token(db, issuer, &label, ttl_hours, Some(device))
+            .await?;
+        Ok((grant, revoked))
+    }
+
+    /// Revokes every upload token paired to this device.
+    pub async fn revoke_paired_device_tokens(
+        &self,
+        db: &SqlitePool,
+        kind: &str,
+        device_id: &str,
+    ) -> Result<u64, AuthFailure> {
+        let mut revoked = 0;
+        for token in self.list_upload_tokens(db).await? {
+            if token
+                .paired
+                .as_ref()
+                .is_some_and(|d| d.kind == kind && d.device_id == device_id)
+            {
+                revoked += self.revoke_upload_token(db, &token.id).await?;
+            }
+        }
+        Ok(revoked)
+    }
+
+    async fn store_upload_token(
+        &self,
+        db: &SqlitePool,
+        username: &str,
+        label: &str,
+        ttl_hours: Option<u64>,
+        device: Option<PairedDevice>,
+    ) -> Result<UploadTokenGrant, AuthFailure> {
+        let username = username.to_string();
         let label = label.trim().to_string();
         if label.is_empty() || label.chars().count() > UPLOAD_LABEL_MAX {
             return Err(AuthFailure::Forbidden(format!(
@@ -106,6 +189,7 @@ impl AuthManager {
         let token = format!("{UPLOAD_TOKEN_PREFIX}{}", generate_token());
         let scope = serde_json::to_string(&UploadScope {
             label: label.clone(),
+            device,
         })
         .map_err(|e| AuthFailure::Internal(format!("failed to serialize scope: {e}")))?;
         sqlx::query(
@@ -166,6 +250,7 @@ impl AuthManager {
                     created_ms: row.get("created_at_ms"),
                     expires_at_ms: row.get("expires_at_ms"),
                     permissions: granted(),
+                    paired: scope.device,
                 })
             })
             .collect())

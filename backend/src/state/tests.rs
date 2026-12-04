@@ -54,6 +54,7 @@ pub(crate) async fn test_app_state() -> Arc<AppState> {
     let condition_runtime = Arc::new(crate::alert_condition_runtime::Runtime::for_test());
     Arc::new(AppState {
         resource_push: Default::default(),
+        device_pairing: Default::default(),
         fill_recording: Default::default(),
         control_ingress: Arc::new(Default::default()),
         ring_buffer: Arc::new(Mutex::new(RingBuffer::new(128))),
