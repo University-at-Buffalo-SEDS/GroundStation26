@@ -14,6 +14,16 @@
 //!   (the HTFP's, docs/integration/external-board-sd-format.md) is merged
 //!   the same way (after the DAQ's, before the telemetry) and also makes it
 //!   final.
+//! - **HTFP live stream:** the `HTFP_LIVE` rows the HTFP streams during the
+//!   fire (docs/integration/htfp-live-ingest.md) are the lowest-priority
+//!   load-cell source (after the DAQ SD file, the HTFP SD file and the DAQ's
+//!   telemetry) and the HTFP PT trace, so a fire with no DAQ has a
+//!   provisional report from live data alone; the HTFP's SD launch file
+//!   replaces them once merged. `trace_sources` names where each trace came
+//!   from.
+//! - **No KG50:** an HTFP without a calibrated 50 kg cell (`kg50_absent`)
+//!   gives a report from KG1000 alone (`kg50_absent`; the fill reading and
+//!   the masses derived from it are left out, never estimated).
 //! - **Tank pressure:** one source per fire, the Valve Board PT when present
 //!   and healthy, else the HTFP's (`tank_pressure_source`, the rule in `tank_source.rs`);
 //!   never summed or averaged.
@@ -41,6 +51,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
+#[cfg(test)]
+mod htfp_only_tests;
 pub(crate) mod merge;
 pub(crate) mod phases;
 #[cfg(test)]
@@ -86,6 +98,26 @@ pub struct Coverage {
     pub htfp_sd: bool,
     #[serde(default)]
     pub htfp_rows: usize,
+    /// The HTFP live stream (`HTFP_LIVE`) supplied samples: only while no
+    /// HTFP SD launch file is merged.
+    #[serde(default)]
+    pub htfp_live: bool,
+    #[serde(default)]
+    pub htfp_live_rows: usize,
+}
+
+/// Where each trace of a report came from, in this order:
+/// `daq_sd`, `htfp_sd`, `daq_telemetry` / `valve_board_telemetry` (the
+/// station's radio telemetry of that board), `htfp_live` (the HTFP's live
+/// stream). Empty: no samples in the report window. `tank` and `chamber`
+/// are the chosen PT's (`tank_pressure_source`, `chamber_pressure_source`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TraceSources {
+    pub kg1000: Vec<String>,
+    pub kg50: Vec<String>,
+    pub tank: Vec<String>,
+    pub chamber: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,7 +142,8 @@ pub struct BurnReport {
     pub curve: Vec<[f64; 2]>,
     pub propellant_consumed_kg: Option<f64>,
     pub isp_s: Option<f64>,
-    /// The KG50 reading just before ignition (the station's fill reading).
+    /// The KG50 reading just before ignition (the station's fill reading);
+    /// absent with `kg50_absent`.
     pub fill_at_ignition_kg: Option<f64>,
     pub fill_after_kg: Option<f64>,
     pub tank_psi_at_ignition: Option<f64>,
@@ -181,6 +214,14 @@ pub struct BurnReport {
     /// medians: shown, never combined with the chosen one.
     #[serde(default)]
     pub chamber_secondary_curve: Vec<[f64; 2]>,
+    /// No KG50 data (an HTFP without a calibrated 50 kg cell): the thrust is
+    /// g·KG1000 alone, and the fill reading, propellant consumed, Isp, O/F and
+    /// the model prediction are absent (flag `kg50_absent` says why).
+    #[serde(default)]
+    pub kg50_absent: bool,
+    /// Which data source each trace came from.
+    #[serde(default)]
+    pub trace_sources: TraceSources,
 }
 
 /// The conditions at the fire: the fill and N2O state from the burn's own
@@ -455,6 +496,16 @@ pub(crate) struct Inputs {
     pub htfp_chamber_disabled: bool,
     /// Valve Board tank PT sensor fault reports (F/S/I warnings) seen, network ms.
     pub vb_sensor_faults: Vec<i64>,
+    /// The HTFP live stream's samples (`HTFP_LIVE`) per channel, held apart
+    /// until [`Inputs::resolve_live`].
+    pub htfp_live: HashMap<Channel, Vec<Sample>>,
+    /// `HTFP_LIVE` rows without a KG50 value were seen (`kg50_absent`).
+    pub htfp_live_kg50_missing: bool,
+    /// An HTFP SD launch file with rows is merged: it replaces the live stream.
+    pub htfp_sd_merged: bool,
+    /// Why the HTFP SD file's KG50 counts as absent (`kg50_absent=1`, or no
+    /// `kg50_v` rows), for the `kg50_absent` flag.
+    pub kg50_absent_note: Option<String>,
 }
 
 impl Inputs {
@@ -476,6 +527,20 @@ impl Inputs {
         if data_type == "VALVE_STATE" && sender == "VB" {
             if values.first().copied().flatten() == Some(1.0) {
                 self.valve_open_ms.push(t_ms);
+            }
+            return;
+        }
+        if data_type == merge::HTFP_LIVE_TYPE && sender == merge::HTFP_LIVE_SENDER {
+            for (channel, i) in merge::HTFP_LIVE_INDEX {
+                match values.get(i).copied().flatten().filter(|v| v.is_finite()) {
+                    Some(value) => self.htfp_live.entry(channel).or_default().push(Sample {
+                        t_ms,
+                        value,
+                        source: Source::HtfpLive,
+                    }),
+                    None if channel == Channel::Kg50 => self.htfp_live_kg50_missing = true,
+                    None => {}
+                }
             }
             return;
         }
@@ -502,6 +567,7 @@ impl Inputs {
     ) {
         self.htfp_tank_disabled |= role != chamber_source::PressureRole::OxTank;
         self.htfp_chamber_disabled = role != chamber_source::PressureRole::Chamber;
+        self.htfp_sd_merged |= !rows.is_empty();
         let mut ext: HashMap<Channel, Vec<Sample>> = HashMap::new();
         for (channel, sample) in rows {
             match channel {
@@ -521,6 +587,43 @@ impl Inputs {
                 self.channels.insert(channel, merged);
             }
         }
+    }
+    /// Folds the HTFP live stream in: its load cells as the lowest-priority
+    /// source (filling only what every other source leaves uncovered), its PT
+    /// as the HTFP tank or chamber trace. Nothing when an HTFP SD launch file
+    /// is merged: the file replaces the live stream. Idempotent.
+    pub(crate) fn resolve_live(&mut self) {
+        let live = std::mem::take(&mut self.htfp_live);
+        if self.htfp_sd_merged || live.is_empty() {
+            return;
+        }
+        for channel in Channel::ALL {
+            let Some(mut samples) = live.get(&channel).cloned() else {
+                continue;
+            };
+            samples.sort_by_key(|s| s.t_ms);
+            match channel {
+                Channel::Tank => self.htfp_tank.extend(samples),
+                Channel::Chamber => self.htfp_chamber.extend(samples),
+                _ => {
+                    let current = self.channels.remove(&channel).unwrap_or_default();
+                    let merged = merge::merge(&current, &samples);
+                    if !merged.is_empty() {
+                        self.channels.insert(channel, merged);
+                    }
+                }
+            }
+        }
+        self.htfp_tank.sort_by_key(|s| s.t_ms);
+        self.htfp_chamber.sort_by_key(|s| s.t_ms);
+        // The live PT carries one role: a chamber trace is no tank PT, and
+        // the other way round.
+        let (tank, chamber) = (
+            live.contains_key(&Channel::Tank),
+            live.contains_key(&Channel::Chamber),
+        );
+        self.htfp_tank_disabled |= chamber && !tank;
+        self.htfp_chamber_disabled |= tank && !chamber;
     }
     /// Merges DAQ SD rows in, per channel, keeping the preferred source.
     pub(crate) fn merge_daq(&mut self, rows: Vec<(Channel, Sample)>) {
@@ -561,7 +664,7 @@ fn ignition(inputs: &Inputs) -> Option<(i64, &'static str)> {
     valves.sort();
     let near: Vec<i64> = valves
         .into_iter()
-        .filter(|t| k50.iter().any(|s| (s.t_ms - t).abs() < 5_000))
+        .filter(|t| k50.iter().chain(k1k).any(|s| (s.t_ms - t).abs() < 5_000))
         .collect();
     // A capture can hold earlier main-valve openings with no burn (the valve self-test of the GSE procedure): the
     // ignition is the opening the load cells answer within 3 s (KG50 unloading or load on KG1000); without a clear
@@ -573,32 +676,89 @@ fn ignition(inputs: &Inputs) -> Option<(i64, &'static str)> {
     {
         return Some((t, "main_valve_open"));
     }
-    // Over-range markers carry no level for the unloading detection.
-    let mut sorted: Vec<&Sample> = k50.iter().filter(|s| s.value.is_finite()).collect();
-    sorted.sort_by_key(|s| s.t_ms);
-    for (i, s) in sorted.iter().enumerate() {
+    // Over-range markers carry no level for the unloading detection. Dense
+    // series (the HTFP streams at 1 kHz) are looked at in 20 ms means.
+    let sorted = detection_series(k50);
+    for (i, &(t_s, value)) in sorted.iter().enumerate() {
         let before: Vec<f64> = sorted[..i]
             .iter()
             .rev()
-            .take_while(|p| s.t_ms - p.t_ms <= 3_000)
-            .map(|p| p.value)
+            .take_while(|p| t_s - p.0 <= 3_000)
+            .map(|p| p.1)
             .collect();
         if before.len() < 10 {
             continue;
         }
-        let base = median(before).unwrap_or(s.value);
-        let next: Vec<f64> = sorted[i..].iter().take(5).map(|p| p.value).collect();
+        let base = median(before).unwrap_or(value);
+        let next: Vec<f64> = sorted[i..].iter().take(5).map(|p| p.1).collect();
         if next.len() == 5 && median(next).is_some_and(|m| m < base - 3.0) {
             let k1k_first = k1k
                 .iter()
                 .filter(|p| p.value.is_finite() && p.value > 20.0 && p.value < 600.0)
                 .map(|p| p.t_ms)
                 .min();
-            let t = k1k_first.map_or(s.t_ms, |k| k.min(s.t_ms));
+            let t = k1k_first.map_or(t_s, |k| k.min(t_s));
             return Some((t - 150, "load_cell_detected"));
         }
     }
+    // No KG50 at all (an HTFP without a calibrated 50 kg cell): the first
+    // clear load on KG1000, 20 kg over its level of the 3 s before.
+    if sorted.is_empty() {
+        let k = detection_series(k1k);
+        for (i, &(t, _)) in k.iter().enumerate() {
+            let before: Vec<f64> = k[..i]
+                .iter()
+                .rev()
+                .take_while(|p| t - p.0 <= 3_000)
+                .map(|p| p.1)
+                .collect();
+            if before.len() < 10 {
+                continue;
+            }
+            let Some(base) = median(before) else { continue };
+            let next: Vec<f64> = k[i..].iter().take(5).map(|p| p.1).collect();
+            if next.len() == 5 && median(next).is_some_and(|m| m > base + 20.0 && m < base + 600.0)
+            {
+                return Some((t - 150, "load_cell_detected"));
+            }
+        }
+    }
     None
+}
+
+/// A load-cell series for the burn detection: finite samples in time order,
+/// in 20 ms means (at the first sample's time) when denser than that.
+fn detection_series(series: &[Sample]) -> Vec<(i64, f64)> {
+    let mut v: Vec<(i64, f64)> = series
+        .iter()
+        .filter(|s| s.value.is_finite())
+        .map(|s| (s.t_ms, s.value))
+        .collect();
+    v.sort_by_key(|p| p.0);
+    let span = v.last().map_or(0, |l| l.0) - v.first().map_or(0, |f| f.0);
+    if (v.len() as i64) <= span / 20 + 1 {
+        return v;
+    }
+    let mut out: Vec<(i64, f64)> = Vec::new();
+    let mut bin: Option<(i64, i64, f64, u32)> = None;
+    for (t, x) in v {
+        match &mut bin {
+            Some((index, _, sum, n)) if *index == t.div_euclid(20) => {
+                *sum += x;
+                *n += 1;
+            }
+            _ => {
+                if let Some((_, at, sum, n)) = bin.take() {
+                    out.push((at, sum / f64::from(n)));
+                }
+                bin = Some((t.div_euclid(20), t, x, 1));
+            }
+        }
+    }
+    if let Some((_, at, sum, n)) = bin {
+        out.push((at, sum / f64::from(n)));
+    }
+    out
 }
 
 /// The load cells answer a main-valve opening at `t`: within 3 s the KG50 falls 3 kg below its median of the second
@@ -636,6 +796,17 @@ pub(crate) struct Meta {
 
 /// Computes a report from the merged channels.
 pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String> {
+    let resolved;
+    let inputs = if inputs.htfp_live.is_empty() {
+        inputs
+    } else {
+        resolved = {
+            let mut copy = inputs.clone();
+            copy.resolve_live();
+            copy
+        };
+        &resolved
+    };
     let (t0, ignition_source) =
         ignition(inputs).ok_or("no burn found (no valve open and no load-cell unloading)")?;
     // Over-range samples (±Inf markers) never enter the curve: a short
@@ -667,6 +838,21 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
     }
     let thrust = thrust::extract(&kg1000, &kg50, &thrust::Config::default())?;
     let mut flags = thrust.flags.clone();
+    let kg50_absent = thrust.kg50_absent;
+    if kg50_absent {
+        let why = inputs.kg50_absent_note.clone().unwrap_or_else(|| {
+            if inputs.htfp_live_kg50_missing {
+                "the HTFP live stream has no KG50 (kg50_absent)".into()
+            } else {
+                "no KG50 samples around the burn".into()
+            }
+        });
+        flags.push(Flag::new(
+            "kg50_absent",
+            "warn",
+            format!("{why}: the thrust is g·KG1000 alone (no KG50 unloading term); the fill reading, propellant consumed, Isp, O/F and the model prediction are unavailable"),
+        ));
+    }
     let mut impulse_lower_bound = false;
     let mut over_range_gap_ms = 0i64;
     for (channel, name) in [(Channel::Kg1000, "KG1000"), (Channel::Kg50, "KG50")] {
@@ -876,10 +1062,16 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
             .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))
             .map(|p| (p * 10.0).round() / 10.0)
     };
+    // Without KG50 there is no fill reading: nothing derived from it.
+    let fill_kg = (!kg50_absent).then_some((thrust.kg50_pre_kg * 1000.0).round() / 1000.0);
+    let fill_after_kg = (!kg50_absent).then_some((thrust.kg50_post_kg * 1000.0).round() / 1000.0);
     // The stand's ambient is not measured here: a standard 99 kPa site (the spec's test_ambient_pa).
-    let predicted = tank_at.and_then(|p| predict(thrust.kg50_pre_kg, p, 99_000.0));
+    let predicted = tank_at
+        .filter(|_| !kg50_absent)
+        .and_then(|p| predict(thrust.kg50_pre_kg, p, 99_000.0));
     let consumed = thrust.kg50_pre_kg - thrust.kg50_post_kg;
-    let consumed = (consumed > 0.05).then_some((consumed * 1000.0).round() / 1000.0);
+    let consumed =
+        (!kg50_absent && consumed > 0.05).then_some((consumed * 1000.0).round() / 1000.0);
     let isp = consumed.map(|m| (thrust.total_impulse_ns / (m * thrust::G) * 10.0).round() / 10.0);
     let tank_end = median(
         tank.iter()
@@ -887,7 +1079,11 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
             .map(|p| p.1)
             .collect(),
     );
-    let (oxidizer, fuel, of_ratio) = split_propellant(thrust.kg50_pre_kg, consumed);
+    let (oxidizer, fuel, of_ratio) = if kg50_absent {
+        (None, None, None)
+    } else {
+        split_propellant(thrust.kg50_pre_kg, consumed)
+    };
     let count = |source: Source| {
         inputs
             .channels
@@ -896,13 +1092,17 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
             .filter(|s| s.source == source && (s.t_ms - t0).abs() <= POST_MS)
             .count()
     };
-    let htfp_rows = count(Source::HtfpSd)
-        + inputs
-            .htfp_tank
-            .iter()
-            .chain(&inputs.htfp_chamber)
-            .filter(|s| (s.t_ms - t0).abs() <= POST_MS)
-            .count();
+    let htfp_count = |source: Source| {
+        count(source)
+            + inputs
+                .htfp_tank
+                .iter()
+                .chain(&inputs.htfp_chamber)
+                .filter(|s| s.source == source && (s.t_ms - t0).abs() <= POST_MS)
+                .count()
+    };
+    let htfp_rows = htfp_count(Source::HtfpSd);
+    let htfp_live_rows = htfp_count(Source::HtfpLive);
     let coverage = Coverage {
         daq_sd: count(Source::DaqSd) > 0,
         gs_telemetry: count(Source::GsTelemetry) > 0,
@@ -910,10 +1110,50 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         gs_rows: count(Source::GsTelemetry),
         htfp_sd: htfp_rows > 0,
         htfp_rows,
+        htfp_live: htfp_live_rows > 0,
+        htfp_live_rows,
     };
     if !coverage.daq_sd && !coverage.htfp_sd {
-        flags.push(Flag::new("telemetry_only", "info", "computed from the station telemetry alone; the DAQ SD launch file has not been merged yet"));
+        if coverage.htfp_live {
+            flags.push(Flag::new("telemetry_only", "info", "computed from the station's live data alone (the HTFP live stream and any station telemetry); no DAQ or HTFP SD launch file has been merged yet"));
+        } else {
+            flags.push(Flag::new("telemetry_only", "info", "computed from the station telemetry alone; the DAQ SD launch file has not been merged yet"));
+        }
     }
+    let labels = |channel: Channel, series: &[Sample]| -> Vec<String> {
+        let mut seen = [false; 4];
+        let order = [
+            Source::DaqSd,
+            Source::HtfpSd,
+            Source::GsTelemetry,
+            Source::HtfpLive,
+        ];
+        for s in series
+            .iter()
+            .filter(|s| s.t_ms >= t0 - PRE_MS && s.t_ms <= t0 + POST_MS)
+        {
+            if let Some(i) = order.iter().position(|o| *o == s.source) {
+                seen[i] = true;
+            }
+        }
+        order
+            .iter()
+            .zip(seen)
+            .filter(|(_, seen)| *seen)
+            .map(|(source, _)| source.label(channel).to_owned())
+            .collect()
+    };
+    let tank_series: &[Sample] = match tank_choice.source.as_str() {
+        tank_source::HTFP => &inputs.htfp_tank,
+        "none" => &[],
+        _ => inputs.series(Channel::Tank),
+    };
+    let trace_sources = TraceSources {
+        kg1000: labels(Channel::Kg1000, inputs.series(Channel::Kg1000)),
+        kg50: labels(Channel::Kg50, inputs.series(Channel::Kg50)),
+        tank: labels(Channel::Tank, tank_series),
+        chamber: labels(Channel::Chamber, chamber_series),
+    };
     if meta.simulated {
         flags.push(Flag::new(
             "simulated",
@@ -949,8 +1189,8 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         curve,
         propellant_consumed_kg: consumed,
         isp_s: isp,
-        fill_at_ignition_kg: Some((thrust.kg50_pre_kg * 1000.0).round() / 1000.0),
-        fill_after_kg: Some((thrust.kg50_post_kg * 1000.0).round() / 1000.0),
+        fill_at_ignition_kg: fill_kg,
+        fill_after_kg,
         tank_psi_at_ignition: tank_at.map(|p| (p * 10.0).round() / 10.0),
         tank_psi_end: tank_end.map(|p| (p * 10.0).round() / 10.0),
         burn_end_s: (thrust.burn_end_s * 1000.0).round() / 1000.0,
@@ -971,14 +1211,13 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         over_range_gap_s: over_range_gap_ms as f64 / 1000.0,
         tank_psi_max,
         phases: Some(phases),
-        environment: Environment::from_burn(
-            Some((thrust.kg50_pre_kg * 1000.0).round() / 1000.0),
-            tank_at.map(|p| (p * 10.0).round() / 10.0),
-        ),
+        environment: Environment::from_burn(fill_kg, tank_at.map(|p| (p * 10.0).round() / 10.0)),
         tank_pressure_source: Some(tank_choice),
         tank_secondary_curve,
         chamber_pressure_source: Some(chamber_choice),
         chamber_secondary_curve,
+        kg50_absent,
+        trace_sources,
     })
 }
 
@@ -1216,7 +1455,7 @@ async fn read_capture_telemetry(db_path: &Path, inputs: &mut Inputs) -> anyhow::
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT COALESCE(source_timestamp_ms, timestamp_ms) AS t, data_type, COALESCE(sender_id,'') AS sender, \
          COALESCE(values_json,'[]') AS v, {over_range} AS over_range FROM telemetry WHERE data_type IN \
-         ('LOADCELL_WEIGHT_KG','LOADCELL_50_WEIGHT_KG','PRESSURE_TRANSDUCER_CALIBRATED','COMBUSTION_CHAMBER_PRESSURE','VALVE_STATE') \
+         ('LOADCELL_WEIGHT_KG','LOADCELL_50_WEIGHT_KG','PRESSURE_TRANSDUCER_CALIBRATED','COMBUSTION_CHAMBER_PRESSURE','VALVE_STATE','HTFP_LIVE') \
          {not_fed} ORDER BY t"
     )))
     .fetch_all(&pool)
@@ -1293,6 +1532,48 @@ pub(crate) fn external_rows(
     (rows, role)
 }
 
+/// Why the external boards' (HTFP) files give no KG50, for the `kg50_absent`
+/// flag: a file says `kg50_absent=1`, or it has no `kg50_v` rows (noted when
+/// its `# seds-sd-records` line lists `kg50_v` anyway). None when a file has
+/// `kg50_v` rows or no external file is attached.
+pub(crate) fn external_kg50_note(
+    folder: &Path,
+    manifest: &Manifest,
+    rows: &[(Channel, Sample)],
+) -> Option<String> {
+    use crate::recording_store::board_sd::{BOARD_SD_DIR, EXTERNAL_BOARDS};
+    let entries: Vec<_> = manifest
+        .board_sd
+        .iter()
+        .filter(|e| EXTERNAL_BOARDS.contains(&e.board.as_str()))
+        .collect();
+    if let Some(entry) = entries
+        .iter()
+        .find(|e| e.sd_format.as_ref().is_some_and(|f| f.kg50_absent))
+    {
+        return Some(format!(
+            "{} declares no calibrated KG50 (kg50_absent=1)",
+            entry.file
+        ));
+    }
+    if entries.is_empty() || rows.iter().any(|(c, _)| *c == Channel::Kg50) {
+        return None;
+    }
+    let entry = entries[0];
+    let path = folder
+        .join(BOARD_SD_DIR)
+        .join(&entry.board)
+        .join(&entry.file);
+    Some(if merge::records_list(&path, "kg50_v") {
+        format!(
+            "{} lists kg50_v in its # seds-sd-records line but has no kg50_v rows: treated as kg50_absent",
+            entry.file
+        )
+    } else {
+        format!("{} has no kg50_v rows (no calibrated KG50)", entry.file)
+    })
+}
+
 pub(crate) fn daq_rows(folder: &Path, manifest: &Manifest) -> Vec<(Channel, Sample)> {
     let mut rows = Vec::new();
     for entry in manifest.board_sd.iter().filter(|e| e.board == "DAQ") {
@@ -1353,15 +1634,15 @@ pub(crate) async fn recompute_folder_in(
     }
     let folder_owned = folder.to_path_buf();
     let manifest_owned = manifest.clone();
-    let (daq, (external, htfp_role)) = tokio::task::spawn_blocking(move || {
-        (
-            daq_rows(&folder_owned, &manifest_owned),
-            external_rows(&folder_owned, &manifest_owned),
-        )
+    let (daq, (external, htfp_role), kg50_note) = tokio::task::spawn_blocking(move || {
+        let external = external_rows(&folder_owned, &manifest_owned);
+        let note = external_kg50_note(&folder_owned, &manifest_owned, &external.0);
+        (daq_rows(&folder_owned, &manifest_owned), external, note)
     })
     .await?;
     inputs.merge_daq(daq);
     inputs.merge_external(external, htfp_role);
+    inputs.kg50_absent_note = kg50_note;
     let folder_name = folder
         .file_name()
         .and_then(|n| n.to_str())

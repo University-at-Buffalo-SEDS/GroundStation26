@@ -9,7 +9,7 @@
   "uploads": [
     {
       "board": "HTFP",
-      "bytes": 2474,
+      "bytes": 2529,
       "candidates": [
         {
           "burn_report_id": "launch.2027-02-14_08-00-00_launch",
@@ -51,7 +51,7 @@
       "message": "no launch, HITL or ground-test capture covers HTFP_LAUNCH_0002.CSV's network-UTC rows; choose a capture (or save a manual capture covering that time first)",
       "rows": 20,
       "status": "no_capture",
-      "upload_id": "21e0142ca8734d6f9583956890ebd838ddbe25163f5f62760e1c98324b9889b5",
+      "upload_id": "3d6d63acd6de2960909a398890ddad9ca90bca48c823cb96cda1797f6f1d2088",
       "uploaded_by": "administrator",
       "uploaded_ms": 1
     }

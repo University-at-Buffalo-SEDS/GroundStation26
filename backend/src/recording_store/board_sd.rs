@@ -119,6 +119,11 @@ pub struct SdFormat {
     /// [`SdFormat::pressure_role`]).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pressure_role: String,
+    /// External-board files: `kg50_absent=1` (the board has no calibrated 50
+    /// kg cell: no `kg50_v` rows, not a fault; the burn report uses KG1000
+    /// alone).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kg50_absent: bool,
     /// The line has a `tank_pressure_disabled` key (`0` included): checked
     /// against `pressure_role` on upload.
     #[serde(skip)]
@@ -171,6 +176,7 @@ pub(crate) fn parse_sd_format_line(line: &str) -> Option<SdFormat> {
                 out.tank_pressure_disabled_given = true;
             }
             "pressure_role" => out.pressure_role = value.trim().into(),
+            "kg50_absent" => out.kg50_absent = matches!(value.trim(), "1" | "true"),
             _ => {}
         }
     }

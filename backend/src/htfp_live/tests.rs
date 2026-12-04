@@ -960,3 +960,65 @@ async fn fed_rows_never_make_the_daq_chamber_pt_look_present() {
     let _ = stop_tx.send(());
     task.await.unwrap();
 }
+
+/// A second HTFP client (another stream_id) while the first one streams is
+/// refused with 409 `stream_conflict` and changes nothing; once the first has
+/// been silent for 2 s the new stream takes over (as after an HTFP restart).
+#[tokio::test]
+async fn a_second_stream_is_refused_while_the_first_one_streams() {
+    let _guard = TEST_LOCK.lock().await;
+    reset_for_test();
+    let root = TestDirectory::new();
+    let (state, mut rx) = station(&root, 1_024).await;
+    let start = now_ms() - 100;
+    let first = batch("ui-a", (0..10).map(|i| sample(start + i)).collect());
+    let (status, _, reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&first).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    drain(&mut rx);
+    let second = batch("ui-b", (10..20).map(|i| sample(start + i)).collect());
+    let (status, headers, reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&second).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+    assert_eq!(reply["code"], "stream_conflict");
+    assert_eq!(reply["retry_after_ms"], 2_000);
+    assert_eq!(headers[header::RETRY_AFTER], "2");
+    assert!(reply["last_accepted_utc_ms"].is_null());
+    assert!(reply["message"].as_str().unwrap().contains("ui-a"));
+    assert!(drain(&mut rx).is_empty(), "nothing recorded");
+    let s = status_now(&state);
+    assert_eq!(s.stream_id.as_deref(), Some("ui-a"));
+    assert_eq!((s.totals.accepted, s.refused), (10, 1));
+    // The first stream goes on undisturbed: no duplicates reset.
+    let more = batch("ui-a", (10..20).map(|i| sample(start + i)).collect());
+    let (status, _, reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&more).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["accepted"], 10);
+    // After 2 s of silence the other stream takes over.
+    silence_stream_for_test();
+    let (status, _, reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&second).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(status_now(&state).stream_id.as_deref(), Some("ui-b"));
+}
+
+fn status_now(state: &AppState) -> Status {
+    status(state, now_ms())
+}

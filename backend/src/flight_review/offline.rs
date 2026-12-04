@@ -73,7 +73,10 @@ pub(crate) fn document(
                 senders[r.sender.as_str()],
                 r.values.iter().map(value).collect::<Vec<_>>()
             ]);
-            if PAYLOAD_TYPES.contains(&r.data_type.as_str())
+            // TEMPORARY (htfp_chamber_feed): the fed chamber rows keep their
+            // `fed_from` marker, so the offline review leaves them out too.
+            if (PAYLOAD_TYPES.contains(&r.data_type.as_str())
+                || (super::motor::fed_from_htfp(r) && r.payload.is_some()))
                 && let (Some(list), Some(payload)) = (row.as_array_mut(), &r.payload)
             {
                 list.push(payload.as_str().into());

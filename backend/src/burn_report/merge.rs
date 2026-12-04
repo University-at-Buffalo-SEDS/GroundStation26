@@ -18,7 +18,37 @@ pub enum Source {
     GsTelemetry,
     /// An external board's SD launch file (`HTFP_LAUNCH_*.CSV`).
     HtfpSd,
+    /// The HTFP's live stream (`HTFP_LIVE` rows): the lowest-priority load
+    /// cell source, replaced by its SD launch file once that is merged.
+    HtfpLive,
 }
+
+impl Source {
+    /// The provenance label of a trace: the source, and for the station's
+    /// telemetry the board that sent it (the DAQ for the load cells and the
+    /// chamber PT, the Valve Board for the tank PT).
+    pub(crate) fn label(self, channel: Channel) -> &'static str {
+        match (self, channel) {
+            (Self::DaqSd, _) => "daq_sd",
+            (Self::GsTelemetry, Channel::Tank) => "valve_board_telemetry",
+            (Self::GsTelemetry, _) => "daq_telemetry",
+            (Self::HtfpSd, _) => "htfp_sd",
+            (Self::HtfpLive, _) => "htfp_live",
+        }
+    }
+}
+
+/// The HTFP live ingest's recorded rows (`htfp_live::DATA_TYPE`,
+/// `htfp_live::SOURCE`) and the positions of their values:
+/// `[kg1000, kg50 or null, load_kg, tank_psi or null, chamber_psi or null]`.
+pub(crate) const HTFP_LIVE_TYPE: &str = "HTFP_LIVE";
+pub(crate) const HTFP_LIVE_SENDER: &str = "HTFP";
+pub(crate) const HTFP_LIVE_INDEX: [(Channel, usize); 4] = [
+    (Channel::Kg1000, 0),
+    (Channel::Kg50, 1),
+    (Channel::Tank, 3),
+    (Channel::Chamber, 4),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Sample {
@@ -152,6 +182,28 @@ pub(crate) fn read_external_csv(path: &Path) -> std::io::Result<Vec<(Channel, Sa
     Ok(out)
 }
 
+/// Whether a board SD file's `# seds-sd-records` line (among its first
+/// lines) lists `sensor`.
+pub(crate) fn records_list(path: &Path, sensor: &str) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    BufReader::new(file)
+        .lines()
+        .take(17)
+        .map_while(Result::ok)
+        .filter_map(|l| {
+            l.trim_end()
+                .strip_prefix("# seds-sd-records,")
+                .map(str::to_owned)
+        })
+        .any(|records| {
+            records
+                .split(',')
+                .any(|entry| entry.split(':').next().map(str::trim) == Some(sensor))
+        })
+}
+
 /// One board SD row of a known sensor on network time.
 pub(crate) fn parse_sd_line(line: &str, source: Source) -> Option<(Channel, Sample)> {
     let fields = csv_fields(line);
@@ -162,7 +214,7 @@ pub(crate) fn parse_sd_line(line: &str, source: Source) -> Option<(Channel, Samp
     let channel = Channel::ALL.into_iter().find(|c| match source {
         Source::DaqSd => c.daq_sensors().contains(&sensor),
         Source::HtfpSd => c.external_sensors().contains(&sensor),
-        Source::GsTelemetry => false,
+        Source::GsTelemetry | Source::HtfpLive => false,
     })?;
     let t_ms = fields[0].trim().parse::<i64>().ok()?;
     // `inf` / `-inf` is an over-range bin (format v4): kept as the marker.

@@ -79,6 +79,20 @@ pub(super) async fn htfp_live(out: &mut Fixtures) {
     pin_fields(&mut reply, VOLATILE);
     out.add("integration/htfp-live-status", reply);
 
+    // A second HTFP client while the first streams: refused.
+    let other = batch("htfp-ui-2", vec![sample(now - 1)]);
+    let (status, _, mut reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&other).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    pin_fields(&mut reply, VOLATILE);
+    out.add("integration/htfp-live-reply-stream-conflict", reply);
+    // The first client stopped: the next stream takes over.
+    crate::htfp_live::silence_stream_for_test();
+
     // The HTFP PT as the combustion chamber PT (pressure_role chamber).
     let mut chamber = batch(
         "htfp-boot-3f2b",

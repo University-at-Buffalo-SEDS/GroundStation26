@@ -1884,6 +1884,8 @@
         "daq_sd": true,
         "gs_rows": 1798,
         "gs_telemetry": true,
+        "htfp_live": false,
+        "htfp_live_rows": 0,
         "htfp_rows": 0,
         "htfp_sd": false
       },
@@ -2328,6 +2330,7 @@
       "impulse_sigma_ns": 999.0,
       "isp_s": 182.3,
       "kg1000_impulse_ns": 8945.5,
+      "kg50_absent": false,
       "kg50_term_ns": 1778.7,
       "mode": "test_fire",
       "of_ratio": null,
@@ -4783,7 +4786,21 @@
       "tank_psi_end": 400.0,
       "tank_psi_max": 400.0,
       "tank_secondary_curve": [],
-      "total_impulse_ns": 10724.2
+      "total_impulse_ns": 10724.2,
+      "trace_sources": {
+        "chamber": [],
+        "kg1000": [
+          "daq_sd",
+          "daq_telemetry"
+        ],
+        "kg50": [
+          "daq_sd",
+          "daq_telemetry"
+        ],
+        "tank": [
+          "valve_board_telemetry"
+        ]
+      }
     },
     "report_origin": "computed",
     "series": {

@@ -80,15 +80,18 @@ fn real_fire_matches_the_python_extraction_with_the_kg50_unloading() {
 /// `prop_kg` of it propellant) hangs from KG50, whose tare reads `tare` at
 /// zero load; once thrust exceeds the weight it lifts, crosses a `gap_s`
 /// gap with neither cell loaded, then presses KG1000 (with a contact spike).
-struct Stand {
-    hanging_kg: f64,
-    prop_kg: f64,
-    tare: f64,
-    gap_s: f64,
-    hz: f64,
+pub(crate) struct Stand {
+    pub(crate) hanging_kg: f64,
+    pub(crate) prop_kg: f64,
+    pub(crate) tare: f64,
+    pub(crate) gap_s: f64,
+    pub(crate) hz: f64,
 }
 
-fn burn(stand: &Stand, thrust_n: impl Fn(f64) -> f64) -> (Vec<(f64, f64)>, Vec<(f64, f64)>, f64) {
+pub(crate) fn burn(
+    stand: &Stand,
+    thrust_n: impl Fn(f64) -> f64,
+) -> (Vec<(f64, f64)>, Vec<(f64, f64)>, f64) {
     let dt_fine = 0.0005;
     let mut total = 0.0;
     let mut cum = vec![];

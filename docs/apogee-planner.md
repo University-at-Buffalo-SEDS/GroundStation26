@@ -530,6 +530,24 @@ ignition, `R_post` its settled value after the burn and `F(t)` the KG1000 readin
    is `chamber_secondary_curve`; the choice and its reason are in
    `chamber_pressure_source` and in the capture manifest's
    `details.chamber_pressure_source`.
+3c. **HTFP only (no DAQ, no flight computer).** The HTFP's live stream (`HTFP_LIVE`,
+   [HTFP live ingest](integration/htfp-live-ingest.md)) is read too: its load cells as
+   the lowest-priority source (DAQ SD, then HTFP SD, then the DAQ's telemetry, then the
+   HTFP live stream, each filling only what the ones before leave uncovered), its PT as
+   the HTFP tank or chamber trace. So a fire with the DAQ absent gets a **provisional**
+   report from the live stream alone (`coverage.htfp_live`, `htfp_live_rows`), live 40 s
+   after the capture starts and saved with the capture; the HTFP SD launch file
+   replaces every live HTFP row once merged and makes it **final**. The rows the HTFP
+   chamber PT feeds into the DAQ chamber channel (TEMPORARY, `htfp_chamber_feed`) are
+   never read as the DAQ's; the HTFP chamber trace is used directly. **No calibrated
+   KG50** (`kg50_absent` in the live batches or the SD file, or simply no KG50 samples):
+   the ignition is the main-valve opening (with KG1000 data around it) or the KG1000
+   rise, the thrust is g·KG1000 with the usual post-burn KG1000 baseline, the report
+   says `kg50_absent: true` (flag `kg50_absent`, with why), and the fill reading,
+   propellant consumed, Isp, O/F, `environment.fill_kg` and the model prediction are
+   left out (never estimated). `trace_sources` names each trace's sources, in this
+   order: `daq_sd`, `htfp_sd`, `daq_telemetry` / `valve_board_telemetry`,
+   `htfp_live` (`kg1000`, `kg50`, and the chosen `tank` and `chamber` PT).
 4. Outputs: total impulse, burn time (5 % of peak), peak and average thrust, the curve,
    propellant consumed (fill reading at ignition minus after), effective Isp, chamber
    pressure stats if the chamber PT is valid, uncertainty, and quality flags (KG1000

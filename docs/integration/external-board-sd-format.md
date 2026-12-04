@@ -69,7 +69,7 @@ one entry there).
 | 1 | **yes** | the column header, exactly: `timestamp_ms,monotonic_ms,sensor,value,raw_adc_code,raw_value,calibrated_value,time_source,adc_temperature_c,adc_temperature_code,uptime_ticks,uptime_frequency_hz,record_sequence` |
 | within the first 17 lines | **yes** | the format line: `# seds-sd,format=external,version=1,board=HTFP` followed by optional keys (below) |
 | any `#` line | recommended | `# seds-sd-records,...`: one entry per sensor, `label:v=<unit of value>:a=code:r=<unit of raw_value>:c=<unit of calibrated_value>`. Informational. Never write `v=ovr` (that DAQ marker means the `value` column holds an over-range flag; in this format `value` is the reading) |
-| any `#` line | recommended | `# calibration,<key>=<value>,...`: the coefficients the board converted with (for the HTFP: `kg1000_slope`, `kg1000_intercept`, `kg50_c0`..`kg50_c4`, `kg50_tare`, `tank_slope_psi_per_v`, `tank_intercept_psi`, `loadcell_input=adc_volts`). Kept with the file; the station does not reconvert |
+| any `#` line | recommended | `# calibration,<key>=<value>,...`: the coefficients the board converted with. The HTFP UI writes (`ui/UI/gs_sd_export.py`) `loadcell_input=adc_volts`, then per load cell (`kg1000`, `kg50`) `<cell>_slope` and `<cell>_intercept` (a linear calibration, kg per volt), `<cell>_fit=<fit type>` with that fit's coefficients `<cell>_a` .. `<cell>_e` and `<cell>_x0` (only those it has), and `<cell>_tare` (the zero reading); for its PT, named by the role (`tank_` for `ox_tank`, `chamber_` for `chamber`, none for `off`), `<pt>_slope_psi_per_code` and `<pt>_intercept_psi` (STM32 ADC codes to psig), `<pt>_fit`, its coefficients and `<pt>_tare`. A cell without a calibration has no keys (and no rows). Kept with the file; the station does not reconvert and does not need any key |
 | any `#` line | recommended | `# channel=<sensor>,source_node=HTFP,adc=...,adc_channel=...,raw_units=V,converted_units=kg,sample_rate_hz=1000`: one per sensor |
 
 Keys of the format line (`key=value`, comma separated, any order after
@@ -84,14 +84,16 @@ Keys of the format line (`key=value`, comma separated, any order after
 | `tick_hz` | no | the rate of `uptime_ticks`, informational |
 | `schema` | no | informational |
 | `pressure_role` | no | what the board's one PT measures: `ox_tank` (rows `tank_pressure_v`), `chamber` (rows `chamber_pressure_v`) or `off` (no PT rows). Absent: `ox_tank`, or `off` with `tank_pressure_disabled=1`. Sections 6 and 6.1; the role table is in [htfp-live-ingest.md](htfp-live-ingest.md) |
+| `kg50_absent` | no | `1` (or `true`): the board has no calibrated 50 kg cell, so the file has no `kg50_v` rows; not a fault (section 2.4) |
 | `tank_pressure_disabled` | no | the older form of `pressure_role != ox_tank`: `1` (or `true`) when the board's PT is not the tank PT; the file has no `tank_pressure_v` rows and the station does not treat that as a fault (section 6). When both keys are present they must agree (`pressure_role=chamber` or `off` with `1`, `ox_tank` with `0`) |
 
 The station rejects (`invalid`, section 5.3) a file whose line 1 differs,
 whose format line is missing, has another `format`/`version`, or names a
 board other than the file name's; whose `pressure_role` is unknown or
-contradicts `tank_pressure_disabled`; or that has rows of a PT its role does
+contradicts `tank_pressure_disabled`; that has rows of a PT its role does
 not have (`tank_pressure_v` outside `ox_tank`, `chamber_pressure_v` outside
-`chamber`; the reason names the line). It keeps every other `#` line unchanged
+`chamber`; the reason names the line); or that has `kg50_v` rows while it
+says `kg50_absent=1`. It keeps every other `#` line unchanged
 with the file.
 
 ### 2.3 Data rows (columns)
@@ -124,10 +126,20 @@ so the station reads an HTFP file and a DAQ file the same way:
 | Sensor | Required | `raw_value` | `value` / `calibrated_value` | Meaning |
 | --- | --- | --- | --- | --- |
 | `kg1000_v` | **yes** | ADC-pin volts | kg | the 1000 kg cell (HTFP: AD7193 ch1), calibrated with the board's KG1000 calibration, tared |
-| `kg50_v` | **yes** | ADC-pin volts | kg | the 50 kg cell (HTFP: AD7193 ch0), calibrated, tared |
+| `kg50_v` | when the board has a calibrated 50 kg cell (below) | ADC-pin volts | kg | the 50 kg cell (HTFP: AD7193 ch0), calibrated, tared |
 | `tank_pressure_v` | only with `pressure_role=ox_tank` (section 6) | ADC-pin volts | psig | the ox tank PT (HTFP: STM32 ADC). The label is the station's tank-pressure name (`tank_pressure`, the Valve Board PT's `PRESSURE_TRANSDUCER_CALIBRATED`) with the DAQ's unit suffix; the DAQ's `valve_pressure_psi` stays the Valve Board's own |
 | `chamber_pressure_v` | only with `pressure_role=chamber` (section 6.1) | ADC-pin volts | psig | the combustion chamber PT (HTFP: the same STM32 ADC input). The same label as the DAQ's chamber PT |
 | `load_kg` | no | (empty) | kg | the derived load, section 2.5 |
+
+**No calibrated 50 kg cell.** `kg50_v` is optional. A board without a
+calibrated KG50 says `kg50_absent=1` on its format line and writes no
+`kg50_v` rows (with `kg50_absent=1` they are refused). A file that has no
+`kg50_v` rows without saying so (for example one whose `# seds-sd-records`
+line lists `kg50_v` but whose cell was never calibrated, as the HTFP UI writes
+it) is accepted and read the same way; the burn report's `kg50_absent` flag
+notes which case it was. The burn report then computes the thrust from
+`kg1000_v` alone (section 2.5) and leaves the fill reading and everything
+derived from it out.
 
 The load-cell units are the DAQ's: `raw_value` is volts at the ADC pin (the
 DAQ's `loadcell_input=adc_volts`), `value` is the calibrated mass in kg the
@@ -152,7 +164,11 @@ it and never checks it. The report computes the thrust from `kg1000_v` and
 `kg50_v` itself, relative to the pre-ignition KG50 level
 (`burn_report/thrust.rs`: thrust = g·(F + (R_pre − R) − burned)), the same
 computation as for DAQ data, so a board need not get the derivation right for
-the impulse to be right.
+the impulse to be right. Without KG50 rows (`kg50_absent`) it is thrust =
+g·F, F being KG1000 less its settled level after the burn (the same baseline
+as with KG50); the report says `kg50_absent: true` and has no fill reading,
+propellant consumed, Isp, O/F or model prediction (nothing is estimated in
+their place).
 
 ### 2.6 Time base: network UTC
 
@@ -212,7 +228,7 @@ rows), is `docs/integration/examples/chamber/HTFP_LAUNCH_0001.CSV`, checked by
 timestamp_ms,monotonic_ms,sensor,value,raw_adc_code,raw_value,calibrated_value,time_source,adc_temperature_c,adc_temperature_code,uptime_ticks,uptime_frequency_hz,record_sequence
 # seds-sd,format=external,version=1,board=HTFP,firmware=htfp-1.0.0,tick_hz=1000
 # seds-sd-records,kg1000_v:v=kg:a=code:r=V:c=kg,kg50_v:v=kg:a=code:r=V:c=kg,tank_pressure_v:v=psig:a=code:r=V:c=psig,load_kg:v=kg
-# calibration,kg1000_slope=400,kg1000_intercept=0,kg50_c0=0,kg50_c1=20,kg50_c2=0,kg50_c3=0,kg50_c4=0,kg50_tare=0,tank_slope_psi_per_v=250,tank_intercept_psi=-125,loadcell_input=adc_volts
+# calibration,loadcell_input=adc_volts,kg1000_slope=400,kg1000_intercept=0,kg1000_fit=linear,kg1000_tare=0,kg50_slope=20,kg50_intercept=0,kg50_fit=linear,kg50_tare=0,tank_slope_psi_per_code=0.201465201,tank_intercept_psi=-125,tank_fit=linear
 # channel=kg1000_v,source_node=HTFP,adc=AD7193,adc_channel=1,raw_units=V,converted_units=kg,sample_rate_hz=1000
 # channel=kg50_v,source_node=HTFP,adc=AD7193,adc_channel=0,raw_units=V,converted_units=kg,sample_rate_hz=1000
 # channel=tank_pressure_v,source_node=HTFP,adc=STM32_ADC,raw_units=V,converted_units=psig,sample_rate_hz=1000
@@ -300,8 +316,9 @@ access and anonymous access never holds it: a holder can upload and stream
 board data and read back its uploads' and its stream's status, nothing else.
 
 An unattended client uses a **board data upload token**: a Bearer token
-`gsu1.<random>` that an administrator issues in Admin › Board data upload
-tokens (or `POST /api/admin/upload-tokens`). It holds only
+`gsu1.<random>` that an administrator issues in the UI under Data Export tab ›
+Recordings › Upload board SD files › Board data upload tokens (administrators)
+(or `POST /api/admin/upload-tokens`). It holds only
 `upload_board_data` and reaches only:
 
 * `/api/board_sd/uploads` and `/api/board_sd/uploads/*` (this page);

@@ -32,7 +32,9 @@ pub struct Series {
     pub kg50_kg: Vec<[f64; 2]>,
     pub chamber_psi: Vec<[f64; 2]>,
     pub tank_psi: Vec<[f64; 2]>,
-    /// Where each channel's samples came from: `daq_sd`, `gs_telemetry` or `mixed`.
+    /// Where each channel's samples came from: `daq_sd`, `gs_telemetry`,
+    /// `htfp_sd`, `htfp_live` or `mixed`. The tank and chamber series fall back
+    /// to the HTFP's PT when the station's own (Valve Board, DAQ) have none.
     pub sources: std::collections::BTreeMap<String, String>,
 }
 
@@ -61,12 +63,22 @@ pub(crate) const PRE_S: f64 = 5.0;
 pub(crate) const POST_S: f64 = 12.0;
 const MAX_POINTS: usize = 2000;
 
-/// The burn report inputs from review rows: station telemetry, and the DAQ
-/// SD rows a merged source holds (sender `DAQ_SD`).
+/// A chamber row the HTFP chamber PT was fed into (TEMPORARY,
+/// `htfp_chamber_feed`): not the DAQ chamber PT. The HTFP's own rows
+/// (`HTFP_LIVE`) carry the same readings as the HTFP trace.
+pub(crate) fn fed_from_htfp(r: &super::data::Row) -> bool {
+    r.data_type == crate::htfp_chamber_feed::DATA_TYPE
+        && (r.payload.as_deref() == Some(crate::htfp_chamber_feed::PAYLOAD)
+            || r.sender == crate::htfp_chamber_feed::SD_SENDER)
+}
+
+/// The burn report inputs from review rows: station telemetry (the HTFP live
+/// stream included), and the DAQ SD rows a merged source holds (sender
+/// `DAQ_SD`). Rows fed from the HTFP into the DAQ chamber channel are left out.
 pub(crate) fn inputs(data: &Data, extra_daq: Vec<(Channel, Sample)>) -> Inputs {
     let mut inputs = Inputs::default();
     let mut daq = extra_daq;
-    for r in &data.rows {
+    for r in data.rows.iter().filter(|r| !fed_from_htfp(r)) {
         if r.sender == crate::recording_replay::sources::sd_sender("DAQ") {
             if let Some(channel) = Channel::ALL
                 .into_iter()
@@ -89,6 +101,7 @@ pub(crate) fn inputs(data: &Data, extra_daq: Vec<(Channel, Sample)>) -> Inputs {
     if !daq.is_empty() {
         inputs.merge_daq(daq);
     }
+    inputs.resolve_live();
     inputs
 }
 
@@ -119,22 +132,33 @@ fn series(inputs: &Inputs, t0: i64, burn_end_s: f64) -> Series {
         t0 + ((burn_end_s.max(0.0) + POST_S) * 1000.0) as i64,
     );
     for channel in Channel::ALL {
-        let Some(samples) = inputs.channels.get(&channel) else {
-            continue;
+        let window = |samples: &'_ [Sample]| -> Vec<Sample> {
+            let mut w: Vec<Sample> = samples
+                .iter()
+                .filter(|s| s.t_ms >= lo && s.t_ms <= hi)
+                .copied()
+                .collect();
+            w.sort_by_key(|s| s.t_ms);
+            w
         };
-        let mut w: Vec<&Sample> = samples
-            .iter()
-            .filter(|s| s.t_ms >= lo && s.t_ms <= hi)
-            .collect();
-        w.sort_by_key(|s| s.t_ms);
+        let mut w = window(inputs.channels.get(&channel).map_or(&[], Vec::as_slice));
+        if w.is_empty() {
+            w = match channel {
+                Channel::Tank => window(&inputs.htfp_tank),
+                Channel::Chamber => window(&inputs.htfp_chamber),
+                _ => continue,
+            };
+        }
         if w.is_empty() {
             continue;
         }
-        let daq = w.iter().filter(|s| s.source == Source::DaqSd).count();
-        let source = if daq == w.len() {
-            "daq_sd"
-        } else if daq == 0 {
-            "gs_telemetry"
+        let source = if w.iter().all(|s| s.source == w[0].source) {
+            match w[0].source {
+                Source::DaqSd => "daq_sd",
+                Source::GsTelemetry => "gs_telemetry",
+                Source::HtfpSd => "htfp_sd",
+                Source::HtfpLive => "htfp_live",
+            }
         } else {
             "mixed"
         };

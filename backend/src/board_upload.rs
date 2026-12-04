@@ -445,6 +445,12 @@ pub(crate) fn validate_external(path: &Path, board: &str) -> Result<board_sd::Sd
             .nth(2)
             .map(|s| s.trim().trim_matches('"'))
             .unwrap_or_default();
+        if sensor == "kg50_v" && format.kg50_absent {
+            return Err(format!(
+                "line {}: kg50_v rows, but the # seds-sd line says kg50_absent=1 (no calibrated 50 kg cell); drop kg50_absent or the kg50_v rows",
+                number + 1
+            ));
+        }
         let allowed = match sensor {
             "tank_pressure_v" => crate::chamber_source::PressureRole::OxTank,
             "chamber_pressure_v" => crate::chamber_source::PressureRole::Chamber,
