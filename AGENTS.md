@@ -8,7 +8,7 @@
   `GS_FRONTEND_SOURCE_DIR`, and bundled output goes to `frontend/dist` (ignored).
 - Large backend modules are directories: `foo.rs` holds the shared types and `foo/` holds focused submodules and
   tests (for example `gse/`, `comms/`, `web/`, `telemetry_task/`, `rrls/`, `board_recovery/`). Functions cited by
-  `safety_catalog_rules.rs` stay in the file the catalog names.
+  `safety_catalog_rules.rs` and `safety_catalog_rules_boards.rs` stay in the file the catalog names.
 - `shared/` contains Rust crates shared by the backend and other tools.
 - No source file may exceed 1500 lines (`tests/test_source_file_size.py`); split it instead.
 - `map_downloader/` holds the Rust crate for map-related utilities; `download_map.py` fetches map data into `data/`.
