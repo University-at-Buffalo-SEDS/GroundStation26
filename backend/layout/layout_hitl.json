@@ -1917,6 +1917,7 @@
           },
           {
             "id": "loadcell_htfp",
+            "live_ingest_status": "HTFP",
             "label": "HTFP",
             "data_type": "HTFP_LIVE",
             "sender_id": "HTFP",

@@ -841,6 +841,9 @@ pub struct Status {
     pub totals: Counts,
     pub tank_pressure_source: tank_source::Choice,
     pub chamber_pressure_source: chamber_source::Choice,
+    /// TEMPORARY (htfp_chamber_feed): the HTFP chamber PT is shown as the DAQ
+    /// chamber pressure now (the DAQ chamber channel is silent).
+    pub chamber_stand_in: bool,
 }
 
 pub(crate) fn status(state: &AppState, now: i64) -> Status {
@@ -852,7 +855,7 @@ pub(crate) fn status(state: &AppState, now: i64) -> Status {
         .evaluate(clock, t0, tank_source::vb_trust(state));
     let (chamber_choice, chamber_message) = guard.chamber.evaluate(clock, t0);
     let s = &guard.stream;
-    let status = Status {
+    let mut status = Status {
         source: SOURCE,
         connected: s.last_batch_ms.is_some_and(|t| now - t <= CONNECTED_MS),
         stream_id: (!s.stream_id.is_empty()).then(|| s.stream_id.clone()),
@@ -867,8 +870,12 @@ pub(crate) fn status(state: &AppState, now: i64) -> Status {
         totals: s.totals.clone(),
         tank_pressure_source: tank_to_network(choice),
         chamber_pressure_source: chamber_to_network(chamber_choice),
+        chamber_stand_in: false,
     };
     drop(guard);
+    // TEMPORARY (htfp_chamber_feed).
+    status.chamber_stand_in =
+        crate::htfp_chamber_feed::feeding(&status.chamber_pressure_source, clock);
     announce(state, message);
     announce(state, chamber_message);
     status
