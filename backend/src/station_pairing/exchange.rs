@@ -10,32 +10,29 @@
 //! and the primary answers, on the existing settings channel:
 //!
 //! ```text
-//! RRLS -> primary  HELLO   nonce, X25519 key masked under the code, RRLS URL
-//! primary -> RRLS  KEY     masked X25519 key, primary URL,
-//!                          seed + installation id sealed under the agreed key
+//! RRLS -> primary  HELLO   nonce, SPAKE2 message, RRLS URL
+//! primary -> RRLS  KEY     SPAKE2 message, primary URL,
+//!                          seed + installation id sealed under the session key
 //! RRLS -> primary  CONFIRM signature by the new identity over the transcript
 //! primary -> RRLS  DONE    signature by the new identity over the transcript
 //! ```
 //!
-//! This is an encrypted key exchange (EKE, a PAKE): each ephemeral public key
-//! travels XORed with a mask hashed from the code, the nonce and the sender's
-//! role, and the session key is HKDF(transcript; X25519 secret || code). A
-//! station that unmasks with the wrong code agrees on an unrelated point, so
-//! the sealed bundle does not open and nothing is saved. A relay that does not
-//! know the code cannot check guesses offline: testing a candidate needs the
-//! X25519 product of an honest station's secret with a point whose discrete
-//! log nobody knows (computational Diffie-Hellman). Its only test is one
-//! candidate per attempt, built into its own masked key, and the primary
-//! answers at most `MAX_ATTEMPTS` HELLOs per code. Unmasking also reveals
-//! whether a candidate yields a curve or a twist point, at most one bit per
-//! honest masked key the relay sees (a handful per code). The bound is about
-//! `MAX_ATTEMPTS / 2^(40 - observed keys)`; see docs/backend/rrls.md.
+//! The code is the password of a standard SPAKE2 exchange (RustCrypto
+//! `spake2`, Ed25519 group; A = primary, B = RRLS, both identities bound to
+//! the nonce). The session key is HKDF-SHA256 over the SPAKE2 key with the
+//! transcript hash (nonce, both messages, both URLs) as salt. A station with
+//! the wrong code derives an unrelated key, so the sealed bundle does not open
+//! and nothing is saved. SPAKE2 gives an attacker who does not know the code
+//! one online guess per exchange it takes part in and no offline dictionary
+//! attack; the primary answers at most `MAX_ATTEMPTS` HELLOs per code. See
+//! docs/backend/rrls.md.
 //!
 //! Nothing is written until the RRLS has opened the bundle: the primary saves
 //! only on a CONFIRM signed by the identity it just sealed, and the RRLS saves
 //! on the primary's signed DONE.
 use super::code::Code;
-use ring::{aead, agreement, digest, hkdf, rand::SecureRandom, signature, signature::KeyPair};
+use ring::{aead, digest, hkdf, rand::SecureRandom, signature, signature::KeyPair};
+use spake2::{Ed25519Group, Identity, Password, Spake2};
 
 pub(crate) const MAGIC: &[u8; 3] = b"SP\x02";
 /// The retired compare-the-codes exchange. Its frames are still taken out of
@@ -250,64 +247,59 @@ pub(crate) struct View {
     pub message: String,
 }
 
-fn xor(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
-    std::array::from_fn(|i| a[i] ^ b[i])
+/// Bytes in one SPAKE2 (Ed25519 group) message: a side byte and a point.
+const SPAKE_MSG: usize = 33;
+/// SPAKE2 identities: the role, bound to this exchange's nonce.
+fn identity(side: Side, nonce: &[u8; 16]) -> Identity {
+    let mut id = format!("gs26-{}|GS26PAIR2|", side.station_id()).into_bytes();
+    id.extend_from_slice(nonce);
+    Identity::new(&id)
 }
-/// The one-time pad over a public key: H(role, nonce, code), top bit clear
-/// so the masked value has the same shape as an X25519 public key.
-fn mask(side: Side, nonce: &[u8; 16], code: &Code) -> [u8; 32] {
-    let mut c = digest::Context::new(&digest::SHA256);
-    c.update(b"GS26PAIR2-mask");
-    c.update(side.station_id().as_bytes());
-    c.update(nonce);
-    c.update(code.canonical());
-    let mut out: [u8; 32] = c.finish().as_ref().try_into().unwrap();
-    out[31] &= 0x7f;
-    out
+/// Start SPAKE2 with the code as the password (A = primary, B = RRLS).
+fn spake_start(side: Side, nonce: &[u8; 16], code: &Code) -> (Spake2<Ed25519Group>, Vec<u8>) {
+    let password = Password::new(code.canonical());
+    let (a, b) = (identity(Side::Primary, nonce), identity(Side::Rrls, nonce));
+    match side {
+        Side::Primary => Spake2::<Ed25519Group>::start_a(&password, &a, &b),
+        Side::Rrls => Spake2::<Ed25519Group>::start_b(&password, &a, &b),
+    }
 }
 struct Transcript<'a> {
     nonce: &'a [u8; 16],
-    rrls_masked: &'a [u8; 32],
+    rrls_msg: &'a [u8],
     rrls_url: &'a str,
-    primary_masked: &'a [u8; 32],
+    primary_msg: &'a [u8],
     primary_url: &'a str,
-    rrls_public: &'a [u8; 32],
-    primary_public: &'a [u8; 32],
 }
 impl Transcript<'_> {
     fn hash(&self) -> [u8; 32] {
         let mut c = digest::Context::new(&digest::SHA256);
         c.update(b"GS26PAIR2-transcript");
         c.update(self.nonce);
-        c.update(self.rrls_masked);
+        c.update(self.rrls_msg);
         c.update(&[self.rrls_url.len() as u8]);
         c.update(self.rrls_url.as_bytes());
-        c.update(self.primary_masked);
+        c.update(self.primary_msg);
         c.update(&[self.primary_url.len() as u8]);
         c.update(self.primary_url.as_bytes());
-        c.update(self.rrls_public);
-        c.update(self.primary_public);
         c.finish().as_ref().try_into().unwrap()
     }
 }
-/// HKDF(salt = transcript, secret = X25519 output || code).
-fn derive(shared: &[u8], code: &Code, transcript: &[u8; 32]) -> [u8; 32] {
+/// HKDF(salt = transcript, secret = SPAKE2 key): the key that seals the bundle.
+fn derive(spake_key: &[u8], transcript: &[u8; 32]) -> [u8; 32] {
     struct Len(usize);
     impl hkdf::KeyType for Len {
         fn len(&self) -> usize {
             self.0
         }
     }
-    let mut secret = shared.to_vec();
-    secret.extend_from_slice(code.canonical());
     let mut key = [0u8; 32];
     hkdf::Salt::new(hkdf::HKDF_SHA256, transcript)
-        .extract(&secret)
+        .extract(spake_key)
         .expand(&[b"GS26PAIR2-key"], Len(key.len()))
         .expect("fixed HKDF length")
         .fill(&mut key)
         .expect("fixed HKDF length");
-    secret.fill(0);
     key
 }
 fn seal(key: &[u8; 32], aad: &[u8; 32], plain: &[u8]) -> Vec<u8> {
@@ -393,21 +385,22 @@ fn parse(wire: &[u8]) -> Option<Parsed<'_>> {
         body: &wire[20..],
     })
 }
-/// A masked key and a URL field, then whatever follows.
-fn masked_and_url(body: &[u8]) -> Option<([u8; 32], String, &[u8])> {
-    let key: [u8; 32] = body.get(..32)?.try_into().ok()?;
-    let len = usize::from(*body.get(32)?);
-    let url = std::str::from_utf8(body.get(33..33 + len)?).ok()?;
+/// A SPAKE2 message and a URL field, then whatever follows.
+fn message_and_url(body: &[u8]) -> Option<(&[u8], String, &[u8])> {
+    let message = body.get(..SPAKE_MSG)?;
+    let len = usize::from(*body.get(SPAKE_MSG)?);
+    let start = SPAKE_MSG + 1;
+    let url = std::str::from_utf8(body.get(start..start + len)?).ok()?;
     // An empty URL is allowed: the station did not know a reachable address.
-    (url.is_empty() || origin(url).ok()? == url).then(|| (key, url.to_string(), &body[33 + len..]))
+    (url.is_empty() || origin(url).ok()? == url)
+        .then(|| (message, url.to_string(), &body[start + len..]))
 }
 
 /// Primary: one RRLS attempt at the code (one HELLO nonce).
 struct Attempt {
     nonce: [u8; 16],
     transcript: [u8; 32],
-    /// None when the key agreement itself failed.
-    bundle: Option<Bundle>,
+    bundle: Bundle,
     reply: Vec<u8>,
     failed: bool,
 }
@@ -427,11 +420,10 @@ struct Join {
     nonce: [u8; 16],
     expires: u64,
     own_url: String,
-    /// Cleared as soon as the primary's answer is checked.
-    code: Option<Code>,
-    ephemeral: Option<agreement::EphemeralPrivateKey>,
-    own_public: [u8; 32],
-    own_masked: [u8; 32],
+    /// SPAKE2 state keyed by the entered code (the code itself is not
+    /// kept). Used once, when the primary's answer arrives.
+    spake: Option<Spake2<Ed25519Group>>,
+    own_msg: Vec<u8>,
     transcript: Option<[u8; 32]>,
     bundle: Option<Bundle>,
     peer_url: Option<String>,
@@ -502,7 +494,7 @@ impl Exchange {
                     .map(Code::display),
                 Some(MAX_ATTEMPTS.saturating_sub(o.attempts.len()) as u8),
                 o.saved
-                    .and_then(|i| o.attempts[i].bundle.as_ref())
+                    .map(|i| &o.attempts[i].bundle)
                     .map(|b| b.peer_url.clone()),
             ),
             State::Join(j) => (
@@ -604,24 +596,15 @@ impl Exchange {
             return Err("Pairing is already in progress; cancel it first.".into());
         }
         let nonce = self.random::<16>()?;
-        let key = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &self.rng)
-            .map_err(|_| "system randomness unavailable".to_string())?;
-        let own_public: [u8; 32] = key
-            .compute_public_key()
-            .map_err(|_| "key generation failed".to_string())?
-            .as_ref()
-            .try_into()
-            .unwrap();
-        let own_masked = xor(&own_public, &mask(Side::Rrls, &nonce, &code));
-        let request = frame(HELLO, &nonce, &[&own_masked, &url_field(&own_url)]);
+        let (spake, own_msg) = spake_start(Side::Rrls, &nonce, &code);
+        drop(code);
+        let request = frame(HELLO, &nonce, &[&own_msg, &url_field(&own_url)]);
         self.state = State::Join(Join {
             nonce,
             expires: now.saturating_add(JOIN_MS),
             own_url,
-            code: Some(code),
-            ephemeral: Some(key),
-            own_public,
-            own_masked,
+            spake: Some(spake),
+            own_msg,
             transcript: None,
             bundle: None,
             peer_url: None,
@@ -712,7 +695,7 @@ impl Offer {
         let mut effects = Effects::default();
         if let Some(a) = self.attempts.iter().find(|a| a.nonce == m.nonce) {
             // A retried request gets the same answer.
-            if !a.failed && !a.reply.is_empty() && self.saved.is_none() {
+            if !a.failed && self.saved.is_none() {
                 effects.send.push(a.reply.clone());
             }
             return effects;
@@ -723,53 +706,33 @@ impl Offer {
         if self.attempts.len() >= MAX_ATTEMPTS {
             return effects;
         }
-        let Some((rrls_masked, rrls_url, rest)) = masked_and_url(m.body) else {
+        let Some((rrls_msg, rrls_url, rest)) = message_and_url(m.body) else {
             return effects;
         };
         if !rest.is_empty() {
             return effects;
         }
-        let Ok(key) = agreement::EphemeralPrivateKey::generate(&agreement::X25519, rng) else {
-            return effects;
-        };
-        let Ok(public) = key.compute_public_key() else {
-            return effects;
-        };
         let (mut seed, mut id) = ([0u8; 32], [0u8; 16]);
         if rng.fill(&mut seed).is_err() || rng.fill(&mut id).is_err() {
             return effects;
         }
-        // From here this HELLO is one guess at the code and counts.
-        let primary_public: [u8; 32] = public.as_ref().try_into().unwrap();
-        let rrls_public = xor(&rrls_masked, &mask(Side::Rrls, &m.nonce, code));
-        let primary_masked = xor(&primary_public, &mask(Side::Primary, &m.nonce, code));
-        let transcript = Transcript {
-            nonce: &m.nonce,
-            rrls_masked: &rrls_masked,
-            rrls_url: &rrls_url,
-            primary_masked: &primary_masked,
-            primary_url: &self.own_url,
-            rrls_public: &rrls_public,
-            primary_public: &primary_public,
-        }
-        .hash();
-        let agreed = agreement::agree_ephemeral(
-            key,
-            &agreement::UnparsedPublicKey::new(&agreement::X25519, rrls_public),
-            |shared| derive(shared, code, &transcript),
-        );
-        let index = self.attempts.len() + 1;
-        let Ok(session_key) = agreed else {
-            self.attempts.push(Attempt {
-                nonce: m.nonce,
-                transcript,
-                bundle: None,
-                reply: Vec::new(),
-                failed: true,
-            });
-            self.note_failure();
+        let (spake, primary_msg) = spake_start(Side::Primary, &m.nonce, code);
+        // A message that is not a valid SPAKE2 point gets no answer and
+        // reveals nothing; it is not counted.
+        let Ok(spake_key) = spake.finish(rrls_msg) else {
             return effects;
         };
+        // From here this HELLO is one guess at the code and counts.
+        let index = self.attempts.len() + 1;
+        let transcript = Transcript {
+            nonce: &m.nonce,
+            rrls_msg,
+            rrls_url: &rrls_url,
+            primary_msg: &primary_msg,
+            primary_url: &self.own_url,
+        }
+        .hash();
+        let session_key = derive(&spake_key, &transcript);
         let bundle = Bundle {
             side: Side::Primary,
             seed,
@@ -784,12 +747,12 @@ impl Offer {
         let reply = frame(
             KEY,
             &m.nonce,
-            &[&primary_masked, &url_field(&self.own_url), &sealed],
+            &[&primary_msg, &url_field(&self.own_url), &sealed],
         );
         self.attempts.push(Attempt {
             nonce: m.nonce,
             transcript,
-            bundle: Some(bundle),
+            bundle,
             reply: reply.clone(),
             failed: false,
         });
@@ -809,9 +772,7 @@ impl Offer {
             return effects;
         };
         let attempt = &self.attempts[index];
-        let Some(bundle) = attempt.bundle.as_ref() else {
-            return effects;
-        };
+        let bundle = &attempt.bundle;
         if m.body.len() != SIGNATURE
             || !verify(&bundle.seed, CONFIRM_DOMAIN, &attempt.transcript, m.body)
         {
@@ -870,8 +831,7 @@ impl Join {
     fn fail(&mut self, message: &str) {
         self.phase = Phase::Failed;
         self.request = None;
-        self.code = None;
-        self.ephemeral = None;
+        self.spake = None;
         self.message = message.into();
     }
     fn receive(&mut self, m: &Parsed<'_>) -> Effects {
@@ -884,35 +844,28 @@ impl Join {
                 "The primary cancelled pairing or no longer accepts this code; nothing was saved on this station.",
             ),
             KEY if self.bundle.is_none() => {
-                let Some((primary_masked, primary_url, sealed)) = masked_and_url(m.body) else {
+                let Some((primary_msg, primary_url, sealed)) = message_and_url(m.body) else {
                     return effects;
                 };
                 if sealed.len() != BUNDLE_PLAIN + TAG {
                     return effects;
                 }
-                // The code and key are used once, whatever the outcome.
-                let (Some(code), Some(key)) = (self.code.take(), self.ephemeral.take()) else {
+                // The SPAKE2 state is used once, whatever the outcome.
+                let Some(spake) = self.spake.take() else {
                     return effects;
                 };
-                let primary_public = xor(&primary_masked, &mask(Side::Primary, &self.nonce, &code));
                 let transcript = Transcript {
                     nonce: &self.nonce,
-                    rrls_masked: &self.own_masked,
+                    rrls_msg: &self.own_msg,
                     rrls_url: &self.own_url,
-                    primary_masked: &primary_masked,
+                    primary_msg,
                     primary_url: &primary_url,
-                    rrls_public: &self.own_public,
-                    primary_public: &primary_public,
                 }
                 .hash();
-                let opened = agreement::agree_ephemeral(
-                    key,
-                    &agreement::UnparsedPublicKey::new(&agreement::X25519, primary_public),
-                    |shared| derive(shared, &code, &transcript),
-                )
-                .ok()
-                .and_then(|session_key| open(&session_key, &transcript, sealed));
-                drop(code);
+                let opened = spake
+                    .finish(primary_msg)
+                    .ok()
+                    .and_then(|spake_key| open(&derive(&spake_key, &transcript), &transcript, sealed));
                 let bundle = opened.and_then(|mut plain| {
                     let id = std::str::from_utf8(&plain[32..])
                         .ok()

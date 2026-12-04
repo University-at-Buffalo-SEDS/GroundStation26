@@ -130,7 +130,7 @@ fn a_wrong_code_fails_on_both_sides_without_leaking_the_identity() {
     let State::Offer(offer) = &p.state else {
         panic!("primary offer")
     };
-    let seed = offer.attempts[0].bundle.as_ref().unwrap().seed;
+    let seed = offer.attempts[0].bundle.seed;
     assert!(!key[0].windows(32).any(|w| w == seed));
     let back = deliver(&mut r, key, 2);
     assert!(back.save.is_none());
@@ -140,7 +140,10 @@ fn a_wrong_code_fails_on_both_sides_without_leaking_the_identity() {
     let State::Join(join) = &r.state else {
         panic!("rrls join")
     };
-    assert!(join.bundle.is_none() && join.code.is_none(), "nothing kept");
+    assert!(
+        join.bundle.is_none() && join.spake.is_none(),
+        "nothing kept"
+    );
     assert!(r.poll(10_000, true).send.is_empty(), "no further requests");
     // The RRLS reports the failure; the primary counts it and saves nothing.
     assert_eq!(back.send.len(), 1);
@@ -257,27 +260,41 @@ fn a_relay_in_the_middle_without_the_code_gets_nothing() {
 }
 
 #[test]
-fn swapped_or_altered_keys_are_detected() {
-    // The masked RRLS key altered in flight.
+fn swapped_or_substituted_messages_are_detected() {
+    // A valid SPAKE2 message from a station without the code, put in
+    // place of the RRLS's message in flight.
+    let mut outsider = Exchange::new(Side::Rrls);
+    outsider.join(WRONG, None, 0).unwrap();
+    let foreign = outsider.poll(0, true).send.remove(0);
     let (mut p, mut r) = stations("https://gs.local");
     r.join(CODE, None, 0).unwrap();
     let mut hello = r.poll(0, true).send.remove(0);
-    hello[20] ^= 1;
+    hello[20..20 + SPAKE_MSG].copy_from_slice(&foreign[20..20 + SPAKE_MSG]);
     let key = deliver(&mut p, vec![hello], 1).send;
-    // The RRLS never sees an answer to its own HELLO here; feed it the
-    // primary's answer to the altered one under its nonce.
+    assert_eq!(key.len(), 1, "the primary answers: it cannot tell");
     let back = deliver(&mut r, key, 2);
     assert_eq!(r.view(2).unwrap().phase, Phase::Failed);
     assert!(back.save.is_none());
 
-    // The masked primary key altered in flight.
+    // The same for the primary's message.
+    let mut fake_primary = Exchange::new(Side::Primary);
+    fake_primary.start_with_code(WRONG, "https://gs.local", 0);
     let (mut p, mut r) = stations("https://gs.local");
     r.join(CODE, None, 0).unwrap();
     let hello = r.poll(0, true).send;
+    let foreign = deliver(&mut fake_primary, hello.clone(), 1).send.remove(0);
     let mut key = deliver(&mut p, hello, 1).send.remove(0);
-    key[20] ^= 1;
+    key[20..20 + SPAKE_MSG].copy_from_slice(&foreign[20..20 + SPAKE_MSG]);
     assert!(deliver(&mut r, vec![key], 2).save.is_none());
     assert_eq!(r.view(2).unwrap().phase, Phase::Failed);
+
+    // A message that is not a SPAKE2 message gets no answer and costs no try.
+    let (mut p, mut r) = stations("https://gs.local");
+    r.join(CODE, None, 0).unwrap();
+    let mut hello = r.poll(0, true).send.remove(0);
+    hello[20] ^= 0xff;
+    assert!(deliver(&mut p, vec![hello], 1).send.is_empty());
+    assert_eq!(p.view(1).unwrap().attempts_left, Some(MAX_ATTEMPTS as u8));
 
     // Keys swapped between two concurrent attempts (two RRLS, one code).
     let (mut p, mut r1) = stations("https://gs.local");
@@ -424,10 +441,10 @@ fn advertised_lan_origins_are_valid_https_origins() {
     let advertised = advertised_origin();
     assert!(advertised.is_empty() || origin(&advertised).as_deref() == Ok(advertised.as_str()));
     assert!(
-        masked_and_url(&[&[1u8; 32][..], &[0]].concat()).is_some(),
+        message_and_url(&[&[1u8; 33][..], &[0]].concat()).is_some(),
         "empty URL field"
     );
-    assert!(masked_and_url(&[&[1u8; 32][..], &[3], b"bad"].concat()).is_none());
+    assert!(message_and_url(&[&[1u8; 33][..], &[3], b"bad"].concat()).is_none());
 }
 
 #[test]
