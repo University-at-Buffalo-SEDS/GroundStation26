@@ -24,11 +24,32 @@ pub struct Published {
     pub https_port: Option<u16>,
     pub tls_cert_sha256: Option<String>,
 }
+// Set once by [`serve`]. Tests keep their own per thread (each test runs on
+// its own thread, and a `#[tokio::test]` runtime polls `serve` on it), so a
+// test that starts a server never changes what another test's pairing claim
+// or contract fixture reports.
+#[cfg(not(test))]
 static PUBLISHED: OnceLock<Published> = OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    static PUBLISHED: OnceLock<Published> = const { OnceLock::new() };
+}
+fn publish(published: Published) {
+    #[cfg(not(test))]
+    let _ = PUBLISHED.set(published);
+    #[cfg(test)]
+    PUBLISHED.with(|cell| {
+        let _ = cell.set(published);
+    });
+}
 /// What [`serve`] listens on; before it starts (tests), the configured HTTP
 /// port and no HTTPS.
 pub fn published() -> Published {
-    PUBLISHED.get().cloned().unwrap_or_else(|| Published {
+    #[cfg(not(test))]
+    let started = PUBLISHED.get().cloned();
+    #[cfg(test)]
+    let started = PUBLISHED.with(|cell| cell.get().cloned());
+    started.unwrap_or_else(|| Published {
         http_port: std::env::var("GS_BIND_ADDRESS")
             .ok()
             .and_then(|a| a.parse::<SocketAddr>().ok())
@@ -264,7 +285,7 @@ pub async fn serve(app: Router, config: Config, shutdown: impl Future<Output = (
         None
     };
     log::info!("HTTP listening on {}", http.local_addr()?);
-    let _ = PUBLISHED.set(Published {
+    publish(Published {
         http_port: http.local_addr()?.port(),
         https_port: match &https {
             Some(listener) => Some(listener.local_addr()?.port()),
@@ -447,7 +468,7 @@ mod tests {
         let client = reqwest::Client::builder()
             .http1_only()
             .add_root_certificate(
-                reqwest::Certificate::from_pem(&std::fs::read(cert).unwrap()).unwrap(),
+                reqwest::Certificate::from_pem(&std::fs::read(&cert).unwrap()).unwrap(),
             )
             .build()
             .unwrap();
@@ -478,6 +499,19 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        // What a pairing device is told; other tests (threads) still see the
+        // pre-start defaults.
+        let published = published();
+        assert_eq!(published.http_port, c.http.port());
+        assert_eq!(published.https_port, Some(c.https.unwrap().port()));
+        let pem = std::fs::read_to_string(&cert).unwrap();
+        assert_eq!(published.tls_cert_sha256, leaf_der_sha256(&pem));
+        assert!(published.tls_cert_sha256.is_some());
+        let elsewhere = std::thread::spawn(super::published).join().unwrap();
+        assert_eq!(
+            (elsewhere.https_port, elsewhere.tls_cert_sha256),
+            (None, None)
+        );
         // A peer which never starts TLS must not hold up other clients.
         let _stalled = tokio::net::TcpStream::connect(c.https.unwrap())
             .await
