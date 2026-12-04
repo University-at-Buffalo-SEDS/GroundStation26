@@ -432,7 +432,9 @@ pub(super) async fn handle_ws(
                         Ok(clock) => {
                             let clock = if model_clock_enabled {
                                 state_for_send.launch_clock_presentation_snapshot()
-                            } else { clock };
+                            } else {
+                                crate::telemetry_task::procedure_clock::with_countdown_length(clock)
+                            };
                             model_clock_samples.remember(&clock);
                             let msg = WsOutMsg::LaunchClock(clock);
                             let text = serde_json::to_string(&msg).unwrap_or_default();

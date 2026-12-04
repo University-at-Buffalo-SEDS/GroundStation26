@@ -463,7 +463,7 @@ Expected response:
 
 Clock kinds:
 
-- `idle`: no backend-started countdown is active.
+- `idle`: no backend-started countdown is active; `anchor_timestamp_ms` is null and `duration_ms` is the countdown length the next Launch runs (the header shows it, `T- 00:10`). A display value only: the station's stored idle clock has no duration.
 - `t_minus`: `anchor_timestamp_ms` is the backend network time when countdown started and `duration_ms` is the countdown length.
 - `t_plus`: `anchor_timestamp_ms` is T0 in backend network time and `duration_ms` is null.
 

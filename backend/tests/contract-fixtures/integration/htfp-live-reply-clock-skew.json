@@ -21,7 +21,7 @@
   "last_accepted_utc_ms": 1,
   "launch_clock": {
     "anchor_timestamp_ms": null,
-    "duration_ms": null,
+    "duration_ms": 10000,
     "kind": "idle"
   },
   "max_samples_per_batch": 1000,

@@ -566,6 +566,7 @@ async fn contract_fixtures_match_the_backend() {
     pushed_resources(&state, &mut out).await;
     board_recovery(&app, &mut out).await;
     flight_state(&app, &state, &mut out).await;
+    launch_clock(&app, &state, &mut out).await;
     action_policy(&app, &state, &mut out).await;
     alerts(&app, &state, &mut out).await;
     radio_tx_budget(&mut out);
