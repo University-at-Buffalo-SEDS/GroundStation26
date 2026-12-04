@@ -242,43 +242,39 @@ before. Only administrators see the code; other accounts see that a window is
 open. The code is never written to the log.
 
 How it works (`backend/src/station_pairing/exchange.rs`, protocol `SP\x02` on the
-existing settings channel):
+existing settings channel). The code is the password of a standard SPAKE2
+password-authenticated key exchange (the RustCrypto `spake2` crate, Ed25519
+group; identity A is `gs26-primary`, B is `gs26-rrls`, each bound to the
+exchange's random nonce):
 
 | Frame | From | Carries |
 |---|---|---|
-| HELLO | RRLS | random nonce, the RRLS's ephemeral X25519 key XOR a mask, its URL |
-| KEY | primary | the primary's masked X25519 key, its URL, the new seed and installation id sealed (ChaCha20-Poly1305) under the session key |
+| HELLO | RRLS | random nonce, the RRLS's SPAKE2 message (33 bytes), its URL |
+| KEY | primary | the primary's SPAKE2 message, its URL, the new seed and installation id sealed (ChaCha20-Poly1305) under the session key |
 | CONFIRM | RRLS | Ed25519 signature by the new identity over the transcript |
 | DONE | primary | the same from the primary |
 
-Each mask is SHA-256 of the sender's role, the nonce and the code. The session
-key is HKDF-SHA256 with the transcript hash (nonce, both masked keys, both URLs,
-both unmasked keys) as salt over the X25519 output and the code. This is an
-encrypted key exchange (EKE, a password-authenticated key exchange):
+The session key is HKDF-SHA256 over the SPAKE2 key, with the transcript hash
+(nonce, both SPAKE2 messages, both URLs) as salt. Frames stay under 270 bytes.
 
-- Without the code, a station unmasks the other's key to an unrelated point,
-  agrees on a different key and the sealed identity does not open. A wrong,
-  expired or swapped key therefore saves nothing on either side; the RRLS
-  reports the failure, which uses up one of the code's tries.
-- A relay in the middle that does not know the code cannot test guesses
-  offline. To check a candidate it would need the X25519 product of an honest
-  station's secret with a point whose discrete log nobody knows (the
-  computational Diffie-Hellman problem); it can only build one candidate into
-  the key it sends, so each try is one online guess. The primary answers at
-  most three HELLOs per code.
-- Unmasking with a wrong candidate gives a curve or a twist point with about
-  equal odds, so each honest masked key a relay sees can rule out about half the
-  candidates: at most one bit per HELLO and KEY, six per code. With 40-bit
-  codes and three tries the chance of a successful relay is at most about
-  3 in 2^34 (under one in five billion), against one in a million for the
-  six-digit comparison it replaces.
-- A passive listener learns nothing about the seed (that needs the X25519
-  secret). The URLs and both keys are bound into the transcript, so neither can
-  be changed in flight.
+- Without the code a station derives an unrelated key, and the sealed identity
+  does not open. A wrong code, or a message replaced in flight, therefore saves
+  nothing on either side; the RRLS reports the failure, which uses up one of
+  the code's tries.
+- SPAKE2's guarantee: an attacker who does not know the code, even one in the
+  middle of the radio link, gets one online guess per exchange it takes part
+  in, and the messages it sees allow no offline dictionary attack (they are
+  independent of the code without the secret scalars). There is no partition
+  leak. The primary answers at most three HELLOs per code, so a relay succeeds
+  with probability at most 3 in 2^40 (about one in 370 billion), against one
+  in a million for the six-digit comparison this replaces.
+- A passive listener learns nothing about the seed. The URLs and both
+  messages are bound into the transcript, so neither can be changed in flight.
 - Nothing is written until the RRLS has opened the bundle: the primary saves
   only on a CONFIRM signed by the identity it just sealed, the RRLS on the
   primary's signed DONE. A lost DONE is repeated on the RRLS's next CONFIRM
-  while the window is open.
+  while the window is open. A HELLO whose message is not a valid SPAKE2
+  message gets no answer and does not use up a try.
 
 The result is exactly the `pair_stations.py` layout, written to
 `data/station-pairing/` under the service working directory
