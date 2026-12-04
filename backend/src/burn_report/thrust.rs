@@ -14,6 +14,11 @@
 //!
 //! Only KG50 differences enter (its tare does not matter, its slope does).
 //! Times are seconds from the ignition reference (main valve open).
+//!
+//! **No KG50** (no KG50 sample at all in the window: an HTFP without a
+//! calibrated 50 kg cell, `kg50_absent`): the KG50 terms are zero and
+//! `thrust(t) = g * F(t)` with the same KG1000 baseline as above;
+//! [`Thrust::kg50_absent`] says so and the KG50 levels are 0 (not readings).
 use serde::{Deserialize, Serialize};
 
 pub(crate) const G: f64 = 9.80665;
@@ -93,6 +98,10 @@ pub struct Thrust {
     pub impulse_sigma_ns: f64,
     pub kg50_pre_kg: f64,
     pub kg50_post_kg: f64,
+    /// No KG50 samples: thrust is the KG1000 term alone and the KG50 levels
+    /// (`kg50_pre_kg`, `kg50_post_kg`, `kg50_plateau_kg`) are 0, not readings.
+    #[serde(default)]
+    pub kg50_absent: bool,
     pub kg50_plateau_kg: f64,
     /// KG50 reached a flat zero-load plateau (the rocket lifted off it).
     pub lifted: bool,
@@ -304,14 +313,23 @@ pub(crate) fn extract(
         .collect();
     let mut flags = Vec::new();
 
-    // ---- KG50
-    let pre = median(in_window(kg50, cfg.pre_window)).ok_or("no KG50 samples before ignition")?;
-    let post = median(in_window(kg50, cfg.post_window))
-        .or_else(|| {
-            let last = kg50.last()?.0;
-            median(in_window(kg50, (last - 2.0, last)))
-        })
-        .ok_or("no KG50 samples after the burn")?;
+    // ---- KG50 (none at all: the KG1000 term alone, the KG50 terms zero)
+    let kg50_absent = kg50.is_empty();
+    let pre = if kg50_absent {
+        0.0
+    } else {
+        median(in_window(kg50, cfg.pre_window)).ok_or("no KG50 samples before ignition")?
+    };
+    let post = if kg50_absent {
+        0.0
+    } else {
+        median(in_window(kg50, cfg.post_window))
+            .or_else(|| {
+                let last = kg50.last()?.0;
+                median(in_window(kg50, (last - 2.0, last)))
+            })
+            .ok_or("no KG50 samples after the burn")?
+    };
     let k50_window: Vec<(f64, f64)> = kg50
         .iter()
         .copied()
@@ -465,7 +483,7 @@ pub(crate) fn extract(
             )
         })
         .unwrap_or(0.0);
-    let kg50_term = total - kg1000_imp;
+    let kg50_term = if kg50_absent { 0.0 } else { total - kg1000_imp };
     let sigma = ((0.10 * (kg1000_imp - fill_imp)).powi(2)
         + (0.6 * fill_imp).powi(2)
         + (0.25 * kg50_term).powi(2))
@@ -506,7 +524,11 @@ pub(crate) fn extract(
             format!("{spikes} KG50 samples outside the physical range during the burn (supply-dip/ground signature); removed by the rolling median"),
         ));
     }
-    let gap = max_gap(kg1000, (-0.5, end_t)).max(max_gap(kg50, (-0.5, end_t)));
+    let gap = max_gap(kg1000, (-0.5, end_t)).max(if kg50_absent {
+        0.0
+    } else {
+        max_gap(kg50, (-0.5, end_t))
+    });
     if gap > 0.25 {
         flags.push(Flag::new(
             "missing_samples",
@@ -557,11 +579,13 @@ pub(crate) fn extract(
             "KG50 held a flat floor but KG1000 never took load: if the rocket lifted, thrust above the hanging weight is unknown (lower bound only)",
         ));
     }
-    flags.push(Flag::new(
-        "kg50_slope",
-        "info",
-        "the KG50 term scales with the fill-cell slope, which has not been verified with a known mass on the stand",
-    ));
+    if !kg50_absent {
+        flags.push(Flag::new(
+            "kg50_slope",
+            "info",
+            "the KG50 term scales with the fill-cell slope, which has not been verified with a known mass on the stand",
+        ));
+    }
     let round1 = |x: f64| (x * 10.0).round() / 10.0;
     Ok(Thrust {
         curve: curve.iter().map(|(t, v)| (*t, round1(*v))).collect(),
@@ -581,6 +605,7 @@ pub(crate) fn extract(
         impulse_sigma_ns: round1(sigma),
         kg50_pre_kg: pre,
         kg50_post_kg: post,
+        kg50_absent,
         kg50_plateau_kg: plateau,
         lifted,
         lift_off_s,

@@ -1,7 +1,7 @@
 timestamp_ms,monotonic_ms,sensor,value,raw_adc_code,raw_value,calibrated_value,time_source,adc_temperature_c,adc_temperature_code,uptime_ticks,uptime_frequency_hz,record_sequence
 # seds-sd,format=external,version=1,board=HTFP,firmware=htfp-1.0.0,tick_hz=1000
 # seds-sd-records,kg1000_v:v=kg:a=code:r=V:c=kg,kg50_v:v=kg:a=code:r=V:c=kg,tank_pressure_v:v=psig:a=code:r=V:c=psig,load_kg:v=kg
-# calibration,kg1000_slope=400,kg1000_intercept=0,kg50_c0=0,kg50_c1=20,kg50_c2=0,kg50_c3=0,kg50_c4=0,kg50_tare=0,tank_slope_psi_per_v=250,tank_intercept_psi=-125,loadcell_input=adc_volts
+# calibration,loadcell_input=adc_volts,kg1000_slope=400,kg1000_intercept=0,kg1000_fit=linear,kg1000_tare=0,kg50_slope=20,kg50_intercept=0,kg50_fit=linear,kg50_tare=0,tank_slope_psi_per_code=0.201465201,tank_intercept_psi=-125,tank_fit=linear
 # channel=kg1000_v,source_node=HTFP,adc=AD7193,adc_channel=1,raw_units=V,converted_units=kg,sample_rate_hz=1000
 # channel=kg50_v,source_node=HTFP,adc=AD7193,adc_channel=0,raw_units=V,converted_units=kg,sample_rate_hz=1000
 # channel=tank_pressure_v,source_node=HTFP,adc=STM32_ADC,raw_units=V,converted_units=psig,sample_rate_hz=1000

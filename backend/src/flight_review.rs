@@ -227,6 +227,8 @@ fn archive_report(
         tank_psi_max: record.tank_psi_max,
         phases: record.phases.clone(),
         environment: record.conditions(),
+        kg50_absent: record.quality_flags.iter().any(|f| f.code == "kg50_absent"),
+        trace_sources: Default::default(),
     }
 }
 

@@ -158,14 +158,21 @@ streaming.
 The permission, the board data upload tokens (`gsu1.…`) and accounts are
 described once, for both this endpoint and the SD upload, in
 [external-board-sd-format.md](external-board-sd-format.md) section 5.1. In
-short: an administrator issues an upload token (Admin › Board data upload
-tokens, or `POST /api/admin/upload-tokens`); it reaches
+short: an administrator issues an upload token (Data Export tab › Recordings ›
+Upload board SD files › Board data upload tokens (administrators), or
+`POST /api/admin/upload-tokens`); it reaches
 `POST /api/ingest/live/HTFP`, `GET /api/ingest/live/HTFP` and the SD upload
 endpoints, nothing else. Every reply carries `server_utc_ms` and the launch
 clock, so the token alone is enough to stream.
 
 `GET /api/ingest/live/HTFP` (stream status) takes `view_data` or
 `upload_board_data`.
+
+**Use plain HTTP for the HTFP client:** `http://<station>:3000`. The
+station's HTTPS certificate is self-signed; a client that wants HTTPS must
+load the station's certificate (`$GS_TLS_DIR/cert.pem` on the station) as its
+CA, or the TLS handshake fails. The token is a bearer secret either way: keep
+the HTFP on the station's own network.
 
 ### Request
 
@@ -303,6 +310,7 @@ Timestamps are GS network time: sync the HTFP clock from
 | `403` | (text) | Token lacks `upload_board_data`. |
 | `409` | `error` / `clock_skew` | Resync from `server_utc_ms`, then send new samples. |
 | `409` | `error` / `not_primary` | This is an RRLS relay; stream to the primary station. |
+| `409` | `error` / `stream_conflict` | Another HTFP client (another `stream_id`) sent a batch in the last 2 s: only one streams at a time. Stop the other client; this one takes over once the other has been silent for 2 s (`retry_after_ms` 2000). Nothing of the batch is recorded; `last_accepted_utc_ms` is null. Fixture `integration/htfp-live-reply-stream-conflict.json`. |
 | `413` | `error` / `batch_too_large`, or a body over 256 KiB | Send smaller batches. |
 | `429` | `error` / `rate_limited` | Over the rate limit: wait `retry_after_ms`, resend the same batch. |
 | `503` | `error` / `busy`, or `partial` / `busy` | The recorder is busy: wait `retry_after_ms` (also `Retry-After` in seconds), resend everything after `last_accepted_utc_ms`. |
@@ -356,19 +364,26 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
   example 10 s) and drop the oldest when it overflows; the SD upload after the
   fire is the complete record.
 
-### The HTFP client (analog_tears f272f7e), as agreed
+### The HTFP client (analog_tears `ui/UI/gs_link.py`)
 
 * `POST /api/ingest/live/HTFP` every 150 ms with a board data upload token;
   an empty batch is a heartbeat; `launch_clock` and `t0_utc_ms` come from the
   replies.
-* After `429` or `503`: wait `retry_after_ms` and resend everything after
-  `last_accepted_utc_ms` (duplicates are dropped).
-* After `409 clock_skew`: drop the batch and resync the clock (the HTFP uses
-  the shortest round trip of its last 10 `server_utc_ms` replies).
-* `tank_pressure_disabled` follows the operator setting; `kg50_absent` is set
-  when the HTFP has no calibrated 50 kg cell. A client with the pressure role
-  sends `pressure_role` (and may keep sending the agreeing
-  `tank_pressure_disabled`).
+* Network time: the offset from the reply with the shortest round trip of
+  the last 10 `server_utc_ms` replies (none over 200 ms). Samples are sent
+  only once the clock is valid; the HTFP UI stamps its rows as network time
+  (and so starts streaming samples) about 20 s after the clock first synced,
+  once the board's own time sync has caught up. Until then the batches are
+  heartbeats.
+* After `429` or `503`: it keeps its buffer (about 10 s at 1 kHz) and resends
+  everything after `last_accepted_utc_ms` on its next 150 ms tick
+  (duplicates are dropped); a client may also wait `retry_after_ms`.
+* After `409 clock_skew`: it drops the samples of that batch and resyncs the
+  clock from the reply. Other refusals (`409 stream_conflict` included) show
+  in its status line; it keeps its buffer and tries again on the next tick.
+* `tank_pressure_disabled` follows the operator setting and is always sent;
+  `pressure_role` is sent only for `chamber`; `kg50_absent` is set when the
+  HTFP has no calibrated 50 kg cell.
 
 ### What the station does with the samples
 
@@ -382,8 +397,17 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
 * Shows 20 ms means live (the DAQ load-cell rate) in Data › Loadcell › HTFP
   (1000 kg, 50 kg, load, tank pressure, chamber pressure, and the selected
   fire tank pressure).
-* Nothing else: no derived value, calibration or decision reads `HTFP_LIVE`.
-  (Temporarily, the chamber value also stands in for the DAQ chamber PT in
+* The burn report (and the Flight review's motor review) reads `HTFP_LIVE`
+  as data: its load cells as the lowest-priority source (after the DAQ SD
+  file, the HTFP SD file and the DAQ's telemetry) and its PT as the HTFP tank
+  or chamber trace, so a fire with no DAQ gets a provisional report from the
+  live stream alone; the HTFP SD launch file replaces the live rows once it is
+  merged (and makes the report final). Without a KG50 (`kg50_absent`) the
+  report is from KG1000 alone. The report's `trace_sources` and `coverage`
+  (`htfp_live`, `htfp_live_rows`) say which source each trace came from
+  (docs/apogee-planner.md section 8).
+* Nothing else: no calibration or decision reads `HTFP_LIVE`. (Temporarily,
+  the chamber value also stands in for the DAQ chamber PT in
   `COMBUSTION_CHAMBER_PRESSURE` while the DAQ is silent: section 3.2.)
 
 `GET /api/ingest/live/HTFP` (`view_data` or `upload_board_data`) returns the stream status:
@@ -599,9 +623,12 @@ with why the fed rows are safe there),
 `htfp_live::tests::fed_rows_never_make_the_daq_chamber_pt_look_present`,
 `recording_replay::replay_modes_tests::htfp_sd_chamber_rows_stand_in_for_the_daq_chamber_pt_only_without_it`.
 
-Known limit: the UI's offline review of an exported recording (a port of the
-burn report) does not know the marker and takes fed rows for the DAQ
-chamber PT; the station's own burn report does not.
+The Flight review's motor review and the UI's offline review of an exported
+recording (a port of the burn report) leave the fed rows out too
+(`flight_review::motor::fed_from_htfp`: the payload marker, or sender
+`HTFP_SD`); the bundle's review inputs keep the marker on fed rows for that
+(`flight_review/offline.rs`). They read the HTFP chamber PT from `HTFP_LIVE`
+as the HTFP trace instead, labelled `htfp_live`.
 
 ## 4. Launch clock: opening and closing the HTFP launch file
 
@@ -619,8 +646,21 @@ duration fields; `kind` is `"idle"`, `"t_minus"` or `"t_plus"`:
 
 So `duration_ms` is **not** "ms to T0" in a live station: it is the whole
 countdown length and stays 10000; the time to T0 is
-`anchor + duration - network_now`. The ingest reply's `t0_utc_ms` gives T0
-directly. Only in the simulator's model clock (`procedure_clock` with a
+`anchor + duration - now`. The ingest reply's `t0_utc_ms` gives T0
+directly, and is the one to use.
+
+**Time bases.** The launch clock (`anchor_timestamp_ms`, `GET
+/api/launch_clock`, the WebSocket) runs on the station's procedure clock,
+its host time. `utc_ms`, `server_utc_ms` and `GET /api/network_time` are GS
+network time (the time the station synced to over SEDSnet; host time while it
+has none). The two can differ by the host's clock error. The ingest reply
+converts for you: `t0_utc_ms` and the `fire_t0_utc_ms` of its tank and
+chamber sources (and the status's) are in network time, the base of
+`server_utc_ms` and of your samples (`htfp_live.rs` `to_network`: T0 plus
+network now minus procedure-clock now; unchanged while the station has no
+network time). This is display only: the launch clock itself is never
+changed. A client that reads `anchor_timestamp_ms` itself should take it as
+host time. Only in the simulator's model clock (`procedure_clock` with a
 virtual clock) is the reply anchorless: `anchor_timestamp_ms` null and
 `duration_ms` the remaining (`t_minus`) or elapsed (`t_plus`) ms at the moment
 of the reply. Handle both: with an anchor use it; without, use

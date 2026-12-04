@@ -525,42 +525,60 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     } = &mut *guard;
     // check_batch refused a contradiction.
     let role = batch.role().unwrap_or_default();
-    if stream.stream_id != batch.stream_id {
-        // A new stream (HTFP restart): its clock restarts the dedupe.
-        *stream = Stream {
-            stream_id: batch.stream_id.clone(),
-            ..Stream::default()
-        };
+    // A second client (another stream_id) while this stream is connected
+    // would reset the dedupe and the totals on every alternating batch: it
+    // is refused until this stream has been silent for CONNECTED_MS.
+    let other_age = stream.last_batch_ms.map(|t| now - t);
+    let conflict = !stream.stream_id.is_empty()
+        && stream.stream_id != batch.stream_id
+        && other_age.is_some_and(|age| age.abs() < CONNECTED_MS);
+    if !conflict {
+        if stream.stream_id != batch.stream_id {
+            // A new stream (HTFP restart, or another client after the last
+            // one fell silent): its clock restarts the dedupe.
+            *stream = Stream {
+                stream_id: batch.stream_id.clone(),
+                ..Stream::default()
+            };
+        }
+        stream.last_batch_ms = Some(now);
+        stream.pressure_role = role;
+        stream.kg50_absent = batch.kg50_absent;
     }
-    stream.last_batch_ms = Some(now);
-    stream.pressure_role = role;
-    stream.kg50_absent = batch.kg50_absent;
     let clock = clock_ms();
-    selector.observe_htfp(clock, role.tank_pressure_disabled());
-    chamber.observe_htfp(role);
+    if !conflict {
+        selector.observe_htfp(clock, role.tank_pressure_disabled());
+        chamber.observe_htfp(role);
+    }
     let (choice, message) = selector.evaluate(clock, t0, tank_source::vb_trust(state));
     announce(state, message);
     let (chamber_choice, message) = chamber.evaluate(clock, t0);
     announce(state, message);
     let newest = batch.samples.iter().map(|s| s.utc_ms).max();
     let skew = newest.map(|t| now - t);
-    stream.last_skew_ms = skew.or(stream.last_skew_ms);
+    if !conflict {
+        stream.last_skew_ms = skew.or(stream.last_skew_ms);
+    }
     let mut reply = Reply {
         status: "ok",
         code: None,
         message: None,
         seq: batch.seq,
         counts: Counts::default(),
-        last_accepted_utc_ms: stream.last_accepted_utc_ms,
+        last_accepted_utc_ms: if conflict {
+            None
+        } else {
+            stream.last_accepted_utc_ms
+        },
         server_utc_ms: now,
         clock_skew_ms: skew,
         flags: Vec::new(),
         retry_after_ms: None,
         max_samples_per_batch: MAX_SAMPLES_PER_BATCH,
         launch_clock,
-        t0_utc_ms: t0,
-        tank_pressure_source: choice,
-        chamber_pressure_source: chamber_choice,
+        t0_utc_ms: to_network(t0),
+        tank_pressure_source: tank_to_network(choice),
+        chamber_pressure_source: chamber_to_network(chamber_choice),
     };
     let refuse = |stream: &mut Stream,
                   mut reply: Reply,
@@ -583,6 +601,21 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
             "not_primary",
             "this station is an RRLS relay; stream to the primary GroundStation".into(),
             None,
+        );
+    }
+    if conflict {
+        let message = format!(
+            "another HTFP stream ({}) sent a batch {} ms ago; only one HTFP client streams at a time. Stop the other client, or wait until it has been silent for {CONNECTED_MS} ms: this stream then takes over",
+            stream.stream_id,
+            other_age.unwrap_or_default().max(0)
+        );
+        return refuse(
+            stream,
+            reply,
+            StatusCode::CONFLICT,
+            "stream_conflict",
+            message,
+            Some(CONNECTED_MS as u64),
         );
     }
     let flagged = match skew.map(skew_verdict) {
@@ -664,7 +697,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
             .filter_map(|r| r.tank_psi.map(|psi| (r.utc_ms, psi))),
     );
     let (choice, message) = selector.evaluate(clock, t0, tank_source::vb_trust(state));
-    reply.tank_pressure_source = choice;
+    reply.tank_pressure_source = tank_to_network(choice);
     // The recorded chamber readings: the HTFP side of the chamber rule
     // (display and record only).
     chamber.observe_htfp_chamber(
@@ -675,7 +708,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
             .count(),
     );
     let (chamber_choice, chamber_message) = chamber.evaluate(clock, t0);
-    reply.chamber_pressure_source = chamber_choice;
+    reply.chamber_pressure_source = chamber_to_network(chamber_choice);
     let rows = stream.display_rows(&accepted.samples[..recorded]);
     let selected = selector.current() == tank_source::Source::Htfp;
     let mut selected_rows = Vec::new();
@@ -739,6 +772,24 @@ fn now_ms() -> i64 {
 /// The launch clock's own time base, for the tank source selector.
 fn clock_ms() -> i64 {
     crate::telemetry_task::procedure_clock::timestamp_ms()
+}
+/// A launch-clock time (T0) in GS network time, the base of `utc_ms` and
+/// `server_utc_ms`: the launch clock runs on the station's procedure clock
+/// (host time), which can differ from the network time the station synced to.
+/// Unchanged while the station has no network time (then both are host time).
+/// Display only: the launch clock itself is never changed.
+fn to_network(t_clock_ms: Option<i64>) -> Option<i64> {
+    let offset =
+        crate::telemetry_task::recording_network_utc_ms().map_or(0, |net| net - clock_ms());
+    t_clock_ms.map(|t| t.saturating_add(offset))
+}
+fn tank_to_network(mut choice: tank_source::Choice) -> tank_source::Choice {
+    choice.fire_t0_utc_ms = to_network(choice.fire_t0_utc_ms);
+    choice
+}
+fn chamber_to_network(mut choice: chamber_source::Choice) -> chamber_source::Choice {
+    choice.fire_t0_utc_ms = to_network(choice.fire_t0_utc_ms);
+    choice
 }
 
 async fn post_batch(
@@ -814,8 +865,8 @@ pub(crate) fn status(state: &AppState, now: i64) -> Status {
         batches: s.batches,
         refused: s.refused,
         totals: s.totals.clone(),
-        tank_pressure_source: choice,
-        chamber_pressure_source: chamber_choice,
+        tank_pressure_source: tank_to_network(choice),
+        chamber_pressure_source: chamber_to_network(chamber_choice),
     };
     drop(guard);
     announce(state, message);
@@ -933,6 +984,12 @@ pub(crate) async fn service(
             },
         }
     }
+}
+
+/// The current stream fell silent long ago (another stream may take over).
+#[cfg(test)]
+pub(crate) fn silence_stream_for_test() {
+    ingest().stream.last_batch_ms = None;
 }
 
 #[cfg(test)]
