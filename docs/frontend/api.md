@@ -314,6 +314,12 @@ Critical expectations:
   - `gps: {data_types[], lat_index, lon_index, alt_index}`: the rows that are GPS fixes.
   - `watch_items: [{id, channels:[{data_type, sender_id?, index}]}]`: watch item channels by id;
     `/api/watch/status` reads the same list.
+  - `channel_statuses: [{data_type, sender_id?, index, status:{data_type, sender_id?, index},
+    labels:{"<integer>": "<text>"}}]`: a status channel that stands in for a reading. Wherever the
+    UI shows the reading (dashboard cards, Data readouts, the watch), a status row received with
+    the reading (not more than 500 ms before it) whose value is a key of `labels` shows that label
+    (e.g. "No sensor") instead of the number. Shipped: `COMBUSTION_CHAMBER_SENSOR_STATUS` 1 = "No
+    sensor" for the DAQ chamber pressure (docs/data-pipeline.md "Chamber PT").
   - `live_summary: [{label, unit, decimals, channels:[{data_type, sender_id?, index}]}]`: the
     readings (at most 4, in order) the phone app shows on its lock-screen live status (iOS Live
     Activity, Android ongoing notification) beside the flight state, T-clock and abort state. Each

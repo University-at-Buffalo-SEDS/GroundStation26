@@ -149,6 +149,10 @@ fn every_daq_chamber_channel_consumer_is_display_record_or_gated() {
         ),
         ("htfp_chamber_feed.rs", "this feed"),
         (
+            "daq_pt_sensor.rs",
+            "display-only no-sensor status of the DAQ's own packets in the telemetry task (tests name the row); fed rows never enter the telemetry task",
+        ),
+        (
             "burn_report/capture_inputs.rs",
             "post-fire report from the capture database; skips fed rows (sql_not_fed)",
         ),

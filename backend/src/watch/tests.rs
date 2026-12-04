@@ -282,7 +282,10 @@ fn status_matches_phone_snapshot_content() {
     assert_eq!(value["items"]["altitude"]["text"], "1234");
     assert_eq!(value["items"]["altitude"]["unit"], "m");
     assert_eq!(value["items"]["velocity"]["text"], "-6.2");
-    assert_eq!(value["items"]["tank_pressure"]["text"], "812");
+    // Past its stale limit: no data, never the old number.
+    assert_eq!(value["items"]["tank_pressure"]["text"], "No data");
+    assert!(value["items"]["tank_pressure"].get("value").is_none());
+    assert_eq!(value["items"]["tank_pressure"]["age_ms"], 50_000);
     assert_eq!(value["items"]["tank_pressure"]["stale"], true);
     assert_eq!(value["items"]["tank_pressure"]["level"], "warn");
     assert_eq!(value["items"]["t_clock"]["text"], "T+ 01:23");
@@ -307,7 +310,7 @@ fn status_matches_phone_snapshot_content() {
     let value = serde_json::to_value(build_status(&imperial)).unwrap();
     assert_eq!(value["items"]["altitude"]["text"], "4050");
     assert_eq!(value["items"]["altitude"]["unit"], "ft");
-    assert_eq!(value["items"]["tank_pressure"]["unit"], "psi");
+    assert_eq!(value["items"]["velocity"]["unit"], "ft/s");
     // Small: well under the phone's 32 KiB message limit.
     assert!(serde_json::to_vec(&status).unwrap().len() < 8 * 1024);
     let empty = build_status(&base_input(&none));

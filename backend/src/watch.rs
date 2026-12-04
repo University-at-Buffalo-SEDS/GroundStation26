@@ -741,6 +741,10 @@ pub struct Clock {
     pub ms: i64,
 }
 
+/// A telemetry item's text past its stale limit (the UI's sensor rule,
+/// `sensor_freshness::NO_DATA_TEXT`).
+pub const NO_DATA_TEXT: &str = "No data";
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ItemValue {
     pub label: &'static str,
@@ -1036,6 +1040,20 @@ fn item_value(
             let (value, unit) = quantity.display(raw, input.metric);
             let age = input.now_ms.saturating_sub(at).max(0);
             let stale = age > stale_after_ms;
+            if stale {
+                // The shared sensor rule: past its stale limit a reading is
+                // no data, never a number; its age stays.
+                return ItemValue {
+                    label: def.label,
+                    text: NO_DATA_TEXT.into(),
+                    value: None,
+                    unit: "",
+                    age_ms: Some(age),
+                    stale,
+                    level: "warn",
+                    clock: None,
+                };
+            }
             ItemValue {
                 label: def.label,
                 text: fmt_number(

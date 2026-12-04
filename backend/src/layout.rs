@@ -69,6 +69,13 @@ pub struct LayoutConfig {
     /// under the stood-in channel. Omitted: no stand-ins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stand_ins: Vec<StandIn>,
+    /// Status channels that replace a reading with a label (e.g. "No
+    /// sensor"): wherever the UI shows the reading (dashboard cards, Data
+    /// readouts, the watch), a fresh status row whose value has a label shows
+    /// that label instead of the number (docs/data-pipeline.md "Channel
+    /// status"). Display only; the recorded values are unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel_statuses: Vec<ChannelStatusBinding>,
 }
 
 /// One stand-in: `source` is shown for `channel` while `channel` has had no
@@ -79,6 +86,20 @@ pub struct StandIn {
     pub source: WatchChannel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_ms: Option<u64>,
+}
+
+/// A reading (`data_type`, `sender_id`, `index`) and the status channel that
+/// can stand in for it. `labels` maps a status value, as an integer in text
+/// (`"1"`), to the text shown; a value not listed shows the reading.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChannelStatusBinding {
+    pub data_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_id: Option<String>,
+    #[serde(default)]
+    pub index: usize,
+    pub status: WatchChannel,
+    pub labels: std::collections::BTreeMap<String, String>,
 }
 
 /// Readings a lock-screen live status has room for.

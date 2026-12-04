@@ -806,6 +806,7 @@ fn every_documented_stream_has_fields_and_units_of_equal_length() {
         "COMBUSTION_CHAMBER_VOLTAGE",
         "COMBUSTION_CHAMBER_RANGE_STATUS",
         "COMBUSTION_CHAMBER_PT_INSTALLED",
+        "COMBUSTION_CHAMBER_SENSOR_STATUS",
         "DAQ_ADC_TEMPERATURE",
         "DAQ_SDADC_VOLTAGES",
         "DAQ_SAR_VOLTAGES",
