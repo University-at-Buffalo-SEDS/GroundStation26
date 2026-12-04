@@ -1752,6 +1752,17 @@
                   "kind": "number",
                   "precision": 0
                 }
+              },
+              {
+                "label": "Sensor",
+                "data_type": "COMBUSTION_CHAMBER_SENSOR_STATUS",
+                "sender_id": "DAQ",
+                "index": 0,
+                "boolean_labels": {
+                  "true_label": "No sensor (railed or outside 0\u20135 V)",
+                  "false_label": "Reading",
+                  "unknown_label": "No reading"
+                }
               }
             ],
             "chart": {
@@ -4658,6 +4669,21 @@
         "data_type": "HTFP_LIVE",
         "sender_id": "HTFP",
         "index": 4
+      }
+    }
+  ],
+  "channel_statuses": [
+    {
+      "data_type": "COMBUSTION_CHAMBER_PRESSURE",
+      "sender_id": "DAQ",
+      "index": 0,
+      "status": {
+        "data_type": "COMBUSTION_CHAMBER_SENSOR_STATUS",
+        "sender_id": "DAQ",
+        "index": 0
+      },
+      "labels": {
+        "1": "No sensor"
       }
     }
   ]

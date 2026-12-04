@@ -156,6 +156,21 @@
         "warnings": "Warnings"
       }
     },
+    "channel_statuses": [
+      {
+        "data_type": "COMBUSTION_CHAMBER_PRESSURE",
+        "index": 0,
+        "labels": {
+          "1": "No sensor"
+        },
+        "sender_id": "DAQ",
+        "status": {
+          "data_type": "COMBUSTION_CHAMBER_SENSOR_STATUS",
+          "index": 0,
+          "sender_id": "DAQ"
+        }
+      }
+    ],
     "connection_tab": {
       "sections": [
         {
@@ -2486,6 +2501,20 @@
                   },
                   "index": 0,
                   "label": "Outside rated 0–1000 psig range (1=yes)",
+                  "sender_id": "DAQ",
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": {
+                    "false_label": "Reading",
+                    "true_label": "No sensor (railed or outside 0–5 V)",
+                    "unknown_label": "No reading"
+                  },
+                  "data_type": "COMBUSTION_CHAMBER_SENSOR_STATUS",
+                  "display_filter": null,
+                  "formatter": null,
+                  "index": 0,
+                  "label": "Sensor",
                   "sender_id": "DAQ",
                   "show_min_max": null
                 }

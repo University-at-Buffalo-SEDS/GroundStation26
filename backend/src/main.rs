@@ -4,6 +4,7 @@ mod admin;
 mod daq_dac;
 mod daq_input_health;
 mod daq_launch_log;
+mod daq_pt_sensor;
 mod daq_sd;
 mod over_range;
 mod panel_control;

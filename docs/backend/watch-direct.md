@@ -122,6 +122,10 @@ Read-only; it changes nothing. The item list mirrors the phone registry
 `watch_companion/registry.rs`). A telemetry item's channels come from the
 layout's `watch_items` (`[{id, channels:[{data_type, sender_id?, index}]}]`)
 when it lists that item, as on the phone, else from `ITEMS`; the shipped
-layouts list exactly the built-in channels. `actions` reports only commands the caller
+layouts list exactly the built-in channels. A telemetry item older than its
+stale limit (10 s, 30 s for GPS and the AV battery) reads `"text":"No data"`
+with no `value` and no `unit`, `stale: true` and its `age_ms`: never the old
+number (the UI's shared sensor rule, `sensor_freshness.rs`).
+`actions` reports only commands the caller
 may send. The watch takes pages, settings and the catalog from the phone's
 last snapshot.

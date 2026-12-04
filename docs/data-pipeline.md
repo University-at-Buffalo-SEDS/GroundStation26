@@ -170,6 +170,7 @@ The steps run in this order:
   - |psig| ≤ 5,280 and |V| ≤ 26.4 are required.
   - `RANGE_STATUS` = 1 outside 0 to 1,000 psig or 0 to 5 V.
 - With `chamber_pt_installed = false`, pressure and status are recorded as `null` and `PT_INSTALLED` as 0. The raw vector is still recorded.
+- **No sensor** (`daq_pt_sensor.rs`, display only): beside every chamber reading the station publishes and records `COMBUSTION_CHAMBER_SENSOR_STATUS` from `DAQ`, 1 = no sensor, 0 = a transducer reading. It is the tank PT's railed test applied to the connector voltage, never to the pressure: over the last second (at least 5 readings, a whole second since a gap over 1 s) half or more over range (ADC beyond full scale) or at or beyond -0.5 V / 6.0 V sets it; a whole second with every reading inside -0.3 V to 5.75 V clears it. The PX309-1KG5V outputs 0-5 V (±0.1 V); the limits leave room for the MCP3564R reference reading about 9 % high until its repair. An unplugged input reads about 0 V through the P4 divider, like a vented PT: that stays the DAQ's own burn-window `chamber_no_signal` check. The layout's `channel_statuses` makes the UI show "No sensor" instead of the pressure. Nothing that acts (Abort, automatic abort, the dead chamber PT check, the chamber source rule, fill, Launch gate, sequences, alerts) reads it; the pressure, voltage and raw rows are unchanged.
 
 #### Over-range values (`over_range.rs`)
 

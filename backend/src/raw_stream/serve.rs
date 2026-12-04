@@ -327,6 +327,7 @@ pub(crate) fn schema(data_type: &str) -> (&'static [&'static str], &'static [&'s
         "COMBUSTION_CHAMBER_VOLTAGE" => (&["chamber_connector"], &["V"]),
         "COMBUSTION_CHAMBER_RANGE_STATUS" => (&["out_of_range"], &["0/1"]),
         "COMBUSTION_CHAMBER_PT_INSTALLED" => (&["installed"], &["0/1"]),
+        "COMBUSTION_CHAMBER_SENSOR_STATUS" => (&["no_sensor"], &["0/1"]),
         "DAQ_ADC_TEMPERATURE" => (&["adc_die_temperature"], &["°C"]),
         "DAQ_SDADC_VOLTAGES" => (
             &["ch2", "ch3", "ch4", "ch5", "hvain1", "hvain2"],

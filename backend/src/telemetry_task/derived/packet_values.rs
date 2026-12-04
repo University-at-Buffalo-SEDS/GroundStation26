@@ -196,7 +196,13 @@ pub(in crate::telemetry_task) fn telemetry_rows_from_packet_values(
             .lock()
             .unwrap()
             .chamber_pt_installed;
-        return chamber_pressure_rows(sender_id, &values, installed);
+        let mut rows = chamber_pressure_rows(sender_id, &values, installed);
+        // Display-only "no sensor" status beside the unchanged rows.
+        let t_ms = i64::try_from(pkt.timestamp()).unwrap_or(i64::MAX);
+        if let Some(status) = crate::daq_pt_sensor::live_chamber_status_row(t_ms, &rows) {
+            rows.push(status);
+        }
+        return rows;
     }
     if matches!(&*pkt.data_type().as_str(), "KG50" | "DAQ_KG50_SELECTED") {
         if sender_id != "DAQ" {
