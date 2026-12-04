@@ -11,9 +11,9 @@ pub(crate) static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_
 pub(crate) fn sample(utc_ms: i64) -> SampleIn {
     SampleIn {
         utc_ms,
-        kg1000: 12.5,
+        kg1000: Some(12.5),
         kg50: Some(-3.0),
-        load_kg: 15.5,
+        load_kg: Some(15.5),
         tank_psi: Some(610.0),
         chamber_psi: None,
     }
@@ -38,6 +38,8 @@ pub(crate) fn batch(stream_id: &str, samples: Vec<SampleIn>) -> Batch {
         pressure_role: None,
         tank_pressure_disabled: Some(false),
         kg50_absent: false,
+        kg1000_absent: false,
+        pressure_absent: false,
         samples,
     }
 }
@@ -131,24 +133,29 @@ fn drain(rx: &mut mpsc::Receiver<DbQueueItem>) -> Vec<(i64, String, String, Stri
 }
 
 #[test]
-fn validation_drops_duplicates_and_out_of_range_samples() {
+fn validation_nulls_out_of_range_fields_and_keeps_the_sample() {
     let mut b = batch("s", (0..5).map(|i| sample(1_000 + i)).collect());
     b.samples[1].utc_ms = 1_000; // repeated inside the batch
-    b.samples[2].kg1000 = 9_999.0; // out of range
+    b.samples[2].kg1000 = Some(9_999.0); // out of range: only kg1000 (and load) nulled
     b.samples[3].tank_psi = None; // pressure missing while enabled
     let accepted = validate(&b, Some(999));
     assert_eq!(
         accepted.counts,
         Counts {
-            accepted: 3,
+            accepted: 4,
             duplicates: 1,
             out_of_range: 1,
+            kg1000_out_of_range: 1,
             tank_psi_missing: 1,
-            chamber_psi_missing: 0,
-            kg50_missing: 0,
+            ..Counts::default()
         }
     );
-    assert_eq!(accepted.samples[1].tank_psi, None);
+    // The sample with the bad kg1000 keeps its kg50 and pressure.
+    let kept = accepted.samples[1];
+    assert!(kept.cells[0].is_nan() && kept.cells[2].is_nan(), "{kept:?}");
+    assert_eq!(kept.cells[1], -3.0);
+    assert_eq!(kept.tank_psi, Some(610.0));
+    assert_eq!(accepted.samples[2].tank_psi, None);
     // Everything at or before the stream's last accepted time is a duplicate.
     assert_eq!(validate(&b, Some(1_004)).counts.duplicates, 5);
     // Pressure disabled at the source: absence is no fault.
@@ -168,10 +175,14 @@ fn an_absent_50_kg_cell_is_no_fault_but_a_missing_value_is() {
     let mut b = batch("s", vec![sample(1), sample(2)]);
     b.samples[0].kg50 = None;
     let accepted = validate(&b, None);
+    // Missing KG50 without kg50_absent is counted; the sample is kept with
+    // kg50 and load_kg null (its unloading term is undefined).
     assert_eq!(
         (accepted.counts.accepted, accepted.counts.kg50_missing),
-        (1, 1)
+        (2, 1)
     );
+    assert!(accepted.samples[0].cells[1].is_nan() && accepted.samples[0].cells[2].is_nan());
+    assert_eq!(accepted.samples[0].cells[0], 12.5);
     b.kg50_absent = true;
     let accepted = validate(&b, None);
     assert_eq!(
@@ -490,7 +501,8 @@ fn the_pressure_role_decides_which_pressure_field_a_sample_may_carry() {
         accepted.samples[0].values(),
         [Some(12.5), Some(-3.0), Some(15.5), None, Some(350.0)]
     );
-    // A missing chamber value is counted, one out of range dropped.
+    // A missing chamber value is counted; one out of range is nulled (and so
+    // also counts as missing) while the rest of its sample is kept.
     let mut b = chamber_batch("r", vec![sample(1), sample(2), sample(3)]);
     b.samples[0].chamber_psi = None;
     b.samples[1].chamber_psi = Some(9_999.0);
@@ -499,10 +511,13 @@ fn the_pressure_role_decides_which_pressure_field_a_sample_may_carry() {
         (
             accepted.counts.accepted,
             accepted.counts.chamber_psi_missing,
-            accepted.counts.out_of_range
+            accepted.counts.out_of_range,
+            accepted.counts.psi_out_of_range
         ),
-        (2, 1, 1)
+        (3, 2, 1, 1)
     );
+    assert_eq!(accepted.samples[1].chamber_psi, None);
+    assert_eq!(accepted.samples[1].cells[0], 12.5);
     // A pressure field that does not match the role is a 400.
     let mut b = chamber_batch("r", vec![sample(1)]);
     b.samples[0].tank_psi = Some(600.0);
@@ -1023,4 +1038,117 @@ async fn a_second_stream_is_refused_while_the_first_one_streams() {
 
 fn status_now(state: &AppState) -> Status {
     status(state, now_ms())
+}
+
+#[test]
+fn kg1000_absent_streams_the_pt_alone() {
+    let mut b = batch("s", (0..3).map(|i| sample(2_000 + i)).collect());
+    b.kg1000_absent = true;
+    b.kg50_absent = true;
+    b.pressure_role = Some(PressureRole::Chamber);
+    b.tank_pressure_disabled = None;
+    for s in &mut b.samples {
+        s.kg1000 = None;
+        s.load_kg = None;
+        s.kg50 = None;
+        s.tank_psi = None;
+        s.chamber_psi = Some(14.7);
+    }
+    let accepted = validate(&b, None);
+    assert_eq!(
+        accepted.counts,
+        Counts {
+            accepted: 3,
+            ..Counts::default()
+        }
+    );
+    for r in &accepted.samples {
+        assert!(r.cells.iter().all(|c| c.is_nan()));
+        assert_eq!(r.chamber_psi, Some(14.7));
+        assert_eq!(r.values(), [None, None, None, None, Some(14.7)]);
+    }
+}
+
+#[test]
+fn a_saturated_cell_does_not_drop_the_chamber_pt() {
+    // The bench case: a railed 1000 kg channel reads 4075 kg.
+    let mut b = batch("s", (0..4).map(|i| sample(3_000 + i)).collect());
+    b.kg50_absent = true;
+    b.pressure_role = Some(PressureRole::Chamber);
+    b.tank_pressure_disabled = None;
+    for s in &mut b.samples {
+        s.kg1000 = Some(4_075.0);
+        s.load_kg = Some(4_075.0);
+        s.kg50 = None;
+        s.tank_psi = None;
+        s.chamber_psi = Some(12.0);
+    }
+    let accepted = validate(&b, None);
+    assert_eq!(accepted.counts.accepted, 4);
+    assert_eq!(accepted.counts.kg1000_out_of_range, 4);
+    assert_eq!(accepted.counts.out_of_range, 4);
+    assert!(
+        accepted
+            .samples
+            .iter()
+            .all(|r| r.chamber_psi == Some(12.0) && r.cells[0].is_nan())
+    );
+}
+
+#[test]
+fn missing_values_are_kept_as_null_and_empty_samples_dropped() {
+    let mut b = batch("s", (0..3).map(|i| sample(4_000 + i)).collect());
+    b.samples[0].kg1000 = None; // missing without kg1000_absent: counted, load nulled
+    b.samples[1].kg50 = None; // missing without kg50_absent: counted, load nulled
+    // Nothing valid at all: dropped.
+    b.samples[2].kg1000 = Some(f64::NAN);
+    b.samples[2].kg50 = Some(f64::INFINITY);
+    b.samples[2].load_kg = Some(1e9);
+    b.samples[2].tank_psi = Some(-1e6);
+    let accepted = validate(&b, None);
+    let c = &accepted.counts;
+    assert_eq!(
+        (c.accepted, c.kg1000_missing, c.kg50_missing, c.no_values),
+        (2, 1, 1, 1)
+    );
+    assert!(accepted.samples[0].cells[0].is_nan() && accepted.samples[0].cells[2].is_nan());
+    assert_eq!(accepted.samples[0].cells[1], -3.0);
+    assert!(accepted.samples[1].cells[1].is_nan() && accepted.samples[1].cells[2].is_nan());
+    assert_eq!(accepted.samples[1].cells[0], 12.5);
+}
+
+#[test]
+fn display_bins_average_each_cell_over_its_own_values() {
+    let mut stream = Stream::default();
+    let rows = stream.display_rows(&[
+        reading(0, [10.0, f32::NAN, f32::NAN], None),
+        reading(1, [f32::NAN, 2.0, f32::NAN], None),
+        reading(2, [20.0, f32::NAN, f32::NAN], None),
+        reading(DISPLAY_BIN_MS, [1.0, 1.0, 1.0], None),
+    ]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].values[..3], [Some(15.0), Some(2.0), None]);
+}
+
+#[test]
+fn pressure_absent_is_no_missing_pressure_fault() {
+    let mut b = batch("s", (0..2).map(|i| sample(5_000 + i)).collect());
+    b.pressure_absent = true;
+    for s in &mut b.samples {
+        s.tank_psi = None;
+    }
+    let accepted = validate(&b, None);
+    assert_eq!(
+        accepted.counts,
+        Counts {
+            accepted: 2,
+            ..Counts::default()
+        }
+    );
+    assert!(
+        accepted
+            .samples
+            .iter()
+            .all(|r| r.tank_psi.is_none() && r.cells[0] == 12.5)
+    );
 }

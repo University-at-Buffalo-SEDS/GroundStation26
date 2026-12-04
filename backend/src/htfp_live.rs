@@ -47,6 +47,20 @@ pub const FUTURE_REJECT_MS: i64 = 2_000;
 pub const LATE_REJECT_MS: i64 = 30_000;
 /// Retry hint for 429/503.
 pub const RETRY_AFTER_MS: u64 = 500;
+/// `kg1000_absent` batches and per-field validation (one bad value nulls
+/// only that field).
+pub const FEATURES: &[&str] = &["kg1000_absent", "pressure_absent", "per_field_validation"];
+
+/// The rate limits, as the reply advertises them (`limits`).
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Limits {
+    pub batches_per_s: u32,
+    pub samples_per_s: u32,
+}
+pub const LIMITS: Limits = Limits {
+    batches_per_s: MAX_BATCHES_PER_S,
+    samples_per_s: MAX_SAMPLES_PER_S,
+};
 /// Sane value ranges; a sample outside them is dropped and counted.
 pub const KG1000_RANGE: (f64, f64) = (-200.0, 1_500.0);
 pub const KG50_RANGE: (f64, f64) = (-100.0, 150.0);
@@ -61,11 +75,16 @@ const CONNECTED_MS: i64 = 2_000;
 #[serde(deny_unknown_fields)]
 pub struct SampleIn {
     pub utc_ms: i64,
-    pub kg1000: f64,
+    /// Omitted or null when the batch says `kg1000_absent` (or the HTFP
+    /// marks the 1000 kg cell faulted); counted in `kg1000_missing` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kg1000: Option<f64>,
     /// Omitted or null only when the batch says `kg50_absent`.
     #[serde(default)]
     pub kg50: Option<f64>,
-    pub load_kg: f64,
+    /// Null when KG1000 (or, without `kg50_absent`, KG50) is not valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_kg: Option<f64>,
     /// Only with `pressure_role` `ox_tank` (omitted or null otherwise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tank_psi: Option<f64>,
@@ -94,6 +113,14 @@ pub struct Batch {
     /// `load_kg` is KG1000 alone. Not a fault.
     #[serde(default)]
     pub kg50_absent: bool,
+    /// The HTFP has no usable 1000 kg cell (not fitted, uncalibrated or
+    /// faulted): `kg1000` and `load_kg` are omitted; the PT still streams.
+    #[serde(default)]
+    pub kg1000_absent: bool,
+    /// The HTFP PT is in fault (open input, out of range): no `tank_psi` /
+    /// `chamber_psi` in this batch, and their absence is no fault.
+    #[serde(default)]
+    pub pressure_absent: bool,
     pub samples: Vec<SampleIn>,
 }
 
@@ -109,12 +136,25 @@ impl Batch {
 pub struct Counts {
     pub accepted: usize,
     pub duplicates: usize,
+    /// Samples with at least one field out of range or not finite: that
+    /// field is recorded as null, the rest of the sample is kept.
     pub out_of_range: usize,
+    /// Per field: values out of range (nulled).
+    pub kg1000_out_of_range: usize,
+    pub kg50_out_of_range: usize,
+    pub load_out_of_range: usize,
+    pub psi_out_of_range: usize,
+    /// Samples without `kg1000` while `kg1000_absent` is false (kept; kg1000
+    /// and load_kg null).
+    pub kg1000_missing: usize,
+    /// Samples with no valid value left (dropped).
+    pub no_values: usize,
     /// Samples without `tank_psi` in the `ox_tank` role (accepted).
     pub tank_psi_missing: usize,
     /// Samples without `chamber_psi` in the `chamber` role (accepted).
     pub chamber_psi_missing: usize,
-    /// Samples without `kg50` while `kg50_absent` is false (dropped).
+    /// Samples without `kg50` while `kg50_absent` is false (kept; kg50 and
+    /// load_kg null: the unloading term is undefined).
     pub kg50_missing: usize,
 }
 
@@ -136,6 +176,9 @@ pub struct Reply {
     pub flags: Vec<&'static str>,
     pub retry_after_ms: Option<u64>,
     pub max_samples_per_batch: usize,
+    /// What this station accepts beyond v1 (clients check before using it).
+    pub features: &'static [&'static str],
+    pub limits: Limits,
     /// The station launch clock, as `GET /api/launch_clock`.
     pub launch_clock: LaunchClockMsg,
     /// T0 in GS network UTC ms (None while idle or without a UTC anchor).
@@ -151,7 +194,8 @@ struct Bin {
     last_ms: i64,
     n: u32,
     sums: [f64; 3],
-    kg50_n: u32,
+    /// Finite values per cell (kg1000, kg50, load_kg).
+    cells_n: [u32; 3],
     tank_sum: f64,
     tank_n: u32,
     chamber_sum: f64,
@@ -159,15 +203,17 @@ struct Bin {
 }
 impl Bin {
     fn row(&self) -> TelemetryRow {
-        let n = f64::from(self.n.max(1));
+        let mean = |i: usize| {
+            (self.cells_n[i] > 0).then(|| (self.sums[i] / f64::from(self.cells_n[i])) as f32)
+        };
         TelemetryRow {
             timestamp_ms: self.last_ms,
             data_type: DATA_TYPE.into(),
             sender_id: SOURCE.into(),
             values: vec![
-                Some((self.sums[0] / n) as f32),
-                (self.kg50_n > 0).then(|| (self.sums[1] / f64::from(self.kg50_n)) as f32),
-                Some((self.sums[2] / n) as f32),
+                mean(0),
+                mean(1),
+                mean(2),
                 (self.tank_n > 0).then(|| (self.tank_sum / f64::from(self.tank_n)) as f32),
                 (self.chamber_n > 0).then(|| (self.chamber_sum / f64::from(self.chamber_n)) as f32),
             ],
@@ -184,6 +230,8 @@ pub struct Stream {
     bin: Option<Bin>,
     pressure_role: PressureRole,
     kg50_absent: bool,
+    kg1000_absent: bool,
+    pressure_absent: bool,
     last_batch_ms: Option<i64>,
     last_skew_ms: Option<i64>,
     totals: Counts,
@@ -198,7 +246,7 @@ pub struct Stream {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reading {
     pub utc_ms: i64,
-    /// kg1000, kg50 (NaN when absent), load_kg.
+    /// kg1000, kg50, load_kg (NaN when absent, faulted or out of range).
     pub cells: [f32; 3],
     pub tank_psi: Option<f32>,
     pub chamber_psi: Option<f32>,
@@ -208,9 +256,9 @@ impl Reading {
     /// The recorded `HTFP_LIVE` values.
     fn values(&self) -> [Option<f32>; 5] {
         [
-            Some(self.cells[0]),
+            Some(self.cells[0]).filter(|x| x.is_finite()),
             Some(self.cells[1]).filter(|x| x.is_finite()),
-            Some(self.cells[2]),
+            Some(self.cells[2]).filter(|x| x.is_finite()),
             self.tank_psi,
             self.chamber_psi,
         ]
@@ -228,8 +276,23 @@ fn in_range(v: f64, (lo, hi): (f64, f64)) -> bool {
     v.is_finite() && v >= lo && v <= hi
 }
 
+/// `v` if finite and in range; otherwise None, counting it and marking the
+/// sample as having a bad field.
+fn checked(v: Option<f64>, range: (f64, f64), counter: &mut usize, bad: &mut bool) -> Option<f64> {
+    let v = v?;
+    if in_range(v, range) {
+        Some(v)
+    } else {
+        *counter += 1;
+        *bad = true;
+        None
+    }
+}
+
 /// Per-sample validation against the stream's last accepted time (the
-/// pressure role already checked by [`check_batch`]).
+/// pressure role already checked by [`check_batch`]). Per field: a value
+/// out of range or missing is recorded as null and the rest of the sample is
+/// kept; only a sample with nothing valid left is dropped.
 pub fn validate(batch: &Batch, last_accepted_utc_ms: Option<i64>) -> Accepted {
     let role = batch.role().unwrap_or_default();
     let tank_on = role == PressureRole::OxTank;
@@ -242,37 +305,70 @@ pub fn validate(batch: &Batch, last_accepted_utc_ms: Option<i64>) -> Accepted {
             counts.duplicates += 1;
             continue;
         }
-        let kg50 = if batch.kg50_absent { None } else { s.kg50 };
+        if !batch.kg1000_absent && s.kg1000.is_none() {
+            counts.kg1000_missing += 1;
+        }
         if !batch.kg50_absent && s.kg50.is_none() {
             counts.kg50_missing += 1;
-            continue;
         }
-        let tank = s.tank_psi.filter(|_| tank_on);
-        let chamber = s.chamber_psi.filter(|_| chamber_on);
-        if !(in_range(s.kg1000, KG1000_RANGE)
-            && kg50.is_none_or(|v| in_range(v, KG50_RANGE))
-            && in_range(s.load_kg, LOAD_RANGE)
-            && tank.is_none_or(|p| in_range(p, TANK_PSI_RANGE))
-            && chamber.is_none_or(|p| in_range(p, CHAMBER_PSI_RANGE)))
-        {
+        let mut bad = false;
+        let kg1000 = checked(
+            s.kg1000.filter(|_| !batch.kg1000_absent),
+            KG1000_RANGE,
+            &mut counts.kg1000_out_of_range,
+            &mut bad,
+        );
+        let kg50 = checked(
+            s.kg50.filter(|_| !batch.kg50_absent),
+            KG50_RANGE,
+            &mut counts.kg50_out_of_range,
+            &mut bad,
+        );
+        // load_kg needs a valid KG1000 and (unless kg50_absent) a valid KG50.
+        let load_defined = kg1000.is_some() && (batch.kg50_absent || kg50.is_some());
+        let load = checked(
+            s.load_kg.filter(|_| load_defined),
+            LOAD_RANGE,
+            &mut counts.load_out_of_range,
+            &mut bad,
+        );
+        let tank = checked(
+            s.tank_psi.filter(|_| tank_on && !batch.pressure_absent),
+            TANK_PSI_RANGE,
+            &mut counts.psi_out_of_range,
+            &mut bad,
+        );
+        let chamber = checked(
+            s.chamber_psi
+                .filter(|_| chamber_on && !batch.pressure_absent),
+            CHAMBER_PSI_RANGE,
+            &mut counts.psi_out_of_range,
+            &mut bad,
+        );
+        if bad {
             counts.out_of_range += 1;
+        }
+        if kg1000.is_none()
+            && kg50.is_none()
+            && load.is_none()
+            && tank.is_none()
+            && chamber.is_none()
+        {
+            counts.no_values += 1;
             continue;
         }
-        if tank_on && tank.is_none() {
+        if tank_on && !batch.pressure_absent && tank.is_none() {
             counts.tank_psi_missing += 1;
         }
-        if chamber_on && chamber.is_none() {
+        if chamber_on && !batch.pressure_absent && chamber.is_none() {
             counts.chamber_psi_missing += 1;
         }
         last = Some(s.utc_ms);
         counts.accepted += 1;
+        let cell = |v: Option<f64>| v.map_or(f32::NAN, |v| v as f32);
         samples.push(Reading {
             utc_ms: s.utc_ms,
-            cells: [
-                s.kg1000 as f32,
-                kg50.map_or(f32::NAN, |v| v as f32),
-                s.load_kg as f32,
-            ],
+            cells: [cell(kg1000), cell(kg50), cell(load)],
             tank_psi: tank.map(|p| p as f32),
             chamber_psi: chamber.map(|p| p as f32),
         });
@@ -401,13 +497,11 @@ impl Stream {
             });
             bin.last_ms = *t;
             bin.n += 1;
-            for (sum, value) in bin.sums.iter_mut().zip(v) {
+            for ((sum, n), value) in bin.sums.iter_mut().zip(bin.cells_n.iter_mut()).zip(v) {
                 if value.is_finite() {
                     *sum += f64::from(*value);
+                    *n += 1;
                 }
-            }
-            if v[1].is_finite() {
-                bin.kg50_n += 1;
             }
             if let Some(p) = r.tank_psi {
                 bin.tank_sum += f64::from(p);
@@ -544,6 +638,8 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         stream.last_batch_ms = Some(now);
         stream.pressure_role = role;
         stream.kg50_absent = batch.kg50_absent;
+        stream.kg1000_absent = batch.kg1000_absent;
+        stream.pressure_absent = batch.pressure_absent;
     }
     let clock = clock_ms();
     if !conflict {
@@ -575,6 +671,8 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         flags: Vec::new(),
         retry_after_ms: None,
         max_samples_per_batch: MAX_SAMPLES_PER_BATCH,
+        features: FEATURES,
+        limits: LIMITS,
         launch_clock,
         t0_utc_ms: to_network(t0),
         tank_pressure_source: tank_to_network(choice),
@@ -684,6 +782,21 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
             counts.chamber_psi_missing,
         ),
         (&mut stream.totals.kg50_missing, counts.kg50_missing),
+        (
+            &mut stream.totals.kg1000_out_of_range,
+            counts.kg1000_out_of_range,
+        ),
+        (
+            &mut stream.totals.kg50_out_of_range,
+            counts.kg50_out_of_range,
+        ),
+        (
+            &mut stream.totals.load_out_of_range,
+            counts.load_out_of_range,
+        ),
+        (&mut stream.totals.psi_out_of_range, counts.psi_out_of_range),
+        (&mut stream.totals.kg1000_missing, counts.kg1000_missing),
+        (&mut stream.totals.no_values, counts.no_values),
     ] {
         *total += add;
     }
@@ -746,6 +859,18 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     }
     if reply.counts.kg50_missing > 0 {
         reply.flags.push("kg50_missing");
+    }
+    for (n, flag) in [
+        (reply.counts.kg1000_out_of_range, "kg1000_out_of_range"),
+        (reply.counts.kg50_out_of_range, "kg50_out_of_range"),
+        (reply.counts.load_out_of_range, "load_out_of_range"),
+        (reply.counts.psi_out_of_range, "psi_out_of_range"),
+        (reply.counts.kg1000_missing, "kg1000_missing"),
+        (reply.counts.no_values, "no_values"),
+    ] {
+        if n > 0 {
+            reply.flags.push(flag);
+        }
     }
     if reply.counts.tank_psi_missing > 0 {
         reply.flags.push("tank_psi_missing");
@@ -836,6 +961,8 @@ pub struct Status {
     /// `pressure_role != ox_tank`.
     pub tank_pressure_disabled: bool,
     pub kg50_absent: bool,
+    pub kg1000_absent: bool,
+    pub pressure_absent: bool,
     pub batches: u64,
     pub refused: u64,
     pub totals: Counts,
@@ -865,6 +992,8 @@ pub(crate) fn status(state: &AppState, now: i64) -> Status {
         pressure_role: s.pressure_role,
         tank_pressure_disabled: s.pressure_role.tank_pressure_disabled(),
         kg50_absent: s.kg50_absent,
+        kg1000_absent: s.kg1000_absent,
+        pressure_absent: s.pressure_absent,
         batches: s.batches,
         refused: s.refused,
         totals: s.totals.clone(),
