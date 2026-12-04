@@ -333,6 +333,7 @@ fn rule(spec: &Spec, sources: &Sources) -> Rule {
 }
 
 include!("safety_catalog_rules.rs");
+include!("safety_catalog_rules_boards.rs");
 
 pub(crate) fn catalog(state: &AppState) -> Catalog {
     let sources = Sources::capture(state);

@@ -602,10 +602,10 @@ recordings and exports have a chamber source for testing, the HTFP chamber
 PT is fed into the DAQ chamber channel. Everything is in one module,
 `backend/src/htfp_chamber_feed.rs`; removing it means deleting that file, its
 `mod` line in `main.rs` and the call sites that name `htfp_chamber_feed`
-(`htfp_live.rs`, `burn_report.rs`, `recording_replay/sources.rs`; the
-status field `chamber_stand_in`). The UI draws `COMBUSTION_CHAMBER_PRESSURE`
-from `DAQ` as before; its HTFP stream status card says when the stand-in is
-active.
+(`htfp_live.rs`, `burn_report/store.rs`, `burn_report/capture_inputs.rs`,
+`recording_replay/sources.rs`; the status field `chamber_stand_in`). The UI
+draws `COMBUSTION_CHAMBER_PRESSURE` from `DAQ` as before; its HTFP stream
+status card says when the stand-in is active.
 
 * **Live.** While the chamber source (section 3.1) is `htfp` and the DAQ
   publishes no `COMBUSTION_CHAMBER_PRESSURE` row at all (value or empty, for

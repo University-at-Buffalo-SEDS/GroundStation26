@@ -331,4 +331,4 @@ heartbeats stop and the stale policy applies.
   `command_proxy::submit_with_origins` (RRLS forward), `igt.rs`
   (`post_confirm`), `gse/operational_policy.rs` (automatic Armed),
   `state/notifications_and_policy.rs` (`action_policy_snapshot`), `gpio_panel.rs` (press notice).
-- `safety_catalog_rules.rs`: section `proximity`.
+- `safety_catalog_rules_boards.rs`: section `proximity`.

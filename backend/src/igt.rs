@@ -104,7 +104,7 @@ pub struct ImageNotice {
 
 /// Normal (and testing) and test fire latch Launch closed on a ground-test
 /// image; HITL and the integrated ground test never do.
-// Safety catalog (About safety): igt-image-latch. Keep backend/src/safety_catalog_rules.rs in step.
+// Safety catalog (About safety): igt-image-latch. Keep backend/src/safety_catalog_rules_boards.rs in step.
 pub(crate) fn latch_mode() -> bool {
     use crate::station_mode::Mode;
     matches!(
@@ -124,7 +124,7 @@ pub(crate) fn igt_active(state: &AppState) -> bool {
 /// The fill follows test fire: test fire, and the integrated ground test
 /// unless mock wet dress runs the flight fill steps (nitrogen fill step and
 /// the normally-open checks). HITL keeps its own (flight) fill.
-// Safety catalog (About safety): igt-mock-wet-dress. Keep backend/src/safety_catalog_rules.rs in step.
+// Safety catalog (About safety): igt-mock-wet-dress. Keep backend/src/safety_catalog_rules_boards.rs in step.
 pub(crate) fn test_fire_fill(state: &AppState) -> bool {
     crate::runtime_mode::is_test_fire()
         || (crate::runtime_mode::is_igt() && !state.igt.settings().mock_wet_dress)
@@ -601,7 +601,7 @@ pub(crate) fn latch_refusal(state: &AppState) -> Option<String> {
 /// Why `Launch` or `GroundStationLaunch` is refused by the ground-test rules:
 /// the Launch latch, the IGT Launch gate ([`launch_refusal`]), and
 /// GroundStationLaunch while the HITL replay is on (Launch must go to the FC).
-// Safety catalog (About safety): igt-hitl-replay. Keep backend/src/safety_catalog_rules.rs in step.
+// Safety catalog (About safety): igt-hitl-replay. Keep backend/src/safety_catalog_rules_boards.rs in step.
 pub(crate) fn launch_command_refusal(state: &AppState, cmd: &TelemetryCommand) -> Option<String> {
     match cmd {
         TelemetryCommand::Launch => launch_refusal(state),

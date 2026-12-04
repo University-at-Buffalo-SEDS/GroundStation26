@@ -656,7 +656,7 @@ spikes the transition stays within 0.2 s. Missing channels: tank + thrust 0.80 (
 tank alone 0.65, chamber alone 0.45, thrust alone 0.35, all within 0.15 s.
 
 **Implementation notes** (`backend/src/burn_report.rs`, `burn_report/thrust.rs`,
-`burn_report/merge.rs`):
+`burn_report/merge.rs`, `burn_report/store.rs`, `burn_report/capture_inputs.rs`):
 
 - The live provisional report is computed 40 s after a Launch/HITL capture starts (or
   when it ends, if sooner) from the station's recent telemetry cache; the saved

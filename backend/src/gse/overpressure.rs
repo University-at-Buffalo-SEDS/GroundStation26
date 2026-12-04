@@ -46,7 +46,20 @@
 //! The latch never re-closes anything automatically; the operator
 //! acknowledges it after a fresh reading is back below the relief pressure.
 use super::*;
+mod dispatch;
+mod status;
+mod types;
 pub(crate) mod watch;
+#[cfg(test)]
+use dispatch::reassert;
+use dispatch::{AbortOutcome, Sent, send};
+pub(super) use status::{acknowledge_route, decorate_status};
+pub(crate) use status::{publish_degraded, sensor_fault_message};
+pub(crate) use types::{
+    AbortStage, BOARD_ACK_COMMAND, BoardReport, FULL_SCALE_PSI, Latch, Level, SensorFault,
+    Thresholds, UntrustCause, parse_board_report, valid_psi,
+};
+use types::{BOARD_ACK_SETTLE_MS, BOARD_FRESH_MS};
 
 /// A threshold trips only when every counted valve-board reading has stayed
 /// at or above it for this long, measured on capture timestamps (about 13
@@ -102,86 +115,6 @@ pub(crate) const TRUST_ZERO_PSI: f32 = 30.0;
 /// signature of a floating (disconnected) input, not a single glitch.
 const FLOATING_REPEAT_MS: u64 = 5_000;
 
-/// Why the tank PT is not trusted, as served in `ox_tank_pt_untrusted_reason`
-/// for the tank-source selection and the operator.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum UntrustCause {
-    /// Station or Valve Board start (or a gap): not yet stable, at 0 psi or
-    /// below the floor.
-    Startup,
-    /// Repeated implausible steps, or the Valve Board reports it disconnected.
-    Floating,
-    /// NaN, negative or the 2000 psi clamp, or a Valve Board invalid report.
-    Invalid,
-    /// No fresh reading, or a Valve Board stale report.
-    Stale,
-    /// One implausible step.
-    Implausible,
-    /// The Valve Board reports it does not trust the reading ([U]).
-    ValveBoardUntrusted,
-}
-impl UntrustCause {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Startup => "untrusted_startup",
-            Self::Floating => "floating",
-            Self::Invalid => "invalid",
-            Self::Stale => "stale",
-            Self::Implausible => "implausible",
-            Self::ValveBoardUntrusted => "valve_board_untrusted",
-        }
-    }
-}
-/// The Valve Board clamps its conversion to 0..2000 psi: a value at full scale
-/// is a clamped (railed) conversion, never a measurement.
-pub(crate) const FULL_SCALE_PSI: f32 = 2000.0;
-
-/// A tank reading that can be pressure: finite, not negative, below the clamp.
-pub(crate) fn valid_psi(psi: f32) -> bool {
-    psi.is_finite() && psi >= 0.0 && psi < FULL_SCALE_PSI
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum AbortStage {
-    /// Relief only; abort pressure not reached.
-    NotRequired,
-    /// Main valve commanded open; Abort follows at `until_ms`.
-    PilotOpen { until_ms: u64 },
-    /// Main valve commanded closed; the Abort is still owed (a Launch was
-    /// being saved, or another abort's record or a Clear was). Asked again
-    /// at each evaluation; the main valve is never opened again.
-    AbortOwed,
-    /// Main valve commanded closed and Abort dispatched (or refused).
-    Aborted,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct Latch {
-    pub(crate) peak_psi: f32,
-    pub(crate) threshold_psi: f32,
-    pub(crate) at_ms: u64,
-    pub(crate) message: String,
-    /// False when it tripped after T0: alarm only, nothing commanded.
-    pub(crate) relief_commanded: bool,
-    pub(crate) abort: AbortStage,
-    /// The Actuator Board overpressure abort was queued for this latch.
-    pub(crate) ab_abort_sent: bool,
-}
-
-/// The valve-board tank pressure made a physically impossible step: most
-/// likely the transducer is not connected and the ADC input is floating.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SensorFault {
-    pub(crate) from_psi: f32,
-    pub(crate) to_psi: f32,
-    pub(crate) step_ms: u64,
-    pub(crate) at_ms: u64,
-    /// Implausible steps since the fault was first raised.
-    pub(crate) count: u32,
-    first_at_ms: u64,
-    notified_at_ms: Option<u64>,
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Monitor {
     last_sample_at: Option<u64>,
@@ -219,79 +152,6 @@ pub(crate) struct Monitor {
     /// Why trust was last lost; None before any loss (station start).
     cause: Option<UntrustCause>,
     last_implausible_at: Option<u64>,
-}
-
-/// The Valve Board enforces the same rules autonomously (fixed 850/950 psi,
-/// 3 s; this station's configuration does not change them) and reports them
-/// as WARNING text such as "Valve Board overpressure relief: 912 psi [R3]".
-/// The tag is the stage (R relief, P main valve open, A Abort, L launch
-/// alarm, C acknowledged, F/S/I sensor invalid/stale/implausible, U untrusted
-/// reading at relief, not acted on) and the trip number. A live latch is
-/// re-announced every second.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct BoardReport {
-    pub(crate) code: char,
-    pub(crate) psi: u32,
-    pub(crate) trip: u32,
-    pub(crate) at_ms: u64,
-}
-const BOARD_PREFIX: &str = "Valve Board overpressure ";
-/// Three missed one-second announcements and more.
-const BOARD_FRESH_MS: u64 = 5_000;
-/// A report already in flight when the operator acknowledged does not relatch.
-const BOARD_ACK_SETTLE_MS: u64 = 3_000;
-/// VALVE_COMMAND that acknowledges the board latch; it never moves a valve and
-/// the board accepts it only below its relief pressure.
-pub(crate) const BOARD_ACK_COMMAND: u8 = 16;
-
-pub(crate) fn parse_board_report(text: &str) -> Option<(char, u32, u32)> {
-    let body = text.strip_prefix(BOARD_PREFIX)?.strip_suffix(']')?;
-    let open = body.rfind(" [")?;
-    let mut tag = body[open + 2..].chars();
-    let code = tag.next().filter(|c| "RPALCFSIU".contains(*c))?;
-    let trip = tag.as_str().parse().ok()?;
-    let psi = if code == 'S' {
-        0
-    } else {
-        body[..open]
-            .rsplit(' ')
-            .find(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()))?
-            .parse()
-            .ok()?
-    };
-    Some((code, psi, trip))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Level {
-    Normal,
-    Relief(f32),
-    Abort(f32),
-    /// An untrusted reading held at or above relief: close the supplies and
-    /// tell the operator, nothing else.
-    Untrusted(f32),
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Thresholds {
-    pub(crate) relief_psi: f32,
-    pub(crate) abort_psi: f32,
-    pub(crate) pilot_ms: u64,
-}
-impl Thresholds {
-    /// Invalid settings can never disable protection: fall back to defaults.
-    pub(crate) fn from_config(config: &Config) -> Self {
-        let of = |config: &Config| Self {
-            relief_psi: config.overpressure_relief_psi,
-            abort_psi: config.overpressure_abort_psi,
-            pilot_ms: config.overpressure_pilot_ms,
-        };
-        if config.validate_overpressure().is_ok() {
-            of(config)
-        } else {
-            of(&Config::default())
-        }
-    }
 }
 
 /// The monitor and everything it decides from, beside the GSE lock: other work
@@ -712,48 +572,6 @@ pub(crate) fn degraded_refusal(rt: &Runtime, cmd: &TelemetryCommand) -> Option<S
     }
     rt.overpressure.lock().degraded(rt.now())
 }
-/// Raise or clear the persistent "protection degraded" status row. Called on
-/// every GSE tick, after the monitor has judged the latest readings.
-pub(crate) fn publish_degraded(state: &AppState) {
-    use crate::alert_conditions::{ConditionState, Key};
-    let reason = {
-        let rt = state.gse.lock().unwrap();
-        let now = rt.now();
-        rt.overpressure.lock().degraded(now)
-    };
-    let key = Key::TankOverpressureProtectionDegraded;
-    let active = state.alert_conditions.current_state(key) == Some(ConditionState::Active);
-    let at_ms = crate::telemetry_task::get_current_timestamp_ms() as i64;
-    match reason {
-        Some(message) if !active => {
-            log::warn!("{message}");
-            let _ = crate::alert_condition_runtime::observe(
-                state,
-                key,
-                ConditionState::Active,
-                message,
-                at_ms,
-            );
-        }
-        None if active => {
-            let _ = crate::alert_condition_runtime::observe(
-                state,
-                key,
-                ConditionState::Resolved,
-                "Tank overpressure protection restored: the tank pressure is trusted again".into(),
-                at_ms,
-            );
-        }
-        _ => {}
-    }
-}
-
-pub(crate) fn sensor_fault_message(fault: &SensorFault) -> String {
-    format!(
-        "Tank pressure sensor implausible or not connected: valve-board reading jumped {:.0} -> {:.0} psi in {} ms. Overpressure protection ignores readings until they settle; this is not an overpressure.",
-        fault.from_psi, fault.to_psi, fault.step_ms
-    )
-}
 
 /// Launch admitted (T-clock sticky inhibit) or in flight.
 fn launched(state: &AppState, inhibited: bool) -> bool {
@@ -1102,200 +920,6 @@ pub(crate) fn reassert_for_test(state: &Arc<AppState>) {
 pub(crate) fn act_for_test(state: &Arc<AppState>) -> usize {
     act(state).len()
 }
-/// Transmit one step, in the order relief, main valve, Actuator Board, Abort.
-fn send(state: &Arc<AppState>, step: Step) -> Sent {
-    let mut sent = Sent::default();
-    // Work that holds the runtime may still apply what it decided before.
-    sent.contended =
-        step.relief && (state.gse.try_lock().is_err() || try_dispatch_gate().is_none());
-    let router = state.topology_router.get();
-    if !step.valves.is_empty() {
-        match router {
-            Some(router) => sent.failed = send_valves(state, router, &step.valves),
-            None => sent.no_router = true,
-        }
-    }
-    if step.ab_abort {
-        sent.ab_abort = Some(send_ab_abort(state));
-    }
-    if step.abort {
-        sent.abort = Some(send_abort(state));
-    }
-    sent.step = step;
-    sent
-}
-/// The packets of the valve effects. An error ends them, after the best effort
-/// closes of both supplies: never continue opening a supply after an error.
-fn send_valves(
-    state: &Arc<AppState>,
-    router: &sedsnet::router::Router,
-    valves: &[(usize, bool)],
-) -> Option<String> {
-    for &(index, open) in valves {
-        let kind = crate::telemetry_schema::data_type(if index < 3 {
-            "VALVE_COMMAND"
-        } else {
-            "ACTUATOR_COMMAND"
-        });
-        let payload = if open { OPEN[index] } else { CLOSE[index] };
-        match queue_controller_with_stop_fence(state, router, kind, &[payload | 0x80]) {
-            Ok(true) => {}
-            Ok(false) => continue,
-            Err(error) => {
-                log::error!("GSE command failed: {error}");
-                for index in [4, 3] {
-                    let _ = crate::telemetry_task::queue_automatic_controller_command(
-                        router,
-                        crate::telemetry_schema::data_type("ACTUATOR_COMMAND"),
-                        CLOSE[index],
-                    );
-                }
-                return Some(error.to_string());
-            }
-        }
-        log::info!(
-            "GSE overpressure command queued valve={} requested={} payload={payload:02x}",
-            ["Pilot", "Vent", "Dump", "Nitrogen", "Nitrous"][index],
-            if open { "open" } else { "closed" },
-        );
-        state.set_pending_umbilical_valve_state(KEYS[index], open);
-    }
-    None
-}
-
-/// What was sent, and what is still to be told to the runtime and the operator.
-#[derive(Default)]
-struct Sent {
-    step: Step,
-    contended: bool,
-    failed: Option<String>,
-    no_router: bool,
-    ab_abort: Option<Result<bool, &'static str>>,
-    abort: Option<AbortOutcome>,
-}
-enum AbortOutcome {
-    Sent,
-    NotAdmitted,
-    NoRouter,
-    /// Asked again with the next evaluation.
-    Owed,
-}
-impl Sent {
-    /// May wait for the GSE lock.
-    fn settle(self, state: &Arc<AppState>) {
-        #[cfg(test)]
-        if watch::PANIC_NEXT_SETTLE.swap(false, std::sync::atomic::Ordering::AcqRel) {
-            panic!("test: settlement fails");
-        }
-        let step = self.step;
-        if self.contended {
-            drop(dispatch_gate());
-        }
-        {
-            let mut rt = state.gse.lock().unwrap();
-            let now = rt.now();
-            if !step.valves.is_empty() || matches!(self.ab_abort, Some(Ok(true))) {
-                rt.effects_queued = true;
-            }
-            if self.failed.is_some() || self.no_router {
-                if !crate::runtime_mode::is_hitl() {
-                    rt.operational.saved.qualification.latch(if self.no_router {
-                        Fault::TopologyLost
-                    } else {
-                        Fault::MissingTelemetry
-                    });
-                    rt.operational.running = false;
-                    if !self.no_router {
-                        rt.operational.qd = QdWait::default();
-                        rt.operational.qd_launch_admission = None;
-                    }
-                    let _ = rt.operational.persist();
-                }
-                if !self.no_router {
-                    rt.fill_trim = None;
-                }
-                rt.engine.fault(
-                    now,
-                    if self.no_router {
-                        "No hardware command router is available"
-                    } else {
-                        "Command transport failed"
-                    },
-                );
-            }
-        }
-        if self.contended {
-            reassert(state);
-        }
-        if self.no_router {
-            state.add_notification("GSE sequence failed: no hardware command router is available");
-        } else if self.failed.is_some() {
-            state
-                .add_notification("GSE command transport failed. Verify supply valves are closed.");
-        } else if let Some(message) = step.notification {
-            let persistent = state.gse.lock().unwrap().engine.status.phase == Phase::Fault
-                || message.starts_with(gse_sequence::FAILURE_PAUSE_PREFIX);
-            state.add_notification_with_persistence(message, persistent);
-        }
-        if let Some(Err(refused)) = self.ab_abort {
-            let _ = state.add_notification_with_persistence(refused.to_string(), true);
-        }
-        for alarm in step.alarms {
-            let _ = state.add_notification_with_persistence(alarm, true);
-        }
-        match self.abort {
-            None | Some(AbortOutcome::Owed) => {}
-            Some(AbortOutcome::Sent) => {
-                crate::sequences::refresh_action_policy_now(state);
-                state.broadcast_action_policy_snapshot();
-            }
-            Some(AbortOutcome::NoRouter) => {
-                let _ = state.add_notification_with_persistence(
-                    "Tank overpressure Abort could not be sent: no hardware command router"
-                        .to_string(),
-                    true,
-                );
-            }
-            Some(AbortOutcome::NotAdmitted) => {
-                let _ = state.add_notification_with_persistence(
-                    "Tank overpressure Abort was not admitted (already aborted, Stop pending or launch admitted); dump and vent remain open".to_string(),
-                    true,
-                );
-            }
-        }
-    }
-}
-/// The relief commands went out while other work held the runtime or the
-/// dispatch gate, and that work may have queued what it had already decided
-/// (a supply opening, a vent closing) after them. Automation is retired now:
-/// command the relief once more.
-fn reassert(state: &Arc<AppState>) {
-    let protection = &state.gse.overpressure;
-    let _turn = leaf(&protection.0.turn);
-    let mut valves = RELIEF.to_vec();
-    let now = protection.published().now();
-    match protection
-        .lock()
-        .latch
-        .as_ref()
-        .filter(|latch| latch.relief_commanded)
-        .map(|latch| latch.abort)
-    {
-        // Only inside its window: once it has passed the main valve is
-        // closed for good, whatever comes later.
-        Some(AbortStage::PilotOpen { until_ms }) if now < until_ms => valves.push((0, true)),
-        Some(_) => {}
-        None => return,
-    }
-    if burning(state).is_none_or(|(burn, _)| burn) {
-        return;
-    }
-    if let Some(router) = state.topology_router.get() {
-        let _ = send_valves(state, router, &valves);
-        let _ = crate::telemetry_task::dispatch_abort_tx(router);
-    }
-}
-
 /// Valve Board WARNING ingress. Returns the text to show the operator, or
 /// None for a repeat of the same stage and trip. A board relief the station
 /// has not latched itself (link was down, or a different configured
@@ -1447,44 +1071,6 @@ pub(crate) fn board_warning(state: &Arc<AppState>, text: &str) -> Option<String>
     None
 }
 
-/// Queue the Actuator Board overpressure abort through the same controller
-/// fence as the automatic supply closes. It is an abort-safe direction (all
-/// AB outputs off), so a pending Stop never holds it back. Recorded on the
-/// latch only once queued, so a later abort stage retries a failed send.
-// Safety catalog (About safety): overpressure-relief, overpressure-abort. Keep backend/src/safety_catalog_rules.rs in step.
-fn send_ab_abort(state: &Arc<AppState>) -> Result<bool, &'static str> {
-    let Some(router) = state.topology_router.get() else {
-        return Err(
-            "Tank overpressure: Actuator Board abort could not be sent: no hardware command router",
-        );
-    };
-    let queued = queue_controller_with_stop_fence(
-        state,
-        router,
-        crate::telemetry_schema::data_type("ACTUATOR_COMMAND"),
-        &[AB_ABORT_PAYLOAD],
-    );
-    match queued {
-        Ok(true) => {
-            log::warn!(
-                "tank overpressure: Actuator Board abort queued payload={AB_ABORT_PAYLOAD:02x}"
-            );
-            if let Some(latch) = &mut state.gse.overpressure.lock().latch {
-                latch.ab_abort_sent = true;
-            }
-            Ok(true)
-        }
-        Ok(false) => {
-            log::error!("tank overpressure: Actuator Board abort not admitted");
-            Ok(false)
-        }
-        Err(error) => {
-            log::error!("tank overpressure: Actuator Board abort failed: {error:?}");
-            Err("Tank overpressure: Actuator Board abort could not be sent")
-        }
-    }
-}
-
 /// Same dispatch as the safety task's automatic abort, in every mode.
 fn send_abort(state: &Arc<AppState>) -> AbortOutcome {
     let Some(router) = state.topology_router.get() else {
@@ -1626,113 +1212,4 @@ pub(crate) fn acknowledge(state: &AppState) -> Result<(), String> {
         &[BOARD_ACK_COMMAND],
     )
     .map_err(|error| format!("Valve Board overpressure acknowledgement not sent: {error:?}"))
-}
-
-/// `vb_connected`: the Valve Board is on the network now. Its stale-sensor
-/// report is hidden while it is offline; the board-offline alert covers that.
-pub(super) fn decorate_status(rt: &Runtime, vb_connected: bool, response: &mut serde_json::Value) {
-    let monitor = rt.overpressure.lock().clone();
-    response["overpressure_latched"] = serde_json::json!(monitor.latched());
-    // Whether automatic protection may act on the Valve Board tank PT, and
-    // why not: for the operator and the tank-source selection.
-    response["ox_tank_pt_trusted"] = serde_json::json!(monitor.trusted);
-    response["ox_tank_pt_untrusted_reason"] =
-        serde_json::json!(monitor.untrusted_reason().map(UntrustCause::as_str));
-    response["overpressure"] =
-        monitor
-            .latch
-            .as_ref()
-            .map_or(serde_json::json!({"latched": false}), |l| {
-                serde_json::json!({
-                    "latched": true,
-                    "message": l.message,
-                    "peak_psi": l.peak_psi,
-                    "threshold_psi": l.threshold_psi,
-                    "relief_commanded": l.relief_commanded,
-                    "abort": format!("{:?}", l.abort),
-                    "at_ms": l.at_ms,
-                })
-            });
-    response["overpressure"]["valve_board"] =
-        monitor.board.as_ref().map_or(serde_json::Value::Null, |b| {
-            serde_json::json!({
-                "stage": b.code.to_string(),
-                "psi": b.psi,
-                "trip": b.trip,
-                "holds_relief": monitor.board_owns(rt.now()),
-            })
-        });
-    response["overpressure"]["sensor"] = sensor_status(&monitor, rt.now(), vb_connected);
-}
-
-/// Tank pressure sensor health for the operator: an implausible step on the
-/// station's own check, or a Valve Board sensor fault report. Never a trip.
-fn sensor_status(monitor: &Monitor, now: u64, vb_connected: bool) -> serde_json::Value {
-    let station = monitor.sensor_fault_recent(now);
-    let board = monitor
-        .board_sensor
-        .as_ref()
-        .filter(|b| now.saturating_sub(b.at_ms) <= SENSOR_FAULT_SHOW_MS)
-        .filter(|b| vb_connected || b.code != 'S');
-    let message = match (station, board) {
-        (Some(fault), _) => Some(sensor_fault_message(fault)),
-        (None, Some(b)) => Some(match b.code {
-            'I' => format!(
-                "Valve Board: tank pressure sensor implausible or not connected (reading {} psi); not an overpressure.",
-                b.psi
-            ),
-            'F' => format!(
-                "Valve Board: tank pressure sensor invalid (raw ADC {}); not an overpressure.",
-                b.psi
-            ),
-            'U' => format!(
-                "Valve Board: tank pressure reading {} psi untrusted, not acted on (Nitrogen and Nitrous closed only).",
-                b.psi
-            ),
-            _ => "Valve Board: tank pressure sensor stale; overpressure protection has no reading."
-                .to_string(),
-        }),
-        (None, None) => None,
-    };
-    serde_json::json!({
-        "fault": message.is_some(),
-        "implausible": station.is_some() || board.is_some_and(|b| b.code == 'I'),
-        "settling": monitor.settling(),
-        "trusted": monitor.trusted,
-        "message": message,
-        "station": station.map(|f| serde_json::json!({
-            "from_psi": f.from_psi,
-            "to_psi": f.to_psi,
-            "step_ms": f.step_ms,
-            "at_ms": f.at_ms,
-            "count": f.count,
-            "first_at_ms": f.first_at_ms,
-        })),
-        "valve_board": board.map(|b| serde_json::json!({
-            "code": b.code.to_string(),
-            "value": b.psi,
-            "at_ms": b.at_ms,
-        })),
-    })
-}
-
-pub(super) async fn acknowledge_route(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
-    let principal =
-        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
-            Ok(p) => p,
-            Err(error) => return error,
-        };
-    if !principal.allows_command_name("CancelFill") {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    match acknowledge(&state) {
-        Ok(()) => {
-            crate::sequences::refresh_action_policy_now(&state);
-            Json(serde_json::json!({"acknowledged": true})).into_response()
-        }
-        Err(error) => (StatusCode::CONFLICT, error).into_response(),
-    }
 }

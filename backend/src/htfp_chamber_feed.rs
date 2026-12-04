@@ -2,8 +2,8 @@
 //! DAQ board is being repaired (docs/integration/htfp-live-ingest.md section
 //! 3.2). To remove it, delete this file, its `mod` line in `main.rs` and the
 //! call sites that name `htfp_chamber_feed` (`htfp_live.rs`,
-//! `burn_report.rs`, `recording_replay/sources.rs`); nothing else depends on
-//! it.
+//! `burn_report/store.rs`, `burn_report/capture_inputs.rs`,
+//! `recording_replay/sources.rs`); nothing else depends on it.
 //!
 //! * **Live.** While the chamber source rule (`htfp_live/chamber_source.rs`)
 //!   uses the HTFP chamber PT and the DAQ publishes no

@@ -218,8 +218,8 @@ fn every_daq_chamber_channel_consumer_is_display_record_or_gated() {
         ),
         ("htfp_chamber_feed.rs", "this feed"),
         (
-            "burn_report.rs",
-            "post-fire report; skips fed rows (cache: is_injected, database: sql_not_fed)",
+            "burn_report/capture_inputs.rs",
+            "post-fire report from the capture database; skips fed rows (sql_not_fed)",
         ),
         (
             "burn_report/merge.rs",
