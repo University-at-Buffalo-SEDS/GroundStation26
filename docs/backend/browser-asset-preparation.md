@@ -19,7 +19,7 @@ Prepare dependencies directly from the selected frontend with:
 python3 build.py --prepare-browser-assets
 ```
 
-Use `GS_BROWSER_ASSETS_CACHE` for an offline or container cache. MapLibre 4.7.1
+Use `GS_BROWSER_ASSETS_CACHE` for an offline or container cache. MapLibre 5.24.1
 CSS and JS are pinned to hashes verified against the official npm package and
 its published SHA512 integrity. Explicit `MAPLIBRE_GL_VERSION` overrides retain
 hash receipts for cache validation. Invalid/missing assets cause an actionable
