@@ -1,0 +1,22 @@
+{
+  "can_manage": true,
+  "error": null,
+  "exchange": {
+    "attempts_left": 3,
+    "code": "7K3M-9QXA",
+    "expires_in_ms": 275000,
+    "message": "Enter this code on the RRLS within 5 minutes. It works once.",
+    "peer_url": null,
+    "phase": "show_code"
+  },
+  "fingerprint": null,
+  "paired": false,
+  "peers": [],
+  "primary_link": null,
+  "radio_available": true,
+  "restart_required": false,
+  "role": "primary",
+  "source": null,
+  "station_id": null,
+  "unpair_available": false
+}

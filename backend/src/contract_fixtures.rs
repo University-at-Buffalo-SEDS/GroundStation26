@@ -43,6 +43,7 @@ mod pushed;
 mod replay;
 mod reports;
 mod station;
+mod station_pairing;
 use device_pairing::*;
 use htfp::*;
 use planning::*;
@@ -50,6 +51,7 @@ use pushed::*;
 use replay::*;
 use reports::*;
 use station::*;
+use station_pairing::*;
 
 const UPDATE_ENV: &str = "GS_UPDATE_CONTRACT_FIXTURES";
 /// Fixed clock reading used for alert events in the fixtures.

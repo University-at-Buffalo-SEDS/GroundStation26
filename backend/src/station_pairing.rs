@@ -6,6 +6,7 @@ use ring::signature::{self, KeyPair};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+pub(crate) mod code;
 pub(crate) mod exchange;
 pub(crate) mod manage;
 

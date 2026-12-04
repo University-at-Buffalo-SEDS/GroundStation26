@@ -1,0 +1,15 @@
+{
+  "can_manage": true,
+  "error": null,
+  "exchange": null,
+  "fingerprint": null,
+  "paired": false,
+  "peers": [],
+  "primary_link": null,
+  "radio_available": true,
+  "restart_required": false,
+  "role": "primary",
+  "source": null,
+  "station_id": null,
+  "unpair_available": false
+}

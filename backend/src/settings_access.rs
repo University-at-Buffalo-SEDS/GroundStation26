@@ -240,7 +240,8 @@ pub const ENTRIES: &[Entry] = &[
         label: "Users and permissions",
         requires: &[&[Admin]],
     },
-    // /api/station/pairing/*: pair, confirm the code, cancel, unpair.
+    // /api/station/pairing/*: show (primary) or enter (RRLS) the one-time
+    // code, cancel, unpair.
     Entry {
         id: "station_pairing",
         section: "pairing",
