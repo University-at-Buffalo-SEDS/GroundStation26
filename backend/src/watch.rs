@@ -315,6 +315,89 @@ pub fn dashboard_items(test_fire: bool) -> Vec<&'static str> {
 /// Dashboard actions highlighted by default (when the account may send them).
 pub const DASHBOARD_ACTIONS: &[&str] = &["Abort"];
 
+/// Operator labels of watch-eligible commands the served layout does not
+/// list (the layout labels the rest). A button never shows a raw command
+/// name: anything not here falls back to [`readable_command`].
+pub const UNLISTED_LABELS: &[(&str, &str)] = &[
+    ("ContinueFillSequence", "Continue fill"),
+    ("NitrogenClose", "Close nitrogen"),
+    ("NitrousClose", "Close nitrous"),
+    ("AutoColdFlow", "Auto cold flow"),
+];
+
+/// The catalog label of a command the layout does not label.
+pub fn catalog_label(cmd: &str) -> String {
+    UNLISTED_LABELS
+        .iter()
+        .find(|(c, _)| *c == cmd)
+        .map(|(_, label)| label.to_string())
+        .unwrap_or_else(|| readable_command(cmd))
+}
+
+/// `ReinitIMU` -> `Reinit IMU`: words split at case changes (an acronym
+/// stays one word), `_` and `-`; the first word capitalised, later ones
+/// lower case unless all capitals; a trailing "Sequence" dropped when two or
+/// more words remain. The phone and watch apps apply the same rule to a
+/// label that is missing (their `action_label` vectors).
+pub fn readable_command(cmd: &str) -> String {
+    let cmd = cmd.trim();
+    if cmd.contains(char::is_whitespace) {
+        return cmd.to_string();
+    }
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == '_' || ch == '-' {
+            if !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        let prev = cur.chars().last().filter(|_| ch.is_uppercase());
+        let next_lower = chars.get(i + 1).is_some_and(|c| c.is_lowercase());
+        if prev.is_some_and(|p| {
+            p.is_lowercase() || p.is_ascii_digit() || (p.is_uppercase() && next_lower)
+        }) {
+            words.push(std::mem::take(&mut cur));
+        }
+        cur.push(ch);
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    if words.len() >= 3
+        && words
+            .last()
+            .is_some_and(|w| w.eq_ignore_ascii_case("sequence"))
+    {
+        words.pop();
+    }
+    let text = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let acronym = w.chars().any(char::is_alphabetic) && !w.chars().any(char::is_lowercase);
+            if i == 0 {
+                let mut c = w.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                    .unwrap_or_default()
+            } else if acronym {
+                w.clone()
+            } else {
+                w.to_lowercase()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() {
+        cmd.to_string()
+    } else {
+        text
+    }
+}
+
 /// One Actions-tab entry of the served layout: command, label, confirmation.
 pub type LayoutAction = (String, String, Option<crate::layout::ActionConfirm>);
 
@@ -358,9 +441,9 @@ pub fn action_catalog(
         actions.push(CatalogAction {
             cmd: cmd.to_string(),
             label: entry
-                .map(|(_, label, _)| label.clone())
-                .filter(|l| !l.trim().is_empty())
-                .unwrap_or_else(|| cmd.to_string()),
+                .map(|(_, label, _)| label.trim().to_string())
+                .filter(|l| !l.is_empty() && l != cmd)
+                .unwrap_or_else(|| catalog_label(cmd)),
             section: crate::sequences::control_section(cmd),
             abort: cmd == "Abort",
             watch_safe: WATCH_SAFE_OVERRIDES.contains(&cmd),
@@ -795,12 +878,20 @@ fn fmt_number(value: f64, precision: usize) -> String {
     }
 }
 
+/// The launch clock with no clock received (and an idle clock without a
+/// countdown length): dashes, as the phone's header shows them.
+pub const CLOCK_UNKNOWN_TEXT: &str = "T- --:--";
+
+/// The T-clock item's text: `T- 00:10` idle (the countdown length a Launch
+/// starts), `T- mm:ss` counting down, `T+ mm:ss` from T-0, in whole seconds
+/// like the phone's header (`launch_clock_display`).
 fn clock_text(clock: &Clock) -> String {
     let magnitude = clock.ms.max(0).unsigned_abs();
     match clock.kind {
         "tminus" => crate::tclock::format_tclock(true, magnitude, 0),
         "tplus" => crate::tclock::format_tclock(false, magnitude, 0),
-        _ => "Idle".into(),
+        _ if clock.ms > 0 => crate::tclock::format_tclock(true, magnitude, 0),
+        _ => CLOCK_UNKNOWN_TEXT.into(),
     }
 }
 
@@ -890,7 +981,10 @@ fn item_value(
                 clock: Some(clock.clone()),
                 ..unknown(def.label)
             },
-            None => unknown(def.label),
+            None => ItemValue {
+                text: CLOCK_UNKNOWN_TEXT.into(),
+                ..unknown(def.label)
+            },
         },
         // The watch reached the station itself, so the link is up.
         Source::StationLink => ItemValue {
@@ -1004,9 +1098,14 @@ struct StatusQuery {
 fn launch_clock(msg: &crate::telemetry_db::LaunchClockMsg, now_ms: i64) -> Option<Clock> {
     use crate::telemetry_db::LaunchClockKind;
     Some(match msg.kind {
+        // Idle: `ms` is the countdown length the next Launch runs, so the
+        // watch shows `T- 00:10` while the station waits (as the UI header).
         LaunchClockKind::Idle => Clock {
             kind: "idle",
-            ms: 0,
+            ms: msg
+                .duration_ms
+                .filter(|ms| *ms > 0)
+                .unwrap_or(crate::state::LAUNCH_COUNTDOWN_DURATION_MS),
         },
         LaunchClockKind::TMinus => {
             let remaining = match (msg.anchor_timestamp_ms, msg.duration_ms) {

@@ -73,7 +73,11 @@ items pages may carry at most two buttons each:
 * `actions` are in the served layout's Actions-tab order (commands the
   layout does not list follow in catalog order) with the layout's `label`
   and, when the layout has one, its `confirm` text; the phone groups them by
-  `section` the way its Actions tab does.
+  `section` the way its Actions tab does. A command the layout does not
+  label (or labels with its own command name) gets its operator label from
+  `watch::UNLISTED_LABELS` (`ContinueFillSequence` is "Continue fill"), else
+  the readable form of the command name (`readable_command`: `ReinitIMU` is
+  "Reinit IMU"); `label` is never a raw command name.
 * `dashboard` is the watch dashboard a user gets until they arrange their
   own: watch item ids (propulsion only in test-fire mode) and the default
   highlighted actions (`Abort`, when the account may send it).
@@ -107,6 +111,11 @@ data keys in a few KiB:
  "actions":{"Abort":{"enabled":true},"Dump":{"enabled":false,"reason":"…"}},
  "link_timeout_s":15}
 ```
+
+The `t_clock` item carries the launch clock as `clock: {kind, ms}`: `idle`
+with `ms` the countdown length the next Launch runs (text `T- 00:10`),
+`tminus` with the time left, `tplus` with the time since T-0, all in whole
+seconds like the UI header; with no clock the text is `T- --:--`.
 
 Read-only; it changes nothing. The item list mirrors the phone registry
 (`watch.rs ITEMS`; keep it in sync with the frontend
