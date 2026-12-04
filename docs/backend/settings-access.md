@@ -53,7 +53,7 @@ The station decides. `GET /api/station/settings/access` (ViewData,
 | `station_mode` | mode | `signed_in` + `command:StationMode` |
 | `firmware_sim` | mode | `admin` |
 | `users_and_permissions` | users | `admin` (accounts, roles, permissions, command lists, calibration access, sign-in, passwords) |
-| `station_pairing` | pairing | `admin` (pair, verification code, cancel, unpair) |
+| `station_pairing` | pairing | `admin` (show or enter the one-time pairing code, cancel, unpair) |
 | `device_pairing` | pairing | `admin` (pair extra hardware such as the HTFP UI: show a code, cancel, paired devices; [device-pairing.md](../integration/device-pairing.md)) |
 | `station_locations` | locations | `admin` (stations, pad, FC launch site, manual rocket position) |
 | `sequence_access` | sequence_access | `admin` |

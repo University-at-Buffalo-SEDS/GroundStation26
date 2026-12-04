@@ -45,7 +45,13 @@ the real serializer (docs/backend/terrain.md). `studio/view`, `studio/take`
 manager's `GET /api/studio`, a fade take and the programme page's resolved
 scene on a station without cameras; the station's diagrams are pinned to one
 placeholder source, since the diagram files change on their own
-(docs/media/stream-manager.md).
+(docs/media/stream-manager.md). `station-pairing/*` is the station pairing
+status (`GET /api/station/pairing` and the start, join, cancel and unpair
+replies): the primary showing its one-time code to an administrator, the same
+status for anyone else (no code), a failed RRLS attempt on both stations, the
+RRLS waiting for the primary and a saved pairing. It is assembled from the
+real exchange and status types, since the pairing worker is process-wide
+(docs/backend/rrls.md).
 
 Values that change from run to run (tickets, boot epochs, random ids, clock
 readings, process-wide counters) are replaced by fixed values of the same type

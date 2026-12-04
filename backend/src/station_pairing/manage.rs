@@ -269,7 +269,7 @@ pub(crate) fn start(state: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>>
 }
 
 #[derive(serde::Serialize)]
-struct StatusBody {
+pub(crate) struct StatusBody {
     role: &'static str,
     paired: bool,
     source: Option<&'static str>,
@@ -284,41 +284,69 @@ struct StatusBody {
     exchange: Option<exchange::View>,
     primary_link: Option<serde_json::Value>,
 }
-fn status_body(can_manage: bool) -> StatusBody {
-    let role = if crate::rrls::is_rrls() {
-        "rrls"
-    } else {
-        "primary"
-    };
-    let configured = configured_path();
-    let (pairing, error) = match super::Pairing::load() {
+/// Everything the pairing page shows, gathered by `status_body`.
+pub(crate) struct StatusInput {
+    pub rrls: bool,
+    pub configured: Option<(PathBuf, bool)>,
+    pub loaded: anyhow::Result<Option<super::Pairing>>,
+    pub boot: Option<Option<String>>,
+    pub exchange: Option<exchange::View>,
+    pub radio_available: bool,
+    pub primary_link: Option<serde_json::Value>,
+}
+pub(crate) fn status_from(input: StatusInput, can_manage: bool) -> StatusBody {
+    let (pairing, error) = match input.loaded {
         Ok(p) => (p, None),
         Err(e) => (None, Some(e.to_string())),
     };
     let fingerprint = pairing.as_ref().map(|p| fingerprint(&p.public.verify_key));
-    let boot = BOOT.get().cloned().flatten();
-    let now = mesh_now().map(|(_, now)| now).unwrap_or(0);
-    let exchange = worker().and_then(|w| w.lock().unwrap().exchange.view(now));
+    let mut exchange = input.exchange;
+    if !can_manage {
+        // The one-time code is for the administrator who shows it.
+        if let Some(view) = exchange.as_mut() {
+            view.code = None;
+        }
+    }
     StatusBody {
-        role,
+        role: if input.rrls { "rrls" } else { "primary" },
         paired: pairing.is_some(),
-        source: configured
+        source: input
+            .configured
             .as_ref()
             .map(|(_, managed)| if *managed { "ui" } else { "environment" }),
         error,
         station_id: pairing.as_ref().map(|p| p.public.station_id.clone()),
-        peers: pairing.as_ref().map(|p| p.public.peers.clone()).unwrap_or_default(),
-        restart_required: BOOT.get().is_some() && fingerprint != boot,
+        peers: pairing
+            .as_ref()
+            .map(|p| p.public.peers.clone())
+            .unwrap_or_default(),
+        restart_required: input.boot.as_ref().is_some_and(|boot| fingerprint != *boot),
         fingerprint,
         can_manage,
-        radio_available: worker().is_some(),
-        unpair_available: configured.is_some_and(|(_, managed)| managed),
+        radio_available: input.radio_available,
+        unpair_available: input.configured.is_some_and(|(_, managed)| managed),
         exchange,
-        primary_link: crate::rrls::is_rrls().then(|| {
-            let s = crate::command_proxy::status();
-            serde_json::json!({"connected": s.connected, "available": s.available, "reason": s.reason})
-        }),
+        primary_link: input.primary_link,
     }
+}
+fn status_body(can_manage: bool) -> StatusBody {
+    let now = mesh_now().map(|(_, now)| now).unwrap_or(0);
+    let rrls = crate::rrls::is_rrls();
+    status_from(
+        StatusInput {
+            rrls,
+            configured: configured_path(),
+            loaded: super::Pairing::load(),
+            boot: BOOT.get().cloned(),
+            exchange: worker().and_then(|w| w.lock().unwrap().exchange.view(now)),
+            radio_available: worker().is_some(),
+            primary_link: rrls.then(|| {
+                let s = crate::command_proxy::status();
+                serde_json::json!({"connected": s.connected, "available": s.available, "reason": s.reason})
+            }),
+        },
+        can_manage,
+    )
 }
 #[expect(
     clippy::result_large_err,
@@ -355,12 +383,24 @@ struct StartBody {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ConfirmBody {
+struct JoinBody {
+    /// The one-time code shown on the primary.
     code: String,
+    #[serde(default)]
+    own_url: Option<String>,
+}
+/// New pairings only: an existing pairing stays as it is until unpaired.
+fn refuse_when_paired(configured: Option<&(PathBuf, bool)>) -> Option<Response> {
+    configured.map(|_| {
+        conflict(
+            "This station already has a pairing. Unpair it first (an environment pairing must be removed from the service configuration).",
+        )
+    })
 }
 fn conflict(message: impl Into<String>) -> Response {
     (StatusCode::CONFLICT, message.into()).into_response()
 }
+/// Primary: open a window and show a one-time code.
 async fn start_pairing(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -369,47 +409,45 @@ async fn start_pairing(
     if let Err(e) = admin(&state, &headers).await {
         return e;
     }
-    if configured_path().is_some() {
-        return conflict(
-            "This station already has a pairing. Unpair it first (an environment pairing must be removed from the service configuration).",
-        );
+    if let Some(refused) = refuse_when_paired(configured_path().as_ref()) {
+        return refused;
     }
     let (Some(lock), Some((_, now))) = (worker(), mesh_now()) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Pairing from the UI needs the GroundStation–RRLS radio role on this station.",
-        )
-            .into_response();
+        return no_radio();
     };
     let mut w = lock.lock().unwrap();
     match w.exchange.start(body.own_url.as_deref(), now) {
         Ok(()) => {
             w.last_saved_error = None;
             drop(w);
+            log::info!(
+                "Station pairing window opened; a one-time code is shown to the administrator"
+            );
             Json(status_body(true)).into_response()
         }
         Err(e) => conflict(e),
     }
 }
-async fn confirm_pairing(
+/// RRLS: use the code shown on the primary.
+async fn join_pairing(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<ConfirmBody>,
+    Json(body): Json<JoinBody>,
 ) -> Response {
     if let Err(e) = admin(&state, &headers).await {
         return e;
     }
+    if let Some(refused) = refuse_when_paired(configured_path().as_ref()) {
+        return refused;
+    }
     let (Some(lock), Some((mesh, now))) = (worker(), mesh_now()) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "No pairing window is open.",
-        )
-            .into_response();
+        return no_radio();
     };
     let result = tokio::task::spawn_blocking(move || {
         let mut w = lock.lock().unwrap();
-        let effects = w.exchange.confirm(&body.code, now)?;
-        Ok::<_, String>(apply(&mut w, effects))
+        w.exchange.join(&body.code, body.own_url.as_deref(), now)?;
+        w.last_saved_error = None;
+        Ok::<_, String>(w.exchange.poll(now, true).send)
     })
     .await
     .unwrap_or_else(|_| Err("pairing worker failed".into()));
@@ -422,6 +460,13 @@ async fn confirm_pairing(
         }
         Err(e) => conflict(e),
     }
+}
+fn no_radio() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Pairing from the UI needs the GroundStation–RRLS radio role on this station.",
+    )
+        .into_response()
 }
 async fn cancel_pairing(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = admin(&state, &headers).await {
@@ -462,7 +507,7 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/station/pairing", get(get_status))
         .route("/api/station/pairing/start", post(start_pairing))
-        .route("/api/station/pairing/confirm", post(confirm_pairing))
+        .route("/api/station/pairing/join", post(join_pairing))
         .route("/api/station/pairing/cancel", post(cancel_pairing))
         .route("/api/station/pairing/unpair", post(unpair))
 }
@@ -545,6 +590,57 @@ mod tests {
             vec!["https://192.168.3.7".to_string()]
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn input(exchange: Option<exchange::View>) -> StatusInput {
+        StatusInput {
+            rrls: false,
+            configured: None,
+            loaded: Ok(None),
+            boot: Some(None),
+            exchange,
+            radio_available: true,
+            primary_link: None,
+        }
+    }
+    #[test]
+    fn only_administrators_see_the_one_time_code() {
+        let mut primary = Exchange::new(Side::Primary);
+        primary.start_with_code("7K3M-9QXA", "https://gs.local", 0);
+        let admin = serde_json::to_value(status_from(input(primary.view(1)), true)).unwrap();
+        assert_eq!(admin["exchange"]["code"], "7K3M-9QXA");
+        assert_eq!(admin["exchange"]["phase"], "show_code");
+        let viewer = serde_json::to_value(status_from(input(primary.view(1)), false)).unwrap();
+        assert!(viewer["exchange"]["code"].is_null());
+        assert_eq!(viewer["exchange"]["phase"], "show_code");
+        assert!(!viewer.to_string().contains("9QXA"));
+    }
+    #[test]
+    fn an_existing_pairing_is_kept_and_new_pairing_is_refused_until_unpaired() {
+        let root =
+            std::env::temp_dir().join(format!("gs-pair-keep-{:016x}", rand::random::<u64>()));
+        save(&root, &bundle(Side::Rrls)).unwrap();
+        let file = root.join("pairing.json");
+        let configured = Some((file.clone(), true));
+        assert!(refuse_when_paired(configured.as_ref()).is_some());
+        assert!(refuse_when_paired(None).is_none());
+        let pairing = super::super::Pairing::from_file(&file).unwrap();
+        let fingerprint_before = fingerprint(&pairing.public.verify_key);
+        let status = status_from(
+            StatusInput {
+                configured,
+                loaded: Ok(Some(pairing)),
+                boot: Some(Some(fingerprint_before.clone())),
+                ..input(None)
+            },
+            true,
+        );
+        let status = serde_json::to_value(status).unwrap();
+        assert_eq!(status["paired"], true);
+        assert_eq!(status["fingerprint"], fingerprint_before);
+        assert_eq!(status["restart_required"], false);
+        assert_eq!(status["peers"][0]["id"], "primary");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

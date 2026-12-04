@@ -208,29 +208,84 @@ Pairing is opt-in. It gives both stations one persistent application signing
 identity, independent of HTTP, HTTPS certificates, or a reverse proxy.
 
 **From the UI (no file copying).** Both stations need their radio roles and the
-RRLS must hear the primary. On each station an application administrator opens
-**Settings > Ground Station > Station pairing**, checks the station's own address (as apps
-reach it, prefilled from the current connection) and selects **Start pairing**
-within five minutes of each other. The stations exchange keys over the radio
-and each shows the same six-digit code. Compare the two screens, type the code
-on each station and confirm. Nothing is saved until both admins confirm: the
-primary saves after its admin confirmed and the RRLS proved, with the new
-identity, that its admin confirmed the same code; the RRLS saves on the
-primary's signed reply. Then restart both services so signed control, settings
-and checklist sync, mode sync and handover start with the new identity. The
-page shows paired or not paired, the peer and its address, a short identity
-fingerprint (the same on both stations), whether a restart is still needed and,
-on RRLS, whether the primary accepts signed requests. **Unpair** deletes that
-station's identity; unpair the other station too and restart both.
+RRLS must hear the primary. The primary shows a one-time code; the RRLS's
+administrator enters it. Nothing else needs comparing or confirming.
 
-How it works: an ephemeral X25519 agreement over the existing settings channel.
-The RRLS commits to its key before it sees the primary's, so a relay in the
-middle gets one guess in a million at matching the codes. The primary generates
-the seed and installation id and sends them encrypted under the agreed key
-(ChaCha20-Poly1305). The result is exactly the `pair_stations.py` layout,
-written to `data/station-pairing/` under the service working directory
+1. On the **primary**, an application administrator opens **Settings > Ground
+   Station > Station pairing** and selects **Show a pairing code**. The page shows
+   an 8-character code such as `7K3M-9QXA`, how long it stays valid (five
+   minutes) and how many tries are left (three).
+2. Read the code to the RRLS operator (voice, radio, in person). Do not send a
+   screenshot to a shared channel: anyone who has the code within its five
+   minutes can try to use it.
+3. On the **RRLS**, an application administrator opens the same page, types the
+   code into **Code from the primary** (upper or lower case, with or without the
+   hyphen; `O`/`I`/`L` are read as `0`/`1`) and selects **Pair**.
+4. Within a few seconds both pages show **Paired**. Restart both services so
+   signed control, settings and checklist sync, mode sync and handover start
+   with the new identity.
+
+If the RRLS reports that the primary's answer did not match, the code was
+mistyped, expired or used up, or another station answered: check the code on
+the primary and enter it again. Each RRLS try uses one of the code's three
+tries; after three failed tries, or after five minutes, the code is void and
+the primary's administrator shows a new one. A code works for one pairing
+only. **Cancel** on either station stops the attempt; nothing is saved. The
+page shows paired or not paired, the peer and its address, a short identity
+fingerprint (the same on both stations), whether a restart is still needed
+and, on RRLS, whether the primary accepts signed requests. **Unpair** deletes
+that station's identity; unpair the other station too and restart both. A
+station that is already paired (from the UI or `GS_STATION_PAIRING_FILE`)
+refuses to start or join a new pairing until it is unpaired, and existing
+pairings keep working unchanged: the saved files have the same layout as
+before. Only administrators see the code; other accounts see that a window is
+open. The code is never written to the log.
+
+How it works (`backend/src/station_pairing/exchange.rs`, protocol `SP\x02` on the
+existing settings channel):
+
+| Frame | From | Carries |
+|---|---|---|
+| HELLO | RRLS | random nonce, the RRLS's ephemeral X25519 key XOR a mask, its URL |
+| KEY | primary | the primary's masked X25519 key, its URL, the new seed and installation id sealed (ChaCha20-Poly1305) under the session key |
+| CONFIRM | RRLS | Ed25519 signature by the new identity over the transcript |
+| DONE | primary | the same from the primary |
+
+Each mask is SHA-256 of the sender's role, the nonce and the code. The session
+key is HKDF-SHA256 with the transcript hash (nonce, both masked keys, both URLs,
+both unmasked keys) as salt over the X25519 output and the code. This is an
+encrypted key exchange (EKE, a password-authenticated key exchange):
+
+- Without the code, a station unmasks the other's key to an unrelated point,
+  agrees on a different key and the sealed identity does not open. A wrong,
+  expired or swapped key therefore saves nothing on either side; the RRLS
+  reports the failure, which uses up one of the code's tries.
+- A relay in the middle that does not know the code cannot test guesses
+  offline. To check a candidate it would need the X25519 product of an honest
+  station's secret with a point whose discrete log nobody knows (the
+  computational Diffie-Hellman problem); it can only build one candidate into
+  the key it sends, so each try is one online guess. The primary answers at
+  most three HELLOs per code.
+- Unmasking with a wrong candidate gives a curve or a twist point with about
+  equal odds, so each honest masked key a relay sees can rule out about half the
+  candidates: at most one bit per HELLO and KEY, six per code. With 40-bit
+  codes and three tries the chance of a successful relay is at most about
+  3 in 2^34 (under one in five billion), against one in a million for the
+  six-digit comparison it replaces.
+- A passive listener learns nothing about the seed (that needs the X25519
+  secret). The URLs and both keys are bound into the transcript, so neither can
+  be changed in flight.
+- Nothing is written until the RRLS has opened the bundle: the primary saves
+  only on a CONFIRM signed by the identity it just sealed, the RRLS on the
+  primary's signed DONE. A lost DONE is repeated on the RRLS's next CONFIRM
+  while the window is open.
+
+The result is exactly the `pair_stations.py` layout, written to
+`data/station-pairing/` under the service working directory
 (`GS_STATION_PAIRING_DIR` overrides), with the seed file mode 0600. The
 exchange adds a few hundred bytes of radio traffic only while a window is open.
+Frames of the retired compare-the-codes exchange (`SP\x01`) are ignored, so
+pair both stations with the same software version.
 
 **From the command line.** Provision both bundles on a trusted machine:
 

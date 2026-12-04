@@ -1,0 +1,30 @@
+{
+  "can_manage": true,
+  "error": null,
+  "exchange": {
+    "attempts_left": 1,
+    "code": null,
+    "expires_in_ms": 259995,
+    "message": "Paired. Restart this station's service to activate it.",
+    "peer_url": "http://rrls.local:3000",
+    "phase": "saved"
+  },
+  "fingerprint": "80AC-BB1B-A9C2",
+  "paired": true,
+  "peers": [
+    {
+      "id": "rrls",
+      "role": "rrls",
+      "urls": [
+        "http://rrls.local:3000"
+      ]
+    }
+  ],
+  "primary_link": null,
+  "radio_available": true,
+  "restart_required": true,
+  "role": "primary",
+  "source": "ui",
+  "station_id": "primary",
+  "unpair_available": true
+}

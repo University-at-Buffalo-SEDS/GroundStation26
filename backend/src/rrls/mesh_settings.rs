@@ -190,7 +190,7 @@ impl Mesh {
         // Conservative existing peer rates: Primary may use15%, standby RRLS25%.
         let peer_min_bytes_per_second =
             usable * if self.role == Role::Primary { 25 } else { 15 } / 800;
-        // Pairing frames (at most ~120 B) always travel whole. A probe that
+        // Pairing frames (at most ~270 B) always travel whole. A probe that
         // gets no OFFER costs PROBE_MS plus a 30 s legacy cooldown per step,
         // which stalled BUNDLE and DONE past the pairing window.
         let pairing = crate::station_pairing::exchange::recognizes(payload);
