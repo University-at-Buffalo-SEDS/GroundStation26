@@ -255,6 +255,17 @@
     },
     {
       "editable": false,
+      "id": "device_pairing",
+      "label": "Pair extra hardware",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "pairing"
+    },
+    {
+      "editable": false,
       "id": "station_locations",
       "label": "Station locations",
       "requires": [

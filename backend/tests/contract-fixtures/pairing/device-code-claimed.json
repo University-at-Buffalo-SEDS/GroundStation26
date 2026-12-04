@@ -1,0 +1,12 @@
+{
+  "claimed_at_ms": 1,
+  "device_name": "HTFP test stand",
+  "expires_at_ms": 1,
+  "expires_in_ms": 1,
+  "id": "0123456789abcdef",
+  "kind": "HTFP",
+  "label": "Test stand laptop",
+  "reason": null,
+  "state": "claimed",
+  "token_id": "fedcba9876543210"
+}

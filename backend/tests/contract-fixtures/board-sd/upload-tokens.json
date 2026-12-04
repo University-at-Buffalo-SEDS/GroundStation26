@@ -5,6 +5,7 @@
     "id": "0123456789abcdef",
     "issuer": "administrator",
     "label": "HTFP UI",
+    "paired": null,
     "permissions": [
       "upload_board_data"
     ]

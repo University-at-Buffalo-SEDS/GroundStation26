@@ -158,9 +158,14 @@ streaming.
 The permission, the board data upload tokens (`gsu1.…`) and accounts are
 described once, for both this endpoint and the SD upload, in
 [external-board-sd-format.md](external-board-sd-format.md) section 5.1. In
-short: an administrator issues an upload token (Data Export tab › Recordings ›
-Upload board SD files › Board data upload tokens (administrators), or
-`POST /api/admin/upload-tokens`); it reaches
+short: the HTFP UI **pairs** with the station and receives its upload token
+by itself ([device-pairing.md](device-pairing.md): an administrator shows a
+code under Settings › Ground Station › Pairing › Pair extra hardware, the HTFP
+operator enters it in the HTFP UI's Pair with station, which calls
+`POST /api/pairing/claim`). An administrator can still issue a token by hand
+(Data Export tab › Recordings › Upload board SD files › Board data upload
+tokens (administrators), or `POST /api/admin/upload-tokens`). Either token
+reaches
 `POST /api/ingest/live/HTFP`, `GET /api/ingest/live/HTFP` and the SD upload
 endpoints, nothing else. Every reply carries `server_utc_ms` and the launch
 clock, so the token alone is enough to stream.
@@ -171,7 +176,8 @@ clock, so the token alone is enough to stream.
 **Use plain HTTP for the HTFP client:** `http://<station>:3000`. The
 station's HTTPS certificate is self-signed; a client that wants HTTPS must
 load the station's certificate (`$GS_TLS_DIR/cert.pem` on the station) as its
-CA, or the TLS handshake fails. The token is a bearer secret either way: keep
+CA, or pin the `tls_cert_sha256` its pairing answer carries
+([device-pairing.md](device-pairing.md)), or the TLS handshake fails. The token is a bearer secret either way: keep
 the HTFP on the station's own network.
 
 ### Request
@@ -366,6 +372,11 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
 
 ### The HTFP client (analog_tears `ui/UI/gs_link.py`)
 
+* Its token comes from pairing: Pair with station sends the station address
+  and the code an administrator shows to `POST /api/pairing/claim`
+  ([device-pairing.md](device-pairing.md)) with a stable `device_id`, and
+  keeps the returned `token` (and `tls_cert_sha256` for HTTPS). A `401` later
+  (revoked, expired, issuer no longer an administrator) means pair again.
 * `POST /api/ingest/live/HTFP` every 150 ms with a board data upload token;
   an empty batch is a heartbeat; `launch_clock` and `t0_utc_ms` come from the
   replies.

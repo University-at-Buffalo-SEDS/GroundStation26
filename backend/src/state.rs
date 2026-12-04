@@ -173,6 +173,8 @@ thread_local! {
 pub struct AppState {
     /// Status routes pushed over `/ws` (`resource_push`).
     pub(crate) resource_push: Arc<crate::resource_push::Hub>,
+    /// Pair extra hardware: live pairing codes and claim limits (`device_pairing`).
+    pub(crate) device_pairing: Arc<crate::device_pairing::Registry>,
     pub(crate) fill_recording: std::sync::Arc<crate::fill_recording::Runtime>,
     pub(crate) control_ingress: Arc<crate::control_ingress::Registry>,
     /// Optional ring buffer for full telemetry packets (not JSON)

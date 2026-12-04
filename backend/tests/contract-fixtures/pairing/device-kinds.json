@@ -1,0 +1,11 @@
+[
+  {
+    "description": "The external test-fire data board and its desktop UI (analog_tears). It streams live load and pressure data and uploads its launch files; data only: it never sequences, sets the launch clock or decides anything.",
+    "instructions": "Enter this code in the HTFP UI: Pair with station.",
+    "kind": "HTFP",
+    "label": "HTFP test-fire data board",
+    "permissions": [
+      "upload_board_data"
+    ]
+  }
+]

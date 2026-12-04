@@ -1,0 +1,10 @@
+{
+  "code": "7Q4M-K2XD",
+  "expires_at_ms": 1,
+  "expires_in_ms": 1,
+  "id": "0123456789abcdef",
+  "instructions": "Enter this code in the HTFP UI: Pair with station.",
+  "kind": "HTFP",
+  "label": "Test stand laptop",
+  "ttl_hours": 8760
+}

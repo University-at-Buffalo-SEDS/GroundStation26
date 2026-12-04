@@ -247,6 +247,14 @@ pub const ENTRIES: &[Entry] = &[
         label: "Station pairing",
         requires: &[&[Admin]],
     },
+    // /api/pairing/device-codes*: pair extra hardware (the HTFP UI and later
+    // kinds) with a code shown here and entered on the device.
+    Entry {
+        id: "device_pairing",
+        section: "pairing",
+        label: "Pair extra hardware",
+        requires: &[&[Admin]],
+    },
     // POST /api/station_positions: stations, pad, FC launch site, rocket.
     Entry {
         id: "station_locations",
