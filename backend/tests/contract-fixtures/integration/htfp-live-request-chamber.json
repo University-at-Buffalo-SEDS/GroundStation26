@@ -1,5 +1,7 @@
 {
+  "kg1000_absent": false,
   "kg50_absent": false,
+  "pressure_absent": false,
   "pressure_role": "chamber",
   "samples": [
     {

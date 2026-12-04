@@ -25,9 +25,9 @@ pub(super) async fn htfp_live(out: &mut Fixtures) {
         (0..5)
             .map(|i| crate::htfp_live::SampleIn {
                 utc_ms: T0 + i,
-                kg1000: 0.42 + i as f64 * 0.01,
+                kg1000: Some(0.42 + i as f64 * 0.01),
                 kg50: Some(7.95),
-                load_kg: 0.42 + i as f64 * 0.01,
+                load_kg: Some(0.42 + i as f64 * 0.01),
                 tank_psi: Some(612.4),
                 chamber_psi: None,
             })
@@ -99,9 +99,9 @@ pub(super) async fn htfp_live(out: &mut Fixtures) {
         (0..5)
             .map(|i| crate::htfp_live::SampleIn {
                 utc_ms: T0 + i,
-                kg1000: 0.42 + i as f64 * 0.01,
+                kg1000: Some(0.42 + i as f64 * 0.01),
                 kg50: Some(7.95),
-                load_kg: 0.42 + i as f64 * 0.01,
+                load_kg: Some(0.42 + i as f64 * 0.01),
                 tank_psi: None,
                 chamber_psi: Some(14.2),
             })

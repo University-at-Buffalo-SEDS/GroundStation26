@@ -208,19 +208,24 @@ JSON Schema:
                   "description": "Older form of pressure_role != ox_tank (HTFP not a tank PT candidate, missing tank_psi no fault); when both are sent they must agree"},
     "kg50_absent": {"type": "boolean", "default": false,
                   "description": "The HTFP has no calibrated 50 kg cell: kg50 is omitted and load_kg is kg1000; no fault"},
+    "kg1000_absent": {"type": "boolean", "default": false,
+                  "description": "The HTFP has no usable 1000 kg cell (not fitted, uncalibrated or faulted): kg1000 and load_kg are omitted, the PT still streams; no fault. Only to a station whose replies list it in features"},
+    "pressure_absent": {"type": "boolean", "default": false,
+                  "description": "The HTFP PT is in fault: tank_psi / chamber_psi omitted, their absence no fault. Only to a station whose replies list it in features"},
     "samples": {
       "type": "array", "maxItems": 1000,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["utc_ms", "kg1000", "load_kg"],
+        "required": ["utc_ms"],
         "properties": {
           "utc_ms": {"type": "integer", "description": "GS network UTC ms of the sample, strictly increasing"},
-          "kg1000": {"type": "number", "minimum": -200, "maximum": 1500},
+          "kg1000": {"type": ["number", "null"], "minimum": -200, "maximum": 1500,
+                     "description": "Required unless kg1000_absent (counted in kg1000_missing otherwise)"},
           "kg50": {"type": ["number", "null"], "minimum": -100, "maximum": 150,
                    "description": "Required unless kg50_absent; omit or null when kg50_absent"},
-          "load_kg": {"type": "number", "minimum": -200, "maximum": 1700,
-                      "description": "kg1000 with the KG50 unloading, section 1"},
+          "load_kg": {"type": ["number", "null"], "minimum": -200, "maximum": 1700,
+                      "description": "kg1000 with the KG50 unloading, section 1; null without a valid kg1000 (or, unless kg50_absent, kg50)"},
           "tank_psi": {"type": ["number", "null"], "minimum": -50, "maximum": 2500,
                        "description": "Only with pressure_role ox_tank; omit or null otherwise"},
           "chamber_psi": {"type": ["number", "null"], "minimum": -50, "maximum": 2500,
@@ -287,19 +292,31 @@ Timestamps are GS network time: sync the HTFP clock from
   omitted): the whole batch is refused with `400 pressure_role` and a
   message naming the field and the role
   (`integration/htfp-live-reply-role-contradiction.json`).
-* Per sample, dropped and counted, the rest of the batch accepted:
-  - `utc_ms` at or before the stream's last accepted sample (a resend, or out
-    of order inside the batch): `duplicates`;
-  - a value outside its range above (`tank_psi` and `chamber_psi` included):
-    `out_of_range`.
-* `kg50` missing while `kg50_absent` is false: the sample is dropped and
-  counted in `kg50_missing` (its `load_kg` has no defined unloading term).
-  With `kg50_absent: true` a missing `kg50` is no fault, a value sent anyway
-  is ignored, and the station records `kg50` as null.
+* Per sample: `utc_ms` at or before the stream's last accepted sample (a
+  resend, or out of order inside the batch) is dropped and counted in
+  `duplicates`.
+* Per field (one bad value never drops the rest of the sample or the batch;
+  `features` lists `per_field_validation`): a value outside its range above,
+  or not finite, is recorded as null and counted in `kg1000_out_of_range`,
+  `kg50_out_of_range`, `load_out_of_range` or `psi_out_of_range`;
+  `out_of_range` counts the samples that had at least one such field. A
+  saturated 1000 kg cell (e.g. 4075 kg) so still lets the PT through.
+* `load_kg` is recorded only with a valid `kg1000` and, unless `kg50_absent`,
+  a valid `kg50` (otherwise null: its unloading term is undefined).
+* `kg1000` missing while `kg1000_absent` is false: counted in
+  `kg1000_missing`, the sample is kept with `kg1000` and `load_kg` null. With
+  `kg1000_absent: true` it is no fault and a value sent anyway is ignored.
+* `kg50` missing while `kg50_absent` is false: counted in `kg50_missing`, the
+  sample is kept with `kg50` and `load_kg` null. With `kg50_absent: true` a
+  missing `kg50` is no fault, a value sent anyway is ignored, and the station
+  records `kg50` as null.
+* A sample left with no valid value at all is dropped and counted in
+  `no_values`.
 * `tank_psi` missing in the `ox_tank` role, or `chamber_psi` missing in the
   `chamber` role: the sample is accepted and counted in `tank_psi_missing` /
   `chamber_psi_missing` (fault indicators, also in `flags`). In the other
-  roles the field's absence is no fault.
+  roles, and with `pressure_absent: true` (the HTFP PT in fault), the
+  field's absence is no fault and a value sent anyway is ignored.
 * Clock skew, `clock_skew_ms = GS network now - newest utc_ms` (positive: late):
   - -250 ms to +5 s: accepted;
   - -2 s to -250 ms, or +5 s to +30 s: accepted, `flags` has `clock_skew`;
@@ -328,13 +345,16 @@ Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
   "status": "ok",
   "seq": 4711,
   "accepted": 5, "duplicates": 0, "out_of_range": 0, "tank_psi_missing": 1, "chamber_psi_missing": 0,
-  "kg50_missing": 0,
+  "kg50_missing": 0, "kg1000_missing": 0, "no_values": 0,
+  "kg1000_out_of_range": 0, "kg50_out_of_range": 0, "load_out_of_range": 0, "psi_out_of_range": 0,
   "last_accepted_utc_ms": 1767225600004,
   "server_utc_ms": 1767225600090,
   "clock_skew_ms": 86,
   "flags": ["tank_psi_missing"],
   "retry_after_ms": null,
   "max_samples_per_batch": 1000,
+  "features": ["kg1000_absent", "pressure_absent", "per_field_validation"],
+  "limits": {"batches_per_s": 20, "samples_per_s": 2500},
   "launch_clock": {"kind": "t_minus", "anchor_timestamp_ms": 1767225590000, "duration_ms": 10000},
   "t0_utc_ms": 1767225600000,
   "tank_pressure_source": {
@@ -361,6 +381,7 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
 
 * At most 20 batches and 2500 samples per second (one-second window), 1000
   samples and 256 KiB per batch. Over the limit: `429`, `retry_after_ms` 500.
+  Replies advertise the limits as `limits` (`batches_per_s`, `samples_per_s`).
 * The recorder takes a batch only when the station's database queue keeps at
   least half its capacity free after it; otherwise `503 busy`. A batch that
   filled it midway is `503 partial`: the samples up to `last_accepted_utc_ms`
@@ -382,19 +403,26 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
   replies.
 * Network time: the offset from the reply with the shortest round trip of
   the last 10 `server_utc_ms` replies (none over 200 ms). Samples are sent
-  only once the clock is valid; the HTFP UI stamps its rows as network time
-  (and so starts streaming samples) about 20 s after the clock first synced,
-  once the board's own time sync has caught up. Until then the batches are
-  heartbeats.
-* After `429` or `503`: it keeps its buffer (about 10 s at 1 kHz) and resends
-  everything after `last_accepted_utc_ms` on its next 150 ms tick
-  (duplicates are dropped); a client may also wait `retry_after_ms`.
+  only once the clock is valid. The HTFP UI streams a block as soon as the
+  board reports its time synced and the block's board-mapped time agrees
+  with the UI's network time on arrival (-250 ms to +1 s late); while they
+  disagree (the board still holds syncs from before the station clock) the
+  batches are heartbeats. The UI shows this as its Time sync indicator.
+* Pacing: at most 300 samples per 150 ms batch (2000 samples/s), under the
+  2500 samples/s limit even while it drains a backlog.
+* After `429` or `503`: it keeps its buffer (about 10 s at 1 kHz) and waits
+  `retry_after_ms` before resending everything after `last_accepted_utc_ms`
+  (duplicates are dropped). Its status line names which: rate limit or
+  recorder busy.
 * After `409 clock_skew`: it drops the samples of that batch and resyncs the
   clock from the reply. Other refusals (`409 stream_conflict` included) show
   in its status line; it keeps its buffer and tries again on the next tick.
 * `tank_pressure_disabled` follows the operator setting and is always sent;
   `pressure_role` is sent only for `chamber`; `kg50_absent` is set when the
-  HTFP has no calibrated 50 kg cell.
+  HTFP has no calibrated 50 kg cell (or it is faulted). `kg1000_absent` is
+  set when the 1000 kg cell is uncalibrated or faulted, but only to a station
+  whose replies list `kg1000_absent` in `features`; an older station gets no
+  samples from such a channel (it requires `kg1000`).
 
 ### What the station does with the samples
 
@@ -426,7 +454,7 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
 `connected` (a batch in the last 2 s), `stream_id`, `last_batch_age_ms`,
 `last_accepted_utc_ms`, `clock_skew_ms`, `pressure_role` (the last batch's,
 `ox_tank` before any), `tank_pressure_disabled` (`pressure_role != ox_tank`),
-`kg50_absent`, `batches`, `refused`, `totals` (the counts above),
+`kg50_absent`, `kg1000_absent`, `pressure_absent`, `batches`, `refused`, `totals` (the counts above),
 `tank_pressure_source`, `chamber_pressure_source` and `chamber_stand_in`
 (TEMPORARY, section 3.2: the HTFP chamber PT is shown as the DAQ chamber
 pressure now).
