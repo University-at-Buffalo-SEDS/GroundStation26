@@ -1392,6 +1392,7 @@ const RECORDING: &[Spec] = &[
         summary: "Launch (HITL runs in HITL), every abort, every station sequence run (fill, nitrogen test, valve self-test, turbocharge, cold flow, igniter sequence), the integrated ground test, DAQ DAC sweeps and operator snapshots are copied out of the rolling store, with their pre-roll and post-roll, into their own folders with a manifest. Captures are never deleted automatically.",
         details: &[
             "Launch: from {recording.launch_pre_roll_s} s before Launch until Landed, Recovery, Aborted or Idle, plus {recording.launch_post_roll_s} s.",
+            "A launch with no flight state (no Flight Computer, and in HITL no station FLIGHT_STATE Launch) is captured from the countdown start instead, until the T-clock reset, an abort, or 5 minutes after T0. Recording only: the clock, launch and abort are unchanged.",
             "While a capture is pending, the rolling store keeps the segments it needs.",
             "Only an administrator can delete a capture; each deletion is logged with the name.",
             "Board SD launch files (FC and DAQ) follow the launch capture: downloaded DAQ files and any imported FC or DAQ launch file are matched by their network-UTC rows and saved unchanged in the capture's board_sd folder, with the minute before launch cut from the board's ordinary file when the station has it.",
@@ -1399,6 +1400,7 @@ const RECORDING: &[Spec] = &[
         modes: ALL,
         enforced_in: &[
             "backend/src/recording_store.rs:observe_flight_state",
+            "backend/src/recording_store.rs:observe_launch_clock",
             "backend/src/recording_store.rs:observe_sequence",
             "backend/src/recording_store.rs:materialize",
         ],

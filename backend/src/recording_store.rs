@@ -539,9 +539,7 @@ pub(crate) fn observe_flight_state(state: &AppState, code: i64) {
     ]
     .iter()
     .any(|s| *s as i64 == code);
-    let flight_open = [EventKind::Launch, EventKind::Hitl]
-        .into_iter()
-        .find(|k| state.recording_store.is_open(*k, FLIGHT_KEY));
+    let flight_open = open_flight_capture(state);
     if in_flight && flight_open.is_none() {
         begin(
             state,
@@ -563,7 +561,11 @@ pub(crate) fn observe_flight_state(state: &AppState, code: i64) {
             Some("Recovery")
         } else if code == F::Aborted as i64 {
             Some("Aborted")
-        } else if code == F::Idle as i64 || code == F::Startup as i64 {
+        } else if (code == F::Idle as i64 || code == F::Startup as i64)
+            && !opened_by_launch_clock(state, kind)
+        {
+            // A capture the launch clock opened has no flight state to return
+            // to idle: it ends when the clock is reset (`observe_launch_clock`).
             Some("Station returned to idle")
         } else {
             None
@@ -580,6 +582,164 @@ pub(crate) fn observe_flight_state(state: &AppState, code: i64) {
         EventKind::Abort.title(),
         "Left the aborted state",
     );
+}
+
+/// `details.trigger` of a launch capture the station's launch clock opened.
+pub(crate) const LAUNCH_CLOCK_TRIGGER: &str = "launch_clock";
+
+/// The launch (or HITL run) capture still recording, if any.
+fn open_flight_capture(state: &AppState) -> Option<EventKind> {
+    [EventKind::Launch, EventKind::Hitl]
+        .into_iter()
+        .find(|k| state.recording_store.is_open(*k, FLIGHT_KEY))
+}
+
+fn opened_by_launch_clock(state: &AppState, kind: EventKind) -> bool {
+    state
+        .recording_store
+        .open_trigger(kind, FLIGHT_KEY)
+        .as_deref()
+        == Some(LAUNCH_CLOCK_TRIGGER)
+}
+
+/// The station already follows a flight state for this launch: its own
+/// FLIGHT_STATE Launch (every mode but HITL publishes one when Launch is
+/// accepted) or the FC's, both of which move the local state and write the
+/// FLIGHT_STATE row that opens the capture. Never waits: a busy state lock
+/// counts as no source (the capture then opens here and the row joins it).
+fn station_follows_flight_state(state: &AppState) -> bool {
+    use crate::types::FlightState as F;
+    state.state.try_lock().is_ok_and(|s| {
+        matches!(
+            *s,
+            F::Launch
+                | F::Ascent
+                | F::Coast
+                | F::Apogee
+                | F::Descent
+                | F::Reefing
+                | F::InFlight
+                | F::Landed
+                | F::Recovery
+                | F::Aborted
+        )
+    })
+}
+
+/// The Flight Computer was heard within the board-seen timeout (the board
+/// status table every dashboard shows). Never waits: busy counts as not heard.
+fn flight_computer_heard(state: &AppState) -> bool {
+    state.board_status.try_lock().is_ok_and(|map| {
+        map.get(&crate::types::Board::FlightComputer)
+            .and_then(|s| s.last_seen_instant)
+            .is_some_and(|at| {
+                at.elapsed().as_millis() <= u128::from(crate::state::BOARD_SEEN_TIMEOUT_MS)
+            })
+    })
+}
+
+/// Every committed change of the station's launch clock. Recording only:
+/// it opens or ends a capture and changes nothing else.
+///
+/// A launch with no flight-state source (a test fire or HITL run with no
+/// Flight Computer, where the station publishes no FLIGHT_STATE Launch) would
+/// otherwise have no launch capture. The countdown starting (T-, the station's
+/// Launch accepted) opens it then, with the same kind, key, pre-roll, post-roll
+/// and maximum as a flight-state one, unless:
+/// * a launch capture is already open (the flight state opened it), or
+/// * the station already follows a flight state (`station_follows_flight_state`), or
+/// * before T0, the FC is on the network: it reports Launch itself. By T+
+///   (ignition) an FC that still has not is no flight-state source either.
+///
+/// A capture opened here ends when the clock returns to idle (a cancelled
+/// countdown or a T-clock reset, also part of Reset all boards); it is saved,
+/// never discarded, like an aborted launch's. Landed, Recovery and Aborted
+/// rows, and the maximum duration, end it as they end any launch capture.
+pub(crate) fn observe_launch_clock(
+    state: &AppState,
+    previous: &crate::telemetry_db::LaunchClockMsg,
+    next: &crate::telemetry_db::LaunchClockMsg,
+) {
+    use crate::telemetry_db::LaunchClockKind as K;
+    if !state.recording_store.rolling_enabled() || previous.kind == next.kind {
+        return;
+    }
+    let open = open_flight_capture(state);
+    if next.kind == K::Idle {
+        if let Some(kind) = open.filter(|k| opened_by_launch_clock(state, *k)) {
+            // A countdown left at T- past T0 (no Valve Board pilot report to
+            // move it to T+) was a launch, not a cancelled one.
+            let before_t0 = previous.kind == K::TMinus
+                && crate::telemetry_task::launch_clock_t0_ms(previous)
+                    .is_some_and(|t0| crate::telemetry_task::procedure_clock::timestamp_ms() < t0);
+            let result = if before_t0 {
+                "Countdown cancelled before T0"
+            } else {
+                "Launch clock reset"
+            };
+            end(state, kind, FLIGHT_KEY, result);
+        }
+        return;
+    }
+    if open.is_some()
+        || station_follows_flight_state(state)
+        || (next.kind == K::TMinus && flight_computer_heard(state))
+    {
+        return;
+    }
+    let kind = if crate::runtime_mode::is_hitl() {
+        EventKind::Hitl
+    } else {
+        EventKind::Launch
+    };
+    begin(
+        state,
+        BeginRequest {
+            kind,
+            key: FLIGHT_KEY,
+            label: kind.title(),
+            operator: None,
+            details: serde_json::json!({
+                "trigger": LAUNCH_CLOCK_TRIGGER,
+                "launch_clock": next,
+                "launch_clock_t0_ms": crate::telemetry_task::launch_clock_t0_ms(next),
+                "apogee_plan": crate::apogee_planner::capture_details(state),
+            }),
+        },
+    );
+}
+
+/// How long after T0 a capture the launch clock opened keeps recording the
+/// event when nothing ends it sooner (its post-roll follows). The clock can
+/// stay at T- past T0 until a T-clock reset: with no Valve Board pilot report
+/// it never moves to T+.
+pub(crate) const LAUNCH_CLOCK_CAPTURE_AFTER_T0_MS: i64 = 5 * 60_000;
+
+/// Once per second from the capture task, and after a restart: a capture the
+/// launch clock opened ends when the clock is idle (a reset while the station
+/// was down) or `LAUNCH_CLOCK_CAPTURE_AFTER_T0_MS` after the clock's T0,
+/// whether it shows T- or T+.
+pub(crate) fn resume_launch_clock_capture(state: &AppState) {
+    let Some(kind) = open_flight_capture(state).filter(|k| opened_by_launch_clock(state, *k))
+    else {
+        return;
+    };
+    let clock = state.launch_clock_snapshot();
+    match crate::telemetry_task::launch_clock_t0_ms(&clock) {
+        None => end(state, kind, FLIGHT_KEY, "Launch clock reset"),
+        Some(t0)
+            if crate::telemetry_task::procedure_clock::timestamp_ms()
+                >= t0.saturating_add(LAUNCH_CLOCK_CAPTURE_AFTER_T0_MS) =>
+        {
+            end(
+                state,
+                kind,
+                FLIGHT_KEY,
+                "5 minutes after T0 (no flight state to end it)",
+            )
+        }
+        Some(_) => {}
+    }
 }
 
 /// Copies the capture window out of the ring into its own folder. Segments

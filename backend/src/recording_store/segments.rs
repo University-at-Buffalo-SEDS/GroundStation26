@@ -327,6 +327,17 @@ impl Store {
             .any(|c| c.kind == kind && c.key == key && c.event_end_ms.is_none())
     }
 
+    /// `details.trigger` of the open capture `(kind, key)`.
+    pub(crate) fn open_trigger(&self, kind: EventKind, key: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .captures
+            .iter()
+            .find(|c| c.kind == kind && c.key == key && c.event_end_ms.is_none())
+            .and_then(|c| c.details.get("trigger")?.as_str().map(str::to_owned))
+    }
+
     /// An operator snapshot of the last `before_s` (and optionally the next
     /// `after_s`) seconds. Returns its serial.
     pub(crate) fn manual(

@@ -99,6 +99,8 @@ pub(crate) async fn capture_task(
                 return;
             }
         }
+        // A launch capture the countdown opened has no flight state to end it.
+        resume_launch_clock_capture(&state);
         run_due(&state, &root).await;
         persist_pending(&state, &root);
         if crate::sd_download::take_launch_fetch() {

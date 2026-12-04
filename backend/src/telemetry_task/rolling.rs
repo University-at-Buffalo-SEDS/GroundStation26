@@ -53,6 +53,7 @@ impl Rolling {
             // State-keyed captures continue only while that state still holds.
             let code = state.local_flight_state_snapshot() as i64;
             recording_store::observe_flight_state(state, code);
+            recording_store::resume_launch_clock_capture(state);
         }
         let mut rolling = Self {
             root,

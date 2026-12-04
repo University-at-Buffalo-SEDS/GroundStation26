@@ -461,3 +461,216 @@ fn telemetry(ts: i64, ty: &str) -> DbQueueItem {
         payload_json: "[1]".into(),
     })
 }
+/// The station's countdown, as the accepted Launch starts it.
+fn start_countdown(state: &AppState) {
+    state.set_launch_clock(crate::state::launch_countdown_clock(now_ms()));
+}
+fn ignite(state: &AppState) {
+    state.set_launch_clock(crate::telemetry_db::LaunchClockMsg {
+        kind: crate::telemetry_db::LaunchClockKind::TPlus,
+        anchor_timestamp_ms: Some(now_ms()),
+        duration_ms: None,
+    });
+}
+fn flight_capture(state: &AppState) -> Capture {
+    let captures: Vec<Capture> = state
+        .recording_store
+        .captures()
+        .into_iter()
+        .filter(|c| c.key == FLIGHT_KEY)
+        .collect();
+    assert_eq!(captures.len(), 1, "exactly one launch capture");
+    captures[0].clone()
+}
+fn mark_flight_computer_heard(state: &AppState) {
+    state
+        .board_status
+        .lock()
+        .unwrap()
+        .get_mut(&crate::types::Board::FlightComputer)
+        .unwrap()
+        .last_seen_instant = Some(std::time::Instant::now());
+}
+#[tokio::test]
+async fn a_launch_with_no_flight_state_source_is_captured_from_the_countdown() {
+    use crate::station_mode::Mode;
+    use crate::types::FlightState as F;
+    for (mode, kind) in [
+        (Mode::TestFire, EventKind::Launch),
+        (Mode::Hitl, EventKind::Hitl),
+    ] {
+        let _mode = crate::runtime_mode::test_support::thread_mode(mode);
+        let state = crate::state::tests::test_app_state().await;
+        state.recording_store.enable_rolling();
+        // No FC on the network and no FLIGHT_STATE Launch: the countdown opens it.
+        start_countdown(&state);
+        let c = flight_capture(&state);
+        assert_eq!(c.kind, kind, "{mode:?}: the mode's kind, as today");
+        assert!(c.event_end_ms.is_none());
+        assert_eq!(c.details["trigger"], LAUNCH_CLOCK_TRIGGER);
+        let clock = state.launch_clock_snapshot();
+        assert_eq!(
+            c.details["launch_clock_t0_ms"],
+            serde_json::json!(crate::telemetry_task::launch_clock_t0_ms(&clock))
+        );
+        // The same pre-roll as a flight-state capture: the lead-up is in it.
+        let policy = Settings::default().policy(kind);
+        assert_eq!(
+            c.event_start_ms - c.window_start_ms,
+            i64::from(policy.pre_roll_s) * 1000
+        );
+        assert_eq!(c.post_roll_ms, i64::from(policy.post_roll_s) * 1000);
+        // An FC reporting Launch afterwards joins it: no second capture.
+        observe_flight_state(&state, F::Launch as i64);
+        observe_flight_state(&state, F::InFlight as i64);
+        ignite(&state);
+        assert_eq!(flight_capture(&state).serial, c.serial);
+        // It has no flight state to return to idle: a stray Idle row keeps it.
+        observe_flight_state(&state, F::Idle as i64);
+        assert!(state.recording_store.is_open(kind, FLIGHT_KEY));
+        // The T-clock reset (Reset all boards) ends it; it is saved.
+        state.reset_launch_clock();
+        let c = flight_capture(&state);
+        assert!(c.event_end_ms.is_some());
+        assert_eq!(c.result.as_deref(), Some("Launch clock reset"));
+    }
+}
+#[tokio::test]
+async fn a_cancelled_countdown_ends_and_keeps_its_capture_and_an_abort_ends_it_too() {
+    use crate::types::FlightState as F;
+    let _mode =
+        crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::TestFire);
+    let state = crate::state::tests::test_app_state().await;
+    state.recording_store.enable_rolling();
+    start_countdown(&state);
+    state.reset_launch_clock();
+    let c = flight_capture(&state);
+    assert_eq!(c.result.as_deref(), Some("Countdown cancelled before T0"));
+    assert!(c.post_roll_ms > 0, "saved with its post-roll, never discarded");
+    // A relaunch in the post-roll reopens the same capture, as a flight state
+    // does (an accepted Launch confirms the new launch cycle first).
+    state.confirm_new_launch_cycle();
+    start_countdown(&state);
+    assert_eq!(
+        state.launch_clock_snapshot().kind,
+        crate::telemetry_db::LaunchClockKind::TMinus
+    );
+    let again = flight_capture(&state);
+    assert_eq!(again.serial, c.serial);
+    assert!(again.event_end_ms.is_none());
+    // An Abort ends it like any launch capture.
+    observe_flight_state(&state, F::Aborted as i64);
+    let aborted = flight_capture(&state);
+    assert_eq!(aborted.result.as_deref(), Some("Aborted"));
+    assert!(state.recording_store.is_open(EventKind::Abort, "abort"));
+}
+#[tokio::test]
+async fn a_flight_state_source_keeps_the_launch_capture_as_it_was() {
+    use crate::types::FlightState as F;
+    for mode in [
+        crate::station_mode::Mode::TestFire,
+        crate::station_mode::Mode::Hitl,
+        crate::station_mode::Mode::Normal,
+    ] {
+        let _mode = crate::runtime_mode::test_support::thread_mode(mode);
+        // The station's own Launch (or the FC's, both move the local state)
+        // starts the clock first and its FLIGHT_STATE row opens the capture.
+        let state = crate::state::tests::test_app_state().await;
+        state.recording_store.enable_rolling();
+        state.set_preexisting_flight_state_for_test(F::Launch);
+        assert_ne!(
+            state.launch_clock_snapshot().kind,
+            crate::telemetry_db::LaunchClockKind::Idle,
+            "{mode:?}"
+        );
+        assert!(
+            state.recording_store.captures().is_empty(),
+            "{mode:?}: the clock leaves it to the flight state"
+        );
+        observe_flight_state(&state, F::Launch as i64);
+        let c = flight_capture(&state);
+        assert_eq!(c.details["trigger_flight_state"], F::Launch as i64);
+        assert!(c.details.get("trigger").is_none());
+        ignite(&state);
+        // The clock never ends a flight-state capture; its flight state does.
+        state.reset_launch_clock();
+        assert!(flight_capture(&state).event_end_ms.is_none());
+        observe_flight_state(&state, F::Landed as i64);
+        assert_eq!(flight_capture(&state).result.as_deref(), Some("Landed"));
+    }
+    // An FC on the network reports Launch itself: the countdown waits for it.
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
+    let state = crate::state::tests::test_app_state().await;
+    state.recording_store.enable_rolling();
+    mark_flight_computer_heard(&state);
+    start_countdown(&state);
+    assert!(state.recording_store.captures().is_empty());
+    observe_flight_state(&state, F::Launch as i64);
+    assert_eq!(
+        flight_capture(&state).details["trigger_flight_state"],
+        F::Launch as i64
+    );
+    // One that is heard but never reports a flight state by T+ is no source.
+    let state = crate::state::tests::test_app_state().await;
+    state.recording_store.enable_rolling();
+    mark_flight_computer_heard(&state);
+    start_countdown(&state);
+    assert!(state.recording_store.captures().is_empty());
+    ignite(&state);
+    let c = flight_capture(&state);
+    assert_eq!(c.kind, EventKind::Hitl);
+    assert_eq!(c.details["trigger"], LAUNCH_CLOCK_TRIGGER);
+}
+#[tokio::test]
+async fn a_countdown_left_at_t_minus_past_t0_still_ends_its_capture() {
+    // HITL with no FC and no Valve Board: the clock goes T- and, with no
+    // pilot-open report, never moves to T+; it stays T- until a T-clock reset,
+    // also across a station restart.
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
+    let countdown = crate::state::LAUNCH_COUNTDOWN_DURATION_MS;
+    // A reset after T0 is the end of a launch, not a cancelled countdown.
+    let state = crate::state::tests::test_app_state().await;
+    state.recording_store.enable_rolling();
+    state.set_launch_clock(crate::state::launch_countdown_clock(
+        now_ms() - countdown - 20_000,
+    ));
+    resume_launch_clock_capture(&state);
+    assert!(state.recording_store.is_open(EventKind::Hitl, FLIGHT_KEY));
+    state.reset_launch_clock();
+    assert_eq!(
+        flight_capture(&state).result.as_deref(),
+        Some("Launch clock reset")
+    );
+    // Never reset: the capture task's tick ends it a bounded time after T0.
+    let state = crate::state::tests::test_app_state().await;
+    state.recording_store.enable_rolling();
+    let t0 = now_ms() - LAUNCH_CLOCK_CAPTURE_AFTER_T0_MS + 2_000;
+    state.set_launch_clock(crate::state::launch_countdown_clock(t0 - countdown));
+    resume_launch_clock_capture(&state);
+    assert!(state.recording_store.is_open(EventKind::Hitl, FLIGHT_KEY));
+    let state_late = crate::state::tests::test_app_state().await;
+    state_late.recording_store.enable_rolling();
+    state_late.set_launch_clock(crate::state::launch_countdown_clock(
+        now_ms() - countdown - LAUNCH_CLOCK_CAPTURE_AFTER_T0_MS,
+    ));
+    assert_eq!(
+        crate::telemetry_db::LaunchClockKind::TMinus,
+        state_late.launch_clock_snapshot().kind
+    );
+    resume_launch_clock_capture(&state_late);
+    let c = flight_capture(&state_late);
+    assert_eq!(
+        c.result.as_deref(),
+        Some("5 minutes after T0 (no flight state to end it)")
+    );
+    assert!(c.event_end_ms.is_some() && c.post_roll_ms > 0);
+    // The clock itself is untouched.
+    assert_eq!(
+        state_late.launch_clock_snapshot().kind,
+        crate::telemetry_db::LaunchClockKind::TMinus
+    );
+    // A later reset of the clock changes nothing more.
+    state_late.reset_launch_clock();
+    assert_eq!(flight_capture(&state_late).serial, c.serial);
+    assert_eq!(flight_capture(&state_late).result, c.result);
+}

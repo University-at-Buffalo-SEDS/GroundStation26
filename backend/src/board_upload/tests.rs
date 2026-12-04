@@ -841,3 +841,147 @@ fn a_real_htfp_export_is_accepted_merged_and_replayed_as_written() {
         "htfp-2.0"
     );
 }
+
+/// `text` with every row moved by `delta_ms` (comment and header lines kept).
+fn shifted(text: &str, delta_ms: i64) -> String {
+    text.lines()
+        .map(|line| match line.split_once(',') {
+            Some((ts, rest)) if !line.starts_with('#') => match ts.parse::<i64>() {
+                Ok(ts) => format!("{},{rest}\n", ts + delta_ms),
+                Err(_) => format!("{line}\n"),
+            },
+            _ => format!("{line}\n"),
+        })
+        .collect()
+}
+
+/// Capture of a launch with no Flight Computer, ended as the station ends it.
+#[derive(Clone, Copy, Debug)]
+enum Ending {
+    /// Ignition (Valve Board pilot open, T+), then a T-clock reset.
+    IgnitionThenReset,
+    /// No Valve Board: the clock stays T- past T0; ResetTClock ends it.
+    StuckAtTMinusThenReset,
+    /// Stays T- and nobody resets it: the capture task ends it after T0.
+    StuckAtTMinusNeverReset,
+}
+
+/// The 2026-12 end-to-end test: a test fire (or HITL run) with no Flight
+/// Computer. Its Launch starts only the station's countdown (no FLIGHT_STATE
+/// Launch from an FC); the countdown opens the launch capture, an HTFP launch
+/// file uploaded at T0+20 s waits for it, and attaches once it is saved.
+#[tokio::test]
+async fn a_launch_with_no_fc_captures_its_launch_and_the_htfp_file_attaches() {
+    use crate::station_mode::Mode;
+    for (mode, kind, ending) in [
+        (Mode::TestFire, EventKind::Launch, Ending::IgnitionThenReset),
+        (
+            Mode::TestFire,
+            EventKind::Launch,
+            Ending::StuckAtTMinusThenReset,
+        ),
+        (Mode::Hitl, EventKind::Hitl, Ending::StuckAtTMinusThenReset),
+        (Mode::Hitl, EventKind::Hitl, Ending::StuckAtTMinusNeverReset),
+    ] {
+        launch_with_no_fc(mode, kind, ending).await;
+    }
+}
+
+async fn launch_with_no_fc(mode: crate::station_mode::Mode, kind: EventKind, ending: Ending) {
+    use crate::telemetry_db::{LaunchClockKind, LaunchClockMsg};
+    let what = format!("{mode:?} {ending:?}");
+    let _mode = crate::runtime_mode::test_support::thread_mode(mode);
+    let state = crate::state::tests::test_app_state().await;
+    state.recording_store.enable_rolling();
+    let root = temp_root("upload-launch-no-fc");
+    let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
+    // The countdown started 30 s ago: now is T0+20 s.
+    let t0 = match ending {
+        Ending::StuckAtTMinusNeverReset => {
+            now - crate::recording_store::LAUNCH_CLOCK_CAPTURE_AFTER_T0_MS
+        }
+        _ => now - 20_000,
+    };
+    state.set_launch_clock(crate::state::launch_countdown_clock(
+        t0 - crate::state::LAUNCH_COUNTDOWN_DURATION_MS,
+    ));
+    let open = open_captures(&state);
+    assert_eq!(
+        open.len(),
+        1,
+        "{what}: the countdown opened the launch capture"
+    );
+    assert_eq!(open[0].kind, kind, "{what}");
+    // The HTFP's file of this fire (the documented example, moved to this T0).
+    let file = shifted(EXAMPLE, t0 - T0);
+    let out = upload(&root, &open, NAME, &file, None);
+    assert_eq!(out.status, "pending", "{what}: {}", out.message);
+    assert_eq!(out.capture.as_ref().map(|c| c.open), Some(true));
+    match ending {
+        Ending::IgnitionThenReset => {
+            state.set_launch_clock(LaunchClockMsg {
+                kind: LaunchClockKind::TPlus,
+                anchor_timestamp_ms: Some(t0),
+                duration_ms: None,
+            });
+            state.reset_launch_clock();
+        }
+        Ending::StuckAtTMinusThenReset => {
+            crate::recording_store::resume_launch_clock_capture(&state);
+            assert_eq!(state.launch_clock_snapshot().kind, LaunchClockKind::TMinus);
+            assert!(
+                open_captures(&state)[0].window_end_ms > now,
+                "{what}: still open"
+            );
+            state.reset_launch_clock();
+        }
+        Ending::StuckAtTMinusNeverReset => {
+            crate::recording_store::resume_launch_clock_capture(&state);
+            assert_eq!(state.launch_clock_snapshot().kind, LaunchClockKind::TMinus);
+        }
+    }
+    let capture = state.recording_store.captures().remove(0);
+    let expected = match ending {
+        Ending::StuckAtTMinusNeverReset => "5 minutes after T0 (no flight state to end it)",
+        _ => "Launch clock reset",
+    };
+    assert_eq!(capture.result.as_deref(), Some(expected), "{what}");
+    // Still recording its post-roll: the file keeps waiting.
+    process_waiting(&root, &open_captures(&state));
+    assert_eq!(list_waiting(&root)[0].status, "pending", "{what}");
+    // The capture task saves it from the ring.
+    let segment = crate::recording_store::new_segment_path(
+        &crate::recording_store::rolling_dir(&root),
+        capture.window_start_ms - 1_000,
+    );
+    std::fs::create_dir_all(segment.parent().unwrap()).unwrap();
+    let (db, _) = crate::telemetry_db::open_telemetry_db(&segment)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO telemetry(timestamp_ms,data_type,sender_id,values_json,payload_json) VALUES(?,'FUEL_TANK_PRESSURE','DAQ','[700.0]','[0]')")
+        .bind(t0)
+        .execute(&db)
+        .await
+        .unwrap();
+    crate::telemetry_db::close_and_finalize_sqlite(db, &segment.to_string_lossy()).await;
+    let end = capture.event_end_ms.unwrap();
+    let saved = crate::recording_store::materialize(&root, &capture, end + capture.post_roll_ms)
+        .await
+        .unwrap();
+    state.recording_store.finish(capture.serial);
+    process_waiting(&root, &open_captures(&state));
+    assert!(
+        list_waiting(&root).is_empty(),
+        "{what}: matched and attached"
+    );
+    let m = read_manifest(&saved.folder).unwrap();
+    assert_eq!(m.event_type, kind);
+    assert_eq!(m.details["trigger"], "launch_clock");
+    assert_eq!(m.board_sd.len(), 1, "{what}");
+    assert_eq!(m.board_sd[0].board, "HTFP");
+    assert_eq!(m.board_sd[0].matched_by, "utc_window");
+    assert_eq!(
+        std::fs::read_to_string(saved.folder.join("board_sd/HTFP").join(NAME)).unwrap(),
+        file
+    );
+}

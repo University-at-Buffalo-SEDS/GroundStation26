@@ -60,8 +60,10 @@ impl AppState {
         if *current == next {
             return;
         }
-        *current = next.clone();
+        let previous = std::mem::replace(&mut *current, next.clone());
         drop(current);
+        // Recording only: a launch with no flight-state source gets its capture.
+        crate::recording_store::observe_launch_clock(self, &previous, &next);
         if next.kind != LaunchClockKind::Idle {
             // The countdown holds mode changes from here; the sent Launch,
             // checked before the clock, no longer needs to.
@@ -111,8 +113,10 @@ impl AppState {
         };
         self.clear_launch_sequence_command_pending();
         self.launch_mode_gate.clear_sent();
-        *current = next.clone();
+        let previous = std::mem::replace(&mut *current, next.clone());
         drop(current);
+        // Recording only: ends a capture the countdown opened.
+        crate::recording_store::observe_launch_clock(self, &previous, &next);
         // A T-clock reset (also part of Reset all boards) starts a new flight.
         crate::flight_maxima::reset();
         self.publish_daq_launch_clock(&next, &claim);
