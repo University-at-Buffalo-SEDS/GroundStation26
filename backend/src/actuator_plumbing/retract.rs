@@ -418,7 +418,7 @@ pub(crate) fn retraction_gate(state: &AppState) -> RetractionGate {
             true,
             "hitl_bypassed",
             None,
-            "HITL retraction enforcement is disabled. Retraction completion is not asserted; other Launch interlocks still apply.",
+            "HITL: retraction completion not asserted; other Launch interlocks still apply.",
         );
     }
     if sealed && record.is_none() {
