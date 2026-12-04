@@ -66,12 +66,48 @@ without a manifest; it is removed at start-up and the capture is retried.
 
 | Event | Starts | Ends | Pre-roll | Post-roll | Max |
 | --- | --- | --- | --- | --- | --- |
-| launch (`hitl` in HITL mode) | FLIGHT_STATE Launch / in flight | Landed, Recovery, Aborted or Idle | 10 min | 5 min | 2 h |
+| launch (`hitl` in HITL mode) | FLIGHT_STATE Launch / in flight; with no flight state, the countdown (below) | Landed, Recovery, Aborted or Idle; countdown-opened: T-clock reset, Aborted, Landed, Recovery or T0 + 5 min | 10 min | 5 min | 2 h |
 | abort | FLIGHT_STATE Aborted | leaving Aborted | 5 min | 5 min | 1 h |
 | fill, nitrogen_test, valve_self_test, turbocharge, cold_flow, igniter | a sequence run is accepted | its terminal result (passed, failed, cancelled, interrupted) | 2 min (valve self-test 1 min) | 2 min (cold flow 3 min) | 6 h fill, 2 h, 1 h |
 | ground_test | integrated ground test active | IGT exited | 2 min | 2 min | 8 h |
 | daq_dac | DAQ DAC validation sweep starts | sweep result | 30 s | 30 s | 2 h |
 | manual | **Save protected capture** on the Recordings page | immediately | chosen (default 2 min) | 0 | 1 h |
+
+### Launches with no flight state
+
+The launch capture normally opens on a FLIGHT_STATE row of Launch or later:
+the station's own (every mode but HITL publishes FLIGHT_STATE Launch when it
+accepts Launch, which moves the station's state and starts the T- clock) or
+the Flight Computer's. A HITL run, or any launch with no Flight Computer and no
+station FLIGHT_STATE Launch, has neither, so the station's launch clock opens
+it instead (`recording_store::observe_launch_clock`, recording only; the
+clock, Launch and Abort behave exactly as before):
+
+* **Opens** when the clock leaves idle (T-, the station's Launch accepted),
+  with no launch capture open, the station not already following a flight
+  state (its state Launch or later, Landed, Recovery or Aborted), and no
+  Flight Computer heard within the board-seen timeout (12 s, the board status
+  table). An FC on the network reports Launch itself; if it still has not by
+  T+ (ignition) the capture opens then. Same kind (`hitl` in HITL mode), key,
+  pre-roll, post-roll and maximum as a flight-state capture, so the 10 min
+  lead-up is in it. Manifest `details`: `"trigger": "launch_clock"`, the clock
+  (`launch_clock`) and its T0 (`launch_clock_t0_ms`), plus the applied
+  apogee plan.
+* **No duplicate.** A later FC or station FLIGHT_STATE Launch finds it open
+  and joins it.
+* **Ends** (and is saved, never discarded, like an aborted launch's capture)
+  when the T-clock is reset (also part of Reset all boards): "Countdown
+  cancelled before T0" if that happens before T0, else "Launch clock reset";
+  on an Aborted, Landed or Recovery row as any launch capture; or, when
+  nothing ends it, 5 minutes after the clock's T0 ("5 minutes after T0 (no
+  flight state to end it)", checked every second by the capture task). The
+  last case covers a HITL run with no Valve Board: its clock goes T- but never
+  T+ (only the Valve Board's pilot-open report moves it) and stays T- until a
+  T-clock reset, also across a restart. Idle and Startup rows do not end it
+  (there is no flight state to return to idle). The post-roll follows each
+  end.
+* After a restart a resumed countdown-opened capture ends at once if the
+  clock is idle by then, else continues under the same rules.
 
 Every value, and whether each event is captured automatically, is set by an
 administrator on the Recordings page (`PUT`/`POST /api/recordings/settings`).

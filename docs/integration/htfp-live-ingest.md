@@ -641,6 +641,12 @@ Semantics to rely on:
   closes at T0 + 20 s. Keep a 15 s rolling pre-roll buffer so a file opened at
   T-10 s still covers T-15 s.
 
+* The station's launch capture, which the uploaded launch file attaches to,
+  opens with the countdown too when no flight state does (no Flight Computer,
+  or HITL): a fire with only the HTFP still gets one, from 10 min before the
+  countdown to the T-clock reset (or T0 + 5 min) plus its post-roll
+  ([external board SD format](external-board-sd-format.md#4-matching-a-file-to-its-fire)).
+
 **Better signals than polling:**
 
 * While streaming live: every `POST /api/ingest/live/HTFP` reply (5-10 per

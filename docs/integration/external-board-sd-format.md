@@ -270,6 +270,16 @@ unattended client's:
    (launch, HITL, ground test and manual, nearest first) for the operator to
    choose; an operator may save a manual capture covering the time first.
 
+The launch (or HITL) capture exists for every launch, also one with no
+Flight Computer: a HITL run or a fire with no FC, where no FLIGHT_STATE
+Launch opens it, gets it from the station's countdown (`trigger:
+launch_clock` in the manifest `details`), opened when the T- clock starts
+with the same 10 min pre-roll. It ends at the T-clock reset (Reset all
+boards), an abort, or 5 min after T0 when nothing resets the clock (a HITL
+clock with no Valve Board stays T- past T0), then its post-roll
+([rolling recording](../backend/rolling-recording.md#launches-with-no-flight-state)).
+A file uploaded during it is `pending` and is matched once it is saved.
+
 An operator's choice (`capture=` on the upload, or the attach endpoint) can
 name any saved capture; it is recorded as `matched_by: operator`. Automatic
 matches are `matched_by: utc_window`.
@@ -392,7 +402,8 @@ reached). Retry 5xx later with the same bytes; it stays idempotent.
 The HTFP closes its file at T+20 s and uploads it at once; the station's launch
 capture is still recording then (it runs until the launch ends plus its
 post-roll, 5 min by default, and is copied out of the ring a few seconds
-later). The upload answers `pending`
+later; with no flight state the launch ends at the T-clock reset or 5 min
+after T0, section 4). The upload answers `pending`
 (202) and the file waits in `recordings/board_sd_uploads/`. When the capture is
 saved, the station places every waiting `pending` file by the rules of section
 4 (also re-checked every 15 s and after a restart), so it is matched,
