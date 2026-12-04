@@ -12,7 +12,54 @@ fn clock_text_extends_past_an_hour() {
     assert_eq!(text("tplus", 6_000_000), "T+ 1:40:00");
     assert_eq!(text("tplus", 93_784_000), "T+ 1:02:03:04");
     assert_eq!(text("tplus", i64::MAX), "T+ 106751991167:07:12:55");
-    assert_eq!(text("idle", 0), "Idle");
+    // Idle: the countdown length; dashes only without one.
+    assert_eq!(text("idle", 10_000), "T- 00:10");
+    assert_eq!(text("idle", 0), "T- --:--");
+}
+
+#[test]
+fn unlisted_commands_get_operator_labels_never_raw_names() {
+    let policy = crate::sequences::default_action_policy();
+    let commands = ["ContinueFillSequence", "Dump", "NitrogenClose", "ReinitIMU"];
+    let layout: Vec<LayoutAction> = vec![
+        ("Dump".into(), "Dump".into(), None),
+        // A layout entry whose label is the command name is not a label.
+        ("ReinitIMU".into(), "ReinitIMU".into(), None),
+    ];
+    let catalog = action_catalog(
+        &commands,
+        |_| true,
+        &policy,
+        &layout,
+        dashboard_items(false),
+    );
+    let label = |cmd: &str| {
+        catalog
+            .actions
+            .iter()
+            .find(|a| a.cmd == cmd)
+            .map(|a| a.label.clone())
+    };
+    assert_eq!(
+        label("ContinueFillSequence").as_deref(),
+        Some("Continue fill")
+    );
+    assert_eq!(label("NitrogenClose").as_deref(), Some("Close nitrogen"));
+    assert_eq!(label("Dump").as_deref(), Some("Dump"));
+    assert_eq!(label("ReinitIMU").as_deref(), Some("Reinit IMU"));
+    // Every watch-eligible command of every mode has a readable label.
+    for catalog in crate::sequences::every_mode_catalog() {
+        for cmd in catalog.iter().filter(|c| command_watch_eligible(c)) {
+            let text = catalog_label(cmd);
+            assert!(
+                text.contains(' ') || !text.chars().skip(1).any(char::is_uppercase),
+                "{cmd} -> {text}"
+            );
+        }
+    }
+    assert_eq!(readable_command("IgniterSequence"), "Igniter sequence");
+    assert_eq!(readable_command("ResetTClock"), "Reset T clock");
+    assert_eq!(readable_command("FcSdRetry"), "Fc sd retry");
 }
 
 fn none(_: &str, _: Option<&str>, _: usize) -> Option<(f64, i64)> {
@@ -365,7 +412,15 @@ fn launch_clock_matches_phone_semantics() {
         launch_clock(&msg(LaunchClockKind::Idle, None, None), 0),
         Some(Clock {
             kind: "idle",
-            ms: 0
+            ms: crate::state::LAUNCH_COUNTDOWN_DURATION_MS
+        })
+    );
+    // An idle clock that already carries its length (the UI's presentation) keeps it.
+    assert_eq!(
+        launch_clock(&msg(LaunchClockKind::Idle, None, Some(7_000)), 0),
+        Some(Clock {
+            kind: "idle",
+            ms: 7_000
         })
     );
     assert_eq!(
