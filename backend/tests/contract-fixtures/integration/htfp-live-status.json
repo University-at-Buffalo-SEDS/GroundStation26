@@ -12,6 +12,7 @@
     "secondary": null,
     "source": "none"
   },
+  "chamber_stand_in": false,
   "clock_skew_ms": 1,
   "connected": true,
   "kg50_absent": false,

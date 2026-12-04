@@ -839,6 +839,7 @@ async fn the_htfp_chamber_pt_feeds_the_daq_chamber_channel_only_without_the_daq(
         n.message
             .starts_with("Chamber pressure: showing the HTFP chamber PT")
     }));
+    assert!(status(&state, now_ms()).chamber_stand_in);
 
     // A healthy DAQ chamber PT: nothing fed.
     reset_for_test();
@@ -868,6 +869,7 @@ async fn the_htfp_chamber_pt_feeds_the_daq_chamber_channel_only_without_the_daq(
     assert_eq!(code, StatusCode::OK, "{reply}");
     assert_eq!(reply["chamber_pressure_source"]["source"], "daq");
     assert!(fed_rows(&state).is_empty());
+    assert!(!status(&state, now_ms()).chamber_stand_in);
     assert!(
         drain_with_payload(&mut rx)
             .iter()

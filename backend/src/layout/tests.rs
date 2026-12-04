@@ -335,3 +335,35 @@ fn testing_layout_includes_reset_sim_action() {
             .any(|action| action.cmd == "ResetSim")
     );
 }
+
+/// Every shipped layout puts the HTFP live ingest status card on its HTFP
+/// load-cell subtab, and a subtab only names a live ingest the station serves.
+#[test]
+fn the_htfp_subtab_shows_the_live_ingest_status() {
+    for source in [
+        include_str!("../../layout/layout.json"),
+        include_str!("../../layout/layout_hitl.json"),
+        include_str!("../../layout/layout_test_fire.json"),
+    ] {
+        let layout: LayoutConfig = serde_json::from_str(source).unwrap();
+        let subtabs: Vec<&DataSubtabSpec> = layout
+            .data_tab
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.subtabs.iter().flatten())
+            .collect();
+        let htfp = subtabs
+            .iter()
+            .find(|s| s.id == "loadcell_htfp")
+            .expect("HTFP subtab");
+        assert_eq!(
+            htfp.live_ingest_status.as_deref(),
+            Some(crate::htfp_live::SOURCE)
+        );
+        for subtab in subtabs {
+            if let Some(board) = &subtab.live_ingest_status {
+                assert_eq!(board, crate::htfp_live::SOURCE, "{}", subtab.id);
+            }
+        }
+    }
+}

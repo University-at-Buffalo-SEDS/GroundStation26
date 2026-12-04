@@ -396,7 +396,8 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
   `HTFP_LIVE[0..4]`.
 * Shows 20 ms means live (the DAQ load-cell rate) in Data › Loadcell › HTFP
   (1000 kg, 50 kg, load, tank pressure, chamber pressure, and the selected
-  fire tank pressure).
+  fire tank pressure), under the HTFP stream status card (the status below,
+  polled once a second; the layout's `live_ingest_status`).
 * The burn report (and the Flight review's motor review) reads `HTFP_LIVE`
   as data: its load cells as the lowest-priority source (after the DAQ SD
   file, the HTFP SD file and the DAQ's telemetry) and its PT as the HTFP tank
@@ -415,7 +416,9 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
 `last_accepted_utc_ms`, `clock_skew_ms`, `pressure_role` (the last batch's,
 `ox_tank` before any), `tank_pressure_disabled` (`pressure_role != ox_tank`),
 `kg50_absent`, `batches`, `refused`, `totals` (the counts above),
-`tank_pressure_source` and `chamber_pressure_source`.
+`tank_pressure_source`, `chamber_pressure_source` and `chamber_stand_in`
+(TEMPORARY, section 3.2: the HTFP chamber PT is shown as the DAQ chamber
+pressure now).
 
 ## 3. Tank pressure source per fire
 
@@ -588,8 +591,10 @@ recordings and exports have a chamber source for testing, the HTFP chamber
 PT is fed into the DAQ chamber channel. Everything is in one module,
 `backend/src/htfp_chamber_feed.rs`; removing it means deleting that file, its
 `mod` line in `main.rs` and the call sites that name `htfp_chamber_feed`
-(`htfp_live.rs`, `burn_report.rs`, `recording_replay/sources.rs`). The UI is
-unchanged: it already draws `COMBUSTION_CHAMBER_PRESSURE` from `DAQ`.
+(`htfp_live.rs`, `burn_report.rs`, `recording_replay/sources.rs`; the
+status field `chamber_stand_in`). The UI draws `COMBUSTION_CHAMBER_PRESSURE`
+from `DAQ` as before; its HTFP stream status card says when the stand-in is
+active.
 
 * **Live.** While the chamber source (section 3.1) is `htfp` and the DAQ
   publishes no `COMBUSTION_CHAMBER_PRESSURE` row at all (value or empty, for
@@ -602,7 +607,8 @@ unchanged: it already draws `COMBUSTION_CHAMBER_PRESSURE` from `DAQ`.
   as operator notifications ("Chamber pressure: showing the HTFP chamber PT
   ..."). Recorded rows carry `payload_json` `{"fed_from":"HTFP"}`, which
   the CSV exports keep; live, `chamber_pressure_source` says `source: htfp`
-  with `daq_present: false`.
+  with `daq_present: false`, and the stream status's `chamber_stand_in` is
+  true while the feed runs.
 * **Board SD.** In a merged (`merge-sd.*`) or SD-only replay, the
   `chamber_pressure_v` rows of an HTFP launch file (role `chamber`) also
   replay as `COMBUSTION_CHAMBER_PRESSURE` from `HTFP_SD` (beside the HTFP's

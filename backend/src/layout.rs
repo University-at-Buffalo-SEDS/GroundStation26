@@ -423,6 +423,10 @@ pub struct DataSubtabSpec {
     pub show_min_max: Option<bool>,
     #[serde(default)]
     pub display_filter: Option<DataDisplayFilter>,
+    /// An external board's live ingest stream (`HTFP`): the UI shows that
+    /// stream's status card (`GET /api/ingest/live/<board>`) on this subtab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_ingest_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

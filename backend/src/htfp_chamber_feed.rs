@@ -136,6 +136,12 @@ pub(crate) fn observe_daq_row(now: i64) {
     with(|feed| feed.observe_daq_row(now));
 }
 
+/// Whether the HTFP chamber PT stands in for the DAQ chamber PT now (the
+/// HTFP status's `chamber_stand_in`).
+pub(crate) fn feeding(choice: &Choice, now: i64) -> bool {
+    with(|feed| feed.feeding(choice, now))
+}
+
 /// A `COMBUSTION_CHAMBER_PRESSURE` row from `DAQ` that this feed made.
 pub(crate) fn is_injected(row: &TelemetryRow) -> bool {
     row.data_type == DATA_TYPE && with(|feed| feed.is_injected(row))
