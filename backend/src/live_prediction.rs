@@ -128,10 +128,21 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
         {
             rt().lock().unwrap().tank_psi = Some((f64::from(p), now_ms()));
         }
-    } else if matches!(row.sender_id.as_str(), "FC" | "RF") && row.data_type == "GPS_DATA" {
+    } else if rocket_gps_row(row) {
         rt().lock().unwrap().fix_pending = true;
         wake().notify_one();
     }
+}
+
+/// The rocket position rows (one place: a new GNSS type is one more entry).
+/// The fixes themselves come from the loss-of-signal module's parser
+/// (`los_predict::rocket_fixes`); without a GNSS velocity the velocity is
+/// differenced from the fixes ([`sample_from`]).
+pub(crate) const ROCKET_GPS_TYPES: [&str; 1] = ["GPS_DATA"];
+
+fn rocket_gps_row(row: &TelemetryRow) -> bool {
+    matches!(row.sender_id.as_str(), "FC" | "RF")
+        && ROCKET_GPS_TYPES.contains(&row.data_type.as_str())
 }
 
 fn flight_state(state: &AppState) -> FlightState {
