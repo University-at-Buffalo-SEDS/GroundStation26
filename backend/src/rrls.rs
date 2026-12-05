@@ -431,7 +431,13 @@ enum SettingsOrigin {
     Settings,
     Reply,
     FramingOffer,
+    /// The lowest traffic on the link (recovery search sync): sent only when
+    /// nothing else is queued or in flight and no voice was heard or sent
+    /// within `BACKGROUND_VOICE_QUIET_MS`; the first frame evicted.
+    Background,
 }
+/// Background frames wait this long after the last voice packet either way.
+const BACKGROUND_VOICE_QUIET_MS: u64 = 2_000;
 
 struct Queued {
     settings_origin: SettingsOrigin,
@@ -540,7 +546,10 @@ impl Transmission {
             return 0;
         }
         if self.queued.priority >= 254
-            || self.queued.settings_origin == SettingsOrigin::FramingOffer
+            || matches!(
+                self.queued.settings_origin,
+                SettingsOrigin::FramingOffer | SettingsOrigin::Background
+            )
             || (kind_of(&self.queued.frame.bytes) == Some(SETTINGS)
                 && self.queued.settings_origin == SettingsOrigin::None)
             || (self.settings_action.is_none()
@@ -624,6 +633,8 @@ pub struct Mesh {
     /// It sees every frame in transmit order, including those filtered out.
     side_frames: std::sync::Mutex<sedsnet::side_peek::SideFramePeeker>,
     voice_enabled: bool,
+    /// Last voice packet queued here or heard from the peer (background gate).
+    voice_seen: Option<u64>,
     settings_peer_seen: Option<u64>,
     /// A station-pairing frame from the peer arrived over the radio. Link
     /// freshness only for the pairing exchange's own frames: no settings
@@ -779,3 +790,7 @@ mod budget_mesh_tests;
 #[cfg(test)]
 #[path = "rrls/recovery_control_tests.rs"]
 mod recovery_control_tests;
+
+#[cfg(test)]
+#[path = "rrls/background_tests.rs"]
+mod background_tests;

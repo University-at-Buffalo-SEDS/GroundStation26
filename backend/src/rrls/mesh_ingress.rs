@@ -280,6 +280,7 @@ impl Mesh {
                     None
                 }
                 (_, VOICE) if self.voice_available(now) => {
+                    self.voice_seen = Some(now);
                     crate::radio_voice::receive(self.role, data);
                     None
                 }

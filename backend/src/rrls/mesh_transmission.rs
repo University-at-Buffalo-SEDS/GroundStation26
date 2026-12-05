@@ -459,9 +459,13 @@ impl Mesh {
                     .queue
                     .iter()
                     .enumerate()
-                    .filter(|(index, _)| self.dependency_ready(*index))
+                    .filter(|(index, item)| {
+                        item.settings_origin != SettingsOrigin::Background
+                            && self.dependency_ready(*index)
+                    })
                     .max_by_key(|(index, item)| (item.priority, std::cmp::Reverse(*index)))
-                    .map(|(index, _)| index)?;
+                    .map(|(index, _)| index)
+                    .or_else(|| self.background_ready(now))?;
                 // Preserve priority between lanes (including voice/settings),
                 // then use dependency-safe FIFO inside ordinary data. A fresh
                 // routine heartbeat must not starve an accepted sensor report

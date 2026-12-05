@@ -175,7 +175,10 @@ sets it).
 ### Searched area
 
 `GET /api/recovery_search/searched_area` (view permission; pushed over `/ws`
-as a `Resource` of that path, sampled every second and sent on change). The
+as a `Resource` of that path: at once after every change on this station (a
+fix, an opt-in or out, a clear, what arrived from the paired station),
+coalesced to one sample per 100 ms, and otherwise sampled every second; a
+frame goes only when the document differs). The
 same document for every reader, cached per change:
 
 ```json
@@ -235,6 +238,10 @@ layer (`recovery_search::peer_sync`):
   of someone else's area needs that user to be an administrator on the
   primary. The phone's opt-in id is kept, so the device can also upload to the
   primary directly.
+- **Real time on the RRLS.** The RRLS's own phones' fixes, opt-ins and clears
+  change its copy at once, and its `searched_area` is pushed to its clients
+  at once (above): they never wait for the primary round trip. What arrives
+  from the primary is pushed the same way as soon as it is applied.
 - **Mirroring.** The primary answers each `SYNC` with a `DELTA`: its changes
   after the RRLS's cursor (session state, settings, target area, searchers and
   their colours, fixes other than those the RRLS forwarded, clears), packed
@@ -255,13 +262,19 @@ layer (`recovery_search::peer_sync`):
   again (a changed search is fetched again in full). A search started at the
   RRLS while the primary had none stays on the RRLS; once the primary runs a
   search the RRLS follows that one instead.
-- **Link and cost.** It uses the authenticated paired settings channel
+- **Link and cost.** It rides the authenticated paired station link
   (installation signing key, the primary's current HEALTH session, a fresh
-  nonce per exchange; the primary only answers, the RRLS only asks) and its
-  shared 256 B/s allowance: compact binary fixes of about 11 bytes, a `SYNC`
-  every 5 s while a search runs (2 s with changes to forward, 30 s with
-  nothing going on), well under half the allowance with a few searchers. No
-  new trust path: an unpaired RRLS keeps a local search only.
+  nonce per exchange; the primary only answers, the RRLS only asks) as the
+  **lowest traffic on it**, below voice (`Mesh::queue_background`): one frame
+  at a time, admitted only into free queue room and evicted first when room
+  is needed, sent only when nothing else is queued or in flight and no voice
+  was sent or heard for 2 s. It never takes a settings document's slot or its
+  256 B/s allowance, and the radio shares are unchanged. While higher traffic
+  is busy the RRLS asks four times less often and both sides pack smaller
+  frames (200 instead of 600 body bytes). Compact binary fixes are about 11
+  bytes; a `SYNC` goes every 5 s while a search runs (2 s with changes to
+  forward, 30 s with nothing going on). No new trust path: an unpaired RRLS
+  keeps a local search only.
 - **Limits.** The RRLS keeps the fixes it forwarded itself (the primary does
   not send them back). A clear refused by the primary after the RRLS applied
   it locally leaves the RRLS without those fixes until the next full fetch.
@@ -348,7 +361,13 @@ draws its overlay on the replay map.
   have, repeats changing nothing, buffering and flushing across a link drop,
   clearing your own and an administrator's clear through the RRLS (refused
   when the user is no administrator on the primary), a takeover, and the
-  frames riding the settings channel beside the other paired documents.
+  frames riding the settings channel beside the other paired documents, the
+  RRLS pushing its own phones' changes and the primary's at once (no primary
+  round trip), and the busy back-off (fewer, smaller frames). `rrls::
+  background_tests`: with the link saturated by telemetry and live voice the
+  background frame waits and every other frame (the settings document
+  included) goes exactly as without it; it goes once the air is quiet; a full
+  queue refuses it and evicts it first.
 - `contract_fixtures` writes `recovery-search/*.json`, including
   `searched-area.json` (two users), `refused-clear-viewer.json` (clear all),
   `refused-clear-other-user.json`, `cleared-own.json` and `cleared.json`

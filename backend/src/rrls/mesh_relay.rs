@@ -16,6 +16,7 @@ impl Mesh {
             budget_inflight: false,
             budget_transport_fault: false,
             voice_enabled: false,
+            voice_seen: None,
             settings_peer_seen: None,
             pairing_peer_seen: None,
             settings_inbox: VecDeque::new(),

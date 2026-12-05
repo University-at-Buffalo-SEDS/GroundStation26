@@ -1471,6 +1471,7 @@ async fn main() -> anyhow::Result<()> {
     // The live predictor (advisory): targets, fill estimate, path, landing area.
     crate::live_prediction::spawn(state.clone());
     crate::recovery_search::spawn_tick(state.clone());
+    crate::recovery_search::spawn_push(state.clone());
     let _valve_report_health = tokio::spawn(crate::valve_report_health::service(
         state.clone(),
         state.shutdown_subscribe(),

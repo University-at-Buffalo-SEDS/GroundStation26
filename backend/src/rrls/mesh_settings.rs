@@ -162,10 +162,10 @@ impl Mesh {
             || payload.len() > paired_settings::auth::MAX_WIRE
             || self.queue.len() + usize::from(self.active_frame_count) >= MAX_FRAMES
             || self.bytes + payload.len() + RR_CRC_OVERHEAD > MAX_BYTES
-            || self
-                .queue
-                .iter()
-                .any(|q| kind_of(&q.frame.bytes) == Some(SETTINGS))
+            || self.queue.iter().any(|q| {
+                kind_of(&q.frame.bytes) == Some(SETTINGS)
+                    && q.settings_origin != SettingsOrigin::Background
+            })
         {
             return false;
         }
@@ -271,6 +271,61 @@ impl Mesh {
             .position(|wire| crate::station_mode::recognizes(wire))?;
         self.settings_inbox.remove(index)
     }
+    /// Recovery search sync (`recovery_search::peer_sync`): the lowest
+    /// traffic on the link. One frame at a time, admitted only into free
+    /// queue room (it never evicts anything) and without settings framing;
+    /// it is sent only when nothing else waits and voice is quiet
+    /// (`background_ready`), and evicted first when room is needed. The
+    /// primary may answer a verified request without settings presence, as
+    /// for mode replies; neither grants presence, a lease or control.
+    pub(crate) fn queue_background(&mut self, payload: &[u8], now: u64) -> bool {
+        if !crate::recovery_search::peer_sync::wire::recognizes(payload)
+            || payload.len() > crate::recovery_search::peer_sync::wire::MAX_WIRE
+            || (self.role == Role::Rrls && !self.settings_available(now))
+            || self.queue.len() + usize::from(self.active_frame_count) + 1 >= MAX_FRAMES
+            || self.bytes + payload.len() + RR_CRC_OVERHEAD + self.settings_reserved_bytes()
+                > MAX_BYTES
+            || self
+                .queue
+                .iter()
+                .any(|q| q.settings_origin == SettingsOrigin::Background)
+        {
+            return false;
+        }
+        self.enqueue_with_origin(
+            Outgoing {
+                command: true,
+                bytes: encode(SETTINGS, payload),
+            },
+            0,
+            now,
+            SettingsOrigin::Background,
+        )
+    }
+    /// Higher traffic is waiting or in flight, or voice is live: background
+    /// work should back off.
+    pub(crate) fn background_busy(&self, now: u64) -> bool {
+        self.active_transmission.is_some()
+            || self
+                .queue
+                .iter()
+                .any(|q| q.settings_origin != SettingsOrigin::Background)
+            || self.voice_recent(now)
+    }
+    fn voice_recent(&self, now: u64) -> bool {
+        self.voice_seen
+            .is_some_and(|at| now.saturating_sub(at) < BACKGROUND_VOICE_QUIET_MS)
+    }
+    /// The background frame to send now: only when nothing else is eligible
+    /// (the caller's selection found none) and voice is quiet.
+    pub(super) fn background_ready(&self, now: u64) -> Option<usize> {
+        if self.voice_recent(now) {
+            return None;
+        }
+        self.queue
+            .iter()
+            .position(|q| q.settings_origin == SettingsOrigin::Background)
+    }
     pub fn voice_available(&self, now: u64) -> bool {
         self.voice_enabled
             && match self.role {
@@ -311,6 +366,7 @@ impl Mesh {
             self.bytes -= old.frame.bytes.len();
             self.dropped += 1;
         }
+        self.voice_seen = Some(now);
         self.enqueue(
             Outgoing {
                 command: true,

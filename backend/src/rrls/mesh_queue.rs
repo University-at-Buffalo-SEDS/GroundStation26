@@ -103,7 +103,10 @@ impl Mesh {
             }
         }
         now.saturating_sub(q.at)
-            > if q.settings_origin == SettingsOrigin::Reply {
+            > if matches!(
+                q.settings_origin,
+                SettingsOrigin::Reply | SettingsOrigin::Background
+            ) {
                 5_000
             } else if kind_of(&q.frame.bytes) == Some(VOICE) {
                 VOICE_EXPIRY_MS
@@ -271,7 +274,13 @@ impl Mesh {
                         },
                     )
                 })
-                .min_by_key(|(_, rank)| *rank)
+                // Background frames go first among equals.
+                .min_by_key(|(i, rank)| {
+                    (
+                        *rank,
+                        self.queue[*i].settings_origin != SettingsOrigin::Background,
+                    )
+                })
             else {
                 // The only reservation may belong to an active serial write;
                 // it cannot be evicted or admitted a second time.

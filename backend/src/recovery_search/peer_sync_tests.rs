@@ -84,6 +84,7 @@ impl Pair {
                 INSTALLATION,
                 SESSION,
                 self.now,
+                false,
                 |f| {
                     sent = Some(f.to_vec());
                     true
@@ -103,6 +104,7 @@ impl Pair {
             &sync,
             primary_account,
             self.wall,
+            false,
         )
         .unwrap();
         self.frames += 1;
@@ -609,11 +611,11 @@ async fn the_frames_ride_the_settings_channel_beside_the_other_documents() {
         &Frame {
             session: SESSION,
             nonce: 1,
-            body: Body::Delta(build_delta(&session, 0)),
+            body: Body::Delta(build_delta(&session, 0, wire::BODY_BUDGET)),
         },
     )
     .unwrap();
-    assert!(primary.queue_operating_mode_reply(&wire, 0));
+    assert!(primary.queue_background(&wire, 0));
     let frame = primary.pop(0).unwrap();
     assert!(rr.incoming(frame.command, &frame.bytes, 0).is_none());
     assert!(
@@ -621,4 +623,100 @@ async fn the_frames_ride_the_settings_channel_beside_the_other_documents() {
         "not a mission settings document"
     );
     assert_eq!(rr.take_recovery_search(), Some(wire));
+}
+
+/// The next pushed searched-area frame matching `want`, within 2 s (the
+/// periodic publisher is not running: only the change push can send it).
+async fn pushed(
+    frames: &mut tokio::sync::broadcast::Receiver<Arc<crate::resource_push::Frame>>,
+    want: impl Fn(&str) -> bool,
+) -> String {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let frame = frames.recv().await.expect("hub open");
+            if frame.text.contains(SEARCHED_AREA_PATH) && want(&frame.text) {
+                return frame.text.to_string();
+            }
+        }
+    })
+    .await
+    .expect("pushed at once")
+}
+
+#[tokio::test]
+async fn the_rrls_pushes_its_own_phones_changes_at_once_without_the_primary() {
+    let mut pair = running().await;
+    spawn_push(pair.rrls.clone());
+    let mut frames = pair.rrls.resource_push.frames();
+    // The primary is unreachable: nothing waits for a round trip.
+    pair.up = false;
+    let a = opt(&pair.rrls, "alice", "dev-a", T0 + 1_000);
+    upload_as(
+        &pair.rrls,
+        "alice",
+        &walk(&pair.rrls, &a, "dev-a", 0.0, 1, T0 + 10_000),
+        T0 + 400_000,
+    );
+    pushed(&mut frames, |t| {
+        t.contains("Searched by alice") && t.contains("\"points\":41")
+    })
+    .await;
+    // Her own clear, at once.
+    clear::clear_tracks(
+        &pair.rrls,
+        &principal("alice", false, false),
+        Some(&clear::user_id("alice")),
+        T0 + 450_000,
+    )
+    .unwrap();
+    pushed(&mut frames, |t| t.contains("\"points\":0")).await;
+    // What arrives from the primary is pushed as soon as it is applied.
+    pair.up = true;
+    let b = opt(&pair.primary, "bob", "dev-b", T0 + 1_000);
+    upload_as(
+        &pair.primary,
+        "bob",
+        &walk(&pair.primary, &b, "dev-b", 100.0, 1, T0 + 10_000),
+        T0 + 400_000,
+    );
+    pair.wall = T0 + 460_000;
+    pair.settle();
+    pushed(&mut frames, |t| t.contains("Searched by bob")).await;
+}
+
+#[tokio::test]
+async fn while_the_link_is_busy_the_rrls_asks_less_often_with_smaller_frames() {
+    let pair = running().await;
+    let a = opt(&pair.rrls, "alice", "dev-a", T0 + 1_000);
+    upload_as(
+        &pair.rrls,
+        "alice",
+        &walk(&pair.rrls, &a, "dev-a", 0.0, 1, T0 + 10_000),
+        T0 + 400_000,
+    );
+    let sizes = |busy: bool| {
+        let mut observer = Observer::new();
+        let mut sent = Vec::new();
+        for step in 0..4u64 {
+            observer
+                .poll(
+                    &pair.rrls.recovery_search,
+                    &pair.key,
+                    INSTALLATION,
+                    SESSION,
+                    1_000_000 + step * 6_000,
+                    busy,
+                    |f| {
+                        sent.push(f.len());
+                        true
+                    },
+                )
+                .unwrap();
+        }
+        sent
+    };
+    let (quiet, busy) = (sizes(false), sizes(true));
+    // Unanswered: quiet asks again after 5 s, busy only after 20 s.
+    assert_eq!((quiet.len(), busy.len()), (4, 1), "{quiet:?} {busy:?}");
+    assert!(busy[0] < quiet[0] && busy[0] < 400, "{busy:?} vs {quiet:?}");
 }

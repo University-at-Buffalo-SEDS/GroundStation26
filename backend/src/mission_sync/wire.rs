@@ -8,13 +8,10 @@ pub(crate) enum Class {
     ClockQuery,
     ClockReply,
     Checklist,
-    /// Recovery search sync (`recovery_search::peer_sync`).
-    SearchQuery,
-    SearchReply,
 }
 #[derive(Default)]
 struct Outbox {
-    pending: [Option<(Class, Vec<u8>)>; 5],
+    pending: [Option<(Class, Vec<u8>)>; 4],
     next: u64,
     exhausted: bool,
     cursor: usize,
@@ -29,7 +26,6 @@ impl Outbox {
             Class::ModeQuery | Class::ModeReply => 2,
             Class::ClockQuery | Class::ClockReply => 3,
             Class::Checklist => 1,
-            Class::SearchQuery | Class::SearchReply => 4,
         };
         let slot = &mut self.pending[index];
         if slot.is_some() {
@@ -45,10 +41,7 @@ impl Outbox {
         let mut mesh = mesh.lock().unwrap();
         let admitted_at = mesh.now();
         self.flush(admitted_at, |class, wire| {
-            if matches!(
-                class,
-                Class::ModeReply | Class::ClockReply | Class::SearchReply
-            ) {
+            if matches!(class, Class::ModeReply | Class::ClockReply) {
                 mesh.queue_operating_mode_reply(wire, admitted_at)
             } else {
                 mesh.queue_settings(wire, admitted_at)

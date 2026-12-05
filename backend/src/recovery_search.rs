@@ -234,6 +234,8 @@ struct Inner {
     /// are forwarded to the primary (`peer_sync`).
     forward: bool,
     link: peer_sync::Link,
+    /// Notified on every change, so the searched area is pushed at once.
+    changed: Arc<tokio::sync::Notify>,
     session: Session,
     revision: u64,
     saved_revision: u64,
@@ -324,6 +326,12 @@ fn distance_m(points: &[Point]) -> f64 {
 impl Store {
     fn bump(inner: &mut Inner) {
         inner.revision += 1;
+        inner.changed.notify_one();
+    }
+
+    /// Woken after every change (`spawn_push`).
+    fn changed(&self) -> Arc<tokio::sync::Notify> {
+        self.inner.lock().unwrap().changed.clone()
     }
 
     /// Late uploads are accepted until this time after a stop.

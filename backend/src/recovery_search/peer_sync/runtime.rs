@@ -1,9 +1,11 @@
 //! The worker that carries `peer_sync` over the paired station link: the RRLS
-//! asks (`SYNC`), the primary answers (`DELTA`), on the shared settings
-//! allowance (`mission_sync::wire`).
+//! asks (`SYNC`), the primary answers (`DELTA`). The frames are the lowest
+//! traffic on the link (`Mesh::queue_background`): they take only air left
+//! over after everything else, voice included, and while higher traffic is
+//! busy the RRLS asks four times less often and both sides send smaller
+//! frames.
 use super::wire::{self, Body, Frame};
 use super::*;
-use crate::mission_sync::wire::{Class, flush, offer};
 use crate::station_pairing::Pairing;
 
 /// An unanswered `SYNC` is asked again (fresh nonce) after this long.
@@ -14,6 +16,16 @@ const MORE_MS: u64 = 1_000;
 const FORWARD_MS: u64 = 2_000;
 const ACTIVE_MS: u64 = 5_000;
 const IDLE_MS: u64 = 30_000;
+/// While higher traffic is busy: intervals and the reply wait this many times longer.
+const BUSY_FACTOR: u64 = 4;
+
+fn budget(busy: bool) -> usize {
+    if busy {
+        wire::BUSY_BODY_BUDGET
+    } else {
+        wire::BODY_BUDGET
+    }
+}
 
 /// The RRLS's newest `SYNC` in flight.
 struct Outstanding {
@@ -74,19 +86,21 @@ impl Observer {
         installation: &str,
         session: u32,
         now: u64,
+        busy: bool,
         mut send: impl FnMut(&[u8]) -> bool,
     ) -> anyhow::Result<()> {
+        let factor = if busy { BUSY_FACTOR } else { 1 };
         if self
             .outstanding
             .as_ref()
-            .is_some_and(|o| now.saturating_sub(o.at) < REPLY_MS)
+            .is_some_and(|o| now.saturating_sub(o.at) < REPLY_MS * factor)
         {
             return Ok(());
         }
         let (body, sent, interval) = {
             let mut inner = store.inner.lock().unwrap();
             inner.forward = true;
-            let (body, sent) = build_sync(&inner.session);
+            let (body, sent) = build_sync(&inner.session, budget(busy));
             let s = &inner.session;
             let interval = if self.more || s.peer.resync {
                 MORE_MS
@@ -97,7 +111,7 @@ impl Observer {
             } else {
                 IDLE_MS
             };
-            (body, sent, interval)
+            (body, sent, interval * factor)
         };
         if self
             .last_sent
@@ -139,6 +153,7 @@ pub(crate) fn respond(
     frame: &[u8],
     actor: impl Fn(&str) -> Option<AuthPrincipal>,
     now_ms: i64,
+    busy: bool,
 ) -> anyhow::Result<(Vec<u8>, bool)> {
     let Frame {
         session: theirs,
@@ -166,7 +181,7 @@ pub(crate) fn respond(
     }
     let (delta, changed) = {
         let mut inner = store.inner.lock().unwrap();
-        answer(&mut inner, &sync, &actors, now_ms)
+        answer(&mut inner, &sync, &actors, now_ms, budget(busy))
     };
     let reply = wire::seal(
         key,
@@ -208,7 +223,7 @@ pub(crate) fn start(state: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>>
         let key = pairing.mission_signing_key();
         loop {
             tokio::select! {_ = shutdown.recv() => break, _ = interval.tick() => {}}
-            let (now, session, frames) = {
+            let (now, session, frames, busy) = {
                 let mut mesh = mesh.lock().unwrap();
                 let now = mesh.now();
                 let session = if rrls {
@@ -219,7 +234,8 @@ pub(crate) fn start(state: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>>
                 };
                 let frames: Vec<Vec<u8>> =
                     (0..4).filter_map(|_| mesh.take_recovery_search()).collect();
-                (now, session, frames)
+                let busy = mesh.background_busy(now);
+                (now, session, frames, busy)
             };
             for frame in frames {
                 if rrls {
@@ -247,6 +263,7 @@ pub(crate) fn start(state: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>>
                                 .ok()
                         },
                         now_ms(),
+                        busy,
                     )
                 })
                 .await;
@@ -255,7 +272,9 @@ pub(crate) fn start(state: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>>
                         if changed {
                             save_now(&state);
                         }
-                        offer(Class::SearchReply, &reply);
+                        let mut link = mesh.lock().unwrap();
+                        let now = link.now();
+                        link.queue_background(&reply, now);
                     }
                     Ok(Err(error)) => log::debug!("Ignored recovery search frame: {error}"),
                     Err(error) => log::warn!("Recovery search sync failed: {error}"),
@@ -268,13 +287,17 @@ pub(crate) fn start(state: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>>
                     &installation,
                     session,
                     now,
-                    |frame| offer(Class::SearchQuery, frame),
+                    busy,
+                    |frame| {
+                        let mut link = mesh.lock().unwrap();
+                        let now = link.now();
+                        link.queue_background(frame, now)
+                    },
                 );
                 if let Err(error) = result {
                     log::warn!("Recovery search sync: {error}");
                 }
             }
-            flush(&mesh, now);
         }
     }))
 }

@@ -289,6 +289,28 @@ pub(crate) fn load(state: &AppState, dir: PathBuf) {
     Store::bump(&mut inner);
     inner.saved_revision = inner.revision;
 }
+/// Pushes the searched area over `/ws` as soon as anything changes: a fix,
+/// an opt-in, a clear made here, or what arrived from the paired station.
+/// Coalesced to at most one sample per `PUSH_MIN_MS`; the hub sends a frame
+/// only when the document differs.
+pub(crate) fn spawn_push(state: Arc<AppState>) {
+    const PUSH_MIN_MS: u64 = 100;
+    let changed = state.recovery_search.changed();
+    tokio::spawn(async move {
+        let mut shutdown = state.shutdown_subscribe();
+        loop {
+            tokio::select! {
+                _ = changed.notified() => {}
+                _ = shutdown.recv() => break,
+            }
+            state
+                .resource_push
+                .publish_now(&state, SEARCHED_AREA_PATH)
+                .await;
+            tokio::time::sleep(Duration::from_millis(PUSH_MIN_MS)).await;
+        }
+    });
+}
 /// Saves uploaded fixes every few seconds (start, stop and settings save at once).
 pub(crate) fn spawn_tick(state: Arc<AppState>) {
     tokio::spawn(async move {

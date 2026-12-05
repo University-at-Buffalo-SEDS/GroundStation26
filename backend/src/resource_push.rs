@@ -172,6 +172,25 @@ impl Hub {
         Some(frame)
     }
 
+    /// Samples one shared resource now and publishes it if it changed, for a
+    /// producer that knows its data just changed (instead of waiting for its
+    /// period). Returns the frame when one was broadcast.
+    pub async fn publish_now(&self, state: &Arc<AppState>, path: &str) -> Option<Arc<Frame>> {
+        let index = self.resources.iter().position(|r| r.path == path)?;
+        let Sampler::Shared(sample) = self.resources[index].sampler else {
+            return None;
+        };
+        let sample = sample(state.clone()).await;
+        self.publish(index, None, &sample)
+    }
+
+    /// Every published frame, without a connection (and without starting the
+    /// periodic publisher).
+    #[cfg(test)]
+    pub(crate) fn frames(&self) -> broadcast::Receiver<Arc<Frame>> {
+        self.tx.subscribe()
+    }
+
     fn latest(&self, index: usize, reader: Option<&Arc<str>>) -> Option<Arc<Frame>> {
         self.latest
             .lock()

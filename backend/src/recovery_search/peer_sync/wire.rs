@@ -19,8 +19,10 @@ pub(crate) const MAGIC: &[u8; 3] = b"RS\x01";
 const DOMAIN: &[u8] = b"gs-recovery-search-sync-v1\0";
 /// Largest frame (header, body and signature).
 pub(crate) const MAX_WIRE: usize = 1_600;
-/// Body bytes a frame aims for (a long target area may exceed it once).
+/// Body bytes a frame aims for (a long target area may exceed it once)...
 pub(super) const BODY_BUDGET: usize = 600;
+/// ...and while higher traffic keeps the link busy.
+pub(super) const BUSY_BODY_BUDGET: usize = 200;
 /// Upper bound of one encoded fix inside a group.
 pub(super) const FIX_BOUND: usize = 18;
 /// A group's own bytes without its metadata.

@@ -186,6 +186,7 @@ fn pack<'a>(
     session: &'a Session,
     mut items: Vec<(u64, Item<'a>)>,
     mut used: usize,
+    budget: usize,
     clear_size: impl Fn(usize) -> usize,
     with_meta: impl Fn(&Searcher) -> Option<Meta>,
 ) -> (Vec<Group>, Vec<usize>, Option<u64>) {
@@ -208,7 +209,7 @@ fn pack<'a>(
                 meta + if seq.is_some() { wire::FIX_BOUND } else { 0 }
             }
         };
-        if count > 0 && used + cost > wire::BODY_BUDGET {
+        if count > 0 && used + cost > budget {
             upto = Some(items[count - 1].0);
             break;
         }
@@ -252,7 +253,7 @@ struct Sent {
 }
 
 /// RRLS: its next `SYNC` body.
-fn build_sync(session: &Session) -> (SyncBody, Sent) {
+fn build_sync(session: &Session, budget: usize) -> (SyncBody, Sent) {
     let fwd = session.peer.forwarded;
     let mut items = Vec::new();
     for (key, s) in &session.searchers {
@@ -285,7 +286,14 @@ fn build_sync(session: &Session) -> (SyncBody, Sent) {
             .iter()
             .map(|c| wire::size_of(|w| w.clear(c)))
             .sum::<usize>();
-    let (groups, _, upto) = pack(session, items, used, |_| 0, |s| Some(meta_of(s, true)));
+    let (groups, _, upto) = pack(
+        session,
+        items,
+        used,
+        budget,
+        |_| 0,
+        |s| Some(meta_of(s, true)),
+    );
     let following = session.peer.following && !session.peer.resync;
     (
         SyncBody {
@@ -459,6 +467,7 @@ fn answer(
     sync: &SyncBody,
     actors: &BTreeMap<String, Option<AuthPrincipal>>,
     now_ms: i64,
+    budget: usize,
 ) -> (DeltaBody, bool) {
     let same = sync.search != 0 && sync.search == search_hash(inner.session.session_id.as_deref());
     let mut changed = false;
@@ -505,7 +514,7 @@ fn answer(
         Store::bump(inner);
     }
     let cursor = if same { sync.cursor } else { 0 };
-    (build_delta(&inner.session, cursor), changed)
+    (build_delta(&inner.session, cursor, budget), changed)
 }
 
 /// Primary: one forwarded searcher (its metadata and new fixes).
@@ -638,7 +647,7 @@ fn header_of(s: &Session) -> Header {
 }
 
 /// Primary: its changes after `cursor` (everything when 0), one frame's worth.
-fn build_delta(session: &Session, cursor: u64) -> DeltaBody {
+fn build_delta(session: &Session, cursor: u64, budget: usize) -> DeltaBody {
     let mut c = cursor;
     if c > session.rev || (c > 0 && c < session.clear_floor) {
         c = 0;
@@ -693,6 +702,7 @@ fn build_delta(session: &Session, cursor: u64) -> DeltaBody {
         session,
         items,
         used,
+        budget,
         |i| sizes[i],
         |s| (c == 0 || s.meta_rev > c).then(|| meta_of(s, false)),
     );
