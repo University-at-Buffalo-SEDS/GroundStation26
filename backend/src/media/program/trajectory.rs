@@ -185,13 +185,21 @@ fn binding_value(app: &AppState, binding: &Binding, now: u64) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
-/// The newest GPS_DATA fix from `sender` (lat, lon, alt) and its time.
+/// The rocket GPS data types a stage's own position is read from, all with
+/// latitude, longitude and altitude first (one place to add a new one).
+const ROCKET_GPS_TYPES: &[&str] = &["GPS_DATA"];
+
+fn is_rocket_gps(data_type: &str) -> bool {
+    ROCKET_GPS_TYPES.contains(&data_type)
+}
+
+/// The newest rocket GPS fix from `sender` (lat, lon, alt) and its time.
 fn sender_fix(app: &AppState, sender: &str, now: u64) -> Option<(u64, f64, f64, Option<f64>)> {
     let rows = app.recent_telemetry_cache.lock().unwrap();
     let row = rows
         .iter()
         .rev()
-        .find(|r| r.data_type == "GPS_DATA" && r.sender_id == sender)?;
+        .find(|r| is_rocket_gps(&r.data_type) && r.sender_id == sender)?;
     let at = u64::try_from(row.timestamp_ms).ok()?;
     if now.checked_sub(at)? > FIX_FRESH_MS {
         return None;
