@@ -1,18 +1,16 @@
-//! TEMPORARY: the HTFP chamber PT stands in for the DAQ chamber PT while the
+//! TEMPORARY: the HTFP chamber PT stood in for the DAQ chamber PT while the
 //! DAQ board is being repaired (docs/integration/htfp-live-ingest.md section
 //! 3.2). To remove it, delete this file, its `mod` line in `main.rs` and the
 //! call sites that name `htfp_chamber_feed` (`htfp_live.rs`,
-//! `burn_report/store.rs`, `burn_report/capture_inputs.rs`,
+//! `burn_report/capture_inputs.rs`, `flight_review/motor.rs`,
 //! `recording_replay/sources.rs`); nothing else depends on it.
 //!
-//! * **Live.** While the chamber source rule (`htfp_live/chamber_source.rs`)
-//!   uses the HTFP chamber PT and the DAQ publishes no
-//!   `COMBUSTION_CHAMBER_PRESSURE` row at all (value or empty) for 1 s, each
-//!   HTFP 20 ms display bin with a chamber value is also published and
-//!   recorded as `COMBUSTION_CHAMBER_PRESSURE` from `DAQ`: the same psig, the
-//!   HTFP sample's timestamp. The two sources never share the channel: one
-//!   DAQ row stops the feed. Recorded rows carry [`PAYLOAD`] in
-//!   `payload_json`; live, [`is_injected`] tells a fed row from the DAQ's.
+//! * **Live.** Nothing is fed any more: the UI shows the HTFP chamber PT for
+//!   a silent DAQ chamber channel by the layout's `stand_ins`, with the
+//!   HTFP's sender. [`feeding`] still says when that is the case (the HTFP
+//!   status's `chamber_stand_in`). Rows recorded by the earlier live feed
+//!   carry [`PAYLOAD`] in `payload_json` and stay out of the burn report,
+//!   the flight review and the chamber rule.
 //! * **Board SD.** In a merged (or SD-only) replay, an HTFP launch file's
 //!   `chamber_pressure_v` rows (role `chamber`) also become
 //!   `COMBUSTION_CHAMBER_PRESSURE` rows from `HTFP_SD`, unless the replay
@@ -27,11 +25,12 @@ use crate::chamber_source as rule;
 use crate::htfp_live::chamber_source::Choice;
 use crate::recording_replay::sources::SdRow;
 use crate::types::TelemetryRow;
-use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-/// The DAQ chamber channel the HTFP chamber PT is fed into.
+/// The DAQ chamber channel the earlier live feed wrote into (data type; the
+/// sender `DAQ` is named by the tests that build such recorded rows).
 pub const DATA_TYPE: &str = "COMBUSTION_CHAMBER_PRESSURE";
+#[cfg(test)]
 pub const SENDER: &str = "DAQ";
 /// `payload_json` of every recorded fed row (attribution in recordings and
 /// exports).
@@ -39,22 +38,11 @@ pub const PAYLOAD: &str = r#"{"fed_from":"HTFP"}"#;
 /// The HTFP launch file's chamber rows in a replay, and their fed sender.
 pub const SD_TYPE: &str = "HTFP_SD_CHAMBER_PRESSURE_V";
 pub const SD_SENDER: &str = "HTFP_SD";
-/// Fed rows are remembered as long as the reconnect cache keeps rows.
-const REMEMBER_MS: i64 = 20 * 60 * 1000;
-const REMEMBER_MAX: usize = 120_000;
 
 #[derive(Debug, Default)]
 pub(crate) struct Feed {
     /// Clock time of the DAQ's last own `COMBUSTION_CHAMBER_PRESSURE` row.
     daq_row_at: Option<i64>,
-    /// (timestamp, value bits) of the rows fed live.
-    fed: BTreeSet<(i64, u32)>,
-    active: bool,
-}
-
-fn key(row: &TelemetryRow) -> Option<(i64, u32)> {
-    let value = row.values.first().copied().flatten()?;
-    Some((row.timestamp_ms, value.to_bits()))
 }
 
 impl Feed {
@@ -63,62 +51,12 @@ impl Feed {
         self.daq_row_at = Some(now);
     }
 
-    /// Whether the HTFP chamber PT is fed now: the rule uses it and the DAQ
-    /// chamber channel has been silent for 1 s.
+    /// Whether the HTFP chamber PT stands in now: the rule uses it and the
+    /// DAQ chamber channel has been silent for 1 s.
     pub(crate) fn feeding(&self, choice: &Choice, now: i64) -> bool {
         choice.selected.source == rule::HTFP
             && !choice.daq_present
             && self.daq_row_at.is_none_or(|t| now - t > rule::ABSENT_MS)
-    }
-
-    /// The fed rows for these HTFP display rows (`HTFP_LIVE`, chamber value
-    /// at index 4), remembered, and a message when the feed starts or stops.
-    pub(crate) fn rows(
-        &mut self,
-        choice: &Choice,
-        now: i64,
-        htfp_rows: &[TelemetryRow],
-    ) -> (Vec<TelemetryRow>, Option<String>) {
-        let feeding = self.feeding(choice, now);
-        let message = (feeding != self.active).then(|| {
-            if feeding {
-                "Chamber pressure: showing the HTFP chamber PT as the DAQ chamber pressure (temporary stand-in; the DAQ chamber channel is silent).".to_string()
-            } else {
-                "Chamber pressure: the HTFP chamber PT is no longer shown as the DAQ chamber pressure.".to_string()
-            }
-        });
-        self.active = feeding;
-        if !feeding {
-            return (Vec::new(), message);
-        }
-        let rows: Vec<TelemetryRow> = htfp_rows
-            .iter()
-            .filter_map(|r| {
-                let psi = r.values.get(4).copied().flatten()?;
-                Some(TelemetryRow {
-                    timestamp_ms: r.timestamp_ms,
-                    data_type: DATA_TYPE.into(),
-                    sender_id: SENDER.into(),
-                    values: vec![Some(psi)],
-                    over_range: 0,
-                    over_range_low: 0,
-                })
-            })
-            .collect();
-        self.fed.extend(rows.iter().filter_map(key));
-        if let Some(&(newest, _)) = self.fed.last() {
-            self.fed = self.fed.split_off(&(newest - REMEMBER_MS, 0));
-        }
-        while self.fed.len() > REMEMBER_MAX {
-            self.fed.pop_first();
-        }
-        (rows, message)
-    }
-
-    pub(crate) fn is_injected(&self, row: &TelemetryRow) -> bool {
-        row.data_type == DATA_TYPE
-            && row.sender_id == SENDER
-            && key(row).is_some_and(|k| self.fed.contains(&k))
     }
 }
 
@@ -141,9 +79,12 @@ pub(crate) fn feeding(choice: &Choice, now: i64) -> bool {
     with(|feed| feed.feeding(choice, now))
 }
 
-/// A `COMBUSTION_CHAMBER_PRESSURE` row from `DAQ` that this feed made.
-pub(crate) fn is_injected(row: &TelemetryRow) -> bool {
-    row.data_type == DATA_TYPE && with(|feed| feed.is_injected(row))
+/// A `COMBUSTION_CHAMBER_PRESSURE` row from `DAQ` that this feed made live:
+/// none since the layout stand-ins replaced the live feed (recorded fed rows
+/// are told apart by [`PAYLOAD`]). Kept for its caller in `htfp_live.rs`
+/// until this module is removed.
+pub(crate) fn is_injected(_row: &TelemetryRow) -> bool {
+    false
 }
 
 /// SQL condition (with a leading `AND`) that leaves the fed rows out of a

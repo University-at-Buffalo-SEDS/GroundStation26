@@ -562,8 +562,8 @@ burn (at least 3 s):
   the station's `COMBUSTION_CHAMBER_PRESSURE` telemetry (DAQ SD preferred);
   the HTFP chamber PT is the `chamber_pressure_v` rows of an HTFP file with
   `pressure_role=chamber`. The HTFP's rows are never merged into the DAQ's
-  (the HTFP rows TEMPORARILY fed into that telemetry while the DAQ is being
-  repaired, marked `payload_json` `{"fed_from":"HTFP"}`, are left out; in a
+  (HTFP rows an earlier station version TEMPORARILY fed into that telemetry,
+  marked `payload_json` `{"fed_from":"HTFP"}`, are left out; in a
   merged replay without a DAQ chamber reading the file's
   `chamber_pressure_v` rows also show as `COMBUSTION_CHAMBER_PRESSURE` from
   `HTFP_SD`: [htfp-live-ingest.md](htfp-live-ingest.md) section 3.2).

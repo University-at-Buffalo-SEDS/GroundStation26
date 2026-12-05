@@ -537,9 +537,12 @@ ignition, `R_post` its settled value after the burn and `F(t)` the KG1000 readin
    the HTFP tank or chamber trace. So a fire with the DAQ absent gets a **provisional**
    report from the live stream alone (`coverage.htfp_live`, `htfp_live_rows`), live 40 s
    after the capture starts and saved with the capture; the HTFP SD launch file
-   replaces every live HTFP row once merged and makes it **final**. The rows the HTFP
-   chamber PT feeds into the DAQ chamber channel (TEMPORARY, `htfp_chamber_feed`) are
-   never read as the DAQ's; the HTFP chamber trace is used directly. **No calibrated
+   replaces every live HTFP row once merged and makes it **final**. Rows the HTFP
+   chamber PT was fed into the DAQ chamber channel by the earlier live feed (TEMPORARY,
+   `htfp_chamber_feed`; recorded with `payload_json` `{"fed_from":"HTFP"}`) are never
+   read as the DAQ's; the HTFP chamber trace is used directly. Live, the UI shows the
+   HTFP chamber PT for a silent DAQ channel by the layout's `stand_ins` (nothing
+   recorded). **No calibrated
    KG50** (`kg50_absent` in the live batches or the SD file, or simply no KG50 samples):
    the ignition is the main-valve opening (with KG1000 data around it) or the KG1000
    rise, the thrust is g·KG1000 with the usual post-burn KG1000 baseline, the report

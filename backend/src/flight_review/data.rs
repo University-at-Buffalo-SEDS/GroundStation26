@@ -239,12 +239,7 @@ pub(crate) fn from_cache<'a>(
     from_ms: i64,
 ) -> Data {
     let mut data = Data::default();
-    // TEMPORARY (htfp_chamber_feed): not the HTFP rows fed into the DAQ
-    // chamber channel (the HTFP_LIVE rows carry them as the HTFP trace).
-    for row in rows
-        .into_iter()
-        .filter(|r| r.timestamp_ms >= from_ms && !crate::htfp_chamber_feed::is_injected(r))
-    {
+    for row in rows.into_iter().filter(|r| r.timestamp_ms >= from_ms) {
         let data_type = crate::telemetry_schema::canonical_type_name(&row.data_type);
         if !wanted(data_type, &row.sender_id) {
             continue;
