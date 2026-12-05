@@ -45,7 +45,8 @@ independently.
 - [Flight predictor](flight-predictor.md): the standalone prediction crate (`shared/flight_predictor`),
   its versioned model, inputs/outputs, in-flight path, post-landing drift and the `flight-predict` CLI.
 - [Live prediction](live-prediction.md): the station's background predictor, its stages, run history,
-  API and map layers (the UI's Simulator page).
+  API and map layers (the UI's Simulator page), its weather sources and precedence (Settings › Ground
+  Station › Weather, permission `simulator_settings`) and the in-flight barometer/GPS fusion.
 - [Flight plans and loss-of-signal prediction](flight-plans.md): manual flight/burn simulations kept
   as predicted flights, and the drift prediction that guides recovery when the rocket goes quiet.
 - [Flight validation](flight-validation.md): the end-to-end harness (planner, plan, an

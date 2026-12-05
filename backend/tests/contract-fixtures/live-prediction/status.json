@@ -1,6 +1,18 @@
 {
   "advisory": true,
   "estimate": {
+    "collected": {
+      "dry_mass_kg": 40.84,
+      "fill_kg": 8.2,
+      "fill_source": "loadcell (the station's calibrated fill mass)",
+      "model_source": "flight_predictor reference (committed vehicle and 2026-11-16 fire)",
+      "model_version": 1,
+      "motor_model": "physics",
+      "tank_pressure_age_s": 1.0,
+      "tank_pressure_psi": 720.0,
+      "tank_temp_c": 15.0,
+      "wet_mass_kg": 49.040000000000006
+    },
     "created_ms": 1767225660000,
     "flight_id": "groundstation_recording.db",
     "id": "lp-1767225660000-post_fill_estimate-0",
@@ -101,7 +113,103 @@
         "wind_from_deg": 300.0,
         "wind_mps": 4.0
       },
-      "weather_detail": null
+      "weather_detail": {
+        "density_altitude_m": 1096.0,
+        "layers": [
+          {
+            "age_s": 600.0,
+            "from_deg": 290.0,
+            "h_agl_m": 1000.0,
+            "label": "forecast (Open-Meteo)",
+            "samples": null,
+            "source": "forecast",
+            "speed_mps": 8.0,
+            "temp_c": 14.0,
+            "weight": null
+          }
+        ],
+        "layers_note": null,
+        "pressure_altitude_m": 890.0,
+        "sources": [
+          {
+            "age_s": null,
+            "available": false,
+            "enabled": true,
+            "id": "system",
+            "label": "Station-collected (ground barometer, rocket barometer, flight track)",
+            "note": "no fill-system barometer channel configured (Settings › Ground Station › Weather)",
+            "used_for": []
+          },
+          {
+            "age_s": 600.0,
+            "available": true,
+            "enabled": true,
+            "id": "weather_provider",
+            "label": "Weather provider (internet forecast and observation)",
+            "note": null,
+            "used_for": [
+              "surface_wind",
+              "wind_from_deg",
+              "gust",
+              "surface_temp_c",
+              "winds_aloft"
+            ]
+          },
+          {
+            "age_s": 3600.0,
+            "available": true,
+            "enabled": true,
+            "id": "manual",
+            "label": "Manual entry",
+            "note": "entered by operator",
+            "used_for": []
+          }
+        ],
+        "surface": {
+          "gust": {
+            "age_s": 600.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 0.0
+          },
+          "relative_humidity_pct": {
+            "age_s": null,
+            "label": "model assumption",
+            "note": "dry air",
+            "source": "assumed",
+            "value": null
+          },
+          "surface_pressure_pa": {
+            "age_s": null,
+            "label": "model assumption",
+            "note": "standard atmosphere for the site altitude",
+            "source": "assumed",
+            "value": null
+          },
+          "surface_temp_c": {
+            "age_s": 600.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 15.0
+          },
+          "surface_wind": {
+            "age_s": 600.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 4.0
+          },
+          "wind_from_deg": {
+            "age_s": 600.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 300.0
+          }
+        }
+      }
     },
     "label": "Prediction (model estimate, not a measurement)",
     "model_source": "flight_predictor reference (committed vehicle and 2026-11-16 fire)",
@@ -371,6 +479,20 @@
   ],
   "in_flight": {
     "actual_apogee_m_agl": null,
+    "altitude": {
+      "baro_age_s": 0.1,
+      "baro_msl_m": 2397.0,
+      "baro_rejected": null,
+      "bias_m": 4.0,
+      "disagree": false,
+      "fused_msl_m": 2400.0,
+      "gps_age_s": 0.2,
+      "gps_altitude_dropout": false,
+      "gps_msl_m": 2403.0,
+      "mach": 0.28,
+      "t_ms": 1767225720000,
+      "vu_mps": 90.0
+    },
     "compute_us": 0,
     "created_ms": 1767225720000,
     "from": {
@@ -382,6 +504,179 @@
       "ve_mps": 4.0,
       "vn_mps": 1.0,
       "vu_mps": 90.0
+    },
+    "inputs": {
+      "altitude": {
+        "baro_age_s": 0.1,
+        "baro_msl_m": 2397.0,
+        "baro_rejected": null,
+        "bias_m": 4.0,
+        "disagree": false,
+        "fused_msl_m": 2400.0,
+        "gps_age_s": 0.2,
+        "gps_altitude_dropout": false,
+        "gps_msl_m": 2403.0,
+        "mach": 0.28,
+        "t_ms": 1767225720000,
+        "vu_mps": 90.0
+      },
+      "rocket_barometer": {
+        "label": "rocket barometer (gated)",
+        "reason": "motor burning",
+        "used": false
+      },
+      "sample": {
+        "alt_msl_m": 2400.0,
+        "lat_deg": 31.759,
+        "lon_deg": -102.045,
+        "phase": "ascent",
+        "t_ms": 1767225720000,
+        "ve_mps": 4.0,
+        "vn_mps": 1.0,
+        "vu_mps": 90.0
+      },
+      "weather": {
+        "fetched_ms": 1767225000000,
+        "gust_mps": 0.0,
+        "levels": [
+          {
+            "from_deg": 290.0,
+            "h_agl_m": 1000.0,
+            "speed_mps": 8.0,
+            "temp_c": 14.0
+          },
+          {
+            "from_deg": 286.5,
+            "h_agl_m": 1425.0,
+            "speed_mps": 8.66,
+            "temp_c": 14.0
+          }
+        ],
+        "pressure_source": null,
+        "provider": "open_meteo",
+        "relative_humidity_pct": null,
+        "request_url": null,
+        "site": {
+          "alt_msl_m": 890.0,
+          "lat_deg": 31.758,
+          "lon_deg": -102.046
+        },
+        "surface_pressure_pa": null,
+        "surface_temp_c": 15.0,
+        "valid_time_ms": 1767225720000,
+        "wind_from_deg": 300.0,
+        "wind_mps": 4.0
+      },
+      "weather_detail": {
+        "density_altitude_m": 1096.0,
+        "layers": [
+          {
+            "age_s": 720.0,
+            "from_deg": 290.0,
+            "h_agl_m": 1000.0,
+            "label": "forecast (Open-Meteo)",
+            "samples": null,
+            "source": "forecast",
+            "speed_mps": 8.0,
+            "temp_c": 14.0,
+            "weight": null
+          },
+          {
+            "age_s": 1.0,
+            "from_deg": 286.5,
+            "h_agl_m": 1425.0,
+            "label": "estimated from flight track (33 % blended with forecast (Open-Meteo))",
+            "samples": 4,
+            "source": "estimated",
+            "speed_mps": 8.66,
+            "temp_c": 14.0,
+            "weight": 2.0
+          }
+        ],
+        "layers_note": null,
+        "pressure_altitude_m": 890.0,
+        "sources": [
+          {
+            "age_s": 1.0,
+            "available": true,
+            "enabled": true,
+            "id": "system",
+            "label": "Station-collected (ground barometer, rocket barometer, flight track)",
+            "note": "no fill-system barometer channel configured (Settings › Ground Station › Weather)",
+            "used_for": [
+              "winds_aloft"
+            ]
+          },
+          {
+            "age_s": 720.0,
+            "available": true,
+            "enabled": true,
+            "id": "weather_provider",
+            "label": "Weather provider (internet forecast and observation)",
+            "note": null,
+            "used_for": [
+              "surface_wind",
+              "wind_from_deg",
+              "gust",
+              "surface_temp_c",
+              "winds_aloft"
+            ]
+          },
+          {
+            "age_s": null,
+            "available": false,
+            "enabled": true,
+            "id": "manual",
+            "label": "Manual entry",
+            "note": null,
+            "used_for": []
+          }
+        ],
+        "surface": {
+          "gust": {
+            "age_s": 720.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 0.0
+          },
+          "relative_humidity_pct": {
+            "age_s": null,
+            "label": "model assumption",
+            "note": "dry air",
+            "source": "assumed",
+            "value": null
+          },
+          "surface_pressure_pa": {
+            "age_s": null,
+            "label": "model assumption",
+            "note": "standard atmosphere for the site altitude",
+            "source": "assumed",
+            "value": null
+          },
+          "surface_temp_c": {
+            "age_s": 720.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 15.0
+          },
+          "surface_wind": {
+            "age_s": 720.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 4.0
+          },
+          "wind_from_deg": {
+            "age_s": 720.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 300.0
+          }
+        }
+      }
     },
     "predicted": true,
     "prediction": {
@@ -1329,7 +1624,103 @@
         "wind_from_deg": 300.0,
         "wind_mps": 4.0
       },
-      "weather_detail": null
+      "weather_detail": {
+        "density_altitude_m": 1096.0,
+        "layers": [
+          {
+            "age_s": 600.0,
+            "from_deg": 290.0,
+            "h_agl_m": 1000.0,
+            "label": "forecast (Open-Meteo)",
+            "samples": null,
+            "source": "forecast",
+            "speed_mps": 8.0,
+            "temp_c": 14.0,
+            "weight": null
+          }
+        ],
+        "layers_note": null,
+        "pressure_altitude_m": 890.0,
+        "sources": [
+          {
+            "age_s": null,
+            "available": false,
+            "enabled": true,
+            "id": "system",
+            "label": "Station-collected (ground barometer, rocket barometer, flight track)",
+            "note": "no fill-system barometer channel configured (Settings › Ground Station › Weather)",
+            "used_for": []
+          },
+          {
+            "age_s": 600.0,
+            "available": true,
+            "enabled": true,
+            "id": "weather_provider",
+            "label": "Weather provider (internet forecast and observation)",
+            "note": null,
+            "used_for": [
+              "surface_wind",
+              "wind_from_deg",
+              "gust",
+              "surface_temp_c",
+              "winds_aloft"
+            ]
+          },
+          {
+            "age_s": 3600.0,
+            "available": true,
+            "enabled": true,
+            "id": "manual",
+            "label": "Manual entry",
+            "note": "entered by operator",
+            "used_for": []
+          }
+        ],
+        "surface": {
+          "gust": {
+            "age_s": 600.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 0.0
+          },
+          "relative_humidity_pct": {
+            "age_s": null,
+            "label": "model assumption",
+            "note": "dry air",
+            "source": "assumed",
+            "value": null
+          },
+          "surface_pressure_pa": {
+            "age_s": null,
+            "label": "model assumption",
+            "note": "standard atmosphere for the site altitude",
+            "source": "assumed",
+            "value": null
+          },
+          "surface_temp_c": {
+            "age_s": 600.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 15.0
+          },
+          "surface_wind": {
+            "age_s": 600.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 4.0
+          },
+          "wind_from_deg": {
+            "age_s": 600.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 300.0
+          }
+        }
+      }
     },
     "predicted": true,
     "stage": "post_landing"
@@ -2026,6 +2417,15 @@
   "predicted": true,
   "stage_now": "post_landing",
   "targets": {
+    "collected": {
+      "dry_mass_kg": 40.84,
+      "fill_kg": null,
+      "model_source": "flight_predictor reference (committed vehicle and 2026-11-16 fire)",
+      "model_version": 1,
+      "motor_model": "physics",
+      "tank_temp_c": 15.0,
+      "wet_mass_kg": null
+    },
     "created_ms": 1767225600000,
     "flight_id": "groundstation_recording.db",
     "id": "lp-1767225600000-pre_fill_targets-0",
@@ -2121,7 +2521,103 @@
         "wind_from_deg": 300.0,
         "wind_mps": 4.0
       },
-      "weather_detail": null
+      "weather_detail": {
+        "density_altitude_m": 1096.0,
+        "layers": [
+          {
+            "age_s": 600.0,
+            "from_deg": 290.0,
+            "h_agl_m": 1000.0,
+            "label": "forecast (Open-Meteo)",
+            "samples": null,
+            "source": "forecast",
+            "speed_mps": 8.0,
+            "temp_c": 14.0,
+            "weight": null
+          }
+        ],
+        "layers_note": null,
+        "pressure_altitude_m": 890.0,
+        "sources": [
+          {
+            "age_s": null,
+            "available": false,
+            "enabled": true,
+            "id": "system",
+            "label": "Station-collected (ground barometer, rocket barometer, flight track)",
+            "note": "no fill-system barometer channel configured (Settings › Ground Station › Weather)",
+            "used_for": []
+          },
+          {
+            "age_s": 600.0,
+            "available": true,
+            "enabled": true,
+            "id": "weather_provider",
+            "label": "Weather provider (internet forecast and observation)",
+            "note": null,
+            "used_for": [
+              "surface_wind",
+              "wind_from_deg",
+              "gust",
+              "surface_temp_c",
+              "winds_aloft"
+            ]
+          },
+          {
+            "age_s": 3600.0,
+            "available": true,
+            "enabled": true,
+            "id": "manual",
+            "label": "Manual entry",
+            "note": "entered by operator",
+            "used_for": []
+          }
+        ],
+        "surface": {
+          "gust": {
+            "age_s": 600.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 0.0
+          },
+          "relative_humidity_pct": {
+            "age_s": null,
+            "label": "model assumption",
+            "note": "dry air",
+            "source": "assumed",
+            "value": null
+          },
+          "surface_pressure_pa": {
+            "age_s": null,
+            "label": "model assumption",
+            "note": "standard atmosphere for the site altitude",
+            "source": "assumed",
+            "value": null
+          },
+          "surface_temp_c": {
+            "age_s": 600.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 15.0
+          },
+          "surface_wind": {
+            "age_s": 600.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 4.0
+          },
+          "wind_from_deg": {
+            "age_s": 600.0,
+            "label": "forecast (Open-Meteo)",
+            "note": null,
+            "source": "forecast",
+            "value": 300.0
+          }
+        }
+      }
     },
     "label": "Prediction (model estimate, not a measurement)",
     "model_source": "flight_predictor reference (committed vehicle and 2026-11-16 fire)",

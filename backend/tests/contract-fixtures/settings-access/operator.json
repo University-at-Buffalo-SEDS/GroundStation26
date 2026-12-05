@@ -176,6 +176,28 @@
       "section": "network"
     },
     {
+      "editable": true,
+      "id": "simulator_weather_sources",
+      "label": "Simulator weather sources",
+      "requires": [
+        [
+          "simulator_settings"
+        ]
+      ],
+      "section": "weather"
+    },
+    {
+      "editable": true,
+      "id": "simulator_manual_weather",
+      "label": "Manual weather entry",
+      "requires": [
+        [
+          "simulator_settings"
+        ]
+      ],
+      "section": "weather"
+    },
+    {
       "editable": false,
       "id": "station_clocks",
       "label": "Station clocks",

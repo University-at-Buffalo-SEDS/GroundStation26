@@ -22,7 +22,7 @@ The station decides. `GET /api/station/settings/access` (ViewData,
 - `id` names the control in the UI; `parameter:<id>` is a station parameter
   ([station-parameters.md](station-parameters.md)).
 - `section` is a Settings > Ground Station section key (`mission`,
-  `loadcells`, `sequences`, `flight`, `network`, `safety`, `mode`, and the
+  `loadcells`, `sequences`, `flight`, `weather`, `network`, `safety`, `mode`, and the
   administration categories `users`, `pairing`, `locations`,
   `sequence_access`, `physical_panel`, `power`).
 - `requires` is the permission the setting's write handler enforces: any one
@@ -30,7 +30,8 @@ The station decides. `GET /api/station/settings/access` (ViewData,
   anonymous), `send_commands`, `command:<name>` (`send_commands` and the
   command in the account's command list; an empty list allows every
   command), `calibration_view`, `calibration_edit`, `set_system_time`,
-  `admin`.
+  `admin`, `simulator_settings` (signed in, with the `simulator_settings`
+  permission or `send_commands`).
 - `editable` is the station's answer for the calling account
   (administrators: always `true`).
 
@@ -46,6 +47,7 @@ The station decides. `GET /api/station/settings/access` (ViewData,
 | `apogee_planner_settings` | flight | `admin` |
 | `apogee_planner_run`, `flight_sim`, `fire_review` | flight | `signed_in` + `send_commands` |
 | `los_prediction` | flight | `admin` |
+| `simulator_weather_sources`, `simulator_manual_weather` | weather | `simulator_settings` (the Weather section: source toggles, provider refresh, fill-system barometer channel, manual entry; [live-prediction.md](../live-prediction.md)) |
 | `paired_settings` | network | `admin`, or `calibration_edit`, or `send_commands` |
 | `station_clocks` | network | `set_system_time` |
 | `proximity_participation` | safety | `signed_in` (this device's own choice) |

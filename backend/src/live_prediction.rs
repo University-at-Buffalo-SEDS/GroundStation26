@@ -16,6 +16,7 @@
 //! target or a command. Its results are predictions, never simulated data.
 use crate::apogee_planner as planner;
 use crate::auth::Permission;
+use crate::sim_weather::FlightExtras;
 use crate::state::AppState;
 use crate::types::{FlightState, TelemetryRow};
 use axum::{
@@ -25,8 +26,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use flight_predictor::fusion::{BaroSample, FusionConfig, GpsFix, StateEstimator};
 use flight_predictor::inflight::{self, Predictor};
 use flight_predictor::predict::{self, Recovery, Stage};
+use flight_predictor::sources::{Resolved, RocketPressure};
+use flight_predictor::winds::{DriftSample, FlightWinds};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -58,10 +62,12 @@ const PSI_STEP: f64 = 10.0;
 /// In flight: a history record every this many path updates; post landing every this long.
 const PATH_RECORD_EVERY: u64 = 20;
 const LANDING_RECORD_MS: i64 = 5 * 60_000;
-/// The forecast is refreshed (when the administrator enabled online weather) once older than this,
-/// with this back-off after a failure.
-const WEATHER_REFRESH_MS: i64 = 15 * 60_000;
-const WEATHER_RETRY_MS: i64 = 30 * 60_000;
+/// In flight the weather is re-resolved (new flight-track winds, the gated
+/// barometer) at most this often, and at least this often.
+const FLIGHT_WEATHER_MIN_MS: i64 = 2_000;
+const FLIGHT_WEATHER_MAX_MS: i64 = 10_000;
+/// Rocket barometer samples kept for the fusion between path updates.
+const BARO_QUEUE: usize = 512;
 
 #[derive(Default)]
 struct Inner {
@@ -83,6 +89,17 @@ struct Inner {
     flight_id: Option<String>,
     /// A rocket fix arrived since the path was last computed.
     fix_pending: bool,
+    /// In flight: the barometer/GPS fusion, the barometer samples not yet
+    /// fed to it, the flight-track winds and the weather resolved from them.
+    estimator: Option<StateEstimator>,
+    baro: VecDeque<BaroSample>,
+    flight_winds: FlightWinds,
+    fed_fix_ms: i64,
+    flight_weather: Option<Resolved>,
+    weather_rev: u64,
+    weather_ms: i64,
+    last_phase: Option<inflight::Phase>,
+    event_ms: Option<i64>,
 }
 
 fn rt() -> &'static Mutex<Inner> {
@@ -131,6 +148,19 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
     } else if rocket_gps_row(row) {
         rt().lock().unwrap().fix_pending = true;
         wake().notify_one();
+    } else if row.data_type == "BAROMETER_DATA" && matches!(row.sender_id.as_str(), "FC" | "RF") {
+        // Kept for the in-flight fusion (cheap: a bounded queue, no work here).
+        let v = |i: usize| row.values.get(i).copied().flatten().map(f64::from);
+        let sample = BaroSample {
+            t_ms: row.timestamp_ms,
+            alt_agl_m: v(crate::telemetry_schema::baro::ALTITUDE_M),
+            pressure_pa: v(crate::telemetry_schema::baro::PRESSURE_PA),
+        };
+        let mut inner = rt().lock().unwrap();
+        inner.baro.push_back(sample);
+        while inner.baro.len() > BARO_QUEUE {
+            inner.baro.pop_front();
+        }
     }
 }
 
@@ -139,6 +169,22 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
 /// (`los_predict::rocket_fixes`); without a GNSS velocity the velocity is
 /// differenced from the fixes ([`sample_from`]).
 pub(crate) const ROCKET_GPS_TYPES: [&str; 1] = ["GPS_DATA"];
+
+/// One rocket fix as the barometer/GPS fusion reads it. GPS_DATA carries
+/// position only, so the velocity is differenced and the accuracies are
+/// unknown; a navigation type in [`ROCKET_GPS_TYPES`] with velocity and
+/// accuracies fills `vel_enu_mps`, `h_acc_m` and `v_acc_m` here.
+pub(crate) fn gps_fix(f: &(i64, f64, f64, f64, &'static str)) -> GpsFix {
+    GpsFix {
+        t_ms: f.0,
+        lat_deg: f.1,
+        lon_deg: f.2,
+        alt_msl_m: f.3.is_finite().then_some(f.3),
+        vel_enu_mps: None,
+        h_acc_m: None,
+        v_acc_m: None,
+    }
+}
 
 fn rocket_gps_row(row: &TelemetryRow) -> bool {
     matches!(row.sender_id.as_str(), "FC" | "RF")
@@ -180,12 +226,13 @@ fn record(
     flight_id: Option<String>,
     model: &predict::Model,
     inputs: Value,
+    collected: Value,
     output: Value,
 ) -> Value {
     json!({
         "id": record_id(stage, now, seq.unwrap_or(0)), "stage": stage, "seq": seq, "created_ms": now,
         "flight_id": flight_id, "model_version": model.version, "model_source": model.source,
-        "predicted": true, "label": predict::LABEL, "inputs": inputs, "output": output,
+        "predicted": true, "label": predict::LABEL, "inputs": inputs, "collected": collected, "output": output,
     })
 }
 
@@ -288,11 +335,29 @@ pub(crate) fn ground_tick(state: &AppState) {
         inner.path = None;
         inner.landing = None;
         inner.landing_source = None;
+        inner.estimator = None;
+        inner.flight_winds = FlightWinds::default();
+        inner.flight_weather = None;
+        inner.baro.clear();
     }
     let Ok(prepared) = planner::prepare_with(state, None) else {
         return;
     };
-    let (_, basis) = planner::flight_weather(state);
+    // The weather by source: the rocket barometer on the pad before Launch,
+    // the flight-track winds after landing.
+    let extras = FlightExtras {
+        rocket_pressure: planner::pad_pressure(state).map(|(pa, age_s)| RocketPressure {
+            at: flight_predictor::fusion::PressureAt {
+                t_ms: now - (age_s * 1000.0) as i64,
+                h_agl_m: 0.0,
+                pressure_pa: pa,
+            },
+            in_flight: false,
+        }),
+        flight_winds: rt().lock().unwrap().flight_winds.layers(),
+    };
+    let resolved = crate::sim_weather::resolve(state, &extras);
+    let basis = &resolved;
     let model = inputs::station_model(&prepared);
     let fid = flight_id(state);
     let live = Live {
@@ -312,6 +377,7 @@ pub(crate) fn ground_tick(state: &AppState) {
             predicted_landing: crate::los_predict::predicted_landing(),
         };
         let i = inputs::collect(Stage::PostLanding, &prepared, basis, &live, now, recovery);
+        let collected = inputs::collected(&prepared, &model, &i, &live, now);
         let Ok(out) = predict::run(&model, &i) else {
             return;
         };
@@ -332,6 +398,7 @@ pub(crate) fn ground_tick(state: &AppState) {
                 fid,
                 &model,
                 json!(i),
+                collected,
                 json!(out),
             );
             store(&mut inner, &r);
@@ -347,9 +414,13 @@ pub(crate) fn ground_tick(state: &AppState) {
         now,
         Recovery::default(),
     );
+    let collected = inputs::collected(&prepared, &model, &i, &live, now);
     let key = serde_json::to_string(&(
         &i.weather.fetched_ms,
         &i.weather.provider,
+        i.weather.wind_mps,
+        i.weather.surface_pressure_pa,
+        i.weather.levels.len(),
         i.target_apogee_m,
         i.supercharge_psi,
         i.tank_temp_c,
@@ -370,6 +441,7 @@ pub(crate) fn ground_tick(state: &AppState) {
             fid.clone(),
             &model,
             json!(i),
+            collected,
             json!(out),
         );
         let mut inner = rt().lock().unwrap();
@@ -408,6 +480,7 @@ pub(crate) fn ground_tick(state: &AppState) {
         Recovery::default(),
     );
     if let Ok(out) = predict::run(&model, &i) {
+        let collected = inputs::collected(&prepared, &model, &i, &live, now);
         let r = record(
             Stage::PostFillEstimate,
             None,
@@ -415,6 +488,7 @@ pub(crate) fn ground_tick(state: &AppState) {
             fid,
             &model,
             json!(i),
+            collected,
             json!(out),
         );
         let mut inner = rt().lock().unwrap();
@@ -470,7 +544,71 @@ fn phase_now(state: &AppState) -> inflight::Phase {
     }
 }
 
-/// One path update from the newest rocket fix (blocking: run off the runtime).
+/// Feeds the fusion the fixes and barometer samples since the last update,
+/// in time order, and the flight-track winds the drift of each fix gives.
+fn feed(
+    inner: &mut Inner,
+    fixes: &[(i64, f64, f64, f64, &'static str)],
+    phase: inflight::Phase,
+    site_msl: f64,
+    now: i64,
+) {
+    let Inner {
+        estimator,
+        baro,
+        flight_winds,
+        fed_fix_ms,
+        last_phase,
+        event_ms,
+        ..
+    } = inner;
+    let Some(est) = estimator.as_mut() else {
+        return;
+    };
+    if *last_phase != Some(phase) {
+        if last_phase.is_some() && matches!(phase, inflight::Phase::Drogue | inflight::Phase::Main)
+        {
+            *event_ms = Some(now);
+        }
+        est.set_phase(phase, now);
+        *last_phase = Some(phase);
+    }
+    let from = *fed_fix_ms;
+    let mut new_fixes = fixes.iter().filter(|f| f.0 > from).peekable();
+    let mut samples: Vec<BaroSample> = baro.drain(..).collect();
+    samples.sort_by_key(|b| b.t_ms);
+    let mut b = samples.into_iter().peekable();
+    loop {
+        let take_fix = match (new_fixes.peek(), b.peek()) {
+            (Some(f), Some(s)) => f.0 <= s.t_ms,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        if take_fix {
+            let f = new_fixes.next().unwrap();
+            est.gps(&gps_fix(f));
+            *fed_fix_ms = f.0;
+            if est.horizontal_velocity().is_some()
+                && let Some(s) = est.sample(phase)
+            {
+                let _ = flight_winds.add(&DriftSample {
+                    t_ms: s.t_ms,
+                    h_agl_m: s.alt_msl_m - site_msl,
+                    ve_mps: s.ve_mps,
+                    vn_mps: s.vn_mps,
+                    vu_mps: s.vu_mps,
+                    phase,
+                    since_event_s: event_ms.map(|e| (s.t_ms - e) as f64 / 1000.0),
+                });
+            }
+        } else {
+            est.baro(&b.next().unwrap());
+        }
+    }
+}
+
+/// One path update from the newest rocket state (blocking: run off the runtime).
 pub(crate) fn path_tick(state: &AppState) {
     let fs = flight_state(state);
     let flying = crate::los_predict::in_flight(fs)
@@ -482,9 +620,7 @@ pub(crate) fn path_tick(state: &AppState) {
         return;
     }
     let (_, fixes, _) = rocket_fix();
-    let Some(sample) = sample_from(&fixes, phase_now(state)) else {
-        return;
-    };
+    let phase = phase_now(state);
     let now = now_ms();
     let need_predictor = rt().lock().unwrap().predictor.is_none();
     let mut built = None;
@@ -492,16 +628,81 @@ pub(crate) fn path_tick(state: &AppState) {
         let Ok(prepared) = planner::prepare_with(state, None) else {
             return;
         };
-        let (weather, _) = planner::flight_weather(state);
+        let resolved = crate::sim_weather::resolve(state, &FlightExtras::default());
         let model = inputs::station_model(&prepared);
-        built = Some((Predictor::new(&model, weather.site, &weather), model));
+        let p = Predictor::new(&model, resolved.snapshot.site, &resolved.snapshot);
+        let env = p.environment();
+        let est = StateEstimator::new(FusionConfig {
+            site_msl_m: env.site_msl_m,
+            temp_offset_k: env.temp_offset_k,
+            p_sl_pa: env.p_sl_pa,
+            burn_s: p.burn_s(),
+        });
+        built = Some((p, est, resolved));
     }
+    // Feed the fusion; decide whether the weather is re-resolved.
+    let (site_msl, extras) = {
+        let mut inner = rt().lock().unwrap();
+        if let Some((p, est, resolved)) = built.take() {
+            inner.predictor = Some(p);
+            inner.estimator = Some(est);
+            inner.flight_weather = Some(resolved);
+            inner.path_seq = 0;
+            inner.flight_id = flight_id(state);
+            inner.flight_winds = FlightWinds::default();
+            inner.fed_fix_ms = i64::MIN;
+            inner.weather_rev = 0;
+            inner.weather_ms = now;
+            inner.last_phase = None;
+            inner.event_ms = None;
+        }
+        let Some(site_msl) = inner.predictor.as_ref().map(|p| p.environment().site_msl_m) else {
+            return;
+        };
+        feed(&mut inner, &fixes, phase, site_msl, now);
+        let due = (inner.flight_winds.revision != inner.weather_rev
+            && now - inner.weather_ms >= FLIGHT_WEATHER_MIN_MS)
+            || now - inner.weather_ms >= FLIGHT_WEATHER_MAX_MS;
+        let extras = due.then(|| FlightExtras {
+            rocket_pressure: inner
+                .estimator
+                .as_ref()
+                .and_then(|e| e.pressure_input(now).ok())
+                .map(|at| RocketPressure {
+                    at,
+                    in_flight: true,
+                }),
+            flight_winds: inner.flight_winds.layers(),
+        });
+        (site_msl, extras)
+    };
+    let _ = site_msl;
+    // The blended profile (no lock held: it reads the telemetry cache).
+    let resolved = extras.map(|x| crate::sim_weather::resolve(state, &x));
     let mut inner = rt().lock().unwrap();
-    if let Some((p, _)) = built.take() {
-        inner.predictor = Some(p);
-        inner.path_seq = 0;
-        inner.flight_id = flight_id(state);
+    if let Some(r) = resolved {
+        if let Some(p) = inner.predictor.as_mut() {
+            p.set_weather(&r.snapshot);
+        }
+        inner.weather_rev = inner.flight_winds.revision;
+        inner.weather_ms = now;
+        inner.flight_weather = Some(r);
     }
+    let sample = inner
+        .estimator
+        .as_ref()
+        .and_then(|e| e.sample(phase))
+        .or_else(|| sample_from(&fixes, phase));
+    let Some(sample) = sample else {
+        return;
+    };
+    let altitude = inner.estimator.as_ref().map(|e| e.altitude(now));
+    let barometer = inner.estimator.as_ref().map(|e| match e.pressure_input(now) {
+        Ok(at) => json!({"used": true, "label": flight_predictor::sources::ROCKET_BARO_LABEL, "at": at}),
+        Err(r) => json!({"used": false, "label": flight_predictor::sources::ROCKET_BARO_LABEL, "reason": r.text()}),
+    });
+    let weather_detail = inner.flight_weather.as_ref().map(|r| r.detail.clone());
+    let weather = inner.flight_weather.as_ref().map(|r| r.snapshot.clone());
     let Some(predictor) = inner.predictor.as_mut() else {
         return;
     };
@@ -513,15 +714,18 @@ pub(crate) fn path_tick(state: &AppState) {
     let actual_apogee = crate::flight_maxima::snapshot()
         .fc_altitude
         .map(|e| e.value);
+    let flight_inputs = json!({"sample": sample, "altitude": altitude, "rocket_barometer": barometer,
+        "weather": weather, "weather_detail": weather_detail});
     let view = json!({"stage": Stage::InFlight, "seq": seq, "created_ms": now, "compute_us": compute_us,
-        "from": sample, "prediction": prediction, "actual_apogee_m_agl": actual_apogee, "predicted": true});
+        "from": sample, "prediction": prediction, "actual_apogee_m_agl": actual_apogee,
+        "altitude": altitude, "inputs": flight_inputs, "predicted": true});
     inner.path = Some(view);
     if seq == 1 || seq.is_multiple_of(PATH_RECORD_EVERY) {
         let model = predict::Model::default();
         let r = json!({
             "id": record_id(Stage::InFlight, now, seq), "stage": Stage::InFlight, "seq": seq, "created_ms": now,
             "flight_id": inner.flight_id, "model_version": model.version, "model_source": "GroundStation26 live",
-            "predicted": true, "label": predict::LABEL, "inputs": {"sample": sample}, "output": prediction,
+            "predicted": true, "label": predict::LABEL, "inputs": flight_inputs, "output": prediction,
         });
         store(&mut inner, &r);
     }
@@ -688,6 +892,42 @@ pub(crate) fn contract_examples(t0: i64) -> (Value, Value) {
     ] {
         sources.insert(k.to_string(), v);
     }
+    // The weather detail the sources give (forecast, manual entry older than
+    // it, the provider's observation for the surface, no ground barometer).
+    use flight_predictor::sources as src;
+    let detail = src::resolve(&src::SourceInputs {
+        site,
+        now_ms: t0,
+        enabled: src::Enabled {
+            system: true,
+            weather_provider: true,
+            manual: true,
+        },
+        forecast: Some(weather.clone()),
+        forecast_label: "forecast (Open-Meteo)".into(),
+        observation: None,
+        observation_label: "observation (Open-Meteo current conditions)".into(),
+        manual: Some(src::ManualEntry {
+            entered_ms: t0 - 3_600_000,
+            entered_by: "operator".into(),
+            surface: src::ManualSurface {
+                wind_mps: 6.0,
+                wind_from_deg: 220.0,
+                gust_mps: 2.0,
+                temp_c: 12.0,
+                pressure_hpa: None,
+                relative_humidity_pct: None,
+            },
+            levels: Vec::new(),
+        }),
+        ground_baro: None,
+        ground_baro_max_age_s: 120.0,
+        rocket_pressure: None,
+        flight_winds: Vec::new(),
+        system_note: Some(crate::sim_weather::NO_BARO_CHANNEL.into()),
+        provider_note: None,
+    })
+    .detail;
     let base = predict::Inputs {
         now_ms: t0,
         site,
@@ -695,6 +935,7 @@ pub(crate) fn contract_examples(t0: i64) -> (Value, Value) {
         target_apogee_m: Some(3048.0),
         samples: 12,
         sources,
+        weather_detail: Some(detail),
         ..Default::default()
     };
     let mut inner = Inner::default();
@@ -709,6 +950,8 @@ pub(crate) fn contract_examples(t0: i64) -> (Value, Value) {
         Some("groundstation_recording.db".into()),
         &model,
         json!(targets_in),
+        json!({"dry_mass_kg": model.vehicle.vehicle.dry_mass_kg, "wet_mass_kg": null, "fill_kg": null,
+            "tank_temp_c": targets_in.tank_temp_c, "motor_model": "physics", "model_version": model.version, "model_source": model.source}),
         json!(predict::run(&model, &targets_in).unwrap()),
     );
     let mut estimate_in = predict::Inputs {
@@ -737,6 +980,9 @@ pub(crate) fn contract_examples(t0: i64) -> (Value, Value) {
         Some("groundstation_recording.db".into()),
         &model,
         json!(estimate_in),
+        json!({"dry_mass_kg": model.vehicle.vehicle.dry_mass_kg, "wet_mass_kg": model.vehicle.vehicle.dry_mass_kg + 8.2, "fill_kg": 8.2,
+            "fill_source": "loadcell (the station's calibrated fill mass)", "tank_pressure_psi": 720.0, "tank_pressure_age_s": 1.0,
+            "tank_temp_c": estimate_in.tank_temp_c, "motor_model": "physics", "model_version": model.version, "model_source": model.source}),
         json!(predict::run(&model, &estimate_in).unwrap()),
     );
     let mut p = Predictor::new(&model, site, &base.weather);
@@ -751,9 +997,57 @@ pub(crate) fn contract_examples(t0: i64) -> (Value, Value) {
         phase: inflight::Phase::Ascent,
     };
     let prediction = p.update(&sample);
-    inner.path = Some(
-        json!({"stage": Stage::InFlight, "seq": 1, "created_ms": t0 + 120_000, "compute_us": 0, "from": sample, "prediction": prediction, "actual_apogee_m_agl": null, "predicted": true}),
-    );
+    inner.path = Some({
+        // The fusion's view and the flight's weather: GPS and barometer
+        // 6 m apart, flight-track winds blended over the forecast.
+        let altitude = flight_predictor::fusion::Altitude {
+            t_ms: t0 + 120_000,
+            fused_msl_m: Some(2400.0),
+            vu_mps: Some(90.0),
+            gps_msl_m: Some(2403.0),
+            gps_age_s: Some(0.2),
+            baro_msl_m: Some(2397.0),
+            baro_age_s: Some(0.1),
+            bias_m: 4.0,
+            mach: Some(0.28),
+            baro_rejected: None,
+            disagree: false,
+            gps_altitude_dropout: false,
+        };
+        let (e, n) = flight_predictor::flight::wind_vector(9.0, 285.0);
+        let flight = src::resolve(&src::SourceInputs {
+            site,
+            now_ms: t0 + 120_000,
+            enabled: src::Enabled {
+                system: true,
+                weather_provider: true,
+                manual: true,
+            },
+            forecast: Some(base.weather.clone()),
+            forecast_label: "forecast (Open-Meteo)".into(),
+            observation: None,
+            observation_label: String::new(),
+            manual: None,
+            ground_baro: None,
+            ground_baro_max_age_s: 120.0,
+            rocket_pressure: None,
+            flight_winds: vec![flight_predictor::winds::WindLayer {
+                h_agl_m: 1425.0,
+                e_mps: e,
+                n_mps: n,
+                weight: 2.0,
+                samples: 4,
+                newest_ms: t0 + 119_000,
+            }],
+            system_note: Some(crate::sim_weather::NO_BARO_CHANNEL.into()),
+            provider_note: None,
+        });
+        let barometer = json!({"used": false, "label": src::ROCKET_BARO_LABEL, "reason": flight_predictor::fusion::BaroReject::Burn.text()});
+        let inputs = json!({"sample": sample, "altitude": altitude, "rocket_barometer": barometer,
+                "weather": flight.snapshot, "weather_detail": flight.detail});
+        json!({"stage": Stage::InFlight, "seq": 1, "created_ms": t0 + 120_000, "compute_us": 0, "from": sample, "prediction": prediction,
+                "actual_apogee_m_agl": null, "altitude": altitude, "inputs": inputs, "predicted": true})
+    });
     let landing_in = predict::Inputs {
         stage: Stage::PostLanding,
         now_ms: t0 + 900_000,
@@ -838,41 +1132,18 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/api/live_prediction/history/{id}", get(get_record))
 }
 
-/// Keeps the forecast fresh while the administrator has online weather on: a
-/// refresh once it is older than [`WEATHER_REFRESH_MS`], backing off after a
-/// failure. Offline, the cached copy keeps flying; nothing else waits on it.
-async fn refresh_weather(state: &AppState, next_try: &mut i64) {
-    let now = now_ms();
-    if now < *next_try {
-        return;
-    }
-    let (allowed, fetched) = planner::auto_weather(state);
-    if !allowed || fetched.is_some_and(|t| now - t < WEATHER_REFRESH_MS) {
-        return;
-    }
-    match planner::fetch_weather_gap(state, None, false, WEATHER_REFRESH_MS).await {
-        Ok(_) => *next_try = now + WEATHER_REFRESH_MS,
-        Err((_, e)) => {
-            log::info!(
-                "Live prediction: forecast refresh failed ({e}); the cached weather keeps flying."
-            );
-            *next_try = now + WEATHER_RETRY_MS;
-        }
-    }
-}
-
 pub(crate) fn spawn(state: Arc<AppState>) {
+    // The weather provider's refresh runs on its own (sim_weather::provider).
+    crate::sim_weather::provider::spawn(state.clone());
     let ground = state.clone();
     tokio::spawn(async move {
         let mut shutdown = ground.shutdown_subscribe();
         let mut interval = tokio::time::interval(GROUND_TICK);
-        let mut next_weather = 0;
         loop {
             tokio::select! {
                 _ = interval.tick() => {
                     let st = ground.clone();
                     let _ = tokio::task::spawn_blocking(move || ground_tick(&st)).await;
-                    refresh_weather(&ground, &mut next_weather).await;
                 }
                 _ = shutdown.recv() => break,
             }

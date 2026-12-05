@@ -80,6 +80,30 @@ pub(crate) fn flight_weather(state: &AppState) -> (weather::Snapshot, &'static s
         ),
     }
 }
+/// The apogee planner's "online weather" setting (the simulator's provider
+/// source follows it until set there).
+pub(crate) fn online_weather_enabled(state: &AppState) -> bool {
+    rt(state)
+        .inner
+        .lock()
+        .unwrap()
+        .settings
+        .online_weather_enabled
+}
+/// The cached forecast (the provider's last good copy, kept on disk).
+pub(crate) fn cached_forecast(state: &AppState) -> Option<weather::Snapshot> {
+    rt(state)
+        .inner
+        .lock()
+        .unwrap()
+        .weather_cache
+        .clone()
+        .filter(|c| c.provider != "manual")
+}
+/// The FC barometer's pressure on the pad (Pa, age s), before Launch only.
+pub(crate) fn pad_pressure(state: &AppState) -> Option<(f64, f64)> {
+    station_pressure(state, now_ms())
+}
 /// Whether the station may refresh the forecast by itself (source `auto` or
 /// `open_meteo`, online weather on) and the cached forecast's fetch time.
 pub(crate) fn auto_weather(state: &AppState) -> (bool, Option<i64>) {
@@ -546,6 +570,12 @@ pub(crate) async fn fetch_weather_gap(
     min_gap: i64,
 ) -> Result<weather::Snapshot, (StatusCode, String)> {
     let now = now_ms();
+    if !crate::sim_weather::provider_enabled(state) {
+        return Err((
+            StatusCode::CONFLICT,
+            "The weather provider source is off (Settings › Ground Station › Weather): the station does not fetch forecasts.".into(),
+        ));
+    }
     {
         let mut inner = rt(state).inner.lock().unwrap();
         if inner.fetch_in_flight {

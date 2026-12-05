@@ -395,6 +395,8 @@ pub struct Tracker {
     pub(crate) launch_site: crate::launch_site::Runtime,
     /// The apogee planner's settings and plans (docs/apogee-planner.md).
     pub(crate) apogee_planner: crate::apogee_planner::Runtime,
+    /// The simulator's weather sources and the provider's refresh (docs/live-prediction.md).
+    pub(crate) sim_weather: crate::sim_weather::Runtime,
 }
 
 impl Default for Tracker {
@@ -404,6 +406,7 @@ impl Default for Tracker {
             tx: watch::channel(Status::of(&Inner::default(), Instant::now())).0,
             launch_site: Default::default(),
             apogee_planner: Default::default(),
+            sim_weather: Default::default(),
         }
     }
 }

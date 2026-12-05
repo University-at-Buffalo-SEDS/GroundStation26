@@ -203,6 +203,20 @@ pub const ENTRIES: &[Entry] = &[
         label: "Paired settings",
         requires: &[&[Admin], &[CalibrationEdit], &[SendCommands]],
     },
+    // PUT /api/simulator/settings (sim_weather): the weather sources.
+    Entry {
+        id: "simulator_weather_sources",
+        section: "weather",
+        label: "Simulator weather sources",
+        requires: &[&[SimulatorSettings]],
+    },
+    // PUT /api/simulator/manual_weather.
+    Entry {
+        id: "simulator_manual_weather",
+        section: "weather",
+        label: "Manual weather entry",
+        requires: &[&[SimulatorSettings]],
+    },
     // POST /api/network_time, POST /api/system/time.
     Entry {
         id: "station_clocks",

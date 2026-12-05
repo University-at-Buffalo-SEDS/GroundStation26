@@ -1,0 +1,514 @@
+{
+  "can_edit": false,
+  "ground_baro": {
+    "configured": false,
+    "note": "no fill-system barometer channel configured (Settings › Ground Station › Weather)"
+  },
+  "manual": null,
+  "manual_limits": {
+    "direction_deg": [
+      0.0,
+      360.0
+    ],
+    "level_h_agl_m": [
+      10.0,
+      30000.0
+    ],
+    "level_temp_c": [
+      -90.0,
+      60.0
+    ],
+    "max_levels": 40,
+    "pressure_hpa": [
+      500.0,
+      1100.0
+    ],
+    "relative_humidity_pct": [
+      0.0,
+      100.0
+    ],
+    "temp_c": [
+      -40.0,
+      60.0
+    ],
+    "wind_mps": [
+      0.0,
+      60.0
+    ]
+  },
+  "precedence": [
+    "Measured or estimated from the flight (station-collected): flight-track winds in their layers, the gated rocket barometer.",
+    "For the surface: the fill-system barometer while fresh, then the rocket barometer on the pad.",
+    "The newer of the weather provider and the manual entry (the manual entry only when entered after the provider's newest fetch).",
+    "The model's assumption, stated: calm, standard atmosphere, dry air, the surface wind extrapolated aloft."
+  ],
+  "provider": {
+    "aloft_model_run_ms": null,
+    "enabled": false,
+    "last_error": null,
+    "last_error_ms": null,
+    "model_run_available_ms": null,
+    "model_run_init_ms": null,
+    "name": "Open-Meteo",
+    "next_aloft_ms": null,
+    "next_surface_ms": null,
+    "observation": null,
+    "observation_age_s": null,
+    "requests": {
+      "model_metadata": "https://api.open-meteo.com/data/ncep_gfs013/static/meta.json",
+      "surface": "https://api.open-meteo.com/v1/forecast?latitude=31.76&longitude=-102.05&current=temperature_2m,relative_humidity_2m,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=ms&timezone=GMT"
+    }
+  },
+  "revision": 0,
+  "section": "weather",
+  "settings": [
+    {
+      "configured": false,
+      "default": true,
+      "edit_permission": "simulator_settings",
+      "editable": false,
+      "group": "Weather sources",
+      "help": "Weather the station measures itself: the fill system's ground barometer (surface pressure and temperature, when its channel is configured below), the rocket's barometer when it passes the gate (subsonic, not burning, away from a deployment, agreeing with GPS altitude) and the winds estimated from the rocket's GPS track (mostly under the parachute). Off: none of these is used.",
+      "id": "source_system",
+      "label": "Station-collected weather",
+      "section": "weather",
+      "type": "bool",
+      "unit": "",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": true
+    },
+    {
+      "configured": false,
+      "default": false,
+      "edit_permission": "simulator_settings",
+      "editable": false,
+      "group": "Weather sources",
+      "help": "The internet forecast and current observation (Open-Meteo): the surface every few minutes, the winds aloft once per new model run. Requests carry only the launch site rounded to 0.01° and a generic client name. Off: the station stops fetching (the apogee planner's Fetch too) and the cached copy is not used. Until set here it follows the apogee planner's online weather setting.",
+      "id": "source_weather_provider",
+      "label": "Weather provider (internet)",
+      "section": "weather",
+      "type": "bool",
+      "unit": "",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": false
+    },
+    {
+      "configured": false,
+      "default": true,
+      "edit_permission": "simulator_settings",
+      "editable": false,
+      "group": "Weather sources",
+      "help": "The manual entry (surface values and a winds-aloft table) for offline sites. It wins over the provider only when it was entered after the provider's newest fetch.",
+      "id": "source_manual",
+      "label": "Manual weather entry",
+      "section": "weather",
+      "type": "bool",
+      "unit": "",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": true
+    },
+    {
+      "configured": false,
+      "default": 5.0,
+      "edit_permission": "simulator_settings",
+      "editable": false,
+      "group": "Weather provider refresh",
+      "help": "How often the provider's current surface conditions are fetched while the provider source is on. A failed fetch backs off (doubling, at most 30 min) and the last good copy stays in use.",
+      "id": "provider_surface_refresh_min",
+      "label": "Surface refresh interval",
+      "max": 60.0,
+      "min": 2.0,
+      "section": "weather",
+      "step": 1.0,
+      "type": "integer",
+      "unit": "min",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": 5.0
+    },
+    {
+      "configured": false,
+      "default": 60.0,
+      "edit_permission": "simulator_settings",
+      "editable": false,
+      "group": "Weather provider refresh",
+      "help": "The winds aloft are fetched when the provider publishes a new model run (its update metadata), and at the latest when the cached forecast is this old.",
+      "id": "provider_aloft_max_age_min",
+      "label": "Winds-aloft refresh at the latest",
+      "max": 360.0,
+      "min": 30.0,
+      "section": "weather",
+      "step": 5.0,
+      "type": "integer",
+      "unit": "min",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": 60.0
+    },
+    {
+      "configured": false,
+      "default": "",
+      "edit_permission": "simulator_settings",
+      "editable": false,
+      "group": "Fill-system barometer",
+      "help": "The telemetry type that carries the fill system's ground barometer pressure. Not configured: no ground barometer is used (the station has no such channel yet).",
+      "id": "ground_baro_pressure_type",
+      "label": "Pressure telemetry type",
+      "options": [
+        {
+          "label": "Not configured",
+          "value": ""
+        },
+        {
+          "label": "GPS_DATA",
+          "value": "GPS_DATA"
+        },
+        {
+          "label": "GYRO_DATA",
+          "value": "GYRO_DATA"
+        },
+        {
+          "label": "ACCEL_DATA",
+          "value": "ACCEL_DATA"
+        },
+        {
+          "label": "BATTERY_VOLTAGE",
+          "value": "BATTERY_VOLTAGE"
+        },
+        {
+          "label": "BATTERY_CURRENT",
+          "value": "BATTERY_CURRENT"
+        },
+        {
+          "disabled_reason": "the rocket's barometer, not the fill system's (used under Station-collected weather, gated)",
+          "label": "BAROMETER_DATA",
+          "value": "BAROMETER_DATA"
+        },
+        {
+          "label": "FUEL_FLOW",
+          "value": "FUEL_FLOW"
+        },
+        {
+          "label": "OX_TANK_PRESSURE",
+          "value": "OX_TANK_PRESSURE"
+        },
+        {
+          "label": "FUEL_TANK_PRESSURE",
+          "value": "FUEL_TANK_PRESSURE"
+        },
+        {
+          "label": "VALVE_POWER_RAILS",
+          "value": "VALVE_POWER_RAILS"
+        },
+        {
+          "label": "VALVE_SIGNALS",
+          "value": "VALVE_SIGNALS"
+        },
+        {
+          "label": "KG1000",
+          "value": "KG1000"
+        },
+        {
+          "label": "KG50",
+          "value": "KG50"
+        },
+        {
+          "label": "GPS_STATUS",
+          "value": "GPS_STATUS"
+        },
+        {
+          "label": "EULER_ANGLES",
+          "value": "EULER_ANGLES"
+        },
+        {
+          "label": "ASCENT_STATE",
+          "value": "ASCENT_STATE"
+        },
+        {
+          "label": "DESCENT_STATE",
+          "value": "DESCENT_STATE"
+        },
+        {
+          "label": "ASCENT_BIASES",
+          "value": "ASCENT_BIASES"
+        },
+        {
+          "label": "IMU_DATA",
+          "value": "IMU_DATA"
+        },
+        {
+          "label": "LAUNCH_SITE",
+          "value": "LAUNCH_SITE"
+        },
+        {
+          "label": "SIM_SAMPLE",
+          "value": "SIM_SAMPLE"
+        },
+        {
+          "label": "DAQ_ADC_TEMPERATURE",
+          "value": "DAQ_ADC_TEMPERATURE"
+        },
+        {
+          "label": "DAQ_SAR_VOLTAGES",
+          "value": "DAQ_SAR_VOLTAGES"
+        },
+        {
+          "label": "DAQ_SDADC_VOLTAGES",
+          "value": "DAQ_SDADC_VOLTAGES"
+        },
+        {
+          "label": "DAQ_CURRENT_SENSE",
+          "value": "DAQ_CURRENT_SENSE"
+        },
+        {
+          "label": "DAQ_POWER_MONITOR",
+          "value": "DAQ_POWER_MONITOR"
+        },
+        {
+          "label": "DAQ_KG50_SELECTED",
+          "value": "DAQ_KG50_SELECTED"
+        },
+        {
+          "label": "DAQ_LOADCELL_CHAMBER",
+          "value": "DAQ_LOADCELL_CHAMBER"
+        }
+      ],
+      "section": "weather",
+      "type": "select",
+      "unit": "",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": ""
+    },
+    {
+      "configured": false,
+      "default": 0.0,
+      "edit_permission": "simulator_settings",
+      "editable": false,
+      "group": "Fill-system barometer",
+      "help": "Which value of that telemetry type is the pressure (0 is the first).",
+      "id": "ground_baro_pressure_index",
+      "label": "Pressure value index",
+      "max": 31.0,
+      "min": 0.0,
+      "section": "weather",
+      "step": 1.0,
+      "type": "integer",
+      "unit": "",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": 0.0
+    },
+    {
+      "configured": false,
+      "default": "pa",
+      "edit_permission": "simulator_settings",
+      "editable": false,
+      "group": "Fill-system barometer",
+      "help": "The unit the pressure value is sent in.",
+      "id": "ground_baro_pressure_unit",
+      "label": "Pressure unit",
+      "options": [
+        {
+          "label": "Pa",
+          "value": "pa"
+        },
+        {
+          "label": "hPa (mbar)",
+          "value": "hpa"
+        },
+        {
+          "label": "kPa",
+          "value": "kpa"
+        },
+        {
+          "label": "psi (absolute)",
+          "value": "psi"
+        }
+      ],
+      "section": "weather",
+      "type": "select",
+      "unit": "",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": "pa"
+    },
+    {
+      "configured": false,
+      "default": "",
+      "edit_permission": "simulator_settings",
+      "editable": false,
+      "group": "Fill-system barometer",
+      "help": "The telemetry type that carries the ground barometer's air temperature (°C). Not configured: the surface temperature comes from the other sources.",
+      "id": "ground_baro_temperature_type",
+      "label": "Temperature telemetry type",
+      "options": [
+        {
+          "label": "Not configured",
+          "value": ""
+        },
+        {
+          "label": "GPS_DATA",
+          "value": "GPS_DATA"
+        },
+        {
+          "label": "GYRO_DATA",
+          "value": "GYRO_DATA"
+        },
+        {
+          "label": "ACCEL_DATA",
+          "value": "ACCEL_DATA"
+        },
+        {
+          "label": "BATTERY_VOLTAGE",
+          "value": "BATTERY_VOLTAGE"
+        },
+        {
+          "label": "BATTERY_CURRENT",
+          "value": "BATTERY_CURRENT"
+        },
+        {
+          "disabled_reason": "the rocket's barometer, not the fill system's (used under Station-collected weather, gated)",
+          "label": "BAROMETER_DATA",
+          "value": "BAROMETER_DATA"
+        },
+        {
+          "label": "FUEL_FLOW",
+          "value": "FUEL_FLOW"
+        },
+        {
+          "label": "OX_TANK_PRESSURE",
+          "value": "OX_TANK_PRESSURE"
+        },
+        {
+          "label": "FUEL_TANK_PRESSURE",
+          "value": "FUEL_TANK_PRESSURE"
+        },
+        {
+          "label": "VALVE_POWER_RAILS",
+          "value": "VALVE_POWER_RAILS"
+        },
+        {
+          "label": "VALVE_SIGNALS",
+          "value": "VALVE_SIGNALS"
+        },
+        {
+          "label": "KG1000",
+          "value": "KG1000"
+        },
+        {
+          "label": "KG50",
+          "value": "KG50"
+        },
+        {
+          "label": "GPS_STATUS",
+          "value": "GPS_STATUS"
+        },
+        {
+          "label": "EULER_ANGLES",
+          "value": "EULER_ANGLES"
+        },
+        {
+          "label": "ASCENT_STATE",
+          "value": "ASCENT_STATE"
+        },
+        {
+          "label": "DESCENT_STATE",
+          "value": "DESCENT_STATE"
+        },
+        {
+          "label": "ASCENT_BIASES",
+          "value": "ASCENT_BIASES"
+        },
+        {
+          "label": "IMU_DATA",
+          "value": "IMU_DATA"
+        },
+        {
+          "label": "LAUNCH_SITE",
+          "value": "LAUNCH_SITE"
+        },
+        {
+          "label": "SIM_SAMPLE",
+          "value": "SIM_SAMPLE"
+        },
+        {
+          "label": "DAQ_ADC_TEMPERATURE",
+          "value": "DAQ_ADC_TEMPERATURE"
+        },
+        {
+          "label": "DAQ_SAR_VOLTAGES",
+          "value": "DAQ_SAR_VOLTAGES"
+        },
+        {
+          "label": "DAQ_SDADC_VOLTAGES",
+          "value": "DAQ_SDADC_VOLTAGES"
+        },
+        {
+          "label": "DAQ_CURRENT_SENSE",
+          "value": "DAQ_CURRENT_SENSE"
+        },
+        {
+          "label": "DAQ_POWER_MONITOR",
+          "value": "DAQ_POWER_MONITOR"
+        },
+        {
+          "label": "DAQ_KG50_SELECTED",
+          "value": "DAQ_KG50_SELECTED"
+        },
+        {
+          "label": "DAQ_LOADCELL_CHAMBER",
+          "value": "DAQ_LOADCELL_CHAMBER"
+        }
+      ],
+      "section": "weather",
+      "type": "select",
+      "unit": "",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": ""
+    },
+    {
+      "configured": false,
+      "default": 0.0,
+      "edit_permission": "simulator_settings",
+      "editable": false,
+      "group": "Fill-system barometer",
+      "help": "Which value of that telemetry type is the temperature (0 is the first).",
+      "id": "ground_baro_temperature_index",
+      "label": "Temperature value index",
+      "max": 31.0,
+      "min": 0.0,
+      "section": "weather",
+      "step": 1.0,
+      "type": "integer",
+      "unit": "",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": 0.0
+    },
+    {
+      "configured": false,
+      "default": 120.0,
+      "edit_permission": "simulator_settings",
+      "editable": false,
+      "group": "Fill-system barometer",
+      "help": "The ground barometer's values count while they are at most this old.",
+      "id": "ground_baro_max_age_s",
+      "label": "Fresh for",
+      "max": 600.0,
+      "min": 5.0,
+      "section": "weather",
+      "step": 5.0,
+      "type": "integer",
+      "unit": "s",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": 120.0
+    }
+  ],
+  "version": 1
+}

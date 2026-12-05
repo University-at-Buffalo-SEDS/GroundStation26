@@ -3,6 +3,9 @@
 //! and age ("not available" when the station has none).
 use crate::apogee_planner as planner;
 use flight_predictor::predict::{InputSource, Inputs, Model, Recovery, Stage};
+use flight_predictor::sources::{Resolved, SurfaceValue};
+use flight_predictor::winds;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(crate) const NOT_AVAILABLE: &str = "not available";
@@ -41,58 +44,73 @@ pub(crate) fn station_model(prepared: &planner::Prepared) -> Model {
     }
 }
 
-/// The inputs for `stage` from the planner's prepared inputs and the live values.
+/// The input source of one resolved weather value.
+fn from_surface(v: Option<&SurfaceValue>) -> InputSource {
+    match v {
+        Some(v) if v.source == winds::ASSUMED => src(NOT_AVAILABLE, None, v.note.as_deref()),
+        Some(v) => src(v.label.clone(), v.age_s, v.note.as_deref()),
+        None => src(NOT_AVAILABLE, None, None),
+    }
+}
+
+/// The winds aloft's source in one line: the one label, else the mix.
+fn aloft_source(resolved: &Resolved) -> InputSource {
+    let layers = &resolved.detail.layers;
+    if layers.is_empty() {
+        return src(
+            NOT_AVAILABLE,
+            None,
+            Some(resolved.detail.layers_note.as_deref().unwrap_or(
+                "the surface wind is extrapolated aloft with the power-law shear profile",
+            )),
+        );
+    }
+    let mut labels: Vec<&str> = Vec::new();
+    for l in layers {
+        let label = if l.source == winds::ESTIMATED {
+            winds::FLIGHT_TRACK_LABEL
+        } else {
+            l.label.as_str()
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    let newest = layers.iter().filter_map(|l| l.age_s).reduce(f64::min);
+    src(labels.join(" + "), newest, None)
+}
+
+/// The inputs for `stage` from the planner's prepared inputs, the station's
+/// weather by source (`resolved`) and the live values.
 pub(crate) fn collect(
     stage: Stage,
     prepared: &planner::Prepared,
-    weather_basis: &str,
+    resolved: &Resolved,
     live: &Live,
     now_ms: i64,
     recovery: Recovery,
 ) -> Inputs {
     let i = &prepared.input;
     let settings = planner::settings_snapshot_of(prepared);
-    let w = &i.weather;
-    let weather_age = ((now_ms - w.fetched_ms).max(0) as f64 / 1000.0).into();
-    let weather_source = match w.provider.as_str() {
-        "manual" => "manual entry (apogee planner settings)".to_string(),
-        "open_meteo" => format!("forecast (Open-Meteo), {weather_basis}"),
-        other => format!("{other}, {weather_basis}"),
-    };
-    let weather_age = (w.provider != "manual").then_some(weather_age).flatten();
+    let w = &resolved.snapshot;
+    let surface = &resolved.detail.surface;
     let mut sources = BTreeMap::new();
-    sources.insert("weather".into(), src(&weather_source, weather_age, None));
-    sources.insert(
-        "winds_aloft".into(),
-        if w.levels.is_empty() {
-            src(
-                NOT_AVAILABLE,
-                None,
-                Some("the surface wind is extrapolated aloft with the power-law shear profile"),
-            )
-        } else {
-            src(&weather_source, weather_age, None)
-        },
-    );
+    sources.insert("weather".into(), from_surface(surface.get("surface_wind")));
+    sources.insert("winds_aloft".into(), aloft_source(resolved));
     sources.insert(
         "surface_pressure".into(),
-        match (w.surface_pressure_pa, &w.pressure_source) {
-            (Some(_), Some(p)) => src(p.clone(), weather_age, None),
-            (Some(_), None) => src(&weather_source, weather_age, None),
-            (None, _) => src(
-                NOT_AVAILABLE,
-                None,
-                Some("standard atmosphere for the site altitude"),
-            ),
-        },
+        from_surface(surface.get("surface_pressure_pa")),
     );
     sources.insert(
-        "humidity".into(),
-        match w.relative_humidity_pct {
-            Some(_) => src(&weather_source, weather_age, None),
-            None => src(NOT_AVAILABLE, None, Some("dry air")),
-        },
+        "surface_temperature".into(),
+        from_surface(surface.get("surface_temp_c")),
     );
+    sources.insert("gust".into(), from_surface(surface.get("gust")));
+    sources.insert(
+        "humidity".into(),
+        from_surface(surface.get("relative_humidity_pct")),
+    );
+    let weather_age = surface.get("surface_temp_c").and_then(|v| v.age_s);
     sources.insert(
         "tank_temp_c".into(),
         match settings.tank_temp_c {
@@ -175,7 +193,7 @@ pub(crate) fn collect(
         now_ms,
         site: w.site,
         weather: w.clone(),
-        tank_temp_c: i.tank_c,
+        tank_temp_c: settings.tank_temp_c.unwrap_or(w.surface_temp_c),
         fill_kg,
         supercharge_psi,
         target_apogee_m: Some(i.target_m),
@@ -183,6 +201,34 @@ pub(crate) fn collect(
         seed: 1,
         recovery,
         sources,
-        weather_detail: None,
+        weather_detail: Some(resolved.detail.clone()),
     }
+}
+
+/// The collected values a run used, for the Simulator page: the fill, the
+/// tank, the rocket's mass dry and wet, the motor and vehicle profile and the
+/// model version.
+pub(crate) fn collected(
+    prepared: &planner::Prepared,
+    model: &Model,
+    inputs: &Inputs,
+    live: &Live,
+    now_ms: i64,
+) -> Value {
+    let dry = model.vehicle.vehicle.dry_mass_kg;
+    let settings = planner::settings_snapshot_of(prepared);
+    json!({
+        "fill_kg": live.fill_kg,
+        "fill_source": live.fill_kg.map(|_| "loadcell (the station's calibrated fill mass)"),
+        "tank_pressure_psi": live.tank_psi.map(|p| p.0),
+        "tank_pressure_age_s": live.tank_psi.map(|p| ((now_ms - p.1).max(0) as f64 / 100.0).round() / 10.0),
+        "tank_temp_c": inputs.tank_temp_c,
+        "tank_temp_source": inputs.sources.get("tank_temp_c").map(|s| s.source.clone()),
+        "dry_mass_kg": dry,
+        "wet_mass_kg": inputs.fill_kg.map(|f| dry + f),
+        "motor_model": settings.motor_model,
+        "vehicle": prepared.vehicle_source,
+        "model_version": model.version,
+        "model_source": model.source,
+    })
 }

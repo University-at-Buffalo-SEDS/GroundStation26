@@ -160,3 +160,103 @@ pub(crate) async fn fetch_open_meteo(
     }
     parse_open_meteo(&body, site, valid_ms, now_ms, &url)
 }
+
+/// The provider's update metadata for the model whose runs pace the
+/// winds-aloft refresh (GFS: a new run every 6 h; Open-Meteo's "model updates").
+pub(crate) const MODEL_META_URL: &str =
+    "https://api.open-meteo.com/data/ncep_gfs013/static/meta.json";
+
+/// The provider's current surface conditions for `site` (rounded to 0.01°).
+pub(crate) fn open_meteo_current_url(site: Site) -> String {
+    format!(
+        "{OPEN_METEO_URL}?latitude={:.2}&longitude={:.2}&current=temperature_2m,relative_humidity_2m,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=ms&timezone=GMT",
+        rounded(site.lat_deg),
+        rounded(site.lon_deg)
+    )
+}
+
+/// The current conditions as the predictor's surface observation.
+pub(crate) fn parse_current(
+    body: &str,
+    fetched_ms: i64,
+) -> Result<flight_predictor::sources::SurfaceObs, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| format!("Observation is not JSON: {e}"))?;
+    if v.get("error").and_then(|e| e.as_bool()) == Some(true) {
+        return Err(format!(
+            "Weather service error: {}",
+            v.get("reason")
+                .and_then(|r| r.as_str())
+                .unwrap_or("unknown")
+        ));
+    }
+    let c = v.get("current").ok_or("Observation has no current data.")?;
+    let num = |k: &str| c.get(k).and_then(|x| x.as_f64()).filter(|x| x.is_finite());
+    let wind = num("wind_speed_10m").ok_or("Observation has no surface wind.")?;
+    Ok(flight_predictor::sources::SurfaceObs {
+        fetched_ms,
+        valid_ms: c
+            .get("time")
+            .and_then(|t| t.as_str())
+            .and_then(parse_time_ms)
+            .unwrap_or(fetched_ms),
+        temp_c: num("temperature_2m").ok_or("Observation has no temperature.")?,
+        pressure_pa: num("surface_pressure").map(|h| h * 100.0),
+        wind_mps: wind,
+        wind_from_deg: num("wind_direction_10m").unwrap_or(0.0),
+        gust_mps: (num("wind_gusts_10m").unwrap_or(wind) - wind).max(0.0),
+        relative_humidity_pct: num("relative_humidity_2m"),
+    })
+}
+
+/// A model's newest run: (initialisation ms, available since ms, update interval s).
+pub(crate) fn parse_meta(body: &str) -> Result<(i64, i64, Option<i64>), String> {
+    let v: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| format!("Model metadata is not JSON: {e}"))?;
+    let s = |k: &str| v.get(k).and_then(|x| x.as_i64());
+    match (
+        s("last_run_initialisation_time"),
+        s("last_run_availability_time"),
+    ) {
+        (Some(init), Some(avail)) => Ok((init * 1000, avail * 1000, s("update_interval_seconds"))),
+        _ => Err("Model metadata has no run times.".into()),
+    }
+}
+
+/// Tests point these fetches at a local server (`<base>/current`, `<base>/meta`).
+#[cfg(test)]
+pub(crate) static TEST_ROOT_URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// One GET with the generic client name and a short timeout (the current
+/// conditions or the model metadata; `what` names it in errors and tests).
+pub(crate) async fn fetch_text(url: &str, what: &str) -> Result<String, String> {
+    #[cfg(test)]
+    let url = {
+        let _ = url;
+        match TEST_ROOT_URL.lock().unwrap().clone() {
+            Some(base) => format!("{base}/{what}"),
+            None => return Err("No network in tests".into()),
+        }
+    };
+    #[cfg(not(test))]
+    let (url, _) = (url.to_string(), what);
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Weather request failed: {e}"))?;
+    let status = response.status();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| format!("Weather read failed: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("Weather service returned {status}"));
+    }
+    Ok(body)
+}

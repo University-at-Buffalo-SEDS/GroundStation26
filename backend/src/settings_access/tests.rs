@@ -82,6 +82,7 @@ fn ids_are_unique_and_sections_are_the_settings_sections() {
                 "loadcells",
                 "sequences",
                 "flight",
+                "weather",
                 "network",
                 "safety",
                 "mode",

@@ -981,7 +981,17 @@ and `layout_revision`. See `docs/backend/station-modes.md`.
 estimated from the loaded fill, the predicted path in flight, the landing area after landing), its run
 history and the model it flies. Read-only; everything is labelled a prediction. Map layer ids:
 `landing_area`, `predicted_path`. Fields and units: `docs/live-prediction.md` and `docs/flight-predictor.md`;
-contract fixtures `live-prediction/status` and `live-prediction/record`.
+contract fixtures `live-prediction/status` and `live-prediction/record`. Each run's `inputs.weather_detail`
+gives every weather value and winds-aloft layer with its source (`measured`, `estimated`, `forecast`,
+`manual`, `assumed`), label and age, and the sources' states (`disabled` when off); in flight `in_flight.altitude`
+gives the GPS, barometer and fused altitudes.
+
+`GET /api/simulator/settings` (ViewData), `PUT /api/simulator/settings` and `PUT /api/simulator/manual_weather`
+(`simulator_settings`, or `send_commands` which implies it): the Weather section's generic settings list (the
+station parameters' shape with `type` `bool`/`integer`/`select` and `options` with `disabled_reason`), the manual
+weather entry (stamped by the station with the time and user), the provider's refresh state and the precedence in
+words. Fields: `docs/live-prediction.md` ("Weather sources", "API"); contract fixtures `simulator/settings-viewer`
+and `simulator/settings-operator`. The session's `can_edit_simulator_settings` says whether the account may edit.
 
 ### Station parameters API
 

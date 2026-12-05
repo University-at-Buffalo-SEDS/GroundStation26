@@ -242,6 +242,12 @@ impl StateEstimator {
         Some((e / dt, n / dt))
     }
 
+    /// The horizontal velocity (east, north m/s) when the fixes give one
+    /// (the receiver's, or two fixes 1–4 s apart).
+    pub fn horizontal_velocity(&self) -> Option<(f64, f64)> {
+        self.horizontal()
+    }
+
     /// Mach from the estimator's velocity at its altitude.
     pub fn mach(&self) -> Option<f64> {
         let (h, v, _) = self.h?;

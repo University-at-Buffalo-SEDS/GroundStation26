@@ -241,7 +241,7 @@ Providers:
 | Provider | Network | Notes |
 |---|---|---|
 | `manual` (default) | none | Operator enters surface temperature, pressure (or "standard"), relative humidity, wind, gusts and an optional wind at 1 km/3 km. |
-| `open_meteo` | HTTPS GET `api.open-meteo.com/v1/forecast` | Free, no key. Off until an administrator enables "online weather". Flies the cached forecast. |
+| `open_meteo` | HTTPS GET `api.open-meteo.com/v1/forecast` | Free, no key. Off until an administrator enables "online weather". Flies the cached forecast. Every fetch (Fetch, `auto`, in flight) also needs the station's *Weather provider* source on (Settings › Ground Station › Weather, [live-prediction.md](live-prediction.md)); off, the station fetches nothing (409). |
 | `cached` | none | The last fetched snapshot, with its age. |
 | `auto` | as `open_meteo` | Before a compute, refreshes a forecast that is missing or older than 30 min (online weather on). Flies the cache up to 12 h old, else the manual entry. In flight (also with `open_meteo`) the loss-of-signal estimate refreshes a forecast older than 10 min, at most every 5 min (docs/flight-plans.md, "In-flight data"). |
 | FC barometer | none | Not a source of its own: with `use_station_pressure` (default on), a fresh (< 2 min) BAROMETER_DATA pressure from the FC while the vehicle is on the pad (Startup..Armed) replaces the surface pressure. An explicit manual pressure wins. The FC's temperature is never used (it is the AV bay's). |

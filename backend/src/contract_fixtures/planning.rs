@@ -364,6 +364,35 @@ pub(super) async fn flight_plans(state: &Arc<AppState>, app: &axum::Router, out:
     let (status, record) = crate::live_prediction::contract_examples(T0);
     out.add("live-prediction/status", status);
     out.add("live-prediction/record", record);
+    // The simulator's weather settings: a viewer's view, then an operator's
+    // manual entry and source change (times pinned).
+    out.add(
+        "simulator/settings-viewer",
+        get_ok(app, crate::sim_weather::PATH, Some("viewer")).await,
+    );
+    let manual = json!({"expected_revision": 0, "manual": {
+        "surface": {"wind_mps": 6.0, "wind_from_deg": 220.0, "gust_mps": 2.0, "temp_c": 12.0, "pressure_hpa": 1002.0, "relative_humidity_pct": 55.0},
+        "levels": [{"h_agl_m": 500.0, "speed_mps": 9.0, "from_deg": 230.0}, {"h_agl_m": 1500.0, "speed_mps": 14.0, "from_deg": 250.0, "temp_c": 2.0}]}});
+    let (status, _) = call(
+        app.clone(),
+        "PUT",
+        crate::sim_weather::MANUAL_PATH,
+        Some("operator"),
+        Some(manual),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, mut edited) = call(
+        app.clone(),
+        "PUT",
+        crate::sim_weather::PATH,
+        Some("operator"),
+        Some(json!({"expected_revision": 1, "values": {"source_system": true, "provider_surface_refresh_min": 10}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    pin_fields(&mut edited, &["entered_ms", "updated_at_ms"]);
+    out.add("simulator/settings-operator", edited);
 }
 /// Terrain (no DEM cached on the test station, plus a synthetic DEM grid
 /// through the real serializer) and the live flight phases of the nominal
