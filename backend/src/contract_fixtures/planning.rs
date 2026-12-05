@@ -4,7 +4,8 @@ use super::*;
 
 /// Recovery search: start with a target area, a searcher's opt-in and track
 /// upload, the status with its `search_coverage` overlay, the refusals a
-/// client must handle, and an administrator's clear. Clock readings and the
+/// client must handle, the merged searched-area layer of two users and the
+/// recovery lead's clear. Clock readings and the
 /// random session / opt-in ids are pinned.
 pub(super) async fn recovery_search(app: &axum::Router, out: &mut Fixtures) {
     let now = std::time::SystemTime::now()
@@ -88,6 +89,37 @@ pub(super) async fn recovery_search(app: &axum::Router, out: &mut Fixtures) {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     fixtures.push(("recovery-search/refused-not-opted-in", not_opted));
+    // A second user (the operator who leads the search) shares with their
+    // own 20 m sweep width: the searched area merges both, a colour each.
+    let (status, lead_opted) = call(
+        app.clone(),
+        "POST",
+        "/api/recovery_search/opt_in",
+        Some("operator"),
+        Some(json!({"device_id": "fixture-tablet", "device_name": "operator's iPad", "platform": "ios", "sharing": true, "swath_width_m": 20})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{lead_opted}");
+    let lead_opt_in = lead_opted["opt_in_id"].as_str().unwrap().to_owned();
+    let lead_points: Vec<Value> = (0..=24)
+        .map(|i| {
+            let p = geo(160.0, -10.0 + 5.0 * i as f64);
+            json!({"seq": i + 1, "t_ms": now + i * 1000, "lat": p[0], "lon": p[1], "acc_m": 4.0})
+        })
+        .collect();
+    let (status, _) = call(
+        app.clone(),
+        "POST",
+        "/api/recovery_search/track",
+        Some("operator"),
+        Some(json!({"v": 1, "session_id": session_id, "opt_in_id": lead_opt_in, "device_id": "fixture-tablet", "points": lead_points})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    fixtures.push((
+        "recovery-search/searched-area",
+        get_ok(app, "/api/recovery_search/searched_area", Some("viewer")).await,
+    ));
     fixtures.push((
         "recovery-search/status",
         get_ok(
@@ -111,17 +143,18 @@ pub(super) async fn recovery_search(app: &axum::Router, out: &mut Fixtures) {
         app.clone(),
         "DELETE",
         "/api/recovery_search/tracks",
-        Some("operator"),
+        Some("viewer"),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    fixtures.push(("recovery-search/refused-clear-operator", refused));
+    fixtures.push(("recovery-search/refused-clear-viewer", refused));
+    // The recovery lead (the operator who started the search) may clear.
     let (status, cleared) = call(
         app.clone(),
         "DELETE",
         "/api/recovery_search/tracks",
-        Some("administrator"),
+        Some("operator"),
         None,
     )
     .await;
@@ -140,6 +173,7 @@ pub(super) async fn recovery_search(app: &axum::Router, out: &mut Fixtures) {
     let pins = [
         (session_id.clone(), "rs-fixture-session"),
         (opt_in_id.clone(), "fixture-opt-in"),
+        (lead_opt_in.clone(), "fixture-lead-opt-in"),
     ];
     for (name, mut value) in fixtures {
         replace_text(&mut value, &pins);

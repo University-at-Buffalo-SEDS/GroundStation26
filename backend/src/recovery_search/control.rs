@@ -49,6 +49,26 @@ pub(super) fn require_commands(principal: &AuthPrincipal) -> Result<String, Refu
         )),
     }
 }
+/// A user's colour: the one their other devices already have, else the
+/// first palette slot no other user holds (cycling once all are taken).
+fn user_color(session: &Session, username: &str) -> usize {
+    let lower = username.to_lowercase();
+    if let Some(s) = session
+        .searchers
+        .values()
+        .find(|s| s.username.to_lowercase() == lower)
+    {
+        return s.color;
+    }
+    let taken: std::collections::BTreeSet<usize> = session
+        .searchers
+        .values()
+        .map(|s| s.color % COLORS.len())
+        .collect();
+    (0..COLORS.len())
+        .find(|c| !taken.contains(c))
+        .unwrap_or(session.searchers.len())
+}
 pub(super) fn audit(state: &AppState, text: String, notify: bool) {
     log::info!("{text}");
     if notify {
@@ -313,6 +333,19 @@ pub(crate) fn opt_in(
         .as_deref()
         .and_then(|p| clean_text(p, 16))
         .unwrap_or_else(|| "web".into());
+    if let Some(width) = request.swath_width_m
+        && !(width.is_finite() && SWATH_RANGE_M.contains(&width))
+    {
+        return Err(refusal(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            format!(
+                "swath_width_m must be {}–{} m.",
+                SWATH_RANGE_M.start(),
+                SWATH_RANGE_M.end()
+            ),
+        ));
+    }
     let key = key_of(&username, &request.device_id);
     let mut inner = state.recovery_search.inner.lock().unwrap();
     let session_id = inner.session.session_id.clone();
@@ -341,7 +374,7 @@ pub(crate) fn opt_in(
                 ));
             }
         }
-        let color = inner.session.searchers.len();
+        let color = user_color(&inner.session, &username);
         let searcher = inner
             .session
             .searchers
@@ -356,12 +389,14 @@ pub(crate) fn opt_in(
                 opt_in_id: None,
                 opted_in_ms: None,
                 opted_out_ms: None,
+                swath_width_m: None,
                 points: BTreeMap::new(),
                 last_upload_ms: None,
                 recent: VecDeque::new(),
             });
         searcher.name = name.clone();
         searcher.platform = platform;
+        searcher.swath_width_m = request.swath_width_m;
         if !searcher.sharing {
             searcher.sharing = true;
             searcher.opt_in_id = Some(random_hex(12));

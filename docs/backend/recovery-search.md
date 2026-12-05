@@ -8,8 +8,13 @@ rocket), into a coverage layer. It reports how much of the predicted landing
 area has been searched and which parts have not, so the team does not search
 the same ground twice and can see the spots it missed.
 
+Each searcher's swept ground is also published as one shared **searched
+area** layer (below): every user's area in their own colour, with who searched
+it and when, pushed to every app over the WebSocket.
+
 Code: `backend/src/recovery_search.rs` (session, privacy gating, routes,
-persistence), `backend/src/recovery_search/coverage.rs` (the geometry). The
+persistence), `backend/src/recovery_search/coverage.rs` (the geometry),
+`backend/src/recovery_search/searched_area.rs` (the searched-area layer). The
 UI side is the Map tab's recovery search panel (the UI repository's
 `docs/backend-contract.md`, "Recovery search").
 
@@ -21,6 +26,9 @@ sends a track, so it is narrow and explicit:
 
 - **Opt-in for each device and each session.** A device shares only after its
   user opts in (`POST /api/recovery_search/opt_in` with `sharing: true`). The
+  app's per-device setting "Share my searched area during recovery" (off by
+  default) is that user's standing consent: with it on, the app sends this
+  opt-in by itself when a search starts, and never while no search runs. The
   station records the opt-in for that user and device and returns an
   `opt_in_id`. Every upload must carry the current session id, the device id
   and that opt-in id. Opting in is refused while no search is running.
@@ -46,6 +54,9 @@ sends a track, so it is narrow and explicit:
   tracks and the coverage: that is the point of the feature. The status
   never contains device ids or opt-in ids, except the caller's own (`you`,
   requested with `?device_id=`).
+- **Display only.** The tracks, the coverage and the searched area are drawn
+  for people. Nothing on the station (no sequence, abort, alert or command
+  gate) reads them.
 - **Local-only track.** A user who does not opt in can still draw their own
   track on their own map. The UI keeps it on the device and never sends it.
 
@@ -57,13 +68,24 @@ sends a track, so it is narrow and explicit:
 | `POST /api/recovery_search/start` | send commands | optional `{"swath_width_m", "target": {"polygon", "source", "label"}}`; 409 `already_active` |
 | `POST /api/recovery_search/stop` | send commands | 409 `not_active` |
 | `PUT /api/recovery_search/settings` | send commands | `{"swath_width_m"?: 2–500, "target"?: {...} or null}` |
-| `POST /api/recovery_search/opt_in` | view, signed in | `{"device_id", "device_name", "platform"?, "sharing", "delete_my_track"?}` |
+| `POST /api/recovery_search/opt_in` | view, signed in | `{"device_id", "device_name", "platform"?, "sharing", "delete_my_track"?, "swath_width_m"?}` |
 | `POST /api/recovery_search/track` | view, signed in, opted in | a batch of fixes (below) |
-| `DELETE /api/recovery_search/tracks` | admin | clears every track |
+| `GET /api/recovery_search/searched_area` | view | the searched-area layer (below); also pushed over `/ws` |
+| `DELETE /api/recovery_search/tracks` | admin, or the recovery lead | clears every track (the searched area resets) |
 | `GET /api/recovery_search/export[?from_ms&to_ms]` | view | the session with its tracks trimmed to the window, without ids; 404 `no_tracks` when empty |
 
 Start, stop, settings and clear answer with the status. Refusals are
 `{"error": text, "code": code}`.
+
+`swath_width_m` on an opt-in is that device's own sweep width (2–500 m; the
+user's setting in the app). Without it (or null) the device uses the session's
+width. Sending the opt-in again with another width re-buffers that device's
+whole track with it.
+
+The **recovery lead** is the signed-in user who started the current search,
+while they still hold command permission. The lead or an administrator may
+clear the tracks; anyone else gets 403 `forbidden`. The status's `can_clear`
+says whether the caller may.
 
 `target.polygon` is `[lat, lon]` points, a closed ring without the first point
 repeated, 3–200 points and at most 30 km across. `source` is a lowercase name:
@@ -113,11 +135,61 @@ sets it).
 ```
 
 - The `stats` area fields and `percent_covered` are null without a target.
+- `can_clear` is whether the caller may clear the tracks (above).
+- Each searcher has its effective `swath_width_m`. All devices of one user
+  share one colour.
 - `you` is null without `?device_id=` or for an anonymous caller.
 - `overlay` is a MapOverlay (the flight-predict contract) of kind
-  `search_coverage`. Each searcher's track has a stable id and a colour from
+  `search_coverage`: the tracks and the `uncovered` areas. The searched ground
+  itself is the separate `searched_area` layer. Each searcher's track has a stable id and a colour from
   `#0ea5e9 #eab308 #ec4899 #14b8a6 #f97316 #8b5cf6`, and is thinned to 2,000
   displayed points. The coverage itself uses every fix.
+
+### Searched area
+
+`GET /api/recovery_search/searched_area` (view permission; pushed over `/ws`
+as a `Resource` of that path, sampled every second and sent on change). The
+same document for every reader, cached per change:
+
+```json
+{"format": "gs26.searched_area", "version": 1, "session_id": "rs-…", "active": true,
+ "cleared_ms": null, "cleared_by": null,
+ "users": [{"id": "35cc85dbfc14", "username": "operator", "label": "Searched by operator", "color": "#eab308",
+            "devices": 1, "sharing": true, "points": 25, "area_m2": 2725.0, "swath_width_m": [20.0],
+            "first_ms": 0, "last_ms": 0}],
+ "overlay": {"id": "searched_area", "kind": "searched_area", "label": "Searched area", "predicted": false,
+             "tracks": [], "markers": [],
+             "areas": [{"id": "searched_area:35cc85dbfc14:0", "kind": "searched_area", "label": "Searched by operator",
+                        "color": "#eab308", "user": "35cc85dbfc14", "last_ms": 0, "polygon": [[31.76, -102.03]]}]}}
+```
+
+- One entry in `users` per user (case-insensitive username), with every
+  device of that user merged: `area_m2` is the union of their tracks, each
+  buffered by its device's `swath_width_m` (the distinct widths are listed),
+  `last_ms` the newest fix. `id` is a stable hash, never a device id.
+- `overlay` is a MapOverlay with the stable id `searched_area` (the map's
+  "Searched area" layer). Each area is one piece of one user's swept ground,
+  traced like the coverage (weakly simple rings, fill without an outline),
+  largest first; only the largest piece of a user carries the label. `color`
+  and `user` tie it to its `users` entry; a client shows "searched by X, N
+  min ago" from `label` and `last_ms`.
+- Overlapping users' areas overlap on the map (each in its colour); the
+  coverage percentage counts the union once.
+- No session: `session_id` null and no areas. A clear empties it (`cleared_ms`,
+  `cleared_by` set). It is persisted with the tracks, survives a restart, and
+  a replay bundle's `derived/recovery_search.json` carries it as
+  `searched_area`.
+
+#### How a device sends its searched area
+
+A device sends **track points plus its sweep width**, not polygons: the
+opt-in carries `swath_width_m`, each upload batch carries sequence-numbered
+fixes (above). Points are compact (about 60 bytes a fix after the device's
+5 m / 30 s thinning), merge idempotently by `seq`, and let the station
+re-buffer and union them exactly; polygons from a phone would overlap,
+could not be de-duplicated and would grow with every update. Out of signal
+the device queues fixes (bounded, persisted) and uploads them when back;
+retried batches count as `duplicates`.
 
 ### Target area hook
 
@@ -183,10 +255,16 @@ draws its overlay on the replay map.
   (7.5 %), overlapping and half-overlapping tracks (no double counting), lanes
   one swath apart (everything covered), a missed spot inside a loop (bridged
   hole), a GPS gap, no tracks, bounded grids, tracing.
+- `recovery_search::searched_area_tests`: two users merged into one layer, a
+  colour and label each, per-device sweep widths, a user's devices merged,
+  retried batches not changing the layer, refusal while no search runs and
+  for bad widths, clearing by the lead or an administrator only, the layer
+  surviving a restart and riding in the export, the pushed route.
 - `recovery_search::tests`: opt-in gating (no session, no opt-in, a wrong id,
   another user, another session, unknown fields, opting out, anonymous), the
   time window and the late-upload grace, retried and out-of-order batches
   merging to the same coverage, permissions, session scoping and clearing,
   the target hook, the export window and persistence.
-- `contract_fixtures` writes `recovery-search/*.json`.
+- `contract_fixtures` writes `recovery-search/*.json`, including
+  `searched-area.json` (two users) and `refused-clear-viewer.json`.
 - `large_search_cost` (ignored) prints the timing above.

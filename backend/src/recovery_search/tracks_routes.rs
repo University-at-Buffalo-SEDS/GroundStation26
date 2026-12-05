@@ -145,16 +145,16 @@ pub(crate) fn clear_tracks(
     principal: &AuthPrincipal,
     now_ms: i64,
 ) -> Result<(), Refusal> {
-    if principal.anonymous || !principal.is_admin() {
-        return Err(refusal(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "Only an administrator may clear search tracks.",
-        ));
-    }
     let actor = principal.username.clone().unwrap_or_default();
     let removed = {
         let mut inner = state.recovery_search.inner.lock().unwrap();
+        if !may_clear(principal, &inner.session) {
+            return Err(refusal(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "Only an administrator or the recovery lead (who started this search) may clear the searched area.",
+            ));
+        }
         let mut removed = 0;
         for s in inner.session.searchers.values_mut() {
             removed += s.points.len();
@@ -174,6 +174,25 @@ pub(crate) fn clear_tracks(
         false,
     );
     Ok(())
+}
+/// Clearing the searched area: an administrator, or the recovery lead (the
+/// signed-in user who started the current search, still holding command
+/// permission).
+pub(super) fn may_clear(principal: &AuthPrincipal, session: &Session) -> bool {
+    if principal.anonymous {
+        return false;
+    }
+    if principal.is_admin() {
+        return true;
+    }
+    let Some(user) = signed_in(principal) else {
+        return false;
+    };
+    principal.permissions.send_commands
+        && session
+            .started_by
+            .as_deref()
+            .is_some_and(|lead| lead.eq_ignore_ascii_case(&user))
 }
 /// The caller's own device state (`?device_id=`), so a reloaded client can
 /// resume sharing without asking again.
@@ -202,6 +221,11 @@ pub(crate) fn status(
 ) -> Value {
     let mut body = state.recovery_search.status_body(now_ms());
     body["you"] = you(state, principal, device_id);
+    body["can_clear"] = may_clear(
+        principal,
+        &state.recovery_search.inner.lock().unwrap().session,
+    )
+    .into();
     body
 }
 /// The session for a replay bundle: tracks trimmed to `[from_ms, to_ms]`
@@ -226,6 +250,7 @@ pub(crate) fn export(state: &AppState, from_ms: Option<i64>, to_ms: Option<i64>)
     body["accepting_uploads"] = false.into();
     body["late_upload_until_ms"] = Value::Null;
     body["window"] = json!({"from_ms": from_ms, "to_ms": to_ms});
+    body["searched_area"] = build_searched_area(&session);
     Some(body)
 }
 // ---------------------------------------------------------------------------
@@ -306,6 +331,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/recovery_search", get(get_status))
         .route("/api/recovery_search/export", get(get_export))
+        .route(SEARCHED_AREA_PATH, get(get_searched_area))
         .route("/api/recovery_search/start", post(post_start))
         .route("/api/recovery_search/stop", post(post_stop))
         .route("/api/recovery_search/settings", put(put_settings))

@@ -185,13 +185,16 @@ impl Grid {
             }
         }
     }
-    fn stamp_tracks(&mut self, tracks: &[Vec<Vec<(f64, f64)>>], radius: f64) {
-        for segment in tracks.iter().flatten() {
-            if segment.len() == 1 {
-                self.stamp_capsule(segment[0], segment[0], radius);
-            }
-            for pair in segment.windows(2) {
-                self.stamp_capsule(pair[0], pair[1], radius);
+    /// Stamps each track with its own radius (`radii[i]` for `tracks[i]`).
+    fn stamp_tracks(&mut self, tracks: &[Vec<Vec<(f64, f64)>>], radii: &[f64]) {
+        for (track, &radius) in tracks.iter().zip(radii) {
+            for segment in track {
+                if segment.len() == 1 {
+                    self.stamp_capsule(segment[0], segment[0], radius);
+                }
+                for pair in segment.windows(2) {
+                    self.stamp_capsule(pair[0], pair[1], radius);
+                }
             }
         }
     }
@@ -474,7 +477,21 @@ pub fn base_cell(swath_m: f64) -> f64 {
 
 /// Computes the coverage of `tracks` (each ordered by time) with a swath of
 /// `swath_m`, against an optional target polygon of `[lat, lon]` points.
+#[cfg(test)]
 pub fn compute(tracks: &[Vec<Fix>], target: Option<&[[f64; 2]]>, swath_m: f64) -> Coverage {
+    compute_widths(tracks, &vec![swath_m; tracks.len()], target, swath_m)
+}
+
+/// [`compute`] with a swath width per track (`widths[i]` for `tracks[i]`):
+/// each searcher sweeps their own width. The cell size follows the narrowest
+/// (`default_swath_m` without tracks).
+pub fn compute_widths(
+    tracks: &[Vec<Fix>],
+    widths: &[f64],
+    target: Option<&[[f64; 2]]>,
+    default_swath_m: f64,
+) -> Coverage {
+    debug_assert_eq!(tracks.len(), widths.len());
     let target = target.filter(|t| t.len() >= 3);
     let reference = target
         .and_then(|t| t.first().map(|p| (p[0], p[1])))
@@ -483,8 +500,10 @@ pub fn compute(tracks: &[Vec<Fix>], target: Option<&[[f64; 2]]>, swath_m: f64) -
         return Coverage::default();
     };
     let frame = Frame::new(lat0, lon0);
-    let radius = swath_m / 2.0;
-    let base = base_cell(swath_m);
+    let radii: Vec<f64> = widths.iter().map(|w| w / 2.0).collect();
+    let radius = radii.iter().copied().fold(0.0, f64::max);
+    let narrowest = widths.iter().copied().reduce(f64::min);
+    let base = base_cell(narrowest.unwrap_or(default_swath_m));
     let local: Vec<Vec<Vec<(f64, f64)>>> = tracks.iter().map(|t| segments(&frame, t)).collect();
     let mut out = Coverage::default();
 
@@ -496,7 +515,7 @@ pub fn compute(tracks: &[Vec<Fix>], target: Option<&[[f64; 2]]>, swath_m: f64) -
     if bbox.0 <= bbox.2 {
         let pad = radius + base;
         let mut grid = Grid::over(bbox.0 - pad, bbox.1 - pad, bbox.2 + pad, bbox.3 + pad, base);
-        grid.stamp_tracks(&local, radius);
+        grid.stamp_tracks(&local, &radii);
         out.swath_m2 = round2(grid.count() as f64 * grid.cell * grid.cell);
         out.cell_m = Some(round2(grid.cell));
         out.cells += grid.nx * grid.ny;
@@ -516,7 +535,7 @@ pub fn compute(tracks: &[Vec<Fix>], target: Option<&[[f64; 2]]>, swath_m: f64) -
             bits: vec![false; area.bits.len()],
             ..area_shape(&area)
         };
-        covered.stamp_tracks(&local, radius);
+        covered.stamp_tracks(&local, &radii);
         let cell2 = area.cell * area.cell;
         let (mut target_cells, mut hit) = (0usize, 0usize);
         for (t, c) in area.bits.iter_mut().zip(&covered.bits) {
@@ -542,6 +561,29 @@ pub fn compute(tracks: &[Vec<Fix>], target: Option<&[[f64; 2]]>, swath_m: f64) -
         out.uncovered_polygons = polygons(&area, &frame, 2);
     }
     out
+}
+
+/// One searcher's (or user's) swept area alone: the union of their tracks,
+/// each buffered by its own width, traced into `[lat, lon]` rings (largest
+/// first) and its area in m². Empty without fixes.
+pub fn swept(tracks: &[Vec<Fix>], widths: &[f64]) -> (Vec<Vec<[f64; 2]>>, f64) {
+    let Some(first) = tracks.iter().flatten().next() else {
+        return (Vec::new(), 0.0);
+    };
+    let frame = Frame::new(first.lat, first.lon);
+    let radii: Vec<f64> = widths.iter().map(|w| w / 2.0).collect();
+    let radius = radii.iter().copied().fold(0.0, f64::max);
+    let base = base_cell(widths.iter().copied().fold(f64::MAX, f64::min));
+    let local: Vec<Vec<Vec<(f64, f64)>>> = tracks.iter().map(|t| segments(&frame, t)).collect();
+    let mut bbox = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for &(x, y) in local.iter().flatten().flatten() {
+        bbox = (bbox.0.min(x), bbox.1.min(y), bbox.2.max(x), bbox.3.max(y));
+    }
+    let pad = radius + base;
+    let mut grid = Grid::over(bbox.0 - pad, bbox.1 - pad, bbox.2 + pad, bbox.3 + pad, base);
+    grid.stamp_tracks(&local, &radii);
+    let m2 = round2(grid.count() as f64 * grid.cell * grid.cell);
+    (polygons(&grid, &frame, 1), m2)
 }
 
 fn area_shape(g: &Grid) -> Grid {
