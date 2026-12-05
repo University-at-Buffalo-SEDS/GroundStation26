@@ -106,6 +106,26 @@ impl Predictor {
         }
     }
 
+    /// Flies the next updates through `weather` (the blended profile of the
+    /// moment: flight-track winds, gated barometer). Cheap: the environment
+    /// only, the vehicle and aero stay.
+    pub fn set_weather(&mut self, weather: &Snapshot) {
+        self.env = weather.environment(
+            self.cfg.environment.wind_shear_exponent,
+            self.cfg.environment.wind_profile_cap,
+        );
+    }
+
+    /// The environment the updates fly (the barometer fusion converts with it).
+    pub fn environment(&self) -> &Environment {
+        &self.env
+    }
+
+    /// The motor's burn time (s) from the model's thrust curve.
+    pub fn burn_s(&self) -> f64 {
+        flight::Motor::from_config(&self.cfg.motor, flight::THRUST_CSV).burn_s()
+    }
+
     fn point(&self, t_ms: i64, e: f64, n: f64, h: f64, phase: &'static str) -> PathPoint {
         let (lat, lon) = self.origin.lat_lon(e, n);
         PathPoint {

@@ -100,7 +100,8 @@
         "valid_time_ms": 1767225600000,
         "wind_from_deg": 300.0,
         "wind_mps": 4.0
-      }
+      },
+      "weather_detail": null
     },
     "label": "Prediction (model estimate, not a measurement)",
     "model_source": "flight_predictor reference (committed vehicle and 2026-11-16 fire)",
@@ -1327,7 +1328,8 @@
         "valid_time_ms": 1767225600000,
         "wind_from_deg": 300.0,
         "wind_mps": 4.0
-      }
+      },
+      "weather_detail": null
     },
     "predicted": true,
     "stage": "post_landing"
@@ -2118,7 +2120,8 @@
         "valid_time_ms": 1767225600000,
         "wind_from_deg": 300.0,
         "wind_mps": 4.0
-      }
+      },
+      "weather_detail": null
     },
     "label": "Prediction (model estimate, not a measurement)",
     "model_source": "flight_predictor reference (committed vehicle and 2026-11-16 fire)",

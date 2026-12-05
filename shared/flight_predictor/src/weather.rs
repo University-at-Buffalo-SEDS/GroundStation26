@@ -265,7 +265,8 @@ impl Snapshot {
     /// entry, growing with forecast lead time.
     pub fn sigmas(&self, launch_ms: i64) -> (f64, f64) {
         let lead_h = ((launch_ms - self.fetched_ms).max(0) as f64) / 3.6e6;
-        let (t, w) = if self.provider == "manual" {
+        // A manual entry or the model's assumption is less certain than a forecast.
+        let (t, w) = if matches!(self.provider.as_str(), "manual" | "assumed") {
             (3.0, 2.0)
         } else {
             (1.5 + 0.2 * lead_h, 1.5 + 0.25 * lead_h)

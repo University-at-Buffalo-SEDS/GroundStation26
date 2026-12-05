@@ -144,6 +144,10 @@ pub struct Inputs {
     /// Per input name (`fill_kg`, `supercharge_psi`, `tank_temp_c`, `weather`,
     /// `winds_aloft`, ...): its source and age.
     pub sources: std::collections::BTreeMap<String, InputSource>,
+    /// The weather's sources in detail (surface values and winds-aloft layers
+    /// each with source and age, the source states): what the station's
+    /// precedence chose (`sources::resolve`). None: the snapshot as given.
+    pub weather_detail: Option<crate::sources::WeatherDetail>,
 }
 
 impl Default for Inputs {
@@ -166,6 +170,7 @@ impl Default for Inputs {
             seed: 1,
             recovery: Recovery::default(),
             sources: Default::default(),
+            weather_detail: None,
         }
     }
 }

@@ -183,5 +183,6 @@ pub(crate) fn collect(
         seed: 1,
         recovery,
         sources,
+        weather_detail: None,
     }
 }
