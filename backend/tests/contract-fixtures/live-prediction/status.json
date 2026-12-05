@@ -1,0 +1,2366 @@
+{
+  "advisory": true,
+  "estimate": {
+    "created_ms": 1767225660000,
+    "flight_id": "groundstation_recording.db",
+    "id": "lp-1767225660000-post_fill_estimate-0",
+    "inputs": {
+      "fill_kg": 8.2,
+      "now_ms": 1767225660000,
+      "recovery": {
+        "last_fix": null,
+        "predicted_landing": null,
+        "stale_after_ms": 0
+      },
+      "samples": 12,
+      "seed": 1,
+      "site": {
+        "alt_msl_m": 890.0,
+        "lat_deg": 31.758,
+        "lon_deg": -102.046
+      },
+      "sources": {
+        "fill_kg": {
+          "age_s": null,
+          "note": null,
+          "source": "loadcell (the station's calibrated fill mass)"
+        },
+        "humidity": {
+          "age_s": null,
+          "note": "dry air",
+          "source": "not available"
+        },
+        "motor": {
+          "age_s": null,
+          "note": null,
+          "source": "physics motor model, fitted to the fire archive"
+        },
+        "supercharge_psi": {
+          "age_s": 1.0,
+          "note": null,
+          "source": "tank pressure telemetry (OX_TANK_PRESSURE)"
+        },
+        "surface_pressure": {
+          "age_s": null,
+          "note": "standard atmosphere for the site altitude",
+          "source": "not available"
+        },
+        "tank_temp_c": {
+          "age_s": null,
+          "note": null,
+          "source": "apogee planner setting (tank temperature)"
+        },
+        "target_apogee_m": {
+          "age_s": null,
+          "note": null,
+          "source": "apogee planner setting (target apogee)"
+        },
+        "vehicle": {
+          "age_s": null,
+          "note": null,
+          "source": "SWEET_V6 (committed vehicle.json)"
+        },
+        "weather": {
+          "age_s": 600.0,
+          "note": null,
+          "source": "forecast (Open-Meteo), cached forecast"
+        },
+        "winds_aloft": {
+          "age_s": 600.0,
+          "note": null,
+          "source": "forecast (Open-Meteo), cached forecast"
+        }
+      },
+      "stage": "post_fill_estimate",
+      "supercharge_psi": 720.0,
+      "tank_temp_c": 15.0,
+      "target_apogee_m": 3048.0,
+      "weather": {
+        "fetched_ms": 1767225000000,
+        "gust_mps": 0.0,
+        "levels": [
+          {
+            "from_deg": 290.0,
+            "h_agl_m": 1000.0,
+            "speed_mps": 8.0,
+            "temp_c": 14.0
+          }
+        ],
+        "pressure_source": null,
+        "provider": "open_meteo",
+        "relative_humidity_pct": null,
+        "request_url": null,
+        "site": {
+          "alt_msl_m": 890.0,
+          "lat_deg": 31.758,
+          "lon_deg": -102.046
+        },
+        "surface_pressure_pa": null,
+        "surface_temp_c": 15.0,
+        "valid_time_ms": 1767225600000,
+        "wind_from_deg": 300.0,
+        "wind_mps": 4.0
+      }
+    },
+    "label": "Prediction (model estimate, not a measurement)",
+    "model_source": "flight_predictor reference (committed vehicle and 2026-11-16 fire)",
+    "model_version": 1,
+    "output": {
+      "created_ms": 1767225660000,
+      "current_fill": {
+        "apogee_band_m": {
+          "p05": 2933.7,
+          "p95": 5219.5
+        },
+        "apogee_m": 3549.9,
+        "drift_bearing_deg": 90.4,
+        "drift_m": 1504.8,
+        "fill_kg": 8.2,
+        "landing_lat_deg": 31.7578943,
+        "landing_lon_deg": -102.0300843,
+        "landing_zone": {
+          "confidence": 0.95,
+          "lat_deg": 31.7580123,
+          "lon_deg": -102.028872,
+          "major_bearing_deg": 84.7,
+          "polygon": [
+            [
+              31.7586129,
+              -102.0213007
+            ],
+            [
+              31.7585438,
+              -102.0213584
+            ],
+            [
+              31.7584657,
+              -102.0215448
+            ],
+            [
+              31.7583798,
+              -102.0218565
+            ],
+            [
+              31.7582876,
+              -102.0222882
+            ],
+            [
+              31.7581907,
+              -102.0228326
+            ],
+            [
+              31.7580907,
+              -102.0234803
+            ],
+            [
+              31.7579894,
+              -102.0242203
+            ],
+            [
+              31.7578885,
+              -102.0250398
+            ],
+            [
+              31.7577898,
+              -102.025925
+            ],
+            [
+              31.7576948,
+              -102.0268605
+            ],
+            [
+              31.7576052,
+              -102.0278305
+            ],
+            [
+              31.7575227,
+              -102.0288183
+            ],
+            [
+              31.7574485,
+              -102.029807
+            ],
+            [
+              31.7573839,
+              -102.0307797
+            ],
+            [
+              31.7573301,
+              -102.0317198
+            ],
+            [
+              31.757288,
+              -102.0326112
+            ],
+            [
+              31.7572583,
+              -102.0334385
+            ],
+            [
+              31.7572414,
+              -102.0341878
+            ],
+            [
+              31.7572378,
+              -102.0348461
+            ],
+            [
+              31.7572474,
+              -102.0354021
+            ],
+            [
+              31.7572701,
+              -102.0358465
+            ],
+            [
+              31.7573055,
+              -102.0361715
+            ],
+            [
+              31.757353,
+              -102.0363716
+            ],
+            [
+              31.7574118,
+              -102.0364434
+            ],
+            [
+              31.7574808,
+              -102.0363856
+            ],
+            [
+              31.757559,
+              -102.0361993
+            ],
+            [
+              31.7576449,
+              -102.0358876
+            ],
+            [
+              31.7577371,
+              -102.0354558
+            ],
+            [
+              31.757834,
+              -102.0349115
+            ],
+            [
+              31.7579339,
+              -102.0342637
+            ],
+            [
+              31.7580352,
+              -102.0335238
+            ],
+            [
+              31.7581361,
+              -102.0327042
+            ],
+            [
+              31.7582349,
+              -102.0318191
+            ],
+            [
+              31.7583298,
+              -102.0308835
+            ],
+            [
+              31.7584194,
+              -102.0299135
+            ],
+            [
+              31.758502,
+              -102.0289257
+            ],
+            [
+              31.7585762,
+              -102.027937
+            ],
+            [
+              31.7586407,
+              -102.0269643
+            ],
+            [
+              31.7586945,
+              -102.0260242
+            ],
+            [
+              31.7587366,
+              -102.0251329
+            ],
+            [
+              31.7587664,
+              -102.0243055
+            ],
+            [
+              31.7587832,
+              -102.0235563
+            ],
+            [
+              31.7587868,
+              -102.022898
+            ],
+            [
+              31.7587772,
+              -102.0223419
+            ],
+            [
+              31.7587545,
+              -102.0218976
+            ],
+            [
+              31.7587191,
+              -102.0215726
+            ],
+            [
+              31.7586716,
+              -102.0213725
+            ]
+          ],
+          "semi_major_m": 719.0,
+          "semi_minor_m": 54.7
+        },
+        "max_speed_mps": 251.4,
+        "rail_exit_mps": 39.1,
+        "supercharge_psi": 720.0,
+        "time_to_apogee_s": 27.92
+      },
+      "format": "seds.flight_predictor.result",
+      "label": "Prediction (model estimate, not a measurement)",
+      "landing_area": null,
+      "model_source": "flight_predictor reference (committed vehicle and 2026-11-16 fire)",
+      "model_version": 1,
+      "predicted": true,
+      "stage": "post_fill_estimate",
+      "targets": null,
+      "warnings": []
+    },
+    "predicted": true,
+    "seq": null,
+    "stage": "post_fill_estimate"
+  },
+  "flight_state": "Landed",
+  "history": [
+    {
+      "created_ms": 1767225660000,
+      "flight_id": "groundstation_recording.db",
+      "headline": {
+        "apogee_m": 3549.9,
+        "fill_kg": 8.2
+      },
+      "id": "lp-1767225660000-post_fill_estimate-0",
+      "model_version": 1,
+      "seq": null,
+      "stage": "post_fill_estimate"
+    },
+    {
+      "created_ms": 1767225600000,
+      "flight_id": "groundstation_recording.db",
+      "headline": {
+        "apogee_m": 3048.3,
+        "fill_mass_kg": 7.2,
+        "pressure_psi": 750.0,
+        "target_apogee_m": 3048.0
+      },
+      "id": "lp-1767225600000-pre_fill_targets-0",
+      "model_version": 1,
+      "seq": null,
+      "stage": "pre_fill_targets"
+    }
+  ],
+  "in_flight": {
+    "actual_apogee_m_agl": null,
+    "compute_us": 0,
+    "created_ms": 1767225720000,
+    "from": {
+      "alt_msl_m": 2400.0,
+      "lat_deg": 31.759,
+      "lon_deg": -102.045,
+      "phase": "ascent",
+      "t_ms": 1767225720000,
+      "ve_mps": 4.0,
+      "vn_mps": 1.0,
+      "vu_mps": 90.0
+    },
+    "predicted": true,
+    "prediction": {
+      "apogee_m_agl": 1904.5,
+      "events": [
+        {
+          "alt_msl_m": 2794.5,
+          "kind": "apogee",
+          "lat_deg": 31.7590722,
+          "lon_deg": -102.0446121,
+          "t_ms": 1767225728950
+        },
+        {
+          "alt_msl_m": 2794.5,
+          "kind": "drogue",
+          "lat_deg": 31.7590426,
+          "lon_deg": -102.0445167,
+          "t_ms": 1767225730149
+        },
+        {
+          "alt_msl_m": 1345.0,
+          "kind": "main",
+          "lat_deg": 31.7576345,
+          "lon_deg": -102.0401006,
+          "t_ms": 1767225789050
+        },
+        {
+          "alt_msl_m": 890.0,
+          "kind": "landing",
+          "lat_deg": 31.7563506,
+          "lon_deg": -102.0370585,
+          "t_ms": 1767225855249
+        }
+      ],
+      "from_t_ms": 1767225720000,
+      "landing": {
+        "alt_msl_m": 890.0,
+        "kind": "landing",
+        "lat_deg": 31.7563506,
+        "lon_deg": -102.0370585,
+        "t_ms": 1767225855249
+      },
+      "path": [
+        {
+          "alt_msl_m": 2400.0,
+          "lat_deg": 31.759,
+          "lon_deg": -102.045,
+          "phase": "ascent",
+          "t_ms": 1767225720000
+        },
+        {
+          "alt_msl_m": 2447.7,
+          "lat_deg": 31.7590049,
+          "lon_deg": -102.0449767,
+          "phase": "ascent",
+          "t_ms": 1767225720549
+        },
+        {
+          "alt_msl_m": 2492.3,
+          "lat_deg": 31.7590097,
+          "lon_deg": -102.0449532,
+          "phase": "ascent",
+          "t_ms": 1767225721099
+        },
+        {
+          "alt_msl_m": 2533.7,
+          "lat_deg": 31.7590144,
+          "lon_deg": -102.0449297,
+          "phase": "ascent",
+          "t_ms": 1767225721650
+        },
+        {
+          "alt_msl_m": 2572.0,
+          "lat_deg": 31.7590191,
+          "lon_deg": -102.0449061,
+          "phase": "ascent",
+          "t_ms": 1767225722199
+        },
+        {
+          "alt_msl_m": 2607.2,
+          "lat_deg": 31.7590236,
+          "lon_deg": -102.0448825,
+          "phase": "ascent",
+          "t_ms": 1767225722749
+        },
+        {
+          "alt_msl_m": 2639.3,
+          "lat_deg": 31.7590282,
+          "lon_deg": -102.0448587,
+          "phase": "ascent",
+          "t_ms": 1767225723299
+        },
+        {
+          "alt_msl_m": 2668.3,
+          "lat_deg": 31.7590326,
+          "lon_deg": -102.0448349,
+          "phase": "ascent",
+          "t_ms": 1767225723849
+        },
+        {
+          "alt_msl_m": 2694.3,
+          "lat_deg": 31.759037,
+          "lon_deg": -102.044811,
+          "phase": "ascent",
+          "t_ms": 1767225724399
+        },
+        {
+          "alt_msl_m": 2717.3,
+          "lat_deg": 31.7590414,
+          "lon_deg": -102.0447871,
+          "phase": "ascent",
+          "t_ms": 1767225724949
+        },
+        {
+          "alt_msl_m": 2737.3,
+          "lat_deg": 31.7590457,
+          "lon_deg": -102.0447632,
+          "phase": "ascent",
+          "t_ms": 1767225725499
+        },
+        {
+          "alt_msl_m": 2754.3,
+          "lat_deg": 31.75905,
+          "lon_deg": -102.0447391,
+          "phase": "ascent",
+          "t_ms": 1767225726049
+        },
+        {
+          "alt_msl_m": 2768.2,
+          "lat_deg": 31.7590542,
+          "lon_deg": -102.0447151,
+          "phase": "ascent",
+          "t_ms": 1767225726599
+        },
+        {
+          "alt_msl_m": 2779.2,
+          "lat_deg": 31.7590585,
+          "lon_deg": -102.044691,
+          "phase": "ascent",
+          "t_ms": 1767225727149
+        },
+        {
+          "alt_msl_m": 2787.3,
+          "lat_deg": 31.7590627,
+          "lon_deg": -102.0446669,
+          "phase": "ascent",
+          "t_ms": 1767225727699
+        },
+        {
+          "alt_msl_m": 2792.3,
+          "lat_deg": 31.7590669,
+          "lon_deg": -102.0446428,
+          "phase": "ascent",
+          "t_ms": 1767225728249
+        },
+        {
+          "alt_msl_m": 2794.4,
+          "lat_deg": 31.759071,
+          "lon_deg": -102.0446187,
+          "phase": "ascent",
+          "t_ms": 1767225728799
+        },
+        {
+          "alt_msl_m": 2794.5,
+          "lat_deg": 31.7590722,
+          "lon_deg": -102.0446121,
+          "phase": "ascent",
+          "t_ms": 1767225728950
+        },
+        {
+          "alt_msl_m": 2794.5,
+          "lat_deg": 31.7590426,
+          "lon_deg": -102.0445167,
+          "phase": "drogue",
+          "t_ms": 1767225730149
+        },
+        {
+          "alt_msl_m": 2743.6,
+          "lat_deg": 31.7589934,
+          "lon_deg": -102.0443577,
+          "phase": "drogue",
+          "t_ms": 1767225732149
+        },
+        {
+          "alt_msl_m": 2692.7,
+          "lat_deg": 31.7589442,
+          "lon_deg": -102.0441987,
+          "phase": "drogue",
+          "t_ms": 1767225734149
+        },
+        {
+          "alt_msl_m": 2642.0,
+          "lat_deg": 31.758895,
+          "lon_deg": -102.0440397,
+          "phase": "drogue",
+          "t_ms": 1767225736149
+        },
+        {
+          "alt_msl_m": 2591.5,
+          "lat_deg": 31.7588458,
+          "lon_deg": -102.0438806,
+          "phase": "drogue",
+          "t_ms": 1767225738150
+        },
+        {
+          "alt_msl_m": 2541.0,
+          "lat_deg": 31.7587966,
+          "lon_deg": -102.0437216,
+          "phase": "drogue",
+          "t_ms": 1767225740150
+        },
+        {
+          "alt_msl_m": 2490.7,
+          "lat_deg": 31.7587474,
+          "lon_deg": -102.0435626,
+          "phase": "drogue",
+          "t_ms": 1767225742150
+        },
+        {
+          "alt_msl_m": 2440.5,
+          "lat_deg": 31.7586981,
+          "lon_deg": -102.0434036,
+          "phase": "drogue",
+          "t_ms": 1767225744150
+        },
+        {
+          "alt_msl_m": 2390.5,
+          "lat_deg": 31.7586489,
+          "lon_deg": -102.0432445,
+          "phase": "drogue",
+          "t_ms": 1767225746150
+        },
+        {
+          "alt_msl_m": 2340.5,
+          "lat_deg": 31.7585997,
+          "lon_deg": -102.0430855,
+          "phase": "drogue",
+          "t_ms": 1767225748150
+        },
+        {
+          "alt_msl_m": 2290.7,
+          "lat_deg": 31.7585505,
+          "lon_deg": -102.0429265,
+          "phase": "drogue",
+          "t_ms": 1767225750150
+        },
+        {
+          "alt_msl_m": 2241.0,
+          "lat_deg": 31.7585013,
+          "lon_deg": -102.0427675,
+          "phase": "drogue",
+          "t_ms": 1767225752150
+        },
+        {
+          "alt_msl_m": 2191.4,
+          "lat_deg": 31.7584521,
+          "lon_deg": -102.0426084,
+          "phase": "drogue",
+          "t_ms": 1767225754150
+        },
+        {
+          "alt_msl_m": 2142.0,
+          "lat_deg": 31.7584029,
+          "lon_deg": -102.0424494,
+          "phase": "drogue",
+          "t_ms": 1767225756150
+        },
+        {
+          "alt_msl_m": 2092.6,
+          "lat_deg": 31.7583536,
+          "lon_deg": -102.0422904,
+          "phase": "drogue",
+          "t_ms": 1767225758150
+        },
+        {
+          "alt_msl_m": 2043.4,
+          "lat_deg": 31.7583044,
+          "lon_deg": -102.0421314,
+          "phase": "drogue",
+          "t_ms": 1767225760150
+        },
+        {
+          "alt_msl_m": 1994.3,
+          "lat_deg": 31.7582552,
+          "lon_deg": -102.0419724,
+          "phase": "drogue",
+          "t_ms": 1767225762150
+        },
+        {
+          "alt_msl_m": 1945.3,
+          "lat_deg": 31.758206,
+          "lon_deg": -102.0418133,
+          "phase": "drogue",
+          "t_ms": 1767225764150
+        },
+        {
+          "alt_msl_m": 1896.5,
+          "lat_deg": 31.7581568,
+          "lon_deg": -102.0416543,
+          "phase": "drogue",
+          "t_ms": 1767225766150
+        },
+        {
+          "alt_msl_m": 1847.7,
+          "lat_deg": 31.7581078,
+          "lon_deg": -102.0414968,
+          "phase": "drogue",
+          "t_ms": 1767225768150
+        },
+        {
+          "alt_msl_m": 1799.1,
+          "lat_deg": 31.7580595,
+          "lon_deg": -102.0413434,
+          "phase": "drogue",
+          "t_ms": 1767225770150
+        },
+        {
+          "alt_msl_m": 1750.5,
+          "lat_deg": 31.7580118,
+          "lon_deg": -102.0411943,
+          "phase": "drogue",
+          "t_ms": 1767225772150
+        },
+        {
+          "alt_msl_m": 1702.1,
+          "lat_deg": 31.7579647,
+          "lon_deg": -102.0410493,
+          "phase": "drogue",
+          "t_ms": 1767225774150
+        },
+        {
+          "alt_msl_m": 1653.8,
+          "lat_deg": 31.7579183,
+          "lon_deg": -102.0409086,
+          "phase": "drogue",
+          "t_ms": 1767225776150
+        },
+        {
+          "alt_msl_m": 1605.6,
+          "lat_deg": 31.7578726,
+          "lon_deg": -102.040772,
+          "phase": "drogue",
+          "t_ms": 1767225778150
+        },
+        {
+          "alt_msl_m": 1557.6,
+          "lat_deg": 31.7578275,
+          "lon_deg": -102.0406396,
+          "phase": "drogue",
+          "t_ms": 1767225780150
+        },
+        {
+          "alt_msl_m": 1509.6,
+          "lat_deg": 31.757783,
+          "lon_deg": -102.0405113,
+          "phase": "drogue",
+          "t_ms": 1767225782150
+        },
+        {
+          "alt_msl_m": 1461.8,
+          "lat_deg": 31.7577392,
+          "lon_deg": -102.0403872,
+          "phase": "drogue",
+          "t_ms": 1767225784150
+        },
+        {
+          "alt_msl_m": 1414.0,
+          "lat_deg": 31.757696,
+          "lon_deg": -102.0402672,
+          "phase": "drogue",
+          "t_ms": 1767225786150
+        },
+        {
+          "alt_msl_m": 1366.4,
+          "lat_deg": 31.7576535,
+          "lon_deg": -102.0401514,
+          "phase": "drogue",
+          "t_ms": 1767225788150
+        },
+        {
+          "alt_msl_m": 1337.4,
+          "lat_deg": 31.7576115,
+          "lon_deg": -102.0400393,
+          "phase": "main",
+          "t_ms": 1767225790150
+        },
+        {
+          "alt_msl_m": 1323.5,
+          "lat_deg": 31.7575698,
+          "lon_deg": -102.0399287,
+          "phase": "main",
+          "t_ms": 1767225792150
+        },
+        {
+          "alt_msl_m": 1309.6,
+          "lat_deg": 31.7575282,
+          "lon_deg": -102.0398193,
+          "phase": "main",
+          "t_ms": 1767225794150
+        },
+        {
+          "alt_msl_m": 1295.7,
+          "lat_deg": 31.7574869,
+          "lon_deg": -102.0397111,
+          "phase": "main",
+          "t_ms": 1767225796149
+        },
+        {
+          "alt_msl_m": 1281.8,
+          "lat_deg": 31.7574457,
+          "lon_deg": -102.0396042,
+          "phase": "main",
+          "t_ms": 1767225798149
+        },
+        {
+          "alt_msl_m": 1268.0,
+          "lat_deg": 31.7574047,
+          "lon_deg": -102.0394984,
+          "phase": "main",
+          "t_ms": 1767225800149
+        },
+        {
+          "alt_msl_m": 1254.2,
+          "lat_deg": 31.7573639,
+          "lon_deg": -102.0393938,
+          "phase": "main",
+          "t_ms": 1767225802149
+        },
+        {
+          "alt_msl_m": 1240.3,
+          "lat_deg": 31.7573233,
+          "lon_deg": -102.0392904,
+          "phase": "main",
+          "t_ms": 1767225804149
+        },
+        {
+          "alt_msl_m": 1226.5,
+          "lat_deg": 31.7572828,
+          "lon_deg": -102.0391882,
+          "phase": "main",
+          "t_ms": 1767225806149
+        },
+        {
+          "alt_msl_m": 1212.7,
+          "lat_deg": 31.7572426,
+          "lon_deg": -102.0390872,
+          "phase": "main",
+          "t_ms": 1767225808149
+        },
+        {
+          "alt_msl_m": 1198.9,
+          "lat_deg": 31.7572025,
+          "lon_deg": -102.0389874,
+          "phase": "main",
+          "t_ms": 1767225810149
+        },
+        {
+          "alt_msl_m": 1185.1,
+          "lat_deg": 31.7571626,
+          "lon_deg": -102.0388888,
+          "phase": "main",
+          "t_ms": 1767225812149
+        },
+        {
+          "alt_msl_m": 1171.3,
+          "lat_deg": 31.7571229,
+          "lon_deg": -102.0387914,
+          "phase": "main",
+          "t_ms": 1767225814149
+        },
+        {
+          "alt_msl_m": 1157.5,
+          "lat_deg": 31.7570834,
+          "lon_deg": -102.0386952,
+          "phase": "main",
+          "t_ms": 1767225816149
+        },
+        {
+          "alt_msl_m": 1143.7,
+          "lat_deg": 31.7570441,
+          "lon_deg": -102.0386002,
+          "phase": "main",
+          "t_ms": 1767225818149
+        },
+        {
+          "alt_msl_m": 1130.0,
+          "lat_deg": 31.7570049,
+          "lon_deg": -102.0385064,
+          "phase": "main",
+          "t_ms": 1767225820149
+        },
+        {
+          "alt_msl_m": 1116.2,
+          "lat_deg": 31.756966,
+          "lon_deg": -102.0384138,
+          "phase": "main",
+          "t_ms": 1767225822149
+        },
+        {
+          "alt_msl_m": 1102.5,
+          "lat_deg": 31.7569272,
+          "lon_deg": -102.0383223,
+          "phase": "main",
+          "t_ms": 1767225824149
+        },
+        {
+          "alt_msl_m": 1088.7,
+          "lat_deg": 31.7568886,
+          "lon_deg": -102.0382321,
+          "phase": "main",
+          "t_ms": 1767225826149
+        },
+        {
+          "alt_msl_m": 1075.0,
+          "lat_deg": 31.7568502,
+          "lon_deg": -102.038143,
+          "phase": "main",
+          "t_ms": 1767225828149
+        },
+        {
+          "alt_msl_m": 1061.3,
+          "lat_deg": 31.756812,
+          "lon_deg": -102.0380551,
+          "phase": "main",
+          "t_ms": 1767225830149
+        },
+        {
+          "alt_msl_m": 1047.6,
+          "lat_deg": 31.7567739,
+          "lon_deg": -102.0379685,
+          "phase": "main",
+          "t_ms": 1767225832149
+        },
+        {
+          "alt_msl_m": 1033.9,
+          "lat_deg": 31.7567361,
+          "lon_deg": -102.037883,
+          "phase": "main",
+          "t_ms": 1767225834149
+        },
+        {
+          "alt_msl_m": 1020.2,
+          "lat_deg": 31.7566984,
+          "lon_deg": -102.0377987,
+          "phase": "main",
+          "t_ms": 1767225836149
+        },
+        {
+          "alt_msl_m": 1006.5,
+          "lat_deg": 31.7566609,
+          "lon_deg": -102.0377155,
+          "phase": "main",
+          "t_ms": 1767225838149
+        },
+        {
+          "alt_msl_m": 992.9,
+          "lat_deg": 31.7566236,
+          "lon_deg": -102.0376336,
+          "phase": "main",
+          "t_ms": 1767225840149
+        },
+        {
+          "alt_msl_m": 979.2,
+          "lat_deg": 31.7565865,
+          "lon_deg": -102.0375528,
+          "phase": "main",
+          "t_ms": 1767225842149
+        },
+        {
+          "alt_msl_m": 965.5,
+          "lat_deg": 31.7565495,
+          "lon_deg": -102.0374733,
+          "phase": "main",
+          "t_ms": 1767225844149
+        },
+        {
+          "alt_msl_m": 951.9,
+          "lat_deg": 31.7565128,
+          "lon_deg": -102.0373949,
+          "phase": "main",
+          "t_ms": 1767225846149
+        },
+        {
+          "alt_msl_m": 938.3,
+          "lat_deg": 31.7564762,
+          "lon_deg": -102.0373176,
+          "phase": "main",
+          "t_ms": 1767225848149
+        },
+        {
+          "alt_msl_m": 924.6,
+          "lat_deg": 31.7564398,
+          "lon_deg": -102.0372416,
+          "phase": "main",
+          "t_ms": 1767225850149
+        },
+        {
+          "alt_msl_m": 911.0,
+          "lat_deg": 31.7564036,
+          "lon_deg": -102.0371668,
+          "phase": "main",
+          "t_ms": 1767225852149
+        },
+        {
+          "alt_msl_m": 897.4,
+          "lat_deg": 31.7563676,
+          "lon_deg": -102.0370933,
+          "phase": "main",
+          "t_ms": 1767225854149
+        },
+        {
+          "alt_msl_m": 890.0,
+          "lat_deg": 31.7563506,
+          "lon_deg": -102.0370585,
+          "phase": "landed",
+          "t_ms": 1767225855249
+        }
+      ],
+      "predicted": true
+    },
+    "seq": 1,
+    "stage": "in_flight"
+  },
+  "label": "Prediction (model estimate, not a measurement)",
+  "landing": {
+    "area": {
+      "estimate": {
+        "last_fix": {
+          "alt_msl_m": 891.0,
+          "lat_deg": 31.79,
+          "lon_deg": -102.02,
+          "source": "RF GPS",
+          "t_ms": 1767226260000
+        },
+        "lat_deg": 31.79,
+        "lon_deg": -102.02,
+        "moved_m": 0.0,
+        "radius_m": 22.0,
+        "rate_mps": 0.0,
+        "source": {
+          "elapsed_s": 240.0,
+          "fix_age_s": 240.0,
+          "from_predicted_landing": false,
+          "kind": "drift",
+          "since_ms": 1767226260000
+        }
+      },
+      "polygon": [
+        [
+          31.7901979,
+          -102.02
+        ],
+        [
+          31.7901962,
+          -102.0199696
+        ],
+        [
+          31.7901911,
+          -102.0199398
+        ],
+        [
+          31.7901828,
+          -102.0199109
+        ],
+        [
+          31.7901713,
+          -102.0198836
+        ],
+        [
+          31.790157,
+          -102.0198583
+        ],
+        [
+          31.7901399,
+          -102.0198354
+        ],
+        [
+          31.7901204,
+          -102.0198153
+        ],
+        [
+          31.7900989,
+          -102.0197984
+        ],
+        [
+          31.7900757,
+          -102.0197849
+        ],
+        [
+          31.7900512,
+          -102.0197752
+        ],
+        [
+          31.7900258,
+          -102.0197692
+        ],
+        [
+          31.79,
+          -102.0197672
+        ],
+        [
+          31.7899742,
+          -102.0197692
+        ],
+        [
+          31.7899488,
+          -102.0197752
+        ],
+        [
+          31.7899243,
+          -102.0197849
+        ],
+        [
+          31.7899011,
+          -102.0197984
+        ],
+        [
+          31.7898796,
+          -102.0198153
+        ],
+        [
+          31.7898601,
+          -102.0198354
+        ],
+        [
+          31.789843,
+          -102.0198583
+        ],
+        [
+          31.7898287,
+          -102.0198836
+        ],
+        [
+          31.7898172,
+          -102.0199109
+        ],
+        [
+          31.7898089,
+          -102.0199398
+        ],
+        [
+          31.7898038,
+          -102.0199696
+        ],
+        [
+          31.7898021,
+          -102.02
+        ],
+        [
+          31.7898038,
+          -102.0200304
+        ],
+        [
+          31.7898089,
+          -102.0200602
+        ],
+        [
+          31.7898172,
+          -102.0200891
+        ],
+        [
+          31.7898287,
+          -102.0201164
+        ],
+        [
+          31.789843,
+          -102.0201417
+        ],
+        [
+          31.7898601,
+          -102.0201646
+        ],
+        [
+          31.7898796,
+          -102.0201847
+        ],
+        [
+          31.7899011,
+          -102.0202016
+        ],
+        [
+          31.7899243,
+          -102.0202151
+        ],
+        [
+          31.7899488,
+          -102.0202248
+        ],
+        [
+          31.7899742,
+          -102.0202308
+        ],
+        [
+          31.79,
+          -102.0202328
+        ],
+        [
+          31.7900258,
+          -102.0202308
+        ],
+        [
+          31.7900512,
+          -102.0202248
+        ],
+        [
+          31.7900757,
+          -102.0202151
+        ],
+        [
+          31.7900989,
+          -102.0202016
+        ],
+        [
+          31.7901204,
+          -102.0201847
+        ],
+        [
+          31.7901399,
+          -102.0201646
+        ],
+        [
+          31.790157,
+          -102.0201417
+        ],
+        [
+          31.7901713,
+          -102.0201164
+        ],
+        [
+          31.7901828,
+          -102.0200891
+        ],
+        [
+          31.7901911,
+          -102.0200602
+        ],
+        [
+          31.7901962,
+          -102.0200304
+        ],
+        [
+          31.7901979,
+          -102.02
+        ]
+      ],
+      "source": "predicted_drift",
+      "source_label": "Predicted drift (since 4m 00s ago, from last fix 4m 00s ago)"
+    },
+    "created_ms": 1767226500000,
+    "inputs": {
+      "fill_kg": null,
+      "now_ms": 1767226500000,
+      "recovery": {
+        "last_fix": {
+          "alt_msl_m": 891.0,
+          "lat_deg": 31.79,
+          "lon_deg": -102.02,
+          "source": "RF GPS",
+          "t_ms": 1767226260000
+        },
+        "predicted_landing": null,
+        "stale_after_ms": 5000
+      },
+      "samples": 12,
+      "seed": 1,
+      "site": {
+        "alt_msl_m": 890.0,
+        "lat_deg": 31.758,
+        "lon_deg": -102.046
+      },
+      "sources": {
+        "humidity": {
+          "age_s": null,
+          "note": "dry air",
+          "source": "not available"
+        },
+        "motor": {
+          "age_s": null,
+          "note": null,
+          "source": "physics motor model, fitted to the fire archive"
+        },
+        "supercharge_psi": {
+          "age_s": null,
+          "note": null,
+          "source": "planner nominal supercharge (the pressure target)"
+        },
+        "surface_pressure": {
+          "age_s": null,
+          "note": "standard atmosphere for the site altitude",
+          "source": "not available"
+        },
+        "tank_temp_c": {
+          "age_s": null,
+          "note": null,
+          "source": "apogee planner setting (tank temperature)"
+        },
+        "target_apogee_m": {
+          "age_s": null,
+          "note": null,
+          "source": "apogee planner setting (target apogee)"
+        },
+        "vehicle": {
+          "age_s": null,
+          "note": null,
+          "source": "SWEET_V6 (committed vehicle.json)"
+        },
+        "weather": {
+          "age_s": 600.0,
+          "note": null,
+          "source": "forecast (Open-Meteo), cached forecast"
+        },
+        "winds_aloft": {
+          "age_s": 600.0,
+          "note": null,
+          "source": "forecast (Open-Meteo), cached forecast"
+        }
+      },
+      "stage": "post_landing",
+      "supercharge_psi": 750.0,
+      "tank_temp_c": 15.0,
+      "target_apogee_m": 3048.0,
+      "weather": {
+        "fetched_ms": 1767225000000,
+        "gust_mps": 0.0,
+        "levels": [
+          {
+            "from_deg": 290.0,
+            "h_agl_m": 1000.0,
+            "speed_mps": 8.0,
+            "temp_c": 14.0
+          }
+        ],
+        "pressure_source": null,
+        "provider": "open_meteo",
+        "relative_humidity_pct": null,
+        "request_url": null,
+        "site": {
+          "alt_msl_m": 890.0,
+          "lat_deg": 31.758,
+          "lon_deg": -102.046
+        },
+        "surface_pressure_pa": null,
+        "surface_temp_c": 15.0,
+        "valid_time_ms": 1767225600000,
+        "wind_from_deg": 300.0,
+        "wind_mps": 4.0
+      }
+    },
+    "predicted": true,
+    "stage": "post_landing"
+  },
+  "layers": {
+    "landing_area": "landing_area",
+    "predicted_path": "predicted_path"
+  },
+  "overlays": {
+    "landing_area": {
+      "areas": [
+        {
+          "id": "landing_area",
+          "kind": "landing_ellipse",
+          "label": "Predicted landing area — Predicted drift (since 4m 00s ago, from last fix 4m 00s ago)",
+          "polygon": [
+            [
+              31.7901979,
+              -102.02
+            ],
+            [
+              31.7901962,
+              -102.0199696
+            ],
+            [
+              31.7901911,
+              -102.0199398
+            ],
+            [
+              31.7901828,
+              -102.0199109
+            ],
+            [
+              31.7901713,
+              -102.0198836
+            ],
+            [
+              31.790157,
+              -102.0198583
+            ],
+            [
+              31.7901399,
+              -102.0198354
+            ],
+            [
+              31.7901204,
+              -102.0198153
+            ],
+            [
+              31.7900989,
+              -102.0197984
+            ],
+            [
+              31.7900757,
+              -102.0197849
+            ],
+            [
+              31.7900512,
+              -102.0197752
+            ],
+            [
+              31.7900258,
+              -102.0197692
+            ],
+            [
+              31.79,
+              -102.0197672
+            ],
+            [
+              31.7899742,
+              -102.0197692
+            ],
+            [
+              31.7899488,
+              -102.0197752
+            ],
+            [
+              31.7899243,
+              -102.0197849
+            ],
+            [
+              31.7899011,
+              -102.0197984
+            ],
+            [
+              31.7898796,
+              -102.0198153
+            ],
+            [
+              31.7898601,
+              -102.0198354
+            ],
+            [
+              31.789843,
+              -102.0198583
+            ],
+            [
+              31.7898287,
+              -102.0198836
+            ],
+            [
+              31.7898172,
+              -102.0199109
+            ],
+            [
+              31.7898089,
+              -102.0199398
+            ],
+            [
+              31.7898038,
+              -102.0199696
+            ],
+            [
+              31.7898021,
+              -102.02
+            ],
+            [
+              31.7898038,
+              -102.0200304
+            ],
+            [
+              31.7898089,
+              -102.0200602
+            ],
+            [
+              31.7898172,
+              -102.0200891
+            ],
+            [
+              31.7898287,
+              -102.0201164
+            ],
+            [
+              31.789843,
+              -102.0201417
+            ],
+            [
+              31.7898601,
+              -102.0201646
+            ],
+            [
+              31.7898796,
+              -102.0201847
+            ],
+            [
+              31.7899011,
+              -102.0202016
+            ],
+            [
+              31.7899243,
+              -102.0202151
+            ],
+            [
+              31.7899488,
+              -102.0202248
+            ],
+            [
+              31.7899742,
+              -102.0202308
+            ],
+            [
+              31.79,
+              -102.0202328
+            ],
+            [
+              31.7900258,
+              -102.0202308
+            ],
+            [
+              31.7900512,
+              -102.0202248
+            ],
+            [
+              31.7900757,
+              -102.0202151
+            ],
+            [
+              31.7900989,
+              -102.0202016
+            ],
+            [
+              31.7901204,
+              -102.0201847
+            ],
+            [
+              31.7901399,
+              -102.0201646
+            ],
+            [
+              31.790157,
+              -102.0201417
+            ],
+            [
+              31.7901713,
+              -102.0201164
+            ],
+            [
+              31.7901828,
+              -102.0200891
+            ],
+            [
+              31.7901911,
+              -102.0200602
+            ],
+            [
+              31.7901962,
+              -102.0200304
+            ],
+            [
+              31.7901979,
+              -102.02
+            ]
+          ]
+        }
+      ],
+      "id": "landing_area",
+      "kind": "landing_area",
+      "label": "Predicted landing area — Predicted drift (since 4m 00s ago, from last fix 4m 00s ago)",
+      "markers": [
+        {
+          "alt_msl_m": 891.0,
+          "id": "last_known_position",
+          "kind": "last_fix",
+          "label": "Last known position (RF GPS)",
+          "lat_deg": 31.79,
+          "lon_deg": -102.02
+        }
+      ],
+      "predicted": true,
+      "tracks": []
+    },
+    "predicted_path": {
+      "areas": [],
+      "id": "predicted_path",
+      "kind": "predicted_path",
+      "label": "Predicted path (from the live rocket state)",
+      "markers": [
+        {
+          "alt_msl_m": 2794.5,
+          "id": "predicted_apogee",
+          "kind": "apogee",
+          "label": "Predicted apogee",
+          "lat_deg": 31.7590722,
+          "lon_deg": -102.0446121
+        },
+        {
+          "alt_msl_m": 2794.5,
+          "id": "predicted_drogue",
+          "kind": "drogue",
+          "label": "Predicted drogue",
+          "lat_deg": 31.7590426,
+          "lon_deg": -102.0445167
+        },
+        {
+          "alt_msl_m": 1345.0,
+          "id": "predicted_main",
+          "kind": "main",
+          "label": "Predicted main",
+          "lat_deg": 31.7576345,
+          "lon_deg": -102.0401006
+        },
+        {
+          "alt_msl_m": 890.0,
+          "id": "predicted_landing",
+          "kind": "landing",
+          "label": "Predicted landing",
+          "lat_deg": 31.7563506,
+          "lon_deg": -102.0370585
+        }
+      ],
+      "predicted": true,
+      "tracks": [
+        {
+          "id": "predicted_path",
+          "label": "Predicted path",
+          "phase": "predicted",
+          "points": [
+            [
+              31.759,
+              -102.045,
+              2400.0
+            ],
+            [
+              31.7590049,
+              -102.0449767,
+              2447.7
+            ],
+            [
+              31.7590097,
+              -102.0449532,
+              2492.3
+            ],
+            [
+              31.7590144,
+              -102.0449297,
+              2533.7
+            ],
+            [
+              31.7590191,
+              -102.0449061,
+              2572.0
+            ],
+            [
+              31.7590236,
+              -102.0448825,
+              2607.2
+            ],
+            [
+              31.7590282,
+              -102.0448587,
+              2639.3
+            ],
+            [
+              31.7590326,
+              -102.0448349,
+              2668.3
+            ],
+            [
+              31.759037,
+              -102.044811,
+              2694.3
+            ],
+            [
+              31.7590414,
+              -102.0447871,
+              2717.3
+            ],
+            [
+              31.7590457,
+              -102.0447632,
+              2737.3
+            ],
+            [
+              31.75905,
+              -102.0447391,
+              2754.3
+            ],
+            [
+              31.7590542,
+              -102.0447151,
+              2768.2
+            ],
+            [
+              31.7590585,
+              -102.044691,
+              2779.2
+            ],
+            [
+              31.7590627,
+              -102.0446669,
+              2787.3
+            ],
+            [
+              31.7590669,
+              -102.0446428,
+              2792.3
+            ],
+            [
+              31.759071,
+              -102.0446187,
+              2794.4
+            ],
+            [
+              31.7590722,
+              -102.0446121,
+              2794.5
+            ],
+            [
+              31.7590426,
+              -102.0445167,
+              2794.5
+            ],
+            [
+              31.7589934,
+              -102.0443577,
+              2743.6
+            ],
+            [
+              31.7589442,
+              -102.0441987,
+              2692.7
+            ],
+            [
+              31.758895,
+              -102.0440397,
+              2642.0
+            ],
+            [
+              31.7588458,
+              -102.0438806,
+              2591.5
+            ],
+            [
+              31.7587966,
+              -102.0437216,
+              2541.0
+            ],
+            [
+              31.7587474,
+              -102.0435626,
+              2490.7
+            ],
+            [
+              31.7586981,
+              -102.0434036,
+              2440.5
+            ],
+            [
+              31.7586489,
+              -102.0432445,
+              2390.5
+            ],
+            [
+              31.7585997,
+              -102.0430855,
+              2340.5
+            ],
+            [
+              31.7585505,
+              -102.0429265,
+              2290.7
+            ],
+            [
+              31.7585013,
+              -102.0427675,
+              2241.0
+            ],
+            [
+              31.7584521,
+              -102.0426084,
+              2191.4
+            ],
+            [
+              31.7584029,
+              -102.0424494,
+              2142.0
+            ],
+            [
+              31.7583536,
+              -102.0422904,
+              2092.6
+            ],
+            [
+              31.7583044,
+              -102.0421314,
+              2043.4
+            ],
+            [
+              31.7582552,
+              -102.0419724,
+              1994.3
+            ],
+            [
+              31.758206,
+              -102.0418133,
+              1945.3
+            ],
+            [
+              31.7581568,
+              -102.0416543,
+              1896.5
+            ],
+            [
+              31.7581078,
+              -102.0414968,
+              1847.7
+            ],
+            [
+              31.7580595,
+              -102.0413434,
+              1799.1
+            ],
+            [
+              31.7580118,
+              -102.0411943,
+              1750.5
+            ],
+            [
+              31.7579647,
+              -102.0410493,
+              1702.1
+            ],
+            [
+              31.7579183,
+              -102.0409086,
+              1653.8
+            ],
+            [
+              31.7578726,
+              -102.040772,
+              1605.6
+            ],
+            [
+              31.7578275,
+              -102.0406396,
+              1557.6
+            ],
+            [
+              31.757783,
+              -102.0405113,
+              1509.6
+            ],
+            [
+              31.7577392,
+              -102.0403872,
+              1461.8
+            ],
+            [
+              31.757696,
+              -102.0402672,
+              1414.0
+            ],
+            [
+              31.7576535,
+              -102.0401514,
+              1366.4
+            ],
+            [
+              31.7576115,
+              -102.0400393,
+              1337.4
+            ],
+            [
+              31.7575698,
+              -102.0399287,
+              1323.5
+            ],
+            [
+              31.7575282,
+              -102.0398193,
+              1309.6
+            ],
+            [
+              31.7574869,
+              -102.0397111,
+              1295.7
+            ],
+            [
+              31.7574457,
+              -102.0396042,
+              1281.8
+            ],
+            [
+              31.7574047,
+              -102.0394984,
+              1268.0
+            ],
+            [
+              31.7573639,
+              -102.0393938,
+              1254.2
+            ],
+            [
+              31.7573233,
+              -102.0392904,
+              1240.3
+            ],
+            [
+              31.7572828,
+              -102.0391882,
+              1226.5
+            ],
+            [
+              31.7572426,
+              -102.0390872,
+              1212.7
+            ],
+            [
+              31.7572025,
+              -102.0389874,
+              1198.9
+            ],
+            [
+              31.7571626,
+              -102.0388888,
+              1185.1
+            ],
+            [
+              31.7571229,
+              -102.0387914,
+              1171.3
+            ],
+            [
+              31.7570834,
+              -102.0386952,
+              1157.5
+            ],
+            [
+              31.7570441,
+              -102.0386002,
+              1143.7
+            ],
+            [
+              31.7570049,
+              -102.0385064,
+              1130.0
+            ],
+            [
+              31.756966,
+              -102.0384138,
+              1116.2
+            ],
+            [
+              31.7569272,
+              -102.0383223,
+              1102.5
+            ],
+            [
+              31.7568886,
+              -102.0382321,
+              1088.7
+            ],
+            [
+              31.7568502,
+              -102.038143,
+              1075.0
+            ],
+            [
+              31.756812,
+              -102.0380551,
+              1061.3
+            ],
+            [
+              31.7567739,
+              -102.0379685,
+              1047.6
+            ],
+            [
+              31.7567361,
+              -102.037883,
+              1033.9
+            ],
+            [
+              31.7566984,
+              -102.0377987,
+              1020.2
+            ],
+            [
+              31.7566609,
+              -102.0377155,
+              1006.5
+            ],
+            [
+              31.7566236,
+              -102.0376336,
+              992.9
+            ],
+            [
+              31.7565865,
+              -102.0375528,
+              979.2
+            ],
+            [
+              31.7565495,
+              -102.0374733,
+              965.5
+            ],
+            [
+              31.7565128,
+              -102.0373949,
+              951.9
+            ],
+            [
+              31.7564762,
+              -102.0373176,
+              938.3
+            ],
+            [
+              31.7564398,
+              -102.0372416,
+              924.6
+            ],
+            [
+              31.7564036,
+              -102.0371668,
+              911.0
+            ],
+            [
+              31.7563676,
+              -102.0370933,
+              897.4
+            ],
+            [
+              31.7563506,
+              -102.0370585,
+              890.0
+            ]
+          ],
+          "style": "predicted"
+        }
+      ]
+    }
+  },
+  "predicted": true,
+  "stage_now": "post_landing",
+  "targets": {
+    "created_ms": 1767225600000,
+    "flight_id": "groundstation_recording.db",
+    "id": "lp-1767225600000-pre_fill_targets-0",
+    "inputs": {
+      "fill_kg": null,
+      "now_ms": 1767225600000,
+      "recovery": {
+        "last_fix": null,
+        "predicted_landing": null,
+        "stale_after_ms": 0
+      },
+      "samples": 12,
+      "seed": 1,
+      "site": {
+        "alt_msl_m": 890.0,
+        "lat_deg": 31.758,
+        "lon_deg": -102.046
+      },
+      "sources": {
+        "humidity": {
+          "age_s": null,
+          "note": "dry air",
+          "source": "not available"
+        },
+        "motor": {
+          "age_s": null,
+          "note": null,
+          "source": "physics motor model, fitted to the fire archive"
+        },
+        "supercharge_psi": {
+          "age_s": null,
+          "note": null,
+          "source": "planner nominal supercharge (the pressure target)"
+        },
+        "surface_pressure": {
+          "age_s": null,
+          "note": "standard atmosphere for the site altitude",
+          "source": "not available"
+        },
+        "tank_temp_c": {
+          "age_s": null,
+          "note": null,
+          "source": "apogee planner setting (tank temperature)"
+        },
+        "target_apogee_m": {
+          "age_s": null,
+          "note": null,
+          "source": "apogee planner setting (target apogee)"
+        },
+        "vehicle": {
+          "age_s": null,
+          "note": null,
+          "source": "SWEET_V6 (committed vehicle.json)"
+        },
+        "weather": {
+          "age_s": 600.0,
+          "note": null,
+          "source": "forecast (Open-Meteo), cached forecast"
+        },
+        "winds_aloft": {
+          "age_s": 600.0,
+          "note": null,
+          "source": "forecast (Open-Meteo), cached forecast"
+        }
+      },
+      "stage": "pre_fill_targets",
+      "supercharge_psi": 750.0,
+      "tank_temp_c": 15.0,
+      "target_apogee_m": 3048.0,
+      "weather": {
+        "fetched_ms": 1767225000000,
+        "gust_mps": 0.0,
+        "levels": [
+          {
+            "from_deg": 290.0,
+            "h_agl_m": 1000.0,
+            "speed_mps": 8.0,
+            "temp_c": 14.0
+          }
+        ],
+        "pressure_source": null,
+        "provider": "open_meteo",
+        "relative_humidity_pct": null,
+        "request_url": null,
+        "site": {
+          "alt_msl_m": 890.0,
+          "lat_deg": 31.758,
+          "lon_deg": -102.046
+        },
+        "surface_pressure_pa": null,
+        "surface_temp_c": 15.0,
+        "valid_time_ms": 1767225600000,
+        "wind_from_deg": 300.0,
+        "wind_mps": 4.0
+      }
+    },
+    "label": "Prediction (model estimate, not a measurement)",
+    "model_source": "flight_predictor reference (committed vehicle and 2026-11-16 fire)",
+    "model_version": 1,
+    "output": {
+      "created_ms": 1767225600000,
+      "current_fill": null,
+      "format": "seds.flight_predictor.result",
+      "label": "Prediction (model estimate, not a measurement)",
+      "landing_area": null,
+      "model_source": "flight_predictor reference (committed vehicle and 2026-11-16 fire)",
+      "model_version": 1,
+      "predicted": true,
+      "stage": "pre_fill_targets",
+      "targets": {
+        "fill_mass_kg": 7.2,
+        "flight": {
+          "apogee_band_m": {
+            "p05": 2487.5,
+            "p95": 4713.8
+          },
+          "apogee_m": 3048.3,
+          "drift_bearing_deg": 91.7,
+          "drift_m": 1333.7,
+          "fill_kg": 7.196,
+          "landing_lat_deg": 31.757653,
+          "landing_lon_deg": -102.0318997,
+          "landing_zone": {
+            "confidence": 0.95,
+            "lat_deg": 31.7577283,
+            "lon_deg": -102.0306798,
+            "major_bearing_deg": 85.5,
+            "polygon": [
+              [
+                31.7582426,
+                -102.0230571
+              ],
+              [
+                31.7581983,
+                -102.0231186
+              ],
+              [
+                31.7581459,
+                -102.0233094
+              ],
+              [
+                31.7580864,
+                -102.0236264
+              ],
+              [
+                31.7580208,
+                -102.0240641
+              ],
+              [
+                31.7579502,
+                -102.0246149
+              ],
+              [
+                31.7578757,
+                -102.0252695
+              ],
+              [
+                31.7577988,
+                -102.0260167
+              ],
+              [
+                31.7577206,
+                -102.0268437
+              ],
+              [
+                31.7576426,
+                -102.0277364
+              ],
+              [
+                31.757566,
+                -102.0286793
+              ],
+              [
+                31.7574922,
+                -102.0296566
+              ],
+              [
+                31.7574225,
+                -102.0306513
+              ],
+              [
+                31.757358,
+                -102.0316465
+              ],
+              [
+                31.7572998,
+                -102.0326252
+              ],
+              [
+                31.7572489,
+                -102.0335705
+              ],
+              [
+                31.7572063,
+                -102.0344665
+              ],
+              [
+                31.7571726,
+                -102.0352976
+              ],
+              [
+                31.7571484,
+                -102.0360497
+              ],
+              [
+                31.7571341,
+                -102.03671
+              ],
+              [
+                31.75713,
+                -102.037267
+              ],
+              [
+                31.7571361,
+                -102.0377114
+              ],
+              [
+                31.7571524,
+                -102.0380354
+              ],
+              [
+                31.7571785,
+                -102.0382336
+              ],
+              [
+                31.757214,
+                -102.0383026
+              ],
+              [
+                31.7572584,
+                -102.0382411
+              ],
+              [
+                31.7573107,
+                -102.0380502
+              ],
+              [
+                31.7573702,
+                -102.0377332
+              ],
+              [
+                31.7574359,
+                -102.0372956
+              ],
+              [
+                31.7575065,
+                -102.0367447
+              ],
+              [
+                31.7575809,
+                -102.0360901
+              ],
+              [
+                31.7576579,
+                -102.0353429
+              ],
+              [
+                31.7577361,
+                -102.0345159
+              ],
+              [
+                31.7578141,
+                -102.0336233
+              ],
+              [
+                31.7578907,
+                -102.0326803
+              ],
+              [
+                31.7579645,
+                -102.0317031
+              ],
+              [
+                31.7580342,
+                -102.0307084
+              ],
+              [
+                31.7580987,
+                -102.0297132
+              ],
+              [
+                31.7581569,
+                -102.0287345
+              ],
+              [
+                31.7582077,
+                -102.0277891
+              ],
+              [
+                31.7582504,
+                -102.0268932
+              ],
+              [
+                31.7582841,
+                -102.026062
+              ],
+              [
+                31.7583083,
+                -102.0253099
+              ],
+              [
+                31.7583226,
+                -102.0246497
+              ],
+              [
+                31.7583267,
+                -102.0240926
+              ],
+              [
+                31.7583205,
+                -102.0236483
+              ],
+              [
+                31.7583043,
+                -102.0233242
+              ],
+              [
+                31.7582782,
+                -102.023126
+              ]
+            ],
+            "semi_major_m": 723.0,
+            "semi_minor_m": 34.1
+          },
+          "max_speed_mps": 232.4,
+          "rail_exit_mps": 41.0,
+          "supercharge_psi": 750.0,
+          "time_to_apogee_s": 25.86
+        },
+        "pressure_psi": 750.0,
+        "reachable": true,
+        "target_apogee_m": 3048.0
+      },
+      "warnings": []
+    },
+    "predicted": true,
+    "seq": null,
+    "stage": "pre_fill_targets"
+  }
+}

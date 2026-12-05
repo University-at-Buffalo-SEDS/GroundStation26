@@ -332,6 +332,7 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         .merge(crate::apogee_planner::routes())
         .merge(crate::flight_plan::routes())
         .merge(crate::los_predict::routes())
+        .merge(crate::live_prediction::routes())
         .merge(crate::model_learning::routes())
         .merge(crate::burn_report::routes())
         .merge(crate::board_upload::routes())

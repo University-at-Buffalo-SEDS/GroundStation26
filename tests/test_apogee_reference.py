@@ -8,6 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / 'tools' / 'flight_profile'
 PLANNER = ROOT / 'backend' / 'src' / 'apogee_planner'
+# The committed model files live in the flight predictor crate.
+MODEL = ROOT / 'shared' / 'flight_predictor' / 'src' / 'model'
 
 
 class ApogeeReference(unittest.TestCase):
@@ -17,8 +19,8 @@ class ApogeeReference(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_model_copies_match(self):
-        self.assertEqual((PLANNER / 'model' / 'vehicle.json').read_text(), (TOOLS / 'vehicle.json').read_text())
-        self.assertEqual((PLANNER / 'model' / 'testfire_20261116.csv').read_text(),
+        self.assertEqual((MODEL / 'vehicle.json').read_text(), (TOOLS / 'vehicle.json').read_text())
+        self.assertEqual((MODEL / 'testfire_20261116.csv').read_text(),
                          (TOOLS / 'motors' / 'testfire_20261116.csv').read_text())
 
     def test_thrust_extraction_reproduces_the_committed_curve(self):

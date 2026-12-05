@@ -973,6 +973,15 @@ the switch keeps the Simulation flag and happens inside the running backend; Sim
 restart the backend. The status carries `policy_epoch` (`<boot>:epoch-<n>`, grows on every switch)
 and `layout_revision`. See `docs/backend/station-modes.md`.
 
+### Live prediction API
+
+`GET /api/live_prediction` (ViewData, also pushed over `/ws`), `GET /api/live_prediction/history/{id}` and
+`GET /api/live_prediction/model`: the station's background predictor (fill and pressure targets, the apogee
+estimated from the loaded fill, the predicted path in flight, the landing area after landing), its run
+history and the model it flies. Read-only; everything is labelled a prediction. Map layer ids:
+`landing_area`, `predicted_path`. Fields and units: `docs/live-prediction.md` and `docs/flight-predictor.md`;
+contract fixtures `live-prediction/status` and `live-prediction/record`.
+
 ### Station parameters API
 
 `GET /api/station/parameters` (ViewData) returns the generic list of equipment values set ahead of time

@@ -326,6 +326,10 @@ pub(super) async fn flight_plans(state: &Arc<AppState>, app: &axum::Router, out:
         live[k] = Value::Null;
     }
     out.add("los-prediction/idle", live);
+    // The live predictor's status (every stage, from fixed inputs) and one stored run.
+    let (status, record) = crate::live_prediction::contract_examples(T0);
+    out.add("live-prediction/status", status);
+    out.add("live-prediction/record", record);
 }
 /// Terrain (no DEM cached on the test station, plus a synthetic DEM grid
 /// through the real serializer) and the live flight phases of the nominal

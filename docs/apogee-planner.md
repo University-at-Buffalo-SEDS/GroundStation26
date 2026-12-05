@@ -53,7 +53,7 @@ nitrous targets. Manual Abort is never affected.
 
 ## 1. Flight model engine
 
-**Choice: a Rust port inside the backend** (`backend/src/apogee_planner/flight.rs`).
+**Choice: a Rust port inside the backend** (`shared/flight_predictor/src/flight.rs`).
 
 - The production image (`Dockerfile`, runtime stage `debian:stable-slim`) installs only
   `ca-certificates`. There is no Python and no numpy at run time, and adding them costs
@@ -158,7 +158,7 @@ accepted archive fires, with a learned residual from 3 fires. The plan reports t
 its quality (`physics_fit`). The impulse-scaling model below stays as the fallback
 (`motor_model = "scaling"`).
 
-**Impulse-scaling motor (fallback).** `backend/src/apogee_planner/motor.rs`, `n2o.rs`.
+**Impulse-scaling motor (fallback).** `shared/flight_predictor/src/motor.rs`, `n2o.rs`.
 
 **Base curve.** The 2026-11-16 fire, re-extracted with the KG50 unloading
 (`tools/flight_profile/extract_thrust.py`, section 7): 9.19 kN·s (7.6-10.1), 5.65 s
@@ -231,7 +231,7 @@ by re-reviewing the archive.
 
 ## 3. Weather plugin
 
-`backend/src/apogee_planner/weather.rs`. A `WeatherSnapshot` holds surface temperature,
+`shared/flight_predictor/src/weather.rs (fetch: backend/src/apogee_planner/open_meteo.rs)`. A `WeatherSnapshot` holds surface temperature,
 pressure, wind speed/direction and gusts, winds aloft as `(height AGL, speed, from)`
 levels, temperatures aloft, the provider, its request (what was sent), the valid time
 and the fetch time.
@@ -759,7 +759,7 @@ propellant) minus thrust/g until thrust exceeds the weight, then its zero-load v
 and thrust/g − m(t) after, with a short gap-closing delay (tens of ms) and contact
 spike; the rocket drops back onto KG50 when thrust falls below the weight. Its
 `conditions.ambient_c` should drive the N2O vapour pressure in the tank model (ESDU 91022,
-`backend/src/apogee_planner/n2o.rs`), and winds aloft could be added to `conditions` so a
+`shared/flight_predictor/src/n2o.rs`), and winds aloft could be added to `conditions` so a
 rehearsal flies the plan's whole wind profile.
 
 ## 11. Validation (2026-11-30)

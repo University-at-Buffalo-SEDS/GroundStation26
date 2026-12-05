@@ -1555,7 +1555,6 @@ pub fn curve_for_flight(b: &Burn, dt_out: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>)
 pub const SPEC_JSON: &str = include_str!("model/hybrid_motor.json");
 pub const CEA_JSON: &str = include_str!("model/sweet_v6_cea.json");
 pub const GRAIN_JSON: &str = include_str!("model/sweet_v6_grain.json");
-#[cfg(test)]
 pub const VECTORS_JSON: &str = include_str!("model/hybrid_vectors.json");
 
 pub fn spec() -> &'static Value {

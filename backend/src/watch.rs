@@ -858,16 +858,7 @@ fn wanted_channels(bindings: &[crate::layout::WatchItemBinding]) -> Vec<Channel>
     wanted
 }
 
-pub fn format_age(ms: i64) -> String {
-    let s = ms.max(0) / 1000;
-    if s < 60 {
-        format!("{s}s")
-    } else if s < 3600 {
-        format!("{}m {:02}s", s / 60, s % 60)
-    } else {
-        format!("{}h {:02}m", s / 3600, (s % 3600) / 60)
-    }
-}
+pub use flight_predictor::geo::format_age;
 
 fn fmt_number(value: f64, precision: usize) -> String {
     let text = format!("{value:.precision$}");

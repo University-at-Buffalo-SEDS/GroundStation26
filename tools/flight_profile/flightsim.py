@@ -73,7 +73,7 @@ class Wind:
         self.dir = (math.sin(to), math.cos(to))     # E, N unit
         self.speed, self.shear, self.ref_h, self.cap = speed_mps, shear_exp, ref_h, cap
         # Winds aloft: [h AGL m, east m/s, north m/s] ascending, interpolated by components above
-        # 10 m, as the station's planner flies a forecast (apogee_planner/flight.rs WindProfile).
+        # 10 m, as the station's planner flies a forecast (shared/flight_predictor/src/flight.rs WindProfile).
         self.levels = [tuple(x) for x in (levels or []) if x[0] > ref_h]
         self.sigma, self.tau, self.rng = gust_sigma, max(gust_tau_s, 0.05), rng
         self.g = [0.0, 0.0, 0.0]
@@ -341,7 +341,7 @@ def rail_normal_accel(rail_dir, g, vair, qd, aref, cna, mass):
     """Load (per kg) the rail buttons carry while on the launcher: the weight's component across the
     rail plus the aerodynamic normal force of the cross-flow (the same CNa force as in boost, capped at
     15 deg), as a magnitude. Rail friction is mu times this (Coulomb, vehicle.json launch.rail_friction).
-    Mirrored in backend/src/apogee_planner/flight.rs and FirmwareSimulator native_plant.rs."""
+    Mirrored in shared/flight_predictor/src/flight.rs and FirmwareSimulator native_plant.rs."""
     gpar = -g * rail_dir[2]
     load = [0.0 - gpar * rail_dir[0], 0.0 - gpar * rail_dir[1], -g - gpar * rail_dir[2]]
     vmag = norm(vair)

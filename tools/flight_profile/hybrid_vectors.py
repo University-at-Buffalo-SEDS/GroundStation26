@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shared test vectors for the hybrid motor model (docs/hybrid-motor-model.md section 8).
 
-hybrid_motor.py is the reference; the station (backend/src/apogee_planner/hybrid.rs) and the firmware
+hybrid_motor.py is the reference; the station (shared/flight_predictor/src/hybrid.rs) and the firmware
 simulator (FirmwareSimulator src/bay/hybrid_motor.rs) load motors/hybrid_vectors.json in their tests and
 must reproduce every number (pure functions to 1e-9 relative, full burns to 1e-6).
 

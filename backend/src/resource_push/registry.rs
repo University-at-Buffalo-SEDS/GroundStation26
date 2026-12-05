@@ -71,6 +71,9 @@ fn flight_phases(state: Arc<AppState>) -> SampleFuture {
 fn firmware_sim(_: Arc<AppState>) -> SampleFuture {
     Box::pin(async move { Sample::ok(crate::firmware_sim_mode::status_json()) })
 }
+fn live_prediction(state: Arc<AppState>) -> SampleFuture {
+    Box::pin(async move { Sample::ok(crate::live_prediction::view(&state)) })
+}
 fn los_prediction(state: Arc<AppState>) -> SampleFuture {
     Box::pin(async move { Sample::ok(crate::los_predict::view(&state)) })
 }
@@ -166,6 +169,12 @@ pub static RESOURCES: &[Resource] = &[
         permission: ViewData,
         period: ms(1000),
         sampler: Sampler::Shared(firmware_sim),
+    },
+    Resource {
+        path: "/api/live_prediction",
+        permission: ViewData,
+        period: ms(1000),
+        sampler: Sampler::Shared(live_prediction),
     },
     Resource {
         path: "/api/los_prediction",

@@ -18,16 +18,18 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-#[path = "apogee_planner/flight.rs"]
-pub(crate) mod flight;
-#[path = "apogee_planner/hybrid.rs"]
-pub(crate) mod hybrid;
-#[path = "apogee_planner/hybrid_fit.rs"]
-pub(crate) mod hybrid_fit;
-#[path = "apogee_planner/motor.rs"]
-pub(crate) mod motor;
-#[path = "apogee_planner/n2o.rs"]
-pub(crate) mod n2o;
+// The pure models live in the flight predictor crate (docs/flight-predictor.md).
+pub(crate) use flight_predictor::{flight, hybrid, hybrid_fit, motor, n2o};
+#[path = "apogee_planner/open_meteo.rs"]
+mod open_meteo;
+/// The predictor's weather types plus the station's forecast fetch.
+pub(crate) mod weather {
+    pub(crate) use super::open_meteo::*;
+    pub(crate) use flight_predictor::weather::*;
+}
+#[cfg(test)]
+#[path = "apogee_planner/hybrid_fit_tests.rs"]
+mod hybrid_fit_tests;
 #[path = "apogee_planner/ork.rs"]
 pub(crate) mod ork;
 #[path = "apogee_planner/ork_sims.rs"]
@@ -40,8 +42,6 @@ pub(crate) mod solver;
 #[cfg(test)]
 #[path = "apogee_planner/tests.rs"]
 pub(crate) mod tests;
-#[path = "apogee_planner/weather.rs"]
-pub(crate) mod weather;
 
 mod compute;
 mod routes;
@@ -64,9 +64,8 @@ const RESIDUAL_FILE: &str = "residual_model.json";
 pub(crate) const PLAN_MAX_AGE_MS: i64 = 30 * 60 * 1000;
 const MAX_ORK_BYTES: usize = 32 * 1024 * 1024;
 const FT: f64 = 0.3048;
-/// The run tank's measured volume: 967.45 in³ (Rylan, 2026-11-23), as
-/// `run_tank_volume_l` in tools/flight_profile/vehicle.json (a test checks they agree).
-pub const DEFAULT_TANK_VOLUME_L: f64 = 15.8537;
+/// The run tank's measured volume (the flight predictor's constant).
+pub use flight_predictor::DEFAULT_TANK_VOLUME_L;
 /// The volume assumed before the tank was measured, the default of settings version 0.
 const ASSUMED_TANK_VOLUME_L: f64 = 12.0;
 /// 1: the default tank volume is the measured one (`Settings::migrate`).
@@ -795,6 +794,11 @@ fn prepare(state: &AppState) -> Result<Prepared, (StatusCode, String)> {
 /// The planner's current settings (a manual simulation passes a modified copy).
 pub(crate) fn settings_snapshot(state: &AppState) -> Settings {
     rt(state).inner.lock().unwrap().settings.clone()
+}
+
+/// The settings a prepared input was built from.
+pub(crate) fn settings_snapshot_of(p: &Prepared) -> Settings {
+    p.settings.clone()
 }
 
 /// The planner's launch site.

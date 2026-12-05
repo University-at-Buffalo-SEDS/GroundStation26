@@ -1,0 +1,15 @@
+{
+  "stage": "post_fill_estimate",
+  "now_ms": 1767229200000,
+  "site": {"lat_deg": 31.758, "lon_deg": -102.046, "alt_msl_m": 890.0},
+  "weather": {
+    "provider": "manual", "fetched_ms": 1767225600000, "valid_time_ms": 1767225600000,
+    "surface_temp_c": 22.0, "wind_mps": 4.0, "wind_from_deg": 300.0, "gust_mps": 1.5,
+    "site": {"lat_deg": 31.758, "lon_deg": -102.046, "alt_msl_m": 890.0}
+  },
+  "tank_temp_c": 18.0,
+  "fill_kg": 8.2,
+  "supercharge_psi": 720.0,
+  "samples": 40,
+  "seed": 1
+}

@@ -17,6 +17,7 @@ gs-browser-assets = { path = "../shared/browser_assets" }
 paired_settings = { path = "../shared/paired_settings", features = ["sqlite-journal"] }
 gs-camera-discovery = { path = "../shared/camera_discovery" }
 gse_sequence = { path = "../shared/gse_sequence" }
+flight_predictor = { path = "../shared/flight_predictor" }
 axum = { workspace = true, features = ["ws"] }
 axum-server = { version = "0.9.2", features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }

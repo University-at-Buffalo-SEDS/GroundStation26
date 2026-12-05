@@ -19,7 +19,7 @@ ALLOWED = {
     "backend/src/main.rs": "single long main()",
     # The UI's offline review keeps an exact copy of this file up to its
     # "committed model files" marker (scripts/check_review_port.py in the UI repo).
-    "backend/src/apogee_planner/hybrid.rs": "copied verbatim by the UI review port",
+    "shared/flight_predictor/src/hybrid.rs": "copied verbatim by the UI review port",
 }
 
 # Third-party or generated trees that are not maintained here.

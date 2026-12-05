@@ -192,10 +192,10 @@ pub(crate) fn base(motor_model: &str) -> Base {
         let _ = crate::fire_archive::ensure_seeded(&dir);
         let inputs = crate::fire_archive::fit_inputs_in(&dir);
         fit = motor::MotorFit::fit(&planner::fit_points_from(inputs.clone()));
-        let pf = planner::hybrid_fit::cached_fit(&inputs);
+        let pf = planner::hybrid_fit::cached_fit(&crate::fire_archive::fit_records(&inputs));
         let residual = planner::hybrid_fit::residual(
             &pf,
-            &planner::hybrid_fit::fire_data(&inputs),
+            &planner::hybrid_fit::fire_data(&crate::fire_archive::fit_records(&inputs)),
             Default::default(),
         );
         physics = Some(motor::PhysicsMotor {
