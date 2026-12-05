@@ -1145,7 +1145,11 @@ async fn an_over_range_daq_chamber_row_is_over_range_not_absent() {
     }
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let st = status(&state, now_ms());
-    assert!(st.chamber_pressure_source.daq_present, "{:?}", st.chamber_pressure_source);
+    assert!(
+        st.chamber_pressure_source.daq_present,
+        "{:?}",
+        st.chamber_pressure_source
+    );
     assert_eq!(
         st.chamber_pressure_source.selected.daq,
         crate::chamber_source::Health::OverRange
