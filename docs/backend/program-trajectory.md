@@ -25,7 +25,7 @@ The programme's capture loop (every 250 ms) records one launch cycle:
   live position is the primary stage's: the last entry of the presentation's
   `vehicle.stages` (`stage-1` without stages). A stage that separates and names a
   `position_sender` gets its own track after its separation, from that sender's
-  `GPS_DATA` (at most 3 s old).
+  rocket GPS rows (`ROCKET_GPS_TYPES`, today `GPS_DATA`; at most 3 s old).
 - **Events**, once per cycle, each with the time the station observed it and
   the latest primary position:
   - `liftoff` at the start of the cycle;
@@ -76,7 +76,7 @@ programme gets `null`, and so does a station that has not seen a launch yet.
 | `cursor` | `"<cycle>.<seq>"`: send it back as `trajectory_after`. |
 | `config` | `liftoff_altitude_m` (30: the height above the pad from which the page treats the rocket as off the ground while the station still says Launch), `stages[]` (`id`, `label`, `separates`, `tracked`), `events[]` (the configured recovery events: `id`, `kind` `drogue`/`main`, `label`, `stage_id`, `deploy_altitude_m` for an altitude deployment, else null). |
 | `pad` | The saved pad position `{lat, lon, alt_m}`, or null. |
-| `points[]` | `{t_ms, lat, lon, alt_m, track}` the page has not had yet, in arrival order, up to the first point newer than the programme's delayed time. A fix that arrives late (older than the last one) still reaches the page once. |
+| `points[]` | `{t_ms, lat, lon, alt_m, track}` (later an optional `velocity_ned` `[n, e, d]` m/s from fixes that report a velocity; the page then uses it as the path's tangent) the page has not had yet, in arrival order, up to the first point newer than the programme's delayed time. A fix that arrives late (older than the last one) still reaches the page once. |
 | `events[]` | All events observed at or before the programme's time: `{id, kind, label, stage_id, t_ms, lat, lon, alt_m}`. |
 | `predicted` | The newest prediction computed at or before the programme's time: `PredictedPath` plus `computed_ms`, or null. |
 
