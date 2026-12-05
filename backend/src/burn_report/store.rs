@@ -128,12 +128,10 @@ fn live_tick(state: &Arc<AppState>, now: i64) {
         let mut inputs = Inputs::default();
         {
             let cache = state.recent_telemetry_cache.lock().unwrap();
-            // TEMPORARY (htfp_chamber_feed): the HTFP rows fed into the DAQ
-            // chamber channel are not the DAQ chamber PT.
-            for row in cache.iter().filter(|r| {
-                r.timestamp_ms >= capture.window_start_ms
-                    && !crate::htfp_chamber_feed::is_injected(r)
-            }) {
+            for row in cache
+                .iter()
+                .filter(|r| r.timestamp_ms >= capture.window_start_ms)
+            {
                 let values: Vec<Option<f64>> = row
                     .marked_values()
                     .iter()
