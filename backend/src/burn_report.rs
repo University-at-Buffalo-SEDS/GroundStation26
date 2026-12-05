@@ -32,8 +32,11 @@
 //!   (`chamber_pressure_source`, the rule in `chamber_source.rs`); never
 //!   summed or averaged.
 //!
-//! Each saved report feeds the fire archive as a pending record; HITL or
-//! simulator reports are marked simulated and kept out of the motor fit.
+//! Each saved report feeds the fire archive as a pending record. A report is
+//! simulated only when its data came from a simulated source (the capture's
+//! provenance: simulated firmware or the flight sim); those are kept out of
+//! the motor fit. The operating mode never makes a report simulated: HITL
+//! fires on real hardware are real reports.
 use crate::auth::Permission;
 use crate::chamber_source;
 use crate::recording_store::{CAPTURE_FILE, EventKind, MANIFEST_FILE, Manifest};
@@ -70,7 +73,8 @@ pub(crate) use routes::routes;
 #[cfg(test)]
 use store::RUNTIME;
 pub(crate) use store::{
-    capture_saved, curve_csv, find, list, read_report, request_recompute, tick,
+    capture_saved, curve_csv, find, list, read_report, report_capture_is_real, request_recompute,
+    tick,
 };
 #[cfg(test)]
 pub(crate) use store::{meta_for, recompute_folder_in};
@@ -1172,7 +1176,7 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         flags.push(Flag::new(
             "simulated",
             "info",
-            "HITL or simulator data: excluded from the motor fit by default",
+            "Simulated data source (simulated firmware or flight sim): excluded from the motor fit by default",
         ));
     }
     let status = if coverage.daq_sd || coverage.htfp_sd {
@@ -1259,11 +1263,8 @@ pub(crate) fn split_propellant(
     }
 }
 
-fn mode_is_simulated(mode_id: &str) -> bool {
-    mode_id == "hitl" || crate::flight_sim_runtime::enabled() || crate::firmware_sim_mode::enabled()
-}
-
-/// A capture recorded from simulated firmware or the internal flight sim is simulated whatever its mode.
+/// A capture recorded from simulated firmware or the flight sim is simulated
+/// whatever its mode; any mode on hardware (HITL included) is real.
 fn provenance_is_simulated(provenance: Option<&str>) -> bool {
-    provenance.is_some_and(|p| p != "hardware")
+    crate::flight_review::labels::provenance_simulated(provenance)
 }

@@ -226,14 +226,18 @@
     "velocity_curve": [],
     "velocity_source": ""
   },
+  "flight_simulated": false,
   "from_ms": 1767225605000,
   "id": "groundstation_recording_2026-01-01_00-00-00_000.db",
   "integrated_ground_test": false,
   "label": "groundstation_recording_2026-01-01_00-00-00_000.db",
   "mode": null,
+  "mode_label": "Unknown mode",
   "motor": null,
+  "motor_simulated": false,
   "provenance": null,
   "simulated": false,
+  "simulated_notice": null,
   "source_kind": "legacy",
   "to_ms": 1767225660000
 }

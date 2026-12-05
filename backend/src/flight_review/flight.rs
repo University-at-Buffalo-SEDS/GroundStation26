@@ -65,7 +65,7 @@ pub struct Position {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FlightSummary {
-    /// Replayed (integrated ground test), HITL or simulator data.
+    /// Replayed (integrated ground test) or simulator data (`labels`).
     pub simulated: bool,
     /// Where the flight data came from, for the label above the section.
     pub data_label: String,
@@ -453,14 +453,11 @@ pub(crate) fn context(data: &Data) -> (Option<String>, bool, Option<String>) {
 
 /// Computes the summary; `None` when the data holds no flight at all (no
 /// flight phase, no Launch and no altitude/velocity telemetry).
-pub fn compute(
-    data: &Data,
-    mode_hint: Option<&str>,
-    provenance_hint: Option<&str>,
-) -> Option<FlightSummary> {
+/// `provenance_hint`: the source's provenance when the data holds no
+/// station-mode row. The mode is not an input: it never makes data simulated.
+pub fn compute(data: &Data, provenance_hint: Option<&str>) -> Option<FlightSummary> {
     let s = extract(data);
-    let (ctx_mode, ctx_igt, ctx_provenance) = context(data);
-    let mode = ctx_mode.as_deref().or(mode_hint);
+    let (_, ctx_igt, ctx_provenance) = context(data);
     let provenance = ctx_provenance.as_deref().or(provenance_hint);
     // FC phases: its detailed reports and its FLIGHT_STATE; the station's own.
     let mut fc: Vec<(i64, u8)> = data
@@ -523,17 +520,14 @@ pub fn compute(
         return None;
     }
     let mut out = FlightSummary {
-        simulated: s.simulated
-            || ctx_igt
-            || mode == Some("hitl")
-            || provenance.is_some_and(|p| p != "hardware"),
+        // The replayed flight and a simulated data source; never the mode
+        // alone (HITL flies real hardware: `labels`).
+        simulated: s.simulated || ctx_igt || super::labels::provenance_simulated(provenance),
         ..FlightSummary::default()
     };
     out.data_label = if s.simulated {
         "SIMULATED flight: the FC's replay of the ground-test dataset (SIM_SAMPLE), not the stand's sensors".into()
-    } else if mode == Some("hitl") {
-        "Simulated (HITL): FC telemetry from simulated sensor input".into()
-    } else if provenance.is_some_and(|p| p != "hardware") {
+    } else if super::labels::provenance_simulated(provenance) {
         format!(
             "Simulated ({}): FC telemetry",
             provenance.unwrap_or_default().replace('_', " ")

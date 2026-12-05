@@ -26,7 +26,7 @@ pub(super) fn html_report(
         html_escape(title)
     );
     if simulated {
-        h += "<p class=\"sim\">SIMULATED DATA: HITL, firmware simulation or the integrated ground test's replayed flight. Not a measurement of a real flight.</p>";
+        h += "<p class=\"sim\">SIMULATED DATA: a simulated data source (simulated firmware or flight sim) or the integrated ground test's replayed flight. Not a measurement.</p>";
     }
     h += "<h2>Summary</h2><table>";
     for (k, v) in lines {

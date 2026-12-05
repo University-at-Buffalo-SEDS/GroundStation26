@@ -67,6 +67,8 @@ pub struct Context {
     pub mode_timeline: Vec<ModeSpan>,
     /// `hardware`, `firmware_sim`, `internal_flight_sim`, `simulated` or `unknown`.
     pub provenance: String,
+    /// The data came from a simulated source (the provenance); never the
+    /// mode alone (a HITL recording on hardware is real).
     pub simulated: bool,
     pub firmware_sim: bool,
     pub hitl: bool,
@@ -278,8 +280,10 @@ pub(crate) async fn context_from(
             }
         });
     let firmware_sim = provenance == "firmware_sim";
-    let simulated = !matches!(provenance.as_str(), "hardware" | "unknown") || hitl;
-    // HITL simulates any configuration: open it in the configuration it ran
+    // Only a simulated source marks the replay simulated; HITL on hardware is
+    // real (the IGT replay's rows are marked per body: `simulated_types`).
+    let simulated = !matches!(provenance.as_str(), "hardware" | "unknown");
+    // HITL runs any configuration: open it in the configuration it ran
     // (the ground-test replay -> IGT view), else the HITL layout.
     let default_view = if hitl && hitl_replay {
         "integrated_ground_test".to_owned()

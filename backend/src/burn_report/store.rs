@@ -145,8 +145,8 @@ fn live_tick(state: &Arc<AppState>, now: i64) {
             capture_id: None,
             capture_label: capture.label.clone(),
             mode: capture.station_mode.clone(),
-            simulated: mode_is_simulated(&capture.station_mode)
-                || provenance_is_simulated(capture.provenance.as_deref()),
+            // The capture's provenance holds the sim switches it opened under.
+            simulated: provenance_is_simulated(capture.provenance.as_deref()),
             created_ms: now,
         };
         match compute(&inputs, meta) {
@@ -159,8 +159,33 @@ fn live_tick(state: &Arc<AppState>, now: i64) {
     }
 }
 
+/// The saved report of a capture folder, its `simulated` flag as the
+/// capture's provenance says ([`real_capture`]).
 pub(crate) fn read_report(folder: &Path) -> Option<BurnReport> {
-    serde_json::from_slice(&std::fs::read(folder.join(REPORT_FILE)).ok()?).ok()
+    let mut report: BurnReport =
+        serde_json::from_slice(&std::fs::read(folder.join(REPORT_FILE)).ok()?).ok()?;
+    if report.simulated && real_capture(folder) {
+        report.simulated = false;
+        report.quality_flags.retain(|f| f.code != "simulated");
+        report.flags.retain(|c| c != "simulated");
+    }
+    Some(report)
+}
+
+/// Whether a capture folder's manifest says its data came from hardware.
+/// Reports and fire records saved before the station stopped treating HITL as
+/// simulation were marked simulated in HITL mode (and when a sim switch was on
+/// at a later recompute); a capture with a `hardware` provenance shows them as
+/// real. The stored files are not rewritten. A capture recorded before
+/// provenance was kept (no `provenance`) keeps the stored flag.
+pub(crate) fn real_capture(folder: &Path) -> bool {
+    crate::recording_store::read_manifest(folder)
+        .is_some_and(|m| !m.simulated && m.provenance.as_deref() == Some("hardware"))
+}
+
+/// [`real_capture`] for a saved report id (`launch.<folder>`, `hitl.<folder>`).
+pub(crate) fn report_capture_is_real(root: &Path, report_id: &str) -> bool {
+    folder_for_id(root, report_id).is_some_and(|f| real_capture(&f))
 }
 
 fn report_id(kind: EventKind, folder_name: &str) -> String {
@@ -206,9 +231,7 @@ pub(crate) fn meta_for(manifest: &Manifest, folder_name: &str, now_ms: i64) -> M
         capture_id: Some(manifest.id.clone()),
         capture_label: manifest.label.clone(),
         mode: manifest.station_mode.clone(),
-        simulated: manifest.simulated
-            || mode_is_simulated(&manifest.station_mode)
-            || provenance_is_simulated(manifest.provenance.as_deref()),
+        simulated: manifest.simulated || provenance_is_simulated(manifest.provenance.as_deref()),
         created_ms: now_ms,
     }
 }

@@ -128,7 +128,7 @@ fn flight_data(f: &Flight) -> Data {
 #[test]
 fn flight_summary_from_fc_phases_messages_and_telemetry() {
     let f = profile();
-    let s = compute(&flight_data(&f), Some("normal"), Some("hardware")).expect("a flight");
+    let s = compute(&flight_data(&f), Some("hardware")).expect("a flight");
     assert!(!s.simulated, "{}", s.data_label);
     assert_eq!(
         (s.launch_accepted_ms, s.t0_ms),
@@ -229,7 +229,7 @@ fn flight_summary_detects_landing_without_a_landed_report() {
     let mut d = flight_data(&f);
     d.rows
         .retain(|r| !(r.data_type == "GS_FC_PHASE" && r.v(0) == Some(13.0)));
-    let s = compute(&d, None, None).unwrap();
+    let s = compute(&d, None).unwrap();
     let landed = s.landed_ms.unwrap();
     assert!(
         (landed - ms(f.land_t)).abs() < 1_500,
@@ -283,7 +283,7 @@ fn igt_summary_uses_only_the_replayed_flight_and_is_simulated() {
         "SIMULATED flight: main DRY-RUN (not fired) at 300 m, 12:01:50 UTC, T+111.2 s".into(),
     ));
     d.sort();
-    let s = compute(&d, Some("integrated_ground_test"), Some("hardware")).unwrap();
+    let s = compute(&d, Some("hardware")).unwrap();
     assert!(
         s.simulated && s.data_label.starts_with("SIMULATED flight"),
         "{}",
@@ -327,7 +327,7 @@ fn no_flight_data_means_no_summary_and_messages_parse() {
     d.rows
         .push(row(0.0, "BAROMETER_DATA", "FC", &[0.0, 101_325.0, 20.0]));
     // A barometer on the pad is a (flat) flight review: nothing flew.
-    let s = compute(&d, None, None).unwrap();
+    let s = compute(&d, None).unwrap();
     assert!(
         s.apogee.is_some_and(|a| a.value == 0.0)
             && s.drogue.is_none()
@@ -335,7 +335,7 @@ fn no_flight_data_means_no_summary_and_messages_parse() {
             && s.liftoff_ms.is_none()
     );
     d.rows.retain(|r| r.data_type != "BAROMETER_DATA");
-    assert!(compute(&d, None, None).is_none());
+    assert!(compute(&d, None).is_none());
     assert_eq!(
         parse_deployment("FC: PR approx altitude: 304").map(|p| (p.0, p.1)),
         Some((Chute::Main, Some(304.0)))
@@ -415,7 +415,7 @@ fn live_log_and_cache_feed_the_live_summary() {
         1,
         "states are logged on change"
     );
-    let s = compute(&d, Some("normal"), None).unwrap();
+    let s = compute(&d, None).unwrap();
     assert_eq!(s.drogue.unwrap().altitude_m, Some(2431.0));
 }
 
@@ -805,25 +805,160 @@ async fn flight_capture_review_and_flight_bundle() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-#[tokio::test]
-async fn hitl_capture_review_is_simulated_with_both_sections() {
-    let root = temp_root("review-hitl");
-    let name = "2027-01-16_08-00-00_launch";
-    let folder = capture_folder(&root, name, "hitl", false).await;
+async fn review_of(root: &std::path::Path, name: &str) -> Loaded {
+    let folder = crate::recording_store::events_dir(root)
+        .join("launch")
+        .join(name);
     let id = crate::recording_store::RecordingId::event_id(EventKind::Launch, name);
     let pool = open_ro(&folder.join(crate::recording_store::CAPTURE_FILE)).await;
-    let loaded = load(&root, &id, &pool, &Range::default(), T0)
-        .await
-        .unwrap();
+    let loaded = load(root, &id, &pool, &Range::default(), T0).await.unwrap();
     pool.close().await;
-    assert!(loaded.review.simulated);
-    let motor = loaded.review.motor.clone().unwrap();
-    assert!(motor.simulated && motor.report.unwrap().simulated);
+    loaded
+}
+
+fn set_capture_provenance(folder: &std::path::Path, provenance: &str) {
+    let mut m = crate::recording_store::read_manifest(folder).unwrap();
+    m.provenance = Some(provenance.into());
+    m.simulated = labels::provenance_simulated(Some(provenance));
+    std::fs::write(
+        folder.join(crate::recording_store::MANIFEST_FILE),
+        serde_json::to_vec_pretty(&m).unwrap(),
+    )
+    .unwrap();
+}
+
+/// HITL on hardware with no simulator on is real data: neither section is
+/// SIMULATED, nor are the exports.
+#[tokio::test]
+async fn hitl_capture_on_hardware_is_real_with_both_sections() {
+    let root = temp_root("review-hitl");
+    let name = "2027-01-16_08-00-00_launch";
+    capture_folder(&root, name, "hitl", false).await;
+    let loaded = review_of(&root, name).await;
+    let r = &loaded.review;
+    assert!(!r.simulated && !r.motor_simulated && !r.flight_simulated);
+    assert_eq!(r.simulated_notice, None);
+    assert_eq!(r.mode_label, "HITL");
+    let motor = r.motor.clone().unwrap();
+    assert!(!motor.simulated && !motor.report.unwrap().simulated);
     let (_, bytes) = motor_export_bytes(loaded, T0, false).await.unwrap();
     let files = zip::read(&bytes);
-    assert!(file(&files, "report.html").contains("SIMULATED DATA"));
-    assert!(file(&files, "README.txt").contains("SIMULATED DATA"));
+    assert!(!file(&files, "report.html").contains("SIMULATED DATA"));
+    assert!(!file(&files, "README.txt").contains("SIMULATED DATA"));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A simulated source (the capture's provenance) marks both sections and the
+/// exports, in HITL as in any mode.
+#[tokio::test]
+async fn simulated_provenance_marks_every_section_in_hitl() {
+    let root = temp_root("review-hitl-sim");
+    for (i, provenance) in ["firmware_sim", "internal_flight_sim"]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("2027-01-1{i}_08-00-00_launch");
+        let folder = capture_folder(&root, &name, "hitl", false).await;
+        set_capture_provenance(&folder, provenance);
+        let loaded = review_of(&root, &name).await;
+        let r = &loaded.review;
+        assert!(
+            r.simulated && r.motor_simulated && r.flight_simulated,
+            "{provenance}"
+        );
+        let notice = r.simulated_notice.clone().unwrap();
+        assert!(notice.contains(&provenance.replace('_', " ")), "{notice}");
+        let motor = r.motor.clone().unwrap();
+        assert!(motor.simulated && motor.report.unwrap().simulated);
+        let (_, bytes) = motor_export_bytes(loaded, T0, false).await.unwrap();
+        let files = zip::read(&bytes);
+        assert!(file(&files, "report.html").contains("SIMULATED DATA"));
+        assert!(file(&files, "README.txt").contains("SIMULATED DATA"));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The integrated ground test's replay flag (the recording's station-mode
+/// row) marks the flight SIMULATED and leaves the stand's motor real; HITL
+/// with the HITL replay is the same.
+#[tokio::test]
+async fn igt_replay_marks_only_the_flight_simulated() {
+    let root = temp_root("review-igt");
+    for (i, mode) in ["integrated_ground_test", "hitl"].into_iter().enumerate() {
+        let name = format!("2027-01-1{i}_08-00-00_launch");
+        let folder = capture_folder(&root, &name, mode, false).await;
+        let (db, _) = crate::telemetry_db::open_telemetry_db(
+            &folder.join(crate::recording_store::CAPTURE_FILE),
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO telemetry(timestamp_ms,source_timestamp_ms,data_type,sender_id,values_json,payload_json) VALUES(?,?,'GS_STATION_MODE','GS',NULL,?)")
+            .bind(T0 - 10_000)
+            .bind(T0 - 10_000)
+            .bind(format!(r#"{{"mode":"{mode}","igt_active":true,"hitl_replay":true,"provenance":"hardware"}}"#))
+            .execute(&db)
+            .await
+            .unwrap();
+        db.close().await;
+        let loaded = review_of(&root, &name).await;
+        let r = &loaded.review;
+        assert!(r.integrated_ground_test && r.simulated, "{mode}");
+        assert!(r.flight_simulated && !r.motor_simulated, "{mode}");
+        assert!(
+            r.simulated_notice
+                .clone()
+                .unwrap()
+                .starts_with("Replayed flight")
+        );
+        let motor = r.motor.clone().unwrap();
+        assert!(
+            !motor.simulated && !motor.report.unwrap().simulated,
+            "{mode}"
+        );
+        let (_, bytes) = motor_export_bytes(loaded, T0, false).await.unwrap();
+        assert!(!file(&zip::read(&bytes), "report.html").contains("SIMULATED DATA"));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Live: only the sim switches, the live capture's provenance and the
+/// replayed flight mark anything; the mode is not an input.
+#[test]
+fn live_marking_follows_the_sim_switches_not_the_mode() {
+    let real = live_marking("hardware", false, false, Some("hardware"));
+    assert_eq!(real, labels::Marking::default(), "HITL without a simulator");
+    for (source, flight_sim, capture) in [
+        ("firmware_sim", false, Some("hardware")),
+        ("hardware", true, None),
+        ("internal_flight_sim", false, None),
+        ("hardware", false, Some("firmware_sim")),
+    ] {
+        let m = live_marking(source, flight_sim, false, capture);
+        assert!(
+            m.simulated && m.motor && m.flight,
+            "{source} {flight_sim} {capture:?}"
+        );
+        assert!(m.notice.unwrap().contains("SIMULATED"));
+    }
+    let igt = live_marking("hardware", false, true, Some("hardware"));
+    assert!(igt.flight && !igt.motor && igt.simulated);
+    assert!(igt.notice.unwrap().contains("stand's real burn"));
+}
+
+/// The live review in HITL with no simulator on marks nothing simulated.
+#[tokio::test]
+async fn live_review_in_hitl_without_a_simulator_is_real() {
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
+    let state = crate::state::tests::test_app_state().await;
+    let live = live_review(&state, T0);
+    assert_eq!(live.mode, "hitl");
+    assert_eq!(live.mode_label, "HITL");
+    assert!(live.show_motor && live.show_flight);
+    assert!(!crate::firmware_sim_mode::data_simulated() || live.simulated);
+    if !crate::firmware_sim_mode::data_simulated() {
+        assert!(!live.simulated && !live.motor_simulated && !live.flight_simulated);
+        assert_eq!(live.simulated_notice, None);
+    }
 }
 
 #[tokio::test]

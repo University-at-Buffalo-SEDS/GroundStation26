@@ -78,8 +78,9 @@ pub struct FlightRecord {
     /// `live` (recorded by the station), `import` or `igt` (a committed mock flight).
     pub source: String,
     pub created_ms: i64,
-    /// Simulated data (HITL, firmware sim, a mock flight) stays out of the
-    /// learning unless the operator includes it.
+    /// Simulated data (a simulated source: firmware sim or flight sim; the
+    /// integrated ground test's replayed flight; a mock flight) stays out of
+    /// the learning unless the operator includes it. HITL on hardware is real.
     pub simulated: bool,
     pub site: Option<Site>,
     /// The weather the flight flew (the applied plan's, else the station's).

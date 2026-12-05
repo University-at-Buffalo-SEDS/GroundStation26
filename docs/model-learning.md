@@ -28,9 +28,13 @@ flight records (accepted) ─────┘   (quality, rejected,  │   disper
    simulated; docs/apogee-planner.md section 9). Flights: the station records every flight
    it sees (section 4) as a pending flight record; an administrator can also import one.
    Review each flight: `PATCH /api/model_learning/flights/{id}` with `{"status":
-   "accepted"}` (or `rejected`, `exclude_from_fit`, `notes`). Simulated flights (HITL,
-   firmware sim, a mock flight) are recorded with `simulated: true`; they enter only if an
-   operator accepts them.
+   "accepted"}` (or `rejected`, `exclude_from_fit`, `notes`). Simulated flights (a
+   simulated source: firmware sim or flight sim; the integrated ground test's replayed
+   flight; a mock flight) are recorded with `simulated: true`; they enter only if an
+   operator accepts them. A flight flown in HITL (or any mode) on hardware is real.
+   Flight records saved before 2026-12-05 in a mode other than normal were marked
+   simulated by the mode; the record keeps no provenance to tell them apart, so they
+   keep the stored flag (the review still decides whether they enter).
 2. **Candidate.** `POST /api/model_learning/candidate` learns a new version from all
    accepted data. It lists, for review: the fires and flights it used (provenance), the
    data it rejected and why, the guards that held something, the fit quality per

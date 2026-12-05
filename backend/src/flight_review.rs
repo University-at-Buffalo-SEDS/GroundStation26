@@ -15,6 +15,9 @@
 //!   window / the flight. `raster=false` leaves the PNG charts and the PDF
 //!   report out (as a replay bundle's exports and the UI's offline answers).
 //!
+//! SIMULATED marks follow the data's actual source, never the mode (`labels`):
+//! HITL on hardware is real.
+//!
 //! A replay bundle carries what these need for any range (`offline`), so a
 //! client answers custom windows with no station.
 //!
@@ -39,6 +42,7 @@ use std::time::{Duration, Instant};
 pub(crate) mod data;
 pub(crate) mod export;
 pub(crate) mod flight;
+pub(crate) mod labels;
 pub(crate) mod motor;
 pub(crate) mod offline;
 pub(crate) mod plot;
@@ -59,8 +63,16 @@ pub struct RecordingReview {
     pub label: String,
     pub mode: Option<String>,
     pub provenance: Option<String>,
+    /// The mode's operator-facing name (`labels::mode_label`).
+    pub mode_label: String,
     pub integrated_ground_test: bool,
+    /// Any section is simulated: a simulated data source, or the integrated
+    /// ground test's replayed flight. The mode alone never is (`labels`).
     pub simulated: bool,
+    pub motor_simulated: bool,
+    pub flight_simulated: bool,
+    /// The station's notice about simulated data (None: all real).
+    pub simulated_notice: Option<String>,
     /// The requested range (None: the whole source).
     pub from_ms: Option<i64>,
     pub to_ms: Option<i64>,
@@ -83,9 +95,16 @@ pub struct LiveCapture {
 #[serde(default)]
 pub struct LiveReview {
     pub mode: String,
+    /// The mode's operator-facing name (`labels::mode_label`).
+    pub mode_label: String,
     pub igt_active: bool,
     pub firmware_sim: bool,
+    /// As [`RecordingReview`]: a simulated data source (the sim switches now,
+    /// the live capture's provenance) or the replayed flight; never the mode.
     pub simulated: bool,
+    pub motor_simulated: bool,
+    pub flight_simulated: bool,
+    pub simulated_notice: Option<String>,
     /// Which sections this mode shows.
     pub show_motor: bool,
     pub show_flight: bool,
@@ -353,13 +372,16 @@ pub(crate) async fn load(
             }
         }
     }
-    review.simulated = manifest_simulated
-        || igt
-        || review.mode.as_deref() == Some("hitl")
-        || review
-            .provenance
-            .as_deref()
-            .is_some_and(|p| p != "hardware");
+    // A simulated data source (the capture's provenance, an archive record
+    // marked simulated) marks everything; the replayed flight only the flight.
+    let data_simulated =
+        manifest_simulated || labels::provenance_simulated(review.provenance.as_deref());
+    let marking = labels::marking(data_simulated, igt, review.provenance.as_deref());
+    review.simulated = marking.simulated;
+    review.motor_simulated = marking.motor;
+    review.flight_simulated = marking.flight;
+    review.simulated_notice = marking.notice;
+    review.mode_label = labels::mode_label(review.mode.as_deref());
     review.data_from_ms = data.first_ms();
     review.data_to_ms = data.last_ms();
     review.motor = motor::view(
@@ -368,7 +390,7 @@ pub(crate) async fn load(
             id: format!("review.{id}"),
             label: review.label.clone(),
             mode: review.mode.clone().unwrap_or_default(),
-            simulated: review.simulated,
+            simulated: review.motor_simulated,
             created_ms: now_ms,
             saved,
             plan: plan.as_ref(),
@@ -376,9 +398,9 @@ pub(crate) async fn load(
             archive,
         },
     );
-    review.flight = flight::compute(&data, review.mode.as_deref(), review.provenance.as_deref());
+    review.flight = flight::compute(&data, review.provenance.as_deref());
     if let Some(f) = &mut review.flight {
-        f.simulated |= review.simulated;
+        f.simulated |= review.flight_simulated;
     }
     data.sort();
     Ok(Loaded {
@@ -450,8 +472,10 @@ async fn get_recording(
     }
 }
 
+/// The export provenance; `simulated` is the exported section's flag.
 pub(crate) fn provenance(
     review: &RecordingReview,
+    simulated: bool,
     from_ms: Option<i64>,
     to_ms: Option<i64>,
     rows: usize,
@@ -463,7 +487,7 @@ pub(crate) fn provenance(
         label: review.label.clone(),
         mode: review.mode.clone(),
         data_provenance: review.provenance.clone(),
-        simulated: review.simulated,
+        simulated,
         integrated_ground_test: review.integrated_ground_test,
         from_ms,
         to_ms,
@@ -491,7 +515,15 @@ pub(crate) async fn motor_export_bytes(
             .extra_daq
             .retain(|(_, s)| from.is_none_or(|f| s.t_ms >= f) && to.is_none_or(|t| s.t_ms <= t));
     }
-    let prov = provenance(&loaded.review, from, to, loaded.data.rows.len(), now_ms);
+    let simulated = loaded.review.motor_simulated || view.simulated;
+    let prov = provenance(
+        &loaded.review,
+        simulated,
+        from,
+        to,
+        loaded.data.rows.len(),
+        now_ms,
+    );
     let name = format!("motor-{}.zip", export::file_stem(&loaded.review.label));
     Some((
         name,
@@ -517,7 +549,15 @@ pub(crate) async fn flight_export_bytes(
         to = summary.landed_ms.map(|t| t + 60_000);
         loaded.data.clip(from, to);
     }
-    let prov = provenance(&loaded.review, from, to, loaded.data.rows.len(), now_ms);
+    let simulated = loaded.review.flight_simulated || summary.simulated;
+    let prov = provenance(
+        &loaded.review,
+        simulated,
+        from,
+        to,
+        loaded.data.rows.len(),
+        now_ms,
+    );
     let name = format!("flight-{}.zip", export::file_stem(&loaded.review.label));
     Some((
         name,
@@ -682,16 +722,42 @@ fn latest_capture(root: &std::path::Path) -> Option<(String, String)> {
         })
 }
 
+/// The live review's marking: the sim switches now (`source`, the station's
+/// provenance, and the FlightSim runtime) or the live capture's provenance
+/// make the data simulated; `replayed_flight` (the integrated ground test's
+/// replay) the flight. The operating mode is not an input.
+pub(crate) fn live_marking(
+    source: &str,
+    flight_sim_runtime: bool,
+    replayed_flight: bool,
+    capture_provenance: Option<&str>,
+) -> labels::Marking {
+    let now = labels::provenance_simulated(Some(source)) || flight_sim_runtime;
+    let captured = labels::provenance_simulated(capture_provenance);
+    let shown = if now {
+        Some(source)
+    } else {
+        capture_provenance.filter(|_| captured)
+    };
+    labels::marking(now || captured, replayed_flight, shown)
+}
+
 pub(crate) fn live_review(state: &AppState, now_ms: i64) -> LiveReview {
     let mode = crate::station_mode_switch::mode_id(crate::runtime_mode::current()).to_owned();
     let firmware_sim = crate::firmware_sim_mode::enabled();
     let igt_active = crate::igt::igt_active(state);
     let (show_motor, show_flight) = sections(&mode, firmware_sim);
+    // The sim switches now (simulated firmware, flight sim) and the replayed
+    // flight decide; HITL by itself is real hardware.
+    let source = crate::firmware_sim_mode::provenance();
+    let flight_sim = crate::flight_sim_runtime::enabled();
+    let marking = live_marking(source, flight_sim, igt_active, None);
     let mut out = LiveReview {
-        simulated: mode == "hitl"
-            || igt_active
-            || firmware_sim
-            || crate::flight_sim_runtime::enabled(),
+        mode_label: labels::mode_label(Some(&mode)),
+        simulated: marking.simulated,
+        motor_simulated: marking.motor,
+        flight_simulated: marking.flight,
+        simulated_notice: marking.notice,
         mode,
         igt_active,
         firmware_sim,
@@ -722,11 +788,17 @@ pub(crate) fn live_review(state: &AppState, now_ms: i64) -> LiveReview {
         data::from_cache(cache.iter(), capture.window_start_ms)
     };
     data::add_live_log(&mut data, capture.window_start_ms);
-    let simulated = out.simulated
-        || capture
-            .provenance
-            .as_deref()
-            .is_some_and(|p| p != "hardware");
+    // The capture's provenance (its sim switches when it opened) adds to them.
+    let marking = live_marking(
+        source,
+        flight_sim,
+        igt_active,
+        capture.provenance.as_deref(),
+    );
+    out.simulated = marking.simulated;
+    out.motor_simulated = marking.motor;
+    out.flight_simulated = marking.flight;
+    out.simulated_notice = marking.notice;
     let plan = capture
         .details
         .get("apogee_plan")
@@ -739,7 +811,7 @@ pub(crate) fn live_review(state: &AppState, now_ms: i64) -> LiveReview {
                 id: format!("live-{}", capture.serial),
                 label: capture.label.clone(),
                 mode: capture.station_mode.clone(),
-                simulated,
+                simulated: out.motor_simulated,
                 created_ms: now_ms,
                 saved: None,
                 plan: plan.as_ref(),
@@ -753,13 +825,8 @@ pub(crate) fn live_review(state: &AppState, now_ms: i64) -> LiveReview {
         });
     }
     if out.show_flight {
-        out.flight = flight::compute(
-            &data,
-            Some(&capture.station_mode),
-            capture.provenance.as_deref(),
-        )
-        .map(|mut f| {
-            f.simulated |= simulated;
+        out.flight = flight::compute(&data, capture.provenance.as_deref()).map(|mut f| {
+            f.simulated |= out.flight_simulated;
             f
         });
     }

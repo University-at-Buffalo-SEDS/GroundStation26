@@ -558,7 +558,15 @@ ignition, `R_post` its settled value after the burn and `F(t)` the KG1000 readin
    source coverage). Saved into the capture folder as `burn_report.json` and
    `burn_thrust.csv`, announced with a notification, and fed into the fire archive as a
    pending record.
-5. HITL and simulated data are marked `simulated` and excluded from the fit by default.
+5. Data from a simulated source is marked `simulated` and excluded from the fit by
+   default: the capture's provenance (`firmware_sim`, `internal_flight_sim`; the sim
+   switches when the capture opened). The operating mode never is: a HITL, test fire or
+   integrated ground test fire on hardware is a real report and a real fire. Reports
+   and fire records saved before 2026-12-05 were also marked simulated in HITL mode;
+   the station reads them as real when their capture's manifest says `provenance:
+   "hardware"` (an unreviewed fire record also drops the default fit exclusion that
+   came with the mark, unless an `*_over_range` flag keeps it), without rewriting the
+   stored files. A capture recorded before provenance was kept keeps the stored flag.
 6. **Predicted vs measured** (docs/hybrid-motor-model.md section 7): every report keeps the
    ox tank trace (`tank_curve`, 0.1 s medians, psig) and, when the chamber PT read, the
    chamber trace (`chamber_curve`). It also carries `predicted`, the calibrated hybrid
@@ -749,6 +757,20 @@ the weather's surface pressure). The motor learning reads the phases of accepted
 | `GET /api/flight_review/live` | view | the dashboard's Motor & flight tab: the open launch capture's motor values and flight summary from the live cache, and the newest saved launch capture |
 | `GET /api/flight_review/recording/{id}` | view | the same for any replay source (capture, rolling segment or range, `merge-sd.*`, `sd-only.*`, `fire.*`), `?from_ms&to_ms` optional |
 | `GET /api/flight_review/recording/{id}/motor_export`, `.../flight_export` | view | ZIP bundles (CSVs, SVG/PNG charts, JSON + text values, HTML/PDF report, provenance); without a range, the burn window / Launch to touchdown; `raster=false` leaves the PNG charts and PDF report out. Contents: `backend/src/flight_review/export.rs` |
+
+**What the review marks SIMULATED** (`backend/src/flight_review/labels.rs`). Both
+`LiveReview` and `RecordingReview` carry `simulated` (any section), `motor_simulated`,
+`flight_simulated`, `simulated_notice` (the station's text for the notice, `null` when
+everything is real) and `mode_label` (the mode's display name); the frontend renders
+them as given and never decides from the mode id. Only an actual simulated data source
+marks data simulated: the sim switches (simulated firmware, the internal flight sim,
+the FlightSim runtime) now for the live review, the capture's provenance, or a fire
+archive record that is itself simulated. The integrated ground test's replay flag
+(`igt_active`: IGT mode, or HITL with the HITL replay) marks only the flight (the FC
+flies recorded flight data) and leaves the stand's motor real. HITL by itself is not
+simulation: a HITL fire or launch on hardware is reviewed, saved and exported as real
+data. Each export bundle's provenance and `SIMULATED DATA` banner follow its own
+section's flag.
 
 ## Notes for the sim
 

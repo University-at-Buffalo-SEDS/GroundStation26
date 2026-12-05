@@ -633,6 +633,9 @@ async fn the_station_records_its_flights_for_review() {
         return;
     }
     use crate::types::{FlightState, TelemetryRow};
+    // Recorded in HITL with no simulator on: a real flight (the mode alone
+    // never marks a flight simulated).
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
     let root = crate::recording_export::tests::TestDirectory::new();
     let state = crate::recording_export::tests::export_state(&root.0, true).await;
     let f = synthetic_flight(60, 12_000.0, 4.0);
@@ -701,6 +704,11 @@ async fn the_station_records_its_flights_for_review() {
     let rec = &flights[0];
     assert_eq!(rec.review.status, "pending");
     assert_eq!(rec.source, "live");
+    assert!(
+        !rec.simulated && !rec.label.contains("simulated"),
+        "{}",
+        rec.label
+    );
     let e = &rec.events;
     assert!(
         (e.apogee_agl_m.unwrap() - f.events.apogee_agl_m.unwrap()).abs() < 5.0,

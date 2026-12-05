@@ -2,11 +2,13 @@
   "data_from_ms": 1799999995000,
   "data_to_ms": 1800000020000,
   "flight": null,
+  "flight_simulated": false,
   "from_ms": 1799999990000,
   "id": "event.launch.2027-01-15_09-00-00_fire.db",
   "integrated_ground_test": false,
   "label": "Launch",
   "mode": "test_fire",
+  "mode_label": "Test fire",
   "motor": {
     "archive": null,
     "ignition_ms": 1800000000000,
@@ -21513,8 +21515,10 @@
     "window_from_ms": 1799999995000,
     "window_to_ms": 1800000017150
   },
+  "motor_simulated": false,
   "provenance": "hardware",
   "simulated": false,
+  "simulated_notice": null,
   "source_kind": "capture",
   "to_ms": 1800000020000
 }

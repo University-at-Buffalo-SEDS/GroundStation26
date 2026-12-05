@@ -130,6 +130,15 @@ pub(crate) fn provenance() -> &'static str {
     }
 }
 
+/// Whether the station's data comes from a simulated source now: simulated
+/// firmware, the internal flight sim or the FlightSim runtime. The operating
+/// mode by itself never is: HITL, test fire and the integrated ground test run
+/// real hardware (the integrated ground test's replayed flight is marked by
+/// its own replay flag, `igt::igt_active`).
+pub(crate) fn data_simulated() -> bool {
+    provenance() != "hardware" || crate::flight_sim_runtime::enabled()
+}
+
 fn run_dir() -> Option<PathBuf> {
     std::env::var_os(DIR_ENV).map(PathBuf::from)
 }

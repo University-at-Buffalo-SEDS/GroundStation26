@@ -559,33 +559,133 @@ async fn provisional_report_becomes_final_when_the_daq_file_arrives() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The mode never makes a report simulated: a HITL fire on hardware is a
+/// real report and a real fire (the motor fit may use it); only a simulated
+/// source (the capture's provenance) is simulated and kept out of the fit.
 #[tokio::test]
-async fn hitl_reports_are_simulated_and_kept_out_of_the_fit() {
+async fn only_simulated_sources_mark_reports_simulated_in_any_mode() {
     let root = temp_root("modes");
-    for (i, (mode, simulated)) in [
-        ("hitl", true),
-        ("test_fire", false),
-        ("integrated_ground_test", false),
-        ("normal", false),
+    for (i, (mode, provenance, simulated)) in [
+        ("hitl", "hardware", false),
+        ("test_fire", "hardware", false),
+        ("integrated_ground_test", "hardware", false),
+        ("normal", "hardware", false),
+        ("hitl", "firmware_sim", true),
+        ("hitl", "internal_flight_sim", true),
     ]
     .into_iter()
     .enumerate()
     {
         let folder =
             capture_folder(&root, &format!("2027-01-1{i}_08-00-00_launch"), mode, true).await;
+        set_provenance(&folder, Some(provenance));
         let report = recompute_folder_in(&root, &folder, None)
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(report.simulated, simulated, "{mode} {provenance}");
         assert_eq!(
-            report.simulated,
-            simulated || crate::flight_sim_runtime::enabled(),
-            "{mode}"
+            report.quality_flags.iter().any(|f| f.code == "simulated"),
+            simulated
         );
         assert_eq!(report.mode, mode);
         let fire = crate::fire_archive::get(&root, report.archive_id.as_ref().unwrap()).unwrap();
-        assert_eq!(fire.simulated, report.simulated);
-        assert_eq!(fire.review.exclude_from_fit, report.simulated, "{mode}");
+        assert_eq!(fire.simulated, simulated, "{mode} {provenance}");
+        assert_eq!(
+            fire.review.exclude_from_fit, simulated,
+            "{mode} {provenance}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn set_provenance(folder: &Path, provenance: Option<&str>) {
+    let mut m = crate::recording_store::read_manifest(folder).unwrap();
+    m.provenance = provenance.map(str::to_owned);
+    m.simulated = crate::flight_review::labels::provenance_simulated(provenance);
+    std::fs::write(
+        folder.join(MANIFEST_FILE),
+        serde_json::to_vec_pretty(&m).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Reports and fire records saved before HITL stopped counting as
+/// simulation: marked simulated only because of the mode, their capture's
+/// `hardware` provenance shows them real at read time; the stored files are
+/// left as they are. A capture without a provenance keeps the stored flag.
+#[tokio::test]
+async fn legacy_hitl_simulated_records_read_as_real_from_hardware_captures() {
+    let root = temp_root("legacy-hitl");
+    for (i, provenance, real) in [(0, Some("hardware"), true), (1, None, false)] {
+        let folder = capture_folder(
+            &root,
+            &format!("2027-01-2{i}_08-00-00_launch"),
+            "hitl",
+            true,
+        )
+        .await;
+        let report = recompute_folder_in(&root, &folder, None)
+            .await
+            .unwrap()
+            .unwrap();
+        set_provenance(&folder, provenance);
+        // The old station's files: the report and the record marked simulated.
+        let edit = |path: &Path, f: &dyn Fn(&mut serde_json::Value)| {
+            let mut v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            f(&mut v);
+            std::fs::write(path, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+        };
+        let flag = serde_json::json!({"code": "simulated", "severity": "info", "message": "HITL or simulator data"});
+        edit(&folder.join(REPORT_FILE), &|v| {
+            v["simulated"] = true.into();
+            v["quality_flags"]
+                .as_array_mut()
+                .unwrap()
+                .push(flag.clone());
+        });
+        let id = report.archive_id.clone().unwrap();
+        let record = root
+            .join(crate::fire_archive::DIR)
+            .join(&id)
+            .join("fire.json");
+        edit(&record, &|v| {
+            v["simulated"] = true.into();
+            v["review"]["exclude_from_fit"] = true.into();
+            v["quality_flags"]
+                .as_array_mut()
+                .unwrap()
+                .push(flag.clone());
+        });
+        let stored = std::fs::read(&record).unwrap();
+        let read = read_report(&folder).unwrap();
+        assert_eq!(read.simulated, !real, "{provenance:?}");
+        assert_eq!(
+            read.quality_flags.iter().any(|f| f.code == "simulated"),
+            !real
+        );
+        assert_eq!(find(&root, &report.id).unwrap().simulated, !real);
+        let fire = crate::fire_archive::get(&root, &id).unwrap();
+        assert_eq!(fire.simulated, !real, "{provenance:?}");
+        assert_eq!(
+            fire.review.exclude_from_fit, !real,
+            "unreviewed: the default exclusion goes too"
+        );
+        let listed = crate::fire_archive::load_all(&root);
+        assert_eq!(listed.iter().find(|r| r.id == id).unwrap().simulated, !real);
+        assert_eq!(
+            std::fs::read(&record).unwrap(),
+            stored,
+            "reading never rewrites the record"
+        );
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(
+                &std::fs::read(folder.join(REPORT_FILE)).unwrap()
+            )
+            .unwrap()["simulated"]
+                == true
+        );
     }
     let _ = std::fs::remove_dir_all(&root);
 }

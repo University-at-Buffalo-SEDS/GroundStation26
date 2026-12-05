@@ -109,8 +109,10 @@ replays each part in its own mode.
 - **Normal / flight, testing:** map/GPS, estimator, recovery events.
 - **Test fire:** the test-stand (GSE) view, thrust with the burn report
   overlay.
-- **HITL:** the HITL banner and configuration. HITL can simulate any
-  configuration, so the view picker offers every mode's layout; it opens in
+- **HITL:** the HITL banner and configuration. HITL runs real hardware: a HITL
+  recording is marked simulated only when its provenance is a simulator
+  (`simulated` in the replay context follows the provenance, never the mode).
+  HITL can run any configuration, so the view picker offers every mode's layout; it opens in
   the integrated ground test view when the recording ran the ground-test
   replay, else in the HITL layout. The picker changes only the replay.
 - **Integrated ground test:** two bodies, labelled **Stand (real)** (fill,

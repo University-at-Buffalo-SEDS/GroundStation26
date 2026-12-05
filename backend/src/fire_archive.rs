@@ -238,6 +238,33 @@ fn read_record(folder: &Path) -> Option<FireRecord> {
     serde_json::from_slice(&std::fs::read(folder.join(RECORD_FILE)).ok()?).ok()
 }
 
+/// A record whose burn report's capture came from hardware is real, though
+/// it was saved simulated: records ingested before the station stopped
+/// treating HITL as simulation were marked simulated (and kept out of the
+/// fit) in HITL mode. An unreviewed one also leaves the default exclusion
+/// that came with the simulated mark, unless an over-range gap keeps it out.
+/// The stored record changes only when the operator saves a review.
+fn real_source(data: &Path, r: &mut FireRecord) {
+    if !r.simulated
+        || !r
+            .burn_report_id
+            .as_deref()
+            .is_some_and(|id| crate::burn_report::report_capture_is_real(data, id))
+    {
+        return;
+    }
+    r.simulated = false;
+    r.quality_flags.retain(|f| f.code != "simulated");
+    if r.review.status == "pending"
+        && !r
+            .quality_flags
+            .iter()
+            .any(|f| f.code.ends_with("_over_range"))
+    {
+        r.review.exclude_from_fit = false;
+    }
+}
+
 /// Every record, newest first, with `in_fit` filled in.
 pub(crate) fn load_all(data: &Path) -> Vec<FireRecord> {
     let mut out: Vec<FireRecord> = std::fs::read_dir(archive_dir(data))
@@ -247,6 +274,7 @@ pub(crate) fn load_all(data: &Path) -> Vec<FireRecord> {
         .filter_map(|e| read_record(&e.path()))
         .collect();
     for r in &mut out {
+        real_source(data, r);
         r.in_fit = r.usable();
         r.environment = r.conditions();
     }
@@ -259,6 +287,7 @@ pub(crate) fn get(data: &Path, id: &str) -> Option<FireRecord> {
         return None;
     }
     let mut r = read_record(&archive_dir(data).join(id))?;
+    real_source(data, &mut r);
     r.in_fit = r.usable();
     r.environment = r.conditions();
     Some(r)

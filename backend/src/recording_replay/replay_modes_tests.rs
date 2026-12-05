@@ -293,11 +293,8 @@ async fn every_mode_replays_in_its_own_view_from_segments_and_captures() {
             assert_eq!(ctx["default_view"], view, "{label}");
             assert_eq!(ctx["provenance"], provenance, "{label}");
             assert_eq!(ctx["firmware_sim"], provenance == "firmware_sim", "{label}");
-            assert_eq!(
-                ctx["simulated"],
-                provenance != "hardware" || mode == "hitl",
-                "{label}"
-            );
+            // Only a simulated source; HITL on hardware is real data.
+            assert_eq!(ctx["simulated"], provenance != "hardware", "{label}");
             assert_eq!(ctx["igt"], igt, "{label}");
             assert_eq!(ctx["test_fire"], mode == "test_fire", "{label}");
             assert_eq!(ctx["live_station_mode"], "normal", "{label}");

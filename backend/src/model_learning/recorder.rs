@@ -89,8 +89,9 @@ pub(crate) fn tick(state: &AppState, flying: bool, phase: FlightState, now: i64)
             samples: Vec::new(),
             phases: Vec::new(),
             last_flying_ms: now,
-            simulated: crate::runtime_mode::current() != crate::station_mode::Mode::Normal
-                || crate::firmware_sim_mode::enabled(),
+            // A simulated source or the integrated ground test's replayed
+            // flight; any mode on hardware (HITL included) records a real flight.
+            simulated: crate::firmware_sim_mode::data_simulated() || crate::igt::igt_active(state),
         });
     }
     let Some(rec) = g.as_mut() else {
