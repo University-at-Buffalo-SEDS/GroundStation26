@@ -1088,7 +1088,13 @@ pub(crate) async fn service(
                             | "COMBUSTION_CHAMBER_PT_INSTALLED"
                     ) =>
                 {
-                    let value = row.values.first().copied().flatten();
+                    // On the broadcast an over-range value is null plus the
+                    // row's over_range bits: put the ±Inf marker back, which
+                    // is how the chamber rule sees an over-range DAQ PT (not
+                    // as an absent one).
+                    let mut values = row.values.clone();
+                    crate::over_range::mark(&mut values, row.over_range, row.over_range_low);
+                    let value = values.first().copied().flatten();
                     let now = clock_ms();
                     let mut guard = ingest();
                     match row.data_type.as_str() {

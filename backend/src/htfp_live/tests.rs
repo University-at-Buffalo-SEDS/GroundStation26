@@ -1118,3 +1118,38 @@ fn pressure_absent_is_no_missing_pressure_fault() {
             .all(|r| r.tank_psi.is_none() && r.cells[0] == 12.5)
     );
 }
+
+/// A live over-range DAQ chamber row (null value plus the over_range bit on
+/// the broadcast) reaches the chamber rule as over range, not as absent: the
+/// DAQ stays present and the HTFP is not picked over it.
+#[tokio::test]
+async fn an_over_range_daq_chamber_row_is_over_range_not_absent() {
+    let _guard = TEST_LOCK.lock().await;
+    reset_for_test();
+    let root = TestDirectory::new();
+    let (mut state, _rx) = station(&root, 4_096).await;
+    Arc::get_mut(&mut state).unwrap().ws_tx = tokio::sync::broadcast::channel(4_096).0;
+    let (stop_tx, stop_rx) = tokio::sync::broadcast::channel(1);
+    let task = tokio::spawn(service(state.clone(), stop_rx));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    for i in 0..10i64 {
+        let _ = state.ws_tx.send(TelemetryRow {
+            timestamp_ms: now_ms() + i,
+            data_type: "COMBUSTION_CHAMBER_PRESSURE".into(),
+            sender_id: "DAQ".into(),
+            values: vec![None],
+            over_range: 1,
+            over_range_low: 0,
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let st = status(&state, now_ms());
+    assert!(st.chamber_pressure_source.daq_present, "{:?}", st.chamber_pressure_source);
+    assert_eq!(
+        st.chamber_pressure_source.selected.daq,
+        crate::chamber_source::Health::OverRange
+    );
+    let _ = stop_tx.send(());
+    task.await.unwrap();
+}
