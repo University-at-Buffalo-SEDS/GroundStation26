@@ -958,6 +958,7 @@ pub(super) fn test_state(app: Arc<AppState>, root: &std::path::Path) -> Arc<Medi
         tickets: Mutex::new(Vec::new()),
         replays: Mutex::new(Default::default()),
         program_history: Mutex::new(Default::default()),
+        program_trajectory: Default::default(),
         hls_segments: Mutex::new(Default::default()),
         preview_sessions: Mutex::new(Vec::new()),
         publishers: Mutex::new(Vec::new()),

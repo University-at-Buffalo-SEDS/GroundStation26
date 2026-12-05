@@ -222,6 +222,12 @@ pub(super) async fn capture_history(state: Arc<MediaState>) {
         };
         let now = now_ms();
         let snapshot = telemetry_snapshot(&state.app, &presentation, now);
+        trajectory::observe(
+            &mut state.program_trajectory.lock().unwrap(),
+            &state.app,
+            &presentation,
+            now,
+        );
         retain_program_snapshot(&mut *state.program_history.lock().await, now, snapshot);
     }
 }
@@ -407,7 +413,24 @@ async fn program_state(
         .source
         .hash
         .clone();
-    Ok(([(header::CACHE_CONTROL,"no-store")],Json(serde_json::json!({"broadcast":presentation.broadcast,"streams":streams,"server_now_ms":now,"telemetry":telemetry,"diagram_topology":diagram_topology,"studio":studio,"vehicle_geometry_hash":vehicle_geometry_hash}))).into_response())
+    // The flight's track, events and prediction up to the programme's time
+    // (docs/backend/program-trajectory.md); a replay has none.
+    // Only a page that asks (`trajectory_after`, empty at first) gets it: monitors never do.
+    let trajectory = if presentation.broadcast.replay.is_some() || query.trajectory_after.is_none()
+    {
+        serde_json::Value::Null
+    } else {
+        let config = trajectory::config(&state.app, &presentation);
+        let pad = crate::antenna::snapshot().pad;
+        trajectory::reply(
+            &state.program_trajectory.lock().unwrap(),
+            config,
+            pad,
+            target,
+            query.trajectory_after.as_deref(),
+        )
+    };
+    Ok(([(header::CACHE_CONTROL,"no-store")],Json(serde_json::json!({"broadcast":presentation.broadcast,"streams":streams,"server_now_ms":now,"telemetry":telemetry,"diagram_topology":diagram_topology,"studio":studio,"vehicle_geometry_hash":vehicle_geometry_hash,"trajectory":trajectory}))).into_response())
 }
 
 /// The station's vehicle geometry for the programme page (its silhouettes);
@@ -1000,3 +1023,5 @@ async fn set_role(
 #[cfg(test)]
 #[path = "program/tests.rs"]
 mod tests;
+#[path = "program/trajectory.rs"]
+pub(in crate::media) mod trajectory;

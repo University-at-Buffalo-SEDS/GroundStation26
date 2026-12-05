@@ -78,6 +78,8 @@ async fn selected_frontend_terrain_and_map_assets_are_served_or_explicitly_absen
         ("terrain.js", "TERRAIN_JS"),
         ("map-3d.js", "MAP_3D_JS"),
         ("buildings.js", "BUILDINGS_JS"),
+        ("trajectory-view.js", "TRAJECTORY_VIEW_JS"),
+        ("trajectory-path.js", "TRAJECTORY_PATH_JS"),
     ] {
         let result = three_asset(Path(file.into())).await;
         match gs_browser_assets::asset_bytes(name) {

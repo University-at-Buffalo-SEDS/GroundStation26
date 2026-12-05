@@ -4,6 +4,7 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, time::Instant};
 #[path = "program.rs"]
 pub(crate) mod program;
+pub(super) use program::trajectory::Store as TrajectoryStore;
 #[path = "replay.rs"]
 pub(crate) mod replay;
 
@@ -264,6 +265,10 @@ struct Stage {
     label: String,
     #[serde(default)]
     separation: Option<Binding>,
+    /// The sender whose GPS_DATA is this stage's position once it has
+    /// separated (its own track on Mission Live); none: no track of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    position_sender: Option<String>,
     #[serde(default)]
     components: Vec<Component>,
 }
@@ -472,6 +477,8 @@ pub(super) struct MediaQuery {
     pub(super) scene: Option<String>,
     /// Programme page: draw this one source full frame (a browser source).
     pub(super) source: Option<String>,
+    /// Programme page: the trajectory cursor of its last reply ("<cycle>.<seq>").
+    pub(super) trajectory_after: Option<String>,
 }
 
 #[expect(
@@ -908,6 +915,7 @@ async fn load_vehicle(state: Arc<MediaState>, headers: HeaderMap) -> ApiResult<V
                 id: model.stage.clone(),
                 label: model.stage.clone(),
                 separation: None,
+                position_sender: None,
                 components: Vec::new(),
             });
         }
@@ -974,6 +982,7 @@ async fn load_vehicle(state: Arc<MediaState>, headers: HeaderMap) -> ApiResult<V
             id: "stage-1".into(),
             label: "Single stage".into(),
             separation: None,
+            position_sender: None,
             components: vec![],
         }];
     }
@@ -1095,10 +1104,14 @@ async fn three_asset(Path(file): Path<String>) -> ApiResult<Response> {
             )
         })?,
         // The terrain and buildings modules and the map tab's 3D view (optional in older frontends).
-        "terrain.js" | "map-3d.js" | "buildings.js" => {
+        // Mission Live's trajectory view and the path module it shares with the maps.
+        "terrain.js" | "map-3d.js" | "buildings.js" | "trajectory-view.js"
+        | "trajectory-path.js" => {
             let name = match file.as_str() {
                 "terrain.js" => "TERRAIN_JS",
                 "buildings.js" => "BUILDINGS_JS",
+                "trajectory-view.js" => "TRAJECTORY_VIEW_JS",
+                "trajectory-path.js" => "TRAJECTORY_PATH_JS",
                 _ => "MAP_3D_JS",
             };
             gs_browser_assets::asset_bytes(name).ok_or_else(|| {

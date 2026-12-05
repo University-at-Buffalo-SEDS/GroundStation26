@@ -503,6 +503,18 @@ pub(super) async fn studio(root: &Path, state: &Arc<AppState>, out: &mut Fixture
     let scene = program["studio"].take();
     assert!(scene.is_object(), "{program}");
     out.add("studio/program-scene", scene);
+    // Mission Live's trajectory (the programme state's `trajectory`), from a
+    // scripted flight with fixed times on fresh stations.
+    let one = crate::state::tests::test_app_state().await;
+    out.add(
+        "program/trajectory",
+        crate::media::program_trajectory_fixture(&one, false),
+    );
+    let two = crate::state::tests::test_app_state().await;
+    out.add(
+        "program/trajectory-two-stage",
+        crate::media::program_trajectory_fixture(&two, true),
+    );
 }
 /// Opt-in cameras: the listing with a started camera that is sending, a
 /// started one still connecting and a stopped one that asked the relay; the
