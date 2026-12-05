@@ -315,6 +315,7 @@ pub(crate) fn validate_control(body: &Value) -> Result<Value, String> {
                         | "p10_inputs_swapped"
                         | "fc_sd_missing"
                         | "gps_no_fix"
+                        | "gps_air4g_dropout"
                         | "qd_switch_never_trips"
                             if v.is_boolean() => {}
                         "kg50_bypass" | "kg1000_bypass"

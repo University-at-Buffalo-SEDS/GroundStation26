@@ -311,8 +311,14 @@ Additions since the MVP:
 * **Winds aloft**: `conditions.wind_levels` (`[{alt_m, speed_mps, from_deg}]`, the apogee planner's weather
   snapshot) or the `vehicle.json` power law (exponent 0.14, cap 1.4) drift the vehicle.
 * **RF NEO-M9N GPS** (`sim_gps.c`, SPI): GGA and RMC once a second from the flight model's position (launch site plus
-  drift, altitude), UBX ACK for configuration; fault `gps_no_fix`. Normal mode's GPS gate passes and the rocket fix
-  reaches the map.
+  drift, altitude), UBX ACK for configuration; fault `gps_no_fix`. CFG-VALSET (RAM layer) is honoured: with
+  CFG-MSGOUT-UBX_NAV_PVT_SPI on it emits UBX NAV-PVT at CFG-RATE-MEAS (position, MSL height, velocity N/E/D,
+  accuracies, date and time on the same epoch as the NMEA), and an NMEA output set to 0 stops that sentence; with no
+  VALSET the stream is unchanged. The fix is kept at any speed by default (whether the real receiver loses it beyond
+  its dynamic model's limits is not known); fault `gps_air4g_dropout` models the loss: in airborne <4g
+  (CFG-NAVSPG-DYNMODEL 8, as the RF firmware sets it) the fix drops while the vehicle exceeds about 4 g or 100 m/s
+  vertical speed (boost) and returns 2 s after it is back within them. The receiver's export-control limits are not
+  modelled. Normal mode's GPS gate passes and the rocket fix reaches the map.
 * **FC SD card**: a FAT32 image written by the launcher (`scripts/fat32_image.py`, no mkfs) carrying the selected
   `test-data/igt/<set>/IGT/*.CSV`; fault `fc_sd_missing` pulls the card at run time; a dataset chosen while the card
   is out is written then (swap: card out, dataset, card in, `FcSdRetry`). IGT mode runs the FC ground-test variant
