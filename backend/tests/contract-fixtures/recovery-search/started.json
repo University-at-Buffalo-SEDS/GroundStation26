@@ -1,7 +1,8 @@
 {
   "accepting_uploads": true,
   "active": true,
-  "can_clear": true,
+  "can_clear_all": false,
+  "can_clear_own": false,
   "cleared_by": null,
   "cleared_ms": null,
   "format": "gs26.recovery_search",
@@ -52,6 +53,8 @@
     "predicted": false,
     "tracks": []
   },
+  "own_user_id": "35cc85dbfc14",
+  "primary_link": null,
   "searchers": [],
   "session_id": "rs-fixture-session",
   "settings": {

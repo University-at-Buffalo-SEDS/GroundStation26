@@ -223,41 +223,129 @@ async fn nothing_is_taken_while_recovery_is_not_active() {
     }
 }
 
+fn clear_as(
+    state: &AppState,
+    who: &AuthPrincipal,
+    user: Option<&str>,
+    now: i64,
+) -> Result<usize, Refusal> {
+    clear::clear_tracks(state, who, user, now)
+}
+
+fn uid(name: &str) -> String {
+    clear::user_id(name)
+}
+
 #[tokio::test]
-async fn the_recovery_lead_or_an_administrator_clears_it() {
+async fn everyone_clears_their_own_area_and_an_administrator_anyones() {
     let state = started().await;
     let a = share(&state, "alice", "dev-a", None);
+    let a2 = share(&state, "alice", "dev-a2", None);
+    let b = share(&state, "bob", "dev-b", None);
     send(&state, "alice", &walk_batch(&state, &a, "dev-a", 0.0, 1)).unwrap();
-    for refused in [
-        principal("alice", false, false),
-        principal("other-op", false, true),
-        principal("lead", false, false),
-    ] {
+    send(&state, "alice", &walk_batch(&state, &a2, "dev-a2", 40.0, 1)).unwrap();
+    send(&state, "bob", &walk_batch(&state, &b, "dev-b", 100.0, 1)).unwrap();
+    let alice = principal("alice", false, false);
+    // The status tells each caller what they may clear.
+    let s = status(&state, &alice, None);
+    assert_eq!(s["can_clear_own"], true);
+    assert_eq!(s["can_clear_all"], false);
+    assert_eq!(s["own_user_id"], uid("alice"));
+    assert_eq!(
+        status(&state, &lead(), None)["can_clear_own"],
+        false,
+        "no area"
+    );
+    let root = principal("root", true, true);
+    assert_eq!(status(&state, &root, None)["can_clear_all"], true);
+    // Nobody but an administrator clears someone else's area or all of it,
+    // the operator who started the search included.
+    for refused in [&alice, &lead()] {
         assert_eq!(
-            clear_tracks(&state, &refused, T0 + 500_000).unwrap_err().0,
-            StatusCode::FORBIDDEN,
-            "{:?}",
-            refused.username
+            clear_as(&state, refused, Some(&uid("bob")), T0 + 500_000)
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            clear_as(&state, refused, None, T0 + 500_000).unwrap_err().0,
+            StatusCode::FORBIDDEN
         );
     }
-    let mut anonymous = lead();
+    let mut anonymous = alice.clone();
     anonymous.anonymous = true;
-    assert!(clear_tracks(&state, &anonymous, T0 + 500_000).is_err());
-    // The status tells each caller whether they may clear.
-    assert_eq!(status(&state, &lead(), None)["can_clear"], true);
     assert_eq!(
-        status(&state, &principal("alice", false, false), None)["can_clear"],
-        false
+        clear_as(&state, &anonymous, Some(&uid("alice")), T0 + 500_000)
+            .unwrap_err()
+            .1,
+        "sign_in"
     );
-    clear_tracks(&state, &lead(), T0 + 500_000).unwrap();
+    assert_eq!(
+        clear_as(&state, &root, Some("ffffffffffff"), T0 + 500_000)
+            .unwrap_err()
+            .1,
+        "unknown_user"
+    );
+    // Alice clears her own: both her devices, not Bob's; she keeps sharing.
+    assert_eq!(
+        clear_as(&state, &alice, Some(&uid("alice")), T0 + 500_000).unwrap(),
+        82
+    );
+    let doc = state.recovery_search.searched_area();
+    assert_eq!(user(&doc, "alice")["points"], 0);
+    assert_eq!(user(&doc, "bob")["points"], 41);
+    assert!(
+        doc["cleared_by"].is_null(),
+        "a user's clear is not a clear-all"
+    );
+    // Fixes recorded after her clear (a batch that waited for signal) stay.
+    let mut later = walk_batch(&state, &a, "dev-a", 0.0, 100);
+    for p in later["points"].as_array_mut().unwrap() {
+        p["t_ms"] = (p["t_ms"].as_i64().unwrap() + 600_000).into();
+    }
+    upload(
+        &state,
+        &alice,
+        later.to_string().as_bytes(),
+        Instant::now(),
+        T0 + 800_000,
+    )
+    .unwrap();
+    assert_eq!(
+        user(&state.recovery_search.searched_area(), "alice")["points"],
+        41
+    );
+    // An administrator clears Bob's, then everything.
+    assert_eq!(
+        clear_as(&state, &root, Some(&uid("bob")), T0 + 800_000).unwrap(),
+        41
+    );
+    clear_as(&state, &root, None, T0 + 900_000).unwrap();
     let doc = state.recovery_search.searched_area();
     assert!(
         doc["overlay"]["areas"].as_array().unwrap().is_empty(),
         "{doc}"
     );
-    assert_eq!(doc["cleared_by"], "lead");
+    assert_eq!(doc["cleared_by"], "root");
     // Sharing devices stay opted in and keep adding to the fresh layer.
-    send(&state, "alice", &walk_batch(&state, &a, "dev-a", 50.0, 100)).unwrap();
+    // A late batch of fixes from before the clear does not bring them back.
+    let late = send(&state, "bob", &walk_batch(&state, &b, "dev-b", 50.0, 200)).unwrap();
+    assert_eq!(
+        (late["accepted"].as_u64(), late["rejected"].as_u64()),
+        (Some(0), Some(41))
+    );
+    let mut fresh = walk_batch(&state, &b, "dev-b", 50.0, 200);
+    for p in fresh["points"].as_array_mut().unwrap() {
+        p["t_ms"] = (p["t_ms"].as_i64().unwrap() + 900_000).into();
+    }
+    upload(
+        &state,
+        &principal("bob", false, false),
+        fresh.to_string().as_bytes(),
+        Instant::now(),
+        T0 + 1_000_000,
+    )
+    .unwrap();
     assert_eq!(
         state.recovery_search.searched_area()["overlay"]["areas"]
             .as_array()
@@ -265,7 +353,6 @@ async fn the_recovery_lead_or_an_administrator_clears_it() {
             .len(),
         1
     );
-    clear_tracks(&state, &principal("root", true, true), T0 + 600_000).unwrap();
 }
 
 #[tokio::test]

@@ -43,8 +43,9 @@ sends a track, so it is narrow and explicit:
   was out of signal can upload what they buffered. Nothing recorded after the
   stop is accepted.
 - **Session-scoped storage.** Starting a new search drops the previous
-  tracks and opt-ins. An administrator can clear the tracks at any time
-  (`DELETE /api/recovery_search/tracks`). The tracks live in memory and in
+  tracks and opt-ins. Everyone can clear their own searched area, and an
+  administrator anyone's or all of it, at any time (`DELETE
+  /api/recovery_search/tracks`, "Clearing" below). The tracks live in memory and in
   `recovery_search.json` in the data directory, so a station restart in the
   middle of a search keeps them. They are never written to the telemetry
   database. A replay bundle copies them (below). Station messages name the
@@ -71,7 +72,8 @@ sends a track, so it is narrow and explicit:
 | `POST /api/recovery_search/opt_in` | view, signed in | `{"device_id", "device_name", "platform"?, "sharing", "delete_my_track"?, "swath_width_m"?}` |
 | `POST /api/recovery_search/track` | view, signed in, opted in | a batch of fixes (below) |
 | `GET /api/recovery_search/searched_area` | view | the searched-area layer (below); also pushed over `/ws` |
-| `DELETE /api/recovery_search/tracks` | admin, or the recovery lead | clears every track (the searched area resets) |
+| `DELETE /api/recovery_search/tracks?user=<id>` | signed in: own id; admin: any id | clears that user's searched area (all their devices); 404 `unknown_user` |
+| `DELETE /api/recovery_search/tracks` | admin | clears every track (the searched area resets) |
 | `GET /api/recovery_search/export[?from_ms&to_ms]` | view | the session with its tracks trimmed to the window, without ids; 404 `no_tracks` when empty |
 
 Start, stop, settings and clear answer with the status. Refusals are
@@ -82,10 +84,30 @@ user's setting in the app). Without it (or null) the device uses the session's
 width. Sending the opt-in again with another width re-buffers that device's
 whole track with it.
 
-The **recovery lead** is the signed-in user who started the current search,
-while they still hold command permission. The lead or an administrator may
-clear the tracks; anyone else gets 403 `forbidden`. The status's `can_clear`
-says whether the caller may.
+### Clearing
+
+- **Your own.** Any signed-in user may clear their own searched area:
+  `DELETE /api/recovery_search/tracks?user=<id>` with their own user id (the
+  status's `own_user_id`, the same id as their `searched_area` legend entry).
+  It clears the fixes of all their devices. Anonymous callers get 403
+  `sign_in`.
+- **Anyone's, or all of it.** An administrator may clear any user's area (that
+  user's legend `id`) or, without `?user=`, everything (this sets
+  `cleared_ms` / `cleared_by`). Anyone else gets 403 `forbidden`, the
+  operator who started the search included. An id nobody in the session has
+  gets 404 `unknown_user`.
+- **What it removes.** The fixes in its scope recorded up to the clear: at
+  the station, now (or the newest stored fix of that scope when a device clock
+  runs ahead), so everything currently stored goes. Fixes recorded after the
+  clear stay, and a late batch of fixes from before it (a device that was out
+  of signal) does not bring them back: each cleared device keeps that time as
+  a floor. Devices that are still sharing stay opted in; devices that no
+  longer share and have nothing left are forgotten (their late batches are
+  refused). Through an RRLS (below) the clear keeps the time it was made at
+  the RRLS, so one that waited for the link removes the same fixes.
+- The status's `can_clear_own` is whether the caller has a searched area of
+  their own in this session; `can_clear_all` whether they may clear everyone's
+  (an administrator). The answer is the fresh status.
 
 `target.polygon` is `[lat, lon]` points, a closed ring without the first point
 repeated, 3–200 points and at most 30 km across. `source` is a lowercase name:
@@ -135,7 +157,12 @@ sets it).
 ```
 
 - The `stats` area fields and `percent_covered` are null without a target.
-- `can_clear` is whether the caller may clear the tracks (above).
+- `own_user_id` is the caller's user id (null when anonymous),
+  `can_clear_own` / `can_clear_all` say what they may clear ("Clearing").
+- `primary_link` is null except on a paired RRLS: `{"linked", "following",
+  "waiting_fixes", "waiting_clears"}` (its link to the primary, whether this
+  search is the primary's, and what is still to be forwarded; "Through an
+  RRLS").
 - Each searcher has its effective `swath_width_m`. All devices of one user
   share one colour.
 - `you` is null without `?device_id=` or for an anonymous caller.
@@ -190,6 +217,54 @@ re-buffer and union them exactly; polygons from a phone would overlap,
 could not be de-duplicated and would grow with every update. Out of signal
 the device queues fixes (bounded, persisted) and uploads them when back;
 retried batches count as `duplicates`.
+
+### Through an RRLS
+
+Phones may be connected to a paired RRLS instead of the primary. The routes
+above work the same there; the primary stays the single owner of the merged
+layer (`recovery_search::peer_sync`):
+
+- **Forwarding.** The RRLS stores its own phones' opt-ins, fixes and clears
+  at once (they answer and draw immediately) and forwards them over the paired
+  station link: every few seconds it sends one signed `SYNC` with its
+  searchers changed since the primary last acknowledged, their new fixes and
+  its pending clears. Fixes are keyed by user, device and `seq`, so a repeated
+  `SYNC` changes nothing. The primary checks every forwarded user against its
+  own accounts (the check relayed commands get) and applies only what that
+  user may do there: an unknown or disabled user's track is dropped, a clear
+  of someone else's area needs that user to be an administrator on the
+  primary. The phone's opt-in id is kept, so the device can also upload to the
+  primary directly.
+- **Mirroring.** The primary answers each `SYNC` with a `DELTA`: its changes
+  after the RRLS's cursor (session state, settings, target area, searchers and
+  their colours, fixes other than those the RRLS forwarded, clears), packed
+  into a frame of about 600 bytes body and continued in the next exchange. The
+  RRLS applies them to its copy, so its `searched_area` (pushed over its `/ws`)
+  and status are the primary's. A search the primary starts or stops reaches
+  the RRLS the same way; while the RRLS follows a live primary search it
+  refuses start, stop and settings (409 `primary_owns_search`).
+- **Link drops.** Nothing is lost while the link is down: the RRLS's store is
+  the buffer (bounded by the search's own limits; up to 16 pending clears), the
+  `primary_link` status counts what waits, and the first `SYNC` after the link
+  returns carries everything not yet acknowledged, oldest first. A lost reply
+  is asked again after 5 s with a fresh nonce.
+- **Takeover.** With the primary unreachable (or the RRLS in a takeover) the
+  RRLS carries on with its own copy: uploads, opt-ins and clears keep working,
+  and its operators may change, stop or start the search there. When the
+  primary is back the buffered changes flow to it and the primary's state wins
+  again (a changed search is fetched again in full). A search started at the
+  RRLS while the primary had none stays on the RRLS; once the primary runs a
+  search the RRLS follows that one instead.
+- **Link and cost.** It uses the authenticated paired settings channel
+  (installation signing key, the primary's current HEALTH session, a fresh
+  nonce per exchange; the primary only answers, the RRLS only asks) and its
+  shared 256 B/s allowance: compact binary fixes of about 11 bytes, a `SYNC`
+  every 5 s while a search runs (2 s with changes to forward, 30 s with
+  nothing going on), well under half the allowance with a few searchers. No
+  new trust path: an unpaired RRLS keeps a local search only.
+- **Limits.** The RRLS keeps the fixes it forwarded itself (the primary does
+  not send them back). A clear refused by the primary after the RRLS applied
+  it locally leaves the RRLS without those fixes until the next full fetch.
 
 ### Target area hook
 
@@ -258,13 +333,24 @@ draws its overlay on the replay map.
 - `recovery_search::searched_area_tests`: two users merged into one layer, a
   colour and label each, per-device sweep widths, a user's devices merged,
   retried batches not changing the layer, refusal while no search runs and
-  for bad widths, clearing by the lead or an administrator only, the layer
+  for bad widths, clearing your own area and an administrator anyone's or
+  all of it (a late batch from before a clear stays out), the layer
   surviving a restart and riding in the export, the pushed route.
 - `recovery_search::tests`: opt-in gating (no session, no opt-in, a wrong id,
   another user, another session, unknown fields, opting out, anonymous), the
   time window and the late-upload grace, retried and out-of-order batches
   merging to the same coverage, permissions, session scoping and clearing,
   the target hook, the export window and persistence.
+- `recovery_search::peer_sync::tests`: a primary and a paired RRLS in one
+  process with signed frames on a link that drops, loses replies or goes
+  away: the RRLS following the primary's search, a phone on the RRLS reaching
+  the primary and both showing one layer, an account the primary does not
+  have, repeats changing nothing, buffering and flushing across a link drop,
+  clearing your own and an administrator's clear through the RRLS (refused
+  when the user is no administrator on the primary), a takeover, and the
+  frames riding the settings channel beside the other paired documents.
 - `contract_fixtures` writes `recovery-search/*.json`, including
-  `searched-area.json` (two users) and `refused-clear-viewer.json`.
+  `searched-area.json` (two users), `refused-clear-viewer.json` (clear all),
+  `refused-clear-other-user.json`, `cleared-own.json` and `cleared.json`
+  (administrator).
 - `large_search_cost` (ignored) prints the timing above.

@@ -4,8 +4,8 @@ use super::*;
 
 /// Recovery search: start with a target area, a searcher's opt-in and track
 /// upload, the status with its `search_coverage` overlay, the refusals a
-/// client must handle, the merged searched-area layer of two users and the
-/// recovery lead's clear. Clock readings and the
+/// client must handle, the merged searched-area layer of two users, a
+/// user clearing their own area and an administrator clearing all of it. Clock readings and the
 /// random session / opt-in ids are pinned.
 pub(super) async fn recovery_search(app: &axum::Router, out: &mut Fixtures) {
     let now = std::time::SystemTime::now()
@@ -139,6 +139,24 @@ pub(super) async fn recovery_search(app: &axum::Router, out: &mut Fixtures) {
     .await;
     assert_eq!(status, StatusCode::OK, "{stopped}");
     fixtures.push(("recovery-search/stopped", stopped));
+    let area = &fixtures
+        .iter()
+        .find(|(name, _)| *name == "recovery-search/searched-area")
+        .unwrap()
+        .1;
+    let id_of = |name: &str| {
+        area["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["username"] == name)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (viewer_id, operator_id) = (id_of("viewer"), id_of("operator"));
+    // Clearing all of it, or another user's area: an administrator only.
     let (status, refused) = call(
         app.clone(),
         "DELETE",
@@ -149,12 +167,42 @@ pub(super) async fn recovery_search(app: &axum::Router, out: &mut Fixtures) {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     fixtures.push(("recovery-search/refused-clear-viewer", refused));
-    // The recovery lead (the operator who started the search) may clear.
-    let (status, cleared) = call(
+    let (status, refused) = call(
+        app.clone(),
+        "DELETE",
+        &format!("/api/recovery_search/tracks?user={operator_id}"),
+        Some("viewer"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    fixtures.push(("recovery-search/refused-clear-other-user", refused));
+    // The operator who started the search is no exception.
+    let (status, _) = call(
         app.clone(),
         "DELETE",
         "/api/recovery_search/tracks",
         Some("operator"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Everyone may clear their own (all their devices).
+    let (status, cleared_own) = call(
+        app.clone(),
+        "DELETE",
+        &format!("/api/recovery_search/tracks?user={viewer_id}"),
+        Some("viewer"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared_own}");
+    fixtures.push(("recovery-search/cleared-own", cleared_own));
+    let (status, cleared) = call(
+        app.clone(),
+        "DELETE",
+        "/api/recovery_search/tracks",
+        Some("administrator"),
         None,
     )
     .await;

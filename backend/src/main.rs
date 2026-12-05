@@ -2290,6 +2290,7 @@ async fn main() -> anyhow::Result<()> {
     let _station_mode = station_mode::start(state.clone());
     station_mode_switch::start();
     let _launch_clock_sync = launch_clock_sync::start(state.clone());
+    let _recovery_search_sync = recovery_search::peer_sync::runtime::start(state.clone());
     let _station_state = station_state::start(state.clone());
     let _radio_reject_test = radio_reject_test::start(state.clone());
     let _command_proxy = command_proxy::start(state.clone());

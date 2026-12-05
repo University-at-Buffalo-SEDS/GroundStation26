@@ -1,8 +1,9 @@
 {
   "accepting_uploads": true,
   "active": false,
-  "can_clear": true,
-  "cleared_by": "operator",
+  "can_clear_all": true,
+  "can_clear_own": false,
+  "cleared_by": "administrator",
   "cleared_ms": 1,
   "format": "gs26.recovery_search",
   "late_upload_until_ms": 1,
@@ -52,6 +53,8 @@
     "predicted": false,
     "tracks": []
   },
+  "own_user_id": "76374fed4f22",
+  "primary_link": null,
   "searchers": [],
   "session_id": "rs-fixture-session",
   "settings": {

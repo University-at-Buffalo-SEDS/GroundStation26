@@ -51,7 +51,7 @@ pub(super) fn require_commands(principal: &AuthPrincipal) -> Result<String, Refu
 }
 /// A user's colour: the one their other devices already have, else the
 /// first palette slot no other user holds (cycling once all are taken).
-fn user_color(session: &Session, username: &str) -> usize {
+pub(super) fn user_color(session: &Session, username: &str) -> usize {
     let lower = username.to_lowercase();
     if let Some(s) = session
         .searchers
@@ -121,6 +121,7 @@ pub(crate) fn start(
         .transpose()?;
     {
         let mut inner = state.recovery_search.inner.lock().unwrap();
+        peer_sync::refuse_while_following(&inner)?;
         if inner.session.active {
             return Err(refusal(
                 StatusCode::CONFLICT,
@@ -143,6 +144,8 @@ pub(crate) fn start(
             target: target.or(previous.target),
             ..Session::default()
         };
+        inner.session.header_changed();
+        inner.session.target_rev = inner.session.header_rev;
         Store::bump(&mut inner);
     }
     save_now(state);
@@ -161,6 +164,7 @@ pub(crate) fn stop(
     let actor = require_commands(principal)?;
     {
         let mut inner = state.recovery_search.inner.lock().unwrap();
+        peer_sync::refuse_while_following(&inner)?;
         if !inner.session.active {
             return Err(refusal(
                 StatusCode::CONFLICT,
@@ -173,6 +177,12 @@ pub(crate) fn stop(
         inner.session.stopped_by = Some(actor.clone());
         for s in inner.session.searchers.values_mut() {
             s.sharing = false;
+        }
+        inner.session.header_changed();
+        // An RRLS that changed the primary's search here (in a takeover)
+        // takes the primary's state again once it is back.
+        if inner.forward {
+            inner.session.peer.resync = true;
         }
         Store::bump(&mut inner);
     }
@@ -215,6 +225,7 @@ pub(crate) fn update_settings(
     let mut changes = Vec::new();
     {
         let mut inner = state.recovery_search.inner.lock().unwrap();
+        peer_sync::refuse_while_following(&inner)?;
         if let Some(w) = update.swath_width_m
             && w != inner.session.settings.swath_width_m
         {
@@ -230,9 +241,16 @@ pub(crate) fn update_settings(
                 None => "search area removed".to_owned(),
             });
             inner.session.target = target;
+            inner.session.target_rev = inner.session.next_rev();
         }
         if changes.is_empty() {
             return Ok(());
+        }
+        inner.session.header_changed();
+        // An RRLS that changed the primary's search here (in a takeover)
+        // takes the primary's state again once it is back.
+        if inner.forward {
+            inner.session.peer.resync = true;
         }
         Store::bump(&mut inner);
     }
@@ -279,6 +297,10 @@ pub(crate) fn set_target_area_at(
     .map_err(|(_, _, text)| text)?;
     {
         let mut inner = state.recovery_search.inner.lock().unwrap();
+        // An RRLS following the primary's search shows the primary's area.
+        if peer_sync::refuse_while_following(&inner).is_err() {
+            return Ok(false);
+        }
         match &inner.session.target {
             Some(current) if current.source == SOURCE_MANUAL => return Ok(false),
             Some(current)
@@ -289,6 +311,7 @@ pub(crate) fn set_target_area_at(
             _ => {}
         }
         inner.session.target = Some(target);
+        inner.session.target_rev = inner.session.next_rev();
         Store::bump(&mut inner);
     }
     save_now(state);
@@ -393,6 +416,9 @@ pub(crate) fn opt_in(
                 points: BTreeMap::new(),
                 last_upload_ms: None,
                 recent: VecDeque::new(),
+                meta_rev: 0,
+                peer: false,
+                cleared_before_ms: None,
             });
         searcher.name = name.clone();
         searcher.platform = platform;
@@ -408,16 +434,32 @@ pub(crate) fn opt_in(
         } else {
             text = None;
         }
+        searcher.peer = false;
+        let rev = inner.session.next_rev();
+        if let Some(s) = inner.session.searchers.get_mut(&key) {
+            s.meta_rev = rev;
+        }
     } else {
         // Opting out is always accepted, in or out of a session.
+        let rev = inner.session.rev + 1;
         text = match inner.session.searchers.get_mut(&key) {
             Some(searcher) => {
                 let was = searcher.sharing;
                 searcher.sharing = false;
                 searcher.opt_in_id = None;
                 searcher.opted_out_ms = Some(now_ms);
+                searcher.meta_rev = rev;
+                inner.session.rev = rev;
                 if request.delete_my_track {
-                    inner.session.searchers.remove(&key);
+                    let scope = clear::Scope::Device(key.clone());
+                    clear::record(
+                        &mut inner.session,
+                        scope.clone(),
+                        i64::MAX,
+                        now_ms,
+                        &username,
+                    );
+                    peer_sync::forward_clear(&mut inner, &scope, i64::MAX, &username);
                     Some(format!(
                         "{name} ({username}) stopped sharing and deleted their search track."
                     ))

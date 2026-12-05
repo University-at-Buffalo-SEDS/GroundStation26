@@ -425,6 +425,14 @@ it, the launch lock still needs its release (Reset all boards, or every
 present board verified healthy at the primary), and Launch is refused while
 turbocharge runs. The RRLS additionally needs fresh signed primary board state.
 
+The recovery search (opt-ins, searcher tracks and searched-area clears from
+phones connected to the RRLS) is forwarded to the primary on the same paired
+settings channel and the primary's merged searched area is mirrored back:
+see [recovery search, "Through an RRLS"](recovery-search.md#through-an-rrls).
+The primary checks each forwarded user against its own accounts; with the
+primary unreachable the RRLS keeps its own copy and buffers until the link
+returns.
+
 These stay at the primary on purpose: **Reset all boards** and per-board
 recovery (their frozen-ticket confirmation is bound to the primary session, and
 the launch lock clears only at the primary), GSE sequence start,

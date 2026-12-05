@@ -90,42 +90,16 @@ pub(crate) fn upload(
     searcher.recent.push_back(now);
     let earliest = searcher.opted_in_ms.unwrap_or(i64::MAX) - CLOCK_SKEW_MS;
     let latest = stopped_ms.map_or(now_ms, |s| s.min(now_ms)) + CLOCK_SKEW_MS;
-    let (mut accepted, mut duplicates, mut rejected, mut full) = (0usize, 0usize, 0usize, false);
-    let mut room = MAX_POINTS_TOTAL.saturating_sub(total);
-    for p in batch.points {
-        if searcher.points.contains_key(&p.seq) {
-            duplicates += 1;
-            continue;
-        }
-        let valid = p.lat.is_finite()
-            && p.lon.is_finite()
-            && p.lat.abs() <= 90.0
-            && p.lon.abs() <= 180.0
-            && !(p.lat == 0.0 && p.lon == 0.0)
-            && p.acc_m
-                .is_none_or(|a| a.is_finite() && (0.0..=MAX_ACCURACY_M).contains(&a))
-            && (earliest..=latest).contains(&p.t_ms);
-        if !valid {
-            rejected += 1;
-            continue;
-        }
-        if searcher.points.len() >= MAX_POINTS_PER_DEVICE || room == 0 {
-            full = true;
-            rejected += 1;
-            continue;
-        }
-        searcher.points.insert(
-            p.seq,
-            Point {
-                t_ms: p.t_ms,
-                lat: p.lat,
-                lon: p.lon,
-                acc_m: p.acc_m.map(|a| a as f32),
-            },
-        );
-        room -= 1;
-        accepted += 1;
-    }
+    let room = MAX_POINTS_TOTAL.saturating_sub(total);
+    let counts = insert_points(
+        searcher,
+        &mut session.rev,
+        batch.points,
+        earliest..=latest,
+        room,
+        false,
+    );
+    let (accepted, duplicates, rejected, full) = counts;
     searcher.last_upload_ms = Some(now_ms);
     let reply = json!({
         "accepted": accepted,
@@ -140,59 +114,58 @@ pub(crate) fn upload(
     }
     Ok(reply)
 }
-pub(crate) fn clear_tracks(
-    state: &AppState,
-    principal: &AuthPrincipal,
-    now_ms: i64,
-) -> Result<(), Refusal> {
-    let actor = principal.username.clone().unwrap_or_default();
-    let removed = {
-        let mut inner = state.recovery_search.inner.lock().unwrap();
-        if !may_clear(principal, &inner.session) {
-            return Err(refusal(
-                StatusCode::FORBIDDEN,
-                "forbidden",
-                "Only an administrator or the recovery lead (who started this search) may clear the searched area.",
-            ));
+/// Stores the valid new fixes of a batch (one per sequence number, inside
+/// `window`, within the limits). Each stored fix takes the next change
+/// number. Returns (accepted, duplicates, rejected, full).
+pub(super) fn insert_points(
+    searcher: &mut Searcher,
+    rev: &mut u64,
+    points: Vec<TrackPoint>,
+    window: std::ops::RangeInclusive<i64>,
+    mut room: usize,
+    peer: bool,
+) -> (usize, usize, usize, bool) {
+    let (mut accepted, mut duplicates, mut rejected, mut full) = (0usize, 0usize, 0usize, false);
+    let floor = searcher.cleared_before_ms;
+    for p in points {
+        if searcher.points.contains_key(&p.seq) {
+            duplicates += 1;
+            continue;
         }
-        let mut removed = 0;
-        for s in inner.session.searchers.values_mut() {
-            removed += s.points.len();
-            s.points.clear();
+        let valid = p.lat.is_finite()
+            && p.lon.is_finite()
+            && p.lat.abs() <= 90.0
+            && p.lon.abs() <= 180.0
+            && !(p.lat == 0.0 && p.lon == 0.0)
+            && p.acc_m
+                .is_none_or(|a| a.is_finite() && (0.0..=MAX_ACCURACY_M).contains(&a))
+            && window.contains(&p.t_ms)
+            && floor.is_none_or(|f| p.t_ms > f);
+        if !valid {
+            rejected += 1;
+            continue;
         }
-        // Devices no longer sharing are forgotten entirely.
-        inner.session.searchers.retain(|_, s| s.sharing);
-        inner.session.cleared_ms = Some(now_ms);
-        inner.session.cleared_by = Some(actor.clone());
-        Store::bump(&mut inner);
-        removed
-    };
-    save_now(state);
-    audit(
-        state,
-        format!("Recovery search tracks cleared by {actor} ({removed} fixes)."),
-        false,
-    );
-    Ok(())
-}
-/// Clearing the searched area: an administrator, or the recovery lead (the
-/// signed-in user who started the current search, still holding command
-/// permission).
-pub(super) fn may_clear(principal: &AuthPrincipal, session: &Session) -> bool {
-    if principal.anonymous {
-        return false;
+        if searcher.points.len() >= MAX_POINTS_PER_DEVICE || room == 0 {
+            full = true;
+            rejected += 1;
+            continue;
+        }
+        *rev += 1;
+        searcher.points.insert(
+            p.seq,
+            Point {
+                t_ms: p.t_ms,
+                lat: p.lat,
+                lon: p.lon,
+                acc_m: p.acc_m.map(|a| a as f32),
+                rev: *rev,
+                peer,
+            },
+        );
+        room -= 1;
+        accepted += 1;
     }
-    if principal.is_admin() {
-        return true;
-    }
-    let Some(user) = signed_in(principal) else {
-        return false;
-    };
-    principal.permissions.send_commands
-        && session
-            .started_by
-            .as_deref()
-            .is_some_and(|lead| lead.eq_ignore_ascii_case(&user))
+    (accepted, duplicates, rejected, full)
 }
 /// The caller's own device state (`?device_id=`), so a reloaded client can
 /// resume sharing without asking again.
@@ -221,11 +194,15 @@ pub(crate) fn status(
 ) -> Value {
     let mut body = state.recovery_search.status_body(now_ms());
     body["you"] = you(state, principal, device_id);
-    body["can_clear"] = may_clear(
+    let own = signed_in(principal).map(|u| clear::user_id(&u.to_lowercase()));
+    body["own_user_id"] = own.into();
+    body["can_clear_own"] = clear::has_own_area(
         principal,
         &state.recovery_search.inner.lock().unwrap().session,
     )
     .into();
+    body["can_clear_all"] = clear::may_clear(principal, &clear::Scope::All).into();
+    body["primary_link"] = peer_sync::link_status(&state.recovery_search.inner.lock().unwrap());
     body
 }
 /// The session for a replay bundle: tracks trimmed to `[from_ms, to_ms]`
@@ -292,7 +269,20 @@ pub(super) fn read(dir: &Path) -> Session {
     }
 }
 pub(crate) fn load(state: &AppState, dir: PathBuf) {
-    let session = read(&dir);
+    let mut session = read(&dir);
+    // A file from before change numbers: number everything once.
+    let mut rev = session.rev;
+    for s in session.searchers.values_mut() {
+        if s.meta_rev == 0 {
+            rev += 1;
+            s.meta_rev = rev;
+        }
+        for p in s.points.values_mut().filter(|p| p.rev == 0) {
+            rev += 1;
+            p.rev = rev;
+        }
+    }
+    session.rev = rev;
     let mut inner = state.recovery_search.inner.lock().unwrap();
     inner.session = session;
     inner.data_dir = Some(dir);
@@ -471,9 +461,10 @@ pub(super) async fn post_track(
 pub(super) async fn delete_tracks(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(query): Query<clear::ClearQuery>,
 ) -> Response {
     mutate(state, headers, move |s, p| {
-        clear_tracks(s, p, now_ms()).map(|_| None)
+        clear::clear_tracks(s, p, query.user.as_deref(), now_ms()).map(|_| None)
     })
     .await
 }

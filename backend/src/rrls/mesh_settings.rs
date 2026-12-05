@@ -225,7 +225,16 @@ impl Mesh {
             !crate::station_mode::recognizes(wire)
                 && !crate::launch_clock_sync::recognizes(wire)
                 && !crate::station_pairing::exchange::recognizes(wire)
+                && !crate::recovery_search::peer_sync::wire::recognizes(wire)
         })?;
+        self.settings_inbox.remove(index)
+    }
+    /// Recovery search sync frames (`recovery_search::peer_sync`).
+    pub(crate) fn take_recovery_search(&mut self) -> Option<Vec<u8>> {
+        let index = self
+            .settings_inbox
+            .iter()
+            .position(|wire| crate::recovery_search::peer_sync::wire::recognizes(wire))?;
         self.settings_inbox.remove(index)
     }
     pub(crate) fn take_station_pairing(&mut self) -> Option<Vec<u8>> {

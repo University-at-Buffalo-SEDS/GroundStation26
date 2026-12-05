@@ -414,16 +414,17 @@ async fn permissions_follow_the_station() {
         stop(&state, &viewer("v"), T0).unwrap_err().0,
         StatusCode::FORBIDDEN
     );
-    // Clearing: an administrator or the recovery lead who started it, not
-    // another command operator.
-    assert_eq!(
-        clear_tracks(&state, &principal("other-op", false, true), T0)
-            .unwrap_err()
-            .0,
-        StatusCode::FORBIDDEN
-    );
-    clear_tracks(&state, &operator(), T0).unwrap();
-    clear_tracks(&state, &admin(), T0).unwrap();
+    // Clearing all of it: an administrator only, not even the operator who
+    // started the search.
+    for refused in [principal("other-op", false, true), operator()] {
+        assert_eq!(
+            clear::clear_tracks(&state, &refused, None, T0)
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    clear::clear_tracks(&state, &admin(), None, T0).unwrap();
     assert_eq!(status_now(&state, T0)["settings"]["swath_width_m"], 40.0);
 }
 
@@ -456,7 +457,7 @@ async fn tracks_live_only_for_the_session_and_can_be_cleared() {
     opt_in(&state, &viewer("bob"), &body(json!({"device_id": "dev-b", "device_name": "b", "sharing": false, "delete_my_track": true})), T0 + 500_000).unwrap();
     assert_eq!(status_now(&state, T0 + 500_000)["stats"]["points"], 61);
     // An administrator clears everything; sharing devices stay opted in.
-    clear_tracks(&state, &admin(), T0 + 600_000).unwrap();
+    clear::clear_tracks(&state, &admin(), None, T0 + 600_000).unwrap();
     let s = status_now(&state, T0 + 600_000);
     assert_eq!(s["stats"]["points"], 0);
     assert_eq!(s["stats"]["sharing"], 1);
@@ -553,7 +554,7 @@ async fn export_trims_to_the_recording_window_and_persistence_round_trips() {
         61
     );
     // Clearing removes the stored tracks from disk too.
-    clear_tracks(&again, &admin(), T0 + 700_000).unwrap();
+    clear::clear_tracks(&again, &admin(), None, T0 + 700_000).unwrap();
     let stored = std::fs::read_to_string(dir.0.join(FILE)).unwrap();
     assert!(!stored.contains("\"t_ms\""), "{stored}");
 }

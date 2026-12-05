@@ -42,7 +42,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod clear;
 pub(crate) mod coverage;
+pub(crate) mod peer_sync;
 mod searched_area;
 #[cfg(test)]
 mod searched_area_tests;
@@ -124,6 +126,17 @@ struct Point {
     lon: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     acc_m: Option<f32>,
+    /// This station's change number when the fix was stored (`peer_sync`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    rev: u64,
+    /// Arrived over the paired station link (on the primary: forwarded by
+    /// the RRLS; on the RRLS: mirrored from the primary).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    peer: bool,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -146,6 +159,15 @@ struct Searcher {
     last_upload_ms: Option<i64>,
     #[serde(skip)]
     recent: VecDeque<Instant>,
+    /// Change number of this searcher's last opt-in/out or colour change.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    meta_rev: u64,
+    /// Known only from the paired station link (`peer_sync`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    peer: bool,
+    /// Fixes up to this time were cleared: a late batch does not bring them back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cleared_before_ms: Option<i64>,
 }
 
 impl Searcher {
@@ -175,6 +197,29 @@ struct Session {
     searchers: BTreeMap<String, Searcher>,
     cleared_ms: Option<i64>,
     cleared_by: Option<String>,
+    /// Change counter: every stored fix, opt-in/out, clear, header or target
+    /// change takes the next number (`peer_sync` mirrors by it).
+    rev: u64,
+    header_rev: u64,
+    target_rev: u64,
+    /// The latest clears (newest last, at most `clear::LOG_MAX`).
+    clears: Vec<clear::ClearEntry>,
+    /// Change number of the newest clear dropped from `clears`.
+    clear_floor: u64,
+    /// RRLS: what it has mirrored from and forwarded to the primary.
+    #[serde(skip_serializing_if = "peer_sync::PeerState::is_empty")]
+    peer: peer_sync::PeerState,
+}
+
+impl Session {
+    fn next_rev(&mut self) -> u64 {
+        self.rev += 1;
+        self.rev
+    }
+    /// The header (session state, settings, clear-all) changed.
+    fn header_changed(&mut self) {
+        self.header_rev = self.next_rev();
+    }
 }
 
 struct Cached {
@@ -185,6 +230,10 @@ struct Cached {
 #[derive(Default)]
 struct Inner {
     data_dir: Option<PathBuf>,
+    /// This station is a paired RRLS: its own searchers' changes and clears
+    /// are forwarded to the primary (`peer_sync`).
+    forward: bool,
+    link: peer_sync::Link,
     session: Session,
     revision: u64,
     saved_revision: u64,
