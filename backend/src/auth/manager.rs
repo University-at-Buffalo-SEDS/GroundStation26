@@ -351,6 +351,7 @@ impl AuthManager {
                 camera_publish: false,
                 sign_checklists: false,
                 upload_board_data: false,
+                simulator_settings: false,
             }
             .normalized();
 
@@ -374,6 +375,7 @@ impl AuthManager {
             permissions.camera_publish = current.camera_publish && current.view_data;
             permissions.sign_checklists = current.sign_checklists && current.view_data;
             permissions.upload_board_data = current.upload_board_data;
+            permissions.simulator_settings = current.simulator_settings && current.view_data;
             let (command_access, calibration_access) = configured_user_access(&config, &username);
             let principal = AuthPrincipal {
                 roles: user.roles.clone(),
@@ -404,6 +406,8 @@ impl AuthManager {
         permissions.sign_checklists = false;
         // Anonymous access never uploads or streams board data.
         permissions.upload_board_data = false;
+        // Anonymous access never edits the simulator settings (the entry is signed).
+        permissions.simulator_settings = false;
         if !permissions.allows(required) {
             return Err(AuthFailure::Unauthorized(
                 "authentication required".to_string(),
@@ -448,6 +452,7 @@ impl AuthManager {
                         camera_publish: false,
                         sign_checklists: false,
                         upload_board_data: false,
+                        simulator_settings: false,
                         ..config.anonymous.normalized()
                     },
                     expires_at_ms: None,

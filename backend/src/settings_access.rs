@@ -42,6 +42,9 @@ pub enum Need {
     SetSystemTime,
     /// An application administrator.
     Admin,
+    /// Simulator settings: the `simulator_settings` permission, or command
+    /// permission (which implies it); signed in.
+    SimulatorSettings,
 }
 
 impl Need {
@@ -55,6 +58,7 @@ impl Need {
             Self::CalibrationEdit => "calibration_edit".into(),
             Self::SetSystemTime => "set_system_time".into(),
             Self::Admin => "admin".into(),
+            Self::SimulatorSettings => "simulator_settings".into(),
         }
     }
 
@@ -70,6 +74,9 @@ impl Need {
             Self::CalibrationEdit => principal.calibration_access.edit,
             Self::SetSystemTime => principal.permissions.allows(Permission::SetSystemTime),
             Self::Admin => principal.is_admin(),
+            Self::SimulatorSettings => {
+                !principal.anonymous && principal.permissions.allows(Permission::SimulatorSettings)
+            }
         }
     }
 }

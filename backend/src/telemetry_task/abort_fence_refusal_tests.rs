@@ -19,6 +19,7 @@ fn operator() -> crate::auth::AuthPrincipal {
             camera_publish: false,
             sign_checklists: false,
             upload_board_data: false,
+            simulator_settings: false,
         },
         expires_at_ms: None,
         anonymous: false,

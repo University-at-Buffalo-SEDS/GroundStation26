@@ -6,6 +6,7 @@
   "anonymous": false,
   "authenticated": true,
   "can_edit_calibration": false,
+  "can_edit_simulator_settings": true,
   "can_view_calibration": false,
   "command_proxy": {
     "available": false,
@@ -39,6 +40,7 @@
     "send_commands": true,
     "set_system_time": false,
     "sign_checklists": false,
+    "simulator_settings": false,
     "upload_board_data": false,
     "view_data": true,
     "voice_transmit": false

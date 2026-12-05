@@ -92,6 +92,7 @@ permission_set! {
     camera_publish => CameraPublish,
     sign_checklists => SignChecklists,
     upload_board_data => UploadBoardData,
+    simulator_settings => SimulatorSettings,
 }
 
 impl Permissions {
@@ -124,6 +125,12 @@ impl Permissions {
             // other permission; this grants no view or command access
             // (docs/integration/external-board-sd-format.md section 5.1).
             Permission::UploadBoardData => normalized.upload_board_data,
+            // Simulator settings (weather sources and inputs, docs/live-prediction.md):
+            // its own grant, or implied by command permission. It grants no
+            // command, action or fill control.
+            Permission::SimulatorSettings => {
+                normalized.view_data && (normalized.simulator_settings || normalized.send_commands)
+            }
         }
     }
 }
@@ -259,6 +266,8 @@ pub struct SessionStatus {
     pub allowed_commands: Vec<String>,
     pub can_view_calibration: bool,
     pub can_edit_calibration: bool,
+    /// May edit the simulator settings (its own grant or command permission).
+    pub can_edit_simulator_settings: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -344,6 +353,8 @@ impl AuthPrincipal {
             allowed_commands: self.command_access.allowed_commands.clone(),
             can_view_calibration: self.calibration_access.view,
             can_edit_calibration: self.calibration_access.edit,
+            can_edit_simulator_settings: !self.anonymous
+                && self.permissions.allows(Permission::SimulatorSettings),
         }
     }
 
@@ -391,6 +402,7 @@ mod stream_role_tests {
                 camera_publish: false,
                 sign_checklists: false,
                 upload_board_data: false,
+                simulator_settings: false,
             },
             expires_at_ms: None,
             anonymous,
@@ -398,6 +410,38 @@ mod stream_role_tests {
             command_access: CommandAccess::default(),
             calibration_access: CalibrationAccess::default(),
         }
+    }
+    #[test]
+    fn simulator_settings_is_its_own_grant_or_implied_by_commands() {
+        let only = Permissions {
+            view_data: true,
+            simulator_settings: true,
+            ..Permissions::default()
+        };
+        assert!(only.allows(Permission::SimulatorSettings));
+        assert!(!only.allows(Permission::SendCommands));
+        let operator = Permissions {
+            send_commands: true,
+            ..Permissions::default()
+        };
+        assert!(operator.allows(Permission::SimulatorSettings));
+        let viewer = Permissions {
+            view_data: true,
+            ..Permissions::default()
+        };
+        assert!(!viewer.allows(Permission::SimulatorSettings));
+        // Without view access the grant alone gives nothing.
+        let blind = Permissions {
+            simulator_settings: true,
+            ..Permissions::default()
+        };
+        assert!(!blind.allows(Permission::SimulatorSettings));
+        let mut p = principal(vec![], false);
+        p.permissions = only;
+        assert!(p.session_status().can_edit_simulator_settings);
+        assert!(!p.allows_command_name("StartFill"));
+        p.anonymous = true;
+        assert!(!p.session_status().can_edit_simulator_settings);
     }
     #[test]
     fn stream_master_is_independent_of_hardware_permissions() {

@@ -34,6 +34,15 @@ also issue board data upload tokens (`gsu1.`) holding only this permission
 (docs/integration/external-board-sd-format.md section 5.1), or pair a device
 such as the HTFP UI so it receives its own (Settings › Ground Station ›
 Pairing › Pair extra hardware; docs/integration/device-pairing.md).
+`simulator_settings` ("Edit simulator settings") lets an account change the
+live predictor's inputs: the weather sources (on or off), the fill-system
+barometer channel and the manual weather entry (Settings › Ground Station ›
+Weather, or the edit sheet on the Simulator page; docs/live-prediction.md).
+It grants **no** command, action, fill or sequence control: every command and
+action endpoint still refuses the account. Accounts with command permission
+(`send_commands`) hold it implicitly; anonymous access never does (the manual
+entry is stamped with the signed-in user). The session reports it as
+`can_edit_simulator_settings` (`GET /api/auth/session`).
 
 ## Terminal management over SSH
 
