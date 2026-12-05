@@ -1,7 +1,8 @@
 {
   "accepting_uploads": true,
   "active": false,
-  "cleared_by": "administrator",
+  "can_clear": true,
+  "cleared_by": "operator",
   "cleared_ms": 1,
   "format": "gs26.recovery_search",
   "late_upload_until_ms": 1,

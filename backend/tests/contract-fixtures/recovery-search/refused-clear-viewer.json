@@ -1,0 +1,4 @@
+{
+  "code": "forbidden",
+  "error": "Only an administrator or the recovery lead (who started this search) may clear the searched area."
+}

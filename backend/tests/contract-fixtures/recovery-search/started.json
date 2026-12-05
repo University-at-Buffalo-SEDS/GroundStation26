@@ -1,6 +1,7 @@
 {
   "accepting_uploads": true,
   "active": true,
+  "can_clear": true,
   "cleared_by": null,
   "cleared_ms": null,
   "format": "gs26.recovery_search",

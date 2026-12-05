@@ -944,7 +944,8 @@ Status routes the UI used to poll are also pushed over `/ws`
 `/api/gse/status`, `/api/station_mode`, `/api/station-modes`, `/api/rrls/control`,
 `/api/recovery`, `/api/radio/reject-test`, `/api/rrls/status`, `/api/igt`, `/api/proximity`,
 `/api/board-config/status`, `/api/radio/modem`, `/api/radio/link_stats`, `/api/antenna/status`, `/api/flight_phases`,
-`/api/firmware-sim` and `/api/los_prediction`. The HTTP routes are unchanged.
+`/api/firmware-sim`, `/api/los_prediction` and `/api/recovery_search/searched_area` (the recovery search's
+shared searched-area layer, `docs/backend/recovery-search.md`). The HTTP routes are unchanged.
 
 - `ResourceSnapshot` is the **first frame of every connection**. `paths` lists every route
   this session will be pushed: it is the capability flag (an older station sends no snapshot,

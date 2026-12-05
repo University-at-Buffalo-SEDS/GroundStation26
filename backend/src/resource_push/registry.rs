@@ -74,6 +74,9 @@ fn firmware_sim(_: Arc<AppState>) -> SampleFuture {
 fn live_prediction(state: Arc<AppState>) -> SampleFuture {
     Box::pin(async move { Sample::ok(crate::live_prediction::view(&state)) })
 }
+fn searched_area(state: Arc<AppState>) -> SampleFuture {
+    Box::pin(async move { Sample::ok(crate::recovery_search::pushed_searched_area(state).await) })
+}
 fn los_prediction(state: Arc<AppState>) -> SampleFuture {
     Box::pin(async move { Sample::ok(crate::los_predict::view(&state)) })
 }
@@ -181,5 +184,12 @@ pub static RESOURCES: &[Resource] = &[
         permission: ViewData,
         period: ms(1000),
         sampler: Sampler::Shared(los_prediction),
+    },
+    // The recovery search's shared searched area (display only).
+    Resource {
+        path: crate::recovery_search::SEARCHED_AREA_PATH,
+        permission: ViewData,
+        period: ms(1000),
+        sampler: Sampler::Shared(searched_area),
     },
 ];

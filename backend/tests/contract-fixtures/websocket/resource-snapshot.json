@@ -17,7 +17,8 @@
       "/api/flight_phases",
       "/api/firmware-sim",
       "/api/live_prediction",
-      "/api/los_prediction"
+      "/api/los_prediction",
+      "/api/recovery_search/searched_area"
     ],
     "resources": [
       {

@@ -43,12 +43,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) mod coverage;
+mod searched_area;
+#[cfg(test)]
+mod searched_area_tests;
 #[cfg(test)]
 mod tests;
 
 mod control;
 mod tracks_routes;
 pub(crate) use control::*;
+pub(crate) use searched_area::*;
 pub(crate) use tracks_routes::*;
 
 pub const FORMAT: &str = "gs26.recovery_search";
@@ -134,6 +138,9 @@ struct Searcher {
     opt_in_id: Option<String>,
     opted_in_ms: Option<i64>,
     opted_out_ms: Option<i64>,
+    /// This device's own sweep width (its user's setting), else the session's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    swath_width_m: Option<f64>,
     /// One fix per device sequence number.
     points: BTreeMap<u64, Point>,
     last_upload_ms: Option<i64>,
@@ -142,6 +149,10 @@ struct Searcher {
 }
 
 impl Searcher {
+    /// The sweep width this searcher's track is buffered by.
+    fn width(&self, settings: &Settings) -> f64 {
+        self.swath_width_m.unwrap_or(settings.swath_width_m)
+    }
     /// Fixes in time order (ties by sequence).
     fn ordered(&self) -> Vec<Point> {
         let mut list: Vec<(u64, Point)> = self.points.iter().map(|(s, p)| (*s, *p)).collect();
@@ -183,6 +194,8 @@ struct Inner {
 pub struct Store {
     inner: Mutex<Inner>,
     cache: Mutex<Option<Cached>>,
+    /// The `searched_area` document, cached per revision.
+    area_cache: Mutex<Option<Cached>>,
 }
 
 fn now_ms() -> i64 {
@@ -316,8 +329,12 @@ fn build_status(session: &Session, now_ms: i64) -> Value {
                 .collect()
         })
         .collect();
+    let widths: Vec<f64> = searchers
+        .iter()
+        .map(|(_, s, _)| s.width(&session.settings))
+        .collect();
     let target = session.target.as_ref().map(|t| t.polygon.as_slice());
-    let cov = coverage::compute(&tracks, target, session.settings.swath_width_m);
+    let cov = coverage::compute_widths(&tracks, &widths, target, session.settings.swath_width_m);
     let session_tag = session.session_id.clone().unwrap_or_else(|| "none".into());
     let mut overlay_tracks = Vec::new();
     let mut list = Vec::new();
@@ -331,6 +348,7 @@ fn build_status(session: &Session, now_ms: i64) -> Value {
         list.push(json!({
             "id": id, "name": s.name, "username": s.username, "platform": s.platform, "color": color,
             "sharing": s.sharing && session.active, "points": pts.len(), "distance_m": (distance * 10.0).round() / 10.0,
+            "swath_width_m": s.width(&session.settings),
             "first_ms": pts.first().map(|p| p.t_ms), "last_ms": pts.last().map(|p| p.t_ms),
             "opted_in_ms": s.opted_in_ms, "opted_out_ms": s.opted_out_ms,
         }));
@@ -352,10 +370,10 @@ fn build_status(session: &Session, now_ms: i64) -> Value {
             "points": shown,
         }));
     }
+    // The searched area itself is the separate `searched_area` layer
+    // (per user, `searched_area.rs`); this overlay keeps the tracks and the
+    // part of the target not yet searched.
     let mut areas = Vec::new();
-    for (i, polygon) in cov.swath_polygons.iter().enumerate() {
-        areas.push(json!({"id": format!("search_swath-{i}"), "kind": "search_swath", "label": "Searched", "polygon": polygon}));
-    }
     for (i, polygon) in cov.uncovered_polygons.iter().enumerate() {
         areas.push(json!({"id": format!("uncovered-{i}"), "kind": "uncovered", "label": "Not yet searched", "polygon": polygon}));
     }
@@ -453,6 +471,9 @@ struct OptInRequest {
     #[serde(default)]
     platform: Option<String>,
     sharing: bool,
+    /// This device's sweep width (2–500 m); absent: the session's.
+    #[serde(default)]
+    swath_width_m: Option<f64>,
     /// With `sharing: false`: also delete this device's uploaded track.
     #[serde(default)]
     delete_my_track: bool,

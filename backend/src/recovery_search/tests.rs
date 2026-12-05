@@ -329,7 +329,7 @@ async fn retried_and_out_of_order_batches_merge_once_in_time_order() {
 }
 
 #[tokio::test]
-async fn coverage_overlay_has_tracks_swaths_and_uncovered_areas() {
+async fn coverage_overlay_has_tracks_and_uncovered_areas() {
     let state = started().await;
     let target = rect(0.0, 0.0, 400.0, 200.0);
     update_settings(&state, &operator(), &body(json!({"swath_width_m": 30.0, "target": {"polygon": target, "source": "flight_plan", "label": "95% landing area"}})), T0).unwrap();
@@ -366,11 +366,8 @@ async fn coverage_overlay_has_tracks_swaths_and_uncovered_areas() {
         .iter()
         .map(|a| a["kind"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        kinds.iter().filter(|k| **k == "search_swath").count(),
-        2,
-        "{kinds:?}"
-    );
+    // The searched area itself is the `searched_area` layer.
+    assert!(!kinds.contains(&"search_swath"), "{kinds:?}");
     assert_eq!(
         kinds.iter().filter(|k| **k == "uncovered").count(),
         3,
@@ -417,10 +414,15 @@ async fn permissions_follow_the_station() {
         stop(&state, &viewer("v"), T0).unwrap_err().0,
         StatusCode::FORBIDDEN
     );
+    // Clearing: an administrator or the recovery lead who started it, not
+    // another command operator.
     assert_eq!(
-        clear_tracks(&state, &operator(), T0).unwrap_err().0,
+        clear_tracks(&state, &principal("other-op", false, true), T0)
+            .unwrap_err()
+            .0,
         StatusCode::FORBIDDEN
     );
+    clear_tracks(&state, &operator(), T0).unwrap();
     clear_tracks(&state, &admin(), T0).unwrap();
     assert_eq!(status_now(&state, T0)["settings"]["swath_width_m"], 40.0);
 }
