@@ -52,7 +52,7 @@ pub const BARO_MAX_AGE_S: &str = "ground_baro_max_age_s";
 
 const SOURCES_GROUP: &str = "Weather sources";
 const PROVIDER_GROUP: &str = "Weather provider refresh";
-const BARO_GROUP: &str = "Fill-system barometer";
+const BARO_GROUP: &str = "Fill-system barometer (upcoming hardware)";
 
 /// The value types of a setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -161,7 +161,7 @@ pub const DEFINITIONS: &[Definition] = &[
         max: 0.0,
         step: 0.0,
         default: DefaultValue::Text(""),
-        help: "The telemetry type that carries the fill system's ground barometer pressure. Not configured: no ground barometer is used (the station has no such channel yet).",
+        help: "The telemetry type that carries the fill system's ground barometer pressure. For the upcoming fill-system barometer (new hardware). Not configured: no ground barometer is used and the surface comes from the provider's observation or the manual entry.",
     },
     Definition {
         id: BARO_P_INDEX,
@@ -606,8 +606,7 @@ fn ground_baro_view(state: &AppState, eff: &Effective) -> Value {
     }
 }
 
-pub const NO_BARO_CHANNEL: &str =
-    "no fill-system barometer channel configured (Settings › Ground Station › Weather)";
+pub const NO_BARO_CHANNEL: &str = "fill system barometer: not configured";
 
 /// The newest values of the mapped ground-barometer channels within the
 /// freshness window, read from the recent telemetry cache (newest first,
@@ -684,7 +683,7 @@ pub(crate) fn resolve(state: &AppState, extras: &FlightExtras) -> sources::Resol
     let ground = eff.baro.as_ref().and_then(|m| ground_baro(state, m, now));
     let system_note = match (&eff.baro, &ground) {
         (None, _) => Some(NO_BARO_CHANNEL.to_string()),
-        (Some(_), None) => Some("fill-system barometer: no fresh value".to_string()),
+        (Some(_), None) => Some("fill system barometer: no fresh value".to_string()),
         _ => None,
     };
     let mut forecast = planner::cached_forecast(state);

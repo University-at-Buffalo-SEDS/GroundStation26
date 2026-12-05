@@ -391,7 +391,7 @@ pub fn resolve(i: &SourceInputs) -> Resolved {
         "no gusts",
         Some(0.0),
     );
-    let ground_label = "fill-system ground barometer".to_string();
+    let ground_label = "fill system barometer".to_string();
     let mut temp_c = Vec::new();
     if let Some(g) = ground
         && let Some(t) = g.temp_c.filter(|t| t.is_finite())

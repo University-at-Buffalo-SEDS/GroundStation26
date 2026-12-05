@@ -48,9 +48,14 @@ shown "disabled". Each run records the outcome in `inputs.weather_detail`
 (every surface value and winds-aloft layer with its source and age, the
 pressure and density altitude, the source states).
 
-**Fill-system ground barometer.** The station has no such telemetry channel
-today, so the `system` source reads it through a mapping that is empty by
-default: the pressure's telemetry type, value index and unit (Pa, hPa, kPa or
+**Fill-system ground barometer** (label "fill system barometer"). For the
+upcoming fill-system barometer (new hardware, still being designed): no fill
+board publishes a barometric pressure or air temperature today, so the
+`system` source reads it through a channel mapping that is empty by default
+(shown "fill system barometer: not configured"; the surface then comes from
+the provider's observation or the manual entry, and the apogee planner's pad
+barometer behaviour is unchanged). Once the board publishes its type, set
+the pressure's telemetry type, value index and unit (Pa, hPa, kPa or
 psi absolute) and the temperature's type and index (°C), and how long a value
 stays fresh (default 120 s). The station reads the newest mapped values from
 its recent telemetry (never a scan beyond the freshness window). The rocket's

@@ -340,7 +340,7 @@ async fn the_mapped_ground_barometer_and_the_manual_entry_feed_the_weather() {
     let system = r.detail.sources.iter().find(|s| s.id == "system").unwrap();
     assert_eq!(
         system.note.as_deref(),
-        Some("fill-system barometer: no fresh value")
+        Some("fill system barometer: no fresh value")
     );
     state.cache_recent_telemetry(crate::types::TelemetryRow {
         timestamp_ms: now_ms(),
@@ -354,7 +354,7 @@ async fn the_mapped_ground_barometer_and_the_manual_entry_feed_the_weather() {
     assert_eq!(r.snapshot.surface_pressure_pa, Some(98_750.0));
     assert_eq!(
         r.detail.surface["surface_pressure_pa"].label,
-        "fill-system ground barometer"
+        "fill system barometer"
     );
     // The manual entry, newer than any fetch, sets the wind and its layers.
     update_manual(&state, &p, manual_body(1).to_string().as_bytes()).unwrap();

@@ -198,7 +198,7 @@ fn the_ground_barometer_beats_the_provider_while_fresh() {
     );
     assert_eq!(
         r.snapshot.pressure_source.as_deref(),
-        Some("fill-system ground barometer")
+        Some("fill system barometer")
     );
     // Stale: the forecast again.
     i.ground_baro.as_mut().unwrap().t_ms = NOW - 600_000;

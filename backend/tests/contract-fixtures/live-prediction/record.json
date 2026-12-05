@@ -127,7 +127,7 @@
           "enabled": true,
           "id": "system",
           "label": "Station-collected (ground barometer, rocket barometer, flight track)",
-          "note": "no fill-system barometer channel configured (Settings › Ground Station › Weather)",
+          "note": "fill system barometer: not configured",
           "used_for": []
         },
         {
