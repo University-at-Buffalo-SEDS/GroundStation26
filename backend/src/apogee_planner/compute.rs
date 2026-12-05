@@ -170,7 +170,7 @@ fn prepare_inner(
     let weather_age_s = ((now - snapshot.fetched_ms).max(0) as f64) / 1000.0;
     let (mut physics, mut physics_fit, mut residual_active) = (None, None, false);
     if settings.motor_model == "physics" {
-        let pf = hybrid_fit::cached_fit(&fire_inputs);
+        let pf = hybrid_fit::cached_fit(&crate::fire_archive::fit_records(&fire_inputs));
         let env = snapshot.environment(
             cfg.environment.wind_shear_exponent,
             cfg.environment.wind_profile_cap,
@@ -179,7 +179,11 @@ fn prepare_inner(
         let hyper = data_dir_of(state)
             .and_then(|d| read_json::<hybrid_fit::ResidualHyper>(&d, RESIDUAL_FILE))
             .unwrap_or_default();
-        let residual = hybrid_fit::residual(&pf, &hybrid_fit::fire_data(&fire_inputs), hyper);
+        let residual = hybrid_fit::residual(
+            &pf,
+            &hybrid_fit::fire_data(&crate::fire_archive::fit_records(&fire_inputs)),
+            hyper,
+        );
         residual_active = residual.is_some();
         let grain = hybrid::spec()["flight_grain"]
             .as_str()

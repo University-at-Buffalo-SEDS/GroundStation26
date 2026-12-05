@@ -156,6 +156,30 @@ pub(crate) struct FitInput {
     pub phases: Option<BurnPhases>,
 }
 
+impl FitInput {
+    /// The fields the flight predictor's motor fit reads.
+    pub(crate) fn record(&self) -> flight_predictor::hybrid_fit::FitInput {
+        flight_predictor::hybrid_fit::FitInput {
+            id: self.id.clone(),
+            fill_kg: self.fill_kg,
+            tank_psi_at_ignition: self.tank_psi_at_ignition,
+            supercharge_psi: self.supercharge_psi,
+            ambient_c: self.ambient_c,
+            impulse_ns: self.impulse_ns,
+            impulse_sigma_ns: self.impulse_sigma_ns,
+            thrust: self.thrust.clone(),
+            tank: self.tank.clone(),
+            grain: self.grain.clone(),
+            fuel_used_kg: self.fuel_used_kg,
+        }
+    }
+}
+
+/// The accepted fires as the motor fit reads them.
+pub(crate) fn fit_records(inputs: &[FitInput]) -> Vec<flight_predictor::hybrid_fit::FitInput> {
+    inputs.iter().map(FitInput::record).collect()
+}
+
 pub(crate) fn data_dir(state: &AppState) -> PathBuf {
     crate::recording_export::directory(state)
 }

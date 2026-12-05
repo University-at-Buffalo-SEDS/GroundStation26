@@ -120,7 +120,7 @@ exports of any window (`GET /api/flight_review/recording/{id}?from_ms&to_ms`,
 byte for byte as this station would (UI `docs/replay-bundle.md`, "Exports
 offline"). A window is clipped from the inputs as `read_pool` clips its read
 and reviewed with the station's code (the UI copies `flight_review/zip.rs`,
-`plot.rs`, `burn_report/thrust.rs`, `merge.rs` and `apogee_planner/hybrid.rs`
+`plot.rs`, `burn_report/thrust.rs`, `merge.rs` and `shared/flight_predictor/src/hybrid.rs`
 and ports the rest; its `scripts/check_review_port.py` checks the copies).
 Offline review exports carry no PNG charts or PDF report: they are this
 station's `?raster=false` answer. Excel/PDF reports and exports of

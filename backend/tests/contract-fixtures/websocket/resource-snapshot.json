@@ -16,6 +16,7 @@
       "/api/antenna/status",
       "/api/flight_phases",
       "/api/firmware-sim",
+      "/api/live_prediction",
       "/api/los_prediction"
     ],
     "resources": [

@@ -4,7 +4,7 @@ A physics model of the SWEET_V6 hybrid: N2O from the run tank, through the valve
 paraffin-filled ABS gyroid grain, out through a graphite nozzle. Three places use it:
 
 - the Python flight tools (`tools/flight_profile/hybrid_motor.py`, the reference implementation);
-- the station's apogee planner (`backend/src/apogee_planner/hybrid.rs`, a port);
+- the station's apogee planner (`shared/flight_predictor/src/hybrid.rs`, a port);
 - the firmware simulator's plant (FirmwareSimulator `src/bay/hybrid_motor.rs`, a byte-identical copy of the
   port).
 
@@ -17,7 +17,7 @@ design bundle. They prove they agree against shared test vectors, `motors/hybrid
 | whole burns at 10 ms | 1e-6 relative |
 
 To change the physics: edit the Python, run `hybrid_calibrate.py`, then `hybrid_vectors.py`, copy
-`motors/{hybrid_motor,sweet_v6_cea,sweet_v6_grain,hybrid_vectors}.json` to `backend/src/apogee_planner/model/`,
+`motors/{hybrid_motor,sweet_v6_cea,sweet_v6_grain,hybrid_vectors}.json` to `shared/flight_predictor/src/model/`,
 port the change to `hybrid.rs`, and copy `hybrid.rs` and the model files to FirmwareSimulator `src/bay/`. Tests in
 both repositories fail until the copies match.
 

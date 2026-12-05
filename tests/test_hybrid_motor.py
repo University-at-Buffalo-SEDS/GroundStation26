@@ -187,7 +187,7 @@ class Burns(unittest.TestCase):
 class SharedVectors(unittest.TestCase):
     def test_vectors_and_backend_copies_are_current(self):
         self.assertEqual(hybrid_vectors.main(['--check']), 0, 'run tools/flight_profile/hybrid_vectors.py')
-        model = ROOT / 'backend' / 'src' / 'apogee_planner' / 'model'
+        model = ROOT / 'shared' / 'flight_predictor' / 'src' / 'model'
         for name in ('hybrid_motor.json', 'sweet_v6_cea.json', 'sweet_v6_grain.json', 'hybrid_vectors.json'):
             self.assertEqual((model / name).read_text(), (TOOLS / 'motors' / name).read_text(), name)
 

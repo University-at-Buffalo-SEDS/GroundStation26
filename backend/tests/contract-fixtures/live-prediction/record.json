@@ -1,0 +1,340 @@
+{
+  "created_ms": 1767225600000,
+  "flight_id": "groundstation_recording.db",
+  "id": "lp-1767225600000-pre_fill_targets-0",
+  "inputs": {
+    "fill_kg": null,
+    "now_ms": 1767225600000,
+    "recovery": {
+      "last_fix": null,
+      "predicted_landing": null,
+      "stale_after_ms": 0
+    },
+    "samples": 12,
+    "seed": 1,
+    "site": {
+      "alt_msl_m": 890.0,
+      "lat_deg": 31.758,
+      "lon_deg": -102.046
+    },
+    "sources": {
+      "humidity": {
+        "age_s": null,
+        "note": "dry air",
+        "source": "not available"
+      },
+      "motor": {
+        "age_s": null,
+        "note": null,
+        "source": "physics motor model, fitted to the fire archive"
+      },
+      "supercharge_psi": {
+        "age_s": null,
+        "note": null,
+        "source": "planner nominal supercharge (the pressure target)"
+      },
+      "surface_pressure": {
+        "age_s": null,
+        "note": "standard atmosphere for the site altitude",
+        "source": "not available"
+      },
+      "tank_temp_c": {
+        "age_s": null,
+        "note": null,
+        "source": "apogee planner setting (tank temperature)"
+      },
+      "target_apogee_m": {
+        "age_s": null,
+        "note": null,
+        "source": "apogee planner setting (target apogee)"
+      },
+      "vehicle": {
+        "age_s": null,
+        "note": null,
+        "source": "SWEET_V6 (committed vehicle.json)"
+      },
+      "weather": {
+        "age_s": 600.0,
+        "note": null,
+        "source": "forecast (Open-Meteo), cached forecast"
+      },
+      "winds_aloft": {
+        "age_s": 600.0,
+        "note": null,
+        "source": "forecast (Open-Meteo), cached forecast"
+      }
+    },
+    "stage": "pre_fill_targets",
+    "supercharge_psi": 750.0,
+    "tank_temp_c": 15.0,
+    "target_apogee_m": 3048.0,
+    "weather": {
+      "fetched_ms": 1767225000000,
+      "gust_mps": 0.0,
+      "levels": [
+        {
+          "from_deg": 290.0,
+          "h_agl_m": 1000.0,
+          "speed_mps": 8.0,
+          "temp_c": 14.0
+        }
+      ],
+      "pressure_source": null,
+      "provider": "open_meteo",
+      "relative_humidity_pct": null,
+      "request_url": null,
+      "site": {
+        "alt_msl_m": 890.0,
+        "lat_deg": 31.758,
+        "lon_deg": -102.046
+      },
+      "surface_pressure_pa": null,
+      "surface_temp_c": 15.0,
+      "valid_time_ms": 1767225600000,
+      "wind_from_deg": 300.0,
+      "wind_mps": 4.0
+    }
+  },
+  "label": "Prediction (model estimate, not a measurement)",
+  "model_source": "flight_predictor reference (committed vehicle and 2026-11-16 fire)",
+  "model_version": 1,
+  "output": {
+    "created_ms": 1767225600000,
+    "current_fill": null,
+    "format": "seds.flight_predictor.result",
+    "label": "Prediction (model estimate, not a measurement)",
+    "landing_area": null,
+    "model_source": "flight_predictor reference (committed vehicle and 2026-11-16 fire)",
+    "model_version": 1,
+    "predicted": true,
+    "stage": "pre_fill_targets",
+    "targets": {
+      "fill_mass_kg": 7.2,
+      "flight": {
+        "apogee_band_m": {
+          "p05": 2487.5,
+          "p95": 4713.8
+        },
+        "apogee_m": 3048.3,
+        "drift_bearing_deg": 91.7,
+        "drift_m": 1333.7,
+        "fill_kg": 7.196,
+        "landing_lat_deg": 31.757653,
+        "landing_lon_deg": -102.0318997,
+        "landing_zone": {
+          "confidence": 0.95,
+          "lat_deg": 31.7577283,
+          "lon_deg": -102.0306798,
+          "major_bearing_deg": 85.5,
+          "polygon": [
+            [
+              31.7582426,
+              -102.0230571
+            ],
+            [
+              31.7581983,
+              -102.0231186
+            ],
+            [
+              31.7581459,
+              -102.0233094
+            ],
+            [
+              31.7580864,
+              -102.0236264
+            ],
+            [
+              31.7580208,
+              -102.0240641
+            ],
+            [
+              31.7579502,
+              -102.0246149
+            ],
+            [
+              31.7578757,
+              -102.0252695
+            ],
+            [
+              31.7577988,
+              -102.0260167
+            ],
+            [
+              31.7577206,
+              -102.0268437
+            ],
+            [
+              31.7576426,
+              -102.0277364
+            ],
+            [
+              31.757566,
+              -102.0286793
+            ],
+            [
+              31.7574922,
+              -102.0296566
+            ],
+            [
+              31.7574225,
+              -102.0306513
+            ],
+            [
+              31.757358,
+              -102.0316465
+            ],
+            [
+              31.7572998,
+              -102.0326252
+            ],
+            [
+              31.7572489,
+              -102.0335705
+            ],
+            [
+              31.7572063,
+              -102.0344665
+            ],
+            [
+              31.7571726,
+              -102.0352976
+            ],
+            [
+              31.7571484,
+              -102.0360497
+            ],
+            [
+              31.7571341,
+              -102.03671
+            ],
+            [
+              31.75713,
+              -102.037267
+            ],
+            [
+              31.7571361,
+              -102.0377114
+            ],
+            [
+              31.7571524,
+              -102.0380354
+            ],
+            [
+              31.7571785,
+              -102.0382336
+            ],
+            [
+              31.757214,
+              -102.0383026
+            ],
+            [
+              31.7572584,
+              -102.0382411
+            ],
+            [
+              31.7573107,
+              -102.0380502
+            ],
+            [
+              31.7573702,
+              -102.0377332
+            ],
+            [
+              31.7574359,
+              -102.0372956
+            ],
+            [
+              31.7575065,
+              -102.0367447
+            ],
+            [
+              31.7575809,
+              -102.0360901
+            ],
+            [
+              31.7576579,
+              -102.0353429
+            ],
+            [
+              31.7577361,
+              -102.0345159
+            ],
+            [
+              31.7578141,
+              -102.0336233
+            ],
+            [
+              31.7578907,
+              -102.0326803
+            ],
+            [
+              31.7579645,
+              -102.0317031
+            ],
+            [
+              31.7580342,
+              -102.0307084
+            ],
+            [
+              31.7580987,
+              -102.0297132
+            ],
+            [
+              31.7581569,
+              -102.0287345
+            ],
+            [
+              31.7582077,
+              -102.0277891
+            ],
+            [
+              31.7582504,
+              -102.0268932
+            ],
+            [
+              31.7582841,
+              -102.026062
+            ],
+            [
+              31.7583083,
+              -102.0253099
+            ],
+            [
+              31.7583226,
+              -102.0246497
+            ],
+            [
+              31.7583267,
+              -102.0240926
+            ],
+            [
+              31.7583205,
+              -102.0236483
+            ],
+            [
+              31.7583043,
+              -102.0233242
+            ],
+            [
+              31.7582782,
+              -102.023126
+            ]
+          ],
+          "semi_major_m": 723.0,
+          "semi_minor_m": 34.1
+        },
+        "max_speed_mps": 232.4,
+        "rail_exit_mps": 41.0,
+        "supercharge_psi": 750.0,
+        "time_to_apogee_s": 25.86
+      },
+      "pressure_psi": 750.0,
+      "reachable": true,
+      "target_apogee_m": 3048.0
+    },
+    "warnings": []
+  },
+  "predicted": true,
+  "seq": null,
+  "stage": "pre_fill_targets"
+}

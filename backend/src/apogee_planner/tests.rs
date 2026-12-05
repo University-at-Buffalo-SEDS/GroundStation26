@@ -49,7 +49,7 @@ fn model_copies_match_tools_flight_profile() {
     assert_eq!(
         flight::VEHICLE_JSON,
         std::fs::read_to_string(tools.join("vehicle.json")).unwrap(),
-        "copy tools/flight_profile/vehicle.json to backend/src/apogee_planner/model/"
+        "copy tools/flight_profile/vehicle.json to shared/flight_predictor/src/model/"
     );
     for (copy, name) in [
         (hybrid::SPEC_JSON, "hybrid_motor.json"),
@@ -60,13 +60,13 @@ fn model_copies_match_tools_flight_profile() {
         assert_eq!(
             copy,
             std::fs::read_to_string(tools.join("motors").join(name)).unwrap(),
-            "copy tools/flight_profile/motors/{name} to backend/src/apogee_planner/model/"
+            "copy tools/flight_profile/motors/{name} to shared/flight_predictor/src/model/"
         );
     }
     assert_eq!(
         flight::THRUST_CSV,
         std::fs::read_to_string(tools.join("motors/testfire_20261116.csv")).unwrap(),
-        "copy the thrust curve to backend/src/apogee_planner/model/"
+        "copy the thrust curve to shared/flight_predictor/src/model/"
     );
     let reference =
         flight::Motor::from_config(&flight::Config::reference().motor, flight::THRUST_CSV);

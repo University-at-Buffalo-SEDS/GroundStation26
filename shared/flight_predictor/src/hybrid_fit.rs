@@ -18,8 +18,7 @@
 //!   else from [`ResidualHyper::default`]. The interface takes any model that
 //!   maps features to (mean, variance), so a small network exported as JSON
 //!   weights can replace the GP later.
-use super::hybrid::{self, Params};
-use crate::fire_archive::FitInput;
+use crate::hybrid::{self, Params};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
@@ -39,6 +38,24 @@ const ETA_CSTAR_MAX: f64 = 0.95;
 const ETA_BARRIER: f64 = 0.01;
 const DT: f64 = 0.01;
 pub const MIN_RESIDUAL_FIRES: usize = 3;
+
+/// One accepted fire as the motor fit reads it (the station's fire archive
+/// fills it from each accepted fire record).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FitInput {
+    pub id: String,
+    pub fill_kg: f64,
+    pub tank_psi_at_ignition: Option<f64>,
+    pub supercharge_psi: Option<f64>,
+    pub ambient_c: Option<f64>,
+    pub impulse_ns: f64,
+    pub impulse_sigma_ns: f64,
+    /// Thrust (t s, N) and tank pressure (t s, psig) from the ignition reference.
+    pub thrust: Vec<[f64; 2]>,
+    pub tank: Vec<[f64; 2]>,
+    pub grain: Option<String>,
+    pub fuel_used_kg: Option<f64>,
+}
 
 /// One accepted fire, ready for the model.
 #[derive(Clone, Debug, PartialEq)]
@@ -584,74 +601,4 @@ pub fn residual(fit: &PhysicsFit, fires: &[FireData], hyper: ResidualHyper) -> O
         })
         .collect();
     Gp::fit(hyper, &points)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn seed_inputs() -> Vec<FitInput> {
-        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("hybrid-fit-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        crate::fire_archive::ensure_seeded(&dir).unwrap();
-        let f = crate::fire_archive::fit_inputs_in(&dir);
-        let _ = std::fs::remove_dir_all(&dir);
-        f
-    }
-
-    #[test]
-    fn the_station_fit_of_the_seed_matches_the_python_calibration() {
-        let inputs = seed_inputs();
-        assert_eq!(inputs.len(), 1, "the 2026-11-16 seed is the accepted fire");
-        assert!(inputs[0].tank.len() > 50, "the seed ships its tank trace");
-        let fires = fire_data(&inputs);
-        let f = fit(&fires).unwrap();
-        let spec = &hybrid::spec()["calibrated"]["values"];
-        for (k, v) in &f.values {
-            let want = spec[k].as_f64().unwrap();
-            assert!(
-                (v / want - 1.0).abs() < 0.05,
-                "{k}: station {v} vs hybrid_calibrate.py {want}"
-            );
-        }
-        let q = &f.quality[0];
-        assert!(q.impulse_error_pct.abs() < 8.0, "{q:?}");
-        assert!(
-            q.thrust_rms_n < 320.0 && q.tank_rms_psi.unwrap() < 10.0,
-            "{q:?}"
-        );
-    }
-
-    #[test]
-    fn the_residual_is_off_below_three_fires_and_learns_a_bias_above() {
-        let fit = spec_fit();
-        let inputs = seed_inputs();
-        let one = fire_data(&inputs);
-        assert!(residual(&fit, &one, ResidualHyper::default()).is_none());
-        // Synthetic: three more fires at other fills that all came in 10 % above the physics.
-        let p = fit.params(Some(hybrid::fire_grain()));
-        let mut fires = one.clone();
-        for (i, fill) in [4.5, 6.5, 7.5].iter().enumerate() {
-            let b = hybrid::simulate(&p, hybrid::data(), *fill, 0.0, 0.0, p.test_ambient_pa, 0.01);
-            let mut f = one[0].clone();
-            f.id = format!("synthetic-{i}");
-            f.fill_kg = *fill;
-            f.tank_c = 0.0;
-            f.impulse_ns = 1.10 * b.summary.impulse_ns;
-            f.impulse_sigma_ns = 0.03 * f.impulse_ns;
-            fires.push(f);
-        }
-        let gp = residual(&fit, &fires, ResidualHyper::default()).unwrap();
-        let area0 = hybrid::data().grain(&p.grain).at(0.0).0;
-        let (m, v) = gp.predict(&features(6.0, 0.0, 0.0, area0));
-        assert!(m > 0.03 && m < 0.12, "learns most of the +10 %: {m}");
-        assert!(
-            v < ResidualHyper::default().signal_sigma.powi(2),
-            "and is surer near the data: {v}"
-        );
-        let (_, far) = gp.predict(&features(6.0, 900.0, 30.0, area0));
-        assert!(far > v, "less sure far from the fires");
-    }
 }

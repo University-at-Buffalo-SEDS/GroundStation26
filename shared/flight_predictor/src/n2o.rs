@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn the_measured_tank_at_fifteen_percent_ullage_holds_about_11_kg() {
         // 967.45 in³ = 15.8537 L: 10.6 kg liquid + 0.4 kg vapour at 20 °C
-        let v = crate::apogee_planner::DEFAULT_TANK_VOLUME_L;
+        let v = crate::DEFAULT_TANK_VOLUME_L;
         let m = max_fill_kg(v, 0.15, 20.0);
         assert!((m - 10.97).abs() < 0.05, "{m}");
         assert!(
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn supercharge_raises_the_mean_pressure_only_above_vapour_pressure() {
-        let v = crate::apogee_planner::DEFAULT_TANK_VOLUME_L;
+        let v = crate::DEFAULT_TANK_VOLUME_L;
         let pv = vapour_pressure_psig(10.0);
         let self_p = mean_liquid_phase_pressure_pa(v, 6.0, 10.0, pv - 50.0);
         assert!((self_p - SELF_PRESSURISED_FACTOR * vapour_pressure_pa(10.0)).abs() < 1.0);

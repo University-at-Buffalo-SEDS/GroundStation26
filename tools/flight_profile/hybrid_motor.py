@@ -3,7 +3,7 @@
 paraffin-in-ABS grain -> nozzle (docs/hybrid-motor-model.md).
 
 This file is the reference implementation. The station's apogee planner
-(backend/src/apogee_planner/hybrid.rs) and the firmware simulator's plant
+(shared/flight_predictor/src/hybrid.rs) and the firmware simulator's plant
 (FirmwareSimulator src/bay/hybrid_motor.rs) are ports of it; all three check
 themselves against motors/hybrid_vectors.json (hybrid_vectors.py writes it).
 Change the physics here first, regenerate the vectors, then port.

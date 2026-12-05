@@ -15,7 +15,7 @@ injector_cd, eta_cstar, wall_coupling, regression_scale and throat_d_m to
 each fire's thrust curve, tank pressure trace (tank.csv, when the archive
 has one) and total impulse, with log-normal priors from
 motors/hybrid_motor.json. The station repeats
-stage 2 on its own archive (backend/src/apogee_planner/hybrid_fit.rs) with
+stage 2 on its own archive (shared/flight_predictor/src/hybrid_fit.rs) with
 the same residuals, so new accepted fires refine the fit there without this
 script; the planner reports the result.
 

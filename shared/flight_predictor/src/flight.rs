@@ -377,7 +377,7 @@ impl GustState {
 
 impl Environment {
     /// vehicle.json's own environment (the reference cases).
-    #[cfg(test)]
+    /// The vehicle file's own environment (tests and offline checks).
     pub fn from_config(cfg: &Config) -> Self {
         let e = &cfg.environment;
         Self {

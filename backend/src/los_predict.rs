@@ -792,7 +792,7 @@ fn last_fix(fixes: &VecDeque<Gps>, origin: &Origin) -> Option<LastFix> {
     })
 }
 
-fn in_flight(s: FlightState) -> bool {
+pub(crate) fn in_flight(s: FlightState) -> bool {
     matches!(
         s,
         FlightState::Launch
@@ -813,7 +813,7 @@ fn station_position(m: &Model) -> Option<(f64, f64)> {
 }
 
 /// The flight phase now: the FC's detailed phase, else the station's state.
-fn current_phase(state: &AppState) -> Option<Phase> {
+pub(crate) fn current_phase(state: &AppState) -> Option<Phase> {
     let local = state.local_flight_state_snapshot();
     let detailed = state
         .fc_phase
@@ -1194,6 +1194,39 @@ pub(crate) fn view(state: &AppState) -> Value {
         }
     }
     v
+}
+
+/// Recent rocket GPS fixes (receipt ms, lat, lon, alt MSL, source), oldest
+/// first, and the rocket-position staleness threshold (ms): the live
+/// predictor's inputs (crate::live_prediction).
+pub(crate) fn rocket_fixes() -> (Vec<(i64, f64, f64, f64, &'static str)>, i64) {
+    let inner = rt().lock().unwrap();
+    let fixes = inner
+        .fixes
+        .iter()
+        .map(|g| {
+            (
+                g.t_ms,
+                g.lat,
+                g.lon,
+                g.alt,
+                if g.rf { "RF GPS" } else { "FC GPS" },
+            )
+        })
+        .collect();
+    (fixes, (inner.settings.timeout_s * 1000.0) as i64)
+}
+
+/// The predicted landing (lat, lon, t_ms) while the signal is lost.
+pub(crate) fn predicted_landing() -> Option<(f64, f64, i64)> {
+    let inner = rt().lock().unwrap();
+    inner.predicting.as_ref()?;
+    let l = &inner.last_view.as_ref()?["landing"];
+    Some((
+        l["lat_deg"].as_f64()?,
+        l["lon_deg"].as_f64()?,
+        l["t_ms"].as_i64()?,
+    ))
 }
 
 /// The watch's predicted target while predicting: (lat, lon, alt, age ms).

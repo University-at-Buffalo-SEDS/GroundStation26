@@ -113,6 +113,7 @@ mod launch_mode_gate;
 mod launch_site;
 mod layout;
 mod link_health;
+mod live_prediction;
 mod loadcell;
 mod loadcell_zero;
 mod log_redaction;
@@ -1464,6 +1465,8 @@ async fn main() -> anyhow::Result<()> {
     crate::proximity_lock::spawn_tick(state.clone());
     // Loss-of-signal drift prediction (advisory).
     crate::los_predict::spawn_tick(state.clone());
+    // The live predictor (advisory): targets, fill estimate, path, landing area.
+    crate::live_prediction::spawn(state.clone());
     crate::recovery_search::spawn_tick(state.clone());
     let _valve_report_health = tokio::spawn(crate::valve_report_health::service(
         state.clone(),

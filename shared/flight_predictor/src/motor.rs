@@ -6,8 +6,8 @@
 //! by b = (I/I_ref)/a on the time axis. c_ref and n are fitted from the
 //! accepted archive fires (weighted least squares in log space with a prior on
 //! n), so the uncertainty shrinks as fires accumulate.
-use super::flight::{Config, Motor, THRUST_CSV};
-use super::n2o;
+use crate::flight::{Config, Motor, THRUST_CSV};
+use crate::n2o;
 use serde::{Deserialize, Serialize};
 
 /// The 2026-11-16 fire the base curve comes from.
@@ -42,15 +42,10 @@ pub fn mean_pressure_for_fire(
         (Some(p), _) => {
             let t = n2o::saturation_temperature_c((p + n2o::ATM_PSI) * n2o::PA_PER_PSI);
             let sc = supercharge_psig.unwrap_or(p).max(p);
-            n2o::mean_liquid_phase_pressure_pa(
-                crate::apogee_planner::DEFAULT_TANK_VOLUME_L,
-                fill_kg,
-                t,
-                sc,
-            )
+            n2o::mean_liquid_phase_pressure_pa(crate::DEFAULT_TANK_VOLUME_L, fill_kg, t, sc)
         }
         (None, Some(t)) => n2o::mean_liquid_phase_pressure_pa(
-            crate::apogee_planner::DEFAULT_TANK_VOLUME_L,
+            crate::DEFAULT_TANK_VOLUME_L,
             fill_kg,
             t,
             supercharge_psig.unwrap_or(0.0),
@@ -212,7 +207,7 @@ pub fn motor_for_fill(
     impulse_factor: f64,
 ) -> FillMotor {
     let base = Motor::from_config(
-        &super::flight::MotorCfg {
+        &crate::flight::MotorCfg {
             total_impulse_ns: None,
             ..cfg.motor.clone()
         },
@@ -237,9 +232,9 @@ pub fn motor_for_fill(
 /// station's fit values, its impulse uncertainty and the learned residual when there is one.
 #[derive(Clone)]
 pub struct PhysicsMotor {
-    pub params: super::hybrid::Params,
+    pub params: crate::hybrid::Params,
     pub sigma_rel: f64,
-    pub residual: Option<super::hybrid_fit::Gp>,
+    pub residual: Option<crate::hybrid_fit::Gp>,
     /// Ambient pressure at the pad (Pa): the curve is computed there and corrected with altitude in flight.
     pub pad_pa: f64,
 }
@@ -285,9 +280,9 @@ pub fn physics_burn_for_fill(
     supercharge_psig: f64,
     tank_volume_l: f64,
     impulse_factor: f64,
-) -> (FillMotor, super::hybrid::Burn, f64) {
-    use super::hybrid;
-    use super::hybrid_fit::ResidualModel;
+) -> (FillMotor, crate::hybrid::Burn, f64) {
+    use crate::hybrid;
+    use crate::hybrid_fit::ResidualModel;
     let mut p = pm.params.clone();
     p.tank_volume_l = tank_volume_l;
     let b = hybrid::simulate(
@@ -303,7 +298,7 @@ pub fn physics_burn_for_fill(
     let (mut k, mut var) = (impulse_factor, pm.sigma_rel.powi(2));
     if let Some(gp) = &pm.residual {
         let area0 = hybrid::data().grain(&p.grain).at(0.0).0;
-        let (mean, v) = gp.predict(&super::hybrid_fit::features(
+        let (mean, v) = gp.predict(&crate::hybrid_fit::features(
             fill_kg,
             supercharge_psig,
             tank_c,
@@ -399,7 +394,7 @@ mod tests {
             REF_FILL_KG,
             t,
             0.0,
-            crate::apogee_planner::DEFAULT_TANK_VOLUME_L,
+            crate::DEFAULT_TANK_VOLUME_L,
             1.0,
         );
         assert!(
@@ -417,15 +412,7 @@ mod tests {
             fit.p_ref_pa
         );
         // More fill burns longer at the same pressure; a supercharge burns harder.
-        let big = motor_for_fill(
-            &cfg,
-            &fit,
-            7.5,
-            t,
-            0.0,
-            crate::apogee_planner::DEFAULT_TANK_VOLUME_L,
-            1.0,
-        );
+        let big = motor_for_fill(&cfg, &fit, 7.5, t, 0.0, crate::DEFAULT_TANK_VOLUME_L, 1.0);
         assert!(big.motor.burn_s() > base.burn_s());
         let hard = motor_for_fill(
             &cfg,
@@ -433,7 +420,7 @@ mod tests {
             REF_FILL_KG,
             t,
             750.0,
-            crate::apogee_planner::DEFAULT_TANK_VOLUME_L,
+            crate::DEFAULT_TANK_VOLUME_L,
             1.0,
         );
         assert!(hard.motor.impulse > m.motor.impulse);
