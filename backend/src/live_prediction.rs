@@ -594,6 +594,12 @@ fn view_of(inner: &Inner, fs: FlightState) -> Value {
     })
 }
 
+/// The newest in-flight prediction (the status's `in_flight`), read in-process
+/// by Mission Live's trajectory (media/program/trajectory.rs).
+pub(crate) fn in_flight_view() -> Option<Value> {
+    rt().lock().unwrap().path.clone()
+}
+
 /// `GET /api/live_prediction`.
 pub(crate) fn view(state: &AppState) -> Value {
     let fs = flight_state(state);
