@@ -286,7 +286,7 @@ def cmd_build(a) -> int:
         elif lc_pin:
             cmd += ["--launchcore", f"{lc_repo}@{resolve_ref(lc_repo, lc_pin)}"]
         elif (workspace / "SEDSLaunchCore").exists() is False:
-            cmd += ["--launchcore", f"{lc_repo}@e2eea7d94245168dc63d31e160f4cb7bdc7688c3"]
+            cmd += ["--launchcore", f"{lc_repo}@{LAUNCHCORE_PIN}"]
         if a.factory:
             cmd.append("--factory")
         if a.filex:
@@ -352,7 +352,7 @@ def cmd_status(a) -> int:
 
 
 STAGE_REPOS = ["FirmwareSimulator", "SEDSnet", "SEDSLaunchCore", *NODE_REPO.values()]
-LAUNCHCORE_PIN = "e2eea7d94245168dc63d31e160f4cb7bdc7688c3"
+LAUNCHCORE_PIN = "125b7dbfc24bb26b0c782a82b4ac257d8ae9e90c"  # LaunchCore 3.0.0, the boards' pin (cmake/launchcore_stm32.cmake)
 FILEX_PIN = ("firmware-public439-qualification-20261103/deps/DAQ-Board/filex-src", "b93ac4ae77ee12196f15f341cffb0a9810d2484f")
 
 
