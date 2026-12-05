@@ -164,21 +164,21 @@ fn default_stats() -> Vec<BroadcastStat> {
     [
         (
             "Altitude",
-            "GPS_DATA",
+            "GPS_NAV",
             Some(Board::RFBoard.sender_id()),
             2,
             "m",
         ),
         (
             "Latitude",
-            "GPS_DATA",
+            "GPS_NAV",
             Some(Board::RFBoard.sender_id()),
             0,
             "°",
         ),
         (
             "Longitude",
-            "GPS_DATA",
+            "GPS_NAV",
             Some(Board::RFBoard.sender_id()),
             1,
             "°",

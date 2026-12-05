@@ -250,7 +250,7 @@ fn extract(data: &Data) -> Series {
                         s.baro_alt.push((r.t_ms, a));
                     }
                 }
-                "GPS_DATA" => push_gps(&mut s.gps, r.t_ms, r.v(0), r.v(1), r.v(2)),
+                "GPS_DATA" | "GPS_NAV" => push_gps(&mut s.gps, r.t_ms, r.v(0), r.v(1), r.v(2)),
                 "VEHICLE_SPEED" => {
                     if let Some(x) = r.v(0) {
                         s.gs_speed.push((r.t_ms, x.abs()));

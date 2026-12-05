@@ -87,7 +87,7 @@ pub fn samples(row: &TelemetryRow) -> Vec<(Quantity, f64, &'static str, u8)> {
                 out.push((Quantity::Altitude, alt, "Barometer altitude", 1));
             }
         }
-        "GPS_DATA" => {
+        "GPS_DATA" | "GPS_NAV" => {
             if let Some(alt) = v(2) {
                 out.push((Quantity::Altitude, alt, "GPS altitude", 2));
             }

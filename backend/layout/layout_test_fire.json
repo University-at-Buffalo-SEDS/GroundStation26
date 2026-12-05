@@ -3465,6 +3465,7 @@
   "flight_phase_version": 1,
   "gps": {
     "data_types": [
+      "GPS_NAV",
       "GPS_DATA",
       "GPS",
       "ROCKET_GPS"
@@ -3507,6 +3508,10 @@
     {
       "id": "gps_altitude",
       "channels": [
+        {
+          "data_type": "GPS_NAV",
+          "index": 2
+        },
         {
           "data_type": "GPS_DATA",
           "index": 2

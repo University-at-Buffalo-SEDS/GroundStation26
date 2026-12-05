@@ -54,16 +54,21 @@ pub(in crate::telemetry_task) fn normalized_gps_values(
     sender_id: &str,
     raw_values: &[Option<f32>],
 ) -> Vec<Option<f32>> {
-    let lat = raw_values.first().copied().flatten();
-    let lon = raw_values.get(1).copied().flatten();
-    let alt = raw_values.get(2).copied().flatten();
+    // Keep every element: GPS_NAV (11 values: position, NED velocity,
+    // accuracies, fix type, satellites) or GPS_DATA (3). Readers decode both
+    // through crate::gps_fix::GpsFix. Anything shorter than lat/lon/alt is
+    // padded so the position indices stay addressable.
+    let mut values = raw_values.to_vec();
+    if values.len() < crate::gps_fix::GPS_DATA_LEN {
+        values.resize(crate::gps_fix::GPS_DATA_LEN, None);
+    }
 
     {
         let mut fixes = state.latest_gps_fix_by_sender.lock().unwrap();
-        fixes.insert(sender_id.to_string(), vec![lat, lon, alt]);
+        fixes.insert(sender_id.to_string(), values.clone());
     }
 
-    vec![lat, lon, alt]
+    values
 }
 pub(in crate::telemetry_task) fn f32_values_from_payload_bytes(
     bytes: &[u8],
@@ -217,14 +222,11 @@ pub(in crate::telemetry_task) fn telemetry_rows_from_packet_values(
             .unwrap_or_default();
     }
     match pkt.data_type() {
-        ty if ty == crate::telemetry_schema::data_type("GPS_DATA") => {
+        ty if ty == crate::telemetry_schema::data_type("GPS_DATA")
+            || ty == crate::telemetry_schema::data_type("GPS_NAV") =>
+        {
             values = normalized_gps_values(state, sender_id, &values);
-            vec![(
-                crate::telemetry_schema::data_type("GPS_DATA")
-                    .as_str()
-                    .to_string(),
-                values,
-            )]
+            vec![(ty.as_str().to_string(), values)]
         }
         ty if ty == crate::telemetry_schema::data_type("IMU_DATA") => split_imu_values(&values)
             .map(|(accel, gyro)| {

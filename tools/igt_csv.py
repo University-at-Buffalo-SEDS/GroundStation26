@@ -379,7 +379,7 @@ def from_recording(path: Path, t0: str, imu_sender: str, gps_sender: str) -> dic
                 samples['IMU'].append((stamp, value))
             elif dtype == 'BAROMETER_DATA' and len(value) >= 3 and sender in (imu_sender, ''):
                 samples['BARO'].append((stamp, value[:3]))
-            elif dtype == 'GPS_DATA' and len(value) >= 3 and sender in (gps_sender, ''):
+            elif dtype in ('GPS_DATA', 'GPS_NAV') and len(value) >= 3 and sender in (gps_sender, ''):
                 samples['GPS'].append((stamp, value[:3]))
             elif dtype == 'SIM_SAMPLE' and len(value) == 8 and int(value[0]) in (1, 2, 3):
                 kind = {1: 'IMU', 2: 'BARO', 3: 'GPS'}[int(value[0])]

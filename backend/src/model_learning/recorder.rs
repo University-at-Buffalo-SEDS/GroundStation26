@@ -45,7 +45,7 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
     };
     let t_s = (row.timestamp_ms - rec.start_ms) as f64 / 1000.0;
     match row.data_type.as_str() {
-        "GPS_DATA" => {
+        "GPS_DATA" | "GPS_NAV" => {
             if let (Some(lat), Some(lon)) = (v(0), v(1))
                 && (lat != 0.0 || lon != 0.0)
                 && lat.abs() <= 90.0

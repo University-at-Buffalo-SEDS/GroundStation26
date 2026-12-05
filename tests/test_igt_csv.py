@@ -128,6 +128,8 @@ class RecordingTests(unittest.TestCase):
             rows.append([i + 2, 1000 + t, 1000 + t, 'FC', 'BAROMETER_DATA', json.dumps([t / 1000, 101000, 20]), ''])
         rows.append([999, 1500, 1500, 'RF', 'GPS_DATA', json.dumps([31.758, -102.046, 890]), ''])
         rows.append([998, 1600, 1600, 'RF', 'GPS_DATA', json.dumps([31.758, -102.046, 891]), ''])
+        # The RF board's GPS_NAV (11 values) is a GPS fix too: position first.
+        rows.append([996, 1700, 1700, 'RF', 'GPS_NAV', json.dumps([31.758, -102.046, 892, 0, 0, -1, 2.5, 4, 0.3, 3, 12]), ''])
         rows.append([997, 900, 900, 'FC', 'BAROMETER_DATA', json.dumps([5, 101000, 20]), ''])  # before T0: dropped
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / 'rec.csv'
@@ -141,7 +143,8 @@ class RecordingTests(unittest.TestCase):
             self.assertEqual(baro[0][0], 0)
             self.assertEqual(baro[1][:2], [20, 0.02])
             _, gps = read_rows(out / 'IGT/GPS0.CSV')
-            self.assertEqual([g[0] for g in gps], [500, 600])
+            self.assertEqual([g[0] for g in gps], [500, 600, 700])
+            self.assertEqual(len(gps[2]), len(gps[0]))
 
     def test_fc_sd_log_with_the_format_block(self):
         # FC SD files now carry '# seds-sd' metadata lines after the header.

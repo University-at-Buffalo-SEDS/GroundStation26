@@ -38,7 +38,12 @@ fn shipped_layouts_name_the_seds_bindings() {
         assert_eq!(
             layout.gps,
             Some(GpsLayout {
-                data_types: vec!["GPS_DATA".into(), "GPS".into(), "ROCKET_GPS".into()],
+                data_types: vec![
+                    "GPS_NAV".into(),
+                    "GPS_DATA".into(),
+                    "GPS".into(),
+                    "ROCKET_GPS".into(),
+                ],
                 lat_index: 0,
                 lon_index: 1,
                 alt_index: 2,

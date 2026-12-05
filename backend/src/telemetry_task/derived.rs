@@ -317,7 +317,7 @@ fn update_vehicle_speed_state(
                 );
             }
         }
-        dt if dt == &*crate::telemetry_schema::data_type("GPS_DATA").as_str() => {
+        dt if crate::gps_fix::is_rocket_gps_type(dt) => {
             if let Some(altitude_m) = values.get(2).copied().flatten()
                 && altitude_m.is_finite()
             {

@@ -6,7 +6,8 @@ impl Mesh {
     pub(super) fn classify_namespace(&mut self, bytes: &[u8], uplink: bool) -> Option<FrameClass> {
         fn canonical(bytes: &[u8]) -> Option<FrameClass> {
             let p = sedsnet::wire_format::peek_frame_info(bytes).ok()?;
-            let gps = p.envelope.ty == crate::telemetry_schema::data_type("GPS_DATA");
+            let gps = p.envelope.ty == crate::telemetry_schema::data_type("GPS_DATA")
+                || p.envelope.ty == crate::telemetry_schema::data_type("GPS_NAV");
             // ABORT's schema priority is 0 (class Error), the lowest here: a
             // relayed Abort waited behind relayed telemetry and expired.
             let abort = p.envelope.ty == crate::telemetry_schema::data_type("ABORT");

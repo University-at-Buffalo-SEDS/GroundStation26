@@ -378,6 +378,116 @@
         ],
         "subtabs": [
           {
+            "id": "gps_nav",
+            "label": "RF Nav Fix",
+            "data_type": "GPS_NAV",
+            "channels": [
+              "Lat",
+              "Lon",
+              "Altitude MSL",
+              "Vel N (m/s)",
+              "Vel E (m/s)",
+              "Vel D (m/s)",
+              "H acc (m)",
+              "V acc (m)",
+              "Speed acc (m/s)",
+              "Fix type (0 none, 2 2D, 3 3D, 4 GNSS+DR)",
+              "Satellites"
+            ],
+            "channel_formatters": [
+              {
+                "precision": 7
+              },
+              {
+                "precision": 7
+              },
+              {},
+              {},
+              {},
+              {},
+              {},
+              {},
+              {},
+              {},
+              {}
+            ],
+            "chart": {
+              "enabled": false
+            },
+            "summary_items": [
+              {
+                "label": "Lat",
+                "data_type": "GPS_NAV",
+                "index": 0,
+                "formatter": {
+                  "precision": 7
+                },
+                "display_filter": {
+                  "enabled": false,
+                  "kind": "raw"
+                }
+              },
+              {
+                "label": "Lon",
+                "data_type": "GPS_NAV",
+                "index": 1,
+                "formatter": {
+                  "precision": 7
+                },
+                "display_filter": {
+                  "enabled": false,
+                  "kind": "raw"
+                }
+              },
+              {
+                "label": "Altitude MSL",
+                "data_type": "GPS_NAV",
+                "index": 2,
+                "display_filter": {
+                  "enabled": false,
+                  "kind": "raw"
+                }
+              },
+              {
+                "label": "H acc (m)",
+                "data_type": "GPS_NAV",
+                "index": 6,
+                "display_filter": {
+                  "enabled": false,
+                  "kind": "raw"
+                }
+              },
+              {
+                "label": "Fix type",
+                "data_type": "GPS_NAV",
+                "index": 9,
+                "formatter": {
+                  "kind": "integer"
+                },
+                "display_filter": {
+                  "enabled": false,
+                  "kind": "raw"
+                }
+              },
+              {
+                "label": "Satellites",
+                "data_type": "GPS_NAV",
+                "index": 10,
+                "formatter": {
+                  "kind": "integer"
+                },
+                "display_filter": {
+                  "enabled": false,
+                  "kind": "raw"
+                }
+              }
+            ],
+            "display_filter": {
+              "enabled": false,
+              "kind": "raw"
+            }
+          },
+          {
             "id": "gps_fix",
             "label": "GPS Fix",
             "data_type": "GPS_DATA",
@@ -4464,6 +4574,7 @@
   "flight_phase_version": 1,
   "gps": {
     "data_types": [
+      "GPS_NAV",
       "GPS_DATA",
       "GPS",
       "ROCKET_GPS"
@@ -4506,6 +4617,10 @@
     {
       "id": "gps_altitude",
       "channels": [
+        {
+          "data_type": "GPS_NAV",
+          "index": 2
+        },
         {
           "data_type": "GPS_DATA",
           "index": 2

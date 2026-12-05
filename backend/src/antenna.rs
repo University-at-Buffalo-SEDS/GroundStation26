@@ -237,23 +237,33 @@ fn observe_at_epoch(
     epoch: u16,
     network_utc_ms: Option<u64>,
 ) {
-    if row.data_type == "GPS_DATA" {
-        let index = match row.sender_id.as_str() {
-            "RF" => 0,
-            "FC" => 1,
+    // Rocket fixes: RF GPS_NAV (11 values), FC GPS_DATA, and RF GPS_DATA
+    // from boards (and recordings) before GPS_NAV.
+    if crate::gps_fix::is_rocket_gps_type(&row.data_type) {
+        let index = match (row.sender_id.as_str(), row.data_type.as_str()) {
+            ("RF", _) => 0,
+            ("FC", crate::gps_fix::GPS_DATA) => 1,
             _ => return,
         };
         let Some(age_ms) = source_fix_age_ms(source_ms, network_utc_ms) else {
             return;
         };
-        let value = |i: usize| row.values.get(i).copied().flatten().map(f64::from);
-        if let (Some(latitude), Some(longitude)) = (value(0), value(1)) {
+        // GPS_DATA carries 3 values; GPS_NAV adds fix type and accuracies.
+        // A GPS_NAV sample reporting no fix is ignored, a 2D fix has no
+        // altitude, and h_acc (when known) becomes the fix accuracy.
+        let gps = crate::gps_fix::GpsFix::from_values(&row.values);
+        if !gps.has_fix() {
+            return;
+        }
+        if let (Some(latitude), Some(longitude)) =
+            (gps.lat_deg.map(f64::from), gps.lon_deg.map(f64::from))
+        {
             let fix = Fix {
                 latitude,
                 longitude,
-                altitude_m: value(2),
+                altitude_m: gps.alt_m.filter(|_| gps.altitude_valid()).map(f64::from),
                 altitude_reference: AltitudeReference::MeanSeaLevel,
-                accuracy_m: None,
+                accuracy_m: gps.h_acc_m.map(f64::from),
                 geoid_separation_m: None,
                 age_ms,
                 stale: false,
@@ -604,7 +614,7 @@ pub fn decode_position(data: &[u8]) -> Option<Fix> {
     };
     (fix.valid() && fix.age_ms <= FIX_FRESH_MS).then_some(fix)
 }
-/// RF only emits GPS_DATA when gps_has_fix() is true. FC's GPS_DATA contains
+/// RF only emits GPS_NAV (GPS_DATA before it) when it has a fix. FC's GPS_DATA contains
 /// filtered/relative coordinates and cannot prove a current receiver lock.
 pub fn rocket_launch_fix_locked() -> bool {
     cache().lock().unwrap().rocket[0]
@@ -783,9 +793,56 @@ mod tests {
         let value = locked.rocket[0].as_ref().unwrap().snapshot();
         assert_eq!(value.latitude, 43.0);
         assert!(value.age_ms >= 1200 && value.age_ms < 2000);
+        assert_eq!(value.accuracy_m, None, "GPS_DATA rows carry no accuracy");
         drop(locked);
+        // RF GPS_NAV (11 values): h_acc becomes the accuracy; no-fix samples
+        // are ignored; a 2D fix has no altitude and so cannot lock.
+        clear_rocket_fix_for_test();
+        row.data_type = "GPS_NAV".into();
+        let v2 = |fix_type: u8| {
+            crate::gps_fix::nav_values(
+                43.5,
+                -78.0,
+                150.0,
+                Some([1.0, 0.0, 0.0]),
+                Some(2.5),
+                Some(4.0),
+                Some(0.3),
+                fix_type,
+                12,
+            )
+            .iter()
+            .map(|v| Some(*v))
+            .collect::<Vec<_>>()
+        };
+        row.values = v2(0);
+        observe_at(&row, Some(now - 500), Some(now));
+        assert!(cache().lock().unwrap().rocket[0].is_none());
+        row.values = v2(2);
+        observe_at(&row, Some(now - 500), Some(now));
+        let value = cache().lock().unwrap().rocket[0]
+            .as_ref()
+            .unwrap()
+            .snapshot();
+        assert_eq!(value.altitude_m, None);
+        assert_eq!(value.accuracy_m, Some(2.5));
+        assert!(!rocket_launch_fix_locked());
+        row.values = v2(3);
+        observe_at(&row, Some(now - 400), Some(now));
+        let value = cache().lock().unwrap().rocket[0]
+            .as_ref()
+            .unwrap()
+            .snapshot();
+        assert_eq!(value.altitude_m, Some(150.0));
+        assert!(rocket_launch_fix_locked());
+        // An FC GPS_NAV is not a rocket fix source.
         clear_rocket_fix_for_test();
         row.sender_id = "FC".into();
+        observe_at(&row, Some(now), Some(now));
+        assert!(cache().lock().unwrap().rocket[1].is_none());
+        row.data_type = "GPS_DATA".into();
+        row.values = vec![Some(43.0), Some(-78.0), Some(150.0)];
+        clear_rocket_fix_for_test();
         observe_at(&row, Some(now), Some(now));
         assert!(cache().lock().unwrap().rocket[0].is_none());
     }

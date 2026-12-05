@@ -306,6 +306,7 @@ above 15 V (`telemetry_task/derived.rs` `FILL_SYSTEM_LOW_VOLTAGE_*`).
 | `BAROMETER_DATA` | f32[3] (alt, prs, tmp) | 5 Hz | generic; `fc_estimator::observe_barometer` | `VEHICLE_SPEED`; baro reference in the estimator view |
 | `ASCENT_STATE` / `DESCENT_STATE` | f32[6] / f32[4] | 5 Hz while the filter runs | generic | trajectory |
 | `GPS_DATA` | f32[3] | event | `normalized_gps_values` | |
+| `GPS_NAV` | f32[11] | event | `normalized_gps_values` | |
 | `FLIGHT_STATE` | u8[1] | every 2,000 ms in flight plus on change (`FC_STATE_REPUBLISH_MS`, `Core/Src/telemetry.c:1481`) | flight-state authority; `flight_state` table | starts and ends the launch capture |
 | `BOARD_HEALTH` | u32[24] | every 5 s | `fc_estimator::observe_health` (estimator phase, status, cycles, baro reference; the FC card's Kalman line in network health); `igt::observe_health`; `launch_site::observe_fc_health`; `fc_command_gate::observe` | estimator view (`FcEstimator` WebSocket message) |
 | `SIM_SAMPLE` | f32[8] | during an IGT replay | recorded raw; `igt::sim_rows` | `SIM_IMU_DATA`, `SIM_BAROMETER_DATA`, `SIM_GPS_DATA`, `SIM_ASCENT_STATE`, `SIM_DESCENT_STATE` (`igt::sim_series`) |
@@ -328,7 +329,7 @@ which lands in the messages table like any other FC message.
 
 ### 2.7 RF board and power board
 
-- **RF:** `GPS_DATA`, `GPS_SATELLITE_NUMBER` and `GPS_STATUS`, each at 1 Hz (`RF_TELEMETRY_RATE_HZ 1`, RFBoard26 `Core/Inc/telemetry_rate.h:9`). `GPS_SATELLITE_NUMBER` goes through `handle_gps_satellite_count_packet`.
+- **RF:** `GPS_NAV` (lat, lon, alt MSL, velocity N/E/D, h/v/speed accuracy with -1 unknown, fix type, satellites; the station reads it wherever it reads the rocket GPS fix, as the RF fix; boards before it sent the 3-value `GPS_DATA`, which old recordings still carry and the station still accepts), `GPS_SATELLITE_NUMBER` and `GPS_STATUS`, each at 1 Hz (`RF_TELEMETRY_RATE_HZ 1`, RFBoard26 `Core/Inc/telemetry_rate.h:9`). `GPS_SATELLITE_NUMBER` goes through `handle_gps_satellite_count_packet`.
 - **PB:** `BATTERY_VOLTAGE` and `BATTERY_CURRENT` at 1 Hz (`PB_TELEMETRY_RATE_HZ 1.0`).
 
 ### 2.8 UI layouts keyed on DAQ types
@@ -542,7 +543,7 @@ sequenceDiagram
 - the station gate (Idle, Landed or Recovery; no fill/launch sequence);
 - the DAQ launch-file fetch owed or running; another SD transfer;
 - a command sent in the last 10 s (`QUIET_AFTER_COMMAND`);
-- recovery GPS degraded: 3 `GPS_DATA` fixes arrived within 30 s, then more than 3 s of silence. A GPS silent for over 60 s no longer holds the link.
+- recovery GPS degraded: 3 `GPS_DATA`/`GPS_NAV` fixes arrived within 30 s, then more than 3 s of silence. A GPS silent for over 60 s no longer holds the link.
 - radio only:
   - a poor link: at least 10 CRC rejects in the last minute, making up at least 20 % of frames (`link_quality`);
   - congestion: 1.5 KB queued for the radio or 4 parked frames (radio TX budget).
@@ -783,7 +784,7 @@ The two rate columns cover different things:
 | FC IMU | `gyroscope_sample`, `accelerometer_sample` per acquisition (100 Hz ODR); `IMU` summary every 50 ms (`LOG_RATE_SD`) | `IMU_DATA` at 5 Hz, then `ACCEL_DATA` and `GYRO_DATA` |
 | FC baro | `barometer_sample` (25 Hz ODR); `BARO` every 50 ms | `BAROMETER_DATA` at 5 Hz |
 | FC Kalman | `EKF` / `DKF` per filter output | `ASCENT_STATE` / `DESCENT_STATE` at 5 Hz |
-| GPS | none (RF has no SD) | `GPS_DATA` 1 Hz (RF) |
+| GPS | none (RF has no SD) | `GPS_NAV` 1 Hz (RF) |
 | VB/AB valves, igniter sense, batteries, VB rails and digital levels | none (no SD on VB, AB, GW, RF or PB) | as received (§2.3–2.7) |
 
 Sources: DAQ-Board `docs/sd-record-format.md` and `Core/Inc/daq_rates.h`; FlightComputer26 `Core/Inc/fcconfig.h:30` and `Core/Inc/telemetry_rate.h:10`.

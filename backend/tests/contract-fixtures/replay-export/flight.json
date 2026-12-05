@@ -505,6 +505,239 @@
                   "precision": null,
                   "prefix": null,
                   "suffix": null
+                },
+                {
+                  "kind": null,
+                  "precision": null,
+                  "prefix": null,
+                  "suffix": null
+                },
+                {
+                  "kind": null,
+                  "precision": null,
+                  "prefix": null,
+                  "suffix": null
+                },
+                {
+                  "kind": null,
+                  "precision": null,
+                  "prefix": null,
+                  "suffix": null
+                },
+                {
+                  "kind": null,
+                  "precision": null,
+                  "prefix": null,
+                  "suffix": null
+                },
+                {
+                  "kind": null,
+                  "precision": null,
+                  "prefix": null,
+                  "suffix": null
+                },
+                {
+                  "kind": null,
+                  "precision": null,
+                  "prefix": null,
+                  "suffix": null
+                },
+                {
+                  "kind": null,
+                  "precision": null,
+                  "prefix": null,
+                  "suffix": null
+                },
+                {
+                  "kind": null,
+                  "precision": null,
+                  "prefix": null,
+                  "suffix": null
+                }
+              ],
+              "channels": [
+                "Lat",
+                "Lon",
+                "Altitude MSL",
+                "Vel N (m/s)",
+                "Vel E (m/s)",
+                "Vel D (m/s)",
+                "H acc (m)",
+                "V acc (m)",
+                "Speed acc (m/s)",
+                "Fix type (0 none, 2 2D, 3 3D, 4 GNSS+DR)",
+                "Satellites"
+              ],
+              "chart": {
+                "enabled": false
+              },
+              "chart_groups": null,
+              "data_type": "GPS_NAV",
+              "display_filter": {
+                "alpha": null,
+                "cutoff_hz": null,
+                "deadband": null,
+                "enabled": false,
+                "kind": "raw",
+                "max_rate_per_sec": null,
+                "window_ms": null
+              },
+              "id": "gps_nav",
+              "label": "RF Nav Fix",
+              "sender_id": null,
+              "show_min_max": null,
+              "summary_items": [
+                {
+                  "boolean_labels": null,
+                  "data_type": "GPS_NAV",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": false,
+                    "kind": "raw",
+                    "max_rate_per_sec": null,
+                    "window_ms": null
+                  },
+                  "formatter": {
+                    "kind": null,
+                    "precision": 7,
+                    "prefix": null,
+                    "suffix": null
+                  },
+                  "index": 0,
+                  "label": "Lat",
+                  "sender_id": null,
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "GPS_NAV",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": false,
+                    "kind": "raw",
+                    "max_rate_per_sec": null,
+                    "window_ms": null
+                  },
+                  "formatter": {
+                    "kind": null,
+                    "precision": 7,
+                    "prefix": null,
+                    "suffix": null
+                  },
+                  "index": 1,
+                  "label": "Lon",
+                  "sender_id": null,
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "GPS_NAV",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": false,
+                    "kind": "raw",
+                    "max_rate_per_sec": null,
+                    "window_ms": null
+                  },
+                  "formatter": null,
+                  "index": 2,
+                  "label": "Altitude MSL",
+                  "sender_id": null,
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "GPS_NAV",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": false,
+                    "kind": "raw",
+                    "max_rate_per_sec": null,
+                    "window_ms": null
+                  },
+                  "formatter": null,
+                  "index": 6,
+                  "label": "H acc (m)",
+                  "sender_id": null,
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "GPS_NAV",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": false,
+                    "kind": "raw",
+                    "max_rate_per_sec": null,
+                    "window_ms": null
+                  },
+                  "formatter": {
+                    "kind": "integer",
+                    "precision": null,
+                    "prefix": null,
+                    "suffix": null
+                  },
+                  "index": 9,
+                  "label": "Fix type",
+                  "sender_id": null,
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "GPS_NAV",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": false,
+                    "kind": "raw",
+                    "max_rate_per_sec": null,
+                    "window_ms": null
+                  },
+                  "formatter": {
+                    "kind": "integer",
+                    "precision": null,
+                    "prefix": null,
+                    "suffix": null
+                  },
+                  "index": 10,
+                  "label": "Satellites",
+                  "sender_id": null,
+                  "show_min_max": null
+                }
+              ]
+            },
+            {
+              "boolean_labels": null,
+              "channel_boolean_labels": null,
+              "channel_formatters": [
+                {
+                  "kind": null,
+                  "precision": 7,
+                  "prefix": null,
+                  "suffix": null
+                },
+                {
+                  "kind": null,
+                  "precision": 7,
+                  "prefix": null,
+                  "suffix": null
+                },
+                {
+                  "kind": null,
+                  "precision": null,
+                  "prefix": null,
+                  "suffix": null
                 }
               ],
               "channels": [
@@ -4044,6 +4277,7 @@
     "gps": {
       "alt_index": 2,
       "data_types": [
+        "GPS_NAV",
         "GPS_DATA",
         "GPS",
         "ROCKET_GPS"
@@ -7850,6 +8084,10 @@
       },
       {
         "channels": [
+          {
+            "data_type": "GPS_NAV",
+            "index": 2
+          },
           {
             "data_type": "GPS_DATA",
             "index": 2
@@ -15893,6 +16131,23 @@
         ],
         "id": 100,
         "name": "GPS_DATA",
+        "priority": 255,
+        "reliable": "Off"
+      },
+      {
+        "class": "Data",
+        "doc": "RF GPS navigation fix, 11 x float32: lat_deg, lon_deg, alt_msl_m, vel_n, vel_e, vel_d (m/s, NED, down positive), h_acc_m, v_acc_m, s_acc_m_s (-1 = unknown; velocities valid only when s_acc >= 0), fix_type (0 none, 2 2D, 3 3D, 4 GNSS+DR), num_sv. Packet timestamp: network time the RF board read the fix.",
+        "element": {
+          "count": 11,
+          "data_type": "Float32",
+          "kind": "Static"
+        },
+        "endpoints": [
+          "GROUND_STATION",
+          "SD_CARD",
+          "FLIGHT_CONTROLLER"
+        ],
+        "name": "GPS_NAV",
         "priority": 255,
         "reliable": "Off"
       },

@@ -109,6 +109,23 @@
       "id": 100
     },
     {
+      "name": "GPS_NAV",
+      "doc": "RF GPS navigation fix, 11 x float32: lat_deg, lon_deg, alt_msl_m, vel_n, vel_e, vel_d (m/s, NED, down positive), h_acc_m, v_acc_m, s_acc_m_s (-1 = unknown; velocities valid only when s_acc >= 0), fix_type (0 none, 2 2D, 3 3D, 4 GNSS+DR), num_sv. Packet timestamp: network time the RF board read the fix.",
+      "class": "Data",
+      "element": {
+        "kind": "Static",
+        "data_type": "Float32",
+        "count": 11
+      },
+      "endpoints": [
+        "GROUND_STATION",
+        "SD_CARD",
+        "FLIGHT_CONTROLLER"
+      ],
+      "reliable": "Off",
+      "priority": 255
+    },
+    {
       "name": "GYRO_DATA",
       "doc": "Gyro Data: 3 \u00d7 float32 elements (x, y, z). Logged only to GroundStation.",
       "class": "Data",

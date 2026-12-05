@@ -82,7 +82,7 @@ pub(super) async fn get_gps(
         r#"
         SELECT values_json, payload_json
         FROM telemetry
-        WHERE data_type IN ('GPS_DATA', 'GPS', 'ROCKET_GPS')
+        WHERE data_type IN ('GPS_DATA', 'GPS_NAV', 'GPS', 'ROCKET_GPS')
         ORDER BY timestamp_ms DESC
         LIMIT 1
         "#,

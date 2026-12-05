@@ -22,6 +22,7 @@ fn random_packet() -> TelemetryResult<Packet> {
 
     let choices = [
         crate::telemetry_schema::data_type("GPS_DATA"),
+        crate::telemetry_schema::data_type("GPS_NAV"),
         crate::telemetry_schema::data_type("ASCENT_STATE"),
         crate::telemetry_schema::data_type("DESCENT_STATE"),
         crate::telemetry_schema::data_type("IMU_DATA"),
@@ -41,6 +42,31 @@ fn random_packet() -> TelemetryResult<Packet> {
             let lon = BASE_LON + rng.random_range(-margin..margin);
             let alt_m = rng.random_range(0.0..200.0);
             vec![lat, lon, alt_m]
+        }
+        // The RF board's navigation fix (11 values).
+        ty if ty == crate::telemetry_schema::data_type("GPS_NAV") => {
+            sender = Board::RFBoard.sender_id();
+            let margin = 0.001;
+            let lat = BASE_LAT + rng.random_range(-margin..margin);
+            let lon = BASE_LON + rng.random_range(-margin..margin);
+            let alt_m = rng.random_range(0.0..200.0);
+            let vel_ned = [
+                rng.random_range(-5.0..5.0),
+                rng.random_range(-5.0..5.0),
+                rng.random_range(-20.0..20.0),
+            ];
+            crate::gps_fix::nav_values(
+                lat,
+                lon,
+                alt_m,
+                Some(vel_ned),
+                Some(2.5),
+                Some(4.0),
+                Some(0.3),
+                3,
+                12,
+            )
+            .to_vec()
         }
         ty if ty == crate::telemetry_schema::data_type("ASCENT_STATE") => {
             let q0 = rng.random_range(0.95..1.0);

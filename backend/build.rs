@@ -33,6 +33,7 @@ fn main() {
             "types" => &[
                 "ABORT",
                 "GPS_DATA",
+                "GPS_NAV",
                 "BAROMETER_DATA",
                 "FUEL_FLOW",
                 "OX_TANK_PRESSURE",

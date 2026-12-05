@@ -684,6 +684,7 @@ fn tap_non_groundstation_gps_payload(payload: &[u8], packet_tap: &mut dyn FnMut(
     };
     let ty = pkt.data_type();
     let is_gps = ty == crate::telemetry_schema::data_type("GPS_DATA")
+        || ty == crate::telemetry_schema::data_type("GPS_NAV")
         || ty == crate::telemetry_schema::data_type("GPS_SATELLITE_NUMBER");
     if !is_gps {
         return;

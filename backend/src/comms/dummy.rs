@@ -224,6 +224,7 @@ impl CommsDevice for DummyComms {
                     .endpoints()
                     .contains(&crate::telemetry_schema::endpoint("GROUND_STATION"))
                     && (ty == crate::telemetry_schema::data_type("GPS_DATA")
+                        || ty == crate::telemetry_schema::data_type("GPS_NAV")
                         || ty == crate::telemetry_schema::data_type("GPS_SATELLITE_NUMBER"))
                 {
                     packet_tap(&pkt);
@@ -236,6 +237,7 @@ impl CommsDevice for DummyComms {
                     .endpoints()
                     .contains(&crate::telemetry_schema::endpoint("GROUND_STATION"))
                     && (ty == crate::telemetry_schema::data_type("GPS_DATA")
+                        || ty == crate::telemetry_schema::data_type("GPS_NAV")
                         || ty == crate::telemetry_schema::data_type("GPS_SATELLITE_NUMBER"))
                 {
                     packet_tap(&pkt);

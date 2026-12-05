@@ -22,6 +22,7 @@ pub fn initialize() -> anyhow::Result<()> {
             for (name, expected) in [
                 ("ABORT", types::ABORT),
                 ("GPS_DATA", types::GPS_DATA),
+                ("GPS_NAV", types::GPS_NAV),
                 ("BAROMETER_DATA", types::BAROMETER_DATA),
                 ("FUEL_FLOW", types::FUEL_FLOW),
                 ("OX_TANK_PRESSURE", types::OX_TANK_PRESSURE),

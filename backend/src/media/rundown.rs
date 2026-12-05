@@ -113,13 +113,13 @@ impl Default for Rundown {
         let mut fill = ground();
         fill.extend(gps());
         let mut flight = vec![
-            stat("Altitude", "GPS_DATA", Some("RF"), 2, "m"),
+            stat("Altitude", "GPS_NAV", Some("RF"), 2, "m"),
             stat("Velocity", "VEHICLE_SPEED", None, 0, "m/s"),
             stat("Rocket battery", "BATTERY_VOLTAGE", Some("PB"), 0, "V"),
         ];
-        let mut lat = stat("Latitude", "GPS_DATA", Some("RF"), 0, "°");
+        let mut lat = stat("Latitude", "GPS_NAV", Some("RF"), 0, "°");
         lat.precision = 5;
-        let mut lon = stat("Longitude", "GPS_DATA", Some("RF"), 1, "°");
+        let mut lon = stat("Longitude", "GPS_NAV", Some("RF"), 1, "°");
         lon.precision = 5;
         flight.extend([lat, lon]);
         flight.extend(gps());

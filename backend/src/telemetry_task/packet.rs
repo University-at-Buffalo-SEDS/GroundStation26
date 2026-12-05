@@ -983,7 +983,7 @@ pub(super) async fn handle_packet_inner(
             }
 
             let row = TelemetryRow::marked(ts_ms, row_data_type, sender_id.clone(), row_values);
-            if row.data_type == "GPS_DATA" {
+            if crate::gps_fix::is_rocket_gps_type(&row.data_type) {
                 crate::sd_download::fc::note_gps();
                 crate::antenna::observe_source_gps(&row, crate::network_stamp::Stamp::of(&pkt));
             }

@@ -207,9 +207,18 @@ def enum_name(enum_cls: object, value: int) -> str:
     return str(value)
 
 
+def optional_enum_value(enum_cls: object, *names: str) -> int | None:
+    try:
+        return enum_value(enum_cls, *names)
+    except AttributeError:
+        return None
+
+
 def canonical_data_type_name(enum_cls: object, value: int) -> str:
     if value == enum_value(enum_cls, "GPS_DATA", "GpsData"):
         return "GPS_DATA"
+    if value == optional_enum_value(enum_cls, "GPS_NAV", "GpsNav"):
+        return "GPS_NAV"
     if value == enum_value(enum_cls, "GPS_SATELLITE_NUMBER", "GpsSatelliteNumber"):
         return "GPS_SATELLITE_NUMBER"
     return enum_name(enum_cls, value)
@@ -282,6 +291,26 @@ def decode_seds_packet_summary(payload: bytes) -> DecodedPacketSummary | None:
             )
             if len(raw_payload) > 12:
                 summary += f" sats={raw_payload[12]}"
+            return DecodedPacketSummary(summary, ty_name, True)
+
+    # GPS_NAV (RF board, 11 x f32): position, NED velocity, accuracies (-1
+    # unknown), fix type and satellites.
+    if ty == optional_enum_value(seds.DataType, "GPS_NAV", "GpsNav"):
+        raw_payload = bytes(pkt.payload)
+        if len(raw_payload) >= 44:
+            lat, lon, alt, vn, ve, vd, h_acc, v_acc, s_acc, fix_type, num_sv = struct.unpack(
+                "<11f", raw_payload[:44]
+            )
+            summary = (
+                f"{ty_name} sender={sender} eps=[{endpoints}] "
+                f"lat={lat:.7f} lon={lon:.7f} alt={alt:.2f}m"
+            )
+            if s_acc >= 0:
+                summary += f" vel_ned=({vn:.2f},{ve:.2f},{vd:.2f})m/s"
+            summary += (
+                f" h_acc={h_acc:.1f}m v_acc={v_acc:.1f}m s_acc={s_acc:.2f}m/s"
+                f" fix={int(fix_type)} sats={int(num_sv)}"
+            )
             return DecodedPacketSummary(summary, ty_name, True)
 
     if ty == gps_satellite_type:
@@ -661,7 +690,7 @@ class AvBayRadioApp:
                                 self.last_data_monotonic = time.monotonic()
                                 if decoded is not None and not decoded.decode_ok:
                                     self.seds_decode_errors += 1
-                                elif decoded is not None and decoded.type_name in {"GPS_DATA", "GpsData"}:
+                                elif decoded is not None and decoded.type_name in {"GPS_DATA", "GpsData", "GPS_NAV", "GpsNav"}:
                                     self.gps_data_frames += 1
                                 elif decoded is not None and decoded.type_name in {
                                     "GPS_SATELLITE_NUMBER",
@@ -980,7 +1009,7 @@ def run_once(args: argparse.Namespace, port: str, baud: int) -> int:
                     summary = decoded.summary if decoded else "data frame"
                     if decoded is not None and not decoded.decode_ok:
                         seds_decode_errors += 1
-                    elif decoded is not None and decoded.type_name in {"GPS_DATA", "GpsData"}:
+                    elif decoded is not None and decoded.type_name in {"GPS_DATA", "GpsData", "GPS_NAV", "GpsNav"}:
                         gps_data_frames += 1
                     elif decoded is not None and decoded.type_name in {
                         "GPS_SATELLITE_NUMBER",

@@ -22,14 +22,14 @@ async fn dashboard_resolves_channels_and_marks_stale_samples_unknown() {
         .unwrap()
         .push_back(crate::types::TelemetryRow {
             timestamp_ms: 100_000,
-            data_type: "GPS_DATA".into(),
+            data_type: "GPS_NAV".into(),
             sender_id: "RF".into(),
             values: vec![Some(42.0), Some(-78.0), Some(125.0)],
             over_range: 0,
             over_range_low: 0,
         });
     let fresh = telemetry_snapshot(&app, &profile, 100_500);
-    assert_eq!(fresh["stats"][0]["binding"]["data_type"], "GPS_DATA");
+    assert_eq!(fresh["stats"][0]["binding"]["data_type"], "GPS_NAV");
     assert_eq!(fresh["stats"][0]["binding"]["index"], 2);
     assert_eq!(fresh["stats"][0]["value"], 125.0);
     assert_eq!(fresh["stats"][1]["value"], 42.0);
@@ -43,7 +43,7 @@ async fn dashboard_resolves_channels_and_marks_stale_samples_unknown() {
             .unwrap()
             .push_back(crate::types::TelemetryRow {
                 timestamp_ms: now as i64,
-                data_type: "GPS_DATA".into(),
+                data_type: "GPS_NAV".into(),
                 sender_id: "RF".into(),
                 values: vec![Some(42.0), Some(-78.0), Some(sample as f32)],
                 over_range: 0,
@@ -75,7 +75,7 @@ async fn programme_row_timestamp_boundaries_preserve_unknown_instead_of_future_a
         rows.clear();
         rows.push_back(crate::types::TelemetryRow {
             timestamp_ms: at,
-            data_type: "GPS_DATA".into(),
+            data_type: "GPS_NAV".into(),
             sender_id: "RF".into(),
             values: vec![Some(42.0), Some(-78.0), Some(125.0)],
             over_range: 0,
@@ -95,7 +95,7 @@ async fn programme_row_timestamp_boundaries_preserve_unknown_instead_of_future_a
     for at in [9_999, 10_001] {
         rows.push_back(crate::types::TelemetryRow {
             timestamp_ms: at,
-            data_type: "GPS_DATA".into(),
+            data_type: "GPS_NAV".into(),
             sender_id: "RF".into(),
             values: vec![Some(42.0), Some(-78.0), Some(125.0)],
             over_range: 0,

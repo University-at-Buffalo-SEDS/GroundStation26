@@ -246,7 +246,7 @@ impl AppState {
     pub fn cache_recent_telemetry(&self, row: TelemetryRow) {
         // Live GPS is observed at packet decoding with its source timestamp.
         // Receipt-only cache/history rows cannot establish a receiver lock.
-        if row.data_type != "GPS_DATA" {
+        if !crate::gps_fix::is_rocket_gps_type(&row.data_type) {
             crate::antenna::observe(&row);
         }
         crate::flight_maxima::observe_row(self, &row);

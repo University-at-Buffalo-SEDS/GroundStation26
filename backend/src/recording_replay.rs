@@ -490,6 +490,10 @@ pub struct TrajectoryPoint {
     /// Flight phase at this point (crate::flight_phases); absent when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<crate::flight_phases::Phase>,
+    /// GPS_DATA v2 velocity (north, east, down, m/s) when the row carried a
+    /// valid one; absent for v1 (3-value) rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity_ned: Option<[f32; 3]>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Trajectory {
@@ -623,6 +627,13 @@ fn saved_gps_point(timestamp_ms: i64, raw: &str) -> Option<TrajectoryPoint> {
         altitude_m,
         break_before: false,
         phase: None,
+        velocity_ned: crate::gps_fix::GpsFix::from_values(
+            &values
+                .iter()
+                .map(|v| v.map(|v| v as f32))
+                .collect::<Vec<_>>(),
+        )
+        .vel_ned,
     })
 }
 /// The recording's flight-state reports up to the snapshot: the station's
@@ -668,7 +679,7 @@ async fn trajectory_from(db: &SqlitePool, upper_id: i64) -> anyhow::Result<Traje
     anyhow::ensure!(upper_id >= 0, "invalid replay snapshot");
     let mut radio = TrajectorySampler::default();
     let mut fc = TrajectorySampler::default();
-    let mut rows = sqlx::query("SELECT timestamp_ms,sender_id,substr(COALESCE(values_json,'[]'),1,32769) AS values_json FROM telemetry WHERE id <= ? AND sender_id IN ('RF','FC') AND data_type IN ('GPS_DATA','GPS','ROCKET_GPS') ORDER BY timestamp_ms,id LIMIT ?")
+    let mut rows = sqlx::query("SELECT timestamp_ms,sender_id,substr(COALESCE(values_json,'[]'),1,32769) AS values_json FROM telemetry WHERE id <= ? AND sender_id IN ('RF','FC') AND data_type IN ('GPS_DATA','GPS_NAV','GPS','ROCKET_GPS') ORDER BY timestamp_ms,id LIMIT ?")
         .bind(upper_id).bind(MAX_TRAJECTORY_ROWS + 1).fetch(db);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut count = 0;

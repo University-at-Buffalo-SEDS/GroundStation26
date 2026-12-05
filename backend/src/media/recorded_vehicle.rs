@@ -292,6 +292,7 @@ async fn scene_state(
 fn requested_types(config: &serde_json::Value) -> Vec<String> {
     let mut types = BTreeSet::from([
         "GPS_DATA".to_owned(),
+        "GPS_NAV".to_owned(),
         "GPS".to_owned(),
         "ROCKET_GPS".to_owned(),
         "FLIGHT_STATE".to_owned(),
@@ -1009,6 +1010,7 @@ mod tests {
         let types = requested_types(&config);
         assert!(types.contains(&"ROLL".into()));
         assert!(types.contains(&"GPS_DATA".into()));
-        assert_eq!(types.len(), 6);
+        assert!(types.contains(&"GPS_NAV".into()));
+        assert_eq!(types.len(), 7);
     }
 }

@@ -683,7 +683,7 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
             .last_packet_ms
             .map_or(row.timestamp_ms, |t| t.max(row.timestamp_ms)),
     );
-    if row.data_type == "GPS_DATA" {
+    if crate::gps_fix::is_rocket_gps_type(&row.data_type) {
         let v = |i: usize| {
             row.values
                 .get(i)

@@ -416,17 +416,28 @@ impl FlightSimState {
             .into_iter()
             .flat_map(|v| v.to_le_bytes())
             .collect(),
-            ty if ty == crate::telemetry_schema::data_type("GPS_DATA") => {
+            // The simulated RF board sends its fix as GPS_NAV (11 values).
+            ty if ty == crate::telemetry_schema::data_type("GPS_NAV") => {
                 let dlat_deg = (self.altitude_ft / 5_280.0) * 0.00001;
                 let dlon_deg = dlat_deg * 0.8;
-                vec![
+                // The track drifts with altitude (lat/lon above), so its
+                // horizontal velocity follows the vertical rate.
+                const M_PER_DEG: f32 = 111_320.0;
+                let dlat_deg_per_s = (self.velocity_fps / 5_280.0) * 0.00001;
+                let vel_n = dlat_deg_per_s * M_PER_DEG;
+                let vel_e = dlat_deg_per_s * 0.8 * M_PER_DEG * BASE_LAT.to_radians().cos();
+                let vel_d = -self.velocity_fps * 0.3048;
+                crate::gps_fix::payload_bytes(&crate::gps_fix::nav_values(
                     BASE_LAT + dlat_deg + rng.random_range(-0.00002..0.00002),
                     BASE_LON + dlon_deg + rng.random_range(-0.00002..0.00002),
                     self.altitude_ft * 0.3048,
-                ]
-                .into_iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect()
+                    Some([vel_n, vel_e, vel_d]),
+                    Some(2.5),
+                    Some(4.0),
+                    Some(0.3),
+                    3,
+                    12,
+                ))
             }
             ty if ty == crate::telemetry_schema::data_type("GPS_SATELLITE_NUMBER") => {
                 let satellites = 10 + ((now_ms / 5_000) % 6) as u8;

@@ -219,7 +219,7 @@ fn run_case(mode: ReliableMode, fifo: usize, overhead_bits: u32, duration: u64) 
         16,
     )
     .unwrap();
-    let gps = crate::telemetry_schema::data_type("GPS_DATA");
+    let gps = crate::telemetry_schema::data_type("GPS_NAV");
     let air = Arc::new(Mutex::new(
         SharedAir::new(
             &[1, 2, 3],
@@ -410,8 +410,12 @@ fn run_case(mode: ReliableMode, fifo: usize, overhead_bits: u32, duration: u64) 
         flush_mesh(&primary, &air, &drivers, 0, now);
         flush_mesh(&recovery, &air, &drivers, 2, now);
         if now % 100 == 0 && now < duration - 5000 {
-            rf.log_queue_ts(gps, now + 1000, &[43.0f32, -78.0, now as f32])
-                .unwrap();
+            rf.log_queue_ts(
+                gps,
+                now + 1000,
+                &crate::gps_fix::nav_position(43.0, -78.0, now as f32),
+            )
+            .unwrap();
         }
         if now >= 6000 && now < duration - 10_000 && now % 1000 == 0 {
             seq += 1;

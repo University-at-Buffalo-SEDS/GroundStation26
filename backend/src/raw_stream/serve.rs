@@ -400,6 +400,35 @@ pub(crate) fn schema(data_type: &str) -> (&'static [&'static str], &'static [&'s
         "GPS_DATA" | "SIM_GPS_DATA" => {
             (&["latitude", "longitude", "altitude"], &["deg", "deg", "m"])
         }
+        // The RF board's navigation fix.
+        "GPS_NAV" => (
+            &[
+                "latitude",
+                "longitude",
+                "altitude",
+                "vel_north",
+                "vel_east",
+                "vel_down",
+                "h_accuracy",
+                "v_accuracy",
+                "speed_accuracy",
+                "fix_type",
+                "satellites",
+            ],
+            &[
+                "deg",
+                "deg",
+                "m",
+                "m/s",
+                "m/s",
+                "m/s",
+                "m (-1 unknown)",
+                "m (-1 unknown)",
+                "m/s (-1 unknown)",
+                "0 none/2 2D/3 3D/4 GNSS+DR",
+                "count",
+            ],
+        ),
         "GPS_SATELLITE_NUMBER" => (&["satellites"], &["count"]),
         "GPS_STATUS" => (
             &["module", "satellites", "last_byte_age", "last_fix_age"],

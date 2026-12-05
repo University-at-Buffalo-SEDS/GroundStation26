@@ -92,6 +92,7 @@ mod flight_sim_runtime;
 mod flight_validation;
 mod gpio;
 mod gpio_panel;
+mod gps_fix;
 mod gse;
 mod history_policy;
 mod history_startup_path;

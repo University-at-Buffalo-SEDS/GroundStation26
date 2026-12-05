@@ -1036,7 +1036,10 @@ fn value_range_warnings(
         }
 
         // GPS: [lat, lon] in "xy"
-        ty if vehicle_on_pad && ty == crate::telemetry_schema::data_type("GPS_DATA") => {
+        ty if vehicle_on_pad
+            && (ty == crate::telemetry_schema::data_type("GPS_DATA")
+                || ty == crate::telemetry_schema::data_type("GPS_NAV")) =>
+        {
             if !crate::runtime_mode::is_hitl() {
                 let values = pkt.data_as_f32().unwrap_or_else(|_| vec![0f32; 3]);
 

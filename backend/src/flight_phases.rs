@@ -220,6 +220,10 @@ pub struct LiveTrackPoint {
     pub longitude: f64,
     pub altitude_m: f64,
     pub phase: Option<Phase>,
+    /// GPS_DATA v2 velocity (north, east, down, m/s) when the sender reported
+    /// a valid one; absent for v1 rows and FC fixes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub velocity_ned: Option<[f32; 3]>,
 }
 
 #[derive(Debug, Serialize)]
@@ -261,13 +265,15 @@ pub(crate) fn live(state: &AppState) -> LiveFlightPhases {
             .map(|v| (r.t_ms, v as u8))
     }));
     reports.extend(log.station_states.iter().copied());
-    assemble(window, &reports, radio, fc)
+    assemble_with_velocity(window, &reports, radio, fc)
 }
 
 type Fix = (i64, f64, f64, f64);
+/// A track fix plus its GPS_DATA v2 velocity (NED, m/s) when known.
+type VelFix = (Fix, Option<[f32; 3]>);
 
 /// FLIGHT_STATE reports and the RF and FC rocket fixes in the recent cache from `from`.
-fn from_cache(state: &AppState, from: i64) -> (Vec<(i64, u8)>, Vec<Fix>, Vec<Fix>) {
+fn from_cache(state: &AppState, from: i64) -> (Vec<(i64, u8)>, Vec<VelFix>, Vec<VelFix>) {
     let mut reports: Vec<(i64, u8)> = Vec::new();
     let (mut radio, mut fc) = (Vec::new(), Vec::new());
     let cache = state.recent_telemetry_cache.lock().unwrap();
@@ -281,7 +287,8 @@ fn from_cache(state: &AppState, from: i64) -> (Vec<(i64, u8)>, Vec<Fix>, Vec<Fix
                     reports.push((row.timestamp_ms, *v as u8));
                 }
             }
-            "GPS_DATA" | "GPS" | "ROCKET_GPS" if sender == "RF" || sender == "FC" => {
+            // RF GPS_NAV, or GPS_DATA from the FC (and from RF before GPS_NAV).
+            "GPS_DATA" | "GPS_NAV" | "GPS" | "ROCKET_GPS" if sender == "RF" || sender == "FC" => {
                 let value = |i: usize| {
                     row.values
                         .get(i)
@@ -295,12 +302,9 @@ fn from_cache(state: &AppState, from: i64) -> (Vec<(i64, u8)>, Vec<Fix>, Vec<Fix
                     && lon.abs() <= 180.0
                     && (lat != 0.0 || lon != 0.0)
                 {
-                    if sender == "RF" { &mut radio } else { &mut fc }.push((
-                        row.timestamp_ms,
-                        lat,
-                        lon,
-                        alt,
-                    ));
+                    let velocity = crate::gps_fix::GpsFix::from_values(&row.values).vel_ned;
+                    if sender == "RF" { &mut radio } else { &mut fc }
+                        .push(((row.timestamp_ms, lat, lon, alt), velocity));
                 }
             }
             _ => {}
@@ -310,11 +314,23 @@ fn from_cache(state: &AppState, from: i64) -> (Vec<(i64, u8)>, Vec<Fix>, Vec<Fix
 }
 
 /// The live document from the flight's reports and its RF and FC GPS fixes.
+#[cfg(test)]
 pub(crate) fn assemble(
     window: Option<i64>,
     reports: &[(i64, u8)],
     radio: Vec<Fix>,
     fc: Vec<Fix>,
+) -> LiveFlightPhases {
+    let plain = |fixes: Vec<Fix>| fixes.into_iter().map(|f| (f, None)).collect();
+    assemble_with_velocity(window, reports, plain(radio), plain(fc))
+}
+
+/// [`assemble`] for fixes that may carry a GPS_DATA v2 velocity.
+fn assemble_with_velocity(
+    window: Option<i64>,
+    reports: &[(i64, u8)],
+    radio: Vec<VelFix>,
+    fc: Vec<VelFix>,
 ) -> LiveFlightPhases {
     let (mut track, sender) = if !radio.is_empty() {
         (radio, Some("RF"))
@@ -323,9 +339,10 @@ pub(crate) fn assemble(
     } else {
         (Vec::new(), None)
     };
-    track.sort_by_key(|p| p.0);
+    track.sort_by_key(|p| p.0.0);
     let mut seg = segment(reports, None);
-    place_events(&mut seg.events, &track);
+    let positions: Vec<Fix> = track.iter().map(|p| p.0).collect();
+    place_events(&mut seg.events, &positions);
     let sampled = track.len() > MAX_LIVE_POINTS;
     if sampled {
         let n = track.len();
@@ -341,12 +358,13 @@ pub(crate) fn assemble(
         current_phase: seg.phases.last().map(|s| s.phase),
         points: track
             .iter()
-            .map(|&(t, lat, lon, alt)| LiveTrackPoint {
+            .map(|&((t, lat, lon, alt), velocity_ned)| LiveTrackPoint {
                 timestamp_ms: t,
                 latitude: lat,
                 longitude: lon,
                 altitude_m: alt,
                 phase: phase_at(&seg.phases, t),
+                velocity_ned,
             })
             .collect(),
         phases: seg.phases,
@@ -561,14 +579,61 @@ mod tests {
         let (reports, radio, fc) = from_cache(&state, i64::MIN);
         assert_eq!(reports, vec![(1_000, 6), (2_000, 7), (3_000, 9)]);
         assert!(radio.is_empty());
-        let live = assemble(None, &reports, radio, fc);
+        let live = assemble_with_velocity(None, &reports, radio, fc);
         assert_eq!(live.source_sender_id.as_deref(), Some("FC"));
         assert_eq!(live.points.len(), 2);
+        assert_eq!(live.points[1].velocity_ned, None);
         assert_eq!(live.points[0].phase, Some(Boost));
         assert_eq!(live.points[1].phase, Some(Coast));
         assert_eq!(live.current_phase, Some(Coast));
         let json = serde_json::to_value(&live).unwrap();
         assert_eq!(json["phases"][0]["phase"], "pad");
         assert_eq!(json["events"][1]["kind"], "burnout");
+    }
+    #[tokio::test]
+    async fn live_track_takes_rf_gps_nav_with_velocity_beside_old_rf_gps_data() {
+        let state = crate::state::tests::test_app_state().await;
+        {
+            let mut cache = state.recent_telemetry_cache.lock().unwrap();
+            let nav = crate::gps_fix::nav_values(
+                31.759,
+                -102.046,
+                1500.0,
+                Some([1.0, 2.0, -3.0]),
+                Some(2.5),
+                Some(4.0),
+                Some(0.3),
+                3,
+                12,
+            );
+            for (t, ty, values) in [
+                (
+                    2_500i64,
+                    "GPS_DATA",
+                    vec![Some(31.758f32), Some(-102.046), Some(900.0)],
+                ),
+                (3_500, "GPS_NAV", nav.iter().map(|v| Some(*v)).collect()),
+            ] {
+                cache.push_back(crate::types::TelemetryRow {
+                    timestamp_ms: t,
+                    data_type: ty.into(),
+                    sender_id: "RF".into(),
+                    values,
+                    over_range: 0,
+                    over_range_low: 0,
+                });
+            }
+        }
+        let (reports, radio, fc) = from_cache(&state, i64::MIN);
+        assert!(fc.is_empty());
+        let live = assemble_with_velocity(None, &reports, radio, fc);
+        assert_eq!(live.source_sender_id.as_deref(), Some("RF"));
+        assert_eq!(live.points.len(), 2);
+        assert_eq!(live.points[0].velocity_ned, None);
+        assert_eq!(live.points[1].velocity_ned, Some([1.0, 2.0, -3.0]));
+        assert_eq!(live.points[1].altitude_m, 1500.0);
+        let json = serde_json::to_value(&live).unwrap();
+        assert!(json["points"][0].get("velocity_ned").is_none());
+        assert_eq!(json["points"][1]["velocity_ned"][2], -3.0);
     }
 }

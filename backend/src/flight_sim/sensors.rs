@@ -75,10 +75,14 @@ pub(super) fn next_scheduled_pressure_transducer_packet(
 }
 pub(super) fn sim_endpoints_for_datatype(dtype: DataType) -> Vec<DataEndpoint> {
     match dtype {
-        ty if ty == crate::telemetry_schema::data_type("GPS_DATA") => vec![
-            crate::telemetry_schema::endpoint("GROUND_STATION"),
-            crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"),
-        ],
+        ty if ty == crate::telemetry_schema::data_type("GPS_DATA")
+            || ty == crate::telemetry_schema::data_type("GPS_NAV") =>
+        {
+            vec![
+                crate::telemetry_schema::endpoint("GROUND_STATION"),
+                crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"),
+            ]
+        }
         ty if ty == crate::telemetry_schema::data_type("GPS_SATELLITE_NUMBER") => {
             vec![crate::telemetry_schema::endpoint("GROUND_STATION")]
         }

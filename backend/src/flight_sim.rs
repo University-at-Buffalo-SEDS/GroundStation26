@@ -85,7 +85,7 @@ const AV_BAY_GROUND_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
         sender: Board::PowerBoard,
     },
     SimSensorSpec {
-        dtype: crate::telemetry_schema::types::GPS_DATA,
+        dtype: crate::telemetry_schema::types::GPS_NAV,
         sender: Board::RFBoard,
     },
     SimSensorSpec {
@@ -115,7 +115,7 @@ const AV_BAY_ASCENT_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
         sender: Board::PowerBoard,
     },
     SimSensorSpec {
-        dtype: crate::telemetry_schema::types::GPS_DATA,
+        dtype: crate::telemetry_schema::types::GPS_NAV,
         sender: Board::RFBoard,
     },
     SimSensorSpec {
@@ -145,7 +145,7 @@ const AV_BAY_DESCENT_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
         sender: Board::PowerBoard,
     },
     SimSensorSpec {
-        dtype: crate::telemetry_schema::types::GPS_DATA,
+        dtype: crate::telemetry_schema::types::GPS_NAV,
         sender: Board::RFBoard,
     },
     SimSensorSpec {

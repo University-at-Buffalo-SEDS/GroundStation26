@@ -135,7 +135,7 @@ fn vehicle_defaults_preserve_frontend_contract() {
 fn dashboard_defaults_have_real_telemetry_channels() {
     let stats = default_stats();
     assert_eq!(stats.len(), 6);
-    assert_eq!(stats[0].binding.data_type, "GPS_DATA");
+    assert_eq!(stats[0].binding.data_type, "GPS_NAV");
     assert_eq!(stats[0].binding.sender_id.as_deref(), Some("RF"));
     assert_eq!(stats[0].binding.index, 2);
     assert_eq!(
