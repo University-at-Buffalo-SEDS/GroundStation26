@@ -25,7 +25,8 @@ The programme's capture loop (every 250 ms) records one launch cycle:
   live position is the primary stage's: the last entry of the presentation's
   `vehicle.stages` (`stage-1` without stages). A stage that separates and names a
   `position_sender` gets its own track after its separation, from that sender's
-  rocket GPS rows (`ROCKET_GPS_TYPES`, today `GPS_DATA`; at most 3 s old).
+  rocket GPS rows (the station's one list, `live_prediction::ROCKET_GPS_TYPES`,
+  today `GPS_DATA`; at most 3 s old).
 - **Events**, once per cycle, each with the time the station observed it and
   the latest primary position:
   - `liftoff` at the start of the cycle;
@@ -40,12 +41,16 @@ The programme's capture loop (every 250 ms) records one launch cycle:
   - `separation` for a stage whose `separation` binding reads 0.5 or more
     (id `separation:<stage>`, label "<stage label> separation");
   - `landing` when the flight state is Landed or Recovery.
-- **Prediction.** While a cycle runs, the predictor's path is read from the
-  loss-of-signal estimate's view (`GET /api/los_prediction`): its
-  `tracking.predicted_path` (signal up, computed every 2 s) or `predicted_path`
-  (loss of signal), adapted to `PredictedPath` (below). Points out of time
-  order or without a valid position are dropped, as are events without a kind.
-  The last 64 predictions are kept by the time they were computed.
+- **Prediction.** While a cycle runs, the live predictor's in-flight
+  prediction (`live_prediction.rs`, docs/live-prediction.md: the status's
+  `in_flight`, recomputed from each rocket fix, its path starting at the
+  rocket's state) is read in-process and adapted to `PredictedPath` (below):
+  `lat_deg`/`lon_deg`/`alt_msl_m` become `lat`/`lon`/`alt_m` (metres MSL),
+  times stay on the station clock, the events (`apogee`, `drogue`, `main`) and
+  the predicted `landing` become the events. Points out of time order or
+  without a valid position are dropped, as are events without a kind; a
+  prediction made before the cycle began is ignored. The last 64 predictions
+  are kept by their `created_ms`.
 
 ## Stage configuration
 

@@ -53,6 +53,8 @@ pub(in crate::media) struct Store {
     /// Increments at each liftoff; a page holding another cycle starts over.
     cycle: u64,
     active: bool,
+    /// When this cycle began (its predictions are those made since).
+    started_ms: u64,
     next_seq: u64,
     points: VecDeque<Point>,
     events: Vec<Event>,
@@ -185,12 +187,10 @@ fn binding_value(app: &AppState, binding: &Binding, now: u64) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
-/// The rocket GPS data types a stage's own position is read from, all with
-/// latitude, longitude and altitude first (one place to add a new one).
-const ROCKET_GPS_TYPES: &[&str] = &["GPS_DATA"];
-
+/// A stage's own position rows: the station's one list of rocket GPS types
+/// (`live_prediction::ROCKET_GPS_TYPES`, latitude, longitude and altitude first).
 fn is_rocket_gps(data_type: &str) -> bool {
-    ROCKET_GPS_TYPES.contains(&data_type)
+    crate::live_prediction::ROCKET_GPS_TYPES.contains(&data_type)
 }
 
 /// The newest rocket GPS fix from `sender` (lat, lon, alt) and its time.
@@ -305,34 +305,32 @@ impl Store {
     }
 }
 
-/// The predictor's path in the live-estimate view, adapted to
-/// `PredictedPath {points:[{t_ms,lat,lon,alt_m}], events:[{kind,t_ms,lat,lon,alt_m}]}`:
-/// read from `tracking.predicted_path` (signal up) or `predicted_path`
-/// (loss of signal). Points out of time order or without a position are
-/// dropped. Returns (computed_ms, path).
+/// The live predictor's in-flight prediction (`live_prediction`, the status's
+/// `in_flight`: `{created_ms, prediction: {path: [{t_ms, lat_deg, lon_deg,
+/// alt_msl_m, phase}], events: [{kind, t_ms, lat_deg, lon_deg, alt_msl_m}],
+/// landing}}`, its path starting at the rocket's state) adapted to
+/// `PredictedPath {points:[{t_ms,lat,lon,alt_m}], events:[{kind,t_ms,lat,lon,alt_m}]}`
+/// (an optional `stage_id` is kept). Points out of time order or without a
+/// position are dropped; the landing joins the events once. Returns
+/// (created_ms, path).
 pub(in crate::media) fn adapt_prediction(
     view: &serde_json::Value,
 ) -> Option<(u64, serde_json::Value)> {
-    let (source, computed) = if view["tracking"]["predicted_path"].is_object() {
-        (
-            &view["tracking"]["predicted_path"],
-            &view["tracking"]["computed_ms"],
-        )
-    } else if view["predicted_path"].is_object() {
-        (&view["predicted_path"], &view["estimate"]["updated_ms"])
-    } else {
-        return None;
-    };
+    let source = &view["prediction"];
     let number = |v: &serde_json::Value| v.as_f64().filter(|x| x.is_finite());
     let point = |p: &serde_json::Value| -> Option<serde_json::Value> {
         let t = p["t_ms"].as_u64()?;
-        let (lat, lon) = (number(&p["lat"])?, number(&p["lon"])?);
-        ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then(
-            || serde_json::json!({"t_ms": t, "lat": lat, "lon": lon, "alt_m": number(&p["alt_m"])}),
-        )
+        let (lat, lon) = (number(&p["lat_deg"])?, number(&p["lon_deg"])?);
+        ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then(|| {
+            let mut v = serde_json::json!({"t_ms": t, "lat": lat, "lon": lon, "alt_m": number(&p["alt_msl_m"])});
+            if let Some(stage) = p["stage_id"].as_str() {
+                v["stage_id"] = stage.into();
+            }
+            v
+        })
     };
     let mut last = 0;
-    let points: Vec<_> = source["points"]
+    let points: Vec<_> = source["path"]
         .as_array()?
         .iter()
         .filter_map(point)
@@ -348,10 +346,11 @@ pub(in crate::media) fn adapt_prediction(
     if points.len() < 2 {
         return None;
     }
-    let events: Vec<_> = source["events"]
+    let mut events: Vec<_> = source["events"]
         .as_array()
         .into_iter()
         .flatten()
+        .chain(source["landing"].is_object().then_some(&source["landing"]))
         .filter_map(|e| {
             let kind = e["kind"]
                 .as_str()
@@ -361,7 +360,9 @@ pub(in crate::media) fn adapt_prediction(
             Some(v)
         })
         .collect();
-    let computed = computed
+    let mut seen = std::collections::HashSet::new();
+    events.retain(|e| seen.insert((e["kind"].to_string(), e["t_ms"].to_string())));
+    let computed = view["created_ms"]
         .as_u64()
         .unwrap_or_else(|| points[0]["t_ms"].as_u64().unwrap_or(0));
     Some((
@@ -389,8 +390,12 @@ pub(in crate::media) fn observe(
         fc,
         crate::antenna::snapshot().rocket,
     );
+    // This flight's predictions only (one made before the cycle began is the last flight's).
     if store.active
-        && let Some((at, path)) = adapt_prediction(&crate::los_predict::view(app))
+        && let Some((at, path)) = crate::live_prediction::in_flight_view()
+            .as_ref()
+            .and_then(adapt_prediction)
+            .filter(|(at, _)| *at >= store.started_ms)
     {
         store.predicted(at, path);
     }
@@ -415,6 +420,7 @@ fn observe_with(
     let primary = primary_stage(presentation);
     if !store.active {
         store.active = true;
+        store.started_ms = now;
         store.cycle += 1;
         store.points.clear();
         store.events.clear();
@@ -689,10 +695,13 @@ pub(in crate::media) fn contract_fixture(app: &AppState, two_stage: bool) -> ser
             Some(fix(43.0 + s * 0.00009, -78.8 + s * 0.00004, alt)),
         );
     }
-    let view = serde_json::json!({"tracking": {"computed_ms": T0 + 11_000, "predicted_path": {
-        "points": (0..6).map(|k| serde_json::json!({"t_ms": T0 + 11_000 + k * 10_000, "lat": 43.001 + k as f64 * 0.0004, "lon": -78.7995, "alt_m": ground + 490.0 - k as f64 * 60.0})).collect::<Vec<_>>(),
-        "events": [{"kind": "main", "t_ms": T0 + 60_000, "lat": 43.003, "lon": -78.7995, "alt_m": ground + 457.2}],
-    }}});
+    // The live predictor's in-flight view as `live_prediction` keeps it (path from the rocket on).
+    let view = serde_json::json!({"created_ms": T0 + 11_000, "prediction": {
+        "from_t_ms": T0 + 11_000, "predicted": true, "apogee_m_agl": 490.0,
+        "path": (0..6).map(|k| serde_json::json!({"t_ms": T0 + 11_000 + k * 10_000, "lat_deg": 43.001 + k as f64 * 0.0004, "lon_deg": -78.7995, "alt_msl_m": ground + 490.0 - k as f64 * 60.0, "phase": "drogue"})).collect::<Vec<_>>(),
+        "events": [{"kind": "main", "t_ms": T0 + 60_000, "lat_deg": 43.003, "lon_deg": -78.7995, "alt_msl_m": ground + 457.2}],
+        "landing": {"kind": "landing", "t_ms": T0 + 120_000, "lat_deg": 43.004, "lon_deg": -78.7995, "alt_msl_m": ground},
+    }});
     if let Some((at, path)) = adapt_prediction(&view) {
         store.predicted(at, path);
     }

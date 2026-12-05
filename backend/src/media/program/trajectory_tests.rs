@@ -329,20 +329,38 @@ async fn a_separated_stage_with_its_own_position_gets_its_own_track() {
 
 #[test]
 fn the_predictor_path_is_adapted_and_bad_points_dropped() {
-    let view = serde_json::json!({"tracking": {"computed_ms": 5_000, "predicted_path": {
-        "points": [
-            {"t_ms": 5_000, "lat": 43.0, "lon": -78.0, "alt_m": 900.0},
-            {"t_ms": 4_000, "lat": 43.0, "lon": -78.0, "alt_m": 800.0},
-            {"t_ms": 6_000, "lat": 99.0, "lon": -78.0, "alt_m": 950.0},
-            {"t_ms": 7_000, "lat": 43.001, "lon": -78.0, "alt_m": 1_000.0}
+    // The live predictor's in-flight view (live_prediction's `in_flight`).
+    let view = serde_json::json!({"created_ms": 5_000, "prediction": {
+        "from_t_ms": 5_000, "predicted": true,
+        "path": [
+            {"t_ms": 5_000, "lat_deg": 43.0, "lon_deg": -78.0, "alt_msl_m": 900.0, "phase": "ascent"},
+            {"t_ms": 4_000, "lat_deg": 43.0, "lon_deg": -78.0, "alt_msl_m": 800.0, "phase": "ascent"},
+            {"t_ms": 6_000, "lat_deg": 99.0, "lon_deg": -78.0, "alt_msl_m": 950.0, "phase": "ascent"},
+            {"t_ms": 7_000, "lat_deg": 43.001, "lon_deg": -78.0, "alt_msl_m": 1_000.0, "phase": "ascent", "stage_id": "sustainer"}
         ],
-        "events": [{"kind": "drogue", "t_ms": 30_000, "lat": 43.01, "lon": -78.0, "alt_m": 3_000.0}, {"kind": "", "t_ms": 1, "lat": 0, "lon": 0}]
-    }}});
+        "events": [{"kind": "drogue", "t_ms": 30_000, "lat_deg": 43.01, "lon_deg": -78.0, "alt_msl_m": 3_000.0}, {"kind": "", "t_ms": 1, "lat_deg": 0.0, "lon_deg": 0.0, "alt_msl_m": 0.0}, {"kind": "landing", "t_ms": 90_000, "lat_deg": 43.02, "lon_deg": -78.0, "alt_msl_m": 200.0}],
+        "landing": {"kind": "landing", "t_ms": 90_000, "lat_deg": 43.02, "lon_deg": -78.0, "alt_msl_m": 200.0}
+    }});
     let (at, path) = adapt_prediction(&view).unwrap();
     assert_eq!(at, 5_000);
     assert_eq!(path["points"].as_array().unwrap().len(), 2);
-    assert_eq!(path["events"].as_array().unwrap().len(), 1);
-    assert!(adapt_prediction(&serde_json::json!({"tracking": null})).is_none());
+    assert_eq!(path["points"][0]["alt_m"], 900.0, "metres MSL as alt_m");
+    assert_eq!(
+        path["points"][1]["stage_id"], "sustainer",
+        "a stage is kept when named"
+    );
+    let kinds: Vec<_> = path["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["drogue", "landing"],
+        "the landing once, no unnamed event"
+    );
+    assert!(adapt_prediction(&serde_json::json!({"prediction": null})).is_none());
     let mut store = Store {
         cycle: 1,
         ..Store::default()
