@@ -4116,6 +4116,44 @@
       ],
       "title": "Network Topology"
     },
+    "stand_ins": [
+      {
+        "channel": {
+          "data_type": "LOADCELL_WEIGHT_KG",
+          "index": 0,
+          "sender_id": "DAQ"
+        },
+        "source": {
+          "data_type": "HTFP_LIVE",
+          "index": 0,
+          "sender_id": "HTFP"
+        }
+      },
+      {
+        "channel": {
+          "data_type": "LOADCELL_50_WEIGHT_KG",
+          "index": 0,
+          "sender_id": "DAQ"
+        },
+        "source": {
+          "data_type": "HTFP_LIVE",
+          "index": 1,
+          "sender_id": "HTFP"
+        }
+      },
+      {
+        "channel": {
+          "data_type": "COMBUSTION_CHAMBER_PRESSURE",
+          "index": 0,
+          "sender_id": "DAQ"
+        },
+        "source": {
+          "data_type": "HTFP_LIVE",
+          "index": 4,
+          "sender_id": "HTFP"
+        }
+      }
+    ],
     "state_tab": {
       "states": [
         {

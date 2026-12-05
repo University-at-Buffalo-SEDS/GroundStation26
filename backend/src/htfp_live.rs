@@ -836,16 +836,8 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     drop(guard);
     announce(state, message);
     announce(state, chamber_message);
-    // TEMPORARY (htfp_chamber_feed): the HTFP chamber PT stands in for the
-    // DAQ's in the DAQ chamber channel while that channel is silent.
-    let feed_message = crate::htfp_chamber_feed::feed_live(
-        state,
-        &reply.chamber_pressure_source,
-        clock,
-        &rows,
-        db_reserve(state),
-    );
-    announce(state, feed_message);
+    // The HTFP chamber PT is no longer copied into the DAQ chamber channel:
+    // the layout's `stand_ins` show it on the DAQ cards, labelled HTFP.
     for row in rows {
         publish(state, row);
     }

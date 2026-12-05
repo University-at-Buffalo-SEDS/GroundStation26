@@ -3611,5 +3611,43 @@
         }
       ]
     }
+  ],
+  "stand_ins": [
+    {
+      "channel": {
+        "data_type": "LOADCELL_WEIGHT_KG",
+        "sender_id": "DAQ",
+        "index": 0
+      },
+      "source": {
+        "data_type": "HTFP_LIVE",
+        "sender_id": "HTFP",
+        "index": 0
+      }
+    },
+    {
+      "channel": {
+        "data_type": "LOADCELL_50_WEIGHT_KG",
+        "sender_id": "DAQ",
+        "index": 0
+      },
+      "source": {
+        "data_type": "HTFP_LIVE",
+        "sender_id": "HTFP",
+        "index": 1
+      }
+    },
+    {
+      "channel": {
+        "data_type": "COMBUSTION_CHAMBER_PRESSURE",
+        "sender_id": "DAQ",
+        "index": 0
+      },
+      "source": {
+        "data_type": "HTFP_LIVE",
+        "sender_id": "HTFP",
+        "index": 4
+      }
+    }
   ]
 }
