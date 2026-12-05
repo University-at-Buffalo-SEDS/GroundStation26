@@ -101,8 +101,24 @@ pub fn check(stem: &str, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Appends `item` to `view[list]` unless its id is taken; true if added.
+fn push_new(view: &mut Value, list: &str, item: &Value, taken: &mut BTreeSet<String>) -> bool {
+    let id = item["id"].as_str().unwrap_or_default();
+    if !taken.insert(id.to_string()) {
+        return false;
+    }
+    if !view[list].is_array() {
+        view[list] = Value::Array(Vec::new());
+    }
+    view[list].as_array_mut().is_some_and(|out| {
+        out.push(item.clone());
+        true
+    })
+}
+
 pub fn load(dir: &Path) -> Reply {
     let mut reply = Reply::default();
+    let mut views: Vec<(String, Value)> = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return reply;
     };
@@ -141,11 +157,119 @@ pub fn load(dir: &Path) -> Reply {
                 value
             });
         match parsed {
-            Ok(value) => reply.diagrams.push(value),
+            Ok(value) => views.push((file, value)),
             Err(error) => reply.errors.push(FileError { file, error }),
         }
     }
+    reply.errors.extend(expand_includes(&mut views));
+    reply.diagrams = views.into_iter().map(|(_, value)| value).collect();
     reply
+}
+
+/// `include`: a view takes whole frames of another view rather than
+/// repeating them (the ground test's AV bay and station side come from
+/// `flight`). Each `{"view": ID, "frames": [FRAME, …]}` copies, from that
+/// view, the named frames, every node, valve and reading whose `x, y` lies
+/// in one of them, and every edge that touches a copied node once both its
+/// ends and its valves exist. An id the including view has itself is kept
+/// and not copied (a frame with the same id relabels the copied area). The
+/// source view must not include others. The station serves the expanded
+/// view without `include`, so every client and the programme draw the same.
+pub fn expand_includes(views: &mut Vec<(String, Value)>) -> Vec<FileError> {
+    let sources: Vec<Value> = views.iter().map(|(_, v)| v.clone()).collect();
+    let mut errors = Vec::new();
+    views.retain_mut(|(file, view)| {
+        let Some(include) = view.as_object_mut().and_then(|o| o.remove("include")) else {
+            return true;
+        };
+        let stem = view["id"].as_str().unwrap_or_default().to_string();
+        match include_from(view, &include, &sources).and_then(|()| check(&stem, view)) {
+            Ok(()) => true,
+            Err(error) => {
+                errors.push(FileError {
+                    file: file.clone(),
+                    error,
+                });
+                false
+            }
+        }
+    });
+    errors
+}
+
+fn include_from(view: &mut Value, include: &Value, sources: &[Value]) -> Result<(), String> {
+    let items = include.as_array().ok_or("include must be a list")?;
+    for item in items {
+        let from = item["view"].as_str().ok_or("include: `view` is required")?;
+        let source = sources
+            .iter()
+            .find(|s| s["id"].as_str() == Some(from))
+            .ok_or_else(|| format!("include: unknown view `{from}`"))?;
+        if source.get("include").is_some() {
+            return Err(format!("include: `{from}` includes other views itself"));
+        }
+        let names = item["frames"]
+            .as_array()
+            .filter(|f| !f.is_empty())
+            .ok_or("include: `frames` must name at least one frame")?;
+        let mut frames = Vec::new();
+        for name in names {
+            let name = name.as_str().unwrap_or_default();
+            let frame = source["frames"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|f| f["id"].as_str() == Some(name))
+                .ok_or_else(|| format!("include: `{from}` has no frame `{name}`"))?;
+            frames.push(frame.clone());
+        }
+        let num = |v: &Value, k: &str| v[k].as_f64().unwrap_or(f64::NAN);
+        let inside = |item: &Value| {
+            let (x, y) = (num(item, "x"), num(item, "y"));
+            frames.iter().any(|f| {
+                x >= num(f, "x")
+                    && x <= num(f, "x") + num(f, "w")
+                    && y >= num(f, "y")
+                    && y <= num(f, "y") + num(f, "h")
+            })
+        };
+        let mut taken: BTreeSet<String> =
+            ["fluids", "frames", "nodes", "valves", "edges", "readings"]
+                .iter()
+                .flat_map(|list| ids(view, list))
+                .map(str::to_owned)
+                .collect();
+        for frame in &frames {
+            push_new(view, "frames", frame, &mut taken);
+        }
+        let mut copied_nodes = BTreeSet::new();
+        for list in ["nodes", "valves", "readings"] {
+            for item in source[list].as_array().into_iter().flatten() {
+                if inside(item) && push_new(view, list, item, &mut taken) && list == "nodes" {
+                    copied_nodes.insert(item["id"].as_str().unwrap_or_default().to_string());
+                }
+            }
+        }
+        let nodes: BTreeSet<String> = ids(view, "nodes").into_iter().map(str::to_owned).collect();
+        let valves: BTreeSet<String> = ids(view, "valves").into_iter().map(str::to_owned).collect();
+        for edge in source["edges"].as_array().into_iter().flatten() {
+            let end = |k: &str| edge[k].as_str().unwrap_or_default().to_string();
+            let (a, b) = (end("from"), end("to"));
+            let through_ok = edge["through"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .all(|v| v.as_str().is_some_and(|v| valves.contains(v)));
+            if (copied_nodes.contains(&a) || copied_nodes.contains(&b))
+                && nodes.contains(&a)
+                && nodes.contains(&b)
+                && through_ok
+            {
+                push_new(view, "edges", edge, &mut taken);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Fills in the equipment values set in Settings (station_parameters): the
@@ -557,7 +681,7 @@ mod tests {
     /// One view per mode. Test fire: the fill system and the motor on the
     /// stand (KG50, KG1000, chamber PT), no AV bay. Flight: the fill system
     /// with the KG50 under the motor and the vehicle's AV bay, no KG1000 or
-    /// chamber PT. The ground test: the stand plus the rocket, only in IGT.
+    /// chamber PT. The ground test: the stand plus the vehicle side.
     #[test]
     fn mode_views_carry_their_systems() {
         let reply = load(&diagrams_dir());
@@ -646,13 +770,163 @@ mod tests {
             tf.iter().all(|id| all_ids(&ground).contains(id)),
             "the ground test keeps the stand"
         );
-        let rocket = ground["frames"]
+        // The rocket is drawn in and out of a ground test; only in one is it
+        // labelled SIMULATED (the station's IGT flag picks the frame).
+        let rockets: Vec<&Value> = ground["frames"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|f| f["vehicle"].is_object())
-            .unwrap();
-        assert_eq!(rocket["when"], "igt");
+            .filter(|f| f["vehicle"].is_object())
+            .collect();
+        assert_eq!(rockets.len(), 2);
+        for rocket in rockets {
+            let simulated = rocket["label"].as_str().unwrap().contains("SIMULATED");
+            assert_eq!(rocket["when"], if simulated { "igt" } else { "not_igt" });
+        }
+    }
+
+    /// The ground test shows the same vehicle side as the flight view: its
+    /// AV bay and station frames come from `flight` (`include`), element for
+    /// element with the same bindings, and are shown in and out of IGT.
+    #[test]
+    fn the_ground_test_takes_the_vehicle_side_from_the_flight_view() {
+        let reply = load(&diagrams_dir());
+        let view = |id: &str| reply.diagrams.iter().find(|d| d["id"] == id).unwrap();
+        let (flight, ground) = (view("flight"), view("ground_test"));
+        assert!(ground.get("include").is_none(), "served expanded");
+        let raw: Value = serde_json::from_slice(
+            &std::fs::read(diagrams_dir().join("ground_test.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            raw["include"],
+            serde_json::json!([{"view": "flight", "frames": ["bay", "station"]}])
+        );
+        for (list, id) in [
+            ("nodes", "fc"),
+            ("nodes", "imu"),
+            ("nodes", "baro"),
+            ("nodes", "gps"),
+            ("nodes", "drogue"),
+            ("nodes", "main_chute"),
+            ("nodes", "av_can"),
+            ("nodes", "pb"),
+            ("nodes", "rf"),
+            ("nodes", "gs"),
+            ("edges", "imu_fc"),
+            ("edges", "gps_rf"),
+            ("edges", "rf_gs"),
+            ("edges", "gs_fill"),
+            ("readings", "accel_x"),
+            ("readings", "baro_alt"),
+            ("readings", "gps_sats"),
+            ("readings", "estimator"),
+            ("readings", "pyro_drogue"),
+            ("readings", "pb_v"),
+            ("readings", "av_bay_link"),
+        ] {
+            let find = |v: &Value| {
+                v[list]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["id"] == id)
+                    .cloned()
+            };
+            let got = find(ground).unwrap_or_else(|| panic!("ground_test: {list} {id}"));
+            assert_eq!(Some(got.clone()), find(flight), "{id}: as in flight");
+            assert!(got.get("when").is_none(), "{id}: shown in and out of IGT");
+        }
+        // Its own elements win: the stand's fill system and the bay label.
+        let frame = |id: &str| {
+            ground["frames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["id"] == id)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(frame("bay")["label"], "Rocket: AV bay");
+        assert_eq!(frame("station")["label"], "Ground station and radio");
+        assert!(ids(ground, "nodes").contains(&"kg1000"));
+    }
+
+    #[test]
+    fn include_takes_frames_and_reports_broken_references() {
+        let source = serde_json::json!({
+            "schema": 1, "id": "a", "title": "A",
+            "frames": [{"id": "f", "label": "F", "x": 0, "y": 0, "w": 100, "h": 100}],
+            "nodes": [
+                {"id": "n1", "x": 10, "y": 10}, {"id": "n2", "x": 50, "y": 50},
+                {"id": "out", "x": 500, "y": 500}, {"id": "own", "x": 20, "y": 20}
+            ],
+            "edges": [
+                {"id": "e1", "from": "n1", "to": "n2", "points": [[0, 0], [1, 1]]},
+                {"id": "e2", "from": "n1", "to": "out", "points": [[0, 0], [1, 1]]},
+                {"id": "e3", "from": "own", "to": "n2", "points": [[0, 0], [1, 1]]}
+            ],
+            "readings": [{"id": "r", "x": 5, "y": 95}, {"id": "far", "x": 101, "y": 5}]
+        });
+        let view = |include: Value| {
+            serde_json::json!({
+                "schema": 1, "id": "b", "title": "B", "include": include,
+                "nodes": [{"id": "own", "label": "mine", "x": 900, "y": 900}]
+            })
+        };
+        let mut views = vec![
+            ("a.json".to_string(), source.clone()),
+            (
+                "b.json".to_string(),
+                view(serde_json::json!([{"view": "a", "frames": ["f"]}])),
+            ),
+        ];
+        assert!(expand_includes(&mut views).is_empty());
+        let b = &views[1].1;
+        assert!(b.get("include").is_none());
+        let all = |list: &str| ids(b, list).join(",");
+        assert_eq!(all("frames"), "f");
+        assert_eq!(all("nodes"), "own,n1,n2", "own kept, `out` outside");
+        assert_eq!(all("edges"), "e1,e3", "e2 ends outside");
+        assert_eq!(all("readings"), "r");
+        assert_eq!(b["nodes"][0]["label"], "mine");
+        for (include, error) in [
+            (
+                serde_json::json!([{"view": "x", "frames": ["f"]}]),
+                "unknown view `x`",
+            ),
+            (
+                serde_json::json!([{"view": "a", "frames": ["g"]}]),
+                "has no frame `g`",
+            ),
+            (
+                serde_json::json!([{"view": "a", "frames": []}]),
+                "at least one frame",
+            ),
+        ] {
+            let mut views = vec![
+                ("a.json".to_string(), source.clone()),
+                ("b.json".to_string(), view(include)),
+            ];
+            let errors = expand_includes(&mut views);
+            assert_eq!(views.len(), 1, "the broken view is not served");
+            assert!(errors[0].error.contains(error), "{errors:?}");
+            assert_eq!(errors[0].file, "b.json");
+        }
+        let mut nested = source.clone();
+        nested["include"] = serde_json::json!([]);
+        let mut views = vec![
+            ("a.json".to_string(), nested),
+            (
+                "b.json".to_string(),
+                view(serde_json::json!([{"view": "a", "frames": ["f"]}])),
+            ),
+        ];
+        let errors = expand_includes(&mut views);
+        assert!(
+            errors[0].error.contains("includes other views itself"),
+            "{errors:?}"
+        );
     }
 
     /// The flight view's AV bay draws what the FC actually has: its own
@@ -715,7 +989,7 @@ mod tests {
             ("flight", &["fill", "av_bay", "rrls", "rrls_relay"][..]),
             ("network", &["fill", "av_bay", "rrls", "rrls_relay"][..]),
             ("test_fire", &["fill"][..]),
-            ("ground_test", &["fill", "av_bay"][..]),
+            ("ground_test", &["fill", "av_bay", "rrls", "rrls_relay"][..]),
         ] {
             let used = status(view(id));
             for link in links {

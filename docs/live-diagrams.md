@@ -11,7 +11,7 @@ be shown **full screen**. The audience programme can show the same views
 | --- | --- | --- | --- |
 | Flight: fill system and vehicle on the pad | `backend/layout/diagrams/flight.json` | normal, HITL, testing | The fill system (bottles, N2 and N2O regulators, AB solenoids, fill manifold, QD, run tank, VB vent/dump/main valves; tank PT, fill level, igniter, fill battery) with the **KG50 under the motor** (fill mass). The vehicle's AV bay: FC, PB, RF on the AV CAN bus; radio to the GS and RRLS; the data the FC uses ([FC inputs](#fc-inputs)): its own IMU and barometer, GPS from the RF board; estimator, FC phase, pyro channels, underglow/buzzer, FC SD; the vehicle drawn to scale. The station side: the [link health](#link-health) of the fill system (umbilical), the AV bay (radio) and the RRLS (link and relay). No KG1000 and no chamber PT. |
 | Test fire: fill system and motor on the stand | `test_fire.json` | test fire | The same fill system, and the motor on the stand: the **KG50** (hanging vehicle), the **KG1000** (thrust, in kg and × g in N) and the **chamber PT** (with "installed"). The fill system's link health. No AV bay. |
-| Integrated ground test: stand and rocket | `ground_test.json` | integrated ground test | The test-fire view, plus, only while the ground test runs, the rocket on the ground as a separate body: FC, PB and RF status, FC phase, ground-test mode, replayed estimator, pyro channels (DRY-RUN), simulated altitude and FC SD, and the AV bay's link health. |
+| Integrated ground test: stand and rocket | `ground_test.json` | integrated ground test | The test-fire view, plus the same vehicle side as the flight view, taken from `flight.json` with [`include`](#include): the rocket's AV bay (FC with its IMU and barometer, GPS from the RF board, estimator, pyro channels, underglow/buzzer, FC SD, ground-test mode, PB and RF on the AV CAN bus) and the station side (radio to the GS and RRLS, link health of the fill system, AV bay and RRLS). The rocket on the ground is drawn beside them with its FC phase and, while the test runs, the simulated altitude. Shown in and out of a ground test; while one runs the bay and rocket frames are labelled SIMULATED (see [Provenance](#provenance)). |
 | System overview | `network.json` | any (picked by hand) | GS, RRLS, Pico-Fi, gateway, fill and AV CAN buses, every board, with live board health and the link health of the fill system, AV bay and RRLS. |
 
 The overview stays a separate view rather than being folded into each mode
@@ -78,6 +78,7 @@ browser, a fresh document in the native apps) and reads everything again.
 - The file name must equal the topology `id`.
 - The station checks the structure (`diagrams::check`): schema, unique ids, and that every edge's nodes and valves exist. A failing file is reported in `errors` and not served.
 - The three mode views repeat the fill system; edit it in all three (the tests check that they carry the same valves and fill elements).
+- The vehicle side is not repeated: `ground_test.json` takes the flight view's `bay` and `station` frames with `include`, so an edit to the AV bay in `flight.json` shows in both.
 - The client validates fully (`live_diagrams::topology::validate`) and falls back to its bundled copy of any file that fails.
 - Keep the client copies (`src/telemetry_dashboard/live_diagrams/topologies/`) identical to these files.
 
@@ -170,7 +171,28 @@ marked. The stand's IGT frame and the AV-bay view's `vehicle` frame use it.
   - `link:ID`: a link the station judges (`fill`, `av_bay`, `rrls`, `rrls_relay`; [link health](#link-health)). A reading shows its state and summary; a node or link is up while it is fresh, down while stale or lost, and neither while idle or unknown. The station's limits apply, not `stale_ms`.
 
 **`when`.** `"igt"` or `"not_igt"` shows an element only in (or outside) an
-integrated ground test.
+integrated ground test. The flag is the station's (the IGT status), never a
+mode id in the client.
+
+### Include
+
+A view can take whole frames of another view instead of repeating them:
+
+```json
+"include": [{"view": "flight", "frames": ["bay", "station"]}]
+```
+
+From the named view the station copies the named frames, every node, valve and
+reading whose `x, y` lies inside one of them, and every edge that touches a
+copied node once both its ends and its valves exist in the result (the
+umbilical `gs_fill` from the stand's GW to the copied GS). Positions are kept,
+so the frames sit where they do in the source view. An id the including view
+has itself wins and is not copied: `ground_test.json` gives its own `bay`
+frames (one per IGT state) to relabel the copied bay. The source view must not
+include others; an unknown view or frame is reported in `errors` and the view
+is not served. `GET /api/diagrams` serves the expanded view without `include`
+(`diagrams::expand_includes`), so the dashboard and the programme draw it
+whole; the client expands its bundled copies the same way.
 
 ## State rules
 
@@ -310,9 +332,14 @@ The badge beside the title reads one of:
 - **IGT: FC flight data SIMULATED (replay)**
 - **IGT: live fill and stand**
 
-The existing SIMULATED and IGT banners stay on every view. In IGT the ground
-test view draws the rocket as a separate body; its simulated altitude comes
-from `SIM_BAROMETER_DATA`.
+The existing SIMULATED and IGT banners stay on every view. The ground test
+view draws the rocket as a separate body; its simulated altitude comes from
+`SIM_BAROMETER_DATA`. While a ground test runs (the station's IGT flag) its
+rocket and AV bay frames read SIMULATED: the FC flies a replayed flight, so
+its phase, estimator and pyro decisions carry the station's SIMULATED and
+DRY-RUN marks, while the fill, the stand and the FC's raw IMU, barometer and
+GPS rows stay real (`docs/integrated-ground-test.md` section 6.2). Outside a
+ground test the same frames read plainly and the data is live.
 
 ## Load cells
 
