@@ -26,8 +26,6 @@
 use crate::chamber_source as rule;
 use crate::htfp_live::chamber_source::Choice;
 use crate::recording_replay::sources::SdRow;
-use crate::state::AppState;
-use crate::telemetry_db::{DbQueueItem, DbWrite};
 use crate::types::TelemetryRow;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -137,7 +135,8 @@ pub(crate) fn observe_daq_row(now: i64) {
 }
 
 /// Whether the HTFP chamber PT stands in for the DAQ chamber PT now (the
-/// HTFP status's `chamber_stand_in`).
+/// HTFP status's `chamber_stand_in`). Live, the UI does the standing in
+/// (layout `stand_ins`); no rows are written into the DAQ channel any more.
 pub(crate) fn feeding(choice: &Choice, now: i64) -> bool {
     with(|feed| feed.feeding(choice, now))
 }
@@ -145,37 +144,6 @@ pub(crate) fn feeding(choice: &Choice, now: i64) -> bool {
 /// A `COMBUSTION_CHAMBER_PRESSURE` row from `DAQ` that this feed made.
 pub(crate) fn is_injected(row: &TelemetryRow) -> bool {
     row.data_type == DATA_TYPE && with(|feed| feed.is_injected(row))
-}
-
-/// Feeds an HTFP batch's display rows into the DAQ chamber channel when the
-/// rule allows it: published like the HTFP's own rows, recorded with
-/// [`PAYLOAD`] when the queue has room above the ingest's reserve. Returns
-/// the operator message of a start or stop.
-pub(crate) fn feed_live(
-    state: &AppState,
-    choice: &Choice,
-    now: i64,
-    htfp_rows: &[TelemetryRow],
-    reserve: usize,
-) -> Option<String> {
-    let (rows, message) = with(|feed| feed.rows(choice, now, htfp_rows));
-    for row in rows {
-        if state.db_queue_tx.capacity() > reserve {
-            let _ = state
-                .db_queue_tx
-                .try_send(DbQueueItem::Write(DbWrite::Telemetry {
-                    timestamp_ms: row.timestamp_ms,
-                    source_timestamp_ms: Some(row.timestamp_ms),
-                    data_type: DATA_TYPE.into(),
-                    sender_id: SENDER.into(),
-                    values_json: crate::over_range::marked_values_json(&row.values),
-                    payload_json: PAYLOAD.into(),
-                }));
-        }
-        state.cache_recent_telemetry(row.clone());
-        let _ = state.ws_tx.send(row);
-    }
-    message
 }
 
 /// SQL condition (with a leading `AND`) that leaves the fed rows out of a

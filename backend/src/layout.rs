@@ -62,6 +62,23 @@ pub struct LayoutConfig {
     /// live status shows state, T-clock and abort only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub live_summary: Vec<LiveSummaryItem>,
+    /// Channels another board also measures: while `channel` has no fresh
+    /// finite value, the UI shows `source`'s instead, labelled with the
+    /// source's sender (e.g. the DAQ load cells and chamber PT from the HTFP
+    /// live stream when the DAQ is off). Display only; nothing is recorded
+    /// under the stood-in channel. Omitted: no stand-ins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stand_ins: Vec<StandIn>,
+}
+
+/// One stand-in: `source` is shown for `channel` while `channel` has had no
+/// finite value for `after_ms` (default 2000).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StandIn {
+    pub channel: WatchChannel,
+    pub source: WatchChannel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_ms: Option<u64>,
 }
 
 /// Readings a lock-screen live status has room for.

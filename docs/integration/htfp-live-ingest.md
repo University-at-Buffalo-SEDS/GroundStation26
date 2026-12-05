@@ -622,39 +622,32 @@ check, sequencing, the safety task or any other automatic action; the DAQ's
 own chamber alerts (`chamber_no_signal`, the CRITICAL over range in the burn)
 come from the DAQ's own readings as before.
 
-### 3.2 TEMPORARY: the HTFP chamber PT in the DAQ chamber channel
+### 3.2 The HTFP chamber PT on the DAQ chamber card (layout stand-ins)
 
-**Temporary, while the DAQ board is being repaired; to be removed.** So that
-the existing chamber pressure plots, diagrams, watch item, layouts,
-recordings and exports have a chamber source for testing, the HTFP chamber
-PT is fed into the DAQ chamber channel. Everything is in one module,
-`backend/src/htfp_chamber_feed.rs`; removing it means deleting that file, its
-`mod` line in `main.rs` and the call sites that name `htfp_chamber_feed`
-(`htfp_live.rs`, `burn_report/store.rs`, `burn_report/capture_inputs.rs`,
-`recording_replay/sources.rs`; the status field `chamber_stand_in`). The UI
-draws `COMBUSTION_CHAMBER_PRESSURE` from `DAQ` as before; its HTFP stream
-status card says when the stand-in is active.
+Live, nothing is written into the DAQ chamber channel any more. The
+station layout's `stand_ins` (`backend/src/layout.rs` `StandIn`) tell the
+UI which channels another board also measures: while the DAQ's
+`COMBUSTION_CHAMBER_PRESSURE` (and its `LOADCELL_WEIGHT_KG` /
+`LOADCELL_50_WEIGHT_KG`) has had no finite value for 2 s, the UI shows the
+HTFP's from `HTFP_LIVE` (index 4, 0 and 1) on every view of that channel
+(cards, diagrams, watch items), labelled with the real sender, `HTFP`.
+Display only: recordings and exports keep each board's own rows. The
+stream status's `chamber_stand_in` is still true while the chamber source
+rule (section 3.1) would show the HTFP for the DAQ.
 
-* **Live.** While the chamber source (section 3.1) is `htfp` and the DAQ
-  publishes no `COMBUSTION_CHAMBER_PRESSURE` row at all (value or empty, for
-  example a chamber PT marked not installed) for 1 s, each 20 ms HTFP display
-  bin with a chamber value is also published and recorded as
-  `COMBUSTION_CHAMBER_PRESSURE` from `DAQ`: the same psig, the HTFP sample's
-  timestamp. One DAQ chamber row stops the feed, so the two sources never
-  share the channel; a healthy DAQ chamber PT is never fed over, and an HTFP
-  in the `ox_tank` or `off` role feeds nothing. The start and the stop go out
-  as operator notifications ("Chamber pressure: showing the HTFP chamber PT
-  ..."). Recorded rows carry `payload_json` `{"fed_from":"HTFP"}`, which
-  the CSV exports keep; live, `chamber_pressure_source` says `source: htfp`
-  with `daq_present: false`, and the stream status's `chamber_stand_in` is
-  true while the feed runs.
+Recordings made before this change hold HTFP chamber rows fed into the DAQ
+channel (`payload_json` `{"fed_from":"HTFP"}`); the module
+`backend/src/htfp_chamber_feed.rs` keeps leaving them out of the burn
+report, flight review and the chamber source rule, and still feeds a
+replay's HTFP SD chamber rows:
+
 * **Board SD.** In a merged (`merge-sd.*`) or SD-only replay, the
   `chamber_pressure_v` rows of an HTFP launch file (role `chamber`) also
   replay as `COMBUSTION_CHAMBER_PRESSURE` from `HTFP_SD` (beside the HTFP's
   own `HTFP_SD_CHAMBER_PRESSURE_V`), unless the replay holds a DAQ chamber
   reading (DAQ telemetry or a DAQ SD file; fed rows aside).
 
-**Safety.** Fed rows are display and record only. They never pass through
+**Safety (older recordings and SD replays).** Fed rows are display and record only. They never pass through
 the telemetry task, so no protection, Abort, automatic abort, dead chamber PT
 check (`chamber_no_signal` is the DAQ's own input-health report), over-range
 alert, fill or Launch gate, sequence or alert condition can see them. They

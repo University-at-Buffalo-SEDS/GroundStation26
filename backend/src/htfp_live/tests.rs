@@ -584,23 +584,15 @@ async fn chamber_role_batches_are_recorded_and_reported_with_the_chamber_source(
         own.iter()
             .all(|(_, _, _, values)| values == "[12.5,-3.0,15.5,null,350.0]")
     );
-    // TEMPORARY (htfp_chamber_feed): with no DAQ, the 20 ms bins also feed
-    // the DAQ chamber channel; nothing else is written.
-    assert!(!fed.is_empty());
-    assert!(fed.iter().all(|(_, kind, sender, values)| kind
-        == crate::htfp_chamber_feed::DATA_TYPE
-        && sender == "DAQ"
-        && values == "[350.0]"));
+    // Nothing goes into the DAQ chamber channel: the UI's layout stand-in
+    // shows the HTFP chamber PT on the DAQ card, labelled HTFP.
+    assert!(fed.is_empty(), "{fed:?}");
     let shown: Vec<_> = cached(&state)
         .into_iter()
         .filter(|r| r.sender_id == SOURCE)
         .collect();
     assert!(!shown.is_empty());
-    assert!(
-        cached(&state)
-            .iter()
-            .all(|r| r.sender_id == SOURCE || crate::htfp_chamber_feed::is_injected(r))
-    );
+    assert!(cached(&state).iter().all(|r| r.sender_id == SOURCE));
     assert!(
         shown
             .iter()
@@ -803,13 +795,12 @@ fn fed_rows(state: &AppState) -> Vec<TelemetryRow> {
         .collect()
 }
 
-/// TEMPORARY (htfp_chamber_feed): the HTFP chamber PT is fed into the DAQ
-/// chamber channel only in the chamber role and only without a DAQ chamber PT.
+/// The HTFP chamber PT is never written into the DAQ chamber channel (the
+/// layout's `stand_ins` show it on the DAQ card instead); the status still
+/// says the HTFP stands in for the DAQ chamber PT.
 #[tokio::test]
-async fn the_htfp_chamber_pt_feeds_the_daq_chamber_channel_only_without_the_daq() {
+async fn the_htfp_chamber_pt_is_never_written_into_the_daq_chamber_channel() {
     let _guard = TEST_LOCK.lock().await;
-    // Role chamber, no DAQ: every 20 ms chamber bin, same psig and time,
-    // shown and recorded as COMBUSTION_CHAMBER_PRESSURE from DAQ, marked.
     reset_for_test();
     let root = TestDirectory::new();
     let (state, mut rx) = station(&root, 4_096).await;
@@ -826,34 +817,12 @@ async fn the_htfp_chamber_pt_feeds_the_daq_chamber_channel_only_without_the_daq(
     .await;
     assert_eq!(code, StatusCode::OK, "{reply}");
     assert_eq!(reply["chamber_pressure_source"]["source"], "htfp");
-    let htfp: Vec<_> = cached(&state)
-        .into_iter()
-        .filter(|r| r.sender_id == SOURCE)
-        .collect();
-    let fed = fed_rows(&state);
-    assert_eq!(fed.len(), htfp.len());
-    assert!(fed.len() >= 4, "{}", fed.len());
-    for (f, h) in fed.iter().zip(&htfp) {
-        assert_eq!(f.sender_id, "DAQ");
-        assert_eq!(f.timestamp_ms, h.timestamp_ms);
-        assert_eq!(f.values, vec![h.values[4]]);
-        assert!(crate::htfp_chamber_feed::is_injected(f));
-    }
-    let recorded: Vec<_> = drain_with_payload(&mut rx)
-        .into_iter()
-        .filter(|(_, kind, _, _)| kind == "COMBUSTION_CHAMBER_PRESSURE")
-        .collect();
-    assert_eq!(recorded.len(), fed.len());
+    assert!(fed_rows(&state).is_empty());
     assert!(
-        recorded
+        drain_with_payload(&mut rx)
             .iter()
-            .all(|(_, _, sender, payload)| sender == "DAQ"
-                && payload == crate::htfp_chamber_feed::PAYLOAD)
+            .all(|(_, kind, _, _)| kind != "COMBUSTION_CHAMBER_PRESSURE")
     );
-    assert!(state.notifications_snapshot().iter().any(|n| {
-        n.message
-            .starts_with("Chamber pressure: showing the HTFP chamber PT")
-    }));
     assert!(status(&state, now_ms()).chamber_stand_in);
 
     // A healthy DAQ chamber PT: nothing fed.
@@ -925,11 +894,10 @@ async fn the_htfp_chamber_pt_feeds_the_daq_chamber_channel_only_without_the_daq(
     }
 }
 
-/// TEMPORARY (htfp_chamber_feed): the fed rows go out on the live broadcast
-/// as DAQ rows, yet the chamber source rule's DAQ side (the service reading
-/// that broadcast) never takes them for the DAQ chamber PT.
+/// With the HTFP chamber PT streaming and no DAQ, nothing reaches the live
+/// broadcast as a DAQ chamber row, and the DAQ chamber PT stays absent.
 #[tokio::test]
-async fn fed_rows_never_make_the_daq_chamber_pt_look_present() {
+async fn the_htfp_chamber_pt_never_appears_as_a_daq_row() {
     let _guard = TEST_LOCK.lock().await;
     reset_for_test();
     let root = TestDirectory::new();
@@ -963,7 +931,7 @@ async fn fed_rows_never_make_the_daq_chamber_pt_look_present() {
             broadcast_fed += 1;
         }
     }
-    assert!(broadcast_fed > 0, "the fed rows were broadcast");
+    assert_eq!(broadcast_fed, 0, "no DAQ chamber rows from the HTFP");
     let status = status(&state, now_ms());
     assert!(!status.chamber_pressure_source.daq_present);
     assert_eq!(
@@ -971,9 +939,7 @@ async fn fed_rows_never_make_the_daq_chamber_pt_look_present() {
         crate::chamber_source::Health::Absent
     );
     assert_eq!(status.chamber_pressure_source.selected.source, "htfp");
-    // And the feed kept feeding: its own rows never stopped it.
-    let fed = fed_rows(&state).len();
-    assert!(fed >= broadcast_fed && fed > 8, "{fed}");
+    assert!(fed_rows(&state).is_empty());
     let _ = stop_tx.send(());
     task.await.unwrap();
 }

@@ -321,6 +321,10 @@ Critical expectations:
     no unit conversion). The station chooses them; the UI has no built-in list, so a layout
     without it shows no readings there. Loading trims labels and units, drops entries without a
     label or a named channel, keeps the first 4 and caps `decimals` at 6.
+  - `stand_ins: [{channel:{data_type, sender_id?, index}, source:{data_type, sender_id?, index}, after_ms?}]`:
+    while `channel` has had no finite value for `after_ms` (default 2000), the UI shows `source`'s
+    value there, labelled with the source's sender (display only; e.g. the DAQ load cells and
+    chamber PT from `HTFP_LIVE`).
   - `actions_tab.controls: [{cmd, label}]`: names of controls that are not layout buttons (the
     HITL interlock toggles, named in `layout_hitl.json` only, since only HITL has those commands).
   - `actions_tab.fill_target_fluids: [{id, label}]`: the `/api/fill_targets` fluids the UI edits,
