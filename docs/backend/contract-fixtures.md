@@ -45,7 +45,9 @@ the real serializer (docs/backend/terrain.md). `studio/view`, `studio/take`
 manager's `GET /api/studio`, a fade take and the programme page's resolved
 scene on a station without cameras; the station's diagrams are pinned to one
 placeholder source, since the diagram files change on their own
-(docs/media/stream-manager.md). `station-pairing/*` is the station pairing
+(docs/media/stream-manager.md). `program/trajectory` and `program/trajectory-two-stage` are the programme
+state's `trajectory` for a scripted flight with fixed times (one stage, and a
+booster tracked on its own after separating; docs/backend/program-trajectory.md). `station-pairing/*` is the station pairing
 status (`GET /api/station/pairing` and the start, join, cancel and unpair
 replies): the primary showing its one-time code to an administrator, the same
 status for anyone else (no code), a failed RRLS attempt on both stations, the

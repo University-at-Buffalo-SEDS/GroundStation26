@@ -48,6 +48,8 @@ struct MediaState {
     tickets: Mutex<Vec<contract::Ticket>>,
     replays: Mutex<contract::replay::ReplayStore>,
     program_history: Mutex<std::collections::VecDeque<(u64, serde_json::Value)>>,
+    /// Mission Live's flight track (contract::program::trajectory).
+    program_trajectory: std::sync::Mutex<contract::TrajectoryStore>,
     hls_segments: Mutex<std::collections::HashMap<(String, String), u64>>,
     preview_sessions: Mutex<Vec<(String, String, String)>>,
     publishers: Mutex<Vec<publishing::Publisher>>,
@@ -56,6 +58,12 @@ struct MediaState {
     publish_offer: Mutex<()>,
     transcoding: Mutex<transcoding::Registry>,
     recorded_vehicle_cache: Mutex<recorded_vehicle::SceneCache>,
+}
+
+/// Mission Live's trajectory reply for the contract fixtures (docs/backend/program-trajectory.md).
+#[cfg(test)]
+pub(crate) fn program_trajectory_fixture(app: &AppState, two_stage: bool) -> serde_json::Value {
+    contract::program::trajectory::contract_fixture(app, two_stage)
 }
 
 fn media_state(
@@ -84,6 +92,7 @@ fn media_state(
         tickets: Mutex::new(Vec::new()),
         replays: Mutex::new(Default::default()),
         program_history: Mutex::new(std::collections::VecDeque::new()),
+        program_trajectory: Default::default(),
         hls_segments: Mutex::new(std::collections::HashMap::new()),
         preview_sessions: Mutex::new(Vec::new()),
         publishers: Mutex::new(Vec::new()),

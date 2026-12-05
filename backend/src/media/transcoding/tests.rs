@@ -34,6 +34,7 @@ async fn worker_selection_requires_actual_network_test_offer_and_live_lease() {
         tickets: Mutex::new(Vec::new()),
         hls_segments: Mutex::new(std::collections::HashMap::new()),
         program_history: Mutex::new(std::collections::VecDeque::new()),
+        program_trajectory: Default::default(),
         publishers: Mutex::new(Vec::new()),
         cameras: Default::default(),
         publish_offer: Mutex::new(()),

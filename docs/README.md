@@ -9,6 +9,8 @@ independently.
   backend-owned statistics, permissions and live/delayed data boundaries.
 - [Broadcast studio](backend/broadcast-studio.md): stream roles, viewing modes,
   audience delay, API behavior and integration checks.
+- [Mission Live trajectory](backend/program-trajectory.md): the flight track,
+  events, stages and prediction the programme page draws beside the camera.
 - [Video and stage models](backend/video-and-models.md): receiver/sender deployment
   and model administration.
 - [Camera recordings](backend/video-recordings.md): original MP4 storage, review, and downloads.
