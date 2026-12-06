@@ -49,10 +49,13 @@ pub const BARO_P_UNIT: &str = "ground_baro_pressure_unit";
 pub const BARO_T_TYPE: &str = "ground_baro_temperature_type";
 pub const BARO_T_INDEX: &str = "ground_baro_temperature_index";
 pub const BARO_MAX_AGE_S: &str = "ground_baro_max_age_s";
+/// What the Simulator puts first (`motor_prediction`): display only.
+pub const RUN_KIND: &str = "run_kind";
 
 const SOURCES_GROUP: &str = "Weather sources";
 const PROVIDER_GROUP: &str = "Weather provider refresh";
 const BARO_GROUP: &str = "Fill-system barometer (upcoming hardware)";
+const RUN_GROUP: &str = "Simulator run";
 
 /// The value types of a setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -223,6 +226,18 @@ pub const DEFINITIONS: &[Definition] = &[
         default: DefaultValue::Number(120.0),
         help: "The ground barometer's values count while they are at most this old.",
     },
+    Definition {
+        id: RUN_KIND,
+        label: "Run kind",
+        group: RUN_GROUP,
+        kind: Kind::Select,
+        unit: "",
+        min: 0.0,
+        max: 0.0,
+        step: 0.0,
+        default: DefaultValue::Text(crate::motor_prediction::RUN_AUTO),
+        help: "What the Simulator, Mission Live and the Actions tab put first. Automatic: a test fire while the 1000 kg thrust cell sends live values (the DAQ's, or the HTFP's standing in for it) or the station is in Test Fire mode, otherwise a flight. A test fire leads with the motor and overlays the prediction on the live thrust, fill and chamber channels, and labels the flight numbers \"apogee if flown\". Display only: every motor and flight output is computed in every mode and run kind, and nothing else changes.",
+    },
 ];
 
 pub fn definition(id: &str) -> Option<&'static Definition> {
@@ -292,6 +307,11 @@ fn options(d: &Definition) -> Vec<Opt> {
             }))
             .collect(),
         BARO_P_UNIT => PRESSURE_UNITS.iter().map(|u| opt(u.0, u.1)).collect(),
+        RUN_KIND => vec![
+            opt("auto", "Automatic (test fire while the thrust cell is live)"),
+            opt("flight", "Flight"),
+            opt("test_fire", "Test fire"),
+        ],
         _ => Vec::new(),
     }
 }
@@ -450,6 +470,15 @@ pub(crate) fn effective_of(state: &AppState, file: &File) -> Effective {
 pub(crate) fn effective(state: &AppState) -> Effective {
     let file = rt(state).inner.lock().unwrap().file.clone();
     effective_of(state, &file)
+}
+
+/// The run kind setting (`auto`, `flight` or `test_fire`).
+pub(crate) fn run_kind_setting(state: &AppState) -> String {
+    let file = rt(state).inner.lock().unwrap().file.clone();
+    value_of(state, &file, RUN_KIND)
+        .as_str()
+        .unwrap_or(crate::motor_prediction::RUN_AUTO)
+        .to_string()
 }
 
 /// Whether the weather provider may be asked (the apogee planner's fetches

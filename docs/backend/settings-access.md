@@ -47,7 +47,7 @@ The station decides. `GET /api/station/settings/access` (ViewData,
 | `apogee_planner_settings` | flight | `admin` |
 | `apogee_planner_run`, `flight_sim`, `fire_review` | flight | `signed_in` + `send_commands` |
 | `los_prediction` | flight | `admin` |
-| `simulator_weather_sources`, `simulator_manual_weather` | weather | `simulator_settings` (the Weather section: source toggles, provider refresh, fill-system barometer channel, manual entry; [live-prediction.md](../live-prediction.md)) |
+| `simulator_weather_sources`, `simulator_manual_weather` | weather | `simulator_settings` (the Weather section: source toggles, provider refresh, fill-system barometer channel, the Simulator run kind, manual entry; [live-prediction.md](../live-prediction.md)) |
 | `paired_settings` | network | `admin`, or `calibration_edit`, or `send_commands` |
 | `station_clocks` | network | `set_system_time` |
 | `proximity_participation` | safety | `signed_in` (this device's own choice) |

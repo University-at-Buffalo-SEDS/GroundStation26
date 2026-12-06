@@ -489,3 +489,43 @@ fn weather_root() -> std::sync::MutexGuard<'static, Option<String>> {
         .lock()
         .unwrap()
 }
+
+#[tokio::test]
+async fn the_run_kind_is_a_select_that_needs_simulator_settings_to_change() {
+    let (_root, state) = station().await;
+    let (status, view) = call(&state, "GET", PATH, Some("viewer-token"), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let s = view["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == RUN_KIND)
+        .unwrap()
+        .clone();
+    assert_eq!(s["type"], "select");
+    assert_eq!(s["default"], "auto");
+    assert_eq!(s["value"], "auto");
+    assert_eq!(s["editable"], false);
+    let options: Vec<&str> = s["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(options, ["auto", "flight", "test_fire"]);
+    let rev = revision(&view);
+    let body = json!({"expected_revision": rev, "values": {RUN_KIND: "test_fire"}});
+    // A viewer may not change it.
+    let (status, _) = call(&state, "PUT", PATH, Some("viewer-token"), body.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(run_kind_setting(&state), "auto");
+    // An operator (actions permission implies simulator_settings) may.
+    let (status, after) = call(&state, "PUT", PATH, Some("operator-token"), body).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(run_kind_setting(&state), "test_fire");
+    // Not one of its options: refused.
+    let bad = json!({"expected_revision": revision(&after), "values": {RUN_KIND: "hitl"}});
+    let (status, _) = call(&state, "PUT", PATH, Some("sim-token"), bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(run_kind_setting(&state), "test_fire");
+}

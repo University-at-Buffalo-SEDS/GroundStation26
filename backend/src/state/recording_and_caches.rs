@@ -252,6 +252,7 @@ impl AppState {
         crate::flight_maxima::observe_row(self, &row);
         crate::los_predict::observe_row(&row);
         crate::live_prediction::observe_row(&row);
+        crate::motor_prediction::observe_row(&row);
         const CACHE_WINDOW_MS: i64 = 20 * 60 * 1000;
         const CACHE_MAX_ROWS: usize = 250_000;
 

@@ -51,6 +51,8 @@ const HISTORY_MEMORY: usize = 200;
 const HISTORY_FILE_MAX: usize = 2_000;
 /// Ground stages: checked this often; a run at most this often.
 const GROUND_TICK: Duration = Duration::from_secs(5);
+/// The measured thrust is updated this often.
+const MEASURED_TICK: Duration = Duration::from_secs(1);
 const TARGETS_MIN_GAP_MS: i64 = 30_000;
 const TARGETS_REFRESH_MS: i64 = 15 * 60_000;
 const ESTIMATE_MIN_GAP_MS: i64 = 10_000;
@@ -330,6 +332,7 @@ pub(crate) fn ground_tick(state: &AppState) {
     let now = now_ms();
     let fs = flight_state(state);
     if crate::los_predict::in_flight(fs) {
+        crate::motor_prediction::mark_frozen();
         return;
     }
     if pre_fill(fs) {
@@ -344,8 +347,12 @@ pub(crate) fn ground_tick(state: &AppState) {
         inner.flight_weather = None;
         inner.baro.clear();
     }
-    let Ok(prepared) = planner::prepare_with(state, None) else {
-        return;
+    let prepared = match planner::prepare_with(state, None) {
+        Ok(p) => p,
+        Err((_, why)) => {
+            crate::motor_prediction::unavailable(&why);
+            return;
+        }
     };
     // The weather by source: the rocket barometer on the pad before Launch,
     // the flight-track winds after landing.
@@ -373,6 +380,15 @@ pub(crate) fn ground_tick(state: &AppState) {
             .filter(|m| m.is_finite()),
         tank_psi: rt().lock().unwrap().tank_psi,
     };
+    // The motor prediction: every mode and stage, cached by its inputs.
+    crate::motor_prediction::refresh(
+        state,
+        &prepared,
+        &resolved.snapshot,
+        live.fill_kg,
+        live.tank_psi,
+        now,
+    );
     if post_landing(fs) {
         let (last_fix, _, stale) = rocket_fix();
         let recovery = Recovery {
@@ -791,8 +807,9 @@ fn stage_for(fs: FlightState) -> Stage {
     }
 }
 
-fn view_of(inner: &Inner, fs: FlightState) -> Value {
+fn view_of(inner: &Inner, fs: FlightState, motor: Value) -> Value {
     json!({
+        "motor_prediction": motor,
         "label": predict::LABEL, "predicted": true, "advisory": true,
         "layers": {"landing_area": LAYER_LANDING_AREA, "predicted_path": LAYER_PREDICTED_PATH},
         "stage_now": stage_for(fs), "flight_state": format!("{fs:?}"),
@@ -811,7 +828,8 @@ pub(crate) fn in_flight_view() -> Option<Value> {
 /// `GET /api/live_prediction`.
 pub(crate) fn view(state: &AppState) -> Value {
     let fs = flight_state(state);
-    view_of(&rt().lock().unwrap(), fs)
+    let motor = crate::motor_prediction::view(state);
+    view_of(&rt().lock().unwrap(), fs, motor)
 }
 
 /// Contract fixtures (crate::contract_fixtures): the status with every stage
@@ -1077,7 +1095,14 @@ pub(crate) fn contract_examples(t0: i64) -> (Value, Value) {
     }
     inner.targets = Some(targets.clone());
     inner.estimate = Some(estimate);
-    (view_of(&inner, FlightState::Landed), targets)
+    (
+        view_of(
+            &inner,
+            FlightState::Landed,
+            crate::motor_prediction::contract_example(t0),
+        ),
+        targets,
+    )
 }
 
 async fn get_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -1148,6 +1173,20 @@ pub(crate) fn spawn(state: Arc<AppState>) {
                 _ = interval.tick() => {
                     let st = ground.clone();
                     let _ = tokio::task::spawn_blocking(move || ground_tick(&st)).await;
+                }
+                _ = shutdown.recv() => break,
+            }
+        }
+    });
+    // The measured thrust (load cell, derived): every second, off the runtime.
+    let measured = state.clone();
+    tokio::spawn(async move {
+        let mut shutdown = measured.shutdown_subscribe();
+        let mut interval = tokio::time::interval(MEASURED_TICK);
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    let _ = tokio::task::spawn_blocking(crate::motor_prediction::measured_tick).await;
                 }
                 _ = shutdown.recv() => break,
             }

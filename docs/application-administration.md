@@ -36,8 +36,10 @@ such as the HTFP UI so it receives its own (Settings › Ground Station ›
 Pairing › Pair extra hardware; docs/integration/device-pairing.md).
 `simulator_settings` ("Edit simulator settings") lets an account change the
 live predictor's inputs: the weather sources (on or off), the fill-system
-barometer channel and the manual weather entry (Settings › Ground Station ›
-Weather, or the edit sheet on the Simulator page; docs/live-prediction.md).
+barometer channel and the manual weather entry, and the Simulator's run kind
+(automatic, flight or test fire: what the displays put first) (Settings ›
+Ground Station › Weather, or the edit sheet on the Simulator page;
+docs/live-prediction.md).
 It grants **no** command, action, fill or sequence control: every command and
 action endpoint still refuses the account. Accounts with command permission
 (`send_commands`) hold it implicitly; anonymous access never does (the manual

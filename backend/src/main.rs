@@ -130,6 +130,7 @@ mod media_runtime;
 mod mission_phase;
 mod mission_sync;
 mod model_learning;
+mod motor_prediction;
 mod network_health;
 mod network_stamp;
 mod network_traffic;

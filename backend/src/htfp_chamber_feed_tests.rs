@@ -161,6 +161,10 @@ fn every_daq_chamber_channel_consumer_is_display_record_or_gated() {
             "the report's channel table, read through burn_report.rs",
         ),
         ("watch.rs", "watch display item"),
+        (
+            "motor_prediction.rs",
+            "the motor prediction's test-fire overlay (display only): the live chamber series beside the predicted curve",
+        ),
         ("raw_stream/serve.rs", "raw stream display labels"),
         ("test_fire_csv.rs", "export"),
         ("flight_review/data.rs", "review plots"),
