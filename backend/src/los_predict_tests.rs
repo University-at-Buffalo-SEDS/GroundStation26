@@ -303,6 +303,7 @@ fn the_last_fix_velocity_comes_from_the_track() {
             lon,
             alt: 2000.0 - 25.0 * t,
             rf: false,
+            nav: NavExtra::default(),
         });
     }
     let f = last_fix(&fixes, &o).unwrap();

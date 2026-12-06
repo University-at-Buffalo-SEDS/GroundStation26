@@ -168,21 +168,25 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
 /// The fixes themselves come from the loss-of-signal module's parser
 /// (`los_predict::rocket_fixes`); without a GNSS velocity the velocity is
 /// differenced from the fixes ([`sample_from`]).
-pub(crate) const ROCKET_GPS_TYPES: [&str; 1] = ["GPS_DATA"];
+pub(crate) const ROCKET_GPS_TYPES: [&str; 2] = [crate::gps_fix::GPS_NAV, crate::gps_fix::GPS_DATA];
 
 /// One rocket fix as the barometer/GPS fusion reads it. GPS_DATA carries
 /// position only, so the velocity is differenced and the accuracies are
-/// unknown; a navigation type in [`ROCKET_GPS_TYPES`] with velocity and
-/// accuracies fills `vel_enu_mps`, `h_acc_m` and `v_acc_m` here.
-pub(crate) fn gps_fix(f: &(i64, f64, f64, f64, &'static str)) -> GpsFix {
+/// unknown; GPS_NAV's velocity (when its speed accuracy is known) and
+/// accuracies fill `vel_enu_mps`, `h_acc_m` and `v_acc_m`.
+pub(crate) fn gps_fix(f: &crate::los_predict::RocketFix) -> GpsFix {
     GpsFix {
         t_ms: f.0,
         lat_deg: f.1,
         lon_deg: f.2,
         alt_msl_m: f.3.is_finite().then_some(f.3),
-        vel_enu_mps: None,
-        h_acc_m: None,
-        v_acc_m: None,
+        // GPS_NAV reports north/east/down; the fusion takes east/north/up.
+        vel_enu_mps: f
+            .5
+            .vel_ned
+            .map(|[n, e, d]| [f64::from(e), f64::from(n), -f64::from(d)]),
+        h_acc_m: f.5.h_acc_m.map(f64::from),
+        v_acc_m: f.5.v_acc_m.map(f64::from),
     }
 }
 
@@ -307,7 +311,7 @@ fn flight_id(state: &AppState) -> Option<String> {
 
 fn rocket_fix() -> (
     Option<flight_predictor::drift::Fix>,
-    Vec<(i64, f64, f64, f64, &'static str)>,
+    Vec<crate::los_predict::RocketFix>,
     i64,
 ) {
     let (fixes, stale) = crate::los_predict::rocket_fixes();
@@ -501,7 +505,7 @@ pub(crate) fn ground_tick(state: &AppState) {
 
 /// The rocket state from the newest fixes: velocity from the fix 1–4 s before.
 pub(crate) fn sample_from(
-    fixes: &[(i64, f64, f64, f64, &'static str)],
+    fixes: &[crate::los_predict::RocketFix],
     phase: inflight::Phase,
 ) -> Option<inflight::Sample> {
     let last = fixes.last()?;
@@ -548,7 +552,7 @@ fn phase_now(state: &AppState) -> inflight::Phase {
 /// in time order, and the flight-track winds the drift of each fix gives.
 fn feed(
     inner: &mut Inner,
-    fixes: &[(i64, f64, f64, f64, &'static str)],
+    fixes: &[crate::los_predict::RocketFix],
     phase: inflight::Phase,
     site_msl: f64,
     now: i64,

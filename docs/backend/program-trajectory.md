@@ -26,7 +26,7 @@ The programme's capture loop (every 250 ms) records one launch cycle:
   `vehicle.stages` (`stage-1` without stages). A stage that separates and names a
   `position_sender` gets its own track after its separation, from that sender's
   rocket GPS rows (the station's one list, `live_prediction::ROCKET_GPS_TYPES`,
-  today `GPS_DATA`; at most 3 s old).
+  `GPS_NAV` from the RF board and `GPS_DATA` from the FC; at most 3 s old).
 - **Events**, once per cycle, each with the time the station observed it and
   the latest primary position:
   - `liftoff` at the start of the cycle;
@@ -61,7 +61,7 @@ is the primary (upper) stage. For the trajectory each stage may carry:
 | Field | Meaning |
 |---|---|
 | `separation` | A telemetry binding that reads 0.5 or more once the stage has separated (as before). |
-| `position_sender` | Optional. The sender whose `GPS_DATA` is this stage's position after it separated; without it the stage has no track of its own (its separation is still shown). |
+| `position_sender` | Optional. The sender whose rocket GPS (`GPS_NAV` or `GPS_DATA`) is this stage's position after it separated; without it the stage has no track of its own (its separation is still shown). |
 
 Today's configuration has one stage; the multi-stage path is covered by
 `trajectory_tests.rs` and the contract fixture `program/trajectory-two-stage`.

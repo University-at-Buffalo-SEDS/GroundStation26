@@ -1,4 +1,5 @@
 use super::*;
+use crate::los_predict::NavExtra;
 
 /// The predictor's state is process-wide: one test at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -70,8 +71,8 @@ async fn ground_runs_predict_and_change_nothing_operational() {
 #[test]
 fn the_rocket_state_comes_from_the_newest_fixes() {
     let fixes = [
-        (1_000, 31.0, -102.0, 1000.0, "RF GPS"),
-        (3_000, 31.0, -102.0, 1100.0, "RF GPS"),
+        (1_000, 31.0, -102.0, 1000.0, "RF GPS", NavExtra::default()),
+        (3_000, 31.0, -102.0, 1100.0, "RF GPS", NavExtra::default()),
     ];
     let s = sample_from(&fixes, inflight::Phase::Ascent).unwrap();
     assert_eq!(s.t_ms, 3_000);
@@ -147,7 +148,14 @@ fn in_flight_the_fusion_gets_fixes_and_barometer_in_order_and_the_drift_becomes_
         let t = k as f64;
         let (lat, lon) = origin.lat_lon(5.0 * t, 0.0);
         let h = 800.0 - 6.0 * t;
-        fixes.push((100_000 + k * 1000, lat, lon, site_msl + h, "RF GPS"));
+        fixes.push((
+            100_000 + k * 1000,
+            lat,
+            lon,
+            site_msl + h,
+            "RF GPS",
+            NavExtra::default(),
+        ));
         for j in 0..10 {
             let tb = t + j as f64 / 10.0;
             inner.baro.push_back(BaroSample {
@@ -178,4 +186,24 @@ fn in_flight_the_fusion_gets_fixes_and_barometer_in_order_and_the_drift_becomes_
     feed(&mut inner, &fixes, inflight::Phase::Main, site_msl, 161_000);
     assert_eq!(inner.flight_winds.revision, rev);
     reset();
+}
+
+#[test]
+fn gps_nav_velocity_and_accuracies_reach_the_fusion_in_east_north_up() {
+    assert!(ROCKET_GPS_TYPES.contains(&crate::gps_fix::GPS_NAV));
+    assert!(ROCKET_GPS_TYPES.contains(&crate::gps_fix::GPS_DATA));
+    let nav = NavExtra {
+        vel_ned: Some([3.0, -4.0, 12.5]),
+        h_acc_m: Some(2.5),
+        v_acc_m: Some(4.0),
+    };
+    let fix = gps_fix(&(5_000, 31.0, -102.0, 1500.0, "RF GPS", nav));
+    // north 3, east -4, down 12.5 -> east -4, north 3, up -12.5
+    assert_eq!(fix.vel_enu_mps, Some([-4.0, 3.0, -12.5]));
+    assert_eq!(fix.h_acc_m, Some(2.5));
+    assert_eq!(fix.v_acc_m, Some(4.0));
+    // A position-only fix leaves them unknown, so the fusion differences.
+    let plain = gps_fix(&(5_000, 31.0, -102.0, 1500.0, "FC GPS", NavExtra::default()));
+    assert_eq!(plain.vel_enu_mps, None);
+    assert_eq!(plain.h_acc_m, None);
 }

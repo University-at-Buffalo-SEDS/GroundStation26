@@ -106,8 +106,11 @@ disagreement is flagged). The drift of each fix feeds the flight-track winds,
 and the weather is re-resolved with them and the gated barometer pressure at
 most every 2 s (at least every 10 s); the path predictor flies the blended
 profile from the next update. The fixes come through one list,
-`ROCKET_GPS_TYPES`, and one helper (`gps_fix`): a navigation type with
-velocity and accuracies would fill them there.
+`ROCKET_GPS_TYPES` (`GPS_NAV` from the RF board, `GPS_DATA` from the FC), and
+one helper (`gps_fix`): a `GPS_NAV` fix gives the fusion its GNSS velocity
+(north/east/down turned into east/north/up, only when the receiver reports its
+speed accuracy) and its horizontal and vertical accuracies; a `GPS_DATA` fix is
+position only, so its velocity is differenced from the fixes.
 
 ## History
 

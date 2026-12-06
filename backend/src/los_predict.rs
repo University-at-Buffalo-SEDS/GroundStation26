@@ -601,7 +601,22 @@ struct Gps {
     lon: f64,
     alt: f64,
     rf: bool,
+    nav: NavExtra,
 }
+
+/// The GNSS navigation values a `GPS_NAV` fix adds (velocity north/east/down
+/// and accuracies); all `None` for a position-only `GPS_DATA` fix or when the
+/// sender reported them unknown (`gps_fix::GpsFix`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct NavExtra {
+    pub(crate) vel_ned: Option<[f32; 3]>,
+    pub(crate) h_acc_m: Option<f32>,
+    pub(crate) v_acc_m: Option<f32>,
+}
+
+/// One rocket fix: receipt ms, latitude, longitude, altitude MSL (NaN when
+/// absent), source label, and its navigation extras.
+pub(crate) type RocketFix = (i64, f64, f64, f64, &'static str, NavExtra);
 
 #[derive(Default)]
 struct Inner {
@@ -698,12 +713,18 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
             && (lat != 0.0 || lon != 0.0)
         {
             let alt = v(2).unwrap_or(f64::NAN);
+            let decoded = crate::gps_fix::GpsFix::from_values(&row.values);
             let gps = Gps {
                 t_ms: row.timestamp_ms,
                 lat,
                 lon,
                 alt,
                 rf: row.sender_id == "RF",
+                nav: NavExtra {
+                    vel_ned: decoded.vel_ned,
+                    h_acc_m: decoded.h_acc_m,
+                    v_acc_m: decoded.v_acc_m,
+                },
             };
             if let Some(o) = drift_obs(&inner.fixes, &gps)
                 && inner.drift.len() < 20_000
@@ -1199,7 +1220,7 @@ pub(crate) fn view(state: &AppState) -> Value {
 /// Recent rocket GPS fixes (receipt ms, lat, lon, alt MSL, source), oldest
 /// first, and the rocket-position staleness threshold (ms): the live
 /// predictor's inputs (crate::live_prediction).
-pub(crate) fn rocket_fixes() -> (Vec<(i64, f64, f64, f64, &'static str)>, i64) {
+pub(crate) fn rocket_fixes() -> (Vec<RocketFix>, i64) {
     let inner = rt().lock().unwrap();
     let fixes = inner
         .fixes
@@ -1211,6 +1232,7 @@ pub(crate) fn rocket_fixes() -> (Vec<(i64, f64, f64, f64, &'static str)>, i64) {
                 g.lon,
                 g.alt,
                 if g.rf { "RF GPS" } else { "FC GPS" },
+                g.nav,
             )
         })
         .collect();
