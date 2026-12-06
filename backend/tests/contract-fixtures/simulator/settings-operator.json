@@ -192,6 +192,10 @@
           "value": "GPS_DATA"
         },
         {
+          "label": "GPS_NAV",
+          "value": "GPS_NAV"
+        },
+        {
           "label": "GYRO_DATA",
           "value": "GYRO_DATA"
         },
@@ -378,6 +382,10 @@
         {
           "label": "GPS_DATA",
           "value": "GPS_DATA"
+        },
+        {
+          "label": "GPS_NAV",
+          "value": "GPS_NAV"
         },
         {
           "label": "GYRO_DATA",
