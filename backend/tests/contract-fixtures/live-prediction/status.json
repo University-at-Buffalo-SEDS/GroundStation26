@@ -2984,6 +2984,7 @@
             6.36
           ]
         ],
+        "measured_label": "Measured: 1000 kg thrust cell (HTFP)",
         "predicted": [
           [
             -0.11,
@@ -3984,6 +3985,7 @@
             0.0
           ]
         ],
+        "measured_label": "Measured: fill load cell (HTFP)",
         "note": "On the stand the fill cell also unloads as the thrust lifts the rocket.",
         "predicted": [
           [
@@ -4985,6 +4987,7 @@
             300.0
           ]
         ],
+        "measured_label": "Measured: chamber PT (HTFP)",
         "predicted": [
           [
             -0.11,

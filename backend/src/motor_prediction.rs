@@ -797,6 +797,7 @@ fn overlays(
         "channel": THRUST_CELL[0].channel(), "relative": false,
         "predicted": predicted_rel(p, CURVE_THRUST, &|x| x / measured::G0),
         "measured": measured_thrust, "transition_s": transition,
+        "measured_label": measured.filter(|m| m.source == SOURCE_LOAD_CELL).map(|m| m.label.clone()),
     })];
     if let Some(ox0) = ox0 {
         out.push(json!({
@@ -804,6 +805,7 @@ fn overlays(
             "channel": TANK_CELL[0].channel(), "relative": true,
             "predicted": predicted_rel(p, CURVE_OX_LEFT, &|x| x - ox0),
             "measured": pick(&b.tank_cell, true), "transition_s": transition,
+            "measured_label": format!("Measured: fill load cell ({})", TANK_CELL[cell.unwrap_or(0)].label),
             "note": "On the stand the fill cell also unloads as the thrust lifts the rocket.",
         }));
     }
@@ -813,6 +815,7 @@ fn overlays(
             "channel": CHAMBER_PT[0].channel(), "relative": false,
             "predicted": predicted_rel(p, CURVE_CHAMBER, &|x| x),
             "measured": pick(&b.chamber, false), "transition_s": transition,
+            "measured_label": format!("Measured: chamber PT ({})", CHAMBER_PT[cell.unwrap_or(0)].label),
         }));
     }
     Value::Array(out)

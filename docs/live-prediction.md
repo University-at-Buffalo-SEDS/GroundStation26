@@ -215,7 +215,7 @@ burn report's channel definitions and the layout.
 thrust cell's channel), `tank_weight` (kg change relative to ignition, the
 fill cell; on the stand the fill cell also unloads as the thrust lifts the
 rocket) and `chamber_pressure` (psig, the chamber PT), each with its
-`channel`, `predicted` and `measured` points (s from ignition; measured from
+`channel`, `predicted` and `measured` points with the `measured_label` (the board the series came from) (s from ignition; measured from
 the station's own buffers, aligned at the load cell's ignition) and the
 predicted `transition_s`.
 
