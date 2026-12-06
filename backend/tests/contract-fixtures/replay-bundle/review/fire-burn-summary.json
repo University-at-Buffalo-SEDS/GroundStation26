@@ -1244,6 +1244,7 @@
       ],
       "impulse_sigma_ns": 923.5,
       "label": "Hybrid motor model (cylindrical_preset grain, fill 6.00 kg, tank -3.4 °C)",
+      "liquid_burn_s": 3.35,
       "model": "hybrid_model",
       "peak_thrust_n": 2758.9,
       "tank_psi": [
@@ -1860,7 +1861,9 @@
           0.7
         ]
       ],
-      "total_impulse_ns": 9235.5
+      "total_impulse_ns": 9235.5,
+      "transition_s": 3.35,
+      "vapor_burn_s": 1.91
     },
     "reason": null,
     "report": {
@@ -1881,6 +1884,62 @@
         "source": "none"
       },
       "chamber_secondary_curve": [],
+      "comparison": [
+        {
+          "error": 1489.0,
+          "error_pct": 16.1,
+          "id": "total_impulse_ns",
+          "label": "Total impulse",
+          "measured": 10724.0,
+          "predicted": 9235.0,
+          "unit": "N·s"
+        },
+        {
+          "error": -0.21,
+          "error_pct": -4.0,
+          "id": "burn_time_s",
+          "label": "Burn time",
+          "measured": 5.05,
+          "predicted": 5.26,
+          "unit": "s"
+        },
+        {
+          "error": 1.52,
+          "error_pct": 45.4,
+          "id": "liquid_burn_s",
+          "label": "Liquid burn",
+          "measured": 4.87,
+          "predicted": 3.35,
+          "unit": "s"
+        },
+        {
+          "error": -1.73,
+          "error_pct": -90.6,
+          "id": "vapour_burn_s",
+          "label": "Vapour burn",
+          "measured": 0.18,
+          "predicted": 1.91,
+          "unit": "s"
+        },
+        {
+          "error": 1.52,
+          "error_pct": 45.4,
+          "id": "transition_s",
+          "label": "Liquid → vapour (from ignition)",
+          "measured": 4.87,
+          "predicted": 3.35,
+          "unit": "s"
+        },
+        {
+          "error": -559.0,
+          "error_pct": -20.2,
+          "id": "peak_thrust_n",
+          "label": "Peak thrust",
+          "measured": 2200.0,
+          "predicted": 2759.0,
+          "unit": "N"
+        }
+      ],
       "coverage": {
         "daq_rows": 6000,
         "daq_sd": true,
@@ -2334,6 +2393,8 @@
       "kg1000_impulse_ns": 8945.5,
       "kg50_absent": false,
       "kg50_term_ns": 1778.7,
+      "measured_thrust_label": "Measured: load cells (KG1000 and the KG50 unloading)",
+      "measured_thrust_source": "load_cell",
       "mode": "test_fire",
       "of_ratio": null,
       "over_range_gap_s": 0.0,
@@ -3650,6 +3711,7 @@
         "fill_kg": 6.0,
         "grain": "cylindrical_preset",
         "impulse_ns": 9235.46926326975,
+        "liquid_burn_s": 3.35,
         "model": "hybrid_motor (calibrated)",
         "peak_thrust_n": 2758.8706367185637,
         "tank_c": -3.4452879075256533,
@@ -4266,7 +4328,9 @@
             7.6,
             0.7
           ]
-        ]
+        ],
+        "transition_s": 3.35,
+        "vapor_burn_s": 1.91
       },
       "propellant_consumed_kg": 6.0,
       "quality_flags": [

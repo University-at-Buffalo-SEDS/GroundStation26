@@ -516,6 +516,36 @@
       "updated_at_ms": null,
       "updated_by": null,
       "value": 120.0
+    },
+    {
+      "configured": false,
+      "default": "auto",
+      "edit_permission": "simulator_settings",
+      "editable": false,
+      "group": "Simulator run",
+      "help": "What the Simulator, Mission Live and the Actions tab put first. Automatic: a test fire while the 1000 kg thrust cell sends live values (the DAQ's, or the HTFP's standing in for it) or the station is in Test Fire mode, otherwise a flight. A test fire leads with the motor and overlays the prediction on the live thrust, fill and chamber channels, and labels the flight numbers \"apogee if flown\". Display only: every motor and flight output is computed in every mode and run kind, and nothing else changes.",
+      "id": "run_kind",
+      "label": "Run kind",
+      "options": [
+        {
+          "label": "Automatic (test fire while the thrust cell is live)",
+          "value": "auto"
+        },
+        {
+          "label": "Flight",
+          "value": "flight"
+        },
+        {
+          "label": "Test fire",
+          "value": "test_fire"
+        }
+      ],
+      "section": "weather",
+      "type": "select",
+      "unit": "",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": "auto"
     }
   ],
   "version": 1
