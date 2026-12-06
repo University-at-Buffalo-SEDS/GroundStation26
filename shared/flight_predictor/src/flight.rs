@@ -623,6 +623,18 @@ pub fn drag_coefficient(cfg: &Config, mach: f64, re: f64) -> f64 {
     Aero::new(&cfg.vehicle, &cfg.aero, cfg.motor.nozzle_exit_diameter_m).cd(mach, re, false)
 }
 
+/// [`drag_coefficient`] for a motor with a nozzle exit of `exit_d_m`, while
+/// it thrusts (the plume fills the nozzle exit's share of the base) or not.
+pub fn drag_coefficient_with(
+    cfg: &Config,
+    exit_d_m: f64,
+    mach: f64,
+    re: f64,
+    thrusting: bool,
+) -> f64 {
+    Aero::new(&cfg.vehicle, &cfg.aero, exit_d_m).cd(mach, re, thrusting)
+}
+
 /// The vehicle's reference area (m²) and length (m) for the drag equation.
 pub fn reference_area_length(cfg: &Config) -> (f64, f64) {
     let d = cfg.vehicle.diameter_m;
@@ -772,6 +784,16 @@ pub struct FlightResult {
     pub drift_m: f64,
     pub drift_bearing_deg: f64,
     pub descent_s: f64,
+    /// Highest dynamic pressure off the pad up to apogee (Pa).
+    #[serde(default)]
+    pub max_q_pa: f64,
+    /// Highest acceleration magnitude off the pad up to apogee (m/s², the
+    /// trajectory's own, gravity included).
+    #[serde(default)]
+    pub max_accel_mps2: f64,
+    /// Thrust over weight at rail exit (0 when it never leaves the rail).
+    #[serde(default)]
+    pub rail_exit_twr: f64,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -950,6 +972,7 @@ pub fn fly_traced(
             if s_rail >= lau.rail_length_m {
                 phase = Phase::Boost;
                 res.rail_exit_mps = sp;
+                res.rail_exit_twr = thrust / (mass * g);
                 if let Some(tr) = trace.as_deref_mut() {
                     tr.events.push(("rail_exit", t, pos));
                 }
@@ -1039,6 +1062,10 @@ pub fn fly_traced(
         }
         res.max_mach = res.max_mach.max(mach);
         res.max_speed_mps = res.max_speed_mps.max(norm(vel));
+        if phase != Phase::Pad {
+            res.max_q_pa = res.max_q_pa.max(qd);
+            res.max_accel_mps2 = res.max_accel_mps2.max(norm(acc));
+        }
         step += 1;
         t = (step as f64) * dt;
         if t > 400.0 || (phase == Phase::Pad && t > motor.burn_s() + 1.0) {
