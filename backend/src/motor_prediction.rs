@@ -666,10 +666,26 @@ pub(crate) fn measured_tick() {
 }
 
 fn measured_tick_at(now: i64) {
-    measure(&mut rt().lock().unwrap(), now);
+    // Copy the samples under the lock and measure without it: every
+    // telemetry row takes this lock (observe_row), so the burn analysis must
+    // never hold it.
+    let snap = snapshot(&rt().lock().unwrap(), now);
+    let (load_cell, derived) = analyse(&snap, now);
+    apply(&mut rt().lock().unwrap(), load_cell, derived, now);
 }
 
-fn measure(inner: &mut Inner, now: i64) {
+/// The samples and model one measurement reads, copied out of the buffers.
+struct Snapshot {
+    cell: Option<(usize, Vec<(i64, f64)>)>,
+    tank: Vec<(i64, f64)>,
+    accel: Vec<(i64, [f64; 3])>,
+    vel: Vec<(i64, [f64; 3])>,
+    alt: Vec<(i64, f64)>,
+    ctx: Option<DerivedCtx>,
+    fill_loaded_kg: Option<f64>,
+}
+
+fn snapshot(inner: &Inner, now: i64) -> Snapshot {
     let b = &inner.buf;
     // The live cell's buffer, else the newest one with data.
     let cell = live_cell(b, now).map(|c| c.0).or_else(|| {
@@ -677,27 +693,47 @@ fn measure(inner: &mut Inner, now: i64) {
             .filter(|i| !b.cell[*i].is_empty())
             .max_by_key(|i| b.cell[*i].back().map(|x| x.0))
     });
-    let load_cell = cell.and_then(|i| {
-        let samples: Vec<(i64, f64)> = b.cell[i].iter().copied().collect();
-        let tank: Vec<(i64, f64)> = b.tank_psi.iter().copied().collect();
+    let ctx = inner.ctx.clone();
+    let rocket = ctx.is_some();
+    Snapshot {
+        cell: cell.map(|i| (i, b.cell[i].iter().copied().collect())),
+        tank: b.tank_psi.iter().copied().collect(),
+        accel: if rocket {
+            b.accel.iter().copied().collect()
+        } else {
+            Vec::new()
+        },
+        vel: if rocket {
+            b.vel.iter().copied().collect()
+        } else {
+            Vec::new()
+        },
+        alt: if rocket {
+            b.alt.iter().copied().collect()
+        } else {
+            Vec::new()
+        },
+        ctx,
+        fill_loaded_kg: inner.fill_at_launch,
+    }
+}
+
+fn analyse(s: &Snapshot, now: i64) -> (Option<MeasuredBurn>, Option<MeasuredBurn>) {
+    let load_cell = s.cell.as_ref().and_then(|(i, samples)| {
         measured::load_cell_burn(
-            &samples,
-            &tank,
-            &format!("Measured: {}", cell_label(i)),
+            samples,
+            &s.tank,
+            &format!("Measured: {}", cell_label(*i)),
             now,
         )
     });
-    let derived = inner.ctx.as_ref().and_then(|ctx| {
-        let accel: Vec<(i64, [f64; 3])> = b.accel.iter().copied().collect();
-        let vel: Vec<(i64, [f64; 3])> = b.vel.iter().copied().collect();
-        let alt: Vec<(i64, f64)> = b.alt.iter().copied().collect();
-        let tank: Vec<(i64, f64)> = b.tank_psi.iter().copied().collect();
+    let derived = s.ctx.as_ref().and_then(|ctx| {
         derived::derived_burn(
             &derived::RocketData {
-                accel: &accel,
-                vel: &vel,
-                alt: &alt,
-                tank: &tank,
+                accel: &s.accel,
+                vel: &s.vel,
+                alt: &s.alt,
+                tank: &s.tank,
             },
             &derived::Model {
                 cfg: &ctx.cfg,
@@ -706,10 +742,19 @@ fn measure(inner: &mut Inner, now: i64) {
                 liftoff_s: ctx.liftoff_s,
                 ignition_s: ctx.ignition_s,
                 fill_pred_kg: ctx.fill_pred_kg,
-                fill_loaded_kg: inner.fill_at_launch.unwrap_or(ctx.fill_pred_kg),
+                fill_loaded_kg: s.fill_loaded_kg.unwrap_or(ctx.fill_pred_kg),
             },
         )
     });
+    (load_cell, derived)
+}
+
+fn apply(
+    inner: &mut Inner,
+    load_cell: Option<MeasuredBurn>,
+    derived: Option<MeasuredBurn>,
+    now: i64,
+) {
     if load_cell.is_some() {
         inner.load_cell = load_cell;
     }
@@ -724,6 +769,14 @@ fn measure(inner: &mut Inner, now: i64) {
             *m = None;
         }
     }
+}
+
+/// One measurement on locked state (the tests' entry point).
+#[cfg(test)]
+fn measure(inner: &mut Inner, now: i64) {
+    let snap = snapshot(inner, now);
+    let (load_cell, derived) = analyse(&snap, now);
+    apply(inner, load_cell, derived, now);
 }
 
 /// The active measured source: the live thrust cell, else the derived
