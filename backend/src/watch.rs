@@ -789,6 +789,11 @@ pub struct Status {
     pub targets: Vec<Target>,
     pub actions: BTreeMap<String, ActionState>,
     pub link_timeout_s: u64,
+    /// The motor prediction's numbers (`motor_prediction` summary: required
+    /// impulse and margin, liquid and vapour burn times); absent until the
+    /// station has a prediction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motor: Option<serde_json::Value>,
 }
 
 /// One antenna fix as the builder needs it.
@@ -1091,6 +1096,7 @@ pub fn build_status(input: &Inputs<'_>) -> Status {
         targets,
         actions: input.actions.clone(),
         link_timeout_s: LINK_TIMEOUT_S,
+        motor: None,
     }
 }
 
@@ -1250,6 +1256,7 @@ async fn get_status(
         bindings: &bindings,
     };
     let mut status = build_status(&input);
+    status.motor = crate::motor_prediction::watch_summary();
     if let Some((lat, lon, alt, age_ms)) = crate::los_predict::watch_target() {
         status.targets.push(Target {
             id: "rocket_predicted",

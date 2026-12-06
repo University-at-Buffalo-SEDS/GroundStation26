@@ -22,6 +22,11 @@ pub struct Predicted {
     /// (t s, psig) on the curve's time base when the model gives them (the hybrid model does).
     pub tank_psi: Vec<[f64; 2]>,
     pub chamber_psi: Vec<[f64; 2]>,
+    /// The model's liquid and vapour burn and the liquid→vapour transition
+    /// from ignition, s (the hybrid model gives them).
+    pub liquid_burn_s: Option<f64>,
+    pub vapor_burn_s: Option<f64>,
+    pub transition_s: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -211,6 +216,9 @@ pub(crate) fn hybrid_model_prediction(report: &BurnReport) -> Option<Predicted> 
         curve: p.curve,
         tank_psi: p.tank_curve,
         chamber_psi: p.chamber_curve,
+        liquid_burn_s: p.liquid_burn_s,
+        vapor_burn_s: p.vapor_burn_s,
+        transition_s: p.transition_s,
     })
 }
 
@@ -356,6 +364,6 @@ pub(crate) fn view(data: &Data, ctx: Context<'_>) -> Option<MotorView> {
         );
     }
     out.predicted = prediction(report.as_ref(), ctx.plan);
-    out.report = report;
+    out.report = report.map(BurnReport::with_comparison);
     Some(out)
 }

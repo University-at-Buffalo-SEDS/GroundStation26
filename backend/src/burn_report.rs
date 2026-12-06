@@ -240,6 +240,15 @@ pub struct BurnReport {
     /// Which data source each trace came from.
     #[serde(default)]
     pub trace_sources: TraceSources,
+    /// Where the measured thrust comes from (`load_cell`) and its label.
+    #[serde(default)]
+    pub measured_thrust_source: String,
+    #[serde(default)]
+    pub measured_thrust_label: String,
+    /// The model prediction against the measured burn (impulse, burn time,
+    /// liquid and vapour burn, transition, peak), with the error.
+    #[serde(default)]
+    pub comparison: Vec<crate::motor_prediction::ComparisonRow>,
 }
 
 /// The conditions at the fire: the fill and N2O state from the burn's own
@@ -379,6 +388,14 @@ pub struct Predicted {
     pub curve: Vec<[f64; 2]>,
     pub tank_curve: Vec<[f64; 2]>,
     pub chamber_curve: Vec<[f64; 2]>,
+    /// The model's liquid and vapour burn times and the liquid→vapour
+    /// transition from ignition (thrust 5 % of peak), s.
+    #[serde(default)]
+    pub liquid_burn_s: Option<f64>,
+    #[serde(default)]
+    pub vapor_burn_s: Option<f64>,
+    #[serde(default)]
+    pub transition_s: Option<f64>,
 }
 
 /// The calibrated model's burn for a fill reading and an ignition tank pressure (saturated N2O).
@@ -429,7 +446,12 @@ pub(crate) fn predict_for(
             })
             .collect()
     };
+    let phases = crate::model_learning::burn_phases(&b);
+    let r2 = |x: f64| (x * 100.0).round() / 100.0;
     Some(Predicted {
+        liquid_burn_s: phases.map(|p| r2(p.0)),
+        vapor_burn_s: phases.map(|p| r2(p.1)),
+        transition_s: phases.map(|p| r2(p.0)),
         model: "hybrid_motor (calibrated)".into(),
         grain: grain.into(),
         fill_kg,
@@ -1236,7 +1258,75 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         chamber_secondary_curve,
         kg50_absent,
         trace_sources,
-    })
+        measured_thrust_source: String::new(),
+        measured_thrust_label: String::new(),
+        comparison: Vec::new(),
+    }
+    .with_comparison())
+}
+
+impl BurnReport {
+    /// The measured-thrust label and the prediction against the measured
+    /// burn (a report saved before they existed gets them when read).
+    pub(crate) fn with_comparison(mut self) -> Self {
+        use crate::motor_prediction::measured::comparison_row;
+        self.measured_thrust_source = crate::motor_prediction::SOURCE_LOAD_CELL.into();
+        self.measured_thrust_label = if self.kg50_absent {
+            "Measured: 1000 kg thrust cell (KG1000 alone)".into()
+        } else {
+            "Measured: load cells (KG1000 and the KG50 unloading)".into()
+        };
+        let Some(p) = &self.predicted else {
+            self.comparison = Vec::new();
+            return self;
+        };
+        let ph = self.phases.as_ref();
+        self.comparison = vec![
+            comparison_row(
+                "total_impulse_ns",
+                "Total impulse",
+                "N·s",
+                Some(p.impulse_ns),
+                Some(self.total_impulse_ns),
+            ),
+            comparison_row(
+                "burn_time_s",
+                "Burn time",
+                "s",
+                Some(p.burn_time_s),
+                Some(self.burn_time_s),
+            ),
+            comparison_row(
+                "liquid_burn_s",
+                "Liquid burn",
+                "s",
+                p.liquid_burn_s,
+                ph.and_then(|x| x.liquid_burn_s),
+            ),
+            comparison_row(
+                "vapour_burn_s",
+                "Vapour burn",
+                "s",
+                p.vapor_burn_s,
+                ph.and_then(|x| x.vapor_burn_s),
+            ),
+            comparison_row(
+                "transition_s",
+                "Liquid → vapour (from ignition)",
+                "s",
+                p.transition_s,
+                ph.and_then(|x| Some(x.transition_s? - x.ignition_s?)),
+            ),
+            comparison_row(
+                "peak_thrust_n",
+                "Peak thrust",
+                "N",
+                Some(p.peak_thrust_n),
+                Some(self.peak_thrust_n),
+            ),
+        ];
+        self
+    }
 }
 
 /// (N2O, fuel, O/F) from the fill reading at ignition and the propellant

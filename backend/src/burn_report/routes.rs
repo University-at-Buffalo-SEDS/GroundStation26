@@ -37,7 +37,7 @@ async fn get_one(
     {
         Some(report) => (
             [(axum::http::header::CACHE_CONTROL, "no-store")],
-            Json(report),
+            Json(report.with_comparison()),
         )
             .into_response(),
         None => (

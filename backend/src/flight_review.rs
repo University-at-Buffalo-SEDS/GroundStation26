@@ -248,7 +248,11 @@ fn archive_report(
         environment: record.conditions(),
         kg50_absent: record.quality_flags.iter().any(|f| f.code == "kg50_absent"),
         trace_sources: Default::default(),
+        measured_thrust_source: String::new(),
+        measured_thrust_label: String::new(),
+        comparison: Vec::new(),
     }
+    .with_comparison()
 }
 
 /// What a review takes from the source besides its rows: the event

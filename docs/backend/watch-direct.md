@@ -109,8 +109,17 @@ data keys in a few KiB:
  "items":{"altitude":{"label":"Altitude","text":"1234","value":1234.0,"unit":"m","age_ms":200,"stale":false,"level":"normal"}},
  "targets":[{"id":"rocket","label":"Rocket","lat":…,"lon":…,"alt_m":…,"age_ms":3000,"stale":false,"source":"Rocket GPS","fallback":false}],
  "actions":{"Abort":{"enabled":true},"Dump":{"enabled":false,"reason":"…"}},
- "link_timeout_s":15}
+ "link_timeout_s":15,
+ "motor":{"required_impulse_ns":10400,"available_impulse_ns":11050,"margin_ns":650,"margin_pct":6.3,
+          "liquid_burn_s":4.6,"vapour_burn_s":1.4,"label":"Prediction (model estimate)"}}
 ```
+
+`motor` (absent until the station has a motor prediction) is the live
+predictor's `motor_prediction.summary` (docs/live-prediction.md, "Motor
+prediction"): the total impulse needed for the target apogee, the impulse the
+current or planned fill gives and the margin, and the predicted liquid and
+vapour burn times. Numbers only, for the watch to show as it chooses; any of
+them may be null (no target, no physics motor).
 
 The `t_clock` item carries the launch clock as `clock: {kind, ms}`: `idle`
 with `ms` the countdown length the next Launch runs (text `T- 00:10`),
