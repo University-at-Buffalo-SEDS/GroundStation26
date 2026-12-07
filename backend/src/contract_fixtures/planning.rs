@@ -724,6 +724,7 @@ async fn contract_fixtures_match_the_backend() {
     device_pairing(&app, &mut out).await;
     htfp_live(&mut out).await;
     drop(_mode);
+    watch_action_labels(&mut out);
     board_abort_hitl(&mut out).await;
     self_test_confirmation(&mut out).await;
     out.finish();

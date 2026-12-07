@@ -32,26 +32,32 @@
     "mode_profile": {
       "action_sections": [
         {
+          "label": "Launch",
           "open": true,
           "section": "sequences"
         },
         {
+          "label": "FC",
           "open": true,
           "section": "flight_computer"
         },
         {
+          "label": "Fill system",
           "open": true,
           "section": "fill_system"
         },
         {
+          "label": "AV bay",
           "open": true,
           "section": "av_bay"
         },
         {
+          "label": "Recovery",
           "open": true,
           "section": "recovery"
         },
         {
+          "label": "Testing",
           "open": false,
           "section": "testing"
         }
@@ -60,6 +66,44 @@
       "ground_test_settings": [],
       "label": "Normal",
       "primary_interlocks": false,
+      "section_labels": [
+        {
+          "label": "Safety / Abort",
+          "section": "safety"
+        },
+        {
+          "label": "Ground test",
+          "section": "ground_test"
+        },
+        {
+          "label": "Fill system",
+          "section": "fill_system"
+        },
+        {
+          "label": "Launch",
+          "section": "sequences"
+        },
+        {
+          "label": "FC",
+          "section": "flight_computer"
+        },
+        {
+          "label": "AV bay",
+          "section": "av_bay"
+        },
+        {
+          "label": "Recovery",
+          "section": "recovery"
+        },
+        {
+          "label": "Testing",
+          "section": "testing"
+        },
+        {
+          "label": "Other",
+          "section": "other"
+        }
+      ],
       "switch_note": null
     },
     "output_domain": "build_defined",

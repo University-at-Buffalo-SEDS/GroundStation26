@@ -53,7 +53,13 @@ replies): the primary showing its one-time code to an administrator, the same
 status for anyone else (no code), a failed RRLS attempt on both stations, the
 RRLS waiting for the primary and a saved pairing. It is assembled from the
 real exchange and status types, since the pairing worker is process-wide
-(docs/backend/rrls.md).
+(docs/backend/rrls.md). `watch/action-labels` lists every label a watch can
+show in its Actions tab across every station mode: each section's
+`section_labels` entry and each watch-eligible action's `cmd`, `label` and
+`section` (the shipped layouts' labels, else the catalog's). The UI's watch
+label-fit tests (Apple WatchCore `ActionLabelFitTests`, Wear core
+`ActionLabelFitTest`) read it, so a label added or lengthened here is checked
+against the smallest supported watches.
 
 Values that change from run to run (tickets, boot epochs, random ids, clock
 readings, process-wide counters) are replaced by fixed values of the same type

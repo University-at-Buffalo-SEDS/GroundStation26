@@ -314,6 +314,53 @@ pub enum ControlSection {
     /// HITL bench interlocks, simulator controls and the radio test mode.
     Testing,
 }
+/// The section id a client uses for an action the station gives no section
+/// (a custom layout's unknown command); served with [`OTHER_SECTION_LABEL`].
+pub const OTHER_SECTION_ID: &str = "other";
+/// The operator label of the client-side Other section.
+pub const OTHER_SECTION_LABEL: &str = "Other";
+impl ControlSection {
+    pub const ALL: [Self; 8] = [
+        Self::Safety,
+        Self::GroundTest,
+        Self::FillSystem,
+        Self::Sequences,
+        Self::FlightComputer,
+        Self::AvBay,
+        Self::Recovery,
+        Self::Testing,
+    ];
+    /// The stable id (the serialized name): clients key stored open/closed
+    /// choices by it, so it never changes when a label does.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Safety => "safety",
+            Self::GroundTest => "ground_test",
+            Self::FillSystem => "fill_system",
+            Self::Sequences => "sequences",
+            Self::FlightComputer => "flight_computer",
+            Self::AvBay => "av_bay",
+            Self::Recovery => "recovery",
+            Self::Testing => "testing",
+        }
+    }
+    /// The operator label every client shows for the section (Actions tab,
+    /// watch header, Live Activity). Short enough to sit whole beside the
+    /// clock on the smallest supported watches with an "n/m" page suffix
+    /// (UI `watch/apple` and `watch/wear` label-fit tests).
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Safety => "Safety / Abort",
+            Self::GroundTest => "Ground test",
+            Self::FillSystem => "Fill system",
+            Self::Sequences => "Launch",
+            Self::FlightComputer => "FC",
+            Self::AvBay => "AV bay",
+            Self::Recovery => "Recovery",
+            Self::Testing => "Testing",
+        }
+    }
+}
 pub(crate) fn control_section(cmd: &str) -> Option<ControlSection> {
     use ControlSection::*;
     Some(match cmd {

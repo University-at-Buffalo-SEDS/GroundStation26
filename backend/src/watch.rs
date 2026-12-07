@@ -259,6 +259,9 @@ pub struct CatalogAction {
     pub cmd: String,
     pub label: String,
     pub section: Option<crate::sequences::ControlSection>,
+    /// The section's operator label (the watch's Actions header).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_label: Option<&'static str>,
     /// Never needs the hold-to-confirm gesture; always admitted.
     pub abort: bool,
     /// Explicitly marked watch-safe in [`WATCH_SAFE_OVERRIDES`] although its
@@ -332,6 +335,16 @@ pub fn catalog_label(cmd: &str) -> String {
         .find(|(c, _)| *c == cmd)
         .map(|(_, label)| label.to_string())
         .unwrap_or_else(|| readable_command(cmd))
+}
+
+/// The button label of `cmd`: the layout's (`layout_label`) unless it is
+/// missing, blank or the command name itself, else [`catalog_label`].
+pub fn watch_label(cmd: &str, layout_label: Option<&str>) -> String {
+    layout_label
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != cmd)
+        .map(str::to_string)
+        .unwrap_or_else(|| catalog_label(cmd))
 }
 
 /// `ReinitIMU` -> `Reinit IMU`: words split at case changes (an acronym
@@ -440,11 +453,9 @@ pub fn action_catalog(
         let entry = layout.iter().find(|(c, _, _)| c == cmd);
         actions.push(CatalogAction {
             cmd: cmd.to_string(),
-            label: entry
-                .map(|(_, label, _)| label.trim().to_string())
-                .filter(|l| !l.is_empty() && l != cmd)
-                .unwrap_or_else(|| catalog_label(cmd)),
+            label: watch_label(cmd, entry.map(|(_, label, _)| label.as_str())),
             section: crate::sequences::control_section(cmd),
+            section_label: crate::sequences::control_section(cmd).map(|s| s.label()),
             abort: cmd == "Abort",
             watch_safe: WATCH_SAFE_OVERRIDES.contains(&cmd),
             enabled: state.enabled,

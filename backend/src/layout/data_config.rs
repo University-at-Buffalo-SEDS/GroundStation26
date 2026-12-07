@@ -166,6 +166,10 @@ pub struct ActionSpec {
     /// [`crate::sequences::control_section`]; a layout file cannot override it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<crate::sequences::ControlSection>,
+    /// The section's operator label ([`crate::sequences::ControlSection::label`]),
+    /// assigned with `section`; a layout file cannot override it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_label: Option<String>,
     /// The confirmation the client shows before sending this command,
     /// assigned at load (for example [`crate::fc_kalman::confirmation`]); a
     /// layout file cannot override it.

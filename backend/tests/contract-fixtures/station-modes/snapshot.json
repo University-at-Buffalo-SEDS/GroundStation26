@@ -24,26 +24,32 @@
       "profile": {
         "action_sections": [
           {
+            "label": "Launch",
             "open": true,
             "section": "sequences"
           },
           {
+            "label": "FC",
             "open": true,
             "section": "flight_computer"
           },
           {
+            "label": "Fill system",
             "open": true,
             "section": "fill_system"
           },
           {
+            "label": "AV bay",
             "open": true,
             "section": "av_bay"
           },
           {
+            "label": "Recovery",
             "open": true,
             "section": "recovery"
           },
           {
+            "label": "Testing",
             "open": false,
             "section": "testing"
           }
@@ -52,6 +58,44 @@
         "ground_test_settings": [],
         "label": "Normal",
         "primary_interlocks": false,
+        "section_labels": [
+          {
+            "label": "Safety / Abort",
+            "section": "safety"
+          },
+          {
+            "label": "Ground test",
+            "section": "ground_test"
+          },
+          {
+            "label": "Fill system",
+            "section": "fill_system"
+          },
+          {
+            "label": "Launch",
+            "section": "sequences"
+          },
+          {
+            "label": "FC",
+            "section": "flight_computer"
+          },
+          {
+            "label": "AV bay",
+            "section": "av_bay"
+          },
+          {
+            "label": "Recovery",
+            "section": "recovery"
+          },
+          {
+            "label": "Testing",
+            "section": "testing"
+          },
+          {
+            "label": "Other",
+            "section": "other"
+          }
+        ],
         "switch_note": null
       }
     },
@@ -61,26 +105,32 @@
       "profile": {
         "action_sections": [
           {
+            "label": "Launch",
             "open": true,
             "section": "sequences"
           },
           {
+            "label": "Fill system",
             "open": true,
             "section": "fill_system"
           },
           {
+            "label": "FC",
             "open": true,
             "section": "flight_computer"
           },
           {
+            "label": "AV bay",
             "open": true,
             "section": "av_bay"
           },
           {
+            "label": "Recovery",
             "open": true,
             "section": "recovery"
           },
           {
+            "label": "Testing",
             "open": true,
             "section": "testing"
           }
@@ -91,6 +141,44 @@
         ],
         "label": "HITL",
         "primary_interlocks": true,
+        "section_labels": [
+          {
+            "label": "Safety / Abort",
+            "section": "safety"
+          },
+          {
+            "label": "Ground test",
+            "section": "ground_test"
+          },
+          {
+            "label": "Fill system",
+            "section": "fill_system"
+          },
+          {
+            "label": "Launch",
+            "section": "sequences"
+          },
+          {
+            "label": "FC",
+            "section": "flight_computer"
+          },
+          {
+            "label": "AV bay",
+            "section": "av_bay"
+          },
+          {
+            "label": "Recovery",
+            "section": "recovery"
+          },
+          {
+            "label": "Testing",
+            "section": "testing"
+          },
+          {
+            "label": "Other",
+            "section": "other"
+          }
+        ],
         "switch_note": null
       }
     },
@@ -100,26 +188,32 @@
       "profile": {
         "action_sections": [
           {
+            "label": "Launch",
             "open": true,
             "section": "sequences"
           },
           {
+            "label": "Fill system",
             "open": true,
             "section": "fill_system"
           },
           {
+            "label": "Recovery",
             "open": true,
             "section": "recovery"
           },
           {
+            "label": "FC",
             "open": false,
             "section": "flight_computer"
           },
           {
+            "label": "AV bay",
             "open": false,
             "section": "av_bay"
           },
           {
+            "label": "Testing",
             "open": false,
             "section": "testing"
           }
@@ -128,6 +222,44 @@
         "ground_test_settings": [],
         "label": "Test fire",
         "primary_interlocks": false,
+        "section_labels": [
+          {
+            "label": "Safety / Abort",
+            "section": "safety"
+          },
+          {
+            "label": "Ground test",
+            "section": "ground_test"
+          },
+          {
+            "label": "Fill system",
+            "section": "fill_system"
+          },
+          {
+            "label": "Launch",
+            "section": "sequences"
+          },
+          {
+            "label": "FC",
+            "section": "flight_computer"
+          },
+          {
+            "label": "AV bay",
+            "section": "av_bay"
+          },
+          {
+            "label": "Recovery",
+            "section": "recovery"
+          },
+          {
+            "label": "Testing",
+            "section": "testing"
+          },
+          {
+            "label": "Other",
+            "section": "other"
+          }
+        ],
         "switch_note": null
       }
     },
@@ -137,26 +269,32 @@
       "profile": {
         "action_sections": [
           {
+            "label": "Testing",
             "open": true,
             "section": "testing"
           },
           {
+            "label": "Launch",
             "open": true,
             "section": "sequences"
           },
           {
+            "label": "FC",
             "open": true,
             "section": "flight_computer"
           },
           {
+            "label": "Fill system",
             "open": true,
             "section": "fill_system"
           },
           {
+            "label": "AV bay",
             "open": true,
             "section": "av_bay"
           },
           {
+            "label": "Recovery",
             "open": true,
             "section": "recovery"
           }
@@ -165,6 +303,44 @@
         "ground_test_settings": [],
         "label": "Testing",
         "primary_interlocks": false,
+        "section_labels": [
+          {
+            "label": "Safety / Abort",
+            "section": "safety"
+          },
+          {
+            "label": "Ground test",
+            "section": "ground_test"
+          },
+          {
+            "label": "Fill system",
+            "section": "fill_system"
+          },
+          {
+            "label": "Launch",
+            "section": "sequences"
+          },
+          {
+            "label": "FC",
+            "section": "flight_computer"
+          },
+          {
+            "label": "AV bay",
+            "section": "av_bay"
+          },
+          {
+            "label": "Recovery",
+            "section": "recovery"
+          },
+          {
+            "label": "Testing",
+            "section": "testing"
+          },
+          {
+            "label": "Other",
+            "section": "other"
+          }
+        ],
         "switch_note": null
       }
     },
@@ -174,30 +350,37 @@
       "profile": {
         "action_sections": [
           {
+            "label": "Ground test",
             "open": true,
             "section": "ground_test"
           },
           {
+            "label": "Launch",
             "open": true,
             "section": "sequences"
           },
           {
+            "label": "Fill system",
             "open": true,
             "section": "fill_system"
           },
           {
+            "label": "FC",
             "open": true,
             "section": "flight_computer"
           },
           {
+            "label": "AV bay",
             "open": true,
             "section": "av_bay"
           },
           {
+            "label": "Recovery",
             "open": true,
             "section": "recovery"
           },
           {
+            "label": "Testing",
             "open": false,
             "section": "testing"
           }
@@ -208,6 +391,44 @@
         ],
         "label": "Integrated ground test",
         "primary_interlocks": false,
+        "section_labels": [
+          {
+            "label": "Safety / Abort",
+            "section": "safety"
+          },
+          {
+            "label": "Ground test",
+            "section": "ground_test"
+          },
+          {
+            "label": "Fill system",
+            "section": "fill_system"
+          },
+          {
+            "label": "Launch",
+            "section": "sequences"
+          },
+          {
+            "label": "FC",
+            "section": "flight_computer"
+          },
+          {
+            "label": "AV bay",
+            "section": "av_bay"
+          },
+          {
+            "label": "Recovery",
+            "section": "recovery"
+          },
+          {
+            "label": "Testing",
+            "section": "testing"
+          },
+          {
+            "label": "Other",
+            "section": "other"
+          }
+        ],
         "switch_note": "Integrated ground test: a real fill and motor fire on the stand while the FC replays a recorded flight. Every view shows a red SIMULATED FLIGHT DATA banner; pyros stay DRY-RUN unless an administrator arms LIVE PYRO."
       }
     }

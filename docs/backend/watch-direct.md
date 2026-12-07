@@ -62,9 +62,9 @@ The watch's Actions page shows every entry of `GET /api/watch/actions`
 items pages may carry at most two buttons each:
 
 ```json
-{"actions":[{"cmd":"Dump","label":"Dump","section":"fill_system","abort":false,"enabled":false,"reason":"…",
+{"actions":[{"cmd":"Dump","label":"Dump","section":"fill_system","section_label":"Fill system","abort":false,"enabled":false,"reason":"…",
              "confirm":{"title":"Dump?","message":"Opens the dump valve.","button":"Dump"}},
-            {"cmd":"Abort","label":"Abort","section":"safety","abort":true,"enabled":true}],
+            {"cmd":"Abort","label":"Abort","section":"safety","section_label":"Safety / Abort","abort":true,"enabled":true}],
  "excluded":[{"cmd":"Launch","reason":"Launch-class actions are not offered on the watch."}],
  "max_per_page":2,
  "dashboard":{"items":["altitude","velocity","tank_pressure","loadcell_mass"],"actions":["Abort"]}}
@@ -73,7 +73,10 @@ items pages may carry at most two buttons each:
 * `actions` are in the served layout's Actions-tab order (commands the
   layout does not list follow in catalog order) with the layout's `label`
   and, when the layout has one, its `confirm` text; the phone groups them by
-  `section` the way its Actions tab does. A command the layout does not
+  `section` the way its Actions tab does and titles each group with
+  `section_label` (the section's operator label, as in the mode profile's
+  `section_labels`; docs/backend/station-modes.md). The served layout's
+  `actions_tab.actions[]` carry the same `section` and `section_label`. A command the layout does not
   label (or labels with its own command name) gets its operator label from
   `watch::UNLISTED_LABELS` (`ContinueFillSequence` is "Continue fill"), else
   the readable form of the command name (`readable_command`: `ReinitIMU` is

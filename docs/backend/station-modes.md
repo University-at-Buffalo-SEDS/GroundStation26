@@ -80,7 +80,8 @@ fill and launch rule itself.
 | Property | Meaning |
 |---|---|
 | `label` | The operator-facing mode name. |
-| `action_sections` | Actions-tab sections after Safety (which always leads), in order, each `{"section","open"}` with its default open state. A section holding a control that is not listed is appended open, except `ground_test`. |
+| `action_sections` | Actions-tab sections after Safety (which always leads), in order, each `{"section","label","open"}`: the section id, its operator label and its default open state. A section holding a control that is not listed is appended open, except `ground_test`. |
+| `section_labels` | The operator label of every section a client may show, `[{"section","label"}]`, including `safety`, `ground_test` and the client-side `other` (an action with no section), whether or not this mode lists them. Clients show these labels (Actions tab, watch header) and key stored open/closed choices by the unchanged `section` id. |
 | `ground_test` | Where the integrated-ground-test presentation applies (Ground test section and commands, SIMULATED FLIGHT DATA banner, stand panels): `always`; `with_replay` (only while `/api/igt` reports `igt_active`: the section leads open then, else it is listed last, closed, without commands); `never`. |
 | `ground_test_settings` | The `/api/igt/settings` toggles this mode offers (`mock_wet_dress`, `hitl_replay`). |
 | `primary_interlocks` | The primary enforces the operator bench interlocks (button, launch, safety, physical-launch source) and keeps their retained configuration. |
@@ -93,6 +94,23 @@ fill and launch rule itself.
 | `test_fire` | Test fire | `never` | none | no | none |
 | `testing` | Testing | `never` | none | no | none |
 | `integrated_ground_test` | Integrated ground test | `always` | `mock_wet_dress` | no | the IGT fill/fire and DRY-RUN pyro note |
+
+Section labels (`sequences::ControlSection::label`, the same in every mode;
+short enough to sit whole beside the clock on the smallest supported
+watches, which the UI's watch label-fit tests check against the
+`watch/action-labels` contract fixture):
+
+| `section` | `label` |
+|---|---|
+| `safety` | Safety / Abort |
+| `ground_test` | Ground test |
+| `fill_system` | Fill system |
+| `sequences` | Launch |
+| `flight_computer` | FC |
+| `av_bay` | AV bay |
+| `recovery` | Recovery |
+| `testing` | Testing |
+| `other` | Other |
 
 Section order (open unless marked closed):
 

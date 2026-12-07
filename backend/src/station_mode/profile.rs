@@ -9,11 +9,35 @@ use crate::sequences::ControlSection;
 use serde::Serialize;
 
 /// One Actions-tab section after Safety (which always leads and never
-/// collapses), with whether it starts open.
+/// collapses), with its operator label and whether it starts open.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub struct SectionDefault {
     pub section: ControlSection,
+    pub label: &'static str,
     pub open: bool,
+}
+
+/// The operator label of one Actions-tab section, by its stable id.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub struct SectionLabel {
+    pub section: &'static str,
+    pub label: &'static str,
+}
+
+/// Every section a client may show, Safety and the client-side Other
+/// included, with its label ([`ControlSection::label`]).
+pub fn section_labels() -> Vec<SectionLabel> {
+    ControlSection::ALL
+        .iter()
+        .map(|s| SectionLabel {
+            section: s.id(),
+            label: s.label(),
+        })
+        .chain(std::iter::once(SectionLabel {
+            section: crate::sequences::OTHER_SECTION_ID,
+            label: crate::sequences::OTHER_SECTION_LABEL,
+        }))
+        .collect()
 }
 
 /// Where the integrated-ground-test presentation (the Ground test section and
@@ -39,6 +63,9 @@ pub struct Profile {
     /// section holding a control that is not listed is appended open, except
     /// Ground test, which follows `ground_test`.
     pub action_sections: Vec<SectionDefault>,
+    /// The label of every section a client may show (Safety, Ground test
+    /// and Other included, whether or not this mode lists them).
+    pub section_labels: Vec<SectionLabel>,
     pub ground_test: GroundTest,
     /// The `/api/igt/settings` toggles this mode offers (`mock_wet_dress`,
     /// `hitl_replay`).
@@ -114,7 +141,11 @@ fn sections(mode: Mode) -> Vec<SectionDefault> {
         ],
     };
     list.iter()
-        .map(|&(section, open)| SectionDefault { section, open })
+        .map(|&(section, open)| SectionDefault {
+            section,
+            label: section.label(),
+            open,
+        })
         .collect()
 }
 
@@ -127,6 +158,7 @@ pub fn profile(mode: Mode) -> Profile {
     Profile {
         label: label(mode),
         action_sections: sections(mode),
+        section_labels: section_labels(),
         ground_test,
         ground_test_settings,
         primary_interlocks: mode == Mode::Hitl,
@@ -168,6 +200,31 @@ mod tests {
     }
 
     #[test]
+    fn section_ids_are_the_serialized_names_and_labels_are_the_decided_ones() {
+        for s in ControlSection::ALL {
+            assert_eq!(serde_json::to_value(s).unwrap(), s.id());
+        }
+        let labels: Vec<(&str, &str)> = section_labels()
+            .iter()
+            .map(|l| (l.section, l.label))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("safety", "Safety / Abort"),
+                ("ground_test", "Ground test"),
+                ("fill_system", "Fill system"),
+                ("sequences", "Launch"),
+                ("flight_computer", "FC"),
+                ("av_bay", "AV bay"),
+                ("recovery", "Recovery"),
+                ("testing", "Testing"),
+                ("other", "Other"),
+            ]
+        );
+    }
+
+    #[test]
     fn serves_the_documented_shape() {
         let v = serde_json::to_value(profile(Mode::Hitl)).unwrap();
         assert_eq!(v["label"], "HITL");
@@ -180,7 +237,15 @@ mod tests {
         assert_eq!(v["switch_note"], serde_json::Value::Null);
         assert_eq!(
             v["action_sections"][0],
-            serde_json::json!({"section": "sequences", "open": true})
+            serde_json::json!({"section": "sequences", "label": "Launch", "open": true})
+        );
+        assert_eq!(
+            v["section_labels"][0],
+            serde_json::json!({"section": "safety", "label": "Safety / Abort"})
+        );
+        assert_eq!(
+            v["section_labels"].as_array().unwrap().last().unwrap(),
+            &serde_json::json!({"section": "other", "label": "Other"})
         );
         let igt = serde_json::to_value(profile(Mode::IntegratedGroundTest)).unwrap();
         assert_eq!(igt["ground_test"], "always");

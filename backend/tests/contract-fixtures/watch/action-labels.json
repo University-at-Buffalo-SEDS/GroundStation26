@@ -1,0 +1,197 @@
+{
+  "actions": [
+    {
+      "cmd": "Abort",
+      "label": "Abort",
+      "section": "safety"
+    },
+    {
+      "cmd": "AdvanceFlightState",
+      "label": "State +1",
+      "section": "flight_computer"
+    },
+    {
+      "cmd": "CancelFill",
+      "label": "Cancel fill",
+      "section": "sequences"
+    },
+    {
+      "cmd": "ContinueFillSequence",
+      "label": "Continue fill",
+      "section": "sequences"
+    },
+    {
+      "cmd": "DisableIMU",
+      "label": "Disable IMU",
+      "section": "flight_computer"
+    },
+    {
+      "cmd": "Dump",
+      "label": "Dump",
+      "section": "fill_system"
+    },
+    {
+      "cmd": "FcSdRetry",
+      "label": "Retry FC SD",
+      "section": "flight_computer"
+    },
+    {
+      "cmd": "IgtDryRun",
+      "label": "Dry-run",
+      "section": "ground_test"
+    },
+    {
+      "cmd": "IgtExit",
+      "label": "Exit ground test",
+      "section": "ground_test"
+    },
+    {
+      "cmd": "KalmanReset",
+      "label": "Kalman: reset",
+      "section": "flight_computer"
+    },
+    {
+      "cmd": "KalmanStart",
+      "label": "Kalman: start (HITL)",
+      "section": "flight_computer"
+    },
+    {
+      "cmd": "KalmanStop",
+      "label": "Kalman: stop",
+      "section": "flight_computer"
+    },
+    {
+      "cmd": "Nitrogen",
+      "label": "Nitrogen",
+      "section": "fill_system"
+    },
+    {
+      "cmd": "NitrogenTest",
+      "label": "Nitrogen test",
+      "section": "sequences"
+    },
+    {
+      "cmd": "Nitrous",
+      "label": "Nitrous",
+      "section": "fill_system"
+    },
+    {
+      "cmd": "NormallyOpen",
+      "label": "Vent",
+      "section": "fill_system"
+    },
+    {
+      "cmd": "PauseFill",
+      "label": "Pause fill",
+      "section": "sequences"
+    },
+    {
+      "cmd": "Pilot",
+      "label": "Pilot",
+      "section": "fill_system"
+    },
+    {
+      "cmd": "Postinit",
+      "label": "Postinit",
+      "section": "flight_computer"
+    },
+    {
+      "cmd": "ReinitBarometer",
+      "label": "Reinit Barometer",
+      "section": "flight_computer"
+    },
+    {
+      "cmd": "ReinitIMU",
+      "label": "Reinit IMU",
+      "section": "flight_computer"
+    },
+    {
+      "cmd": "ReinitSensors",
+      "label": "Reinit Sensors",
+      "section": "flight_computer"
+    },
+    {
+      "cmd": "ResetFlightState",
+      "label": "Reset flight state to Idle",
+      "section": "recovery"
+    },
+    {
+      "cmd": "ResetTClock",
+      "label": "Reset T-clock",
+      "section": "sequences"
+    },
+    {
+      "cmd": "RetractPlumbing",
+      "label": "Fill Lines",
+      "section": "fill_system"
+    },
+    {
+      "cmd": "RewindFlightState",
+      "label": "State -1",
+      "section": "flight_computer"
+    },
+    {
+      "cmd": "StartFill",
+      "label": "Start fill",
+      "section": "sequences"
+    },
+    {
+      "cmd": "ToggleAvBayUnderglow",
+      "label": "AV Bay Underglow",
+      "section": "av_bay"
+    },
+    {
+      "cmd": "ToggleFlightBuzzer",
+      "label": "Flight Buzzer",
+      "section": "av_bay"
+    },
+    {
+      "cmd": "Turbocharge",
+      "label": "Turbocharge",
+      "section": "sequences"
+    },
+    {
+      "cmd": "ValveSelfTest",
+      "label": "Valve self-test",
+      "section": "sequences"
+    }
+  ],
+  "section_labels": [
+    {
+      "label": "Safety / Abort",
+      "section": "safety"
+    },
+    {
+      "label": "Ground test",
+      "section": "ground_test"
+    },
+    {
+      "label": "Fill system",
+      "section": "fill_system"
+    },
+    {
+      "label": "Launch",
+      "section": "sequences"
+    },
+    {
+      "label": "FC",
+      "section": "flight_computer"
+    },
+    {
+      "label": "AV bay",
+      "section": "av_bay"
+    },
+    {
+      "label": "Recovery",
+      "section": "recovery"
+    },
+    {
+      "label": "Testing",
+      "section": "testing"
+    },
+    {
+      "label": "Other",
+      "section": "other"
+    }
+  ]
+}
