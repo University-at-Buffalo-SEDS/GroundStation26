@@ -15,6 +15,10 @@
 //!   window / the flight. `raster=false` leaves the PNG charts and the PDF
 //!   report out (as a replay bundle's exports and the UI's offline answers).
 //!
+//! A whole-recording review also carries `prediction_accuracy` (`accuracy`):
+//! the live predictor's recorded stages for this flight against what the
+//! recording shows (in a test fire, the motor prediction against the burn).
+//!
 //! SIMULATED marks follow the data's actual source, never the mode (`labels`):
 //! HITL on hardware is real.
 //!
@@ -39,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub(crate) mod accuracy;
 pub(crate) mod data;
 pub(crate) mod export;
 pub(crate) mod flight;
@@ -80,6 +85,11 @@ pub struct RecordingReview {
     pub data_to_ms: Option<i64>,
     pub motor: Option<MotorView>,
     pub flight: Option<FlightSummary>,
+    /// The prediction stages against the flight (or, in a test fire, the
+    /// motor prediction against the burn): whole-recording reviews only, so a
+    /// custom window (and a replay bundle's offline answer of one) has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prediction_accuracy: Option<accuracy::PredictionAccuracy>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -269,6 +279,9 @@ pub(crate) struct SourceContext {
     pub extra_daq: Vec<(Channel, Sample)>,
     /// The capture folder (for its saved burn report).
     pub folder: Option<std::path::PathBuf>,
+    /// The rolling segments the capture was copied from (its manifest's
+    /// `source_segments`): the prediction history's `flight_id`s.
+    pub segments: Vec<String>,
 }
 
 pub(crate) async fn source_context(root: &std::path::Path, source: &Source) -> SourceContext {
@@ -281,6 +294,7 @@ pub(crate) async fn source_context(root: &std::path::Path, source: &Source) -> S
         out.mode = Some(manifest.station_mode.clone());
         out.provenance = manifest.provenance.clone();
         out.simulated = manifest.simulated;
+        out.segments = manifest.source_segments.clone();
         out.plan = manifest
             .details
             .get("apogee_plan")
@@ -343,6 +357,7 @@ pub(crate) async fn load(
     if !custom_range && let Some(folder) = &context.folder {
         saved = burn_report::read_report(folder);
     }
+    let segments = context.segments;
     let mut extra_daq = context.extra_daq;
     extra_daq.retain(|(_, s)| {
         range.from_ms.is_none_or(|f| s.t_ms >= f) && range.to_ms.is_none_or(|t| s.t_ms <= t)
@@ -405,6 +420,27 @@ pub(crate) async fn load(
     review.flight = flight::compute(&data, review.provenance.as_deref());
     if let Some(f) = &mut review.flight {
         f.simulated |= review.flight_simulated;
+    }
+    if !custom_range {
+        let ids = accuracy::flight_ids(root, &source, &segments).await;
+        let mode = review.mode.as_deref();
+        let history = if accuracy::compares_flight(mode, review.flight.as_ref()) {
+            let (dir, list) = (root.to_path_buf(), ids.clone());
+            tokio::task::spawn_blocking(move || accuracy::read_history(&dir, &list))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        review.prediction_accuracy = accuracy::review(
+            mode,
+            review.flight.as_ref(),
+            review.motor.as_ref(),
+            history,
+            ids,
+            (review.data_from_ms, review.data_to_ms),
+        );
     }
     data.sort();
     Ok(Loaded {
@@ -565,7 +601,14 @@ pub(crate) async fn flight_export_bytes(
     let name = format!("flight-{}.zip", export::file_stem(&loaded.review.label));
     Some((
         name,
-        export::flight_bundle(&loaded.data, &summary, prov, raster).await,
+        export::flight_bundle(
+            &loaded.data,
+            &summary,
+            prov,
+            raster,
+            loaded.review.prediction_accuracy.as_ref(),
+        )
+        .await,
     ))
 }
 

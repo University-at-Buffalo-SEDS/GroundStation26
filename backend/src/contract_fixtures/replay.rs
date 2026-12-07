@@ -427,9 +427,68 @@ pub(super) async fn replay_bundle(
     binary_fixture("replay-bundle/flight.csv", &csv);
     bundle_exports(root, state, app, id, &bundle, out).await;
     review_windows(root, state, app, out).await;
+    prediction_accuracy(root, app, out).await;
     replay_bundle_media(state, app, &headers, id, out).await;
     report_documents(state, app, id, &headers, out).await;
 }
+/// The whole-recording review's `prediction_accuracy`: a flight capture whose
+/// segment the live predictor's history names (`flight-review/prediction-accuracy`,
+/// the whole review), and the test-fire capture of `review_windows` (its motor
+/// comparison; `flight-review/prediction-accuracy-test-fire`, the review's
+/// identity and that block). The capture and history are removed afterwards,
+/// so later fixtures do not see them.
+pub(super) async fn prediction_accuracy(root: &Path, app: &axum::Router, out: &mut Fixtures) {
+    use crate::flight_review::accuracy::tests::{SEG, sample_history};
+    crate::flight_review::pin_now(Some(T0));
+    let name = "2027-01-15_10-00-00_accuracy";
+    let folder = crate::flight_review::tests::sample_flight_capture(root, name, "normal").await;
+    let manifest_path = folder.join(crate::recording_store::MANIFEST_FILE);
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["source_segments"] = json!([SEG]);
+    std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let history = crate::live_prediction::history_file(root);
+    std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+    let lines: Vec<String> = sample_history(SEG).iter().map(Value::to_string).collect();
+    std::fs::write(&history, lines.join("\n") + "\n").unwrap();
+    let event = |name: &str| {
+        crate::recording_store::RecordingId::event_id(
+            crate::recording_store::EventKind::Launch,
+            name,
+        )
+    };
+    let review = get_ok(
+        app,
+        &format!("/api/flight_review/recording/{}", event(name)),
+        Some("viewer"),
+    )
+    .await;
+    assert_eq!(
+        review["prediction_accuracy"]["status"], "compared",
+        "{}",
+        review["prediction_accuracy"]
+    );
+    out.add("flight-review/prediction-accuracy", review);
+    let fire = get_ok(
+        app,
+        &format!(
+            "/api/flight_review/recording/{}",
+            event("2027-01-15_09-00-00_fire")
+        ),
+        Some("viewer"),
+    )
+    .await;
+    assert_eq!(fire["prediction_accuracy"]["kind"], "motor");
+    out.add(
+        "flight-review/prediction-accuracy-test-fire",
+        json!({"id": fire["id"], "source_kind": fire["source_kind"], "label": fire["label"], "mode": fire["mode"],
+            "mode_label": fire["mode_label"], "prediction_accuracy": fire["prediction_accuracy"]}),
+    );
+    std::fs::remove_file(&history).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    crate::flight_review::pin_now(None);
+}
+
 /// Custom-window motor/flight reviews and exports (`raster=false`) as the
 /// station answers them, for the bundled flight recording, a flight capture
 /// and a test-fire capture (DAQ launch file attached, applied plan), with the

@@ -1,6 +1,7 @@
 //! The flight review bundle.
 
 use super::*;
+use crate::flight_review::accuracy::{LandingError, Metric, PredictionAccuracy};
 
 // ------------------------------------------------------------------ flight
 
@@ -9,7 +10,11 @@ pub(crate) async fn flight_bundle(
     summary: &FlightSummary,
     mut prov: Provenance,
     raster_too: bool,
+    accuracy: Option<&PredictionAccuracy>,
 ) -> Vec<u8> {
+    // The prediction stages compared with this flight (whole-recording
+    // exports with matched history only).
+    let accuracy = accuracy.filter(|a| a.kind == "flight" && a.status == "compared");
     let series = super::super::flight::export_series(data);
     if series.simulated {
         prov.notes.push("Replayed flight (SIM_SAMPLE): the altitude, velocity, acceleration and GPS files hold the FC's replayed series, not the stand's sensors.".into());
@@ -45,6 +50,9 @@ pub(crate) async fn flight_bundle(
         )
         .unwrap_or_default(),
     );
+    if let Some(a) = accuracy {
+        text += &accuracy_text(a);
+    }
     zip.add("flight_summary.txt", text.as_bytes());
     listed.push(("flight_summary.json", "the flight summary (JSON)"));
     listed.push(("flight_summary.txt", "the same, readable"));
@@ -64,6 +72,24 @@ pub(crate) async fn flight_bundle(
         );
     }
     zip.add("events.csv", events.as_bytes());
+    if let Some(a) = accuracy {
+        zip.add(
+            "prediction_accuracy.json",
+            &serde_json::to_vec_pretty(
+                &serde_json::json!({"format": "seds-gs-prediction-accuracy", "version": 1, "prediction_accuracy": a}),
+            )
+            .unwrap_or_default(),
+        );
+        zip.add("prediction_accuracy.csv", accuracy_csv(a).as_bytes());
+        listed.push((
+            "prediction_accuracy.json",
+            "the prediction stages against the flight (apogee, max speed, landing)",
+        ));
+        listed.push((
+            "prediction_accuracy.csv",
+            "the same, one row per prediction record",
+        ));
+    }
     listed.push((
         "events.csv",
         "events with times from T-0 and from Launch acceptance",
@@ -216,6 +242,10 @@ pub(crate) async fn flight_bundle(
     for note in &summary.notes {
         let _ = write!(body, "<p>{}</p>", html_escape(note));
     }
+    let mut sections = vec![("Events".to_string(), body)];
+    if let Some(a) = accuracy {
+        sections.push(("Prediction accuracy".into(), accuracy_html(a)));
+    }
     listed.push(("report.html", "everything above in one page"));
     listed.push(("provenance.json", "where the data came from"));
     let names: Vec<String> = listed.iter().map(|(n, _)| n.to_string()).collect();
@@ -226,7 +256,7 @@ pub(crate) async fn flight_bundle(
             summary.simulated || prov.simulated,
             &prov,
             &lines,
-            &[("Events".into(), body)],
+            &sections,
             &svgs,
             &names,
         )
@@ -241,4 +271,160 @@ pub(crate) async fn flight_bundle(
         readme("flight summary", &prov, &listed).as_bytes(),
     );
     zip.finish()
+}
+
+// ------------------------------------------------------------------ prediction accuracy
+
+fn metric_cells(m: &Metric) -> [String; 4] {
+    let n = |v: Option<f64>| v.map_or(String::new(), |v| format!("{v}"));
+    [n(m.predicted), n(m.actual), n(m.error), n(m.error_pct)]
+}
+
+/// One row per record: the per-stage rows, then every in-flight refinement.
+pub(crate) fn accuracy_csv(a: &PredictionAccuracy) -> String {
+    let mut out = format!(
+        "# t_s from {}; error = actual - predicted; landing distance/bearing from the predicted point to the actual landing; empty: not predicted / not recorded\n\
+         table,record_id,stage,seq,created_ms,utc,t_s,detail,apogee_predicted_m,apogee_actual_m,apogee_error_m,apogee_error_pct,\
+         max_speed_predicted_mps,max_speed_actual_mps,max_speed_error_mps,max_speed_error_pct,\
+         landing_predicted_lat,landing_predicted_lon,landing_distance_m,landing_bearing_deg\n",
+        a.time_zero_label
+    );
+    let tables = [("stage", &a.stages), ("refinement", &a.refinements)];
+    for (table, rows) in tables {
+        for r in rows.iter() {
+            let metric = |id: &str| {
+                r.metrics
+                    .iter()
+                    .find(|m| m.id == id)
+                    .map(metric_cells)
+                    .unwrap_or_default()
+            };
+            let n = |v: Option<f64>| v.map_or(String::new(), |v| format!("{v}"));
+            let _ = writeln!(
+                out,
+                "{table},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                csv_cell(&r.record_id),
+                r.stage,
+                r.seq.map_or(String::new(), |s| s.to_string()),
+                r.created_ms,
+                utc(r.created_ms),
+                n(r.t_s),
+                csv_cell(&r.detail),
+                metric("apogee_m").join(","),
+                metric("max_speed_mps").join(","),
+                n(r.landing.predicted_lat_deg),
+                n(r.landing.predicted_lon_deg),
+                n(r.landing.distance_m),
+                n(r.landing.bearing_deg),
+            );
+        }
+    }
+    out
+}
+
+fn shown(m: &Metric) -> String {
+    match (m.predicted, m.actual, m.error) {
+        (Some(p), Some(a), Some(e)) => format!(
+            "{p} → {a} {} ({e:+} {}{})",
+            m.unit,
+            m.unit,
+            m.error_pct
+                .map_or(String::new(), |pct| format!(", {pct:+}%"))
+        ),
+        (Some(p), None, _) => format!(
+            "{p} {} (actual {})",
+            m.unit,
+            m.note.as_deref().unwrap_or("")
+        ),
+        _ => m.note.clone().unwrap_or_default(),
+    }
+}
+
+fn landing_shown(l: &LandingError) -> String {
+    match (l.distance_m, l.bearing_deg) {
+        (Some(d), Some(b)) => format!("{d} m at {b}°"),
+        _ => l.note.clone().unwrap_or_default(),
+    }
+}
+
+/// The readable lines appended to `flight_summary.txt`.
+pub(crate) fn accuracy_text(a: &PredictionAccuracy) -> String {
+    let mut out = format!("\n{}\n{}\n", a.title, a.status_label);
+    for r in a.stages.iter().chain(a.refinements.iter()) {
+        let t = r.t_s.map_or(String::new(), |t| format!(" (t {t:+.1} s)"));
+        let _ = writeln!(out, "{}{}", r.label, t);
+        for m in &r.metrics {
+            let _ = writeln!(out, "  {:<26} {}", m.label, shown(m));
+        }
+        let _ = writeln!(
+            out,
+            "  {:<26} {}",
+            "Landing miss",
+            landing_shown(&r.landing)
+        );
+    }
+    for note in &a.notes {
+        let _ = writeln!(out, "Note: {note}");
+    }
+    out
+}
+
+/// The report's section: the per-stage table and the in-flight refinements.
+pub(crate) fn accuracy_html(a: &PredictionAccuracy) -> String {
+    let mut h = format!("<p>{}</p>", html_escape(&a.status_label));
+    for (title, rows) in [
+        ("Per stage", &a.stages),
+        ("In-flight refinements", &a.refinements),
+    ] {
+        if rows.is_empty() {
+            continue;
+        }
+        let _ = write!(
+            h,
+            "<h3>{title}</h3><table><tr><th>Stage</th><th>UTC</th><th>t (s from {})</th>",
+            html_escape(&a.time_zero_label)
+        );
+        for c in &a.columns {
+            let _ = write!(
+                h,
+                "<th>{} ({})</th>",
+                html_escape(&c.label),
+                html_escape(&c.unit)
+            );
+        }
+        h += "<th>Landing miss</th></tr>";
+        for r in rows.iter() {
+            let _ = write!(
+                h,
+                "<tr><td>{}{}</td><td>{}</td><td>{}</td>",
+                html_escape(&r.label),
+                if r.detail.is_empty() {
+                    String::new()
+                } else {
+                    format!("<br>{}", html_escape(&r.detail))
+                },
+                utc(r.created_ms),
+                r.t_s.map_or("—".into(), |t| format!("{t:.1}"))
+            );
+            for c in &a.columns {
+                let cell = r
+                    .metrics
+                    .iter()
+                    .find(|m| m.id == c.id)
+                    .map(shown)
+                    .unwrap_or_default();
+                let _ = write!(h, "<td>{}</td>", html_escape(&cell));
+            }
+            let _ = write!(
+                h,
+                "<td>{}</td></tr>",
+                html_escape(&landing_shown(&r.landing))
+            );
+        }
+        h += "</table>";
+    }
+    for note in &a.notes {
+        let _ = write!(h, "<p>{}</p>", html_escape(note));
+    }
+    h
 }

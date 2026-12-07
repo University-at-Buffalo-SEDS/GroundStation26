@@ -755,8 +755,62 @@ the weather's surface pressure). The motor learning reads the phases of accepted
 | `PATCH /api/fire_archive/{id}` | send commands | review: status, exclude_from_fit, notes, metadata |
 | `POST /api/fire_archive/import` | admin | import a past fire record |
 | `GET /api/flight_review/live` | view | the dashboard's Motor & flight tab: the open launch capture's motor values and flight summary from the live cache, and the newest saved launch capture |
-| `GET /api/flight_review/recording/{id}` | view | the same for any replay source (capture, rolling segment or range, `merge-sd.*`, `sd-only.*`, `fire.*`), `?from_ms&to_ms` optional |
+| `GET /api/flight_review/recording/{id}` | view | the same for any replay source (capture, rolling segment or range, `merge-sd.*`, `sd-only.*`, `fire.*`), `?from_ms&to_ms` optional; without a range also `prediction_accuracy` (below) |
 | `GET /api/flight_review/recording/{id}/motor_export`, `.../flight_export` | view | ZIP bundles (CSVs, SVG/PNG charts, JSON + text values, HTML/PDF report, provenance); without a range, the burn window / Launch to touchdown; `raster=false` leaves the PNG charts and PDF report out. Contents: `backend/src/flight_review/export.rs` |
+
+**Prediction accuracy** (`backend/src/flight_review/accuracy.rs`). A whole-recording
+review (no `from_ms`/`to_ms`) carries `prediction_accuracy`: how the live predictor's
+recorded stages (docs/live-prediction.md, "History") compared with what happened. A
+custom window leaves the field out (so a replay bundle's offline answer of a window
+equals the station's); the whole review in a bundle (`derived/flight_review.json`)
+has it.
+
+- *Matching.* The history records whose `flight_id` is one of the files the
+  recording covers (`flight_ids`: a rolling segment or session file itself, an
+  event capture's `source_segments` (also for its `merge-sd.*`, `sd-only.*` and
+  `fire.*` forms), a range's segments), then by time to this flight (the launch is
+  the earliest of Launch acceptance, T-0 and liftoff): ground stages before the
+  launch and after the previous flight's last in-flight or post-landing record
+  (at most 24 h before), in-flight records from 5 min before the launch to 5 min
+  after touchdown, post-landing records until the next ground stage (at most 6 h).
+  A ground-stage record written while an earlier segment that the recording does
+  not cover was recording is not matched.
+- *Actuals.* The flight summary's apogee (`apogee`), maximum speed (`max_velocity`)
+  and landing point (`landing`); one it lacks is `null` with the note "not
+  recorded", never estimated. Burnout is not in the prediction records, so it is
+  not compared.
+- *Errors.* `error` = actual − predicted and `error_pct` of the prediction (the
+  burn report's `comparison_row`); the landing miss is the distance and bearing
+  from the predicted point to the actual landing.
+- *Test fire.* In a `test_fire` recording (or one without a flight) the block is
+  `kind: motor`: the burn report's own `comparison` (impulse, burn, liquid and
+  vapour burn, transition, peak thrust; section 8 and docs/live-prediction.md,
+  "Motor prediction"), not recomputed.
+
+Fields: `kind` (`flight`, `motor`), `title`, `status` (`compared`, `no_history`: no
+history on this station, `no_match`: none of it this flight's, `no_prediction`:
+motor without a prediction), `status_label`, `flight_ids`, `records_matched`,
+`time_zero_ms` and `time_zero_label` (liftoff, else T-0, else Launch acceptance: the
+reference of every `t_s`), `actual` (`apogee_m`, `apogee_source`, `max_speed_mps`,
+`max_speed_source`, `landing_lat_deg`, `landing_lon_deg`, `landing_source`),
+`columns` (`id`, `label`, `unit` of the compared quantities), `stages` (the
+pre-fill target and post-fill estimate standing at launch, the first and last
+in-flight refinement, the last post-landing area) and `refinements` (every
+in-flight record by `seq`), each row `record_id`, `stage`, `label`, `seq`,
+`created_ms`, `t_s`, `detail` (the fill it was for, the landing source), `metrics`
+(`id`, `label`, `unit`, `predicted`, `actual`, `error`, `error_pct`, `note`: "not
+recorded" or "not predicted by this stage") and `landing` (`predicted_lat_deg`,
+`predicted_lon_deg`, `distance_m`, `bearing_deg`, `note`); `apogee_chart` (`title`,
+`unit`, `x_label`, `points` {`t_s`, `value`, `stage`, `label`, `before_launch`},
+`actual` (the reference line, `null`: not recorded), `actual_label`);
+`landing_plot` (`title`, `reference` (`actual landing`, else `pad`), `actual`,
+`pad` and `predicted` points {`label`, `stage`, `lat_deg`, `lon_deg`, `east_m`,
+`north_m`} around the reference); `motor` (`prediction_label`, `measured_label`,
+`rows`: the comparison rows); `notes`. The flight export (no range, matched
+history) adds `prediction_accuracy.json`, `prediction_accuracy.csv` (one row per
+record) and the same tables in `report.html` and `flight_summary.txt`. Contract
+fixtures: `flight-review/prediction-accuracy` (a flight capture's whole review),
+`flight-review/prediction-accuracy-test-fire`.
 
 **What the review marks SIMULATED** (`backend/src/flight_review/labels.rs`). Both
 `LiveReview` and `RecordingReview` carry `simulated` (any section), `motor_simulated`,

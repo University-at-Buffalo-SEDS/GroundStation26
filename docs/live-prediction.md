@@ -307,8 +307,17 @@ flight `sample`, `altitude`, `rocket_barometer`, `weather`, `weather_detail`),
 `output`. Targets are
 recorded when their inputs change, estimates on each re-run, the path on its
 first update and every 20th, the landing area when its source changes and
-every 5 min. These are the records a later comparison against the Flight
-Review can read.
+every 5 min.
+
+The Flight Review compares these records with the flight
+(`prediction_accuracy` of `GET /api/flight_review/recording/{id}` without a
+range; docs/apogee-planner.md section 10, "Prediction accuracy"): it reads the
+file, never writes it, matches records by `flight_id` to the files the reviewed
+recording covers (a capture's `source_segments`) and by time to the flight, and
+compares each stage's apogee, maximum speed and landing point with the review's
+actuals (the in-flight records' error over `seq`). An actual the review does not
+have is shown "not recorded". Because the file is bounded, the records of an old
+flight may have been dropped (the review then says there is no matching history).
 
 ## API
 

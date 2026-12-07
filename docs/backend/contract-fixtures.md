@@ -33,6 +33,13 @@ it with no station connected (offline replay). Also `flight-plans/*`: a computed
 data (each fire's burn `phases`, `tank_psi_max`, `chamber_peak_psi` and the served
 `environment`; docs/apogee-planner.md sections 8.1 and 9); the review fixtures
 `replay-bundle/review/fire-*` carry the same fields on the burn report.
+`flight-review/prediction-accuracy` is the whole-recording
+`GET /api/flight_review/recording/{id}` of a flight capture whose segment a
+written live-prediction history names (its `prediction_accuracy` compares two
+pre-fill targets, a post-fill estimate, three in-flight refinements and a
+post-landing area with the flight), and `flight-review/prediction-accuracy-test-fire`
+the test-fire capture's review identity with its `prediction_accuracy` (the burn
+report's motor comparison); docs/apogee-planner.md section 10.
 `replay-trajectory/flight` is that recording's
 `GET /api/recordings/{id}/replay/trajectory` with its flight-phase `phases`,
 `events` and per-point `phase`; `flight-phases/live` is the live

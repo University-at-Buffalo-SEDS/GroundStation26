@@ -28,7 +28,9 @@ resource:
   `/api/safety/about` and `/api/i18n/catalog?lang=en`. Live state (sequence
   status, shared-settings sync, board and radio status) is not snapshot;
   those panels need a station;
-- the flight review, apogee planner state, and any burn report or
+- the flight review (its whole-recording `prediction_accuracy` included:
+  the live predictor's stages against the flight, docs/apogee-planner.md
+  section 10), apogee planner state, and any burn report or
   fire-archive entry that names the recording.
 - the station's five newest flight plans (`derived/flight_plans.json`, when
   there are any), for a predicted-vs-actual overlay offline.

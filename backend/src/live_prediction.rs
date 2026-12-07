@@ -118,9 +118,15 @@ fn now_ms() -> i64 {
     crate::telemetry_task::get_current_timestamp_ms() as i64
 }
 
+/// The history file under the station's data directory (read by the flight
+/// review's prediction accuracy, `flight_review::accuracy`).
+pub(crate) fn history_file(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join(DIR).join(HISTORY_FILE)
+}
+
 /// Reads the stored history (the newest records).
 pub(crate) fn load(dir: PathBuf) {
-    let path = dir.join(DIR).join(HISTORY_FILE);
+    let path = history_file(&dir);
     let mut inner = rt().lock().unwrap();
     inner.history = std::fs::read_to_string(&path)
         .unwrap_or_default()
@@ -295,7 +301,7 @@ fn store(inner: &mut Inner, r: &Value) {
 /// The full record of `id` from the history file.
 fn find(id: &str) -> Option<Value> {
     let dir = rt().lock().unwrap().dir.clone()?;
-    std::fs::read_to_string(dir.join(DIR).join(HISTORY_FILE))
+    std::fs::read_to_string(history_file(&dir))
         .ok()?
         .lines()
         .rev()
