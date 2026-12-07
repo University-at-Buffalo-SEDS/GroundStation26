@@ -3,156 +3,187 @@
     {
       "cmd": "Abort",
       "label": "Abort",
+      "role": "danger",
       "section": "safety"
     },
     {
       "cmd": "AdvanceFlightState",
       "label": "State +1",
+      "role": "fc",
       "section": "flight_computer"
     },
     {
       "cmd": "CancelFill",
       "label": "Cancel fill",
+      "role": "fill_sequence",
       "section": "sequences"
     },
     {
       "cmd": "ContinueFillSequence",
       "label": "Continue fill",
+      "role": "fill_sequence",
       "section": "sequences"
     },
     {
       "cmd": "DisableIMU",
       "label": "Disable IMU",
+      "role": "fc",
       "section": "flight_computer"
     },
     {
       "cmd": "Dump",
       "label": "Dump",
+      "role": "valve_dump",
       "section": "fill_system"
     },
     {
       "cmd": "FcSdRetry",
       "label": "Retry FC SD",
+      "role": "fc",
       "section": "flight_computer"
     },
     {
       "cmd": "IgtDryRun",
       "label": "Dry-run",
+      "role": "testing",
       "section": "ground_test"
     },
     {
       "cmd": "IgtExit",
       "label": "Exit ground test",
+      "role": "testing",
       "section": "ground_test"
     },
     {
       "cmd": "KalmanReset",
       "label": "Kalman: reset",
+      "role": "fc",
       "section": "flight_computer"
     },
     {
       "cmd": "KalmanStart",
       "label": "Kalman: start (HITL)",
+      "role": "fc",
       "section": "flight_computer"
     },
     {
       "cmd": "KalmanStop",
       "label": "Kalman: stop",
+      "role": "fc",
       "section": "flight_computer"
     },
     {
       "cmd": "Nitrogen",
       "label": "Nitrogen",
+      "role": "valve_nitrogen",
       "section": "fill_system"
     },
     {
       "cmd": "NitrogenTest",
       "label": "Nitrogen test",
+      "role": "testing",
       "section": "sequences"
     },
     {
       "cmd": "Nitrous",
       "label": "Nitrous",
+      "role": "valve_nitrous",
       "section": "fill_system"
     },
     {
       "cmd": "NormallyOpen",
       "label": "Vent",
+      "role": "valve_vent",
       "section": "fill_system"
     },
     {
       "cmd": "PauseFill",
       "label": "Pause fill",
+      "role": "fill_sequence",
       "section": "sequences"
     },
     {
       "cmd": "Pilot",
       "label": "Pilot",
+      "role": "valve_pilot",
       "section": "fill_system"
     },
     {
       "cmd": "Postinit",
       "label": "Postinit",
+      "role": "fc",
       "section": "flight_computer"
     },
     {
       "cmd": "ReinitBarometer",
       "label": "Reinit Barometer",
+      "role": "fc",
       "section": "flight_computer"
     },
     {
       "cmd": "ReinitIMU",
       "label": "Reinit IMU",
+      "role": "fc",
       "section": "flight_computer"
     },
     {
       "cmd": "ReinitSensors",
       "label": "Reinit Sensors",
+      "role": "fc",
       "section": "flight_computer"
     },
     {
       "cmd": "ResetFlightState",
       "label": "Reset flight state to Idle",
+      "role": "recovery",
       "section": "recovery"
     },
     {
       "cmd": "ResetTClock",
       "label": "Reset T-clock",
+      "role": "neutral",
       "section": "sequences"
     },
     {
       "cmd": "RetractPlumbing",
       "label": "Fill Lines",
+      "role": "fill_lines",
       "section": "fill_system"
     },
     {
       "cmd": "RewindFlightState",
       "label": "State -1",
+      "role": "fc",
       "section": "flight_computer"
     },
     {
       "cmd": "StartFill",
       "label": "Start fill",
+      "role": "fill_sequence",
       "section": "sequences"
     },
     {
       "cmd": "ToggleAvBayUnderglow",
       "label": "AV Bay Underglow",
+      "role": "av_bay",
       "section": "av_bay"
     },
     {
       "cmd": "ToggleFlightBuzzer",
       "label": "Flight Buzzer",
+      "role": "av_bay",
       "section": "av_bay"
     },
     {
       "cmd": "Turbocharge",
       "label": "Turbocharge",
+      "role": "fill_sequence",
       "section": "sequences"
     },
     {
       "cmd": "ValveSelfTest",
       "label": "Valve self-test",
+      "role": "testing",
       "section": "sequences"
     }
   ],

@@ -170,6 +170,12 @@ pub struct ActionSpec {
     /// assigned with `section`; a layout file cannot override it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section_label: Option<String>,
+    /// The button's colour role ([`crate::sequences::control_role`]), assigned
+    /// with `section`; a layout file cannot override it. Clients colour the
+    /// button from their shared role table; `bg`/`border`/`fg` stay for
+    /// older clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     /// The confirmation the client shows before sending this command,
     /// assigned at load (for example [`crate::fc_kalman::confirmation`]); a
     /// layout file cannot override it.

@@ -62,9 +62,9 @@ The watch's Actions page shows every entry of `GET /api/watch/actions`
 items pages may carry at most two buttons each:
 
 ```json
-{"actions":[{"cmd":"Dump","label":"Dump","section":"fill_system","section_label":"Fill system","abort":false,"enabled":false,"reason":"…",
+{"actions":[{"cmd":"Dump","label":"Dump","section":"fill_system","section_label":"Fill system","role":"valve_dump","abort":false,"enabled":false,"reason":"…",
              "confirm":{"title":"Dump?","message":"Opens the dump valve.","button":"Dump"}},
-            {"cmd":"Abort","label":"Abort","section":"safety","section_label":"Safety / Abort","abort":true,"enabled":true}],
+            {"cmd":"Abort","label":"Abort","section":"safety","section_label":"Safety / Abort","role":"danger","abort":true,"enabled":true}],
  "excluded":[{"cmd":"Launch","reason":"Launch-class actions are not offered on the watch."}],
  "max_per_page":2,
  "dashboard":{"items":["altitude","velocity","tank_pressure","loadcell_mass"],"actions":["Abort"]}}
@@ -76,7 +76,16 @@ items pages may carry at most two buttons each:
   `section` the way its Actions tab does and titles each group with
   `section_label` (the section's operator label, as in the mode profile's
   `section_labels`; docs/backend/station-modes.md). The served layout's
-  `actions_tab.actions[]` carry the same `section` and `section_label`. A command the layout does not
+  `actions_tab.actions[]` carry the same `section` and `section_label`.
+  `role` is the button's colour role (`sequences::control_role`: `danger`
+  for Abort, one role per valve by function — `valve_dump`, `valve_vent`,
+  `valve_pilot`, `valve_nitrogen`, `valve_nitrous`, `fill_lines` — then
+  `fill_sequence`, `ignition`, `fc`, `av_bay`, `recovery`, `testing`,
+  `neutral`); the layout's actions carry the same `role`. Clients colour a
+  button from their one shared role table (UI `watch/action-roles.json`),
+  so the phone, web app and both watches tint it alike; the station serves
+  only the key, never colours. An absent or unknown role falls back to the
+  section's role in that table. A command the layout does not
   label (or labels with its own command name) gets its operator label from
   `watch::UNLISTED_LABELS` (`ContinueFillSequence` is "Continue fill"), else
   the readable form of the command name (`readable_command`: `ReinitIMU` is
@@ -111,7 +120,7 @@ data keys in a few KiB:
  "station":{"name":"GroundStation","role":"primary","link":"connected","address":"","telemetry_age_ms":350},
  "items":{"altitude":{"label":"Altitude","text":"1234","value":1234.0,"unit":"m","age_ms":200,"stale":false,"level":"normal"}},
  "targets":[{"id":"rocket","label":"Rocket","lat":…,"lon":…,"alt_m":…,"age_ms":3000,"stale":false,"source":"Rocket GPS","fallback":false}],
- "actions":{"Abort":{"enabled":true},"Dump":{"enabled":false,"reason":"…"}},
+ "actions":{"Abort":{"enabled":true},"Dump":{"enabled":false,"reason":"…","active":true}},
  "link_timeout_s":15,
  "motor":{"required_impulse_ns":10400,"available_impulse_ns":11050,"margin_ns":650,"margin_pct":6.3,
           "liquid_burn_s":4.6,"vapour_burn_s":1.4,"label":"Prediction (model estimate)"}}
@@ -139,5 +148,9 @@ stale limit (10 s, 30 s for GPS and the AV battery) reads `"text":"No data"`
 with no `value` and no `unit`, `stale: true` and its `age_ms`: never the old
 number (the UI's shared sensor rule, `sensor_freshness.rs`).
 `actions` reports only commands the caller
-may send. The watch takes pages, settings and the catalog from the phone's
+may send; `active` (absent when false) says the control's output is
+confirmed on/open (`actuated`), so the watch lights that button as the phone
+does. The badges the phone adds (Complete, Unconfirmed, ...) and the colour
+role come only from the phone's snapshot (its pages carry each action's
+`role`). The watch takes pages, settings and the catalog from the phone's
 last snapshot.

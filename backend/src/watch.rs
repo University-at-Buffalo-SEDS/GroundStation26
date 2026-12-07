@@ -262,6 +262,10 @@ pub struct CatalogAction {
     /// The section's operator label (the watch's Actions header).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub section_label: Option<&'static str>,
+    /// The button's colour role ([`crate::sequences::control_role`]), so a
+    /// watch reading this list directly tints its tiles like the phone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<&'static str>,
     /// Never needs the hold-to-confirm gesture; always admitted.
     pub abort: bool,
     /// Explicitly marked watch-safe in [`WATCH_SAFE_OVERRIDES`] although its
@@ -456,6 +460,7 @@ pub fn action_catalog(
             label: watch_label(cmd, entry.map(|(_, label, _)| label.as_str())),
             section: crate::sequences::control_section(cmd),
             section_label: crate::sequences::control_section(cmd).map(|s| s.label()),
+            role: crate::sequences::control_role(cmd),
             abort: cmd == "Abort",
             watch_safe: WATCH_SAFE_OVERRIDES.contains(&cmd),
             enabled: state.enabled,
@@ -510,11 +515,16 @@ async fn get_actions(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
 // ---------------------------------------------------------------------------
 // Status
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct ActionState {
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The control's output is confirmed on/open (`actuated`), so a watch
+    /// on the direct link lights the button like the phone does. Absent
+    /// when not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
 }
 
 /// The GS's own enable state for one control. Abort is always pressable:
@@ -523,10 +533,11 @@ pub fn action_state(cmd: &str, policy: &crate::sequences::ActionPolicyMsg) -> Ac
     if cmd == "Abort" {
         return ActionState {
             enabled: true,
-            reason: None,
+            ..ActionState::default()
         };
     }
     let control = policy.controls.iter().find(|c| c.cmd == cmd);
+    let active = control.is_some_and(|c| c.actuated == Some(true));
     let enabled = policy.software_buttons_enabled && control.is_some_and(|c| c.enabled);
     let reason = if enabled {
         None
@@ -543,7 +554,11 @@ pub fn action_state(cmd: &str, policy: &crate::sequences::ActionPolicyMsg) -> Ac
                 }),
         )
     };
-    ActionState { enabled, reason }
+    ActionState {
+        enabled,
+        reason,
+        active,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

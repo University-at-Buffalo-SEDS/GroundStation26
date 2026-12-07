@@ -233,11 +233,27 @@ fn abort_is_always_pressable_and_others_follow_the_policy() {
         action_state("Abort", &policy),
         ActionState {
             enabled: true,
-            reason: None
+            ..ActionState::default()
         }
     );
     let dump = action_state("Dump", &policy);
-    assert!(!dump.enabled && dump.reason.is_some());
+    assert!(!dump.enabled && dump.reason.is_some() && !dump.active);
+    // A confirmed open output lights the watch button, enabled or not.
+    let control = policy
+        .controls
+        .iter_mut()
+        .find(|c| c.cmd == "Dump")
+        .unwrap();
+    control.actuated = Some(true);
+    assert!(action_state("Dump", &policy).active);
+    let wire = serde_json::to_value(action_state("Dump", &policy)).unwrap();
+    assert_eq!(wire["active"], true);
+    assert!(
+        serde_json::to_value(action_state("Abort", &policy))
+            .unwrap()
+            .get("active")
+            .is_none()
+    );
     assert_eq!(
         action_state("NoSuchControl", &policy).reason.as_deref(),
         Some("Not available in this station mode.")

@@ -62,8 +62,9 @@ RRLS waiting for the primary and a saved pairing. It is assembled from the
 real exchange and status types, since the pairing worker is process-wide
 (docs/backend/rrls.md). `watch/action-labels` lists every label a watch can
 show in its Actions tab across every station mode: each section's
-`section_labels` entry and each watch-eligible action's `cmd`, `label` and
-`section` (the shipped layouts' labels, else the catalog's). The UI's watch
+`section_labels` entry and each watch-eligible action's `cmd`, `label`,
+`section` and colour `role` (the shipped layouts' labels, else the
+catalog's; the UI checks every role is in its shared colour table). The UI's watch
 label-fit tests (Apple WatchCore `ActionLabelFitTests`, Wear core
 `ActionLabelFitTest`) read it, so a label added or lengthened here is checked
 against the smallest supported watches.

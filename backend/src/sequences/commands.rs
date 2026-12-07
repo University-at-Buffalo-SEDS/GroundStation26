@@ -404,6 +404,40 @@ pub(crate) fn control_section(cmd: &str) -> Option<ControlSection> {
         _ => return None,
     })
 }
+/// The colour role of a command's button (served as `role` on every layout
+/// action and watch catalog entry). Presentation only, like
+/// [`control_section`]: clients look the role up in their one shared colour
+/// table (UI `watch/action-roles.json`), so the phone, web app and both
+/// watches tint a button the same way; an unknown or absent role falls back
+/// to the section's role in that table. Valves are told apart by function.
+pub(crate) fn control_role(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "Abort" => "danger",
+        "Dump" => "valve_dump",
+        "NormallyOpen" => "valve_vent",
+        "Pilot" => "valve_pilot",
+        "Nitrogen" | "NitrogenClose" => "valve_nitrogen",
+        "Nitrous" | "NitrousClose" => "valve_nitrous",
+        "RetractPlumbing" => "fill_lines",
+        "StartFill" | "PauseFill" | "CancelFill" | "ContinueFillSequence" | "Turbocharge" => {
+            "fill_sequence"
+        }
+        "Igniter" | "IgniterSequence" | "Launch" | "GroundStationLaunch" | "IgtLivePyro" => {
+            "ignition"
+        }
+        "ValveSelfTest" | "NitrogenTest" | "AutoColdFlow" | "ColdFlowPanelRelease" => "testing",
+        "DeployParachute" | "ExpandParachute" => "recovery",
+        "ResetTClock" => "neutral",
+        _ => match control_section(cmd)? {
+            ControlSection::Safety => "danger",
+            ControlSection::FillSystem | ControlSection::Sequences => "neutral",
+            ControlSection::FlightComputer => "fc",
+            ControlSection::AvBay => "av_bay",
+            ControlSection::Recovery => "recovery",
+            ControlSection::Testing | ControlSection::GroundTest => "testing",
+        },
+    })
+}
 #[cfg(test)]
 pub(crate) fn every_mode_catalog() -> [Vec<&'static str>; 4] {
     [

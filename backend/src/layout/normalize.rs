@@ -90,11 +90,12 @@ pub(crate) fn relabel_legacy_barometer(layout: &mut serde_json::Value) -> bool {
 }
 /// Every action carries the section its command belongs to, from the one
 /// backend table beside the per-mode command catalogs, and that section's
-/// operator label.
+/// operator label, and its colour role.
 pub(super) fn assign_control_sections(layout: &mut LayoutConfig) {
     for action in &mut layout.actions_tab.actions {
         action.section = crate::sequences::control_section(&action.cmd);
         action.section_label = action.section.map(|s| s.label().to_string());
+        action.role = crate::sequences::control_role(&action.cmd).map(str::to_string);
         action.confirm = crate::fc_kalman::confirmation(&action.cmd);
     }
 }
@@ -208,6 +209,7 @@ pub(super) fn apply_runtime_layout_overrides(
             spacer_row_after: true,
             section: None,
             section_label: None,
+            role: None,
             confirm: None,
         },
     );

@@ -273,12 +273,56 @@ fn every_control_in_every_mode_has_exactly_one_section() {
         "RecoverStation",
         "RadioRejectTest",
     ]);
+    // The colour roles the UI's shared table (`watch/action-roles.json`) defines.
+    const ROLES: [&str; 14] = [
+        "danger",
+        "valve_dump",
+        "valve_vent",
+        "valve_pilot",
+        "valve_nitrogen",
+        "valve_nitrous",
+        "fill_lines",
+        "fill_sequence",
+        "ignition",
+        "fc",
+        "av_bay",
+        "recovery",
+        "testing",
+        "neutral",
+    ];
     for name in &names {
         assert!(
             control_section(name).is_some(),
             "{name} has no Actions-tab section"
         );
+        let role = crate::sequences::control_role(name);
+        assert!(
+            role.is_some_and(|role| ROLES.contains(&role)),
+            "{name} has no known colour role: {role:?}"
+        );
     }
+    // Only Abort is danger-tinted; each valve has its own role.
+    assert_eq!(
+        names
+            .iter()
+            .filter(|n| crate::sequences::control_role(n) == Some("danger"))
+            .count(),
+        names.iter().filter(|n| **n == "Abort").count()
+    );
+    let valves = [
+        "Dump",
+        "NormallyOpen",
+        "Pilot",
+        "Nitrogen",
+        "Nitrous",
+        "RetractPlumbing",
+    ];
+    let valve_roles: std::collections::BTreeSet<_> = valves
+        .iter()
+        .map(|v| crate::sequences::control_role(v))
+        .collect();
+    assert_eq!(valve_roles.len(), valves.len());
+    assert_eq!(crate::sequences::control_role("NotACommand"), None);
     assert_eq!(control_section("Abort"), Some(ControlSection::Safety));
     assert_eq!(control_section("NotACommand"), None);
     // Only Abort is a Safety control.
@@ -311,6 +355,12 @@ fn every_control_in_every_mode_has_exactly_one_section() {
                 "{mode:?} {} has no section",
                 action.cmd
             );
+            assert_eq!(
+                action.role.as_deref(),
+                crate::sequences::control_role(&action.cmd),
+                "{mode:?} {}",
+                action.cmd
+            );
         }
         let wire = serde_json::to_value(&layout.actions_tab).unwrap();
         assert!(
@@ -318,7 +368,7 @@ fn every_control_in_every_mode_has_exactly_one_section() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|a| a["section"].is_string())
+                .all(|a| a["section"].is_string() && a["role"].is_string())
         );
     }
 }
