@@ -91,6 +91,12 @@ impl GpsFix {
         Self::from_values(&values)
     }
 
+    /// The fix's latitude and longitude when they are a real position
+    /// ([`crate::geo_valid::valid_lat_lon`]: not (0, 0), finite, in range).
+    pub fn position(&self) -> Option<(f64, f64)> {
+        crate::geo_valid::checked_lat_lon_f32(self.lat_deg, self.lon_deg)
+    }
+
     /// False only when the sender positively reported no fix (fix_type 0/1).
     /// `GPS_DATA` rows (no fix_type) are treated as fixes, as before.
     pub fn has_fix(&self) -> bool {

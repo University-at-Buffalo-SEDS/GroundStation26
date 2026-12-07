@@ -88,7 +88,9 @@ pub fn samples(row: &TelemetryRow) -> Vec<(Quantity, f64, &'static str, u8)> {
             }
         }
         "GPS_DATA" | "GPS_NAV" => {
-            if let Some(alt) = v(2) {
+            // A no-fix row (zeros) has no altitude either.
+            let fix = crate::gps_fix::GpsFix::from_values(&row.values);
+            if let Some(alt) = v(2).filter(|_| fix.position().is_some() && fix.has_fix()) {
                 out.push((Quantity::Altitude, alt, "GPS altitude", 2));
             }
         }
@@ -452,6 +454,9 @@ mod tests {
             "GPS altitude"
         );
         assert!(samples(&row("GYRO_DATA", &[1.0, 2.0, 3.0])).is_empty());
+        // No fix (zeros or NaN position): no GPS altitude.
+        assert!(samples(&row("GPS_DATA", &[0.0, 0.0, 0.0])).is_empty());
+        assert!(samples(&row("GPS_DATA", &[f32::NAN, 2.0, 99.0])).is_empty());
     }
 
     #[test]

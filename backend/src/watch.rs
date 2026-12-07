@@ -964,13 +964,6 @@ fn unknown(label: &'static str) -> ItemValue {
     }
 }
 
-fn valid_lat_lon(lat: f64, lon: f64) -> bool {
-    lat.is_finite()
-        && lon.is_finite()
-        && (-90.0..=90.0).contains(&lat)
-        && (-180.0..=180.0).contains(&lon)
-}
-
 fn targets(input: &Inputs<'_>) -> Vec<Target> {
     let stale_after_ms = input.stale_after_s.max(1) * 1000;
     TARGETS
@@ -978,7 +971,7 @@ fn targets(input: &Inputs<'_>) -> Vec<Target> {
         .zip(input.fixes.iter())
         .filter_map(|((id, label), fix)| {
             let fix = fix.as_ref()?;
-            if !valid_lat_lon(fix.lat, fix.lon) {
+            if !crate::geo_valid::valid_lat_lon(fix.lat, fix.lon) {
                 return None;
             }
             let age_ms = if fix.manual { 0 } else { fix.age_ms.max(0) };
@@ -1022,6 +1015,16 @@ fn item_value(
     rocket: Option<&Target>,
 ) -> ItemValue {
     match def.source {
+        // A GPS altitude without a live rocket fix (a no-fix receiver sends
+        // zeros) is no altitude.
+        Source::Telemetry { .. }
+            if def.id == "gps_altitude" && !rocket.is_some_and(|t| !t.fallback) =>
+        {
+            ItemValue {
+                text: crate::geo_valid::NO_FIX_TEXT.into(),
+                ..unknown(def.label)
+            }
+        }
         Source::FlightState if input.flight_state.is_empty() => unknown(def.label),
         Source::FlightState => ItemValue {
             text: input.flight_state.clone(),
@@ -1312,7 +1315,9 @@ async fn get_status(
     };
     let mut status = build_status(&input);
     status.motor = crate::motor_prediction::watch_summary();
-    if let Some((lat, lon, alt, age_ms)) = crate::los_predict::watch_target() {
+    if let Some((lat, lon, alt, age_ms)) = crate::los_predict::watch_target()
+        .filter(|(lat, lon, _, _)| crate::geo_valid::valid_lat_lon(*lat, *lon))
+    {
         status.targets.push(Target {
             id: "rocket_predicted",
             label: crate::los_predict::LABEL.to_string(),
@@ -1330,6 +1335,7 @@ async fn get_status(
         crate::types::FlightState::Landed | crate::types::FlightState::Recovery
     ) && let Some((lat, lon, alt, applied_ms)) =
         crate::apogee_planner::predicted_landing(&state)
+            .filter(|(lat, lon, _, _)| crate::geo_valid::valid_lat_lon(*lat, *lon))
     {
         // Before and during a flight with signal: the applied plan's predicted landing.
         status.targets.push(Target {

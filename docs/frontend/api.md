@@ -509,7 +509,9 @@ Expected response:
 
 Frontend expectations:
 
-- `rocket` may be `null`.
+- `rocket` may be `null`: also when the newest rocket fix has no real position
+  (0, 0, not a number, or a `GPS_NAV` fix type 0/1) — never `{lat: 0, lon: 0}`
+  (`docs/backend/station-positions.md`).
 - Latitude/longitude are decimal degrees.
 
 ### `GET /api/network_time`

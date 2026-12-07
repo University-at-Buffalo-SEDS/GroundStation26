@@ -49,10 +49,7 @@ pub struct Coordinate {
 impl Coordinate {
     fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.latitude.is_finite()
-                && (-90.0..=90.0).contains(&self.latitude)
-                && self.longitude.is_finite()
-                && (-180.0..=180.0).contains(&self.longitude)
+            crate::geo_valid::valid_lat_lon(self.latitude, self.longitude)
                 && self
                     .altitude_m
                     .is_none_or(|v| v.is_finite() && (-15_000.0..=100_000.0).contains(&v))
@@ -233,6 +230,22 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Document::default(),
             Err(e) => return Err(e.into()),
         };
+        let mut document: Document = document;
+        // A position saved as (0, 0) before that point counted as no fix is
+        // no saved position, not a reason to refuse the whole file.
+        for slot in [
+            &mut document.ground_station,
+            &mut document.rrls,
+            &mut document.pad,
+            &mut document.rocket,
+        ] {
+            if slot
+                .as_ref()
+                .is_some_and(|p| !crate::geo_valid::valid_lat_lon(p.latitude, p.longitude))
+            {
+                *slot = None;
+            }
+        }
         let value = Self { path, document };
         value.document.validate()?;
         Ok(value)
@@ -626,6 +639,10 @@ mod tests {
             p.latitude = v;
             assert!(p.validate().is_err());
         }
+        // (0, 0) is no fix: never saved as a station, pad or rocket position.
+        p.latitude = 0.0;
+        p.longitude = 0.0;
+        assert!(p.validate().is_err());
         let dir = std::env::temp_dir().join(format!(
             "station-position-bounds-{}",
             std::time::SystemTime::now()
@@ -638,6 +655,25 @@ mod tests {
         fs::write(&path, vec![b' '; MAX_BYTES as usize + 1]).unwrap();
         assert!(Store::open(path).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_file_saved_with_a_zero_zero_position_loads_without_it() {
+        let path = temp_path("null-island");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let zero = r#"{"latitude":0.0,"longitude":0.0}"#;
+        fs::write(
+            &path,
+            format!(
+                r#"{{"version":1,"revision":3,"ground_station":{zero},"rrls":{{"latitude":43.0,"longitude":-78.8}},"pad":{zero},"rocket":{zero},"updated_at_ms":null,"updated_by":null}}"#
+            ),
+        )
+        .unwrap();
+        let s = Store::open(path.clone()).unwrap();
+        assert_eq!(s.document.revision, 3);
+        assert!(s.document.ground_station.is_none());
+        assert!(s.document.pad.is_none() && s.document.rocket.is_none());
+        assert_eq!(s.document.rrls.as_ref().unwrap().latitude, 43.0);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
     #[test]
     fn static_position_is_labelled_manual_and_has_no_gps_datum() {

@@ -108,6 +108,8 @@ async fn setting_is_admin_only_validated_and_persisted() {
         json!({"lat_deg": 91.0, "lon_deg": 0.0, "alt_msl_m": 0.0}),
         json!({"lat_deg": 0.0, "lon_deg": 181.0, "alt_msl_m": 0.0}),
         json!({"lat_deg": 0.0, "lon_deg": 0.0, "alt_msl_m": 9001.0}),
+        // (0, 0) is no position.
+        json!({"lat_deg": 0.0, "lon_deg": 0.0, "alt_msl_m": 100.0}),
         json!({"lat_deg": 0.0, "lon_deg": 0.0}),
         json!({"reset": false}),
     ] {

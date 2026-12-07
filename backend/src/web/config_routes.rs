@@ -96,13 +96,12 @@ pub(super) async fn get_gps(
     Json(GpsResponse { rocket }).into_response()
 }
 pub(super) fn gps_point_from_values(values: &[Option<f32>]) -> Option<GpsPoint> {
-    match (value_at(values, 0), value_at(values, 1)) {
-        (Some(lat), Some(lon)) => Some(GpsPoint {
-            lat: lat as f64,
-            lon: lon as f64,
-        }),
-        _ => None,
-    }
+    // A no-fix row (zeros, NaN, or GPS_NAV fix type 0/1) is no rocket position.
+    let fix = crate::gps_fix::GpsFix::from_values(values);
+    let (lat, lon) =
+        crate::geo_valid::checked_lat_lon_f32(value_at(values, 0), value_at(values, 1))
+            .filter(|_| fix.has_fix())?;
+    Some(GpsPoint { lat, lon })
 }
 /// Serves the current frontend layout configuration.
 pub(super) async fn get_layout(
@@ -204,4 +203,31 @@ pub(super) async fn get_map_config(
         tracked_asset_label: "Tracked Asset".to_string(),
     })
     .into_response()
+}
+
+#[cfg(test)]
+mod gps_point_tests {
+    use super::gps_point_from_values;
+
+    /// `GET /api/gps` serves no rocket for a no-fix row, never 0, 0.
+    #[test]
+    fn no_fix_rows_are_no_rocket_position() {
+        let row = |v: &[f32]| v.iter().copied().map(Some).collect::<Vec<_>>();
+        let point = gps_point_from_values(&row(&[42.999_98, -78.791_51, 180.0])).unwrap();
+        assert!((point.lat - 42.999_98).abs() < 1e-4 && (point.lon + 78.791_51).abs() < 1e-4);
+        for bad in [
+            row(&[0.0, 0.0, 0.0]),
+            row(&[f32::NAN, -78.0, 0.0]),
+            row(&[43.0, f32::INFINITY, 0.0]),
+            vec![None, Some(-78.0), Some(0.0)],
+            // GPS_NAV reporting fix type 0 (none).
+            crate::gps_fix::nav_values(43.0, -78.0, 0.0, None, None, None, None, 0, 0)
+                .iter()
+                .copied()
+                .map(Some)
+                .collect(),
+        ] {
+            assert!(gps_point_from_values(&bad).is_none(), "{bad:?}");
+        }
+    }
 }

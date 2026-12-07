@@ -435,7 +435,11 @@ fn mirror_group(s: &mut Session, g: &Group) -> bool {
                 }
         });
         let cleared = cleared || searcher.cleared_before_ms.is_some_and(|b| f.t_ms <= b);
-        if cleared || searcher.points.contains_key(&f.seq) {
+        // A peer's no-fix point (0, 0 or not a number) is never stored.
+        if cleared
+            || searcher.points.contains_key(&f.seq)
+            || !crate::geo_valid::valid_lat_lon(f.lat, f.lon)
+        {
             continue;
         }
         rev += 1;

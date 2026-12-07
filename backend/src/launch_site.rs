@@ -57,6 +57,9 @@ impl Site {
         if self.lat_deg.abs() > 90.0 || self.lon_deg.abs() > 180.0 {
             return Err("Latitude must be within ±90° and longitude within ±180°.".into());
         }
+        if !crate::geo_valid::valid_lat_lon(self.lat_deg, self.lon_deg) {
+            return Err("0, 0 is no position: enter the launch site's coordinates.".into());
+        }
         if !(-500.0..=9000.0).contains(&self.alt_msl_m) {
             return Err("Altitude must be within -500..9000 m MSL.".into());
         }
@@ -233,9 +236,8 @@ pub(crate) fn tick(state: &AppState, now: Instant) {
     };
     match send(state, &site) {
         Ok(()) => log::info!(
-            "LAUNCH_SITE sent to the FC: {:.6}, {:.6}, {:.1} m",
-            site.lat_deg,
-            site.lon_deg,
+            "LAUNCH_SITE sent to the FC: {}, {:.1} m",
+            crate::geo_valid::format_lat_lon(Some((site.lat_deg, site.lon_deg))),
             site.alt_msl_m
         ),
         Err(error) => log::warn!("LAUNCH_SITE was not sent to the FC: {error}"),
@@ -355,8 +357,9 @@ pub(crate) fn apply(
     let actor = principal.username.clone().unwrap_or_default();
     let text = match site {
         Some(site) => format!(
-            "FC launch site set by {actor}: {:.6}, {:.6}, {:.1} m MSL.",
-            site.lat_deg, site.lon_deg, site.alt_msl_m
+            "FC launch site set by {actor}: {}, {:.1} m MSL.",
+            crate::geo_valid::format_lat_lon(Some((site.lat_deg, site.lon_deg))),
+            site.alt_msl_m
         ),
         None => format!(
             "FC launch site reset by {actor}: the FC keeps its compiled site (a site already sent stays on the FC until it resets)."

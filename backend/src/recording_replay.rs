@@ -611,10 +611,7 @@ fn saved_gps_point(timestamp_ms: i64, raw: &str) -> Option<TrajectoryPoint> {
     let latitude = *values.first()?.as_ref()?;
     let longitude = *values.get(1)?.as_ref()?;
     let altitude_m = *values.get(2)?.as_ref()?;
-    if !latitude.is_finite()
-        || !(-90.0..=90.0).contains(&latitude)
-        || !longitude.is_finite()
-        || !(-180.0..=180.0).contains(&longitude)
+    if !crate::geo_valid::valid_lat_lon(latitude, longitude)
         || !altitude_m.is_finite()
         || !(-20_000.0..=10_000_000.0).contains(&altitude_m)
     {

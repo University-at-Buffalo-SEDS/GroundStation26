@@ -132,11 +132,7 @@ pub(super) fn insert_points(
             duplicates += 1;
             continue;
         }
-        let valid = p.lat.is_finite()
-            && p.lon.is_finite()
-            && p.lat.abs() <= 90.0
-            && p.lon.abs() <= 180.0
-            && !(p.lat == 0.0 && p.lon == 0.0)
+        let valid = crate::geo_valid::valid_lat_lon(p.lat, p.lon)
             && p.acc_m
                 .is_none_or(|a| a.is_finite() && (0.0..=MAX_ACCURACY_M).contains(&a))
             && window.contains(&p.t_ms)

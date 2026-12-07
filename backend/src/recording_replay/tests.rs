@@ -340,7 +340,7 @@ fn trajectory_compaction_preserves_extrema_ends_and_true_gaps() {
 fn trajectory_decimation_does_not_invent_time_gaps() {
     let mut sampler = TrajectorySampler::default();
     for n in 0..1000 {
-        sampler.push(n * 1000, "[0,0,100]");
+        sampler.push(n * 1000, "[43,-78.8,100]");
     }
     sampler.compact(32);
     assert_eq!(sampler.points.len(), 32);
@@ -375,8 +375,16 @@ fn invalid_gps_breaks_saved_path_without_substituting_zero() {
     ] {
         assert!(saved_gps_point(0, raw).is_none(), "{raw}");
     }
-    assert!(saved_gps_point(-1, "[0,0,0]").is_none());
-    assert!(saved_gps_point(0, "[0,0,0]").is_some());
+    assert!(saved_gps_point(-1, "[43,-78,0]").is_none());
+    assert!(saved_gps_point(0, "[43,-78,0]").is_some());
+    // A no-fix row (zeros, NaN as null, infinite) is no track point.
+    for raw in ["[0,0,0]", "[0,0,100]", "[null,null,100]", "[43,1e400,100]"] {
+        assert!(saved_gps_point(0, raw).is_none(), "{raw}");
+    }
+    assert!(
+        saved_gps_point(0, "[0,0.5,0]").is_some(),
+        "the equator is a real place"
+    );
 }
 #[test]
 fn pathological_gap_counts_truncate_without_drawing_false_connections() {

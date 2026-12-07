@@ -73,6 +73,23 @@ coordinates, provenance, accuracy and fix age. They never create a rocket GPS lo
 live radio GPS report. Optional saved altitude has unknown datum and does not
 claim a valid antenna elevation reference.
 
+No fix is never a position: one rule (`backend/src/geo_valid.rs`,
+`valid_lat_lon`) applies wherever the station takes in or serves a
+latitude/longitude — rocket `GPS_DATA`/`GPS_NAV` rows, station GPS (GPSD or the
+paired station's radio report), saved positions, the launch site, recovery
+search tracks, the live flight track, replay trajectories and the watch status.
+A position must be finite, within ±90°/±180° and not (0, 0) (both within
+0.000001° of zero: a receiver without a fix, an unset field or a zeroed buffer
+reads exactly that). Such a fix is dropped: the snapshot's `rocket`,
+`ground_station`, `rrls` and `pad` are absent (`null`) instead, `GET /api/gps`
+serves `rocket: null`, the watch status has no target and its GPS altitude
+reads "No fix", text (logs, flight review summaries) says "No fix"
+(`format_lat_lon`), and exports leave the field empty (`export_coord`; the
+flight bundle's `gps_track.csv`, and `export_telemetry_csv.py` blanks lat, lon
+and altitude of a rocket fix row without a real position). Saving (0, 0) as a
+station, pad, rocket or launch-site position is refused (400); a file saved
+with one before this rule loads with that row unset.
+
 `GET /api/station_positions` returns the saved configuration and revision,
 plus `launch_site` (the configured FC launch site `{lat_deg, lon_deg,
 alt_msl_m}`, or `null` while the FC uses its compiled default) and

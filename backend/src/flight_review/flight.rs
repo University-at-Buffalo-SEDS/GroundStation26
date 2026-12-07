@@ -148,9 +148,7 @@ fn push_imu(out: &mut Pts, t: i64, x: Option<f64>, y: Option<f64>, z: Option<f64
 
 fn push_gps(out: &mut Vec<Gps>, t: i64, lat: Option<f64>, lon: Option<f64>, alt: Option<f64>) {
     if let (Some(lat), Some(lon)) = (lat, lon)
-        && (lat != 0.0 || lon != 0.0)
-        && lat.abs() <= 90.0
-        && lon.abs() <= 180.0
+        && crate::geo_valid::valid_lat_lon(lat, lon)
     {
         out.push(Gps {
             t_ms: t,

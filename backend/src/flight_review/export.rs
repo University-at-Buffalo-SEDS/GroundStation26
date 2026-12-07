@@ -414,16 +414,19 @@ pub(crate) fn flight_lines(f: &FlightSummary) -> Vec<(String, String)> {
     if let Some(p) = &f.pad {
         rows.push((
             "Pad".into(),
-            format!("{:.6}, {:.6} ({})", p.lat, p.lon, p.source),
+            format!(
+                "{} ({})",
+                crate::geo_valid::format_lat_lon(Some((p.lat, p.lon))),
+                p.source
+            ),
         ));
     }
     if let Some(l) = &f.landing {
         rows.push((
             "Landing".into(),
             format!(
-                "{:.6}, {:.6} ({}){}",
-                l.lat,
-                l.lon,
+                "{} ({}){}",
+                crate::geo_valid::format_lat_lon(Some((l.lat, l.lon))),
                 l.source,
                 f.landing_distance_m.map_or(String::new(), |d| format!(
                     ", {d:.0} m from the pad at {:.0}°",

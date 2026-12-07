@@ -154,6 +154,10 @@ layouts list exactly the built-in channels. A telemetry item older than its
 stale limit (10 s, 30 s for GPS and the AV battery) reads `"text":"No data"`
 with no `value` and no `unit`, `stale: true` and its `age_ms`: never the old
 number (the UI's shared sensor rule, `sensor_freshness.rs`).
+A position that is no fix (0, 0, not a number or out of range;
+`geo_valid::valid_lat_lon`, `docs/backend/station-positions.md`) is no
+target, and `gps_altitude` reads `"text":"No fix"` with no `value` whenever
+there is no live rocket target (only a saved fallback or none).
 `actions` reports only commands the caller
 may send; `active` (absent when false) says the control's output is
 confirmed on/open (`actuated`), so the watch lights that button as the phone

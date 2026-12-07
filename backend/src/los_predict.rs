@@ -707,13 +707,11 @@ pub(crate) fn observe_row(row: &TelemetryRow) {
                 .map(f64::from)
                 .filter(|x| x.is_finite())
         };
-        if let (Some(lat), Some(lon)) = (v(0), v(1))
-            && (-90.0..=90.0).contains(&lat)
-            && (-180.0..=180.0).contains(&lon)
-            && (lat != 0.0 || lon != 0.0)
+        let decoded = crate::gps_fix::GpsFix::from_values(&row.values);
+        if let Some((lat, lon)) = decoded.position()
+            && decoded.has_fix()
         {
             let alt = v(2).unwrap_or(f64::NAN);
-            let decoded = crate::gps_fix::GpsFix::from_values(&row.values);
             let gps = Gps {
                 t_ms: row.timestamp_ms,
                 lat,
@@ -996,10 +994,9 @@ pub(crate) fn tick(state: &AppState) {
             let ph = phase.or(inner.phase_seen);
             let lost = inner.last_packet_ms.unwrap_or(now);
             log::warn!(
-                "{LABEL}: no rocket packet for {:.0} s in flight; predicting from the last fix ({:.6}, {:.6}, {:.0} m MSL, phase {:?}).",
+                "{LABEL}: no rocket packet for {:.0} s in flight; predicting from the last fix ({}, {:.0} m MSL, phase {:?}).",
                 (now - lost) as f64 / 1000.0,
-                fix.lat_deg,
-                fix.lon_deg,
+                crate::geo_valid::format_lat_lon(Some((fix.lat_deg, fix.lon_deg))),
                 fix.alt_msl_m,
                 ph
             );
@@ -1406,11 +1403,7 @@ pub(crate) fn simulate(state: &AppState, body: &[u8]) -> Result<Value, (StatusCo
     let req: SimulateRequest = serde_json::from_slice(body)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid request: {e}")))?;
     let f = &req.last_fix;
-    let ok = f.lat_deg.is_finite()
-        && f.lon_deg.is_finite()
-        && f.alt_msl_m.is_finite()
-        && f.lat_deg.abs() <= 90.0
-        && f.lon_deg.abs() <= 180.0;
+    let ok = crate::geo_valid::valid_lat_lon(f.lat_deg, f.lon_deg) && f.alt_msl_m.is_finite();
     if !ok || !(0.0..=3600.0).contains(&req.elapsed_s) {
         return Err((
             StatusCode::BAD_REQUEST,

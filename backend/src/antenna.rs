@@ -36,10 +36,7 @@ pub struct Fix {
 }
 impl Fix {
     fn valid(&self) -> bool {
-        self.latitude.is_finite()
-            && (-90.0..=90.0).contains(&self.latitude)
-            && self.longitude.is_finite()
-            && (-180.0..=180.0).contains(&self.longitude)
+        crate::geo_valid::valid_lat_lon(self.latitude, self.longitude)
             && self.altitude_m.is_none_or(f64::is_finite)
             && self.accuracy_m.is_none_or(|v| v.is_finite() && v >= 0.0)
             && self.geoid_separation_m.is_none_or(f64::is_finite)
@@ -255,9 +252,7 @@ fn observe_at_epoch(
         if !gps.has_fix() {
             return;
         }
-        if let (Some(latitude), Some(longitude)) =
-            (gps.lat_deg.map(f64::from), gps.lon_deg.map(f64::from))
-        {
+        if let Some((latitude, longitude)) = gps.position() {
             let fix = Fix {
                 latitude,
                 longitude,
@@ -643,7 +638,7 @@ mod tests {
         assert_eq!(fix.altitude_m, Some(150.0));
         assert_eq!(fix.geoid_separation_m, Some(30.0));
         assert_eq!(fix.accuracy_m, Some(5.0));
-        let fix = gpsd_fix(br#"{"class":"TPV","mode":2,"lat":0,"lon":0}"#).unwrap();
+        let fix = gpsd_fix(br#"{"class":"TPV","mode":2,"lat":43,"lon":-78}"#).unwrap();
         assert_eq!(fix.altitude_m, None);
         assert_eq!(fix.altitude_reference, AltitudeReference::Unknown);
     }
@@ -1014,6 +1009,30 @@ mod tests {
         bad = encoded;
         bad[34..38].copy_from_slice(&15_001u32.to_le_bytes());
         assert!(decode_position(&bad).is_none());
+        // A peer without a fix sending zeros is no position.
+        bad = encoded;
+        bad[1..9].copy_from_slice(&0f64.to_le_bytes());
+        bad[9..17].copy_from_slice(&0f64.to_le_bytes());
+        assert!(decode_position(&bad).is_none());
+    }
+
+    /// (0, 0), NaN and infinite rocket, station and GPSD positions are no fix:
+    /// never cached, so never served in the snapshot (map, watch, aiming).
+    #[test]
+    fn zero_zero_and_non_finite_positions_are_no_fix() {
+        assert!(gpsd_fix(br#"{"class":"TPV","mode":3,"lat":0,"lon":0,"altMSL":0}"#).is_none());
+        let mut fix =
+            gpsd_fix(br#"{"class":"TPV","mode":3,"lat":43,"lon":-78,"altMSL":150}"#).unwrap();
+        assert!(fix.valid());
+        for (lat, lon) in [(0.0, 0.0), (f64::NAN, -78.0), (43.0, f64::INFINITY)] {
+            fix.latitude = lat;
+            fix.longitude = lon;
+            assert!(!fix.valid(), "{lat}, {lon}");
+        }
+        // A no-fix rocket row (zeros) never reaches the rocket cache: the
+        // same check gates observe_at_epoch.
+        let zeros = crate::gps_fix::GpsFix::from_values(&[Some(0.0), Some(0.0), Some(0.0)]);
+        assert_eq!(zeros.position(), None);
     }
 
     /// A station with no GPS still shows on the other station's map: its saved

@@ -121,9 +121,11 @@ pub(crate) async fn flight_bundle(
     );
     let mut gps = format!("# t_s from {zero_name}\nnetwork_ms,t_s,lat,lon,alt_msl_m\n");
     for (t, lat, lon, alt) in &series.gps {
+        // A no-fix point is an empty field, never 0, 0.
+        let (lat, lon) = crate::geo_valid::export_coord(Some((*lat, *lon)), 7);
         let _ = writeln!(
             gps,
-            "{t},{},{lat:.7},{lon:.7},{}",
+            "{t},{},{lat},{lon},{}",
             rel(*t, zero),
             alt.map_or(String::new(), |a| format!("{a:.1}"))
         );

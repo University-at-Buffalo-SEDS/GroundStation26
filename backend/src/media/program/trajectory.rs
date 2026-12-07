@@ -206,7 +206,7 @@ fn sender_fix(app: &AppState, sender: &str, now: u64) -> Option<(u64, f64, f64, 
     }
     let v = |i: usize| row.values.get(i).copied().flatten().map(f64::from);
     let (lat, lon) = (v(0)?, v(1)?);
-    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((
+    crate::geo_valid::valid_lat_lon(lat, lon).then_some((
         at,
         lat,
         lon,
@@ -321,7 +321,7 @@ pub(in crate::media) fn adapt_prediction(
     let point = |p: &serde_json::Value| -> Option<serde_json::Value> {
         let t = p["t_ms"].as_u64()?;
         let (lat, lon) = (number(&p["lat_deg"])?, number(&p["lon_deg"])?);
-        ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then(|| {
+        crate::geo_valid::valid_lat_lon(lat, lon).then(|| {
             let mut v = serde_json::json!({"t_ms": t, "lat": lat, "lon": lon, "alt_m": number(&p["alt_msl_m"])});
             if let Some(stage) = p["stage_id"].as_str() {
                 v["stage_id"] = stage.into();

@@ -1,11 +1,46 @@
 #!/usr/bin/env python3
 import argparse
 import csv
+import json
+import math
 import sqlite3
 import sys
 from pathlib import Path
 
 script_dir = Path(__file__).parent.resolve()
+
+
+# Rocket fix rows: values_json starts lat, lon, alt (backend/src/gps_fix.rs).
+ROCKET_GPS_TYPES = {"GPS_DATA", "GPS_NAV", "GPS", "ROCKET_GPS"}
+
+
+def valid_lat_lon(lat, lon) -> bool:
+    """The station's position rule (backend/src/geo_valid.rs): finite, in
+    range and not (0, 0), which a receiver without a fix reports."""
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (lat, lon)):
+        return False
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        return False
+    if abs(lat) > 90.0 or abs(lon) > 180.0:
+        return False
+    return not (abs(lat) < 1e-6 and abs(lon) < 1e-6)
+
+
+def export_values_json(data_type, values_json):
+    """values_json as exported: a rocket fix row without a real position
+    has empty (null) lat, lon and altitude, never 0, 0."""
+    if data_type not in ROCKET_GPS_TYPES or not values_json:
+        return values_json
+    try:
+        values = json.loads(values_json)
+    except ValueError:
+        return values_json
+    if not isinstance(values, list) or len(values) < 2:
+        return values_json
+    if valid_lat_lon(values[0], values[1]):
+        return values_json
+    values[: min(3, len(values))] = [None] * min(3, len(values))
+    return json.dumps(values, separators=(",", ":"))
 
 
 def parse_args() -> argparse.Namespace:
@@ -62,7 +97,9 @@ def main() -> None:
             writer = csv.writer(f)
             writer.writerow(col_names)
             for row in cursor:
-                writer.writerow([row[k] for k in col_names])
+                out = {k: row[k] for k in col_names}
+                out["values_json"] = export_values_json(out["data_type"], out["values_json"])
+                writer.writerow([out[k] for k in col_names])
 
     print(f"Wrote telemetry CSV to {out_path}")
 

@@ -297,12 +297,11 @@ fn from_cache(state: &AppState, from: i64) -> (Vec<(i64, u8)>, Vec<VelFix>, Vec<
                         .map(f64::from)
                         .filter(|v| v.is_finite())
                 };
-                if let (Some(lat), Some(lon), Some(alt)) = (value(0), value(1), value(2))
-                    && lat.abs() <= 90.0
-                    && lon.abs() <= 180.0
-                    && (lat != 0.0 || lon != 0.0)
+                let decoded = crate::gps_fix::GpsFix::from_values(&row.values);
+                if let (Some((lat, lon)), Some(alt)) = (decoded.position(), value(2))
+                    && decoded.has_fix()
                 {
-                    let velocity = crate::gps_fix::GpsFix::from_values(&row.values).vel_ned;
+                    let velocity = decoded.vel_ned;
                     if sender == "RF" { &mut radio } else { &mut fc }
                         .push(((row.timestamp_ms, lat, lon, alt), velocity));
                 }
@@ -613,6 +612,19 @@ mod tests {
                     vec![Some(31.758f32), Some(-102.046), Some(900.0)],
                 ),
                 (3_500, "GPS_NAV", nav.iter().map(|v| Some(*v)).collect()),
+                // No fix: zeros, a missing latitude, a fix type 0 report.
+                (3_600, "GPS_DATA", vec![Some(0.0), Some(0.0), Some(0.0)]),
+                (3_700, "GPS_DATA", vec![None, Some(-102.046), Some(1500.0)]),
+                (
+                    3_800,
+                    "GPS_NAV",
+                    crate::gps_fix::nav_values(
+                        31.76, -102.046, 1500.0, None, None, None, None, 0, 0,
+                    )
+                    .iter()
+                    .map(|v| Some(*v))
+                    .collect(),
+                ),
             ] {
                 cache.push_back(crate::types::TelemetryRow {
                     timestamp_ms: t,

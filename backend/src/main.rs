@@ -90,6 +90,7 @@ mod flight_sim;
 mod flight_sim_runtime;
 #[cfg(test)]
 mod flight_validation;
+mod geo_valid;
 mod gpio;
 mod gpio_panel;
 mod gps_fix;

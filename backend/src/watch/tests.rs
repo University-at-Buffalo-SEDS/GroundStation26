@@ -1112,3 +1112,40 @@ fn catalog_commands_take_the_actions_tab_then_the_station_catalog() {
         vec!["ValveSelfTest", "Dump", "Abort"]
     );
 }
+
+/// No fix (0, 0, NaN or infinite) is no target and no GPS altitude; a real
+/// fix on the equator or meridian still is one.
+#[test]
+fn zero_zero_and_non_finite_fixes_are_not_targets() {
+    let telemetry = |dt: &str, _: Option<&str>, index: usize| match (dt, index) {
+        ("GPS_DATA", 2) => Some((0.0, 99_800)),
+        _ => None,
+    };
+    let fix = |lat: f64, lon: f64| Fix {
+        lat,
+        lon,
+        alt_m: Some(0.0),
+        age_ms: 1_000,
+        stale: false,
+        manual: false,
+        source: "Rocket GPS".into(),
+    };
+    for (lat, lon) in [(0.0, 0.0), (f64::NAN, -78.0), (42.9999829, f64::INFINITY)] {
+        let mut input = base_input(&telemetry);
+        input.fixes = [
+            Some(fix(lat, lon)),
+            Some(fix(lat, lon)),
+            Some(fix(lat, lon)),
+        ];
+        let status = build_status(&input);
+        assert!(status.targets.is_empty(), "{lat}, {lon}");
+        assert_eq!(status.items["rocket_fix_age"].text, "--");
+        assert_eq!(status.items["gps_altitude"].text, "No fix");
+        assert_eq!(status.items["gps_altitude"].value, None);
+    }
+    let mut input = base_input(&telemetry);
+    input.fixes[0] = Some(fix(42.9999829, -78.7915133));
+    let status = build_status(&input);
+    assert_eq!(status.targets.len(), 1);
+    assert_eq!(status.items["gps_altitude"].text, "0");
+}
