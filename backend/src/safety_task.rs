@@ -32,12 +32,15 @@ const BARO_TEMPERATURE_MAX_THRESHOLD: f32 = 85.0; // °C
 const BARO_ALTITUDE_MIN_THRESHOLD: f32 = -30.0; // m
 const BARO_ALTITUDE_MAX_THRESHOLD: f32 = 11000.0; // m
 
-// GPS thresholds
-// Should be in texas
+// GPS pad bounds around the FC's compiled launch site (Texas). A configured
+// launch site (crate::launch_site) moves the box by the same offsets: about
+// -6.8/+4.7 deg latitude and -4.5/+8.5 deg longitude around the site.
 const GPS_LATITUDE_MIN_THRESHOLD: f32 = 25.0; // degrees
 const GPS_LATITUDE_MAX_THRESHOLD: f32 = 36.5; // degrees
 const GPS_LONGITUDE_MIN_THRESHOLD: f32 = -106.5; // degrees
 const GPS_LONGITUDE_MAX_THRESHOLD: f32 = -93.5; // degrees
+const GPS_LATITUDE_WARNING: &str = "Critical: GPS latitude out of bounds (launch site check)!";
+const GPS_LONGITUDE_WARNING: &str = "Critical: GPS longitude out of bounds (launch site check)!";
 
 // Default battery voltage thresholds (V), used as fallback sender ranges.
 const BATTERY_VOLTAGE_AV_BAY_MIN_THRESHOLD: f32 = 6.3; // V
@@ -1008,6 +1011,58 @@ fn abort_watch(
     }
 }
 
+/// The pad GPS box: the threshold constants for the compiled launch site (no
+/// site configured), else the same box moved onto the configured site.
+fn gps_pad_bounds(site: Option<crate::launch_site::Site>) -> [f64; 4] {
+    let consts = [
+        GPS_LATITUDE_MIN_THRESHOLD,
+        GPS_LATITUDE_MAX_THRESHOLD,
+        GPS_LONGITUDE_MIN_THRESHOLD,
+        GPS_LONGITUDE_MAX_THRESHOLD,
+    ]
+    .map(f64::from);
+    let default = crate::launch_site::COMPILED_DEFAULT;
+    match site {
+        Some(site) if !site.matches(&default) => {
+            let (dlat, dlon) = (
+                site.lat_deg - default.lat_deg,
+                site.lon_deg - default.lon_deg,
+            );
+            [
+                consts[0] + dlat,
+                consts[1] + dlat,
+                consts[2] + dlon,
+                consts[3] + dlon,
+            ]
+        }
+        _ => consts,
+    }
+}
+
+/// Warns when a pad GPS fix is outside the launch-site box. No fix (0, 0 or
+/// non-finite) is not out of bounds.
+fn check_gps_pad_bounds(
+    site: Option<crate::launch_site::Site>,
+    lat: f32,
+    lon: f32,
+    warnings: &mut HashSet<&'static str>,
+) {
+    let Some((lat, lon)) = crate::geo_valid::checked_lat_lon_f32(Some(lat), Some(lon)) else {
+        return;
+    };
+    let [lat_min, lat_max, lon_min, lon_max] = gps_pad_bounds(site);
+    if !(lat_min..=lat_max).contains(&lat) {
+        warnings.insert(GPS_LATITUDE_WARNING);
+    }
+    // A box that crosses the antimeridian holds the fix at lon ± 360.
+    if ![lon, lon - 360.0, lon + 360.0]
+        .iter()
+        .any(|lon| (lon_min..=lon_max).contains(lon))
+    {
+        warnings.insert(GPS_LONGITUDE_WARNING);
+    }
+}
+
 /// The value-range checks of one packet. Vehicle sensors and health are checked
 /// on the pad only (in-flight control is the FC's: note at the top); the GB's
 /// battery current in every phase. No accelerometer check.
@@ -1041,21 +1096,14 @@ fn value_range_warnings(
                 || ty == crate::telemetry_schema::data_type("GPS_NAV")) =>
         {
             if !crate::runtime_mode::is_hitl() {
-                let values = pkt.data_as_f32().unwrap_or_else(|_| vec![0f32; 3]);
-
-                // Latitude (x)
-                if let Some(lat) = values.first()
-                    && ((GPS_LATITUDE_MIN_THRESHOLD > *lat) || (*lat > GPS_LATITUDE_MAX_THRESHOLD))
-                {
-                    warnings.insert("Critical: GPS latitude out of bounds (Texas check)!");
-                }
-
-                // Longitude (y)
-                if let Some(lon) = values.get(1)
-                    && ((GPS_LONGITUDE_MIN_THRESHOLD > *lon)
-                        || (*lon > GPS_LONGITUDE_MAX_THRESHOLD))
-                {
-                    warnings.insert("Critical: GPS longitude out of bounds (Texas check)!");
+                let values = pkt.data_as_f32().unwrap_or_default();
+                if let (Some(lat), Some(lon)) = (values.first(), values.get(1)) {
+                    check_gps_pad_bounds(
+                        crate::launch_site::configured(state),
+                        *lat,
+                        *lon,
+                        warnings,
+                    );
                 }
             }
         }

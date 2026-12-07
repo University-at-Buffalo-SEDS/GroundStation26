@@ -59,12 +59,7 @@ async fn flight_sensors_warn_on_the_pad_only_and_the_accelerometer_never() {
             &[0.0, 20_000.0, 20.0],
             "Critical: Barometer pressure threshold exceeded!",
         ),
-        (
-            "GPS_DATA",
-            "RF",
-            &[0.0, -102.0, 0.0],
-            "Critical: GPS latitude out of bounds (Texas check)!",
-        ),
+        ("GPS_DATA", "RF", &[0.0, -102.0, 0.0], GPS_LATITUDE_WARNING),
         (
             "ASCENT_STATE",
             "FC",
@@ -91,6 +86,83 @@ async fn flight_sensors_warn_on_the_pad_only_and_the_accelerometer_never() {
             "{data_type}"
         );
     }
+}
+
+/// The pad GPS box follows the configured launch site; with none it is the
+/// compiled (Texas) site's box. No fix is not out of bounds.
+#[tokio::test]
+async fn gps_pad_bounds_follow_the_configured_launch_site() {
+    if crate::runtime_mode::is_hitl() {
+        return;
+    }
+    let state = crate::state::tests::test_app_state().await;
+    let run = |lat: f32, lon: f32| {
+        let mut warnings = HashSet::new();
+        value_range_warnings(
+            &state,
+            &f32_packet("GPS_DATA", "RF", &[lat, lon, 200.0]),
+            true,
+            &mut warnings,
+        );
+        warnings
+    };
+    let both = HashSet::from([GPS_LATITUDE_WARNING, GPS_LONGITUDE_WARNING]);
+    let (furnas_lat, furnas_lon) = (43.001_925_5_f32, -78.787_068_4_f32);
+    let (texas_lat, texas_lon) = (31.758_f32, -102.046_f32);
+
+    // No site configured: the compiled default's box (the constants).
+    crate::launch_site::set_configured_for_test(&state, None);
+    assert!(run(texas_lat, texas_lon).is_empty());
+    assert_eq!(run(furnas_lat, furnas_lon), both);
+    assert_eq!(
+        gps_pad_bounds(None),
+        [25.0, 36.5, -106.5, -93.5],
+        "the Texas box is unchanged"
+    );
+    assert_eq!(
+        gps_pad_bounds(Some(crate::launch_site::COMPILED_DEFAULT)),
+        gps_pad_bounds(None)
+    );
+    // No fix: (0, 0), non-finite, or an undecodable payload.
+    assert!(run(0.0, 0.0).is_empty());
+    assert!(run(f32::NAN, texas_lon).is_empty());
+    assert!(run(texas_lat, f32::INFINITY).is_empty());
+
+    // Furnas Hall configured (the testing station).
+    crate::launch_site::set_configured_for_test(
+        &state,
+        Some(crate::launch_site::Site {
+            lat_deg: 43.0019255,
+            lon_deg: -78.7870684,
+            alt_msl_m: 180.0,
+        }),
+    );
+    assert!(run(furnas_lat, furnas_lon).is_empty());
+    assert_eq!(run(texas_lat, texas_lon), both);
+    assert_eq!(
+        run(furnas_lat, texas_lon),
+        HashSet::from([GPS_LONGITUDE_WARNING])
+    );
+    assert!(run(0.0, 0.0).is_empty());
+    // Off the pad nothing is checked.
+    let mut warnings = HashSet::new();
+    value_range_warnings(
+        &state,
+        &f32_packet("GPS_DATA", "RF", &[texas_lat, texas_lon, 0.0]),
+        false,
+        &mut warnings,
+    );
+    assert!(warnings.is_empty());
+
+    // A site beside the antimeridian keeps a fix across it in bounds.
+    let fiji = Some(crate::launch_site::Site {
+        lat_deg: -17.0,
+        lon_deg: 178.0,
+        alt_msl_m: 0.0,
+    });
+    let mut warnings = HashSet::new();
+    check_gps_pad_bounds(fiji, -17.0, -179.5, &mut warnings);
+    assert!(warnings.is_empty());
 }
 
 /// PB/VB battery, battery current and tank pressure ride the vehicle:

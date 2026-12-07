@@ -409,6 +409,12 @@ pub(crate) fn routes() -> axum::Router<Arc<AppState>> {
     )
 }
 
+/// Sets the configured site directly (no file, no send).
+#[cfg(test)]
+pub(crate) fn set_configured_for_test(state: &AppState, site: Option<Site>) {
+    tracker(state).inner.lock().unwrap().configured = site;
+}
+
 #[cfg(test)]
 pub(crate) fn last_sent_for_test(state: &AppState) -> Option<Instant> {
     tracker(state).inner.lock().unwrap().last_sent

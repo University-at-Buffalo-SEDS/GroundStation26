@@ -16,7 +16,13 @@ the FC launch site (below), so every saved location is set in one place.
   altitude is filled when it reports one and should be checked). It is not
   stored in this file and not shared with a paired station; the station
   keeps it as before (`data/fc_launch_site.json`) and sends it to the FC.
-  Clearing the row resets it to the FC's compiled default. Saving a changed
+  Clearing the row resets it to the FC's compiled default. The station's
+  pad GPS check ("GPS latitude/longitude out of bounds (launch site check)",
+  `safety_task.rs:gps_pad_bounds`) is centred on it too: with no site it is
+  the compiled site's box (latitude 25 to 36.5, longitude -106.5 to -93.5),
+  and a configured site moves that box onto the site (about -6.8/+4.7°
+  latitude, -4.5/+8.5° longitude). A (0, 0) or non-finite fix is no fix and
+  does not warn. Saving a changed
   launch site asks for confirmation first, with the source and accuracy.
 - **Rocket** and `rocket_mode`: the manual rocket position and when it is
   served as the rocket position in `GET /api/antenna/status`: `auto`

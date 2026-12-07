@@ -109,7 +109,8 @@ state alone (the HITL column above).
   - dispatch filter;
   - observed automatic abort.
 - **In-flight checks are the FC's.** Radio telemetry can drop out, so the station checks
-  the vehicle's sensors and health (gyro, barometer, GPS position, Kalman state, PB/VB
+  the vehicle's sensors and health (gyro, barometer, GPS position within the box around
+  the launch site (docs/backend/station-positions.md), Kalman state, PB/VB
   battery voltage, battery current, ox tank pressure range) only in Startup through Armed,
   or Aborted, with no Launch attempt on record (the launch lock). It checks no
   accelerometer threshold; the GB's battery current is checked in every phase
