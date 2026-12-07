@@ -429,6 +429,8 @@ async fn reset_testing_simulation(state: &Arc<AppState>) {
         crate::actuator_plumbing::invalidate_modeled_retraction(state);
     }
     flight_sim::reset_simulation();
+    // The next run starts at the site configured now.
+    flight_sim::refresh_origin(state);
     state.clear_runtime_data_for_sim_reset();
     {
         let mut flight_state = state.state.lock().unwrap();

@@ -619,6 +619,8 @@ async fn main() -> anyhow::Result<()> {
     // Integrated ground test settings, the Launch latch and the FC launch site.
     crate::igt::load_persisted(&state);
     crate::fire_archive::load_persisted(&state);
+    // The testing-mode flight model starts at the configured site.
+    crate::flight_sim::refresh_origin(&state);
     // The RFD modem check may enter command mode only outside flight and
     // with no launch or sequence running. Seed it from the restored state
     // before the radio opens, then keep it current.

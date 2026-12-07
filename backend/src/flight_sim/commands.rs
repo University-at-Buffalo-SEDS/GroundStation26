@@ -51,6 +51,7 @@ impl FlightSimState {
             saw_dump_closed_after_n2: false,
             nitrous_fill_started_ms: None,
             estimator_started_ms: None,
+            origin: origin::DEFAULT_ORIGIN,
             queued: VecDeque::new(),
         }
     }
@@ -63,7 +64,11 @@ impl FlightSimState {
             owner.reboot();
             owner
         });
+        let origin = self.origin;
         *self = Self::new();
+        // The caller re-reads the configured origin after the reset
+        // (`refresh_origin`); until then the model keeps its current one.
+        self.origin = origin;
         // reset() is reached only from the explicit owned ResetSim command;
         // unlike constructor/readiness it intentionally restores model authority.
         self.automatic_idle_volatile = false;

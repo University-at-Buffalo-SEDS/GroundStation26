@@ -298,6 +298,9 @@ Role:
 Responsibilities:
 
 - provide backend-side flight simulation helpers for non-flight hardware testing modes
+- place the simulated rocket at the configured FC launch site, else the saved
+  pad, else a built-in default (`flight_sim/origin.rs`; see
+  `docs/backend/station-modes.md` Simulation)
 
 ### `backend/src/dummy_packets.rs`
 

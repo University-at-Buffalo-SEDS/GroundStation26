@@ -317,6 +317,8 @@ pub async fn telemetry_task(
                             Err(error) => { emit_notification_warning(&state, error); continue; }
                         };
                         let observed_utc=match crate::system_clock::required_control_network_utc_ms(&router){Ok(value)=>value,Err(error)=>{emit_notification_warning(&state,error.to_string());continue;}};
+                        // The flight starts from the site configured now.
+                        flight_sim::refresh_origin(&state);
                         if let Err(error) = crate::gse::admit_simulated_launch(&state, ticket, || flight_sim::handle_command_stamped(&cmd,original_utc,observed_utc)) {
                             emit_notification_warning(&state, error);
                         }

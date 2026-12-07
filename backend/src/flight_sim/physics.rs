@@ -363,8 +363,8 @@ impl FlightSimState {
                 let dlat_deg = (self.altitude_ft / 5_280.0) * 0.00001;
                 let dlon_deg = dlat_deg * 0.8;
                 vec![
-                    BASE_LAT + dlat_deg,
-                    BASE_LON + dlon_deg,
+                    (self.origin.lat_deg + f64::from(dlat_deg)) as f32,
+                    (self.origin.lon_deg + f64::from(dlon_deg)) as f32,
                     self.altitude_ft * 0.3048,
                     self.velocity_fps * 0.3048,
                 ]
@@ -425,12 +425,23 @@ impl FlightSimState {
                 const M_PER_DEG: f32 = 111_320.0;
                 let dlat_deg_per_s = (self.velocity_fps / 5_280.0) * 0.00001;
                 let vel_n = dlat_deg_per_s * M_PER_DEG;
-                let vel_e = dlat_deg_per_s * 0.8 * M_PER_DEG * BASE_LAT.to_radians().cos();
+                let vel_e = dlat_deg_per_s
+                    * 0.8
+                    * M_PER_DEG
+                    * self.origin.lat_deg.to_radians().cos() as f32;
                 let vel_d = -self.velocity_fps * 0.3048;
+                // GPS_NAV altitude is MSL: the pad's height plus the height
+                // above the pad (the pad height alone when none is configured).
+                let alt_msl_m =
+                    self.origin.alt_msl_m.unwrap_or(0.0) + f64::from(self.altitude_ft * 0.3048);
                 crate::gps_fix::payload_bytes(&crate::gps_fix::nav_values(
-                    BASE_LAT + dlat_deg + rng.random_range(-0.00002..0.00002),
-                    BASE_LON + dlon_deg + rng.random_range(-0.00002..0.00002),
-                    self.altitude_ft * 0.3048,
+                    (self.origin.lat_deg
+                        + f64::from(dlat_deg)
+                        + rng.random_range(-0.00002..0.00002_f64)) as f32,
+                    (self.origin.lon_deg
+                        + f64::from(dlon_deg)
+                        + rng.random_range(-0.00002..0.00002_f64)) as f32,
+                    alt_msl_m as f32,
                     Some([vel_n, vel_e, vel_d]),
                     Some(2.5),
                     Some(4.0),

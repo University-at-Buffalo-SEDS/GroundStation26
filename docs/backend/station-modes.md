@@ -235,6 +235,17 @@ replaying a flight from its SD card after Launch. The contract is
   hardware links). It is offered only with `testing` and is fixed at start.
   A process running the model must restart to leave testing, because several
   checks trust the model flag alone.
+  - The simulated rocket starts at the station's configured site: the FC
+    launch site (`GET/PUT /api/fc/launch-site` or the Station locations
+    form, `data/fc_launch_site.json`), else the saved pad position, else a
+    built-in default (31.7619, -106.485). The model reads it at start, at
+    Reset Sim and when a simulated Launch is dispatched (never during a
+    flight), so a changed site takes effect on the next run without a
+    restart (`backend/src/flight_sim/origin.rs`).
+  - The simulated `GPS_NAV` altitude is MSL: the site's `alt_msl_m` (or
+    the pad's altitude) plus the height above the pad. With neither it is
+    the height above the pad. The barometer, `ASCENT_STATE` and
+    `DESCENT_STATE` altitudes stay heights above the pad.
 - **RRLS:** Simulation is offered in every mode and simulates the paired
   primary (`backend/src/rrls_sim_primary.rs`).
   - The RRLS radio stack is unchanged, but opens the slave side of a local

@@ -18,14 +18,13 @@ mod effect_timer;
 mod ground_plant;
 
 mod commands;
+mod origin;
 mod physics;
 mod runtime;
 mod sensors;
+pub(crate) use origin::{SimOrigin, current_origin, refresh_origin};
 pub(crate) use runtime::*;
 pub use sensors::*;
-
-const BASE_LAT: f32 = 31.7619;
-const BASE_LON: f32 = -106.485;
 
 const AV_BAY_SENSOR_PERIOD_MS: u64 = 140;
 const FILL_SYSTEM_SENSOR_PERIOD_MS: u64 = 40;
@@ -347,6 +346,8 @@ struct FlightSimState {
     /// When the modeled FC Kalman filter started (Launch), for its
     /// BOARD_HEALTH estimator words (crate::fc_estimator).
     estimator_started_ms: Option<u64>,
+    /// The pad position the simulated GPS reports from (`origin.rs`).
+    origin: SimOrigin,
     queued: VecDeque<QueuedPacket>,
 }
 
@@ -394,6 +395,10 @@ mod tests;
 
 #[cfg(test)]
 mod automatic_phase_tests;
+
+#[cfg(test)]
+#[path = "flight_sim/origin_tests.rs"]
+mod origin_tests;
 
 #[cfg(test)]
 #[path = "flight_sim/expanded_plant_tests.rs"]

@@ -6,9 +6,6 @@ use sedsnet::TelemetryResult;
 use sedsnet::packet::Packet;
 use std::sync::Arc;
 
-const BASE_LAT: f32 = 31.7619;
-const BASE_LON: f32 = -106.485;
-
 fn random_sender() -> &'static str {
     let mut rng = rand::rng();
     let idx = rng.random_range(0..Board::ALL.len());
@@ -34,12 +31,16 @@ fn random_packet() -> TelemetryResult<Packet> {
     ];
 
     let dtype = choices[rng.random_range(0..choices.len())];
+    // Around the simulated rocket's origin (the configured site).
+    let origin = crate::flight_sim::current_origin();
+    let base_lat = origin.lat_deg as f32;
+    let base_lon = origin.lon_deg as f32;
 
     let values: Vec<f32> = match dtype {
         ty if ty == crate::telemetry_schema::data_type("GPS_DATA") => {
             let margin = 0.001;
-            let lat = BASE_LAT + rng.random_range(-margin..margin);
-            let lon = BASE_LON + rng.random_range(-margin..margin);
+            let lat = base_lat + rng.random_range(-margin..margin);
+            let lon = base_lon + rng.random_range(-margin..margin);
             let alt_m = rng.random_range(0.0..200.0);
             vec![lat, lon, alt_m]
         }
@@ -47,8 +48,8 @@ fn random_packet() -> TelemetryResult<Packet> {
         ty if ty == crate::telemetry_schema::data_type("GPS_NAV") => {
             sender = Board::RFBoard.sender_id();
             let margin = 0.001;
-            let lat = BASE_LAT + rng.random_range(-margin..margin);
-            let lon = BASE_LON + rng.random_range(-margin..margin);
+            let lat = base_lat + rng.random_range(-margin..margin);
+            let lon = base_lon + rng.random_range(-margin..margin);
             let alt_m = rng.random_range(0.0..200.0);
             let vel_ned = [
                 rng.random_range(-5.0..5.0),
@@ -79,8 +80,8 @@ fn random_packet() -> TelemetryResult<Packet> {
         }
         ty if ty == crate::telemetry_schema::data_type("DESCENT_STATE") => {
             let margin = 0.001;
-            let lat = BASE_LAT + rng.random_range(-margin..margin);
-            let lon = BASE_LON + rng.random_range(-margin..margin);
+            let lat = base_lat + rng.random_range(-margin..margin);
+            let lon = base_lon + rng.random_range(-margin..margin);
             let altitude_m = rng.random_range(0.0..200.0);
             let velocity_mps = rng.random_range(-80.0..10.0);
             vec![lat, lon, altitude_m, velocity_mps]
