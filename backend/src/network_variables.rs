@@ -430,7 +430,9 @@ fn note_flight_state_wire(state: NetworkFlightState) {
         state as u8,
         state.label()
     );
-    SETTLE.lock().unwrap().last_write = Some(std::time::Instant::now());
+    // Network time (FLIGHT_STATE_SETTLE), sampled before taking the lock.
+    let at = crate::network_instant_now();
+    SETTLE.lock().unwrap().last_write = Some(at);
 }
 fn build_flight_state_packet(state: NetworkFlightState, stamp: Stamp) -> Result<Packet> {
     Ok(packet_bytes_at(

@@ -136,7 +136,10 @@ pub(super) fn read_simulation_clock_details(
     }
     (last.load(Ordering::Relaxed), false, None)
 }
-#[derive(Clone, Copy)]
+/// A point in network time: the clock the router runs on (the simulator's
+/// model clock, else wall time divided by GS_SIM_ROUTER_TIME_DIVISOR, which
+/// is one on a station). Measured with `validation_elapsed_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ValidationInstant {
     pub(super) wall: Instant,
     pub(super) simulated_ms: Option<u64>,
@@ -150,11 +153,31 @@ impl ValidationInstant {
     }
 }
 pub(super) fn validation_elapsed_ms(started: ValidationInstant) -> u64 {
-    if let (Some(start), Some(now)) = (started.simulated_ms, simulation_clock_ms()) {
+    elapsed_network_ms(started, simulation_clock_ms())
+}
+fn elapsed_network_ms(started: ValidationInstant, simulated_now: Option<u64>) -> u64 {
+    if let (Some(start), Some(now)) = (started.simulated_ms, simulated_now) {
         return now.saturating_sub(start);
     }
     u64::try_from(started.wall.elapsed().as_millis()).unwrap_or(u64::MAX)
         / network_router_time_divisor()
+}
+/// The router's last sample of the simulator's model clock, without reading
+/// the source again (no file access, no final-proof observation): for station
+/// timers such as FLIGHT_STATE_SETTLE that sit on the Abort path.
+fn cached_model_ms() -> Option<u64> {
+    cached_simulation_clock_sample().and_then(|(model_ms, _)| model_ms)
+}
+/// `ValidationInstant::now` from the router's cached model-clock sample.
+pub(super) fn network_instant_now() -> ValidationInstant {
+    ValidationInstant {
+        wall: Instant::now(),
+        simulated_ms: cached_model_ms(),
+    }
+}
+/// `validation_elapsed_ms` from the router's cached model-clock sample.
+pub(super) fn network_elapsed_ms(started: ValidationInstant) -> u64 {
+    elapsed_network_ms(started, cached_model_ms())
 }
 pub(super) fn validation_latency_limit_ms(name: &str, default: u64) -> u64 {
     std::env::var(name)
@@ -189,6 +212,12 @@ pub(super) async fn wait_for_validation_idle(router: &sedsnet::router::Router) -
 /// bound is logged (and fails the run's latency assertions) but never ends
 /// the observation early, and the caller keeps going: the later rounds are
 /// what bring every board to the final values.
+///
+/// Called right after the round's writes: the station's own latest value of
+/// each type is the round's write, and only those packets' ACKs are the
+/// round's. A later write of the same type (the FLIGHT_STATE settle re-send,
+/// a recovery re-send) is a separate delivery, not this round's latency; a
+/// round write held behind an earlier one stays pending itself and counts.
 pub(super) async fn wait_for_validation_reliable_delivery(
     router: &sedsnet::router::Router,
     label: &str,
@@ -196,6 +225,13 @@ pub(super) async fn wait_for_validation_reliable_delivery(
 ) -> crate::validation_delivery::RoundDelivery {
     use crate::validation_delivery::{DeliveryStep, DeliveryTracker, RoundDelivery};
     let started = ValidationInstant::now();
+    let round_packets = tx_before
+        .iter()
+        .map(|(ty, _)| {
+            let id = router.own_network_variable(*ty).map(|p| p.packet_id());
+            (*ty, id)
+        })
+        .collect::<Vec<_>>();
     let latency_limit_ms =
         validation_latency_limit_ms("GS_SIM_MANAGED_VARIABLE_MAX_LATENCY_MS", 2_500);
     let timeout_ms = std::env::var("GS_SIM_RELIABLE_ACK_TIMEOUT_MS")
@@ -222,7 +258,13 @@ pub(super) async fn wait_for_validation_reliable_delivery(
         let details = router.export_reliable_pending_stats();
         let pending: usize = details
             .iter()
-            .filter(|entry| tx_before.iter().any(|(ty, _)| *ty == entry.data_type))
+            .filter(|entry| {
+                crate::validation_delivery::is_round_packet(
+                    &round_packets,
+                    entry.data_type,
+                    entry.packet_id,
+                )
+            })
             .map(|entry| entry.pending_destinations.len())
             .sum();
         if std::env::var_os("GS_SIM_TRACE_RELIABLE").is_some() && details != last_pending {
@@ -255,12 +297,12 @@ pub(super) async fn wait_for_validation_reliable_delivery(
             DeliveryStep::DeadlineMissed => {
                 deadline_reported = true;
                 log::error!(
-                    "full-bay reliable delivery missed latency deadline for {label}: {elapsed_ms} ms > {latency_limit_ms} ms, {pending} destination ACK(s) pending, per-type tx before/after={transmission_counts:?}, pending deliveries={details:?}; still following the round"
+                    "full-bay reliable delivery missed latency deadline for {label}: {elapsed_ms} ms > {latency_limit_ms} ms, {pending} destination ACK(s) pending, per-type tx before/after={transmission_counts:?}, round packets={round_packets:?}, pending deliveries={details:?}; still following the round"
                 );
             }
             DeliveryStep::Done(outcome @ RoundDelivery::WithinBound { delivery_ms }) => {
                 log::info!(
-                    "full-bay managed-variable latency within bound: {delivery_ms} ms <= {latency_limit_ms} ms ({label}); observed for {elapsed_ms} ms; first completion recorded; per-type tx before/after={transmission_counts:?}"
+                    "full-bay managed-variable latency within bound: {delivery_ms} ms <= {latency_limit_ms} ms ({label}); observed for {elapsed_ms} ms; first completion recorded; per-type tx before/after={transmission_counts:?}; round packets={round_packets:?}"
                 );
                 return outcome;
             }

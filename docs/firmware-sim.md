@@ -140,6 +140,18 @@ wall clock), `firmware_sim_mode::tests::only_firmware_simulation_follows_the_bay
 time, runs on after release). `tools/firmware_sim_e2e.py` waits on the same clock (its pauses and timeouts are virtual
 seconds read from `status.json`, with a wall fallback once the bay has stalled for a minute).
 
+The boards' own full-bay network stage (each board's `sim/run_full.py`, the Renode bay) does not preload simclock.
+There the router runs on wall time divided by `GS_SIM_ROUTER_TIME_DIVISOR` (8) or on `GS_SIM_CLOCK_FILE`, while
+`Instant` stays the host wall clock, about eight times faster than the network. A station timer that is about the
+network must therefore read network time (`network_instant_now` / `network_elapsed_ms`, which follow the router's
+clock and are plain wall time on a station). The FLIGHT_STATE settle re-send does (`FLIGHT_STATE_SETTLE`, 3 s of
+network time): measured in wall time it fired about 375 ms into every managed-variable round, and whenever the
+round's own ACKs were not all back by then the round waited for the copy's ACK and missed its 500 ms bound (board
+qualification 2026-12-06: 3 of 8 runs, `501-502 ms > 500 ms`, the copy's FLIGHT_STATE to the Flight Computer pending
+with `retries: 0`). A round's latency also counts only its own writes (the station's latest packet of each round
+type, read right after the round is sent, logged as `round packets=`); a later write of the same type is its own
+delivery, and a round write held behind an earlier one stays pending and still counts.
+
 ### Station side
 
 * `backend/src/firmware_sim_mode.rs`: the mode flag (`GS_FIRMWARE_SIM`, fixed at start), availability (not on an

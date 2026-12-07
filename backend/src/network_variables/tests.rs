@@ -25,32 +25,51 @@ fn a_prepared_launch_is_noted_on_the_wire_only_once_admitted() {
 #[test]
 fn the_latest_flight_state_is_resent_once_after_writes_settle() {
     use super::{FLIGHT_STATE_SETTLE, settle_resend_due};
-    let t0 = std::time::Instant::now();
-    let quiet = t0 + FLIGHT_STATE_SETTLE;
+    let quiet = Some(FLIGHT_STATE_SETTLE.as_millis() as u64);
+    assert!(!settle_resend_due(None, Some(7), None), "no write yet");
+    assert!(!settle_resend_due(quiet, None, None), "no own value");
     assert!(
-        !settle_resend_due(None, quiet, Some(7), None),
-        "no write yet"
-    );
-    assert!(
-        !settle_resend_due(Some(t0), quiet, None, None),
-        "no own value"
-    );
-    assert!(
-        !settle_resend_due(Some(t0), t0 + FLIGHT_STATE_SETTLE / 2, Some(7), None),
+        !settle_resend_due(quiet.map(|ms| ms / 2), Some(7), None),
         "still in the burst"
     );
     assert!(
-        settle_resend_due(Some(t0), quiet, Some(7), None),
+        settle_resend_due(quiet, Some(7), None),
         "quiet: re-send the latest"
     );
     assert!(
-        !settle_resend_due(Some(t0), quiet, Some(7), Some(7)),
+        !settle_resend_due(quiet, Some(7), Some(7)),
         "already settled: once only"
     );
     assert!(
-        settle_resend_due(Some(t0), quiet, Some(8), Some(7)),
+        settle_resend_due(quiet, Some(8), Some(7)),
         "a newer write settles again"
     );
+}
+
+/// The quiet period is network time. Under the full-bay simulator's router
+/// divisor of eight, 3 s of wall time is only 375 ms of network time: a write
+/// made that long ago is still in its burst, as it is for the router.
+#[test]
+fn the_settle_quiet_period_is_network_time() {
+    if crate::operator_queue::isolated_native_case(
+        module_path!(),
+        "the_settle_quiet_period_is_network_time",
+    ) {
+        return;
+    }
+    // SAFETY: this case runs alone in its own process (isolated_native_case).
+    unsafe { std::env::set_var("GS_SIM_ROUTER_TIME_DIVISOR", "8") };
+    let wall = std::time::Instant::now();
+    let three_wall_seconds_ago = crate::ValidationInstant {
+        wall: wall
+            .checked_sub(super::FLIGHT_STATE_SETTLE)
+            .expect("monotonic clock older than the settle period")
+            .into(),
+        simulated_ms: None,
+    };
+    let quiet = super::quiet_ms(Some(three_wall_seconds_ago)).unwrap();
+    assert!((375..1_000).contains(&quiet), "{quiet} ms");
+    assert!(!super::settle_resend_due(Some(quiet), Some(7), None));
 }
 
 use super::*;

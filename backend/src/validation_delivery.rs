@@ -90,6 +90,19 @@ impl DeliveryTracker {
     }
 }
 
+/// Whether a pending reliable row belongs to a round that wrote
+/// `round_packets` (each type with its write's packet id, None when the id
+/// could not be read: then every row of that type counts).
+pub(crate) fn is_round_packet<T: PartialEq + Copy>(
+    round_packets: &[(T, Option<u64>)],
+    data_type: T,
+    packet_id: u64,
+) -> bool {
+    round_packets
+        .iter()
+        .any(|(ty, id)| *ty == data_type && id.is_none_or(|id| id == packet_id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +176,22 @@ mod tests {
         assert_eq!(
             tracker.observe(1_000, false),
             DeliveryStep::Done(RoundDelivery::WithinBound { delivery_ms: 200 })
+        );
+    }
+
+    /// Board qualification 2026-12-06: the FLIGHT_STATE settle re-send went
+    /// out mid-round, and its pending ACK was counted as the round's. Only
+    /// the round's own writes count; other types never do.
+    #[test]
+    fn only_the_rounds_own_writes_are_its_pending_deliveries() {
+        let round = [(1u32, Some(10)), (2, Some(20)), (3, None)];
+        assert!(is_round_packet(&round, 1, 10));
+        assert!(is_round_packet(&round, 2, 20));
+        assert!(!is_round_packet(&round, 1, 11), "a later write of the type");
+        assert!(!is_round_packet(&round, 4, 10), "another type");
+        assert!(
+            is_round_packet(&round, 3, 99),
+            "unknown id: every row counts"
         );
     }
 }

@@ -174,13 +174,22 @@ pub(crate) fn resend_dropped_flight_state(
 /// quiet for this long, the station's own latest value is sent once more
 /// (same stamp, fresh identity; boards re-apply the same value), so every
 /// board ends on it.
+///
+/// The quiet period is network time, the clock the router runs on: wall time
+/// on a station, the simulator's model clock (or its divided wall time) in a
+/// firmware simulation. Renode runs about eight times slower than wall time,
+/// so 3 s of wall time there was under 400 ms of network time: the re-send
+/// went out inside every full-bay managed-variable round and, whenever the
+/// round's own ACKs were not all back by then, held it past its 500 ms bound
+/// waiting for the copy's ACK (board qualification, 2026-12-06).
 pub(crate) const FLIGHT_STATE_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
 pub(super) struct Settle {
-    pub(super) last_write: Option<std::time::Instant>,
+    /// When the latest FLIGHT_STATE write went on the wire, in network time.
+    pub(super) last_write: Option<crate::ValidationInstant>,
     /// The packet id of the latest value already re-sent (or found not to need it).
     pub(super) settled_packet: Option<u64>,
     /// The write instant that was settled: the 1 ms tick looks no further until a new write.
-    pub(super) settled_write: Option<std::time::Instant>,
+    pub(super) settled_write: Option<crate::ValidationInstant>,
     /// While an older write is still pending in the router, look again only after this.
     pub(super) next_check: Option<std::time::Instant>,
 }
@@ -197,18 +206,22 @@ pub(crate) fn flight_state_settle_outstanding() -> bool {
     settle.last_write.is_some() && settle.settled_write != settle.last_write
 }
 /// Whether the latest FLIGHT_STATE write `latest_id` is due its settle re-send.
+/// `quiet_ms`: network time since the last write (None: no write yet).
 pub(crate) fn settle_resend_due(
-    last_write: Option<std::time::Instant>,
-    now: std::time::Instant,
+    quiet_ms: Option<u64>,
     latest_id: Option<u64>,
     settled: Option<u64>,
 ) -> bool {
-    match (last_write, latest_id) {
-        (Some(at), Some(id)) => {
-            now.saturating_duration_since(at) >= FLIGHT_STATE_SETTLE && settled != Some(id)
+    match (quiet_ms, latest_id) {
+        (Some(quiet_ms), Some(id)) => {
+            u128::from(quiet_ms) >= FLIGHT_STATE_SETTLE.as_millis() && settled != Some(id)
         }
         _ => false,
     }
+}
+/// Network time since a FLIGHT_STATE write (see FLIGHT_STATE_SETTLE).
+pub(super) fn quiet_ms(last_write: Option<crate::ValidationInstant>) -> Option<u64> {
+    last_write.map(crate::network_elapsed_ms)
 }
 /// Periodic (station task tick): re-send the station's latest FLIGHT_STATE
 /// once after a burst of writes went quiet. Launch is never re-sent here (its
@@ -220,10 +233,9 @@ pub(crate) fn resend_settled_flight_state(router: &Router) -> Result<bool> {
     }
     let (last_write, settled) = {
         let settle = SETTLE.lock().unwrap();
-        let quiet = settle
-            .last_write
-            .is_some_and(|at| at.elapsed() >= FLIGHT_STATE_SETTLE);
-        if !quiet
+        // Settled first: the network clock is read only while a write is
+        // outstanding, not on every tick.
+        if settle.last_write.is_none()
             || settle.settled_write == settle.last_write
             || settle
                 .next_check
@@ -233,9 +245,13 @@ pub(crate) fn resend_settled_flight_state(router: &Router) -> Result<bool> {
         }
         (settle.last_write, settle.settled_packet)
     };
+    let quiet = quiet_ms(last_write);
+    if quiet.is_none_or(|ms| u128::from(ms) < FLIGHT_STATE_SETTLE.as_millis()) {
+        return Ok(false);
+    }
     let ty = crate::telemetry_schema::data_type(FLIGHT_STATE_TYPE);
     let latest = router.own_network_variable(ty).map(|p| p.packet_id());
-    if !settle_resend_due(last_write, std::time::Instant::now(), latest, settled) {
+    if !settle_resend_due(quiet, latest, settled) {
         SETTLE.lock().unwrap().settled_write = last_write;
         return Ok(false);
     }
@@ -343,7 +359,11 @@ pub(crate) fn flight_state_on_disk_for_test() -> Option<u8> {
 /// When this process last put a FLIGHT_STATE write on the wire.
 #[cfg(test)]
 pub(crate) fn last_flight_state_wire_for_test() -> Option<std::time::Instant> {
-    SETTLE.lock().unwrap().last_write
+    SETTLE
+        .lock()
+        .unwrap()
+        .last_write
+        .map(|at| at.wall.into_std())
 }
 /// Post-admission CAS. Never overwrite a later reset/Abort desired revision.
 /// No packet is submitted here: its EXACT original packet already owns SDK work.
