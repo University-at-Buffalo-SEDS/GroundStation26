@@ -1043,3 +1043,72 @@ async fn watch_commands_go_through_the_station_command_admission() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+/// Field report (test station, admin account): every Sequences button on the
+/// watch said "Not permitted for your account". The catalog was built from
+/// the umbilical command catalog only, which has no GSE sequence commands
+/// (Start fill, Valve self-test, ...), although the served Actions tab lists
+/// them and `POST /api/command` accepts them; the phone marks a layout button
+/// the station does not list as not permitted. Every mode's admin catalog
+/// now lists every watch-eligible Actions-tab button.
+#[tokio::test]
+async fn an_admin_catalog_lists_every_watch_eligible_actions_tab_button() {
+    use crate::station_mode::Mode;
+    for mode in [
+        Mode::Normal,
+        Mode::Testing,
+        Mode::TestFire,
+        Mode::Hitl,
+        Mode::IntegratedGroundTest,
+    ] {
+        let _mode = crate::runtime_mode::test_support::thread_mode(mode);
+        let (_root, _state, app) = fixture().await;
+        let (status, body) = call(&app, "GET", ACTIONS_PATH, Some("admin-phone"), None).await;
+        assert_eq!(status, StatusCode::OK, "{mode:?} {body}");
+        let catalog: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let listed: Vec<&str> = catalog["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["cmd"].as_str().unwrap())
+            .collect();
+        let layout = crate::layout::load_layout().unwrap();
+        let accepted = crate::types::client_command_names(mode);
+        let mut checked = 0;
+        for action in &layout.actions_tab.actions {
+            let cmd = action.cmd.as_str();
+            if !command_watch_eligible(cmd) || !accepted.contains(&cmd) {
+                continue;
+            }
+            checked += 1;
+            assert!(
+                listed.contains(&cmd),
+                "{mode:?}: {cmd} missing from {listed:?}"
+            );
+        }
+        assert!(checked > 0, "{mode:?}");
+        if mode != Mode::Hitl {
+            for cmd in ["StartFill", "ValveSelfTest", "CancelFill"] {
+                assert!(listed.contains(&cmd), "{mode:?}: {cmd}");
+            }
+        }
+        // Commands the layout does not list keep their place after it.
+        assert!(listed.contains(&"Abort"));
+    }
+}
+
+#[test]
+fn catalog_commands_take_the_actions_tab_then_the_station_catalog() {
+    let layout: Vec<LayoutAction> = ["ValveSelfTest", "Dump", "RecoverStation", "Dump"]
+        .iter()
+        .map(|c| (c.to_string(), String::new(), None))
+        .collect();
+    assert_eq!(
+        catalog_commands(
+            &layout,
+            &["Abort", "Dump"],
+            &["ValveSelfTest", "Dump", "Abort"]
+        ),
+        vec!["ValveSelfTest", "Dump", "Abort"]
+    );
+}

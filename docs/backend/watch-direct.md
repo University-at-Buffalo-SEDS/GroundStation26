@@ -70,6 +70,13 @@ items pages may carry at most two buttons each:
  "dashboard":{"items":["altitude","velocity","tank_pressure","loadcell_mass"],"actions":["Abort"]}}
 ```
 
+* The candidates are every command of the served Actions tab that
+  `POST /api/command` accepts in this mode (so the GSE sequence buttons
+  Start fill, Pause fill, Cancel fill, Nitrogen test, Turbocharge and Valve
+  self-test are included) followed by the station's command catalog
+  (`watch::catalog_commands`). The umbilical catalog alone has no GSE
+  sequences, and the phone marks a layout button the station does not list
+  as "Not permitted for your account", even for an admin.
 * `actions` are in the served layout's Actions-tab order (commands the
   layout does not list follow in catalog order) with the layout's `label`
   and, when the layout has one, its `confirm` text; the phone groups them by

@@ -484,6 +484,30 @@ pub fn action_catalog(
     }
 }
 
+/// The commands the watch catalog considers: every button of the served
+/// Actions tab that `POST /api/command` accepts in this mode (`accepted`),
+/// then the station's own command catalog (`station`). The Actions tab also
+/// carries the GSE sequence buttons (Start fill, Valve self-test, ...),
+/// which are not in the umbilical command catalog; leaving them out made
+/// the phone show them as "Not permitted for your account" to an admin.
+pub fn catalog_commands(
+    layout: &[LayoutAction],
+    station: &[&str],
+    accepted: &[&str],
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let listed = layout
+        .iter()
+        .map(|(cmd, _, _)| cmd.as_str())
+        .filter(|cmd| accepted.contains(cmd));
+    for cmd in listed.chain(station.iter().copied()) {
+        if !out.iter().any(|c| c == cmd) {
+            out.push(cmd.to_string());
+        }
+    }
+    out
+}
+
 async fn get_actions(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let principal = match authorize_headers(&state, &headers, Permission::ViewData).await {
         Ok(principal) => principal,
@@ -501,7 +525,12 @@ async fn get_actions(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
                 .collect()
         })
         .unwrap_or_default();
-    let commands = crate::sequences::all_command_names();
+    let commands = catalog_commands(
+        &layout,
+        &crate::sequences::all_command_names(),
+        crate::types::client_command_names(crate::runtime_mode::current()),
+    );
+    let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
     Json(action_catalog(
         &commands,
         |cmd| principal.allows_command_name(cmd),
