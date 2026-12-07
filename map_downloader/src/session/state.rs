@@ -258,6 +258,8 @@ pub(crate) struct State {
     pub default_interface: Option<String>,
     pub dataset: String,
     pub route: String,
+    /// The server the running phase asks now (the buildings' Overpass host).
+    pub source: String,
     pub disk_free: Option<u64>,
     pub reserve: u64,
     pub stop_requested: bool,
@@ -300,6 +302,7 @@ impl State {
             default_interface: None,
             dataset,
             route: "-".into(),
+            source: String::new(),
             disk_free: None,
             reserve: 0,
             stop_requested: false,
@@ -408,6 +411,7 @@ impl State {
         match event {
             Event::Progress(snap) => {
                 self.route = snap.route.clone();
+                self.source = snap.source.clone();
                 self.disk_free = snap.disk_free;
                 self.reserve = snap.reserve;
                 if let Some(p) = self.phases.iter_mut().find(|p| p.name == snap.phase) {

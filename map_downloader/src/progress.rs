@@ -47,6 +47,8 @@ pub(crate) struct Counters {
     failed: AtomicU64,
     route: AtomicU8,
     direct: Mutex<DirectStatus>,
+    /// The server answering now (the buildings' active Overpass host).
+    source: Mutex<String>,
 }
 
 /// The direct interface and, while its requests are paused, why and until when.
@@ -94,6 +96,10 @@ impl Counters {
     /// Direct requests paused (reason, until) or running again (None).
     pub(crate) fn set_direct_pause(&self, paused: Option<(String, Instant)>) {
         self.direct.lock().unwrap().paused = paused;
+    }
+    /// The server the phase is asking now (empty: not shown).
+    pub(crate) fn set_source(&self, source: &str) {
+        *self.source.lock().unwrap() = source.to_owned();
     }
     fn route_label(&self) -> String {
         let route = match self.route.load(Ordering::Relaxed) {
@@ -311,6 +317,8 @@ pub(crate) struct Snapshot {
     pub written: u64,
     pub elapsed_s: f64,
     pub route: String,
+    /// The server the phase is asking now (empty for tile phases).
+    pub source: String,
     pub disk_free: Option<u64>,
     pub reserve: u64,
 }
@@ -511,7 +519,11 @@ impl Snapshot {
             ),
             None => format!("free space unknown (reserve {})", bytes_text(self.reserve)),
         };
-        format!("route {}  disk {disk}", self.route)
+        let source = match self.source.as_str() {
+            "" => String::new(),
+            s => format!("  source {s}"),
+        };
+        format!("route {}{source}  disk {disk}", self.route)
     }
     /// The non-terminal line: the same numbers, overall first.
     pub(crate) fn plain_line(&self) -> String {
@@ -794,6 +806,7 @@ fn snapshot(inner: &Inner) -> Snapshot {
             .saturating_sub(inner.base.written),
         elapsed_s: inner.start.elapsed().as_secs_f64(),
         route: c.route_label(),
+        source: c.source.lock().unwrap().clone(),
         disk_free: *inner.disk_free.lock().unwrap(),
         reserve: inner.reserve,
     }
@@ -861,6 +874,7 @@ mod tests {
             written: 0,
             elapsed_s,
             route: "-".into(),
+            source: String::new(),
             disk_free: None,
             reserve: 0,
         }

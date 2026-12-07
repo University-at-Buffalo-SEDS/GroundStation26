@@ -351,9 +351,14 @@ fn draw_main(frame: &mut Frame, area: Rect, s: &State) {
         } else {
             Style::new()
         };
+        // The server the phase asks now (the buildings' Overpass host).
+        let source = match s.source.as_str() {
+            "" => String::new(),
+            host => format!(" · from {host}"),
+        };
         (
             format!(
-                " Phase {}/{}: {} · {} ",
+                " Phase {}/{}: {} · {}{source} ",
                 s.phases[..=i]
                     .iter()
                     .filter(|p| p.status != Status::Off)
@@ -936,6 +941,7 @@ pub(crate) mod tests {
             written: 96 * 1024 * 1024,
             elapsed_s: 905.0,
             route: "direct via eth1".into(),
+            source: "lz4.overpass-api.de".into(),
             disk_free: Some(52 * 1024 * 1024 * 1024),
             reserve: 2048 * 1024 * 1024,
         }));
@@ -970,6 +976,10 @@ pub(crate) mod tests {
             "{text}"
         );
         assert!(text.contains("route direct via eth1"), "{text}");
+        assert!(
+            text.contains("Phase 3/3: buildings · z12 · from lz4.overpass-api.de"),
+            "{text}"
+        );
         assert!(
             text.contains("disk 52.0 GiB free (reserve 2.0 GiB)"),
             "{text}"
@@ -1050,8 +1060,12 @@ pub(crate) mod tests {
         let text = render(&s, 80, 24);
         assert!(text.contains("Concurrency"), "{text}");
         assert!(text.contains("[live]"), "{text}");
-        assert!(text.contains("[restart]"), "{text}");
         assert!(text.contains("(MAP_MAX_BANDWIDTH_MIBPS)"), "{text}");
+        // The list scrolls to the selected setting (the last one here).
+        s.settings_cursor = Settings::index("profile");
+        let text = render(&s, 80, 24);
+        assert!(text.contains("[restart]"), "{text}");
+        assert!(text.contains("Overpass hosts"), "{text}");
     }
 
     /// `MAP_TUI_FRAMES=DIR cargo test -p map_downloader frames` writes the

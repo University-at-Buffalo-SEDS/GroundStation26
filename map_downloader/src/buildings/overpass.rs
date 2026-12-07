@@ -1,13 +1,6 @@
-//! Overpass requests for the buildings download: client, route override,
-//! one request and the waits between attempts.
+//! Overpass requests for the buildings download: client, route override and
+//! one request (the hosts and the waits between attempts: failover.rs).
 use super::*;
-
-pub(crate) fn overpass_url() -> String {
-    std::env::var("MAP_BUILDINGS_OVERPASS_URL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_OVERPASS_URL.to_string())
-}
 
 /// The Overpass client; with --direct-interface its sockets use that
 /// interface like the tile downloads (crate::network::configured_builder).
@@ -18,7 +11,8 @@ pub(crate) fn client() -> Result<reqwest::Client> {
 pub(super) fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(240))
+        // A backstop only: failover::Policy::request_timeout bounds each request.
+        .timeout(Duration::from_secs(610))
         .user_agent(USER_AGENT)
 }
 
@@ -56,10 +50,21 @@ pub(super) fn form_encode(value: &str) -> String {
 /// What one request produced.
 pub(crate) enum Reply {
     Body(Vec<u8>),
-    /// The server is busy or rate limiting: wait and retry the same chunk.
-    Busy(String),
-    /// The chunk is too big for one answer: split it.
+    /// The server is busy, rate limiting or failing (429/502/503, another
+    /// error status): try the next host. Carries the Retry-After, if any.
+    Busy(String, Option<Duration>),
+    /// The gateway gave up waiting (504): try the next host; a chunk that
+    /// every host answers this way splits.
+    Slow(String),
+    /// The reply is too big for one chunk: split it.
     Split(String),
+}
+
+/// A Retry-After in seconds (the HTTP-date form is ignored: the capped
+/// backoff applies instead).
+pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    value.trim().parse::<u64>().ok().map(Duration::from_secs)
 }
 
 pub(crate) async fn request(client: &reqwest::Client, url: &str, bounds: Bounds) -> Result<Reply> {
@@ -70,13 +75,15 @@ pub(crate) async fn request(client: &reqwest::Client, url: &str, bounds: Bounds)
         .send()
         .await?;
     let status = response.status();
-    if matches!(status.as_u16(), 429 | 502 | 503) {
-        return Ok(Reply::Busy(format!("HTTP {status}")));
-    }
     if status.as_u16() == 504 {
-        return Ok(Reply::Split(format!("HTTP {status}")));
+        return Ok(Reply::Slow(format!("HTTP {status}")));
     }
-    ensure!(status.is_success(), "Overpass HTTP {status}");
+    if !status.is_success() {
+        return Ok(Reply::Busy(
+            format!("HTTP {status}"),
+            retry_after(response.headers()),
+        ));
+    }
     if response
         .content_length()
         .is_some_and(|n| n > MAX_RESPONSE_BYTES as u64)
@@ -91,17 +98,6 @@ pub(crate) async fn request(client: &reqwest::Client, url: &str, bounds: Bounds)
         body.extend_from_slice(&chunk);
     }
     Ok(Reply::Body(body))
-}
-
-/// Waits between attempts on one chunk: 30 s doubling to 4 min (base 15 s;
-/// `MAP_BUILDINGS_RETRY_BASE_S` changes the base, e.g. 0 for tests).
-pub(super) fn backoff(attempt: u32) -> Duration {
-    let base = std::env::var("MAP_BUILDINGS_RETRY_BASE_S")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(15)
-        .min(300);
-    Duration::from_secs((base << attempt.min(4)).min(300))
 }
 
 /// Sleeps unless the operator stops the run first (then returns false).

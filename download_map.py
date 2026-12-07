@@ -184,6 +184,12 @@ def parse_args() -> argparse.Namespace:
         help="Download only the OpenStreetMap 3D buildings for the selected high-detail regions.",
     )
     parser.add_argument(
+        "--overpass-url", action="append", default=None, metavar="URL",
+        help="Overpass host for the buildings, in order of preference; repeat it (or give a comma-separated list) "
+             "for failover: a chunk moves to the next host at once when one is busy, failing or slow "
+             "(MAP_BUILDINGS_OVERPASS_URLS; default overpass-api.de, then lz4.overpass-api.de).",
+    )
+    parser.add_argument(
         "--keep-outside", action="store_true",
         help="Keep saved tiles/buildings outside the coverage plan. By default a run that completes removes them "
              "from that layer's database (the default regions are always kept).",
@@ -317,6 +323,18 @@ def main() -> None:
     if args.terrain_only and args.buildings_only:
         print("Error: --terrain-only and --buildings-only are mutually exclusive.", file=sys.stderr)
         sys.exit(2)
+    if args.overpass_url:
+        urls = []
+        for value in args.overpass_url:
+            for url in value.replace(",", " ").split():
+                if not url.startswith(("https://", "http://")):
+                    print(f"Error: --overpass-url {url!r} is not an http(s) URL.", file=sys.stderr)
+                    sys.exit(2)
+                if url not in urls:
+                    urls.append(url)
+        if urls:
+            env["MAP_BUILDINGS_OVERPASS_URLS"] = ",".join(urls)
+            print(f"Overpass hosts, in order: {', '.join(urls)}")
     if args.terrain_max_zoom is not None:
         if not 0 <= args.terrain_max_zoom <= 15:
             print("Error: --terrain-max-zoom must be 0..15.", file=sys.stderr)

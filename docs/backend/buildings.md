@@ -11,7 +11,7 @@ before the trip and served offline; the station never contacts OpenStreetMap.
 | | |
 | --- | --- |
 | Data | OpenStreetMap building footprints and heights |
-| Fetched from | the public Overpass API (`https://overpass-api.de/api/interpreter`, keyless; `MAP_BUILDINGS_OVERPASS_URL` selects another instance) by `map_downloader --buildings` |
+| Fetched from | the public Overpass API (keyless; `https://overpass-api.de/api/interpreter`, then `https://lz4.overpass-api.de/api/interpreter`; `--overpass-url` / `MAP_BUILDINGS_OVERPASS_URLS` sets the ordered list) by `map_downloader --buildings` |
 | Attribution | "Buildings: © OpenStreetMap contributors" |
 | Licence | Open Database License (ODbL) 1.0, <https://www.openstreetmap.org/copyright> |
 
@@ -61,12 +61,22 @@ footprint.
 `python3 download_map.py` runs `map_downloader --buildings` after the imagery
 and the DEM, for the same high-detail regions. `--no-buildings` skips it,
 `--buildings-only` runs only it, and `--test` sends one tiny query (about
-400 × 450 m) at each region's centre without writing anything. Queries go one
-at a time in z12 chunks (about 7 × 10 km at 42° N, clipped to the regions),
-with a 1.5 s pause between requests and backoff (15 s doubling to 5 min, at
-most 8 attempts) on HTTP 429/502/503 and network errors. A chunk that Overpass
-cannot answer whole (HTTP 504, a "runtime error" remark, or a reply over
-96 MiB) splits into its four children, down to z14. Completed chunks are
+400 × 450 m) at each region's centre without writing anything (failing over
+like the download). Queries go one at a time in z12 chunks (about 7 × 10 km at
+42° N, clipped to the regions) to an ordered list of Overpass hosts. HTTP
+429/502/503/504 or another error status, a reply that is not Overpass JSON, a
+network error or no reply within 90 s (`MAP_BUILDINGS_REQUEST_TIMEOUT_S`) move
+the chunk to the next host at once; only when every host has failed it in a
+round does it wait (5 s doubling, capped at 60 s, at least the shortest
+`Retry-After`; at most 8 rounds). A host failing 3 times in a row, or sending
+`Retry-After`, is passed over for a cool-down (300 s,
+`MAP_BUILDINGS_HOST_COOLDOWN_S`). Two requests to the same host are at least
+1.5 s apart. Each saved chunk's log line names the host that served it and the
+terminal UI shows the host being asked. A chunk that Overpass cannot answer
+whole (a reply over 96 MiB or a "runtime error" remark, or 504/timeouts from
+every host) splits into its four children, down to z14. The host list, the
+hosts checked and left out, and the details are in `map_downloader/README.md`
+("Overpass hosts and failover"). Completed chunks are
 recorded, so a stopped run resumes. A recorded chunk whose `query` differs
 from what the current regions would ask (older bundles, a region box that
 changed its clipping) or that is older than `--refresh-older-than DAYS` is
@@ -80,8 +90,9 @@ only: `SEDS-GroundStation-map-downloader/0.1 (+https://github.com/University-at-
 
 The public Overpass servers ask heavy automated users to run their own
 instance. Both profiles default to UB, URRG and Midland: a few dozen chunks.
-`MAP_BUILDINGS_OVERPASS_URL` points at a self-hosted or another public
-instance.
+`--overpass-url URL` (repeatable) or `MAP_BUILDINGS_OVERPASS_URLS=URL,URL`
+puts a self-hosted or another public instance in the list, in order of
+preference.
 
 ## Storage
 
@@ -205,7 +216,10 @@ the tiles' bytes and the extra field:
 `kind` is `map_data` or `software`; `url` and `license` are optional. The UI
 renders the list as given in the About page's station credits section.
 
-Tests: `map_downloader` `buildings::tests` (height/level parsing, Overpass
+Tests: `map_downloader` `buildings::failover::tests` (fake local Overpass
+hosts: 502 then the next host, a hung host timing out, every host failing with
+the capped backoff, Retry-After, the unhealthy cool-down, splitting when every
+host is too slow), `buildings::tests` (height/level parsing, Overpass
 parsing with parts and multipolygons, simplification, encoding round trip,
 region selection never including the continental coverage, chunk assignment
 and split tracking, resume and the RRLS budget), `buildings::appearance::tests`

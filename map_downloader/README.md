@@ -14,7 +14,8 @@ Pi) that process draws one full-screen UI on the terminal's alternate screen
 for the whole run and gives the terminal back clean when it ends (normal exit,
 Ctrl-C, SIGTERM/SIGHUP or a crash), followed by a short plain summary. Nothing
 scrolls past or wraps into the rest of the terminal: warnings such as
-`HTTP 502 Bad Gateway; retrying in 30 s` go to the log panel.
+`overpass-api.de: HTTP 502 Bad Gateway; trying lz4.overpass-api.de now` go to
+the log panel.
 
 Each phase runs as a headless worker (the same binary with `MAP_EVENTS=1`)
 that reports progress and log lines to the session and takes its answers and
@@ -65,7 +66,7 @@ While it runs (captured at 80x24, part way through buildings):
 │ ✓ terrain        45,120/45,120      tiles  done                              │
 │ ▶ buildings         241/320         chunks ETA 0h29m04s                      │
 └──────────────────────────────────────────────────────────────────────────────┘
-┌ Phase 3/3: buildings · z12 ──────────────────────────────────────────────────┐
+┌ Phase 3/3: buildings · z12 · from lz4.overpass-api.de ───────────────────────┐
 │████████████████████████████████████░░░░░░░░░░░░ 241/320  75.3%  ETA 0h29m04s │
 │ 2.7 chunks/min · 0.23 MiB/s · written 96.0 MiB                               │
 │ fetched 41  saved before 200  failed 0  retrying 1                           │
@@ -75,9 +76,9 @@ While it runs (captured at 80x24, part way through buildings):
 │ 01:12:09 Plan: imagery 1,204,311 tiles (1,152,311 saved); terrain 45,120 tile│
 │ 01:12:09 imagery complete.                                                   │
 │ 01:12:09 terrain complete.                                                   │
-│ 01:12:09 Buildings chunk 12/1150/1504: 1843 building(s) in 9 tile(s); 80 chun│
-│ 01:12:09 Buildings chunk 12/1150/1505: HTTP 502 Bad Gateway; retrying in 30 s│
-│ 01:12:09 Buildings chunk 12/1150/1505: HTTP 502 Bad Gateway; retrying in 60 s│
+│ 01:12:09 Buildings chunk 12/1150/1504: 1843 building(s) in 9 tile(s) from lz4│
+│ 01:12:09 Buildings chunk 12/1150/1505: overpass-api.de: HTTP 502 Bad Gateway;│
+│ 01:12:09 Buildings chunk 12/1150/1505: lz4.overpass-api.de: no reply within 9│
 └──────────────────────────────────────────────────────────────────────────────┘
  q  stop  s  settings  ↑↓ pgup/pgdn  log  end  follow  ?  help
 ```
@@ -116,8 +117,11 @@ While it runs (captured at 80x24, part way through buildings):
 
 ### When a tile or chunk keeps failing
 
-A tile gets 40 attempts with backoff, a buildings chunk 8 (backoff 30 s
-doubling to 4 min; `MAP_BUILDINGS_RETRY_BASE_S` changes the 15 s base). When
+A tile gets 40 attempts with backoff, a buildings chunk 8 rounds over every
+Overpass host (it moves to the next host at once; only after every host failed
+it waits 5 s doubling, capped at 60 s, Retry-After included;
+`MAP_BUILDINGS_RETRY_BASE_S` changes the 5 s base; see
+[Overpass hosts and failover](#overpass-hosts-and-failover)). When
 an item uses them up it pauses, the rest of the work carries on, and the UI
 asks:
 
@@ -131,7 +135,7 @@ asks:
 │ ✓ terrain        45,120/45,120      tiles  done                              │
 │ ▶ buildings         241/320         chunks ETA 0h29m04s                      │
 └──────────────────────────────────────────────────────────────────────────────┘
-┌ Phase 3/3: buildings · z12 ──────────────────────────────────────────────────┐
+┌ Phase 3/3: buildings · z12 · from lz4.overpass-api.de ───────────────────────┐
 │████████████████████████████████████░░░░░░░░░░░░ 241/320  75.3%  ETA 0h29m04s │
 │ 2.7 chunks/min · 0.23 MiB/s · written 96.0 MiB                               │
 │┌ buildings chunk 12/1150/1505 needs a decision ─────────────────────────────┐│
@@ -201,7 +205,8 @@ buildings: 1 item(s) skipped this run; everything else is saved. Pruning is left
 `live` (the running phase takes it at once), `next phase`, or `restart` (`R`
 stops the current phase cleanly and restarts the run with the new settings).
 Changes that alter the plan (regions, terrain zoom, refresh age, profile)
-recount it before the next phase.
+recount it before the next phase. The list scrolls with the selection on a
+short terminal (Profile is below Disk reserve here).
 
 ```
  GroundStation map download · groundstation · regions urrg,ub          01:12:09
@@ -216,11 +221,11 @@ recount it before the next phase.
 │ Layer: imagery              on                 ◀▶    [next phase]            │
 │ Layer: terrain              on                 ◀▶    [next phase]            │
 │ Layer: buildings            on                 ◀▶    [next phase]            │
-│ Terrain max zoom            12                 ◀▶ ⏎  [next phase]            │
+│ Overpass hosts              (default)          ⏎     [next phase]            │
+│ Terrain max zoom            13                 ◀▶ ⏎  [next phase]            │
 │ Refresh older than (days)   0                  ◀▶ ⏎  [next phase]            │
 │ Prune when complete         default            ◀▶    [next phase]            │
 │ Disk reserve (MiB)          2048               ◀▶ ⏎  [next phase]            │
-│ Profile                     groundstation      ◀▶    [restart]               │
 └──────────────────────────────────────────────────────────────────────────────┘
 ┌ Interface ───────────────────────────────────────────────────────────────────┐
 │ Where requests go: normal (the system route, e.g. a VPN), auto (the          │
@@ -446,10 +451,9 @@ GroundStation defaults, or the RRLS boxes; never the North America base
 coverage). Data © OpenStreetMap contributors, ODbL 1.0; the attribution is
 stored in the bundle and served by the station (`GET /api/credits`).
 
-They come from the public Overpass API (`MAP_BUILDINGS_OVERPASS_URL` selects
-another instance) one z12 chunk at a time, 1.5 s apart, with backoff on
-429/502/503 and a split into smaller chunks when a chunk times out or its reply
-exceeds 96 MiB. They go to `buildings.sqlite3` beside `tiles.sqlite3`
+They come from the public Overpass API one z12 chunk at a time, failing over
+across an ordered list of hosts, and split into smaller chunks when a chunk is
+too slow for every host or its reply exceeds 96 MiB. They go to `buildings.sqlite3` beside `tiles.sqlite3`
 (`MAP_BUILDINGS_BUNDLE_PATH` overrides): one zlib-compressed tile per non-empty
 z15 tile (quantized, delta-encoded rings) and a record of completed chunks, so
 a stopped run resumes. The disk reserve applies; in the RRLS profile the
@@ -464,8 +468,55 @@ counts toward the 50 GB dataset cap. `--no-buildings` skips it,
 | Midland (city and launch area) | ~60,000 (estimate) | ~2 MB | ~80 MB |
 
 Both profiles' default regions take a few dozen requests to the public Overpass
-servers. `MAP_BUILDINGS_OVERPASS_URL` points at another instance. Details:
-`docs/backend/buildings.md`.
+servers. Details: `docs/backend/buildings.md`.
+
+### Overpass hosts and failover
+
+The hosts are tried in order; the defaults (checked 2026-12-07 with a tiny
+building query, both answering the same Overpass JSON from two machines) are:
+
+1. `https://overpass-api.de/api/interpreter`
+2. `https://lz4.overpass-api.de/api/interpreter`
+
+Set them with `download_map.py --overpass-url URL` (repeat it, or give a
+comma-separated list), the **Overpass hosts** entry on the settings screen
+(next phase) or `MAP_BUILDINGS_OVERPASS_URLS=URL,URL` (the older single-host
+`MAP_BUILDINGS_OVERPASS_URL` still works when that is unset). Instances that
+were checked and left out: `overpass.private.coffee` and its alias
+`overpass.kumi.systems` (HTTP 200 with an HTML "runtime error" page instead of
+JSON), `maps.mail.ru/osm/tools/overpass` and `overpass.openstreetmap.ru` (no
+connection within 110 s), `overpass.openstreetmap.fr` (403, white-listed users
+only), `z.overpass-api.de` (the same machine as `overpass-api.de`). Add one
+back with `--overpass-url` once it answers JSON again.
+
+- **Failover.** HTTP 429/502/503/504 (or any other error status), a reply that
+  is not Overpass JSON, a connection error or no complete reply within the
+  per-request timeout (90 s, `MAP_BUILDINGS_REQUEST_TIMEOUT_S`) moves the chunk
+  to the next host at once.
+- **Backoff only when every host failed** the chunk in a round: 5 s doubling,
+  capped at 60 s (`MAP_BUILDINGS_RETRY_BASE_S` sets the base), at least the
+  shortest `Retry-After` (seconds) a host sent, still capped at 60 s. After 8
+  rounds the chunk waits for its decision like any failed item. A chunk that
+  every host answered only with 504 or a timeout (or an Overpass timeout
+  remark) splits into its four children instead, down to z14.
+- **Health.** A host that fails 3 times in a row rests for a cool-down (300 s,
+  `MAP_BUILDINGS_HOST_COOLDOWN_S`) and a host that sent `Retry-After` rests
+  that long (at most the cool-down); resting hosts are passed over while
+  another host is available, and a success clears a host's record.
+- **Politeness.** One request is in flight for the whole phase (so at most one
+  per host), two requests to the same host are at least 1.5 s apart, and the
+  User-Agent names the project and its repository only:
+  `SEDS-GroundStation-map-downloader/0.1 (+https://github.com/University-at-Buffalo-SEDS/GroundStation26)`.
+- **Visibility.** Every saved chunk's log line names the host that served it
+  (`... in 9 tile(s) from lz4.overpass-api.de`), each failover is logged with
+  its reason, and the phase box title shows the host being asked now.
+  Resuming is unchanged: saved chunks are skipped whichever host served them.
+
+```sh
+python3 download_map.py --buildings-only \
+  --overpass-url https://lz4.overpass-api.de/api/interpreter \
+  --overpass-url https://overpass-api.de/api/interpreter
+```
 
 ```sh
 python3 download_map.py --profile rrls --buildings-only --test   # tiny read-only probe

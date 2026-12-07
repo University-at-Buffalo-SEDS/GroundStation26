@@ -122,6 +122,17 @@ class LauncherTests(unittest.TestCase):
             with self.assertRaises(SystemExit), patch('sys.stderr'):
                 self.invoke(bad)
 
+    def test_overpass_hosts_are_forwarded_in_order(self):
+        self.invoke([])
+        self.assertNotIn('MAP_BUILDINGS_OVERPASS_URLS', self.env)
+        with patch('builtins.print'):
+            self.invoke(['--overpass-url', 'https://b.example/api/interpreter',
+                         '--overpass-url', 'https://a.example/api/interpreter,https://b.example/api/interpreter'])
+        self.assertEqual(self.env['MAP_BUILDINGS_OVERPASS_URLS'],
+                         'https://b.example/api/interpreter,https://a.example/api/interpreter')
+        with self.assertRaises(SystemExit), patch('sys.stderr'):
+            self.invoke(['--overpass-url', 'b.example/api'])
+
     def test_legacy_migration_flag_is_forwarded_and_the_ui_asks_otherwise(self):
         self.invoke(['--migrate-legacy'])
         self.assertEqual(self.env['MAP_MIGRATE_LEGACY'], '1')

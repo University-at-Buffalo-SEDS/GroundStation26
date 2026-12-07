@@ -1,8 +1,9 @@
 //! `--buildings`: OpenStreetMap building footprints with heights for the
 //! selected high-detail regions only (never the continental/low-zoom coverage),
 //! for the 3D map. Source: the public Overpass API (keyless), queried one small
-//! chunk at a time with a generic project User-Agent, a pause between requests
-//! and backoff on 429/503. Data © OpenStreetMap contributors, ODbL 1.0
+//! chunk at a time with a generic project User-Agent, failing over across an
+//! ordered list of instances (see [`failover`]) with a short capped backoff
+//! once every host has failed a chunk. Data © OpenStreetMap contributors, ODbL 1.0
 //! (https://www.openstreetmap.org/copyright); the attribution is stored in the
 //! bundle and served by the station.
 //!
@@ -38,8 +39,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod appearance;
+mod failover;
 mod overpass;
 pub(crate) use appearance::*;
+pub(crate) use failover::*;
 pub(crate) use overpass::*;
 
 /// Storage tile zoom (about 0.9 x 0.9 km at 42 deg N).
@@ -53,7 +56,6 @@ pub(crate) const EXTENT: f64 = 4096.0;
 pub(crate) const FORMAT: &str = "gs26.buildings";
 pub(crate) const ENCODING: &str = "gs26-bldg-v1";
 pub(crate) const MAGIC: &[u8; 4] = b"GSB1";
-pub(crate) const DEFAULT_OVERPASS_URL: &str = "https://overpass-api.de/api/interpreter";
 pub(crate) const USER_AGENT: &str = "SEDS-GroundStation-map-downloader/0.1 (+https://github.com/University-at-Buffalo-SEDS/GroundStation26)";
 pub(crate) const SOURCE_NAME: &str = "OpenStreetMap (Overpass API)";
 pub(crate) const ATTRIBUTION: &str = "Buildings: © OpenStreetMap contributors";
@@ -75,7 +77,6 @@ const MAX_POINTS: usize = 512;
 const SIMPLIFY_M: f64 = 0.3;
 const MIN_AREA_M2: f64 = 2.0;
 const REQUEST_GAP: Duration = Duration::from_millis(1500);
-const MAX_ATTEMPTS: u32 = 8;
 const SMALL_TYPES: &[&str] = &[
     "garage",
     "garages",
@@ -898,7 +899,8 @@ pub(crate) async fn download(
     directory: &Path,
     regions: &[Bounds],
     client: &reqwest::Client,
-    url: &str,
+    urls: &[String],
+    policy: &Policy,
     cutoff: i64,
 ) -> Result<(u64, u64)> {
     let recorded = done_chunks(pool).await?;
@@ -932,10 +934,12 @@ pub(crate) async fn download(
         disk: Some(directory.to_path_buf()),
         reserve: crate::storage::minimum_free_bytes()?,
     });
+    let mut hosts = Hosts::new(urls.to_vec());
     let result = download_chunks(
-        pool, budget, directory, regions, client, url, &done, &mut stack, &progress,
+        pool, budget, directory, regions, client, &mut hosts, policy, &done, &mut stack, &progress,
     )
     .await;
+    crate::progress::counters().set_source("");
     let last = progress.finish().await;
     if !crate::events::enabled() {
         println!("{}", last.plain_line());
@@ -950,14 +954,13 @@ async fn download_chunks(
     directory: &Path,
     regions: &[Bounds],
     client: &reqwest::Client,
-    url: &str,
+    hosts: &mut Hosts,
+    policy: &Policy,
     done: &HashSet<(u32, u32, u32)>,
     stack: &mut Vec<(u32, u32, u32)>,
     progress: &crate::progress::Progress,
 ) -> Result<(u64, u64)> {
-    let counters = crate::progress::counters();
     let (mut fetched, mut saved) = (0u64, 0u64);
-    let mut first = true;
     let mut routed = None;
     // Budgets each requeued chunk has used up (crate::failures).
     let mut rounds: std::collections::HashMap<(u32, u32, u32), u32> =
@@ -992,79 +995,44 @@ async fn download_chunks(
             progress.unit_done();
             continue;
         };
-        let mut attempt = 0u32;
-        let outcome = loop {
-            if !first && !pause(REQUEST_GAP).await {
-                return Err(crate::progress::Stopped.into());
+        let fetch = fetch_chunk(
+            hosts,
+            policy,
+            &mut || routed_client(&mut routed, client),
+            chunk,
+            bounds,
+            chunk.0 < MAX_SPLIT_ZOOM,
+            &|line| progress.println(line),
+        )
+        .await?;
+        let outcome = match fetch {
+            Fetch::Fetched(list, host) => Outcome::Fetched(list, host),
+            Fetch::Split(reason) => {
+                progress.println(format!(
+                    "Buildings chunk {}/{}/{}: {reason}; splitting into four",
+                    chunk.0, chunk.1, chunk.2
+                ));
+                Outcome::Split
             }
-            first = false;
-            let client = routed_client(&mut routed, client)?;
-            let requested = tokio::select! {
-                biased;
-                () = crate::progress::stopped() => return Err(crate::progress::Stopped.into()),
-                requested = request(&client, url, bounds) => requested,
-            };
-            let reply = match requested {
-                Ok(Reply::Body(body)) => {
-                    counters.add_downloaded(body.len());
-                    match parse_overpass(&body) {
-                        Ok(list) => break Outcome::Fetched(list),
-                        Err(e) if e.is::<SplitNeeded>() => Reply::Split(e.to_string()),
-                        Err(e) => Reply::Busy(format!("{e:#}")),
-                    }
-                }
-                Ok(other) => other,
-                Err(e) => Reply::Busy(format!("{e:#}")),
-            };
-            match reply {
-                Reply::Split(reason) if chunk.0 < MAX_SPLIT_ZOOM => {
-                    progress.println(format!(
-                        "Buildings chunk {}/{}/{}: {reason}; splitting into four",
-                        chunk.0, chunk.1, chunk.2
-                    ));
-                    break Outcome::Split;
-                }
-                Reply::Split(reason) | Reply::Busy(reason) => {
-                    attempt += 1;
-                    if attempt >= MAX_ATTEMPTS {
-                        // The chunk waits for its decision (crate::failures)
-                        // while the other chunks go on.
-                        let item = format!("chunk {}/{}/{}", chunk.0, chunk.1, chunk.2);
-                        crate::failures::note_reason(&item, &reason);
-                        let round = *rounds.entry(chunk).or_insert(1);
-                        waiting.push((
-                            chunk,
-                            tokio::spawn(async move {
-                                crate::failures::after_exhausted(
-                                    "buildings",
-                                    &item,
-                                    MAX_ATTEMPTS,
-                                    round,
-                                )
-                                .await
-                            }),
-                        ));
-                        break Outcome::Later;
-                    }
-                    let wait = backoff(attempt);
-                    progress.println(format!(
-                        "Buildings chunk {}/{}/{}: {reason}; retrying in {} s",
-                        chunk.0,
-                        chunk.1,
-                        chunk.2,
-                        wait.as_secs()
-                    ));
-                    let _retrying = counters.retrying();
-                    if !pause(wait).await {
-                        return Err(crate::progress::Stopped.into());
-                    }
-                }
-                Reply::Body(_) => unreachable!(),
+            Fetch::Exhausted(reason) => {
+                // The chunk waits for its decision (crate::failures) while
+                // the other chunks go on.
+                let item = format!("chunk {}/{}/{}", chunk.0, chunk.1, chunk.2);
+                crate::failures::note_reason(&item, &reason);
+                let round = *rounds.entry(chunk).or_insert(1);
+                let attempts = policy.max_rounds;
+                waiting.push((
+                    chunk,
+                    tokio::spawn(async move {
+                        crate::failures::after_exhausted("buildings", &item, attempts, round).await
+                    }),
+                ));
+                Outcome::Later
             }
         };
         match outcome {
             Outcome::Later => {}
-            Outcome::Fetched(list) => {
+            Outcome::Fetched(list, host) => {
                 let tiles = tiles_for_chunk(chunk, regions, list);
                 let n = save_chunk(
                     pool,
@@ -1079,11 +1047,12 @@ async fn download_chunks(
                 saved += n;
                 progress.unit_done();
                 progress.println(format!(
-                    "Buildings chunk {}/{}/{}: {n} building(s) in {} tile(s); {} chunk(s) left",
+                    "Buildings chunk {}/{}/{}: {n} building(s) in {} tile(s) from {}; {} chunk(s) left",
                     chunk.0,
                     chunk.1,
                     chunk.2,
                     tiles.len(),
+                    hosts.name(host),
                     stack.len()
                 ));
             }
@@ -1141,7 +1110,7 @@ async fn settle(
             crate::failures::After::Fail => {
                 progress.failed(1);
                 bail!(
-                    "buildings chunk {}/{}/{} used up {MAX_ATTEMPTS} attempts {} times; saved chunks are kept, run again later to resume",
+                    "buildings chunk {}/{}/{} used up {MAX_ROUNDS} rounds over every Overpass host {} times; saved chunks are kept, run again later to resume",
                     chunk.0,
                     chunk.1,
                     chunk.2,
@@ -1155,7 +1124,8 @@ async fn settle(
 
 /// What happened to one chunk in download_chunks.
 enum Outcome {
-    Fetched(Vec<Footprint>),
+    /// The footprints and the host that answered.
+    Fetched(Vec<Footprint>, usize),
     Split,
     /// Requeued or skipped (crate::failures).
     Later,
@@ -1274,52 +1244,62 @@ pub(crate) async fn prune(
     Ok(())
 }
 
-/// `--test --buildings`: one tiny read-only query at each region's centre.
-pub(crate) async fn probe(regions: &[Bounds], client: &reqwest::Client, url: &str) -> Result<()> {
+/// `--test --buildings`: one tiny read-only query at each region's centre,
+/// failing over across the hosts like the download.
+pub(crate) async fn probe(
+    regions: &[Bounds],
+    client: &reqwest::Client,
+    urls: &[String],
+    policy: &Policy,
+) -> Result<()> {
+    let mut hosts = Hosts::new(urls.to_vec());
     let mut failed = 0;
     for (i, &r) in regions.iter().enumerate() {
-        if i > 0 {
-            tokio::time::sleep(REQUEST_GAP).await;
-        }
         let (lon, lat) = ((r.0 + r.2) / 2.0, (r.1 + r.3) / 2.0);
         let bounds = (lon - 0.002, lat - 0.002, lon + 0.002, lat + 0.002);
-        let mut reply = request(client, url, bounds).await;
-        if matches!(reply, Ok(Reply::Busy(_)) | Err(_)) {
-            // One polite retry: the public servers answer 429/502 under load.
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            reply = request(client, url, bounds).await;
-        }
-        match reply {
-            Ok(Reply::Body(body)) => match parse_overpass(&body) {
-                Ok(list) => println!(
-                    "buildings probe {lat:.4},{lon:.4}: OK, {} building(s), {} bytes",
-                    list.len(),
-                    body.len()
-                ),
-                Err(e) => {
-                    failed += 1;
-                    println!("buildings probe {lat:.4},{lon:.4}: FAILED {e:#}");
-                }
-            },
-            Ok(Reply::Busy(r)) | Ok(Reply::Split(r)) => {
+        let probe = Policy {
+            max_rounds: 2,
+            ..policy.clone()
+        };
+        let fetch = fetch_chunk(
+            &mut hosts,
+            &probe,
+            &mut || Ok(client.clone()),
+            (TILE_ZOOM, i as u32, 0),
+            bounds,
+            false,
+            &|line| println!("{line}"),
+        )
+        .await?;
+        match fetch {
+            Fetch::Fetched(list, host) => println!(
+                "buildings probe {lat:.4},{lon:.4}: OK from {}, {} building(s)",
+                hosts.name(host),
+                list.len()
+            ),
+            Fetch::Split(r) | Fetch::Exhausted(r) => {
                 failed += 1;
                 println!("buildings probe {lat:.4},{lon:.4}: FAILED {r}");
-            }
-            Err(e) => {
-                failed += 1;
-                println!("buildings probe {lat:.4},{lon:.4}: FAILED {e:#}");
             }
         }
     }
     ensure!(failed == 0, "{failed} buildings probe(s) failed");
-    println!("Buildings source reachable: {url} ({ATTRIBUTION}, {LICENSE})");
+    println!(
+        "Buildings source reachable: {} ({ATTRIBUTION}, {LICENSE})",
+        hosts.names()
+    );
     Ok(())
 }
 
 /// The `--buildings` run.
 pub(crate) async fn run(profile: Profile, data_dir: &Path, test: bool) -> Result<()> {
     let regions = regions(profile);
-    let url = overpass_url();
+    let urls = overpass_urls();
+    ensure!(
+        !urls.is_empty(),
+        "no Overpass host configured ({URLS_ENV} is empty)"
+    );
+    let policy = Policy::from_env();
     let client = client()?;
     if let Some(interface) = std::env::var_os("MAP_DIRECT_INTERFACE") {
         println!(
@@ -1328,12 +1308,14 @@ pub(crate) async fn run(profile: Profile, data_dir: &Path, test: bool) -> Result
         );
     }
     println!(
-        "Buildings: {} high-detail region(s), {} z{CHUNK_ZOOM} chunk(s); source {url} ({ATTRIBUTION}; {LICENSE})",
+        "Buildings: {} high-detail region(s), {} z{CHUNK_ZOOM} chunk(s); Overpass hosts in order: {} (each request up to {} s, then the next host; {ATTRIBUTION}; {LICENSE})",
         regions.len(),
-        chunks(regions).len()
+        chunks(regions).len(),
+        Hosts::new(urls.clone()).names(),
+        policy.request_timeout.as_secs()
     );
     if test {
-        return probe(regions, &client, &url).await;
+        return probe(regions, &client, &urls, &policy).await;
     }
     ensure!(
         crate::should_resume_bundle(),
@@ -1363,7 +1345,8 @@ pub(crate) async fn run(profile: Profile, data_dir: &Path, test: bool) -> Result
         &directory,
         regions,
         &client,
-        &url,
+        &urls,
+        &policy,
         cutoff,
     )
     .await;

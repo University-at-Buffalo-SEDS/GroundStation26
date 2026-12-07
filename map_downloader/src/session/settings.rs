@@ -261,6 +261,20 @@ pub(crate) const DEFS: &[Def] = &[
         validate: ok,
     },
     Def {
+        key: "overpass_urls",
+        label: "Overpass hosts",
+        help: "Buildings sources in order of preference, comma separated (MAP_BUILDINGS_OVERPASS_URLS). A chunk moves to the next host at once when one is busy, failing or slow. Empty means the defaults: overpass-api.de, lz4.overpass-api.de.",
+        kind: Kind::Text,
+        scope: Scope::NextPhase,
+        replan: false,
+        env: Some(("MAP_BUILDINGS_OVERPASS_URLS", |v| {
+            let urls = crate::buildings::parse_urls(v.as_text());
+            (!urls.is_empty()).then(|| urls.join(","))
+        })),
+        decode: |get| Value::Text(get("MAP_BUILDINGS_OVERPASS_URLS").unwrap_or_default()),
+        validate: |v| crate::buildings::validate_urls(v.as_text()),
+    },
+    Def {
         key: "terrain_max_zoom",
         label: "Terrain max zoom",
         help: "Deepest DEM zoom (MAP_TERRAIN_MAX_ZOOM, 0-15).",
@@ -593,6 +607,33 @@ mod tests {
         assert!(
             s.set(Settings::index("bandwidth"), Value::Text("fast".into()))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn overpass_hosts_are_an_ordered_validated_list() {
+        let mut s = Settings::from_env(&BTreeMap::new());
+        let i = Settings::index("overpass_urls");
+        assert_eq!(s.get("overpass_urls").as_text(), "");
+        let mut out = BTreeMap::new();
+        s.apply_env(&mut out);
+        assert!(!out.contains_key("MAP_BUILDINGS_OVERPASS_URLS"));
+        assert!(s.set(i, Value::Text("ftp://x/api".into())).is_err());
+        assert!(s.set(i, Value::Text("not a url".into())).is_err());
+        let c = s
+            .set(
+                i,
+                Value::Text(
+                    "https://b.example/api/interpreter, https://a.example/api/interpreter".into(),
+                ),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.scope, Scope::NextPhase);
+        s.apply_env(&mut out);
+        assert_eq!(
+            out.get("MAP_BUILDINGS_OVERPASS_URLS").unwrap(),
+            "https://b.example/api/interpreter,https://a.example/api/interpreter"
         );
     }
 }
