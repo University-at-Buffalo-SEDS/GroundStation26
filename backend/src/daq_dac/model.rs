@@ -2,22 +2,23 @@
 //! shows up in each path's reported value.
 use serde::{Deserialize, Serialize};
 
-/// Output gain: P10 connector volts = BUFFER_GAIN x DAC-pin volts (the
-/// planned x2 OPA2994 U19 rework).
+/// Output gain: P10 connector volts = BUFFER_GAIN x DAC-pin volts.
 ///
-/// SAFE DEFAULT 2, and it must equal the DAQ firmware's build option
-/// `DAQ_DAC_OUTPUT_GAIN` (DAQ-Board README "DAC output limit"). The station
-/// divides every connector request by this gain before it sends pin volts:
-/// a gain of 1 here on a board with the x2 rework would put twice the
-/// requested level, up to 4.00 V, on P10. Never set it to 1 for such a board.
-pub const BUFFER_GAIN: f64 = 2.0;
+/// 1: the DAQ hardware is unreworked (no x2 U19 rework), so P10 follows the
+/// DAC pin. It must equal the DAQ firmware's build option
+/// `DAQ_DAC_OUTPUT_GAIN` (default 1; DAQ-Board README "DAC output limit").
+/// The station divides every connector request by this gain before it
+/// sends pin volts. If a board is ever reworked to a x2 U19, the firmware
+/// and this constant must both become 2: a gain of 1 on a reworked board
+/// would put twice the requested level, up to 4.00 V, on P10.
+pub const BUFFER_GAIN: f64 = 1.0;
 /// Output limit AT THE P10 CONNECTOR (DAQ-Board docs/dac-waveforms.md): it
 /// protects the analog inputs a DAC output can be looped into. Requests are
 /// connector volts; the DAQ refuses any request outside this window (result
 /// OUT_OF_RANGE) and the GS never sends one.
 pub const CONNECTOR_MIN_V: f64 = 0.10;
 pub const CONNECTOR_MAX_V: f64 = 2.00;
-/// The same window at the DAC pin, derived: 0.05-1.00 V at gain 2.
+/// The same window at the DAC pin, derived: 0.10-2.00 V at gain 1.
 pub const DAC_MIN_V: f64 = CONNECTOR_MIN_V / BUFFER_GAIN;
 pub const DAC_MAX_V: f64 = CONNECTOR_MAX_V / BUFFER_GAIN;
 /// Request tolerance at the limits, connector volts (float32 sums can land a
@@ -418,27 +419,28 @@ mod tests {
         // Internal readback: pin volts, ignores buffer gain and attenuation.
         let m = target("internal_ch").unwrap().model(0.01, Polarity::SPlus);
         assert!(close(m.reported(1.5), 1.5));
-        // Direct inputs: V_in = 2 x V_dac x k.
+        // Direct inputs: V_in = gain x V_dac x k (gain 1, the unreworked hardware).
+        assert_eq!(BUFFER_GAIN, 1.0);
         let m = target("mcp_ch2").unwrap().model(1.0, Polarity::SMinus);
-        assert!(close(m.reported(1.0), 2.0));
-        let m = target("sar3").unwrap().model(0.5, Polarity::SMinus);
         assert!(close(m.reported(1.0), 1.0));
+        let m = target("sar3").unwrap().model(0.5, Polarity::SMinus);
+        assert!(close(m.reported(1.0), 0.5));
         // HVAIN reports connector volts (firmware already multiplies by 11).
         let m = target("hvain2").unwrap().model(1.0, Polarity::SMinus);
-        assert!(close(m.reported(3.0), 6.0));
+        assert!(close(m.reported(3.0), 3.0));
         // P6 differential reports input volts.
         let m = target("p6_diff").unwrap().model(0.02, Polarity::SMinus);
-        assert!(close(m.reported(1.0), 0.04));
+        assert!(close(m.reported(1.0), 0.02));
         // Load cells: zero + 100.9 x V_in, sign flips on S+.
         let t = target("loadcell_kg1000").unwrap();
         let m = t.model(0.01, Polarity::SMinus);
-        assert!(close(m.reported(0.5), 0.218 + 100.9 * 0.01));
+        assert!(close(m.reported(0.5), 0.218 + 100.9 * 0.005));
         let m = t.model(0.01, Polarity::SPlus);
-        assert!(close(m.reported(0.5), 0.218 - 100.9 * 0.01));
+        assert!(close(m.reported(0.5), 0.218 - 100.9 * 0.005));
         let m = target("loadcell_kg50")
             .unwrap()
             .model(0.005, Polarity::SMinus);
-        assert!(close(m.reported(1.0), 0.6 + 100.9 * 0.01));
+        assert!(close(m.reported(1.0), 0.6 + 100.9 * 0.005));
         assert!(close(m.dac_pin_for(m.reported(1.7)), 1.7));
     }
 
@@ -499,20 +501,20 @@ mod tests {
     fn sweep_levels_cover_five_to_ninety_five_percent_clamped_to_the_dac() {
         let t = target("mcp_ch2").unwrap();
         let levels = sweep_levels(t, t.model(1.0, Polarity::SMinus), 11);
-        // 0.12 V .. 2.28 V at the input = 0.06 .. 1.14 V pin; the top clamps
-        // to the 1.00 V pin limit (2.00 V at P10), collapsed levels dropped.
-        assert!(close(levels[0], 0.06));
+        // 0.12 V .. 2.28 V at the input = the same at the pin (gain 1); the
+        // top clamps to the 2.00 V pin limit, collapsed levels dropped.
+        assert!(close(levels[0], 0.12));
         assert!(close(*levels.last().unwrap(), DAC_MAX_V));
         assert!(levels.windows(2).all(|w| w[1] > w[0]));
         let t = target("hvain1").unwrap();
         let levels = sweep_levels(t, t.model(1.0, Polarity::SMinus), 11);
-        assert!(close(levels[0], 0.66));
+        assert!(close(levels[0], 1.32));
         assert!(close(*levels.last().unwrap(), DAC_MAX_V));
         // Clamping collapses many high levels onto 2.00; they are dropped.
         assert!(levels.len() < 11);
         let t = target("internal_ch").unwrap();
         let levels = sweep_levels(t, t.model(1.0, Polarity::SMinus), 3);
-        assert!(close(levels[0], 0.0975) && close(levels[2], 0.9525));
+        assert!(close(levels[0], 0.195) && close(levels[2], 1.905));
         // Reverse polarity load cell with a 1/200 attenuator still ascends in pin volts.
         let t = target("loadcell_kg1000").unwrap();
         let levels = sweep_levels(t, t.model(0.005, Polarity::SPlus), 5);

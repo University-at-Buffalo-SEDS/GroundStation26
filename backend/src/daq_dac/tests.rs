@@ -91,22 +91,22 @@ fn plan_command_converts_connector_volts_refuses_out_of_range_and_reports_clamps
         (c.channel, c.enable, c.sequence, c.lease_ms),
         (1, true, 5, 3000)
     );
-    // 1.00 V at P10 is 0.50 V at the pin (gain 2).
-    assert!((c.offset_v - 0.5).abs() < 1e-6 && c.amplitude_v == 0.0);
+    // 1.00 V at P10 is 1.00 V at the pin (gain 1, the unreworked hardware).
+    assert!((c.offset_v - 1.0).abs() < 1e-6 && c.amplitude_v == 0.0);
     assert!(clamped.is_empty());
 
-    // The connector limits themselves are accepted (0.10 and 2.00 V at P10,
-    // 0.05 and 1.00 V at the pin).
+    // The connector limits themselves are accepted (0.10 and 2.00 V at P10
+    // and at the pin).
     let (c, clamped) = plan_command(&dc_request(0, 0.10), 5).unwrap();
-    assert_eq!((c.offset_v, clamped.len()), (0.05, 0));
+    assert_eq!((c.offset_v, clamped.len()), (0.10, 0));
     let (c, clamped) = plan_command(&dc_request(0, 2.00), 5).unwrap();
-    assert_eq!((c.offset_v, clamped.len()), (1.0, 0));
+    assert_eq!((c.offset_v, clamped.len()), (2.0, 0));
     // Outside them: refused with the limits named, never clamped.
     for offset in [0.0999, 2.0001, 0.0, -1.0, 4.0, 9.0] {
         let err = plan_command(&dc_request(0, offset), 5).unwrap_err();
         assert!(
             err.contains("0.10\u{2013}2.00 V at P10")
-                && err.contains("0.050\u{2013}1.000 V at the DAC pin"),
+                && err.contains("0.100\u{2013}2.000 V at the DAC pin at output gain x1"),
             "{err}"
         );
     }
@@ -129,9 +129,9 @@ fn plan_command_converts_connector_volts_refuses_out_of_range_and_reports_clamps
     let (c, clamped) = plan_command(&sine, 5).unwrap();
     assert_eq!(
         (c.offset_v, c.amplitude_v),
-        waveform::clamp_pin(0.525, 0.475, true)
+        waveform::clamp_pin(1.05, 0.95, true)
     );
-    assert!((c.amplitude_v - 0.475).abs() < 1e-6);
+    assert!((c.amplitude_v - 0.95).abs() < 1e-6);
     assert_eq!(c.frequency_hz, 10000.0);
     assert_eq!(clamped, vec!["frequency"]);
     for (offset, amplitude) in [(1.05, 0.9501), (1.5, 0.6), (0.5, 0.4001), (0.0999, 0.0)] {
@@ -826,7 +826,8 @@ async fn api_gates_enable_never_gates_disable_and_answers_json() {
     assert_eq!(code, StatusCode::ACCEPTED, "{value}");
     assert_eq!(value["accepted"], true);
     assert!(value["sequence"].as_u64().unwrap() > 0);
-    assert!((value["dac_pin"]["offset_v"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+    // 2.00 V at P10 is 2.00 V at the pin (gain 1).
+    assert!((value["dac_pin"]["offset_v"].as_f64().unwrap() - 2.0).abs() < 1e-6);
     assert_eq!(router.export_runtime_stats().queues.tx_len, 1);
     let (code, view) = json(api::get_status(State(state.clone()), headers.clone()).await).await;
     assert_eq!(code, StatusCode::OK);
@@ -852,8 +853,8 @@ async fn api_gates_enable_never_gates_disable_and_answers_json() {
         (&serde_json::json!(true), &serde_json::json!(true))
     );
     assert_eq!(view["channels"][0]["desired"]["offset_v"], 2.0);
-    assert_eq!(view["buffer_gain"], 2.0);
-    assert_eq!(view["dac_pin_range_v"], serde_json::json!([0.05, 1.0]));
+    assert_eq!(view["buffer_gain"], 1.0);
+    assert_eq!(view["dac_pin_range_v"], serde_json::json!([0.1, 2.0]));
     assert_eq!(view["connector_range_v"], serde_json::json!([0.1, 2.0]));
     assert!(
         view["inputs"]
@@ -926,7 +927,7 @@ fn preview_reports_the_exact_table_and_achieved_frequency() {
         &request(serde_json::json!({"channel": 0, "waveform": "square", "amplitude_v": 0.95, "offset_v": 1.05, "frequency_hz": 50.0, "duty_pct": 25.0})),
     )
     .unwrap();
-    assert_eq!(golden["table_crc"], "F12AEFB8");
+    assert_eq!(golden["table_crc"], "EA59EBFD");
     let table = golden["connector_v"].as_array().unwrap();
     assert!((table[0].as_f64().unwrap() - 2.0).abs() < 0.002);
     assert!((table[200].as_f64().unwrap() - 0.1).abs() < 0.002);

@@ -387,16 +387,16 @@ mod tests {
         // A frequency change reuses the uploaded length: identical shape and CRC, no upload.
         let b = build(&src, Some(250.0), Some(a.samples)).unwrap();
         assert_eq!((a.samples, a.shape_crc), (b.samples, b.shape_crc));
-        let slow = play(&a, 0.45, 0.525, 10.0);
+        let slow = play(&a, 0.9, 1.05, 10.0);
         let fast = play(&b, 0.125, 0.75, 250.0);
         assert_eq!((slow.frequency_hz, fast.frequency_hz), (10.0, 250.0));
         assert_eq!(slow.update_hz, 10.0 * 512.0);
         assert_eq!(fast.update_hz, 250.0 * 512.0);
         let pin = |c: u16| waveform::code_to_volts(c);
-        // Peaks at a quarter period (pin volts): 0.525 + 0.45 and 0.75 + 0.125
+        // Peaks at a quarter period (pin volts): 1.05 + 0.9 and 0.75 + 0.125
         // (one code of tolerance).
-        assert!((pin(slow.table[128]) - 0.975).abs() < 1e-3);
-        assert!((pin(slow.table[384]) - 0.075).abs() < 1e-3);
+        assert!((pin(slow.table[128]) - 1.95).abs() < 1e-3);
+        assert!((pin(slow.table[384]) - 0.15).abs() < 1e-3);
         assert!((pin(fast.table[128]) - 0.875).abs() < 1e-3);
         assert!((pin(fast.table[384]) - 0.625).abs() < 1e-3);
         // Every sample is offset + amplitude x shape.

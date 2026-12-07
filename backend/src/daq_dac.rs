@@ -1,6 +1,6 @@
 //! DAQ DAC signal generator and ADC validation.
 //!
-//! The GS drives one of the DAQ's two DAC outputs (through the x2 buffer on
+//! The GS drives one of the DAQ's two DAC outputs (through the U19 buffer on
 //! P10) into an ADC input with a loopback cable, then compares what that input
 //! reports with what the DAC should produce. Output is allowed only while the
 //! GS and the DAQ both see Startup or Idle. The DAQ holds a lease: the GS
@@ -281,7 +281,7 @@ pub(crate) fn out_of_range_message(request: &ConfigRequest, has_amplitude: bool)
         format!("Requested {:.3} V at P10", request.offset_v)
     };
     format!(
-        "{asked} is refused: DAC output must stay within {lo:.2}\u{2013}{hi:.2} V at P10 ({pin_lo:.3}\u{2013}{pin_hi:.3} V at the DAC pin with the x{g} buffer)."
+        "{asked} is refused: DAC output must stay within {lo:.2}\u{2013}{hi:.2} V at P10 ({pin_lo:.3}\u{2013}{pin_hi:.3} V at the DAC pin at output gain x{g})."
     )
 }
 
