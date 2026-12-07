@@ -246,6 +246,16 @@ replaying a flight from its SD card after Launch. The contract is
     the pad's altitude) plus the height above the pad. With neither it is
     the height above the pad. The barometer, `ASCENT_STATE` and
     `DESCENT_STATE` altitudes stay heights above the pad.
+  - The simulated fix never carries fresh noise per report: the maps point
+    the rocket glyph along its last few metres of movement (3 m in 3D, 5 m in
+    2D), and per-fix noise of ±2 m made it spin on the pad and in flight. The
+    fix is the true position plus a slow receiver wander (±0.25 m per axis,
+    periods of about a minute), so a resting rocket's fixes stay within
+    about a metre of each other and it has no course. From Launch until
+    Landed the rocket drifts downwind at 4 m/s along 40° (the `GPS_NAV`
+    north/east velocity and the `DESCENT_STATE` position follow the same
+    drift), so in flight and after landing its course is that bearing
+    (`backend/src/flight_sim/position.rs`, tests in `position_tests.rs`).
 - **RRLS:** Simulation is offered in every mode and simulates the paired
   primary (`backend/src/rrls_sim_primary.rs`).
   - The RRLS radio stack is unchanged, but opens the slave side of a local

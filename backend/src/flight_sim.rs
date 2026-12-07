@@ -20,6 +20,7 @@ mod ground_plant;
 mod commands;
 mod origin;
 mod physics;
+mod position;
 mod runtime;
 mod sensors;
 pub(crate) use origin::{SimOrigin, current_origin, refresh_origin};
@@ -332,6 +333,8 @@ struct FlightSimState {
     roll_dps: f32,
     pitch_dps: f32,
     yaw_dps: f32,
+    /// Metres drifted downwind since Launch (`position.rs`).
+    drift_m: f32,
     last_physics_ms: u64,
     av_bay_battery_v: f32,
     valve_board_battery_v: f32,
@@ -399,6 +402,10 @@ mod automatic_phase_tests;
 #[cfg(test)]
 #[path = "flight_sim/origin_tests.rs"]
 mod origin_tests;
+
+#[cfg(test)]
+#[path = "flight_sim/position_tests.rs"]
+mod position_tests;
 
 #[cfg(test)]
 #[path = "flight_sim/expanded_plant_tests.rs"]

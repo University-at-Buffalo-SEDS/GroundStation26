@@ -158,6 +158,7 @@ fn the_origin_keeps_the_configured_precision() {
     for _ in 0..400 {
         sum += f64::from(gps_nav(&mut sim)[0]);
     }
-    // The ±0.00002° noise averages out; the mean is the site to ~1e-5°.
+    // The receiver wander (±0.25 m, position.rs) and the f32 wire rounding
+    // keep the mean within ~5e-6° of the site.
     assert!((sum / 400.0 - SITE.lat_deg).abs() < 5e-6);
 }

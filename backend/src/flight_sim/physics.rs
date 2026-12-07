@@ -303,6 +303,7 @@ impl FlightSimState {
         }
 
         self.set_flight_state(state, now_ms);
+        self.advance_drift(dt_s);
         self.accel_g = 1.0 + net_accel_fps2 / GRAVITY_FPS2;
         self.fuel_flow_lpm = flow_lpm;
 
@@ -360,11 +361,10 @@ impl FlightSimState {
                 .collect()
             }
             ty if ty == crate::telemetry_schema::data_type("DESCENT_STATE") => {
-                let dlat_deg = (self.altitude_ft / 5_280.0) * 0.00001;
-                let dlon_deg = dlat_deg * 0.8;
+                let (lat, lon) = self.ground_position_deg();
                 vec![
-                    (self.origin.lat_deg + f64::from(dlat_deg)) as f32,
-                    (self.origin.lon_deg + f64::from(dlon_deg)) as f32,
+                    lat as f32,
+                    lon as f32,
                     self.altitude_ft * 0.3048,
                     self.velocity_fps * 0.3048,
                 ]
@@ -418,29 +418,19 @@ impl FlightSimState {
             .collect(),
             // The simulated RF board sends its fix as GPS_NAV (11 values).
             ty if ty == crate::telemetry_schema::data_type("GPS_NAV") => {
-                let dlat_deg = (self.altitude_ft / 5_280.0) * 0.00001;
-                let dlon_deg = dlat_deg * 0.8;
-                // The track drifts with altitude (lat/lon above), so its
-                // horizontal velocity follows the vertical rate.
-                const M_PER_DEG: f32 = 111_320.0;
-                let dlat_deg_per_s = (self.velocity_fps / 5_280.0) * 0.00001;
-                let vel_n = dlat_deg_per_s * M_PER_DEG;
-                let vel_e = dlat_deg_per_s
-                    * 0.8
-                    * M_PER_DEG
-                    * self.origin.lat_deg.to_radians().cos() as f32;
+                // The fix is the drifted position plus the receiver's slow
+                // wander (position.rs), never fresh per-fix noise: the maps
+                // point the rocket along its last few metres of movement.
+                let (lat, lon) = self.gps_fix_deg(now_ms);
+                let [vel_n, vel_e] = self.drift_velocity_ne();
                 let vel_d = -self.velocity_fps * 0.3048;
                 // GPS_NAV altitude is MSL: the pad's height plus the height
                 // above the pad (the pad height alone when none is configured).
                 let alt_msl_m =
                     self.origin.alt_msl_m.unwrap_or(0.0) + f64::from(self.altitude_ft * 0.3048);
                 crate::gps_fix::payload_bytes(&crate::gps_fix::nav_values(
-                    (self.origin.lat_deg
-                        + f64::from(dlat_deg)
-                        + rng.random_range(-0.00002..0.00002_f64)) as f32,
-                    (self.origin.lon_deg
-                        + f64::from(dlon_deg)
-                        + rng.random_range(-0.00002..0.00002_f64)) as f32,
+                    lat as f32,
+                    lon as f32,
                     alt_msl_m as f32,
                     Some([vel_n, vel_e, vel_d]),
                     Some(2.5),

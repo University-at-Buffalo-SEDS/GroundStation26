@@ -39,6 +39,7 @@ impl FlightSimState {
             roll_dps: 0.0,
             pitch_dps: 0.0,
             yaw_dps: 0.0,
+            drift_m: 0.0,
             last_physics_ms: 0,
             av_bay_battery_v: AV_BAY_BATTERY_MAX_V,
             valve_board_battery_v: VALVE_BOARD_BATTERY_MAX_V,
