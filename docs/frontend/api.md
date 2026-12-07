@@ -972,7 +972,11 @@ shared searched-area layer, `docs/backend/recovery-search.md`). The HTTP routes 
 (wire V2). Every option has `transition_kind: "restart"` (server-fenced) and `in_process: true` when
 the switch keeps the Simulation flag and happens inside the running backend; Simulation changes
 restart the backend. The status carries `policy_epoch` (`<boot>:epoch-<n>`, grows on every switch)
-and `layout_revision`. See `docs/backend/station-modes.md`.
+and `layout_revision`. Each `modes[]` entry carries `profile`, and `GET /api/station_mode` carries
+`mode_profile` for the effective mode: label, Actions section order and defaults, where the ground-test
+presentation applies, the ground-test settings offered, whether the primary enforces bench interlocks,
+and the switch note (each option carries `switch_note`). Clients present a mode from these properties,
+never from its id. See `docs/backend/station-modes.md` ("What each mode means to a client").
 
 ### Live prediction API
 

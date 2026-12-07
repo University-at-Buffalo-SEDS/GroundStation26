@@ -89,13 +89,7 @@ fn parse_mode(id: &str) -> Option<Mode> {
     ALL_MODES.into_iter().find(|mode| mode_id(*mode) == id)
 }
 fn mode_label(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Normal => "Normal",
-        Mode::Hitl => "HITL",
-        Mode::TestFire => "Test fire",
-        Mode::Testing => "Testing",
-        Mode::IntegratedGroundTest => "Integrated ground test",
-    }
+    crate::station_mode::profile::label(mode)
 }
 
 /// One selectable mode plus its simulation flag, or its firmware simulation (the real board firmware built for

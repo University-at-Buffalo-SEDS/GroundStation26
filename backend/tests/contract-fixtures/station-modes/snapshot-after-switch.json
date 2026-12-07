@@ -20,23 +20,196 @@
   "modes": [
     {
       "id": "normal",
-      "label": "Normal"
+      "label": "Normal",
+      "profile": {
+        "action_sections": [
+          {
+            "open": true,
+            "section": "sequences"
+          },
+          {
+            "open": true,
+            "section": "flight_computer"
+          },
+          {
+            "open": true,
+            "section": "fill_system"
+          },
+          {
+            "open": true,
+            "section": "av_bay"
+          },
+          {
+            "open": true,
+            "section": "recovery"
+          },
+          {
+            "open": false,
+            "section": "testing"
+          }
+        ],
+        "ground_test": "never",
+        "ground_test_settings": [],
+        "label": "Normal",
+        "primary_interlocks": false,
+        "switch_note": null
+      }
     },
     {
       "id": "hitl",
-      "label": "HITL"
+      "label": "HITL",
+      "profile": {
+        "action_sections": [
+          {
+            "open": true,
+            "section": "sequences"
+          },
+          {
+            "open": true,
+            "section": "fill_system"
+          },
+          {
+            "open": true,
+            "section": "flight_computer"
+          },
+          {
+            "open": true,
+            "section": "av_bay"
+          },
+          {
+            "open": true,
+            "section": "recovery"
+          },
+          {
+            "open": true,
+            "section": "testing"
+          }
+        ],
+        "ground_test": "with_replay",
+        "ground_test_settings": [
+          "hitl_replay"
+        ],
+        "label": "HITL",
+        "primary_interlocks": true,
+        "switch_note": null
+      }
     },
     {
       "id": "test_fire",
-      "label": "Test fire"
+      "label": "Test fire",
+      "profile": {
+        "action_sections": [
+          {
+            "open": true,
+            "section": "sequences"
+          },
+          {
+            "open": true,
+            "section": "fill_system"
+          },
+          {
+            "open": true,
+            "section": "recovery"
+          },
+          {
+            "open": false,
+            "section": "flight_computer"
+          },
+          {
+            "open": false,
+            "section": "av_bay"
+          },
+          {
+            "open": false,
+            "section": "testing"
+          }
+        ],
+        "ground_test": "never",
+        "ground_test_settings": [],
+        "label": "Test fire",
+        "primary_interlocks": false,
+        "switch_note": null
+      }
     },
     {
       "id": "testing",
-      "label": "Testing"
+      "label": "Testing",
+      "profile": {
+        "action_sections": [
+          {
+            "open": true,
+            "section": "testing"
+          },
+          {
+            "open": true,
+            "section": "sequences"
+          },
+          {
+            "open": true,
+            "section": "flight_computer"
+          },
+          {
+            "open": true,
+            "section": "fill_system"
+          },
+          {
+            "open": true,
+            "section": "av_bay"
+          },
+          {
+            "open": true,
+            "section": "recovery"
+          }
+        ],
+        "ground_test": "never",
+        "ground_test_settings": [],
+        "label": "Testing",
+        "primary_interlocks": false,
+        "switch_note": null
+      }
     },
     {
       "id": "integrated_ground_test",
-      "label": "Integrated ground test"
+      "label": "Integrated ground test",
+      "profile": {
+        "action_sections": [
+          {
+            "open": true,
+            "section": "ground_test"
+          },
+          {
+            "open": true,
+            "section": "sequences"
+          },
+          {
+            "open": true,
+            "section": "fill_system"
+          },
+          {
+            "open": true,
+            "section": "flight_computer"
+          },
+          {
+            "open": true,
+            "section": "av_bay"
+          },
+          {
+            "open": true,
+            "section": "recovery"
+          },
+          {
+            "open": false,
+            "section": "testing"
+          }
+        ],
+        "ground_test": "always",
+        "ground_test_settings": [
+          "mock_wet_dress"
+        ],
+        "label": "Integrated ground test",
+        "primary_interlocks": false,
+        "switch_note": "Integrated ground test: a real fill and motor fire on the stand while the FC replays a recorded flight. Every view shows a red SIMULATED FLIGHT DATA banner; pyros stay DRY-RUN unless an administrator arms LIVE PYRO."
+      }
     }
   ],
   "options": [
@@ -50,6 +223,7 @@
       "output_domain": "Physical station links and outputs as defined by Normal mode",
       "reason": null,
       "simulation": false,
+      "switch_note": null,
       "transition_kind": "restart"
     },
     {
@@ -62,6 +236,7 @@
       "output_domain": "Physical station links and outputs as defined by HITL mode",
       "reason": null,
       "simulation": false,
+      "switch_note": null,
       "transition_kind": "restart"
     },
     {
@@ -74,6 +249,7 @@
       "output_domain": "Physical station links and outputs as defined by Test fire mode",
       "reason": null,
       "simulation": false,
+      "switch_note": null,
       "transition_kind": "restart"
     },
     {
@@ -86,6 +262,7 @@
       "output_domain": "Physical station links and outputs as defined by Testing mode",
       "reason": null,
       "simulation": false,
+      "switch_note": null,
       "transition_kind": "restart"
     },
     {
@@ -98,6 +275,7 @@
       "output_domain": "Simulated rocket telemetry and actions from testing mode's internal flight model",
       "reason": null,
       "simulation": true,
+      "switch_note": null,
       "transition_kind": "restart"
     },
     {
@@ -110,6 +288,7 @@
       "output_domain": "Physical station links and outputs as defined by Integrated ground test mode",
       "reason": null,
       "simulation": false,
+      "switch_note": "Integrated ground test: a real fill and motor fire on the stand while the FC replays a recorded flight. Every view shows a red SIMULATED FLIGHT DATA banner; pyros stay DRY-RUN unless an administrator arms LIVE PYRO.",
       "transition_kind": "restart"
     },
     {
@@ -122,6 +301,7 @@
       "output_domain": "Real board firmware compiled for this machine (FirmwareSimulator native SITL) with a simulated fill plant and flight; no physical links or outputs, isolated configuration and recordings",
       "reason": null,
       "simulation": false,
+      "switch_note": null,
       "transition_kind": "restart"
     },
     {
@@ -134,6 +314,7 @@
       "output_domain": "Real board firmware compiled for this machine (FirmwareSimulator native SITL) with a simulated fill plant and flight; no physical links or outputs, isolated configuration and recordings",
       "reason": null,
       "simulation": false,
+      "switch_note": null,
       "transition_kind": "restart"
     },
     {
@@ -146,6 +327,7 @@
       "output_domain": "Real board firmware compiled for this machine (FirmwareSimulator native SITL) with a simulated fill plant and flight; no physical links or outputs, isolated configuration and recordings",
       "reason": null,
       "simulation": false,
+      "switch_note": null,
       "transition_kind": "restart"
     },
     {
@@ -158,6 +340,7 @@
       "output_domain": "Real board firmware compiled for this machine (FirmwareSimulator native SITL) with a simulated fill plant and flight; no physical links or outputs, isolated configuration and recordings",
       "reason": null,
       "simulation": false,
+      "switch_note": null,
       "transition_kind": "restart"
     },
     {
@@ -170,6 +353,7 @@
       "output_domain": "Real board firmware compiled for this machine (FirmwareSimulator native SITL) with a simulated fill plant and flight; no physical links or outputs, isolated configuration and recordings",
       "reason": null,
       "simulation": false,
+      "switch_note": "Integrated ground test: a real fill and motor fire on the stand while the FC replays a recorded flight. Every view shows a red SIMULATED FLIGHT DATA banner; pyros stay DRY-RUN unless an administrator arms LIVE PYRO.",
       "transition_kind": "restart"
     }
   ],

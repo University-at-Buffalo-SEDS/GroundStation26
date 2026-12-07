@@ -1,0 +1,70 @@
+[
+  {
+    "id": "normal",
+    "label": "Flight (normal)",
+    "split_bodies": false,
+    "tabs": [
+      "overview",
+      "data",
+      "map",
+      "estimator",
+      "recovery",
+      "alerts"
+    ]
+  },
+  {
+    "id": "test_fire",
+    "label": "Test fire",
+    "split_bodies": false,
+    "tabs": [
+      "overview",
+      "data",
+      "gse",
+      "thrust",
+      "alerts"
+    ]
+  },
+  {
+    "id": "testing",
+    "label": "Testing",
+    "split_bodies": false,
+    "tabs": [
+      "overview",
+      "data",
+      "map",
+      "estimator",
+      "recovery",
+      "alerts"
+    ]
+  },
+  {
+    "id": "hitl",
+    "label": "HITL",
+    "split_bodies": false,
+    "tabs": [
+      "overview",
+      "data",
+      "map",
+      "estimator",
+      "recovery",
+      "hitl",
+      "alerts"
+    ]
+  },
+  {
+    "id": "integrated_ground_test",
+    "label": "Integrated ground test",
+    "split_bodies": true,
+    "tabs": [
+      "overview",
+      "stand",
+      "rocket",
+      "data",
+      "map",
+      "estimator",
+      "recovery",
+      "thrust",
+      "alerts"
+    ]
+  }
+]

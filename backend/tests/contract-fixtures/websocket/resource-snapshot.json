@@ -29,6 +29,39 @@
           "execution_mode": "compiled_mode",
           "local_build_mode": "normal",
           "local_capabilities_match": true,
+          "mode_profile": {
+            "action_sections": [
+              {
+                "open": true,
+                "section": "sequences"
+              },
+              {
+                "open": true,
+                "section": "flight_computer"
+              },
+              {
+                "open": true,
+                "section": "fill_system"
+              },
+              {
+                "open": true,
+                "section": "av_bay"
+              },
+              {
+                "open": true,
+                "section": "recovery"
+              },
+              {
+                "open": false,
+                "section": "testing"
+              }
+            ],
+            "ground_test": "never",
+            "ground_test_settings": [],
+            "label": "Normal",
+            "primary_interlocks": false,
+            "switch_note": null
+          },
           "output_domain": "build_defined",
           "persisted": false,
           "primary_station": null,

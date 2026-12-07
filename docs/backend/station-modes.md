@@ -63,6 +63,49 @@ review or confirmation made under an older epoch is refused. Any operation
 admitted under the old mode carries the old epoch and is refused before it
 commits.
 
+## What each mode means to a client
+
+Clients never branch on a mode id. The station serves what each mode means
+(`backend/src/station_mode/profile.rs`), and a mode added there needs no UI
+change. Presentation only: the station still enforces every command, abort,
+fill and launch rule itself.
+
+- `GET /api/station_mode` (and `operating_mode` in the auth session and GSE
+  status) carries `mode_profile` for `effective_mode` (`null` while the mode
+  is unknown).
+- `GET /api/station-modes` carries it per mode as `modes[].profile`, and each
+  option (and a prepared challenge's `target`) carries the mode's
+  `switch_note`.
+
+| Property | Meaning |
+|---|---|
+| `label` | The operator-facing mode name. |
+| `action_sections` | Actions-tab sections after Safety (which always leads), in order, each `{"section","open"}` with its default open state. A section holding a control that is not listed is appended open, except `ground_test`. |
+| `ground_test` | Where the integrated-ground-test presentation applies (Ground test section and commands, SIMULATED FLIGHT DATA banner, stand panels): `always`; `with_replay` (only while `/api/igt` reports `igt_active`: the section leads open then, else it is listed last, closed, without commands); `never`. |
+| `ground_test_settings` | The `/api/igt/settings` toggles this mode offers (`mock_wet_dress`, `hitl_replay`). |
+| `primary_interlocks` | The primary enforces the operator bench interlocks (button, launch, safety, physical-launch source) and keeps their retained configuration. |
+| `switch_note` | Shown in the review before switching into this mode, or `null`. |
+
+| Mode | `label` | `ground_test` | `ground_test_settings` | `primary_interlocks` | `switch_note` |
+|---|---|---|---|---|---|
+| `normal` | Normal | `never` | none | no | none |
+| `hitl` | HITL | `with_replay` | `hitl_replay` | yes | none |
+| `test_fire` | Test fire | `never` | none | no | none |
+| `testing` | Testing | `never` | none | no | none |
+| `integrated_ground_test` | Integrated ground test | `always` | `mock_wet_dress` | no | the IGT fill/fire and DRY-RUN pyro note |
+
+Section order (open unless marked closed):
+
+- `normal`: sequences, flight_computer, fill_system, av_bay, recovery, testing (closed).
+- `test_fire`: sequences, fill_system, recovery, flight_computer (closed), av_bay (closed), testing (closed).
+- `hitl`: sequences, fill_system, flight_computer, av_bay, recovery, testing.
+- `integrated_ground_test`: ground_test, sequences, fill_system, flight_computer, av_bay, recovery, testing (closed).
+- `testing`: testing, sequences, flight_computer, fill_system, av_bay, recovery.
+
+About safety (`GET /api/safety/about`) serves `build_label`, the name
+of its `build_mode`, and a saved-data replay's context serves
+`view_profiles` (see [../saved-data-replay.md](../saved-data-replay.md)).
+
 ## What a switch resets
 
 The rule is: whatever a fresh start in the new mode would have.

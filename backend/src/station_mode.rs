@@ -15,6 +15,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
+pub mod profile;
 const MAGIC: &[u8] = b"OM\x01";
 const DISPLAY_MAGIC: &[u8] = b"OM\x02";
 const DOMAIN: &[u8] = b"gs-primary-operating-mode-v1\0";
@@ -47,6 +48,8 @@ pub struct Snapshot {
     pub error: Option<String>,
     pub authority: &'static str,
     pub(crate) retained_configuration: Option<crate::command_proxy::retained_config::Snapshot>,
+    /// What `effective_mode` means to a client ([`profile`]); set by [`snapshot`].
+    pub mode_profile: Option<profile::Profile>,
 }
 impl Snapshot {
     fn unknown() -> Self {
@@ -62,6 +65,7 @@ impl Snapshot {
             error: None,
             authority: "unknown",
             retained_configuration: None,
+            mode_profile: None,
         }
     }
 }
@@ -96,6 +100,7 @@ pub fn snapshot() -> Snapshot {
             error: None,
             authority: "local_primary",
             retained_configuration: None,
+            mode_profile: Some(profile::profile(local_mode())),
         };
     }
     let mut snapshot = STATUS
@@ -117,6 +122,7 @@ pub fn snapshot() -> Snapshot {
         snapshot.effective_mode,
         snapshot.synchronized,
     ));
+    snapshot.mode_profile = snapshot.effective_mode.map(profile::profile);
     snapshot
 }
 /// RRLS: the primary's mode from its station-state broadcast. A mode that
@@ -331,6 +337,7 @@ impl Runtime {
             error: self.error.clone(),
             authority: "paired_signature",
             retained_configuration: None,
+            mode_profile: None,
         }
     }
     fn receive(&mut self, pairing: &Pairing, wire: &[u8], now: u64) -> anyhow::Result<()> {
@@ -656,6 +663,7 @@ impl DisplayRuntime {
             error: self.error.clone(),
             authority: "mesh_session",
             retained_configuration: None,
+            mode_profile: None,
         }
     }
 }

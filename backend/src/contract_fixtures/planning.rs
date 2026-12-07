@@ -698,6 +698,7 @@ async fn contract_fixtures_match_the_backend() {
     alerts(&app, &state, &mut out).await;
     radio_tx_budget(&mut out);
     link_health(&mut out);
+    replay_view_profiles(&mut out);
     radio_modem(&app, &mut out).await;
     radio_link_stats(&app, &mut out).await;
     rrls_status(&app, &mut out).await;

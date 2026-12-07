@@ -27,6 +27,7 @@
     "output_domain": "Physical station links and outputs as defined by HITL mode",
     "reason": null,
     "simulation": false,
+    "switch_note": null,
     "transition_kind": "restart"
   },
   "target_id": "hitl",

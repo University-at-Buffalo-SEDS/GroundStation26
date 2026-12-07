@@ -146,7 +146,7 @@ impl Switch {
         self.policy_epoch()
     }
     pub(super) fn mode_entry(&self, mode: Mode) -> Value {
-        json!({"id": mode_id(mode), "label": mode_label(mode)})
+        json!({"id": mode_id(mode), "label": mode_label(mode), "profile": crate::station_mode::profile::profile(mode)})
     }
     pub(super) fn target_json(&self, target: Target, busy: Option<&str>) -> Value {
         let unsupported = self.config.target_supported(target).err();
@@ -162,6 +162,7 @@ impl Switch {
             "transition_kind": "restart",
             "in_process": self.config.in_process(target),
             "output_domain": target.output_domain(self.config.rrls),
+            "switch_note": crate::station_mode::profile::profile(target.mode).switch_note,
         })
     }
     pub(super) fn current_json(&self) -> Value {

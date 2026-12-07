@@ -90,7 +90,10 @@ the 3D vehicle.
   recordings made before that row), `mode_timeline` (every mode change in the
   recording), `provenance` (`hardware`, `firmware_sim`,
   `internal_flight_sim`), `hitl`, `hitl_replay`, `igt`, `test_fire`,
-  `default_view`, `view_options`, `tabs`, the two IGT `bodies`, the recorded
+  `default_view`, `view_options`, `view_profiles` (per view: `id`, `label`,
+  its `tabs` in order and `split_bodies`, whether series are labelled per
+  body as in an integrated ground test; the client decides nothing from the
+  view id), `tabs`, the two IGT `bodies`, the recorded
   `series`, the capture manifest and board SD entries, the burn report summary,
   compatibility notes, `data_source` (above) and `live_station_mode`.
 - `GET …/replay/layout?view=<mode>`: the layout of the recorded mode (or of the

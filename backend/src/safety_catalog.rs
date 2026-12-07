@@ -96,6 +96,8 @@ pub(crate) struct Section {
 pub(crate) struct Catalog {
     pub version: u16,
     pub build_mode: &'static str,
+    /// The operator-facing name of `build_mode`.
+    pub build_label: &'static str,
     pub sections: Vec<Section>,
 }
 
@@ -108,6 +110,14 @@ pub(crate) fn build_mode() -> &'static str {
         "igt"
     } else {
         "flight"
+    }
+}
+pub(crate) fn build_label() -> &'static str {
+    match build_mode() {
+        "hitl" => "HITL",
+        "test_fire" => "Test fire",
+        "igt" => "Integrated ground test",
+        _ => "Flight",
     }
 }
 fn applies(modes: Modes) -> bool {
@@ -340,6 +350,7 @@ pub(crate) fn catalog(state: &AppState) -> Catalog {
     Catalog {
         version: 1,
         build_mode: build_mode(),
+        build_label: build_label(),
         sections: SECTIONS
             .iter()
             .map(|(id, title, summary, specs)| Section {
@@ -563,6 +574,7 @@ mod tests {
         let state = crate::state::tests::test_app_state().await;
         let catalog = catalog(&state);
         assert_eq!(catalog.build_mode, "igt");
+        assert_eq!(catalog.build_label, "Integrated ground test");
         let all: Vec<&Rule> = catalog
             .sections
             .iter()

@@ -409,6 +409,14 @@ pub(super) fn radio_tx_budget(out: &mut Fixtures) {
     });
     out.add("network-diagnostics/radio-tx-budget", diagnostics);
 }
+/// `view_profiles` of a saved-data replay's context
+/// (`GET /api/recordings/{id}/replay/context`): what each replay view shows.
+pub(super) fn replay_view_profiles(out: &mut Fixtures) {
+    out.add(
+        "replay-context/view-profiles",
+        serde_json::to_value(crate::recording_replay::context::view_profiles()).unwrap(),
+    );
+}
 /// `link_health` of `GET /api/network_topology` and the websocket
 /// `NetworkTopology` frame: the fill system, AV bay and RRLS links the live
 /// diagrams bind to (`{"status": "link:<id>"}`). The route reads process-wide

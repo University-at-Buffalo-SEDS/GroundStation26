@@ -52,6 +52,18 @@ pub struct Series {
     pub rows: i64,
 }
 
+/// One replay view as the client presents it: its name, its tabs (in order)
+/// and whether series are labelled per body (stand real, rocket replayed)
+/// as in an integrated ground test. The client decides nothing from the view
+/// id itself.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ViewProfile {
+    pub id: String,
+    pub label: String,
+    pub tabs: Vec<String>,
+    pub split_bodies: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Context {
     pub replay: bool,
@@ -78,6 +90,9 @@ pub struct Context {
     /// The view (mode layout) the replay opens in, and the views it offers.
     pub default_view: String,
     pub view_options: Vec<String>,
+    /// What each view in `view_options` shows ([`view_profiles`]).
+    #[serde(default)]
+    pub view_profiles: Vec<ViewProfile>,
     pub tabs: Vec<String>,
     pub bodies: Vec<Body>,
     pub series: Vec<Series>,
@@ -130,6 +145,38 @@ pub(crate) fn tabs_for(view: &str) -> Vec<String> {
         _ => &["overview", "data", "map", "estimator", "recovery", "alerts"],
     };
     list.iter().map(|s| s.to_string()).collect()
+}
+
+/// The views every replay offers, in `view_options` order.
+const VIEWS: [&str; 5] = [
+    "normal",
+    "test_fire",
+    "testing",
+    "hitl",
+    "integrated_ground_test",
+];
+
+fn view_label(view: &str) -> &'static str {
+    match view {
+        "test_fire" => "Test fire",
+        "testing" => "Testing",
+        "hitl" => "HITL",
+        "integrated_ground_test" => "Integrated ground test",
+        _ => "Flight (normal)",
+    }
+}
+
+/// What each replay view shows (`Context::view_profiles`).
+pub(crate) fn view_profiles() -> Vec<ViewProfile> {
+    VIEWS
+        .iter()
+        .map(|view| ViewProfile {
+            id: (*view).to_owned(),
+            label: view_label(view).to_owned(),
+            tabs: tabs_for(view),
+            split_bodies: *view == "integrated_ground_test",
+        })
+        .collect()
 }
 
 pub(crate) fn igt_bodies() -> Vec<Body> {
@@ -292,16 +339,7 @@ pub(crate) async fn context_from(
     } else {
         recorded_mode.clone()
     };
-    let view_options = [
-        "normal",
-        "test_fire",
-        "testing",
-        "hitl",
-        "integrated_ground_test",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let view_options = VIEWS.iter().map(|s| s.to_string()).collect();
 
     // Compatibility notes for older recordings.
     let mut health_versions = BTreeSet::new();
@@ -368,6 +406,7 @@ pub(crate) async fn context_from(
         test_fire,
         default_view,
         view_options,
+        view_profiles: view_profiles(),
         series,
         sim_sample_rows,
         start_ms: snapshot.start_ms,
