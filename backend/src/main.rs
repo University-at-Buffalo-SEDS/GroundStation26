@@ -1491,6 +1491,11 @@ async fn main() -> anyhow::Result<()> {
         state.clone(),
         state.shutdown_subscribe(),
     ));
+    // Integrated ground test, thrust source: the stream to the FC.
+    let _igt_thrust_stream = tokio::spawn(crate::igt::thrust_stream::service(
+        state.clone(),
+        state.shutdown_subscribe(),
+    ));
     let _board_config_sync = tokio::spawn(crate::board_config_sync::service(
         state.clone(),
         state.shutdown_subscribe(),

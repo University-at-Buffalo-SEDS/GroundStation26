@@ -22,6 +22,7 @@ pub(crate) fn decorate_policy(state: &AppState, policy: &mut crate::sequences::A
     for control in &mut policy.controls {
         let cmd = match control.cmd.as_str() {
             "IgtEnter" => TelemetryCommand::IgtEnter,
+            "IgtThrust" => TelemetryCommand::IgtThrust,
             "IgtLivePyro" => TelemetryCommand::IgtLivePyro,
             "IgtDryRun" => TelemetryCommand::IgtDryRun,
             "IgtExit" => TelemetryCommand::IgtExit,
@@ -54,6 +55,10 @@ pub(crate) fn decorate_policy(state: &AppState, policy: &mut crate::sequences::A
         control.blink = crate::sequences::BlinkMode::None;
         control.actuated = report.filter(|r| r.supported).map(|r| match cmd {
             TelemetryCommand::IgtEnter => r.mode != FcMode::Off,
+            TelemetryCommand::IgtThrust => state
+                .igt
+                .thrust_stream
+                .fc_selected(crate::telemetry_task::get_current_timestamp_ms() as i64),
             TelemetryCommand::IgtLivePyro => r.live_pyro,
             TelemetryCommand::IgtDryRun => !r.live_pyro,
             _ => false,
@@ -65,6 +70,7 @@ pub(crate) fn fc_byte(cmd: &TelemetryCommand) -> Option<u8> {
     use crate::rocket_commands::FlightComputerCommands as Fc;
     Some(match cmd {
         TelemetryCommand::IgtEnter => Fc::IgtEnter as u8,
+        TelemetryCommand::IgtThrust => Fc::IgtThrust as u8,
         TelemetryCommand::IgtLivePyro => Fc::IgtLivePyro as u8,
         TelemetryCommand::IgtDryRun => Fc::IgtDryRun as u8,
         TelemetryCommand::IgtExit => Fc::IgtExit as u8,
@@ -147,6 +153,7 @@ pub(crate) fn prepare(
     let action = match request.action.as_str() {
         "enter" => Action::Enter,
         "live_pyro" => Action::LivePyro,
+        "enter_thrust" => Action::EnterThrust,
         _ => {
             return Err(refusal(
                 StatusCode::BAD_REQUEST,
@@ -162,6 +169,10 @@ pub(crate) fn prepare(
         Action::Enter => (
             None,
             "The FC validates the SD-card replay files and enters ground test mode with its pyro outputs DRY-RUN. After Launch it flies the replayed flight.",
+        ),
+        Action::EnterThrust => (
+            None,
+            "The station uploads the vehicle and the predicted thrust curve, and the FC enters ground test mode with its pyro outputs DRY-RUN. After Launch it flies a simulated flight driven by the stand's measured thrust, streamed over the radio (the predicted curve if the stream falls behind).",
         ),
         Action::LivePyro => (
             Some(LIVE_PYRO_PHRASE),
@@ -261,6 +272,18 @@ pub(super) async fn post_confirm(
         ));
     };
     let name = crate::sequences::command_name(&cmd);
+    // The thrust source: the upload is fixed before the FC is asked.
+    if matches!(cmd, TelemetryCommand::IgtThrust) {
+        let site =
+            crate::launch_site::configured(&state).unwrap_or(crate::launch_site::COMPILED_DEFAULT);
+        let session = state.igt.thrust_stream.next_session();
+        match thrust_stream::upload_from_prediction(session, site.alt_msl_m) {
+            Ok(upload) => {
+                state.igt.thrust_stream.begin(upload);
+            }
+            Err(error) => return error_response(refusal(StatusCode::CONFLICT, error)),
+        }
+    }
     match send(&state, router, &cmd) {
         Ok(()) => {
             let actor = principal.username.clone().unwrap_or_default();
@@ -268,6 +291,9 @@ pub(super) async fn post_confirm(
                 TelemetryCommand::IgtLivePyro => {
                     format!("LIVE PYRO requested by {actor}: IgtLivePyro sent to the FC.")
                 }
+                TelemetryCommand::IgtThrust => format!(
+                    "Enter ground test (thrust) requested by {actor}: IgtThrust sent to the FC; the vehicle and predicted curve follow."
+                ),
                 _ => format!("Enter ground test requested by {actor}: IgtEnter sent to the FC."),
             };
             log::warn!("{text}");

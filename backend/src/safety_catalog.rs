@@ -548,13 +548,15 @@ mod tests {
         assert!(no_latch.modes.hitl && no_latch.modes.igt && !no_latch.modes.flight);
         let mismatch = all.iter().find(|r| r.id == "igt-image-mismatch").unwrap();
         assert!(mismatch.summary.contains(crate::igt::FLIGHT_IMAGE_WARNING));
-        // There is no real-motion override any more.
+        // The CSV replay has no real-motion override any more; only the
+        // thrust source drops its simulated flight on real motion.
         assert!(!ids.contains("igt-pyro-gate"));
         for rule in &all {
             let text = format!("{} {} {}", rule.title, rule.summary, rule.details.join(" "))
                 .to_lowercase();
             assert!(
-                !text.contains("real motion") && !text.contains("real-motion"),
+                rule.id == "igt-thrust-source"
+                    || (!text.contains("real motion") && !text.contains("real-motion")),
                 "{}",
                 rule.id
             );

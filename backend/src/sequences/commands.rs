@@ -143,6 +143,7 @@ pub fn command_name(cmd: &TelemetryCommand) -> &'static str {
         TelemetryCommand::IgtLivePyro => "IgtLivePyro",
         TelemetryCommand::IgtDryRun => "IgtDryRun",
         TelemetryCommand::IgtExit => "IgtExit",
+        TelemetryCommand::IgtThrust => "IgtThrust",
         TelemetryCommand::FcSdRetry => "FcSdRetry",
     }
 }
@@ -164,6 +165,8 @@ pub fn all_command_names() -> Vec<&'static str> {
 /// phase steps stay HITL/test-fire only.
 pub(super) fn all_command_names_igt() -> Vec<&'static str> {
     let mut names = IGT_COMMANDS.to_vec();
+    // The thrust source: integrated ground test only (section 13).
+    names.push("IgtThrust");
     names.extend(all_command_names_default());
     names
 }
@@ -385,7 +388,7 @@ pub(crate) fn control_section(cmd: &str) -> Option<ControlSection> {
         | "ExpandParachute" | "ReinitSensors" | "ReinitBarometer" | "ReinitIMU" | "DisableIMU"
         | "KalmanStop" | "KalmanReset" | "KalmanStart" | "FcSdRetry" => FlightComputer,
         "ToggleAvBayUnderglow" | "ToggleFlightBuzzer" => AvBay,
-        "IgtEnter" | "IgtLivePyro" | "IgtDryRun" | "IgtExit" => GroundTest,
+        "IgtEnter" | "IgtLivePyro" | "IgtDryRun" | "IgtExit" | "IgtThrust" => GroundTest,
         // RecoverStation is an HTTP action (board_recovery::coordinator::station_recover),
         // listed in the Actions tab beside the other recovery controls.
         "ResetFlightState" | "RecoverStation" => Recovery,

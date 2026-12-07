@@ -157,6 +157,9 @@ pub(super) fn apply_runtime_layout_overrides(
     ) {
         ensure_igt_actions(layout);
     }
+    if mode == crate::station_mode::Mode::IntegratedGroundTest {
+        ensure_igt_thrust_action(layout);
+    }
     // The FC sensor, Kalman and SD controls wherever the FC is present
     // (every mode but test fire); Kalman: start in HITL only.
     if mode != crate::station_mode::Mode::TestFire {
@@ -256,6 +259,32 @@ pub(super) fn ensure_igt_actions(layout: &mut LayoutConfig) {
             .expect("valid ground test action"),
         );
     }
+}
+/// The thrust source's entry (integrated ground test only), after the other
+/// Ground test controls.
+pub(super) fn ensure_igt_thrust_action(layout: &mut LayoutConfig) {
+    if layout
+        .actions_tab
+        .actions
+        .iter()
+        .any(|a| a.cmd == "IgtThrust")
+    {
+        return;
+    }
+    let index = layout
+        .actions_tab
+        .actions
+        .iter()
+        .position(|a| a.cmd == "IgtExit")
+        .map_or(0, |i| i + 1);
+    layout.actions_tab.actions.insert(
+        index,
+        serde_json::from_value(serde_json::json!({
+            "cmd": "IgtThrust", "label": "Enter ground test (thrust)", "group": "Ground test",
+            "border": "#f97316", "bg": "#431407", "fg": "#ffedd5", "illuminated": true
+        }))
+        .expect("valid ground test action"),
+    );
 }
 /// The FC operator controls every mode with an FC offers (labels as the
 /// HITL layout names them), appended after the last Flight computer action.

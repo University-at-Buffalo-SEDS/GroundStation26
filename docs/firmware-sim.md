@@ -482,6 +482,29 @@ Per mode (the e2e: `python3 tools/firmware_sim_e2e.py --out DIR --mode <mode>`):
   ec999d7 and reports it in BOARD_HEALTH word 6 bit 29), recording which `test-data/igt` dataset was on the card
   (`docs/data-pipeline.md` §3.4a); then IgtExit leaves ground test. The FC refuses Enter (reason 11, "refused (wrong state)") while it still counts the
   station as lost, e.g. a few seconds after the radio path came back at boot; press it again.
+* **IGT, thrust source** (`--mode integrated_ground_test --igt-source thrust [--radio-loss-pct P]
+  [--abort-at-s S]`, `docs/integrated-ground-test.md` section 13): the FC's `flight_igt_thrust` variant
+  (`FIRMWARE_SIM_IGT_VARIANT`), and the plant's stand thrust follows the recorded 2026-11-16 fire
+  (`FIRMWARE_SIM_PLANT_OVERRIDES={"motor":{"recorded_thrust":true}}`, FirmwareSimulator `recorded_thrust`). The e2e
+  sets the radio loss (control `faults.radio_loss_pct`: that share of air packets lost on every radio link, both ways, each modem try), Ground test >
+  Enter ground test (thrust) and waits for the upload (Ready, every predicted batch held), runs the test-fire GSE
+  procedure and Launch, then follows the stream status, the FC phases and the simulated barometer
+  (`thrust-trajectory.json`) to Landed, and presses Abort after it; with `--abort-at-s` it presses Abort that long
+  after Launch instead, mid-stream, and times the readback.
+
+  Run 2026-12-07 (FC 66e47ed thrust image, GS d2948b2+, FirmwareSimulator 9e39ff2, other boards dev; the 2026-11-16
+  curve on the stand, 9.34 kN s through the DAQ load path; each run fills, fires and flies to Landed, then Abort):
+
+  | Radio loss | Apogee (SIM baro) | Batches filled from the prediction | Fell back for good | Frames / resends | Abort after landing: FC shown / read back |
+  | --- | --- | --- | --- | --- | --- |
+  | 0 % | 1349.8 m | 3 | no | 121 / 22 | 0.41 / 0.82 s |
+  | 10 % | 1343.9 m (-0.4 %) | 3 | no | 121 / 25 | 0.41 / 1.23 s |
+  | 30 % | 1346.9 m (-0.2 %) | 2 | no | 123 / 26 | 0.21 / 1.23 s |
+  | 50 % | 1330.2 m (-1.4 %) | 13 | no | 101 / 28 | 0.41 / 0.82 s |
+
+  Abort pressed mid-stream (13 s after Launch, stream live): FC shown 0.62 s, read back 1.43 s at 0 % loss; 0.62 s /
+  1.02 s at 30 % (the e2e polls every 0.2 s; the HITL run's after-landing Abort: FC 0.40 / 1.21 s). Every check passed
+  in all six runs. The loss is per air packet and modem try, so the RFD's own handling hides part of it.
 * **Testing**: the mode's own logic against the simulated boards (the e2e checks the links, the DAC patch, the fill
   rules and the batteries: GB and PB voltages in range, then both packs drained from the control until the GB reads
   13.0 V or less with the fill-system low-voltage condition active and the PB below its range with the battery alert,

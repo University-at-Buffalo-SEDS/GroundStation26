@@ -232,5 +232,6 @@ pub(crate) fn is_igt_command(cmd: &TelemetryCommand) -> bool {
             | TelemetryCommand::IgtLivePyro
             | TelemetryCommand::IgtDryRun
             | TelemetryCommand::IgtExit
+            | TelemetryCommand::IgtThrust
     )
 }

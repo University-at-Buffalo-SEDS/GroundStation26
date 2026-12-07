@@ -649,3 +649,42 @@ fn actual_sdk_schema_progresses_through_one_frame_radio_lookahead() {
         "partial schema cursor stranded by backpressure; startup={startup:?}, transfers={transfers:?}"
     );
 }
+#[test]
+fn igt_thrust_stream_waits_behind_abort_and_every_command() {
+    // docs/integrated-ground-test.md 13.3: GT_THRUST is the lowest lane.
+    crate::telemetry_schema::initialize().unwrap();
+    let pack = |ty: &str, endpoint: &str, payload: &[u8]| {
+        serialize::pack_packet(
+            &Packet::new(
+                crate::telemetry_schema::data_type(ty),
+                &[crate::telemetry_schema::endpoint(endpoint)],
+                "GS",
+                123,
+                Arc::from(payload),
+            )
+            .unwrap(),
+        )
+        .to_vec()
+    };
+    let thrust: Vec<_> = (0_u8..8)
+        .map(|i| pack("GT_THRUST", "FLIGHT_CONTROLLER", &[i; 46]))
+        .collect();
+    let abort = pack("ABORT", "ABORT", b"operator");
+    let command = pack("FLIGHT_COMMAND", "FLIGHT_CONTROLLER", &[1]);
+    for frame in &thrust {
+        assert_eq!(radio_lane_priority(0, frame), 0);
+        assert!(!urgent_control(frame) && !is_abort_frame(frame));
+        assert!(!is_command_payload(frame));
+    }
+    let mut backlog = WireBacklog::new(true);
+    for frame in &thrust {
+        backlog.push(radio_lane_priority(0, frame), frame.clone(), false);
+    }
+    backlog.push(radio_lane_priority(200, &command), command.clone(), false);
+    backlog.push(radio_lane_priority(0, &abort), abort.clone(), false);
+    assert_eq!(backlog.pop().map(|f| f.1), Some(abort));
+    assert_eq!(backlog.pop().map(|f| f.1), Some(command));
+    for frame in thrust {
+        assert_eq!(backlog.pop().map(|f| f.1), Some(frame));
+    }
+}

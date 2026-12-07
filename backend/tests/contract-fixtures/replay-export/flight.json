@@ -17059,6 +17059,36 @@
       },
       {
         "class": "Data",
+        "doc": "Integrated ground test, thrust source: station to FC. 46 bytes: kind/flags, session, then a config, or two 10-sample int16 thrust batches (predicted curve or live load cell, 50 Hz). GroundStation26 docs/integrated-ground-test.md section 13.",
+        "element": {
+          "count": 46,
+          "data_type": "UInt8",
+          "kind": "Static"
+        },
+        "endpoints": [
+          "FLIGHT_CONTROLLER"
+        ],
+        "name": "GT_THRUST",
+        "priority": 0,
+        "reliable": "Off"
+      },
+      {
+        "class": "Data",
+        "doc": "Integrated ground test, thrust source: FC to station. 14 bytes: session, state, contiguous live batches, highest live batch, predicted batches, batch playing, thrust in use (N), batches filled from the prediction.",
+        "element": {
+          "count": 14,
+          "data_type": "UInt8",
+          "kind": "Static"
+        },
+        "endpoints": [
+          "GROUND_STATION"
+        ],
+        "name": "GT_THRUST_STATUS",
+        "priority": 0,
+        "reliable": "Off"
+      },
+      {
+        "class": "Data",
         "doc": "Integrated ground test: replayed sensor sample or estimator output computed from replayed data. 8 x float32: kind (1 IMU, 2 barometer, 3 GPS, 4 ascent state, 5 descent state), seconds since the FC accepted Launch, then that kind's values (zero padded). Logged only to GroundStation.",
         "element": {
           "count": 8,

@@ -82,7 +82,7 @@ fn word_14_decodes_every_igt_field() {
         (r.mode, r.gps_simulated, r.main_dry_run, r.reason),
         (FcMode::Fault, true, true, 9)
     );
-    assert_eq!(reason_text(9), "unused reason code 9");
+    assert!(reason_text(9).starts_with("real motion"));
     for (wire, mode) in [
         (0, FcMode::Off),
         (1, FcMode::Validating),
@@ -156,6 +156,7 @@ async fn status_json_has_exactly_the_contract_fields() {
         "hitl_replay",
         "sd_ready",
         "sd_retry_pending",
+        "thrust_stream",
     ]
     .map(str::to_owned)
     .into();

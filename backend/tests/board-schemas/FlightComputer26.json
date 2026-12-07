@@ -106,7 +106,7 @@
         "ActuatorFlightController"
       ],
       "reliable": "Off",
-      "priority": 0
+      "priority": 255
     },
     {
       "rust": "ActuatorGyroData",
@@ -524,6 +524,38 @@
       "endpoints": [
         "ActuatorGroundStation",
         "ActuatorFlightController"
+      ]
+    },
+    {
+      "rust": "ActuatorGtThrust",
+      "name": "GT_THRUST",
+      "doc": "Integrated ground test, thrust source: station to FC. 46 bytes: kind/flags, session, then a config, or two 10-sample int16 thrust batches (predicted curve or live load cell, 50 Hz). GroundStation26 docs/integrated-ground-test.md section 13.",
+      "reliable": "Off",
+      "priority": 0,
+      "class": "Data",
+      "element": {
+        "kind": "Static",
+        "data_type": "UInt8",
+        "count": 46
+      },
+      "endpoints": [
+        "ActuatorFlightController"
+      ]
+    },
+    {
+      "rust": "ActuatorGtThrustStatus",
+      "name": "GT_THRUST_STATUS",
+      "doc": "Integrated ground test, thrust source: FC to station. 14 bytes: session, state, contiguous live batches, highest live batch, predicted batches, batch playing, thrust in use (N), batches filled from the prediction.",
+      "reliable": "Off",
+      "priority": 0,
+      "class": "Data",
+      "element": {
+        "kind": "Static",
+        "data_type": "UInt8",
+        "count": 14
+      },
+      "endpoints": [
+        "ActuatorGroundStation"
       ]
     },
     {

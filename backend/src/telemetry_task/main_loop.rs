@@ -722,7 +722,7 @@ pub async fn telemetry_task(
                         }
                         // Enter and LIVE PYRO are sent only by the ticketed
                         // review (igt::confirm), never from the queue.
-                        TelemetryCommand::IgtEnter | TelemetryCommand::IgtLivePyro => emit_notification_warning(
+                        TelemetryCommand::IgtEnter | TelemetryCommand::IgtLivePyro | TelemetryCommand::IgtThrust => emit_notification_warning(
                             &state,
                             format!(
                                 "{} refused: it needs the ground test review (POST /api/igt/prepare, then /api/igt/confirm).",

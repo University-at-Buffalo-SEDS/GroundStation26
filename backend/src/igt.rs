@@ -21,7 +21,9 @@
 //!   7.3, `GET/PUT /api/igt/settings`), and [`igt_active`]: integrated ground
 //!   test mode, or HITL with the replay on;
 //! - the FC SD health and `FcSdRetry` (section 7.5, [`fc_sd`]);
-//! - the configured launch site (section 7.4, `crate::launch_site`).
+//! - the configured launch site (section 7.4, `crate::launch_site`);
+//! - the thrust source: `IgtThrust` and the stand's thrust streamed to the
+//!   FC (section 13, [`thrust_stream`]).
 use crate::auth::{AuthPrincipal, Permission};
 use crate::fc_estimator::Notice;
 use crate::state::AppState;
@@ -43,6 +45,7 @@ use tokio::sync::watch;
 
 pub(crate) mod fc_sd;
 mod settings;
+pub(crate) mod thrust_stream;
 pub(crate) use settings::Settings;
 
 mod policy;
@@ -225,7 +228,7 @@ pub fn reason_text(code: u8) -> &'static str {
         6 => "value out of range",
         7 => "replay data too short",
         8 => "vehicle not stationary at Launch",
-        9 => "unused reason code 9",
+        9 => "real motion: the thrust flight was dropped (real sensors, pyros live)",
         10 => "SD ring underrun (last value held)",
         11 => "refused (wrong state)",
         12 => "replay data ended before landing",
@@ -267,6 +270,8 @@ pub struct Status {
     pub sd_ready: Option<bool>,
     /// Word 6 bit 31 in a fresh FC report.
     pub sd_retry_pending: bool,
+    /// The thrust source's stream (section 13); null unless the FC reports it.
+    pub thrust_stream: Option<thrust_stream::View>,
 }
 
 impl Status {
@@ -294,6 +299,7 @@ impl Status {
             hitl_replay: inner.settings.hitl_replay,
             sd_ready: sd.map(|bits| bits & fc_sd::NOT_READY == 0),
             sd_retry_pending: sd.is_some_and(|bits| bits & fc_sd::RETRY_PENDING != 0),
+            thrust_stream: None,
         }
     }
 }
@@ -333,6 +339,7 @@ fn image_notice(inner: &Inner) -> Option<ImageNotice> {
 enum Action {
     Enter,
     LivePyro,
+    EnterThrust,
 }
 
 impl Action {
@@ -340,12 +347,14 @@ impl Action {
         match self {
             Action::Enter => TelemetryCommand::IgtEnter,
             Action::LivePyro => TelemetryCommand::IgtLivePyro,
+            Action::EnterThrust => TelemetryCommand::IgtThrust,
         }
     }
     fn id(&self) -> &'static str {
         match self {
             Action::Enter => "enter",
             Action::LivePyro => "live_pyro",
+            Action::EnterThrust => "enter_thrust",
         }
     }
 }
@@ -397,6 +406,8 @@ pub struct Tracker {
     pub(crate) apogee_planner: crate::apogee_planner::Runtime,
     /// The simulator's weather sources and the provider's refresh (docs/live-prediction.md).
     pub(crate) sim_weather: crate::sim_weather::Runtime,
+    /// The thrust source's upload and live stream (section 13).
+    pub(crate) thrust_stream: thrust_stream::Runtime,
 }
 
 impl Default for Tracker {
@@ -407,6 +418,7 @@ impl Default for Tracker {
             launch_site: Default::default(),
             apogee_planner: Default::default(),
             sim_weather: Default::default(),
+            thrust_stream: Default::default(),
         }
     }
 }
@@ -417,8 +429,16 @@ impl Tracker {
     }
 
     pub fn status(&self) -> Status {
-        let inner = self.inner.lock().unwrap();
-        Status::of(&inner, Instant::now())
+        let mut status = {
+            let inner = self.inner.lock().unwrap();
+            Status::of(&inner, Instant::now())
+        };
+        if crate::runtime_mode::is_igt() {
+            status.thrust_stream = self
+                .thrust_stream
+                .view(crate::telemetry_task::get_current_timestamp_ms() as i64);
+        }
+        status
     }
 
     pub fn settings(&self) -> Settings {
@@ -653,7 +673,7 @@ pub(crate) fn launch_refusal(state: &AppState) -> Option<String> {
 pub(crate) fn requires_ticket(cmd: &TelemetryCommand) -> bool {
     matches!(
         cmd,
-        TelemetryCommand::IgtEnter | TelemetryCommand::IgtLivePyro
+        TelemetryCommand::IgtEnter | TelemetryCommand::IgtLivePyro | TelemetryCommand::IgtThrust
     )
 }
 
@@ -684,7 +704,32 @@ fn gate(state: &AppState, cmd: &TelemetryCommand, now: Instant) -> Result<(), St
         return Err("Ground test controls are sent only by the primary GroundStation.".into());
     }
     match cmd {
-        TelemetryCommand::IgtEnter => {
+        TelemetryCommand::IgtEnter | TelemetryCommand::IgtThrust => {
+            // The thrust source streams over the radio to an AV bay on the
+            // stand: the integrated ground test only, never HITL.
+            if matches!(cmd, TelemetryCommand::IgtThrust) && !crate::runtime_mode::is_igt() {
+                return Err(
+                    "Enter ground test (thrust) is available only in integrated ground test mode."
+                        .into(),
+                );
+            }
+            // Each ground-test image carries one replay source (FC flash).
+            let thrust_image = state
+                .igt
+                .thrust_stream
+                .fc_thrust_image(crate::telemetry_task::get_current_timestamp_ms() as i64);
+            match cmd {
+                TelemetryCommand::IgtThrust if !thrust_image => {
+                    return Err("The FC runs the CSV ground-test image (no thrust status heard); load the image built with --ground-test-thrust.".into());
+                }
+                TelemetryCommand::IgtEnter if thrust_image => {
+                    return Err(
+                        "The FC runs the thrust ground-test image: use Enter ground test (thrust)."
+                            .into(),
+                    );
+                }
+                _ => {}
+            }
             let flight = state.local_flight_state_snapshot();
             if !matches!(flight, FlightState::Startup | FlightState::Idle) {
                 return Err(format!(
@@ -761,6 +806,10 @@ fn principal_allowed(
             StatusCode::FORBIDDEN,
             "This session is not allowed to send IgtEnter.",
         )),
+        Action::EnterThrust if !principal.allows_command_name("IgtThrust") => Err(refusal(
+            StatusCode::FORBIDDEN,
+            "This session is not allowed to send IgtThrust.",
+        )),
         _ => Ok(()),
     }
 }
@@ -814,3 +863,7 @@ pub(crate) fn confirm(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "igt/thrust_gate_tests.rs"]
+mod thrust_gate_tests;

@@ -90,6 +90,7 @@ const SAFING: &[&str] = &[
     "IgtExit",
     "IgtDryRun",
     "IgtEnter",
+    "IgtThrust",
     "ReinitSensors",
     "ReinitBarometer",
     "ReinitIMU",

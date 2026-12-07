@@ -770,6 +770,17 @@ pub(super) async fn handle_packet_inner(
         crate::launch_site::observe_echo(state, &values);
     }
 
+    // The thrust source's stream status (docs/integrated-ground-test.md 13);
+    // recorded like any other row.
+    if pkt.data_type() == crate::telemetry_schema::data_type("GT_THRUST_STATUS")
+        && crate::types::canonical_sender_id(sender_id.trim()) == "FC"
+    {
+        state
+            .igt
+            .thrust_stream
+            .observe_status(pkt.payload(), get_current_timestamp_ms() as i64);
+    }
+
     if pkt.data_type() == crate::telemetry_schema::data_type("GPS_SATELLITE_NUMBER") {
         return handle_gps_satellite_count_packet(state, db_tx, db_overflow, &pkt, &payload_json)
             .await

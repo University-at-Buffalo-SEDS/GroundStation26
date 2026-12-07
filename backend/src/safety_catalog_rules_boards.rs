@@ -257,6 +257,25 @@ const IGT_RULES: &[Spec] = &[
         config_keys: &[],
     },
     Spec {
+        id: "igt-thrust-source",
+        title: "Ground test driven by the stand's thrust",
+        summary: "IgtThrust is sent only in integrated ground test mode (not HITL), with the IgtEnter gates, through a single-use 15 s review ticket; the caller must be allowed the IgtThrust command. The station then uploads the vehicle and predicted thrust curve and, after Launch, streams the stand's measured thrust at the lowest radio priority, behind Abort and every command.",
+        details: &[
+            "The FC accepts it only in Startup with no Postinit or Launch request, the station heard and no admitted flight; its pyro outputs stay dry-run (the ground-test gate) unless LIVE PYRO is armed.",
+            "A batch still missing when it is due switches the FC to the predicted curve for the rest of the flight.",
+            "Real motion of the vehicle (a sustained real acceleration above 3 g, or a real climb above 100 m) ends the simulated flight at once: real sensors and live pyro outputs.",
+            "The stream stops when the FC reports the source stopped (Stop, Abort, exit or reset) or its status is older than 3 s.",
+        ],
+        modes: IGT,
+        enforced_in: &[
+            "backend/src/igt.rs:gate",
+            "backend/src/igt/thrust_stream.rs:frames",
+            "FlightComputer26/Core/Src/ground_test.c:igt_command",
+            "FlightComputer26/Core/Src/ground_test_thrust.c:gtt_baro",
+        ],
+        config_keys: &[],
+    },
+    Spec {
         id: "igt-live-pyro",
         title: "LIVE PYRO",
         summary: "LIVE PYRO is armed only by an administrator who types LIVE PYRO in a single-use 15 s review, while the FC reports ground test Ready and before Launch. The FC accepts IgtLivePyro only in Ready.",

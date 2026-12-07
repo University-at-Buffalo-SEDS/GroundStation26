@@ -201,9 +201,21 @@ def main() -> int:
     p.add_argument("--port", type=int, default=3300)
     p.add_argument("--keep", action="store_true", help="leave the station running at the end (Ctrl-C stops it)")
     p.add_argument("--interactive", action="store_true", help="only start the station and log in, then wait")
+    p.add_argument("--igt-source", choices=("csv", "thrust"), default="csv",
+                   help="integrated_ground_test: the FC's SD-card CSV replay, or the thrust source (doc section 13): "
+                        "the stand's thrust (the plant replays the 2026-11-16 fire) streamed to the FC")
+    p.add_argument("--radio-loss-pct", type=float, default=0.0,
+                   help="thrust source: random loss of radio air packets (each modem try), both ways, from the upload on")
+    p.add_argument("--abort-at-s", type=float, default=None,
+                   help="thrust source: press Abort this long after Launch (mid-stream) instead of flying to landing")
     a = p.parse_args()
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if a.mode == "integrated_ground_test" and a.igt_source == "thrust":
+        # the stand's load cells see the recorded 2026-11-16 thrust (FirmwareSimulator native_physics recorded_thrust)
+        os.environ.setdefault("FIRMWARE_SIM_PLANT_OVERRIDES", json.dumps({"motor": {"recorded_thrust": True}}))
+        # the FC's thrust-source ground-test image (built as the flight_igt_thrust variant)
+        os.environ.setdefault("FIRMWARE_SIM_IGT_VARIANT", "flight_igt_thrust")
     if a.mode == "integrated_ground_test" and "FIRMWARE_SIM_CONTROL" not in os.environ:
         # the IGT card goes in with a dataset before power-on; the scenario then swaps it for another (Retry SD)
         os.environ["FIRMWARE_SIM_CONTROL"] = json.dumps({"igt": {"dataset": IGT_POWER_ON_DATASET}})
@@ -213,6 +225,7 @@ def main() -> int:
     proc, key = start_station(out, a.mode, a.port)
     st = Station(f"http://127.0.0.1:{a.port}", key, out)
     st.mode = a.mode
+    st.args = a
     result = {"checks": [], "mode": a.mode}
     st.result = result
 
@@ -234,7 +247,10 @@ def main() -> int:
             st.log("interactive: station running", origin=st.origin, token_file=str(out / "token"))
             proc.wait()
             return 0
-        SCENARIOS[a.mode](st, check, result)
+        if a.mode == "integrated_ground_test" and a.igt_source == "thrust":
+            scenario_igt_thrust(st, check, result)
+        else:
+            SCENARIOS[a.mode](st, check, result)
         return 0 if all(c["pass"] for c in result["checks"]) else 1
     finally:
         if a.keep:
@@ -1048,6 +1064,112 @@ def scenario_igt(st, check, result):
     st.command("IgtExit")
     off = st.wait(lambda: str(igt().get("fc_mode", "")).lower() == "off" and igt(), 60, "IGT exit", poll=2)
     check("IGT exit: the FC leaves ground test (mode Off)", off, igt=igt())
+
+
+def scenario_igt_thrust(st, check, result):
+    """The thrust source (docs/integrated-ground-test.md section 13): Enter ground test (thrust), the upload, the
+    test-fire GSE procedure and Launch; the plant fires the recorded 2026-11-16 motor on the stand, the station streams
+    the DAQ load to the FC over the radio (with --radio-loss-pct of every frame lost) and the FC flies it. Records the
+    simulated trajectory (SIM barometer), the stream status and the FC phases; with --abort-at-s presses Abort
+    mid-stream and times the readback instead."""
+    a = st.args
+    boards_up(st, check)
+
+    def igt():
+        code, g = st.api("/api/igt")
+        return g if code == 200 and isinstance(g, dict) else {}
+    st.wait(lambda: igt().get("fc_image") == "ground_test" and igt(), 60, "ground-test image", poll=2)
+    check("the FC runs the ground-test image", igt().get("fc_image") == "ground_test", fc_image=igt().get("fc_image"))
+    if a.radio_loss_pct:
+        st.api("/api/firmware-sim/control", {"faults": {"radio_loss_pct": a.radio_loss_pct}})
+        st.log("radio loss", pct=a.radio_loss_pct)
+    result["radio_loss_pct"] = a.radio_loss_pct
+
+    def enter():
+        code, challenge = st.api("/api/igt/prepare", {"action": "enter_thrust"})
+        ticket = challenge.get("ticket") if isinstance(challenge, dict) else None
+        code, body = st.api("/api/igt/confirm", {"ticket": ticket}) if ticket else (code, challenge)
+        st.log("IGT enter (thrust)", http=code, body=body)
+    for _ in range(12):
+        # refused until the station knows the FC's phase and its thrust image (a status every 5 s): press again
+        enter()
+        g = st.wait(lambda: igt() if str(igt().get("fc_mode", "off")).lower() != "off" else None, 20, "FC answers", poll=2)
+        if g:
+            break
+        st.sleep(5)
+    t_up = st.now()
+    ready = st.wait(lambda: str(igt().get("fc_mode", "")).lower() in ("ready", "fault") and igt(), 120, "FC IGT Ready (upload)", poll=1)
+    stream = (ready or {}).get("thrust_stream") or {}
+    result["upload"] = {"seconds": round(st.now() - t_up, 1), "stream": stream}
+    check("the upload completes and the FC reports Ready (thrust source)",
+          ready and str(ready.get("fc_mode")).lower() == "ready" and stream.get("predicted_acked") == stream.get("predicted_batches") > 0,
+          seconds=result["upload"]["seconds"], stream={k: stream.get(k) for k in ("state", "predicted_acked", "predicted_batches", "curve_source")})
+    if not ready or str(ready.get("fc_mode")).lower() != "ready":
+        return
+    gse_procedure(st, check, result)
+    if not arm_and_launch(st, check):
+        return
+    t_launch = st.now()
+    trajectory, phases, states, seen = {}, [], [], {"dry_run": None, "live_pyro": False}
+    abort_done = [False]
+
+    def track():
+        now = st.now() - t_launch
+        g = igt()
+        ts = g.get("thrust_stream") or {}
+        if ts.get("state") and (not states or states[-1][1] != ts.get("state")):
+            states.append((round(now, 1), ts.get("state")))
+            st.log("thrust stream", state=ts.get("state"), acked=ts.get("fc_acked_seq"), built=ts.get("batches_built"),
+                   frames=ts.get("frames_sent"), resends=ts.get("resends"))
+        result["stream_last"] = ts
+        if str(g.get("fc_mode", "")).lower() == "sim" and g.get("drogue_dry_run") and g.get("main_dry_run"):
+            seen["dry_run"] = True
+        seen["live_pyro"] |= bool(g.get("live_pyro"))
+        for r in st.recent():
+            if r.get("data_type") == "SIM_BAROMETER_DATA" and r.get("sender_id") == "FC" and r.get("values"):
+                trajectory[r["timestamp_ms"]] = r["values"][0]
+        ph = fc_phase(st)
+        if ph and (not phases or phases[-1][1] != ph):
+            phases.append((round(now, 1), ph))
+            st.log("FC phase", phase=ph, fc_mode=g.get("fc_mode"))
+        if a.abort_at_s is not None and not abort_done[0] and now >= a.abort_at_s:
+            abort_done[0] = True
+            result["abort_during_stream"] = {"at_s": round(now, 1), "stream_state": ts.get("state"),
+                                             "frames_sent": ts.get("frames_sent")}
+            return True
+        return any(p[1] in ("Landed", "Recovery") for p in phases)
+    st.wait(track, 600, "thrust flight landed", poll=1)
+    alts = [v for _, v in sorted(trajectory.items()) if isinstance(v, (int, float))]
+    t0_ms = min(trajectory) if trajectory else 0
+    apogee = max(alts) if alts else None
+    t_apogee = next((round((t - t0_ms) / 1000.0, 1) for t, v in sorted(trajectory.items()) if v == apogee), None)
+    result["thrust_flight"] = {"phases": phases, "stream_states": states, "apogee_m": apogee,
+                               "apogee_after_first_sim_s": t_apogee, "sim_baro_samples": len(alts),
+                               "trajectory": [(round((t - t0_ms) / 1000.0, 2), round(v, 1)) for t, v in sorted(trajectory.items())]}
+    (st.out / "thrust-trajectory.json").write_text(json.dumps(result["thrust_flight"], indent=1))
+    if a.abort_at_s is not None:
+        check("the stream was running when Abort was pressed",
+              (result.get("abort_during_stream") or {}).get("stream_state") in ("ready", "live", "fallback"),
+              **(result.get("abort_during_stream") or {}))
+        abort_readback(st, check, result)
+        off = st.wait(lambda: str(igt().get("fc_mode", "")).lower() == "off" and igt(), 30, "FC ground test off after Abort", poll=1)
+        check("Abort ends the FC ground test (mode Off) and the stream stops", off and ((off.get("thrust_stream") or {}).get("state") in ("stopped", None)),
+              igt=off)
+        return
+    final = result.get("stream_last") or {}
+    check("the FC flies the stand's thrust: Ascent, apogee and Landed on the simulated flight",
+          any("Ascent" in p or "Coast" in p for _, p in phases) and any(p in ("Landed", "Recovery") for _, p in phases)
+          and (apogee or 0) > 300, phases=phases, apogee_m=apogee)
+    check("the stream ends (END played) or falls back to the prediction, never stops",
+          final.get("state") in ("ended", "fallback"), state=final.get("state"), rows=final.get("rows"))
+    if not a.radio_loss_pct:
+        check("without loss the whole flight is on the live stream (no fallback)", not any(s == "fallback" for _, s in states),
+              states=states)
+    flight = st.plant().get("flight", {})
+    check("dry-run pyros: no deployment reaches the plant", seen["dry_run"] and not seen["live_pyro"]
+          and flight.get("drogue_at_s") is None and flight.get("main_at_s") is None,
+          dry_run=seen["dry_run"], live_pyro=seen["live_pyro"])
+    abort_readback(st, check, result)
 
 
 SCENARIOS = {"hitl": scenario_hitl, "testing": scenario_testing, "test_fire": scenario_test_fire, "normal": scenario_normal,

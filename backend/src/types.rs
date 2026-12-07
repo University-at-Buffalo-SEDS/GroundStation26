@@ -78,6 +78,9 @@ pub enum TelemetryCommand {
     IgtLivePyro,
     IgtDryRun,
     IgtExit,
+    /// Integrated ground test with the stand's thrust streamed to the FC
+    /// (section 13); integrated ground test mode only, ticketed like Enter.
+    IgtThrust,
     /// Re-attempt the FC's SD mount and log file (FC byte 33, both images).
     FcSdRetry,
     /// Original physical EDGE identity only; never deserialized from a client.
@@ -206,6 +209,7 @@ const IGT_CLIENT_COMMANDS: &[&str] = &[
     "IgtLivePyro",
     "IgtDryRun",
     "IgtExit",
+    "IgtThrust",
     "FcSdRetry",
 ];
 const TEST_FIRE_CLIENT_COMMANDS: &[&str] = &[
@@ -311,6 +315,7 @@ impl TelemetryCommand {
             | TelemetryCommand::IgtLivePyro
             | TelemetryCommand::IgtDryRun
             | TelemetryCommand::IgtExit => matches!(mode, Mode::IntegratedGroundTest | Mode::Hitl),
+            TelemetryCommand::IgtThrust => matches!(mode, Mode::IntegratedGroundTest),
             // The FC is present in every mode but test fire.
             TelemetryCommand::FcSdRetry
             | TelemetryCommand::ReinitSensors

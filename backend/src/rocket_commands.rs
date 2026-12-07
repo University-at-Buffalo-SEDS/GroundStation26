@@ -42,6 +42,9 @@ pub enum FlightComputerCommands {
     KalmanReset = 35,
     /// Kalman: start (FC `Kalman_Start`), HITL only: start flight evaluation.
     KalmanStart = 36,
+    /// Integrated ground test with the stand's thrust as the source (FC
+    /// `IGT_Thrust`, Actionable_Decrees + 26; ground-test image only).
+    IgtThrust = 37,
 }
 
 #[repr(u8)]
@@ -110,6 +113,7 @@ mod flight_command_wire_tests {
             (KalmanStop, "Compat_Kalman_Stop"),
             (KalmanReset, "Compat_Kalman_Reset"),
             (KalmanStart, "Compat_Kalman_Start"),
+            (IgtThrust, "Compat_IGT_Thrust"),
         ]);
         for (command, expected) in cases {
             assert_eq!(
@@ -144,7 +148,7 @@ mod flight_command_wire_tests {
         }
         assert_eq!(
             contract["remote_commands_compat"].as_array().unwrap().len(),
-            37
+            38
         );
     }
 }

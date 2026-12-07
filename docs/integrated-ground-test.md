@@ -33,9 +33,11 @@ Consequences of the separate avionics:
 | --- | --- |
 | GS station mode `integrated_ground_test` | GroundStation26 `backend/src/runtime_mode.rs`, `station_mode*.rs` |
 | FC replay, mode and pyro gate | FlightComputer26 `Core/Src/ground_test.c`, `Core/Inc/ground_test.h` |
-| FC build option | `INTEGRATED_GROUND_TEST` (CMake), `--ground-test` (build.py); OFF by default |
+| FC build option | `INTEGRATED_GROUND_TEST` (CMake), `--ground-test` (build.py); OFF by default. The thrust-source image (section 13): also `IGT_THRUST`, `--ground-test-thrust` |
 | CSV tools | GroundStation26 `tools/igt_csv.py` |
 | Native fast-sim scenario | FirmwareSimulator `scripts/test-full-network.py --scenario igt_flow` |
+| Thrust source (section 13): FC point-mass flight | FlightComputer26 `Core/Src/ground_test_thrust.c`, `Core/Inc/ground_test_thrust.h` |
+| Thrust source: station upload and stream | GroundStation26 `backend/src/igt/thrust_stream.rs` |
 
 ## 1. Hardware and channel mapping
 
@@ -111,6 +113,7 @@ checkpoint or the SD card. Any reset or power cycle starts in `Off`.
 | `IgtDryRun` | 31 | `+ 19` | always (it only makes things safer) | dry-run |
 | `IgtExit` | 32 | `+ 20` | any mode except `Sim` | `Off` |
 | `FcSdRetry` | 33 | `+ 21` | always (both images) | re-attempt the SD mount and log file; in the ground-test image a `Fault` with reason 1 or 2 re-runs the CSV validation |
+| `IgtThrust` | 37 | `+ 26` | as `IgtEnter` | `Validating` with the thrust source (section 13): waits for the station's upload instead of the CSVs, dry-run |
 
 A flight build (option OFF) ignores bytes 29–32 and never sets the
 "supported" bit, so the GS refuses to send them. Both images accept byte 33.
@@ -247,7 +250,7 @@ when bit 7 is set.
 | 9 | GPS simulated (the replay is feeding GPS) |
 | 10 | drogue dry-run event recorded |
 | 11 | main dry-run event recorded |
-| 12..15 | reason: 0 none, 1 SD unavailable, 2 file missing, 3 bad header, 4 parse error / line too long, 5 time not increasing, 6 value out of range, 7 too short, 8 not stationary at Launch, 9 unused (was real motion), 10 ring underrun (info), 11 refused (wrong state), 12 data ended before landing (info) |
+| 12..15 | reason: 0 none, 1 SD unavailable, 2 file missing, 3 bad header, 4 parse error / line too long, 5 time not increasing, 6 value out of range (CSV, or the thrust source's upload), 7 too short, 8 not stationary at Launch, 9 real motion: the thrust flight was dropped (section 13.6), 10 ring underrun (info), 11 refused (wrong state), 12 data ended before landing (info; the thrust flight: 30 s on the ground after the stream ended) |
 
 A change sends BOARD_HEALTH at once (at most every 250 ms) and again 1 s
 later, the same as an estimator phase change. Detail, such as the file and
@@ -339,7 +342,8 @@ the FC reports mode `Sim`, or `Done` after a replay, and in IGT recordings.
   - `igt_active`: true in integrated_ground_test, or in HITL with `hitl_replay`
     on;
   - `mock_wet_dress` and `hitl_replay` (bools);
-  - `sd_ready` (bool or null) and `sd_retry_pending` (bool).
+  - `sd_ready` (bool or null) and `sd_retry_pending` (bool);
+  - `thrust_stream`: the thrust source's stream (section 13.7), or null.
 - **Settings:** `GET /api/igt/settings` returns `{mock_wet_dress, hitl_replay}`.
   `PUT` takes the same shape, partial fields allowed, Admin only.
 - **Launch site:** `GET /api/fc/launch-site` returns:
@@ -626,3 +630,257 @@ real replay, estimator and state-machine code on the host.
 9. Drogue and main events happen (dry-run or live). At landing the GPS switches
    to real.
 10. Close the recording. Afterwards, IgtExit or reset the FC to Startup.
+
+## 13. Thrust source: the stand's thrust drives the FC
+
+The CSV replay (sections 4 and 11) flies a flight prepared in advance. The
+thrust source instead flies the motor that is firing on the stand: the real
+AV bay sits on the stand (or beside it), and the FC runs its flight logic as if
+flying, driven by the thrust the DAQ load cells measure. There is no umbilical
+to the AV bay, so everything goes over the radio:
+station → RFD900x → RF → CAN FD → FC.
+
+It uses the same mode machine (section 3.2), dry-run / LIVE PYRO gate
+(section 5), SIMULATED presentation and recordings as the CSV replay; only
+the source of the replayed samples differs. The FC's flash does not hold
+both sources, so each ground-test image carries one: `--ground-test` the CSV
+replay, `--ground-test-thrust` the thrust source (FlightComputer26
+`docs/integrated-ground-test.md`). Both set word 14 bit 7. The thrust image
+also sends `GT_THRUST_STATUS` every 5 s while off, which is how the station
+tells them apart: with it heard in the last 15 s, `IgtEnter` is refused
+("use Enter ground test (thrust)"); without it, `IgtThrust` is refused ("load
+the image built with --ground-test-thrust"). The flight image has neither.
+
+### 13.1 What the FC does
+
+After Launch from `Ready` the FC integrates a vertical point mass:
+
+- **thrust**: the live stream (13.3) played on a fixed 1.0 s delay
+  behind the FC's Launch, or the predicted curve (13.4);
+- **mass**: dry mass plus propellant, the propellant used in proportion to the
+  impulse delivered (impulse / total impulse of the predicted curve);
+- **drag**: `0.5 ρ v|v| CdA`, with the body `CdA` and, once the FC's own
+  `Parachute_Deployed` / `Parachute_Expanded` are set (dry-run sets them too),
+  the drogue and main `CdA`; `ρ` is ISA from the pad's measured pressure and
+  temperature at Launch;
+- **gravity**, and the pad: the vehicle stays down until thrust exceeds its
+  weight, and lands at height 0.
+
+Steps are 2 ms. From that state the FC synthesises, in place of the real
+samples (the same hooks as the CSV replay, section 4.3):
+
+| Sample | Synthetic value |
+| --- | --- |
+| Accelerometer | `(0, 0, a + g)`: the specific force on the body axis (+g at rest) |
+| Gyro | zero |
+| Barometer | height above the pad; ISA pressure from the pad's real pressure; ISA temperature |
+| GPS (10 Hz) | the launch site's lat/lon, altitude MSL = site + height |
+
+The real samples go out as the normal telemetry types; the synthetic ones and
+the estimator outputs only as `SIM_SAMPLE`, as in section 6.2. The FC's
+estimator, state machine and deployment logic run unchanged on the synthetic
+samples. There is no Mach-dependent drag, wind or attitude; the drag model is
+the station's vehicle at a representative subsonic point (13.2).
+
+The FC itself has no vehicle model, so the station sends it (13.2).
+
+### 13.2 Upload before the fire (`IgtThrust`)
+
+`IgtThrust` (FC byte 37) uses the ticketed prepare/confirm flow like
+`IgtEnter` (prepare action `enter_thrust`, command permission `IgtThrust`).
+It is offered and accepted **only in integrated_ground_test** (not HITL), with
+the same gates as `IgtEnter` (section 7: Startup/Idle, before Launch, a fresh
+ground-test status in Off/Fault/Done, FC phase Startup). On confirm the
+station fixes the upload, then sends `IgtThrust`. The FC enters `Validating`
+(dry-run, no SD card used) and waits for:
+
+- the **config**: dry mass (after burnout), propellant mass, body `CdA`,
+  drogue and main `CdA`, the playback delay (1000 ms), the stream start
+  (Launch + 8.1 s) and the predicted ignition (Launch + 10.1 s: VB opens the
+  pilot at Launch + 10 s, ignition about 0.1 s later);
+- the **predicted thrust curve**: 50 Hz int16 N from the motor's start, in
+  10-sample batches (at most 64 batches, 12.8 s).
+
+The vehicle and curve come from the live prediction (`motor_prediction`: the
+fill-aware motor and the planner's vehicle), or, with none yet, from the
+reference vehicle (`model/vehicle.json`) and its motor (the 2026-11-16 curve
+scaled as configured). Body `CdA` is the vehicle's `drag_coefficient` at
+Mach 0.3 times the reference area; drogue and main `CdA` follow from the
+recovery descent rates at the site's density (`2 m g / ρ v²`, the main's
+less the drogue's). The source is shown with the stream status.
+
+The upload is acknowledged by the FC's `GT_THRUST_STATUS` (13.5): the
+station sends the config until the status shows it, then the curve batches
+(two frames of two batches per 200 ms turn) from the first batch the FC
+lacks, until it holds them all. The FC then reports `Ready` and Launch is
+allowed (section 7, the IGT Launch gate). A config out of range faults the FC
+(reason 6). A new upload in `Ready` takes it back to `Validating` until the
+new curve is complete.
+
+### 13.3 Live stream during the burn
+
+From the station's FC Launch the station bins the DAQ load
+(`LOADCELL_THRUST_LOAD_KG`: KG1000 with the KG50 unloading, `thrust_load.rs`)
+in 20 ms slots on its own receive clock (ms since Launch), from the stream
+start (Launch + 8.1 s). The tare is the median load from Launch + 5 s to the
+stream start (ignored when beyond ±50 kg); thrust = `max(0, load − tare) g`,
+int16 N. An empty slot holds the previous value. A batch (10 slots, 200 ms)
+is built 40 ms after its last slot ends and queued at once (the station
+looks every 50 ms).
+
+The stream ends with the batch in which the thrust has stayed below 5 % of
+the predicted peak (at least 50 N) for 1 s after ignition, or 10 s after the
+predicted ignition with no ignition seen (a hang fire), or at 128 batches
+(25.6 s). That batch carries the END flag; nothing is streamed before Launch
++ 8.1 s or after the end, so the stream lasts about 9 s for the 2026-11-16 motor.
+
+**Frames.** For every new batch (one each 200 ms) the station queues one
+`GT_THRUST` frame with the newest batch and the one before it, so a single lost frame
+costs nothing. The FC's status reports the last contiguous batch it holds;
+when it lacks an older batch that is not yet due, that batch takes the second
+slot instead of the previous one, and with every other new batch one more frame carries
+up to two lacking batches or, once loss has been seen (a gap in the FC's
+status, or a resend, in the last 3 s), a third copy (the newest batch and the
+one two before it). A batch is resent at most every 400 ms and never once it
+is due at the FC (13.4).
+
+**Priority.** `GT_THRUST` has schema priority 0, the lowest lane of the
+station's radio writer (`radio_io` backlog): ABORT (which bypasses the turn),
+its FLIGHT_STATE, heartbeats, receipts, time sync and every command go
+before it. The stream is never a command (`RECOVERY_CONTROL_TYPES`,
+`is_command_payload` exclude it), so it cannot delay one; at worst a frame
+waits for the next turn.
+
+**Budget.** A frame is a 46 B payload, a 72 B SEDSnet packet (76 B with the
+UART header). Base: 5 frames/s, about 380 B/s, for the stream's ~9 s. With
+loss at most 7.5 frames/s (about 570 B/s); the protocol model averages 5.6
+frames/s at 50 % loss. It lives in the station's existing window of each turn
+(214 B, `docs/backend/radio-slot-grid.md`) and changes no radio share.
+
+The FC plays the batch for each 20 ms on the delayed timeline, interpolating
+between samples. Radio jitter (50–400 ms) and resends within the 1 s delay
+change nothing in the flight.
+
+### 13.4 Fallback to the predicted curve
+
+A batch still missing at the moment it is due (both of its copies lost and
+no resend in time) is filled from the predicted curve for its 200 ms, aligned
+on the live ignition (the predicted curve's own 5 % crossing placed at the
+stream's), or on the predicted ignition when the stream showed none, and
+scaled to the live level (the ratio of the last live sample to the predicted
+curve there, 0.5–2: a prediction for another fill or impulse does not jump
+the thrust); the next
+batch that is there is live again. Ten batches in a row missing (2 s: the
+stream stopped, or lags past the delay) switch the FC to the predicted curve
+**for the rest of the flight**. Before the predicted ignition, with no live
+ignition seen, a missing batch is the quiet pad (zero thrust) and the stream
+may still catch up. After the END batch the thrust is zero.
+
+With the 1 s delay a batch has about 0.8 s between being built and being
+due: room for its own frame, the copy in the next frame and, once loss has
+been seen, a third copy; a NAK resend rarely arrives in time, so the station
+resends only batches not yet due (a late one would only take the slot of a
+useful copy). The station-side protocol model
+(`thrust_stream_tests.rs`, `loss_sweep_keeps_the_stream_inside_the_playback_delay`,
+40 runs per loss, independent loss both ways, 50–400 ms latency) gives:
+
+| Loss (each way) | Runs that fill any batch | Batches filled per run (of ~37 after ignition) | Runs that fall back for good | Frames/s (max) |
+| --- | --- | --- | --- | --- |
+| 0 % | 0/40 | 0 | 0/40 | 4.8 |
+| 10 % | 9/40 | 0.2 | 0/40 | 5.8 |
+| 30 % | 30/40 | 1.7 | 0/40 | 6.0 |
+| 50 % | 39/40 | 4.7 | 0/40 | 6.0 |
+
+A filled batch is the predicted curve for 200 ms, aligned on the live
+ignition, so the flight stays close to the live one (the FirmwareSimulator
+sweep in `docs/firmware-sim.md` flies it).
+
+### 13.5 Wire format
+
+`GT_THRUST` (station → FC, `Static UInt8 × 46`, `reliable: Off`, priority 0),
+little-endian:
+
+| Byte | Field |
+| --- | --- |
+| 0 | bits 0..1 kind (0 live, 1 predicted, 2 config); bit 2 batch A ends the stream; bit 3 batch B present; bit 4 batch B ends the stream |
+| 1 | session (the station's upload number; the FC ignores other sessions) |
+| live/predicted: 2..3, 4..5 | seq of batch A, of batch B (0xFFFF none) |
+| live/predicted: 6..25, 26..45 | batch A, batch B: 10 × int16 N |
+| config: 2..3 | predicted batches |
+| config: 4..5 | playback delay, ms |
+| config: 8..11, 12..15 | stream start, predicted ignition, ms after Launch |
+| config: 16..39 | float32: dry kg, propellant kg, body CdA, drogue CdA, main CdA, N per LSB (1.0) |
+
+Live batch *n* covers ms `stream_start + 200 n + 20 i` after Launch;
+predicted batch *n* covers ms `200 n + 20 i` after the motor's start.
+
+`GT_THRUST_STATUS` (FC → station, `Static UInt8 × 14`, `reliable: Off`):
+
+| Byte | Field |
+| --- | --- |
+| 0 | session |
+| 1 | bits 0..2 state: 0 off, 1 loading, 2 ready, 3 live, 4 fallback (for good), 5 ended, 6 dropped (real motion), 7 stopped; bit 3 config held, bit 4 curve complete, bit 5 live ignition seen |
+| 2..3 | contiguous live batches held (the next one needed) |
+| 4..5 | highest live batch + 1 |
+| 6..7 | contiguous predicted batches held |
+| 8..9 | batch playing now (0xFFFF none) |
+| 10..11 | thrust in use, int16 N |
+| 12..13 | live batches filled from the predicted curve |
+
+Sent every 200 ms while something changed, else every second, while the
+thrust source is selected, and three times after it stops. RF forwards both
+types without code or schema of its own (RFBoard26
+`docs/data-pipeline.md` 4.2).
+
+### 13.6 Gates and safety
+
+- **Station:** `IgtThrust` only in integrated_ground_test, by the ticketed
+  review; the stream only in integrated_ground_test, only while the FC's
+  fresh status shows this station's session selected, never from an RRLS.
+- **FC:** only from `Startup`, before Postinit/Launch, with the station heard
+  and no admitted flight (as `IgtEnter`); upload only while `Validating`
+  (or a new session in `Ready`); `GT_THRUST` only from the station controller
+  (the `LAUNCH_SITE` admission). Live data is used only in `Sim`.
+- **Pyros:** the ground-test gate of section 5, unchanged: dry-run while the
+  mode is not `Off` and LIVE PYRO is not armed.
+- **Real motion:** in `Sim` the FC watches its real sensors: a per-axis
+  low-pass (0.5 s) of the real accelerometer above 3 g for 0.3 s, or the real
+  barometer more than 100 m above the pad for 0.5 s. Either means the vehicle
+  is actually moving (the stand holds it; vibration averages out of the
+  low-pass, a plume's pressure transient is short and small): the FC drops the
+  thrust flight at once — mode `Fault`, reason 9, real sensors, and the pyro
+  outputs **live** (`live_pyro` set), so a vehicle really flying is recovered
+  by its normal logic. A real flight's boost trips the accelerometer check
+  in about 0.8 s.
+- **Abort:** unchanged. Stop/Abort/reset ends the mode (`Off`), the FC's
+  stream state becomes `stopped` and the station stops sending.
+- No automatic abort, deployment, fill or pyro behaviour changes beyond the
+  above; the flight image has none of this code.
+
+### 13.7 Station view
+
+`GET /api/igt` and `IgtStatus` carry `thrust_stream` while the station is in
+integrated_ground_test and the FC reports the thrust source:
+
+```
+{state: "loading"|"ready"|"live"|"fallback"|"ended"|"dropped"|"stopped"|"no_status",
+ state_label, level: "ok"|"info"|"warning", session,
+ fc_acked_seq: u16|null, batches_built, predicted_batches, predicted_acked,
+ frames_sent, resends, resend_percent: u16|null, thrust_n: i16|null,
+ fc_patched_batches,
+ curve_source, rows: [{label, value, level}]}
+```
+
+The client shows `rows` as given, under the IGT banner. The status is
+republished when the state changes and at most once a second for counters.
+
+### 13.8 Procedure differences
+
+1. Load the FC image built with `--ground-test-thrust`, then steps 2–4 of
+   section 12. No SD-card CSVs are needed.
+2. Ground test > **Enter ground test (thrust)** (confirm). The station uploads
+   the vehicle and curve; wait for FC IGT `Ready` (the stream status shows
+   the curve batches held).
+3. Optional LIVE PYRO, fill and Launch as in section 12.
+4. The banner shows the stream: live, fallback (predicted curve) or stopped,
+   the FC's acked batch and the resends.

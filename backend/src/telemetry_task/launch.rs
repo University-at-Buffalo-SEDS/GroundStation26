@@ -318,6 +318,13 @@ pub(super) async fn send_flight_computer_launch(
         &[ValveBoardCommands::Sequence as u8],
     );
     flush_command_tx(&router, "FC and valve Launch command tx");
+    // The thrust source's stream timeline starts at the FC Launch.
+    if crate::runtime_mode::is_igt() {
+        state
+            .igt
+            .thrust_stream
+            .on_launch(crate::telemetry_task::get_current_timestamp_ms() as i64);
+    }
     let flight_command_sent = true;
     let valve_command_sent = true;
     if flight_command_sent || valve_command_sent {

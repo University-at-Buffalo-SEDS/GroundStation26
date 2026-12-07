@@ -646,6 +646,13 @@ pub(crate) fn refresh(
 }
 
 /// In flight: the prediction stays as it was before the launch.
+/// The predicted motor and the vehicle the integrated ground test's thrust
+/// source uploads to the FC (igt::thrust_stream), when a prediction exists.
+pub(crate) fn thrust_upload_basis() -> Option<(Motor, Config)> {
+    let inner = rt().lock().unwrap();
+    inner.ctx.as_ref().map(|c| (c.motor.clone(), c.cfg.clone()))
+}
+
 pub(crate) fn mark_frozen() {
     if let Some(p) = rt().lock().unwrap().prediction.as_mut() {
         p.frozen = true;

@@ -356,6 +356,15 @@ pub(in crate::telemetry_task) fn prepare_derived_loadcell_rows(
         let load = with_thrust_load(sample.sender_id, |live| {
             live.load(sample.ts_ms, calibrated_value, t0)
         });
+        // The integrated ground test's thrust source streams the DAQ load.
+        if let Some(kg) =
+            load.filter(|_| sample.sender_id == crate::types::Board::DaqBoard.sender_id())
+        {
+            state
+                .igt
+                .thrust_stream
+                .observe_load(sample.ts_ms, f64::from(kg));
+        }
         rows.push((crate::thrust_load::DERIVED_DATA_TYPE, vec![load]));
     }
     let config_json = serde_json::json!({"calibration":cfg,
