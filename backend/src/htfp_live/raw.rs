@@ -32,6 +32,7 @@ pub(super) fn checked_volts(s: &SampleIn, counts: &mut Counts, bad: &mut bool) -
 /// Database writes one accepted sample takes: its `HTFP_LIVE` row when it
 /// has a calibrated value, one row per raw value, and a source row when its
 /// sources differ from `last`.
+#[cfg(test)]
 pub(super) fn writes(r: &Reading, last: Option<[Option<f32>; 4]>) -> usize {
     usize::from(r.values().iter().any(Option::is_some))
         + r.volts.iter().flatten().count()
@@ -40,18 +41,6 @@ pub(super) fn writes(r: &Reading, last: Option<[Option<f32>; 4]>) -> usize {
 
 fn source_changed(r: &Reading, last: Option<[Option<f32>; 4]>) -> bool {
     last != Some(r.source)
-}
-
-/// Database writes of a batch of accepted samples.
-pub(super) fn batch_writes(samples: &[Reading], mut last: Option<[Option<f32>; 4]>) -> usize {
-    samples
-        .iter()
-        .map(|r| {
-            let n = writes(r, last);
-            last = Some(r.source);
-            n
-        })
-        .sum()
 }
 
 /// Records one sample through `write(data_type, values)`; false as soon as

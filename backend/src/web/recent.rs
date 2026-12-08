@@ -212,7 +212,7 @@ pub(super) async fn get_recent(
         return Json(recent_rows_for_request(rows, cutoff, &params)).into_response();
     }
 
-    let db = state.telemetry_db_pool();
+    let db = state.telemetry_read_pool();
     let Some(now_ms) =
         sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(timestamp_ms) FROM telemetry")
             .fetch_one(&db)
@@ -255,7 +255,7 @@ pub(super) async fn stream_recent_rows_response(state: Arc<AppState>) -> Respons
     let now_ms = if let Some(now_ms) = latest_cache_ts {
         now_ms
     } else {
-        let db = state.telemetry_db_pool();
+        let db = state.telemetry_read_pool();
         if let Some(now_ms) =
             sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(timestamp_ms) FROM telemetry")
                 .fetch_one(&db)
@@ -290,54 +290,71 @@ pub(super) async fn stream_recent_rows_response(state: Arc<AppState>) -> Respons
     let mut replay = history_calibration(&state);
     tokio::spawn(async move {
         if let Some(end_ms) = db_end_ms {
-            let db = state_for_task.telemetry_db_pool();
+            let db = state_for_task.telemetry_read_pool();
             let volts_from_id = crate::telemetry_db::loadcell_volts_from_id(&db).await;
-            let mut rows = sqlx::query(
-                r#"
-                SELECT
-                    id,
-                    timestamp_ms,
-                    source_timestamp_ms,
-                    data_type,
-                    sender_id,
-                    values_json,
-                    payload_json,
-                    over_range
-                FROM telemetry
-                WHERE timestamp_ms BETWEEN ? AND ?
-                ORDER BY timestamp_ms ASC
-                "#,
-            )
-            .bind(cutoff)
-            .bind(end_ms)
-            .fetch(&db);
-
-            while let Ok(Some(row)) = rows.try_next().await {
-                let telemetry_row = TelemetryRow {
-                    timestamp_ms: row.get::<i64, _>("timestamp_ms"),
-                    data_type: crate::telemetry_schema::canonical_type_name(
-                        &row.get::<String, _>("data_type"),
-                    )
-                    .to_string(),
-                    sender_id: row.get::<String, _>("sender_id"),
-                    values: recorded_values_from_row(&row, volts_from_id),
-                    over_range: over_range_from_row(&row).0,
-                    over_range_low: over_range_from_row(&row).1,
-                };
-                crate::telemetry_provenance::note(
-                    &telemetry_row,
-                    row.get::<Option<i64>, _>("source_timestamp_ms")
-                        .and_then(|source| {
-                            crate::telemetry_provenance::canonical_source(
-                                source,
-                                crate::telemetry_task::procedure_clock::timestamp_ms(),
-                            )
-                        }),
-                );
-                for row in replay.project(telemetry_row) {
-                    if send_ndjson_row(&tx, &row).await.is_err() {
-                        return;
+            // Page by page: the connection goes back to the pool before a
+            // page is sent, so a slow client holds no database connection
+            // (and no read snapshot that keeps the WAL from checkpointing).
+            let mut after = (cutoff, i64::MIN);
+            loop {
+                let page = sqlx::query(
+                    r#"
+                    SELECT
+                        id,
+                        timestamp_ms,
+                        source_timestamp_ms,
+                        data_type,
+                        sender_id,
+                        values_json,
+                        payload_json,
+                        over_range
+                    FROM telemetry
+                    WHERE timestamp_ms >= ? AND timestamp_ms <= ?
+                      AND (timestamp_ms > ? OR id > ?)
+                    ORDER BY timestamp_ms ASC, id ASC
+                    LIMIT ?
+                    "#,
+                )
+                .bind(after.0)
+                .bind(end_ms)
+                .bind(after.0)
+                .bind(after.1)
+                .bind(RECENT_STREAM_PAGE_ROWS)
+                .fetch_all(&db)
+                .await
+                .unwrap_or_default();
+                let full = page.len() as i64 == RECENT_STREAM_PAGE_ROWS;
+                for row in page {
+                    after = (row.get::<i64, _>("timestamp_ms"), row.get::<i64, _>("id"));
+                    let telemetry_row = TelemetryRow {
+                        timestamp_ms: row.get::<i64, _>("timestamp_ms"),
+                        data_type: crate::telemetry_schema::canonical_type_name(
+                            &row.get::<String, _>("data_type"),
+                        )
+                        .to_string(),
+                        sender_id: row.get::<String, _>("sender_id"),
+                        values: recorded_values_from_row(&row, volts_from_id),
+                        over_range: over_range_from_row(&row).0,
+                        over_range_low: over_range_from_row(&row).1,
+                    };
+                    crate::telemetry_provenance::note(
+                        &telemetry_row,
+                        row.get::<Option<i64>, _>("source_timestamp_ms")
+                            .and_then(|source| {
+                                crate::telemetry_provenance::canonical_source(
+                                    source,
+                                    crate::telemetry_task::procedure_clock::timestamp_ms(),
+                                )
+                            }),
+                    );
+                    for row in replay.project(telemetry_row) {
+                        if send_ndjson_row(&tx, &row).await.is_err() {
+                            return;
+                        }
                     }
+                }
+                if !full {
+                    break;
                 }
             }
         }
@@ -366,6 +383,8 @@ pub(super) async fn stream_recent_rows_response(state: Arc<AppState>) -> Respons
     )
         .into_response()
 }
+/// Rows per database page of a streamed reseed.
+pub(super) const RECENT_STREAM_PAGE_ROWS: i64 = 2_000;
 pub(super) async fn send_ndjson_row(
     tx: &mpsc::Sender<Vec<u8>>,
     row: &TelemetryRow,
@@ -386,7 +405,7 @@ pub(super) async fn load_recent_rows_from_db(
         return Vec::new();
     }
 
-    let db = state.telemetry_db_pool();
+    let db = state.telemetry_read_pool();
     let volts_from_id = crate::telemetry_db::loadcell_volts_from_id(&db).await;
     let rows_db = sqlx::query(
         r#"

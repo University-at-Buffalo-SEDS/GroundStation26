@@ -11,7 +11,7 @@ pub(super) async fn get_valve_state(
         return response;
     }
     // Latest valve state row: data_type = 'VALVE_STATE'
-    let db = state.telemetry_db_pool();
+    let db = state.telemetry_read_pool();
     let row = sqlx::query(
         r#"
         SELECT timestamp_ms, values_json, payload_json
@@ -76,7 +76,7 @@ pub(super) async fn get_gps(
         .into_response();
     }
 
-    let db = state.telemetry_db_pool();
+    let db = state.telemetry_read_pool();
     // Prefer the normalized GPS stream, but keep compatibility with older row tags.
     let row = sqlx::query(
         r#"

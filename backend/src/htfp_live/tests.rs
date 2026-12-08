@@ -347,7 +347,8 @@ async fn a_busy_recorder_is_a_503_with_retry_after() {
     let _guard = TEST_LOCK.lock().await;
     reset_for_test();
     let root = TestDirectory::new();
-    // 64 slots, half reserved for the station: 40 samples do not fit.
+    // A recorder queue with room for 10 writes: 40 samples do not fit.
+    queue::reset_for_test(10);
     let (state, mut rx) = station(&root, 64).await;
     let now = now_ms();
     let body = serde_json::to_string(&batch(

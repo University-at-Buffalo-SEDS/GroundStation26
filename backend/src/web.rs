@@ -21,7 +21,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, get_service, post},
 };
-use futures::{SinkExt, StreamExt, TryStreamExt, stream};
+use futures::{SinkExt, StreamExt, stream};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView};
@@ -101,6 +101,8 @@ fn software_command_clock_ms() -> u64 {
 
 #[cfg(test)]
 mod display_history_tests;
+#[cfg(test)]
+mod recent_reader_tests;
 
 fn wants_ndjson(headers: &HeaderMap) -> bool {
     headers

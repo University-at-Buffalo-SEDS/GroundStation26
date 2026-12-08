@@ -107,6 +107,12 @@ impl AppState {
     pub fn telemetry_db_pool(&self) -> SqlitePool {
         self.db.lock().unwrap().clone()
     }
+    /// The live recording for HTTP readers: read-only connections beside
+    /// the DB worker's own (`telemetry_db::read_pool`).
+    pub fn telemetry_read_pool(&self) -> SqlitePool {
+        let path = self.telemetry_db_path();
+        crate::telemetry_db::read_pool::reader(&path, self.telemetry_db_pool())
+    }
     pub fn telemetry_db_path(&self) -> String {
         self.db_path.lock().unwrap().clone()
     }

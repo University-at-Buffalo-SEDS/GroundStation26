@@ -9,9 +9,13 @@
 //! HTFP values are display and record only: they never reach the telemetry
 //! task, the overpressure monitor, Abort, fill, the Launch mass gate, the
 //! DAQ's dead chamber PT check, sequencing or any other automatic decision.
-//! The handler only takes short locks of its own, never awaits the database
-//! queue (a full queue is a 503 to the client), and leaves half of that queue
-//! free for the station's own telemetry.
+//! The handler only takes short locks of its own and never awaits the
+//! database: accepted samples go to a bounded recorder queue
+//! ([`queue`]) that a background task hands to the DB queue while half of
+//! that stays free for the station's own telemetry (a full recorder queue is
+//! a 503 with Retry-After). The upload authorization is cached
+//! ([`auth_cache`]) so a slow session database delays no batch. Every
+//! request is kept in [`ingest_log`] (last outcomes, refusals, silences).
 use crate::auth::Permission;
 use crate::chamber_source::PressureRole;
 use crate::state::AppState;
@@ -24,9 +28,12 @@ use axum::{Json, Router, routing};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, OnceLock};
 
+mod auth_cache;
 pub(crate) mod calibration;
 pub(crate) mod calibration_upload;
 pub(crate) mod chamber_source;
+pub(crate) mod ingest_log;
+pub(crate) mod queue;
 mod raw;
 pub(crate) mod station_cal;
 pub(crate) mod tank_source;
@@ -35,6 +42,8 @@ pub const SOURCE: &str = "HTFP";
 pub const DATA_TYPE: &str = "HTFP_LIVE";
 pub const SCHEMA: &str = "gs26.htfp-live.v1";
 pub const ROUTE: &str = "/api/ingest/live/HTFP";
+/// The same status as `GET ROUTE`.
+pub const STATUS_ROUTE: &str = "/api/ingest/live/HTFP/status";
 pub const MAX_SAMPLES_PER_BATCH: usize = 1_000;
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
 /// Rate limits over a one-second window.
@@ -44,11 +53,12 @@ pub const MAX_SAMPLES_PER_S: u32 = 2_500;
 pub const DISPLAY_BIN_MS: i64 = 20;
 /// Clock skew of the newest sample against GS network time (now - utc_ms):
 /// accepted silently inside [-FUTURE_OK, LATE_OK], accepted and flagged up to
-/// [-FUTURE_REJECT, LATE_REJECT], refused beyond.
+/// [-FUTURE_REJECT, LATE_REJECT], refused beyond. LATE_REJECT is long so the
+/// HTFP can resend what it buffered through an outage (`limits.max_late_ms`).
 pub const FUTURE_OK_MS: i64 = 250;
 pub const LATE_OK_MS: i64 = 5_000;
 pub const FUTURE_REJECT_MS: i64 = 2_000;
-pub const LATE_REJECT_MS: i64 = 30_000;
+pub const LATE_REJECT_MS: i64 = 300_000;
 /// Retry hint for 429/503.
 pub const RETRY_AFTER_MS: u64 = 500;
 /// `kg1000_absent` batches, per-field validation (one bad value nulls only
@@ -69,10 +79,14 @@ pub const FEATURES: &[&str] = &[
 pub struct Limits {
     pub batches_per_s: u32,
     pub samples_per_s: u32,
+    /// The latest a batch's newest sample may be (GS network time minus
+    /// `utc_ms`) and still be recorded: keep unsent samples this long.
+    pub max_late_ms: i64,
 }
 pub const LIMITS: Limits = Limits {
     batches_per_s: MAX_BATCHES_PER_S,
     samples_per_s: MAX_SAMPLES_PER_S,
+    max_late_ms: LATE_REJECT_MS,
 };
 /// Sane value ranges; a sample outside them is dropped and counted.
 pub const KG1000_RANGE: (f64, f64) = (-200.0, 1_500.0);
@@ -222,6 +236,9 @@ pub struct Reply {
     /// (`GET /api/ingest/live/HTFP/calibration`): fetch it when it differs
     /// from the one the HTFP follows.
     pub htfp_calibration_revision: u64,
+    /// The recorded samples' `utc_ms` (the ingest log's backfill count).
+    #[serde(skip)]
+    pub accepted_utc_ms: Vec<i64>,
 }
 
 /// One display bin of accepted samples.
@@ -602,9 +619,8 @@ fn launch_clock_parts(state: &AppState) -> (LaunchClockMsg, Option<i64>) {
     (presented, t0)
 }
 
-/// Free DB queue slots this ingest must leave for the station's telemetry.
 fn db_reserve(state: &AppState) -> usize {
-    state.db_queue_tx.max_capacity() / 2
+    queue::db_reserve(state)
 }
 
 fn telemetry_write(
@@ -744,6 +760,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         tank_pressure_source: tank_to_network(choice),
         chamber_pressure_source: chamber_to_network(chamber_choice),
         htfp_calibration_revision: calibration::revision(),
+        accepted_utc_ms: Vec::new(),
     };
     let refuse = |stream: &mut Stream,
                   mut reply: Reply,
@@ -821,33 +838,36 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         &calibration::current(),
         to_network(t0),
     );
-    let needed = raw::batch_writes(&accepted.samples, stream.last_source);
-    if state.db_queue_tx.capacity() < needed + db_reserve(state) {
+    // The batch's DB writes go to the recorder queue, all or none.
+    let mut writes = Vec::new();
+    let mut last_source = stream.last_source;
+    for r in &accepted.samples {
+        raw::record(r, &mut last_source, |data_type, values| {
+            writes.push(telemetry_write(r.utc_ms, data_type, SOURCE, values));
+            true
+        });
+    }
+    if !queue::push(writes) {
+        let queued = queue::snapshot();
         return refuse(
             stream,
             reply,
             StatusCode::SERVICE_UNAVAILABLE,
             "busy",
-            "the station recorder is busy; resend this batch after retry_after_ms (samples at or before last_accepted_utc_ms are dropped as duplicates)".into(),
+            format!(
+                "the station recorder is busy ({} of {} queued writes waiting for the database); resend this batch after retry_after_ms (samples at or before last_accepted_utc_ms are dropped as duplicates)",
+                queued.queued, queued.capacity
+            ),
             Some(RETRY_AFTER_MS),
         );
     }
-    let mut recorded = 0usize;
-    for r in &accepted.samples {
-        if !raw::record(r, &mut stream.last_source, |data_type, values| {
-            state
-                .db_queue_tx
-                .try_send(telemetry_write(r.utc_ms, data_type, SOURCE, values))
-                .is_ok()
-        }) {
-            break;
-        }
-        recorded += 1;
-        stream.last_accepted_utc_ms = Some(r.utc_ms);
+    stream.last_source = last_source;
+    let recorded = accepted.samples.len();
+    reply.accepted_utc_ms = accepted.samples.iter().map(|r| r.utc_ms).collect();
+    if let Some(last) = accepted.samples.last() {
+        stream.last_accepted_utc_ms = Some(last.utc_ms);
     }
-    let mut counts = accepted.counts;
-    let partial = recorded < accepted.samples.len();
-    counts.accepted = recorded;
+    let counts = accepted.counts;
     for (total, add) in [
         (&mut stream.totals.accepted, counts.accepted),
         (&mut stream.totals.duplicates, counts.duplicates),
@@ -922,6 +942,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         }
     }
     drop(guard);
+    queue::drain(state);
     announce(state, message);
     announce(state, chamber_message);
     // The HTFP chamber PT is no longer copied into the DAQ chamber channel:
@@ -960,15 +981,6 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     }
     if reply.counts.chamber_psi_missing > 0 {
         reply.flags.push("chamber_psi_missing");
-    }
-    if partial {
-        reply.status = "partial";
-        reply.code = Some("busy");
-        reply.message = Some(
-            "the station recorder filled; resend the samples after last_accepted_utc_ms".into(),
-        );
-        reply.retry_after_ms = Some(RETRY_AFTER_MS);
-        return (StatusCode::SERVICE_UNAVAILABLE, reply);
     }
     (StatusCode::OK, reply)
 }
@@ -1010,22 +1022,77 @@ async fn post_batch(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    if let Err(response) =
-        crate::web::authorize_headers(&state, &headers, Permission::UploadBoardData).await
-    {
-        return response;
+    let started = std::time::Instant::now();
+    let parsed = serde_json::from_slice::<Batch>(&body);
+    let (stream_id, seq, samples) = parsed.as_ref().map_or((None, None, 0), |b| {
+        (Some(b.stream_id.clone()), b.seq, b.samples.len())
+    });
+    let mut accepted_utc_ms = Vec::new();
+    let (response, reply, early_code) =
+        ingest_request(&state, &headers, parsed, &mut accepted_utc_ms).await;
+    let status = response.status();
+    let outcome = ingest_log::BatchOutcome {
+        received_utc_ms: now_ms(),
+        stream_id,
+        seq,
+        samples,
+        accepted: reply.as_ref().map_or(0, |r| r.counts.accepted),
+        duplicates: reply.as_ref().map_or(0, |r| r.counts.duplicates),
+        http_status: status.as_u16(),
+        status: reply
+            .as_ref()
+            .map_or(if status.is_success() { "ok" } else { "error" }, |r| {
+                r.status
+            }),
+        code: reply.as_ref().map_or_else(
+            || early_code.or_else(|| (!status.is_success()).then(|| refusal_code(status))),
+            |r| r.code,
+        ),
+        duration_ms: started.elapsed().as_secs_f64() * 1e3,
+    };
+    ingest_log::record(outcome, &accepted_utc_ms);
+    response
+}
+
+/// The `code` of a refusal made before the batch reached the stream state.
+fn refusal_code(status: StatusCode) -> &'static str {
+    match status {
+        StatusCode::UNAUTHORIZED => "unauthorized",
+        StatusCode::FORBIDDEN => "forbidden",
+        StatusCode::PAYLOAD_TOO_LARGE => "batch_too_large",
+        StatusCode::BAD_REQUEST => "bad_request",
+        _ => "error",
     }
-    let batch: Batch = match serde_json::from_slice(&body) {
+}
+
+/// One ingest request: the response, its reply when the batch reached the
+/// stream state, or else the refusal's `code` when it has one.
+/// `accepted_utc_ms` gets the recorded samples' times.
+async fn ingest_request(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    parsed: Result<Batch, serde_json::Error>,
+    accepted_utc_ms: &mut Vec<i64>,
+) -> (Response, Option<Reply>, Option<&'static str>) {
+    if let Err(response) = auth_cache::authorize(state, headers).await {
+        return (response, None, None);
+    }
+    let batch = match parsed {
         Ok(batch) => batch,
         Err(err) => {
-            return error_response(StatusCode::BAD_REQUEST, "invalid_json", err.to_string());
+            return (
+                error_response(StatusCode::BAD_REQUEST, "invalid_json", err.to_string()),
+                None,
+                Some("invalid_json"),
+            );
         }
     };
     if let Err((status, code, message)) = check_batch(&batch) {
-        return error_response(status, code, message);
+        return (error_response(status, code, message), None, Some(code));
     }
-    let (status, reply) = handle_batch(&state, batch, now_ms());
-    reply_json(status, &reply)
+    let (status, mut reply) = handle_batch(state, batch, now_ms());
+    *accepted_utc_ms = std::mem::take(&mut reply.accepted_utc_ms);
+    (reply_json(status, &reply), Some(reply), None)
 }
 
 fn error_response(status: StatusCode, code: &'static str, message: String) -> Response {
@@ -1071,6 +1138,11 @@ pub struct Status {
     /// `HTFP_LIVE_SOURCE`: `[kg1000, kg50, load_kg, psi]`, each the station
     /// HTFP calibration revision, -1 (the HTFP's own value) or null.
     pub value_sources: [Option<f32>; 4],
+    /// The recorder queue between this ingest and the database.
+    pub recorder_queue: queue::RecorderQueue,
+    /// Silences, refusals per reason and the last batch outcomes.
+    #[serde(flatten)]
+    pub ingest: ingest_log::Snapshot,
 }
 
 pub(crate) fn status(state: &AppState, now: i64) -> Status {
@@ -1104,6 +1176,8 @@ pub(crate) fn status(state: &AppState, now: i64) -> Status {
         calibration_revision: s.calibration_revision,
         calibration_current: false,
         value_sources: s.last_source.unwrap_or_default(),
+        recorder_queue: queue::snapshot(),
+        ingest: ingest_log::snapshot(now),
     };
     status.calibration_current =
         status.calibration_revision == Some(status.htfp_calibration_revision);
@@ -1138,6 +1212,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
                 .post(post_batch)
                 .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
         )
+        .route(STATUS_ROUTE, routing::get(get_status))
         .merge(calibration::routes())
 }
 
@@ -1150,6 +1225,7 @@ pub(crate) async fn service(
     state: Arc<AppState>,
     mut shutdown_rx: tokio::sync::broadcast::Receiver<()>,
 ) {
+    tokio::spawn(queue::drainer(state.clone(), shutdown_rx.resubscribe()));
     let mut rows = state.ws_tx.subscribe();
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(200));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1159,6 +1235,7 @@ pub(crate) async fn service(
         tokio::select! {
             _ = shutdown_rx.recv() => break,
             _ = tick.tick() => {
+                ingest_log::check_silence(now_ms());
                 let (_, t0) = launch_clock_parts(&state);
                 let clock = clock_ms();
                 let (message, chamber_message) = {
@@ -1245,6 +1322,9 @@ pub(crate) fn silence_stream_for_test() {
 #[cfg(test)]
 pub(crate) fn reset_for_test() {
     *ingest() = Ingest::default();
+    queue::reset_for_test(queue::MAX_QUEUED_WRITES);
+    ingest_log::reset_for_test();
+    auth_cache::reset_for_test();
     crate::htfp_chamber_feed::reset_for_test();
     calibration::reset_for_test();
 }
@@ -1254,6 +1334,9 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod raw_tests;
+
+#[cfg(test)]
+mod dropout_tests;
 
 #[cfg(test)]
 mod station_cal_tests;

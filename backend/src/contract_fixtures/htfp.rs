@@ -12,6 +12,12 @@ const VOLATILE: &[&str] = &[
     "clock_skew_ms",
     "last_accepted_utc_ms",
     "last_batch_age_ms",
+    "received_utc_ms",
+    "duration_ms",
+    "started_utc_ms",
+    "ended_utc_ms",
+    "gap_ms",
+    "current_gap_ms",
     "reason",
     "message",
 ];
@@ -171,11 +177,13 @@ pub(super) async fn htfp_live(out: &mut Fixtures) {
     htfp_calibration(out, &state, now).await;
 
     crate::htfp_live::reset_for_test();
+    // A recorder queue with room for 10 writes: 50 samples do not fit.
+    crate::htfp_live::queue::reset_for_test(10);
     let busy_root = TestDirectory::new();
     let (busy, _rx) = station(&busy_root, 64).await;
     let full = batch(
         "htfp-boot-3f2a",
-        (0..40).map(|i| sample(now - 50 + i)).collect(),
+        (0..50).map(|i| sample(now - 60 + i)).collect(),
     );
     let (status, _, mut reply) = post(
         &busy,

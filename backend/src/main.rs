@@ -344,7 +344,7 @@ async fn main() -> anyhow::Result<()> {
 
     // --- Channels ---
     let (cmd_tx, cmd_rx) = mpsc::channel(32);
-    let db_work_queue_size = env_usize("GS_DB_WORK_QUEUE_SIZE", 8_192, 1024, 262_144);
+    let db_work_queue_size = env_usize("GS_DB_WORK_QUEUE_SIZE", 32_768, 1024, 262_144);
     let (db_queue_tx, db_queue_rx) = mpsc::channel::<DbQueueItem>(db_work_queue_size);
     let ws_broadcast_capacity = env_usize("GS_WS_BROADCAST_CAPACITY", 8192, 512, 262_144);
     let board_status_capacity = env_usize("GS_BOARD_STATUS_BROADCAST_CAPACITY", 256, 64, 4096);

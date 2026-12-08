@@ -7,6 +7,8 @@ use time::OffsetDateTime;
 use time::format_description::FormatItem;
 use tokio::time::Duration;
 
+pub mod read_pool;
+
 pub const DEFAULT_TELEMETRY_DB_FILENAME: &str = "groundstation.db";
 
 #[derive(Debug, Clone)]
@@ -573,6 +575,8 @@ pub fn sqlite_sidecars_present(db_path: &str) -> Vec<String> {
 }
 
 pub async fn close_and_finalize_sqlite(db: SqlitePool, db_path: &str) {
+    // Finalization switches the journal mode: no reader may hold the file.
+    read_pool::close_for(db_path, Duration::from_secs(2)).await;
     if !db.is_closed() {
         flush_sqlite_journals(&db).await;
         db.close().await;

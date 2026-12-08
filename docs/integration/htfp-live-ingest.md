@@ -42,8 +42,9 @@ the Launch mass gate, the DAQ's dead chamber PT check (`chamber_no_signal`),
 sequencing or any other automatic decision; the HTFP chamber value included
 (test `htfp_live::tests::htfp_chamber_pressure_never_reaches_any_automatic_action`). The ingest handler
 runs in its own HTTP task, takes only its own short locks, never waits on the
-station's database queue (a busy recorder is a `503` to the client) and keeps
-half of that queue free for the station's own telemetry, so it cannot delay
+station's database (accepted samples go to a bounded recorder queue; a full
+one is a `503` to the client) and keeps half of the database queue free for
+the station's own telemetry, so it cannot delay
 the safety task or a manual Abort. The tank source selector reads the Valve
 Board PT from the live display broadcast and notes Valve Board PT fault
 reports with a lock-free store; it changes nothing the protection uses. The
@@ -141,9 +142,8 @@ DAQ SD file resolved into a recording gets `LOADCELL_WEIGHT_KG` and
 
 ### Why HTTP POST batches
 
-The station records through one bounded database queue; a batch either fits
-above the reserve or is refused, which maps directly onto HTTP status codes
-and `Retry-After`. Each batch is independent and idempotent (samples at or
+The station records through a bounded recorder queue; a batch either fits or
+is refused, which maps directly onto HTTP status codes and `Retry-After`. Each batch is independent and idempotent (samples at or
 before the last accepted `utc_ms` are dropped), so a client resends after any
 failure without session state, reconnect logic or application-level acks. It
 uses the existing Bearer authorization per request, and 5-10 requests per
@@ -339,9 +339,12 @@ Timestamps are GS network time: sync the HTFP clock from
   field's absence is no fault and a value sent anyway is ignored.
 * Clock skew, `clock_skew_ms = GS network now - newest utc_ms` (positive: late):
   - -250 ms to +5 s: accepted;
-  - -2 s to -250 ms, or +5 s to +30 s: accepted, `flags` has `clock_skew`;
+  - -2 s to -250 ms, or +5 s to +5 min: accepted, `flags` has `clock_skew`
+    (late samples are recorded at their `utc_ms`: a resend after an outage);
   - beyond: the batch is refused with `409 clock_skew`; resync the clock (a
-    batch more than 30 s late is not useful live; it belongs in the SD upload).
+    batch more than 5 min late belongs in the SD upload). The late limit is
+    in every reply as `limits.max_late_ms` (300000); a station without it
+    takes 30 s.
 
 ### Responses
 
@@ -356,7 +359,7 @@ Timestamps are GS network time: sync the HTFP clock from
 | `409` | `error` / `stream_conflict` | Another HTFP client (another `stream_id`) sent a batch in the last 2 s: only one streams at a time. Stop the other client; this one takes over once the other has been silent for 2 s (`retry_after_ms` 2000). Nothing of the batch is recorded; `last_accepted_utc_ms` is null. Fixture `integration/htfp-live-reply-stream-conflict.json`. |
 | `413` | `error` / `batch_too_large`, or a body over 256 KiB | Send smaller batches. |
 | `429` | `error` / `rate_limited` | Over the rate limit: wait `retry_after_ms`, resend the same batch. |
-| `503` | `error` / `busy`, or `partial` / `busy` | The recorder is busy: wait `retry_after_ms` (also `Retry-After` in seconds), resend everything after `last_accepted_utc_ms`. |
+| `503` | `error` / `busy` | The recorder queue is full (the station's disk is behind): nothing of the batch was taken. Wait `retry_after_ms` (also `Retry-After` in seconds), resend everything after `last_accepted_utc_ms`. (Stations before the recorder queue could also answer `partial` / `busy`.) |
 
 Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
 
@@ -375,7 +378,7 @@ Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
   "retry_after_ms": null,
   "max_samples_per_batch": 1000,
   "features": ["kg1000_absent", "pressure_absent", "per_field_validation", "raw_volts", "htfp_calibration", "htfp_calibration_upload"],
-  "limits": {"batches_per_s": 20, "samples_per_s": 2500},
+  "limits": {"batches_per_s": 20, "samples_per_s": 2500, "max_late_ms": 300000},
   "launch_clock": {"kind": "t_minus", "anchor_timestamp_ms": 1767225590000, "duration_ms": 10000},
   "t0_utc_ms": 1767225600000,
   "tank_pressure_source": {
@@ -411,15 +414,27 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
 
 * At most 20 batches and 2500 samples per second (one-second window), 1000
   samples and 256 KiB per batch. Over the limit: `429`, `retry_after_ms` 500.
-  Replies advertise the limits as `limits` (`batches_per_s`, `samples_per_s`).
-* The recorder takes a batch only when the station's database queue keeps at
-  least half its capacity free after it; otherwise `503 busy`. A batch that
-  filled it midway is `503 partial`: the samples up to `last_accepted_utc_ms`
-  are recorded.
-* Resending is always safe: everything at or before `last_accepted_utc_ms` is
-  dropped as a duplicate. Keep unacknowledged samples in a bounded buffer (for
-  example 10 s) and drop the oldest when it overflows; the SD upload after the
-  fire is the complete record.
+  Replies advertise the limits as `limits` (`batches_per_s`, `samples_per_s`,
+  `max_late_ms`).
+* A `200` means the batch is in the station's recorder queue (65,536 rows,
+  about a minute of a full-rate stream with raw volts), not yet on disk; a
+  background task hands it to the database queue in order while that queue
+  keeps at least half its capacity free for the station's own telemetry.
+  The handler never waits on the database (nor on the session database: an
+  upload authorization is re-checked in the background, so a revoked token
+  is refused within about 10 s). A full recorder queue is `503 busy` with
+  `Retry-After`, and nothing of that batch is taken.
+* Resending after an outage: resend in time order everything after
+  `last_accepted_utc_ms` (the last reply's), up to `limits.max_late_ms` old.
+  Everything at or before `last_accepted_utc_ms` is dropped as a duplicate,
+  so resending is always safe; a sample before it that the station never got
+  is not filled in (send in order). Late samples are recorded at their
+  `utc_ms` and shown live as they arrive; the batch is flagged `clock_skew`
+  when its newest sample is more than 5 s late. Keep unacknowledged samples
+  for `max_late_ms` (or until the buffer's bound) and drop the oldest when it
+  overflows; the SD upload after the fire is the complete record. Catching up
+  stays inside the rate limit: 2500 samples/s drains a 100 s backlog of a
+  290 samples/s stream in about 13 s.
 
 ### The HTFP client (analog_tears `ui/UI/gs_link.py`)
 
@@ -440,12 +455,14 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
   batches are heartbeats. The UI shows this as its Time sync indicator.
 * Pacing: at most 300 samples per 150 ms batch (2000 samples/s), under the
   2500 samples/s limit even while it drains a backlog.
-* After `429` or `503`: it keeps its buffer (about 10 s at 1 kHz) and waits
+* After `429` or `503`: it keeps its buffer and waits
   `retry_after_ms` before resending everything after `last_accepted_utc_ms`
   (duplicates are dropped). Its status line names which: rate limit or
   recorder busy.
 * After `409 clock_skew`: it drops the samples of that batch and resyncs the
-  clock from the reply. Other refusals (`409 stream_conflict` included) show
+  clock from the reply. It keeps unsent samples for `limits.max_late_ms`
+  (30 s when the reply has none) and resends them in time order after an
+  outage. Its HTTP timeout is 5 s. Other refusals (`409 stream_conflict` included) show
   in its status line; it keeps its buffer and tries again on the next tick.
 * `tank_pressure_disabled` follows the operator setting and is always sent;
   `pressure_role` is sent only for `chamber`; `kg50_absent` is set when the
@@ -517,8 +534,34 @@ pressure now), `htfp_calibration_revision` (section 2.6),
 calibration) and `calibration_current` (`calibration_revision ==
 htfp_calibration_revision`: the HTFP's own values follow the station's
 current calibration), `value_sources` (the last recorded sample's
-`HTFP_LIVE_SOURCE` values). Fixture
+`HTFP_LIVE_SOURCE` values), and for diagnosing gaps from either side:
+
+* `recorder_queue`: `queued` (rows accepted, not yet handed to the database
+  queue), `capacity`, `high_water` (the most queued since the station
+  started).
+* `current_gap_ms`: how long the stream has sent nothing (any request,
+  heartbeats and refusals included), once that is over 2 s; null otherwise.
+* `last_gap`: the last such silence that ended: `stream_id`,
+  `started_utc_ms` (the last request before it), `ended_utc_ms`, `gap_ms`,
+  `backfilled_samples` (samples accepted later whose `utc_ms` lies inside
+  it: what a resend filled in).
+* `refused_by_code`: refused requests since the station started, per `code`
+  (`busy`, `rate_limited`, `clock_skew`, `stream_conflict`, `not_primary`,
+  the `400` codes, `unauthorized`, `forbidden`).
+* `recent_batches`: the last 50 requests, oldest first, each
+  `received_utc_ms`, `stream_id` (null for an unreadable body), `seq`,
+  `samples` (0: a heartbeat), `accepted`, `duplicates`, `http_status`,
+  `status`, `code` and `duration_ms` (the station's time to answer).
+
+`GET /api/ingest/live/HTFP/status` returns the same. Fixture
 `integration/htfp-live-status-calibrated.json`.
+
+The station log has the same: every request at debug (at most one line a
+second, with the count not logged) and a debug summary per minute (batches,
+samples sent and accepted, refusals); each refusal at warn (at most one per
+`code` per 5 s, with the count since); a warning when the stream has sent
+nothing for 2 s and an info line when it resumes, with the gap and how many
+samples from inside it the resuming batch backfilled.
 
 ### 2.6 Station-owned HTFP calibration
 

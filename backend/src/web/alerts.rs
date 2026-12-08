@@ -27,7 +27,7 @@ pub(super) async fn get_alerts(
         return response;
     }
     let minutes = params.minutes.unwrap_or(20);
-    let db = state.telemetry_db_pool();
+    let db = state.telemetry_read_pool();
     let latest_db_ts: Option<i64> = sqlx::query_scalar("SELECT MAX(timestamp_ms) FROM alerts")
         .fetch_one(&db)
         .await
