@@ -34,7 +34,8 @@
         "cubic_zero",
         "quartic",
         "quartic_zero"
-      ]
+      ],
+      "rezero": true
     },
     {
       "id": "KG50",
@@ -58,7 +59,8 @@
         "cubic_zero",
         "quartic",
         "quartic_zero"
-      ]
+      ],
+      "rezero": true
     },
     {
       "id": "IADC",
@@ -81,7 +83,8 @@
         "cubic_zero",
         "quartic",
         "quartic_zero"
-      ]
+      ],
+      "rezero": true
     },
     {
       "id": "CHAMBER_PT",
@@ -105,7 +108,8 @@
         "cubic_zero",
         "quartic",
         "quartic_zero"
-      ]
+      ],
+      "rezero": true
     },
     {
       "id": "htfp_kg1000",
@@ -134,7 +138,8 @@
         "id": "htfp",
         "endpoint": "/api/calibration/htfp"
       },
-      "requires_paired": "HTFP"
+      "requires_paired": "HTFP",
+      "rezero": true
     },
     {
       "id": "htfp_kg50",
@@ -163,7 +168,8 @@
         "id": "htfp",
         "endpoint": "/api/calibration/htfp"
       },
-      "requires_paired": "HTFP"
+      "requires_paired": "HTFP",
+      "rezero": true
     },
     {
       "id": "htfp_pt",
@@ -197,7 +203,8 @@
         "ox_tank": "HTFP Tank PT",
         "chamber": "HTFP Chamber PT",
         "off": "HTFP PT (off)"
-      }
+      },
+      "rezero": true
     }
   ]
 }

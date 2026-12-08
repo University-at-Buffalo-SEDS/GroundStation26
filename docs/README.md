@@ -17,6 +17,8 @@ independently.
 - [Voice chat](backend/crew-voice.md): browser calls, push-to-talk, and microphone controls.
 - [Model animations](backend/model-animations.md): single-stage default and backend
   binding configuration; custom multi-stage profiles remain supported.
+- [Calibration re-zero](backend/calibration-rezero.md): a new zero for one channel from the
+  live stream, fit kept; guards, undo, tare interaction.
 - [GSE sequences](backend/gse-sequences.md): grouped control and equipment scene.
 - [Per-account client settings](backend/client-settings.md): watch companion preferences
   synced to the signed-in account.

@@ -265,6 +265,7 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         .merge(crate::host_power::routes())
         .merge(crate::sd_download::routes())
         .merge(crate::htfp_live::routes())
+        .merge(crate::calibration_rezero::routes::routes())
         .route("/api/notifications", get(get_notifications))
         .route("/api/messages", get(get_messages))
         .route(

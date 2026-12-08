@@ -53,6 +53,7 @@ mod board_upload;
 mod buildings;
 mod bundle_cache;
 mod burn_report;
+mod calibration_rezero;
 mod chamber_source;
 mod checklists;
 mod client_settings;

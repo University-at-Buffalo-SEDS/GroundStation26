@@ -280,12 +280,12 @@ pub fn save(save: &EditorSave, by: Option<String>) -> Result<Store, Refusal> {
     })
 }
 
-pub(super) fn wall_ms() -> i64 {
+pub(crate) fn wall_ms() -> i64 {
     crate::telemetry_task::get_current_timestamp_ms() as i64
 }
 
 /// Persists `change(current)` as the next revision and makes it current.
-pub(super) fn commit(
+pub(crate) fn commit(
     change: impl FnOnce(&Store) -> Result<Store, Refusal>,
 ) -> Result<Store, Refusal> {
     let mut guard = store();

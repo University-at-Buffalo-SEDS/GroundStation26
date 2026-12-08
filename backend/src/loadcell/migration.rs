@@ -142,6 +142,11 @@ pub struct CalibrationSensorSpec {
     /// (`ox_tank`, `chamber`, `off`); `label` otherwise.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pressure_role_labels: BTreeMap<String, String>,
+    /// The tab offers Re-zero: `POST {store endpoint}/rezero` (the load-cell
+    /// store: `/api/calibration/rezero`) sets a new zero from the live stream
+    /// and keeps the fit (`calibration_rezero`). Omitted: false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rezero: bool,
 }
 /// A calibration document the tab edits: `GET endpoint` returns it in the
 /// shape of `/api/calibration` (`revision`, `extra_channels`) and
@@ -220,6 +225,7 @@ pub(super) fn built_in_calibration_tab_layout() -> CalibrationTabLayout {
         requires_paired: store.as_ref().map(|_| "HTFP".to_string()),
         store,
         pressure_role_labels: BTreeMap::new(),
+        rezero: true,
     };
     let volts_kg = ("V", "kg");
     // The HTFP's AD7193 pins swing tens of mV: shown in mV, stored in V.

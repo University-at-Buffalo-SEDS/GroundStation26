@@ -99,6 +99,10 @@ impl Runtime {
     pub fn pending(&self) -> bool {
         self.pending
     }
+    #[cfg(test)]
+    pub(crate) fn set_pending_for_test(&mut self, pending: bool) {
+        self.pending = pending;
+    }
     pub fn settings(&mut self) -> Settings {
         *self
             .settings

@@ -135,11 +135,11 @@
       "sha256": "47fa7b25520b51ce628eb63889347f199ce9dc6d8701e980f01e45b3667dc594"
     },
     {
-      "bytes": 1539,
+      "bytes": 1595,
       "media_type": "application/json",
       "path": "config/calibration_config.json",
       "route": "/api/calibration_config",
-      "sha256": "ba649b12c51a6357fe5739a690cc4f871df362d293d32377ad4665e8472cd0bf"
+      "sha256": "105e25daa996fc88f49241dc3f5fa93ec03fe69098bbf670f96c1649480cc50a"
     },
     {
       "bytes": 49766,

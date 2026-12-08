@@ -367,6 +367,9 @@ Expected response:
   by the station: a sensor of hardware not paired now is left out of the reply (not disabled), and
   `htfp_pt` is labelled for the HTFP PT's current `pressure_role` ("HTFP Tank PT",
   "HTFP Chamber PT", "HTFP PT (off)").
+- `rezero: true` (omitted: false): the tab offers Re-zero for the sensor,
+  `POST {store endpoint}/rezero` (load-cell store: `/api/calibration/rezero`). The shipped config
+  marks every sensor (docs/backend/calibration-rezero.md).
 - The frontend must render calibration channels, labels, colors, and regression choices from this
   response. These values are intentionally not hard-coded in the frontend so future sensors can be
   added by backend config.
@@ -729,6 +732,14 @@ These are required for the calibration tab to be interactive.
 (`{version: 2, revision, extra_channels}`; a save `{channel, calibration, revision}` needs
 calibration edit access, 428 without `revision`, 409 stale or an unknown channel). Its revision
 is its own: saving it never changes the load-cell revision or publishes anything to the DAQ.
+
+`POST /api/calibration/rezero` and `POST /api/calibration/htfp/rezero`: re-zero one channel from
+the live stream (`action` `preview`, `apply`, `undo`); only `zero_raw` changes, one new revision of
+that store, one DAQ publish for the load-cell store. Calibration edit access; refused with a reason
+while the channel is absent, faulted or not live, during the countdown and fire window, while fill
+work runs or propellant is loaded, or while an automatic zero of that load cell runs. Each change is
+recorded in `calibration_history` (sender `GS_CALIBRATION`, `change.kind` `zero`). Request and
+reply shapes: docs/backend/calibration-rezero.md.
 
 Successful load-cell calibration changes also publish the four linear
 coefficients through the retained `DAQ_LOADCELL_CALIBRATION` network variable.

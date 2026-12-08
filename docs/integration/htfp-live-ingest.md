@@ -630,6 +630,14 @@ to the HTFP, so both sides compute the same numbers.
   is the current revision: fetch the calibration before the first use and
   whenever it changes. Batches computed with it carry
   `calibration_revision` (absent: local calibration).
+* A re-zero in the Calibration tab (docs/backend/calibration-rezero.md)
+  changes only that channel's `zero_raw` (in the channel's raw units:
+  volts, for `htfp_pt` the PT connector volts; null means no zero), never
+  its fit, so a channel's usability is unchanged; an undo puts the old zero
+  back. Each is a new, higher `htfp_calibration_revision` (the counter only
+  increases): refetching on a changed revision is all the HTFP does.
+  The station refuses re-zeros during the countdown and the fire window
+  (T0 - 3 s .. T0 + 20 s), so the calibration does not change mid-burn.
 * `POST /api/ingest/live/HTFP/calibration` (upload token,
   `upload_board_data`; feature `htfp_calibration_upload`): the HTFP's own
   calibration result, only the channels it sends
