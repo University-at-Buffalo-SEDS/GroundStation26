@@ -190,7 +190,23 @@ Station > Safety for anyone who looks.
 
 A participating device that stops reporting (app killed, phone off, no
 signal) is unknown after `heartbeat_timeout_s`. Opted-out devices are never
-unknown.
+unknown. Freshness is the time since the device's last report, never how
+long its answer stayed the same: a device that stays put and keeps sending
+the same flag every 15 s is current however long it does (the station never
+sees a position, only the flag). The device itself refreshes its fix on a
+timer whether or not it moves, so a phone with a working fix that stands
+still never turns "cannot tell"; it is stale only when its fixes stop
+arriving or it loses the location permission (UI `docs/proximity-lock.md`).
+Test: `an_unchanged_report_keeps_a_device_current_and_silence_makes_it_unknown`
+(the same report every 15 s for 12 minutes stays current; silence is unknown
+after 61 s).
+
+**Decision (2026-12-08): stale is warn only.** The default stays `warn`, the
+recommended setting. An unknown device never blocks under it, but it is not
+silent: the status warning names it with its reason ("… not reporting or
+cannot tell (…); unknown devices only warn"), and the device without a
+current fix shows its own warning that the station cannot tell and does not
+block.
 
 - **warn** (default): unknown devices are listed in the status (Settings >
   Safety), and do not block. A dead phone or a dropped connection

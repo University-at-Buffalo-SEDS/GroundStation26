@@ -430,6 +430,51 @@ async fn out_of_range_and_opted_out_devices_do_not_block() {
     assert_eq!(alex.opt_out, Some(OptOut::PermissionDenied));
 }
 
+/// Freshness is the age of the last report, never how long the device's
+/// answer stayed the same: a device that stays put and keeps reporting the
+/// same flag (its heartbeat) is current however long it does, and one whose
+/// reports stop is unknown just after the heartbeat timeout.
+#[tokio::test]
+async fn an_unchanged_report_keeps_a_device_current_and_silence_makes_it_unknown() {
+    let state = crate::state::tests::test_app_state().await;
+    enable(&state, json!({}));
+    let start = Instant::now();
+    let same = report("pixel-s", "Sam's Pixel", true, Some(true));
+    // The same in-range report every 15 s for 12 minutes.
+    let mut last = start;
+    for i in 0..=48u64 {
+        last = start + Duration::from_secs(15 * i);
+        let status = send(&state, "sam", &same, last).unwrap();
+        assert_eq!(status.counts.unknown, 0, "report {i}");
+        assert_eq!(status.counts.in_range, 1, "report {i}");
+        assert!(status.active, "report {i}");
+        let between = state
+            .proximity
+            .status_at(last + Duration::from_secs(14), pad());
+        assert_eq!(between.counts.unknown, 0, "between reports {i}");
+    }
+    assert!(last.duration_since(start) >= Duration::from_secs(600));
+    // Reports stop: current up to the 60 s timeout, unknown after it (warn only).
+    assert_eq!(
+        state
+            .proximity
+            .status_at(last + Duration::from_secs(60), pad())
+            .counts
+            .unknown,
+        0
+    );
+    let stale = state
+        .proximity
+        .status_at(last + Duration::from_secs(61), pad());
+    assert_eq!(stale.counts.unknown, 1);
+    assert_eq!(stale.counts.in_range, 0);
+    assert!(!stale.active, "stale is warn only by default");
+    assert!(
+        stale.warning.as_deref().unwrap().contains("Sam's Pixel"),
+        "{stale:?}"
+    );
+}
+
 #[tokio::test]
 async fn stale_devices_warn_by_default_and_block_when_configured() {
     let state = crate::state::tests::test_app_state().await;
