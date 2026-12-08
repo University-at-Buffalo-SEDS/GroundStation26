@@ -331,6 +331,9 @@ pub(crate) fn validate_control(body: &Value) -> Result<Value, String> {
                             if v.as_f64().is_some_and(|x| (0.0..=1.0).contains(&x)) => {}
                         "kg50_drift_kg_per_c" | "kg1000_drift_kg_per_c"
                             if v.as_f64().is_some_and(|x| x.abs() <= 5.0) => {}
+                        // share of radio air packets lost (every link, both ways, each modem try)
+                        "radio_loss_pct"
+                            if v.as_f64().is_some_and(|x| (0.0..=100.0).contains(&x)) => {}
                         "stuck_valves" => {
                             let valves = v.as_object().ok_or("stuck_valves must be an object")?;
                             for (name, state) in valves {
@@ -729,7 +732,7 @@ mod tests {
     fn control_validation_accepts_plant_inputs_and_faults_only() {
         let ok = json!({"plant": {"qd_connected": false, "qd_travel_s": 25.0}, "faults": {"stuck_valves": {"vent": "closed"}, "dead_tank_pt": true,
                         "qd_switch_never_trips": true,
-                        "kg50_bypass": 0.2, "kg1000_supply_dip": true},
+                        "kg50_bypass": 0.2, "kg1000_supply_dip": true, "radio_loss_pct": 50.0},
                         "conditions": {"ambient_c": 35.0, "wind_mps": 9.0, "wind_from_deg": 300.0,
                                        "wind_levels": [{"alt_m": 0.0, "speed_mps": 4.0, "from_deg": 300.0}, {"alt_m": 3000.0, "speed_mps": 15.0, "from_deg": 270.0}]},
                         "loads": {"kg50_kg": 10.0},
@@ -748,6 +751,8 @@ mod tests {
             json!({"conditions": {"ambient_c": 90.0}}),
             json!({"loads": {"kg50_kg": 500.0}}),
             json!({"faults": {"kg50_bypass": 2.0}}),
+            json!({"faults": {"radio_loss_pct": 101.0}}),
+            json!({"faults": {"radio_loss_pct": true}}),
             json!({"patch": {"dac1": "sar1"}}),
             json!({"igt": {"dataset": "../../etc"}}),
             json!({"patch": {"dac1_attenuation": 0.0}}),

@@ -208,6 +208,10 @@ def main() -> int:
                    help="thrust source: random loss of radio air packets (each modem try), both ways, from the upload on")
     p.add_argument("--abort-at-s", type=float, default=None,
                    help="thrust source: press Abort this long after Launch (mid-stream) instead of flying to landing")
+    p.add_argument("--cut-stream-at-s", type=float, default=None,
+                   help="thrust source: this long after Launch lose every radio air packet for --cut-stream-s, so the "
+                        "FC misses the stream and falls back to the predicted curve for good")
+    p.add_argument("--cut-stream-s", type=float, default=4.0, help="thrust source: length of the radio cut (default 4 s)")
     a = p.parse_args()
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -1069,7 +1073,8 @@ def scenario_igt_thrust(st, check, result):
     test-fire GSE procedure and Launch; the plant fires the recorded 2026-11-16 motor on the stand, the station streams
     the DAQ load to the FC over the radio (with --radio-loss-pct of every frame lost) and the FC flies it. Records the
     simulated trajectory (SIM barometer), the stream status and the FC phases; with --abort-at-s presses Abort
-    mid-stream and times the readback instead."""
+    mid-stream and times the readback instead; with --cut-stream-at-s loses every radio packet for --cut-stream-s
+    mid-burn and checks the FC's fallback to the predicted curve."""
     a = st.args
     boards_up(st, check)
 
@@ -1079,8 +1084,10 @@ def scenario_igt_thrust(st, check, result):
     st.wait(lambda: igt().get("fc_image") == "ground_test" and igt(), 60, "ground-test image", poll=2)
     check("the FC runs the ground-test image", igt().get("fc_image") == "ground_test", fc_image=igt().get("fc_image"))
     if a.radio_loss_pct:
-        st.api("/api/firmware-sim/control", {"faults": {"radio_loss_pct": a.radio_loss_pct}})
-        st.log("radio loss", pct=a.radio_loss_pct)
+        code, body = st.api("/api/firmware-sim/control", {"faults": {"radio_loss_pct": a.radio_loss_pct}})
+        st.log("radio loss", pct=a.radio_loss_pct, http=code)
+        # a refused control (once: "unknown fault radio_loss_pct") left every "lossy" run lossless
+        check("the plant takes the radio loss", code == 200, http=code, body=body)
     result["radio_loss_pct"] = a.radio_loss_pct
 
     def enter():
@@ -1118,6 +1125,7 @@ def scenario_igt_thrust(st, check, result):
     t_launch = st.now()
     trajectory, phases, states, seen = {}, [], [], {"live_pyro": False}
     abort_done = [False]
+    cut = {"started": None, "ended": None, "http": None, "http_back": None}
 
     def track():
         now = st.now() - t_launch
@@ -1137,6 +1145,14 @@ def scenario_igt_thrust(st, check, result):
         if ph and (not phases or phases[-1][1] != ph):
             phases.append((round(now, 1), ph))
             st.log("FC phase", phase=ph, fc_mode=g.get("fc_mode"))
+        if a.cut_stream_at_s is not None and cut["started"] is None and now >= a.cut_stream_at_s:
+            cut["http"] = st.api("/api/firmware-sim/control", {"faults": {"radio_loss_pct": 100.0}})[0]
+            cut["started"] = round(now, 1)
+            st.log("radio cut", at_s=cut["started"], stream_state=ts.get("state"))
+        if cut["started"] is not None and cut["ended"] is None and now >= cut["started"] + a.cut_stream_s:
+            cut["http_back"] = st.api("/api/firmware-sim/control", {"faults": {"radio_loss_pct": a.radio_loss_pct}})[0]
+            cut["ended"] = round(now, 1)
+            st.log("radio back", at_s=cut["ended"])
         if a.abort_at_s is not None and not abort_done[0] and now >= a.abort_at_s:
             abort_done[0] = True
             result["abort_during_stream"] = {"at_s": round(now, 1), "stream_state": ts.get("state"),
@@ -1167,7 +1183,13 @@ def scenario_igt_thrust(st, check, result):
           and (apogee or 0) > 300, phases=phases, apogee_m=apogee)
     check("the stream ends (END played) or falls back to the prediction, never stops",
           final.get("state") in ("ended", "fallback"), state=final.get("state"), rows=final.get("rows"))
-    if not a.radio_loss_pct:
+    if a.cut_stream_at_s is not None:
+        result["stream_cut"] = cut
+        check("a radio cut mid-burn: the FC falls back to the predicted curve for good",
+              cut["http"] == 200 and any(s == "fallback" for _, s in states) and final.get("state") == "fallback",
+              states=states, cut=cut,
+              patched=final.get("fc_patched_batches"))
+    elif not a.radio_loss_pct:
         check("without loss the whole flight is on the live stream (no fallback)", not any(s == "fallback" for _, s in states),
               states=states)
     flight = st.plant().get("flight", {})

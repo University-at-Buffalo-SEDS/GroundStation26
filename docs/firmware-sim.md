@@ -301,6 +301,7 @@ voltage out of range".
 
 Fault injection (control `faults`): stuck valves (`nitrogen`, `nitrous`, `vent`, `dump`, `pilot` open/closed
 regardless of the board's output), dead tank PT (open input), dead chamber PT, radio link drop (both directions),
+`radio_loss_pct` (0-100: that share of air packets lost on every radio link, both ways, each modem try),
 `kg50_bypass`/`kg1000_bypass` (0-1), `kg1000_supply_dip`, `kg50_open_lead`/`kg1000_open_lead`,
 `kg50_drift_kg_per_c`/`kg1000_drift_kg_per_c`.
 
@@ -484,13 +485,17 @@ Per mode (the e2e: `python3 tools/firmware_sim_e2e.py --out DIR --mode <mode>`):
   (`docs/data-pipeline.md` §3.4a); then IgtExit leaves ground test. The FC refuses Enter (reason 11, "refused (wrong state)") while it still counts the
   station as lost, e.g. a few seconds after the radio path came back at boot; press it again.
 * **IGT, thrust source** (`--mode integrated_ground_test --igt-source thrust [--radio-loss-pct P]
-  [--abort-at-s S]`, `docs/integrated-ground-test.md` section 13): the same FC ground-test variant (one image holds both sources), and the plant's stand thrust follows the recorded 2026-11-16 fire
+  [--abort-at-s S] [--cut-stream-at-s S [--cut-stream-s D]]`, `docs/integrated-ground-test.md` section 13): the same FC ground-test variant (one image holds both sources), and the plant's stand thrust follows the recorded 2026-11-16 fire
   (`FIRMWARE_SIM_PLANT_OVERRIDES={"motor":{"recorded_thrust":true}}`, FirmwareSimulator `recorded_thrust`). The e2e
   sets the radio loss (control `faults.radio_loss_pct`: that share of air packets lost on every radio link, both ways, each modem try), Ground test >
   Enter ground test (thrust) (typed `LIVE PYRO`) and waits for the upload (Ready, every predicted batch held), runs the test-fire GSE
   procedure and Launch, then follows the stream status, the FC phases and the simulated barometer
   (`thrust-trajectory.json`) to Landed, checks that drogue and main fired on the stand, and presses Abort after it; with `--abort-at-s` it presses Abort that long
-  after Launch instead, mid-stream, and times the readback.
+  after Launch instead, mid-stream, and times the readback. With `--cut-stream-at-s` every radio packet is lost
+  for `--cut-stream-s` (default 4 s) from that long after Launch: the FC misses the stream and must fall back to the
+  predicted curve for good, then fly to Landed and fire both pyros. The e2e checks that the station took the loss
+  (until GroundStation26 gt-thrust the station refused `faults.radio_loss_pct` as an unknown fault and the e2e did
+  not look, so every "lossy" run before it ran without loss).
 
   Run 2026-12-07, round 3 (FC 5aeb858: one ground-test image, live pyros; GS gt-thrust with the 2.0 s playback
   delay and the END-batch resend; FirmwareSimulator aff6852, other boards dev; the 2026-11-16 curve on the stand; each
