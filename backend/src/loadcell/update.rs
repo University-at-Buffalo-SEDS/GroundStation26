@@ -168,9 +168,13 @@ impl std::fmt::Display for UpdateRefusal {
         f.write_str(self.message())
     }
 }
-/// Load-cell inputs whose volts are scaled by the MCP3564R reference.
+/// DAQ inputs whose volts are scaled by the MCP3564R reference: the load
+/// cells and the chamber PT (CH6, connector volts = ADC volts x 11).
 pub fn uses_mcp_reference(sensor_or_channel: &str) -> bool {
-    matches!(sensor_or_channel, "ch1" | "kg50" | "KG1000" | "KG50")
+    matches!(
+        sensor_or_channel,
+        "ch1" | "kg50" | "KG1000" | "KG50" | CHAMBER_CHANNEL | CHAMBER_SENSOR
+    )
 }
 /// Check that a write was made against the station's current calibration.
 /// `revision` is the revision the client loaded; `vref` the reference its
@@ -217,6 +221,8 @@ pub fn merge_channel_update(
         "ch1" => "KG1000",
         "kg50" => "KG50",
         "iadc" => "IADC",
+        // The combustion chamber PT: psi = f(DAQ chamber connector volts).
+        CHAMBER_CHANNEL => CHAMBER_SENSOR,
         _ => {
             return Err(UpdateRefusal::Rejected(
                 "Unknown calibration channel".into(),

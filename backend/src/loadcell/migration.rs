@@ -257,6 +257,16 @@ pub(super) fn built_in_calibration_tab_layout() -> CalibrationTabLayout {
             None,
         ),
         sensor(
+            "CHAMBER_PT",
+            "Chamber Pressure",
+            "COMBUSTION_CHAMBER_VOLTAGE",
+            "chamber",
+            "#f472b6",
+            volts_psi,
+            Some("DAQ"),
+            None,
+        ),
+        sensor(
             "htfp_kg1000",
             "HTFP 1000kg",
             "HTFP_KG1000_V",

@@ -170,6 +170,10 @@ fn every_daq_chamber_channel_consumer_is_display_record_or_gated() {
         ("flight_review/data.rs", "review plots"),
         ("diagrams.rs", "live diagram display (tests only)"),
         ("recording_export.rs", "export (tests only)"),
+        (
+            "loadcell.rs",
+            "only the name of the station chamber calibration's own derived row (COMBUSTION_CHAMBER_PRESSURE_CALIBRATED, from the DAQ's volts, display and record only)",
+        ),
     ];
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut stack = vec![src.clone()];

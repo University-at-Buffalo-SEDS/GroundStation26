@@ -25,6 +25,14 @@ pub const RAW_PRESSURE_TRANSDUCER_DATA_TYPE: &str = "IADC";
 pub const DERIVED_WEIGHT_DATA_TYPE: &str = "LOADCELL_WEIGHT_KG";
 pub const DERIVED_FILL_PERCENT_DATA_TYPE: &str = "LOADCELL_FILL_PERCENT";
 pub const DERIVED_PRESSURE_TRANSDUCER_CALIBRATED_DATA_TYPE: &str = "PRESSURE_TRANSDUCER_CALIBRATED";
+/// The combustion chamber PT's calibration channel (`extra_channels`) and
+/// tab sensor: psi = f(DAQ chamber connector volts,
+/// `COMBUSTION_CHAMBER_VOLTAGE`), published as
+/// `COMBUSTION_CHAMBER_PRESSURE_CALIBRATED`. Display and record only.
+pub const CHAMBER_CHANNEL: &str = "chamber";
+pub const CHAMBER_SENSOR: &str = "CHAMBER_PT";
+pub const CHAMBER_VOLTAGE_DATA_TYPE: &str = "COMBUSTION_CHAMBER_VOLTAGE";
+pub const DERIVED_CHAMBER_CALIBRATED_DATA_TYPE: &str = "COMBUSTION_CHAMBER_PRESSURE_CALIBRATED";
 fn default_loadcell_calibration_filename() -> &'static str {
     calibration_filename_for(crate::runtime_mode::current())
 }
@@ -649,6 +657,7 @@ mod calibration_sender_tests {
             ("KG1000".to_string(), Some("DAQ".to_string())),
             ("KG50".to_string(), Some("DAQ".to_string())),
             ("IADC".to_string(), None),
+            ("CHAMBER_PT".to_string(), Some("DAQ".to_string())),
             ("htfp_kg1000".to_string(), Some("HTFP".to_string())),
             ("htfp_kg50".to_string(), Some("HTFP".to_string())),
             ("htfp_pt".to_string(), Some("HTFP".to_string())),

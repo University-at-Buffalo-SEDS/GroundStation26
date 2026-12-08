@@ -189,6 +189,34 @@ pub(super) fn chamber_pressure_rows(
     }
     rows
 }
+/// The station's chamber PT calibration applied to the DAQ's chamber
+/// connector volts (`COMBUSTION_CHAMBER_VOLTAGE`): a
+/// `COMBUSTION_CHAMBER_PRESSURE_CALIBRATED` row (psi) beside the DAQ's own
+/// psig, which stays unchanged. None without a usable calibration or volts;
+/// an over-range volts marker gives an over-range row. Display and record
+/// only: no automatic decision reads it.
+pub(crate) fn calibrated_chamber_row(
+    rows: &[(String, Vec<Option<f32>>)],
+    channel: Option<&loadcell::GenericCalibrationChannel>,
+) -> Option<(String, Vec<Option<f32>>)> {
+    let channel = channel?;
+    let volts = rows
+        .iter()
+        .find(|(kind, _)| kind == loadcell::CHAMBER_VOLTAGE_DATA_TYPE)?
+        .1
+        .first()
+        .copied()
+        .flatten()?;
+    let psi = if volts.is_infinite() {
+        volts
+    } else {
+        loadcell::eval_generic_channel(channel, volts)?
+    };
+    Some((
+        loadcell::DERIVED_CHAMBER_CALIBRATED_DATA_TYPE.into(),
+        vec![Some(psi)],
+    ))
+}
 pub(in crate::telemetry_task) fn telemetry_rows_from_packet_values(
     state: &Arc<AppState>,
     pkt: &Packet,
@@ -196,12 +224,15 @@ pub(in crate::telemetry_task) fn telemetry_rows_from_packet_values(
     mut values: Vec<Option<f32>>,
 ) -> Vec<(String, Vec<Option<f32>>)> {
     if &*pkt.data_type().as_str() == "DAQ_LOADCELL_CHAMBER" {
-        let installed = state
-            .loadcell_calibration
-            .lock()
-            .unwrap()
-            .chamber_pt_installed;
+        let (installed, chamber_channel) = {
+            let cfg = state.loadcell_calibration.lock().unwrap();
+            (
+                cfg.chamber_pt_installed,
+                cfg.extra_channels.get(loadcell::CHAMBER_CHANNEL).cloned(),
+            )
+        };
         let mut rows = chamber_pressure_rows(sender_id, &values, installed);
+        rows.extend(calibrated_chamber_row(&rows, chamber_channel.as_ref()));
         // Display-only "no sensor" status beside the unchanged rows.
         let t_ms = i64::try_from(pkt.timestamp()).unwrap_or(i64::MAX);
         if let Some(status) = crate::daq_pt_sensor::live_chamber_status_row(t_ms, &rows) {

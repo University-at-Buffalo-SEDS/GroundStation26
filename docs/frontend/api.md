@@ -735,6 +735,12 @@ coefficients through the retained `DAQ_LOADCELL_CALIBRATION` network variable.
 DAQ persists the value and starts a new SD log before recording samples with
 the new calibration.
 
+The combustion chamber PT is channel `chamber` (sensor `CHAMBER_PT`): psi = f(the DAQ's chamber
+connector volts, `COMBUSTION_CHAMBER_VOLTAGE`, from `DAQ_LOADCELL_CHAMBER[2]`). Its volts come
+through the DAQ MCP3564R, so a save names `fitted_mcp_vref_v` like the load cells and a reference
+change converts it. The station publishes `COMBUSTION_CHAMBER_PRESSURE_CALIBRATED` (psi) beside the
+DAQ's `COMBUSTION_CHAMBER_PRESSURE`; no automatic decision reads it.
+
 Calibration documents keep legacy fields for `ch1` and `iadc`. Additional channels use
 `extra_channels[channel_id]` with generic `linear`, `zero_raw`, `points`, and `fit` fields. Generic
 points use `{ "expected": number, "raw": number }`.

@@ -84,6 +84,30 @@
       ]
     },
     {
+      "id": "CHAMBER_PT",
+      "label": "Chamber Pressure",
+      "data_type": "COMBUSTION_CHAMBER_VOLTAGE",
+      "channel": "chamber",
+      "sender_id": "DAQ",
+      "fit_color": "#f472b6",
+      "raw_label": "V",
+      "expected_label": "psi",
+      "formatter": {
+        "precision": 7
+      },
+      "fit_modes": [
+        "best",
+        "linear",
+        "linear_zero",
+        "parabolic",
+        "parabolic_zero",
+        "cubic",
+        "cubic_zero",
+        "quartic",
+        "quartic_zero"
+      ]
+    },
+    {
       "id": "htfp_kg1000",
       "label": "HTFP 1000kg",
       "data_type": "HTFP_KG1000_V",

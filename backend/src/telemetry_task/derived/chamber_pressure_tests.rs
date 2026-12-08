@@ -1,4 +1,4 @@
-use super::{CHAMBER_PT_INSTALLED_DATA_TYPE, chamber_pressure_rows};
+use super::{CHAMBER_PT_INSTALLED_DATA_TYPE, calibrated_chamber_row, chamber_pressure_rows};
 #[test]
 fn combined_preserves_loadcell_and_valid_zero_pressure() {
     let rows = chamber_pressure_rows("DAQ", &[Some(-0.125), Some(0.0), Some(0.0)], true);
@@ -194,4 +194,75 @@ fn malformed_or_other_sender_cannot_fabricate_pressure() {
     let rows = chamber_pressure_rows("DAQ", &[Some(1.0), None, Some(f32::NAN)], true);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1].0, "KG1000");
+}
+
+/// The station's chamber PT calibration (the calibration tab's CHAMBER_PT,
+/// channel `chamber`) turns the DAQ's chamber connector volts into psi beside
+/// the DAQ's own psig, which is unchanged.
+#[test]
+fn the_station_chamber_calibration_converts_the_daq_chamber_volts() {
+    let channel: crate::loadcell::GenericCalibrationChannel = serde_json::from_value(
+        serde_json::json!({"linear": {"m": 250.0, "b": 0.0}, "zero_raw": 0.5, "fit": {"type": "linear"}}),
+    )
+    .unwrap();
+    let rows = chamber_pressure_rows("DAQ", &[Some(0.2), Some(400.0), Some(2.0)], true);
+    assert_eq!(
+        calibrated_chamber_row(&rows, Some(&channel)),
+        Some((
+            "COMBUSTION_CHAMBER_PRESSURE_CALIBRATED".into(),
+            vec![Some(375.0)]
+        ))
+    );
+    assert!(rows.contains(&("COMBUSTION_CHAMBER_PRESSURE".into(), vec![Some(400.0)])));
+    // No calibration, a reset one, no volts (PT not installed): no row.
+    assert_eq!(calibrated_chamber_row(&rows, None), None);
+    let reset = crate::loadcell::GenericCalibrationChannel::default();
+    assert_eq!(calibrated_chamber_row(&rows, Some(&reset)), None);
+    let absent = chamber_pressure_rows("DAQ", &[Some(0.2), Some(400.0), Some(2.0)], false);
+    assert_eq!(calibrated_chamber_row(&absent, Some(&channel)), None);
+    // Over range volts: over range psi, never a number.
+    let over = chamber_pressure_rows(
+        "DAQ",
+        &[Some(0.2), Some(f32::INFINITY), Some(f32::INFINITY)],
+        true,
+    );
+    assert_eq!(
+        calibrated_chamber_row(&over, Some(&channel)).unwrap().1,
+        vec![Some(f32::INFINITY)]
+    );
+}
+
+/// The chamber PT is a calibration channel of the station calibration: a
+/// save of `chamber` is accepted (with the DAQ reference its volts are in),
+/// stored in `extra_channels` and follows a reference change.
+#[test]
+fn the_chamber_channel_saves_like_the_load_cells() {
+    use crate::loadcell::*;
+    let current = LoadcellCalibrationFile::default();
+    let mut edited = current.clone();
+    edited.extra_channels.insert(
+        CHAMBER_CHANNEL.into(),
+        serde_json::from_value(
+            serde_json::json!({"linear": {"m": 200.0, "b": 0.0}, "fit": {"type": "linear"}}),
+        )
+        .unwrap(),
+    );
+    let mut update = CalibrationUpdate::based_on(&current, CHAMBER_CHANNEL, edited);
+    let saved = merge_channel_update(&current, &update).unwrap();
+    let channel = &saved.extra_channels[CHAMBER_CHANNEL];
+    assert_eq!(channel.linear.m, Some(200.0));
+    assert_eq!(channel.fitted_mcp_vref_v, Some(current.mcp_vref_v));
+    assert_eq!(eval_generic_channel(channel, 2.0), Some(400.0));
+    // Its volts come through the MCP3564R: a save must name the reference.
+    update.fitted_mcp_vref_v = None;
+    assert!(matches!(
+        merge_channel_update(&current, &update),
+        Err(UpdateRefusal::ReferenceRequired(_))
+    ));
+    // A reference change converts it like the load cells.
+    let mut moved = saved.clone();
+    mcp_reference::set_reference(&mut moved, 2.2).unwrap();
+    let converted = &moved.extra_channels[CHAMBER_CHANNEL];
+    let same_code_volts = 2.0 * 2.2 / mcp_reference::NOMINAL_MCP_VREF_V;
+    assert!((eval_generic_channel(converted, same_code_volts).unwrap() - 400.0).abs() < 0.01);
 }

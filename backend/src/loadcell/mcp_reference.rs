@@ -116,11 +116,15 @@ pub(super) fn rereference(cfg: &mut LoadcellCalibrationFile) {
     }
     let current = cfg.mcp_vref_v;
     for (key, channel) in cfg.extra_channels.iter_mut() {
-        if !matches!(key.as_str(), "ch1" | "kg50") {
+        if !matches!(key.as_str(), "ch1" | "kg50" | CHAMBER_CHANNEL) {
             channel.fitted_mcp_vref_v = None;
         }
     }
-    for (channel, sensor) in [("ch1", "KG1000"), ("kg50", "KG50")] {
+    for (channel, sensor) in [
+        ("ch1", "KG1000"),
+        ("kg50", "KG50"),
+        (CHAMBER_CHANNEL, CHAMBER_SENSOR),
+    ] {
         convert_channel(
             sensor,
             cfg.extra_channels.get_mut(channel),
