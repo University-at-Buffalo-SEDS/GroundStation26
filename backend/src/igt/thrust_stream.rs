@@ -70,8 +70,14 @@ const NO_IGNITION_END_MS: i64 = 10_000;
 /// Ignition: 5 % of the predicted peak, at least 50 N.
 const IGNITION_FRACTION: f64 = 0.05;
 const MIN_IGNITION_N: f64 = 50.0;
-/// An FC status older than this stops the stream.
+/// An FC status older than this stops the upload and reads "no status".
 const STATUS_FRESH_MS: i64 = 3_000;
+/// After Launch the live stream goes on this long on the FC's last status
+/// (Ready, Live or Fallback): its status crosses the same lossy radio, and
+/// at 50 % loss a 3-5 s gap in it is common. Stopping there lost the
+/// ignition batches in the firmware simulator; the FC ignores frames once
+/// its ground test is off, so carrying on costs only radio time.
+const LIVE_HOLD_MS: i64 = 15_000;
 pub(crate) const TICK_MS: u64 = 200;
 /// The service looks this often, so a batch leaves as soon as it is built
 /// (the radio still carries at most one new batch per 200 ms turn).
@@ -518,10 +524,26 @@ impl Runtime {
             .map(|(s, _)| s)
     }
 
+    /// The status the stream follows: a fresh one, or after Launch the last
+    /// Ready/Live/Fallback status for [`LIVE_HOLD_MS`].
+    fn followed(inner: &Inner, now_ms: i64) -> Option<(FcStatus, bool)> {
+        if let Some(fc) = Self::fresh(inner, now_ms) {
+            return Some((fc, false));
+        }
+        inner
+            .fc
+            .filter(|(s, at)| {
+                inner.live.is_some()
+                    && now_ms - at <= LIVE_HOLD_MS
+                    && matches!(s.state, FcState::Ready | FcState::Live | FcState::Fallback)
+            })
+            .map(|(s, _)| (s, true))
+    }
+
     /// The frames to queue now (called every [`POLL_MS`]).
     pub(crate) fn frames(&self, now_ms: i64) -> Vec<[u8; FRAME_BYTES]> {
         let mut inner = self.inner.lock().unwrap();
-        let Some(fc) = Self::fresh(&inner, now_ms) else {
+        let Some((fc, stale)) = Self::followed(&inner, now_ms) else {
             return Vec::new();
         };
         let session = inner.session;
@@ -569,7 +591,9 @@ impl Runtime {
                     Some(u) => u.ignition_threshold_n(),
                     None => return out,
                 };
-                let lossy = inner.resends > 0
+                // a stale status is lost frames too: send the third copies
+                let lossy = stale
+                    || inner.resends > 0
                     || inner
                         .gap_seen_ms
                         .is_some_and(|t| now_ms - t < LOSSY_HOLD_MS);

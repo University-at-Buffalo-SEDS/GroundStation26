@@ -226,6 +226,43 @@ fn live_stream_sends_the_newest_batch_with_the_previous_and_ends_after_burnout()
 }
 
 #[test]
+fn after_launch_the_stream_rides_out_a_lost_status() {
+    // At 50 % radio loss the FC's status went missing for 5 s around the
+    // ignition and the stream stopped with it, so the ignition batches never
+    // left. After Launch the station keeps streaming on the last Live status
+    // for LIVE_HOLD_MS, then stops.
+    let rt = Runtime::default();
+    let session = rt.begin(upload());
+    let launch = 5_000_000;
+    rt.on_launch(launch);
+    feed(&rt, launch, 40_000, 3.0);
+    let last_status = launch + 6_000;
+    rt.observe_status(&status(session, 3, true, 26, 0), last_status);
+    let mut sent = std::collections::BTreeSet::new();
+    let mut last_frame = 0;
+    let mut t = last_status;
+    while t < launch + 40_000 {
+        for f in rt.frames(t) {
+            let (_, a, b) = seqs(&f);
+            sent.insert(a);
+            sent.extend(b);
+            last_frame = t;
+        }
+        t += POLL_MS as i64;
+    }
+    // every batch through the ignition (10.1 s: batch 10) and the burn left
+    assert!((0..=30).all(|b| sent.contains(&b)), "{sent:?}");
+    assert!(last_frame <= last_status + LIVE_HOLD_MS);
+    assert!(last_frame > last_status + STATUS_FRESH_MS);
+    assert_eq!(rt.view(t).unwrap().state, "no_status");
+    // before Launch a stale status still stops everything (the upload)
+    let rt = Runtime::default();
+    let session = rt.begin(upload());
+    rt.observe_status(&status(session, 2, true, 26, 0), launch);
+    assert!(rt.frames(launch + STATUS_FRESH_MS + 1).is_empty());
+}
+
+#[test]
 fn the_end_batch_is_resent_while_the_fc_lacks_it() {
     // The END batch has no next frame to carry its second copy: when its one
     // frame is lost the station resends it before it is due.

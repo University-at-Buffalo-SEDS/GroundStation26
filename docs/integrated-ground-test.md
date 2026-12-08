@@ -742,6 +742,14 @@ status, or a resend, in the last 3 s), a third copy (the newest batch and the
 one two before it). A batch is resent at most every 400 ms and never once it
 is due at the FC (13.4).
 
+**A lost status.** The FC's status crosses the same radio. Before Launch a
+status older than 3 s stops the upload (and the view reads `no_status`).
+After Launch the live stream carries on from the FC's last Ready, Live or
+Fallback status for up to 15 s, sending the third copies as under loss: at
+50 % loss a 3–5 s gap in the status is common, and stopping then lost the
+ignition batches in the firmware simulator. The FC ignores the frames once
+its ground test is off, so carrying on costs only radio time.
+
 **Priority.** `GT_THRUST` has schema priority 0, the lowest lane of the
 station's radio writer (`radio_io` backlog): ABORT (which bypasses the turn),
 its FLIGHT_STATE, heartbeats, receipts, time sync and every command go
