@@ -166,11 +166,13 @@ operator enters it in the HTFP UI's Pair with station, which calls
 (Data Export tab › Recordings › Upload board SD files › Board data upload
 tokens (administrators), or `POST /api/admin/upload-tokens`). Either token
 reaches
-`POST /api/ingest/live/HTFP`, `GET /api/ingest/live/HTFP` and the SD upload
+`POST /api/ingest/live/HTFP`, `GET /api/ingest/live/HTFP`,
+`GET`/`POST /api/ingest/live/HTFP/calibration` (section 2.6) and the SD upload
 endpoints, nothing else. Every reply carries `server_utc_ms` and the launch
 clock, so the token alone is enough to stream.
 
-`GET /api/ingest/live/HTFP` (stream status) takes `view_data` or
+`GET /api/ingest/live/HTFP` (stream status) and
+`GET /api/ingest/live/HTFP/calibration` take `view_data` or
 `upload_board_data`.
 
 **Use plain HTTP for the HTFP client:** `http://<station>:3000`. The
@@ -212,6 +214,8 @@ JSON Schema:
                   "description": "The HTFP has no usable 1000 kg cell (not fitted, uncalibrated or faulted): kg1000 and load_kg are omitted, the PT still streams; no fault. Only to a station whose replies list it in features"},
     "pressure_absent": {"type": "boolean", "default": false,
                   "description": "The HTFP PT is in fault: tank_psi / chamber_psi omitted, their absence no fault. Only to a station whose replies list it in features"},
+    "calibration_revision": {"type": "integer", "minimum": 0,
+                  "description": "The station HTFP calibration revision (section 2.6) the calibrated values of this batch were computed with; absent: the HTFP's own local calibration. Only to a station whose replies list htfp_calibration in features; batches split where it changes"},
     "samples": {
       "type": "array", "maxItems": 1000,
       "items": {
@@ -229,7 +233,13 @@ JSON Schema:
           "tank_psi": {"type": ["number", "null"], "minimum": -50, "maximum": 2500,
                        "description": "Only with pressure_role ox_tank; omit or null otherwise"},
           "chamber_psi": {"type": ["number", "null"], "minimum": -50, "maximum": 2500,
-                          "description": "Only with pressure_role chamber; omit or null otherwise"}
+                          "description": "Only with pressure_role chamber; omit or null otherwise"},
+          "kg1000_v": {"type": ["number", "null"], "minimum": -0.05, "maximum": 0.05,
+                       "description": "KG1000 AD7193 pin volts, sent even when the cell is absent, uncalibrated or faulted (kg1000_absent describes kg1000 only). Only to a station whose replies list raw_volts in features"},
+          "kg50_v": {"type": ["number", "null"], "minimum": -0.05, "maximum": 0.05,
+                     "description": "KG50 AD7193 pin volts, as kg1000_v"},
+          "pt_v": {"type": ["number", "null"], "minimum": -1, "maximum": 6,
+                   "description": "PT connector volts, in every pressure_role including off (pressure_absent describes tank_psi / chamber_psi only)"}
         }
       }
     }
@@ -310,8 +320,18 @@ Timestamps are GS network time: sync the HTFP clock from
   sample is kept with `kg50` and `load_kg` null. With `kg50_absent: true` a
   missing `kg50` is no fault, a value sent anyway is ignored, and the station
   records `kg50` as null.
-* A sample left with no valid value at all is dropped and counted in
-  `no_values`.
+* Raw volts (`kg1000_v`, `kg50_v`, `pt_v`; `features` lists `raw_volts`)
+  are checked like the calibrated fields: a value outside its range or not
+  finite is recorded as null and counted in `kg1000_v_out_of_range`,
+  `kg50_v_out_of_range` or `pt_v_out_of_range` (and `out_of_range`), the
+  rest of the sample is kept. They are independent of `kg1000_absent`,
+  `kg50_absent`, `pressure_absent` and `pressure_role`. A sample with only
+  `utc_ms` and raw volts is valid (for example from an HTFP whose cells are
+  all uncalibrated: `kg1000_absent`, `kg50_absent` and `pressure_absent` all
+  true; `integration/htfp-live-request-raw.json`). A client that sends no
+  raw fields (an older HTFP) is unaffected.
+* A sample left with no valid value at all (calibrated or raw) is dropped and
+  counted in `no_values`.
 * `tank_psi` missing in the `ox_tank` role, or `chamber_psi` missing in the
   `chamber` role: the sample is accepted and counted in `tank_psi_missing` /
   `chamber_psi_missing` (fault indicators, also in `flags`). In the other
@@ -347,13 +367,14 @@ Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
   "accepted": 5, "duplicates": 0, "out_of_range": 0, "tank_psi_missing": 1, "chamber_psi_missing": 0,
   "kg50_missing": 0, "kg1000_missing": 0, "no_values": 0,
   "kg1000_out_of_range": 0, "kg50_out_of_range": 0, "load_out_of_range": 0, "psi_out_of_range": 0,
+  "kg1000_v_out_of_range": 0, "kg50_v_out_of_range": 0, "pt_v_out_of_range": 0,
   "last_accepted_utc_ms": 1767225600004,
   "server_utc_ms": 1767225600090,
   "clock_skew_ms": 86,
   "flags": ["tank_psi_missing"],
   "retry_after_ms": null,
   "max_samples_per_batch": 1000,
-  "features": ["kg1000_absent", "pressure_absent", "per_field_validation"],
+  "features": ["kg1000_absent", "pressure_absent", "per_field_validation", "raw_volts", "htfp_calibration", "htfp_calibration_upload"],
   "limits": {"batches_per_s": 20, "samples_per_s": 2500},
   "launch_clock": {"kind": "t_minus", "anchor_timestamp_ms": 1767225590000, "duration_ms": 10000},
   "t0_utc_ms": 1767225600000,
@@ -370,9 +391,18 @@ Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
     "chamber_pt_suspect": false,
     "fire_t0_utc_ms": 1767225600000, "fire_final": false,
     "daq_present": true, "htfp_present": false
-  }
+  },
+  "htfp_calibration_revision": 3
 }
 ```
+
+`features` says what this station accepts beyond v1; send a field only to a
+station that lists it: `kg1000_absent`, `pressure_absent`,
+`per_field_validation`, `raw_volts` (the per-sample `kg1000_v`, `kg50_v`,
+`pt_v`), `htfp_calibration` (section 2.6: the batch field
+`calibration_revision`, and `htfp_calibration_revision` in every reply) and
+`htfp_calibration_upload` (section 2.6: `POST
+/api/ingest/live/HTFP/calibration`).
 
 Errors add `code` and `message`; the `400`/`413` structural errors are only
 `{"status": "error", "code", "message"}`.
@@ -426,17 +456,42 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
 
 ### What the station does with the samples
 
+* Calibrates the raw volts itself with the station HTFP calibration (section
+  2.6), per value: with a usable station channel and the sample's raw volts,
+  `kg1000` (`htfp_kg1000`), `kg50` (`htfp_kg50`) and the PT's psi
+  (`htfp_pt`, recorded as `tank_psi` in the `ox_tank` role, `chamber_psi` in
+  the `chamber` role, none while `off`) are the station's values; without a
+  usable station channel (or without the volts) the HTFP's calibrated field
+  stands. When either cell is the station's, `load_kg` is recomputed with
+  the section 1 definition (the same KG50 unloading the HTFP uses; T0 the
+  launch clock's, in network time; with no KG50 calibrated anywhere and
+  `kg50_absent`, KG1000 alone). A station value outside the field's range
+  is null. The `*_absent` flags describe the HTFP's own fields and do not
+  stop the station's calibration of the volts.
 * Records every accepted sample at full rate: one row per sample, data type
   `HTFP_LIVE`, sender `HTFP`, timestamp `utc_ms`, values
   `[kg1000, kg50 or null, load_kg, tank_psi or null, chamber_psi or null]`
-  (recordings made before the pressure role have the first four). Rolling
+  (recordings made before the pressure role have the first four), as
+  calibrated above. A sample left with no calibrated value adds no
+  `HTFP_LIVE` row.
+* Records where the values came from as `HTFP_LIVE_SOURCE` (sender `HTFP`)
+  at the stream's first sample and whenever it changes: `[kg1000, kg50,
+  load_kg, psi]`, each the station HTFP calibration revision the value was
+  computed with, `-1` for the HTFP's own value, or null for no value.
+* Records each raw value as a single-value row, sender `HTFP`, timestamp
+  `utc_ms`: `HTFP_KG1000_V`, `HTFP_KG50_V`, `HTFP_PT_V` (volts). History can
+  so be recalibrated later; the station does not recompute the live
+  calibrated values from them. Rolling
   recording and event captures (launch, abort, sequences) include them like
   any telemetry; the CSV and report exports list them as channels
   `HTFP_LIVE[0..4]`.
 * Shows 20 ms means live (the DAQ load-cell rate) in Data › Loadcell › HTFP
   (1000 kg, 50 kg, load, tank pressure, chamber pressure, and the selected
   fire tank pressure), under the HTFP stream status card (the status below,
-  polled once a second; the layout's `live_ingest_status`).
+  polled once a second; the layout's `live_ingest_status`). The raw volts
+  are shown as 20 ms means too (`HTFP_KG1000_V`, `HTFP_KG50_V`,
+  `HTFP_PT_V`): the live raw stream the calibration tab calibrates the HTFP
+  channels from (section 2.6).
 * The burn report (and the Flight review's motor review) reads `HTFP_LIVE`
   as data: its load cells as the lowest-priority source (after the DAQ SD
   file, the HTFP SD file and the DAQ's telemetry) and its PT as the HTFP tank
@@ -455,9 +510,90 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
 `last_accepted_utc_ms`, `clock_skew_ms`, `pressure_role` (the last batch's,
 `ox_tank` before any), `tank_pressure_disabled` (`pressure_role != ox_tank`),
 `kg50_absent`, `kg1000_absent`, `pressure_absent`, `batches`, `refused`, `totals` (the counts above),
-`tank_pressure_source`, `chamber_pressure_source` and `chamber_stand_in`
+`tank_pressure_source`, `chamber_pressure_source`, `chamber_stand_in`
 (TEMPORARY, section 3.2: the HTFP chamber PT is shown as the DAQ chamber
-pressure now).
+pressure now), `htfp_calibration_revision` (section 2.6),
+`calibration_revision` (the last batch's, null: the HTFP's local
+calibration) and `calibration_current` (`calibration_revision ==
+htfp_calibration_revision`: the HTFP's own values follow the station's
+current calibration), `value_sources` (the last recorded sample's
+`HTFP_LIVE_SOURCE` values). Fixture
+`integration/htfp-live-status-calibrated.json`.
+
+### 2.6 Station-owned HTFP calibration
+
+The station keeps the HTFP's calibration: kg = f(volts) for `htfp_kg1000`
+and `htfp_kg50` (AD7193 pin volts) and psi = f(volts) for `htfp_pt` (PT
+connector volts, whatever its `pressure_role`). It is calibrated in the
+station's Calibration tab from the live raw volts above, or uploaded by the
+HTFP after its own calibration routine; the station applies it to the raw
+volts it receives ("What the station does" above) and serves the same fits
+to the HTFP, so both sides compute the same numbers.
+
+* `GET /api/ingest/live/HTFP/calibration` (upload token or `view_data`;
+  fixture `integration/htfp-calibration.json`):
+
+  ```json
+  {"revision": 1,
+   "channels": {"htfp_kg1000": {"linear": {"m": 24875.5, "b": -12.25}, "zero_raw": 0.0004925,
+                                "points": [{"expected": 0.0, "raw": 0.0004925}, {"expected": 250.0, "raw": 0.0105426}],
+                                "fit": {"type": "linear", "a": null, "b": null, "c": null, "d": null, "e": null, "x0": null}},
+                "htfp_kg50": null, "htfp_pt": null}}
+  ```
+
+  A channel is the load-cell calibration's generic channel
+  (`linear`, `zero_raw`, `points[{expected, raw}]`, `fit{type,a,b,c,d,e,x0}`)
+  with `raw` in volts and `expected` in kg (`htfp_kg1000`, `htfp_kg50`) or
+  psi (`htfp_pt`); value = base(raw) - base(zero_raw), where base is the
+  `poly2`..`poly4` fit (x = raw - x0) when its `a` and `b` are set, else
+  `linear.m * raw + linear.b`. No MCP reference, no thermal compensation. A
+  channel is served only with a usable fit (`poly2`..`poly4` with `a` and
+  `b`, or `linear.m`); otherwise it is `null` and the HTFP keeps its own
+  local calibration for that channel.
+* `htfp_calibration_revision` in every ingest reply and in the stream status
+  is the current revision: fetch the calibration before the first use and
+  whenever it changes. Batches computed with it carry
+  `calibration_revision` (absent: local calibration).
+* `POST /api/ingest/live/HTFP/calibration` (upload token,
+  `upload_board_data`; feature `htfp_calibration_upload`): the HTFP's own
+  calibration result, only the channels it sends
+  (`integration/htfp-calibration-upload-request.json`):
+
+  ```json
+  {"channels": {"htfp_kg50": {"linear": {"m": 2010.5, "b": 0.0}, "zero_raw": -0.0001023,
+                              "points": [{"expected": 0.0, "raw": -0.0001023}, {"expected": 20.0, "raw": 0.0098451}],
+                              "fit": {"type": "linear"}}},
+   "base_revision": 1}
+  ```
+
+  `base_revision` is the station revision the HTFP last fetched (null:
+  none). The station adopts the channels into its store as the next revision
+  and answers `200 {"revision": 2}`; each channel records its source
+  (`htfp`, the time and `base_revision`), which the Calibration tab shows.
+  Conflicts: last writer wins (an upload based on an older revision still
+  replaces the channels it sends; the source shows it). A malformed body, an
+  unknown field or channel, a channel that is not a calibration channel or
+  has a non-finite value, or no channels: `400 {"status": "error", "code":
+  "invalid_calibration", "message"}` with the reason
+  (`integration/htfp-calibration-upload-reply-invalid.json`).
+* The store is the station's own (`backend/data/htfp_calibration.json`;
+  `backend/calibration/htfp_calibration_testing.json` in testing, as the
+  load-cell calibration picks its files; `GS_HTFP_CALIBRATION_PATH`
+  overrides). Saving it never moves the load-cell calibration revision or
+  its mass-binding signature and publishes nothing to the DAQ.
+* The Calibration tab edits it through `GET`/`POST /api/calibration/htfp`
+  (the shape of `GET`/`POST /api/calibration`: `{version, revision,
+  extra_channels, channel_sources}`, and a one-channel save `{channel,
+  calibration, revision}`,
+  same permission as every calibration save: calibration edit access).
+  A save without `revision` is `428`, one from an older revision `409`.
+  `/api/calibration_config` lists the three channels (each with
+  `store: {"id": "htfp", "endpoint": "/api/calibration/htfp"}`) only while
+  an HTFP is paired with this station (an unexpired upload token from
+  [device-pairing.md](device-pairing.md); `requires_paired: "HTFP"`), and
+  labels `htfp_pt` for the PT's current `pressure_role` (HTFP Tank PT,
+  HTFP Chamber PT, HTFP PT (off)). The stored calibration is kept while no
+  HTFP is paired.
 
 ## 3. Tank pressure source per fire
 

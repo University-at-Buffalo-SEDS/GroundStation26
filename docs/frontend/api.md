@@ -358,6 +358,15 @@ Expected response:
   `sender_id`: the board the calibration tab reads the sensor from (only fresh rows from it).
   The shipped config names `DAQ` for `KG1000` and `KG50` and none for the ox tank PT; without it
   the UI reads a load cell from `DAQ` and any other sensor from any sender.
+- `raw_label` is the reading's unit (`V`, `mV`: volts on the wire, shown as V or mV; else raw).
+- Optional `store: {id, endpoint}`: the sensor's calibration is in another document than
+  `/api/calibration`, loaded with `GET endpoint` and saved with `POST endpoint` in the same shapes
+  (the HTFP's channels `htfp_kg1000`, `htfp_kg50`, `htfp_pt` use `/api/calibration/htfp`, its own
+  store and revision: docs/integration/htfp-live-ingest.md section 2.6).
+- `requires_paired` (a `device_pairing` kind, e.g. `HTFP`) and `pressure_role_labels` are applied
+  by the station: a sensor of hardware not paired now is left out of the reply (not disabled), and
+  `htfp_pt` is labelled for the HTFP PT's current `pressure_role` ("HTFP Tank PT",
+  "HTFP Chamber PT", "HTFP PT (off)").
 - The frontend must render calibration channels, labels, colors, and regression choices from this
   response. These values are intentionally not hard-coded in the frontend so future sensors can be
   added by backend config.
@@ -488,7 +497,7 @@ External clients (the HTFP) read T0 as `anchor_timestamp_ms + duration_ms` for `
 
 ### `POST /api/ingest/live/HTFP`, `GET /api/ingest/live/HTFP`
 
-Live HTFP load-cell and PT batches (Bearer, `upload_board_data`, a board data upload token works; status needs `view_data` or `upload_board_data`). The PT's `pressure_role` is `ox_tank` (`tank_psi`), `chamber` (`chamber_psi`) or `off`; replies and the status carry `tank_pressure_source` and `chamber_pressure_source`, the status also `pressure_role`. Samples are recorded as `HTFP_LIVE` (sender `HTFP`) and shown as 20 ms means; they never feed any automatic decision. The status also carries `chamber_stand_in` (TEMPORARY: the HTFP chamber PT is shown as the DAQ chamber pressure now). The UI polls the status once a second for its HTFP stream status card, on the data subtab whose layout `live_ingest_status` is `HTFP` (Data › Loadcell › HTFP in the shipped layouts). Payload, replies and limits: `docs/integration/htfp-live-ingest.md`.
+Live HTFP load-cell and PT batches (Bearer, `upload_board_data`, a board data upload token works; status needs `view_data` or `upload_board_data`). The PT's `pressure_role` is `ox_tank` (`tank_psi`), `chamber` (`chamber_psi`) or `off`; replies and the status carry `tank_pressure_source` and `chamber_pressure_source`, the status also `pressure_role`. Samples are recorded as `HTFP_LIVE` (sender `HTFP`), their raw volts (feature `raw_volts`) as single-value `HTFP_KG1000_V`, `HTFP_KG50_V`, `HTFP_PT_V`, and both are shown as 20 ms means; they never feed any automatic decision. Replies and the status carry `htfp_calibration_revision` (the station-owned HTFP calibration, `GET /api/ingest/live/HTFP/calibration`), the status also the last batch's `calibration_revision`, `calibration_current` and `value_sources`. The station calibrates the raw volts itself with that calibration (falling back per value to the HTFP's calibrated field) and records the sources as `HTFP_LIVE_SOURCE`; the HTFP uploads its own calibration results with `POST /api/ingest/live/HTFP/calibration` (feature `htfp_calibration_upload`). The status also carries `chamber_stand_in` (TEMPORARY: the HTFP chamber PT is shown as the DAQ chamber pressure now). The UI polls the status once a second for its HTFP stream status card, on the data subtab whose layout `live_ingest_status` is `HTFP` (Data › Loadcell › HTFP in the shipped layouts). Payload, replies and limits: `docs/integration/htfp-live-ingest.md`.
 
 ### `GET /api/gps`
 
@@ -715,6 +724,11 @@ Legacy aliases still exposed:
 - `POST /api/loadcell_calibration/refit`
 
 These are required for the calibration tab to be interactive.
+
+`GET`/`POST /api/calibration/htfp`: the station-owned HTFP calibration in the editor's shape
+(`{version: 2, revision, extra_channels}`; a save `{channel, calibration, revision}` needs
+calibration edit access, 428 without `revision`, 409 stale or an unknown channel). Its revision
+is its own: saving it never changes the load-cell revision or publishes anything to the DAQ.
 
 Successful load-cell calibration changes also publish the four linear
 coefficients through the retained `DAQ_LOADCELL_CALIBRATION` network variable.

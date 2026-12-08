@@ -373,7 +373,7 @@ which lands in the messages table like any other FC message.
 - **Data, Loadcell:**
   - 1000kg: `KG1000`, `LOADCELL_WEIGHT_KG`, `LOADCELL_THRUST_LOAD_KG` ("Load (1000 kg + 50 kg unloading)"), `LOADCELL_FILL_PERCENT`, `DAQ_ADC_TEMPERATURE`.
   - 50kg: `KG50`, `LOADCELL_50_WEIGHT_KG`, `DAQ_ADC_TEMPERATURE`.
-  - HTFP: `HTFP_LIVE` (sender `HTFP`: 1000 kg, 50 kg, load, tank psi, chamber psi; the PT's value is in the slot of its `pressure_role`) and `TANK_PRESSURE_SELECTED_PSI` (sender `GS`), from the live ingest (docs/integration/htfp-live-ingest.md). Its `"live_ingest_status": "HTFP"` puts the HTFP stream status card (`GET /api/ingest/live/HTFP`) above the values.
+  - HTFP: `HTFP_LIVE` (sender `HTFP`: 1000 kg, 50 kg, load, tank psi, chamber psi; the PT's value is in the slot of its `pressure_role`), its raw volts `HTFP_KG1000_V`, `HTFP_KG50_V`, `HTFP_PT_V` (sender `HTFP`, one value each) and `TANK_PRESSURE_SELECTED_PSI` (sender `GS`), from the live ingest (docs/integration/htfp-live-ingest.md). Its `"live_ingest_status": "HTFP"` puts the HTFP stream status card (`GET /api/ingest/live/HTFP`) above the values.
   - Chamber pressure: `COMBUSTION_CHAMBER_*`.
 - **Data, DAQ analog:** SAR inputs (8), SDADC inputs (6), Current sensors (4), Power monitor (4), and the two load-cell subtabs.
 - **State tab, Fill Metrics:** `LOADCELL_WEIGHT_KG` and `LOADCELL_FILL_PERCENT`.

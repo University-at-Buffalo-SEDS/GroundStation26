@@ -54,14 +54,14 @@ pub(crate) async fn authorize_headers(
         .await
         .map_err(auth_failure_response)
 }
-pub(super) fn calibration_edit_forbidden_response() -> axum::response::Response {
+pub(crate) fn calibration_edit_forbidden_response() -> axum::response::Response {
     (
         StatusCode::FORBIDDEN,
         "Calibration edit permission required",
     )
         .into_response()
 }
-pub(super) fn principal_can_edit_calibration(principal: &crate::auth::AuthPrincipal) -> bool {
+pub(crate) fn principal_can_edit_calibration(principal: &crate::auth::AuthPrincipal) -> bool {
     principal.calibration_access.edit
 }
 /// Creates a one-time login challenge bound to a username.

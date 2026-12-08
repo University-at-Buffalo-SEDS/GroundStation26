@@ -16,6 +16,7 @@ pub(crate) fn sample(utc_ms: i64) -> SampleIn {
         load_kg: Some(15.5),
         tank_psi: Some(610.0),
         chamber_psi: None,
+        ..SampleIn::default()
     }
 }
 
@@ -26,6 +27,8 @@ fn reading(utc_ms: i64, cells: [f32; 3], tank_psi: Option<f32>) -> Reading {
         cells,
         tank_psi,
         chamber_psi: None,
+        volts: [None; 3],
+        source: [None; 4],
     }
 }
 
@@ -40,6 +43,7 @@ pub(crate) fn batch(stream_id: &str, samples: Vec<SampleIn>) -> Batch {
         kg50_absent: false,
         kg1000_absent: false,
         pressure_absent: false,
+        calibration_revision: None,
         samples,
     }
 }
@@ -122,6 +126,10 @@ fn drain(rx: &mut mpsc::Receiver<DbQueueItem>) -> Vec<(i64, String, String, Stri
         ..
     })) = rx.try_recv()
     {
+        // The value-source rows are checked in raw_tests.rs.
+        if data_type == station_cal::SOURCE_DATA_TYPE {
+            continue;
+        }
         out.push((
             timestamp_ms,
             data_type,
@@ -783,6 +791,10 @@ fn drain_with_payload(rx: &mut mpsc::Receiver<DbQueueItem>) -> Vec<(i64, String,
         ..
     })) = rx.try_recv()
     {
+        // The value-source rows are checked in raw_tests.rs.
+        if data_type == station_cal::SOURCE_DATA_TYPE {
+            continue;
+        }
         out.push((timestamp_ms, data_type, sender_id, payload_json));
     }
     out

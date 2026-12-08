@@ -2883,6 +2883,72 @@
                     0
                   ],
                   "chart_series": null,
+                  "data_type": "HTFP_KG1000_V",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "HTFP 1000 kg raw (V)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP",
+                  "title": "HTFP 1000 kg raw (V)"
+                },
+                {
+                  "channels": [
+                    0
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_KG50_V",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "HTFP 50 kg raw (V)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP",
+                  "title": "HTFP 50 kg raw (V)"
+                },
+                {
+                  "channels": [
+                    0
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_PT_V",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "HTFP PT raw (V)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP",
+                  "title": "HTFP PT raw (V)"
+                },
+                {
+                  "channels": [
+                    0
+                  ],
+                  "chart_series": null,
                   "data_type": "TANK_PRESSURE_SELECTED_PSI",
                   "display_filter": {
                     "alpha": null,

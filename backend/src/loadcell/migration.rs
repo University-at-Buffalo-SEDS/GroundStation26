@@ -112,10 +112,14 @@ pub fn migrate_calibration(cfg: &mut LoadcellCalibrationFile) {
 pub struct CalibrationSensorSpec {
     pub id: String,
     pub label: String,
+    /// The raw data type the tab captures from (volts or raw units).
     pub data_type: String,
+    /// The channel key in the store's document (`extra_channels`).
     pub channel: String,
     pub fit_color: String,
+    /// Unit of the raw reading (`V`: volts).
     pub raw_label: String,
+    /// Unit of the calibrated value (`kg`, `psi`).
     pub expected_label: String,
     pub fit_modes: Vec<String>,
     #[serde(default)]
@@ -125,6 +129,28 @@ pub struct CalibrationSensorSpec {
     /// UI reads any sender, except a load cell, which it reads from `DAQ`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_id: Option<String>,
+    /// Where this sensor's calibration is stored. Omitted: the station's
+    /// load-cell calibration (`/api/calibration`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<CalibrationStoreSpec>,
+    /// Shown only while hardware of this pairing kind
+    /// (`device_pairing::KINDS`, e.g. `HTFP`) is paired with this station;
+    /// hidden (not disabled) otherwise. Its stored calibration is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_paired: Option<String>,
+    /// The label while that device's PT has this `pressure_role`
+    /// (`ox_tank`, `chamber`, `off`); `label` otherwise.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pressure_role_labels: BTreeMap<String, String>,
+}
+/// A calibration document the tab edits: `GET endpoint` returns it in the
+/// shape of `/api/calibration` (`revision`, `extra_channels`) and
+/// `POST endpoint` takes a one-channel save in that endpoint's shape.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CalibrationStoreSpec {
+    /// Stable id (the UI keys its caches and drafts by it).
+    pub id: String,
+    pub endpoint: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalibrationTabLayout {
@@ -135,68 +161,146 @@ pub struct CalibrationTabLayout {
 pub fn calibration_tab_layout() -> CalibrationTabLayout {
     load_calibration_tab_layout_from_file().unwrap_or_else(built_in_calibration_tab_layout)
 }
+/// The tab layout as this station serves it now: sensors whose
+/// `requires_paired` kind is not in `paired` are left out, and a sensor
+/// with `pressure_role_labels` is labelled for `pressure_role`.
+pub fn calibration_tab_layout_for(
+    mut layout: CalibrationTabLayout,
+    paired: &std::collections::BTreeSet<String>,
+    pressure_role: &str,
+) -> CalibrationTabLayout {
+    layout.sensors.retain(|sensor| {
+        sensor
+            .requires_paired
+            .as_ref()
+            .is_none_or(|kind| paired.contains(kind))
+    });
+    for sensor in &mut layout.sensors {
+        if let Some(label) = sensor.pressure_role_labels.get(pressure_role) {
+            sensor.label = label.clone();
+        }
+    }
+    layout
+}
 /// The tab layout when no `calibration_config.json` is readable.
 pub(super) fn built_in_calibration_tab_layout() -> CalibrationTabLayout {
     let fit_modes: Vec<String> = ALL_CALIBRATION_FIT_MODES
         .iter()
         .map(|s| (*s).to_string())
         .collect();
+    let htfp = || {
+        Some(CalibrationStoreSpec {
+            id: "htfp".into(),
+            endpoint: crate::htfp_live::calibration::EDITOR_ROUTE.into(),
+        })
+    };
+    let sensor = |id: &str,
+                  label: &str,
+                  data_type: &str,
+                  channel: &str,
+                  color: &str,
+                  units: (&str, &str),
+                  sender: Option<&str>,
+                  store: Option<CalibrationStoreSpec>| CalibrationSensorSpec {
+        id: id.into(),
+        label: label.into(),
+        data_type: data_type.into(),
+        channel: channel.into(),
+        fit_color: color.into(),
+        raw_label: units.0.into(),
+        expected_label: units.1.into(),
+        fit_modes: fit_modes.clone(),
+        formatter: Some(ValueFormatter {
+            kind: None,
+            precision: Some(7),
+            prefix: None,
+            suffix: None,
+        }),
+        sender_id: sender.map(Into::into),
+        requires_paired: store.as_ref().map(|_| "HTFP".to_string()),
+        store,
+        pressure_role_labels: BTreeMap::new(),
+    };
+    let volts_kg = ("V", "kg");
+    // The HTFP's AD7193 pins swing tens of mV: shown in mV, stored in V.
+    let millivolts_kg = ("mV", "kg");
+    let volts_psi = ("V", "psi");
+    let sensors = vec![
+        sensor(
+            "KG1000",
+            "1000kg",
+            "KG1000",
+            "ch1",
+            "#22d3ee",
+            volts_kg,
+            Some("DAQ"),
+            None,
+        ),
+        sensor(
+            "KG50",
+            "50kg",
+            "KG50",
+            "kg50",
+            "#f59e0b",
+            volts_kg,
+            Some("DAQ"),
+            None,
+        ),
+        sensor(
+            "IADC",
+            "Ox Tank Pressure",
+            "OX_TANK_PRESSURE",
+            "iadc",
+            "#a78bfa",
+            ("Raw", "psi"),
+            None,
+            None,
+        ),
+        sensor(
+            "htfp_kg1000",
+            "HTFP 1000kg",
+            "HTFP_KG1000_V",
+            "htfp_kg1000",
+            "#34d399",
+            millivolts_kg,
+            Some("HTFP"),
+            htfp(),
+        ),
+        sensor(
+            "htfp_kg50",
+            "HTFP 50kg",
+            "HTFP_KG50_V",
+            "htfp_kg50",
+            "#fb923c",
+            millivolts_kg,
+            Some("HTFP"),
+            htfp(),
+        ),
+        CalibrationSensorSpec {
+            pressure_role_labels: [
+                ("ox_tank", "HTFP Tank PT"),
+                ("chamber", "HTFP Chamber PT"),
+                ("off", "HTFP PT (off)"),
+            ]
+            .into_iter()
+            .map(|(role, label)| (role.to_string(), label.to_string()))
+            .collect(),
+            ..sensor(
+                "htfp_pt",
+                "HTFP PT",
+                "HTFP_PT_V",
+                "htfp_pt",
+                "#60a5fa",
+                volts_psi,
+                Some("HTFP"),
+                htfp(),
+            )
+        },
+    ];
     CalibrationTabLayout {
         capture_target_samples: CALIBRATION_CAPTURE_TARGET_SAMPLES,
-        fit_modes: fit_modes.clone(),
-        sensors: vec![
-            CalibrationSensorSpec {
-                id: "KG1000".to_string(),
-                label: "1000kg".to_string(),
-                data_type: "KG1000".to_string(),
-                channel: "ch1".to_string(),
-                fit_color: "#22d3ee".to_string(),
-                raw_label: "V".to_string(),
-                expected_label: "kg".to_string(),
-                fit_modes: fit_modes.clone(),
-                formatter: Some(ValueFormatter {
-                    kind: None,
-                    precision: Some(7),
-                    prefix: None,
-                    suffix: None,
-                }),
-                sender_id: Some("DAQ".to_string()),
-            },
-            CalibrationSensorSpec {
-                id: "KG50".to_string(),
-                label: "50kg".to_string(),
-                data_type: "KG50".to_string(),
-                channel: "kg50".to_string(),
-                fit_color: "#f59e0b".to_string(),
-                raw_label: "V".to_string(),
-                expected_label: "kg".to_string(),
-                fit_modes: fit_modes.clone(),
-                formatter: Some(ValueFormatter {
-                    kind: None,
-                    precision: Some(7),
-                    prefix: None,
-                    suffix: None,
-                }),
-                sender_id: Some("DAQ".to_string()),
-            },
-            CalibrationSensorSpec {
-                id: "IADC".to_string(),
-                label: "Ox Tank Pressure".to_string(),
-                data_type: "OX_TANK_PRESSURE".to_string(),
-                channel: "iadc".to_string(),
-                fit_color: "#a78bfa".to_string(),
-                raw_label: "Raw".to_string(),
-                expected_label: "psi".to_string(),
-                fit_modes,
-                formatter: Some(ValueFormatter {
-                    kind: None,
-                    precision: Some(7),
-                    prefix: None,
-                    suffix: None,
-                }),
-                sender_id: None,
-            },
-        ],
+        fit_modes,
+        sensors,
     }
 }
 pub(super) fn calibration_config_path() -> PathBuf {
@@ -261,7 +365,7 @@ pub(super) fn calibration_path() -> PathBuf {
 /// fixture; `data/` starts empty, as in a fresh checkout. Copies left by
 /// earlier test processes that have exited are removed.
 #[cfg(test)]
-pub(super) fn test_calibration_copy(
+pub(crate) fn test_calibration_copy(
     manifest_dir: &std::path::Path,
     path: &std::path::Path,
 ) -> PathBuf {

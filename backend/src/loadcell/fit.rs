@@ -568,6 +568,12 @@ pub(super) fn eval_channel_with_zero(
         .unwrap_or(0.0);
     Some(base - zero_offset)
 }
+/// A generic channel evaluated at `raw`: base(raw) - base(zero_raw).
+/// None when it has no usable fit or the result is not finite.
+pub fn eval_generic_channel(channel: &GenericCalibrationChannel, raw: f32) -> Option<f32> {
+    eval_channel_with_zero(&channel.linear, channel.fit.as_ref(), channel.zero_raw, raw)
+        .filter(|v| v.is_finite())
+}
 pub(super) fn calibrated_channel_value(
     cfg: &LoadcellCalibrationFile,
     channel_key: &str,

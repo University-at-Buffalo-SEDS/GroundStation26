@@ -18,15 +18,21 @@
   "features": [
     "kg1000_absent",
     "pressure_absent",
-    "per_field_validation"
+    "per_field_validation",
+    "raw_volts",
+    "htfp_calibration",
+    "htfp_calibration_upload"
   ],
   "flags": [
     "tank_psi_missing"
   ],
+  "htfp_calibration_revision": 0,
   "kg1000_missing": 0,
   "kg1000_out_of_range": 0,
+  "kg1000_v_out_of_range": 0,
   "kg50_missing": 0,
   "kg50_out_of_range": 0,
+  "kg50_v_out_of_range": 0,
   "last_accepted_utc_ms": 1,
   "launch_clock": {
     "anchor_timestamp_ms": null,
@@ -42,6 +48,7 @@
   "no_values": 0,
   "out_of_range": 0,
   "psi_out_of_range": 0,
+  "pt_v_out_of_range": 0,
   "retry_after_ms": null,
   "seq": 1,
   "server_utc_ms": 1,

@@ -1429,6 +1429,54 @@
                 }
               },
               {
+                "title": "HTFP 1000 kg raw (V)",
+                "data_type": "HTFP_KG1000_V",
+                "sender_id": "HTFP",
+                "labels": [
+                  "HTFP 1000 kg raw (V)"
+                ],
+                "channels": [
+                  0
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "HTFP 50 kg raw (V)",
+                "data_type": "HTFP_KG50_V",
+                "sender_id": "HTFP",
+                "labels": [
+                  "HTFP 50 kg raw (V)"
+                ],
+                "channels": [
+                  0
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "HTFP PT raw (V)",
+                "data_type": "HTFP_PT_V",
+                "sender_id": "HTFP",
+                "labels": [
+                  "HTFP PT raw (V)"
+                ],
+                "channels": [
+                  0
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
                 "title": "Fire tank pressure, selected source (psi)",
                 "data_type": "TANK_PRESSURE_SELECTED_PSI",
                 "sender_id": "GS",

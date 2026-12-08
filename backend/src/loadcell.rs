@@ -649,6 +649,9 @@ mod calibration_sender_tests {
             ("KG1000".to_string(), Some("DAQ".to_string())),
             ("KG50".to_string(), Some("DAQ".to_string())),
             ("IADC".to_string(), None),
+            ("htfp_kg1000".to_string(), Some("HTFP".to_string())),
+            ("htfp_kg50".to_string(), Some("HTFP".to_string())),
+            ("htfp_pt".to_string(), Some("HTFP".to_string())),
         ];
         assert_eq!(senders(&shipped), expected);
         // The built-in fallback (no config file) says the same.
@@ -660,5 +663,30 @@ mod calibration_sender_tests {
             json["sensors"][2].get("sender_id").is_none(),
             "an unnamed sender is omitted"
         );
+        // The load-cell store's sensors name no store; the HTFP's name theirs.
+        for layout in [&shipped, &built_in] {
+            for sensor in &layout.sensors {
+                let htfp = sensor.id.starts_with("htfp_");
+                assert_eq!(
+                    sensor.store.as_ref().map(|s| s.endpoint.as_str()),
+                    htfp.then_some(crate::htfp_live::calibration::EDITOR_ROUTE),
+                    "{}",
+                    sensor.id
+                );
+            }
+        }
+        let by_id = |id: &str| {
+            json["sensors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == id)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(by_id("htfp_kg1000")["store"]["id"], "htfp");
+        assert_eq!(by_id("htfp_pt")["requires_paired"], "HTFP");
+        assert!(by_id("KG1000").get("store").is_none());
+        assert!(by_id("KG1000").get("requires_paired").is_none());
     }
 }

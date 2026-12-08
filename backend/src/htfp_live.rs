@@ -24,7 +24,11 @@ use axum::{Json, Router, routing};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub(crate) mod calibration;
+pub(crate) mod calibration_upload;
 pub(crate) mod chamber_source;
+mod raw;
+pub(crate) mod station_cal;
 pub(crate) mod tank_source;
 
 pub const SOURCE: &str = "HTFP";
@@ -47,9 +51,18 @@ pub const FUTURE_REJECT_MS: i64 = 2_000;
 pub const LATE_REJECT_MS: i64 = 30_000;
 /// Retry hint for 429/503.
 pub const RETRY_AFTER_MS: u64 = 500;
-/// `kg1000_absent` batches and per-field validation (one bad value nulls
-/// only that field).
-pub const FEATURES: &[&str] = &["kg1000_absent", "pressure_absent", "per_field_validation"];
+/// `kg1000_absent` batches, per-field validation (one bad value nulls only
+/// that field), raw volts per sample (`kg1000_v`, `kg50_v`, `pt_v`) and the
+/// station-owned HTFP calibration (`GET /api/ingest/live/HTFP/calibration`,
+/// batch `calibration_revision`).
+pub const FEATURES: &[&str] = &[
+    "kg1000_absent",
+    "pressure_absent",
+    "per_field_validation",
+    "raw_volts",
+    "htfp_calibration",
+    "htfp_calibration_upload",
+];
 
 /// The rate limits, as the reply advertises them (`limits`).
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -71,7 +84,7 @@ const STREAM_ID_MAX: usize = 64;
 /// The stream counts as connected for this long after its last batch.
 const CONNECTED_MS: i64 = 2_000;
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct SampleIn {
     pub utc_ms: i64,
@@ -91,6 +104,17 @@ pub struct SampleIn {
     /// Only with `pressure_role` `chamber` (omitted or null otherwise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chamber_psi: Option<f64>,
+    /// KG1000 AD7193 pin volts (feature `raw_volts`), sent even when the
+    /// calibrated `kg1000` is absent; recorded as `HTFP_KG1000_V`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kg1000_v: Option<f64>,
+    /// KG50 AD7193 pin volts, recorded as `HTFP_KG50_V`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kg50_v: Option<f64>,
+    /// PT connector volts in every `pressure_role` (incl. `off`), recorded
+    /// as `HTFP_PT_V`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pt_v: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -121,6 +145,11 @@ pub struct Batch {
     /// `chamber_psi` in this batch, and their absence is no fault.
     #[serde(default)]
     pub pressure_absent: bool,
+    /// The station HTFP calibration revision the calibrated values were
+    /// computed with (feature `htfp_calibration`); absent: the HTFP's own
+    /// local calibration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration_revision: Option<u64>,
     pub samples: Vec<SampleIn>,
 }
 
@@ -156,6 +185,10 @@ pub struct Counts {
     /// Samples without `kg50` while `kg50_absent` is false (kept; kg50 and
     /// load_kg null: the unloading term is undefined).
     pub kg50_missing: usize,
+    /// Per raw field: volts out of range (nulled).
+    pub kg1000_v_out_of_range: usize,
+    pub kg50_v_out_of_range: usize,
+    pub pt_v_out_of_range: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -185,6 +218,10 @@ pub struct Reply {
     pub t0_utc_ms: Option<i64>,
     pub tank_pressure_source: tank_source::Choice,
     pub chamber_pressure_source: chamber_source::Choice,
+    /// The station HTFP calibration's revision
+    /// (`GET /api/ingest/live/HTFP/calibration`): fetch it when it differs
+    /// from the one the HTFP follows.
+    pub htfp_calibration_revision: u64,
 }
 
 /// One display bin of accepted samples.
@@ -200,8 +237,21 @@ struct Bin {
     tank_n: u32,
     chamber_sum: f64,
     chamber_n: u32,
+    /// Raw volts (kg1000_v, kg50_v, pt_v).
+    volts: raw::VoltSums,
 }
 impl Bin {
+    /// The bin's `HTFP_LIVE` row (when any of its values is present) and
+    /// its raw volt rows.
+    fn rows(&self) -> Vec<TelemetryRow> {
+        let live = self.row();
+        let mut rows = Vec::with_capacity(4);
+        if live.values.iter().any(Option::is_some) {
+            rows.push(live);
+        }
+        rows.extend(self.volts.rows(self.last_ms));
+        rows
+    }
     fn row(&self) -> TelemetryRow {
         let mean = |i: usize| {
             (self.cells_n[i] > 0).then(|| (self.sums[i] / f64::from(self.cells_n[i])) as f32)
@@ -232,6 +282,11 @@ pub struct Stream {
     kg50_absent: bool,
     kg1000_absent: bool,
     pressure_absent: bool,
+    calibration_revision: Option<u64>,
+    /// The station's own calibration of this stream's raw volts.
+    station_cal: station_cal::StationCal,
+    /// The value sources of the last recorded sample (`HTFP_LIVE_SOURCE`).
+    last_source: Option<[Option<f32>; 4]>,
     last_batch_ms: Option<i64>,
     last_skew_ms: Option<i64>,
     totals: Counts,
@@ -250,6 +305,11 @@ pub struct Reading {
     pub cells: [f32; 3],
     pub tank_psi: Option<f32>,
     pub chamber_psi: Option<f32>,
+    /// kg1000_v, kg50_v, pt_v.
+    pub volts: [Option<f32>; 3],
+    /// Where kg1000, kg50, load_kg and the psi came from
+    /// (`station_cal::SOURCE_DATA_TYPE`).
+    pub source: [Option<f32>; 4],
 }
 
 impl Reading {
@@ -345,6 +405,7 @@ pub fn validate(batch: &Batch, last_accepted_utc_ms: Option<i64>) -> Accepted {
             &mut counts.psi_out_of_range,
             &mut bad,
         );
+        let volts = raw::checked_volts(s, &mut counts, &mut bad);
         if bad {
             counts.out_of_range += 1;
         }
@@ -353,6 +414,7 @@ pub fn validate(batch: &Batch, last_accepted_utc_ms: Option<i64>) -> Accepted {
             && load.is_none()
             && tank.is_none()
             && chamber.is_none()
+            && volts.iter().all(Option::is_none)
         {
             counts.no_values += 1;
             continue;
@@ -371,6 +433,8 @@ pub fn validate(batch: &Batch, last_accepted_utc_ms: Option<i64>) -> Accepted {
             cells: [cell(kg1000), cell(kg50), cell(load)],
             tank_psi: tank.map(|p| p as f32),
             chamber_psi: chamber.map(|p| p as f32),
+            volts,
+            source: [None; 4],
         });
     }
     Accepted { samples, counts }
@@ -489,7 +553,7 @@ impl Stream {
             if self.bin.as_ref().is_some_and(|b| b.index != index)
                 && let Some(done) = self.bin.take()
             {
-                rows.push(done.row());
+                rows.extend(done.rows());
             }
             let bin = self.bin.get_or_insert_with(|| Bin {
                 index,
@@ -511,6 +575,7 @@ impl Stream {
                 bin.chamber_sum += f64::from(p);
                 bin.chamber_n += 1;
             }
+            bin.volts.add(&r.volts);
         }
         rows
     }
@@ -640,6 +705,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         stream.kg50_absent = batch.kg50_absent;
         stream.kg1000_absent = batch.kg1000_absent;
         stream.pressure_absent = batch.pressure_absent;
+        stream.calibration_revision = batch.calibration_revision;
     }
     let clock = clock_ms();
     if !conflict {
@@ -677,6 +743,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         t0_utc_ms: to_network(t0),
         tank_pressure_source: tank_to_network(choice),
         chamber_pressure_source: chamber_to_network(chamber_choice),
+        htfp_calibration_revision: calibration::revision(),
     };
     let refuse = |stream: &mut Stream,
                   mut reply: Reply,
@@ -745,8 +812,16 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
             Some(RETRY_AFTER_MS),
         );
     }
-    let accepted = validate(&batch, stream.last_accepted_utc_ms);
-    let needed = accepted.samples.len();
+    let mut accepted = validate(&batch, stream.last_accepted_utc_ms);
+    // The station's own calibration of the raw volts (section 2.6).
+    stream.station_cal.apply(
+        &mut accepted.samples,
+        role,
+        batch.kg50_absent,
+        &calibration::current(),
+        to_network(t0),
+    );
+    let needed = raw::batch_writes(&accepted.samples, stream.last_source);
     if state.db_queue_tx.capacity() < needed + db_reserve(state) {
         return refuse(
             stream,
@@ -759,11 +834,12 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     }
     let mut recorded = 0usize;
     for r in &accepted.samples {
-        if state
-            .db_queue_tx
-            .try_send(telemetry_write(r.utc_ms, DATA_TYPE, SOURCE, &r.values()))
-            .is_err()
-        {
+        if !raw::record(r, &mut stream.last_source, |data_type, values| {
+            state
+                .db_queue_tx
+                .try_send(telemetry_write(r.utc_ms, data_type, SOURCE, values))
+                .is_ok()
+        }) {
             break;
         }
         recorded += 1;
@@ -797,6 +873,18 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         (&mut stream.totals.psi_out_of_range, counts.psi_out_of_range),
         (&mut stream.totals.kg1000_missing, counts.kg1000_missing),
         (&mut stream.totals.no_values, counts.no_values),
+        (
+            &mut stream.totals.kg1000_v_out_of_range,
+            counts.kg1000_v_out_of_range,
+        ),
+        (
+            &mut stream.totals.kg50_v_out_of_range,
+            counts.kg50_v_out_of_range,
+        ),
+        (
+            &mut stream.totals.pt_v_out_of_range,
+            counts.pt_v_out_of_range,
+        ),
     ] {
         *total += add;
     }
@@ -825,7 +913,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     let rows = stream.display_rows(&accepted.samples[..recorded]);
     let selected = selector.current() == tank_source::Source::Htfp;
     let mut selected_rows = Vec::new();
-    for row in &rows {
+    for row in rows.iter().filter(|row| row.data_type == DATA_TYPE) {
         if selected
             && let Some(psi) = row.values.get(3).copied().flatten()
             && selector.selected_due(tank_source::Source::Htfp, row.timestamp_ms)
@@ -859,6 +947,9 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         (reply.counts.psi_out_of_range, "psi_out_of_range"),
         (reply.counts.kg1000_missing, "kg1000_missing"),
         (reply.counts.no_values, "no_values"),
+        (reply.counts.kg1000_v_out_of_range, "kg1000_v_out_of_range"),
+        (reply.counts.kg50_v_out_of_range, "kg50_v_out_of_range"),
+        (reply.counts.pt_v_out_of_range, "pt_v_out_of_range"),
     ] {
         if n > 0 {
             reply.flags.push(flag);
@@ -880,6 +971,11 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         return (StatusCode::SERVICE_UNAVAILABLE, reply);
     }
     (StatusCode::OK, reply)
+}
+
+/// The HTFP PT's role as the last batch gave it (`ox_tank` before any).
+pub fn pressure_role() -> PressureRole {
+    ingest().stream.pressure_role
 }
 
 /// GS network time: the clock HTFP syncs to and stamps samples with.
@@ -963,6 +1059,18 @@ pub struct Status {
     /// TEMPORARY (htfp_chamber_feed): the HTFP chamber PT is shown as the DAQ
     /// chamber pressure now (the DAQ chamber channel is silent).
     pub chamber_stand_in: bool,
+    /// The station HTFP calibration's revision.
+    pub htfp_calibration_revision: u64,
+    /// The last batch's `calibration_revision` (null: the HTFP computed its
+    /// values with its own local calibration, or sent no batch yet).
+    pub calibration_revision: Option<u64>,
+    /// The live calibrated values follow the station's current HTFP
+    /// calibration (`calibration_revision == htfp_calibration_revision`).
+    pub calibration_current: bool,
+    /// Where the last recorded sample's values came from, as
+    /// `HTFP_LIVE_SOURCE`: `[kg1000, kg50, load_kg, psi]`, each the station
+    /// HTFP calibration revision, -1 (the HTFP's own value) or null.
+    pub value_sources: [Option<f32>; 4],
 }
 
 pub(crate) fn status(state: &AppState, now: i64) -> Status {
@@ -992,7 +1100,13 @@ pub(crate) fn status(state: &AppState, now: i64) -> Status {
         tank_pressure_source: tank_to_network(choice),
         chamber_pressure_source: chamber_to_network(chamber_choice),
         chamber_stand_in: false,
+        htfp_calibration_revision: calibration::revision(),
+        calibration_revision: s.calibration_revision,
+        calibration_current: false,
+        value_sources: s.last_source.unwrap_or_default(),
     };
+    status.calibration_current =
+        status.calibration_revision == Some(status.htfp_calibration_revision);
     drop(guard);
     // TEMPORARY (htfp_chamber_feed).
     status.chamber_stand_in =
@@ -1017,12 +1131,14 @@ async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
-    Router::new().route(
-        ROUTE,
-        routing::get(get_status)
-            .post(post_batch)
-            .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
-    )
+    Router::new()
+        .route(
+            ROUTE,
+            routing::get(get_status)
+                .post(post_batch)
+                .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
+        )
+        .merge(calibration::routes())
 }
 
 /// Feeds the Valve Board tank PT and the DAQ chamber PT into the source
@@ -1130,7 +1246,14 @@ pub(crate) fn silence_stream_for_test() {
 pub(crate) fn reset_for_test() {
     *ingest() = Ingest::default();
     crate::htfp_chamber_feed::reset_for_test();
+    calibration::reset_for_test();
 }
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod raw_tests;
+
+#[cfg(test)]
+mod station_cal_tests;

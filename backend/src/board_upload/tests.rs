@@ -555,6 +555,25 @@ fn upload_tokens_reach_only_the_upload_endpoints() {
         &Method::POST,
         "/api/ingest/live/HTFP/x"
     ));
+    // The station HTFP calibration: fetched, and uploaded by the HTFP; the
+    // calibration tab's editor endpoint is not the token's.
+    assert!(upload_token_allowed(
+        &Method::GET,
+        "/api/ingest/live/HTFP/calibration"
+    ));
+    assert!(upload_token_allowed(
+        &Method::POST,
+        "/api/ingest/live/HTFP/calibration"
+    ));
+    assert!(!upload_token_allowed(
+        &Method::DELETE,
+        "/api/ingest/live/HTFP/calibration"
+    ));
+    assert!(!upload_token_allowed(&Method::GET, "/api/calibration/htfp"));
+    assert!(!upload_token_allowed(
+        &Method::POST,
+        "/api/calibration/htfp"
+    ));
     for path in [
         "/api/command",
         "/api/recordings/store",

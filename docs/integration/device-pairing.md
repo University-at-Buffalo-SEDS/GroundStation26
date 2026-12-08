@@ -126,8 +126,11 @@ The device's call, over plain HTTP (`http://<station>:3000`) or HTTPS. No
   Send it as `Authorization: Bearer <token>`. It reaches exactly what a token
   an administrator issues by hand reaches
   ([external-board-sd-format.md](external-board-sd-format.md) section 5.1):
-  the SD upload endpoints, `POST|GET /api/ingest/live/HTFP` and its own
-  logout. Its issuer is the administrator who showed the code; it stays valid
+  the SD upload endpoints, `POST|GET /api/ingest/live/HTFP`,
+  `GET|POST /api/ingest/live/HTFP/calibration` and its own logout. While a paired
+  HTFP token is valid, the Calibration tab lists the HTFP calibration
+  channels (htfp-live-ingest.md section 2.6); revoked or expired, they are
+  hidden (the stored calibration is kept). Its issuer is the administrator who showed the code; it stays valid
   while that account is an enabled administrator, until it expires or is
   revoked.
 * `station_id`: the paired installation's station id, else `primary` / `rrls`.

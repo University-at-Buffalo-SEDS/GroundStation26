@@ -90,6 +90,22 @@ pub const KINDS: &[DeviceKind] = &[DeviceKind {
     instructions: "Enter this code in the HTFP UI: Pair with station.",
 }];
 
+/// The kinds of hardware paired with this station now: an unexpired upload
+/// token a device of that kind received by pairing exists. Revoking the
+/// token (or its expiry) unpairs; pairing again pairs.
+pub async fn paired_kinds(state: &AppState) -> std::collections::BTreeSet<String> {
+    match state.auth.list_upload_tokens(&state.auth_db).await {
+        Ok(tokens) => tokens
+            .into_iter()
+            .filter_map(|token| token.paired.map(|device| device.kind))
+            .collect(),
+        Err(error) => {
+            log::warn!("paired devices unavailable: {error:?}");
+            Default::default()
+        }
+    }
+}
+
 pub fn kind(name: &str) -> Option<&'static DeviceKind> {
     KINDS.iter().find(|k| k.kind == name)
 }

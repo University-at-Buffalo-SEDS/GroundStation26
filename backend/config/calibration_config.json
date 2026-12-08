@@ -82,6 +82,98 @@
         "quartic",
         "quartic_zero"
       ]
+    },
+    {
+      "id": "htfp_kg1000",
+      "label": "HTFP 1000kg",
+      "data_type": "HTFP_KG1000_V",
+      "channel": "htfp_kg1000",
+      "sender_id": "HTFP",
+      "fit_color": "#34d399",
+      "raw_label": "mV",
+      "expected_label": "kg",
+      "formatter": {
+        "precision": 7
+      },
+      "fit_modes": [
+        "best",
+        "linear",
+        "linear_zero",
+        "parabolic",
+        "parabolic_zero",
+        "cubic",
+        "cubic_zero",
+        "quartic",
+        "quartic_zero"
+      ],
+      "store": {
+        "id": "htfp",
+        "endpoint": "/api/calibration/htfp"
+      },
+      "requires_paired": "HTFP"
+    },
+    {
+      "id": "htfp_kg50",
+      "label": "HTFP 50kg",
+      "data_type": "HTFP_KG50_V",
+      "channel": "htfp_kg50",
+      "sender_id": "HTFP",
+      "fit_color": "#fb923c",
+      "raw_label": "mV",
+      "expected_label": "kg",
+      "formatter": {
+        "precision": 7
+      },
+      "fit_modes": [
+        "best",
+        "linear",
+        "linear_zero",
+        "parabolic",
+        "parabolic_zero",
+        "cubic",
+        "cubic_zero",
+        "quartic",
+        "quartic_zero"
+      ],
+      "store": {
+        "id": "htfp",
+        "endpoint": "/api/calibration/htfp"
+      },
+      "requires_paired": "HTFP"
+    },
+    {
+      "id": "htfp_pt",
+      "label": "HTFP PT",
+      "data_type": "HTFP_PT_V",
+      "channel": "htfp_pt",
+      "sender_id": "HTFP",
+      "fit_color": "#60a5fa",
+      "raw_label": "V",
+      "expected_label": "psi",
+      "formatter": {
+        "precision": 7
+      },
+      "fit_modes": [
+        "best",
+        "linear",
+        "linear_zero",
+        "parabolic",
+        "parabolic_zero",
+        "cubic",
+        "cubic_zero",
+        "quartic",
+        "quartic_zero"
+      ],
+      "store": {
+        "id": "htfp",
+        "endpoint": "/api/calibration/htfp"
+      },
+      "requires_paired": "HTFP",
+      "pressure_role_labels": {
+        "ox_tank": "HTFP Tank PT",
+        "chamber": "HTFP Chamber PT",
+        "off": "HTFP PT (off)"
+      }
     }
   ]
 }

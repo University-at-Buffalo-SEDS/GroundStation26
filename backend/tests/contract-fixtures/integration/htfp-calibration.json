@@ -1,0 +1,33 @@
+{
+  "channels": {
+    "htfp_kg1000": {
+      "fit": {
+        "a": null,
+        "b": null,
+        "c": null,
+        "d": null,
+        "e": null,
+        "type": "linear",
+        "x0": null
+      },
+      "linear": {
+        "b": -12.25,
+        "m": 24875.5
+      },
+      "points": [
+        {
+          "expected": 0.0,
+          "raw": 0.0004925000248476863
+        },
+        {
+          "expected": 250.0,
+          "raw": 0.01054260041564703
+        }
+      ],
+      "zero_raw": 0.0004925000248476863
+    },
+    "htfp_kg50": null,
+    "htfp_pt": null
+  },
+  "revision": 1
+}

@@ -92,6 +92,10 @@ fn upload_token_allowed(method: &Method, path: &str) -> bool {
         // HTFP live ingest: the batches and the stream status
         // (docs/integration/htfp-live-ingest.md section 2).
         || ((method == Method::POST || method == Method::GET) && path == crate::htfp_live::ROUTE)
+        // The station-owned HTFP calibration: the HTFP fetches it and
+        // uploads the result of its own calibration routine.
+        || ((method == Method::GET || method == Method::POST)
+            && path == crate::htfp_live::calibration::ROUTE)
         || (method == Method::POST && path == "/api/auth/logout")
 }
 

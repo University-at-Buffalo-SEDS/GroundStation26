@@ -30,6 +30,7 @@ pub(super) async fn htfp_live(out: &mut Fixtures) {
                 load_kg: Some(0.42 + i as f64 * 0.01),
                 tank_psi: Some(612.4),
                 chamber_psi: None,
+                ..Default::default()
             })
             .collect(),
     );
@@ -104,6 +105,7 @@ pub(super) async fn htfp_live(out: &mut Fixtures) {
                 load_kg: Some(0.42 + i as f64 * 0.01),
                 tank_psi: None,
                 chamber_psi: Some(14.2),
+                ..Default::default()
             })
             .collect(),
     );
@@ -166,6 +168,8 @@ pub(super) async fn htfp_live(out: &mut Fixtures) {
     pin_fields(&mut reply, VOLATILE);
     out.add("integration/htfp-live-reply-off", reply);
 
+    htfp_calibration(out, &state, now).await;
+
     crate::htfp_live::reset_for_test();
     let busy_root = TestDirectory::new();
     let (busy, _rx) = station(&busy_root, 64).await;
@@ -182,4 +186,104 @@ pub(super) async fn htfp_live(out: &mut Fixtures) {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     pin_fields(&mut reply, VOLATILE);
     out.add("integration/htfp-live-reply-busy", reply);
+}
+
+/// Raw volts and the station-owned HTFP calibration (features `raw_volts`
+/// and `htfp_calibration`): the calibration GET with one usable channel,
+/// a raw-only batch computed with that revision, its reply and the status.
+async fn htfp_calibration(out: &mut Fixtures, state: &std::sync::Arc<AppState>, now: i64) {
+    use crate::htfp_live::calibration;
+    crate::htfp_live::silence_stream_for_test();
+    let channel: crate::loadcell::GenericCalibrationChannel = serde_json::from_value(json!({
+        "linear": {"m": 24_875.5, "b": -12.25},
+        "zero_raw": 0.000_492_5,
+        "points": [{"expected": 0.0, "raw": 0.000_492_5}, {"expected": 250.0, "raw": 0.010_542_6}],
+        "fit": {"type": "linear"}
+    }))
+    .unwrap();
+    let save = calibration::EditorSave {
+        channel: "htfp_kg1000".into(),
+        calibration: calibration::EditorDocument {
+            extra_channels: [("htfp_kg1000".to_string(), channel)].into(),
+        },
+        revision: Some(calibration::revision()),
+    };
+    calibration::save(&save, None).unwrap();
+    let app = crate::htfp_live::routes().with_state(state.clone());
+    let (status, reply) = call(app, "GET", calibration::ROUTE, Some("htfp"), None).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    out.add("integration/htfp-calibration", reply);
+
+    // An HTFP without calibrated cells streaming raw volts only, its values
+    // computed with station revision 1 (the PT volts in every role).
+    let raw = |utc_ms: i64, i: i64| crate::htfp_live::SampleIn {
+        utc_ms,
+        kg1000_v: Some(0.000_512_345_678 + i as f64 * 1e-6),
+        kg50_v: Some(-0.000_102_345_678),
+        pt_v: Some(0.498_765_432),
+        ..Default::default()
+    };
+    let mut request = batch("htfp-boot-3f2c", (0..5).map(|i| raw(T0 + i, i)).collect());
+    request.seq = Some(21);
+    request.pressure_role = Some(crate::chamber_source::PressureRole::Off);
+    request.tank_pressure_disabled = None;
+    request.kg1000_absent = true;
+    request.kg50_absent = true;
+    request.pressure_absent = true;
+    request.calibration_revision = Some(1);
+    out.add(
+        "integration/htfp-live-request-raw",
+        serde_json::to_value(&request).unwrap(),
+    );
+    for (i, s) in request.samples.iter_mut().enumerate() {
+        s.utc_ms = now + 10 + i as i64;
+    }
+    let (status, _, mut reply) = post(
+        state,
+        Some("htfp-token"),
+        serde_json::to_string(&request).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["accepted"], 5);
+    assert_eq!(reply["htfp_calibration_revision"], 1);
+    pin_fields(&mut reply, VOLATILE);
+    out.add("integration/htfp-live-reply-raw", reply);
+    let app = crate::htfp_live::routes().with_state(state.clone());
+    let (status, mut reply) = call(app, "GET", crate::htfp_live::ROUTE, Some("viewer"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["calibration_current"], true);
+    pin_fields(&mut reply, VOLATILE);
+    out.add("integration/htfp-live-status-calibrated", reply);
+
+    // The HTFP ran its own calibration routine and uploads the result
+    // (feature htfp_calibration_upload): adopted as the next revision.
+    let upload = json!({
+        "channels": {"htfp_kg50": {
+            "linear": {"m": 2_010.5, "b": 0.0},
+            "zero_raw": -0.000_102_3,
+            "points": [{"expected": 0.0, "raw": -0.000_102_3}, {"expected": 20.0, "raw": 0.009_845_1}],
+            "fit": {"type": "linear", "a": null, "b": null, "c": null, "d": null, "e": null, "x0": null}
+        }},
+        "base_revision": 1
+    });
+    out.add(
+        "integration/htfp-calibration-upload-request",
+        upload.clone(),
+    );
+    let app = crate::htfp_live::routes().with_state(state.clone());
+    let (status, reply) = call(app, "POST", calibration::ROUTE, Some("htfp"), Some(upload)).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    out.add("integration/htfp-calibration-upload-reply", reply);
+    let app = crate::htfp_live::routes().with_state(state.clone());
+    let (status, reply) = call(
+        app,
+        "POST",
+        calibration::ROUTE,
+        Some("htfp"),
+        Some(json!({"channels": {"htfp_kg2000": {}}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    out.add("integration/htfp-calibration-upload-reply-invalid", reply);
 }

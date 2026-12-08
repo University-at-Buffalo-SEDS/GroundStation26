@@ -1,0 +1,31 @@
+{
+  "base_revision": 1,
+  "channels": {
+    "htfp_kg50": {
+      "fit": {
+        "a": null,
+        "b": null,
+        "c": null,
+        "d": null,
+        "e": null,
+        "type": "linear",
+        "x0": null
+      },
+      "linear": {
+        "b": 0.0,
+        "m": 2010.5
+      },
+      "points": [
+        {
+          "expected": 0.0,
+          "raw": -0.0001023
+        },
+        {
+          "expected": 20.0,
+          "raw": 0.0098451
+        }
+      ],
+      "zero_raw": -0.0001023
+    }
+  }
+}

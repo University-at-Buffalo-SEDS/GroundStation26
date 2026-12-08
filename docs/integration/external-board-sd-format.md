@@ -330,6 +330,8 @@ Recordings › Upload board SD files › Board data upload tokens (administrator
 * `/api/board_sd/uploads` and `/api/board_sd/uploads/*` (this page);
 * `POST /api/ingest/live/HTFP` and `GET /api/ingest/live/HTFP` (live ingest
   and its status);
+* `GET` and `POST /api/ingest/live/HTFP/calibration` (the station-owned HTFP
+  calibration and the HTFP's upload of its own, [htfp-live-ingest.md](htfp-live-ingest.md) section 2.6);
 * `POST /api/auth/logout`.
 
 Every other endpoint answers 403, and a token in a `?token=` query is

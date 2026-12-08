@@ -1,0 +1,5 @@
+{
+  "code": "invalid_calibration",
+  "message": "unknown channel \"htfp_kg2000\" (expected htfp_kg1000, htfp_kg50 or htfp_pt)",
+  "status": "error"
+}

@@ -6,7 +6,7 @@ pub(crate) mod overpressure;
 #[cfg(test)]
 mod overpressure_tests;
 pub(crate) mod progress;
-mod turbocharge;
+pub(crate) mod turbocharge;
 use crate::network_stamp::Stamp;
 #[cfg(all(test, feature = "firmware_sim"))]
 pub(crate) use turbocharge::mass_ingress_snapshot;
