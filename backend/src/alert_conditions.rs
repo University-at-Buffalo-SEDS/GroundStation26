@@ -416,7 +416,11 @@ impl Registry {
         }
         let evaluated_changed = state != ConditionState::Unknown && self.evaluated.insert(key);
         let evidence_changed = self.awaiting.remove(&key) || evaluated_changed;
-        if state == ConditionState::Resolved && !self.current.contains_key(&key) {
+        // Neither a clear nor an unconfirmable reading opens an occurrence: an
+        // operator alert starts only from Active evidence. Unknown keeps an
+        // existing occurrence on screen (its recovery is unproven) but never
+        // raises one (a board's first packets before time sync are not a fault).
+        if state != ConditionState::Active && !self.current.contains_key(&key) {
             if evidence_changed {
                 self.advance();
             }

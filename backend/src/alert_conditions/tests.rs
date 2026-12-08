@@ -176,13 +176,15 @@ fn clearing_history_drops_only_resolved_records_and_requires_a_durable_checkpoin
     }
     let c = r.observe(abort, ConditionState::Active, "Raised again".into(), 30);
     commit(&mut r, c);
-    let c = r.observe(
-        Key::StationHeartbeatEnqueue,
-        ConditionState::Unknown,
-        "Unconfirmed".into(),
-        31,
-    );
-    commit(&mut r, c);
+    for (state, at) in [(ConditionState::Active, 31), (ConditionState::Unknown, 32)] {
+        let c = r.observe(
+            Key::StationHeartbeatEnqueue,
+            state,
+            "Unconfirmed".into(),
+            at,
+        );
+        commit(&mut r, c);
+    }
     assert!(!r.needs_repair());
     let before = r.snapshot().revision;
 
@@ -468,4 +470,27 @@ fn foreign_bootstrap_epoch_cannot_publish_a_correlated_error_in_new_runtime() {
             .iter()
             .any(|record| record.state == ConditionState::Unknown)
     );
+}
+#[test]
+fn unknown_evidence_never_opens_an_occurrence_but_keeps_an_active_one() {
+    let mut r = Registry::new("station-epoch".into(), [Key::GatewayLowVoltage]);
+    r.restore(Vec::new()).unwrap();
+    let key = Key::GatewayLowVoltage;
+    // A board's first packets before time sync: evidence, not an alert.
+    let c = r.observe(key, ConditionState::Unknown, "Unconfirmed".into(), 10);
+    assert!(c.journal.is_none());
+    assert!(r.snapshot().records.is_empty());
+    assert_eq!(r.current_state(key), None);
+    assert!(r.snapshot().awaiting_evidence.is_empty());
+    // A real low reading still raises, and Unknown keeps it on screen.
+    let c = r.observe(key, ConditionState::Active, "Low".into(), 20);
+    commit(&mut r, c);
+    let c = r.observe(key, ConditionState::Unknown, "Unconfirmed".into(), 30);
+    commit(&mut r, c);
+    let record = &r.snapshot().records[0];
+    assert_eq!(record.state, ConditionState::Unknown);
+    assert_eq!((record.raised_at_ms, record.updated_at_ms), (20, 30));
+    let c = r.observe(key, ConditionState::Resolved, "Recovered".into(), 40);
+    commit(&mut r, c);
+    assert_eq!(r.snapshot().records[0].resolved_at_ms, Some(40));
 }

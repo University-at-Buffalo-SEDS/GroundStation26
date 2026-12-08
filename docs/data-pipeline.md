@@ -296,6 +296,23 @@ The GS treats the gateway's battery as the fill-system battery
 (`is_fill_system_battery_sender`): it warns at ≤13 V and re-arms the warning
 above 15 V (`telemetry_task/derived.rs` `FILL_SYSTEM_LOW_VOLTAGE_*`).
 
+The same thresholds drive the `gateway_low_voltage:GB` alert condition
+(`alert_condition_producers::gateway_voltage`, served in
+`GET /api/alert_conditions`). The gateway sends `BATTERY_VOLTAGE` from boot,
+so its first packets after a power-up carry its boot clock until SEDSnet time
+sync lands (a few seconds). On such a clock:
+
+- a reading at or below 13 V raises the condition (Active), as on a synced clock;
+- a reading above 13 V cannot prove recovery, so it keeps an already raised
+  condition as `unknown` ("recovery unconfirmed until the GB clock syncs"), but
+  never opens one: no alert, no banner. The registry applies this to every
+  condition (`Registry::observe`: only Active evidence opens an occurrence).
+  The board card's clock line ("Clock out of sync", from the board's
+  `clock_offset_ms` in network health) is where an unsynced clock shows.
+
+Condition raised, updated and resolved times are the station's receive clock
+(host wall time), never a packet's source time.
+
 ### 2.6 Flight computer (AV CAN, then RF board, then radio)
 
 `FC_TELEMETRY_RATE_HZ 5` (FlightComputer26 `Core/Inc/telemetry_rate.h:10`).

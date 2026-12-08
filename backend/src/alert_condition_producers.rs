@@ -54,7 +54,11 @@ pub fn heartbeat_enqueue(accepted: bool) -> Evidence {
 /// packet's resolved sender (`AppState::canonical_network_sender_id`: SEDSnet 7
 /// boards send a compact `@addr:` source, not their name, so the raw sender
 /// never read "GB" and the condition never evaluated).
-/// Unknown clocks may raise a low-voltage condition, but cannot prove recovery.
+/// Unknown clocks (a board's boot clock before time sync) may raise a
+/// low-voltage condition, but cannot prove recovery. Unknown above the low
+/// threshold only holds an already raised alert; the registry never opens an
+/// occurrence from it, so a board's first packets after boot are not an alert.
+/// Callers stamp the condition with station receive time, never the packet's.
 pub fn gateway_voltage(
     packet: &Packet,
     sender: &str,
@@ -96,7 +100,7 @@ pub fn gateway_voltage(
             ConditionState::Active => "Fill system battery voltage low",
             ConditionState::Resolved => "Fill system battery voltage recovered",
             ConditionState::Unknown => {
-                "Fill system battery voltage condition requires fresh source-time evidence"
+                "Fill system battery voltage was low; recovery unconfirmed until the GB clock syncs"
             }
         }
         .into(),
@@ -199,6 +203,14 @@ mod tests {
             ConditionState::Active
         );
         assert!(gateway_voltage(&low, "FC", at as i64, None, 13., 15.).is_none());
+        // A low reading alarms even on a boot clock (before time sync).
+        let boot_low = packet("GB", "BATTERY_VOLTAGE", 1000, 12.9);
+        assert_eq!(
+            gateway_voltage(&boot_low, boot_low.sender(), at as i64, None, 13., 15.)
+                .unwrap()
+                .state,
+            ConditionState::Active
+        );
         let unknown = packet("GB", "BATTERY_VOLTAGE", 1000, 16.);
         assert_eq!(
             gateway_voltage(

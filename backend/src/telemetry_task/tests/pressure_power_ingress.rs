@@ -690,3 +690,86 @@ async fn fill_box_battery_voltage_below_thirteen_emits_latched_warning() {
         "low fill-box voltage warning should stay latched until voltage recovers"
     );
 }
+/// Rylan's "State unknown · GB" row: a Gateway Board just powered up sends
+/// BATTERY_VOLTAGE on its boot clock before time sync. Above the low threshold
+/// that is not an alert; below it the alarm still raises. Every condition time
+/// is the station's receive clock, never the board's boot clock.
+#[tokio::test]
+async fn gateway_voltage_on_a_boot_clock_alerts_only_when_low_and_on_station_time() {
+    reset_fill_system_low_voltage_latch_for_tests();
+    let (db_tx, _db_rx) = mpsc::channel(64);
+    let state = test_app_state(db_tx.clone()).await;
+    crate::alert_condition_runtime::restore_empty_for_test(&state);
+    let db_overflow = test_db_overflow();
+    let key = crate::alert_conditions::Key::GatewayLowVoltage;
+    let gb = |source_ms: u64, volts: f32| {
+        Packet::new(
+            crate::telemetry_schema::data_type("BATTERY_VOLTAGE"),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "GB",
+            source_ms,
+            f32_payload(&[volts]),
+        )
+        .unwrap()
+    };
+    let one_hour_uptime = 3_600_000;
+    let records = |state: &AppState| state.alert_conditions.snapshot().records;
+
+    // Healthy (in the 13-15 V hysteresis band) on a boot clock: no alert.
+    let _ = handle_packet(&state, &db_tx, &db_overflow, gb(one_hour_uptime, 13.98)).await;
+    assert!(records(&state).is_empty(), "{:?}", records(&state));
+    assert_eq!(state.alert_conditions.current_state(key), None);
+    // The board syncs and stays in band: still nothing.
+    let now = get_current_timestamp_ms();
+    let _ = handle_packet(&state, &db_tx, &db_overflow, gb(now, 13.85)).await;
+    assert!(records(&state).is_empty(), "{:?}", records(&state));
+
+    // Low on a boot clock still alarms, raised on the station clock.
+    let before = get_current_timestamp_ms() as i64;
+    let _ = handle_packet(
+        &state,
+        &db_tx,
+        &db_overflow,
+        gb(one_hour_uptime + 1_000, 12.5),
+    )
+    .await;
+    let after = get_current_timestamp_ms() as i64;
+    let raised = records(&state);
+    assert_eq!(raised.len(), 1);
+    assert_eq!(
+        raised[0].state,
+        crate::alert_conditions::ConditionState::Active
+    );
+    assert!(
+        (before..=after).contains(&raised[0].raised_at_ms),
+        "raised at {} is not station time {before}..={after}",
+        raised[0].raised_at_ms
+    );
+    // Recovery on a boot clock cannot be proven; the alert stays, on station time.
+    let _ = handle_packet(
+        &state,
+        &db_tx,
+        &db_overflow,
+        gb(one_hour_uptime + 2_000, 16.0),
+    )
+    .await;
+    let held = records(&state);
+    assert_eq!(
+        held[0].state,
+        crate::alert_conditions::ConditionState::Unknown
+    );
+    assert!(held[0].updated_at_ms >= after);
+    // Synced recovery resolves it, again on station time.
+    let now = get_current_timestamp_ms();
+    let _ = handle_packet(&state, &db_tx, &db_overflow, gb(now, 16.0)).await;
+    let resolved = records(&state);
+    assert_eq!(
+        resolved[0].state,
+        crate::alert_conditions::ConditionState::Resolved
+    );
+    assert!(
+        resolved[0]
+            .resolved_at_ms
+            .is_some_and(|at| at >= now as i64 - 5)
+    );
+}
