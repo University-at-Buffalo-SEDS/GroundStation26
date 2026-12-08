@@ -1,8 +1,9 @@
 //! Where the simulated rocket is over the ground: the origin plus its wind
 //! drift, plus the receiver's slow wander on the RF fix.
 //!
-//! The maps point the rocket glyph along its last movement of a few metres
-//! (3 m in 3D, 5 m in 2D). The fix used to carry fresh ±0.00002° (±2.2 m)
+//! Without the FC's attitude (crate::vehicle_attitude, which the maps and
+//! watches use whenever there is one) the maps point the rocket glyph along
+//! its last movement of a few metres (3 m in 3D, 5 m in 2D). The fix used to carry fresh ±0.00002° (±2.2 m)
 //! noise on every report while the flight moved only ~2 m sideways in total,
 //! so the glyph followed the noise and spun on the pad and in flight. Now:
 //!

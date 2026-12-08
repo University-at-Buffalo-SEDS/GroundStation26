@@ -34,6 +34,8 @@ independently.
   change; the UI shows only those
 - [Watch direct link](backend/watch-direct.md): watch tokens, the compact watch status and
   watch-eligible page actions.
+- [Vehicle attitude](vehicle-attitude.md): the FC's attitude as an ENU quaternion and compass heading
+  (`VEHICLE_ATTITUDE`), which the maps and watches point the rocket by.
 - [Vehicle geometry](vehicle-geometry.md): the airframe the dashboard draws, generated
   from the station's OpenRocket design and served at `GET /api/vehicle/geometry`.
 - [Live diagrams](live-diagrams.md): one declarative view per station mode (flight,

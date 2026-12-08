@@ -982,6 +982,23 @@ pub(super) async fn handle_packet_inner(
                 .await;
             }
 
+            // The FC's attitude as an ENU quaternion and compass heading
+            // (crate::vehicle_attitude); GPS_NAV rows give the watch's course fallback.
+            if let Some(attitude) =
+                crate::vehicle_attitude::observe(&row_data_type, &row_values, ts_ms)
+            {
+                emit_derived_values_row(
+                    state,
+                    db_tx,
+                    db_overflow,
+                    (ts_ms, Some(pkt.timestamp() as i64)),
+                    (crate::vehicle_attitude::DATA_TYPE, &sender_id),
+                    attitude.values(),
+                    &payload_json,
+                )
+                .await;
+            }
+
             let row = TelemetryRow::marked(ts_ms, row_data_type, sender_id.clone(), row_values);
             if crate::gps_fix::is_rocket_gps_type(&row.data_type) {
                 crate::sd_download::fc::note_gps();

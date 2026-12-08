@@ -112,6 +112,7 @@ fn base_input<'a>(
         boards: Some((5, 6)),
         telemetry,
         fixes: [None, None, None],
+        rocket_heading: None,
         metric: true,
         stale_after_s: 30,
         actions: BTreeMap::new(),
@@ -1148,4 +1149,37 @@ fn zero_zero_and_non_finite_fixes_are_not_targets() {
     let status = build_status(&input);
     assert_eq!(status.targets.len(), 1);
     assert_eq!(status.items["gps_altitude"].text, "0");
+}
+
+/// The rocket's arrow follows the FC attitude's heading (also at rest on
+/// the pad); the stations and a saved position carry none.
+#[test]
+fn the_rocket_target_carries_its_heading() {
+    let telemetry = |_: &str, _: Option<&str>, _: usize| None;
+    let fix = |manual: bool| Fix {
+        lat: 32.99,
+        lon: -106.97,
+        alt_m: None,
+        age_ms: 1_000,
+        stale: false,
+        manual,
+        source: String::new(),
+    };
+    let mut input = base_input(&telemetry);
+    input.fixes = [Some(fix(false)), Some(fix(true)), None];
+    input.rocket_heading = Some((40.0, "attitude"));
+    let value = serde_json::to_value(build_status(&input)).unwrap();
+    assert_eq!(value["targets"][0]["heading_deg"], 40.0);
+    assert_eq!(value["targets"][0]["heading_source"], "attitude");
+    assert!(value["targets"][1].get("heading_deg").is_none());
+    // Without a heading the keys are absent (the watch draws a dot).
+    input.rocket_heading = None;
+    let value = serde_json::to_value(build_status(&input)).unwrap();
+    assert!(value["targets"][0].get("heading_deg").is_none());
+    assert!(value["targets"][0].get("heading_source").is_none());
+    // A saved rocket position has no attitude.
+    input.fixes[0] = Some(fix(true));
+    input.rocket_heading = Some((40.0, "attitude"));
+    let value = serde_json::to_value(build_status(&input)).unwrap();
+    assert!(value["targets"][0].get("heading_deg").is_none());
 }

@@ -435,6 +435,10 @@ pub(crate) fn schema(data_type: &str) -> (&'static [&'static str], &'static [&'s
             &["0 none/1 silent/2 no fix/3 fix", "count", "s", "s"],
         ),
         "VEHICLE_SPEED" => (&["speed"], &["m/s"]),
+        "VEHICLE_ATTITUDE" => (
+            &["q_w", "q_x", "q_y", "q_z", "heading", "tilt"],
+            &["", "", "", "", "deg", "deg"],
+        ),
         "LAUNCH_SITE" => (&["latitude", "longitude", "altitude"], &["deg", "deg", "m"]),
         "FLIGHT_STATE" => (&["state"], &["enum"]),
         "SIM_SAMPLE" => (

@@ -11,8 +11,30 @@ pub(in crate::telemetry_task) async fn emit_derived_vehicle_speed_row(
     speed_mps: f32,
     payload_json: &str,
 ) {
-    let values = vec![Some(speed_mps)];
-    if should_persist_telemetry_sample(VEHICLE_SPEED_DATA_TYPE, "", ts_ms) {
+    emit_derived_values_row(
+        state,
+        db_tx,
+        db_overflow,
+        (ts_ms, source_timestamp_ms),
+        (VEHICLE_SPEED_DATA_TYPE, ""),
+        vec![Some(speed_mps)],
+        payload_json,
+    )
+    .await;
+}
+
+/// A derived row (`data_type` from `sender_id`): stored, cached and sent
+/// to the UIs like a received one.
+pub(in crate::telemetry_task) async fn emit_derived_values_row(
+    state: &Arc<AppState>,
+    db_tx: &mpsc::Sender<DbQueueItem>,
+    db_overflow: &DbOverflow,
+    (ts_ms, source_timestamp_ms): (i64, Option<i64>),
+    (data_type, sender_id): (&str, &str),
+    values: Vec<Option<f32>>,
+    payload_json: &str,
+) {
+    if should_persist_telemetry_sample(data_type, sender_id, ts_ms) {
         queue_db_write(
             state,
             db_tx,
@@ -20,8 +42,8 @@ pub(in crate::telemetry_task) async fn emit_derived_vehicle_speed_row(
             DbWrite::Telemetry {
                 timestamp_ms: ts_ms,
                 source_timestamp_ms,
-                data_type: VEHICLE_SPEED_DATA_TYPE.to_string(),
-                sender_id: String::new(),
+                data_type: data_type.to_string(),
+                sender_id: sender_id.to_string(),
                 values_json: telemetry_values_json(&values),
                 payload_json: payload_json.to_string(),
             },
@@ -31,8 +53,8 @@ pub(in crate::telemetry_task) async fn emit_derived_vehicle_speed_row(
 
     let row = TelemetryRow {
         timestamp_ms: ts_ms,
-        data_type: VEHICLE_SPEED_DATA_TYPE.to_string(),
-        sender_id: String::new(),
+        data_type: data_type.to_string(),
+        sender_id: sender_id.to_string(),
         values,
         over_range: 0,
         over_range_low: 0,

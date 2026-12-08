@@ -362,6 +362,17 @@
         ]
       ],
       "section": "mission"
+    },
+    {
+      "editable": true,
+      "id": "parameter:fc_heading_reference_deg",
+      "label": "FC heading reference",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "flight"
     }
   ],
   "version": 1

@@ -307,10 +307,9 @@ impl FlightSimState {
         self.accel_g = 1.0 + net_accel_fps2 / GRAVITY_FPS2;
         self.fuel_flow_lpm = flow_lpm;
 
-        let mut rng = rand::rng();
-        self.roll_dps = rng.random_range(-2.0..2.0);
-        self.pitch_dps = rng.random_range(-2.0..2.0);
-        self.yaw_dps = rng.random_range(-6.0..6.0);
+        // The gyro rates of the attitude ASCENT_STATE reports (flight_sim/attitude.rs);
+        // the IMU report adds the sensor noise.
+        [self.roll_dps, self.pitch_dps, self.yaw_dps] = super::attitude::body_rates_dps(t);
     }
     pub(super) fn next_sensor_packet(
         &mut self,
@@ -345,14 +344,16 @@ impl FlightSimState {
                 .collect()
             }
             ty if ty == crate::telemetry_schema::data_type("ASCENT_STATE") => {
-                let roll_rad = self.roll_dps.to_radians() * 0.02;
-                let pitch_rad = self.pitch_dps.to_radians() * 0.02;
-                let yaw_rad = self.yaw_dps.to_radians() * 0.02;
+                // A steady, upright attitude on the pad; a slow pitch-over in flight.
+                let since_launch_s = self
+                    .launch_time_ms
+                    .map(|t0| now_ms.saturating_sub(t0) as f32 / 1000.0);
+                let [w, x, y, z] = super::attitude::ascent_attitude_q(since_launch_s);
                 vec![
-                    1.0_f32,
-                    roll_rad,
-                    pitch_rad,
-                    yaw_rad,
+                    w,
+                    x,
+                    y,
+                    z,
                     self.altitude_ft * 0.3048,
                     self.velocity_fps * 0.3048,
                 ]

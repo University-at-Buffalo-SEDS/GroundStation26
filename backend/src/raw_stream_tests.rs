@@ -827,6 +827,7 @@ fn every_documented_stream_has_fields_and_units_of_equal_length() {
         "GPS_SATELLITE_NUMBER",
         "GPS_STATUS",
         "VEHICLE_SPEED",
+        "VEHICLE_ATTITUDE",
         "FLIGHT_STATE",
         "SIM_IMU_DATA",
         "SIM_BAROMETER_DATA",

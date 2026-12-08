@@ -828,6 +828,14 @@ pub struct Target {
     pub fallback: bool,
     /// A prediction (the loss-of-signal drift), not a fix.
     pub predicted: bool,
+    /// The rocket's heading (compass degrees) for its arrow: the FC's
+    /// attitude (crate::vehicle_attitude), else a GPS course; absent
+    /// without either (the watch draws a plain dot).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heading_deg: Option<f64>,
+    /// Where the heading comes from: `attitude` or `gps_course`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heading_source: Option<&'static str>,
 }
 
 /// Same keys as the phone's snapshot; the watch takes pages, settings and
@@ -874,6 +882,8 @@ pub struct Inputs<'a> {
     /// Newest `(value, timestamp_ms)` for `(data_type, sender, index)`.
     pub telemetry: &'a dyn Fn(&str, Option<&str>, usize) -> Option<(f64, i64)>,
     pub fixes: [Option<Fix>; 3],
+    /// The rocket's heading and its source (crate::vehicle_attitude::rocket_heading).
+    pub rocket_heading: Option<(f64, &'static str)>,
     pub metric: bool,
     pub stale_after_s: i64,
     pub actions: BTreeMap<String, ActionState>,
@@ -994,6 +1004,15 @@ fn targets(input: &Inputs<'_>) -> Vec<Target> {
                 },
                 fallback: fix.manual,
                 predicted: false,
+                // A live rocket only: a saved position has no attitude.
+                heading_deg: input
+                    .rocket_heading
+                    .filter(|_| *id == "rocket" && !fix.manual)
+                    .map(|(deg, _)| deg),
+                heading_source: input
+                    .rocket_heading
+                    .filter(|_| *id == "rocket" && !fix.manual)
+                    .map(|(_, source)| source),
             })
         })
         .collect()
@@ -1308,6 +1327,7 @@ async fn get_status(
             antenna.ground_station.as_ref().map(fix),
             antenna.rrls.as_ref().map(fix),
         ],
+        rocket_heading: crate::vehicle_attitude::rocket_heading(now_ms),
         metric: query.units.as_deref() != Some("imperial"),
         stale_after_s: query.stale_after_s.unwrap_or(30).clamp(5, 600),
         actions,
@@ -1329,6 +1349,8 @@ async fn get_status(
             source: "Prediction".into(),
             fallback: false,
             predicted: true,
+            heading_deg: None,
+            heading_source: None,
         });
     } else if !matches!(
         state.local_flight_state_snapshot(),
@@ -1349,6 +1371,8 @@ async fn get_status(
             source: "Apogee plan".into(),
             fallback: false,
             predicted: true,
+            heading_deg: None,
+            heading_source: None,
         });
     }
     (

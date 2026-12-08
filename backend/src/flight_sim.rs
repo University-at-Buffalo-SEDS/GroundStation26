@@ -17,6 +17,7 @@ mod effect_timer;
 #[path = "flight_sim/ground_plant.rs"]
 mod ground_plant;
 
+mod attitude;
 mod commands;
 mod origin;
 mod physics;
@@ -395,6 +396,10 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "flight_sim/attitude_tests.rs"]
+mod attitude_tests;
 
 #[cfg(test)]
 mod automatic_phase_tests;

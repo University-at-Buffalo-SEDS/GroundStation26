@@ -56,6 +56,25 @@
       "updated_at_ms": null,
       "updated_by": null,
       "value": 2200.0
+    },
+    {
+      "configured": false,
+      "default": 0.0,
+      "edit_permission": "send_commands",
+      "editable": true,
+      "group": "Vehicle attitude",
+      "help": "The compass bearing (true, clockwise from north) the Flight Computer's +X axis faces when it calibrates on the pad. The FC has no magnetometer: it measures its attitude from that direction, so the station needs it to turn the FC's attitude into a compass heading.\n\nThe maps and the watches point the rocket by this heading (docs/vehicle-attitude.md). Display only: no fill, vent, dump, abort or Launch decision uses it.",
+      "id": "fc_heading_reference_deg",
+      "label": "FC heading reference",
+      "max": 360.0,
+      "min": 0.0,
+      "section": "flight",
+      "step": 1.0,
+      "type": "number",
+      "unit": "°",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": 0.0
     }
   ],
   "revision": 1,

@@ -1,7 +1,7 @@
 # Station parameters
 
-Values that describe the station's equipment and are set ahead of time: the N2 and N2O regulator set pressures and
-the N2 bottle pressure. The station serves them as one generic list, and the dashboard renders whatever the list
+Values that describe the station's equipment and are set ahead of time: the N2 and N2O regulator set pressures,
+the N2 bottle pressure and the Flight Computer's heading reference. The station serves them as one generic list, and the dashboard renders whatever the list
 contains in **Settings > Ground Station** (`backend/src/station_parameters.rs`). Adding a parameter is a station
 change only: a new entry in `DEFINITIONS` appears in the UI without a UI release.
 
@@ -70,6 +70,7 @@ targets (it does not mirror the primary's GSE settings), with the supercharge st
 | `n2_regulator_set_psi` | N2 regulator set pressure | psi | 0-3000 | 1000 | Live diagrams (regulator `n2_reg`, never above the N2 bottle); the station's software simulator (testing mode) pressurises the tank up to it |
 | `n2o_regulator_set_psi` | N2O regulator set pressure | psi | 0-1500 | 750 | Live diagrams (regulator `n2o_reg`, never above the drawn 745 psi bottle vapour pressure); the software simulator lets liquid in only below it and below the bottle's vapour pressure |
 | `n2_bottle_psi` | N2 bottle pressure | psi | 0-6000 | 2200 | Live diagrams (bottle `n2_bottle` label; caps the drawn N2 regulator pressure) |
+| `fc_heading_reference_deg` | FC heading reference (section `flight`, card Vehicle attitude) | ° | 0-360 | 0 | The vehicle attitude's compass heading: the bearing the FC's +X faces when it calibrates on the pad (the FC has no magnetometer); the maps and watches point the rocket by it ([vehicle-attitude.md](../vehicle-attitude.md)) |
 
 The defaults reproduce what the diagrams drew before the parameters existed (N2 regulator 1000 psi, N2 bottle
 ≈2200 psi). The N2O default of 750 psi is just above the bottle's 745 psi vapour pressure, so until a lower value is set

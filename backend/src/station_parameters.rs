@@ -105,6 +105,7 @@ pub struct Definition {
 pub const N2_REGULATOR_SET_PSI: &str = "n2_regulator_set_psi";
 pub const N2O_REGULATOR_SET_PSI: &str = "n2o_regulator_set_psi";
 pub const N2_BOTTLE_PSI: &str = "n2_bottle_psi";
+pub const FC_HEADING_REFERENCE_DEG: &str = "fc_heading_reference_deg";
 const SUPPLY_GROUP: &str = "Fill system supply";
 
 /// Every parameter, in display order.
@@ -149,6 +150,20 @@ pub const DEFINITIONS: &[Definition] = &[
         step: 10.0,
         default: 2200.0,
         help: "The nitrogen bottle's pressure as read on its gauge when it is connected. The station does not measure it.\n\nThe live diagram shows it on the bottle and never draws the N2 regulator above it. No fill, vent, dump or abort decision uses it.",
+        edit: EditPermission::SendCommands,
+    },
+    Definition {
+        id: FC_HEADING_REFERENCE_DEG,
+        label: "FC heading reference",
+        section: "flight",
+        group: "Vehicle attitude",
+        unit: "°",
+        kind: Kind::Number,
+        min: 0.0,
+        max: 360.0,
+        step: 1.0,
+        default: 0.0,
+        help: "The compass bearing (true, clockwise from north) the Flight Computer's +X axis faces when it calibrates on the pad. The FC has no magnetometer: it measures its attitude from that direction, so the station needs it to turn the FC's attitude into a compass heading.\n\nThe maps and the watches point the rocket by this heading (docs/vehicle-attitude.md). Display only: no fill, vent, dump, abort or Launch decision uses it.",
         edit: EditPermission::SendCommands,
     },
 ];

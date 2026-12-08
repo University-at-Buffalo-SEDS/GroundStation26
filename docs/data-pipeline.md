@@ -55,7 +55,7 @@ flowchart LR
     ROUTER["SEDSnet router"] --> RING["ingress ring<br/>65,536 packets"]
     RING --> WORKER["packet worker<br/>handle_packet_inner"]
     WORKER --> DEC["decoders<br/>telemetry_rows_from_packet_values,<br/>chamber_pressure_rows,<br/>health decoders"]
-    DEC --> DER["derived values<br/>LOADCELL_WEIGHT_KG, LOADCELL_50_WEIGHT_KG,<br/>LOADCELL_FILL_PERCENT, COMBUSTION_CHAMBER_*,<br/>PRESSURE_TRANSDUCER_CALIBRATED,<br/>VEHICLE_SPEED, battery %, SIM_*"]
+    DEC --> DER["derived values<br/>LOADCELL_WEIGHT_KG, LOADCELL_50_WEIGHT_KG,<br/>LOADCELL_FILL_PERCENT, COMBUSTION_CHAMBER_*,<br/>PRESSURE_TRANSDUCER_CALIBRATED,<br/>VEHICLE_SPEED, VEHICLE_ATTITUDE,<br/>battery %, SIM_*"]
     DEC --> DBQ["DB queue 8,192"]
     DER --> DBQ
     DER --> WS["WebSocket<br/>20 ms batches"]
@@ -340,7 +340,7 @@ Condition raised, updated and resolved times are the station's receive clock
 | --- | --- | --- | --- | --- |
 | `IMU_DATA` | f32[6] | 5 Hz | split by `split_imu_values` into `ACCEL_DATA` and `GYRO_DATA` | `VEHICLE_SPEED` |
 | `BAROMETER_DATA` | f32[3] (alt, prs, tmp) | 5 Hz | generic; `fc_estimator::observe_barometer` | `VEHICLE_SPEED`; baro reference in the estimator view |
-| `ASCENT_STATE` / `DESCENT_STATE` | f32[6] / f32[4] | 5 Hz while the filter runs | generic | trajectory |
+| `ASCENT_STATE` / `DESCENT_STATE` | f32[6] / f32[4] | 5 Hz while the filter runs | generic; `ASCENT_STATE` also `vehicle_attitude::observe` | trajectory; `VEHICLE_ATTITUDE` (ENU quaternion, heading, tilt: [vehicle-attitude.md](vehicle-attitude.md)) |
 | `GPS_DATA` | f32[3] | event | `normalized_gps_values` | |
 | `GPS_NAV` | f32[11] | event | `normalized_gps_values` | |
 | `FLIGHT_STATE` | u8[1] | every 2,000 ms in flight plus on change (`FC_STATE_REPUBLISH_MS`, `Core/Src/telemetry.c:1481`) | flight-state authority; `flight_state` table | starts and ends the launch capture |

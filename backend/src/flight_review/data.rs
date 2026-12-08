@@ -101,6 +101,7 @@ pub(crate) const FLIGHT_TYPES: &[&str] = &[
     "ACCEL_DATA",
     "IMU_DATA",
     "VEHICLE_SPEED",
+    "VEHICLE_ATTITUDE",
     "LAUNCH_SITE",
     "GS_FC_PHASE",
     "GS_FLIGHT_MAXIMA",

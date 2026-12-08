@@ -126,12 +126,20 @@ data keys in a few KiB:
 {"v":1,"seq":<server ms>,"mode":"live","source":"direct",
  "station":{"name":"GroundStation","role":"primary","link":"connected","address":"","telemetry_age_ms":350},
  "items":{"altitude":{"label":"Altitude","text":"1234","value":1234.0,"unit":"m","age_ms":200,"stale":false,"level":"normal"}},
- "targets":[{"id":"rocket","label":"Rocket","lat":…,"lon":…,"alt_m":…,"age_ms":3000,"stale":false,"source":"Rocket GPS","fallback":false}],
+ "targets":[{"id":"rocket","label":"Rocket","lat":…,"lon":…,"alt_m":…,"age_ms":3000,"stale":false,"source":"Rocket GPS","fallback":false,"heading_deg":40.0,"heading_source":"attitude"}],
  "actions":{"Abort":{"enabled":true},"Dump":{"enabled":false,"reason":"…","active":true}},
  "link_timeout_s":15,
  "motor":{"required_impulse_ns":10400,"available_impulse_ns":11050,"margin_ns":650,"margin_pct":6.3,
           "liquid_burn_s":4.6,"vapour_burn_s":1.4,"label":"Prediction (model estimate)"}}
 ```
+
+The live `rocket` target carries `heading_deg` (compass degrees, clockwise from
+true north) and `heading_source`: `attitude` (the FC's attitude estimate,
+docs/vehicle-attitude.md, also at rest on the pad) or, only without any
+attitude, `gps_course` (GPS_NAV's ground velocity, at least 1 m/s, under 10 s
+old). Without either, and on a saved position or any other target, both keys
+are absent and the watch draws its plain dot. The watch points the rocket's
+arrow along it, turned with the map.
 
 `motor` (absent until the station has a motor prediction) is the live
 predictor's `motor_prediction.summary` (docs/live-prediction.md, "Motor
