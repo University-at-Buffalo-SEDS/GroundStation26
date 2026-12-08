@@ -4228,7 +4228,7 @@
               ],
               "scale_mode": null,
               "sender_id": "AB",
-              "title": "Estimated current (uncalibrated, 3V3 ratiometric assumption)"
+              "title": "Estimated current (uncalibrated, zero at measured idle)"
             },
             {
               "channels": [

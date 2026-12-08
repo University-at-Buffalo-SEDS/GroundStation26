@@ -64,8 +64,8 @@ async fn igniter_sense_actual_wire_ingress_records_original_signal_and_exact_met
     assert_eq!(signal.values[0], Some(2048.0));
     assert!((signal.values[1].unwrap() - 1.6504).abs() < 0.001);
     assert!(
-        signal.values[2].unwrap().abs() < 0.05,
-        "mid-rail is an estimated ~0 A"
+        (signal.values[2].unwrap() + 23.73).abs() < 0.05,
+        "mid-rail is ~24 A below the fitted sensor's measured idle zero"
     );
     assert_eq!(
         &signal.values[3..],

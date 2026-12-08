@@ -2955,7 +2955,7 @@
             ]
           },
           {
-            "title": "Estimated current (uncalibrated, 3V3 ratiometric assumption)",
+            "title": "Estimated current (uncalibrated, zero at measured idle)",
             "data_type": "IGNITER_SENSE_SIGNAL",
             "sender_id": "AB",
             "labels": [
