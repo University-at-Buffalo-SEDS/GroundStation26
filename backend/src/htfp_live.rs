@@ -326,6 +326,9 @@ pub struct Stream {
     station_cal: station_cal::StationCal,
     /// The value sources of the last recorded sample (`HTFP_LIVE_SOURCE`).
     last_source: Option<[Option<f32>; 4]>,
+    /// The newest sample shown live: a batch the recorder refused (503
+    /// busy) is shown anyway, and its resend is not shown twice.
+    displayed_utc_ms: Option<i64>,
     last_batch_ms: Option<i64>,
     last_skew_ms: Option<i64>,
     totals: Counts,
@@ -616,7 +619,32 @@ impl Stream {
             }
             bin.volts.add(&r.volts);
         }
+        // The last bin goes out with its batch: holding it for the next one
+        // kept the newest value off the display for a whole batch (~150 ms).
+        if let Some(open) = self.bin.take() {
+            rows.extend(open.rows());
+        }
         rows
+    }
+
+    /// Display rows of a batch the recorder refused (503 busy): the live
+    /// view never waits for the recorder. Nothing is recorded; the resend is,
+    /// and its samples shown here are not shown again.
+    fn display_unrecorded(&mut self, samples: &[Reading]) -> Vec<TelemetryRow> {
+        let from = self.not_yet_displayed(samples);
+        let rows = self.display_rows(&samples[from..]);
+        if let Some(last) = samples.last() {
+            self.displayed_utc_ms = Some(
+                self.displayed_utc_ms
+                    .map_or(last.utc_ms, |d| d.max(last.utc_ms)),
+            );
+        }
+        rows
+    }
+
+    /// The first of `samples` (increasing `utc_ms`) not shown live yet.
+    fn not_yet_displayed(&self, samples: &[Reading]) -> usize {
+        samples.partition_point(|r| self.displayed_utc_ms.is_some_and(|d| r.utc_ms <= d))
     }
 }
 
@@ -881,7 +909,13 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     }
     if !queue::push(writes) {
         let queued = queue::snapshot();
-        return refuse(
+        let mut shown = stream.display_unrecorded(&accepted.samples);
+        if simulated {
+            for row in &mut shown {
+                row.sender_id = SIM_SOURCE.into();
+            }
+        }
+        let refused = refuse(
             stream,
             reply,
             StatusCode::SERVICE_UNAVAILABLE,
@@ -892,6 +926,11 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
             ),
             Some(RETRY_AFTER_MS),
         );
+        drop(guard);
+        for row in shown {
+            publish(state, row);
+        }
+        return refused;
     }
     stream.last_source = last_source;
     let recorded = accepted.samples.len();
@@ -966,7 +1005,13 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     }
     let (chamber_choice, chamber_message) = chamber.evaluate(clock, t0);
     reply.chamber_pressure_source = chamber_to_network(chamber_choice);
+    // Rows of samples shown while the recorder refused them are not shown
+    // twice (the selected tank pressure still takes every row).
+    let shown_through = stream.displayed_utc_ms;
     let mut rows = stream.display_rows(&accepted.samples[..recorded]);
+    if let Some(last) = accepted.samples.last() {
+        stream.displayed_utc_ms = Some(shown_through.map_or(last.utc_ms, |d| d.max(last.utc_ms)));
+    }
     if simulated {
         for row in &mut rows {
             row.sender_id = SIM_SOURCE.into();
@@ -988,7 +1033,10 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     announce(state, chamber_message);
     // The HTFP chamber PT is no longer copied into the DAQ chamber channel:
     // the layout's `stand_ins` show it on the DAQ cards, labelled HTFP.
-    for row in rows {
+    for row in rows
+        .into_iter()
+        .filter(|row| shown_through.is_none_or(|d| row.timestamp_ms > d))
+    {
         publish(state, row);
     }
     for (t, psi) in selected_rows {

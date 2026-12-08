@@ -936,8 +936,9 @@ Notes:
 - `TelemetryBatch`
   High-rate live display rows. A slow client retains each `(sender_id, data_type)`
   stream's newest unsent row in one bounded frame (up to 1024 streams), separate from
-  ordered warnings, confirmations and state changes. Unsent frames older than 250 ms
-  are skipped; socket writes stalled for two seconds close the session for reconnect.
+  ordered warnings, confirmations and state changes. Of an unsent frame older than
+  250 ms only each stream's newest row is sent, and a frame older than two seconds is
+  skipped; socket writes stalled for two seconds close the session for reconnect.
   This display coalescing does not change acquisition, database recording, exports or
   `/api/recent` history. Use recorded/history data for complete analysis.
 - `Warning` and `Error`

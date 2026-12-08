@@ -76,6 +76,11 @@ pub(super) const WS_LIVE_STREAM_CAP: usize = 1024;
 /// holds ten; anything beyond this is a slow display and keeps the newest.
 pub(super) const WS_LIVE_ROWS_PER_STREAM: usize = 32;
 pub(super) const WS_LIVE_FRAME_MAX_AGE: StdDuration = StdDuration::from_millis(250);
+/// An unsent frame older than `WS_LIVE_FRAME_MAX_AGE` still delivers each
+/// stream's newest row up to this age (a write that took this long closes the
+/// session anyway): a sparse stream such as the HTFP's 150 ms batches lost its
+/// only frame behind one slow write.
+pub(super) const WS_LIVE_NEWEST_MAX_AGE: StdDuration = WS_WRITE_TIMEOUT;
 pub(super) const WS_WRITE_TIMEOUT: StdDuration = StdDuration::from_secs(2);
 impl LatestWsTelemetry {
     pub(super) fn publish(&self, rows: Vec<TelemetryRow>) -> bool {
@@ -140,12 +145,27 @@ pub(super) async fn next_ws_output(
             // for FIFO space with high-rate chart data.
             message = control.recv() => return message,
             (queued, rows) = telemetry.recv() => {
-                if queued.elapsed() <= WS_LIVE_FRAME_MAX_AGE {
+                let age = queued.elapsed();
+                if age <= WS_LIVE_FRAME_MAX_AGE {
+                    return Some(serde_json::to_string(&WsOutMsg::TelemetryBatch(rows)).unwrap_or_default());
+                }
+                if age <= WS_LIVE_NEWEST_MAX_AGE {
+                    let rows = newest_per_stream(rows);
                     return Some(serde_json::to_string(&WsOutMsg::TelemetryBatch(rows)).unwrap_or_default());
                 }
             }
         }
     }
+}
+/// The newest row of each stream in a frame (rows in timestamp order).
+pub(super) fn newest_per_stream(rows: Vec<TelemetryRow>) -> Vec<TelemetryRow> {
+    let mut newest: HashMap<(String, String), TelemetryRow> = HashMap::new();
+    for row in rows {
+        newest.insert((row.sender_id.clone(), row.data_type.clone()), row);
+    }
+    let mut rows: Vec<_> = newest.into_values().collect();
+    rows.sort_by_key(|row| row.timestamp_ms);
+    rows
 }
 /// Frames of one connection waiting behind the one being handled. No operator
 /// presses this many buttons before the first is done.

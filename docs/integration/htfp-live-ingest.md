@@ -359,7 +359,7 @@ Timestamps are GS network time: sync the HTFP clock from
 | `409` | `error` / `stream_conflict` | Another HTFP client (another `stream_id`) sent a batch in the last 2 s: only one streams at a time. Stop the other client; this one takes over once the other has been silent for 2 s (`retry_after_ms` 2000). Nothing of the batch is recorded; `last_accepted_utc_ms` is null. Fixture `integration/htfp-live-reply-stream-conflict.json`. |
 | `413` | `error` / `batch_too_large`, or a body over 256 KiB | Send smaller batches. |
 | `429` | `error` / `rate_limited` | Over the rate limit: wait `retry_after_ms`, resend the same batch. |
-| `503` | `error` / `busy` | The recorder queue is full (the station's disk is behind): nothing of the batch was taken. Wait `retry_after_ms` (also `Retry-After` in seconds), resend everything after `last_accepted_utc_ms`. (Stations before the recorder queue could also answer `partial` / `busy`.) |
+| `503` | `error` / `busy` | The recorder queue is full (the station's disk is behind): nothing of the batch was taken (recorded). Its samples are still shown live, so the live view never waits for the recorder; the resend records them without showing them twice. Wait `retry_after_ms` (also `Retry-After` in seconds), resend everything after `last_accepted_utc_ms`. (Stations before the recorder queue could also answer `partial` / `busy`.) |
 
 Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
 
@@ -535,7 +535,8 @@ Tests: `htfp_live::simulated_tests`.
   recording and event captures (launch, abort, sequences) include them like
   any telemetry; the CSV and report exports list them as channels
   `HTFP_LIVE[0..4]`.
-* Shows 20 ms means live (the DAQ load-cell rate) in Data › Loadcell › HTFP
+* Shows 20 ms means live (the DAQ load-cell rate; the last, partial bin of
+  a batch goes out with that batch, never held for the next) in Data › Loadcell › HTFP
   (1000 kg, 50 kg, load, tank pressure, chamber pressure, and the selected
   fire tank pressure), under the HTFP stream status card (the status below,
   polled once a second; the layout's `live_ingest_status`). The raw volts

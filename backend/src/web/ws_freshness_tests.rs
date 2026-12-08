@@ -87,6 +87,34 @@ async fn burst_of_one_stream_reaches_the_display_in_order() {
     assert_eq!(stamps, vec![1_000, 1_200, 1_400, 1_600, 1_800]);
 }
 
+/// One slow write (between 250 ms and the 2 s write timeout) must not cost
+/// a sparse stream its frame: each stream's newest row still goes out.
+#[tokio::test]
+async fn a_late_frame_still_delivers_each_streams_newest_row() {
+    let latest = LatestWsTelemetry::default();
+    let (_tx, mut rx) = mpsc::channel::<String>(1);
+    latest.publish(vec![
+        row("HTFP_LIVE", 1),
+        row("HTFP_LIVE", 2),
+        row("KG1000", 3),
+    ]);
+    latest.pending.lock().unwrap().as_mut().unwrap().updated =
+        Instant::now() - StdDuration::from_millis(600);
+    let frame: serde_json::Value =
+        serde_json::from_str(&next_ws_output(&mut rx, &latest).await.unwrap()).unwrap();
+    let rows = frame["data"].as_array().unwrap();
+    let got: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            (
+                r["data_type"].as_str().unwrap(),
+                r["timestamp_ms"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(got, vec![("HTFP_LIVE", 2), ("KG1000", 3)]);
+}
+
 #[tokio::test]
 async fn expired_unsent_display_frame_is_not_replayed() {
     let latest = LatestWsTelemetry::default();

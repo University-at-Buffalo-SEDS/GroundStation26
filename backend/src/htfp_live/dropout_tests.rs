@@ -151,6 +151,76 @@ async fn a_full_recorder_queue_is_a_503_with_retry_after_and_takes_nothing() {
     assert_eq!(times, (0..180).map(|i| start + i).collect::<Vec<_>>());
 }
 
+/// The live HTFP display rows broadcast so far: (timestamp of each row).
+fn shown(rx: &mut tokio::sync::broadcast::Receiver<TelemetryRow>) -> Vec<i64> {
+    let mut out = Vec::new();
+    while let Ok(row) = rx.try_recv() {
+        if row.data_type == DATA_TYPE {
+            out.push(row.timestamp_ms);
+        }
+    }
+    out
+}
+
+/// A 503 busy batch is not recorded, but the live view never waits for the
+/// recorder: its samples are shown at once (newest included), and the resend
+/// that records them does not show them twice.
+#[tokio::test]
+async fn a_busy_batch_is_shown_live_and_its_resend_is_not_shown_twice() {
+    let _guard = TEST_LOCK.lock().await;
+    reset_for_test();
+    queue::reset_for_test(100);
+    let root = TestDirectory::new();
+    let (state, mut rx) = station(&root, 64).await;
+    let mut live = state.ws_tx.subscribe();
+    let start = (now_ms() - 1_000).div_euclid(DISPLAY_BIN_MS) * DISPLAY_BIN_MS;
+    let one = batch("busy", (0..90).map(|i| sample(start + i)).collect());
+    let (status, _, reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&one).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    // The last bin goes out with its batch.
+    assert_eq!(shown(&mut live).last(), Some(&(start + 89)));
+    let two = batch("busy", (90..180).map(|i| sample(start + i)).collect());
+    let body = serde_json::to_string(&two).unwrap();
+    let (status, _, _) = post(&state, Some("htfp-token"), body.clone()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let during = shown(&mut live);
+    assert_eq!(during.first(), Some(&(start + 99)), "{during:?}");
+    assert_eq!(
+        during.last(),
+        Some(&(start + 179)),
+        "the newest busy sample is shown"
+    );
+    let mut times = catch_up(&state, &mut rx);
+    let (status, _, reply) = post(&state, Some("htfp-token"), body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        shown(&mut live),
+        Vec::<i64>::new(),
+        "the resend is recorded, not shown again"
+    );
+    times.extend(catch_up(&state, &mut rx));
+    let four = batch("busy", (180..190).map(|i| sample(start + i)).collect());
+    let (status, _, reply) = post(
+        &state,
+        Some("htfp-token"),
+        serde_json::to_string(&four).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(shown(&mut live), vec![start + 189]);
+    times.extend(catch_up(&state, &mut rx));
+    assert_eq!(
+        times,
+        (0..190).map(|i| start + i).collect::<Vec<_>>(),
+        "recorded once, in order"
+    );
+}
+
 #[tokio::test]
 async fn a_four_minute_late_resend_is_recorded_flagged_and_deduplicated() {
     let _guard = TEST_LOCK.lock().await;

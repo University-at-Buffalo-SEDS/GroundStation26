@@ -253,8 +253,10 @@ fn display_rows_are_twenty_ms_means() {
         })
         .collect();
     let rows = stream.display_rows(&samples);
-    // Bins 0-3 are complete; bin 4 waits for the next batch.
-    assert_eq!(rows.len(), 4);
+    // Bins 0-3, and the last bin (80-99) with its batch: never held for the
+    // next one.
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[4].timestamp_ms, 99);
     assert_eq!(rows[0].values[0], Some(9.5));
     assert_eq!(rows[0].values[3], Some(600.0));
     assert_eq!(rows[0].timestamp_ms, 19);
@@ -264,7 +266,7 @@ fn display_rows_are_twenty_ms_means() {
     );
     let rows = stream.display_rows(&[reading(100, [1.0, 1.0, 1.0], None)]);
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].timestamp_ms, 99);
+    assert_eq!(rows[0].timestamp_ms, 100);
 }
 
 #[test]
@@ -1106,8 +1108,10 @@ fn display_bins_average_each_cell_over_its_own_values() {
         reading(2, [20.0, f32::NAN, f32::NAN], None),
         reading(DISPLAY_BIN_MS, [1.0, 1.0, 1.0], None),
     ]);
-    assert_eq!(rows.len(), 1);
+    // The second bin goes out with the batch too.
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].values[..3], [Some(15.0), Some(2.0), None]);
+    assert_eq!(rows[1].values[..3], [Some(1.0), Some(1.0), Some(1.0)]);
 }
 
 #[test]
