@@ -64,8 +64,8 @@ async fn igniter_sense_actual_wire_ingress_records_original_signal_and_exact_met
     assert_eq!(signal.values[0], Some(2048.0));
     assert!((signal.values[1].unwrap() - 1.6504).abs() < 0.001);
     assert!(
-        (signal.values[2].unwrap() + 23.73).abs() < 0.05,
-        "mid-rail is ~24 A below the fitted sensor's measured idle zero"
+        (signal.values[2].unwrap() + 17.89).abs() < 0.05,
+        "mid-rail (1.65 V) is ~18 A below the fitted sensor's 2.4447 V idle zero"
     );
     assert_eq!(
         &signal.values[3..],
@@ -200,12 +200,12 @@ async fn igniter_fire_with_current_rise_raises_one_info_notification() {
     let (state, mut commands) = test_app_state_with_cmd_rx(db_tx.clone()).await;
     let mut sequence = 0;
     // Idle at mid-rail with a few counts of noise, then the fire, then the
-    // firing current: 215 counts is ~5.9 A of the ratiometric estimate.
+    // firing current: 215 counts at VDDA 3.3 V is 173 mV, 3.9 A at 44.4 mV/A.
     feed_igniter_counts(&state, &db_tx, &mut sequence, &[2048, 2050, 2046, 2049, 2047]).await;
     crate::igniter_fire_confirm::note_fire(&state);
     feed_igniter_counts(&state, &db_tx, &mut sequence, &[2049, 2263, 2263, 2263, 2263]).await;
     let notices = igniter_fired_notices(&state);
-    assert_eq!(notices, ["Igniter fired: current rose to 5.9 A (estimated)"]);
+    assert_eq!(notices, ["Igniter fired: current rose to 3.9 A (estimated)"]);
     let notice = state
         .notifications_snapshot()
         .into_iter()

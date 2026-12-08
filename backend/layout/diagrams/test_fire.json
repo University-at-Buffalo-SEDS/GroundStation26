@@ -76,7 +76,7 @@
     {"id": "fill_pct", "label": "Fill level", "x": 830, "y": 266, "value": {"telemetry": "LOADCELL_FILL_PERCENT", "sender": "DAQ"}, "unit": "%", "precision": 0, "priority": 7},
     {"id": "igniter", "label": "Igniter (AB output)", "x": 1010, "y": 170, "value": {"telemetry": "VALVE_STATE", "index": 3}, "format": "bool", "true_text": "ON", "false_text": "Off", "priority": 10},
     {"id": "igniter_sense", "label": "Igniter sense signal", "x": 1010, "y": 218, "value": {"telemetry": "IGNITER_SENSE_SIGNAL", "sender": "AB", "index": 1}, "unit": "V", "precision": 2},
-    {"id": "igniter_current", "label": "Igniter current (no calibrated A)", "x": 1180, "y": 372, "value": {"telemetry": "IGNITER_SENSE_SIGNAL", "sender": "AB", "index": 2}, "unit": "A", "precision": 2, "missing_text": "n/a"},
+    {"id": "igniter_current", "label": "Igniter current (estimated)", "x": 1180, "y": 372, "value": {"telemetry": "IGNITER_SENSE_SIGNAL", "sender": "AB", "index": 2}, "unit": "A", "precision": 2, "missing_text": "n/a"},
     {"id": "chamber_pt", "label": "Chamber PT (DAQ)", "x": 1180, "y": 280, "value": {"telemetry": "COMBUSTION_CHAMBER_PRESSURE", "sender": "DAQ"}, "unit": "psig", "precision": 0, "priority": 4},
     {"id": "chamber_installed", "label": "Chamber PT installed", "x": 1180, "y": 326, "value": {"telemetry": "COMBUSTION_CHAMBER_PT_INSTALLED", "sender": "DAQ"}, "format": "bool", "true_text": "Yes", "false_text": "No"},
     {"id": "fill_battery", "label": "Fill battery (GW)", "x": 200, "y": 548, "value": {"telemetry": "BATTERY_VOLTAGE", "sender": "GB"}, "unit": "V", "precision": 2, "warn_below": 13, "priority": 9},

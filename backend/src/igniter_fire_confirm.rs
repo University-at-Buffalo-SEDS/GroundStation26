@@ -15,13 +15,13 @@
 //!   calibrated, so only a change from the idle reading means anything. With
 //!   too few samples there is no baseline and no confirmation.
 //! * Rise: |estimate - baseline| >= 1.0 A on 2 consecutive fresh samples
-//!   inside the window. 1.0 A is ~36 ADC counts (~29 mV), many times the few
+//!   inside the window. 1.0 A is ~53 ADC counts (44 mV), many times the few
 //!   counts of ADC/sensor noise; a continuity/idle current is milliamps and
 //!   stays far below it; an igniter firing current is amperes (the firmware
 //!   simulator models a 2.5 ohm igniter on the 14.8 V pack, ~6 A). Either
-//!   polarity counts: the bidirectional sensor's direction on the fitted
-//!   board has not been measured. Two consecutive samples reject a single
-//!   spike.
+//!   polarity counts: the 2026-11-16 static fire read a rise (current IP+ to
+//!   IP-, as drawn), but a reworked or rewired sensor may read the other
+//!   way. Two consecutive samples reject a single spike.
 //! * Window: 16 s from the latest fire evidence (4.25 s sequence delay +
 //!   10 s igniter on time + margin). One notification per armed window.
 use std::collections::VecDeque;
@@ -269,7 +269,7 @@ mod tests {
                     let counts = row[1].as_f64().unwrap() as f32;
                     (
                         row[0].as_u64().unwrap(),
-                        crate::igniter_sense::estimated_amps(counts),
+                        crate::igniter_sense::estimated_amps(counts, None),
                     )
                 })
                 .collect()
@@ -329,12 +329,13 @@ mod tests {
         assert!((4_400..4_600).contains(&after_ms), "{after_ms} ms");
         assert_eq!(
             message(rise),
-            "Igniter fired: current rose to 5.3 A (estimated)"
+            "Igniter fired: current rose to 3.6 A (estimated)"
         );
-        // 25 igniter-on samples (~5 s), the weakest still 2.6x the threshold.
+        // 25 igniter-on samples (~5 s), the weakest (1.8 A) still 1.8x the
+        // threshold.
         assert_eq!(on.len(), 25);
         let weakest = on.iter().copied().fold(f32::INFINITY, f32::min);
-        assert!(weakest > 2.5 * RISE_THRESHOLD_A, "weakest {weakest} A");
+        assert!(weakest > 1.75 * RISE_THRESHOLD_A, "weakest {weakest} A");
     }
 
     #[test]

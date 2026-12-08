@@ -1,12 +1,24 @@
 //! Read-only AB analog signal. Acknowledgment/command/continuity are unrelated.
-//! The fitted ACS71240LLCBTR-045B5 is powered at 3V3, outside its specified
-//! 5 V supply. `amps` is an ESTIMATE only. Its zero is the board's measured
-//! no-current level, not the datasheet VCC/2: out of spec the sensor idles at
-//! 2911 counts (2.44 V), and the old mid-rail (2047.5 count) zero read that
-//! idle as about 24 A. Its scale keeps the ratiometric assumption (44.4 mV/A
-//! per 5 V of supply, the supply cancelling on the shared 3V3 rail), so
-//! amps = (counts - 2911) * 5 / (4095 * 0.0444). Not calibrated against a
-//! known current; likely wrong until the hardware is corrected and measured.
+//! `amps` is an ESTIMATE (docs/igniter-sense.md "Estimated amperes").
+//!
+//! Chain (ActuatorBoard26 schematic, sheet Igniter_Circuit): igniter current
+//! IP+ (Igniter_IN, FET side) -> IP- (Igniter_OUT) through U10
+//! ACS71240LLCBTR-045B5; VIOUT -> U9 TLV8811 unity buffer -> Igniter_ADC
+//! (PA2, 12-bit ADC referenced to VDDA, which the packet reports).
+//!
+//! The ACS71240 is NONRATIOMETRIC (datasheet: "Since the ACS71240 is a
+//! non-ratiometric part, these values will be stable over VCC variations"):
+//! the -045B5 output is 2.5 V + 44.4 mV/A whatever its supply. So
+//!   volts = counts * VDDA / 4095,  amps = (volts - ZERO_VOLTS) / 0.0444
+//! i.e. 4095 * 0.0444 / VDDA counts per amp: 55.1 at 3.300 V, 52.9 at this
+//! board's measured 3.439 V. The fitted part is powered from 3V3, below its
+//! 4.5-5.5 V range, so no datasheet figure is guaranteed. Evidence that it
+//! still follows the nonratiometric transfer: its no-current output is
+//! 2.445 V, 55 mV under the 2.5 V trim, and nowhere near the 1.72 V
+//! (VCC/2 on the 3.44 V rail) a ratiometric part would give. The scale has
+//! not been checked against a known current; the zero is the measured idle.
+//! Until 2026-12-08 the station assumed a ratiometric scale (44.4 mV/A per
+//! 5 V of supply, 36.36 counts/A), which read 1.45x high.
 //! Raw wire metadata remains recorded.
 use std::time::{Duration, Instant};
 
@@ -14,19 +26,23 @@ const ADC_MAX: u32 = 4095;
 const YEAR_2020: u64 = 1_577_836_800_000;
 const YEAR_2100: u64 = 4_102_444_800_000;
 const CURRENT_UNSUPPORTED: u32 = 8;
-/// ACS71240LLCBTR-045B5 datasheet sensitivity at VCC = 5.0 V.
-const SENSITIVITY_V_PER_A_AT_5V: f32 = 0.0444;
-/// Hardware profile 1's measured output with no igniter current: 2911 counts
-/// (2903-2918) over 27 min of the 2026-11-16 static fire recording, and still
-/// 2910-2911 on the station on 2026-12-07. The out-of-spec 3V3 supply moves
-/// it far from the datasheet VCC/2 (2047.5 counts).
-const ZERO_COUNTS: f32 = 2911.0;
-/// ADC counts per amp under the ratiometric assumption (~36.4).
-const COUNTS_PER_AMP: f32 = ADC_MAX as f32 * SENSITIVITY_V_PER_A_AT_5V / 5.0;
+/// ACS71240LLCBTR-045B5 sensitivity (datasheet typical, trimmed at 5 V).
+/// Nonratiometric: it does not scale with the sensor supply.
+const SENSITIVITY_V_PER_A: f32 = 0.0444;
+/// Hardware profile 1's measured no-current output: median 2.4447 V of
+/// 26,533 idle samples in six GS recordings, 2026-11-06 to 2026-11-17
+/// (2911 counts at VDDA 3.439 V; sd 1.7 mV = 0.04 A). The datasheet's
+/// 2.5 V (+-30 mV) zero is 55 mV higher on this out-of-spec 3V3 supply.
+const ZERO_VOLTS: f32 = 2.4447;
+/// VDDA when the packet's reference is unavailable: the board's measured
+/// 3.439 V (3.434-3.443 V over the same recordings).
+const NOMINAL_VDDA_V: f32 = 3.439;
 
-/// Uncalibrated current estimate from ADC counts (see module docs).
-pub(crate) fn estimated_amps(raw_counts: f32) -> f32 {
-    (raw_counts - ZERO_COUNTS) / COUNTS_PER_AMP
+/// Current estimate from ADC counts and the sample's VDDA (volts; None uses
+/// the board's measured VDDA). See the module docs.
+pub(crate) fn estimated_amps(raw_counts: f32, vdda_v: Option<f32>) -> f32 {
+    let volts = raw_counts * vdda_v.unwrap_or(NOMINAL_VDDA_V) / ADC_MAX as f32;
+    (volts - ZERO_VOLTS) / SENSITIVITY_V_PER_A
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Status {
@@ -67,7 +83,7 @@ pub(crate) struct Observation {
 pub(crate) struct Signal {
     pub raw_counts: Option<f32>,
     pub volts: Option<f32>,
-    /// Uncalibrated estimate; None at an ADC rail or for a stale sample.
+    /// Datasheet-scale estimate; None at an ADC rail or for a stale sample.
     pub amps: Option<f32>,
     pub source_utc_ms: Option<i64>,
 }
@@ -227,7 +243,7 @@ impl Tracker {
                 .map(|raw| raw * vdda as f32 / (ADC_MAX as f32 * 1000.0));
             let amps = raw_counts
                 .filter(|&raw| raw > 0.0 && raw < ADC_MAX as f32)
-                .map(estimated_amps);
+                .map(|raw| estimated_amps(raw, reference_ok.then_some(vdda as f32 / 1000.0)));
             result.signal = Some(Signal {
                 raw_counts,
                 volts,
@@ -259,8 +275,8 @@ mod tests {
         let s = a.signal.unwrap();
         assert_eq!(s.raw_counts, Some(2048.0));
         assert!((s.volts.unwrap() - 1.6504).abs() < 0.001);
-        // Mid-rail is not this sensor's zero: 2048 counts is ~24 A below it.
-        assert!((s.amps.unwrap() + 23.73).abs() < 0.05);
+        // Mid-rail is not this sensor's zero: 1.65 V is ~18 A below it.
+        assert!((s.amps.unwrap() + 17.89).abs() < 0.05);
         let mut f = frame();
         f[4] = 2;
         f[5] += 50;
@@ -274,19 +290,31 @@ mod tests {
     }
     #[test]
     fn current_estimate_zero_is_measured_idle_and_absent_at_rails() {
-        // The fitted board's idle (2911 counts, 2.44 V) is zero amps, not
-        // ~24 A as the datasheet mid-rail zero read it.
-        assert_eq!(estimated_amps(2911.0), 0.0);
+        // Idle (2911 counts at the board's 3.439 V VDDA = 2.4447 V) is zero
+        // amps; the recorded idle extremes stay within 0.2 A of it.
+        assert!(estimated_amps(2911.0, None).abs() < 0.01);
+        assert!(estimated_amps(2911.0, Some(3.439)).abs() < 0.01);
         for idle in [2903.0, 2918.0] {
-            assert!(estimated_amps(idle).abs() < 0.25);
+            assert!(estimated_amps(idle, None).abs() < 0.2);
         }
-        // +1 A moves the output by 44.4 mV per 5 V of supply = 8.88 mV/A at
-        // any rail (ratiometric), i.e. 4095 * 0.00888 = 36.36 counts per amp.
-        assert!((estimated_amps(2911.0 + 36.36) - 1.0).abs() < 0.01);
-        assert!((estimated_amps(2911.0 - 363.6) + 10.0).abs() < 0.05);
-        // The static fire's 96-232 count rise reads 2.6-6.4 A, unchanged.
-        assert!((estimated_amps(2911.0 + 96.0) - 2.64).abs() < 0.01);
-        assert!((estimated_amps(2911.0 + 232.0) - 6.38).abs() < 0.01);
+        // Nonratiometric 44.4 mV/A: 4095 * 0.0444 / VDDA counts per amp,
+        // 52.87 at 3.439 V and 55.10 at 3.300 V.
+        let at = |amps: f32, vdda: f32| (ZERO_VOLTS + amps * 0.0444) * 4095.0 / vdda;
+        assert!((at(1.0, 3.439) - at(0.0, 3.439) - 52.87).abs() < 0.01);
+        assert!((at(1.0, 3.3) - at(0.0, 3.3) - 55.10).abs() < 0.01);
+        for vdda in [3.0, 3.3, 3.439, 3.6] {
+            for amps in [-10.0, 1.0, 4.0, 12.0] {
+                let a = estimated_amps(at(amps, vdda), Some(vdda));
+                assert!((a - amps).abs() < 0.01, "{amps} A at {vdda} V read {a}");
+            }
+        }
+        // The 2026-11-16 static fire (recorded counts and VDDA): the weakest
+        // igniter-on sample, the first, and the last before the igniter
+        // opened. The old ratiometric scale read these 2.64, 5.28, 6.38 A.
+        for (counts, amps) in [(3007.0, 1.82), (3103.0, 3.63), (3143.0, 4.39)] {
+            let a = estimated_amps(counts, Some(3.439));
+            assert!((a - amps).abs() < 0.01, "{counts} counts read {a} A");
+        }
         for raw in [0, 4095] {
             let mut f = frame();
             f[7] = raw;

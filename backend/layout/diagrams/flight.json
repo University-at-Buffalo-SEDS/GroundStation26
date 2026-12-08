@@ -108,7 +108,7 @@
     {"id": "fill_pct", "label": "Fill level", "x": 830, "y": 266, "value": {"telemetry": "LOADCELL_FILL_PERCENT", "sender": "DAQ"}, "unit": "%", "precision": 0, "priority": 6},
     {"id": "igniter", "label": "Igniter (AB output)", "x": 1010, "y": 170, "value": {"telemetry": "VALVE_STATE", "index": 3}, "format": "bool", "true_text": "ON", "false_text": "Off"},
     {"id": "igniter_sense", "label": "Igniter sense signal", "x": 1010, "y": 218, "value": {"telemetry": "IGNITER_SENSE_SIGNAL", "sender": "AB", "index": 1}, "unit": "V", "precision": 2},
-    {"id": "igniter_current", "label": "Igniter current (no calibrated A)", "x": 830, "y": 392, "value": {"telemetry": "IGNITER_SENSE_SIGNAL", "sender": "AB", "index": 2}, "unit": "A", "precision": 2, "missing_text": "n/a"},
+    {"id": "igniter_current", "label": "Igniter current (estimated)", "x": 830, "y": 392, "value": {"telemetry": "IGNITER_SENSE_SIGNAL", "sender": "AB", "index": 2}, "unit": "A", "precision": 2, "missing_text": "n/a"},
     {"id": "fill_battery", "label": "Fill battery (GW)", "x": 200, "y": 548, "value": {"telemetry": "BATTERY_VOLTAGE", "sender": "GB"}, "unit": "V", "precision": 2, "warn_below": 13, "priority": 8},
     {"id": "daq_temp", "label": "DAQ ADC die temp", "x": 380, "y": 548, "value": {"telemetry": "DAQ_ADC_TEMPERATURE", "sender": "DAQ"}, "unit": "°C", "precision": 1},
     {"id": "vb_battery", "label": "VB battery", "x": 1010, "y": 598, "value": {"telemetry": "BATTERY_VOLTAGE", "sender": "VB"}, "unit": "V", "precision": 2, "priority": 7},

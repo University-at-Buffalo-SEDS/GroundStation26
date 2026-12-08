@@ -4619,7 +4619,7 @@
               ],
               "scale_mode": null,
               "sender_id": "AB",
-              "title": "Estimated current (uncalibrated, zero at measured idle)"
+              "title": "Estimated current (datasheet 44.4 mV/A, not checked against a known current)"
             },
             {
               "channels": [
