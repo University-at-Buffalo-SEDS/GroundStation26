@@ -759,6 +759,16 @@ async fn gateway_voltage_on_a_boot_clock_alerts_only_when_low_and_on_station_tim
         crate::alert_conditions::ConditionState::Unknown
     );
     assert!(held[0].updated_at_ms >= after);
+    // The board syncs while still in the 13-15 V band: the real low holds
+    // (hysteresis), as Active with a current message, not a stale-clock one.
+    let now = get_current_timestamp_ms();
+    let _ = handle_packet(&state, &db_tx, &db_overflow, gb(now, 14.0)).await;
+    let synced = records(&state);
+    assert_eq!(
+        synced[0].state,
+        crate::alert_conditions::ConditionState::Active
+    );
+    assert_eq!(synced[0].message, "Fill system battery voltage low");
     // Synced recovery resolves it, again on station time.
     let now = get_current_timestamp_ms();
     let _ = handle_packet(&state, &db_tx, &db_overflow, gb(now, 16.0)).await;

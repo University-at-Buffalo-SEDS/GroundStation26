@@ -310,6 +310,14 @@ sync lands (a few seconds). On such a clock:
   The board card's clock line ("Clock out of sync", from the board's
   `clock_offset_ms` in network health) is where an unsynced clock shows.
 
+A fresh, synced reading is never `unknown`. Above 15 V it resolves the
+condition; inside the 13–15 V band it carries the last known state. An
+`unknown` occurrence exists only after Active evidence, so a fresh in-band
+reading turns it back to Active ("Fill system battery voltage low"): a real
+low still holds until 15 V, as hysteresis requires. With no occurrence, a
+fresh in-band reading raises nothing. So after a low alarm and a GB reboot,
+the row reads `unknown` only until the clock syncs.
+
 Stations before this rule opened such an `unknown` occurrence and kept it for
 good (inside the 13–15 V band nothing clears it). On restart the condition
 journal (`alert_condition_journal::Store::restore`) drops any restored `unknown`

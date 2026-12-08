@@ -91,7 +91,15 @@ pub fn gateway_voltage(
     } else if voltage > recover {
         ConditionState::Resolved
     } else {
-        previous.unwrap_or(ConditionState::Resolved)
+        // Fresh, synced and inside the hysteresis band: carry the last known
+        // state, never Unknown. An Unknown occurrence exists only after Active
+        // evidence (the registry never opens one from Unknown, and restore
+        // drops provably never-Active rows), so its last known state is Active
+        // and a real low holds until the recovery threshold.
+        match previous {
+            Some(ConditionState::Active | ConditionState::Unknown) => ConditionState::Active,
+            Some(ConditionState::Resolved) | None => ConditionState::Resolved,
+        }
     };
     Some(Evidence {
         key: Key::GatewayLowVoltage,
@@ -181,19 +189,42 @@ mod tests {
             .state,
             ConditionState::Active
         );
+        // Active -> reboot (Unknown) -> fresh synced in-band: the real low
+        // still holds, and the text never claims the reading is stale.
+        let held = gateway_voltage(
+            &midpoint,
+            midpoint.sender(),
+            at as i64,
+            Some(ConditionState::Unknown),
+            13.,
+            15.,
+        )
+        .unwrap();
+        assert_eq!(held.state, ConditionState::Active);
+        assert_eq!(held.message, "Fill system battery voltage low");
+        // No known state and fresh in band: no alert.
         assert_eq!(
-            gateway_voltage(
-                &midpoint,
-                midpoint.sender(),
-                at as i64,
-                Some(ConditionState::Unknown),
-                13.,
-                15.
-            )
-            .unwrap()
-            .state,
-            ConditionState::Unknown
+            gateway_voltage(&midpoint, midpoint.sender(), at as i64, None, 13., 15.)
+                .unwrap()
+                .state,
+            ConditionState::Resolved
         );
+        // A fresh, synced reading is never Unknown, whatever came before.
+        for previous in [
+            None,
+            Some(ConditionState::Active),
+            Some(ConditionState::Unknown),
+            Some(ConditionState::Resolved),
+        ] {
+            for volts in [12.0, 13.0, 14.0, 15.0, 16.0] {
+                let fresh = packet("GB", "BATTERY_VOLTAGE", at, volts);
+                let evidence =
+                    gateway_voltage(&fresh, fresh.sender(), at as i64, previous, 13., 15.).unwrap();
+                assert_ne!(evidence.state, ConditionState::Unknown);
+                assert!(!evidence.message.contains("unconfirmed"));
+                assert!(!evidence.message.contains("source-time"));
+            }
+        }
         // the resolved sender decides, not the raw source (a compact @addr: on the wire)
         let addressed = packet("FC", "BATTERY_VOLTAGE", at, 12.9);
         assert_eq!(
