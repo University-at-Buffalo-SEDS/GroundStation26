@@ -30,8 +30,8 @@ pub enum FlightComputerCommands {
     // Never reuse them.
     // Integrated ground test (FC fc_msg Actionable_Decrees + 17..20).
     IgtEnter = 29,
-    IgtLivePyro = 30,
-    IgtDryRun = 31,
+    // Bytes 30 and 31 are retired: IgtLivePyro and IgtDryRun (a ground test
+    // always fires its pyros). The FC refuses them. Never reuse them.
     IgtExit = 32,
     /// Re-attempt the SD mount and log file (FC `SD_Retry`, both images).
     FcSdRetry = 33,
@@ -106,8 +106,6 @@ mod flight_command_wire_tests {
         }
         cases.extend([
             (IgtEnter, "Compat_IGT_Enter"),
-            (IgtLivePyro, "Compat_IGT_Live_Pyro"),
-            (IgtDryRun, "Compat_IGT_Dry_Run"),
             (IgtExit, "Compat_IGT_Exit"),
             (FcSdRetry, "Compat_SD_Retry"),
             (KalmanStop, "Compat_Kalman_Stop"),
@@ -142,6 +140,8 @@ mod flight_command_wire_tests {
             (26, "Compat_Retired_Reinit_After_15"),
             (27, "Compat_Retired_Reinit_After_30"),
             (28, "Compat_Retired_Reinit_After_50"),
+            (30, "Compat_Retired_IGT_Live_Pyro"),
+            (31, "Compat_Retired_IGT_Dry_Run"),
         ];
         for (byte, expected) in retired {
             assert_eq!(contract["remote_commands_compat"][byte], expected);

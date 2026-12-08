@@ -336,8 +336,8 @@ The existing SIMULATED and IGT banners stay on every view. The ground test
 view draws the rocket as a separate body; its simulated altitude comes from
 `SIM_BAROMETER_DATA`. While a ground test runs (the station's IGT flag) its
 rocket and AV bay frames read SIMULATED: the FC flies a replayed flight, so
-its phase, estimator and pyro decisions carry the station's SIMULATED and
-DRY-RUN marks, while the fill, the stand and the FC's raw IMU, barometer and
+its phase, estimator and pyro decisions carry the station's SIMULATED
+mark (its pyros fire for real), while the fill, the stand and the FC's raw IMU, barometer and
 GPS rows stay real (`docs/integrated-ground-test.md` section 6.2). Outside a
 ground test the same frames read plainly and the data is live.
 

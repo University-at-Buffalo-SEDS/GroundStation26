@@ -243,9 +243,9 @@ const IGT_RULES: &[Spec] = &[
     Spec {
         id: "igt-enter",
         title: "Enter ground test",
-        summary: "IgtEnter is sent only in integrated ground test mode, with the station in Startup or Idle (before Armed), no Launch latched or pending, and a fresh FC status that reports ground-test support with FC phase Startup. It goes through a single-use 15 s review ticket; the caller must be signed in and allowed the IgtEnter command.",
+        summary: "IgtEnter is sent only in integrated ground test mode, with the station in Startup or Idle (before Armed), no Launch latched or pending, and a fresh FC status that reports ground-test support with FC phase Startup. It goes through a single-use 15 s review ticket; the caller must be an administrator allowed the IgtEnter command who types LIVE PYRO, because the ground test fires the recovery pyros. The proximity lock gates it as an arming action.",
         details: &[
-            "The FC accepts it only in Startup with no Postinit or Launch request, the station heard and no admitted flight, and enters Validating with its pyro outputs dry-run.",
+            "The FC accepts it only in Startup with no Postinit or Launch request, the station heard and no admitted flight, and enters Validating; its real pyro outputs fire at the deployment events (the point of the ground test).",
             "Every gate is checked again at confirm.",
         ],
         modes: IGT,
@@ -259,11 +259,11 @@ const IGT_RULES: &[Spec] = &[
     Spec {
         id: "igt-thrust-source",
         title: "Ground test driven by the stand's thrust",
-        summary: "IgtThrust is sent only in integrated ground test mode (not HITL), with the IgtEnter gates, through a single-use 15 s review ticket; the caller must be allowed the IgtThrust command. The station then uploads the vehicle and predicted thrust curve and, after Launch, streams the stand's measured thrust at the lowest radio priority, behind Abort and every command.",
+        summary: "IgtThrust is sent only in integrated ground test mode (not HITL), with the IgtEnter gates, through a single-use 15 s review ticket; the caller must be an administrator allowed the IgtThrust command who types LIVE PYRO. The station then uploads the vehicle and predicted thrust curve and, after Launch, streams the stand's measured thrust at the lowest radio priority, behind Abort and every command.",
         details: &[
-            "The FC accepts it only in Startup with no Postinit or Launch request, the station heard and no admitted flight; its pyro outputs stay dry-run (the ground-test gate) unless LIVE PYRO is armed.",
-            "A batch still missing when it is due switches the FC to the predicted curve for the rest of the flight.",
-            "Real motion of the vehicle (a sustained real acceleration above 3 g, or a real climb above 100 m) ends the simulated flight at once: real sensors and live pyro outputs.",
+            "The FC accepts it only in Startup with no Postinit or Launch request, the station heard and no admitted flight; its real pyro outputs fire at the deployment events. The burn comes from the thrust stream and the rest of the flight's lateral acceleration, gyro and GPS ground track from the SD-card replay files when the card has them.",
+            "A batch still missing when it is due is filled from the predicted curve, scaled to the last measured thrust; 10 batches (2 s) missing in a row switch the FC to the predicted curve for the rest of the flight.",
+            "Real motion of the vehicle (a sustained real acceleration above 3 g, or a real climb above 100 m) ends the simulated flight at once: real sensors (the pyro outputs stay live).",
             "The stream stops when the FC reports the source stopped (Stop, Abort, exit or reset) or its status is older than 3 s.",
         ],
         modes: IGT,
@@ -276,24 +276,9 @@ const IGT_RULES: &[Spec] = &[
         config_keys: &[],
     },
     Spec {
-        id: "igt-live-pyro",
-        title: "LIVE PYRO",
-        summary: "LIVE PYRO is armed only by an administrator who types LIVE PYRO in a single-use 15 s review, while the FC reports ground test Ready and before Launch. The FC accepts IgtLivePyro only in Ready.",
-        details: &[
-            "Dry-run (IgtDryRun) is accepted at any time, including in flight: it only makes things safer.",
-        ],
-        modes: IGT,
-        enforced_in: &[
-            "backend/src/igt.rs:principal_allowed",
-            "backend/src/igt.rs:confirm",
-            "backend/src/igt.rs:gate",
-        ],
-        config_keys: &[],
-    },
-    Spec {
         id: "igt-plain-path",
         title: "Ground test commands outside the review",
-        summary: "The plain command path refuses IgtEnter and IgtLivePyro; it accepts IgtDryRun and IgtExit. Every Ground test command is refused, and not offered, in normal, test-fire and testing modes, and refused in HITL unless the HITL replay is on.",
+        summary: "The plain command path refuses IgtEnter and IgtThrust; it accepts IgtExit. Every Ground test command is refused, and not offered, in normal, test-fire and testing modes, and refused in HITL unless the HITL replay is on.",
         details: &[],
         modes: IGT,
         enforced_in: &[
@@ -344,11 +329,12 @@ const IGT_RULES: &[Spec] = &[
         config_keys: &[],
     },
     Spec {
-        id: "igt-dry-run-default",
-        title: "Dry-run by default",
-        summary: "While the FC ground test mode is on and LIVE PYRO is not armed, every drogue and main pulse (including a manual Deploy or Expand) is logged and reported, but no output is driven.",
+        id: "igt-live-pyros",
+        title: "A ground test fires its pyros",
+        summary: "While the FC ground test mode is on, every drogue and main pulse (the replayed flight's and a manual Deploy or Expand) drives the real outputs, with the same arming checks, watchdog record and Abort as in flight. There is no dry-run: IgtLivePyro and IgtDryRun (bytes 30, 31) are retired and refused.",
         details: &[
-            "The station labels the deployment \"SIMULATED flight: drogue DRY-RUN (not fired)\" or \"SIMULATED flight: LIVE drogue fired\".",
+            "The station labels the deployment \"SIMULATED flight: LIVE drogue fired\".",
+            "Manual Abort is unchanged: it ends the ground test with the pulse.",
         ],
         modes: IGT,
         enforced_in: &[
@@ -369,7 +355,7 @@ const IGT_RULES: &[Spec] = &[
     Spec {
         id: "igt-image-latch",
         title: "Ground-test image latches Launch closed",
-        summary: "In normal (and testing) and test fire, the first FC report of a ground-test image raises a warning and latches Launch and GroundStationLaunch closed: \"FC is running a ground-test image (dry-run capable): Launch is blocked until the FC reports a flight image\".",
+        summary: "In normal (and testing) and test fire, the first FC report of a ground-test image raises a warning and latches Launch and GroundStationLaunch closed: \"FC is running a ground-test image (its ground test fires the pyros): Launch is blocked until the FC reports a flight image\".",
         details: &[
             "The latch clears only when a fresh FC BOARD_HEALTH reports a flight image. A missing or silent FC does not clear it, and it is kept across a station restart.",
             "The reason is shown on the Launch controls and returned by the command path. Test fire hides the AV bay, but the FC's BOARD_HEALTH is still read for this.",
@@ -410,7 +396,7 @@ const IGT_RULES: &[Spec] = &[
         title: "Flight image in a ground-test mode",
         summary: "In integrated ground test mode, or HITL with the HITL replay on, an FC reporting a flight image raises the warning \"FC is running a flight image: integrated ground test unavailable, flash the ground-test image\" as soon as it is seen; it clears when a ground-test image is reported.",
         details: &[
-            "IgtEnter, LIVE PYRO and the IGT Launch gate are refused while the FC has no ground-test support.",
+            "IgtEnter, IgtThrust and the IGT Launch gate are refused while the FC has no ground-test support.",
         ],
         modes: Modes {
             flight: false,
@@ -537,10 +523,10 @@ const PROXIMITY: &[Spec] = &[
         title: "Personnel proximity lock",
         summary: "Optional, off by default; an administrator opts the station in ({proximity.enabled}). While a participating device reports that it is within {proximity.radius_m} m of the pad (the configured launch site, never the live rocket position), the station refuses new {proximity.blocked_classes} commands (409, with the device names) and disables those controls. Exempt (never gated): {proximity.exempt_commands}. With the lock on and no pad location set, distance cannot be checked: nothing is refused for proximity and the status only warns (devices near the pad are not detected; the automatic fill pause cannot trigger). Now: {proximity.live}",
         details: &[
-            "Arming: Postinit, operator Advance, LIVE PYRO, Kalman start, and the automatic Fill to Armed step, which waits. Fill/pressurizing: Start fill and continue, Turbocharge, and the nitrogen pressure test and valve self-test unless exempt. Launch/ignition: Launch, GroundStationLaunch, igniter on or sequence. Manual valve opens (off by default): opening Nitrogen, Nitrous or PILOT.",
+            "Arming: Postinit, operator Advance, entering a ground test (IgtEnter, IgtThrust: its pyros live), Kalman start, and the automatic Fill to Armed step, which waits. Fill/pressurizing: Start fill and continue, Turbocharge, and the nitrogen pressure test and valve self-test unless exempt. Launch/ignition: Launch, GroundStationLaunch, igniter on or sequence. Manual valve opens (off by default): opening Nitrogen, Nitrous or PILOT.",
             "The exemptions are station settings (exempt_commands); the station serves the resulting gated list (blocked_commands) and the clients follow it.",
             "Never refused: Abort, Stop, Pause and Cancel fill, vent and dump in either direction, supply closes, PILOT close, igniter off, Rewind, Reset and Recover, and every FC evaluation and abort command.",
-            "It applies at admission (HTTP, websocket, physical panel, the RRLS forward, the ground test LIVE PYRO confirm). A command already admitted and a sequence already running continue: nothing is actuated because someone enters range. Entering range while the vehicle may be pressurized raises a warning.",
+            "It applies at admission (HTTP, websocket, physical panel, the RRLS forward, the ground test entry confirm). A command already admitted and a sequence already running continue: nothing is actuated because someone enters range. Entering range while the vehicle may be pressurized raises a warning.",
             "Each station judges the devices that report to it. A command forwarded by an RRLS passes the RRLS's lock and then the primary's.",
         ],
         modes: ALL,

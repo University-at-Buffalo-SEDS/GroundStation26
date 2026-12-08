@@ -34,8 +34,15 @@ pub(crate) const BATCH_MS: i64 = BATCH as i64 * SAMPLE_MS;
 /// The FC's tables: 25.6 s of live stream, 12.8 s of predicted curve.
 pub(crate) const LIVE_MAX: u16 = 128;
 pub(crate) const PRED_MAX: usize = 64;
-/// The FC plays the stream this far behind its Launch.
-pub(crate) const DELAY_MS: u16 = 1_000;
+/// The FC plays the stream this far behind its Launch. Measured in the
+/// firmware simulator's radio path (RFD900x, RF board, CAN FD; 1.0 s delay):
+/// a batch reached the FC up to about 0.6 s later than the 0.8 s a 1.0 s
+/// delay leaves it, at every loss rate, so 1.0 s filled 2-3 batches even
+/// without loss. 2.0 s adds 1.0 s, room for that and one more resend
+/// (400 ms) at 10-30 % loss, and equals the pre-ignition lead: the FC plays
+/// the stream's start at the predicted ignition, so the whole quiet pad is
+/// queued before the motor lights (docs/integrated-ground-test.md 13.3).
+pub(crate) const DELAY_MS: u16 = 2_000;
 /// VB opens the pilot at Launch + 10 s; the motor lights about 0.1 s later.
 pub(crate) const PREDICTED_IGNITION_MS: u32 = 10_100;
 /// The stream starts this long before the predicted ignition: a quiet pad
@@ -65,8 +72,6 @@ const IGNITION_FRACTION: f64 = 0.05;
 const MIN_IGNITION_N: f64 = 50.0;
 /// An FC status older than this stops the stream.
 const STATUS_FRESH_MS: i64 = 3_000;
-/// The thrust image sends its status at least every 5 s, also while off.
-const IMAGE_FRESH_MS: i64 = 15_000;
 pub(crate) const TICK_MS: u64 = 200;
 /// The service looks this often, so a batch leaves as soon as it is built
 /// (the radio still carries at most one new batch per 200 ms turn).
@@ -696,16 +701,6 @@ impl Runtime {
         })
     }
 
-    /// The FC runs the thrust ground-test image (`--ground-test-thrust`): it
-    /// sent a GT_THRUST_STATUS recently (every 5 s even while off).
-    pub(crate) fn fc_thrust_image(&self, now_ms: i64) -> bool {
-        self.inner
-            .lock()
-            .unwrap()
-            .fc
-            .is_some_and(|(_, at)| now_ms - at <= IMAGE_FRESH_MS)
-    }
-
     /// The FC holds the thrust source armed for this station's session.
     pub(crate) fn fc_selected(&self, now_ms: i64) -> bool {
         let inner = self.inner.lock().unwrap();
@@ -749,8 +744,15 @@ fn live_frames(
     // When batch b plays at the FC (its Launch a little after ours).
     let start = live.stream_start_ms();
     let due = |b: u16| now > start + DELAY_MS as i64 + b as i64 * BATCH_MS + DUE_MARGIN_MS;
-    // Batches the FC lacks that are due a resend and still useful, oldest first.
-    let mut lacking: Vec<u16> = (fc.live_next..built.saturating_sub(1).max(fc.live_next))
+    // Batches the FC lacks that are due a resend and still useful, oldest
+    // first. The newest batch goes again as the next frame's second copy;
+    // the END batch has no next frame, so it is resent like the others.
+    let upto = if end.is_some() {
+        built
+    } else {
+        built.saturating_sub(1)
+    };
+    let mut lacking: Vec<u16> = (fc.live_next..upto.max(fc.live_next))
         .filter(|&b| {
             b < live.next_new
                 && !due(b)

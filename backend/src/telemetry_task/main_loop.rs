@@ -701,7 +701,7 @@ pub async fn telemetry_task(
                                 crate::fc_kalman::refresh_fc_after_stop(&state);
                             }
                         }
-                        TelemetryCommand::IgtDryRun | TelemetryCommand::IgtExit => {
+                        TelemetryCommand::IgtExit => {
                             match crate::igt::command_gate(&state, &cmd) {
                                 Some(Ok(())) => {
                                     if let Err(error) = crate::igt::send(&state, &router, &cmd) {
@@ -720,9 +720,9 @@ pub async fn telemetry_task(
                                 emit_notification_warning(&state, format!("FcSdRetry: {error}"));
                             }
                         }
-                        // Enter and LIVE PYRO are sent only by the ticketed
-                        // review (igt::confirm), never from the queue.
-                        TelemetryCommand::IgtEnter | TelemetryCommand::IgtLivePyro | TelemetryCommand::IgtThrust => emit_notification_warning(
+                        // Entering a ground test (its pyros live) is sent only
+                        // by the ticketed review (igt::confirm), never from the queue.
+                        TelemetryCommand::IgtEnter | TelemetryCommand::IgtThrust => emit_notification_warning(
                             &state,
                             format!(
                                 "{} refused: it needs the ground test review (POST /api/igt/prepare, then /api/igt/confirm).",

@@ -86,7 +86,7 @@ fn upload_samples_the_curve_and_lays_out_the_config() {
     let c = u.config_frame();
     assert_eq!(c[0], KIND_CONFIG);
     assert_eq!(u16::from_le_bytes([c[2], c[3]]), 26);
-    assert_eq!(u16::from_le_bytes([c[4], c[5]]), 1000);
+    assert_eq!(u16::from_le_bytes([c[4], c[5]]), 2000);
     assert_eq!(u32::from_le_bytes(c[8..12].try_into().unwrap()), 8_100);
     assert_eq!(u32::from_le_bytes(c[12..16].try_into().unwrap()), 10_100);
     assert_eq!(f32::from_le_bytes(c[16..20].try_into().unwrap()), 40.0);
@@ -223,6 +223,42 @@ fn live_stream_sends_the_newest_batch_with_the_previous_and_ends_after_burnout()
     let peak = live.built.iter().flatten().copied().max().unwrap();
     assert!((3250..=3310).contains(&peak), "peak {peak}");
     assert_eq!(live.built[0][0], 0);
+}
+
+#[test]
+fn the_end_batch_is_resent_while_the_fc_lacks_it() {
+    // The END batch has no next frame to carry its second copy: when its one
+    // frame is lost the station resends it before it is due.
+    let rt = Runtime::default();
+    let session = rt.begin(upload());
+    let launch = 5_000_000;
+    rt.on_launch(launch);
+    feed(&rt, launch, 30_000, 3.0);
+    let (mut acked, mut end, mut end_sends) = (0u16, None, Vec::new());
+    let mut t = launch;
+    while t < launch + 30_000 {
+        rt.observe_status(&status(session, 3, true, 26, acked), t);
+        for f in rt.frames(t) {
+            let (flags, a, b) = seqs(&f);
+            if flags & END_A != 0 {
+                end = Some(a);
+            }
+            if end.is_some_and(|e| a == e || b == Some(e)) {
+                end_sends.push(t);
+            }
+            // every batch arrives but the END batch's
+            if end.is_none_or(|e| a < e) {
+                acked = acked.max(a + 1);
+            }
+        }
+        t += POLL_MS as i64;
+    }
+    let end = end.expect("END flagged");
+    assert_eq!(acked, end);
+    let due =
+        launch + STREAM_START_MS as i64 + DELAY_MS as i64 + end as i64 * BATCH_MS + DUE_MARGIN_MS;
+    assert!(end_sends.len() >= 3, "{end_sends:?}");
+    assert!(end_sends.iter().all(|t| *t <= due), "{end_sends:?}");
 }
 
 #[test]
@@ -372,8 +408,8 @@ fn loss_sweep_keeps_the_stream_inside_the_playback_delay() {
     // average, most runs that may fall back for good)
     for (loss, max_filled_runs, max_mean, max_stopped_runs) in [
         (0.0, 0, 0.0, 0),
-        (0.1, 15, 0.6, 0),
-        (0.3, 40, 3.0, 0),
+        (0.1, 4, 0.2, 0),
+        (0.3, 25, 1.5, 0),
         (0.5, 40, 8.0, 2),
     ] {
         let (mut filled_runs, mut stopped_runs, mut filled, mut rate) = (0, 0, 0usize, 0.0f64);

@@ -47,10 +47,9 @@ NODE_REPO = {
 }
 NODES = list(NODE_REPO)
 # Build variants run in place of a node in some station modes: the FC ground-test image (INTEGRATED_GROUND_TEST,
-# never a flight image) for the integrated ground test, with the SD-card CSV replay or (IGT_THRUST, docs/integrated-ground-test.md
-# section 13) the thrust source; FIRMWARE_SIM_IGT_VARIANT picks one at run time (default flight_igt).
-VARIANTS = {"flight_igt": ("flight", ["INTEGRATED_GROUND_TEST=ON"]),
-            "flight_igt_thrust": ("flight", ["INTEGRATED_GROUND_TEST=ON", "IGT_THRUST=ON"])}
+# never a flight image) for the integrated ground test: one image with the SD-card CSV replay and the thrust source
+# (docs/integrated-ground-test.md section 13).
+VARIANTS = {"flight_igt": ("flight", ["INTEGRATED_GROUND_TEST=ON"])}
 REMOTES = {
     "FirmwareSimulator": "git@github.com:University-at-Buffalo-SEDS/FirmwareSimulator.git",
     "FlightComputer26": "git@github.com:University-at-Buffalo-SEDS/FlightComputer26.git",

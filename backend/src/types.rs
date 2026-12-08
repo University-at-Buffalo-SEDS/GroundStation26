@@ -72,11 +72,10 @@ pub enum TelemetryCommand {
     NitrogenTest,
     Turbocharge,
     /// Integrated ground test only (docs/integrated-ground-test.md). Enter
-    /// and LIVE PYRO are deserializable so the refusal names them, but only
-    /// the ticketed `/api/igt/confirm` flow sends them.
+    /// is deserializable so the refusal names it, but only the ticketed
+    /// `/api/igt/confirm` flow sends it. (IgtLivePyro and IgtDryRun are
+    /// retired: a ground test always fires its pyros.)
     IgtEnter,
-    IgtLivePyro,
-    IgtDryRun,
     IgtExit,
     /// Integrated ground test with the stand's thrust streamed to the FC
     /// (section 13); integrated ground test mode only, ticketed like Enter.
@@ -206,8 +205,6 @@ const IGT_CLIENT_COMMANDS: &[&str] = &[
     "NitrogenTest",
     "Turbocharge",
     "IgtEnter",
-    "IgtLivePyro",
-    "IgtDryRun",
     "IgtExit",
     "IgtThrust",
     "FcSdRetry",
@@ -288,8 +285,6 @@ const HITL_CLIENT_COMMANDS: &[&str] = &[
     "NitrogenTest",
     "Turbocharge",
     "IgtEnter",
-    "IgtLivePyro",
-    "IgtDryRun",
     "IgtExit",
     "FcSdRetry",
 ];
@@ -311,10 +306,9 @@ impl TelemetryCommand {
             TelemetryCommand::GroundStationLaunch
             | TelemetryCommand::AdvanceFlightState
             | TelemetryCommand::RewindFlightState => matches!(mode, Mode::Hitl | Mode::TestFire),
-            TelemetryCommand::IgtEnter
-            | TelemetryCommand::IgtLivePyro
-            | TelemetryCommand::IgtDryRun
-            | TelemetryCommand::IgtExit => matches!(mode, Mode::IntegratedGroundTest | Mode::Hitl),
+            TelemetryCommand::IgtEnter | TelemetryCommand::IgtExit => {
+                matches!(mode, Mode::IntegratedGroundTest | Mode::Hitl)
+            }
             TelemetryCommand::IgtThrust => matches!(mode, Mode::IntegratedGroundTest),
             // The FC is present in every mode but test fire.
             TelemetryCommand::FcSdRetry

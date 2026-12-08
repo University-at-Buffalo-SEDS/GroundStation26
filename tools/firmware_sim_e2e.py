@@ -214,8 +214,6 @@ def main() -> int:
     if a.mode == "integrated_ground_test" and a.igt_source == "thrust":
         # the stand's load cells see the recorded 2026-11-16 thrust (FirmwareSimulator native_physics recorded_thrust)
         os.environ.setdefault("FIRMWARE_SIM_PLANT_OVERRIDES", json.dumps({"motor": {"recorded_thrust": True}}))
-        # the FC's thrust-source ground-test image (built as the flight_igt_thrust variant)
-        os.environ.setdefault("FIRMWARE_SIM_IGT_VARIANT", "flight_igt_thrust")
     if a.mode == "integrated_ground_test" and "FIRMWARE_SIM_CONTROL" not in os.environ:
         # the IGT card goes in with a dataset before power-on; the scenario then swaps it for another (Retry SD)
         os.environ["FIRMWARE_SIM_CONTROL"] = json.dumps({"igt": {"dataset": IGT_POWER_ON_DATASET}})
@@ -1010,7 +1008,8 @@ def scenario_igt(st, check, result):
     def enter():
         code, challenge = st.api("/api/igt/prepare", {"action": "enter"})
         ticket = challenge.get("ticket") if isinstance(challenge, dict) else None
-        code, body = st.api("/api/igt/confirm", {"ticket": ticket}) if ticket else (code, challenge)
+        # entering arms the pyros: the admin types LIVE PYRO
+        code, body = st.api("/api/igt/confirm", {"ticket": ticket, "confirmation": "LIVE PYRO"}) if ticket else (code, challenge)
         st.log("IGT enter", http=code, body=body)
     enter()
     # the FC refuses Enter while it still counts the station as lost (a radio path that came back seconds ago:
@@ -1032,7 +1031,7 @@ def scenario_igt(st, check, result):
     gse_procedure(st, check, result)
     if not arm_and_launch(st, check):
         return
-    phases, seen = [], {"gps_simulated": False, "dry_run": None, "live_pyro": False}
+    phases, seen = [], {"gps_simulated": False, "live_pyro": False}
 
     def track():
         ph = fc_phase(st)
@@ -1040,10 +1039,7 @@ def scenario_igt(st, check, result):
         if g.get("gps_simulated"):
             seen["gps_simulated"] = True
         if str(g.get("fc_mode", "")).lower() == "sim":
-            # the FC reports both outputs dry-run while it flies the replay (the first report of Sim may predate it)
-            if g.get("drogue_dry_run") and g.get("main_dry_run"):
-                seen["dry_run"] = True
-        seen["live_pyro"] |= bool(g.get("live_pyro"))
+            seen["live_pyro"] |= bool(g.get("live_pyro"))
         if ph and (not phases or phases[-1] != ph):
             phases.append(ph)
             st.log("FC phase", phase=ph, fc_mode=g.get("fc_mode"), gps_simulated=g.get("gps_simulated"))
@@ -1053,9 +1049,11 @@ def scenario_igt(st, check, result):
     check("the FC replays the flight from the CSV (Ascent, Apogee, Landed)",
           any("Ascent" in p or "Coast" in p for p in phases) and any(p in ("Landed", "Recovery") for p in phases), phases=phases)
     flight = st.plant().get("flight", {})
-    check("the replay flies with dry-run pyros: no deployment reaches the plant", seen["dry_run"] and not seen["live_pyro"]
-          and flight.get("drogue_at_s") is None and flight.get("main_at_s") is None,
-          dry_run=seen["dry_run"], live_pyro=seen["live_pyro"], drogue_at_s=flight.get("drogue_at_s"), main_at_s=flight.get("main_at_s"))
+    check("the ground test fires its pyros: drogue then main reach the plant's charges", seen["live_pyro"]
+          and flight.get("drogue_at_s") is not None and flight.get("main_at_s") is not None
+          and flight["drogue_at_s"] < flight["main_at_s"],
+          live_pyro=seen["live_pyro"], drogue_at_s=flight.get("drogue_at_s"), main_at_s=flight.get("main_at_s"))
+    result["pyros"] = {"drogue_at_s": flight.get("drogue_at_s"), "main_at_s": flight.get("main_at_s")}
     real = st.wait(lambda: seen["gps_simulated"] and not igt().get("gps_simulated") and igt(), 120, "GPS back to real", poll=2)
     check("the FC flew replayed GPS and switches back to real GPS after the replay", real,
           replayed=seen["gps_simulated"], igt=igt())
@@ -1088,10 +1086,11 @@ def scenario_igt_thrust(st, check, result):
     def enter():
         code, challenge = st.api("/api/igt/prepare", {"action": "enter_thrust"})
         ticket = challenge.get("ticket") if isinstance(challenge, dict) else None
-        code, body = st.api("/api/igt/confirm", {"ticket": ticket}) if ticket else (code, challenge)
+        # entering arms the pyros: the admin types LIVE PYRO
+        code, body = st.api("/api/igt/confirm", {"ticket": ticket, "confirmation": "LIVE PYRO"}) if ticket else (code, challenge)
         st.log("IGT enter (thrust)", http=code, body=body)
     for _ in range(12):
-        # refused until the station knows the FC's phase and its thrust image (a status every 5 s): press again
+        # refused until the station knows the FC's phase: press again
         enter()
         g = st.wait(lambda: igt() if str(igt().get("fc_mode", "off")).lower() != "off" else None, 20, "FC answers", poll=2)
         if g:
@@ -1099,6 +1098,13 @@ def scenario_igt_thrust(st, check, result):
         st.sleep(5)
     t_up = st.now()
     ready = st.wait(lambda: str(igt().get("fc_mode", "")).lower() in ("ready", "fault") and igt(), 120, "FC IGT Ready (upload)", poll=1)
+    if ready and str(ready.get("fc_mode")).lower() == "ready":
+        # under heavy loss the stream's status (GT_THRUST_STATUS) can trail BOARD_HEALTH's Ready by a few seconds
+        def held():
+            g = igt()
+            ts = g.get("thrust_stream") or {}
+            return g if ts.get("predicted_acked") == ts.get("predicted_batches") else None
+        ready = st.wait(held, 15, "the stream status shows the curve held", poll=1) or ready
     stream = (ready or {}).get("thrust_stream") or {}
     result["upload"] = {"seconds": round(st.now() - t_up, 1), "stream": stream}
     check("the upload completes and the FC reports Ready (thrust source)",
@@ -1110,7 +1116,7 @@ def scenario_igt_thrust(st, check, result):
     if not arm_and_launch(st, check):
         return
     t_launch = st.now()
-    trajectory, phases, states, seen = {}, [], [], {"dry_run": None, "live_pyro": False}
+    trajectory, phases, states, seen = {}, [], [], {"live_pyro": False}
     abort_done = [False]
 
     def track():
@@ -1122,9 +1128,8 @@ def scenario_igt_thrust(st, check, result):
             st.log("thrust stream", state=ts.get("state"), acked=ts.get("fc_acked_seq"), built=ts.get("batches_built"),
                    frames=ts.get("frames_sent"), resends=ts.get("resends"))
         result["stream_last"] = ts
-        if str(g.get("fc_mode", "")).lower() == "sim" and g.get("drogue_dry_run") and g.get("main_dry_run"):
-            seen["dry_run"] = True
-        seen["live_pyro"] |= bool(g.get("live_pyro"))
+        if str(g.get("fc_mode", "")).lower() == "sim":
+            seen["live_pyro"] |= bool(g.get("live_pyro"))
         for r in st.recent():
             if r.get("data_type") == "SIM_BAROMETER_DATA" and r.get("sender_id") == "FC" and r.get("values"):
                 trajectory[r["timestamp_ms"]] = r["values"][0]
@@ -1166,9 +1171,12 @@ def scenario_igt_thrust(st, check, result):
         check("without loss the whole flight is on the live stream (no fallback)", not any(s == "fallback" for _, s in states),
               states=states)
     flight = st.plant().get("flight", {})
-    check("dry-run pyros: no deployment reaches the plant", seen["dry_run"] and not seen["live_pyro"]
-          and flight.get("drogue_at_s") is None and flight.get("main_at_s") is None,
-          dry_run=seen["dry_run"], live_pyro=seen["live_pyro"])
+    # the plant's times run from the stand's ignition; the FC flies the burn the playback delay later
+    result["pyros"] = {"drogue_at_s": flight.get("drogue_at_s"), "main_at_s": flight.get("main_at_s")}
+    check("the ground test fires its pyros: drogue then main reach the plant's charges", seen["live_pyro"]
+          and flight.get("drogue_at_s") is not None and flight.get("main_at_s") is not None
+          and flight["drogue_at_s"] < flight["main_at_s"],
+          live_pyro=seen["live_pyro"], **result["pyros"])
     abort_readback(st, check, result)
 
 

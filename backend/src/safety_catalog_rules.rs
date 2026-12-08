@@ -846,7 +846,7 @@ const SECTIONS: &[(&str, &str, &str, &[Spec])] = &[
     (
         "igt",
         "Integrated ground test",
-        "Entering the ground test, LIVE PYRO, the IGT Launch gate, the ground-test image latch, mock wet dress, the HITL replay, the launch site and FC SD retry.",
+        "Entering the ground test (its pyros live), the IGT Launch gate, the ground-test image latch, mock wet dress, the HITL replay, the launch site and FC SD retry.",
         IGT_RULES,
     ),
 ];

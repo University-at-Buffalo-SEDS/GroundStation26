@@ -107,7 +107,7 @@ minus the excluded ones:
 * Launch class: `Launch`, `GroundStationLaunch`, `ResetLaunchLatch`,
   `TogglePhysicalLaunchMode`, `ToggleLaunchInterlock`;
 * pyro: `Igniter`, `IgniterSequence`, `DeployParachute`, `ExpandParachute`;
-* `IgtEnter` and `IgtLivePyro` (ticketed, typed confirmation in the full app);
+* `IgtEnter` and `IgtThrust` (ticketed, typed confirmation in the full app);
 * `RecoverStation` (an HTTP action with its own flow) and the HITL bench
   (Testing section) controls.
 

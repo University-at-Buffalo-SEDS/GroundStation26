@@ -391,16 +391,11 @@ pub(super) async fn dispatch_command_inner(
         );
         return (StatusCode::FORBIDDEN, "command not allowed".into());
     }
-    // Enter ground test and LIVE PYRO go only through the ticketed review
-    // (POST /api/igt/prepare, then /api/igt/confirm).
+    // Entering a ground test (its pyros live) goes only through the ticketed
+    // review (POST /api/igt/prepare, then /api/igt/confirm).
     if crate::igt::requires_ticket(&cmd) {
         let message = format!(
-            "{cmd_name} needs the ground test review: use Ground test > {} (POST /api/igt/prepare, then /api/igt/confirm).",
-            if matches!(cmd, TelemetryCommand::IgtLivePyro) {
-                "LIVE PYRO"
-            } else {
-                "Enter ground test"
-            }
+            "{cmd_name} needs the ground test review: use Ground test > Enter ground test (POST /api/igt/prepare, then /api/igt/confirm)."
         );
         emit_notification_warning(&state, &message);
         return (StatusCode::FORBIDDEN, message);

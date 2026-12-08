@@ -48,6 +48,9 @@ pub(crate) fn controller_packet(
         "ACTUATOR_BOARD"
     } else if data_type == crate::telemetry_schema::data_type("VALVE_COMMAND") {
         "VALVE_BOARD"
+    } else if data_type == crate::telemetry_schema::data_type("LAUNCH_SITE") {
+        // The administrator's launch site (launch_site.rs), for the FC.
+        "FLIGHT_CONTROLLER"
     } else {
         return Err(sedsnet::TelemetryError::Io(
             "unsupported controller command",

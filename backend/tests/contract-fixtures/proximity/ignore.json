@@ -17,7 +17,8 @@
   "blocked_commands": [
     "Postinit",
     "AdvanceFlightState",
-    "IgtLivePyro",
+    "IgtEnter",
+    "IgtThrust",
     "KalmanStart",
     "StartFill",
     "ContinueFillSequence",
@@ -68,7 +69,8 @@
   "gateable_commands": [
     "Postinit",
     "AdvanceFlightState",
-    "IgtLivePyro",
+    "IgtEnter",
+    "IgtThrust",
     "KalmanStart",
     "StartFill",
     "ContinueFillSequence",

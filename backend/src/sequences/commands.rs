@@ -140,8 +140,6 @@ pub fn command_name(cmd: &TelemetryCommand) -> &'static str {
         TelemetryCommand::AdvanceFlightState => "AdvanceFlightState",
         TelemetryCommand::RewindFlightState => "RewindFlightState",
         TelemetryCommand::IgtEnter => "IgtEnter",
-        TelemetryCommand::IgtLivePyro => "IgtLivePyro",
-        TelemetryCommand::IgtDryRun => "IgtDryRun",
         TelemetryCommand::IgtExit => "IgtExit",
         TelemetryCommand::IgtThrust => "IgtThrust",
         TelemetryCommand::FcSdRetry => "FcSdRetry",
@@ -172,7 +170,7 @@ pub(super) fn all_command_names_igt() -> Vec<&'static str> {
 }
 /// The Ground test section: integrated ground test, and HITL (where the
 /// controls are refused unless the HITL replay is on).
-pub(crate) const IGT_COMMANDS: [&str; 4] = ["IgtEnter", "IgtLivePyro", "IgtDryRun", "IgtExit"];
+pub(crate) const IGT_COMMANDS: [&str; 2] = ["IgtEnter", "IgtExit"];
 pub(super) fn all_command_names_default() -> Vec<&'static str> {
     let mut names = vec![
         "ToggleAvBayUnderglow",
@@ -244,8 +242,6 @@ pub(super) fn all_command_names_hitl() -> Vec<&'static str> {
         "FcSdRetry",
         // The Ground test controls, refused unless the HITL replay is on.
         "IgtEnter",
-        "IgtLivePyro",
-        "IgtDryRun",
         "IgtExit",
     ]
 }
@@ -388,7 +384,7 @@ pub(crate) fn control_section(cmd: &str) -> Option<ControlSection> {
         | "ExpandParachute" | "ReinitSensors" | "ReinitBarometer" | "ReinitIMU" | "DisableIMU"
         | "KalmanStop" | "KalmanReset" | "KalmanStart" | "FcSdRetry" => FlightComputer,
         "ToggleAvBayUnderglow" | "ToggleFlightBuzzer" => AvBay,
-        "IgtEnter" | "IgtLivePyro" | "IgtDryRun" | "IgtExit" | "IgtThrust" => GroundTest,
+        "IgtEnter" | "IgtExit" | "IgtThrust" => GroundTest,
         // RecoverStation is an HTTP action (board_recovery::coordinator::station_recover),
         // listed in the Actions tab beside the other recovery controls.
         "ResetFlightState" | "RecoverStation" => Recovery,
@@ -425,9 +421,7 @@ pub(crate) fn control_role(cmd: &str) -> Option<&'static str> {
         "StartFill" | "PauseFill" | "CancelFill" | "ContinueFillSequence" | "Turbocharge" => {
             "fill_sequence"
         }
-        "Igniter" | "IgniterSequence" | "Launch" | "GroundStationLaunch" | "IgtLivePyro" => {
-            "ignition"
-        }
+        "Igniter" | "IgniterSequence" | "Launch" | "GroundStationLaunch" => "ignition",
         "ValveSelfTest" | "NitrogenTest" | "AutoColdFlow" | "ColdFlowPanelRelease" => "testing",
         "DeployParachute" | "ExpandParachute" => "recovery",
         "ResetTClock" => "neutral",

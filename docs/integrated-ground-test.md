@@ -11,8 +11,9 @@ the ambient pressure and the real GPS at the site. After Launch the flight
 computer (FC) stops using its real flight sensors and replays a recorded or
 generated flight from CSV files on its SD card. Its real Kalman filter, state
 machine and deployment logic run on that replayed data, and the drogue and
-main events reach the real pyro channels. By default those
-channels are dry-run (logged, not fired). With LIVE PYRO armed they fire.
+main events fire the real pyro channels: that is the point of the test.
+Entering the ground test arms them (an Admin types `LIVE PYRO`); there is no
+dry-run.
 
 The test shows that the fill, the fire, the flight software and the recovery
 hardware work together, without a launch.
@@ -26,14 +27,13 @@ Consequences of the separate avionics:
   in IGT depends on the FC being on the umbilical or the continuity loop. The VB
   vent countdown keys off the station link and the stand's continuity wire,
   which stays intact.
-- The pyro outputs fire into the separate rocket's recovery hardware (or are
-  logged in DRY-RUN).
+- The pyro outputs fire into the separate rocket's recovery hardware.
 
 | Piece | Where |
 | --- | --- |
 | GS station mode `integrated_ground_test` | GroundStation26 `backend/src/runtime_mode.rs`, `station_mode*.rs` |
 | FC replay, mode and pyro gate | FlightComputer26 `Core/Src/ground_test.c`, `Core/Inc/ground_test.h` |
-| FC build option | `INTEGRATED_GROUND_TEST` (CMake), `--ground-test` (build.py); OFF by default. The thrust-source image (section 13): also `IGT_THRUST`, `--ground-test-thrust` |
+| FC build option | `INTEGRATED_GROUND_TEST` (CMake), `--ground-test` (build.py; `--ground-test-thrust` is an alias); OFF by default. One image holds the CSV replay and the thrust source (section 13) |
 | CSV tools | GroundStation26 `tools/igt_csv.py` |
 | Native fast-sim scenario | FirmwareSimulator `scripts/test-full-network.py --scenario igt_flow` |
 | Thrust source (section 13): FC point-mass flight | FlightComputer26 `Core/Src/ground_test_thrust.c`, `Core/Inc/ground_test_thrust.h` |
@@ -60,7 +60,7 @@ in the UI and the docs:
 | FC sensors before Launch | real | n/a | real |
 | FC IMU / baro / GPS after Launch | real | n/a | replayed from SD CSV until landed, then real |
 | FC estimator, state machine, deploy decisions | real | n/a | real code, replayed inputs |
-| FC pyro outputs | real | n/a | dry-run (default) or LIVE PYRO |
+| FC pyro outputs | real | n/a | real (they fire at the deployment events) |
 | GS launch GPS-fix gate | required | not required | not required |
 | Mission phase shows InFlight / Landed | yes | collapsed to Launch | yes, labelled SIMULATED |
 
@@ -96,7 +96,7 @@ checkpoint or the SD card. Any reset or power cycle starts in `Off`.
     ▲                                                 │  SD task scans every CSV
     │ IgtExit (not Sim)                               ├─ error ─▶ Fault(code) ── IgtExit / IgtEnter
     │ Stop / Abort / reset to Startup                 ▼
-    │ any reset or power cycle                      Ready  (rings primed, dry-run unless IgtLivePyro)
+    │ any reset or power cycle                      Ready  (rings primed; pyros live while not Off)
     │                                                 │  Launch accepted AND stationary
     │                                                 ├─ not stationary ─▶ Fault(8), real sensors
     │                                                 ▼
@@ -108,12 +108,11 @@ checkpoint or the SD card. Any reset or power cycle starts in `Off`.
 
 | Command | Byte (compat) | `fc_msg` | Accepted when | Effect |
 | --- | --- | --- | --- | --- |
-| `IgtEnter` | 29 | `Actionable_Decrees + 17` | FC `Startup`, no Postinit/Launch request, GS not lost, no admitted flight, mode Off/Fault/Done | `Validating`, dry-run |
-| `IgtLivePyro` | 30 | `+ 18` | mode `Ready`, no Launch request | LIVE PYRO |
-| `IgtDryRun` | 31 | `+ 19` | always (it only makes things safer) | dry-run |
+| `IgtEnter` | 29 | `Actionable_Decrees + 17` | FC `Startup`, no Postinit/Launch request, GS not lost, no admitted flight, mode Off/Fault/Done | `Validating`; the pyro outputs are live while the mode is not `Off` |
+| (retired) | 30, 31 | `+ 18`, `+ 19` | never: `IgtLivePyro` and `IgtDryRun` are retired (a ground test always fires its pyros); the FC refuses the bytes | none |
 | `IgtExit` | 32 | `+ 20` | any mode except `Sim` | `Off` |
 | `FcSdRetry` | 33 | `+ 21` | always (both images) | re-attempt the SD mount and log file; in the ground-test image a `Fault` with reason 1 or 2 re-runs the CSV validation |
-| `IgtThrust` | 37 | `+ 26` | as `IgtEnter` | `Validating` with the thrust source (section 13): waits for the station's upload instead of the CSVs, dry-run |
+| `IgtThrust` | 37 | `+ 26` | as `IgtEnter` | `Validating` with the thrust source (section 13): waits for the station's upload and the CSVs (none is fine), pyros live |
 
 A flight build (option OFF) ignores bytes 29–32 and never sets the
 "supported" bit, so the GS refuses to send them. Both images accept byte 33.
@@ -203,36 +202,35 @@ recovery report (`report_lowpass_gps`) and the GS map use real GPS from then
 on. The replayed GPS track on the map is drawn separately (SIMULATED) and stops
 at the switch.
 
-## 5. Pyro gate, dry-run and LIVE PYRO
+## 5. Pyros: a ground test fires them
 
-`deployment_pulse_start` is the single gate for both outputs. While the FC
-mode is anything other than `Off` and LIVE PYRO is not armed, a pulse is
-dry-run:
+Rylan: "ground tests should always deploy the pyros since that is the point
+of the ground test". `deployment_pulse_start` drives the real outputs in the
+ground-test image exactly as in flight, at the deployment events of the
+replayed flight (CSV or thrust source) and for the operator's manual
+Deploy/Expand: GPIO high, the watchdog deployment record, the `*_Asserted`
+bits, the same arming checks (`fc_watchdog_can_actuate`, Armed or later).
+Stop and Abort are unchanged: Abort is never delayed and ends the ground test
+with the pulse.
 
-- no GPIO write, no watchdog deployment record, no `*_Asserted` bit;
-- `Parachute_Deployed` / `Parachute_Expanded` are still set, so the state
-  machine runs exactly as it would after a real deployment;
-- an SD event `pyro_dry_run` is written, and status bits 10/11 are set;
-- the FC sends `IGT dry-run: drogue not fired` (or `main not fired`) as an
-  ordered message.
+There is no dry-run any more. `IgtLivePyro` (30) and `IgtDryRun` (31) are
+retired: the station no longer offers or sends them (an old layout's buttons
+are removed), and the FC refuses the bytes.
 
-Dry-run also covers the operator's manual Deploy/Expand while the mode is on.
-On the stand, "log only" means log only.
+Entering arms the pyros, so the entry is the gate:
 
-LIVE PYRO:
+- **GS:** `IgtEnter` and `IgtThrust` go only through `POST /api/igt/prepare`
+  and `POST /api/igt/confirm`. The ticket is single-use and lasts 15 s, the
+  caller must be an **Admin** with the command's permission, and must type
+  `LIVE PYRO`. The proximity lock classes both as arming actions. The plain
+  command path refuses them, but accepts `IgtExit`.
+- **FC:** the pad gates of section 3 (Startup, no Postinit or Launch request,
+  the station heard, no admitted flight).
 
-- **FC:** `IgtLivePyro` is accepted only in `Ready` (validated, before Launch).
-  `IgtDryRun` is accepted at any time, including in flight.
-- **GS:** LIVE PYRO goes through `POST /api/igt/prepare` and
-  `POST /api/igt/confirm`. The ticket is single-use and lasts 15 s, the caller
-  must be an **Admin**, and the operator must type `LIVE PYRO`. `IgtEnter` uses
-  the same ticket flow without a typed phrase; the caller needs the `IgtEnter`
-  command permission. The plain command path refuses `IgtEnter` and
-  `IgtLivePyro`, but accepts `IgtDryRun` and `IgtExit`.
-
-There is no real-motion override. A ground-test image can never be launched
-for real, because the GS latches Launch closed in the flight modes while one is
-on the network (section 7.1).
+There is no real-motion override for the CSV replay. A ground-test image can
+never be launched for real, because the GS latches Launch closed in the flight
+modes while one is on the network (section 7.1). (The thrust source drops its
+simulated flight on real motion, section 13.6.)
 
 ## 6. Wire flags
 
@@ -246,10 +244,9 @@ when bit 7 is set.
 | --- | --- |
 | 4..6 | mode: 0 Off, 1 Validating, 2 Ready, 3 Sim, 4 Done, 5 Fault |
 | 7 | FC built with ground-test support. The ground-test image sets it in every BOARD_HEALTH from boot; this is the image flag of section 7.1 |
-| 8 | LIVE PYRO armed (clear = dry-run) |
+| 8 | pyros live: the mode is not Off (a ground test always fires its pyros) |
 | 9 | GPS simulated (the replay is feeding GPS) |
-| 10 | drogue dry-run event recorded |
-| 11 | main dry-run event recorded |
+| 10..11 | retired (dry-run events); always 0 |
 | 12..15 | reason: 0 none, 1 SD unavailable, 2 file missing, 3 bad header, 4 parse error / line too long, 5 time not increasing, 6 value out of range (CSV, or the thrust source's upload), 7 too short, 8 not stationary at Launch, 9 real motion: the thrust flight was dropped (section 13.6), 10 ring underrun (info), 11 refused (wrong state), 12 data ended before landing (info; the thrust flight: 30 s on the ground after the stream ended) |
 
 A change sends BOARD_HEALTH at once (at most every 250 ms) and again 1 s
@@ -318,10 +315,10 @@ the FC reports mode `Sim`, or `Done` after a replay, and in IGT recordings.
 ## 7. GS behaviour
 
 - **Banner:** a red **INTEGRATED GROUND TEST — SIMULATED FLIGHT DATA** bar on
-  every view whenever the station mode is IGT. It shows the FC mode,
-  DRY-RUN or LIVE PYRO, and GPS simulated or real.
+  every view whenever the station mode is IGT. It shows the FC mode, PYROS
+  LIVE while the mode is on, and GPS simulated or real.
 - **Actions:** a "Ground test" section (`ControlSection::GroundTest`) holds
-  `IgtEnter`, `IgtLivePyro`, `IgtDryRun` and `IgtExit`. It is first in IGT and
+  `IgtEnter`, `IgtExit` and (IGT only) `IgtThrust`. It is first in IGT and
   absent from every other mode.
 - **Launch gate (IGT only):** the FC routes are heard, FC IGT is `Ready`, and
   the normal Launch admission applies, except the GPS fix and the QD rule
@@ -329,13 +326,13 @@ the FC reports mode `Sim`, or `Done` after a replay, and in IGT recordings.
   `Modes.igt`.
 - **Mission phase and recovery:** InFlight and Landed show with a SIMULATED tag.
   Drogue and main notifications read
-  `SIMULATED flight: drogue DRY-RUN (not fired) at 812 m`, or `LIVE drogue
-  fired`.
+  `SIMULATED flight: LIVE drogue fired at 812 m` (recordings from older
+  ground-test images may read `drogue DRY-RUN (not fired)`).
 - **Estimator notices:** these are expected in IGT. While the FC reports
   `Sim`, every notice is prefixed `SIMULATED input:`.
 - **API:** `GET /api/igt` and the websocket frame `IgtStatus`, both carrying
-  `{supported, fc_mode, live_pyro, gps_simulated, drogue_dry_run,
-  main_dry_run, reason, reason_text, station_mode_igt, updated_ms}` plus:
+  `{supported, fc_mode, live_pyro, gps_simulated, reason, reason_text,
+  station_mode_igt, updated_ms}` plus:
   - `fc_image`: `"ground_test"`, `"flight"` or `"unknown"`;
   - `launch_latched` (bool) and `launch_latch_reason` (string or null);
   - `image_notice`: `{level: "warning"|"info", text}` or null;
@@ -374,7 +371,7 @@ flight image reports the tag with bits 4..15 clear.
 - **Latch:** the Launch latch is set the first time a ground-test image is seen
   in normal or test fire.
   - It blocks Launch (and GroundStationLaunch) with the reason "FC is running a
-    ground-test image (dry-run capable): Launch is blocked until the FC reports
+    ground-test image (its ground test fires the pyros): Launch is blocked until the FC reports
     a flight image".
   - It clears only when a fresh FC BOARD_HEALTH reports a flight image. A
     missing or silent FC does not clear it.
@@ -457,7 +454,7 @@ This mirrors the DAQ's SD health and `DaqSdRetry`.
 - **Test-fire CSV:** the GSE CSV is also exported on recording close in IGT,
   so the motor fire can be reviewed as in a test fire.
 - **SD card:** the FC SD card holds the real raw sensor rows next to the `SIM`
-  rows and the `pyro_dry_run` / `pyro_gpio_*` events.
+  rows and the `pyro_gpio_*` events.
 - **FC SD collection:** after the simulated landing (Landed held 5 s, or
   Recovery) the station collects the FC's launch file over P2P port 4511, as
   after a flight, and attaches it to the `ground_test` capture
@@ -479,7 +476,7 @@ This mirrors the DAQ's SD health and `DaqSdRetry`.
 | VB post-Launch auto-vent | Starts only on GS heartbeat loss (5 s) or a broken continuity wire. Vents at max(trigger + 150 s, Launch + 60 s). It does not depend on FC flight state, so the simulated InFlight/Landed has no effect. **Keep the GS link and the continuity wire intact**, or VB vents mid-test, which is safe but ends the test. | none |
 | VB/AB FLIGHT_STATE | They accept InFlight and Landed forward-only after Launch. The effects are the same as in flight: automatic and heartbeat aborts are already off after Launch, and Landed allows OTA reset. | none |
 | AB igniter | Fires at Launch + 5 s (T−5 s) for 10 s, exactly as in test fire. It does not depend on the FC. | none |
-| FC pyro gate | Section 5. Watchdog deployment records are skipped for dry-run pulses. | FC |
+| FC pyros | Section 5: the real outputs fire, with the flight's watchdog deployment records. | FC |
 | RRLS takeover | Needs 6 s without primary HEALTH. With the GS alive it never takes over, whatever the FC reports. If it does take over, it can only send Abort. | none |
 | RF | Time-sync steps are blocked from Armed through Landed, as in flight. It relays `SIM_SAMPLE` from the runtime schema. | none |
 | PB | Sensor board only; no state-driven outputs. | none |
@@ -620,14 +617,15 @@ real replay, estimator and state-machine code on the host.
 3. In Settings > Station, switch the station to **Integrated ground test**
    (Admin), or use HITL with the HITL replay on.
 4. Power the full stack, and wait for FC, RF and PB to show ready.
-5. Ground test > **Enter ground test** (confirm). Wait for FC IGT `Ready`; a
-   CSV problem shows as a fault with its file and line.
-6. Optional: Ground test > **LIVE PYRO** (Admin, typed confirmation). Otherwise
-   it stays DRY-RUN.
+5. Ground test > **Enter ground test** (Admin, type `LIVE PYRO`: the recovery
+   pyros will fire). Wait for FC IGT `Ready`; a CSV problem shows as a fault
+   with its file and line.
+6. Check the recovery hardware the pyros fire into (charges, chutes, a safe
+   area around the AV bay).
 7. Fill as in a test fire, or with the flight steps if **Mock wet dress** is on.
 8. Launch. The motor fires for real. The FC runs the replayed flight, and the
    UI shows the SIMULATED banner, phase and track.
-9. Drogue and main events happen (dry-run or live). At landing the GPS switches
+9. Drogue and main fire at their events. At landing the GPS switches
    to real.
 10. Close the recording. Afterwards, IgtExit or reset the FC to Startup.
 
@@ -640,27 +638,26 @@ flying, driven by the thrust the DAQ load cells measure. There is no umbilical
 to the AV bay, so everything goes over the radio:
 station → RFD900x → RF → CAN FD → FC.
 
-It uses the same mode machine (section 3.2), dry-run / LIVE PYRO gate
-(section 5), SIMULATED presentation and recordings as the CSV replay; only
-the source of the replayed samples differs. The FC's flash does not hold
-both sources, so each ground-test image carries one: `--ground-test` the CSV
-replay, `--ground-test-thrust` the thrust source (FlightComputer26
-`docs/integrated-ground-test.md`). Both set word 14 bit 7. The thrust image
-also sends `GT_THRUST_STATUS` every 5 s while off, which is how the station
-tells them apart: with it heard in the last 15 s, `IgtEnter` is refused
-("use Enter ground test (thrust)"); without it, `IgtThrust` is refused ("load
-the image built with --ground-test-thrust"). The flight image has neither.
+It uses the same mode machine (section 3.2), live pyros (section 5),
+SIMULATED presentation and recordings as the CSV replay. One ground-test
+image (`--ground-test`; FlightComputer26 `docs/integrated-ground-test.md`)
+holds both sources: in one test the motor burn comes from the thrust stream
+and the rest of the flight from the CSV replay. The thrust flight gives the
+vertical acceleration, the barometer and the GPS height; the card's CSVs,
+when present, give the lateral acceleration, the gyro and the GPS ground
+track, played on the same delayed timeline (no CSVs: those stay zero and
+the launch site). `IgtEnter` remains the CSV-only replay (also in HITL).
 
 ### 13.1 What the FC does
 
 After Launch from `Ready` the FC integrates a vertical point mass:
 
-- **thrust**: the live stream (13.3) played on a fixed 1.0 s delay
+- **thrust**: the live stream (13.3) played on a fixed 2.0 s delay
   behind the FC's Launch, or the predicted curve (13.4);
 - **mass**: dry mass plus propellant, the propellant used in proportion to the
   impulse delivered (impulse / total impulse of the predicted curve);
 - **drag**: `0.5 ρ v|v| CdA`, with the body `CdA` and, once the FC's own
-  `Parachute_Deployed` / `Parachute_Expanded` are set (dry-run sets them too),
+  `Parachute_Deployed` / `Parachute_Expanded` are set (the real pulses),
   the drogue and main `CdA`; `ρ` is ISA from the pad's measured pressure and
   temperature at Launch;
 - **gravity**, and the pad: the vehicle stays down until thrust exceeds its
@@ -671,10 +668,10 @@ samples (the same hooks as the CSV replay, section 4.3):
 
 | Sample | Synthetic value |
 | --- | --- |
-| Accelerometer | `(0, 0, a + g)`: the specific force on the body axis (+g at rest) |
-| Gyro | zero |
+| Accelerometer | `(x, y, a + g)`: the specific force on the body axis (+g at rest); x, y from the CSV (else 0) |
+| Gyro | from the CSV (else zero) |
 | Barometer | height above the pad; ISA pressure from the pad's real pressure; ISA temperature |
-| GPS (10 Hz) | the launch site's lat/lon, altitude MSL = site + height |
+| GPS (10 Hz) | the CSV's lat/lon (else the launch site's), altitude MSL = site + height |
 
 The real samples go out as the normal telemetry types; the synthetic ones and
 the estimator outputs only as `SIM_SAMPLE`, as in section 6.2. The FC's
@@ -692,10 +689,11 @@ It is offered and accepted **only in integrated_ground_test** (not HITL), with
 the same gates as `IgtEnter` (section 7: Startup/Idle, before Launch, a fresh
 ground-test status in Off/Fault/Done, FC phase Startup). On confirm the
 station fixes the upload, then sends `IgtThrust`. The FC enters `Validating`
-(dry-run, no SD card used) and waits for:
+(pyros live) and waits for its two parts: the CSVs on the card validated
+(none, or no card, is fine; a bad set faults), and:
 
 - the **config**: dry mass (after burnout), propellant mass, body `CdA`,
-  drogue and main `CdA`, the playback delay (1000 ms), the stream start
+  drogue and main `CdA`, the playback delay (2000 ms, 13.3), the stream start
   (Launch + 8.1 s) and the predicted ignition (Launch + 10.1 s: VB opens the
   pilot at Launch + 10 s, ignition about 0.1 s later);
 - the **predicted thrust curve**: 50 Hz int16 N from the motor's start, in
@@ -758,8 +756,21 @@ frames/s at 50 % loss. It lives in the station's existing window of each turn
 (214 B, `docs/backend/radio-slot-grid.md`) and changes no radio share.
 
 The FC plays the batch for each 20 ms on the delayed timeline, interpolating
-between samples. Radio jitter (50–400 ms) and resends within the 1 s delay
-change nothing in the flight.
+between samples. Radio jitter and resends within the 2 s delay change
+nothing in the flight.
+
+**Delay.** Measured in the firmware simulator's radio path (RFD900x, RF,
+CAN FD; GT_THRUST_STATUS arrival against play time, 0–50 % loss) with a
+1.0 s delay, a batch reached the FC up to about 0.6 s later than the 0.8 s
+that delay leaves it, so even 0 % loss filled 2–3 batches. The delay is now
+2.0 s: that lateness plus one more resend (400 ms) at 10–30 % loss. It equals
+the pre-ignition lead (stream start Launch + 8.1 s, predicted ignition
+Launch + 10.1 s), so the FC plays the stream's start at the predicted
+ignition with the whole quiet pad queued, and the burn plays 2 s after the
+stand's. Its 25.6 s live table still covers the burn and the descent's first
+seconds. In the firmware simulator with it, 0, 10, 30 and 50 % radio loss
+filled no batch and the apogee stayed within 0.3 % of the lossless run
+(`docs/firmware-sim.md`).
 
 ### 13.4 Fallback to the predicted curve
 
@@ -774,9 +785,11 @@ batch that is there is live again. Ten batches in a row missing (2 s: the
 stream stopped, or lags past the delay) switch the FC to the predicted curve
 **for the rest of the flight**. Before the predicted ignition, with no live
 ignition seen, a missing batch is the quiet pad (zero thrust) and the stream
-may still catch up. After the END batch the thrust is zero.
+may still catch up. After the END batch the thrust is zero. The END batch
+has no next frame to carry its second copy, so the station resends it
+while the FC lacks it, like any batch not yet due.
 
-With the 1 s delay a batch has about 0.8 s between being built and being
+With the 2 s delay a batch has about 1.8 s between being built and being
 due: room for its own frame, the copy in the next frame and, once loss has
 been seen, a third copy; a NAK resend rarely arrives in time, so the station
 resends only batches not yet due (a late one would only take the slot of a
@@ -786,10 +799,12 @@ useful copy). The station-side protocol model
 
 | Loss (each way) | Runs that fill any batch | Batches filled per run (of ~37 after ignition) | Runs that fall back for good | Frames/s (max) |
 | --- | --- | --- | --- | --- |
-| 0 % | 0/40 | 0 | 0/40 | 4.8 |
-| 10 % | 9/40 | 0.2 | 0/40 | 5.8 |
-| 30 % | 30/40 | 1.7 | 0/40 | 6.0 |
-| 50 % | 39/40 | 4.7 | 0/40 | 6.0 |
+| 0 % | 0/40 | 0 | 0/40 | 6.0 |
+| 10 % | 0/40 | 0 | 0/40 | 6.0 |
+| 30 % | 15/40 | 0.7 | 0/40 | 6.3 |
+| 50 % | 39/40 | 5.3 | 0/40 | 6.3 |
+
+(With the earlier 1.0 s delay: 0/9/30/39 runs filled, 0/0.2/1.7/4.7 batches a run.)
 
 A filled batch is the predicted curve for 200 ms, aligned on the live
 ignition, so the flight stays close to the live one (the FirmwareSimulator
@@ -841,16 +856,15 @@ types without code or schema of its own (RFBoard26
   and no admitted flight (as `IgtEnter`); upload only while `Validating`
   (or a new session in `Ready`); `GT_THRUST` only from the station controller
   (the `LAUNCH_SITE` admission). Live data is used only in `Sim`.
-- **Pyros:** the ground-test gate of section 5, unchanged: dry-run while the
-  mode is not `Off` and LIVE PYRO is not armed.
+- **Pyros:** live, as in section 5: they fire at the deployment events.
 - **Real motion:** in `Sim` the FC watches its real sensors: a per-axis
   low-pass (0.5 s) of the real accelerometer above 3 g for 0.3 s, or the real
   barometer more than 100 m above the pad for 0.5 s. Either means the vehicle
   is actually moving (the stand holds it; vibration averages out of the
   low-pass, a plume's pressure transient is short and small): the FC drops the
   thrust flight at once — mode `Fault`, reason 9, real sensors, and the pyro
-  outputs **live** (`live_pyro` set), so a vehicle really flying is recovered
-  by its normal logic. A real flight's boost trips the accelerometer check
+  outputs **live** (`live_pyro` stays set), so a vehicle really flying is
+  recovered by its normal logic. A real flight's boost trips the accelerometer check
   in about 0.8 s.
 - **Abort:** unchanged. Stop/Abort/reset ends the mode (`Off`), the FC's
   stream state becomes `stopped` and the station stops sending.
@@ -876,11 +890,12 @@ republished when the state changes and at most once a second for counters.
 
 ### 13.8 Procedure differences
 
-1. Load the FC image built with `--ground-test-thrust`, then steps 2–4 of
-   section 12. No SD-card CSVs are needed.
-2. Ground test > **Enter ground test (thrust)** (confirm). The station uploads
-   the vehicle and curve; wait for FC IGT `Ready` (the stream status shows
-   the curve batches held).
-3. Optional LIVE PYRO, fill and Launch as in section 12.
+1. Load the FC ground-test image (`--ground-test`), then steps 2–4 of
+   section 12. CSVs on the card are optional: with them the flight has their
+   lateral motion, rotation and ground track.
+2. Ground test > **Enter ground test (thrust)** (Admin, type `LIVE PYRO`).
+   The station uploads the vehicle and curve; wait for FC IGT `Ready` (the
+   stream status shows the curve batches held).
+3. Check the recovery hardware, fill and Launch as in section 12.
 4. The banner shows the stream: live, fallback (predicted curve) or stopped,
    the FC's acked batch and the resends.

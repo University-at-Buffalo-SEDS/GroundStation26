@@ -247,3 +247,20 @@ async fn sends_on_change_first_sight_reboot_and_every_10_s_until_the_echo_matche
     );
     assert!(last_sent_for_test(&state).is_some());
 }
+
+#[tokio::test]
+async fn send_queues_launch_site_for_the_fc() {
+    // controller_packet once refused LAUNCH_SITE ("unsupported controller
+    // command"), so the site never left the station.
+    let state = crate::state::tests::test_app_state().await;
+    let router = Arc::new(sedsnet::router::Router::new(
+        sedsnet::router::RouterConfig::new([]).with_sender("GS"),
+    ));
+    state.topology_router.set(router.clone()).unwrap();
+    let kind = crate::telemetry_schema::data_type("LAUNCH_SITE");
+    let packet = crate::telemetry_task::controller_packet(&router, kind, &SITE.payload()).unwrap();
+    let fc = crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER");
+    assert!(packet.endpoints().iter().any(|e| e.0 == fc.0));
+    assert_eq!(packet.data_as_f32().unwrap()[2], SITE.alt_msl_m as f32);
+    assert_eq!(send(&state, &SITE), Ok(()));
+}

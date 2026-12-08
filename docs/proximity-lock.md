@@ -47,7 +47,7 @@ settings: configure the primary and the RRLS.
 | `enabled` | false | | The lock is on. Turning it off forgets every device and ends an override. |
 | `radius_m` | 150 | 25–2000 | Lockout radius around the pad. |
 | `exit_margin_m` | 30 | 5–500 | Hysteresis: a device in range leaves only beyond radius + margin (see below). |
-| `blocks.arming` | true | | Postinit, operator Advance (AdvanceFlightState / phase step), LIVE PYRO confirm, and the automatic Fill → Armed publication (which waits). |
+| `blocks.arming` | true | | Postinit, operator Advance (AdvanceFlightState / phase step), the ground test entry confirm (IgtEnter, IgtThrust: its pyros fire), and the automatic Fill → Armed publication (which waits). |
 | `blocks.fill` | true | | Fill sequences: StartFill (and the recorded Fill), ContinueFillSequence, Turbocharge, and NitrogenTest and ValveSelfTest unless exempt. |
 | `blocks.manual_valves` | — | | Retired: still accepted in a request or saved file and ignored, no longer served. Manual valve commands are never gated. |
 | `blocks.launch` | true | | Launch, GroundStationLaunch, IgniterSequence, Igniter that would turn on, Pilot that would open. Launch also needs Armed. |
@@ -135,7 +135,7 @@ Where it applies (one decision, `proximity_lock::refusal`):
   commands an RRLS forwards (they are admitted through the same path);
 - the physical panel: the controls are disabled in the action policy, which
   the panel's buttons and LEDs follow; a press says why;
-- the ground test LIVE PYRO confirm (`/api/igt/confirm`);
+- the ground test entry confirm (`/api/igt/confirm`);
 - the automatic Fill → Armed publication (`operational_policy`), which waits
   and says so once;
 - the action policy: blocked controls are disabled with the reason as their

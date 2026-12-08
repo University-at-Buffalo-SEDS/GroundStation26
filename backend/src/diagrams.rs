@@ -409,20 +409,15 @@ pub fn is_scene(scene: &str) -> bool {
 
 /// Drogue/main text, the same rule as the dashboard
 /// (frontend `live_diagrams::pyro_text`): deployment from the FC phase, armed
-/// from the network flight state, DRY-RUN from the ground-test report.
-pub fn pyro_text(
-    main: bool,
-    flight_state: &str,
-    fc_phase: Option<&str>,
-    dry_run: Option<bool>,
-) -> String {
+/// from the network flight state. (A ground test fires the real outputs.)
+pub fn pyro_text(main: bool, flight_state: &str, fc_phase: Option<&str>) -> String {
     let phase = fc_phase.unwrap_or("");
     let fired_phases: &[&str] = if main {
         &["Reef", "Landed", "Recovery"]
     } else {
         &["Descent", "Reef", "Landed", "Recovery"]
     };
-    let base = if fired_phases.iter().any(|p| phase.contains(p)) {
+    if fired_phases.iter().any(|p| phase.contains(p)) {
         format!(
             "Fired (FC phase {})",
             phase.trim_end_matches(" (SIMULATED)")
@@ -434,11 +429,6 @@ pub fn pyro_text(
         "Armed by the FC in flight".into()
     } else {
         "Safe (FC arms after Launch)".into()
-    };
-    if dry_run == Some(true) {
-        format!("{base} · DRY-RUN")
-    } else {
-        base
     }
 }
 
@@ -507,13 +497,6 @@ pub fn program_inputs(app: &AppState, now: u64) -> Value {
     });
     let igt = app.igt.status();
     let igt_active = igt.igt_active;
-    let dry = |main: bool| {
-        (igt.supported && igt_active).then_some(if main {
-            igt.main_dry_run
-        } else {
-            igt.drogue_dry_run
-        })
-    };
     let estimator = app.fc_estimator.snapshot();
     let provenance = if crate::raw_stream::station_simulated() {
         "SIMULATED".to_string()
@@ -556,9 +539,9 @@ pub fn program_inputs(app: &AppState, now: u64) -> Value {
             "fc_phase": fc_phase,
             "estimator": (!estimator.label.is_empty()).then(|| estimator.label.trim_start_matches("FC estimator: ").to_string()),
             "estimator_rate_hz": estimator.rate_hz.map(|r| format!("{r:.0} cycles/s")),
-            "igt_mode": igt_active.then(|| format!("{} · {}", igt.fc_mode.label(), if igt.live_pyro { "LIVE PYRO" } else { "pyro DRY-RUN" })),
-            "pyro_drogue": pyro_text(false, &network, fc_phase.as_deref(), dry(false)),
-            "pyro_main": pyro_text(true, &network, fc_phase.as_deref(), dry(true)),
+            "igt_mode": igt_active.then(|| format!("{} · {}", igt.fc_mode.label(), if igt.live_pyro { "pyros live" } else { "off" })),
+            "pyro_drogue": pyro_text(false, &network, fc_phase.as_deref()),
+            "pyro_main": pyro_text(true, &network, fc_phase.as_deref()),
             "fc_sd": igt.sd_ready.map(|ready| if ready { "Ready" } else if igt.sd_retry_pending { "Not ready (retry pending)" } else { "Not ready" }),
             "provenance": provenance,
             "topology": topology,
@@ -591,12 +574,12 @@ mod tests {
         assert_eq!(scene_topology("diagram-mode").unwrap()["id"], mode.as_str());
         assert!(scene_topology("diagram-missing").is_none());
         assert_eq!(
-            pyro_text(false, "Fill", None, None),
+            pyro_text(false, "Fill", None),
             "Safe (FC arms after Launch)"
         );
         assert_eq!(
-            pyro_text(true, "InFlight", Some("Reefing (SIMULATED)"), Some(true)),
-            "Fired (FC phase Reefing) · DRY-RUN"
+            pyro_text(true, "InFlight", Some("Reefing (SIMULATED)")),
+            "Fired (FC phase Reefing)"
         );
         assert!(referenced_types().contains("VALVE_STATE"));
     }

@@ -475,36 +475,42 @@ Per mode (the e2e: `python3 tools/firmware_sim_e2e.py --out DIR --mode <mode>`):
   RF GPS) through drogue, main and Landed, and the automatic FC SD collection of the launch file.
 * **IGT**: the FC ground-test variant. The e2e powers on with one dataset on the card, then swaps the card for
   another while the FC runs (card out, dataset, card in, Retry SD; FlightComputer26 34c7835 mounts the swapped card
-  fresh), Ground test > Enter ground test (Ready loads the swapped card's CSVs), fill, Launch: the FC (lying apart on
-  the ground) replays the CSV flight with dry-run pyros (no deployment reaches the plant) and replayed GPS while the
+  fresh), Ground test > Enter ground test (Admin, typed `LIVE PYRO`; Ready loads the swapped card's CSVs), fill, Launch: the FC
+  (lying apart on the ground) replays the CSV flight and fires its pyros (the plant records drogue then main on the
+  stand) with replayed GPS while the
   motor burns on the stand; after Landed the FC returns to real GPS and the station collects the FC's SD launch file
   over port 4511 as after a flight (the ground-test variant carries the SD read service since FlightComputer26
   ec999d7 and reports it in BOARD_HEALTH word 6 bit 29), recording which `test-data/igt` dataset was on the card
   (`docs/data-pipeline.md` §3.4a); then IgtExit leaves ground test. The FC refuses Enter (reason 11, "refused (wrong state)") while it still counts the
   station as lost, e.g. a few seconds after the radio path came back at boot; press it again.
 * **IGT, thrust source** (`--mode integrated_ground_test --igt-source thrust [--radio-loss-pct P]
-  [--abort-at-s S]`, `docs/integrated-ground-test.md` section 13): the FC's `flight_igt_thrust` variant
-  (`FIRMWARE_SIM_IGT_VARIANT`), and the plant's stand thrust follows the recorded 2026-11-16 fire
+  [--abort-at-s S]`, `docs/integrated-ground-test.md` section 13): the same FC ground-test variant (one image holds both sources), and the plant's stand thrust follows the recorded 2026-11-16 fire
   (`FIRMWARE_SIM_PLANT_OVERRIDES={"motor":{"recorded_thrust":true}}`, FirmwareSimulator `recorded_thrust`). The e2e
   sets the radio loss (control `faults.radio_loss_pct`: that share of air packets lost on every radio link, both ways, each modem try), Ground test >
-  Enter ground test (thrust) and waits for the upload (Ready, every predicted batch held), runs the test-fire GSE
+  Enter ground test (thrust) (typed `LIVE PYRO`) and waits for the upload (Ready, every predicted batch held), runs the test-fire GSE
   procedure and Launch, then follows the stream status, the FC phases and the simulated barometer
-  (`thrust-trajectory.json`) to Landed, and presses Abort after it; with `--abort-at-s` it presses Abort that long
+  (`thrust-trajectory.json`) to Landed, checks that drogue and main fired on the stand, and presses Abort after it; with `--abort-at-s` it presses Abort that long
   after Launch instead, mid-stream, and times the readback.
 
-  Run 2026-12-07 (FC 66e47ed thrust image, GS d2948b2+, FirmwareSimulator 9e39ff2, other boards dev; the 2026-11-16
-  curve on the stand, 9.34 kN s through the DAQ load path; each run fills, fires and flies to Landed, then Abort):
+  Run 2026-12-07, round 3 (FC 5aeb858: one ground-test image, live pyros; GS gt-thrust with the 2.0 s playback
+  delay and the END-batch resend; FirmwareSimulator aff6852, other boards dev; the 2026-11-16 curve on the stand; each
+  run fills, fires and flies to Landed, then Abort). Drogue and main times are the plant's, from the stand's ignition
+  (the FC flies the burn 2 s later):
 
-  | Radio loss | Apogee (SIM baro) | Batches filled from the prediction | Fell back for good | Frames / resends | Abort after landing: FC shown / read back |
-  | --- | --- | --- | --- | --- | --- |
-  | 0 % | 1349.8 m | 3 | no | 121 / 22 | 0.41 / 0.82 s |
-  | 10 % | 1343.9 m (-0.4 %) | 3 | no | 121 / 25 | 0.41 / 1.23 s |
-  | 30 % | 1346.9 m (-0.2 %) | 2 | no | 123 / 26 | 0.21 / 1.23 s |
-  | 50 % | 1330.2 m (-1.4 %) | 13 | no | 101 / 28 | 0.41 / 0.82 s |
+  | Radio loss | Apogee (SIM baro) | Batches filled from the prediction | Fell back for good | Frames / resends | Drogue / main fired | Abort after landing: FC shown / read back |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 0 % | 1343.9 m | 0 | no | 89 / 22 | 21.59 / 55.07 s | 0.41 / 0.82 s |
+  | 10 % | 1348.1 m (+0.3 %) | 0 | no | 128 / 39 | 21.61 / 55.25 s | 0.41 / 1.03 s |
+  | 30 % | 1341.7 m (-0.2 %) | 0 | no | 113 / 47 | 21.61 / 55.05 s | 0.41 / 1.03 s |
+  | 50 % | 1346.1 m (+0.2 %) | 0 | no | 113 / 28 | 21.70 / 55.30 s | 0.41 / 1.03 s |
 
-  Abort pressed mid-stream (13 s after Launch, stream live): FC shown 0.62 s, read back 1.43 s at 0 % loss; 0.62 s /
-  1.02 s at 30 % (the e2e polls every 0.2 s; the HITL run's after-landing Abort: FC 0.40 / 1.21 s). Every check passed
-  in all six runs. The loss is per air packet and modem try, so the RFD's own handling hides part of it.
+  Abort pressed mid-stream (13 s after Launch, stream live): FC shown 0.41 s, read back 1.23 s at 0 % loss; 0.41 s /
+  1.04 s at 30 %. The apogee spread is the loss's effect on the station's load sampling and the CSV-free flight's
+  rounding, not fills (none). With the earlier 1.0 s delay (FC 66e47ed): 0 % filled 3 batches (1349.8 m), 10 % 3,
+  30 % 2, 50 % 13 (1330.2 m, -1.4 %); a first round-3 run also showed the END batch, sent once with no follow-up copy,
+  lost at 0 % loss and the stream falling back after it: the station now resends it while the FC lacks it. The 50 %
+  run's one failed check was the e2e reading the stream status before it caught up with Ready (the e2e now waits for
+  it); the flight itself passed. The loss is per air packet and modem try, so the RFD's own handling hides part of it.
 * **Testing**: the mode's own logic against the simulated boards (the e2e checks the links, the DAC patch, the fill
   rules and the batteries: GB and PB voltages in range, then both packs drained from the control until the GB reads
   13.0 V or less with the fill-system low-voltage condition active and the PB below its range with the battery alert,

@@ -77,7 +77,7 @@ pub struct Profile {
     pub switch_note: Option<&'static str>,
 }
 
-const IGT_SWITCH_NOTE: &str = "Integrated ground test: a real fill and motor fire on the stand while the FC replays a recorded flight. Every view shows a red SIMULATED FLIGHT DATA banner; pyros stay DRY-RUN unless an administrator arms LIVE PYRO.";
+const IGT_SWITCH_NOTE: &str = "Integrated ground test: a real fill and motor fire on the stand while the FC flies a simulated flight (a recorded one, or the stand's thrust). Every view shows a red SIMULATED FLIGHT DATA banner; the recovery pyros fire at the deployment events (an administrator types LIVE PYRO to enter the ground test).";
 
 pub fn label(mode: Mode) -> &'static str {
     match mode {

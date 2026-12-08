@@ -17,7 +17,7 @@ The station sends the FC one-byte commands on its compatibility protocol
 | Kalman filter | Kalman: start (HITL) | `KalmanStart` | 36 | `Kalman_Start` | HITL only |
 | Logging | Retry FC SD | `FcSdRetry` | 33 | `SD_Retry` | every mode with an FC (below) |
 | Flight state | State +1 / State -1 | `AdvanceFlightState` / `RewindFlightState` | 21 / 22 | `Advance_State` / `Rewind_State` | HITL only (test fire steps the station's own state) |
-| Ground test | Enter / LIVE PYRO / Dry-run / Exit | `IgtEnter` .. `IgtExit` | 29..32 | `IGT_*` | integrated ground test mode (and HITL with the replay); below |
+| Ground test | Enter / Exit / Enter (thrust) | `IgtEnter`, `IgtExit`, `IgtThrust` | 29, 32, 37 | `IGT_*` | integrated ground test mode (and HITL with the replay); below |
 | Sequence | none (no button) | `Postinit`, `Launch` | 0, 1 | `Postinit_Signal`, `Launch_Signal` | sent by the station's launch sequence |
 
 Every mode with an FC (normal, testing, HITL, integrated ground test) gets
@@ -108,13 +108,12 @@ and not offered in every other mode. A flight FC image ignores them.
 
 | Control | Command | Wire byte | FC compat name | Station path |
 | --- | --- | --- | --- | --- |
-| Enter ground test | `IgtEnter` | 29 | `Compat_IGT_Enter` | review only: `POST /api/igt/prepare` then `/api/igt/confirm` |
-| LIVE PYRO | `IgtLivePyro` | 30 | `Compat_IGT_Live_Pyro` | review only, Admin, typed `LIVE PYRO` |
-| Dry-run | `IgtDryRun` | 31 | `Compat_IGT_Dry_Run` | plain command |
+| Enter ground test | `IgtEnter` | 29 | `Compat_IGT_Enter` | review only: `POST /api/igt/prepare` then `/api/igt/confirm`; Admin, typed `LIVE PYRO` (its pyros fire) |
+| (retired: a ground test always fires its pyros) | `IgtLivePyro`, `IgtDryRun` | 30, 31 | `Compat_Retired_IGT_Live_Pyro`, `Compat_Retired_IGT_Dry_Run` | never sent; the FC refuses them |
 | Exit ground test | `IgtExit` | 32 | `Compat_IGT_Exit` | plain command |
 
 The plain command path (`POST /api/command`, the RRLS proxy) refuses
-`IgtEnter` and `IgtLivePyro`.
+`IgtEnter` and `IgtThrust`.
 
 ## Retry FC SD
 

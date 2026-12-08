@@ -485,12 +485,11 @@ mod tests {
             "board-fc-vigilant",
             "igt-mode-entry",
             "igt-enter",
-            "igt-live-pyro",
             "igt-plain-path",
             "igt-launch-gate",
             "igt-replay-admission",
             "igt-reset-exits",
-            "igt-dry-run-default",
+            "igt-live-pyros",
             "igt-vb-auto-vent",
             "igt-abort",
             "igt-image-identification",
@@ -589,7 +588,7 @@ mod tests {
                 .applies_in_this_build
         };
         assert!(
-            applies("igt-launch-gate") && applies("igt-live-pyro") && applies("automatic-abort")
+            applies("igt-launch-gate") && applies("igt-live-pyros") && applies("automatic-abort")
         );
         assert!(
             !applies("qd-settle"),

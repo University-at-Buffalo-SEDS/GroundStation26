@@ -93,7 +93,7 @@ fill and launch rule itself.
 | `hitl` | HITL | `with_replay` | `hitl_replay` | yes | none |
 | `test_fire` | Test fire | `never` | none | no | none |
 | `testing` | Testing | `never` | none | no | none |
-| `integrated_ground_test` | Integrated ground test | `always` | `mock_wet_dress` | no | the IGT fill/fire and DRY-RUN pyro note |
+| `integrated_ground_test` | Integrated ground test | `always` | `mock_wet_dress` | no | the IGT fill/fire and live-pyro note |
 
 Section labels (`sequences::ControlSection::label`, the same in every mode;
 short enough to sit whole beside the clock on the smallest supported

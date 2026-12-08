@@ -135,7 +135,7 @@ fn launch_and_pyro_are_excluded_and_abort_is_eligible() {
         "RecoverStation",
         "RadioRejectTest",
         "IgtEnter",
-        "IgtLivePyro",
+        "IgtThrust",
         "ToggleButtonInterlock",
         "NotACommand",
     ] {

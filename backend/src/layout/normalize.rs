@@ -236,6 +236,11 @@ pub(crate) fn live_diagram_for(layout: &LayoutConfig, mode: crate::station_mode:
 /// The integrated ground test uses the flight layout (AV bay, FC, recovery
 /// and fill content) with the Ground test controls added first.
 pub(super) fn ensure_igt_actions(layout: &mut LayoutConfig) {
+    // Retired: a ground test always fires its pyros (no LIVE PYRO/Dry-run).
+    layout
+        .actions_tab
+        .actions
+        .retain(|action| !RETIRED_IGT_ACTIONS.contains(&action.cmd.as_str()));
     for (index, (cmd, label)) in IGT_ACTIONS.into_iter().enumerate() {
         if layout
             .actions_tab
@@ -245,11 +250,7 @@ pub(super) fn ensure_igt_actions(layout: &mut LayoutConfig) {
         {
             continue;
         }
-        let (border, bg, fg) = if cmd == "IgtLivePyro" {
-            ("#ef4444", "#450a0a", "#fee2e2")
-        } else {
-            ("#f97316", "#431407", "#ffedd5")
-        };
+        let (border, bg, fg) = ("#f97316", "#431407", "#ffedd5");
         layout.actions_tab.actions.insert(
             index,
             serde_json::from_value(serde_json::json!({
@@ -347,12 +348,11 @@ pub(super) fn ensure_fc_sd_retry_action(layout: &mut LayoutConfig) {
         .expect("valid FC SD retry action"),
     );
 }
-pub(super) const IGT_ACTIONS: [(&str, &str); 4] = [
+pub(super) const IGT_ACTIONS: [(&str, &str); 2] = [
     ("IgtEnter", "Enter ground test"),
-    ("IgtLivePyro", "LIVE PYRO"),
-    ("IgtDryRun", "Dry-run"),
     ("IgtExit", "Exit ground test"),
 ];
+pub(super) const RETIRED_IGT_ACTIONS: [&str; 2] = ["IgtLivePyro", "IgtDryRun"];
 pub(super) const GSE_SEQUENCE_ACTIONS: [(&str, &str); 6] = [
     ("StartFill", "Start fill"),
     ("PauseFill", "Pause fill"),

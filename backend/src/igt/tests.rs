@@ -29,8 +29,6 @@ fn report(mode: FcMode) -> Report {
         mode,
         live_pyro: false,
         gps_simulated: false,
-        drogue_dry_run: false,
-        main_dry_run: false,
         reason: 0,
     }
 }
@@ -72,15 +70,14 @@ fn word_14_decodes_every_igt_field() {
             mode: FcMode::Ready,
             live_pyro: true,
             gps_simulated: false,
-            drogue_dry_run: true,
-            main_dry_run: false,
             reason: 0
         }
     );
+    // bits 10..11 (the retired dry-run events) are ignored
     let r = decode(&health(bits(5, false, true, false, true, 9))).unwrap();
     assert_eq!(
-        (r.mode, r.gps_simulated, r.main_dry_run, r.reason),
-        (FcMode::Fault, true, true, 9)
+        (r.mode, r.gps_simulated, r.reason),
+        (FcMode::Fault, true, 9)
     );
     assert!(reason_text(9).starts_with("real motion"));
     for (wire, mode) in [
@@ -141,8 +138,6 @@ async fn status_json_has_exactly_the_contract_fields() {
         "fc_mode",
         "live_pyro",
         "gps_simulated",
-        "drogue_dry_run",
-        "main_dry_run",
         "reason",
         "reason_text",
         "station_mode_igt",
@@ -197,16 +192,8 @@ fn transitions_raise_one_notice_each() {
         report(FcMode::Ready),
         true,
     );
-    assert!(text(&ready[0]).contains("Ready") && text(&ready[0]).contains("DRY-RUN"));
-    let live = transition_notices(
-        Some(report(FcMode::Ready)),
-        Report {
-            live_pyro: true,
-            ..report(FcMode::Ready)
-        },
-        true,
-    );
-    assert!(matches!(&live[0], Notice::Warning(t) if t.contains("LIVE PYRO armed")));
+    assert!(text(&ready[0]).contains("Ready") && text(&ready[0]).contains("pyros LIVE"));
+    assert!(text(&entered[0]).contains("pyros LIVE"));
     let sim = transition_notices(
         Some(report(FcMode::Ready)),
         Report {
@@ -284,7 +271,7 @@ async fn ground_test_commands_exist_only_in_integrated_ground_test_mode() {
             );
         }
         assert!(matches!(
-            command_gate(&state, &TelemetryCommand::IgtDryRun),
+            command_gate(&state, &TelemetryCommand::IgtExit),
             Some(Err(_))
         ));
         assert!(!state.is_command_allowed(&TelemetryCommand::IgtExit));
@@ -321,7 +308,7 @@ async fn ground_test_commands_exist_only_in_integrated_ground_test_mode() {
         );
     }
     assert_eq!(
-        &crate::sequences::all_command_names()[..4],
+        &crate::sequences::all_command_names()[..2],
         &IGT_COMMANDS_FOR_TEST
     );
     assert!(!crate::sequences::all_command_names().contains(&"GroundStationLaunch"));
@@ -334,7 +321,7 @@ async fn ground_test_commands_exist_only_in_integrated_ground_test_mode() {
         .iter()
         .map(|a| a.cmd.as_str())
         .collect();
-    assert_eq!(&cmds[..4], &IGT_COMMANDS_FOR_TEST);
+    assert_eq!(&cmds[..2], &IGT_COMMANDS_FOR_TEST);
     assert!(cmds.contains(&"Launch") && !cmds.contains(&"GroundStationLaunch"));
     assert!(layout.igt_mode && !layout.test_fire_mode);
     let boards = layout.network_tab.expected_boards.clone();
@@ -346,13 +333,15 @@ async fn ground_test_commands_exist_only_in_integrated_ground_test_mode() {
     }
 }
 
-const IGT_COMMANDS_FOR_TEST: [&str; 4] = ["IgtEnter", "IgtLivePyro", "IgtDryRun", "IgtExit"];
+const IGT_COMMANDS_FOR_TEST: [&str; 2] = ["IgtEnter", "IgtExit"];
 
 #[test]
 fn fc_command_bytes_follow_the_contract() {
     assert_eq!(fc_byte(&TelemetryCommand::IgtEnter), Some(29));
-    assert_eq!(fc_byte(&TelemetryCommand::IgtLivePyro), Some(30));
-    assert_eq!(fc_byte(&TelemetryCommand::IgtDryRun), Some(31));
+    // 30, 31 (IgtLivePyro, IgtDryRun) are retired: a ground test always fires.
+    for retired in ["IgtLivePyro", "IgtDryRun"] {
+        assert!(serde_json::from_value::<TelemetryCommand>(json!(retired)).is_err());
+    }
     assert_eq!(fc_byte(&TelemetryCommand::IgtExit), Some(32));
     assert_eq!(
         crate::telemetry_task::hitl_flight_command_id(&TelemetryCommand::IgtExit),
@@ -360,12 +349,9 @@ fn fc_command_bytes_follow_the_contract() {
     );
     assert!(
         requires_ticket(&TelemetryCommand::IgtEnter)
-            && requires_ticket(&TelemetryCommand::IgtLivePyro)
+            && requires_ticket(&TelemetryCommand::IgtThrust)
     );
-    assert!(
-        !requires_ticket(&TelemetryCommand::IgtDryRun)
-            && !requires_ticket(&TelemetryCommand::IgtExit)
-    );
+    assert!(!requires_ticket(&TelemetryCommand::IgtExit));
 }
 
 #[tokio::test]
@@ -398,11 +384,7 @@ async fn enter_is_gated_by_mode_state_and_fc_status() {
     state.set_launch_indicator_latched(true);
     assert!(refused(&state).contains("after a Launch"));
     state.set_launch_indicator_latched(false);
-    // Dry-run and exit stay available.
-    assert_eq!(
-        command_gate(&state, &TelemetryCommand::IgtDryRun),
-        Some(Ok(()))
-    );
+    // Exit stays available.
     assert_eq!(
         command_gate(&state, &TelemetryCommand::IgtExit),
         Some(Ok(()))
@@ -412,35 +394,12 @@ async fn enter_is_gated_by_mode_state_and_fc_status() {
 }
 
 #[tokio::test]
-async fn live_pyro_needs_ready_before_launch() {
-    let _mode = thread_mode(Mode::IntegratedGroundTest);
-    let state = crate::state::tests::test_app_state().await;
-    let live = TelemetryCommand::IgtLivePyro;
-    observe(&state, report(FcMode::Validating));
-    assert!(
-        command_gate(&state, &live)
-            .unwrap()
-            .unwrap_err()
-            .contains("Ready")
-    );
-    observe(&state, report(FcMode::Ready));
-    assert_eq!(command_gate(&state, &live), Some(Ok(())));
-    state.set_launch_indicator_latched(true);
-    assert!(
-        command_gate(&state, &live)
-            .unwrap()
-            .unwrap_err()
-            .contains("before Launch")
-    );
-}
-
-#[tokio::test]
-async fn plain_command_path_refuses_enter_and_live_pyro() {
+async fn plain_command_path_refuses_enter_and_enter_thrust() {
     let _mode = thread_mode(Mode::IntegratedGroundTest);
     let state = crate::state::tests::test_app_state().await;
     observe(&state, report(FcMode::Ready));
     crate::fc_phase::observe(&state, 0, crate::fc_phase::Source::FcFlightState, 1);
-    for cmd in [TelemetryCommand::IgtEnter, TelemetryCommand::IgtLivePyro] {
+    for cmd in [TelemetryCommand::IgtEnter, TelemetryCommand::IgtThrust] {
         let (status, message) = crate::web::dispatch_authorized_command(
             state.clone(),
             principal(true, &[]),
@@ -457,7 +416,7 @@ async fn plain_command_path_refuses_enter_and_live_pyro() {
     let (status, _) = crate::web::dispatch_proxied_command(
         state.clone(),
         principal(true, &[]),
-        TelemetryCommand::IgtLivePyro,
+        TelemetryCommand::IgtEnter,
         None,
     )
     .await;
@@ -465,13 +424,18 @@ async fn plain_command_path_refuses_enter_and_live_pyro() {
 }
 
 #[tokio::test]
-async fn live_pyro_review_needs_an_admin_and_the_typed_phrase() {
+async fn enter_review_needs_an_admin_and_the_typed_phrase() {
+    // Entering arms the pyros: an administrator types LIVE PYRO.
     let _mode = thread_mode(Mode::IntegratedGroundTest);
     let state = crate::state::tests::test_app_state().await;
-    observe(&state, report(FcMode::Ready));
+    observe(&state, report(FcMode::Off));
+    crate::fc_phase::observe(&state, 0, crate::fc_phase::Source::FcFlightState, 1);
     let admin = principal(true, &[]);
-    let operator = principal(false, &[]);
-    let body = br#"{"action":"live_pyro"}"#;
+    let operator = principal(false, &["IgtEnter"]);
+    let body = br#"{"action":"enter"}"#;
+    let (status, error) =
+        prepare(&state, &operator, None, br#"{"action":"live_pyro"}"#).unwrap_err();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "retired: {error}");
     let (status, error) = prepare(&state, &operator, None, body).unwrap_err();
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(error.contains("administrator"));
@@ -529,7 +493,7 @@ async fn live_pyro_review_needs_an_admin_and_the_typed_phrase() {
         StatusCode::CONFLICT
     );
 
-    observe(&state, report(FcMode::Ready));
+    observe(&state, report(FcMode::Off));
     let id = prepare(&state, &admin, Some("s1".into()), body).unwrap()["ticket"]
         .as_str()
         .unwrap()
@@ -537,34 +501,31 @@ async fn live_pyro_review_needs_an_admin_and_the_typed_phrase() {
     let right = json!({"ticket": id, "confirmation": " LIVE PYRO "}).to_string();
     assert!(matches!(
         confirm(&state, &admin, Some("s1".into()), right.as_bytes()),
-        Ok(TelemetryCommand::IgtLivePyro)
+        Ok(TelemetryCommand::IgtEnter)
     ));
 }
 
 #[tokio::test]
-async fn enter_review_needs_the_igt_enter_command_and_no_phrase() {
+async fn enter_review_needs_the_igt_enter_command_too() {
     let _mode = thread_mode(Mode::IntegratedGroundTest);
     let state = crate::state::tests::test_app_state().await;
     observe(&state, report(FcMode::Off));
     crate::fc_phase::observe(&state, 0, crate::fc_phase::Source::FcFlightState, 1);
     let body = br#"{"action":"enter"}"#;
-    let restricted = principal(false, &["Launch"]);
+    // an operator allowed IgtEnter is not enough: the pyros fire
+    let operator = principal(false, &["IgtEnter"]);
     assert_eq!(
-        prepare(&state, &restricted, None, body).unwrap_err().0,
+        prepare(&state, &operator, None, body).unwrap_err().0,
         StatusCode::FORBIDDEN
     );
-    let operator = principal(false, &["IgtEnter"]);
-    let ticket = prepare(&state, &operator, None, body).unwrap();
-    assert!(ticket["required_confirmation"].is_null());
-    let confirmation = json!({"ticket": ticket["ticket"]}).to_string();
-    assert!(matches!(
-        confirm(&state, &operator, None, confirmation.as_bytes()),
-        Ok(TelemetryCommand::IgtEnter)
-    ));
+    let ticket = prepare(&state, &principal(true, &[]), None, body).unwrap();
+    assert_eq!(ticket["required_confirmation"], "LIVE PYRO");
     // Not offered at all outside the mode.
     let _normal = thread_mode(Mode::Normal);
     assert_eq!(
-        prepare(&state, &operator, None, body).unwrap_err().0,
+        prepare(&state, &principal(true, &[]), None, body)
+            .unwrap_err()
+            .0,
         StatusCode::CONFLICT
     );
 }
@@ -615,12 +576,8 @@ async fn igt_launch_needs_fc_ground_test_ready_and_goes_to_the_fc() {
                 .unwrap()
                 .contains("Validating")
     );
-    let dry = policy
-        .controls
-        .iter()
-        .find(|c| c.cmd == "IgtDryRun")
-        .unwrap();
-    assert!(dry.enabled);
+    let exit = policy.controls.iter().find(|c| c.cmd == "IgtExit").unwrap();
+    assert!(exit.enabled);
     let _tf = thread_mode(Mode::TestFire);
     assert!(!crate::telemetry_task::launch_goes_to_flight_computer());
 }
@@ -1034,7 +991,7 @@ async fn hitl_only_notifies_a_ground_test_image_and_never_latches() {
         assert!(latch_refusal(&state).is_none());
         assert!(
             launch_command_refusal(&state, &TelemetryCommand::Launch)
-                .is_none_or(|r| !r.contains("dry-run capable"))
+                .is_none_or(|r| !r.contains("ground-test image"))
         );
         if !replay {
             assert!(launch_refusal(&state).is_none(), "plain HITL allows Launch");
@@ -1233,7 +1190,7 @@ async fn hitl_replay_routes_launch_to_the_fc_and_holds_phase_steps_during_sim() 
     let state = crate::state::tests::test_app_state().await;
     // Ground test controls need the replay.
     assert!(
-        command_gate(&state, &TelemetryCommand::IgtDryRun)
+        command_gate(&state, &TelemetryCommand::IgtExit)
             .unwrap()
             .unwrap_err()
             .contains("HITL replay")
@@ -1242,7 +1199,7 @@ async fn hitl_replay_routes_launch_to_the_fc_and_holds_phase_steps_during_sim() 
     state.igt.inner.lock().unwrap().settings.hitl_replay = true;
     assert!(igt_active(&state));
     assert_eq!(
-        command_gate(&state, &TelemetryCommand::IgtDryRun),
+        command_gate(&state, &TelemetryCommand::IgtExit),
         Some(Ok(()))
     );
     // Launch takes the FC path (FC Launch and VB Sequence) and needs IGT Ready.
@@ -1473,7 +1430,7 @@ async fn hitl_offers_the_ground_test_controls_refused_without_the_replay() {
         .iter()
         .map(|a| a.cmd.as_str())
         .collect();
-    assert_eq!(&cmds[..4], &IGT_COMMANDS_FOR_TEST);
+    assert_eq!(&cmds[..2], &IGT_COMMANDS_FOR_TEST);
     assert!(!state.is_command_allowed(&TelemetryCommand::IgtExit));
     let body = br#"{"action":"enter"}"#;
     assert_eq!(

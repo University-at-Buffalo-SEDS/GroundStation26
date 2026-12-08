@@ -2,8 +2,9 @@
 //!
 //! A real fill and motor fire on the stand with the whole rocket powered as
 //! for flight. After Launch the FC replays a flight from CSV files on its SD
-//! card into its real estimator and state machine; its pyro outputs are
-//! dry-run unless LIVE PYRO was armed.
+//! card into its real estimator and state machine, and its real pyro
+//! outputs fire at the deployment events: that is the point of the test.
+//! Entering the ground test arms them (an administrator types LIVE PYRO).
 //!
 //! This module holds the station side of it:
 //!
@@ -13,7 +14,7 @@
 //!   transition);
 //! - the gates of the Ground test controls and of the IGT Launch;
 //! - the ticketed `POST /api/igt/prepare` / `POST /api/igt/confirm` flow,
-//!   the only way `IgtEnter` and `IgtLivePyro` reach the FC;
+//!   the only way `IgtEnter` and `IgtThrust` reach the FC;
 //! - `SIM_SAMPLE` decoding into separate `SIM_*` series, so replayed data
 //!   never feeds the real IMU/barometer/GPS/estimator series;
 //! - the FC image identification and the Launch latch (doc section 7.1);
@@ -57,26 +58,25 @@ pub use session::*;
 /// output bits 0..3 (network_variables).
 pub(crate) const TAG: u32 = crate::network_variables::FC_OUTPUTS_TAG;
 const SUPPORTED: u32 = 1 << 7;
+/// The mode is on: the pyro outputs fire at the deployment events.
 const LIVE_PYRO: u32 = 1 << 8;
 const GPS_SIMULATED: u32 = 1 << 9;
-const DROGUE_DRY_RUN: u32 = 1 << 10;
-const MAIN_DRY_RUN: u32 = 1 << 11;
+// Bits 10..11 are retired (dry-run events): always 0.
 /// Older than this, the last report no longer describes the FC (BOARD_HEALTH
 /// every 5 s, and at once on a change).
 pub(crate) const REPORT_FRESH: Duration = Duration::from_secs(12);
 /// Review tickets are single use and last this long.
 pub(crate) const TICKET_TTL: Duration = Duration::from_secs(15);
-/// The phrase an administrator types to arm LIVE PYRO.
+/// The phrase an administrator types to enter a ground test (the pyros live).
 pub(crate) const LIVE_PYRO_PHRASE: &str = "LIVE PYRO";
 /// Prefix of every estimator notice while the FC flies replayed data.
 pub(crate) const SIMULATED_INPUT_PREFIX: &str = "SIMULATED input: ";
 /// Why Launch is latched closed (doc section 7.1).
-pub(crate) const LAUNCH_LATCH_REASON: &str = "FC is running a ground-test image (dry-run capable): Launch is blocked until the FC reports a flight image";
+pub(crate) const LAUNCH_LATCH_REASON: &str = "FC is running a ground-test image (its ground test fires the pyros): Launch is blocked until the FC reports a flight image";
 /// A flight image where the ground-test image is needed (doc section 7.1).
 pub(crate) const FLIGHT_IMAGE_WARNING: &str =
     "FC is running a flight image: integrated ground test unavailable, flash the ground-test image";
-const HITL_IMAGE_NOTICE: &str =
-    "FC is running a ground-test image (dry-run capable). HITL does not block Launch.";
+const HITL_IMAGE_NOTICE: &str = "FC is running a ground-test image. HITL does not block Launch.";
 const IGT_IMAGE_NOTICE: &str = "FC is running the ground-test image.";
 const LATCH_CLEARED: &str =
     "FC reports a flight image: the ground-test image Launch block is cleared.";
@@ -175,10 +175,9 @@ pub struct Report {
     /// every other field reads as Off/clear.
     pub supported: bool,
     pub mode: FcMode,
+    /// Bit 8: the mode is on, so the pyro outputs fire (always, in a ground test).
     pub live_pyro: bool,
     pub gps_simulated: bool,
-    pub drogue_dry_run: bool,
-    pub main_dry_run: bool,
     pub reason: u8,
 }
 
@@ -188,8 +187,6 @@ impl Report {
         mode: FcMode::Off,
         live_pyro: false,
         gps_simulated: false,
-        drogue_dry_run: false,
-        main_dry_run: false,
         reason: 0,
     };
 }
@@ -210,8 +207,6 @@ pub fn decode(words: &[u32]) -> Option<Report> {
         mode: FcMode::from_wire((word >> 4) & 7)?,
         live_pyro: word & LIVE_PYRO != 0,
         gps_simulated: word & GPS_SIMULATED != 0,
-        drogue_dry_run: word & DROGUE_DRY_RUN != 0,
-        main_dry_run: word & MAIN_DRY_RUN != 0,
         reason: ((word >> 12) & 0xF) as u8,
     })
 }
@@ -247,8 +242,6 @@ pub struct Status {
     pub fc_mode: FcMode,
     pub live_pyro: bool,
     pub gps_simulated: bool,
-    pub drogue_dry_run: bool,
-    pub main_dry_run: bool,
     pub reason: u8,
     pub reason_text: &'static str,
     /// The station itself is in integrated ground test mode.
@@ -284,8 +277,6 @@ impl Status {
             fc_mode: r.mode,
             live_pyro: r.live_pyro,
             gps_simulated: r.gps_simulated,
-            drogue_dry_run: r.drogue_dry_run,
-            main_dry_run: r.main_dry_run,
             reason: r.reason,
             reason_text: reason_text(r.reason),
             station_mode_igt: crate::runtime_mode::is_igt(),
@@ -338,7 +329,6 @@ fn image_notice(inner: &Inner) -> Option<ImageNotice> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
     Enter,
-    LivePyro,
     EnterThrust,
 }
 
@@ -346,14 +336,12 @@ impl Action {
     fn command(&self) -> TelemetryCommand {
         match self {
             Action::Enter => TelemetryCommand::IgtEnter,
-            Action::LivePyro => TelemetryCommand::IgtLivePyro,
             Action::EnterThrust => TelemetryCommand::IgtThrust,
         }
     }
     fn id(&self) -> &'static str {
         match self {
             Action::Enter => "enter",
-            Action::LivePyro => "live_pyro",
             Action::EnterThrust => "enter_thrust",
         }
     }
@@ -673,7 +661,7 @@ pub(crate) fn launch_refusal(state: &AppState) -> Option<String> {
 pub(crate) fn requires_ticket(cmd: &TelemetryCommand) -> bool {
     matches!(
         cmd,
-        TelemetryCommand::IgtEnter | TelemetryCommand::IgtLivePyro | TelemetryCommand::IgtThrust
+        TelemetryCommand::IgtEnter | TelemetryCommand::IgtThrust
     )
 }
 
@@ -713,23 +701,6 @@ fn gate(state: &AppState, cmd: &TelemetryCommand, now: Instant) -> Result<(), St
                         .into(),
                 );
             }
-            // Each ground-test image carries one replay source (FC flash).
-            let thrust_image = state
-                .igt
-                .thrust_stream
-                .fc_thrust_image(crate::telemetry_task::get_current_timestamp_ms() as i64);
-            match cmd {
-                TelemetryCommand::IgtThrust if !thrust_image => {
-                    return Err("The FC runs the CSV ground-test image (no thrust status heard); load the image built with --ground-test-thrust.".into());
-                }
-                TelemetryCommand::IgtEnter if thrust_image => {
-                    return Err(
-                        "The FC runs the thrust ground-test image: use Enter ground test (thrust)."
-                            .into(),
-                    );
-                }
-                _ => {}
-            }
             let flight = state.local_flight_state_snapshot();
             if !matches!(flight, FlightState::Startup | FlightState::Idle) {
                 return Err(format!(
@@ -764,24 +735,7 @@ fn gate(state: &AppState, cmd: &TelemetryCommand, now: Instant) -> Result<(), St
                 }
             }
         }
-        TelemetryCommand::IgtLivePyro => {
-            if launched(state) {
-                return Err("LIVE PYRO can only be armed before Launch.".into());
-            }
-            match state.igt.fresh_report(now) {
-                Some(r) if r.supported && r.mode == FcMode::Ready => Ok(()),
-                Some(r) if r.supported => Err(format!(
-                    "LIVE PYRO needs the FC ground test Ready; it is {}.",
-                    r.mode.label()
-                )),
-                Some(_) => Err("The FC image has no ground-test support.".into()),
-                None => Err(
-                    "No recent FC ground-test status; LIVE PYRO needs the FC to report Ready."
-                        .into(),
-                ),
-            }
-        }
-        // Dry-run only makes things safer; exit is refused by the FC in Sim.
+        // Exit is refused by the FC in Sim.
         _ => Ok(()),
     }
 }
@@ -797,11 +751,14 @@ fn principal_allowed(
             "Ground test reviews need a signed-in operator.",
         ));
     }
-    match action {
-        Action::LivePyro if !principal.is_admin() => Err(refusal(
+    // Entering arms the pyros: an administrator's decision.
+    if !principal.is_admin() {
+        return Err(refusal(
             StatusCode::FORBIDDEN,
-            "Only an administrator may arm LIVE PYRO.",
-        )),
+            "Only an administrator may enter a ground test (its pyros fire).",
+        ));
+    }
+    match action {
         Action::Enter if !principal.allows_command_name("IgtEnter") => Err(refusal(
             StatusCode::FORBIDDEN,
             "This session is not allowed to send IgtEnter.",
@@ -849,12 +806,10 @@ pub(crate) fn confirm(
         ));
     }
     principal_allowed(principal, &ticket.action)?;
-    if ticket.action == Action::LivePyro
-        && request.confirmation.as_deref().map(str::trim) != Some(LIVE_PYRO_PHRASE)
-    {
+    if request.confirmation.as_deref().map(str::trim) != Some(LIVE_PYRO_PHRASE) {
         return Err(refusal(
             StatusCode::BAD_REQUEST,
-            "Type LIVE PYRO exactly to arm live pyro.",
+            "Type LIVE PYRO exactly to enter the ground test (its pyros fire).",
         ));
     }
     admit(state, &ticket.action)?;

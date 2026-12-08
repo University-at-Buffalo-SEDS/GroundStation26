@@ -62,8 +62,8 @@ pub fn excluded_reason(cmd: &str) -> Option<&'static str> {
         // An HTTP action with its own confirmation flow, not /api/command.
         "RecoverStation" => return Some("Recover station needs the full app."),
         // Ticketed, typed confirmation in the full app (POST /api/igt/...).
-        "IgtEnter" | "IgtLivePyro" | "IgtThrust" => {
-            return Some("Ground-test entry and live pyro need the full app.");
+        "IgtEnter" | "IgtThrust" => {
+            return Some("Ground-test entry (its pyros live) needs the full app.");
         }
         "RadioRejectTest" => return Some("The radio test needs the full app."),
         _ => {}

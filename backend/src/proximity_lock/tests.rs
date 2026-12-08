@@ -88,9 +88,6 @@ const SAFING: &[&str] = &[
     "DeployParachute",
     "ExpandParachute",
     "IgtExit",
-    "IgtDryRun",
-    "IgtEnter",
-    "IgtThrust",
     "ReinitSensors",
     "ReinitBarometer",
     "ReinitIMU",
@@ -109,7 +106,8 @@ fn classes_cover_arming_fill_and_launch_and_never_safing() {
     for name in [
         "Postinit",
         "AdvanceFlightState",
-        "IgtLivePyro",
+        "IgtEnter",
+        "IgtThrust",
         "KalmanStart",
     ] {
         assert_eq!(classify(name, opening), Some(ActionClass::Arming), "{name}");

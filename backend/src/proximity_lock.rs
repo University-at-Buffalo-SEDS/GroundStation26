@@ -94,7 +94,8 @@ pub enum StalePolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Blocks {
-    /// Postinit, operator Advance (Fill to Armed), automatic Armed, LIVE PYRO.
+    /// Postinit, operator Advance (Fill to Armed), automatic Armed, entering a
+    /// ground test (its pyros live).
     pub arming: bool,
     /// Fill sequences: Start fill/continue, Turbocharge (and the valve
     /// self-test and nitrogen pressure test unless exempt).
@@ -326,7 +327,8 @@ impl Settings {
 pub fn classify(name: &str, opens: impl Fn(&str) -> bool) -> Option<ActionClass> {
     match name {
         // Kalman: start starts flight evaluation like Launch does on the FC.
-        "Postinit" | "AdvanceFlightState" | "IgtLivePyro" | "KalmanStart" => {
+        // Entering a ground test arms its pyros (they fire at deployment).
+        "Postinit" | "AdvanceFlightState" | "IgtEnter" | "IgtThrust" | "KalmanStart" => {
             Some(ActionClass::Arming)
         }
         "StartFill" | "ContinueFillSequence" | "NitrogenTest" | "Turbocharge" | "ValveSelfTest" => {

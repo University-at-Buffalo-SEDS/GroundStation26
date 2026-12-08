@@ -23,8 +23,6 @@ pub(crate) fn decorate_policy(state: &AppState, policy: &mut crate::sequences::A
         let cmd = match control.cmd.as_str() {
             "IgtEnter" => TelemetryCommand::IgtEnter,
             "IgtThrust" => TelemetryCommand::IgtThrust,
-            "IgtLivePyro" => TelemetryCommand::IgtLivePyro,
-            "IgtDryRun" => TelemetryCommand::IgtDryRun,
             "IgtExit" => TelemetryCommand::IgtExit,
             "FcSdRetry" => {
                 let result = fc_sd::retry_gate(state, now);
@@ -59,8 +57,6 @@ pub(crate) fn decorate_policy(state: &AppState, policy: &mut crate::sequences::A
                 .igt
                 .thrust_stream
                 .fc_selected(crate::telemetry_task::get_current_timestamp_ms() as i64),
-            TelemetryCommand::IgtLivePyro => r.live_pyro,
-            TelemetryCommand::IgtDryRun => !r.live_pyro,
             _ => false,
         });
     }
@@ -71,8 +67,6 @@ pub(crate) fn fc_byte(cmd: &TelemetryCommand) -> Option<u8> {
     Some(match cmd {
         TelemetryCommand::IgtEnter => Fc::IgtEnter as u8,
         TelemetryCommand::IgtThrust => Fc::IgtThrust as u8,
-        TelemetryCommand::IgtLivePyro => Fc::IgtLivePyro as u8,
-        TelemetryCommand::IgtDryRun => Fc::IgtDryRun as u8,
         TelemetryCommand::IgtExit => Fc::IgtExit as u8,
         _ => return None,
     })
@@ -152,7 +146,6 @@ pub(crate) fn prepare(
     })?;
     let action = match request.action.as_str() {
         "enter" => Action::Enter,
-        "live_pyro" => Action::LivePyro,
         "enter_thrust" => Action::EnterThrust,
         _ => {
             return Err(refusal(
@@ -165,19 +158,15 @@ pub(crate) fn prepare(
     admit(state, &action)?;
     let id = format!("{:032x}", rand::random::<u128>());
     let now_ms = crate::telemetry_task::get_current_timestamp_ms();
-    let (required, summary) = match action {
-        Action::Enter => (
-            None,
-            "The FC validates the SD-card replay files and enters ground test mode with its pyro outputs DRY-RUN. After Launch it flies the replayed flight.",
-        ),
-        Action::EnterThrust => (
-            None,
-            "The station uploads the vehicle and the predicted thrust curve, and the FC enters ground test mode with its pyro outputs DRY-RUN. After Launch it flies a simulated flight driven by the stand's measured thrust, streamed over the radio (the predicted curve if the stream falls behind).",
-        ),
-        Action::LivePyro => (
-            Some(LIVE_PYRO_PHRASE),
-            "The FC's drogue and main outputs will FIRE when the replayed flight reaches them. Type LIVE PYRO to confirm.",
-        ),
+    // A ground test always fires the recovery pyros: entering it arms them.
+    let required = Some(LIVE_PYRO_PHRASE);
+    let summary = match action {
+        Action::Enter => {
+            "The FC validates the SD-card replay files and enters ground test mode. After Launch it flies the replayed flight, and its drogue and main outputs FIRE at the deployment events. Type LIVE PYRO to confirm."
+        }
+        Action::EnterThrust => {
+            "The station uploads the vehicle and the predicted thrust curve, and the FC enters ground test mode. After Launch the motor burn comes from the stand's measured thrust, streamed over the radio (the predicted curve if the stream falls behind), and the rest of the flight from the SD-card replay files when the card has them; the drogue and main outputs FIRE at the deployment events. Type LIVE PYRO to confirm."
+        }
     };
     let mut inner = state.igt.inner.lock().unwrap();
     inner.tickets.retain(|t| t.created.elapsed() <= TICKET_TTL);
@@ -288,13 +277,12 @@ pub(super) async fn post_confirm(
         Ok(()) => {
             let actor = principal.username.clone().unwrap_or_default();
             let text = match cmd {
-                TelemetryCommand::IgtLivePyro => {
-                    format!("LIVE PYRO requested by {actor}: IgtLivePyro sent to the FC.")
-                }
                 TelemetryCommand::IgtThrust => format!(
-                    "Enter ground test (thrust) requested by {actor}: IgtThrust sent to the FC; the vehicle and predicted curve follow."
+                    "Enter ground test (thrust) requested by {actor} (pyros live): IgtThrust sent to the FC; the vehicle and predicted curve follow."
                 ),
-                _ => format!("Enter ground test requested by {actor}: IgtEnter sent to the FC."),
+                _ => format!(
+                    "Enter ground test requested by {actor} (pyros live): IgtEnter sent to the FC."
+                ),
             };
             log::warn!("{text}");
             crate::web::emit_notification_warning(&state, text.clone());

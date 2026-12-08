@@ -179,11 +179,9 @@ pub(crate) fn hitl_flight_command_id(cmd: &TelemetryCommand) -> Option<u8> {
         TelemetryCommand::Postinit => FlightComputerCommands::Postinit as u8,
         TelemetryCommand::AdvanceFlightState => FlightComputerCommands::AdvanceFlightState as u8,
         TelemetryCommand::RewindFlightState => FlightComputerCommands::RewindFlightState as u8,
-        TelemetryCommand::IgtEnter
-        | TelemetryCommand::IgtLivePyro
-        | TelemetryCommand::IgtDryRun
-        | TelemetryCommand::IgtExit
-        | TelemetryCommand::IgtThrust => return crate::igt::fc_byte(cmd),
+        TelemetryCommand::IgtEnter | TelemetryCommand::IgtExit | TelemetryCommand::IgtThrust => {
+            return crate::igt::fc_byte(cmd);
+        }
         _ => return None,
     })
 }

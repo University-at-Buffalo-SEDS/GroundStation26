@@ -27,17 +27,14 @@ pub(super) fn transition_notices(
         return notices;
     }
     if next.mode != prev.mode {
-        let pyro = if next.live_pyro {
-            "LIVE PYRO armed"
-        } else {
-            "pyro DRY-RUN"
-        };
+        // A ground test always fires the pyros at the deployment events.
+        let pyro = "pyros LIVE";
         notices.push(match next.mode {
             FcMode::Validating => Notice::Info(
-                "FC ground test entered: validating the SD-card replay files (pyro DRY-RUN).".into(),
+                "FC ground test entered: validating (pyros LIVE: the drogue and main outputs fire at the deployment events).".into(),
             ),
             FcMode::Ready => Notice::Info(format!(
-                "FC ground test Ready: replay files validated; {pyro}."
+                "FC ground test Ready: replay data validated; {pyro}."
             )),
             FcMode::Sim => Notice::Info(format!(
                 "FC ground test: SIMULATED flight started; the FC flies replayed IMU, barometer and GPS data ({pyro})."
@@ -70,19 +67,6 @@ pub(super) fn transition_notices(
             "FC ground test: {}.",
             reason_text(next.reason)
         )));
-    }
-    if next.mode != FcMode::Off
-        && prev.supported
-        && prev.mode == next.mode
-        && next.live_pyro != prev.live_pyro
-    {
-        notices.push(if next.live_pyro {
-            Notice::Warning(
-                "FC ground test: LIVE PYRO armed; the drogue and main outputs will fire.".into(),
-            )
-        } else {
-            Notice::Info("FC ground test: pyro back to DRY-RUN.".into())
-        });
     }
     if prev.gps_simulated
         && !next.gps_simulated
@@ -228,10 +212,6 @@ pub(crate) fn launch_ready(state: &AppState) -> bool {
 pub(crate) fn is_igt_command(cmd: &TelemetryCommand) -> bool {
     matches!(
         cmd,
-        TelemetryCommand::IgtEnter
-            | TelemetryCommand::IgtLivePyro
-            | TelemetryCommand::IgtDryRun
-            | TelemetryCommand::IgtExit
-            | TelemetryCommand::IgtThrust
+        TelemetryCommand::IgtEnter | TelemetryCommand::IgtExit | TelemetryCommand::IgtThrust
     )
 }

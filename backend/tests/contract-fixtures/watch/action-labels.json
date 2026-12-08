@@ -43,12 +43,6 @@
       "section": "flight_computer"
     },
     {
-      "cmd": "IgtDryRun",
-      "label": "Dry-run",
-      "role": "testing",
-      "section": "ground_test"
-    },
-    {
       "cmd": "IgtExit",
       "label": "Exit ground test",
       "role": "testing",

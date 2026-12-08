@@ -144,8 +144,10 @@ pub fn notification_text(
 }
 
 /// An integrated ground test's deployment during the replayed flight: the FC
-/// pulse was dry-run (logged, not fired) unless LIVE PYRO was armed.
-/// "SIMULATED flight: drogue DRY-RUN (not fired) at 812 m, 12:00:05 UTC, T+20.1 s".
+/// fires its real outputs ("SIMULATED flight: LIVE drogue fired at 812 m,
+/// 12:00:05 UTC, T+20.1 s"). `live_pyro` false (the FC's ground test mode
+/// already off) gives "drogue DRY-RUN (not fired)", as older ground-test
+/// images reported.
 pub fn notification_text_igt(
     kind: Deployment,
     evidence: Evidence,

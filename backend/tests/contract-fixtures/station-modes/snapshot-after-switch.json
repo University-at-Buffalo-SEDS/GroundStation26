@@ -429,7 +429,7 @@
             "section": "other"
           }
         ],
-        "switch_note": "Integrated ground test: a real fill and motor fire on the stand while the FC replays a recorded flight. Every view shows a red SIMULATED FLIGHT DATA banner; pyros stay DRY-RUN unless an administrator arms LIVE PYRO."
+        "switch_note": "Integrated ground test: a real fill and motor fire on the stand while the FC flies a simulated flight (a recorded one, or the stand's thrust). Every view shows a red SIMULATED FLIGHT DATA banner; the recovery pyros fire at the deployment events (an administrator types LIVE PYRO to enter the ground test)."
       }
     }
   ],
@@ -509,7 +509,7 @@
       "output_domain": "Physical station links and outputs as defined by Integrated ground test mode",
       "reason": null,
       "simulation": false,
-      "switch_note": "Integrated ground test: a real fill and motor fire on the stand while the FC replays a recorded flight. Every view shows a red SIMULATED FLIGHT DATA banner; pyros stay DRY-RUN unless an administrator arms LIVE PYRO.",
+      "switch_note": "Integrated ground test: a real fill and motor fire on the stand while the FC flies a simulated flight (a recorded one, or the stand's thrust). Every view shows a red SIMULATED FLIGHT DATA banner; the recovery pyros fire at the deployment events (an administrator types LIVE PYRO to enter the ground test).",
       "transition_kind": "restart"
     },
     {
@@ -574,7 +574,7 @@
       "output_domain": "Real board firmware compiled for this machine (FirmwareSimulator native SITL) with a simulated fill plant and flight; no physical links or outputs, isolated configuration and recordings",
       "reason": null,
       "simulation": false,
-      "switch_note": "Integrated ground test: a real fill and motor fire on the stand while the FC replays a recorded flight. Every view shows a red SIMULATED FLIGHT DATA banner; pyros stay DRY-RUN unless an administrator arms LIVE PYRO.",
+      "switch_note": "Integrated ground test: a real fill and motor fire on the stand while the FC flies a simulated flight (a recorded one, or the stand's thrust). Every view shows a red SIMULATED FLIGHT DATA banner; the recovery pyros fire at the deployment events (an administrator types LIVE PYRO to enter the ground test).",
       "transition_kind": "restart"
     }
   ],

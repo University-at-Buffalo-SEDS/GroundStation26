@@ -52,7 +52,8 @@ pub enum ActionClass {
 pub const CLASSIFIED: &[&str] = &[
     "Postinit",
     "AdvanceFlightState",
-    "IgtLivePyro",
+    "IgtEnter",
+    "IgtThrust",
     "KalmanStart",
     "StartFill",
     "ContinueFillSequence",
