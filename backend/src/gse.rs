@@ -135,6 +135,9 @@ fn completion_valve_snapshot(input: Inputs) -> [Option<bool>; 5] {
 #[cfg(test)]
 #[path = "gse/status_envelope_tests.rs"]
 mod status_envelope_tests;
+#[cfg(test)]
+#[path = "gse/stop_status_settle_tests.rs"]
+mod stop_status_settle_tests;
 
 #[cfg(test)]
 #[path = "gse/status_presentation_tests.rs"]

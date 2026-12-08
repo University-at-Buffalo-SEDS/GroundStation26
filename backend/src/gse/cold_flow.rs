@@ -215,7 +215,7 @@ fn admission_block_reason(state: &AppState, ticket: LaunchAdmission) -> Option<&
     {
         return Some("A board recovery or reset is in progress; try again when it finishes");
     }
-    match manual_stop_state(state) {
+    match manual_stop_state_for_status(state) {
         CurrentState::Current => None,
         CurrentState::PendingBusy => Some("The network router is busy; try again in a moment"),
         CurrentState::Invalid => Some("A Stop or Abort is still being delivered to the boards"),
@@ -701,6 +701,7 @@ pub(super) fn status(state: &AppState) -> Status {
             .err()
             .unwrap_or("")
     };
+    crate::policy_change_log::note("AutoColdFlow", reason.is_empty(), Some(reason));
     Status {
         version: 1,
         target_psi: target,

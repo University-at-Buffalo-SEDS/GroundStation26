@@ -8,6 +8,7 @@ mod daq_pt_sensor;
 mod daq_sd;
 mod over_range;
 mod panel_control;
+mod policy_change_log;
 mod radio_reject_test;
 mod radio_voice;
 mod recording_replay;

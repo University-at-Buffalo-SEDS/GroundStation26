@@ -102,6 +102,35 @@ pub(crate) fn manual_stop_state(state: &AppState) -> CurrentState {
         Err(sedsnet::router::TryPendingTypeError::CoreBusy) => CurrentState::PendingBusy,
     }
 }
+/// How long a status projection keeps asking a busy router core before it
+/// reports the router busy.
+pub(crate) const STATUS_CORE_BUSY_SPIN: std::time::Duration = std::time::Duration::from_millis(5);
+/// [`manual_stop_state`] for status projections (what the Actions view shows
+/// as available). A busy core only means the router worker held it at that
+/// instant; reporting that straight away made Auto Cold Flow flash "router
+/// busy" and lock for one status sample many times a minute on the HITL
+/// station. Ask again (yielding, no sleep) for up to
+/// [`STATUS_CORE_BUSY_SPIN`]; only a core still busy after that is reported.
+/// It never reports Current without a definite answer: no last-known value
+/// stands in, so it cannot unlock on stale data. Admission keeps using
+/// [`manual_stop_state`] at the moment of the command.
+pub(crate) fn manual_stop_state_for_status(state: &AppState) -> CurrentState {
+    manual_stop_state_settled(state, STATUS_CORE_BUSY_SPIN)
+}
+pub(super) fn manual_stop_state_settled(
+    state: &AppState,
+    spin: std::time::Duration,
+) -> CurrentState {
+    let deadline = std::time::Instant::now() + spin;
+    loop {
+        match manual_stop_state(state) {
+            CurrentState::PendingBusy if std::time::Instant::now() < deadline => {
+                std::thread::yield_now();
+            }
+            settled => return settled,
+        }
+    }
+}
 pub(crate) fn manual_stop_pending(state: &AppState) -> bool {
     manual_stop_ram_pending(state)
         || state.topology_router.get().is_some_and(|router| {

@@ -403,11 +403,14 @@ impl AppState {
         // RRLS-local sequence policy is not the paired primary's policy. Keep
         // WebSocket and HTTP presentation on the same authoritative projection.
         let published = self.action_policy_snapshot();
+        crate::policy_change_log::note_policy(&published);
         let _ = self.action_policy_tx.send(published);
     }
     /// Rebroadcasts the current action-policy snapshot without requiring a state change.
     pub fn broadcast_action_policy_snapshot(&self) {
-        let _ = self.action_policy_tx.send(self.action_policy_snapshot());
+        let published = self.action_policy_snapshot();
+        crate::policy_change_log::note_policy(&published);
+        let _ = self.action_policy_tx.send(published);
     }
     #[cfg(test)] // Test publication helper; production saves use the atomic API transaction.
     pub fn set_fill_targets(&self, targets: FillTargetsConfig) {
