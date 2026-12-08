@@ -2301,6 +2301,240 @@
               "kind": "time_average",
               "window_ms": 500
             }
+          },
+          {
+            "id": "loadcell_htfp_sim",
+            "live_ingest_status": "HTFP",
+            "label": "HTFP SIMULATED",
+            "data_type": "HTFP_LIVE",
+            "sender_id": "HTFP_SIM",
+            "channels": [
+              "HTFP 1000 kg",
+              "HTFP 50 kg",
+              "HTFP load",
+              "HTFP tank pressure",
+              "HTFP chamber pressure"
+            ],
+            "chart_groups": [
+              {
+                "title": "SIMULATED HTFP 1000 kg (kg)",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP_SIM",
+                "labels": [
+                  "SIMULATED HTFP 1000 kg (kg)"
+                ],
+                "channels": [
+                  0
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "SIMULATED HTFP 50 kg (kg)",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP_SIM",
+                "labels": [
+                  "SIMULATED HTFP 50 kg (kg)"
+                ],
+                "channels": [
+                  1
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "SIMULATED HTFP Load (1000 kg + 50 kg unloading)",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP_SIM",
+                "labels": [
+                  "SIMULATED HTFP Load (1000 kg + 50 kg unloading)"
+                ],
+                "channels": [
+                  2
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "SIMULATED HTFP tank pressure (psi)",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP_SIM",
+                "labels": [
+                  "SIMULATED HTFP tank pressure (psi)"
+                ],
+                "channels": [
+                  3
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "SIMULATED HTFP chamber pressure (psi)",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP_SIM",
+                "labels": [
+                  "SIMULATED HTFP chamber pressure (psi)"
+                ],
+                "channels": [
+                  4
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "SIMULATED HTFP 1000 kg raw (V)",
+                "data_type": "HTFP_KG1000_V",
+                "sender_id": "HTFP_SIM",
+                "labels": [
+                  "SIMULATED HTFP 1000 kg raw (V)"
+                ],
+                "channels": [
+                  0
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "SIMULATED HTFP 50 kg raw (V)",
+                "data_type": "HTFP_KG50_V",
+                "sender_id": "HTFP_SIM",
+                "labels": [
+                  "SIMULATED HTFP 50 kg raw (V)"
+                ],
+                "channels": [
+                  0
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "title": "SIMULATED HTFP PT raw (V)",
+                "data_type": "HTFP_PT_V",
+                "sender_id": "HTFP_SIM",
+                "labels": [
+                  "SIMULATED HTFP PT raw (V)"
+                ],
+                "channels": [
+                  0
+                ],
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              }
+            ],
+            "summary_items": [
+              {
+                "label": "SIMULATED HTFP 1000 kg",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP_SIM",
+                "index": 0,
+                "formatter": {
+                  "kind": "number",
+                  "precision": 2,
+                  "suffix": " kg"
+                },
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "label": "SIMULATED HTFP 50 kg",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP_SIM",
+                "index": 1,
+                "formatter": {
+                  "kind": "number",
+                  "precision": 2,
+                  "suffix": " kg"
+                },
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "label": "SIMULATED HTFP load",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP_SIM",
+                "index": 2,
+                "formatter": {
+                  "kind": "number",
+                  "precision": 2,
+                  "suffix": " kg"
+                },
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "label": "SIMULATED HTFP tank pressure",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP_SIM",
+                "index": 3,
+                "formatter": {
+                  "kind": "number",
+                  "precision": 2,
+                  "suffix": " psi"
+                },
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              },
+              {
+                "label": "SIMULATED HTFP chamber pressure",
+                "data_type": "HTFP_LIVE",
+                "sender_id": "HTFP_SIM",
+                "index": 4,
+                "formatter": {
+                  "kind": "number",
+                  "precision": 2,
+                  "suffix": " psi"
+                },
+                "display_filter": {
+                  "enabled": true,
+                  "kind": "time_average",
+                  "window_ms": 500
+                }
+              }
+            ],
+            "chart": {
+              "enabled": true
+            },
+            "display_filter": {
+              "enabled": true,
+              "kind": "time_average",
+              "window_ms": 500
+            }
           }
         ],
         "chart": {

@@ -3122,6 +3122,331 @@
                   "show_min_max": null
                 }
               ]
+            },
+            {
+              "boolean_labels": null,
+              "channel_boolean_labels": null,
+              "channel_formatters": null,
+              "channels": [
+                "HTFP 1000 kg",
+                "HTFP 50 kg",
+                "HTFP load",
+                "HTFP tank pressure",
+                "HTFP chamber pressure"
+              ],
+              "chart": {
+                "enabled": true
+              },
+              "chart_groups": [
+                {
+                  "channels": [
+                    0
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "SIMULATED HTFP 1000 kg (kg)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP_SIM",
+                  "title": "SIMULATED HTFP 1000 kg (kg)"
+                },
+                {
+                  "channels": [
+                    1
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "SIMULATED HTFP 50 kg (kg)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP_SIM",
+                  "title": "SIMULATED HTFP 50 kg (kg)"
+                },
+                {
+                  "channels": [
+                    2
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "SIMULATED HTFP Load (1000 kg + 50 kg unloading)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP_SIM",
+                  "title": "SIMULATED HTFP Load (1000 kg + 50 kg unloading)"
+                },
+                {
+                  "channels": [
+                    3
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "SIMULATED HTFP tank pressure (psi)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP_SIM",
+                  "title": "SIMULATED HTFP tank pressure (psi)"
+                },
+                {
+                  "channels": [
+                    4
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "SIMULATED HTFP chamber pressure (psi)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP_SIM",
+                  "title": "SIMULATED HTFP chamber pressure (psi)"
+                },
+                {
+                  "channels": [
+                    0
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_KG1000_V",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "SIMULATED HTFP 1000 kg raw (V)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP_SIM",
+                  "title": "SIMULATED HTFP 1000 kg raw (V)"
+                },
+                {
+                  "channels": [
+                    0
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_KG50_V",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "SIMULATED HTFP 50 kg raw (V)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP_SIM",
+                  "title": "SIMULATED HTFP 50 kg raw (V)"
+                },
+                {
+                  "channels": [
+                    0
+                  ],
+                  "chart_series": null,
+                  "data_type": "HTFP_PT_V",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "labels": [
+                    "SIMULATED HTFP PT raw (V)"
+                  ],
+                  "scale_mode": null,
+                  "sender_id": "HTFP_SIM",
+                  "title": "SIMULATED HTFP PT raw (V)"
+                }
+              ],
+              "data_type": "HTFP_LIVE",
+              "display_filter": {
+                "alpha": null,
+                "cutoff_hz": null,
+                "deadband": null,
+                "enabled": true,
+                "kind": "time_average",
+                "max_rate_per_sec": null,
+                "window_ms": 500
+              },
+              "id": "loadcell_htfp_sim",
+              "label": "HTFP SIMULATED",
+              "live_ingest_status": "HTFP",
+              "sender_id": "HTFP_SIM",
+              "show_min_max": null,
+              "summary_items": [
+                {
+                  "boolean_labels": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "formatter": {
+                    "kind": "number",
+                    "precision": 2,
+                    "prefix": null,
+                    "suffix": " kg"
+                  },
+                  "index": 0,
+                  "label": "SIMULATED HTFP 1000 kg",
+                  "sender_id": "HTFP_SIM",
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "formatter": {
+                    "kind": "number",
+                    "precision": 2,
+                    "prefix": null,
+                    "suffix": " kg"
+                  },
+                  "index": 1,
+                  "label": "SIMULATED HTFP 50 kg",
+                  "sender_id": "HTFP_SIM",
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "formatter": {
+                    "kind": "number",
+                    "precision": 2,
+                    "prefix": null,
+                    "suffix": " kg"
+                  },
+                  "index": 2,
+                  "label": "SIMULATED HTFP load",
+                  "sender_id": "HTFP_SIM",
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "formatter": {
+                    "kind": "number",
+                    "precision": 2,
+                    "prefix": null,
+                    "suffix": " psi"
+                  },
+                  "index": 3,
+                  "label": "SIMULATED HTFP tank pressure",
+                  "sender_id": "HTFP_SIM",
+                  "show_min_max": null
+                },
+                {
+                  "boolean_labels": null,
+                  "data_type": "HTFP_LIVE",
+                  "display_filter": {
+                    "alpha": null,
+                    "cutoff_hz": null,
+                    "deadband": null,
+                    "enabled": true,
+                    "kind": "time_average",
+                    "max_rate_per_sec": null,
+                    "window_ms": 500
+                  },
+                  "formatter": {
+                    "kind": "number",
+                    "precision": 2,
+                    "prefix": null,
+                    "suffix": " psi"
+                  },
+                  "index": 4,
+                  "label": "SIMULATED HTFP chamber pressure",
+                  "sender_id": "HTFP_SIM",
+                  "show_min_max": null
+                }
+              ]
             }
           ]
         },

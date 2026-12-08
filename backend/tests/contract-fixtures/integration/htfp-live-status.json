@@ -17,14 +17,67 @@
   "chamber_stand_in": false,
   "clock_skew_ms": 1,
   "connected": true,
+  "current_gap_ms": null,
   "htfp_calibration_revision": 0,
   "kg1000_absent": false,
   "kg50_absent": false,
   "last_accepted_utc_ms": 1,
   "last_batch_age_ms": 1,
+  "last_gap": null,
   "pressure_absent": false,
   "pressure_role": "ox_tank",
+  "recent_batches": [
+    {
+      "accepted": 5,
+      "code": null,
+      "duplicates": 0,
+      "duration_ms": 1.0,
+      "http_status": 200,
+      "received_utc_ms": 1,
+      "samples": 5,
+      "seq": 1,
+      "simulated": false,
+      "status": "ok",
+      "stream_id": "htfp-boot-3f2a"
+    },
+    {
+      "accepted": 0,
+      "code": "clock_skew",
+      "duplicates": 0,
+      "duration_ms": 1.0,
+      "http_status": 409,
+      "received_utc_ms": 1,
+      "samples": 1,
+      "seq": 1,
+      "simulated": false,
+      "status": "error",
+      "stream_id": "htfp-boot-3f2a"
+    },
+    {
+      "accepted": 0,
+      "code": "invalid_json",
+      "duplicates": 0,
+      "duration_ms": 1.0,
+      "http_status": 400,
+      "received_utc_ms": 1,
+      "samples": 0,
+      "seq": null,
+      "simulated": false,
+      "status": "error",
+      "stream_id": null
+    }
+  ],
+  "recorder_queue": {
+    "capacity": 65536,
+    "high_water": 7,
+    "queued": 0
+  },
   "refused": 1,
+  "refused_by_code": {
+    "clock_skew": 1,
+    "invalid_json": 1
+  },
+  "simulated": false,
   "source": "HTFP",
   "stream_id": "htfp-boot-3f2a",
   "tank_pressure_disabled": false,

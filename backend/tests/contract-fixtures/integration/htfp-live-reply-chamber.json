@@ -21,7 +21,8 @@
     "per_field_validation",
     "raw_volts",
     "htfp_calibration",
-    "htfp_calibration_upload"
+    "htfp_calibration_upload",
+    "simulated_flag"
   ],
   "flags": [],
   "htfp_calibration_revision": 0,
@@ -34,11 +35,12 @@
   "last_accepted_utc_ms": 1,
   "launch_clock": {
     "anchor_timestamp_ms": null,
-    "duration_ms": 10000,
+    "duration_ms": 1,
     "kind": "idle"
   },
   "limits": {
     "batches_per_s": 20,
+    "max_late_ms": 300000,
     "samples_per_s": 2500
   },
   "load_out_of_range": 0,
@@ -50,6 +52,7 @@
   "retry_after_ms": null,
   "seq": 12,
   "server_utc_ms": 1,
+  "simulated": false,
   "status": "ok",
   "t0_utc_ms": null,
   "tank_pressure_source": {

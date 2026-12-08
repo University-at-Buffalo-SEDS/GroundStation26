@@ -39,6 +39,13 @@ pub(crate) mod station_cal;
 pub(crate) mod tank_source;
 
 pub const SOURCE: &str = "HTFP";
+/// The sender of simulated HTFP data (batch `simulated: true`, or a
+/// `stream_id` starting with `SIM_STREAM_PREFIX`), recorded and shown apart
+/// from the real HTFP's: nothing that reads sender `HTFP` sees it.
+pub const SIM_SOURCE: &str = "HTFP_SIM";
+pub const SIM_STREAM_PREFIX: &str = "SIM-";
+/// `payload_json` of every simulated row.
+pub const SIM_PAYLOAD: &str = r#"{"simulated":true}"#;
 pub const DATA_TYPE: &str = "HTFP_LIVE";
 pub const SCHEMA: &str = "gs26.htfp-live.v1";
 pub const ROUTE: &str = "/api/ingest/live/HTFP";
@@ -72,6 +79,7 @@ pub const FEATURES: &[&str] = &[
     "raw_volts",
     "htfp_calibration",
     "htfp_calibration_upload",
+    "simulated_flag",
 ];
 
 /// The rate limits, as the reply advertises them (`limits`).
@@ -164,10 +172,19 @@ pub struct Batch {
     /// local calibration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calibration_revision: Option<u64>,
+    /// Simulated data, not a real test (feature `simulated_flag`; a
+    /// `stream_id` starting with `SIM-` counts the same).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub simulated: bool,
     pub samples: Vec<SampleIn>,
 }
 
 impl Batch {
+    /// Simulated data: `simulated: true` or a `SIM-` stream.
+    pub fn is_simulated(&self) -> bool {
+        self.simulated || self.stream_id.starts_with(SIM_STREAM_PREFIX)
+    }
+
     /// The batch's pressure role (`Err`: `pressure_role` and
     /// `tank_pressure_disabled` contradict each other).
     pub fn role(&self) -> Result<PressureRole, String> {
@@ -236,6 +253,9 @@ pub struct Reply {
     /// (`GET /api/ingest/live/HTFP/calibration`): fetch it when it differs
     /// from the one the HTFP follows.
     pub htfp_calibration_revision: u64,
+    /// The batch was simulated data: recorded and shown as `HTFP_SIM`, kept
+    /// out of every source selection and report.
+    pub simulated: bool,
     /// The recorded samples' `utc_ms` (the ingest log's backfill count).
     #[serde(skip)]
     pub accepted_utc_ms: Vec<i64>,
@@ -300,6 +320,8 @@ pub struct Stream {
     kg1000_absent: bool,
     pressure_absent: bool,
     calibration_revision: Option<u64>,
+    /// The last batch was simulated data.
+    simulated: bool,
     /// The station's own calibration of this stream's raw volts.
     station_cal: station_cal::StationCal,
     /// The value sources of the last recorded sample (`HTFP_LIVE_SOURCE`).
@@ -635,7 +657,11 @@ fn telemetry_write(
         data_type: data_type.into(),
         sender_id: sender.into(),
         values_json: crate::over_range::marked_values_json(values),
-        payload_json: "[]".into(),
+        payload_json: if sender == SIM_SOURCE {
+            SIM_PAYLOAD.into()
+        } else {
+            "[]".into()
+        },
     })
 }
 
@@ -700,6 +726,8 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     } = &mut *guard;
     // check_batch refused a contradiction.
     let role = batch.role().unwrap_or_default();
+    let simulated = batch.is_simulated();
+    let sender = if simulated { SIM_SOURCE } else { SOURCE };
     // A second client (another stream_id) while this stream is connected
     // would reset the dedupe and the totals on every alternating batch: it
     // is refused until this stream has been silent for CONNECTED_MS.
@@ -722,9 +750,12 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         stream.kg1000_absent = batch.kg1000_absent;
         stream.pressure_absent = batch.pressure_absent;
         stream.calibration_revision = batch.calibration_revision;
+        stream.simulated = simulated;
     }
     let clock = clock_ms();
-    if !conflict {
+    // Simulated data never feeds the tank or chamber source rules (nor so
+    // the fire tank pressure or the DAQ chamber stand-in).
+    if !conflict && !simulated {
         selector.observe_htfp(clock, role.tank_pressure_disabled());
         chamber.observe_htfp(role);
     }
@@ -760,6 +791,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
         tank_pressure_source: tank_to_network(choice),
         chamber_pressure_source: chamber_to_network(chamber_choice),
         htfp_calibration_revision: calibration::revision(),
+        simulated,
         accepted_utc_ms: Vec::new(),
     };
     let refuse = |stream: &mut Stream,
@@ -843,7 +875,7 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     let mut last_source = stream.last_source;
     for r in &accepted.samples {
         raw::record(r, &mut last_source, |data_type, values| {
-            writes.push(telemetry_write(r.utc_ms, data_type, SOURCE, values));
+            writes.push(telemetry_write(r.utc_ms, data_type, sender, values));
             true
         });
     }
@@ -911,27 +943,36 @@ pub(crate) fn handle_batch(state: &AppState, batch: Batch, now: i64) -> (StatusC
     stream.batches += 1;
     // The recorded tank readings feed the HTFP side of the source rule; the
     // reply carries the choice with them.
-    selector.observe_htfp_tank(
-        clock,
-        accepted.samples[..recorded]
-            .iter()
-            .filter_map(|r| r.tank_psi.map(|psi| (r.utc_ms, psi))),
-    );
+    if !simulated {
+        selector.observe_htfp_tank(
+            clock,
+            accepted.samples[..recorded]
+                .iter()
+                .filter_map(|r| r.tank_psi.map(|psi| (r.utc_ms, psi))),
+        );
+    }
     let (choice, message) = selector.evaluate(clock, t0, tank_source::vb_trust(state));
     reply.tank_pressure_source = tank_to_network(choice);
     // The recorded chamber readings: the HTFP side of the chamber rule
     // (display and record only).
-    chamber.observe_htfp_chamber(
-        clock,
-        accepted.samples[..recorded]
-            .iter()
-            .filter(|r| r.chamber_psi.is_some())
-            .count(),
-    );
+    if !simulated {
+        chamber.observe_htfp_chamber(
+            clock,
+            accepted.samples[..recorded]
+                .iter()
+                .filter(|r| r.chamber_psi.is_some())
+                .count(),
+        );
+    }
     let (chamber_choice, chamber_message) = chamber.evaluate(clock, t0);
     reply.chamber_pressure_source = chamber_to_network(chamber_choice);
-    let rows = stream.display_rows(&accepted.samples[..recorded]);
-    let selected = selector.current() == tank_source::Source::Htfp;
+    let mut rows = stream.display_rows(&accepted.samples[..recorded]);
+    if simulated {
+        for row in &mut rows {
+            row.sender_id = SIM_SOURCE.into();
+        }
+    }
+    let selected = !simulated && selector.current() == tank_source::Source::Htfp;
     let mut selected_rows = Vec::new();
     for row in rows.iter().filter(|row| row.data_type == DATA_TYPE) {
         if selected
@@ -1024,9 +1065,15 @@ async fn post_batch(
 ) -> Response {
     let started = std::time::Instant::now();
     let parsed = serde_json::from_slice::<Batch>(&body);
-    let (stream_id, seq, samples) = parsed.as_ref().map_or((None, None, 0), |b| {
-        (Some(b.stream_id.clone()), b.seq, b.samples.len())
-    });
+    let (stream_id, seq, samples, simulated) =
+        parsed.as_ref().map_or((None, None, 0, false), |b| {
+            (
+                Some(b.stream_id.clone()),
+                b.seq,
+                b.samples.len(),
+                b.is_simulated(),
+            )
+        });
     let mut accepted_utc_ms = Vec::new();
     let (response, reply, early_code) =
         ingest_request(&state, &headers, parsed, &mut accepted_utc_ms).await;
@@ -1035,6 +1082,7 @@ async fn post_batch(
         received_utc_ms: now_ms(),
         stream_id,
         seq,
+        simulated,
         samples,
         accepted: reply.as_ref().map_or(0, |r| r.counts.accepted),
         duplicates: reply.as_ref().map_or(0, |r| r.counts.duplicates),
@@ -1128,6 +1176,8 @@ pub struct Status {
     pub chamber_stand_in: bool,
     /// The station HTFP calibration's revision.
     pub htfp_calibration_revision: u64,
+    /// The last batch was simulated data (shown and recorded as `HTFP_SIM`).
+    pub simulated: bool,
     /// The last batch's `calibration_revision` (null: the HTFP computed its
     /// values with its own local calibration, or sent no batch yet).
     pub calibration_revision: Option<u64>,
@@ -1173,6 +1223,7 @@ pub(crate) fn status(state: &AppState, now: i64) -> Status {
         chamber_pressure_source: chamber_to_network(chamber_choice),
         chamber_stand_in: false,
         htfp_calibration_revision: calibration::revision(),
+        simulated: s.simulated,
         calibration_revision: s.calibration_revision,
         calibration_current: false,
         value_sources: s.last_source.unwrap_or_default(),
@@ -1337,6 +1388,9 @@ mod raw_tests;
 
 #[cfg(test)]
 mod dropout_tests;
+
+#[cfg(test)]
+mod simulated_tests;
 
 #[cfg(test)]
 mod station_cal_tests;

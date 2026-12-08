@@ -377,7 +377,7 @@ Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
   "flags": ["tank_psi_missing"],
   "retry_after_ms": null,
   "max_samples_per_batch": 1000,
-  "features": ["kg1000_absent", "pressure_absent", "per_field_validation", "raw_volts", "htfp_calibration", "htfp_calibration_upload"],
+  "features": ["kg1000_absent", "pressure_absent", "per_field_validation", "raw_volts", "htfp_calibration", "htfp_calibration_upload", "simulated_flag"],
   "limits": {"batches_per_s": 20, "samples_per_s": 2500, "max_late_ms": 300000},
   "launch_clock": {"kind": "t_minus", "anchor_timestamp_ms": 1767225590000, "duration_ms": 10000},
   "t0_utc_ms": 1767225600000,
@@ -395,7 +395,8 @@ Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
     "fire_t0_utc_ms": 1767225600000, "fire_final": false,
     "daq_present": true, "htfp_present": false
   },
-  "htfp_calibration_revision": 3
+  "htfp_calibration_revision": 3,
+  "simulated": false
 }
 ```
 
@@ -403,9 +404,10 @@ Reply body (`200`, `409`, `429`, `503`; fixtures `htfp-live-reply-*.json`):
 station that lists it: `kg1000_absent`, `pressure_absent`,
 `per_field_validation`, `raw_volts` (the per-sample `kg1000_v`, `kg50_v`,
 `pt_v`), `htfp_calibration` (section 2.6: the batch field
-`calibration_revision`, and `htfp_calibration_revision` in every reply) and
+`calibration_revision`, and `htfp_calibration_revision` in every reply),
 `htfp_calibration_upload` (section 2.6: `POST
-/api/ingest/live/HTFP/calibration`).
+/api/ingest/live/HTFP/calibration`) and `simulated_flag` (the batch field
+`simulated`, section 2.7).
 
 Errors add `code` and `message`; the `400`/`413` structural errors are only
 `{"status": "error", "code", "message"}`.
@@ -471,6 +473,37 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
   whose replies list `kg1000_absent` in `features`; an older station gets no
   samples from such a channel (it requires `kg1000`).
 
+### 2.7 Simulated data
+
+A batch of simulated data (an HTFP soak or bench run, not a real test) says
+so: `"simulated": true` at batch level (to a station whose replies list
+`simulated_flag` in `features`; an older station refuses the field as
+unknown). A `stream_id` starting with `SIM-` (for example
+`SIM-soak-2026-12-08T05:00:00Z`) counts the same, with or without the field.
+A batch with neither is real.
+
+Simulated data is validated, rate limited, deduplicated, logged and counted
+like real data, but it is never mistaken for a real test:
+
+* Every row it records has sender `HTFP_SIM` (not `HTFP`) and `payload_json`
+  `{"simulated":true}`: `HTFP_LIVE`, `HTFP_KG1000_V`, `HTFP_KG50_V`,
+  `HTFP_PT_V` and `HTFP_LIVE_SOURCE`. Recordings, captures and the CSV and
+  report exports so list it as `HTFP_SIM` channels.
+* The live display rows have sender `HTFP_SIM` too: the layouts' Data ›
+  Loadcell › **HTFP SIMULATED** subtab charts them (titles start with
+  SIMULATED); the HTFP subtab and the DAQ cards' HTFP stand-ins (sender
+  `HTFP`) never show them.
+* It never feeds the fire tank pressure selection (`tank_pressure_source`,
+  `TANK_PRESSURE_SELECTED_PSI`), the chamber source rule (so never the DAQ
+  chamber card's HTFP stand-in, `chamber_stand_in`), the burn report or the
+  Flight review's motor review (they read sender `HTFP` only; so no burn or
+  fire window is found from it).
+* Each reply has `simulated` (this batch), the stream status has
+  `simulated` (the last batch's) and each `recent_batches` entry has
+  `simulated`; the UI's HTFP status card shows SIMULATED.
+
+Tests: `htfp_live::simulated_tests`.
+
 ### What the station does with the samples
 
 * Calibrates the raw volts itself with the station HTFP calibration (section
@@ -523,7 +556,7 @@ Errors add `code` and `message`; the `400`/`413` structural errors are only
   `COMBUSTION_CHAMBER_PRESSURE` while the DAQ is silent: section 3.2.)
 
 `GET /api/ingest/live/HTFP` (`view_data` or `upload_board_data`) returns the stream status:
-`connected` (a batch in the last 2 s), `stream_id`, `last_batch_age_ms`,
+`connected` (a batch in the last 2 s), `stream_id`, `simulated` (the last batch was simulated data, section 2.7), `last_batch_age_ms`,
 `last_accepted_utc_ms`, `clock_skew_ms`, `pressure_role` (the last batch's,
 `ox_tank` before any), `tank_pressure_disabled` (`pressure_role != ox_tank`),
 `kg50_absent`, `kg1000_absent`, `pressure_absent`, `batches`, `refused`, `totals` (the counts above),
@@ -549,7 +582,7 @@ current calibration), `value_sources` (the last recorded sample's
   (`busy`, `rate_limited`, `clock_skew`, `stream_conflict`, `not_primary`,
   the `400` codes, `unauthorized`, `forbidden`).
 * `recent_batches`: the last 50 requests, oldest first, each
-  `received_utc_ms`, `stream_id` (null for an unreadable body), `seq`,
+  `received_utc_ms`, `stream_id` (null for an unreadable body), `seq`, `simulated`,
   `samples` (0: a heartbeat), `accepted`, `duplicates`, `http_status`,
   `status`, `code` and `duration_ms` (the station's time to answer).
 

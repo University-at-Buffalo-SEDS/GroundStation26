@@ -26,6 +26,8 @@ pub struct BatchOutcome {
     /// Null when the body could not be read as a batch.
     pub stream_id: Option<String>,
     pub seq: Option<u64>,
+    /// The batch was simulated data (`simulated` or a `SIM-` stream).
+    pub simulated: bool,
     /// Samples in the batch (0: a heartbeat).
     pub samples: usize,
     pub accepted: usize,
@@ -164,7 +166,12 @@ pub(super) fn record(outcome: BatchOutcome, accepted_utc_ms: &[i64]) {
     // Every batch at debug, at most one line per second.
     if now.saturating_sub(l.batch_log_ms) >= BATCH_LOG_MS {
         log::debug!(
-            "HTFP batch: stream {} seq {:?}, {} samples, {} accepted, {} duplicates, {} {}, {:.1} ms ({} batches not logged)",
+            "HTFP batch{}: stream {} seq {:?}, {} samples, {} accepted, {} duplicates, {} {}, {:.1} ms ({} batches not logged)",
+            if outcome.simulated {
+                " (SIMULATED)"
+            } else {
+                ""
+            },
             outcome.stream_id.as_deref().unwrap_or("?"),
             outcome.seq,
             outcome.samples,

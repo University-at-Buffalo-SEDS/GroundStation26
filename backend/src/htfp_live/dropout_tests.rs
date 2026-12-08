@@ -294,6 +294,7 @@ fn outcome(at: i64) -> ingest_log::BatchOutcome {
         received_utc_ms: at,
         stream_id: Some("gap".into()),
         seq: None,
+        simulated: false,
         samples: 0,
         accepted: 0,
         duplicates: 0,

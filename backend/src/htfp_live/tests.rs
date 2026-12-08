@@ -44,6 +44,7 @@ pub(crate) fn batch(stream_id: &str, samples: Vec<SampleIn>) -> Batch {
         kg1000_absent: false,
         pressure_absent: false,
         calibration_revision: None,
+        simulated: false,
         samples,
     }
 }
