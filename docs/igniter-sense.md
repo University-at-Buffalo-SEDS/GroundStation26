@@ -2,7 +2,7 @@
 
 The actuator samples `Igniter_ADC` (PA2 / ADC1_IN3, regular scan rank 3) with the existing normal DMA scan. Acquisition continues in all states; safety evaluation and its existing Abort eligibility retain their original state gate. This feature never changes outputs and never confirms continuity; its only firing-related use is the display-only notification described under Fired confirmation.
 
-The fitted schematic profile is ACS71240LLCBTR-045B5 powered at 3.3 V, with a unity TLV8811 buffer. Allegro specifies 4.5–5.5 V operation for this sensor variant, so the firmware reports calibrated amperes as unavailable (`model_supply_mismatch`) and sends ADC counts plus VDDA. The station derives an estimated current from them with the datasheet's nonratiometric scale and the board's measured zero (below); it has not been checked against a known current. Correcting the hardware requires checking the entire sensor/buffer/ADC range, rather than simply raising the sensor supply.
+The fitted schematic profile is ACS71240LLCBTR-045B5 powered at 3.3 V, with a unity TLV8811 buffer. Allegro specifies 4.5–5.5 V operation for this sensor variant, so the firmware reports calibrated amperes as unavailable (`model_supply_mismatch`) and sends ADC counts plus VDDA. The station derives an estimated current from them with the datasheet's nonratiometric scale and the board's measured zero (below); it has not been checked against a known current (an optional bench check is described below). Correcting the hardware requires checking the entire sensor/buffer/ADC range, rather than simply raising the sensor supply.
 
 Signal voltage uses the existing VREFINT measurement and the actual factory 3.0 V calibration reference. Invalid calibration, reference ages over 6 seconds, or computed VDDA outside the G491 ADC operating range of 1.62–3.6 V leave voltage unavailable. ADC rail counts are explicitly marked. Invalid data never becomes a zero-ampere measurement.
 
@@ -50,7 +50,8 @@ The load cannot be checked independently from the records: +V_IGNITER comes in o
 ### Uncertainty
 
 - Zero: ±0.05 A (idle noise and day-to-day drift over 11 days). Re-measure the idle count (igniter off) after any change to the sensor, its supply or the board, and update `ZERO_VOLTS`.
-- Scale: the datasheet's ±5.5 % applies only at 4.5–5.5 V. The 55 mV (2.2 %) low zero suggests the out-of-spec part is close to its trim but does not prove the sensitivity; treat the estimate as about ±15 % until one known current is measured. To calibrate: with the igniter replaced by a power resistor and a series ammeter, read the rise in counts at two currents (e.g. 2 A and 5 A) and set `SENSITIVITY_V_PER_A` to Δvolts / Δamps.
+- Scale: the datasheet's ±5.5 % applies only at 4.5–5.5 V. The 55 mV (2.2 %) low zero suggests the out-of-spec part is close to its trim but does not prove the sensitivity, so treat the estimate as about ±15 %. The datasheet scale is the adopted value: no spare igniters are available for a bench check, and the fire confirmation uses rises far above the threshold, so it does not depend on the scale.
+- Optional bench check (only if a spare board or igniter becomes available): with the igniter replaced by a power resistor and a series ammeter, read the rise in counts at two currents (e.g. 2 A and 5 A) and set `SENSITIVITY_V_PER_A` to Δvolts / Δamps.
 - The sensor's overcurrent FAULT (45 A) is far above a firing current.
 
 The firmware simulator's sense model has its own idle level, so its estimated amperes can sit away from zero; the fired confirmation is unaffected, since it works on the rise above idle.

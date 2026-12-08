@@ -16,7 +16,8 @@
 //! still follows the nonratiometric transfer: its no-current output is
 //! 2.445 V, 55 mV under the 2.5 V trim, and nowhere near the 1.72 V
 //! (VCC/2 on the 3.44 V rail) a ratiometric part would give. The scale has
-//! not been checked against a known current; the zero is the measured idle.
+//! not been checked against a known current (no spare igniters; the
+//! datasheet scale is adopted, about ±15 %); the zero is the measured idle.
 //! Until 2026-12-08 the station assumed a ratiometric scale (44.4 mV/A per
 //! 5 V of supply, 36.36 counts/A), which read 1.45x high.
 //! Raw wire metadata remains recorded.
