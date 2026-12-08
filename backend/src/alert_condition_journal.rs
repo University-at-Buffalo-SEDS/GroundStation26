@@ -60,12 +60,64 @@ impl Store {
         if rows.len() > HISTORY_PER_SEVERITY * 2 + MAX_KEYS {
             return Err("Condition journal exceeds bounded restore history".into());
         }
-        rows.into_iter()
+        let records = rows
+            .into_iter()
             .map(|row| {
                 serde_json::from_str::<Record>(row.get::<&str, _>("record_json"))
                     .map_err(|e| format!("Invalid condition record: {e}"))
             })
-            .collect()
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut kept = Vec::with_capacity(records.len());
+        for record in records {
+            if record.state == ConditionState::Unknown && self.never_active(&record).await? {
+                log::warn!(
+                    "Dropped condition {} ({}) on restore: it never held Active evidence (raised at {}, \"{}\")",
+                    record.occurrence_id,
+                    record.key,
+                    record.raised_at_ms,
+                    record.message
+                );
+                sqlx::query(
+                    "DELETE FROM condition_latest WHERE occurrence_id=? AND state='unknown'",
+                )
+                .bind(&record.occurrence_id)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| e.to_string())?;
+                continue;
+            }
+            kept.push(record);
+        }
+        Ok(kept)
+    }
+    /// Only Active evidence opens an occurrence now, but older stations also
+    /// opened one from Unknown (a board's boot-clock packets before time
+    /// sync), which then never cleared. Such an occurrence is proven
+    /// never-Active only when its opening transition is still retained and no
+    /// retained transition is Active; retention drops oldest first, so keeping
+    /// the opening keeps every later one. Anything unprovable restores as before.
+    async fn never_active(&self, record: &Record) -> Result<bool, String> {
+        let rows = sqlx::query(
+            "SELECT record_json FROM condition_journal WHERE occurrence_id=? ORDER BY id",
+        )
+        .bind(&record.occurrence_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        let mut transitions = Vec::with_capacity(rows.len());
+        for row in rows {
+            transitions.push(
+                serde_json::from_str::<Record>(row.get::<&str, _>("record_json"))
+                    .map_err(|e| format!("Invalid condition transition: {e}"))?,
+            );
+        }
+        let opened_retained = transitions.first().is_some_and(|first| {
+            first.raised_at_ms == record.raised_at_ms && first.updated_at_ms == first.raised_at_ms
+        });
+        Ok(opened_retained
+            && transitions
+                .iter()
+                .all(|transition| transition.state != ConditionState::Active))
     }
     pub async fn restore_integrity(
         &self,
@@ -294,6 +346,62 @@ mod tests {
         reopened.append(std::slice::from_ref(&clear)).await.unwrap();
         next.journal_succeeded(&clear.authority, clear.revision);
         assert!(next.snapshot().complete);
+        reopened.close().await;
+        cleanup(&path).await;
+    }
+    /// The Pi's stuck "State unknown · GB" row: an older station opened it
+    /// from Unknown (boot-clock packets) and it never held Active evidence.
+    #[tokio::test]
+    async fn restore_drops_a_never_active_unknown_row_and_keeps_an_active_then_unknown_one() {
+        let path = path("never-active");
+        let store = Store::open(&path, "first".into()).await.unwrap();
+        let entry = |occurrence: u64, revision: u64, state: ConditionState, at: i64| JournalEntry {
+            authority: "first".into(),
+            revision,
+            record: Record {
+                key: Key::GatewayLowVoltage.wire(),
+                occurrence_id: format!("first:{occurrence}"),
+                authority: "first".into(),
+                severity: crate::alert_conditions::Severity::Warning,
+                source: "GB".into(),
+                message: "Fill system battery voltage".into(),
+                state,
+                raised_at_ms: 100,
+                updated_at_ms: at,
+                resolved_at_ms: None,
+            },
+        };
+        // Unknown-only, as journaled by the old registry.
+        store
+            .append(&[entry(1, 1, ConditionState::Unknown, 100)])
+            .await
+            .unwrap();
+        let rows = store.restore().await.unwrap();
+        assert!(rows.is_empty(), "{rows:?}");
+        let latest: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM condition_latest")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(latest, 0, "the dropped row is removed from the journal too");
+        // A real low alarm whose recovery went unconfirmed stays.
+        store
+            .append(&[
+                entry(2, 2, ConditionState::Active, 100),
+                entry(2, 3, ConditionState::Unknown, 200),
+            ])
+            .await
+            .unwrap();
+        store.close().await;
+        let reopened = Store::open(&path, "second".into()).await.unwrap();
+        let rows = reopened.restore().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].occurrence_id, "first:2");
+        let mut next = Registry::new("second".into(), []);
+        next.restore(rows).unwrap();
+        assert_eq!(
+            next.current_state(Key::GatewayLowVoltage),
+            Some(ConditionState::Unknown)
+        );
         reopened.close().await;
         cleanup(&path).await;
     }

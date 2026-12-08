@@ -310,6 +310,15 @@ sync lands (a few seconds). On such a clock:
   The board card's clock line ("Clock out of sync", from the board's
   `clock_offset_ms` in network health) is where an unsynced clock shows.
 
+Stations before this rule opened such an `unknown` occurrence and kept it for
+good (inside the 13–15 V band nothing clears it). On restart the condition
+journal (`alert_condition_journal::Store::restore`) drops any restored `unknown`
+occurrence, of any condition, that provably never held Active evidence: its
+opening transition is still in the retained journal and none of its
+transitions is Active. It logs a warning naming the occurrence. An occurrence
+that was Active at any point, or whose opening transition has aged out of the
+journal, restores as `unknown` as before, because its recovery is unproven.
+
 Condition raised, updated and resolved times are the station's receive clock
 (host wall time), never a packet's source time.
 
