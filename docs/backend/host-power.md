@@ -49,8 +49,17 @@ If the host request fails the station says so and keeps recording.
 Install the helper once on the Pi (as root):
 
 ```sh
-sudo deploy/host-power/install.sh /path/to/GroundStation26
+cd <the GroundStation checkout>   # e.g. /home/rylan/Documents/Git/GroundStation26 on the Pi
+sudo deploy/host-power/install.sh
 ```
+
+With no argument the script finds the GS directory itself: the
+`WorkingDirectory` of the `seds-ground-station` systemd unit when that unit
+exists (on the Pi `/home/rylan/Documents/Git/GroundStation26`, whose `./data`
+is the backend's data root), otherwise the checkout the script lives in. It
+prints the directory it chose. An explicit directory is still accepted
+(`sudo deploy/host-power/install.sh DIR`); a directory that does not exist is
+refused with a clear message.
 
 It installs `/usr/local/sbin/gs-host-power.sh`, `gs-host-power.path` and
 `gs-host-power.service`, enables the path unit and writes the
