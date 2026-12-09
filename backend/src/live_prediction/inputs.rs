@@ -91,6 +91,38 @@ fn aloft_source(resolved: &Resolved) -> InputSource {
     src(labels.join(" + "), newest, None)
 }
 
+/// The vehicle as people read it: its name ("SWEET V6") as the source, the
+/// file or import it comes from as the note (the page's (i)).
+pub(crate) fn vehicle_source(raw: &str) -> InputSource {
+    let name = raw
+        .strip_prefix("OpenRocket import: ")
+        .or_else(|| {
+            let open = raw.rfind('(')?;
+            raw[open + 1..].strip_suffix(')')
+        })
+        .map(|n| n.trim_end_matches(".ork").replace('_', " "))
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| raw.to_owned());
+    src(name, None, Some(raw))
+}
+
+/// The motor model as people read it, its setting behind the (i).
+pub(crate) fn motor_source(model: &str) -> InputSource {
+    let text = match model {
+        "physics" => "Physics model, fitted to the static-fire archive".to_owned(),
+        "scaling" => {
+            "Impulse scaling of the measured thrust curve, fitted to the static-fire archive"
+                .to_owned()
+        }
+        other => format!("{other} motor model"),
+    };
+    src(
+        text,
+        None,
+        Some(&format!("Apogee planner motor model: {model}")),
+    )
+}
+
 /// The motor the predictor flies: the planner's (the physics motor with its
 /// learned residual when the planner flies it, else the impulse-scaling fit).
 pub(crate) fn station_motor(
@@ -144,21 +176,8 @@ pub(crate) fn collect(
             ),
         },
     );
-    sources.insert(
-        "vehicle".into(),
-        src(prepared.vehicle_source.clone(), None, None),
-    );
-    sources.insert(
-        "motor".into(),
-        src(
-            format!(
-                "{} motor model, fitted to the fire archive",
-                settings.motor_model
-            ),
-            None,
-            None,
-        ),
-    );
+    sources.insert("vehicle".into(), vehicle_source(&prepared.vehicle_source));
+    sources.insert("motor".into(), motor_source(&settings.motor_model));
     let (fill_kg, supercharge_psi) = match stage {
         Stage::PostFillEstimate => {
             sources.insert(

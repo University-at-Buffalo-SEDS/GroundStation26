@@ -57,8 +57,8 @@
         },
         "motor": {
           "age_s": null,
-          "note": null,
-          "source": "physics motor model, fitted to the fire archive"
+          "note": "Apogee planner motor model: physics",
+          "source": "Physics model, fitted to the static-fire archive"
         },
         "supercharge_psi": {
           "age_s": 1.0,
@@ -82,8 +82,8 @@
         },
         "vehicle": {
           "age_s": null,
-          "note": null,
-          "source": "SWEET_V6 (committed vehicle.json)"
+          "note": "tools/flight_profile/vehicle.json (SWEET_V6.ork)",
+          "source": "SWEET V6"
         },
         "weather": {
           "age_s": 600.0,
@@ -2345,8 +2345,8 @@
         },
         "motor": {
           "age_s": null,
-          "note": null,
-          "source": "physics motor model, fitted to the fire archive"
+          "note": "Apogee planner motor model: physics",
+          "source": "Physics model, fitted to the static-fire archive"
         },
         "supercharge_psi": {
           "age_s": null,
@@ -2370,8 +2370,8 @@
         },
         "vehicle": {
           "age_s": null,
-          "note": null,
-          "source": "SWEET_V6 (committed vehicle.json)"
+          "note": "tools/flight_profile/vehicle.json (SWEET_V6.ork)",
+          "source": "SWEET V6"
         },
         "weather": {
           "age_s": 600.0,
@@ -10077,8 +10077,8 @@
         },
         "motor": {
           "age_s": null,
-          "note": null,
-          "source": "physics motor model, fitted to the fire archive"
+          "note": "Apogee planner motor model: physics",
+          "source": "Physics model, fitted to the static-fire archive"
         },
         "supercharge_psi": {
           "age_s": null,
@@ -10102,8 +10102,8 @@
         },
         "vehicle": {
           "age_s": null,
-          "note": null,
-          "source": "SWEET_V6 (committed vehicle.json)"
+          "note": "tools/flight_profile/vehicle.json (SWEET_V6.ork)",
+          "source": "SWEET V6"
         },
         "weather": {
           "age_s": 600.0,

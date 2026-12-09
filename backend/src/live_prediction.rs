@@ -928,11 +928,11 @@ pub(crate) fn contract_examples(t0: i64) -> (Value, Value) {
             "target_apogee_m",
             plain("apogee planner setting (target apogee)"),
         ),
-        ("vehicle", plain("SWEET_V6 (committed vehicle.json)")),
         (
-            "motor",
-            plain("physics motor model, fitted to the fire archive"),
+            "vehicle",
+            inputs::vehicle_source("tools/flight_profile/vehicle.json (SWEET_V6.ork)"),
         ),
+        ("motor", inputs::motor_source("physics")),
     ] {
         sources.insert(k.to_string(), v);
     }
