@@ -71,9 +71,9 @@ async fn get_catalog(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
         return r;
     }
     // The refusal reads the station's mode on this thread.
-    let refusal = refusal();
+    let gate = gate();
     let st = state.clone();
-    match tokio::task::spawn_blocking(move || catalog(&st, refusal)).await {
+    match tokio::task::spawn_blocking(move || catalog(&st, gate)).await {
         Ok(c) => ([(header::CACHE_CONTROL, "no-store")], Json(c)).into_response(),
         Err(_) => error((StatusCode::INTERNAL_SERVER_ERROR, "Catalog failed.".into())),
     }

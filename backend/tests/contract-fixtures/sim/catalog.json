@@ -162,10 +162,10 @@
   ],
   "run": {
     "allowed": true,
-    "data_source": "hardware",
+    "data_source": "internal_flight_sim",
     "permission": "send_commands",
     "reason": null,
-    "station_mode": "Normal"
+    "station_mode": "Testing"
   },
   "running": null,
   "settings": {

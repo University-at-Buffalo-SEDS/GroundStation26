@@ -232,7 +232,22 @@ impl SimRequest {
 }
 
 /// The page's choices, as the station offers them (`GET /api/sim/catalog`).
-pub(crate) fn catalog(state: &AppState, refusal: Option<String>) -> Value {
+/// The station's mode now: (the refusal, the mode's label, the data's
+/// provenance). Read on the request's own thread (the mode is per thread in
+/// tests), then handed to [`catalog`].
+pub(crate) fn gate() -> (Option<String>, &'static str, &'static str) {
+    (
+        refusal(),
+        crate::runtime_mode::label(crate::runtime_mode::current()),
+        crate::firmware_sim_mode::provenance(),
+    )
+}
+
+pub(crate) fn catalog(
+    state: &AppState,
+    gate: (Option<String>, &'static str, &'static str),
+) -> Value {
+    let (refusal, mode, provenance) = gate;
     let settings = store::settings(&store::directory(state));
     let defaults = fp::defaults(state);
     let firmware = firmware_engine();
@@ -242,8 +257,8 @@ pub(crate) fn catalog(state: &AppState, refusal: Option<String>) -> Value {
         "run": {
             "allowed": refusal.is_none(),
             "reason": refusal,
-            "station_mode": crate::runtime_mode::label(crate::runtime_mode::current()),
-            "data_source": crate::firmware_sim_mode::provenance(),
+            "station_mode": mode,
+            "data_source": provenance,
             "permission": "send_commands",
         },
         "engines": [
