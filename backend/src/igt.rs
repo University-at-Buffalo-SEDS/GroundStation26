@@ -422,9 +422,10 @@ impl Tracker {
             Status::of(&inner, Instant::now())
         };
         if crate::runtime_mode::is_igt() {
-            status.thrust_stream = self
-                .thrust_stream
-                .view(crate::telemetry_task::get_current_timestamp_ms() as i64);
+            status.thrust_stream = self.thrust_stream.view_with_fc_mode(
+                crate::telemetry_task::get_current_timestamp_ms() as i64,
+                status.fc_mode == FcMode::Off,
+            );
         }
         status
     }

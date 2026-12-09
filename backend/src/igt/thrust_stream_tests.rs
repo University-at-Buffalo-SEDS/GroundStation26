@@ -229,6 +229,9 @@ fn after_launch_the_stream_rides_out_a_lost_status() {
     assert!(last_frame <= last_status + LIVE_HOLD_MS);
     assert!(last_frame > last_status + STATUS_FRESH_MS);
     assert_eq!(rt.view(t).unwrap().state, "no_status");
+    // the FC reports its ground test Off (an Abort mid-stream): stopped
+    let off = rt.view_with_fc_mode(t, true).unwrap();
+    assert_eq!((off.state, off.level), ("stopped", "info"));
     // before Launch a stale status still stops everything (the upload)
     let rt = Runtime::default();
     let session = rt.begin(upload());

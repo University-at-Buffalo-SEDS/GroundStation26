@@ -654,10 +654,21 @@ impl Runtime {
     }
 
     pub(crate) fn view(&self, now_ms: i64) -> Option<View> {
+        self.view_with_fc_mode(now_ms, false)
+    }
+    /// `fc_off`: the FC's own ground-test report says its mode is Off (IgtExit,
+    /// Stop, Abort or a reset): the thrust source is stopped with it. A stale
+    /// stream status then reads "stopped", not "no recent FC stream status":
+    /// after an Abort mid-stream at 30-50 % radio loss the FC's last three
+    /// stream statuses were all lost in 4 of 4 sim runs while its mode Off
+    /// report arrived.
+    pub(crate) fn view_with_fc_mode(&self, now_ms: i64, fc_off: bool) -> Option<View> {
         let inner = self.inner.lock().unwrap();
         let (fc, at) = inner.fc?;
         let stale = now_ms - at > STATUS_FRESH_MS;
-        let (state, label, level) = if stale {
+        let (state, label, level) = if stale && fc_off {
+            ("stopped", "Stopped: the FC ground test is off", "info")
+        } else if stale {
             ("no_status", "No recent FC stream status", "warning")
         } else {
             state_text(fc.state)

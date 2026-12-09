@@ -833,3 +833,24 @@ fn relayed_downlink_state_survives_capacity_gaps_but_uplink_controls_keep_250_ms
         crate::telemetry_schema::data_type("BOARD_STATE_STATUS")
     );
 }
+
+#[test]
+fn an_unconfirmed_abort_takes_the_direct_path_back_at_the_first_direct_frame() {
+    // After a 4 s cut the primary asked for the relay; with no RRLS on the
+    // air the Abort's copies stopped until RESTORE_MS of continuous direct
+    // frames. An unconfirmed Abort leaves the relay at the first direct frame.
+    let mut p = Mesh::new(Role::Primary, 1);
+    p.tick(0);
+    p.tick(3_000);
+    assert!(p.fallback, "relay requested");
+    p.direct(3_100);
+    p.tick(3_100);
+    assert!(
+        p.fallback,
+        "without an owed Abort the restore waits for RESTORE_MS"
+    );
+    p.abort_owed_for_test = true;
+    p.direct(3_200);
+    p.tick(3_200);
+    assert!(!p.fallback, "an owed Abort goes direct at once");
+}

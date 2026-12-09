@@ -1,4 +1,5 @@
 mod abort_input;
+mod abort_progress;
 mod abort_retirement;
 mod admin;
 mod daq_dac;

@@ -335,6 +335,10 @@ pub(crate) struct Snapshot {
     /// board has not read it back yet (`manual_abort_resend`); absent when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abort_resends: Option<u32>,
+    /// The latest operator Abort's per-board progress (sent, acknowledged,
+    /// confirmed) while the station is Aborted; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abort_progress: Option<crate::abort_progress::AbortProgress>,
 }
 impl Default for Snapshot {
     fn default() -> Self {
@@ -348,6 +352,7 @@ impl Default for Snapshot {
             history_error: None,
             history_blocks_launch: true,
             abort_resends: None,
+            abort_progress: None,
         }
     }
 }

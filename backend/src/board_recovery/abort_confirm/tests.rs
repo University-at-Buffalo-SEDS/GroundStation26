@@ -109,11 +109,13 @@ fn a_board_is_asked_once_per_reply_until_it_reads_aborted() {
     ));
 }
 
-/// Each radio query holds the one ordered stream: an AV-bay board that
-/// answered without the Abort is asked again after 2 s, not 250 ms. Lost
-/// and retired queries keep their re-ask.
+/// An AV-bay board that answered without the Abort (its query often reaches
+/// it before the ABORT copies do) is asked again after AV_BAY_REQUERY (1 s);
+/// an unanswered one after AV_BAY_LOST (2 s), with a fresh nonce; a query
+/// whose stream head retired at once. At 30-50 % radio loss the 2 s re-ask
+/// and the 3 s lost wait put the AV bay's confirmation at 4-15 s.
 #[test]
-fn an_av_bay_board_answering_without_the_abort_is_asked_again_after_two_seconds() {
+fn an_av_bay_board_is_asked_again_after_one_second_or_two_when_unanswered() {
     let since = Stamp::now();
     let at = |ms: u64| since + Duration::from_millis(ms);
     let query = |sent: Stamp, received: bool| Query {
@@ -122,33 +124,47 @@ fn an_av_bay_board_answering_without_the_abort_is_asked_again_after_two_seconds(
         sent,
         received,
     };
-    assert!(!query_due(
+    assert_eq!(AV_BAY_REQUERY, Duration::from_millis(1_000));
+    assert_eq!(AV_BAY_LOST, Duration::from_millis(2_000));
+    // Not asked since the press: due at once.
+    assert!(av_bay_query_due(None, since, at(0), false));
+    assert!(av_bay_query_due(
+        Some(&query(since - Duration::from_millis(500), false)),
+        since,
+        at(0),
+        false
+    ));
+    // Answered without the Abort.
+    assert!(!av_bay_query_due(
         Some(&query(at(10), true)),
         since,
-        at(10) + CONFIRM_REQUERY,
-        false,
-        AV_BAY_REQUERY
+        at(10) + AV_BAY_REQUERY - Duration::from_millis(1),
+        false
     ));
-    assert!(query_due(
+    assert!(av_bay_query_due(
         Some(&query(at(10), true)),
         since,
         at(10) + AV_BAY_REQUERY,
-        false,
-        AV_BAY_REQUERY
+        false
     ));
-    assert!(query_due(
+    // Unanswered.
+    assert!(!av_bay_query_due(
+        Some(&query(at(10), false)),
+        since,
+        at(10) + AV_BAY_LOST - Duration::from_millis(1),
+        false
+    ));
+    assert!(av_bay_query_due(
+        Some(&query(at(10), false)),
+        since,
+        at(10) + AV_BAY_LOST,
+        false
+    ));
+    assert!(av_bay_query_due(
         Some(&query(at(10), false)),
         since,
         at(20),
-        true,
-        AV_BAY_REQUERY
-    ));
-    assert!(query_due(
-        Some(&query(at(10), false)),
-        since,
-        at(10) + CONFIRM_LOST,
-        false,
-        AV_BAY_REQUERY
+        true
     ));
 }
 
@@ -252,10 +268,11 @@ async fn every_present_umbilical_board_is_asked_at_once_after_an_abort() {
 /// pyroF (relay): RF's Abort readback took 19.7 s. RF reports its state
 /// only when asked, and its background query was on a 30 s backoff (the
 /// degraded-link pause on dev holds it for the whole relay). After an
-/// Abort each AV-bay board is asked once the umbilical readback is in,
-/// one AV-bay query in the ordered stream at a time.
+/// Abort: FC, PB and RF are asked 600 ms after the press, together and alongside the
+/// umbilical readback (BOARD_RECOVERY_REQUEST is Unordered), each once until
+/// its query is answered or lost.
 #[tokio::test]
-async fn av_bay_boards_are_asked_one_at_a_time_after_the_umbilical_readback() {
+async fn av_bay_boards_are_asked_together_with_the_umbilical_readback() {
     let fixture = crate::board_recovery::tests::http_fixture().await;
     let state = fixture.state.clone();
     let host = Arc::new(Router::new(RouterConfig::new([]).with_sender("GS")));
@@ -291,11 +308,6 @@ async fn av_bay_boards_are_asked_one_at_a_time_after_the_umbilical_readback() {
     service.pump(&host);
     let mut confirm = AbortConfirmRefresh::default();
     confirm.start();
-    assert_eq!(
-        confirm.poll_av_bay(&state),
-        0,
-        "umbilical readback goes first"
-    );
     if scope::mode_scope(crate::station_mode::local_mode()) & 0b111 == 0 {
         // Test fire tracks no AV bay: nothing is owed there.
         for board in [
@@ -312,42 +324,38 @@ async fn av_bay_boards_are_asked_one_at_a_time_after_the_umbilical_readback() {
         return;
     }
     assert_eq!(confirm.poll(&state), 0b111_1000);
-    for board in [
-        Board::ActuatorBoard,
-        Board::ValveBoard,
-        Board::GatewayBoard,
-        Board::DaqBoard,
-    ] {
-        read_back_aborted(&state, board);
-    }
-    let _ = confirm.poll(&state);
-    assert!(!confirm.active(), "umbilical readback is in");
-    assert!(confirm.av_bay_active());
-    assert_eq!(confirm.poll_av_bay(&state), 0b010, "FC first");
+    assert!(confirm.active(), "the umbilical readback is still owed");
+    assert_eq!(
+        confirm.poll_av_bay(&state),
+        0,
+        "the Abort's own writes go first"
+    );
+    confirm.backdate(AV_BAY_FIRST_ASK);
+    assert_eq!(
+        confirm.poll_av_bay(&state),
+        0b111,
+        "FC, PB and RF together, alongside the umbilical readback"
+    );
     service.pump(&host);
     assert!(av_bay_query_in_flight(&host));
     assert_eq!(
         confirm.poll_av_bay(&state),
         0,
-        "one AV-bay query in flight at a time"
+        "each board's query is in flight: not asked again yet"
     );
-    // FC reads Aborted and its query is answered: PB next, then RF.
-    read_back_aborted(&state, Board::FlightComputer);
-    let mut next = Vec::new();
-    for board in [Board::PowerBoard, Board::RFBoard] {
-        let start = std::time::Instant::now();
-        let sent = loop {
-            service.pump(&host);
-            let sent = confirm.poll_av_bay(&state);
-            if sent != 0 || start.elapsed() > Duration::from_secs(10) {
-                break sent;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
-        next.push(sent);
+    for board in [
+        Board::ActuatorBoard,
+        Board::ValveBoard,
+        Board::GatewayBoard,
+        Board::DaqBoard,
+        Board::FlightComputer,
+        Board::PowerBoard,
+        Board::RFBoard,
+    ] {
         read_back_aborted(&state, board);
     }
-    assert_eq!(next, [0b100, 0b001], "PB, then RF");
+    let _ = confirm.poll(&state);
+    assert!(!confirm.active(), "umbilical readback is in");
     assert_eq!(confirm.poll_av_bay(&state), 0);
     assert!(!confirm.av_bay_active(), "every AV-bay board reads Aborted");
 }
@@ -426,39 +434,33 @@ async fn a_pushed_abort_latch_still_gets_its_readback_query() {
     assert!(!confirm.active(), "umbilical readback is in");
     assert!(
         confirm.av_bay_active(),
-        "the AV bay still owes readback although it is shown Aborted"
+        "the AV bay still owes its confirmation although it is shown Aborted"
     );
-    let mut asked = Vec::new();
-    for board in [Board::FlightComputer, Board::PowerBoard, Board::RFBoard] {
-        let start = std::time::Instant::now();
-        let sent = loop {
-            service.pump(&host);
-            let sent = confirm.poll_av_bay(&state);
-            if sent != 0 || start.elapsed() > Duration::from_secs(10) {
-                break sent;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
-        asked.push(sent);
-        read_back_aborted(&state, board);
-    }
-    assert_eq!(asked, [0b010, 0b100, 0b001], "FC, PB, then RF");
+    // FC's push echoed this Abort's stamp: FC confirmed it and is not asked.
+    crate::abort_progress::begin_at_for_test(1, crate::telemetry_task::get_current_timestamp_ms());
+    crate::abort_progress::note_confirmed(&state, Board::FlightComputer, false);
+    confirm.backdate(AV_BAY_FIRST_ASK);
+    assert_eq!(
+        confirm.poll_av_bay(&state),
+        0b101,
+        "PB and RF, shown Aborted by a plain push, are asked; FC confirmed"
+    );
+    service.pump(&host);
+    read_back_aborted(&state, Board::PowerBoard);
+    read_back_aborted(&state, Board::RFBoard);
     assert_eq!(confirm.poll_av_bay(&state), 0);
     assert!(
         !confirm.av_bay_active(),
-        "every AV-bay board has read back Aborted"
+        "every AV-bay board has confirmed the Abort"
     );
 }
 
-/// Review of 925b07a: a silent FC (unreachable over the relay) comes due
-/// again each time its query gives up, and must not starve PB and RF.
 /// T30 fullnet: FC latched in 31 ms but all four copies of its Abort status
-/// push were lost, and the station showed FC Aborted 11.7 s later. An
-/// AV-bay owner not shown Aborted 1.5 s after the press is asked even while
-/// the umbilical readback is still open; before that the umbilical
-/// readback goes first.
+/// push were lost, and the station showed FC Aborted 11.7 s later. The
+/// AV-bay owners are asked AV_BAY_FIRST_ASK (600 ms) after the press, while
+/// the umbilical readback is still open (they waited 1.5 s for it before).
 #[tokio::test]
-async fn an_unshown_av_bay_owner_is_asked_1500_ms_after_the_abort() {
+async fn av_bay_owners_are_asked_600_ms_after_the_press_while_the_umbilical_readback_is_open() {
     let fixture = crate::board_recovery::tests::http_fixture().await;
     let state = fixture.state.clone();
     if scope::mode_scope(crate::station_mode::local_mode()) & 0b111 == 0 {
@@ -502,33 +504,28 @@ async fn an_unshown_av_bay_owner_is_asked_1500_ms_after_the_abort() {
     assert_eq!(
         confirm.poll_av_bay(&state),
         0,
-        "umbilical readback goes first"
+        "not before AV_BAY_FIRST_ASK"
+    );
+    confirm.backdate(AV_BAY_FIRST_ASK);
+    assert_eq!(
+        confirm.poll_av_bay(&state),
+        0b111,
+        "FC, PB and RF are asked together"
     );
     assert!(
         crate::comms::abort_readback_active(),
         "the AV-bay readback is Abort-critical while it runs"
     );
-    confirm.backdate(Duration::from_millis(1400));
-    assert_eq!(
-        confirm.poll_av_bay(&state),
-        0,
-        "1.4 s: still the umbilical readback's turn"
-    );
-    confirm.backdate(Duration::from_millis(100));
     assert!(confirm.active(), "the umbilical readback is still owed");
-    assert_eq!(
-        confirm.poll_av_bay(&state),
-        0b010,
-        "1.5 s: FC, not yet shown Aborted, is asked"
-    );
 }
 
 /// Round fullnet win-range cycle 1: an AV-bay background query (to RF) was
 /// in flight at the press, and FC's readback query was first sent 5.9 s
 /// later; FC was shown Aborted at 8 s. With BOARD_RECOVERY_REQUEST
 /// Unordered nothing in the SDK holds FC's query behind RF's, so the
-/// readback must not wait for it either: FC is asked at 1.5 s. One
-/// readback query (asked since the Abort) stays in flight at a time.
+/// readback must not wait for it either: every AV-bay board is asked 600 ms
+/// after the press (RF too: its background query was asked before the press and cannot
+/// show the Abort), each once until its query is answered or lost.
 #[tokio::test]
 async fn an_av_bay_background_query_in_flight_does_not_hold_the_readback() {
     let fixture = crate::board_recovery::tests::http_fixture().await;
@@ -597,17 +594,17 @@ async fn an_av_bay_background_query_in_flight_does_not_hold_the_readback() {
         read_back_aborted(&state, board);
     }
     let _ = confirm.poll(&state);
-    confirm.backdate(AV_BAY_EARLY);
+    confirm.backdate(AV_BAY_FIRST_ASK);
     assert_eq!(
         confirm.poll_av_bay(&state),
-        0b010,
-        "FC is asked although RF's background query is in flight"
+        0b111,
+        "FC and PB are asked although RF's background query is in flight, and RF again"
     );
     service.pump(&host);
     assert_eq!(
         confirm.poll_av_bay(&state),
         0,
-        "FC's readback query is in flight: one at a time"
+        "every readback query is in flight"
     );
 }
 

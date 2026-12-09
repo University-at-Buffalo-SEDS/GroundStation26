@@ -219,6 +219,11 @@ pub(crate) fn snapshot_for_state(state: &AppState) -> Snapshot {
             .abort_resend
             .active_resends()
             .filter(|count| *count > 0);
+        if state.local_flight_state_snapshot() == crate::types::FlightState::Aborted {
+            value.abort_progress = crate::abort_progress::snapshot(
+                scope & (crate::board_abort::present_mask(state) | 0b111),
+            );
+        }
     }
     if !crate::rrls::is_rrls() {
         value.retraction = Some(crate::actuator_plumbing::retraction_gate(state));
@@ -324,8 +329,8 @@ pub(crate) async fn query_service(
         {
             continue;
         }
-        // Prompt Abort readback goes first in the ordered query stream:
-        // umbilical boards, then the AV-bay boards one at a time.
+        // Prompt Abort readback goes first: the umbilical boards at once, the
+        // AV-bay boards together from 600 ms after the press.
         let _ = confirm.poll(&state);
         let _ = confirm.poll_av_bay(&state);
         let holding = confirm.active();

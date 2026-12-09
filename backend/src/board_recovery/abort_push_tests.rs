@@ -205,3 +205,164 @@ async fn a_resolved_board_push_raises_its_abort_before_its_topology() {
     .unwrap();
     assert!(observe(&state, &stranger).is_err());
 }
+
+/// A push whose nonce echoes the stamp of one of this Abort's own writes.
+fn stamped_push(nonce: u64, flags: u8, state: crate::types::FlightState) -> Packet {
+    let mut wire = push(flags, 9, 1_000).payload().to_vec();
+    wire[2] = state as u8;
+    wire[4..12].copy_from_slice(&nonce.to_le_bytes());
+    Packet::new(
+        crate::telemetry_schema::data_type(STATUS_TYPE),
+        &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+        "AB",
+        125,
+        Arc::from(wire),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_push_echoing_this_aborts_stamp_confirms_it_and_nothing_else_does() {
+    let state = verified_ab().await;
+    crate::abort_progress::begin_at_for_test(4, crate::telemetry_task::get_current_timestamp_ms());
+    crate::abort_progress::note_token(0x5eed_0001);
+    let stage = || {
+        crate::abort_progress::snapshot(1 << AB).unwrap().boards[0]
+            .stage
+            .clone()
+    };
+    // A plain push (nonce 0): acknowledged, not confirmed.
+    observe(&state, &push(1, 9, 1_000)).unwrap();
+    assert_eq!(stage(), "acknowledged");
+    // A stamp this Abort never wrote (an older Abort's): not a confirmation
+    // and no readback; it shows the latch as a plain push does, and this one
+    // repeats the epoch and uptime already seen, so it is a replay.
+    assert!(
+        observe(
+            &state,
+            &stamped_push(0x5eed_0000, 1, crate::types::FlightState::Aborted)
+        )
+        .is_err()
+    );
+    assert_eq!(stage(), "acknowledged");
+    // This Abort's stamp but not reading the Abort: not a confirmation.
+    assert!(
+        observe(
+            &state,
+            &stamped_push(0x5eed_0001, 0, crate::types::FlightState::Idle)
+        )
+        .is_err()
+    );
+    assert_eq!(stage(), "acknowledged");
+    // This Abort's stamp, reading Aborted: confirmed by the board's report.
+    observe(
+        &state,
+        &stamped_push(0x5eed_0001, 0, crate::types::FlightState::Aborted),
+    )
+    .unwrap();
+    let row = crate::abort_progress::snapshot(1 << AB).unwrap().boards[0].clone();
+    assert_eq!(row.stage, "confirmed");
+    assert_eq!(row.confirmed_by.as_deref(), Some("board_report"));
+    // Still never a readback row, nor launch proof.
+    assert!(state.board_recovery.inner.lock().unwrap().values[AB].is_none());
+    assert_eq!(state.board_abort.masks().1 & (1 << AB), 0);
+    assert_ne!(state.board_abort.masks().0 & (1 << AB), 0);
+    // A new press: the old stamp confirms nothing.
+    crate::abort_progress::begin_at_for_test(5, crate::telemetry_task::get_current_timestamp_ms());
+    assert!(
+        observe(
+            &state,
+            &stamped_push(0x5eed_0001, 1, crate::types::FlightState::Aborted)
+        )
+        .is_err()
+    );
+    assert_eq!(stage(), "sent");
+    // A later latch of the same board stamped by another Abort still shows it.
+    let mut later = stamped_push(0x5eed_0002, 1, crate::types::FlightState::Aborted)
+        .payload()
+        .to_vec();
+    later[20..24].copy_from_slice(&10u32.to_le_bytes());
+    let later = Packet::new(
+        crate::telemetry_schema::data_type(STATUS_TYPE),
+        &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+        "AB",
+        127,
+        Arc::from(later),
+    )
+    .unwrap();
+    observe(&state, &later).unwrap();
+    assert_eq!(stage(), "acknowledged");
+}
+
+/// A reply that reads the Abort confirms it only for a query asked after the
+/// press: the board's state as of an earlier query says nothing about this
+/// Abort.
+#[tokio::test]
+async fn only_a_reply_to_a_query_asked_after_the_press_confirms() {
+    let fixture = crate::board_recovery::tests::http_fixture().await;
+    let state = fixture.state.clone();
+    let host = Arc::new(sedsnet::router::Router::new(
+        sedsnet::router::RouterConfig::new([]).with_sender("GS"),
+    ));
+    let side = host.add_side_packed("wire", |_| Ok(()));
+    host.rx_from_side(
+        &sedsnet::discovery::build_discovery_announce(
+            "AB",
+            1,
+            &[crate::telemetry_schema::endpoint(endpoint(
+                Board::ActuatorBoard,
+            ))],
+        )
+        .unwrap(),
+        side,
+    )
+    .unwrap();
+    state.topology_router.set(host).unwrap();
+    let identity = issuer(&state.board_recovery.identity.unwrap());
+    let reply = |nonce: u64| {
+        let mut wire = [0u8; 40];
+        wire[0] = 1;
+        wire[2] = crate::types::FlightState::Aborted as u8;
+        wire[3] = STATE_VALID | 1;
+        wire[4..12].copy_from_slice(&nonce.to_le_bytes());
+        wire[12..20].copy_from_slice(&2u64.to_le_bytes());
+        wire[20..24].copy_from_slice(&3u32.to_le_bytes());
+        wire[24..28].copy_from_slice(&99u32.to_le_bytes());
+        wire[32..40].copy_from_slice(&identity.to_le_bytes());
+        Packet::new(
+            crate::telemetry_schema::data_type(STATUS_TYPE),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "AB",
+            126,
+            Arc::from(wire),
+        )
+        .unwrap()
+    };
+    let stage = || {
+        crate::abort_progress::snapshot(1 << AB).unwrap().boards[0]
+            .stage
+            .clone()
+    };
+    // Asked 2 s before the press, answered after it: not a confirmation.
+    let now_ms = crate::telemetry_task::get_current_timestamp_ms();
+    crate::abort_progress::begin_at_for_test(6, now_ms.saturating_sub(1_000));
+    state.board_recovery.inner.lock().unwrap().queries[AB] = Some(Query {
+        abort_revision: 0,
+        nonce: 41,
+        sent: Stamp::now() - Duration::from_millis(2_000),
+        received: false,
+    });
+    observe(&state, &reply(41)).unwrap();
+    assert_eq!(stage(), "sent");
+    // Asked after the press: its reply reading the Abort confirms it.
+    state.board_recovery.inner.lock().unwrap().queries[AB] = Some(Query {
+        abort_revision: 0,
+        nonce: 42,
+        sent: Stamp::now(),
+        received: false,
+    });
+    observe(&state, &reply(42)).unwrap();
+    let row = crate::abort_progress::snapshot(1 << AB).unwrap().boards[0].clone();
+    assert_eq!(row.stage, "confirmed");
+    assert_eq!(row.confirmed_by.as_deref(), Some("readback"));
+}

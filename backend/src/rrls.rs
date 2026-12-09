@@ -647,6 +647,10 @@ pub struct Mesh {
     clock_origin_ms: u64,
     #[cfg(test)]
     budget_test_clock: Option<u64>,
+    /// Tests: whether an operator Abort is owed, instead of the process-wide
+    /// `comms::abort_owed` (parallel tests share it).
+    #[cfg(test)]
+    abort_owed_for_test: bool,
     session: u32,
     sequence: u32,
     last_health_sent: Option<u64>,

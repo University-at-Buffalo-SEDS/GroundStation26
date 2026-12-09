@@ -105,6 +105,27 @@ pub(crate) fn note_flight_state_exhausted(router: &Router, gone: &[(u64, Vec<u64
     }
 }
 
+/// An older own FLIGHT_STATE write still pending in the ordered stream holds
+/// the station's Aborted write behind it on every side: after landing at 50 %
+/// radio loss an unacknowledged write held the Aborted one from GB and the DAQ
+/// (on wired links) for 7 s, until it ran out of retries. The Aborted value
+/// supersedes every earlier one (boards order writes by stamp and drop older
+/// ones), so the older writes are completed.
+fn retire_superseded_flight_state(router: &Router, aborted: u64) {
+    let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
+    for row in router.export_reliable_pending_stats() {
+        if row.data_type == ty
+            && row.packet_id != aborted
+            && router.complete_reliable(row.packet_id).is_ok()
+        {
+            log::info!(
+                "older FLIGHT_STATE write {} completed: the Aborted write supersedes it",
+                row.packet_id
+            );
+        }
+    }
+}
+
 fn board_names(mask: u8) -> String {
     crate::board_abort::BOARDS
         .iter()
@@ -444,12 +465,13 @@ impl AbortResend {
         // Not yet confirmed: the radio's ABORT copies stay sticky (every
         // safety slot, no time cap) until every AV-bay board reads Aborted.
         crate::comms::set_abort_sticky_owed(true);
-        crate::comms::set_abort_gap_flight_state(
-            router
-                .own_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
-                .filter(|own| own.payload() == [crate::types::NetworkFlightState::Aborted as u8])
-                .map(|own| own.packet_id()),
-        );
+        let own = router
+            .own_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
+            .filter(|own| own.payload() == [crate::types::NetworkFlightState::Aborted as u8]);
+        if let Some(own) = own.as_ref() {
+            retire_superseded_flight_state(router, own.packet_id());
+        }
+        crate::comms::set_abort_gap_flight_state(own.as_ref().map(|own| own.packet_id()));
         let sent = Self::step_abort(armed, router, &seen, owed, unheard);
         // After any ABORT copy of this pass, so the FLIGHT_STATE queues behind
         // it: the Aborted FLIGHT_STATE an owed board never acknowledged (it

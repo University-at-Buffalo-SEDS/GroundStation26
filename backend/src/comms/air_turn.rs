@@ -264,7 +264,11 @@ pub(crate) fn abort_gap_flight_state_for_test() -> Option<u64> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 /// The FLIGHT_STATE=15 frame an ABORT gap copy carries now, if any: the last
-/// one written, only when it is the station's owed own write.
+/// one written, only when it is the station's owed own write. Only the bytes
+/// the SDK wrote, with their reliable header: a copy built from the station's
+/// own value (no reliable header) reached RF first, RF applied it and then
+/// dropped the SDK's own write as a repeat, and relayed nothing to PB and FC
+/// on CAN until a later write 3-4 s on (CAN trace, Abort mid-stream at 30 %).
 pub(super) fn abort_gap_flight_state_frame() -> Option<Vec<u8>> {
     let owed = (*ABORT_GAP_FLIGHT_STATE
         .lock()

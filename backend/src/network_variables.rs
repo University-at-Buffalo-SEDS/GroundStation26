@@ -435,6 +435,10 @@ fn note_flight_state_wire(state: NetworkFlightState) {
     SETTLE.lock().unwrap().last_write = Some(at);
 }
 fn build_flight_state_packet(state: NetworkFlightState, stamp: Stamp) -> Result<Packet> {
+    if state == NetworkFlightState::Aborted {
+        // The AV bay's Abort pushes echo this stamp (abort_progress).
+        crate::abort_progress::note_token(stamp.ms.max(0) as u64);
+    }
     Ok(packet_bytes_at(
         FLIGHT_STATE_TYPE,
         "FLIGHT_STATE",

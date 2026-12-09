@@ -451,9 +451,15 @@ Per mode (the e2e: `python3 tools/firmware_sim_e2e.py --out DIR --mode <mode>`):
 * **HITL**: fill by hand (Nitrogen/Nitrous/NormallyOpen/Dump), AdvanceFlightState to Armed, Launch: the VB opens the
   pilot at T+10 s, the plant lights the motor (no igniter in HITL) and flies; the FC runs its estimator and fires its
   pyro outputs. After Landed the e2e presses Abort and times each board's Abort: shown (in `/api/board_abort`, a
-  pushed latch) and read back (its own query reply since the press, `/api/board-recovery/status`); the AV bay must read
-  back within 3 s. The VB is not expected then: it rides the vehicle and the umbilical is gone (`result.json` `abort`;
-  `FIRMWARE_SIM_E2E_ABORT=0` skips it).
+  pushed latch), read back (its own query reply since the press, `/api/board-recovery/status`) and confirmed (the
+  station's `abort_progress`: its push echoing this Abort's stamp, or that readback;
+  [abort-confirmation.md](abort-confirmation.md)); the AV bay must confirm within 3 s. The VB is not expected then: it
+  rides the vehicle and the umbilical is gone (`result.json` `abort`; `FIRMWARE_SIM_E2E_ABORT=0` skips it).
+  `--abort-only` times one Abort on the pad instead (boards up, `--radio-loss-pct` or `--cut-at-abort-s`, `--settle-s`,
+  Abort) and adds `abort_trace`: per stage, ms after the station's SDK took the Abort, from the boards' native-SITL
+  trace lines (FC's ABORT received, RF's and PB's Aborted FLIGHT_STATE applied, their status pushes and replies) and
+  the station log. With `FIRMWARE_SIM_RADIO_SEED` (another loss pattern per run) and `FIRMWARE_SIM_RADIO_TRACE`
+  (every air packet) it gives the p50/p95 in abort-confirmation.md.
 * **Test fire**: the fill-side boards on the umbilical. Armed comes from the station's own GSE procedure (valve
   self-test, nitrogen test, fill to target), not from manual valve commands; the e2e drives that procedure: a dry
   valve self-test (the e2e closes both supply bottles first, as the self-test confirmation asks), the nitrogen test

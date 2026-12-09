@@ -9,6 +9,11 @@
 //! after any reply that still did not show the Abort. A board's pushed Abort
 //! latch shows it Aborted sooner but is not readback, so it is still asked.
 //!
+//! The AV-bay boards (over the radio) are asked together 600 ms after the
+//! press and re-asked until each one confirms this Abort: by its readback, or
+//! by its own Abort push echoing this Abort's stamp (`crate::abort_progress`,
+//! docs/abort-confirmation.md).
+//!
 //! BOARD_RECOVERY_REQUEST is one ordered SDK stream (one packet in flight per
 //! type, whatever the destination), so an AV-bay query waiting on the radio
 //! holds every umbilical query behind it. The background refresh therefore
@@ -39,14 +44,19 @@ const AV_BAY_ORDER: [usize; 3] = [1, 2, 0];
 /// RRLS relay one query can take its whole 4.8 s retry span.
 const AV_BAY_CONFIRM_WINDOW: Duration = Duration::from_secs(20);
 /// An AV-bay board that answered without showing the Abort is asked again
-/// after this: each radio query holds the one ordered stream.
-const AV_BAY_REQUERY: Duration = Duration::from_secs(2);
-/// An AV-bay Abort owner not shown Aborted this long after the press is asked
-/// even while the umbilical readback is still open. A board's own Abort status
-/// push is 4 copies over 1.2 s: in the T30 fullnet all four were lost at 30%
-/// loss and the station showed FC Aborted only 11.7 s after it latched
-/// (radio-sched-sim: never-shown cycles 5/300 -> 0 at 30% loss, 59 -> 1 at 50%).
-const AV_BAY_EARLY: Duration = Duration::from_millis(1500);
+/// after this (BOARD_RECOVERY_REQUEST is Unordered: a query holds no other).
+/// Its first query often reaches it before the ABORT copies do.
+const AV_BAY_REQUERY: Duration = Duration::from_millis(1_000);
+/// The AV bay is first asked this long after the press: the Abort's own
+/// writes (ABORT, the Aborted FLIGHT_STATE) take the station's first radio
+/// gaps, and the boards' own stamped Abort pushes usually confirm before it.
+/// Asked at the press, the queries once held the Aborted FLIGHT_STATE's first
+/// write behind them (abort-loss c1-0-s27).
+const AV_BAY_FIRST_ASK: Duration = Duration::from_millis(600);
+/// An AV-bay query unanswered this long is asked again with a fresh nonce
+/// (the superseded one's reply still counts): the query or its reply was
+/// lost past the SDK's own retries' useful life for a prompt confirmation.
+const AV_BAY_LOST: Duration = Duration::from_millis(2_000);
 
 /// Bumped each time a BOARD_RECOVERY_REQUEST head gave up its retries. The
 /// SDK drops the queued tail with it, so every prompt query asked before the
@@ -182,13 +192,17 @@ impl AbortConfirmRefresh {
         }
         self.av_bay_since.is_some()
     }
-    /// Ask the next AV-bay board that owes its Abort readback. Returns the
-    /// mask (BOARDS order) of the board a query went to.
+    /// Ask every AV-bay board that still owes its Abort confirmation and is
+    /// due. Returns the mask (BOARDS order) of the boards a query went to.
     ///
     /// This is Abort confirmation, not background refresh: the degraded-link
-    /// pause and the read-only backoff do not apply. The umbilical readback
-    /// goes first until AV_BAY_EARLY, and one readback query is in flight at
-    /// a time (a background AV-bay query in flight is not waited for).
+    /// pause and the read-only backoff do not apply. The AV-bay boards are
+    /// asked together, AV_BAY_FIRST_ASK after the press (BOARD_RECOVERY_REQUEST is
+    /// Unordered, so an AV-bay query holds no umbilical one): asking one board
+    /// at a time behind the umbilical readback, each waiting out a lost query
+    /// for 3 s or a not-yet-Aborted reply for 2 s, confirmed the AV bay 4-15 s
+    /// after the press at 30-50 % radio loss. A board whose own Abort push
+    /// confirmed this Abort (abort_progress) is not asked.
     pub(crate) fn poll_av_bay(&mut self, state: &Arc<AppState>) -> u8 {
         let active = self.av_bay_active();
         crate::comms::set_abort_readback_active(active && !crate::rrls::is_rrls());
@@ -198,18 +212,14 @@ impl AbortConfirmRefresh {
         let Some(since) = self.av_bay_since else {
             return 0;
         };
-        // The umbilical readback goes first (an AV-bay query ahead of it would
-        // hold it in the one ordered stream) until AV_BAY_EARLY has passed.
-        let early = Stamp::now()
+        if Stamp::now()
             .checked_duration_since(since)
-            .is_some_and(|age| age >= AV_BAY_EARLY);
-        if self.active() && !early {
+            .is_none_or(|age| age < AV_BAY_FIRST_ASK)
+            || state.topology_router.get().is_none()
+        {
             return 0;
         }
-        if state.topology_router.get().is_none() {
-            return 0;
-        }
-        let aborted = abort_read_back_since(state, since);
+        let aborted = abort_read_back_since(state, since) | crate::abort_progress::confirmed_mask();
         self.av_bay_owed &= scope::mode_scope(crate::station_mode::local_mode())
             & crate::board_abort::present_mask(state)
             & !aborted;
@@ -218,62 +228,32 @@ impl AbortConfirmRefresh {
         }
         let now = Stamp::now();
         let generation = query_stream_generation();
-        // One readback query in flight at a time: an owed board asked since
-        // the Abort whose reply is still due. BOARD_RECOVERY_REQUEST is
-        // Unordered, so a background AV-bay query in flight holds nothing
-        // back and is not waited for.
-        let readback_in_flight = {
-            let inner = state.board_recovery.inner.lock().unwrap();
-            AV_BAY_ORDER.into_iter().any(|at| {
-                self.av_bay_owed & (1 << at) != 0
-                    && self.asked_generation[at] == generation
-                    && inner.queries[at].as_ref().is_some_and(|query| {
-                        query.sent.checked_duration_since(since).is_some()
-                            && !query.received
-                            && now
-                                .checked_duration_since(query.sent)
-                                .is_none_or(|age| age < CONFIRM_LOST)
-                    })
-            })
-        };
-        if readback_in_flight {
-            return 0;
-        }
-        // The owed, due board asked longest ago goes next (never asked since
-        // the Abort first, then in AV_BAY_ORDER), so a silent board that
-        // keeps coming due cannot starve the others.
-        let next = {
+        // Every owed board that is due: not asked since the press, answered
+        // without the Abort AV_BAY_REQUERY ago, or unanswered AV_BAY_LOST ago.
+        let due = {
             let inner = state.board_recovery.inner.lock().unwrap();
             AV_BAY_ORDER
                 .into_iter()
-                .enumerate()
-                .filter(|&(_, at)| {
+                .filter(|&at| {
                     self.av_bay_owed & (1 << at) != 0
-                        && query_due(
+                        && av_bay_query_due(
                             inner.queries[at].as_ref(),
                             since,
                             now,
                             self.asked_generation[at] != generation,
-                            AV_BAY_REQUERY,
                         )
                 })
-                .min_by_key(|&(rank, at)| {
-                    // Time from the Abort to this board's latest ask; None
-                    // (not asked since the Abort) sorts first.
-                    let asked = inner.queries[at]
-                        .as_ref()
-                        .and_then(|query| query.sent.checked_duration_since(since));
-                    (asked, rank)
-                })
-                .map(|(_, at)| at)
+                .collect::<Vec<_>>()
         };
-        match next {
-            Some(at) if requery_board_query(state, BOARDS[at]).status() == StatusCode::OK => {
+        due.into_iter().fold(0, |sent, at| {
+            if requery_board_query(state, BOARDS[at]).status() == StatusCode::OK {
                 self.asked_generation[at] = generation;
-                1 << at
+                log::info!("Abort readback: asked {}", BOARDS[at].sender_id());
+                sent | (1 << at)
+            } else {
+                sent
             }
-            _ => 0,
-        }
+        })
     }
 }
 /// Boards (BOARDS mask) whose own query readback shows the Abort, from a
@@ -346,6 +326,24 @@ fn query_due(
         }
         // Not asked since the Abort; an older query cannot show it.
         _ => true,
+    }
+}
+
+/// An AV-bay board's prompt query is due (see `poll_av_bay`).
+fn av_bay_query_due(
+    query: Option<&Query>,
+    since: Stamp,
+    now: Stamp,
+    retired_since_asked: bool,
+) -> bool {
+    match query {
+        Some(query) if query.sent.checked_duration_since(since).is_some() && !query.received => {
+            retired_since_asked
+                || now
+                    .checked_duration_since(query.sent)
+                    .is_some_and(|age| age >= AV_BAY_LOST)
+        }
+        _ => query_due(query, since, now, retired_since_asked, AV_BAY_REQUERY),
     }
 }
 

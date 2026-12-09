@@ -101,6 +101,35 @@ pub(super) fn observe_abort_push(
         std::time::Instant::now(),
         crate::telemetry_task::get_current_timestamp_ms(),
     );
+    crate::abort_progress::note_acknowledged(state, board);
+    Ok(())
+}
+/// Whether a status reads the Abort: the latch flag, or the Aborted state
+/// (RF and PB report the Abort they take from FLIGHT_STATE as their state).
+fn reads_aborted(value: &Readback) -> bool {
+    value.flags & 1 != 0 || value.state == Some(crate::types::FlightState::Aborted as u8)
+}
+/// A board's Abort push that echoes the stamp of one of the current operator
+/// Abort's Aborted FLIGHT_STATE writes as its nonce (`abort_progress::note_token`): the board
+/// latched this Abort. It confirms the Abort for that board (abort_progress)
+/// and raises its Abort like a plain push. It is never a query readback: it
+/// proves no launch, ignition or recovery state and clears nothing.
+fn observe_abort_report(
+    state: &AppState,
+    board: Board,
+    report: Readback,
+) -> Result<(), &'static str> {
+    log::warn!(
+        "{} confirmed this Abort (its push echoes the Abort's stamp, epoch {})",
+        board.sender_id(),
+        report.epoch
+    );
+    state.board_abort.observe_abort(
+        board,
+        std::time::Instant::now(),
+        crate::telemetry_task::get_current_timestamp_ms(),
+    );
+    crate::abort_progress::note_confirmed(state, board, false);
     Ok(())
 }
 /// Called directly at SDK ingress, before DB/GSE work. Normal-runtime time is
@@ -115,8 +144,29 @@ pub(crate) fn observe(state: &AppState, packet: &Packet) -> Result<(), &'static 
     {
         return Err("Wrong recovery status destination");
     }
-    if let Some(push) = Readback::decode_wire(packet.payload()).filter(|value| value.nonce == 0) {
-        return observe_abort_push(state, board, push);
+    if let Some(push) = Readback::decode_wire(packet.payload()) {
+        if push.nonce == 0 {
+            return observe_abort_push(state, board, push);
+        }
+        if reads_aborted(&push) && crate::abort_progress::is_token(push.nonce) {
+            return observe_abort_report(state, board, push);
+        }
+        // A stamped push of another Abort (an earlier press, or a stamp this
+        // station never wrote) answers no query: it still shows the latch,
+        // as a plain push does, and confirms nothing.
+        let asked = {
+            let inner = state.board_recovery.inner.lock().unwrap();
+            [&inner.queries[at], &inner.previous[at]]
+                .into_iter()
+                .any(|query| {
+                    query
+                        .as_ref()
+                        .is_some_and(|query| query.nonce == push.nonce)
+                })
+        };
+        if push.flags & 1 != 0 && !asked {
+            return observe_abort_push(state, board, push);
+        }
     }
     let value = Readback::decode(packet.payload()).ok_or("Malformed recovery status")?;
     if value.flags & 0x40 != 0
@@ -199,12 +249,30 @@ pub(crate) fn observe(state: &AppState, packet: &Packet) -> Result<(), &'static 
     let observed_after = query.sent;
     let abort_revision = query.abort_revision;
     let accepted = value.clone();
+    // A reply to a query sent after the operator Abort that reads it confirms
+    // the Abort for this board (abort_progress).
+    let query_age_ms = now
+        .checked_duration_since(observed_after)
+        .map_or(0, |age| age.as_millis().min(u64::MAX as u128) as u64);
+    let confirms = reads_aborted(&value)
+        && crate::abort_progress::press_ms().is_some_and(|press| {
+            crate::telemetry_task::get_current_timestamp_ms().saturating_sub(query_age_ms) >= press
+        });
+    if reads_aborted(&value) {
+        log::info!(
+            "{} read back its Abort latch ({query_age_ms} ms after the query)",
+            board.sender_id(),
+        );
+    }
     inner.values[at] = Some(Observation {
         value,
         received: now,
         observed_after,
     });
     drop(inner);
+    if confirms {
+        crate::abort_progress::note_confirmed(state, board, true);
+    }
     // The FC's readback carries its detailed phase (Ascent..Recovery): the
     // only place the GS learns it under the state-split contract.
     if board == Board::FlightComputer
@@ -286,6 +354,14 @@ pub(crate) fn sequence_board_display(
 pub(crate) fn receive_status(state: &AppState, packet: &Packet) {
     coordinator::retain_status(state, packet);
     if let Err(reason) = observe(state, packet) {
+        if let Some(board) = state.board_from_network_sender(packet.sender())
+            && matches!(
+                board,
+                Board::FlightComputer | Board::PowerBoard | Board::RFBoard
+            )
+        {
+            log::info!("{} status not taken: {reason}", board.sender_id());
+        }
         let mut inner = state.board_recovery.inner.lock().unwrap();
         inner.rejected_statuses = inner.rejected_statuses.saturating_add(1);
         inner.last_rejection = Some(reason);

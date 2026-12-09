@@ -212,6 +212,12 @@ def main() -> int:
                    help="thrust source: this long after Launch lose every radio air packet for --cut-stream-s, so the "
                         "FC misses the stream and falls back to the predicted curve for good")
     p.add_argument("--cut-stream-s", type=float, default=4.0, help="thrust source: length of the radio cut (default 4 s)")
+    p.add_argument("--abort-only", action="store_true",
+                   help="only time the Abort on the pad: boards up, --radio-loss-pct (or --cut-at-abort-s), settle, Abort, "
+                        "then the per-board trace (abort_trace in result.json); repeat with FIRMWARE_SIM_RADIO_SEED")
+    p.add_argument("--settle-s", type=float, default=20.0, help="--abort-only: wait this long with the loss on before the Abort")
+    p.add_argument("--cut-at-abort-s", type=float, default=None,
+                   help="--abort-only: lose every radio packet from this long before the Abort until 4 s after it began")
     a = p.parse_args()
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -249,7 +255,9 @@ def main() -> int:
             st.log("interactive: station running", origin=st.origin, token_file=str(out / "token"))
             proc.wait()
             return 0
-        if a.mode == "integrated_ground_test" and a.igt_source == "thrust":
+        if a.abort_only:
+            scenario_abort_only(st, check, result)
+        elif a.mode == "integrated_ground_test" and a.igt_source == "thrust":
             scenario_igt_thrust(st, check, result)
         else:
             SCENARIOS[a.mode](st, check, result)
@@ -578,14 +586,21 @@ def abort_readback(st: Station, check, result, boards=None, timeout_s=30.0, av_b
         boards = [b for b in BOARDS if b != "VB" or st.plant().get("umbilical_attached", True)]
     t0 = st.now()
     code, body = st.command("Abort")
-    shown, readback = {}, {}
-    while st.now() - t0 < timeout_s and len(readback) < len(boards):
+    shown, readback, confirmed, progress = {}, {}, {}, {}
+    while st.now() - t0 < timeout_s and (len(readback) < len(boards) or len(confirmed) < len(boards)):
         elapsed = st.now() - t0
         c1, snap = st.api("/api/board_abort")
         if c1 == 200 and isinstance(snap, dict):
             for e in snap.get("active_errors") or []:
                 if e.get("board") in boards and e.get("board") not in shown:
                     shown[e["board"]] = round(elapsed, 2)
+            # the station's per-board Abort progress (abort_progress.rs): confirmed is the board's own report tied
+            # to this press (its push echoing the Abort's stamp, or a query reply after the press)
+            for row in (snap.get("abort_progress") or {}).get("boards") or []:
+                b = row.get("board")
+                progress[b] = row
+                if b in boards and b not in confirmed and row.get("stage") == "confirmed":
+                    confirmed[b] = round(elapsed, 2)
         c2, rec = st.api("/api/board-recovery/status")
         if c2 == 200 and isinstance(rec, dict):
             for row in rec.get("boards") or []:
@@ -597,14 +612,103 @@ def abort_readback(st: Station, check, result, boards=None, timeout_s=30.0, av_b
                     shown.setdefault(b, round(elapsed, 2))
         time.sleep(0.2)
     result["abort"] = {"http": code, "boards": boards, "shown_s": shown, "readback_s": readback,
-                       "missing": [b for b in boards if b not in readback]}
+                       "confirmed_s": confirmed, "progress": progress,
+                       "missing": [b for b in boards if b not in readback and b not in confirmed]}
     st.log("Abort readback", **result["abort"])
-    check(f"Abort: every reachable board ({', '.join(boards)}) reads back Aborted", code in (200, 202) and len(readback) == len(boards),
-          readback_s=readback, shown_s=shown, http=code)
-    av = [readback.get(b) for b in ("FC", "PB", "RF") if b in boards]
-    check(f"Abort: the AV bay (FC, PB, RF) reads back within {av_bound_s:.0f} s",
-          all(x is not None and x <= av_bound_s for x in av), readback_s=readback)
+    first = {b: min(x for x in (readback.get(b), confirmed.get(b)) if x is not None)
+             for b in boards if b in readback or b in confirmed}
+    result["abort"]["first_confirmed_s"] = first
+    check(f"Abort: every reachable board ({', '.join(boards)}) confirms the Abort (its push for this Abort or its readback)",
+          code in (200, 202) and len(first) == len(boards), readback_s=readback, confirmed_s=confirmed, shown_s=shown, http=code)
+    av = [first.get(b) for b in ("FC", "PB", "RF") if b in boards]
+    check(f"Abort: the AV bay (FC, PB, RF) confirms within {av_bound_s:.0f} s",
+          all(x is not None and x <= av_bound_s for x in av), first_confirmed_s=first, readback_s=readback)
     return readback
+
+
+def abort_trace(st: Station, result) -> dict:
+    """Per-stage Abort timing from the logs, in ms after the station's SDK took the operator Abort (station.log
+    "manual Abort accepted by SDK"): the boards' SIM_TRACE lines (native SITL only, on the station's clock: RF/PB
+    "flight_state aborted applied"; "status" reading the Abort, nonce 0 = a plain Abort push, else a stamped push or
+    a query reply; FC's first such status marks its latch) and the station's "pushed its Abort latch" / "read back its
+    Abort latch" lines. One run, the first Abort."""
+    import datetime as dt
+    import re
+    diag = st.out / "station-mode" / "firmware-sim" / "run" / "diagnostics"
+    t0 = None
+    station = {}
+    for line in (st.out / "station.log").read_text(errors="replace").splitlines():
+        m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d)\s", line)
+        if not m:
+            continue
+        ms = dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S.%f%z").timestamp() * 1000.0
+        if t0 is None and "manual Abort accepted by SDK" in line:
+            t0 = ms
+        if t0 is None:
+            continue
+        for b in ("FC", "RF", "PB"):
+            if f"] {b} pushed its Abort latch" in line or f" {b} pushed its Abort latch" in line:
+                station.setdefault(f"{b}_push_seen", ms - t0)
+            if f" {b} read back its Abort latch" in line:
+                station.setdefault(f"{b}_readback_seen", ms - t0)
+            if f"Abort readback: asked {b}" in line:
+                station.setdefault(f"{b}_first_ask", ms - t0)
+    boards = {}
+    for node, b in (("flight", "FC"), ("rf", "RF"), ("power", "PB")):
+        f = diag / f"native-{node}.log"
+        rows = {}
+        for line in (f.read_text(errors="replace").splitlines() if f.exists() else []):
+            m = re.search(r"trace vms=(\d+) utc=(\d+)\.(\d{3}) (.*)$", line)
+            if not m or t0 is None:
+                continue
+            at, what = int(m.group(2)) * 1000 + int(m.group(3)) - t0, m.group(4)
+            if at < -2000:
+                continue
+            if what.startswith("flight_state aborted"):
+                rows.setdefault("acted", at)
+            sm = re.match(r"status op=(\d+) nonce=([0-9a-f]+) result=(\d+) flags=0x([0-9a-f]+) state=(\d+)", what)
+            if sm and (int(sm.group(4), 16) & 1 or sm.group(5) == "15") and at >= 0:
+                # nonce 0: a plain Abort push; else a stamped push or a query reply
+                key = "push_sent" if int(sm.group(2), 16) == 0 else "status_sent"
+                rows.setdefault(key, at)
+                rows[key + "_n"] = rows.get(key + "_n", 0) + 1
+        boards[b] = {**rows, **{k.split("_", 1)[1]: v for k, v in station.items() if k.startswith(b + "_")}}
+    out = {"t0_found": t0 is not None, "boards": boards}
+    result["abort_trace"] = out
+    st.log("Abort trace", **out)
+    return out
+
+
+def scenario_abort_only(st, check, result):
+    """Time one Abort on the pad (the AV bay is on the radio only) under --radio-loss-pct or a cut around it."""
+    a = st.args
+    boards_up(st, check)
+    st.wait(lambda: fc_phase(st), 60, "FC phase", poll=2)
+    if a.radio_loss_pct:
+        code, body = st.api("/api/firmware-sim/control", {"faults": {"radio_loss_pct": a.radio_loss_pct}})
+        check("the plant takes the radio loss", code == 200, http=code, body=body)
+    result["radio_loss_pct"] = a.radio_loss_pct
+    st.sleep(a.settle_s)
+    if a.cut_at_abort_s is not None:
+        st.api("/api/firmware-sim/control", {"faults": {"radio_loss_pct": 100.0}})
+        t_cut = st.now()
+        st.sleep(a.cut_at_abort_s)
+    abort_box = {}
+
+    def restore():
+        # the cut ends 4 s after it began, whatever the Abort readback loop is doing
+        import threading
+
+        def run():
+            while st.now() - t_cut < 4.0:
+                time.sleep(0.05)
+            abort_box["restored"] = st.api("/api/firmware-sim/control", {"faults": {"radio_loss_pct": a.radio_loss_pct}})[0]
+        threading.Thread(target=run, daemon=True).start()
+    if a.cut_at_abort_s is not None:
+        restore()
+    abort_readback(st, check, result, boards=["FC", "RF", "PB"], timeout_s=40.0)
+    st.sleep(2.0)
+    abort_trace(st, result)
 
 
 def scenario_hitl(st, check, result):
@@ -1178,8 +1282,15 @@ def scenario_igt_thrust(st, check, result):
               igt=off)
         return
     final = result.get("stream_last") or {}
+    # The FC's detailed phase (Ascent, Coast) reaches the station only in its status readbacks. A radio cut through
+    # the boost hides Ascent, and after the cut the station holds its AV-bay background queries until the direct path
+    # has been healthy for several seconds (board_recovery/readonly_queries.rs), which can outlast a short coast: the
+    # station then shows the FC's network state (In flight) up to Descent. A cut run accepts that.
+    flew = any("Ascent" in p or "Coast" in p for _, p in phases) or (
+        a.cut_stream_at_s is not None and any(p == "In flight" for _, p in phases)
+        and any(p in ("Descent", "Reefing") for _, p in phases))
     check("the FC flies the stand's thrust: Ascent, apogee and Landed on the simulated flight",
-          any("Ascent" in p or "Coast" in p for _, p in phases) and any(p in ("Landed", "Recovery") for _, p in phases)
+          flew and any(p in ("Landed", "Recovery") for _, p in phases)
           and (apogee or 0) > 300, phases=phases, apogee_m=apogee)
     # the FC's last word on the stream: under loss its status can be stale by the landing ("no_status")
     reported = [s for _, s in states if s != "no_status"]

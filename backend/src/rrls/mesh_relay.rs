@@ -25,6 +25,8 @@ impl Mesh {
             clock_origin_ms: crate::simulation_clock_ms().unwrap_or(0),
             #[cfg(test)]
             budget_test_clock: None,
+            #[cfg(test)]
+            abort_owed_for_test: false,
             session,
             sequence: 0,
             last_health_sent: None,
@@ -189,6 +191,20 @@ impl Mesh {
                 self.set_relay(true, now, RelayReason::DirectLost { gap_ms: gap });
             }
         } else {
+            // An operator Abort not yet confirmed by the AV bay takes the
+            // direct path back at the first direct AV-bay frame: in relay the
+            // station sends nothing direct, and with no RRLS on the air (or
+            // one that does not hear the AV bay) the Abort's copies and the
+            // readback stopped for the whole RESTORE_MS after a 4 s cut
+            // (the AV bay confirmed 12 s after the press).
+            if self.role == Role::Primary
+                && gap < DIRECT_GAP_MS
+                && self.last_direct.is_some()
+                && self.abort_owed()
+            {
+                self.set_relay(false, now, RelayReason::AbortDirectHeard);
+                return;
+            }
             let continuous = self
                 .direct_since
                 .filter(|_| gap < DIRECT_GAP_MS)
@@ -207,6 +223,13 @@ impl Mesh {
                 );
             }
         }
+    }
+    /// An operator Abort is owed to the AV bay (`comms::abort_owed`).
+    fn abort_owed(&self) -> bool {
+        #[cfg(test)]
+        return self.abort_owed_for_test;
+        #[cfg(not(test))]
+        crate::comms::abort_owed()
     }
     pub(super) fn set_relay(&mut self, fallback: bool, now: u64, reason: RelayReason) {
         if self.role == Role::Primary {
@@ -422,6 +445,7 @@ pub(crate) enum RelayReason {
     DirectLost { gap_ms: u64 },
     DirectRestored { continuous_ms: u64 },
     RadioTestAbortEscape,
+    AbortDirectHeard,
 }
 impl RelayReason {
     pub(crate) fn describe(self) -> String {
@@ -435,6 +459,9 @@ impl RelayReason {
             ),
             Self::RadioTestAbortEscape => {
                 "the radio test was lifted for an Abort the relay did not confirm".into()
+            }
+            Self::AbortDirectHeard => {
+                "a direct AV-bay frame was heard while an Abort is unconfirmed".into()
             }
         }
     }

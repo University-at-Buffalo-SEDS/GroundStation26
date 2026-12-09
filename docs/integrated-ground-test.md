@@ -743,7 +743,10 @@ one two before it). A batch is resent at most every 400 ms and never once it
 is due at the FC (13.4).
 
 **A lost status.** The FC's status crosses the same radio. Before Launch a
-status older than 3 s stops the upload (and the view reads `no_status`).
+status older than 3 s stops the upload (and the view reads `no_status`,
+or `stopped` once the FC's ground-test report says its mode is Off: after an
+Abort mid-stream under loss the FC's last stream statuses can all be lost
+while its mode Off report arrives).
 After Launch the live stream carries on from the FC's last Ready, Live or
 Fallback status for up to 15 s, sending the third copies as under loss: at
 50 % loss a 3–5 s gap in the status is common, and stopping then lost the
