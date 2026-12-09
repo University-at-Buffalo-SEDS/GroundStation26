@@ -2,16 +2,16 @@
 """Compact model files from the team's motor design bundle (.myrap) for the hybrid motor model.
 
 Input: the unzipped bundle (preset.yaml + artifacts/cea_surface.npz + artifacts/literal_material_field.npz),
-"Current single-port motor baseline", format hybrid_sim_fixed_motor_replay_preset_v1; the preset itself is
-committed as motor_design/current_single_port_baseline.preset.yaml. The npz files stay out of git (13.5 MB);
-this script records their sha256 and writes what the station and the simulator need:
+"Current single-port motor baseline", format hybrid_sim_fixed_motor_replay_preset_v1. The bundle and the files
+made from it are private and stay out of git. This script records the inputs' sha256 and writes what the station
+and the simulator need to the motor data folder (docs/motor-data.md):
 
-  motors/sweet_v6_cea.json         NASA CEA surface sliced to the preset nozzle's expansion ratio: c*, chamber
+  sweet_v6_cea.json                NASA CEA surface sliced to the preset nozzle's expansion ratio: c*, chamber
                                    gamma, vacuum C_F and exit pressure ratio over chamber pressure (all 20) x
                                    O/F (all 12) x N2O enthalpy (9 liquid + 6 vapour of 36) x ABS mass fraction of
                                    the fuel (all 7). Validated against the full surface at the dropped enthalpies
                                    and expansion-ratio neighbours (max errors in the file).
-  motors/sweet_v6_grain.json       ABS share of the port surface vs radius, from the voxelised gyroid print
+  sweet_v6_grain.json              ABS share of the port surface vs radius, from the voxelised gyroid print
                                    (literal_material_field.npz, 0.35 mm voxels), renormalised so the grain holds
                                    the preset's ABS mass.
 
@@ -27,9 +27,11 @@ import math
 import sys
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-CEA_OUT = HERE / 'motors' / 'sweet_v6_cea.json'
-GRAIN_OUT = HERE / 'motors' / 'sweet_v6_grain.json'
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import motor_data  # noqa: E402
+
+CEA_OUT = motor_data.path(motor_data.CEA)
+GRAIN_OUT = motor_data.path(motor_data.GRAIN)
 LIQUID_H = list(range(0, 18, 2)) + [17]  # liquid N2O states (about -14..+30 C); every other one, plus the warmest
 VAPOUR_H = [18, 21, 24, 27, 30, 35]  # saturated-vapour states (the tail)
 

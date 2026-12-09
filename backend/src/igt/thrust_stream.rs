@@ -882,17 +882,22 @@ fn live_frames(
 pub(crate) fn upload_from_prediction(session: u8, site_alt_m: f64) -> Result<Upload, String> {
     use crate::apogee_planner::flight::{self as flight, Config, Motor};
     let (motor, cfg, source) = match crate::motor_prediction::thrust_upload_basis() {
-        Some((motor, cfg)) => (motor, cfg, "live prediction"),
+        Some((motor, cfg)) => (motor, cfg, "live prediction".to_owned()),
         None => {
             let cfg = Config::reference();
             (
                 Motor::from_config(&cfg.motor, flight::THRUST_CSV),
                 cfg,
-                "reference vehicle and motor (no live prediction yet)",
+                match crate::motor_prediction::unavailable_reason() {
+                    Some(why) => format!(
+                        "reference vehicle and the measured 2026-11-16 thrust curve, no live prediction. {why}"
+                    ),
+                    None => "reference vehicle and motor (no live prediction yet)".to_owned(),
+                },
             )
         }
     };
-    upload_for(session, &cfg, &motor, site_alt_m, source)
+    upload_for(session, &cfg, &motor, site_alt_m, &source)
 }
 
 /// The upload for a vehicle and motor: masses, drag and canopy areas (at

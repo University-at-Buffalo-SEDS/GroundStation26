@@ -9,6 +9,11 @@ an operator. (Example: the station mode challenge shipped without
 `"version": 2` and every in-app mode change failed with "Unsupported mode
 challenge".)
 
+The fixtures are those of a station without the private motor data files
+(docs/motor-data.md), on every machine. Two show the physics motor, the
+`motor_prediction` of `live-prediction/status` and `sim/run-ground-test`: they are
+checked and rewritten only where the files are installed.
+
 Covered: station mode capability, review (in place and restart), confirmation
 receipt, snapshot after a switch and the `StationModeChanged` frame;
 `/api/station_mode`; `/api/board-recovery/status` (viewer and operator);

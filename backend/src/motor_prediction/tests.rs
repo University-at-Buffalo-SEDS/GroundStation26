@@ -26,12 +26,15 @@ pub(super) fn input(target_m: f64, physics: bool) -> solver::Input {
     }
     .snapshot(site, 0, 0);
     solver::Input {
-        physics: physics.then(|| motor::PhysicsMotor {
-            params: hybrid::calibrated(None),
-            sigma_rel: 0.08,
-            residual: None,
-            pad_pa: 91_000.0,
-        }),
+        physics: physics
+            .then(|| hybrid::loaded().unwrap())
+            .map(|model| motor::PhysicsMotor {
+                model,
+                params: model.flight(),
+                sigma_rel: 0.08,
+                residual: None,
+                pad_pa: 91_000.0,
+            }),
         cfg: flight::Config::reference(),
         weather: w,
         fit: motor::MotorFit::fit(&[motor::FitPoint::reference()]),
@@ -151,6 +154,9 @@ pub(super) fn example_inner(t0: i64) -> (Inner, solver::Input) {
 
 #[test]
 fn the_required_impulse_search_is_monotonic_and_converges() {
+    let Some(_) = hybrid::loaded_or_skip() else {
+        return;
+    };
     let input = input(2500.0, true);
     let env = compute::environment(&input);
     let (fm, _, _) = motor_at(&input, 7.0, 15.0, 750.0);
@@ -188,6 +194,9 @@ fn the_required_impulse_search_is_monotonic_and_converges() {
 
 #[test]
 fn the_block_has_phases_curves_and_derived_numbers() {
+    let Some(_) = hybrid::loaded_or_skip() else {
+        return;
+    };
     let input = input(3048.0, true);
     let (p, _) = compute::compute(&input, &basis(8.0, Some(3048.0)));
     let ph = p.phases.as_ref().expect("phases");
@@ -315,6 +324,9 @@ fn auto_flips_to_test_fire_while_the_cell_is_live_in_hitl_too() {
 
 #[test]
 fn the_full_block_is_published_in_every_mode_and_run_kind() {
+    let Some(_) = hybrid::loaded_or_skip() else {
+        return;
+    };
     let t0 = 1_800_000_000_000;
     let (inner, _) = example_inner(t0);
     for mode in MODES {
@@ -416,6 +428,9 @@ fn synthetic_flight(
 
 #[test]
 fn derived_thrust_rebuilds_the_impulse_of_a_known_flight() {
+    let Some(_) = hybrid::loaded_or_skip() else {
+        return;
+    };
     let input = input(3048.0, true);
     let (fm, _, _) = motor_at(&input, 8.0, 15.0, 750.0);
     let env = compute::environment(&input);
@@ -475,6 +490,9 @@ fn derived_thrust_rebuilds_the_impulse_of_a_known_flight() {
 
 #[test]
 fn the_measured_source_switches_and_both_are_published() {
+    let Some(_) = hybrid::loaded_or_skip() else {
+        return;
+    };
     let t0 = 1_800_000_000_000;
     let (mut inner, input) = example_inner(t0);
     // A flight on the same motor, sampled: the derived burn too.

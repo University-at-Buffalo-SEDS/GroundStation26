@@ -475,6 +475,9 @@ def cmd_run(a) -> int:
     cmd = [sys.executable, str(launcher), "--manifest", str(cache / MANIFEST), "--out", a.out, "--mode", a.mode,
            "--igt-dir", str(GS_ROOT / "test-data" / "igt"), "--flight-profile-dir", str(GS_ROOT / "tools" / "flight_profile")]
     cmd += a.extra
+    # the plant's motor reads the station's private data files (docs/motor-data.md)
+    if not os.environ.get("SEDS_MOTOR_DATA_DIR"):
+        os.environ["SEDS_MOTOR_DATA_DIR"] = str(GS_ROOT / "data" / "motor_data")
     # exec: the launcher replaces this process, so it is the supervisor's child and dies with it
     os.execv(sys.executable, cmd)
 

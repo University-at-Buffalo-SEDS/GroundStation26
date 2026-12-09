@@ -81,9 +81,11 @@ pub struct PhysicsSpec {
 }
 
 impl PhysicsSpec {
-    /// The physics motor for a weather (its pad pressure).
-    pub fn motor(&self, cfg: &Config, weather: &Snapshot) -> motor::PhysicsMotor {
-        let mut p = crate::hybrid::calibrated(self.grain.as_deref());
+    /// The physics motor for a weather (its pad pressure); an error without the
+    /// model's data files (docs/motor-data.md).
+    pub fn motor(&self, cfg: &Config, weather: &Snapshot) -> Result<motor::PhysicsMotor, String> {
+        let model = crate::hybrid::loaded()?;
+        let mut p = model.calibrated(self.grain.as_deref())?;
         for (k, v) in &self.values {
             p.set(k, *v);
         }
@@ -91,12 +93,13 @@ impl PhysicsSpec {
             cfg.environment.wind_shear_exponent,
             cfg.environment.wind_profile_cap,
         );
-        motor::PhysicsMotor {
+        Ok(motor::PhysicsMotor {
+            model,
             params: p,
             sigma_rel: self.impulse_sigma_rel,
             residual: None,
             pad_pa: flight::atmosphere(env.site_msl_m, env.temp_offset_k, env.p_sl_pa).1,
-        }
+        })
     }
 }
 
@@ -552,7 +555,11 @@ pub fn landing_area(inputs: &Inputs) -> Option<LandingArea> {
 /// has one, else the impulse-scaling fit.
 pub fn run(model: &Model, inputs: &Inputs) -> Result<Output, String> {
     match &model.physics {
-        Some(p) => run_with(model, inputs, &p.motor(&model.vehicle, &inputs.weather)),
+        // The landing area flies no motor.
+        Some(_) if matches!(inputs.stage, Stage::InFlight | Stage::PostLanding) => {
+            run_with(model, inputs, &model.motor_fit)
+        }
+        Some(p) => run_with(model, inputs, &p.motor(&model.vehicle, &inputs.weather)?),
         None => run_with(model, inputs, &model.motor_fit),
     }
 }

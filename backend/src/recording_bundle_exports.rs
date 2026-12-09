@@ -13,7 +13,7 @@
 //!   that apply to the recording.
 //! - `exports/index.json`: which exports the bundle holds, with the file name
 //!   and window of each.
-//! - `derived/review_inputs.json` (+ `models/hybrid_motor/*.json`): what the
+//! - `derived/review_inputs.json`: what the
 //!   motor/flight review and its exports read, for any window
 //!   (`flight_review::offline`).
 //! - With `?reports=1` ([`reports`]): `exports/report.xlsx` and

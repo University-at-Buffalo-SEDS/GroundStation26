@@ -410,6 +410,9 @@ async fn a_target_apogee_uses_the_solver_and_a_burn_plan_has_no_trajectory() {
     let apogee = plan["summary"]["apogee_m"].as_f64().unwrap();
     assert!((apogee - 2500.0).abs() < 60.0, "{apogee}");
     assert!(plan["dispersion"].is_null());
+    let Some(_) = crate::apogee_planner::hybrid::loaded_or_skip() else {
+        return;
+    };
     let mut burn = request(8.0, 50);
     burn.kind = Some("burn".into());
     burn.motor_model = Some("physics".into());

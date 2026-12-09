@@ -202,7 +202,7 @@ pub(crate) fn hybrid_model_prediction(report: &BurnReport) -> Option<Predicted> 
             99_000.0,
         )
     })?;
-    let sigma = crate::apogee_planner::hybrid_fit::spec_fit().impulse_sigma_rel;
+    let sigma = crate::apogee_planner::hybrid_fit::SPEC_IMPULSE_SIGMA_REL;
     Some(Predicted {
         model: "hybrid_model".into(),
         label: format!(

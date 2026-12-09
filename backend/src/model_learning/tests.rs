@@ -872,6 +872,9 @@ fn a_missed_knee_cannot_wreck_the_phase_model() {
 /// plan flown with the accepted version reports the learned durations.
 #[tokio::test]
 async fn accepted_fires_teach_the_burn_phases_through_the_review_flow() {
+    let Some(_) = crate::apogee_planner::hybrid::loaded_or_skip() else {
+        return;
+    };
     use crate::apogee_planner::tests::rig;
     let r = rig(crate::station_mode::Mode::Normal).await;
     let state = &r.state;

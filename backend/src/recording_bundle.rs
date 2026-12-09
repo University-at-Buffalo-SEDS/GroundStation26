@@ -357,9 +357,11 @@ impl Entries {
         });
     }
     fn add_json(&mut self, path: &str, value: &Value) {
+        let mut value = value.clone();
+        strip_motor_calibration(&mut value);
         self.add(
             path,
-            serde_json::to_vec_pretty(value).unwrap_or_default(),
+            serde_json::to_vec_pretty(&value).unwrap_or_default(),
             "application/json",
             None,
         );
@@ -374,7 +376,10 @@ impl Entries {
     ) -> Option<Value> {
         match fetch(router, headers, route).await {
             Ok(bytes) => {
-                let value = serde_json::from_slice::<Value>(&bytes).ok();
+                let mut value = serde_json::from_slice::<Value>(&bytes).ok();
+                if let Some(v) = value.as_mut() {
+                    strip_motor_calibration(v);
+                }
                 // The route's JSON value with its keys sorted: some routes
                 // serialize hash maps, whose order varies between calls.
                 let bytes = value
@@ -390,6 +395,26 @@ impl Entries {
                 None
             }
         }
+    }
+}
+
+/// A plan's `physics_fit` without its parameter values: they are the private
+/// motor data's calibration, or a fit that starts from it (docs/motor-data.md).
+/// The fit's source, fires and quality stay.
+pub(crate) fn strip_motor_calibration(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(strip_motor_calibration),
+        Value::Object(map) => {
+            for (key, field) in map.iter_mut() {
+                if key == "physics_fit" && field.is_object() {
+                    field["values"] = json!([]);
+                    field["sigma_rel"] = json!([]);
+                } else {
+                    strip_motor_calibration(field);
+                }
+            }
+        }
+        _ => {}
     }
 }
 

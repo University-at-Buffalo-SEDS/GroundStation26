@@ -26,7 +26,8 @@ pub(super) struct Parameters {
     pub vapor_response_psi_s: f64,
     pub dump_liquid_kg_s: f64,
     pub pilot_liquid_kg_s: f64,
-    /// Pilot flow from the hybrid motor model (true) or the fixed `pilot_liquid_kg_s`.
+    /// Pilot flow from the hybrid motor model (true) or the fixed `pilot_liquid_kg_s`
+    /// (also without the model's data files, docs/motor-data.md).
     pub pilot_from_motor_model: bool,
     pub dump_pressure_psi_s: f64,
     pub vent_pressure_psi_s: f64,
@@ -150,18 +151,18 @@ impl Plant {
         self.last_ms = Some(now);
         Ok(())
     }
-    /// The hybrid motor's liquid flow for this plant's gauge pressures (psi).
-    fn motor_ox_flow(tank_psig: f64, vapour_psig: f64) -> f64 {
+    /// The hybrid motor's liquid flow for this plant's gauge pressures (psi); None without the model's data.
+    fn motor_ox_flow(tank_psig: f64, vapour_psig: f64) -> Option<f64> {
         use crate::apogee_planner::hybrid;
-        let params = hybrid::calibrated(None);
+        let model = hybrid::loaded().ok()?;
         let atm = hybrid::ATM;
-        hybrid::ox_flow_at(
-            &params,
-            hybrid::data(),
+        Some(hybrid::ox_flow_at(
+            &model.flight(),
+            &model.data,
             tank_psig * hybrid::PSI + atm,
             vapour_psig.max(1.0) * hybrid::PSI + atm,
             atm,
-        )
+        ))
     }
     fn integrate(&mut self, dt: f64, v: Valves, p: Parameters) {
         let old_headspace = (p.tank_volume_m3 - self.liquid_kg / p.liquid_density_kg_m3)
@@ -174,6 +175,7 @@ impl Plant {
             0.0
         } else if p.pilot_from_motor_model {
             Self::motor_ox_flow(self.pressure_psi(), self.vapor_partial_psi)
+                .unwrap_or(p.pilot_liquid_kg_s)
         } else {
             p.pilot_liquid_kg_s
         };
@@ -229,7 +231,10 @@ mod motor_tests {
         let mut a = Plant::empty();
         a.liquid_kg = 8.0;
         a.vapor_partial_psi = 745.0;
-        let flow = Plant::motor_ox_flow(745.0, 745.0);
+        let Some(_) = crate::apogee_planner::hybrid::loaded_or_skip() else {
+            return;
+        };
+        let flow = Plant::motor_ox_flow(745.0, 745.0).unwrap();
         assert!(flow > 1.0 && flow < 5.0, "about 2 kg/s at 745 psi: {flow}");
         a.step(0, Valves::default(), p).unwrap();
         a.step(

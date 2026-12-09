@@ -133,13 +133,20 @@ fn main() {
     );
 
     // ----------------------------------------------------------------- after
-    let pf = hybrid_fit::spec_fit();
+    let motor_data = match flight_predictor::hybrid::loaded() {
+        Ok(m) => m,
+        Err(why) => {
+            eprintln!("{why}");
+            return;
+        }
+    };
+    let pf = hybrid_fit::spec_fit(motor_data);
     let env = w.environment(
         scaling.vehicle.environment.wind_shear_exponent,
         scaling.vehicle.environment.wind_profile_cap,
     );
     let pad = flight::atmosphere(env.site_msl_m, env.temp_offset_k, env.p_sl_pa).1;
-    let param = hybrid_fit::parameter_impulse_sigma(&pf, None, 8.0, surface_c, 750.0, pad);
+    let param = hybrid_fit::parameter_impulse_sigma(motor_data, &pf, 8.0, surface_c, 750.0, pad);
     let mut physics = scaling.clone();
     physics.physics = Some(PhysicsSpec {
         values: pf.values.clone(),
@@ -216,7 +223,8 @@ fn main() {
         .physics
         .as_ref()
         .unwrap()
-        .motor(&physics.vehicle, &w);
+        .motor(&physics.vehicle, &w)
+        .unwrap();
     let case = Case {
         cfg: &physics.vehicle,
         weather: &w,

@@ -20,6 +20,12 @@ class FlightSimEnvironmentTests(unittest.TestCase):
         self.assets.mkdir()
         (self.assets / "index.html").write_text("<!doctype html><title>fixture</title>")
 
+    def test_a_session_reads_the_stations_motor_data(self):
+        _, env = module.prepare_environment(self.base / "sessions", {}, self.assets)
+        self.assertEqual(env["SEDS_MOTOR_DATA_DIR"], str(ROOT / "data" / "motor_data"))
+        _, env = module.prepare_environment(self.base / "sessions", {"SEDS_MOTOR_DATA_DIR": "/private/motor"}, self.assets)
+        self.assertEqual(env["SEDS_MOTOR_DATA_DIR"], "/private/motor")
+
     def test_fresh_sessions_never_reuse_recording_or_recovery_data(self):
         old, env = module.prepare_environment(self.base / "sessions", {}, self.assets)
         (old / "proof/launch_clock.json").write_text("physical test sentinel")

@@ -656,13 +656,21 @@ pub(crate) fn apply_patch(
     ] {
         finite(v, n).map_err(bad)?;
     }
-    if let Some(g) = &patch.grain {
-        if crate::apogee_planner::hybrid::spec()["grains"]
-            .get(g.as_str())
-            .is_none()
-        {
+    // The grain names are the motor model's: without its data files a new one cannot be checked.
+    if let Some(g) = patch
+        .grain
+        .as_ref()
+        .filter(|g| record.grain.as_ref() != Some(g))
+    {
+        let model = crate::apogee_planner::hybrid::loaded().map_err(|why| {
+            (
+                StatusCode::CONFLICT,
+                format!("The grain was not changed. {why}"),
+            )
+        })?;
+        if !model.has_grain(g) {
             return Err(bad(format!(
-                "unknown grain {g} (see tools/flight_profile/motors/hybrid_motor.json grains)"
+                "unknown grain {g} (see the grains of hybrid_motor.json, docs/motor-data.md)"
             )));
         }
     }

@@ -500,6 +500,15 @@ fn pre_launch(fs: FlightState) -> bool {
     !crate::los_predict::in_flight(fs) && !matches!(fs, FlightState::Landed | FlightState::Recovery)
 }
 
+/// A burn is under way or was just measured.
+fn burning(inner: &Inner, now: i64) -> bool {
+    [&inner.load_cell, &inner.derived].iter().any(|m| {
+        m.as_ref()
+            .and_then(|m| m.ignition_ms)
+            .is_some_and(|t| now - t < FREEZE_MS)
+    })
+}
+
 /// The basis and the prediction, re-run when its inputs change (blocking:
 /// the live predictor's ground tick, off the runtime). `weather` is the
 /// station's resolved weather; `fill_kg`/`tank_psi` the live values.
@@ -520,12 +529,8 @@ pub(crate) fn refresh(
         {
             inner.fill_at_launch = Some(f);
         }
-        let burning = [&inner.load_cell, &inner.derived].iter().any(|m| {
-            m.as_ref()
-                .and_then(|m| m.ignition_ms)
-                .is_some_and(|t| now - t < FREEZE_MS)
-        });
-        if (burning || crate::los_predict::in_flight(fs)) && inner.prediction.is_some() {
+        if (burning(&inner, now) || crate::los_predict::in_flight(fs)) && inner.prediction.is_some()
+        {
             if let Some(p) = inner.prediction.as_mut() {
                 p.frozen = true;
             }
@@ -659,12 +664,25 @@ pub(crate) fn mark_frozen() {
     }
 }
 
-/// Why there is no prediction (the planner's inputs are missing).
+/// The planner's motor cannot fly (the motor model's data files are missing):
+/// the block says why. A prediction of a motor selected before goes, unless a
+/// burn is being compared with it.
 pub(crate) fn unavailable(reason: &str) {
     let mut inner = rt().lock().unwrap();
-    if inner.prediction.is_none() {
-        inner.reason = Some(reason.into());
+    if inner.prediction.is_some() && burning(&inner, now_ms()) {
+        return;
     }
+    inner.prediction = None;
+    inner.ctx = None;
+    inner.key = None;
+    inner.computed_ms = 0;
+    inner.reason = Some(reason.into());
+}
+
+/// Why there is no prediction, while there is none.
+pub(crate) fn unavailable_reason() -> Option<String> {
+    let inner = rt().lock().unwrap();
+    inner.reason.clone().filter(|_| inner.prediction.is_none())
 }
 
 /// The measured burns from the buffered samples (blocking; every second).
@@ -972,6 +990,7 @@ pub(crate) fn watch_summary() -> Option<Value> {
 
 /// Contract fixtures: a block from fixed inputs (the reference vehicle and
 /// motor, calm weather) with a measured load-cell burn and run kind auto.
+/// Needs the motor data files.
 #[cfg(test)]
 pub(crate) fn contract_example(t0: i64) -> Value {
     let (inner, _) = tests::example_inner(t0);

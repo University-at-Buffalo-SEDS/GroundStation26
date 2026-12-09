@@ -20,6 +20,13 @@ async fn ground_runs_predict_and_change_nothing_operational() {
     reset();
     let (root, state) = station().await;
     rt().lock().unwrap().dir = Some(root.0.clone());
+    // Without the private data files (docs/motor-data.md): the measured motor.
+    if planner::hybrid::loaded().is_err() {
+        let mut settings = planner::settings_snapshot(&state);
+        settings.motor_model = "scaling".into();
+        let who = planner::tests::principal(true, true);
+        planner::update_settings(&state, &who, settings).unwrap();
+    }
     let mode = crate::runtime_mode::current();
     let epoch = crate::runtime_mode::epoch();
     let flight = state.local_flight_state_snapshot();

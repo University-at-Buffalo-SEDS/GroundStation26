@@ -8,16 +8,17 @@
 //!   of a plain capture, and the capture's manifest context (label, mode,
 //!   provenance, applied plan and the planner's motor for it). A client
 //!   clips them to the window (`Data::clip`) and runs the same review.
-//! - `models/hybrid_motor/*.json`: the hybrid motor model's spec, CEA table
-//!   and grain profile (`apogee_planner::hybrid`), for the burn report's
-//!   predicted curve; only when the recording has load cells and a tank PT.
+//! The hybrid motor model's data files are private and never go into a bundle
+//! or an export, installed or not (docs/motor-data.md). A burn's predicted
+//! curve therefore comes from the station: offline, the bundle's own review and
+//! default-window exports carry it as the station drew it, and a custom window
+//! that would need a new prediction asks for the station.
 //!
-//! The UI's offline answers equal the station's (`?raster=false`) byte for
-//! byte; `contract_fixtures` checks custom windows of a flight and a test
+//! The UI's other offline answers equal the station's (`?raster=false`) byte
+//! for byte; `contract_fixtures` checks custom windows of a flight and a test
 //! fire.
 use super::data::{Data, read_pool};
 use super::{motor, source_context};
-use crate::burn_report::merge::Channel;
 use crate::recording_replay::sources::{self, Source};
 use crate::state::AppState;
 use serde_json::{Value, json};
@@ -25,7 +26,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub(crate) const INPUTS_PATH: &str = "derived/review_inputs.json";
-pub(crate) const MODEL_DIR: &str = "models/hybrid_motor";
 pub(crate) const FORMAT: &str = "seds-gs-review-inputs";
 
 /// Row types whose payload a review reads (the station-mode context, the
@@ -109,17 +109,6 @@ pub(crate) fn document(
 /// One of this module's bundle entries (left out with `?review=false`).
 pub(crate) fn is_entry(path: &str) -> bool {
     path == INPUTS_PATH
-        || path
-            .strip_prefix(MODEL_DIR)
-            .is_some_and(|rest| rest.starts_with('/'))
-}
-
-/// The hybrid model's predicted curve can apply: load cells and a tank PT.
-fn needs_model(data: &Data, context: &super::SourceContext) -> bool {
-    let inputs = motor::inputs(data, context.extra_daq.clone());
-    inputs.channels.contains_key(&Channel::Tank)
-        && (inputs.channels.contains_key(&Channel::Kg50)
-            || inputs.channels.contains_key(&Channel::Kg1000))
 }
 
 /// The bundle entries (path, bytes, media type) of one recording; none when
@@ -142,24 +131,9 @@ pub(crate) async fn bundle_entries(
     let root = crate::recording_export::directory(state);
     let context = source_context(&root, &source).await;
     let document = document(id, &source, &data, &context);
-    let mut out = vec![(
+    vec![(
         INPUTS_PATH.to_owned(),
         serde_json::to_vec(&document).unwrap_or_default(),
         "application/json",
-    )];
-    if needs_model(&data, &context) {
-        use crate::apogee_planner::hybrid;
-        for (name, text) in [
-            ("hybrid_motor.json", hybrid::SPEC_JSON),
-            ("sweet_v6_cea.json", hybrid::CEA_JSON),
-            ("sweet_v6_grain.json", hybrid::GRAIN_JSON),
-        ] {
-            out.push((
-                format!("{MODEL_DIR}/{name}"),
-                text.as_bytes().to_vec(),
-                "application/json",
-            ));
-        }
-    }
-    out
+    )]
 }

@@ -15,12 +15,15 @@ fn seed_inputs() -> Vec<FitInput> {
 
 #[test]
 fn the_station_fit_of_the_seed_matches_the_python_calibration() {
+    let Some(model) = hybrid::loaded_or_skip() else {
+        return;
+    };
     let inputs = seed_inputs();
     assert_eq!(inputs.len(), 1, "the 2026-11-16 seed is the accepted fire");
     assert!(inputs[0].tank.len() > 50, "the seed ships its tank trace");
-    let fires = fire_data(&inputs);
-    let f = fit(&fires).unwrap();
-    let spec = &hybrid::spec()["calibrated"]["values"];
+    let fires = fire_data(model, &inputs);
+    let f = fit(model, &fires).unwrap();
+    let spec = &model.spec["calibrated"]["values"];
     for (k, v) in &f.values {
         let want = spec[k].as_f64().unwrap();
         assert!(
@@ -38,15 +41,18 @@ fn the_station_fit_of_the_seed_matches_the_python_calibration() {
 
 #[test]
 fn the_residual_is_off_below_three_fires_and_learns_a_bias_above() {
-    let fit = spec_fit();
+    let Some(model) = hybrid::loaded_or_skip() else {
+        return;
+    };
+    let fit = spec_fit(model);
     let inputs = seed_inputs();
-    let one = fire_data(&inputs);
-    assert!(residual(&fit, &one, ResidualHyper::default()).is_none());
+    let one = fire_data(model, &inputs);
+    assert!(residual(model, &fit, &one, ResidualHyper::default()).is_none());
     // Synthetic: three more fires at other fills that all came in 10 % above the physics.
-    let p = fit.params(Some(hybrid::fire_grain()));
+    let p = fit.with_values(model.calibrated(Some(model.fire_grain())).unwrap());
     let mut fires = one.clone();
     for (i, fill) in [4.5, 6.5, 7.5].iter().enumerate() {
-        let b = hybrid::simulate(&p, hybrid::data(), *fill, 0.0, 0.0, p.test_ambient_pa, 0.01);
+        let b = hybrid::simulate(&p, &model.data, *fill, 0.0, 0.0, p.test_ambient_pa, 0.01);
         let mut f = one[0].clone();
         f.id = format!("synthetic-{i}");
         f.fill_kg = *fill;
@@ -55,8 +61,8 @@ fn the_residual_is_off_below_three_fires_and_learns_a_bias_above() {
         f.impulse_sigma_ns = 0.03 * f.impulse_ns;
         fires.push(f);
     }
-    let gp = residual(&fit, &fires, ResidualHyper::default()).unwrap();
-    let area0 = hybrid::data().grain(&p.grain).at(0.0).0;
+    let gp = residual(model, &fit, &fires, ResidualHyper::default()).unwrap();
+    let area0 = model.data.grain(&p.grain).at(0.0).0;
     let (m, v) = gp.predict(&features(6.0, 0.0, 0.0, area0));
     assert!(m > 0.03 && m < 0.12, "learns most of the +10 %: {m}");
     assert!(

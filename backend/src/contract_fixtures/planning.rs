@@ -409,8 +409,10 @@ pub(super) async fn flight_plans(state: &Arc<AppState>, app: &axum::Router, out:
     }
     out.add("los-prediction/idle", live);
     // The live predictor's status (every stage, from fixed inputs) and one stored run.
-    let (status, record) = crate::live_prediction::contract_examples(T0);
-    out.add("live-prediction/status", status);
+    // Its motor block shows the physics motor: `motor_fixtures` checks it.
+    let motor = tracked(LIVE_PREDICTION)["motor_prediction"].clone();
+    let (status, record) = crate::live_prediction::contract_examples(T0, motor);
+    out.add(LIVE_PREDICTION, status);
     out.add("live-prediction/record", record);
     // The simulator's weather settings: a viewer's view, then an operator's
     // manual entry and source change (times pinned).
@@ -760,18 +762,8 @@ pub(super) async fn sim_runs(app: &axum::Router, state: &Arc<AppState>, out: &mu
         r.truncate(5);
     }
     out.add("sim/run-flight", run.clone());
-    let ground = SimRequest {
-        name: Some("Ground test, 50 % loss".into()),
-        kind: Some("ground_test".into()),
-        fill_kg: Some(8.0),
-        motor_model: Some("physics".into()),
-        radio_loss_pct: Some(50.0),
-        seed: Some(2),
-        ..Default::default()
-    };
-    let gt =
-        crate::sim_runs::fixture_run(state, "sim-1767225660000-4e5f6a7b", T0 + 60_000, &ground);
-    out.add("sim/run-ground-test", gt.clone());
+    let gt = tracked(GROUND_TEST_RUN);
+    out.add(GROUND_TEST_RUN, gt.clone());
     let row = |d: &Value| {
         let mut row = d.clone();
         for k in ["result", "plan"] {
@@ -790,8 +782,112 @@ pub(super) async fn sim_runs(app: &axum::Router, state: &Arc<AppState>, out: &mu
     );
 }
 
+/// The Simulator's ground test on the physics motor.
+fn ground_test_run(state: &AppState) -> Value {
+    let request = crate::sim_runs::SimRequest {
+        name: Some("Ground test, 50 % loss".into()),
+        kind: Some("ground_test".into()),
+        fill_kg: Some(8.0),
+        motor_model: Some("physics".into()),
+        radio_loss_pct: Some(50.0),
+        seed: Some(2),
+        ..Default::default()
+    };
+    crate::sim_runs::fixture_run(state, "sim-1767225660000-4e5f6a7b", T0 + 60_000, &request)
+}
+
+/// A test fire's bundle from a station with the data files and a computed
+/// plan: none of the files, and none of the calibration's values.
+async fn a_bundle_leaves_the_motor_data_out(
+    root: &Path,
+    state: &Arc<AppState>,
+    model: &crate::apogee_planner::hybrid::Loaded,
+) {
+    let plan = crate::apogee_planner::compute(state, None).unwrap();
+    assert!(plan.physics_fit.is_some());
+    let capture = "2027-01-15_09-00-00_fire";
+    crate::burn_report::tests::capture_folder(root, capture, "test_fire", true).await;
+    let id = crate::recording_store::RecordingId::event_id(
+        crate::recording_store::EventKind::Launch,
+        capture,
+    );
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("Authorization", "Bearer viewer-token".parse().unwrap());
+    let options = crate::recording_bundle::Options {
+        records: Some(false),
+        ..Default::default()
+    };
+    let bundle = crate::recording_bundle::build(state.clone(), &headers, &id, &options, T0)
+        .await
+        .unwrap();
+    let mut entries = crate::flight_review::zip::read(&bundle);
+    let nested: Vec<_> = entries
+        .iter()
+        .filter(|e| e.0.ends_with(".zip"))
+        .flat_map(|e| crate::flight_review::zip::read(&e.1))
+        .collect();
+    entries.extend(nested);
+    let planner = entries
+        .iter()
+        .find(|e| e.0 == "derived/apogee_planner.json")
+        .unwrap();
+    let planner: Value = serde_json::from_slice(&planner.1).unwrap();
+    assert_eq!(planner["last_plan"]["physics_fit"]["values"], json!([]));
+    let calibrated: Vec<String> = model.spec["calibrated"]["values"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(Value::to_string)
+        .filter(|v| v.len() >= 7)
+        .collect();
+    assert!(!calibrated.is_empty());
+    for (name, bytes) in &entries {
+        assert!(!name.contains("hybrid_motor") && !name.contains("sweet_v6"));
+        let text = String::from_utf8_lossy(bytes);
+        assert!(!calibrated.iter().any(|v| text.contains(v)), "{name}");
+    }
+}
+
+/// The examples of the physics motor, checked or rewritten with its data files.
+async fn motor_fixtures(model: &crate::apogee_planner::hybrid::Loaded) {
+    let root = TestDirectory::new();
+    let state = station(&root.0).await;
+    // The motor is fitted to the seeded fires.
+    crate::fire_archive::ensure_seeded(&crate::fire_archive::data_dir(&state)).unwrap();
+    {
+        let _mode = thread_mode(Mode::Normal);
+        a_bundle_leaves_the_motor_data_out(&root.0, &state, model).await;
+    }
+    let mut status = tracked(LIVE_PREDICTION);
+    status["motor_prediction"] = crate::motor_prediction::contract_example(T0);
+    let _mode = thread_mode(Mode::Testing);
+    let _sim = crate::flight_sim::test_support::thread_sim(true);
+    for (name, value) in [
+        (LIVE_PREDICTION, status),
+        (GROUND_TEST_RUN, ground_test_run(&state)),
+    ] {
+        let text = format!("{}\n", serde_json::to_string_pretty(&value).unwrap());
+        let path = fixture_dir().join(format!("{name}.json"));
+        let same = std::fs::read_to_string(&path).unwrap() == text;
+        if !same && std::env::var(UPDATE_ENV).as_deref() == Ok("1") {
+            std::fs::write(&path, text).unwrap();
+        } else {
+            assert!(same, "{name} is stale; regenerate with {UPDATE_ENV}=1");
+        }
+    }
+}
+
 #[tokio::test]
 async fn contract_fixtures_match_the_backend() {
+    use crate::apogee_planner::hybrid;
+    if std::env::var(hybrid::DATA_DIR_ENV).as_deref() != Ok(crate::motor_data_tests::NO_DATA)
+        && let Some(model) = hybrid::loaded_or_skip()
+    {
+        motor_fixtures(model).await;
+    }
+    if !crate::motor_data_tests::without_data() {
+        return;
+    }
     let _mode = thread_mode(Mode::Normal);
     let root = TestDirectory::new();
     let state = station(&root.0).await;

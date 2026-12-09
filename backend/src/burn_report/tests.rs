@@ -792,6 +792,10 @@ fn reports_keep_the_tank_trace_and_the_hybrid_model_prediction() {
         "{:?}",
         r.tank_curve[0]
     );
+    if crate::apogee_planner::hybrid::loaded_or_skip().is_none() {
+        assert!(r.predicted.is_none(), "no data files, no prediction");
+        return;
+    }
     let p = r.predicted.as_ref().expect("the model's prediction");
     assert!(
         (p.fill_kg - 5.65).abs() < 0.05 && (p.tank_c + 3.1).abs() < 0.5,

@@ -335,6 +335,8 @@ impl MotorModel for PhysicsMotor {
 /// station's fit values, its impulse uncertainty and the learned residual when there is one.
 #[derive(Clone)]
 pub struct PhysicsMotor {
+    /// The model's data files: without them there is no physics motor (docs/motor-data.md).
+    pub model: &'static crate::hybrid::Loaded,
     pub params: crate::hybrid::Params,
     pub sigma_rel: f64,
     pub residual: Option<crate::hybrid_fit::Gp>,
@@ -390,7 +392,7 @@ pub fn physics_burn_for_fill(
     p.tank_volume_l = tank_volume_l;
     let b = hybrid::simulate(
         &p,
-        hybrid::data(),
+        &pm.model.data,
         fill_kg,
         tank_c,
         supercharge_psig,
@@ -400,7 +402,7 @@ pub fn physics_burn_for_fill(
     let (t, f, pl) = hybrid::curve_for_flight(&b, 0.05);
     let (mut k, mut var) = (impulse_factor, pm.sigma_rel.powi(2));
     if let Some(gp) = &pm.residual {
-        let area0 = hybrid::data().grain(&p.grain).at(0.0).0;
+        let area0 = pm.model.data.grain(&p.grain).at(0.0).0;
         let (mean, v) = gp.predict(&crate::hybrid_fit::features(
             fill_kg,
             supercharge_psig,

@@ -1550,38 +1550,172 @@ pub fn curve_for_flight(b: &Burn, dt_out: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>)
 
 // ------------------------------------------------------------------ committed model files
 
-/// The committed copies of tools/flight_profile/motors/{hybrid_motor,sweet_v6_cea,sweet_v6_grain,hybrid_vectors}.json
-/// (the planner tests check they match tools/).
-pub const SPEC_JSON: &str = include_str!("model/hybrid_motor.json");
-pub const CEA_JSON: &str = include_str!("model/sweet_v6_cea.json");
-pub const GRAIN_JSON: &str = include_str!("model/sweet_v6_grain.json");
-pub const VECTORS_JSON: &str = include_str!("model/hybrid_vectors.json");
+// The model's data files are private (docs/motor-data.md): they are in no repository, build or export. The station
+// and the simulator read them from a local folder when they first need them; without them the model is unavailable
+// and says why.
 
-pub fn spec() -> &'static Value {
-    static SPEC: OnceLock<Value> = OnceLock::new();
-    SPEC.get_or_init(|| serde_json::from_str(SPEC_JSON).expect("model/hybrid_motor.json parses"))
+/// The folder with the model's data files; unset or empty: [`DEFAULT_DATA_DIR`].
+pub const DATA_DIR_ENV: &str = "SEDS_MOTOR_DATA_DIR";
+/// The default folder, under the working directory (git-ignored, in no Docker build context).
+pub const DEFAULT_DATA_DIR: &str = "data/motor_data";
+pub const SPEC_FILE: &str = "hybrid_motor.json";
+pub const CEA_FILE: &str = "sweet_v6_cea.json";
+pub const GRAIN_FILE: &str = "sweet_v6_grain.json";
+/// The test vectors: read by the tests only, a station runs without them.
+pub const VECTORS_FILE: &str = "hybrid_vectors.json";
+/// The version of each file this build flies, as its SHA-256 (`tools/flight_profile/motor_data.py --pin` rewrites
+/// them after a calibration).
+pub const DATA_FILES: [(&str, &str); 4] = [
+    (
+        SPEC_FILE,
+        "9f5cab66d16297c6f06020c5bf67e14353654304e15a5f22b973625803de6c3f",
+    ),
+    (
+        CEA_FILE,
+        "79ed866053b1d77c671f5c91ae92816ccb1066ee48a9924f2319bcfd56ecafa1",
+    ),
+    (
+        GRAIN_FILE,
+        "6db75a8069c3742a5742a995b4bd697b4e3f74cc2507e4ee0eeb2ea9752c4176",
+    ),
+    (
+        VECTORS_FILE,
+        "3efc8c41a26a79d54e3cab958299bf87a761289cb91847a19fb2b26d0aec6396",
+    ),
+];
+
+/// The model's data as read from its folder: every burn needs it, so a motor exists only once the files are read.
+#[derive(Debug)]
+pub struct Loaded {
+    pub spec: Value,
+    pub data: ModelData,
+    flight: Params,
+    fire_grain: String,
 }
 
-pub fn data() -> &'static ModelData {
-    static DATA: OnceLock<ModelData> = OnceLock::new();
-    DATA.get_or_init(|| {
-        ModelData::new(
-            CeaTable::from_json(CEA_JSON).expect("model/sweet_v6_cea.json parses"),
-            AbsProfile::from_json(GRAIN_JSON).expect("model/sweet_v6_grain.json parses"),
-        )
-    })
+impl Loaded {
+    /// Reads and checks the three files a burn needs. The error names the file and its folder, never its contents.
+    pub fn load(dir: &std::path::Path) -> Result<Self, String> {
+        let bad = |name: &str, e: String| unavailable(dir, &format!("{name} is not usable ({e})"));
+        let spec: Value = serde_json::from_str(&read_data_file(dir, SPEC_FILE)?)
+            .map_err(|_| bad(SPEC_FILE, "not JSON".into()))?;
+        let cea = CeaTable::from_json(&read_data_file(dir, CEA_FILE)?)
+            .map_err(|_| bad(CEA_FILE, "not a table".into()))?;
+        let profile = AbsProfile::from_json(&read_data_file(dir, GRAIN_FILE)?)
+            .map_err(|_| bad(GRAIN_FILE, "not a grain profile".into()))?;
+        let flight = Params::from_spec(&spec, None, true).map_err(|e| bad(SPEC_FILE, e))?;
+        let fire_grain = spec["fire_grain_default"]
+            .as_str()
+            .unwrap_or("cylindrical_preset")
+            .to_string();
+        Params::from_spec(&spec, Some(&fire_grain), true).map_err(|e| bad(SPEC_FILE, e))?;
+        Ok(Self {
+            spec,
+            data: ModelData::new(cea, profile),
+            flight,
+            fire_grain,
+        })
+    }
+
+    pub fn has_grain(&self, name: &str) -> bool {
+        self.spec["grains"].get(name).is_some()
+    }
+
+    /// The calibrated parameters with the flight grain.
+    pub fn flight(&self) -> Params {
+        self.flight.clone()
+    }
+
+    /// The calibrated parameters with a grain (None = the flight grain); an unknown grain is an error.
+    pub fn calibrated(&self, grain: Option<&str>) -> Result<Params, String> {
+        match grain {
+            None => Ok(self.flight()),
+            Some(_) => Params::from_spec(&self.spec, grain, true),
+        }
+    }
+
+    pub fn flight_grain(&self) -> &str {
+        self.spec["flight_grain"].as_str().unwrap_or_default()
+    }
+
+    /// The grain the archive's fires burned unless their record says otherwise.
+    pub fn fire_grain(&self) -> &str {
+        &self.fire_grain
+    }
 }
 
-/// The calibrated parameters of the committed spec with a grain (None = the flight grain).
-pub fn calibrated(grain: Option<&str>) -> Params {
-    Params::from_spec(spec(), grain, true).expect("model/hybrid_motor.json has every parameter")
+/// The folder the data files are read from.
+pub fn data_dir() -> std::path::PathBuf {
+    let dir = std::env::var_os(DATA_DIR_ENV)
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| DEFAULT_DATA_DIR.into());
+    std::path::absolute(&dir).unwrap_or_else(|_| dir.into())
 }
 
-/// The grain the archive's fires burned unless their record says otherwise.
-pub fn fire_grain() -> &'static str {
-    spec()["fire_grain_default"]
-        .as_str()
-        .unwrap_or("cylindrical_preset")
+fn unavailable(dir: &std::path::Path, why: &str) -> String {
+    format!(
+        "Motor model unavailable: {why} in {}. Copy the motor data files into that folder and restart (docs/motor-data.md).",
+        dir.display()
+    )
+}
+
+/// One data file of the version this build flies.
+pub fn read_data_file(dir: &std::path::Path, name: &str) -> Result<String, String> {
+    use sha2::Digest;
+    let bytes = std::fs::read(dir.join(name)).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => unavailable(dir, &format!("{name} is missing")),
+        _ => unavailable(dir, &format!("{name} cannot be read ({e})")),
+    })?;
+    let sha: String = sha2::Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let want = DATA_FILES.iter().find(|f| f.0 == name).map_or("", |f| f.1);
+    if sha != want {
+        let why = format!(
+            "{name} is another version (SHA-256 {}, this build needs {})",
+            &sha[..12],
+            want.get(..12).unwrap_or("none")
+        );
+        return Err(unavailable(dir, &why));
+    }
+    String::from_utf8(bytes).map_err(|_| unavailable(dir, &format!("{name} is not text")))
+}
+
+/// The model's data from [`data_dir`], read once; or why the model is unavailable.
+pub fn loaded() -> Result<&'static Loaded, String> {
+    static LOADED: OnceLock<Result<Loaded, String>> = OnceLock::new();
+    LOADED
+        .get_or_init(|| Loaded::load(&data_dir()))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// For tests that need the data files: the model, or None after a line on stderr (past the test harness's capture)
+/// with the test, the count so far and the reason. With [`DATA_DIR_ENV`] set a model that does not load fails the test.
+#[doc(hidden)]
+pub fn loaded_or_skip() -> Option<&'static Loaded> {
+    let why = match loaded() {
+        Ok(m) => return Some(m),
+        Err(e) => e,
+    };
+    assert!(
+        std::env::var_os(DATA_DIR_ENV).is_none_or(|d| d.is_empty()),
+        "{DATA_DIR_ENV} is set but the model does not load: {why}"
+    );
+    skip_test(&format!("{why} Set {DATA_DIR_ENV} to run it."));
+    None
+}
+
+/// Reports a test this run skips because of the motor data folder (its state, present or absent).
+#[doc(hidden)]
+pub fn skip_test(why: &str) {
+    use std::io::Write;
+    static SKIPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = SKIPPED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let thread = std::thread::current();
+    let name = thread.name().unwrap_or("test");
+    let _ = writeln!(std::io::stderr(), "SKIPPED (motor data) #{n} {name}: {why}");
 }
 
 #[cfg(test)]

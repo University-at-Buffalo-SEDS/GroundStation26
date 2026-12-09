@@ -2,8 +2,9 @@
 """Shared test vectors for the hybrid motor model (docs/hybrid-motor-model.md section 8).
 
 hybrid_motor.py is the reference; the station (shared/flight_predictor/src/hybrid.rs) and the firmware
-simulator (FirmwareSimulator src/bay/hybrid_motor.rs) load motors/hybrid_vectors.json in their tests and
-must reproduce every number (pure functions to 1e-9 relative, full burns to 1e-6).
+simulator (FirmwareSimulator src/bay/hybrid_motor.rs) load hybrid_vectors.json in their tests and
+must reproduce every number (pure functions to 1e-9 relative, full burns to 1e-6). The file holds the calibrated
+values: it lives in the private motor data folder (docs/motor-data.md), like its inputs.
 
   python3 tools/flight_profile/hybrid_vectors.py          # rewrite the vectors
   python3 tools/flight_profile/hybrid_vectors.py --check  # exit 1 if they are stale
@@ -17,8 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import hybrid_motor as hm  # noqa: E402
-
-OUT = HERE / 'motors' / 'hybrid_vectors.json'
+import motor_data  # noqa: E402
 
 TEMPS = [200.0, 230.0, 250.0, 263.15, 270.0, 280.0, 293.15, 300.0, 305.0]
 PRESSURES = [5e5, 1.5e6, 2.5e6, 3.5e6, 5e6, 6.5e6]
@@ -119,12 +119,13 @@ def build():
 def main(argv):
     text = json.dumps(build(), indent=1) + '\n'
     if '--check' in argv:
-        if not OUT.exists() or OUT.read_text() != text:
+        if motor_data.read_text(motor_data.VECTORS) != text:
             print('hybrid_vectors.json is stale: run tools/flight_profile/hybrid_vectors.py')
             return 1
         return 0
-    OUT.write_text(text)
-    print(f'wrote {OUT}')
+    out = motor_data.path(motor_data.VECTORS)
+    out.write_text(text)
+    print(f'wrote {out}; then motor_data.py --pin')
     return 0
 
 

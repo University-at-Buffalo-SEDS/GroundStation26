@@ -53,6 +53,9 @@ def prepare_environment(base: Path, inherited: dict[str, str], public_assets: Pa
     for key in BUILD_KEYS:
         if key in inherited:
             env[key] = inherited[key]
+    # The session runs in its own directory: the private motor data (docs/motor-data.md) stays in the station's, read only.
+    env["SEDS_MOTOR_DATA_DIR"] = os.path.abspath(
+        inherited.get("SEDS_MOTOR_DATA_DIR") or Path(__file__).resolve().parent / "data" / "motor_data")
     for key, relative in PATHS.items():
         destination = root / relative
         destination.parent.mkdir(parents=True, exist_ok=True)

@@ -15,6 +15,12 @@
 //!
 //! then copy them into the UI's snapshot (see `docs/backend/contract-fixtures.md`).
 //!
+//! The fixtures are those of a station without the private motor data files
+//! (docs/motor-data.md), whether or not this machine has them: the test runs
+//! itself again without them (`motor_data_tests::without_data`). The two examples that
+//! show the physics motor (`planning::motor_fixtures`) keep their checked-in values
+//! there; they are checked, and rewritten, only where the files are.
+//!
 //! Values that change from run to run (random tickets, boot epochs, clock
 //! readings, process-wide counters) are replaced by fixed placeholders of the
 //! same JSON type; everything else is exactly what the backend sent.
@@ -63,6 +69,15 @@ fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("contract-fixtures")
+}
+
+const LIVE_PREDICTION: &str = "live-prediction/status";
+const GROUND_TEST_RUN: &str = "sim/run-ground-test";
+
+/// A checked-in fixture's value.
+fn tracked(name: &str) -> Value {
+    let path = fixture_dir().join(format!("{name}.json"));
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 /// Collects fixtures by relative path, then checks or rewrites them all.

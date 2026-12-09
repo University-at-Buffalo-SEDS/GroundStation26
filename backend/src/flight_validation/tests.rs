@@ -96,6 +96,9 @@ fn recorded_flights_and_fires_replay() {
             r
         );
     }
+    let Some(_) = planner::hybrid::loaded_or_skip() else {
+        return;
+    };
     let fires = replay::replay_fires(None);
     println!("{fires:?}");
     assert!(!fires.is_empty());

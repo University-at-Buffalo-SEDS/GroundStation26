@@ -450,6 +450,9 @@ fn propellant_split_and_planner_prediction() {
 
 #[test]
 fn the_hybrid_model_prediction_is_preferred_and_carries_the_pressures() {
+    let Some(_) = crate::apogee_planner::hybrid::loaded_or_skip() else {
+        return;
+    };
     let seed = crate::burn_report::tests::real_fire_report();
     let p = motor::hybrid_model_prediction(&seed).unwrap();
     assert_eq!(p.model, "hybrid_model");

@@ -338,6 +338,19 @@ fn elapsed_ms(t: std::time::Instant) -> f64 {
     (t.elapsed().as_secs_f64() * 10_000.0).round() / 10.0
 }
 
+/// The planner's motor cannot fly: its reason is published, and no target or
+/// estimate of a motor selected before stays on screen as if it were current.
+fn no_motor_model(why: &str) {
+    crate::motor_prediction::unavailable(why);
+    let mut inner = rt().lock().unwrap();
+    inner.targets = None;
+    inner.targets_key = None;
+    inner.targets_ms = 0;
+    inner.estimate = None;
+    inner.estimate_at = None;
+    inner.estimate_ms = 0;
+}
+
 /// The ground stages, one step (blocking: run off the runtime).
 pub(crate) fn ground_tick(state: &AppState) {
     let now = now_ms();
@@ -358,10 +371,15 @@ pub(crate) fn ground_tick(state: &AppState) {
         inner.flight_weather = None;
         inner.baro.clear();
     }
-    let prepared = match planner::prepare_with(state, None) {
-        Ok(p) => p,
+    let (prepared, no_motor) = match planner::prepare_with(state, None) {
+        Ok(p) => (p, None),
+        // After landing no motor flies: the landing area needs only the fixes and the wind.
+        Err((_, why)) if post_landing(fs) => match planner::prepare_without_motor(state) {
+            Ok(p) => (p, Some(why)),
+            Err(_) => return,
+        },
         Err((_, why)) => {
-            crate::motor_prediction::unavailable(&why);
+            no_motor_model(&why);
             return;
         }
     };
@@ -392,14 +410,16 @@ pub(crate) fn ground_tick(state: &AppState) {
         tank_psi: rt().lock().unwrap().tank_psi,
     };
     // The motor prediction: every mode and stage, cached by its inputs.
-    crate::motor_prediction::refresh(
-        state,
-        &prepared,
-        &resolved.snapshot,
-        live.fill_kg,
-        live.tank_psi,
-        now,
-    );
+    if no_motor.is_none() {
+        crate::motor_prediction::refresh(
+            state,
+            &prepared,
+            &resolved.snapshot,
+            live.fill_kg,
+            live.tank_psi,
+            now,
+        );
+    }
     if post_landing(fs) {
         let (last_fix, _, stale) = rocket_fix();
         let recovery = Recovery {
@@ -663,7 +683,8 @@ pub(crate) fn path_tick(state: &AppState) {
     let need_predictor = rt().lock().unwrap().predictor.is_none();
     let mut built = None;
     if need_predictor {
-        let Ok(prepared) = planner::prepare_with(state, None) else {
+        // The path ahead coasts and descends: it needs no motor model.
+        let Ok(prepared) = planner::prepare_without_motor(state) else {
             return;
         };
         let resolved = crate::sim_weather::resolve(state, &FlightExtras::default());
@@ -857,7 +878,7 @@ pub(crate) fn view(state: &AppState) -> Value {
 /// Contract fixtures (crate::contract_fixtures): the status with every stage
 /// filled from fixed inputs, and one stored record.
 #[cfg(test)]
-pub(crate) fn contract_examples(t0: i64) -> (Value, Value) {
+pub(crate) fn contract_examples(t0: i64, motor_prediction: Value) -> (Value, Value) {
     use flight_predictor::weather::{Level, Site, Snapshot};
     let model = predict::Model::default();
     let site = Site {
@@ -1118,12 +1139,7 @@ pub(crate) fn contract_examples(t0: i64) -> (Value, Value) {
     inner.targets = Some(targets.clone());
     inner.estimate = Some(estimate);
     (
-        view_of(
-            &inner,
-            FlightState::Landed,
-            crate::motor_prediction::contract_example(t0),
-            "ft",
-        ),
+        view_of(&inner, FlightState::Landed, motor_prediction, "ft"),
         targets,
     )
 }

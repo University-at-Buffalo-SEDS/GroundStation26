@@ -1477,6 +1477,9 @@ async fn main() -> anyhow::Result<()> {
     // Loss-of-signal drift prediction (advisory).
     crate::los_predict::spawn_tick(state.clone());
     // The live predictor (advisory): targets, fill estimate, path, landing area.
+    if let Err(why) = crate::apogee_planner::hybrid::loaded() {
+        log::warn!("{why}");
+    }
     crate::live_prediction::spawn(state.clone());
     crate::recovery_search::spawn_tick(state.clone());
     crate::recovery_search::spawn_push(state.clone());
@@ -2628,6 +2631,8 @@ mod av_bay_schema_contract;
 mod baro_order_tests;
 #[cfg(test)]
 mod contract_fixtures;
+#[cfg(test)]
+mod motor_data_tests;
 #[cfg(test)]
 mod radio_schema_route_tests;
 #[cfg(test)]

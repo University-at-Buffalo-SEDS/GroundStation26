@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Star-grain parameters from the grain STL (motor_design/star_grain.stl), docs/hybrid-motor-model.md section 3.2.
+"""Star-grain parameters from the grain STL (star_grain.stl in the motor data folder, docs/motor-data.md), docs/hybrid-motor-model.md section 3.2.
 
 Slices the (binary, mm) STL with planes normal to its long axis, chains the cut segments into loops, takes the
 innermost loop as the port outline and the outermost as the grain OD, and fits the motor model's star
@@ -16,8 +16,10 @@ import struct
 import sys
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-STL = HERE / 'motor_design' / 'star_grain.stl'
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import motor_data  # noqa: E402
+
+STL = motor_data.path(motor_data.STL)
 
 
 def read_stl(path: Path) -> list[tuple[tuple[float, float, float], ...]]:

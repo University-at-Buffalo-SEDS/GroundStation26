@@ -18,7 +18,7 @@
 //!   else from [`ResidualHyper::default`]. The interface takes any model that
 //!   maps features to (mean, variance), so a small network exported as JSON
 //!   weights can replace the GP later.
-use crate::hybrid::{self, Params};
+use crate::hybrid::{self, Loaded, Params};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
@@ -87,7 +87,7 @@ pub fn conditions(
     }
 }
 
-pub fn fire_data(inputs: &[FitInput]) -> Vec<FireData> {
+pub fn fire_data(model: &Loaded, inputs: &[FitInput]) -> Vec<FireData> {
     inputs
         .iter()
         .filter(|f| f.thrust.len() >= 5 && f.fill_kg > 0.1 && f.impulse_ns > 0.0)
@@ -96,8 +96,8 @@ pub fn fire_data(inputs: &[FitInput]) -> Vec<FireData> {
             let grain = f
                 .grain
                 .clone()
-                .filter(|g| hybrid::spec()["grains"].get(g.as_str()).is_some())
-                .unwrap_or_else(|| hybrid::fire_grain().to_string());
+                .filter(|g| model.has_grain(g))
+                .unwrap_or_else(|| model.fire_grain().to_string());
             FireData {
                 id: f.id.clone(),
                 fill_kg: f.fill_kg,
@@ -130,20 +130,20 @@ fn subsample(curve: &[[f64; 2]], from: f64, step: f64) -> Vec<[f64; 2]> {
     out
 }
 
-fn with_grain(p: &Params, grain: &str) -> Params {
+fn with_grain(model: &Loaded, p: &Params, grain: &str) -> Params {
     let mut q = p.clone();
-    if let Ok(g) = hybrid::GrainCfg::from_spec(hybrid::spec(), grain) {
+    if let Ok(g) = hybrid::GrainCfg::from_spec(&model.spec, grain) {
         q.grain = g;
     }
     q
 }
 
 /// The fire's residuals (hybrid_calibrate.fire_residuals) and its burn.
-pub fn fire_residuals(p: &Params, f: &FireData) -> (Vec<f64>, hybrid::Burn) {
-    let p = with_grain(p, &f.grain);
+pub fn fire_residuals(model: &Loaded, p: &Params, f: &FireData) -> (Vec<f64>, hybrid::Burn) {
+    let p = with_grain(model, p, &f.grain);
     let b = hybrid::simulate(
         &p,
-        hybrid::data(),
+        &model.data,
         f.fill_kg,
         f.tank_c,
         f.supercharge_psig,
@@ -198,9 +198,13 @@ pub struct PhysicsFit {
 }
 
 impl PhysicsFit {
-    /// The calibrated parameters for the flight (or a named) grain with this fit's values.
-    pub fn params(&self, grain: Option<&str>) -> Params {
-        let mut p = hybrid::calibrated(grain);
+    /// The calibrated parameters for the flight grain with this fit's values.
+    pub fn params(&self, model: &Loaded) -> Params {
+        self.with_values(model.flight())
+    }
+
+    /// These parameters with this fit's values.
+    pub fn with_values(&self, mut p: Params) -> Params {
         for (k, v) in &self.values {
             p.set(k, *v);
         }
@@ -251,14 +255,14 @@ fn solve(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
 }
 
 /// Fits the station's archive fires (None when no fire has a thrust curve).
-pub fn fit(fires: &[FireData]) -> Option<PhysicsFit> {
+pub fn fit(model: &Loaded, fires: &[FireData]) -> Option<PhysicsFit> {
     if fires.is_empty() {
         return None;
     }
     let keys = names(fires);
-    let spec = hybrid::spec();
+    let spec = &model.spec;
     let base = Params::from_spec(spec, None, false).ok()?;
-    let start = hybrid::calibrated(None);
+    let start = model.flight();
     let priors: Vec<(f64, f64)> = keys
         .iter()
         .map(|k| {
@@ -277,7 +281,7 @@ pub fn fit(fires: &[FireData]) -> Option<PhysicsFit> {
         let p = params_for(th);
         let mut r = Vec::new();
         for f in fires {
-            r.extend(fire_residuals(&p, f).0);
+            r.extend(fire_residuals(model, &p, f).0);
         }
         for ((x, (mu, s)), _) in th.iter().zip(&priors).zip(&keys) {
             r.push((x - mu) / s);
@@ -362,7 +366,7 @@ pub fn fit(fires: &[FireData]) -> Option<PhysicsFit> {
     let quality = fires
         .iter()
         .map(|f| {
-            let (_, b) = fire_residuals(&p, f);
+            let (_, b) = fire_residuals(model, &p, f);
             let t = b.times();
             let thrust = b.thrust();
             let tank = b.tank_psig();
@@ -421,15 +425,15 @@ pub fn fit(fires: &[FireData]) -> Option<PhysicsFit> {
 /// between the parameters ignored). The fit's `sigma_rel`, else the shipped
 /// calibration's. One burn per parameter plus one.
 pub fn parameter_impulse_sigma(
+    model: &Loaded,
     fit: &PhysicsFit,
-    grain: Option<&str>,
     fill_kg: f64,
     tank_c: f64,
     supercharge_psig: f64,
     pad_pa: f64,
 ) -> f64 {
     let sigmas: Vec<(String, f64)> = if fit.sigma_rel.is_empty() {
-        hybrid::spec()["calibrated"]["sigma_rel"]
+        model.spec["calibrated"]["sigma_rel"]
             .as_object()
             .map(|o| {
                 o.iter()
@@ -440,11 +444,11 @@ pub fn parameter_impulse_sigma(
     } else {
         fit.sigma_rel.clone()
     };
-    let base = fit.params(grain);
+    let base = fit.params(model);
     let ln_i = |p: &Params| {
         hybrid::simulate(
             p,
-            hybrid::data(),
+            &model.data,
             fill_kg,
             tank_c,
             supercharge_psig,
@@ -473,6 +477,7 @@ pub fn parameter_impulse_sigma(
 
 /// [`parameter_impulse_sigma`] cached on its inputs (tank °C and psi to 1 unit).
 pub fn cached_parameter_impulse_sigma(
+    model: &Loaded,
     fit: &PhysicsFit,
     fill_kg: f64,
     tank_c: f64,
@@ -491,14 +496,17 @@ pub fn cached_parameter_impulse_sigma(
             return *v;
         }
     }
-    let v = parameter_impulse_sigma(fit, None, fill_kg, tank_c, supercharge_psig, pad_pa);
+    let v = parameter_impulse_sigma(model, fit, fill_kg, tank_c, supercharge_psig, pad_pa);
     *CACHE.lock().unwrap() = Some((key, v));
     v
 }
 
+/// The impulse's relative 1-sigma of the spec's calibration.
+pub const SPEC_IMPULSE_SIGMA_REL: f64 = 0.1;
+
 /// The spec's shipped calibration (no usable fire in the archive).
-pub fn spec_fit() -> PhysicsFit {
-    let c = &hybrid::spec()["calibrated"];
+pub fn spec_fit(model: &Loaded) -> PhysicsFit {
+    let c = &model.spec["calibrated"];
     let values = c["values"]
         .as_object()
         .map(|o| {
@@ -510,16 +518,16 @@ pub fn spec_fit() -> PhysicsFit {
     PhysicsFit {
         source: "spec".into(),
         values,
-        impulse_sigma_rel: 0.1,
+        impulse_sigma_rel: SPEC_IMPULSE_SIGMA_REL,
         reduced_chi2: c["reduced_chi2"].as_f64().unwrap_or(0.0),
         ..Default::default()
     }
 }
 
 /// The fit for these fires, cached on their contents (a fit costs a few hundred burns).
-pub fn cached_fit(inputs: &[FitInput]) -> PhysicsFit {
+pub fn cached_fit(model: &Loaded, inputs: &[FitInput]) -> PhysicsFit {
     static CACHE: Mutex<Option<(String, PhysicsFit)>> = Mutex::new(None);
-    let fires = fire_data(inputs);
+    let fires = fire_data(model, inputs);
     let key = format!("{:?}", fires);
     let key = format!(
         "{:x}",
@@ -532,7 +540,7 @@ pub fn cached_fit(inputs: &[FitInput]) -> PhysicsFit {
             return f.clone();
         }
     }
-    let f = fit(&fires).unwrap_or_else(spec_fit);
+    let f = fit(model, &fires).unwrap_or_else(|| spec_fit(model));
     *CACHE.lock().unwrap() = Some((key, f.clone()));
     f
 }
@@ -660,17 +668,23 @@ impl ResidualModel for Gp {
 }
 
 /// The residual GP over these fires under `fit` (None below [`MIN_RESIDUAL_FIRES`]).
-pub fn residual(fit: &PhysicsFit, fires: &[FireData], hyper: ResidualHyper) -> Option<Gp> {
+pub fn residual(
+    model: &Loaded,
+    fit: &PhysicsFit,
+    fires: &[FireData],
+    hyper: ResidualHyper,
+) -> Option<Gp> {
     if fires.len() < MIN_RESIDUAL_FIRES {
         return None;
     }
-    let p = fit.params(None);
+    let p = fit.params(model);
     let points: Vec<([f64; 4], f64, f64)> = fires
         .iter()
         .map(|f| {
-            let (_, b) = fire_residuals(&p, f);
-            let area0 = hybrid::data()
-                .grain(&with_grain(&p, &f.grain).grain)
+            let (_, b) = fire_residuals(model, &p, f);
+            let area0 = model
+                .data
+                .grain(&with_grain(model, &p, &f.grain).grain)
                 .at(0.0)
                 .0;
             (

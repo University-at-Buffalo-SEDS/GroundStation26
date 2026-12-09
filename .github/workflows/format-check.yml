@@ -26,3 +26,5 @@ jobs:
         run: cargo +stable fmt --manifest-path video_transcoder/Cargo.toml --all --check
       - name: Source file size limit
         run: python3 -m unittest tests.test_source_file_size
+      - name: No private motor data is tracked
+        run: python3 -m unittest -v tests.test_private_motor_data

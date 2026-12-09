@@ -5,7 +5,8 @@ paraffin-in-ABS grain -> nozzle (docs/hybrid-motor-model.md).
 This file is the reference implementation. The station's apogee planner
 (shared/flight_predictor/src/hybrid.rs) and the firmware simulator's plant
 (FirmwareSimulator src/bay/hybrid_motor.rs) are ports of it; all three check
-themselves against motors/hybrid_vectors.json (hybrid_vectors.py writes it).
+themselves against hybrid_vectors.json (hybrid_vectors.py writes it). The data
+files are private and come from a local folder (motor_data.py, docs/motor-data.md).
 Change the physics here first, regenerate the vectors, then port.
 
 Model (each item cites its source in the doc):
@@ -35,12 +36,8 @@ from __future__ import annotations
 import bisect
 import json
 import math
-from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-SPEC_PATH = HERE / 'motors' / 'hybrid_motor.json'
-CEA_PATH = HERE / 'motors' / 'sweet_v6_cea.json'
-GRAIN_PROFILE_PATH = HERE / 'motors' / 'sweet_v6_grain.json'
+import motor_data
 
 PSI = 6894.757293
 ATM = 101325.0
@@ -560,12 +557,14 @@ class ModelData:
         return self._grains[key]
 
 
-def load_spec(path: Path = SPEC_PATH) -> dict:
-    return json.loads(path.read_text())
+def load_spec() -> dict:
+    """The model's spec from the motor data folder; motor_data.Unavailable names the folder without it."""
+    return json.loads(motor_data.read_text(motor_data.SPEC))
 
 
-def load_data(cea_path: Path = CEA_PATH, grain_path: Path = GRAIN_PROFILE_PATH) -> ModelData:
-    return ModelData(CeaTable(json.loads(cea_path.read_text())), json.loads(grain_path.read_text()))
+def load_data() -> ModelData:
+    return ModelData(CeaTable(json.loads(motor_data.read_text(motor_data.CEA))),
+                     json.loads(motor_data.read_text(motor_data.GRAIN)))
 
 
 def value(node):

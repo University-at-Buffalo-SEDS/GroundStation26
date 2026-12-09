@@ -310,6 +310,9 @@ async fn a_radio_cut_hands_over_to_the_loss_of_signal_estimate() {
 
 #[tokio::test]
 async fn a_ground_test_run_streams_the_burn_over_the_modelled_radio() {
+    let Some(_) = crate::apogee_planner::hybrid::loaded_or_skip() else {
+        return;
+    };
     let _turn = SERIAL.lock().await;
     let root = crate::recording_export::tests::TestDirectory::new();
     let state = station(&root.0).await;

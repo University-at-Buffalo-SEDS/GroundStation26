@@ -85,9 +85,9 @@
   "motor_models": [
     {
       "default": true,
-      "description": "The hybrid motor model calibrated to the static fires (tank, chamber and grain simulated for this fill, with the learned correction): thrust, tank pressure and N2O mass over the burn.",
+      "description": "Motor model unavailable: hybrid_motor.json is missing in /station/data/motor_data. Copy the motor data files into that folder and restart (docs/motor-data.md).",
       "id": "physics",
-      "label": "Predicted curve: physics model",
+      "label": "Predicted curve: physics model (unavailable)",
       "needs_curve": false
     },
     {

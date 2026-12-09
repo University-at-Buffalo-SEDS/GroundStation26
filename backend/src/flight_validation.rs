@@ -192,14 +192,18 @@ pub(crate) fn base(motor_model: &str) -> Base {
         let _ = crate::fire_archive::ensure_seeded(&dir);
         let inputs = crate::fire_archive::fit_inputs_in(&dir);
         fit = motor::MotorFit::fit(&planner::fit_points_from(inputs.clone()));
-        let pf = planner::hybrid_fit::cached_fit(&crate::fire_archive::fit_records(&inputs));
+        let model = planner::hybrid::loaded().unwrap_or_else(|why| panic!("{why}"));
+        let records = crate::fire_archive::fit_records(&inputs);
+        let pf = planner::hybrid_fit::cached_fit(model, &records);
         let residual = planner::hybrid_fit::residual(
+            model,
             &pf,
-            &planner::hybrid_fit::fire_data(&crate::fire_archive::fit_records(&inputs)),
+            &planner::hybrid_fit::fire_data(model, &records),
             Default::default(),
         );
         physics = Some(motor::PhysicsMotor {
-            params: pf.params(None),
+            model,
+            params: pf.params(model),
             sigma_rel: pf.impulse_sigma_rel,
             residual,
             pad_pa: flight::atmosphere(SITE.alt_msl_m, 0.0, 101_325.0).1,

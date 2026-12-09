@@ -24,7 +24,7 @@ scaled by the reduced chi-square when it exceeds 1 (the curve points are
 correlated, so this is still optimistic; the planner adds the impulse
 sigma of the fire itself).
 
-  python3 tools/flight_profile/hybrid_calibrate.py          # fit, write 'calibrated' into motors/hybrid_motor.json
+  python3 tools/flight_profile/hybrid_calibrate.py          # fit, write 'calibrated' into the folder's hybrid_motor.json
   python3 tools/flight_profile/hybrid_calibrate.py --check  # fit and print only
 """
 from __future__ import annotations
@@ -393,7 +393,7 @@ def main(argv):
     print(json.dumps(out, indent=1))
     if '--check' not in argv:
         spec['calibrated'] = out
-        hm.SPEC_PATH.write_text(json.dumps(spec, indent=2) + '\n')
+        hm.motor_data.path(hm.motor_data.SPEC).write_text(json.dumps(spec, indent=2) + '\n')
     return 0
 
 

@@ -409,7 +409,7 @@ pub(crate) fn predict(fill_kg: f64, tank_psig: f64, ambient_pa: f64) -> Option<P
 }
 
 /// The calibrated model's burn for archived conditions: fill reading, tank temperature, supercharge and grain
-/// (None = the spec's fire grain).
+/// (None = the spec's fire grain). None without the model's data files (docs/motor-data.md).
 pub(crate) fn predict_for(
     fill_kg: f64,
     tank_c: f64,
@@ -421,13 +421,14 @@ pub(crate) fn predict_for(
     if !(fill_kg > 0.1 && tank_c.is_finite()) {
         return None;
     }
+    let model = hybrid::loaded().ok()?;
     let grain = grain
-        .filter(|g| hybrid::spec()["grains"].get(*g).is_some())
-        .unwrap_or(hybrid::fire_grain());
-    let p = hybrid::Params::from_spec(hybrid::spec(), Some(grain), true).ok()?;
+        .filter(|g| model.has_grain(g))
+        .unwrap_or(model.fire_grain());
+    let p = model.calibrated(Some(grain)).ok()?;
     let b = hybrid::simulate(
         &p,
-        hybrid::data(),
+        &model.data,
         fill_kg,
         tank_c,
         supercharge_psig,

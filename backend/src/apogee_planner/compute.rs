@@ -3,22 +3,37 @@
 use super::*;
 
 /// The planner's inputs (vehicle, weather, motor fit, limits) for the current
-/// settings or the overrides of a manual simulation.
+/// settings or the overrides of a manual simulation. Refused with the reason
+/// when the settings fly the physics motor and its data files are not
+/// installed (docs/motor-data.md): another motor is never flown in its place.
 pub(crate) fn prepare_with(
     state: &AppState,
     overrides: Option<&Overrides>,
 ) -> Result<Prepared, (StatusCode, String)> {
-    prepare_inner(state, overrides, true)
+    prepare_inner(state, overrides, true, true)
+}
+/// The inputs for the stages that fly no motor: the path in flight and the
+/// landing area (the vehicle, recovery and weather). Never refused for the
+/// motor model's data files.
+pub(crate) fn prepare_without_motor(state: &AppState) -> Result<Prepared, (StatusCode, String)> {
+    prepare_inner(state, None, true, false)
 }
 /// The planner's inputs without any learned model version: the base models
 /// the learning corrects (docs/model-learning.md).
 pub(crate) fn prepare_base(state: &AppState) -> Result<Prepared, (StatusCode, String)> {
-    prepare_inner(state, None, false)
+    prepare_inner(state, None, false, true)
+}
+/// What the operator reads when the physics motor cannot fly.
+pub(crate) fn physics_refusal(why: &str) -> String {
+    format!(
+        "{why} Until then the motor model \"scaling\" (the measured curve, impulse-scaled) can be selected instead."
+    )
 }
 fn prepare_inner(
     state: &AppState,
     overrides: Option<&Overrides>,
     with_learned: bool,
+    with_motor: bool,
 ) -> Result<Prepared, (StatusCode, String)> {
     let learned = if with_learned {
         crate::model_learning::active(state)
@@ -170,8 +185,11 @@ fn prepare_inner(
     .unwrap_or_default());
     let weather_age_s = ((now - snapshot.fetched_ms).max(0) as f64) / 1000.0;
     let (mut physics, mut physics_fit, mut residual_active) = (None, None, false);
-    if settings.motor_model == "physics" {
-        let pf = hybrid_fit::cached_fit(&crate::fire_archive::fit_records(&fire_inputs));
+    if with_motor && settings.motor_model == "physics" {
+        let model =
+            hybrid::loaded().map_err(|why| (StatusCode::CONFLICT, physics_refusal(&why)))?;
+        let records = crate::fire_archive::fit_records(&fire_inputs);
+        let pf = hybrid_fit::cached_fit(model, &records);
         let env = snapshot.environment(
             cfg.environment.wind_shear_exponent,
             cfg.environment.wind_profile_cap,
@@ -180,21 +198,15 @@ fn prepare_inner(
         let hyper = data_dir_of(state)
             .and_then(|d| read_json::<hybrid_fit::ResidualHyper>(&d, RESIDUAL_FILE))
             .unwrap_or_default();
-        let residual = hybrid_fit::residual(
-            &pf,
-            &hybrid_fit::fire_data(&crate::fire_archive::fit_records(&fire_inputs)),
-            hyper,
-        );
+        let residual =
+            hybrid_fit::residual(model, &pf, &hybrid_fit::fire_data(model, &records), hyper);
         residual_active = residual.is_some();
-        let grain = hybrid::spec()["flight_grain"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
-        let placeholder = hybrid::spec()["grains"][&grain]["_about"]
+        let grain = model.flight_grain();
+        let placeholder = model.spec["grains"][grain]["_about"]
             .as_str()
             .is_some_and(|a| a.contains("PLACEHOLDER"));
         if placeholder {
-            extra.push(format!("The flight grain ({grain}) uses PLACEHOLDER star dimensions until the real ones are entered (tools/flight_profile/motors/hybrid_motor.json)."));
+            extra.push(format!("The flight grain ({grain}) uses PLACEHOLDER star dimensions until the real ones are entered (hybrid_motor.json, docs/motor-data.md)."));
         }
         if pf.source == "spec" {
             extra.push(
@@ -205,6 +217,7 @@ fn prepare_inner(
         // The impulse 1σ: the fires' measured impulse and the fitted
         // parameters' spread carried to the flight's fill and tank state.
         let param_sigma = hybrid_fit::cached_parameter_impulse_sigma(
+            model,
             &pf,
             window.map_or(8.0, |w| w[1].min(8.0)),
             tank_c,
@@ -212,7 +225,8 @@ fn prepare_inner(
             pad_pa,
         );
         physics = Some(motor::PhysicsMotor {
-            params: pf.params(None),
+            model,
+            params: pf.params(model),
             sigma_rel: (pf.impulse_sigma_rel.powi(2) + param_sigma.powi(2)).sqrt(),
             residual,
             pad_pa,
@@ -301,12 +315,11 @@ pub(crate) fn compute(
         station_mode: crate::runtime_mode::label(crate::runtime_mode::current()).to_string(),
         inputs_hash: p.hash,
         motor_model: p.settings.motor_model.clone(),
-        flight_grain: p.physics_fit.as_ref().map(|_| {
-            hybrid::spec()["flight_grain"]
-                .as_str()
-                .unwrap_or("")
-                .to_string()
-        }),
+        flight_grain: p
+            .input
+            .physics
+            .as_ref()
+            .map(|pm| pm.model.flight_grain().to_string()),
         physics_fit: p.physics_fit,
         residual_active: p.residual_active,
         landing_zone: None,
@@ -448,9 +461,11 @@ pub(super) fn solve_cd_scale(state: &AppState, plan: &Plan, actual_m: f64) -> Re
         .filter(|_| plan.motor_model == "physics")
     {
         Some(pf) => {
+            let model = hybrid::loaded()?;
             let pad_pa = flight::atmosphere(env.site_msl_m, env.temp_offset_k, env.p_sl_pa).1;
             let pm = motor::PhysicsMotor {
-                params: pf.params(None),
+                model,
+                params: pf.params(model),
                 sigma_rel: pf.impulse_sigma_rel,
                 residual: None,
                 pad_pa,

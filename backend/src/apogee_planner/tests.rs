@@ -51,18 +51,6 @@ fn model_copies_match_tools_flight_profile() {
         std::fs::read_to_string(tools.join("vehicle.json")).unwrap(),
         "copy tools/flight_profile/vehicle.json to shared/flight_predictor/src/model/"
     );
-    for (copy, name) in [
-        (hybrid::SPEC_JSON, "hybrid_motor.json"),
-        (hybrid::CEA_JSON, "sweet_v6_cea.json"),
-        (hybrid::GRAIN_JSON, "sweet_v6_grain.json"),
-        (hybrid::VECTORS_JSON, "hybrid_vectors.json"),
-    ] {
-        assert_eq!(
-            copy,
-            std::fs::read_to_string(tools.join("motors").join(name)).unwrap(),
-            "copy tools/flight_profile/motors/{name} to shared/flight_predictor/src/model/"
-        );
-    }
     assert_eq!(
         flight::THRUST_CSV,
         std::fs::read_to_string(tools.join("motors/testfire_20261116.csv")).unwrap(),
@@ -937,6 +925,10 @@ pub(crate) async fn rig(mode: Mode) -> Rig {
         ..Default::default()
     };
     settings.manual_weather.surface_temp_c = 15.0;
+    // Without the private data files (docs/motor-data.md) the plans fly the measured curve.
+    if hybrid::loaded().is_err() {
+        settings.motor_model = "scaling".into();
+    }
     update_settings(&state, &principal(true, true), settings).unwrap();
     Rig {
         state,
@@ -1185,6 +1177,10 @@ async fn open_meteo_source_needs_a_cached_forecast_and_the_opt_in() {
 
 #[tokio::test]
 async fn settings_vehicle_and_calibration_persist() {
+    // The synthetic vehicle reaches its target with the physics motor only.
+    let Some(_) = hybrid::loaded_or_skip() else {
+        return;
+    };
     let r = rig(Mode::Normal).await;
     let dir = rt(&r.state).inner.lock().unwrap().data_dir.clone().unwrap();
     import_ork(
@@ -1316,15 +1312,16 @@ async fn an_administrator_setting_12_l_is_kept_across_a_restart() {
 }
 
 /// `cargo test -p groundstation_backend print_reference_plans -- --ignored --nocapture`
-fn physics_motor(input: &solver::Input) -> motor::PhysicsMotor {
-    let f = hybrid_fit::spec_fit();
+fn physics_motor(model: &'static hybrid::Loaded, input: &solver::Input) -> motor::PhysicsMotor {
+    let f = hybrid_fit::spec_fit(model);
     let env = input.weather.environment(
         input.cfg.environment.wind_shear_exponent,
         input.cfg.environment.wind_profile_cap,
     );
     let pad_pa = flight::atmosphere(env.site_msl_m, env.temp_offset_k, env.p_sl_pa).1;
     motor::PhysicsMotor {
-        params: f.params(None),
+        model,
+        params: f.params(model),
         sigma_rel: 0.098,
         residual: None,
         pad_pa,
@@ -1333,11 +1330,14 @@ fn physics_motor(input: &solver::Input) -> motor::PhysicsMotor {
 
 #[test]
 fn the_physics_motor_solves_a_10k_ft_plan_within_limits() {
+    let Some(model) = hybrid::loaded_or_skip() else {
+        return;
+    };
     let mut input = solver_input(3048.0);
     input.tank_c = 20.0;
     input.weather.surface_temp_c = 20.0;
     input.dt = 0.002;
-    input.physics = Some(physics_motor(&input));
+    input.physics = Some(physics_motor(model, &input));
     let s = solver::solve(&input);
     assert!(
         s.fill_mass_kg <= s.limits.max_fill_kg + 1e-9
@@ -1367,7 +1367,10 @@ fn print_reference_plans() {
         input.weather.surface_temp_c = t;
         input.dt = 0.001;
         if model == "physics" {
-            input.physics = Some(physics_motor(&input));
+            let Some(model) = hybrid::loaded_or_skip() else {
+                continue;
+            };
+            input.physics = Some(physics_motor(model, &input));
         }
         let started = std::time::Instant::now();
         let s = solver::solve(&input);

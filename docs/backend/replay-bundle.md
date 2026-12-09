@@ -91,11 +91,14 @@ resource:
     their payload), the message log and station flight states, the DAQ
     launch file rows of a plain event capture, and the capture manifest's
     label, mode, provenance, simulated flag, applied plan and the planner's
-    motor for it (`planner_prediction`);
-  - `models/hybrid_motor/{hybrid_motor,sweet_v6_cea,sweet_v6_grain}.json`:
-    the hybrid motor model files (`apogee_planner::hybrid`), for the burn
-    report's predicted curve; only when the recording has load cells and a
-    tank PT (about 180 KB deflated).
+    motor for it (`planner_prediction`).
+
+A bundle never carries the hybrid motor model's files: they are private
+(docs/motor-data.md). Bundles of earlier versions had them under
+`models/hybrid_motor/`. The burn report's predicted curve is in the station's
+own review and default-window exports; offline, a custom window that needs a
+new prediction answers that it needs the station. `derived/apogee_planner.json`
+has its plans' `physics_fit` without the parameter `values` and `sigma_rel`.
 
 `replay.json` gains `layout`, `boards`, `view_config`, `valve_mappings` (from
 the layout's valve labels), `vehicle_geometry`, `mode` and

@@ -100,10 +100,17 @@ pub(crate) struct Request {
 /// is served and hard-code none.
 pub(crate) fn motor_models(state: &AppState) -> Vec<Value> {
     let setting = planner::settings_snapshot(state).motor_model;
+    let missing = planner::hybrid::loaded().err();
     MOTOR_MODELS
         .iter()
         .map(|(id, label, description, needs_curve)| {
-            json!({"id": id, "label": label, "description": description, "needs_curve": needs_curve, "default": *id == setting})
+            let mut entry = json!({"id": id, "label": label, "description": description, "needs_curve": needs_curve, "default": *id == setting});
+            // A run of it is refused with the same reason.
+            if let Some(why) = missing.as_ref().filter(|_| *id == "physics") {
+                entry["label"] = format!("{label} (unavailable)").into();
+                entry["description"] = why.as_str().into();
+            }
+            entry
         })
         .collect()
 }

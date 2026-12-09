@@ -1,15 +1,21 @@
 """Hybrid motor model (tools/flight_profile/hybrid_motor.py, docs/hybrid-motor-model.md).
 
+The motor data files are private (docs/motor-data.md): the tests that need them are skipped, with the reason, unless
+the folder has them. With SEDS_MOTOR_DATA_DIR set they must load.
+
 Runs with `python3 -m pytest tests/test_hybrid_motor.py` or `python3 -m unittest tests.test_hybrid_motor`.
 """
 from __future__ import annotations
 
 import json
 import math
+import os
 import random
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / 'tools' / 'flight_profile'
@@ -18,9 +24,37 @@ sys.path.insert(0, str(TOOLS))
 import hybrid_motor as hm  # noqa: E402
 import hybrid_stl  # noqa: E402
 import hybrid_vectors  # noqa: E402
+import motor_data  # noqa: E402
 
-SPEC = hm.load_spec()
-DATA = hm.load_data()
+MISSING = motor_data.reason()
+if MISSING and os.environ.get(motor_data.ENV):
+    raise RuntimeError(f'{motor_data.ENV} is set but the model does not load: {MISSING}')
+needs_data = unittest.skipIf(MISSING, f'{MISSING}; set {motor_data.ENV} to run it')
+SPEC = None if MISSING else hm.load_spec()
+DATA = None if MISSING else hm.load_data()
+
+
+class DataFolder(unittest.TestCase):
+    """Without usable files the tools say so and name the folder; nothing is computed."""
+
+    def test_missing_unreadable_and_other_versions_name_the_folder(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {motor_data.ENV: d}):
+            self.assertIn(f'is missing in {d}', motor_data.reason())
+            for load in (hm.load_spec, hm.load_data):
+                with self.assertRaises(motor_data.Unavailable) as e:
+                    load()
+                self.assertIn(d, str(e.exception))
+            self.assertEqual(motor_data.main([]), 1)
+            (Path(d) / motor_data.SPEC).mkdir()
+            self.assertIn('cannot be read', motor_data.reason())
+            (Path(d) / motor_data.SPEC).rmdir()
+            (Path(d) / motor_data.SPEC).write_text('{}')
+            self.assertIn('another version', motor_data.reason())
+
+    def test_the_default_folder_is_git_ignored(self):
+        with mock.patch.dict(os.environ, {motor_data.ENV: ''}):
+            self.assertEqual(motor_data.folder(), ROOT / 'data' / 'motor_data')
+        self.assertIn('data/', [l.strip().lstrip('/') for l in (ROOT / '.gitignore').read_text().splitlines()])
 
 
 def rel(a, b):
@@ -68,6 +102,7 @@ class Injector(unittest.TestCase):
 
 
 class Thermochemistry(unittest.TestCase):
+    @needs_data
     def test_cea_table_peak_and_independent_cantera_cross_check(self):
         h = hm.n2o_enthalpy_cal_mol(273.15)
         c, *_ = DATA.cea.lookup(7.0, 3.4e6, h, 0.0)
@@ -81,8 +116,9 @@ class Thermochemistry(unittest.TestCase):
             theirs = DATA.cea.lookup(of, 2e6, h, 0.0)[0]
             self.assertLess(rel(mine, theirs), 0.02, (of, mine, theirs))
 
+    @needs_data
     def test_compact_table_validation(self):
-        v = json.loads((TOOLS / 'motors' / 'sweet_v6_cea.json').read_text())['validation_rel_error']
+        v = json.loads(motor_data.read_text(motor_data.CEA))['validation_rel_error']
         for k in ('cstar', 'gamma', 'cf_vac', 'pe_pc'):
             self.assertLess(v[k]['p99'], 1e-3, k)
 
@@ -95,6 +131,7 @@ class Thermochemistry(unittest.TestCase):
         self.assertGreater(hm.thrust_coefficient(1.2, 4.9, 3e5, hm.ATM, 1.0)[0], 0.0)
 
 
+@needs_data
 class Regression(unittest.TestCase):
     def test_rate_is_the_area_weighted_material_laws(self):
         p = hm.params(SPEC, grain='cylindrical_preset')
@@ -109,6 +146,7 @@ class Regression(unittest.TestCase):
         self.assertAlmostEqual(wabs, 1020 * f / dens, places=12)
 
 
+@needs_data
 class GrainGeometry(unittest.TestCase):
     def test_circle_is_analytic(self):
         g = DATA.grain(hm.grain_config(SPEC, 'cylindrical_preset'))
@@ -118,6 +156,8 @@ class GrainGeometry(unittest.TestCase):
             self.assertLess(rel(p, 2 * math.pi * (0.0254 + w)), 0.01)
         self.assertLess(rel(g.mass, 0.9186 + 0.1883), 0.002, 'the preset paraffin and ABS masses')
 
+    @unittest.skipUnless(motor_data.path(motor_data.STL).is_file(),
+                         f'{motor_data.STL} is not in {motor_data.folder()} (optional, docs/motor-data.md)')
     def test_star_reproduces_the_stl(self):
         stl = hybrid_stl.analyse()
         cfg = hm.grain_config(SPEC, SPEC['flight_grain'])
@@ -153,6 +193,7 @@ class GrainGeometry(unittest.TestCase):
         self.assertLess(g.at(0.97 * g.w_max)[1], 0.3 * g.perim[0], 'sliver: the perimeter collapses')
 
 
+@needs_data
 class Burns(unittest.TestCase):
     def test_calibrated_model_reproduces_the_2026_11_16_fire(self):
         p = hm.params(SPEC, grain=SPEC['fire_grain_default'])
@@ -184,14 +225,13 @@ class Burns(unittest.TestCase):
         self.assertGreater(sm['liner_exposed_s'], 0.0)
 
 
+@needs_data
 class SharedVectors(unittest.TestCase):
-    def test_vectors_and_backend_copies_are_current(self):
+    def test_vectors_are_current(self):
         self.assertEqual(hybrid_vectors.main(['--check']), 0, 'run tools/flight_profile/hybrid_vectors.py')
-        model = ROOT / 'shared' / 'flight_predictor' / 'src' / 'model'
-        for name in ('hybrid_motor.json', 'sweet_v6_cea.json', 'sweet_v6_grain.json', 'hybrid_vectors.json'):
-            self.assertEqual((model / name).read_text(), (TOOLS / 'motors' / name).read_text(), name)
 
 
+@needs_data
 class FlightModel(unittest.TestCase):
     def test_flightsim_flies_the_physics_motor(self):
         import flightsim as fs

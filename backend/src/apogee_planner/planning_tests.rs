@@ -811,6 +811,9 @@ async fn set_as_fill_targets_refuses_above_the_regulator_and_outside_the_window(
 
 #[tokio::test]
 async fn a_flight_calibration_flies_the_plans_own_motor() {
+    let Some(_) = hybrid::loaded_or_skip() else {
+        return;
+    };
     let r = rig(Mode::Normal).await;
     let plan = compute(&r.state, Some(&principal(false, true))).unwrap();
     assert_eq!(plan.motor_model, "physics");

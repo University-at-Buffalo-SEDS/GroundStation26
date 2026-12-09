@@ -10,7 +10,7 @@ fn close(a: f64, b: f64, rel: f64, what: &str) {
 }
 
 fn vectors() -> Value {
-    serde_json::from_str(VECTORS_JSON).unwrap()
+    serde_json::from_str(&read_data_file(&data_dir(), VECTORS_FILE).unwrap()).unwrap()
 }
 
 #[test]
@@ -38,6 +38,9 @@ fn n2o_properties_match_nist() {
 
 #[test]
 fn components_match_the_python_vectors() {
+    let Some(model) = loaded_or_skip() else {
+        return;
+    };
     let v = vectors();
     for x in v["properties"].as_array().unwrap() {
         let t = x["t"].as_f64().unwrap();
@@ -103,7 +106,7 @@ fn components_match_the_python_vectors() {
     }
     for x in v["cea"].as_array().unwrap() {
         let f = |k: &str| x[k].as_f64().unwrap();
-        let row = data().cea.lookup(f("of"), f("pc"), f("h"), f("abs"));
+        let row = model.data.cea.lookup(f("of"), f("pc"), f("h"), f("abs"));
         for (i, k) in ["cstar", "gamma", "cf_vac", "pe_pc"].iter().enumerate() {
             close(row[i], f(k), 1e-9, k);
         }
@@ -128,7 +131,9 @@ fn components_match_the_python_vectors() {
     }
     for g in v["grains"].as_array().unwrap() {
         let name = g["name"].as_str().unwrap();
-        let gr = data().grain(&GrainCfg::from_spec(spec(), name).unwrap());
+        let gr = model
+            .data
+            .grain(&GrainCfg::from_spec(&model.spec, name).unwrap());
         close(gr.w_max, g["w_max"].as_f64().unwrap(), 1e-9, "w_max");
         close(gr.mass, g["mass"].as_f64().unwrap(), 1e-8, "grain mass");
         close(
@@ -176,8 +181,11 @@ fn components_match_the_python_vectors() {
 
 #[test]
 fn spec_parameters_match_the_python_params() {
+    let Some(model) = loaded_or_skip() else {
+        return;
+    };
     let v = vectors();
-    let p = calibrated(None);
+    let p = model.flight();
     for (k, x) in v["params"].as_object().unwrap() {
         if k == "nozzle_half_angle_deg" {
             continue; // documentation: eta_nozzle carries it
@@ -189,14 +197,19 @@ fn spec_parameters_match_the_python_params() {
 
 #[test]
 fn full_burns_match_the_python_vectors() {
+    let Some(model) = loaded_or_skip() else {
+        return;
+    };
     let v = vectors();
     for b in v["burns"].as_array().unwrap() {
         let name = b["name"].as_str().unwrap();
-        let p = calibrated(Some(b["grain"].as_str().unwrap()));
+        let p = model
+            .calibrated(Some(b["grain"].as_str().unwrap()))
+            .unwrap();
         let f = |k: &str| b[k].as_f64().unwrap();
         let m = Motor::new(
             &p,
-            data(),
+            &model.data,
             f("fill_kg"),
             f("tank_c"),
             f("supercharge_psig"),
@@ -215,7 +228,7 @@ fn full_burns_match_the_python_vectors() {
         }
         let burn = simulate(
             &p,
-            data(),
+            &model.data,
             f("fill_kg"),
             f("tank_c"),
             f("supercharge_psig"),
@@ -282,10 +295,13 @@ fn full_burns_match_the_python_vectors() {
 
 #[test]
 fn the_calibrated_model_reproduces_the_2026_11_16_fire() {
+    let Some(model) = loaded_or_skip() else {
+        return;
+    };
     // The measured curve (tools/flight_profile/motors/testfire_20261116.csv): 9.19 kN s +-0.9, 5.65 s burn.
-    let p = calibrated(Some(fire_grain()));
+    let p = model.calibrated(Some(model.fire_grain())).unwrap();
     let tank_c = tsat((404.1 + 14.696) * PSI) - 273.15;
-    let b = simulate(&p, data(), 5.65, tank_c, 0.0, p.test_ambient_pa, 0.01);
+    let b = simulate(&p, &model.data, 5.65, tank_c, 0.0, p.test_ambient_pa, 0.01);
     close(b.summary.impulse_ns, 9192.0, 0.08, "impulse");
     close(b.summary.burn_time_s, 5.65, 0.15, "burn time");
     close(
@@ -316,26 +332,32 @@ fn the_calibrated_model_reproduces_the_2026_11_16_fire() {
 
 #[test]
 fn thrust_rises_with_altitude_and_warm_tanks_burn_harder() {
-    let p = calibrated(None);
-    let sea = simulate(&p, data(), 7.0, 15.0, 0.0, ATM, 0.01)
+    let Some(model) = loaded_or_skip() else {
+        return;
+    };
+    let p = model.flight();
+    let sea = simulate(&p, &model.data, 7.0, 15.0, 0.0, ATM, 0.01)
         .summary
         .impulse_ns;
-    let high = simulate(&p, data(), 7.0, 15.0, 0.0, 30_000.0, 0.01)
+    let high = simulate(&p, &model.data, 7.0, 15.0, 0.0, 30_000.0, 0.01)
         .summary
         .impulse_ns;
     assert!(
         high > sea,
         "less back pressure, more thrust: {high} vs {sea}"
     );
-    let cold = simulate(&p, data(), 7.0, 0.0, 0.0, ATM, 0.01).summary;
-    let warm = simulate(&p, data(), 7.0, 25.0, 0.0, ATM, 0.01).summary;
+    let cold = simulate(&p, &model.data, 7.0, 0.0, 0.0, ATM, 0.01).summary;
+    let warm = simulate(&p, &model.data, 7.0, 25.0, 0.0, ATM, 0.01).summary;
     assert!(warm.peak_thrust_n > cold.peak_thrust_n);
     assert!(warm.burn_time_s < cold.burn_time_s);
 }
 
 #[test]
 fn circular_grain_geometry_is_analytic() {
-    let cfg = GrainCfg::from_spec(spec(), "cylindrical_preset").unwrap();
+    let Some(model) = loaded_or_skip() else {
+        return;
+    };
+    let cfg = GrainCfg::from_spec(&model.spec, "cylindrical_preset").unwrap();
     let g = Grain::new(&cfg, None);
     let r0 = cfg.port_d_m / 2.0;
     for w in [0.0, 0.003, 0.009, 0.0165] {
@@ -456,8 +478,11 @@ fn star_grain_geometry_matches_analytic_and_raster_references() {
 
 #[test]
 fn regression_and_nozzle_components() {
-    let p = calibrated(Some("cylindrical_preset"));
-    let m = Motor::new(&p, data(), 6.0, 15.0, 0.0, ATM);
+    let Some(model) = loaded_or_skip() else {
+        return;
+    };
+    let p = model.calibrated(Some("cylindrical_preset")).unwrap();
+    let m = Motor::new(&p, &model.data, 6.0, 15.0, 0.0, ATM);
     let a_port = std::f64::consts::PI * (p.grain.port_d_m / 2.0).powi(2);
     let g = 1.5 / a_port;
     let (mdot, wabs, rdot) = m.fuel_rates(1.5);
@@ -490,7 +515,51 @@ fn regression_and_nozzle_components() {
     );
     // CEA: paraffin/N2O c* peaks near O/F 7-8 at about 1600 m/s; ABS lowers it a little
     let liquid = n2o_enthalpy_cal_mol(293.15, true);
-    let c_par = data().cea.lookup(7.0, 3.4e6, liquid, 0.0)[0];
+    let c_par = model.data.cea.lookup(7.0, 3.4e6, liquid, 0.0)[0];
     close(c_par, 1600.0, 0.02, "c* peak");
-    assert!(data().cea.lookup(7.0, 3.4e6, liquid, 0.3)[0] < c_par + 30.0);
+    assert!(model.data.cea.lookup(7.0, 3.4e6, liquid, 0.3)[0] < c_par + 30.0);
+}
+
+/// Missing, unreadable and other-version files: an error that names the file and its folder.
+#[test]
+fn unusable_data_files_give_a_reason_that_names_the_folder() {
+    let dir = std::env::temp_dir().join(format!("motor-data-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let reason = || {
+        let why = Loaded::load(&dir).unwrap_err();
+        assert!(
+            why.starts_with("Motor model unavailable: ")
+                && why.contains(dir.to_str().unwrap())
+                && why.contains(SPEC_FILE),
+            "{why}"
+        );
+        why
+    };
+    assert!(reason().contains("is missing"), "no folder");
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(reason().contains("is missing"), "an empty folder");
+    std::fs::create_dir(dir.join(SPEC_FILE)).unwrap();
+    assert!(reason().contains("cannot be read"));
+    std::fs::remove_dir(dir.join(SPEC_FILE)).unwrap();
+    for content in [&b""[..], b"{}", b"\xff\xfe"] {
+        std::fs::write(dir.join(SPEC_FILE), content).unwrap();
+        assert!(reason().contains("another version"));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// One missing file of the three is enough; the test vectors are not needed.
+#[test]
+fn a_burn_needs_three_files_and_not_the_vectors() {
+    let Some(_) = loaded_or_skip() else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("motor-data-part-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in [SPEC_FILE, CEA_FILE, GRAIN_FILE] {
+        assert!(Loaded::load(&dir).unwrap_err().contains(name));
+        std::fs::copy(data_dir().join(name), dir.join(name)).unwrap();
+    }
+    assert!(Loaded::load(&dir).is_ok());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

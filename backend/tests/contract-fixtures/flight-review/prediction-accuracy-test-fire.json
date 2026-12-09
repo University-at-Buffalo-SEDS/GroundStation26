@@ -33,63 +33,8 @@
     },
     "motor": {
       "measured_label": "Measured: load cells (KG1000 and the KG50 unloading)",
-      "prediction_label": "Hybrid motor model (cylindrical_preset grain, fill 6.00 kg, tank -3.4 °C)",
-      "rows": [
-        {
-          "error": 1489.0,
-          "error_pct": 16.1,
-          "id": "total_impulse_ns",
-          "label": "Total impulse",
-          "measured": 10724.0,
-          "predicted": 9235.0,
-          "unit": "N·s"
-        },
-        {
-          "error": -0.21,
-          "error_pct": -4.0,
-          "id": "burn_time_s",
-          "label": "Burn time",
-          "measured": 5.05,
-          "predicted": 5.26,
-          "unit": "s"
-        },
-        {
-          "error": 1.52,
-          "error_pct": 45.4,
-          "id": "liquid_burn_s",
-          "label": "Liquid burn",
-          "measured": 4.87,
-          "predicted": 3.35,
-          "unit": "s"
-        },
-        {
-          "error": -1.73,
-          "error_pct": -90.6,
-          "id": "vapour_burn_s",
-          "label": "Vapour burn",
-          "measured": 0.18,
-          "predicted": 1.91,
-          "unit": "s"
-        },
-        {
-          "error": 1.52,
-          "error_pct": 45.4,
-          "id": "transition_s",
-          "label": "Liquid → vapour (from ignition)",
-          "measured": 4.87,
-          "predicted": 3.35,
-          "unit": "s"
-        },
-        {
-          "error": -559.0,
-          "error_pct": -20.2,
-          "id": "peak_thrust_n",
-          "label": "Peak thrust",
-          "measured": 2200.0,
-          "predicted": 2759.0,
-          "unit": "N"
-        }
-      ]
+      "prediction_label": "Apogee planner motor for plan fixture-plan (fill 6.00 kg)",
+      "rows": []
     },
     "notes": [
       "Error = measured − predicted."
@@ -97,8 +42,8 @@
     "records_matched": 0,
     "refinements": [],
     "stages": [],
-    "status": "compared",
-    "status_label": "The motor prediction against the measured burn (the burn report's comparison).",
+    "status": "no_prediction",
+    "status_label": "No motor prediction to compare with the measured burn.",
     "time_zero_label": "",
     "time_zero_ms": null,
     "title": "Prediction accuracy: motor"
