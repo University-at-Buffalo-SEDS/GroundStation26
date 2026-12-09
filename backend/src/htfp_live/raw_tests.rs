@@ -401,6 +401,62 @@ async fn a_save_bumps_only_the_htfp_revision_and_reaches_the_htfp() {
     reset_for_test();
 }
 
+#[tokio::test]
+async fn repeated_points_are_kept_and_the_previous_calibration_is_backed_up() {
+    let _guard = TEST_LOCK.lock().await;
+    reset_for_test();
+    let root = TestDirectory::new();
+    let (state, _rx) = station(&root, 1_024).await;
+    let_viewer_edit_calibration(&root);
+    let points = serde_json::json!([
+        {"expected": 100.0, "raw": 0.00065, "direction": "up", "at_ms": 1_796_900_000_000_i64},
+        {"expected": 200.0, "raw": 0.0013, "direction": "up", "at_ms": 1_796_900_060_000_i64},
+        {"expected": 100.0, "raw": 0.000652, "direction": "down", "at_ms": 1_796_900_120_000_i64},
+    ]);
+    let mut first = channel_json(serde_json::json!({"type": "linear"}), Some(154_000.0));
+    first["points"] = points.clone();
+    let second = channel_json(serde_json::json!({"type": "linear"}), Some(1.0));
+    for (revision, value) in [(0, &first), (1, &second)] {
+        let save = serde_json::json!({"channel": "htfp_kg1000", "revision": revision,
+            "calibration": {"version": 2, "extra_channels": {"htfp_kg1000": value}}});
+        let (code, doc) = call(
+            &state,
+            "POST",
+            calibration::EDITOR_ROUTE,
+            Some("viewer-token"),
+            Some(save),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{doc}");
+        if revision == 0 {
+            let saved = &doc["extra_channels"]["htfp_kg1000"]["points"];
+            for (i, sent) in points.as_array().unwrap().iter().enumerate() {
+                assert_eq!(saved[i]["direction"], sent["direction"]);
+                assert_eq!(saved[i]["at_ms"], sent["at_ms"]);
+            }
+        }
+    }
+    // Revision 1 (all three points) is kept beside the file revision 2 replaced.
+    let path = calibration::path();
+    let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let backup = std::fs::read_dir(path.parent().unwrap().join("calibration_backups"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&format!("{stem}-r1-"))
+        })
+        .max()
+        .expect("a backup of revision 1");
+    let kept: calibration::Store = serde_json::from_slice(&std::fs::read(backup).unwrap()).unwrap();
+    assert_eq!(kept.revision, 1);
+    assert_eq!(kept.channels["htfp_kg1000"].points.len(), 3);
+    assert_eq!(kept.channels["htfp_kg1000"].linear.m, Some(154_000.0));
+    reset_for_test();
+}
+
 #[test]
 fn only_a_usable_fit_is_station_owned() {
     let channel = |v: serde_json::Value| -> crate::loadcell::GenericCalibrationChannel {

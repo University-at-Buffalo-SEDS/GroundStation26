@@ -147,7 +147,48 @@ pub struct CalibrationSensorSpec {
     /// and keeps the fit (`calibration_rezero`). Omitted: false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rezero: bool,
+    /// The tab keeps every capture, also several at the same known value
+    /// (loading up and down). Omitted: a known value has one point, and
+    /// capturing it again replaces it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeat_points: bool,
+    /// What the tab checks a capture against. Omitted: the UI's own limits
+    /// for the DAQ load cells, none for other sensors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_limits: Option<CaptureLimits>,
 }
+/// Limits of one capture, in the sensor's stored units (volts). A sample at
+/// a rail refuses the capture; spread and settling only warn, so a jack that
+/// creeps or a swinging weight cannot stop a calibration.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct CaptureLimits {
+    pub rail_low: f64,
+    pub rail_high: f64,
+    /// Largest median absolute deviation of the samples.
+    pub max_spread: f64,
+    /// Largest change from the first to the last third of the capture.
+    pub max_settle: f64,
+}
+/// HTFP AD7193 pins: 98 % of +/-3.3 V / 128. Spread and settling are the HTFP
+/// app's own capture limits (about 2.4 kg and 0.6 kg on the 1000 kg cell).
+const HTFP_CELL_LIMITS: CaptureLimits = CaptureLimits {
+    rail_low: -0.025266,
+    rail_high: 0.025266,
+    max_spread: 0.000016,
+    max_settle: 0.000004,
+};
+/// HTFP PT connector volts (12-bit, full scale 5.376 V; 0 V is a valid 0 psi
+/// of a 0-5 V sensor). Spread 8 counts, settling 4 counts.
+const HTFP_PT_LIMITS: CaptureLimits = CaptureLimits {
+    rail_low: -0.1,
+    rail_high: 5.37,
+    max_spread: 0.0105,
+    max_settle: 0.00525,
+};
+/// Fits offered for the HTFP load cells: straight lines only, the free line
+/// first (the tab's default). They are read far above their calibration
+/// weights, where a curve fitted to the low end can be wrong by any amount.
+const HTFP_CELL_FIT_MODES: [&str; 2] = ["linear", "linear_zero"];
 /// A calibration document the tab edits: `GET endpoint` returns it in the
 /// shape of `/api/calibration` (`revision`, `extra_channels`) and
 /// `POST endpoint` takes a one-channel save in that endpoint's shape.
@@ -214,7 +255,11 @@ pub(super) fn built_in_calibration_tab_layout() -> CalibrationTabLayout {
         fit_color: color.into(),
         raw_label: units.0.into(),
         expected_label: units.1.into(),
-        fit_modes: fit_modes.clone(),
+        fit_modes: if data_type.starts_with("HTFP_KG") {
+            HTFP_CELL_FIT_MODES.map(Into::into).to_vec()
+        } else {
+            fit_modes.clone()
+        },
         formatter: Some(ValueFormatter {
             kind: None,
             precision: Some(7),
@@ -226,6 +271,12 @@ pub(super) fn built_in_calibration_tab_layout() -> CalibrationTabLayout {
         store,
         pressure_role_labels: BTreeMap::new(),
         rezero: true,
+        repeat_points: data_type.starts_with("HTFP_"),
+        capture_limits: match data_type {
+            "HTFP_KG1000_V" | "HTFP_KG50_V" => Some(HTFP_CELL_LIMITS),
+            "HTFP_PT_V" => Some(HTFP_PT_LIMITS),
+            _ => None,
+        },
     };
     let volts_kg = ("V", "kg");
     // The HTFP's AD7193 pins swing tens of mV: shown in mV, stored in V.
@@ -509,6 +560,7 @@ pub(super) fn sync_legacy_channels_into_extra(cfg: &mut LoadcellCalibrationFile)
             .map(|point| CalibrationPoint {
                 expected: point.kg,
                 raw: point.ch1_raw,
+                ..Default::default()
             })
             .collect();
     }
@@ -530,6 +582,7 @@ pub(super) fn sync_legacy_channels_into_extra(cfg: &mut LoadcellCalibrationFile)
             .map(|point| CalibrationPoint {
                 expected: point.expected,
                 raw: point.iadc_raw,
+                ..Default::default()
             })
             .collect();
     }

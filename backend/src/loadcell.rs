@@ -123,6 +123,13 @@ pub struct PointIadc {
 pub struct CalibrationPoint {
     pub expected: f32,
     pub raw: f32,
+    /// Sensors with `repeat_points`: whether the load was going `up` or
+    /// `down` when the point was captured. Information only, never in a fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    /// When the point was captured (the capturing client's wall clock, ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -697,5 +704,28 @@ mod calibration_sender_tests {
         assert_eq!(by_id("htfp_pt")["requires_paired"], "HTFP");
         assert!(by_id("KG1000").get("store").is_none());
         assert!(by_id("KG1000").get("requires_paired").is_none());
+        // The HTFP load cells: straight lines only, the free line first (the
+        // tab's default); every capture kept and checked. DAQ: unchanged.
+        for layout in [&shipped, &built_in] {
+            for sensor in &layout.sensors {
+                let htfp = sensor.id.starts_with("htfp_");
+                assert_eq!(sensor.repeat_points, htfp, "{}", sensor.id);
+                assert_eq!(sensor.capture_limits.is_some(), htfp, "{}", sensor.id);
+                let cell = sensor.id.starts_with("htfp_kg");
+                assert_eq!(
+                    sensor.fit_modes == ["linear", "linear_zero"],
+                    cell,
+                    "{}",
+                    sensor.id
+                );
+            }
+        }
+        for (shipped, built_in) in shipped.sensors.iter().zip(&built_in.sensors) {
+            assert_eq!(
+                shipped.capture_limits, built_in.capture_limits,
+                "{}",
+                shipped.id
+            );
+        }
     }
 }

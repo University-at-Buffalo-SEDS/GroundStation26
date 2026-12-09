@@ -284,6 +284,27 @@ pub(crate) fn wall_ms() -> i64 {
     crate::telemetry_task::get_current_timestamp_ms() as i64
 }
 
+/// Copies the stored file to `calibration_backups/<name>-r<revision>-<ms>.json`
+/// beside it before it is replaced (as the load-cell calibration does), so
+/// every earlier calibration with its points can be put back.
+fn keep_previous(path: &std::path::Path, revision: u64) -> std::io::Result<()> {
+    let previous = match std::fs::read(path) {
+        Ok(previous) => previous,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let dir = path
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+        .join("calibration_backups");
+    std::fs::create_dir_all(&dir)?;
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    crate::recording_store::write_atomic(
+        &dir.join(format!("{name}-r{revision}-{}.json", wall_ms())),
+        &previous,
+    )
+}
+
 /// Persists `change(current)` as the next revision and makes it current.
 pub(crate) fn commit(
     change: impl FnOnce(&Store) -> Result<Store, Refusal>,
@@ -299,6 +320,12 @@ pub(crate) fn commit(
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    keep_previous(path, current.revision).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("back up the previous HTFP calibration: {e}. Nothing was saved."),
+        )
+    })?;
     crate::recording_store::write_atomic(path, &bytes).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,

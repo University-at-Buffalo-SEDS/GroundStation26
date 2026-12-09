@@ -210,6 +210,7 @@ mod tests {
         ch1.points = vec![CalibrationPoint {
             expected: 100.0,
             raw: volts(600_000, 2.4),
+            ..Default::default()
         }];
         ch1.fitted_mcp_vref_v = Some(2.4);
         let kg50 = cfg.extra_channels.get_mut("kg50").unwrap();

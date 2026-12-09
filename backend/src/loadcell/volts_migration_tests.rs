@@ -34,10 +34,12 @@ fn legacy_file(kg50_input: Kg50Input, kg50_fit: Option<FitMeta>) -> LoadcellCali
             CalibrationPoint {
                 expected: 20.4,
                 raw: 0.01437773,
+                ..Default::default()
             },
             CalibrationPoint {
                 expected: 102.0,
                 raw: 0.022947349,
+                ..Default::default()
             },
         ],
         fit: fit("linear", [0.0; 5], 0.0),
@@ -52,6 +54,7 @@ fn legacy_file(kg50_input: Kg50Input, kg50_fit: Option<FitMeta>) -> LoadcellCali
         points: vec![CalibrationPoint {
             expected: 20.0,
             raw: 0.004845549,
+            ..Default::default()
         }],
         fit: kg50_fit,
         fitted_mcp_vref_v: None,

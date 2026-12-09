@@ -370,6 +370,15 @@ Expected response:
 - `rezero: true` (omitted: false): the tab offers Re-zero for the sensor,
   `POST {store endpoint}/rezero` (load-cell store: `/api/calibration/rezero`). The shipped config
   marks every sensor (docs/backend/calibration-rezero.md).
+- `repeat_points: true` (omitted: false): every capture is kept, also several at the same known
+  value, each with `direction` (`up`/`down`) and `at_ms`. Omitted: a known value has one point.
+- `capture_limits: {rail_low, rail_high, max_spread, max_settle}` (stored units, volts; omitted:
+  the UI's own DAQ load-cell limits, none for other sensors): a sample at or beyond a rail refuses
+  the capture; a spread (median absolute deviation) or a first-to-last-third change over its limit
+  keeps the point and warns. The shipped config has both for the three HTFP channels.
+- The first of `fit_modes` is the default for a sensor without a saved fit. The HTFP load cells
+  offer only `linear` (default) and `linear_zero`: they are read far above their calibration
+  weights, where a curve fitted to the low end can be wrong by any amount.
 - The frontend must render calibration channels, labels, colors, and regression choices from this
   response. These values are intentionally not hard-coded in the frontend so future sensors can be
   added by backend config.

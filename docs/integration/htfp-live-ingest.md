@@ -666,6 +666,15 @@ to the HTFP, so both sides compute the same numbers.
   load-cell calibration picks its files; `GS_HTFP_CALIBRATION_PATH`
   overrides). Saving it never moves the load-cell calibration revision or
   its mass-binding signature and publishes nothing to the DAQ.
+  Before each save, re-zero, undo or upload the previous file is copied to
+  `calibration_backups/htfp_calibration-r<revision>-<ms>.json` beside it, with
+  all points. To go back: stop the station, copy the wanted backup over
+  `htfp_calibration.json`, set its `revision` above the last one used (the
+  HTFP refetches on a changed revision) and start the station.
+* A point may carry `direction` (`up` or `down`: how the load was moving) and
+  `at_ms` (when it was captured). Several points may have the same `expected`.
+  Neither field enters a fit. The highest calibrated load is the largest
+  `expected`.
 * The Calibration tab edits it through `GET`/`POST /api/calibration/htfp`
   (the shape of `GET`/`POST /api/calibration`: `{version, revision,
   extra_channels, channel_sources}`, and a one-channel save `{channel,

@@ -25,6 +25,7 @@ fn kg1000_update(
                 .map(|(expected, raw)| CalibrationPoint {
                     expected: *expected,
                     raw: *raw,
+                    ..Default::default()
                 })
                 .collect(),
             fit: None,
@@ -127,6 +128,7 @@ fn save_rejects_points_or_zero_captured_at_a_rail() {
             points: vec![CalibrationPoint {
                 expected: 5.0,
                 raw: 0.0042256,
+                ..Default::default()
             }],
             ..Default::default()
         },

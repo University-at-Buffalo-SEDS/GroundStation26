@@ -602,7 +602,11 @@ pub fn upsert_point(
             {
                 p.raw = raw;
             } else {
-                channel.points.push(CalibrationPoint { expected, raw });
+                channel.points.push(CalibrationPoint {
+                    expected,
+                    raw,
+                    ..Default::default()
+                });
             }
         }
     }

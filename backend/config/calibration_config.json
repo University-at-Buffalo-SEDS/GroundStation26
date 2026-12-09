@@ -124,22 +124,22 @@
         "precision": 7
       },
       "fit_modes": [
-        "best",
         "linear",
-        "linear_zero",
-        "parabolic",
-        "parabolic_zero",
-        "cubic",
-        "cubic_zero",
-        "quartic",
-        "quartic_zero"
+        "linear_zero"
       ],
       "store": {
         "id": "htfp",
         "endpoint": "/api/calibration/htfp"
       },
       "requires_paired": "HTFP",
-      "rezero": true
+      "rezero": true,
+      "repeat_points": true,
+      "capture_limits": {
+        "rail_low": -0.025266,
+        "rail_high": 0.025266,
+        "max_spread": 0.000016,
+        "max_settle": 0.000004
+      }
     },
     {
       "id": "htfp_kg50",
@@ -154,22 +154,22 @@
         "precision": 7
       },
       "fit_modes": [
-        "best",
         "linear",
-        "linear_zero",
-        "parabolic",
-        "parabolic_zero",
-        "cubic",
-        "cubic_zero",
-        "quartic",
-        "quartic_zero"
+        "linear_zero"
       ],
       "store": {
         "id": "htfp",
         "endpoint": "/api/calibration/htfp"
       },
       "requires_paired": "HTFP",
-      "rezero": true
+      "rezero": true,
+      "repeat_points": true,
+      "capture_limits": {
+        "rail_low": -0.025266,
+        "rail_high": 0.025266,
+        "max_spread": 0.000016,
+        "max_settle": 0.000004
+      }
     },
     {
       "id": "htfp_pt",
@@ -204,7 +204,14 @@
         "chamber": "HTFP Chamber PT",
         "off": "HTFP PT (off)"
       },
-      "rezero": true
+      "rezero": true,
+      "repeat_points": true,
+      "capture_limits": {
+        "rail_low": -0.1,
+        "rail_high": 5.37,
+        "max_spread": 0.0105,
+        "max_settle": 0.00525
+      }
     }
   ]
 }

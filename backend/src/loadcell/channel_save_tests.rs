@@ -16,6 +16,7 @@ fn stale_save_and_reset_preserve_the_other_loadcell_in_both_directions() {
         .push(CalibrationPoint {
             expected: 8.0,
             raw: 0.04,
+            ..Default::default()
         });
     current
         .thermal
