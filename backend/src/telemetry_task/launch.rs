@@ -464,8 +464,11 @@ pub(super) async fn send_held_launch(state: Arc<AppState>, router: Arc<Router>, 
         cmd,
         TelemetryCommand::Launch | TelemetryCommand::GroundStationLaunch
     ) {
-        // Display only: lets a following igniter current rise confirm the fire.
-        crate::igniter_fire_confirm::note_fire(&state);
+        // Display and record only: the fire attempt and its current outcome.
+        crate::igniter_fire_confirm::note_fire(
+            &state,
+            crate::igniter_fire_confirm::Evidence::Launch,
+        );
     }
     match cmd {
         TelemetryCommand::Launch => {

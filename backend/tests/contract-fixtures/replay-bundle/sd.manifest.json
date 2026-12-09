@@ -219,11 +219,11 @@
       "sha256": "b9e73929b676999e847b3b3b9ea2a8b246bc8d4a9f6d723e438d85012aa8455b"
     },
     {
-      "bytes": 94473,
+      "bytes": 94645,
       "media_type": "application/json",
       "path": "config/station/safety_about.json",
       "route": "/api/safety/about",
-      "sha256": "cd48b724edeb99362c76d1d62a1f5eb34b3f0c6695063eb59dd173aadd59f064"
+      "sha256": "06f26cea6a81192cd4600c5c5da9680247365948efbb551515bf96d52196b423"
     },
     {
       "bytes": 2782,

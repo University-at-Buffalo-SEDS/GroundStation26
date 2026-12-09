@@ -161,13 +161,24 @@ async fn feed_igniter_counts(
     sequence: &mut u32,
     counts: &[u32],
 ) {
+    feed_igniter_counts_at_vdda(state, db_tx, sequence, counts, 3300).await;
+}
+
+/// As `feed_igniter_counts`, with the packet's VDDA (mV).
+async fn feed_igniter_counts_at_vdda(
+    state: &Arc<AppState>,
+    db_tx: &mpsc::Sender<DbQueueItem>,
+    sequence: &mut u32,
+    counts: &[u32],
+    vdda_mv: u32,
+) {
     let overflow = test_db_overflow();
     let now = recording_network_utc_ms()
         .and_then(|n| n.try_into().ok())
         .unwrap_or_else(get_current_timestamp_ms);
     for &raw in counts {
         *sequence += 1;
-        let words = [1_u32, 11, 7, 0, *sequence, 1_000 + *sequence * 200, 0, raw, 3300, 20, 100, 1];
+        let words = [1_u32, 11, 7, 0, *sequence, 1_000 + *sequence * 200, 0, raw, vdda_mv, 20, 100, 1];
         let packet = Packet::new(
             crate::telemetry_schema::data_type("AB_IGNITER_SENSE"),
             &[crate::telemetry_schema::endpoint("GROUND_STATION")],
@@ -202,7 +213,7 @@ async fn igniter_fire_with_current_rise_raises_one_info_notification() {
     // Idle at mid-rail with a few counts of noise, then the fire, then the
     // firing current: 215 counts at VDDA 3.3 V is 173 mV, 3.9 A at 44.4 mV/A.
     feed_igniter_counts(&state, &db_tx, &mut sequence, &[2048, 2050, 2046, 2049, 2047]).await;
-    crate::igniter_fire_confirm::note_fire(&state);
+    crate::igniter_fire_confirm::note_fire(&state, crate::igniter_fire_confirm::Evidence::IgniterCommand);
     feed_igniter_counts(&state, &db_tx, &mut sequence, &[2049, 2263, 2263, 2263, 2263]).await;
     let notices = igniter_fired_notices(&state);
     assert_eq!(notices, ["Igniter fired: current rose to 3.9 A (estimated)"]);
@@ -223,7 +234,7 @@ async fn igniter_fire_without_rise_rise_without_fire_and_noise_raise_nothing() {
     let (state, _commands) = test_app_state_with_cmd_rx(db_tx.clone()).await;
     let mut sequence = 0;
     feed_igniter_counts(&state, &db_tx, &mut sequence, &[2048; 5]).await;
-    crate::igniter_fire_confirm::note_fire(&state);
+    crate::igniter_fire_confirm::note_fire(&state, crate::igniter_fire_confirm::Evidence::IgniterCommand);
     feed_igniter_counts(&state, &db_tx, &mut sequence, &[2049, 2047, 2050, 2048, 2046, 2049]).await;
     assert!(igniter_fired_notices(&state).is_empty());
     // A current rise nobody commanded.
@@ -235,7 +246,7 @@ async fn igniter_fire_without_rise_rise_without_fire_and_noise_raise_nothing() {
     let (state, _commands) = test_app_state_with_cmd_rx(db_tx.clone()).await;
     let mut sequence = 0;
     feed_igniter_counts(&state, &db_tx, &mut sequence, &[2048, 2058, 2038, 2048]).await;
-    crate::igniter_fire_confirm::note_fire(&state);
+    crate::igniter_fire_confirm::note_fire(&state, crate::igniter_fire_confirm::Evidence::IgniterCommand);
     feed_igniter_counts(
         &state,
         &db_tx,
@@ -244,4 +255,58 @@ async fn igniter_fire_without_rise_rise_without_fire_and_noise_raise_nothing() {
     )
     .await;
     assert!(igniter_fired_notices(&state).is_empty());
+}
+
+/// The station's recorded messages (the recording's `messages` table).
+fn recorded_messages(db_rx: &mut mpsc::Receiver<DbQueueItem>) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Ok(item) = db_rx.try_recv() {
+        if let DbQueueItem::Write(DbWrite::Message { message, .. }) = item {
+            out.push(message);
+        }
+    }
+    out
+}
+
+fn igniter_notices(state: &AppState) -> Vec<String> {
+    state
+        .notifications_snapshot()
+        .into_iter()
+        .map(|n| n.message)
+        .filter(|m| m.starts_with("Igniter fire"))
+        .collect()
+}
+
+/// The firmware simulator's AB sense model (FirmwareSimulator
+/// src/bay/native_plant.rs: ADC1 rank 3 reads 20 counts with the igniter
+/// off and 3000 with its drive enable on; the shim's VREFINT reads its
+/// calibration value, so VDDA is 3.000 V). Its idle level is nowhere near the
+/// board's 2911 counts, but the confirmation works on the rise from idle.
+/// The attempt and its outcome are recorded as messages as well as shown.
+#[tokio::test]
+async fn firmware_sim_igniter_sense_confirms_the_fire_and_records_the_attempt() {
+    let (db_tx, mut db_rx) = mpsc::channel(1024);
+    let (state, mut commands) = test_app_state_with_cmd_rx(db_tx.clone()).await;
+    let mut sequence = 0;
+    feed_igniter_counts_at_vdda(&state, &db_tx, &mut sequence, &[20; 5], 3000).await;
+    crate::igniter_fire_confirm::note_fire(&state, crate::igniter_fire_confirm::Evidence::Launch);
+    // The AB reports its igniter on with the current: the same attempt.
+    feed_igniter_counts_at_vdda(&state, &db_tx, &mut sequence, &[20, 3000], 3000).await;
+    crate::igniter_fire_confirm::note_fire(&state, crate::igniter_fire_confirm::Evidence::BoardReport);
+    feed_igniter_counts_at_vdda(&state, &db_tx, &mut sequence, &[3000, 3000, 20, 20], 3000).await;
+    let rise = crate::igniter_sense::estimated_amps(3000.0, Some(3.0))
+        - crate::igniter_sense::estimated_amps(20.0, Some(3.0));
+    let fired = format!("Igniter fired: current rose to {rise:.1} A (estimated)");
+    let expected = [
+        "Igniter fire attempt: Launch command sent; watching the igniter current for 16 s".to_string(),
+        fired,
+    ];
+    assert_eq!(igniter_notices(&state), expected);
+    assert!(rise > 40.0, "{rise} A");
+    let recorded: Vec<String> = recorded_messages(&mut db_rx)
+        .into_iter()
+        .filter(|m| m.starts_with("Igniter fire"))
+        .collect();
+    assert_eq!(recorded, expected);
+    assert!(commands.try_recv().is_err(), "display only: no command");
 }

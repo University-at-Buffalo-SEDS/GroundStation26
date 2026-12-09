@@ -395,7 +395,7 @@ pub async fn telemetry_task(
                                     "Igniter command",
                                 );
                                 if !is_on {
-                                    crate::igniter_fire_confirm::note_fire(&state);
+                                    crate::igniter_fire_confirm::note_fire(&state, crate::igniter_fire_confirm::Evidence::IgniterCommand);
                                 }
                                 gs_debug_println!("Igniter command sent {:?}", cmd);
                             }
@@ -412,7 +412,7 @@ pub async fn telemetry_task(
                                         &payload,
                                     );
                                     flush_command_tx(&router, "IgniterSequence command tx");
-                                    crate::igniter_fire_confirm::note_fire(&state);
+                                    crate::igniter_fire_confirm::note_fire(&state, crate::igniter_fire_confirm::Evidence::IgniterSequence);
                                   }
                                 }
                                 gs_debug_println!("IgniterSequence command processed");
@@ -738,6 +738,8 @@ pub async fn telemetry_task(
                     }
                 }
                 _ = heartbeat_interval.tick() => {
+                    // Ends an igniter fire window whose sense stream stopped.
+                    crate::igniter_fire_confirm::service(&state);
                     if !heartbeat_cadence.due(crate::simulation_clock_ms()) { continue; }
                     // Retry only failed durable admission; stable clocks emit nothing.
                     let _ = crate::network_variables::retry_pending_daq_log_clock_for_state(&state, &router);

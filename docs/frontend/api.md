@@ -608,8 +608,10 @@ Purpose:
 
 - Seed the latest 200 in-memory operator events into Notification Center. Never show these snapshot entries as popups.
 - Every notification is information. Only the live `Notification` WebSocket frame pops up; the popup auto-dismisses
-  (5 s, paused while the operator hovers, touches, focuses or presses it). Example: the "Igniter fired: current rose to
-  X A (estimated)" notice (`docs/igniter-sense.md`).
+  (5 s, paused while the operator hovers, touches, focuses or presses it). Example: the igniter fire attempt notices
+  (`docs/igniter-sense.md`): "Igniter fire attempt: Launch command sent; watching the igniter current for 16 s", then
+  either "Igniter fired: current rose to X A (estimated)" or "Igniter fire attempted, no current seen: ..." (or
+  "..., current not checked: ..."). The station also records each as a message in the recording.
 
 Expected response:
 

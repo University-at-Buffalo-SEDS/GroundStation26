@@ -249,7 +249,10 @@ pub(super) fn apply_captured_status_inner(
             if fresh_confirmation && key_on && key_cmd_id == ActuatorBoardCommands::IgniterOn as u8
             {
                 // The AB reports its igniter output on (operator or sequence).
-                crate::igniter_fire_confirm::note_fire(state);
+                crate::igniter_fire_confirm::note_fire(
+                    state,
+                    crate::igniter_fire_confirm::Evidence::BoardReport,
+                );
             }
             if fresh_confirmation {
                 crate::gse::qd_confirmation(
