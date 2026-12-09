@@ -154,10 +154,14 @@ The GS sends these to the DAQ (endpoint `SD_CARD`), all from `network_variables.
 
 The steps run in this order:
 
-1. **Rail check.** `loadcell::loadcell_volts_at_rail` withholds the weight (`None`) when the input is clipped. The limits are:
-   - KG1000: at or below 0.0434 V, or at or above 2.4 V.
-   - AMP2 KG50: ±2.4 V.
-   - P6 KG50: ±0.15 V.
+1. **Rail check.** `loadcell::loadcell_volts_at_rail_for` withholds the weight (`None`) when the input is clipped. The limits are ADC-pin volts. VREF is the station's MCP3564R reference setting (`mcp_vref_v`, nominal 2.4 V):
+   - KG1000: at or below 0.0434 V (the amplifier floor, legacy raw 0.0025 × 16000/921), or at or above VREF.
+   - AMP2 KG50: ±VREF.
+   - P6 KG50: ±VREF / 16 (PGA ×16).
+
+   The DAQ converts codes with the same VREF setting, so the top limit is always the full-scale code (2^23), whatever the physical reference is. With the reference measured at about 2.2 V and the setting at 2.2 V, the KG1000 top rail is 2.2 V. The DAQ's DAC P10 output gain does not enter these limits.
+
+   The check applies only to DAQ volts: from hardware, or from the DAQ's real firmware under FirmwareSimulator. The station's own simulator (testing mode with `GS_SIM_MODE` on, and FlightSim) publishes `KG1000` in kg under an identity calibration. There `loadcell::daq_rails_apply` is false: an empty tank's ~0 kg is not the 0.0434 V floor, and a full tank's ~8 kg is not past VREF. The same gate covers railed calibration points, the zero re-capture, history replay and the test-fire CSV.
 
    The first sample of a clipped episode raises an alert, then nothing for a 30 s holdoff (`LOADCELL_RAIL_ALERT_HOLDOFF_MS`).
 2. **Thermal offset.** `loadcell::temperature_corrected_raw` subtracts `raw_per_c × (T − reference)`. It applies only when a thermal entry exists with a nonzero slope. The shipped `backend/calibration/loadcell_calibration.json` has no `thermal` entry.

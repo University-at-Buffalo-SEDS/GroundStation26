@@ -618,6 +618,8 @@ async fn over_range_markers_reach_live_rows_derived_rows_recording_and_replay() 
 }
 #[tokio::test]
 async fn railed_kg1000_records_raw_but_publishes_invalid_weight_and_warns_once() {
+    // DAQ volts, not the station simulator's kg (also under GS_TEST_STATION_MODE=testing).
+    let _sim = crate::flight_sim::test_support::thread_sim(false);
     let (db_tx, mut db_rx) = mpsc::channel(32);
     let state = test_app_state(db_tx.clone()).await;
     let db_overflow = test_db_overflow();
@@ -707,6 +709,93 @@ async fn railed_kg1000_records_raw_but_publishes_invalid_weight_and_warns_once()
     }
     let kg = last.unwrap()[0].unwrap();
     assert!((kg - 100.0).abs() < 0.5, "{kg}");
+}
+/// Publish one KG1000 sample from `sender`; the weights it published and
+/// whether it raised a warning.
+async fn kg1000_sample(
+    state: &Arc<AppState>,
+    sender: &str,
+    timestamp: u64,
+    value: f32,
+) -> (Vec<Vec<Option<f32>>>, Option<String>) {
+    let (db_tx, _db_rx) = mpsc::channel(64);
+    let mut ws_rx = state.ws_tx.subscribe();
+    let mut warnings_rx = state.warnings_tx.subscribe();
+    let packet = Packet::new(
+        crate::telemetry_schema::data_type("KG1000"),
+        &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+        sender,
+        timestamp,
+        f32_payload(&[value]),
+    )
+    .unwrap();
+    handle_packet(state, &db_tx, &test_db_overflow(), packet).await;
+    let mut weights = Vec::new();
+    while let Ok(row) = ws_rx.try_recv() {
+        if row.data_type == loadcell::DERIVED_WEIGHT_DATA_TYPE {
+            weights.push(row.values);
+        }
+    }
+    let warning = warnings_rx.try_recv().ok().map(|w| w.message);
+    (weights, warning)
+}
+#[tokio::test]
+async fn daq_kg1000_rails_hold_at_the_2_2_v_reference() {
+    // Hardware DAQ (or its firmware under FirmwareSimulator): ADC-pin volts.
+    let _sim = crate::flight_sim::test_support::thread_sim(false);
+    let (db_tx, _db_rx) = mpsc::channel(8);
+    let state = test_app_state(db_tx).await;
+    {
+        let mut cfg = state.loadcell_calibration.lock().unwrap();
+        // The board's internal reference measures about 2.2 V until its repair.
+        cfg.mcp_vref_v = 2.2;
+        cfg.ch1 = loadcell::ChannelLinear {
+            m: Some(545.8),
+            b: Some(0.0),
+        };
+        cfg.ch1_zero_raw = Some(0.2126);
+    }
+    // In range: zero load (0.2126 V) and a 1 V thrust load.
+    for (i, volts) in [0.2126_f32, 1.0, 2.19].into_iter().enumerate() {
+        let (weights, warning) = kg1000_sample(&state, "RAIL22OK", 1_000 + i as u64, volts).await;
+        assert_eq!(warning, None, "{volts} V is in range");
+        assert!(
+            weights.iter().all(|w| w[0].is_some()),
+            "{volts} V: {weights:?}"
+        );
+    }
+    // Low rail: the 0.0434 V amplifier floor; the sample the station saw.
+    let (weights, warning) = kg1000_sample(&state, "RAIL22LOW", 2_000, 0.009_577_023).await;
+    assert_eq!(weights, vec![vec![None]]);
+    assert!(warning.is_some_and(|w| w.contains("ADC/amplifier rail")));
+    // Top rail: the full-scale code at the configured 2.2 V reference.
+    let (weights, warning) = kg1000_sample(&state, "RAIL22HIGH", 3_000, 2.2).await;
+    assert_eq!(weights, vec![vec![None]]);
+    assert!(warning.is_some_and(|w| w.contains("(2.2 V)")));
+}
+#[tokio::test]
+async fn simulated_kg1000_in_kg_is_never_at_a_volt_rail() {
+    // Testing mode's simulator publishes KG1000 in kg under an identity
+    // calibration: an empty tank reads about 0 and a full one about 8.
+    let _sim = crate::flight_sim::test_support::thread_sim(true);
+    let (db_tx, _db_rx) = mpsc::channel(8);
+    let state = test_app_state(db_tx).await;
+    {
+        let mut cfg = state.loadcell_calibration.lock().unwrap();
+        cfg.ch1 = loadcell::ChannelLinear {
+            m: Some(1.0),
+            b: Some(0.0),
+        };
+        cfg.ch1_zero_raw = Some(0.0);
+    }
+    for (i, kg) in [0.0_f32, 0.009_577_023, 8.0].into_iter().enumerate() {
+        let (weights, warning) = kg1000_sample(&state, "SIMRAIL", 1_000 + i as u64, kg).await;
+        assert_eq!(warning, None, "{kg} kg from the simulator");
+        assert!(
+            weights.iter().all(|w| w[0].is_some()),
+            "{kg} kg: {weights:?}"
+        );
+    }
 }
 #[tokio::test]
 async fn daq_input_health_shows_the_block_records_and_warns_once_per_episode() {

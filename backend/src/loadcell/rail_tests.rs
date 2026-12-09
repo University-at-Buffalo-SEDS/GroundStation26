@@ -91,6 +91,7 @@ fn rails_match_the_former_raw_limits_through_k() {
 
 #[test]
 fn save_rejects_points_or_zero_captured_at_a_rail() {
+    let _sim = crate::flight_sim::test_support::thread_sim(false);
     let current = LoadcellCalibrationFile::default();
     let err = merge_channel_update(
         &current,
@@ -171,6 +172,7 @@ fn save_drops_temperature_captures_without_a_matching_point() {
 
 #[test]
 fn history_replay_withholds_weight_for_railed_volts_and_keeps_volts() {
+    let _sim = crate::flight_sim::test_support::thread_sim(false);
     let cfg = LoadcellCalibrationFile {
         ch1: ChannelLinear {
             m: Some(9481.619 / K),
@@ -194,4 +196,24 @@ fn history_replay_withholds_weight_for_railed_volts_and_keeps_volts() {
     assert_eq!(out[1].values, vec![None]);
     let out = replay.project(row(200, 0.0122373 * K));
     assert!(out[1].values[0].is_some());
+}
+
+#[test]
+fn rails_apply_to_daq_volts_but_not_to_the_station_simulator_kg() {
+    {
+        let _sim = crate::flight_sim::test_support::thread_sim(false);
+        assert!(
+            daq_rails_apply(),
+            "hardware or FirmwareSimulator: ADC-pin volts"
+        );
+    }
+    let _sim = crate::flight_sim::test_support::thread_sim(true);
+    assert!(!daq_rails_apply(), "testing mode's simulator publishes kg");
+    // A simulated calibration has points in kg (raw 5 and 10), past the 2.4 V
+    // rail as volts: it saves under the simulator.
+    let update = kg1000_update(&[(5.0, 5.0), (10.0, 10.0)], Some(0.0), &[]);
+    assert!(
+        merge_channel_update(&LoadcellCalibrationFile::default(), &update).is_ok(),
+        "kg points are not volts at a rail"
+    );
 }

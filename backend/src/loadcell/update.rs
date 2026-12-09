@@ -5,7 +5,10 @@ use super::*;
 /// MCP3564R full scale at unity gain: +/-2^23 codes is +/-VREF, so the
 /// amplified KG1000/AMP2 KG50 inputs clip at the station's MCP3564R reference
 /// (`LoadcellCalibrationFile::mcp_vref_v`, nominal 2.4 V), and the P6
-/// differential input (PGA 16) at VREF / 16.
+/// differential input (PGA 16) at VREF / 16. The DAQ scales its codes by that
+/// same setting, so the top rail is the full-scale code (2^23) at any
+/// physical reference: with the reference measured at 2.2 V and the setting
+/// 2.2 V, the rail is 2.2 V. None of this depends on the DAC P10 output gain.
 /// In the 2026-11-16 test fire the KG1000 input sat at code 0xB40000
 /// (3.375 V nominal, legacy raw 0.19427338, published as 1726 kg), past this.
 /// KG1000 amplifier output floor. This analog limit cannot be derived from the
@@ -53,10 +56,14 @@ pub fn loadcell_volts_at_rail_for(cfg: &LoadcellCalibrationFile, sensor: &str, v
 pub fn loadcell_volts_at_rail(kg50_input: Kg50Input, sensor: &str, volts: f32) -> bool {
     volts_outside(loadcell_rail_limits(kg50_input, sensor), volts)
 }
-/// DAQ rails describe the real ADC scale. FlightSim publishes the load-cell
-/// input directly in kg, so rail checks do not apply to it.
+/// DAQ rails describe the real ADC scale: the DAQ (on hardware, or its real
+/// firmware under FirmwareSimulator) publishes MCP3564R ADC-pin volts. The
+/// station's own flight model publishes the load-cell input directly in kg
+/// (zero load reads about 0 "V", a full tank about 8): both testing mode's
+/// simulator (`flight_sim::sim_mode_enabled`) and FlightSim execution mode.
+/// The volt rails do not apply to those kg samples.
 pub fn daq_rails_apply() -> bool {
-    !crate::flight_sim_runtime::enabled()
+    !crate::flight_sim_runtime::enabled() && !crate::flight_sim::sim_mode_enabled()
 }
 /// Reject a calibration whose points or zero were captured on a clipped input.
 pub(super) fn reject_railed_points(
