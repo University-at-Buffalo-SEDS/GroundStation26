@@ -228,6 +228,7 @@ pub(crate) fn base(motor_model: &str) -> Base {
             motor_correction: None,
             phase_correction: None,
             dispersion_scale: 1.0,
+            band_basis: Default::default(),
         },
     }
 }

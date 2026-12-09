@@ -12,7 +12,8 @@ shared/flight_predictor/
   src/flight.rs         the flight model (port of tools/flight_profile): fly, coast_to_apogee, descend, WindProfile
   src/hybrid.rs         the hybrid motor model (the UI's review port copies it)
   src/hybrid_fit.rs     the motor fit to the fire archive (FitInput: one accepted fire)
-  src/motor.rs, n2o.rs  the impulse-scaling motor and N2O properties
+  src/motor.rs, n2o.rs  the MotorModel interface, the impulse-scaling motor and N2O properties
+  src/band.rs           the apogee band: the input-uncertainty table and its propagation
   src/weather.rs        the weather snapshot and the flight environment it gives
   src/sources.rs        the weather sources and their precedence per layer (resolve)
   src/winds.rs          winds-aloft layers with a source, interpolation, flight-track winds, blending
@@ -24,6 +25,7 @@ shared/flight_predictor/
   src/model/            the committed vehicle, thrust curve and hybrid model files
   src/bin/flight-predict.rs
   examples/*.json       inputs for each ground stage
+  examples/apogee_band_study.rs  the band before/after, its check against full flights, what would narrow it
 ```
 
 The station keeps only what needs it: the Open-Meteo fetch
@@ -34,13 +36,17 @@ backend re-exports the crate's modules under their old paths
 
 ## Model (versioned)
 
-`predict::Model`, `format: "seds.flight_predictor.model"`, `version: 1`:
+`predict::Model`, `format: "seds.flight_predictor.model"`, `version: 2`:
 `source`, `vehicle` (the flight model config: vehicle, aero, launch, recovery,
 motor, environment), `motor_fit` (impulse fit against fill and mean tank
 pressure), `tank_volume_l`, `max_fill_kg` (the solver's range; the station's
 Launch mass window maximum), `dt_s`, `wind_sigma_rel`, `wind_dir_sigma_deg`
-(the Monte Carlo's 1σ). A newer version or another format is refused. The
-station exports the model it flies at `GET /api/live_prediction/model`.
+(the landing Monte Carlo's 1σ) and, from version 2, `physics` (optional: the
+physics motor's calibrated `values`, `grain`, `impulse_sigma_rel`; when set
+the run flies it, else `motor_fit`). A newer version or another format is
+refused; a version 1 model still runs (no `physics`). The station exports the
+model it flies at `GET /api/live_prediction/model` (its physics motor without
+the learned residual, which stays on the station).
 
 ## Inputs and output
 
@@ -49,8 +55,12 @@ snapshot, winds aloft in `levels`), `tank_temp_c`, `fill_kg` (loaded mass),
 `supercharge_psi` (the pressure target, or the tank pressure for an
 estimate), `target_apogee_m`, `samples`, `seed`, `recovery` (`last_fix`,
 `stale_after_ms`, `predicted_landing`), `sources` (per input: `source`,
-`age_s`, `note` — the snapshot the page shows is the one the run used) and
-`weather_detail` (optional: what the weather sources gave, below).
+`age_s`, `note` — the snapshot the page shows is the one the run used),
+`weather_detail` (optional: what the weather sources gave, below) and `band`
+(`band::Basis`, what the band's table needs: `fill_tolerance_kg`,
+`tank_pressure_measured`, `tank_temp_measured`, `drag_sigma_rel` and
+`drag_flights`, `pressure_measured`, `weather_lead_h`, `weather_manual`,
+`gust_mps`; `fill_measured` is set by the stage).
 
 `predict::Output`: `format: "seds.flight_predictor.result"`, `model_version`,
 `model_source`, `stage`, `created_ms`, `predicted: true` (always: a model
@@ -66,12 +76,121 @@ Stages:
 | `in_flight` / `post_landing` | `recovery` | `landing_area` |
 
 A flight (`FlightPrediction`): `fill_kg`, `supercharge_psi`, `apogee_m` (AGL),
-`apogee_band_m` (`p05`, `p95`), `time_to_apogee_s`, `max_speed_mps`,
-`rail_exit_mps`, the nominal landing (`landing_lat_deg`, `landing_lon_deg`,
-`drift_m`, `drift_bearing_deg`) and `landing_zone` (95 % ellipse: centre,
-`semi_major_m`, `semi_minor_m`, `major_bearing_deg`, `polygon` as `[lat, lon]`).
-The Monte Carlo perturbs the surface wind (speed, direction) and the motor
-impulse (the fit's σ). The motor model runs once per run, never per packet.
+`apogee_basis` and `apogee_label` (below), `apogee_band_m` (`p05`, `p95`: the
+band's ends), `apogee_band` (the band in full, "Apogee band" below),
+`motor_model` (`physics` or `scaling`), `impulse_ns`, `time_to_apogee_s`,
+`max_speed_mps`, `rail_exit_mps`, the nominal landing (`landing_lat_deg`,
+`landing_lon_deg`, `drift_m`, `drift_bearing_deg`), `landing_zone` (95 %
+ellipse: centre, `semi_major_m`, `semi_minor_m`, `major_bearing_deg`,
+`confidence`, `polygon` as `[lat, lon]`; a Monte Carlo of the surface wind's
+speed and direction and the motor impulse) and `trajectory` (the nominal
+flight: `points` as `[t_s, east_m, north_m, up_m]` from the pad, every 0.5 s
+to apogee and every 5 s under the chutes, and `events`: `kind` (`ignition`,
+`liftoff`, `rail_exit`, `burnout`, `apogee`, `drogue`, `main`, `landing`),
+`t_s`, `east_m`, `north_m`, `up_m`). The motor model runs once per input
+case, never per packet.
+
+**Solved or measured.** For the targets the fill is solved (bisection) so the
+nominal flight reaches the target apogee, and the flight then flies that fill
+as shown (to 10 g): its `apogee_m` equals the target by construction (to a few
+metres), `apogee_basis: "solved_for_target"`, and `apogee_label` says so. It is
+not an independent prediction of the target; the band around it is. For the
+estimate the loaded fill is flown as measured: `apogee_basis: "loaded_fill"`.
+
+## Motor models (`motor::MotorModel`)
+
+The predictor, the planner and the band fly any `MotorModel`: given the
+vehicle config, a GS fill reading (kg), the N₂O temperature (°C), the tank
+pressure (psig), the tank volume and an impulse factor, it returns a
+`FillMotor` (the thrust curve as `flight::Motor`: time, thrust, propellant,
+nozzle; its `impulse_ns`; and `sigma_rel`, the impulse's relative 1σ). It also
+names itself (`kind`), says where its 1σ comes from (`sigma_source`, shown in
+the band's table) and whether its impulse factor only scales thrust
+(`impulse_scales_thrust`: a scaled copy of a burn then stands for a new one).
+
+- `MotorFit` (`scaling`): the measured 2026-11-16 curve scaled to the fitted
+  impulse. Its 1σ is the fit (one fire: ±9.8 %), the pressure exponent n
+  (prior 0.3 ± 0.2) extrapolated from the fire's self-pressurised ~404 psi to a
+  supercharged 750 psi (±10.6 % there) and the fill extrapolation: ±14.7 % at
+  7.4 kg and 750 psi.
+- `PhysicsMotor` (`physics`, the planner's default): the hybrid model
+  (docs/hybrid-motor-model.md) calibrated to the fire's thrust curve and tank
+  pressure trace. Its 1σ is the fires' measured impulse (the load-cell budget:
+  ±9.8 % for the one fire) and the fitted parameters' spread carried to the
+  flight's fill and tank state (`hybrid_fit::parameter_impulse_sigma`: ±2.3 %,
+  mostly η_c*): ±10.3 %. The pressure dependence is physics, not a free
+  exponent, so it does not carry the scaling model's ±10.6 %.
+
+A new motor (another simulation, a table of curves from an offline script) is
+one more `impl MotorModel`: return the curve for the fill and tank state and
+its impulse 1σ with its source. `predict::run_with(model, inputs, &motor)` and
+the planner fly it; the band, its table and its contributors follow with no
+other change.
+
+## Apogee band (`band`)
+
+The band is a **90 % interval** (`band::CONFIDENCE`): the apogee lands in it
+with 90 % probability if the inputs are as uncertain as the table states. It
+replaces a 40-sample Monte Carlo of the wind and the scaling fit's impulse
+(the 5th–95th percentile, which left out drag, mass, fill and the tank).
+
+1. **The input table** (`band::spreads`, each input a 1σ normal and its
+   source; `measured` when a sensor or the fill reading gives it):
+
+   | Input | 1σ | Source |
+   |---|---|---|
+   | `impulse` | the motor's `sigma_rel` | the motor model (above) |
+   | `fill` | targets: √(tol²/3 + 0.12²) kg (the cutoff lands uniformly within ±`gse.fill_tolerance_kg`, plus the reading); estimate: 0.12 kg | KG50 noise 0.03–0.1 kg and zero drift ≤ 0.07 kg/min (docs/loadcell-investigation-2026-11.md §2.4), re-tared before the fill |
+   | `tank_temp` | 4 °C; 1 °C with a sensor | no tank sensor: the surface temperature stands in |
+   | `tank_pressure` | 15 psi (regulator set point); 5 psi (tank PT) | regulator droop and setting; the PT reading |
+   | `drag` | 8 % before a flight; after flights their scatter (one flight: 5 %), at least 3 % | the build-up is within 2 % of the .ork's OpenRocket simulations (apogee-planner.md §11); OpenRocket against flights is typically within ±10 % |
+   | `dry_mass` | 0.55 kg | the weighed 40.84 kg; whether the ~1.1 kg grain was in it is not recorded (±1.1 kg as 2σ) |
+   | `wind` | 1.5 m/s + 0.25 m/s per hour of lead + the gust (manual 2 m/s), the whole profile | the forecast's age or lead (apogee-planner.md §4) |
+   | `air_temp` | 1.5 °C + 0.2 °C/h (manual 3 °C) | as above |
+   | `air_pressure` | 1.5 hPa; 0.5 hPa from the pad barometer | the forecast; the station's barometer |
+
+2. **The propagation** (`band::compute`): each input is flown at ±z·σ (z =
+   1.645 for 90 %), everything else nominal, giving a quadratic response per
+   input (the curvature keeps the asymmetry: more impulse gains less than less
+   impulse loses). 20 000 Monte Carlo samples of all inputs together over that
+   response surface (arithmetic, no flights) give the 5th and 95th
+   percentiles. Inputs are independent and add in quadrature, never worst-case.
+   Interactions between inputs are not modelled; a test flies 300 full flights
+   with every input sampled together and checks the ends agree within 8 % of
+   the width (the study: 2215–3785 m from 600 full flights against 2244–3770 m).
+   Cost: 2 flights per input plus the nominal (19); with the physics motor only
+   the fill and tank inputs need a new burn.
+
+3. **The output** (`band::ApogeeBand`): `confidence`, `low_m`, `high_m`,
+   `nominal_m`, `sigma_m` (1σ), `method`, `flights` and `contributors`
+   (largest share first: `key`, `label`, `spread` ("±10.3 %"), `source`,
+   `measured`, `minus_m` and `plus_m` (the apogee at the input's −1σ and +1σ),
+   `sigma_m`, `share` (of the variance, the shares add to 1)).
+
+**Study** (`cargo run --release -p flight_predictor --example apogee_band_study [surface °C]`,
+4 °C forecast 2 h ahead, 4 m/s wind, 750 psi, target 3048 m):
+
+| | Motor | Fill | Apogee | 90 % band | Largest shares |
+|---|---|---|---|---|---|
+| Before (40-sample MC) | scaling | 7.37 kg | 3048 m | 2302–4330 m (7.6k–14.2k ft) | impulse ~100 %, wind ~0 %; nothing else modelled |
+| Method only | scaling | 7.37 kg | 3047 m | 1946–4142 m | impulse 97 %, fill 1 %, drag 1 % |
+| Now (targets) | physics | 8.35 kg | 3052 m | 2244–3770 m (7.4k–12.4k ft) | impulse 96 %, drag 2 %, fill 1 %, dry mass 1 % |
+| Now (loaded fill) | physics | 8.35 kg | 3052 m | 2241–3765 m | impulse 96 % |
+
+What would narrow it (targets, physics): a tank temperature sensor or a
+re-weighed dry mass changes the width by < 1 %; a flight calibrating drag to
+±3 % by 1 %. The motor impulse is the band: ±5 % impulse (the KG1000 gain
+checked against known weights and a second accepted fire) gives 2629–3444 m
+(width 816 m, 2.7k ft); ±3 % gives 2764–3318 m (553 m). The measured fill, PT
+and barometer do tighten their own inputs (the estimate's table marks them
+measured), but they are a few percent of the variance while the impulse is
+±10 %.
+
+Compute (this workstation, release): a targets run with the physics motor
+(fill bisection, band, landing Monte Carlo, trajectory) takes about 0.12 s, an
+estimate 60 ms, a scaling run 30 ms. The station runs it off the async runtime when its inputs
+change (at most every 30 s for the targets, every 10 s for the estimate), so a
+Raspberry Pi at several times slower stays within a couple of seconds a run.
 
 The planner's own solver (with the regulator caps, the supercharge search and
 the learned corrections) stays the source of the fill targets an operator

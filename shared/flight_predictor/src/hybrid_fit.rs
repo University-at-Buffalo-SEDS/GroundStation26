@@ -416,6 +416,86 @@ pub fn fit(fires: &[FireData]) -> Option<PhysicsFit> {
     })
 }
 
+/// The impulse's relative 1σ from the fitted parameters' spreads, propagated
+/// to a fill and tank state (finite differences in log space; correlations
+/// between the parameters ignored). The fit's `sigma_rel`, else the shipped
+/// calibration's. One burn per parameter plus one.
+pub fn parameter_impulse_sigma(
+    fit: &PhysicsFit,
+    grain: Option<&str>,
+    fill_kg: f64,
+    tank_c: f64,
+    supercharge_psig: f64,
+    pad_pa: f64,
+) -> f64 {
+    let sigmas: Vec<(String, f64)> = if fit.sigma_rel.is_empty() {
+        hybrid::spec()["calibrated"]["sigma_rel"]
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_f64()?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        fit.sigma_rel.clone()
+    };
+    let base = fit.params(grain);
+    let ln_i = |p: &Params| {
+        hybrid::simulate(
+            p,
+            hybrid::data(),
+            fill_kg,
+            tank_c,
+            supercharge_psig,
+            pad_pa,
+            0.01,
+        )
+        .summary
+        .impulse_ns
+        .max(1e-9)
+        .ln()
+    };
+    let i0 = ln_i(&base);
+    let mut var = 0.0;
+    for (k, s) in sigmas {
+        let Some(v) = base.get(&k) else { continue };
+        if !(s.is_finite() && s > 0.0 && v > 0.0) {
+            continue;
+        }
+        let mut p = base.clone();
+        p.set(&k, v * s.exp());
+        let d = ln_i(&p) - i0;
+        var += d * d;
+    }
+    var.sqrt()
+}
+
+/// [`parameter_impulse_sigma`] cached on its inputs (tank °C and psi to 1 unit).
+pub fn cached_parameter_impulse_sigma(
+    fit: &PhysicsFit,
+    fill_kg: f64,
+    tank_c: f64,
+    supercharge_psig: f64,
+    pad_pa: f64,
+) -> f64 {
+    static CACHE: Mutex<Option<(String, f64)>> = Mutex::new(None);
+    let key = format!(
+        "{:?}|{:?}|{fill_kg:.2}|{tank_c:.0}|{supercharge_psig:.0}|{:.0}",
+        fit.values,
+        fit.sigma_rel,
+        pad_pa / 100.0
+    );
+    if let Some((k, v)) = CACHE.lock().unwrap().as_ref() {
+        if *k == key {
+            return *v;
+        }
+    }
+    let v = parameter_impulse_sigma(fit, None, fill_kg, tank_c, supercharge_psig, pad_pa);
+    *CACHE.lock().unwrap() = Some((key, v));
+    v
+}
+
 /// The spec's shipped calibration (no usable fire in the archive).
 pub fn spec_fit() -> PhysicsFit {
     let c = &hybrid::spec()["calibrated"];

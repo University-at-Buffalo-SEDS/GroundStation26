@@ -54,6 +54,10 @@ pub struct Input {
     pub phase_correction: Option<crate::model_learning::PhaseCorrection>,
     /// The accepted learned landing-dispersion scale (1: as modelled).
     pub dispersion_scale: f64,
+    /// What the apogee band's input table needs (docs/flight-predictor.md,
+    /// "Apogee band"): the fill tolerance, the drag calibration, the weather's
+    /// lead time. A plan's fill is planned, never measured.
+    pub band_basis: flight_predictor::band::Basis,
 }
 
 impl Input {
@@ -149,18 +153,22 @@ impl Regulators {
     }
 }
 
-/// One factor of the uncertainty band: the apogee with the factor at -1σ and
-/// +1σ (everything else nominal).
+/// One input of the uncertainty band: the apogee with the input at -1σ and
+/// +1σ (everything else nominal), from the band's response surface.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Sensitivity {
-    /// `impulse`, `wind`, `temperature` or `fill`.
+    /// The band input's key (`impulse`, `fill`, `drag`, `dry_mass`, `wind`,
+    /// `tank_temp`, `tank_pressure`, `air_temp`, `air_pressure`).
     pub factor: String,
-    /// What was varied, for display ("wind ±2.5 m/s").
+    /// What was varied, for display ("Wind (whole profile) ±2.5 m/s").
     pub label: String,
     pub minus_apogee_m: f64,
     pub plus_apogee_m: f64,
-    /// Half the spread: this factor's 1σ contribution to the band.
+    /// This input's 1σ contribution to the apogee.
     pub sigma_m: f64,
+    /// Its share of the apogee variance (0..1).
+    #[serde(default)]
+    pub share: f64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -187,8 +195,15 @@ pub struct Solution {
     pub fill_mass_kg: f64,
     pub supercharge_psi: f64,
     pub apogee_m: f64,
+    /// The band's ends at `apogee_band_confidence`.
     pub apogee_band_m: [f64; 2],
     pub apogee_sigma_m: f64,
+    /// The band's confidence (0.9: a 90 % interval).
+    #[serde(default)]
+    pub apogee_band_confidence: f64,
+    /// The band in full: method, inputs, their sources and shares.
+    #[serde(default)]
+    pub apogee_band: Option<flight_predictor::band::ApogeeBand>,
     pub max_achievable_apogee_m: f64,
     pub min_achievable_apogee_m: f64,
     pub rail_exit_mps: f64,
@@ -203,7 +218,7 @@ pub struct Solution {
     pub limits: Limits,
     pub warnings: Vec<String>,
     pub flights: u32,
-    /// The band factor by factor (impulse, wind, temperature, fill cutoff).
+    /// The band input by input, largest share first.
     #[serde(default)]
     pub sensitivity: Vec<Sensitivity>,
     /// Apogee change per kg of fill at the plan (m/kg), from the fill factor.
@@ -456,83 +471,49 @@ pub fn solve(input: &Input) -> Solution {
         cx.apogee(max_fill, max_sc.max(nominal))
     };
     let min_reach = cx.apogee(min_fill, p_low.min(max_sc));
-    // Band: one-at-a-time ±1σ, kept factor by factor.
-    let (sig_t, sig_w) = input.weather.sigmas(input.launch_ms);
-    let mut sensitivity = Vec::new();
-    let mut factor = |name: &str, label: String, lo: f64, hi: f64| {
-        sensitivity.push(Sensitivity {
-            factor: name.into(),
-            label,
-            minus_apogee_m: lo,
-            plus_apogee_m: hi,
-            sigma_m: ((hi - lo) / 2.0).abs(),
-        });
+    // Band: the input-uncertainty table propagated (flight_predictor::band).
+    let motor: &dyn flight_predictor::motor::MotorModel = match &input.physics {
+        Some(pm) => pm,
+        None => &input.fit,
     };
-    let hi = cx.fly(fill, psi, 1.0 + sigma_rel, None, None).0.apogee_m;
-    let lo = cx
-        .fly(fill, psi, (1.0 - sigma_rel).max(0.05), None, None)
-        .0
-        .apogee_m;
-    factor(
-        "impulse",
-        format!("motor impulse ±{:.0} %", sigma_rel * 100.0),
-        lo,
-        hi,
-    );
-    let ws = input.weather.wind_mps.max(0.5);
-    let env_hi = cx.env.wind.scaled((ws + sig_w) / ws);
-    let env_lo = cx.env.wind.scaled(((ws - sig_w) / ws).max(0.0));
-    let mut e1 = cx.env.clone();
-    e1.wind = env_hi;
-    let mut e2 = cx.env.clone();
-    e2.wind = env_lo;
-    let w_plus = cx.fly(fill, psi, 1.0, Some(&e1), None).0.apogee_m;
-    let w_minus = cx.fly(fill, psi, 1.0, Some(&e2), None).0.apogee_m;
-    factor(
-        "wind",
-        format!("wind ±{sig_w:.1} m/s (whole profile, gusts included)"),
-        w_minus,
-        w_plus,
-    );
-    let mut warm = input.weather.clone();
-    warm.surface_temp_c += sig_t;
-    let mut cold = input.weather.clone();
-    cold.surface_temp_c -= sig_t;
-    let (shear, capv) = (
-        input.cfg.environment.wind_shear_exponent,
-        input.cfg.environment.wind_profile_cap,
-    );
-    let ew = warm.environment(shear, capv);
-    let ec = cold.environment(shear, capv);
-    let t_plus = cx
-        .fly(fill, psi, 1.0, Some(&ew), Some(input.tank_c + sig_t))
-        .0
-        .apogee_m;
-    let t_minus = cx
-        .fly(fill, psi, 1.0, Some(&ec), Some(input.tank_c - sig_t))
-        .0
-        .apogee_m;
-    factor(
-        "temperature",
-        format!("air and tank temperature ±{sig_t:.1} °C"),
-        t_minus,
-        t_plus,
-    );
-    // The fill cutoff lands within the tolerance of the target.
-    let dm = if input.fill_tolerance_kg > 0.0 {
-        input.fill_tolerance_kg
-    } else {
-        0.1
+    let correction = |m: f64, t: f64, p: f64| input.impulse_correction(m, t, p);
+    let case = flight_predictor::band::Case {
+        cfg: &input.cfg,
+        weather: &input.weather,
+        motor,
+        fill_kg: fill,
+        tank_c: input.tank_c,
+        supercharge_psi: psi,
+        tank_volume_l: input.tank_volume_l,
+        dt: input.dt,
+        impulse_correction: Some(&correction),
     };
+    let mut basis = input.band_basis.clone();
+    basis.fill_measured = false;
+    basis.fill_tolerance_kg = input.fill_tolerance_kg;
+    basis.weather_manual = matches!(input.weather.provider.as_str(), "manual" | "assumed");
+    basis.weather_lead_h = ((input.launch_ms - input.weather.fetched_ms).max(0) as f64) / 3.6e6;
+    basis.gust_mps = input.weather.gust_mps;
+    basis.pressure_measured |= input.weather.pressure_source.is_some();
+    let (_, band, _) = case.band(&basis, flight_predictor::band::CONFIDENCE);
+    cx.flights += band.flights;
+    let sensitivity: Vec<Sensitivity> = band
+        .contributors
+        .iter()
+        .map(|c| Sensitivity {
+            factor: c.key.clone(),
+            label: format!("{} {}", c.label, c.spread),
+            minus_apogee_m: c.minus_m,
+            plus_apogee_m: c.plus_m,
+            sigma_m: c.sigma_m,
+            share: c.share,
+        })
+        .collect();
+    let dm = input.fill_tolerance_kg.max(0.05);
     let f_plus = cx.apogee(fill + dm, psi);
     let f_minus = cx.apogee((fill - dm).max(0.1), psi);
-    factor("fill", format!("fill cutoff ±{dm:.2} kg"), f_minus, f_plus);
     let apogee_per_kg_m = (f_plus - f_minus) / (2.0 * dm);
-    let sigma = sensitivity
-        .iter()
-        .map(|f| f.sigma_m.powi(2))
-        .sum::<f64>()
-        .sqrt();
+    let sigma = band.sigma_m;
     if r.rail_exit_mps < MIN_RAIL_EXIT_MPS {
         warnings.push(format!(
             "Rail exit {:.1} m/s is below the {MIN_RAIL_EXIT_MPS} m/s minimum.",
@@ -581,8 +562,10 @@ pub fn solve(input: &Input) -> Solution {
         fill_mass_kg: fill,
         supercharge_psi: psi,
         apogee_m: r.apogee_m,
-        apogee_band_m: [r.apogee_m - sigma, r.apogee_m + sigma],
+        apogee_band_m: [band.low_m, band.high_m],
         apogee_sigma_m: sigma,
+        apogee_band_confidence: band.confidence,
+        apogee_band: Some(band),
         max_achievable_apogee_m: max_reach,
         min_achievable_apogee_m: min_reach,
         rail_exit_mps: r.rail_exit_mps,

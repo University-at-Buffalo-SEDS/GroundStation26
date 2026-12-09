@@ -44,8 +44,8 @@ nitrous targets. Manual Abort is never affected.
    OpenRocket simulations and lists OpenRocket's apogee next to the station's
    (*OpenRocket check*), so a bad import shows at once.
 4. **Compute.** The plan gives the N2O fill mass and the supercharge pressure for the
-   target apogee, the predicted apogee with its ±1σ band, the band factor by factor
-   (motor impulse, wind, temperature, fill cutoff), the apogee per kg, the landing
+   target apogee, the predicted apogee with its 90 % band, the band input by input
+   (motor impulse, fill, drag, dry mass, tank, wind, air; each with its share), the apogee per kg, the landing
    point and the 95 % landing zone (also on the Map tab), and every warning (regulator,
    Launch mass window, ullage, rail exit speed, forecast age).
 5. **Set as fill targets** (section 5) writes the two numbers into the fill targets
@@ -351,19 +351,28 @@ is marked `unreachable_high` with the maximum achievable apogee (its band too) a
 proposes max fill and max pressure only as information; Apply is disabled. Likewise
 `unreachable_low` for targets below the minimum-fill apogee.
 
-**Outputs.** Fill mass, supercharge pressure, predicted apogee (nominal and the ±1σ band
-from impulse, wind and temperature uncertainty), rail exit speed (warning below
+**Outputs.** Fill mass, supercharge pressure, predicted apogee (nominal and the 90 % band
+from the input-uncertainty table), rail exit speed (warning below
 30.5 m/s, the IREC/SA Cup minimum), max Mach, time to apogee, burnout time, landing
 drift distance and bearing, the fill needed at ±1σ impulse, the limits that applied
 and every warning.
 
-**Band.** One-at-a-time perturbations: impulse ±σ_I, wind ±σ_w (manual 2 m/s, forecast
-1.5 m/s + 0.25 m/s per hour of lead time, plus the gust σ; the whole profile scaled),
-temperature ±σ_T (manual 3 °C, forecast 1.5 °C + 0.2 °C/h; air and tank together) and
-the fill cutoff ±`gse.fill_tolerance_kg`. `σ_apogee = √Σ(Δ_i)²`. Each factor is reported
-in `sensitivity` (`factor`, `label`, `minus_apogee_m`, `plus_apogee_m`, `sigma_m`), with
-`apogee_per_kg_m`. On the default vehicle at 2000 m with one fire the impulse dominates
-(±345 m), then the fill cutoff (±30 m for ±0.07 kg), temperature (±11 m) and wind (±3 m).
+**Band.** The flight predictor's band (docs/flight-predictor.md, "Apogee band"): a
+90 % interval from the input-uncertainty table (motor impulse from the motor model,
+fill cutoff ±`gse.fill_tolerance_kg` and the fill reading, N₂O temperature, tank
+pressure, drag, dry mass, wind, air temperature and pressure; the drag σ from the
+flight calibrations, the weather σ from the forecast's lead time and gusts),
+propagated through the flight at ±1.645σ per input and a Monte Carlo over that
+response; inputs independent, never stacked worst-case. `apogee_band_m` is the
+interval, `apogee_band_confidence` its confidence (0.9), `apogee_sigma_m` the 1σ and
+`apogee_band` the full band (`contributors` with `source` and `share`). Each input is
+also reported in `sensitivity` (`factor` (the input's key), `label`,
+`minus_apogee_m`, `plus_apogee_m` at ∓1σ, `sigma_m`, `share`), largest share first,
+with `apogee_per_kg_m`. With one fire the motor impulse is about 95 % of the
+variance; the rest is drag, fill and dry mass (docs/flight-predictor.md, "Study").
+The applied plan's capture details and the post-flight comparison carry
+`apogee_band_confidence` / `band_confidence`. Before this the band was ±1σ of
+impulse, wind, temperature and fill only.
 
 **Wind.** The flight is the 6-DOF-attitude port of `flightsim.py`: the rocket leaves the
 rail (30 ft, 5° towards 60°) and weathercocks into the relative wind through its

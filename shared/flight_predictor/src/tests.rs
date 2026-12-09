@@ -221,6 +221,83 @@ fn targets_before_the_fill_and_an_estimate_after_it() {
 }
 
 #[test]
+fn the_band_states_its_confidence_and_matches_a_monte_carlo_of_full_flights() {
+    use crate::band::{self, Case};
+    use crate::geo::Rng;
+    use crate::motor::MotorModel;
+    let model = Model::default();
+    let out = predict::run(&model, &preflight(None, Some(3000.0))).unwrap();
+    let f = out.targets.unwrap().flight;
+    assert_eq!(f.apogee_basis, "solved_for_target");
+    let b = f.apogee_band.clone().unwrap();
+    assert_eq!(b.confidence, band::CONFIDENCE);
+    assert_eq!(b.contributors[0].key, "impulse");
+    assert_eq!(b.contributors.len(), 9);
+    let traj = f.trajectory.clone().unwrap();
+    assert!(traj.events.iter().any(|e| e.kind == "apogee"));
+    assert!(traj.events.iter().any(|e| e.kind == "landing"));
+    let top = traj.points.iter().map(|p| p[3]).fold(0.0, f64::max);
+    assert!((top - f.apogee_m).abs() < 30.0, "{top} {}", f.apogee_m);
+    // The response surface against all inputs sampled together, full flights.
+    let inputs = preflight(None, Some(3000.0));
+    let case = Case {
+        cfg: &model.vehicle,
+        weather: &inputs.weather,
+        motor: &model.motor_fit,
+        fill_kg: f.fill_kg,
+        tank_c: inputs.tank_temp_c,
+        supercharge_psi: inputs.supercharge_psi,
+        tank_volume_l: model.tank_volume_l,
+        dt: model.dt_s,
+        impulse_correction: None,
+    };
+    let sigma = case.motor_now().sigma_rel;
+    let table = band::spreads(&inputs.band, sigma, &model.motor_fit.sigma_source());
+    let mut rng = Rng::new(3);
+    let mut a = Vec::new();
+    for _ in 0..300 {
+        let mut cfg = model.vehicle.clone();
+        let mut d = std::collections::HashMap::new();
+        for s in &table {
+            d.insert(s.key.as_str(), s.sigma * rng.normal());
+        }
+        cfg.aero.cd_scale *= 1.0 + d["drag"];
+        cfg.vehicle.dry_mass_kg += d["dry_mass"];
+        let m = model.motor_fit.fill_motor(
+            &cfg,
+            f.fill_kg + d["fill"],
+            inputs.tank_temp_c + d["tank_temp"],
+            inputs.supercharge_psi + d["tank_pressure"],
+            model.tank_volume_l,
+            1.0 + d["impulse"],
+        );
+        let env = inputs.weather.environment(
+            cfg.environment.wind_shear_exponent,
+            cfg.environment.wind_profile_cap,
+        );
+        a.push(crate::flight::fly(&cfg, &env, &m.motor, model.dt_s).apogee_m);
+    }
+    a.sort_by(f64::total_cmp);
+    let (lo, hi) = (a[15], a[284]);
+    let width = hi - lo;
+    assert!((b.low_m - lo).abs() < 0.08 * width, "{} vs {lo}", b.low_m);
+    assert!((b.high_m - hi).abs() < 0.08 * width, "{} vs {hi}", b.high_m);
+    // The estimate from a measured fill reports it measured.
+    let est = predict::run(&model, &preflight(Some(f.fill_kg), None)).unwrap();
+    let e = est.current_fill.unwrap();
+    assert_eq!(e.apogee_basis, "loaded_fill");
+    let fill = |b: &band::ApogeeBand| {
+        b.contributors
+            .iter()
+            .find(|c| c.key == "fill")
+            .unwrap()
+            .clone()
+    };
+    let ef = fill(e.apogee_band.as_ref().unwrap());
+    assert!(ef.measured && ef.sigma_m < fill(&b).sigma_m);
+}
+
+#[test]
 fn a_post_landing_run_carries_the_landing_area_only() {
     let mut inputs = preflight(None, Some(3000.0));
     inputs.stage = Stage::PostLanding;

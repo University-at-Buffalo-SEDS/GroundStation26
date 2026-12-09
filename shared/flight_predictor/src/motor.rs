@@ -228,6 +228,109 @@ pub fn motor_for_fill(
     }
 }
 
+/// A motor model: the thrust curve for a fill and the tank's state, with the
+/// impulse's relative 1σ (docs/flight-predictor.md, "Motor models"). The
+/// predictor, the planner and the apogee band fly any implementation; a new
+/// motor (another simulation, a table of curves) is one more `impl`.
+pub trait MotorModel: Send + Sync {
+    /// The motor for a GS fill reading (kg), N₂O temperature (°C) and tank
+    /// pressure (psig) in a tank of `tank_volume_l`, its impulse times
+    /// `impulse_factor`. `FillMotor::sigma_rel` is the impulse's relative 1σ.
+    fn fill_motor(
+        &self,
+        cfg: &Config,
+        fill_kg: f64,
+        tank_c: f64,
+        supercharge_psig: f64,
+        tank_volume_l: f64,
+        impulse_factor: f64,
+    ) -> FillMotor;
+    /// `scaling`, `physics`, ...
+    fn kind(&self) -> &'static str;
+    /// Where the impulse 1σ comes from, for the band's table.
+    fn sigma_source(&self) -> String;
+    /// Whether `impulse_factor` only multiplies the thrust (same time base,
+    /// propellant and nozzle), so a thrust-scaled copy of a burn stands for
+    /// a new one. False: the model is asked again.
+    fn impulse_scales_thrust(&self) -> bool {
+        false
+    }
+}
+
+impl MotorModel for MotorFit {
+    fn fill_motor(
+        &self,
+        cfg: &Config,
+        fill_kg: f64,
+        tank_c: f64,
+        supercharge_psig: f64,
+        tank_volume_l: f64,
+        impulse_factor: f64,
+    ) -> FillMotor {
+        motor_for_fill(
+            cfg,
+            self,
+            fill_kg,
+            tank_c,
+            supercharge_psig,
+            tank_volume_l,
+            impulse_factor,
+        )
+    }
+    fn kind(&self) -> &'static str {
+        "scaling"
+    }
+    fn sigma_source(&self) -> String {
+        format!(
+            "impulse-scaling fit to {} fire(s): impulse per kg ±{:.1} %, pressure exponent n = {:.2} ± {:.2} extrapolated to the flight's tank pressure, fill extrapolation {:.0} % per ln(m/m_ref)",
+            self.fires.len(),
+            self.sigma_c_rel * 100.0,
+            self.n,
+            self.sigma_n,
+            MASS_EXTRAPOLATION_SIGMA * 100.0
+        )
+    }
+}
+
+impl MotorModel for PhysicsMotor {
+    fn fill_motor(
+        &self,
+        cfg: &Config,
+        fill_kg: f64,
+        tank_c: f64,
+        supercharge_psig: f64,
+        tank_volume_l: f64,
+        impulse_factor: f64,
+    ) -> FillMotor {
+        physics_motor_for_fill(
+            cfg,
+            self,
+            fill_kg,
+            tank_c,
+            supercharge_psig,
+            tank_volume_l,
+            impulse_factor,
+        )
+    }
+    fn kind(&self) -> &'static str {
+        "physics"
+    }
+    fn impulse_scales_thrust(&self) -> bool {
+        true
+    }
+    fn sigma_source(&self) -> String {
+        format!(
+            "physics motor calibrated to the static fire(s): the fires' measured impulse (load-cell budget) and the fitted parameters' spread at the flight's conditions, ±{:.1} %{}",
+            self.sigma_rel * 100.0,
+            if self.residual.is_some() {
+                ", plus the learned residual"
+            } else {
+                ""
+            }
+        )
+    }
+}
+
 /// The physics motor (docs/hybrid-motor-model.md): the calibrated hybrid model for the flight grain, the
 /// station's fit values, its impulse uncertainty and the learned residual when there is one.
 #[derive(Clone)]

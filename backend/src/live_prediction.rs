@@ -333,6 +333,11 @@ fn rocket_fix() -> (
     (last, fixes, stale)
 }
 
+/// Milliseconds since `t`, to 0.1 ms (a run's compute time in its record).
+fn elapsed_ms(t: std::time::Instant) -> f64 {
+    (t.elapsed().as_secs_f64() * 10_000.0).round() / 10.0
+}
+
 /// The ground stages, one step (blocking: run off the runtime).
 pub(crate) fn ground_tick(state: &AppState) {
     let now = now_ms();
@@ -404,7 +409,7 @@ pub(crate) fn ground_tick(state: &AppState) {
         };
         let i = inputs::collect(Stage::PostLanding, &prepared, basis, &live, now, recovery);
         let collected = inputs::collected(&prepared, &model, &i, &live, now);
-        let Ok(out) = predict::run(&model, &i) else {
+        let Ok(out) = predict::run_with(&model, &i, inputs::station_motor(&prepared)) else {
             return;
         };
         let Some(area) = out.landing_area.clone() else {
@@ -452,6 +457,8 @@ pub(crate) fn ground_tick(state: &AppState) {
         i.tank_temp_c,
         &model.source,
         model.motor_fit.c_ref_ns_per_kg,
+        &model.physics,
+        &i.band,
     ))
     .ok();
     let due = {
@@ -459,7 +466,10 @@ pub(crate) fn ground_tick(state: &AppState) {
         (inner.targets_key != key && now - inner.targets_ms >= TARGETS_MIN_GAP_MS)
             || now - inner.targets_ms >= TARGETS_REFRESH_MS
     };
-    if due && let Ok(out) = predict::run(&model, &i) {
+    let started = std::time::Instant::now();
+    if due && let Ok(out) = predict::run_with(&model, &i, inputs::station_motor(&prepared)) {
+        let mut collected = collected;
+        collected["compute_ms"] = json!(elapsed_ms(started));
         let r = record(
             Stage::PreFillTargets,
             None,
@@ -505,8 +515,10 @@ pub(crate) fn ground_tick(state: &AppState) {
         now,
         Recovery::default(),
     );
-    if let Ok(out) = predict::run(&model, &i) {
-        let collected = inputs::collected(&prepared, &model, &i, &live, now);
+    let started = std::time::Instant::now();
+    if let Ok(out) = predict::run_with(&model, &i, inputs::station_motor(&prepared)) {
+        let mut collected = inputs::collected(&prepared, &model, &i, &live, now);
+        collected["compute_ms"] = json!(elapsed_ms(started));
         let r = record(
             Stage::PostFillEstimate,
             None,
@@ -813,9 +825,12 @@ fn stage_for(fs: FlightState) -> Stage {
     }
 }
 
-fn view_of(inner: &Inner, fs: FlightState, motor: Value) -> Value {
+fn view_of(inner: &Inner, fs: FlightState, motor: Value, display_unit: &str) -> Value {
     json!({
         "motor_prediction": motor,
+        // The altitude unit the station's settings choose (Settings › Flight ›
+        // Apogee planner, `display_unit`: "ft" or "m"); the stored values stay metres.
+        "display_unit": display_unit,
         "label": predict::LABEL, "predicted": true, "advisory": true,
         "layers": {"landing_area": LAYER_LANDING_AREA, "predicted_path": LAYER_PREDICTED_PATH},
         "stage_now": stage_for(fs), "flight_state": format!("{fs:?}"),
@@ -835,7 +850,8 @@ pub(crate) fn in_flight_view() -> Option<Value> {
 pub(crate) fn view(state: &AppState) -> Value {
     let fs = flight_state(state);
     let motor = crate::motor_prediction::view(state);
-    view_of(&rt().lock().unwrap(), fs, motor)
+    let unit = planner::settings_snapshot(state).display_unit;
+    view_of(&rt().lock().unwrap(), fs, motor, &unit)
 }
 
 /// Contract fixtures (crate::contract_fixtures): the status with every stage
@@ -1106,6 +1122,7 @@ pub(crate) fn contract_examples(t0: i64) -> (Value, Value) {
             &inner,
             FlightState::Landed,
             crate::motor_prediction::contract_example(t0),
+            "ft",
         ),
         targets,
     )

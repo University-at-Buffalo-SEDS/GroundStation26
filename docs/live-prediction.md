@@ -14,9 +14,20 @@ or a model error only leaves the last result in place.
 
 ## Stages
 
+Both ground stages fly the planner's motor and carry the apogee band
+(flight-predictor.md, "Apogee band": a 90 % interval with each input's source
+and share). The targets fly a fill solved for the target apogee, so their
+apogee equals the target by construction (`apogee_basis: "solved_for_target"`,
+`apogee_label` says so); the estimate flies the loaded fill as measured, with
+the fill reading, the tank PT and the pad barometer as measured inputs
+(`band.fill_measured`, `tank_pressure_measured`, `pressure_measured`) and the
+weather's lead time from the resolved surface values' age. Each flight also
+carries the nominal `trajectory` (side profile and map) and the 95 %
+`landing_zone`.
+
 | Stage | When | Inputs |
 |---|---|---|
-| `pre_fill_targets` | Startup .. NitrogenFill; re-run when its inputs change (at most every 30 s) and every 15 min | the planner's target apogee, nominal supercharge (the pressure target), tank temperature, weather, vehicle and motor fit |
+| `pre_fill_targets` | Startup .. NitrogenFill; re-run when its inputs change (at most every 30 s) and every 15 min | the planner's target apogee, nominal supercharge (the pressure target), tank temperature, weather, vehicle and the planner's motor (the physics motor with its learned residual when the planner flies it, else the scaling fit) |
 | `post_fill_estimate` | a loaded fill (> 0.2 kg) from NitrogenFill on, before Launch; re-run when the fill moves 0.05 kg or the tank pressure 10 psi (at most every 10 s) | the station's calibrated fill mass (`latest_fill_mass_kg`), the tank pressure telemetry (`OX_TANK_PRESSURE`, else the nominal supercharge), the rest as above |
 | `in_flight` | each rocket GPS fix in flight | the fused state (barometer and GPS) at the newest fix, the horizontal velocity from the fixes 1–4 s apart; the phase from the FC (drogue/main); the weather with the flight-track winds and the gated barometer |
 | `post_landing` | Landed / Recovery, every 5 s | the newest rocket fix, the loss-of-signal staleness threshold, the loss-of-signal predicted landing, the surface wind |
@@ -303,7 +314,8 @@ recording file), `model_version`, `model_source`, `predicted`, `label`,
 flight `sample`, `altitude`, `rocket_barometer`, `weather`, `weather_detail`),
 `collected` (ground stages: `fill_kg`, `fill_source`, `tank_pressure_psi`,
 `tank_pressure_age_s`, `tank_temp_c`, `tank_temp_source`, `dry_mass_kg`,
-`wet_mass_kg`, `motor_model`, `vehicle`, `model_version`, `model_source`),
+`wet_mass_kg`, `motor_model`, `vehicle`, `model_version`, `model_source`,
+`compute_ms` (the run's time on the station)),
 `output`. Targets are
 recorded when their inputs change, estimates on each re-run, the path on its
 first update and every 20th, the landing area when its source changes and
@@ -323,7 +335,7 @@ flight may have been dropped (the review then says there is no matching history)
 
 | Route | Who | |
 |---|---|---|
-| `GET /api/live_prediction` | view | status: `label`, `predicted`, `advisory`, `layers` (`landing_area`, `predicted_path`), `stage_now`, `flight_state`, `targets` and `estimate` (the newest records), `in_flight` (`seq`, `created_ms`, `compute_us`, `from` (the sample), `prediction` (path and events, flight-predictor.md "In flight"), `actual_apogee_m_agl` (the FC's maximum once observed: the actual wins, the prediction is a comparison), `altitude` (the fusion's `Altitude`: `gps_msl_m`, `baro_msl_m`, `fused_msl_m`, `vu_mps`, `bias_m`, `mach`, `baro_rejected`, `disagree`, `gps_altitude_dropout`, ages), `inputs` (as the in-flight record's)), `landing` (`area`: `source`, `source_label`, `estimate` (`lat_deg`, `lon_deg`, `radius_m`, `moved_m`, `rate_mps`, `last_fix`, `source` with `fix_age_s` or `since_ms`/`elapsed_s`), `polygon`), `overlays`, `history` (summaries, newest first), `motor_prediction` ("Motor prediction" above: `available`, `reason`, `prediction`, `summary`, `run_kind`, `measured`, `overlays`). Also pushed over `/ws` |
+| `GET /api/live_prediction` | view | status: `label`, `predicted`, `advisory`, `display_unit` (the planner's altitude unit, `ft` or `m`; values stay metres), `layers` (`landing_area`, `predicted_path`), `stage_now`, `flight_state`, `targets` and `estimate` (the newest records), `in_flight` (`seq`, `created_ms`, `compute_us`, `from` (the sample), `prediction` (path and events, flight-predictor.md "In flight"), `actual_apogee_m_agl` (the FC's maximum once observed: the actual wins, the prediction is a comparison), `altitude` (the fusion's `Altitude`: `gps_msl_m`, `baro_msl_m`, `fused_msl_m`, `vu_mps`, `bias_m`, `mach`, `baro_rejected`, `disagree`, `gps_altitude_dropout`, ages), `inputs` (as the in-flight record's)), `landing` (`area`: `source`, `source_label`, `estimate` (`lat_deg`, `lon_deg`, `radius_m`, `moved_m`, `rate_mps`, `last_fix`, `source` with `fix_age_s` or `since_ms`/`elapsed_s`), `polygon`), `overlays`, `history` (summaries, newest first), `motor_prediction` ("Motor prediction" above: `available`, `reason`, `prediction`, `summary`, `run_kind`, `measured`, `overlays`). Also pushed over `/ws` |
 | `GET /api/live_prediction/history/{id}` | view | one full record |
 | `GET /api/live_prediction/model` | view | the model the station flies now (for `flight-predict --model`) |
 | `GET /api/simulator/settings` | view | the Weather settings list: `version`, `revision`, `section` (`weather`), `settings` (each `id`, `label`, `section`, `group`, `type` (`bool`, `integer`, `select`), `unit`, `min`/`max`/`step` (integers), `options` (selects: `value`, `label`, `disabled_reason` when it may not be picked), `default`, `value`, `configured`, `help`, `edit_permission` (`simulator_settings`), `editable`, `updated_at_ms`, `updated_by`), `manual` (the entry or null: `entered_ms`, `entered_by`, `surface` {`wind_mps`, `wind_from_deg`, `gust_mps`, `temp_c`, `pressure_hpa`, `relative_humidity_pct`}, `levels` [{`h_agl_m`, `speed_mps`, `from_deg`, `temp_c`}]), `manual_limits`, `provider` (`enabled`, `name`, `observation`, `observation_age_s`, `aloft_model_run_ms`, `model_run_init_ms`, `model_run_available_ms`, `next_surface_ms`, `next_aloft_ms`, `last_error`, `last_error_ms`, `requests`), `ground_baro` (`configured`, `latest` or `note`), `precedence` (the rules in words), `can_edit` |

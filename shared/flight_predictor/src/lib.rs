@@ -7,6 +7,7 @@
 //! and plain serde outputs (`predict`). The ground station's apogee planner,
 //! flight plans and live predictor use it; the `flight-predict` CLI runs the
 //! same model outside the station.
+pub mod band;
 pub mod drift;
 pub mod flight;
 pub mod fusion;

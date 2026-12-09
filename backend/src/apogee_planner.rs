@@ -312,6 +312,25 @@ pub struct FlightCalibration {
 }
 
 impl FlightCalibration {
+    /// The drag scale's relative 1σ from the flights and how many there are:
+    /// none, (None, 0); one, 5 %; more, their scatter (docs/flight-predictor.md).
+    pub fn drag_sigma(&self) -> (Option<f64>, usize) {
+        let n = self.points.len();
+        match n {
+            0 => (None, 0),
+            1 => (Some(0.05), 1),
+            _ => {
+                let mean = self.cd_scale();
+                let var = self
+                    .points
+                    .iter()
+                    .map(|p| (p.cd_scale / mean - 1.0).powi(2))
+                    .sum::<f64>()
+                    / (n - 1) as f64;
+                (Some(var.sqrt()), n)
+            }
+        }
+    }
     pub fn cd_scale(&self) -> f64 {
         if self.points.is_empty() {
             1.0

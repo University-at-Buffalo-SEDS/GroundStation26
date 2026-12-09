@@ -27,10 +27,21 @@ pub(crate) struct Live {
     pub tank_psi: Option<(f64, i64)>,
 }
 
-/// The model the station flies now (its vehicle, motor fit and tank).
+/// The model the station flies now (its vehicle, motor fit and tank, and
+/// the physics motor when the planner flies it).
 pub(crate) fn station_model(prepared: &planner::Prepared) -> Model {
     let i = &prepared.input;
+    let physics = i
+        .physics
+        .as_ref()
+        .zip(prepared.physics_fit.as_ref())
+        .map(|(pm, pf)| flight_predictor::predict::PhysicsSpec {
+            values: pf.values.clone(),
+            grain: None,
+            impulse_sigma_rel: pm.sigma_rel,
+        });
     Model {
+        physics,
         source: format!("GroundStation26 live ({})", prepared.vehicle_source),
         vehicle: i.cfg.clone(),
         motor_fit: i.fit.clone(),
@@ -78,6 +89,17 @@ fn aloft_source(resolved: &Resolved) -> InputSource {
     }
     let newest = layers.iter().filter_map(|l| l.age_s).reduce(f64::min);
     src(labels.join(" + "), newest, None)
+}
+
+/// The motor the predictor flies: the planner's (the physics motor with its
+/// learned residual when the planner flies it, else the impulse-scaling fit).
+pub(crate) fn station_motor(
+    prepared: &planner::Prepared,
+) -> &dyn flight_predictor::motor::MotorModel {
+    match &prepared.input.physics {
+        Some(pm) => pm,
+        None => &prepared.input.fit,
+    }
 }
 
 /// The inputs for `stage` from the planner's prepared inputs, the station's
@@ -202,6 +224,20 @@ pub(crate) fn collect(
         recovery,
         sources,
         weather_detail: Some(resolved.detail.clone()),
+        band: flight_predictor::band::Basis {
+            fill_measured: stage == Stage::PostFillEstimate && live.fill_kg.is_some(),
+            tank_pressure_measured: stage == Stage::PostFillEstimate && live.tank_psi.is_some(),
+            // The weather the predictor flies is the resolved one (live
+            // observations first): its age is the lead time.
+            weather_manual: matches!(w.provider.as_str(), "manual" | "assumed"),
+            weather_lead_h: weather_age.unwrap_or(0.0).max(0.0) / 3600.0,
+            pressure_measured: w.pressure_source.is_some()
+                || surface
+                    .get("surface_pressure_pa")
+                    .is_some_and(|v| v.label.to_lowercase().contains("barometer")),
+            gust_mps: w.gust_mps,
+            ..i.band_basis.clone()
+        },
     }
 }
 

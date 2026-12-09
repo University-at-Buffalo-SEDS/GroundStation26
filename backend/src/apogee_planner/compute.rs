@@ -148,6 +148,7 @@ fn prepare_inner(
     }
     cfg.aero.cd_scale = cd_scale;
     let calibration_points = inner.calibration.points.len();
+    let drag = inner.calibration.drag_sigma();
     let vehicle_ms = inner.vehicle.as_ref().map(|v| v.imported_ms);
     drop(inner);
     let (max_sc, sources) = pressure_limit(state, &settings);
@@ -201,9 +202,18 @@ fn prepare_inner(
                     .into(),
             );
         }
+        // The impulse 1σ: the fires' measured impulse and the fitted
+        // parameters' spread carried to the flight's fill and tank state.
+        let param_sigma = hybrid_fit::cached_parameter_impulse_sigma(
+            &pf,
+            window.map_or(8.0, |w| w[1].min(8.0)),
+            tank_c,
+            nominal,
+            pad_pa,
+        );
         physics = Some(motor::PhysicsMotor {
             params: pf.params(None),
-            sigma_rel: pf.impulse_sigma_rel,
+            sigma_rel: (pf.impulse_sigma_rel.powi(2) + param_sigma.powi(2)).sqrt(),
             residual,
             pad_pa,
         });
@@ -238,6 +248,12 @@ fn prepare_inner(
             .as_ref()
             .and_then(|l| l.1.dispersion_scale)
             .unwrap_or(1.0),
+        band_basis: flight_predictor::band::Basis {
+            fill_tolerance_kg: fill_tolerance,
+            drag_sigma_rel: drag.0,
+            drag_flights: drag.1,
+            ..Default::default()
+        },
     };
     Ok(Prepared {
         physics_fit,
@@ -379,6 +395,7 @@ pub(crate) fn capture_details(state: &AppState) -> Value {
             "target_apogee_m": a.plan.solution.target_apogee_m,
             "predicted_apogee_m": a.plan.solution.apogee_m,
             "apogee_band_m": a.plan.solution.apogee_band_m,
+            "apogee_band_confidence": a.plan.solution.apogee_band_confidence,
             "fill_mass_kg": a.new_targets.nitrous_target_mass_kg,
             "supercharge_psi": a.new_targets.nitrous_target_pressure_psi,
             "impulse_ns": a.plan.solution.impulse_ns,
@@ -408,6 +425,7 @@ pub(super) fn post_flight(applied: Option<&Applied>) -> Value {
         "applied_plan_id": a.plan.id,
         "predicted_apogee_m": a.plan.solution.apogee_m,
         "band_m": a.plan.solution.apogee_band_m,
+        "band_confidence": a.plan.solution.apogee_band_confidence,
         "actual_apogee_m": actual,
         "source": source,
         "error_m": actual - a.plan.solution.apogee_m,

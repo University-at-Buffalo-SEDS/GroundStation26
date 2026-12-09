@@ -821,6 +821,7 @@ pub(super) fn solver_input(target_m: f64) -> solver::Input {
         motor_correction: None,
         phase_correction: None,
         dispersion_scale: 1.0,
+        band_basis: Default::default(),
     }
 }
 

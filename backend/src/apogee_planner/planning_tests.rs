@@ -201,31 +201,67 @@ fn the_launch_mass_window_bounds_the_fill() {
 }
 
 #[test]
-fn the_band_is_reported_factor_by_factor() {
+fn the_band_is_a_stated_confidence_interval_with_each_inputs_share() {
     let mut input = solver_input(2000.0);
     input.fill_tolerance_kg = 0.1;
     let s = solver::solve(&input);
-    let names: Vec<&str> = s.sensitivity.iter().map(|f| f.factor.as_str()).collect();
-    assert_eq!(names, ["impulse", "wind", "temperature", "fill"]);
+    let mut names: Vec<&str> = s.sensitivity.iter().map(|f| f.factor.as_str()).collect();
+    // Largest share first: the motor impulse dominates on one fire.
+    assert_eq!(names[0], "impulse");
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "air_pressure",
+            "air_temp",
+            "drag",
+            "dry_mass",
+            "fill",
+            "impulse",
+            "tank_pressure",
+            "tank_temp",
+            "wind"
+        ]
+    );
+    assert_eq!(s.apogee_band_confidence, 0.9);
+    let band = s.apogee_band.as_ref().unwrap();
+    assert_eq!([band.low_m, band.high_m], s.apogee_band_m);
+    assert!(s.apogee_band_m[0] < s.apogee_m && s.apogee_m < s.apogee_band_m[1]);
+    let shares: f64 = s.sensitivity.iter().map(|f| f.share).sum();
+    assert!((shares - 1.0).abs() < 1e-3, "{shares}");
     let rss = s
         .sensitivity
         .iter()
         .map(|f| f.sigma_m.powi(2))
         .sum::<f64>()
         .sqrt();
-    assert!((rss - s.apogee_sigma_m).abs() < 1e-6);
-    let fill = &s.sensitivity[3];
+    assert!(
+        (rss - s.apogee_sigma_m).abs() < 1.0,
+        "{rss} {}",
+        s.apogee_sigma_m
+    );
+    // No worst-case stacking: narrower than the inputs' ±1.645σ added up.
+    let stacked: f64 = s.sensitivity.iter().map(|f| 1.645 * f.sigma_m).sum();
+    assert!(s.apogee_band_m[1] - s.apogee_m < stacked);
+    let by = |s: &solver::Solution, k: &str| {
+        s.sensitivity
+            .iter()
+            .find(|f| f.factor == k)
+            .unwrap()
+            .clone()
+    };
+    let fill = by(&s, "fill");
     assert!(fill.plus_apogee_m > fill.minus_apogee_m);
-    assert!(fill.label.contains("0.10 kg"));
+    assert!(fill.label.contains("kg"), "{}", fill.label);
     assert!(s.apogee_per_kg_m > 100.0, "{}", s.apogee_per_kg_m);
-    let imp = &s.sensitivity[0];
+    let imp = by(&s, "impulse");
     assert!(imp.plus_apogee_m > s.apogee_m && imp.minus_apogee_m < s.apogee_m);
-    // More wind uncertainty widens the wind factor.
+    // More wind uncertainty widens the wind input.
     let mut gusty = input.clone();
     gusty.weather.gust_mps = 6.0;
     gusty.weather.wind_mps = 10.0;
     let g = solver::solve(&gusty);
-    assert!(g.sensitivity[1].sigma_m > s.sensitivity[1].sigma_m);
+    assert!(by(&g, "wind").sigma_m > by(&s, "wind").sigma_m);
 }
 
 #[test]
