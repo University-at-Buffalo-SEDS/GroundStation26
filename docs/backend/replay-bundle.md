@@ -96,8 +96,8 @@ resource:
 A bundle never carries the hybrid motor model's files: they are private
 (docs/motor-data.md). Bundles of earlier versions had them under
 `models/hybrid_motor/`. The burn report's predicted curve is in the station's
-own review and default-window exports; offline, a custom window that needs a
-new prediction answers that it needs the station. `derived/apogee_planner.json`
+own review and default-window exports; offline, a custom window shows the
+measured burn without that curve. `derived/apogee_planner.json`
 has its plans' `physics_fit` without the parameter `values` and `sigma_rel`.
 
 `replay.json` gains `layout`, `boards`, `view_config`, `valve_mappings` (from

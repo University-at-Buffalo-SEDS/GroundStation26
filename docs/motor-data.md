@@ -105,8 +105,8 @@ Replay bundles, flight review exports and recordings never carry the files,
 installed or not, and a plan's fitted motor parameters
 (`physics_fit.values`, `sigma_rel`) are emptied in a bundle. A bundle carries the
 predicted curve of the recording's own burn report, as the station drew it.
-Opened without a station, a custom window that needs a new prediction says that
-it needs the station (docs/backend/replay-bundle.md).
+Opened without a station, a custom window shows the measured burn without a new
+prediction (docs/backend/replay-bundle.md).
 
 Bundles saved by an earlier version can contain the table, under
 `models/hybrid_motor/`. Do not share them; export the recording again.
