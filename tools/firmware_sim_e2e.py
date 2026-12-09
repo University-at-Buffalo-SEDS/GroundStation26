@@ -1181,12 +1181,15 @@ def scenario_igt_thrust(st, check, result):
     check("the FC flies the stand's thrust: Ascent, apogee and Landed on the simulated flight",
           any("Ascent" in p or "Coast" in p for _, p in phases) and any(p in ("Landed", "Recovery") for _, p in phases)
           and (apogee or 0) > 300, phases=phases, apogee_m=apogee)
+    # the FC's last word on the stream: under loss its status can be stale by the landing ("no_status")
+    reported = [s for _, s in states if s != "no_status"]
     check("the stream ends (END played) or falls back to the prediction, never stops",
-          final.get("state") in ("ended", "fallback"), state=final.get("state"), rows=final.get("rows"))
+          bool(reported) and reported[-1] in ("ended", "fallback"), state=reported[-1] if reported else None,
+          rows=final.get("rows"))
     if a.cut_stream_at_s is not None:
         result["stream_cut"] = cut
         check("a radio cut mid-burn: the FC falls back to the predicted curve for good",
-              cut["http"] == 200 and any(s == "fallback" for _, s in states) and final.get("state") == "fallback",
+              cut["http"] == 200 and bool(reported) and reported[-1] == "fallback",
               states=states, cut=cut,
               patched=final.get("fc_patched_batches"))
     elif not a.radio_loss_pct:

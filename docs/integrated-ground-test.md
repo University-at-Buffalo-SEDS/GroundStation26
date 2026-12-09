@@ -768,7 +768,7 @@ between samples. Radio jitter and resends within the 2 s delay change
 nothing in the flight.
 
 **Delay.** Measured in the firmware simulator's radio path (RFD900x, RF,
-CAN FD; GT_THRUST_STATUS arrival against play time, 0–50 % loss) with a
+CAN FD; GT_THRUST_STATUS arrival against play time, without loss) with a
 1.0 s delay, a batch reached the FC up to about 0.6 s later than the 0.8 s
 that delay leaves it, so even 0 % loss filled 2–3 batches. The delay is now
 2.0 s: that lateness plus one more resend (400 ms) at 10–30 % loss. It equals
@@ -776,8 +776,10 @@ the pre-ignition lead (stream start Launch + 8.1 s, predicted ignition
 Launch + 10.1 s), so the FC plays the stream's start at the predicted
 ignition with the whole quiet pad queued, and the burn plays 2 s after the
 stand's. Its 25.6 s live table still covers the burn and the descent's first
-seconds. In the firmware simulator with it, 0, 10, 30 and 50 % radio loss
-filled no batch and the apogee stayed within 0.3 % of the lossless run
+seconds. In the firmware simulator with it, 0, 10 and 30 % radio loss filled
+no batch and the apogee stayed within 0.3 % of the lossless run; at 50 % the
+FC's status and the stream lagged past the delay and the FC fell back to the
+predicted curve (13.4) and still flew to Landed with both pyros
 (`docs/firmware-sim.md`).
 
 ### 13.4 Fallback to the predicted curve

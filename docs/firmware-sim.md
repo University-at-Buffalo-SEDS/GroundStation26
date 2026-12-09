@@ -497,25 +497,34 @@ Per mode (the e2e: `python3 tools/firmware_sim_e2e.py --out DIR --mode <mode>`):
   (until GroundStation26 gt-thrust the station refused `faults.radio_loss_pct` as an unknown fault and the e2e did
   not look, so every "lossy" run before it ran without loss).
 
-  Run 2026-12-07, round 3 (FC 5aeb858: one ground-test image, live pyros; GS gt-thrust with the 2.0 s playback
-  delay and the END-batch resend; FirmwareSimulator aff6852, other boards dev; the 2026-11-16 curve on the stand; each
-  run fills, fires and flies to Landed, then Abort). Drogue and main times are the plant's, from the stand's ignition
-  (the FC flies the burn 2 s later):
+  Run 2026-12-08, round 4 (FC 94f623e: one ground-test image, live pyros, the ignition placed on the predicted curve
+  when its batches are lost; GS gt-thrust 972cc4a: 2.0 s playback delay, END-batch resend, the stream rides out a
+  lost FC status for 15 s after Launch, the radio loss really applied; FirmwareSimulator aff6852, other boards dev;
+  the 2026-11-16 curve on the stand; each run fills, fires and flies to Landed, then Abort). Drogue and main times are
+  the plant's, from the stand's ignition (the FC flies the burn 2 s later):
 
   | Radio loss | Apogee (SIM baro) | Batches filled from the prediction | Fell back for good | Frames / resends | Drogue / main fired | Abort after landing: FC shown / read back |
   | --- | --- | --- | --- | --- | --- | --- |
-  | 0 % | 1343.9 m | 0 | no | 89 / 22 | 21.59 / 55.07 s | 0.41 / 0.82 s |
-  | 10 % | 1348.1 m (+0.3 %) | 0 | no | 128 / 39 | 21.61 / 55.25 s | 0.41 / 1.03 s |
-  | 30 % | 1341.7 m (-0.2 %) | 0 | no | 113 / 47 | 21.61 / 55.05 s | 0.41 / 1.03 s |
-  | 50 % | 1346.1 m (+0.2 %) | 0 | no | 113 / 28 | 21.70 / 55.30 s | 0.41 / 1.03 s |
+  | 0 % | 1346.4 m | 0 | no | 143 / 63 | 21.66 / 55.22 s | 0.41 / 1.64 s |
+  | 10 % | 1346.9 m (+0.0 %) | 0 | no | 139 / 57 | 21.65 / 55.25 s | 0.41 / 0.62 s |
+  | 30 % | 1343.1 m (-0.2 %) | 0 | no | 186 / 65 | 23.26 / 56.70 s | 0.41 / 4.10 s |
+  | 50 % | 1175.0 m (-12.7 %) | 17 | yes | 234 / 75 | 20.26 / 47.62 s | 3.49 / 8.22 s |
+  | 0 %, every packet lost 12-16 s after Launch (`--cut-stream-at-s 12`) | 1123.3 m (-16.6 %) | 10 | yes | 147 / 62 | 19.87 / 45.39 s | 0.41 / 0.41 s |
 
-  Abort pressed mid-stream (13 s after Launch, stream live): FC shown 0.41 s, read back 1.23 s at 0 % loss; 0.41 s /
-  1.04 s at 30 %. The apogee spread is the loss's effect on the station's load sampling and the CSV-free flight's
-  rounding, not fills (none). With the earlier 1.0 s delay (FC 66e47ed): 0 % filled 3 batches (1349.8 m), 10 % 3,
-  30 % 2, 50 % 13 (1330.2 m, -1.4 %); a first round-3 run also showed the END batch, sent once with no follow-up copy,
-  lost at 0 % loss and the stream falling back after it: the station now resends it while the FC lacks it. The 50 %
-  run's one failed check was the e2e reading the stream status before it caught up with Ready (the e2e now waits for
-  it); the flight itself passed. The loss is per air packet and modem try, so the RFD's own handling hides part of it.
+  Up to 30 % the whole burn flies on the live stream. At 50 % the FC's status went silent for 8 s mid-burn and the
+  stream lagged past the delay: the FC held 23 batches in a row, filled 17 and fell back to the predicted curve for
+  good; with the radio cut it fell back after 10. Both still flew to Landed and fired drogue then main. A fallback
+  flight follows the station's predicted curve for the rest of the burn, scaled to the last live sample, so its apogee
+  is as close as that curve is to the motor: here 13-17 % low against the recorded 2026-11-16 fire (the FC's host test
+  with a matching prediction stays within 2 %). At 30 % and 50 % the AV bay's Abort read back after 3 s (the radio, not
+  the ground test: the readback crosses the same lossy link), so that e2e check fails there.
+
+  Round 3 (2026-12-07) and the earlier delay measurements ran without loss: the station refused the loss setting.
+  The two problems the real loss found are fixed above: (1) the station stopped the stream whenever the FC's status
+  was 3 s old, so at 50 % the ignition batches never left; (2) the FC took the first sample back after lost ignition
+  batches as the ignition, so a later gap on the ramp filled at twice the thrust (1627.8 m, +21 %). Without loss the
+  1.0 s delay filled 2-3 batches a run and a lost END batch made a run fall back; the 2.0 s delay and the END resend
+  fixed both. The loss is per air packet and modem try, so the RFD's own handling hides part of it.
 * **Testing**: the mode's own logic against the simulated boards (the e2e checks the links, the DAC patch, the fill
   rules and the batteries: GB and PB voltages in range, then both packs drained from the control until the GB reads
   13.0 V or less with the fill-system low-voltage condition active and the PB below its range with the battery alert,
