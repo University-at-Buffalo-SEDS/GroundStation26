@@ -729,6 +729,21 @@ are `public, max-age=31536000, immutable`. Responses that set their own
 Telemetry rates are compile-time board settings, not managed network variables.
 There is no telemetry-rate HTTP endpoint.
 
+### Simulator runs (`/api/sim/...`)
+
+The Simulator page's runs: `GET /api/sim/catalog` (engines, the station's
+motor models, radio-loss choices, defaults, presets, settings and whether
+this station may run one, with the reason), `GET/POST /api/sim/runs`,
+`GET/PATCH/DELETE /api/sim/runs/{id}`, `POST /api/sim/runs/{id}/stop`,
+`POST /api/sim/runs/delete`, `GET /api/sim/runs/{id}/json|csv|bundle`,
+`POST /api/sim/runs/import`, `GET/PUT /api/sim/settings`,
+`POST /api/sim/presets`, `DELETE /api/sim/presets/{id}`. View needs
+`view_data`; everything that starts or changes a run needs `send_commands`,
+and a run starts only on a station whose data is simulated (409 with the
+reason otherwise). Every document is labelled `SIMULATION`. Shapes, engines
+and retention: `docs/simulator-runs.md`; fixtures `sim/catalog`,
+`sim/catalog-refused`, `sim/runs`, `sim/run-flight`, `sim/run-ground-test`.
+
 ### Calibration mutation endpoints
 
 - `GET /api/calibration`

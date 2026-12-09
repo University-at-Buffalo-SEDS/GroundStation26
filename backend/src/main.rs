@@ -181,6 +181,7 @@ mod sequences;
 mod settings_access;
 mod sim_daq_cadence;
 mod sim_freshness;
+mod sim_runs;
 mod sim_weather;
 mod state;
 mod station_mode;

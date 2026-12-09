@@ -25,30 +25,7 @@ fn upload() -> Upload {
     Upload::new(0, vehicle(), 5.0, burn_n, "test").unwrap()
 }
 
-fn status(
-    session: u8,
-    state: u8,
-    config: bool,
-    pred_next: u16,
-    live_next: u16,
-) -> [u8; STATUS_BYTES] {
-    let mut p = [0u8; STATUS_BYTES];
-    p[0] = session;
-    p[1] = state | if config { 1 << 3 } else { 0 };
-    p[2..4].copy_from_slice(&live_next.to_le_bytes());
-    p[4..6].copy_from_slice(&live_next.to_le_bytes());
-    p[6..8].copy_from_slice(&pred_next.to_le_bytes());
-    p[8..10].copy_from_slice(&u16::MAX.to_le_bytes());
-    p[10..12].copy_from_slice(&1234i16.to_le_bytes());
-    p[12..14].copy_from_slice(&2u16.to_le_bytes());
-    p
-}
-
-fn seqs(frame: &[u8; FRAME_BYTES]) -> (u8, u16, Option<u16>) {
-    let a = u16::from_le_bytes([frame[2], frame[3]]);
-    let b = u16::from_le_bytes([frame[4], frame[5]]);
-    (frame[0], a, (frame[0] & HAS_B != 0).then_some(b))
-}
+use super::link::{frame_seqs as seqs, status_bytes as status};
 
 #[test]
 fn status_decodes_every_field() {
@@ -169,10 +146,7 @@ fn upload_sends_the_config_then_the_curve_until_the_fc_holds_it() {
 
 /// Feed the load at 50 Hz (kg, on the station clock) from Launch.
 fn feed(rt: &Runtime, launch: i64, until_ms: i64, baseline_kg: f64) {
-    for t in (0..until_ms).step_by(20) {
-        let burn_t = (t - PREDICTED_IGNITION_MS as i64) as f64 / 1000.0;
-        rt.observe_load(launch + t + 7, baseline_kg + burn_n(burn_t) / G0);
-    }
+    super::link::feed_load(rt, launch, until_ms, baseline_kg, &burn_n);
 }
 
 #[test]
@@ -352,91 +326,33 @@ fn another_session_or_a_stopped_fc_gets_no_live_frames() {
     assert_eq!(v.state, "stopped");
 }
 
-/// The whole protocol over a lossy radio: frames from [`Runtime::frames`]
-/// each 200 ms turn, a modelled FC (what it holds, its status every 200 ms),
-/// independent loss on both directions and 50-400 ms latency. Returns the
-/// batches due after the predicted ignition that missed their play time (the
-/// FC fills them from the prediction), whether ten in a row missed (the FC
-/// would fall back for good) and the frames per second.
+/// The whole protocol over a lossy radio (`link::run`): the batches due
+/// after the predicted ignition that missed their play time (the FC fills
+/// them from the prediction), whether ten in a row missed (the FC would fall
+/// back for good) and the frames per second.
 fn lossy_run(loss: f64, seed: u64) -> (usize, bool, f64) {
-    let mut rng = seed
-        .wrapping_mul(6364136223846793005)
-        .wrapping_add(1442695040888963407);
-    let mut rand = move || {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        (rng >> 11) as f64 / (1u64 << 53) as f64
-    };
-    let rt = Runtime::default();
-    let session = rt.begin(upload());
-    let launch = 5_000_000;
-    rt.on_launch(launch);
-    feed(&rt, launch, 30_000, 0.0);
-    let fc_t0 = launch + 150; // the Launch's own uplink latency
-    let mut held = [None::<i64>; LIVE_MAX as usize];
-    let mut uplink: Vec<(i64, [u8; FRAME_BYTES])> = Vec::new();
-    let mut downlink: Vec<(i64, [u8; STATUS_BYTES])> = Vec::new();
-    let mut frames = 0usize;
-    let mut t = launch;
-    let end_t = launch + 30_000;
-    while t < end_t {
-        for ms in (t..t + POLL_MS as i64).step_by(10) {
-            uplink.retain(|(at, f)| {
-                if *at > ms {
-                    return true;
-                }
-                let (_, a, b) = seqs(f);
-                for s in std::iter::once(a).chain(b) {
-                    held[s as usize].get_or_insert(ms);
-                }
-                false
-            });
-            downlink.retain(|(at, s)| {
-                if *at > ms {
-                    return true;
-                }
-                rt.observe_status(s, ms);
-                false
-            });
-        }
-        // the FC's status every 200 ms
-        if (t - launch) % 200 == 0 {
-            let next = held.iter().position(|h| h.is_none()).unwrap_or(held.len()) as u16;
-            let high = held
-                .iter()
-                .rposition(|h| h.is_some())
-                .map_or(0, |i| i as u16 + 1);
-            if rand() >= loss {
-                let mut s = status(session, 3, true, 26, next);
-                s[4..6].copy_from_slice(&high.to_le_bytes());
-                downlink.push((t + 50 + (rand() * 350.0) as i64, s));
-            }
-        }
-        for f in rt.frames(t) {
-            frames += 1;
-            if rand() >= loss {
-                uplink.push((t + 50 + (rand() * 350.0) as i64, f));
-            }
-        }
-        t += POLL_MS as i64;
-    }
-    let end = rt.inner.lock().unwrap().live.as_ref().unwrap().end.unwrap();
-    let missed: Vec<bool> = (0..=end)
-        .map(|b| {
-            let play = fc_t0 + DELAY_MS as i64 + STREAM_START_MS as i64 + b as i64 * BATCH_MS;
-            let due_after_ignition =
-                STREAM_START_MS as i64 + (b as i64 + 1) * BATCH_MS > PREDICTED_IGNITION_MS as i64;
-            due_after_ignition && held[b as usize].is_none_or(|at| at > play)
-        })
-        .collect();
-    let stopped = missed.windows(10).any(|w| w.iter().all(|m| *m));
-    let stream_s = (end as f64 + 1.0) * BATCH_MS as f64 / 1000.0 + 2.0;
-    (
-        missed.iter().filter(|m| **m).count(),
-        stopped,
-        frames as f64 / stream_s,
-    )
+    let run = super::link::run(upload(), &burn_n, loss, None, seed);
+    (run.filled.len(), run.fell_back(), run.frames_per_s)
+}
+
+#[test]
+fn a_radio_cut_falls_back_to_the_predicted_curve() {
+    // Cut 1 s after the predicted ignition: every later batch misses.
+    let cut = super::link::run(
+        upload(),
+        &burn_n,
+        0.0,
+        Some(PREDICTED_IGNITION_MS as i64 + 1_000),
+        1,
+    );
+    assert!(cut.fell_back(), "{cut:?}");
+    let at = cut.fell_back_at.unwrap();
+    assert!(super::link::batch_burn_s(at) > -0.5, "{at}");
+    // No loss, no cut: nothing filled, every frame delivered.
+    let clean = super::link::run(upload(), &burn_n, 0.0, None, 1);
+    assert!(clean.filled.is_empty() && !clean.fell_back());
+    assert_eq!(clean.frames_sent, clean.frames_delivered);
+    assert_eq!(super::link::batch_burn_s(0), -2.0);
 }
 
 #[test]

@@ -51,6 +51,9 @@ independently.
 - [Live prediction](live-prediction.md): the station's background predictor, its stages, run history,
   API and map layers (the UI's Simulator page), its weather sources and precedence (Settings › Ground
   Station › Weather, permission `simulator_settings`) and the in-flight barometer/GPS fusion.
+- [Simulator runs](simulator-runs.md): flight and ground-test simulations started from the Simulator
+  page on a simulated station (the station's own engines, the radio loss and cut), their results,
+  run management and retention; `/api/sim/...`.
 - [Flight plans and loss-of-signal prediction](flight-plans.md): manual flight/burn simulations kept
   as predicted flights, and the drift prediction that guides recovery when the rocket goes quiet.
 - [Flight validation](flight-validation.md): the end-to-end harness (planner, plan, an

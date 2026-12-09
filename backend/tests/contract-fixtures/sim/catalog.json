@@ -1,0 +1,181 @@
+{
+  "defaults": {
+    "dispersion_samples": 50,
+    "kind": "flight",
+    "launch": {
+      "azimuth_deg": 60.0,
+      "rail_length_m": 9.144,
+      "tilt_deg": 5.0
+    },
+    "motor_model": "physics",
+    "radio_loss_pct": 0.0,
+    "supercharge_psi": 750.0,
+    "tank_temp_c": null,
+    "target_apogee_m": 3048.0,
+    "wind": {
+      "from_deg": 300.0,
+      "gust_mps": 1.0,
+      "speed_mps": 4.0
+    }
+  },
+  "engines": [
+    {
+      "available": true,
+      "description": "The apogee planner's flight model: the motor model's thrust, the vehicle, the weather and the rail; drogue and main descent; a landing dispersion. The radio loss and cut thin the simulated downlink; a cut hands over to the station's loss-of-signal estimate.",
+      "engine": "flight_predictor",
+      "id": "flight",
+      "label": "Flight"
+    },
+    {
+      "available": true,
+      "description": "The motor model's burn on the stand, streamed to the FC as the integrated ground test does, over the modelled radio: which thrust batches the FC fills from the predicted curve and whether it falls back to it.",
+      "engine": "flight_predictor + thrust stream",
+      "id": "ground_test",
+      "label": "Ground-test thrust"
+    },
+    {
+      "available": false,
+      "description": "The boards' own firmware with a simulated plant and radio, end to end.",
+      "engine": "FirmwareSimulator",
+      "id": "firmware_e2e",
+      "label": "Board firmware (FirmwareSimulator)",
+      "reason": "Runs the boards' real firmware: start the station in firmware simulation mode (Settings › Ground Station › Mode) and fly the normal sequence; it is not started from this page."
+    }
+  ],
+  "format": "gs26.sim_catalog",
+  "label": "SIMULATION",
+  "limits": {
+    "dispersion_samples": [
+      0,
+      500
+    ],
+    "fill_kg": [
+      0.1,
+      50.0
+    ],
+    "radio_cut_s": [
+      0.0,
+      600.0
+    ],
+    "radio_loss_pct": [
+      0.0,
+      90.0
+    ],
+    "supercharge_psi": [
+      0.0,
+      2000.0
+    ],
+    "tank_temp_c": [
+      -40.0,
+      35.0
+    ],
+    "target_apogee_m": [
+      30.0,
+      30000.0
+    ],
+    "tilt_deg": [
+      0.0,
+      20.0
+    ],
+    "wind_mps": [
+      0.0,
+      40.0
+    ]
+  },
+  "motor_models": [
+    {
+      "default": true,
+      "description": "The hybrid motor model calibrated to the static fires (tank, chamber and grain simulated for this fill, with the learned correction): thrust, tank pressure and N2O mass over the burn.",
+      "id": "physics",
+      "label": "Predicted curve: physics model",
+      "needs_curve": false
+    },
+    {
+      "default": false,
+      "description": "The 2026-11-16 static fire's measured thrust curve scaled to the impulse fitted for this fill and tank pressure. Thrust only.",
+      "id": "scaling",
+      "label": "Measured curve, impulse-scaled",
+      "needs_curve": false
+    },
+    {
+      "default": false,
+      "description": "A thrust curve you supply (t_s,thrust_n lines), flown as given. Thrust only; the propellant is the fill plus its fuel.",
+      "id": "curve",
+      "label": "Thrust curve (CSV)",
+      "needs_curve": true
+    }
+  ],
+  "presets": [
+    {
+      "builtin": true,
+      "id": "builtin-nominal",
+      "name": "Nominal: the planner's settings",
+      "request": {
+        "kind": "flight"
+      }
+    },
+    {
+      "builtin": true,
+      "id": "builtin-windy",
+      "name": "Windy: 9 m/s from the west",
+      "request": {
+        "kind": "flight",
+        "wind": {
+          "from_deg": 270.0,
+          "speed_mps": 9.0
+        }
+      }
+    },
+    {
+      "builtin": true,
+      "id": "builtin-loss50",
+      "name": "50 % radio loss",
+      "request": {
+        "kind": "flight",
+        "radio_loss_pct": 50.0
+      }
+    },
+    {
+      "builtin": true,
+      "id": "builtin-cut-apogee",
+      "name": "Radio cut at 25 s (coast)",
+      "request": {
+        "kind": "flight",
+        "radio_cut_s": 25.0
+      }
+    },
+    {
+      "builtin": true,
+      "id": "builtin-gt-loss30",
+      "name": "Ground test, 30 % radio loss",
+      "request": {
+        "kind": "ground_test",
+        "radio_loss_pct": 30.0
+      }
+    }
+  ],
+  "radio_loss_pct": [
+    0.0,
+    10.0,
+    30.0,
+    50.0
+  ],
+  "run": {
+    "allowed": true,
+    "data_source": "hardware",
+    "permission": "send_commands",
+    "reason": null,
+    "station_mode": "Normal"
+  },
+  "running": null,
+  "settings": {
+    "keep_days": 30,
+    "landing_radius_m": 2000.0,
+    "max_runs": 100
+  },
+  "storage": {
+    "bytes": 0,
+    "pinned": 0,
+    "runs": 0
+  }
+}

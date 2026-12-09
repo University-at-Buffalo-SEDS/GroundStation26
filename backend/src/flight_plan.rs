@@ -86,6 +86,78 @@ pub(crate) struct Request {
     pub launch: Option<LaunchRequest>,
     pub site: Option<weather::Site>,
     pub dispersion: Option<DispersionRequest>,
+    /// `motor_model: "curve"`: the thrust curve to fly, `t_s,thrust_n` lines
+    /// (a header and comments are skipped), flown as given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thrust_curve_csv: Option<String>,
+}
+
+/// The motor models a plan (and a Simulator run) can fly, as the station
+/// offers them: `id` (the request's `motor_model`), `label`, `description`,
+/// `needs_curve` (the request carries `thrust_curve_csv`) and `default`
+/// (the apogee planner's setting). A new `flight_predictor::motor::MotorModel`
+/// is listed here and built in `simulation::build_motor`; clients list what
+/// is served and hard-code none.
+pub(crate) fn motor_models(state: &AppState) -> Vec<Value> {
+    let setting = planner::settings_snapshot(state).motor_model;
+    MOTOR_MODELS
+        .iter()
+        .map(|(id, label, description, needs_curve)| {
+            json!({"id": id, "label": label, "description": description, "needs_curve": needs_curve, "default": *id == setting})
+        })
+        .collect()
+}
+
+/// `(id, label, description, needs_curve)`.
+pub(crate) const MOTOR_MODELS: &[(&str, &str, &str, bool)] = &[
+    (
+        "physics",
+        "Predicted curve: physics model",
+        "The hybrid motor model calibrated to the static fires (tank, chamber and grain simulated for this fill, with the learned correction): thrust, tank pressure and N2O mass over the burn.",
+        false,
+    ),
+    (
+        "scaling",
+        "Measured curve, impulse-scaled",
+        "The 2026-11-16 static fire's measured thrust curve scaled to the impulse fitted for this fill and tank pressure. Thrust only.",
+        false,
+    ),
+    (
+        "curve",
+        "Thrust curve (CSV)",
+        "A thrust curve you supply (t_s,thrust_n lines), flown as given. Thrust only; the propellant is the fill plus its fuel.",
+        true,
+    ),
+];
+
+/// The longest curve and the most samples a supplied thrust curve may have.
+const CURVE_MAX_S: f64 = 60.0;
+const CURVE_MAX_POINTS: usize = 20_000;
+
+/// A supplied thrust curve: at least two samples, time increasing from 0
+/// up to 60 s, thrust within 0..200 kN.
+pub(crate) fn parse_thrust_curve(csv: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
+    if csv.len() > 2_000_000 {
+        return Err("The thrust curve is limited to 2 MB.".into());
+    }
+    let (t, f) = flight::parse_curve(csv);
+    if t.len() < 2 {
+        return Err("The thrust curve needs at least two t_s,thrust_n lines.".into());
+    }
+    if t.len() > CURVE_MAX_POINTS {
+        return Err(format!(
+            "The thrust curve is limited to {CURVE_MAX_POINTS} samples."
+        ));
+    }
+    if t.windows(2).any(|w| w[1] <= w[0]) || t[0] < 0.0 || t[t.len() - 1] > CURVE_MAX_S {
+        return Err(format!(
+            "The thrust curve's times must increase from 0 to at most {CURVE_MAX_S} s."
+        ));
+    }
+    if f.iter().any(|x| !x.is_finite() || *x > 200_000.0) || f.iter().all(|x| *x <= 0.0) {
+        return Err("The thrust curve's thrust must be 0..200000 N and not all zero.".into());
+    }
+    Ok((t, f))
 }
 
 fn bad(text: impl Into<String>) -> (StatusCode, String) {
@@ -108,7 +180,7 @@ fn in_range(
 }
 
 impl Request {
-    fn validate(&self) -> Result<(), (StatusCode, String)> {
+    pub(crate) fn validate(&self) -> Result<(), (StatusCode, String)> {
         if !matches!(self.kind.as_deref(), None | Some("flight") | Some("burn")) {
             return Err(bad("kind must be flight or burn."));
         }
@@ -125,11 +197,17 @@ impl Request {
         )?;
         in_range("Supercharge", self.supercharge_psi, 0.0, 2000.0, "psi")?;
         in_range("Tank temperature", self.tank_temp_c, -40.0, 35.0, "°C")?;
-        if !matches!(
-            self.motor_model.as_deref(),
-            None | Some("physics") | Some("scaling")
-        ) {
-            return Err(bad("motor_model must be physics or scaling."));
+        if let Some(m) = self.motor_model.as_deref()
+            && !MOTOR_MODELS.iter().any(|(id, ..)| *id == m)
+        {
+            let ids: Vec<&str> = MOTOR_MODELS.iter().map(|m| m.0).collect();
+            return Err(bad(format!(
+                "motor_model must be one of {}.",
+                ids.join(", ")
+            )));
+        }
+        if self.motor_model.as_deref() == Some("curve") {
+            parse_thrust_curve(self.thrust_curve_csv.as_deref().unwrap_or("")).map_err(bad)?;
         }
         if let Some(w) = &self.weather {
             if !matches!(
@@ -197,6 +275,7 @@ pub(crate) fn defaults(state: &AppState) -> Request {
             samples: Some(DEFAULT_SAMPLES),
             seed: Some(1),
         }),
+        thrust_curve_csv: None,
     }
 }
 
@@ -267,7 +346,12 @@ pub(crate) fn resolve(
         settings.tank_temp_c = Some(t);
     }
     if let Some(m) = &request.motor_model {
-        settings.motor_model = m.clone();
+        // A supplied curve flies the scaling model's vehicle and tank.
+        settings.motor_model = if m == "curve" {
+            "scaling".into()
+        } else {
+            m.clone()
+        };
     }
     if let Some(p) = request.supercharge_psi {
         settings.nominal_supercharge_psi = Some(p);

@@ -721,6 +721,75 @@ async fn fire_archive(state: &Arc<AppState>, app: &axum::Router, out: &mut Fixtu
     );
 }
 
+/// The Simulator's runs (docs/simulator-runs.md): the catalog on this
+/// hardware station (Run refused with the reason) and on a simulated one, a
+/// finished flight run with a radio cut, a ground test at 50 % loss and the
+/// list of both.
+pub(super) async fn sim_runs(app: &axum::Router, state: &Arc<AppState>, out: &mut Fixtures) {
+    use crate::sim_runs::{SimRequest, Wind};
+    let mut refused = get_ok(app, "/api/sim/catalog", Some("viewer")).await;
+    refused["running"] = Value::Null;
+    out.add("sim/catalog-refused", refused);
+    let _mode = thread_mode(Mode::Testing);
+    let _sim = crate::flight_sim::test_support::thread_sim(true);
+    // `running` is the process's run slot (other tests use it): none here.
+    let mut catalog = get_ok(app, "/api/sim/catalog", Some("viewer")).await;
+    catalog["running"] = Value::Null;
+    out.add("sim/catalog", catalog);
+    let flight = SimRequest {
+        name: Some("Nominal, radio cut in the descent".into()),
+        fill_kg: Some(8.2),
+        supercharge_psi: Some(750.0),
+        tank_temp_c: Some(15.0),
+        motor_model: Some("scaling".into()),
+        target_apogee_m: Some(3048.0),
+        wind: Some(Wind {
+            speed_mps: 4.0,
+            from_deg: 300.0,
+            gust_mps: Some(1.0),
+        }),
+        radio_loss_pct: Some(10.0),
+        radio_cut_s: Some(60.0),
+        dispersion_samples: Some(20),
+        seed: Some(1),
+        ..Default::default()
+    };
+    let mut run = crate::sim_runs::fixture_run(state, "sim-1767225600000-0a1b2c3d", T0, &flight);
+    // The received fix times are one per 0.2 s: kept to the first second.
+    if let Some(r) = run["result"]["link"]["received_t_s"].as_array_mut() {
+        r.truncate(5);
+    }
+    out.add("sim/run-flight", run.clone());
+    let ground = SimRequest {
+        name: Some("Ground test, 50 % loss".into()),
+        kind: Some("ground_test".into()),
+        fill_kg: Some(8.0),
+        motor_model: Some("physics".into()),
+        radio_loss_pct: Some(50.0),
+        seed: Some(2),
+        ..Default::default()
+    };
+    let gt =
+        crate::sim_runs::fixture_run(state, "sim-1767225660000-4e5f6a7b", T0 + 60_000, &ground);
+    out.add("sim/run-ground-test", gt.clone());
+    let row = |d: &Value| {
+        let mut row = d.clone();
+        for k in ["result", "plan"] {
+            row.as_object_mut().unwrap().remove(k);
+        }
+        row
+    };
+    let mut pinned = row(&run);
+    pinned["pinned"] = json!(true);
+    pinned["note"] = json!("Reference run for the 2026-12 launch.");
+    out.add(
+        "sim/runs",
+        json!({"label": crate::sim_runs::LABEL, "runs": [row(&gt), pinned],
+               "storage": {"runs": 2, "pinned": 1, "bytes": 412_345},
+               "settings": {"keep_days": 30, "max_runs": 100, "landing_radius_m": 2000.0}, "running": null}),
+    );
+}
+
 #[tokio::test]
 async fn contract_fixtures_match_the_backend() {
     let _mode = thread_mode(Mode::Normal);
@@ -757,6 +826,7 @@ async fn contract_fixtures_match_the_backend() {
     fire_archive(&state, &app, &mut out).await;
     recovery_search(&app, &mut out).await;
     terrain_and_phases(&app, &mut out).await;
+    sim_runs(&app, &state, &mut out).await;
     studio(&root.0, &state, &mut out).await;
     cameras(&root.0, &state, &mut out).await;
     proximity(&app, &mut out).await;

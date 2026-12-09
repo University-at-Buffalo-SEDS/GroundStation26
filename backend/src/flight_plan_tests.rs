@@ -359,6 +359,48 @@ async fn a_plan_flies_the_planners_models_and_stores() {
 }
 
 #[tokio::test]
+async fn a_supplied_thrust_curve_flies_as_given_and_the_models_are_listed() {
+    let (_root, state) = station().await;
+    let listed: Vec<String> = motor_models(&state)
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(listed, vec!["physics", "scaling", "curve"]);
+    assert_eq!(
+        motor_models(&state)
+            .iter()
+            .filter(|m| m["default"] == true)
+            .count(),
+        1
+    );
+    // 4 s at 3 kN: 12 kN·s.
+    let mut req = request(8.0, 0);
+    req.motor_model = Some("curve".into());
+    req.thrust_curve_csv = Some("t_s,thrust_n\n0,0\n0.1,3000\n3.9,3000\n4,0\n".into());
+    let plan = compute(&state, &req, None, 1).unwrap();
+    assert_eq!(plan["motor_model"], "curve");
+    let impulse = plan["summary"]["impulse_ns"].as_f64().unwrap();
+    assert!((impulse - 11_700.0).abs() < 1.0, "{impulse}");
+    assert!(plan["summary"]["apogee_m"].as_f64().unwrap() > 100.0);
+    assert!(plan["burn"].is_null(), "a supplied curve has no burn model");
+    let curve = &plan["thrust_curve"]["thrust_n"];
+    assert_eq!(curve[1], 3000.0);
+    for bad in [
+        "",
+        "0,10\n",
+        "0,10\n0,20\n",
+        "0,10\n100,20\n",
+        "0,0\n1,0\n",
+        "0,10\n1,900000\n",
+    ] {
+        req.thrust_curve_csv = Some(bad.into());
+        assert!(req.validate().is_err(), "{bad:?}");
+    }
+    req.thrust_curve_csv = None;
+    assert!(req.validate().is_err(), "the curve model needs a curve");
+}
+
+#[tokio::test]
 async fn a_target_apogee_uses_the_solver_and_a_burn_plan_has_no_trajectory() {
     let (_root, state) = station().await;
     let mut req = request(8.0, 0);

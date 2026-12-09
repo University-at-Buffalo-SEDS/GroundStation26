@@ -185,7 +185,7 @@ fn pin_fields(value: &mut Value, keys: &[&str]) {
 }
 
 /// Users and signed-in sessions shared by every fixture request.
-async fn station(root: &Path) -> Arc<AppState> {
+pub(crate) async fn station(root: &Path) -> Arc<AppState> {
     let state = export_state(root, false).await;
     std::fs::write(
         root.join("auth.json"),
@@ -211,7 +211,7 @@ async fn station(root: &Path) -> Arc<AppState> {
     state
 }
 
-async fn call(
+pub(crate) async fn call(
     app: axum::Router,
     method: &str,
     path: &str,

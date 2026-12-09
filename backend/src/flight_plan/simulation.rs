@@ -7,6 +7,30 @@ pub(super) fn build_motor(r: &Resolved) -> (motor::FillMotor, Option<(hybrid::Bu
     let i = &r.prepared.input;
     // The accepted learned motor correction (docs/model-learning.md; 1 without one).
     let k = i.impulse_correction(r.fill_kg, i.tank_c, r.supercharge_psi);
+    if r.request.motor_model.as_deref() == Some("curve")
+        && let Ok((t, f)) = parse_thrust_curve(r.request.thrust_curve_csv.as_deref().unwrap_or(""))
+    {
+        let mut m = flight::Motor::new(
+            t,
+            f,
+            r.fill_kg * (1.0 + 1.0 / motor::OF_RATIO),
+            i.cfg.motor.nozzle_exit_diameter_m,
+            0.0,
+            0.0,
+        );
+        m.prop_kg = m.prop_kg.max(1e-3);
+        return (
+            motor::FillMotor {
+                impulse_ns: m.impulse,
+                motor: m,
+                // A supplied curve carries no uncertainty of its own: the
+                // dispersion's impulse spread is the fit's typical 5 %.
+                sigma_rel: 0.05,
+                mean_pressure_pa: 0.0,
+            },
+            None,
+        );
+    }
     match &i.physics {
         Some(pm) => {
             let (m, burn, k) = motor::physics_burn_for_fill(
@@ -314,7 +338,7 @@ pub(crate) fn compute(
             "weather": i.weather, "cd_scale": i.cfg.aero.cd_scale,
         },
         "vehicle_source": r.prepared.vehicle_source,
-        "motor_model": if i.physics.is_some() { "physics" } else { "scaling" },
+        "motor_model": if r.request.motor_model.as_deref() == Some("curve") { "curve" } else if i.physics.is_some() { "physics" } else { "scaling" },
         "site": o,
         "thrust_curve": thrust_curve_json(&fm.motor),
         "burn": burn.as_ref().map(|(b, k)| burn_json(
@@ -459,7 +483,7 @@ pub(crate) fn compute(
     doc["compute_ms"] = json!(round(started.elapsed().as_secs_f64() * 1000.0, 1));
     Ok(doc)
 }
-pub(super) fn fnv(text: &str) -> String {
+pub(crate) fn fnv(text: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in text.as_bytes() {
         h ^= u64::from(*b);

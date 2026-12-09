@@ -881,6 +881,19 @@ pub(crate) fn upload_from_prediction(session: u8, site_alt_m: f64) -> Result<Upl
             )
         }
     };
+    upload_for(session, &cfg, &motor, site_alt_m, source)
+}
+
+/// The upload for a vehicle and motor: masses, drag and canopy areas (at
+/// the site's air density) and the motor's curve.
+pub(crate) fn upload_for(
+    session: u8,
+    cfg: &crate::apogee_planner::flight::Config,
+    motor: &crate::apogee_planner::flight::Motor,
+    site_alt_m: f64,
+    source: &str,
+) -> Result<Upload, String> {
+    use crate::apogee_planner::flight;
     let rho = 1.225 * (1.0 - 2.25577e-5 * site_alt_m.clamp(-500.0, 5000.0)).powf(4.2559);
     let (area, length) = flight::reference_area_length(&cfg);
     // a representative subsonic point: 100 m/s
@@ -960,6 +973,9 @@ pub async fn service(
         }
     }
 }
+
+#[path = "thrust_stream_link.rs"]
+pub(crate) mod link;
 
 #[cfg(test)]
 #[path = "thrust_stream_tests.rs"]

@@ -24,7 +24,11 @@ station mode. Their JSON shapes are in the UI's `docs/backend-contract.md`
   - `burn` gives the motor curves only.
 - The fill: either `fill_kg`, or `target_apogee_m`, in which case the
   planner's solver picks the fill and supercharge.
-- `supercharge_psi`, `tank_temp_c` and `motor_model` (`physics` / `scaling`).
+- `supercharge_psi`, `tank_temp_c` and `motor_model`: one of the station's
+  motor models (`flight_plan::motor_models`, served in the Simulator catalog):
+  `physics`, `scaling`, or `curve` with `thrust_curve_csv` (`t_s,thrust_n`
+  lines, 0-60 s, flown as given; thrust only, the propellant is the fill and
+  its fuel).
 - `weather`: `planner` (the planner's source), `manual` (with fields), or
   `cached`. Manual weather works offline.
 - The rail: `rail_length_m`, `tilt_deg` and `azimuth_deg`.
