@@ -10,6 +10,13 @@
 //!   and a `phase` on every point (recording_replay);
 //! - `GET /api/flight_phases` is the live equivalent: the current flight's
 //!   phases, events and rocket GPS track from the station's recent cache.
+//!
+//! Besides the phase edges the events carry what happened to the flight that
+//! is no phase: an abort (a FLIGHT_STATE Aborted report), each igniter fire
+//! attempt and its outcome (sent, current seen, no current: the station's
+//! `igniter_fire_confirm` messages) and a thrust-stream fallback (the FC
+//! flying the predicted curve: `igt::thrust_stream`). Those carry a `label`
+//! and the station's message as `detail`; the UI draws any kind with a label.
 use crate::{auth::Permission, state::AppState};
 use axum::{
     Json, Router,
@@ -48,9 +55,17 @@ pub struct PhaseSegment {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PhaseEvent {
-    /// `liftoff`, `burnout`, `apogee`, `drogue`, `main` or `landing`.
+    /// `liftoff`, `burnout`, `apogee`, `drogue`, `main` or `landing`; and,
+    /// with a `label`, `abort`, `igniter_attempt`, `igniter_current`,
+    /// `igniter_no_current` or `fallback`.
     pub kind: &'static str,
     pub t_ms: i64,
+    /// What a timeline shows for the kinds that are not a phase edge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The station's own words for it (its message), when it has them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latitude: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -64,9 +79,19 @@ impl PhaseEvent {
         Self {
             kind,
             t_ms,
+            label: None,
+            detail: None,
             latitude: None,
             longitude: None,
             altitude_m: None,
+        }
+    }
+
+    fn labelled(kind: &'static str, t_ms: i64, label: &str, detail: Option<String>) -> Self {
+        Self {
+            label: Some(label.to_owned()),
+            detail,
+            ..Self::at(kind, t_ms)
         }
     }
 }
@@ -75,6 +100,53 @@ impl PhaseEvent {
 pub struct Segmentation {
     pub phases: Vec<PhaseSegment>,
     pub events: Vec<PhaseEvent>,
+}
+
+/// FlightState Aborted.
+const ABORTED: u8 = 15;
+/// Station and FC report the abort separately: one event per this window.
+const ABORT_MERGE_MS: i64 = 5_000;
+
+/// The event a station message stands for: igniter fire attempts and their
+/// outcome (`igniter_fire_confirm`) and the thrust-stream fallback
+/// (`igt::thrust_stream`), with the timeline's label. None for any other
+/// message.
+pub fn message_event(t_ms: i64, text: &str) -> Option<PhaseEvent> {
+    let (kind, label) = if text.starts_with("Igniter fire attempt:") {
+        ("igniter_attempt", "Igniter fire sent")
+    } else if text.starts_with("Igniter fired:") {
+        ("igniter_current", "Igniter current seen")
+    } else if text.starts_with("Igniter fire attempted, no current seen") {
+        ("igniter_no_current", "Igniter: no current")
+    } else if text.starts_with("Igniter fire attempted, current not checked") {
+        ("igniter_no_current", "Igniter: current not checked")
+    } else if text.starts_with(crate::igt::thrust_stream::FALLBACK_MESSAGE) {
+        ("fallback", "Thrust fallback: predicted curve")
+    } else {
+        return None;
+    };
+    Some(PhaseEvent::labelled(
+        kind,
+        t_ms,
+        label,
+        Some(text.to_owned()),
+    ))
+}
+
+/// The labelled events of a message log `(t_ms, text)`, time-ordered.
+pub fn message_events(messages: &[(i64, String)]) -> Vec<PhaseEvent> {
+    let mut out: Vec<PhaseEvent> = messages
+        .iter()
+        .filter_map(|(t, text)| message_event(*t, text))
+        .collect();
+    out.sort_by_key(|e| e.t_ms);
+    out
+}
+
+/// Adds the message events to a segmentation (kept time-ordered).
+pub fn add_message_events(seg: &mut Segmentation, messages: &[(i64, String)]) {
+    seg.events.extend(message_events(messages));
+    seg.events.sort_by_key(|e| e.t_ms);
 }
 
 /// What one FlightState code means for the phase (CONTRACT.md mapping).
@@ -110,7 +182,13 @@ pub fn segment(reports: &[(i64, u8)], end_ms: Option<i64>) -> Segmentation {
     let mut out = Segmentation::default();
     let mut current: Option<Phase> = None;
     let mut apogee_seen = false;
+    let mut last_abort: Option<i64> = None;
     for (t, code) in reports {
+        if code == ABORTED && last_abort.is_none_or(|a| t - a >= ABORT_MERGE_MS) {
+            out.events
+                .push(PhaseEvent::labelled("abort", t, "Abort", None));
+            last_abort = Some(t);
+        }
         let next = match step(code) {
             Step::To(phase) => phase,
             Step::Apogee => {
@@ -265,7 +343,7 @@ pub(crate) fn live(state: &AppState) -> LiveFlightPhases {
             .map(|v| (r.t_ms, v as u8))
     }));
     reports.extend(log.station_states.iter().copied());
-    assemble_with_velocity(window, &reports, radio, fc)
+    assemble_with_velocity(window, &reports, radio, fc, &log.messages)
 }
 
 type Fix = (i64, f64, f64, f64);
@@ -320,8 +398,20 @@ pub(crate) fn assemble(
     radio: Vec<Fix>,
     fc: Vec<Fix>,
 ) -> LiveFlightPhases {
+    assemble_with_messages(window, reports, radio, fc, &[])
+}
+
+/// [`assemble`] with the station's messages of the flight (labelled events).
+#[cfg(test)]
+pub(crate) fn assemble_with_messages(
+    window: Option<i64>,
+    reports: &[(i64, u8)],
+    radio: Vec<Fix>,
+    fc: Vec<Fix>,
+    messages: &[(i64, String)],
+) -> LiveFlightPhases {
     let plain = |fixes: Vec<Fix>| fixes.into_iter().map(|f| (f, None)).collect();
-    assemble_with_velocity(window, reports, plain(radio), plain(fc))
+    assemble_with_velocity(window, reports, plain(radio), plain(fc), messages)
 }
 
 /// [`assemble`] for fixes that may carry a GPS_DATA v2 velocity.
@@ -330,6 +420,7 @@ fn assemble_with_velocity(
     reports: &[(i64, u8)],
     radio: Vec<VelFix>,
     fc: Vec<VelFix>,
+    messages: &[(i64, String)],
 ) -> LiveFlightPhases {
     let (mut track, sender) = if !radio.is_empty() {
         (radio, Some("RF"))
@@ -340,6 +431,7 @@ fn assemble_with_velocity(
     };
     track.sort_by_key(|p| p.0.0);
     let mut seg = segment(reports, None);
+    add_message_events(&mut seg, messages);
     let positions: Vec<Fix> = track.iter().map(|p| p.0).collect();
     place_events(&mut seg.events, &positions);
     let sampled = track.len() > MAX_LIVE_POINTS;
@@ -523,6 +615,106 @@ mod tests {
     }
 
     #[test]
+    fn aborts_igniter_attempts_and_fallbacks_are_labelled_events() {
+        use crate::igniter_fire_confirm::{
+            Attempt, Evidence, Missed, attempt_message, message, missed_message,
+        };
+        // Station and FC both report Aborted: one abort; a later one is another.
+        let mut s = segment(
+            &[(0, 6), (1_000, 15), (1_200, 15), (1_400, 6), (9_000, 15)],
+            None,
+        );
+        let messages = vec![
+            (
+                500,
+                attempt_message(Evidence::Launch, Attempt { baseline: true }),
+            ),
+            (700, message(2.4)),
+            (
+                800,
+                missed_message(Missed {
+                    baseline: true,
+                    samples: 12,
+                    largest_a: 0.2,
+                }),
+            ),
+            (
+                850,
+                missed_message(Missed {
+                    baseline: false,
+                    samples: 0,
+                    largest_a: 0.0,
+                }),
+            ),
+            (
+                900,
+                format!(
+                    "{}: the FC is flying the predicted thrust curve",
+                    crate::igt::thrust_stream::FALLBACK_MESSAGE
+                ),
+            ),
+            (950, "Fill target applied".to_string()),
+        ];
+        add_message_events(&mut s, &messages);
+        let got: Vec<_> = s
+            .events
+            .iter()
+            .map(|e| (e.kind, e.t_ms, e.label.clone().unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("igniter_attempt", 500, "Igniter fire sent".into()),
+                ("igniter_current", 700, "Igniter current seen".into()),
+                ("igniter_no_current", 800, "Igniter: no current".into()),
+                (
+                    "igniter_no_current",
+                    850,
+                    "Igniter: current not checked".into()
+                ),
+                ("fallback", 900, "Thrust fallback: predicted curve".into()),
+                ("abort", 1_000, "Abort".into()),
+                ("abort", 9_000, "Abort".into()),
+            ]
+        );
+        assert!(
+            s.events[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .starts_with("Igniter fire attempt: Launch")
+        );
+        // The abort keeps the phase; the phase edges stay unlabelled.
+        assert_eq!(s.phases.len(), 1);
+        let json = serde_json::to_value(&s.events[5]).unwrap();
+        assert_eq!(json["label"], "Abort");
+        assert!(json.get("detail").is_none());
+        let plain = serde_json::to_value(PhaseEvent::at("apogee", 1)).unwrap();
+        assert!(plain.get("label").is_none());
+    }
+
+    #[test]
+    fn live_document_carries_the_station_messages_of_the_flight() {
+        let live = assemble_with_messages(
+            Some(0),
+            &[(0, 6), (100, 15)],
+            Vec::new(),
+            vec![(50, 31.0, -102.0, 900.0), (150, 31.0, -102.0, 900.0)],
+            &[(60, attempt_message_for_test())],
+        );
+        let kinds: Vec<_> = live.events.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, vec!["igniter_attempt", "abort"]);
+        assert_eq!(live.events[0].altitude_m, Some(900.0));
+    }
+
+    fn attempt_message_for_test() -> String {
+        crate::igniter_fire_confirm::attempt_message(
+            crate::igniter_fire_confirm::Evidence::IgniterCommand,
+            crate::igniter_fire_confirm::Attempt { baseline: false },
+        )
+    }
+
+    #[test]
     fn events_are_placed_on_the_track() {
         let mut s = segment(&[(0, 6), (1000, 7), (3000, 9), (5000, 10)], None);
         let track = [
@@ -578,7 +770,7 @@ mod tests {
         let (reports, radio, fc) = from_cache(&state, i64::MIN);
         assert_eq!(reports, vec![(1_000, 6), (2_000, 7), (3_000, 9)]);
         assert!(radio.is_empty());
-        let live = assemble_with_velocity(None, &reports, radio, fc);
+        let live = assemble_with_velocity(None, &reports, radio, fc, &[]);
         assert_eq!(live.source_sender_id.as_deref(), Some("FC"));
         assert_eq!(live.points.len(), 2);
         assert_eq!(live.points[1].velocity_ned, None);
@@ -638,7 +830,7 @@ mod tests {
         }
         let (reports, radio, fc) = from_cache(&state, i64::MIN);
         assert!(fc.is_empty());
-        let live = assemble_with_velocity(None, &reports, radio, fc);
+        let live = assemble_with_velocity(None, &reports, radio, fc, &[]);
         assert_eq!(live.source_sender_id.as_deref(), Some("RF"));
         assert_eq!(live.points.len(), 2);
         assert_eq!(live.points[0].velocity_ned, None);

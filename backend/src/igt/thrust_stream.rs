@@ -26,6 +26,26 @@
 use serde::Serialize;
 use std::sync::Mutex;
 
+/// The station's message (journal, notification, recording) when the FC
+/// switches to the predicted curve; the flight-phase documents mark it
+/// (crate::flight_phases, kind `fallback`).
+pub(crate) const FALLBACK_MESSAGE: &str = "Thrust stream fallback";
+
+/// Records the switch to the predicted curve: the journal, the operator's
+/// notification and the recording's message log (with the live flight log).
+pub(crate) fn note_fallback(state: &crate::state::AppState, now_ms: i64) {
+    let text = format!(
+        "{FALLBACK_MESSAGE}: the FC is flying the predicted thrust curve for the rest of the flight (ten live batches in a row missed)"
+    );
+    log::warn!("{text}");
+    crate::flight_review::note(
+        now_ms,
+        crate::flight_review::LiveEntry::Message(text.clone()),
+    );
+    state.add_notification(text.clone());
+    crate::web::persist_message_db_only(state, text);
+}
+
 pub(crate) const FRAME_BYTES: usize = 46;
 pub(crate) const STATUS_BYTES: usize = 14;
 pub(crate) const BATCH: usize = 10;
@@ -483,6 +503,16 @@ impl Runtime {
 
     pub(crate) fn next_session(&self) -> u8 {
         self.inner.lock().unwrap().session.wrapping_add(1).max(1)
+    }
+
+    /// [`Self::observe_status`], true when this status moves the FC into
+    /// Fallback (the predicted curve for the rest of the flight).
+    pub(crate) fn observe_status_entered_fallback(&self, payload: &[u8], now_ms: i64) -> bool {
+        let state = |rt: &Self| rt.inner.lock().unwrap().fc.map(|(s, _)| s.state);
+        let before = state(self);
+        self.observe_status(payload, now_ms)
+            && before != Some(FcState::Fallback)
+            && state(self) == Some(FcState::Fallback)
     }
 
     /// The FC's GT_THRUST_STATUS.

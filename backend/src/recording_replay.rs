@@ -671,6 +671,28 @@ async fn phase_reports(
     }
     Ok((reports, end_ms))
 }
+/// The recording's station messages up to the snapshot's end (the labelled
+/// events: igniter attempts, the thrust-stream fallback; crate::flight_phases).
+async fn recorded_messages(
+    db: &SqlitePool,
+    end_ms: Option<i64>,
+) -> anyhow::Result<Vec<(i64, String)>> {
+    let has_table = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='messages'",
+    )
+    .fetch_one(db)
+    .await?
+        > 0;
+    let Some(end) = end_ms.filter(|_| has_table) else {
+        return Ok(Vec::new());
+    };
+    Ok(sqlx::query_as::<_, (i64, String)>(
+        "SELECT timestamp_ms, message FROM messages WHERE timestamp_ms <= ? AND (message LIKE 'Igniter fire%' OR message LIKE 'Thrust stream%') ORDER BY timestamp_ms LIMIT 10000",
+    )
+    .bind(end)
+    .fetch_all(db)
+    .await?)
+}
 async fn trajectory_from(db: &SqlitePool, upper_id: i64) -> anyhow::Result<Trajectory> {
     use futures::TryStreamExt;
     anyhow::ensure!(upper_id >= 0, "invalid replay snapshot");
@@ -716,6 +738,8 @@ async fn trajectory_from(db: &SqlitePool, upper_id: i64) -> anyhow::Result<Traje
     selected.compact(MAX_TRAJECTORY_POINTS);
     let (reports, end_ms) = phase_reports(db, upper_id).await.unwrap_or_default();
     let mut segmentation = crate::flight_phases::segment(&reports, end_ms);
+    let messages = recorded_messages(db, end_ms).await.unwrap_or_default();
+    crate::flight_phases::add_message_events(&mut segmentation, &messages);
     let mut points: Vec<TrajectoryPoint> = selected
         .points
         .into_iter()

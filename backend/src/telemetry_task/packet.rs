@@ -774,10 +774,14 @@ pub(super) async fn handle_packet_inner(
     if pkt.data_type() == crate::telemetry_schema::data_type("GT_THRUST_STATUS")
         && crate::types::canonical_sender_id(sender_id.trim()) == "FC"
     {
-        state
+        let now_ms = get_current_timestamp_ms() as i64;
+        if state
             .igt
             .thrust_stream
-            .observe_status(pkt.payload(), get_current_timestamp_ms() as i64);
+            .observe_status_entered_fallback(pkt.payload(), now_ms)
+        {
+            crate::igt::thrust_stream::note_fallback(state, now_ms);
+        }
     }
 
     if pkt.data_type() == crate::telemetry_schema::data_type("GPS_SATELLITE_NUMBER") {

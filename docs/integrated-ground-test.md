@@ -799,6 +799,12 @@ may still catch up. After the END batch the thrust is zero. The END batch
 has no next frame to carry its second copy, so the station resends it
 while the FC lacks it, like any batch not yet due.
 
+When the FC's status turns to Fallback the station says so once: "Thrust
+stream fallback: the FC is flying the predicted thrust curve for the rest of
+the flight" in the journal, as a notification and in the recording's
+messages. The flight-phase documents (`/api/flight_phases`, the replay
+trajectory) mark it as a `fallback` event (docs/frontend/api.md).
+
 With the 2 s delay a batch has about 1.8 s between being built and being
 due: room for its own frame, the copy in the next frame and, once loss has
 been seen, a third copy; a NAK resend rarely arrives in time, so the station

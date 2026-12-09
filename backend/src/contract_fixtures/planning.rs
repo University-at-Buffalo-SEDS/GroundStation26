@@ -519,8 +519,51 @@ pub(super) async fn terrain_and_phases(app: &axum::Router, out: &mut Fixtures) {
             )
         })
         .collect();
-    let live = crate::flight_phases::assemble(Some(T0), &reports, Vec::new(), fc);
+    let live = crate::flight_phases::assemble(Some(T0), &reports, Vec::new(), fc.clone());
     out.add("flight-phases/live", serde_json::to_value(live).unwrap());
+    // The labelled events (docs/frontend/api.md): an igniter attempt that saw
+    // no current, a second one that fired, the thrust-stream fallback and
+    // an abort, on the same flight's first seconds.
+    use crate::igniter_fire_confirm as ig;
+    let pad: Vec<(i64, u8)> = reports
+        .iter()
+        .copied()
+        .filter(|r| r.0 <= T0 + 30_000)
+        .collect();
+    let messages = vec![
+        (
+            T0 + 1_000,
+            ig::attempt_message(ig::Evidence::Launch, ig::Attempt { baseline: true }),
+        ),
+        (
+            T0 + 17_000,
+            ig::missed_message(ig::Missed {
+                baseline: true,
+                samples: 80,
+                largest_a: 0.3,
+            }),
+        ),
+        (
+            T0 + 18_000,
+            ig::attempt_message(ig::Evidence::IgniterCommand, ig::Attempt { baseline: true }),
+        ),
+        (T0 + 18_400, ig::message(2.6)),
+        (
+            T0 + 24_000,
+            format!(
+                "{}: the FC is flying the predicted thrust curve for the rest of the flight (ten live batches in a row missed)",
+                crate::igt::thrust_stream::FALLBACK_MESSAGE
+            ),
+        ),
+    ];
+    let mut aborted = pad;
+    aborted.push((T0 + 30_000, 15));
+    let events =
+        crate::flight_phases::assemble_with_messages(Some(T0), &aborted, Vec::new(), fc, &messages);
+    out.add(
+        "flight-phases/live-events",
+        serde_json::to_value(events).unwrap(),
+    );
 }
 /// The visual stream manager: `GET /api/studio` (the default layouts, scenes
 /// and the source catalogue on a station without cameras), a take, and the

@@ -431,6 +431,23 @@ v1 as before. The recorded equivalent of the
 phases is `GET /api/recordings/{id}/replay/trajectory` (`phases`, `events`,
 per-point `phase`).
 
+Both documents' `events` hold the phase edges (`liftoff`, `burnout`,
+`apogee`, `drogue`, `main`, `landing`, no `label`) and, each with a `label`
+for the timeline and the station's message as `detail`:
+
+| `kind` | `label` | From |
+| --- | --- | --- |
+| `abort` | Abort | a FLIGHT_STATE Aborted report (station or FC; one event per 5 s) |
+| `igniter_attempt` | Igniter fire sent | the station's "Igniter fire attempt: …" message |
+| `igniter_current` | Igniter current seen | "Igniter fired: current rose to …" |
+| `igniter_no_current` | Igniter: no current / Igniter: current not checked | "Igniter fire attempted, …" |
+| `fallback` | Thrust fallback: predicted curve | "Thrust stream fallback: …", sent when the FC's GT_THRUST_STATUS turns to Fallback (integrated ground test) |
+
+The live document reads the station's flight log since the latest launch
+capture; a recording's reads its `messages` table up to the snapshot. A
+client draws any kind that has a `label` (fixture
+`flight-phases/live-events`).
+
 `GET /api/recordings/flights` (view_data, stream managers included) lists saved
 flights with the replay id of the best data for each (the capture merged with
 the FC SD card once it was pulled, else the station's recording), its
