@@ -72,6 +72,11 @@ python3 build.py debug
 python3 build.py --frontend-dev
 ```
 
+A live view shows the steps of both builds, crates, copies and the connection to
+a remote build host. `l` shows a log, `v` more output, `q` stops. `--plain`
+prints plain lines instead, as in CI. Logs and details:
+[docs/build-progress.md](docs/build-progress.md).
+
 One backend binary holds every station mode (normal, HITL, test fire and
 testing); the mode is chosen when the backend starts and can be switched from
 the UI while the station is idle (`docs/backend/station-modes.md`). The old

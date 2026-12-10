@@ -17,6 +17,11 @@ from pathlib import Path
 from subprocess import DEVNULL
 from typing import Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
+import station_view  # noqa: E402
+from build_usage import USAGE  # noqa: E402
+from buildview import events, tools  # noqa: E402
+
 LOG_FILE: Optional[Path] = None
 INTERRUPTED_EXIT_CODE = 130
 FRONTEND_REPO_URL = "https://github.com/Rylan-Meilutis/Seds-Ground-Station-Frontend"
@@ -724,7 +729,6 @@ def _stop_frontend_process_tree(proc) -> None:
 
 
 def _remote_build():
-    sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
     import remote_build
     return remote_build
 
@@ -737,6 +741,9 @@ def _execute_frontend_script_with_wasm_opt_fallback(script: Path, checkout_dir: 
         finally:
             lifecycle["stopped"] = True
         return
+    reuse = "existing" in args
+    progress = tools.DxProgress() if events.active() and not reuse else None
+    events.step("prepare" if reuse else "compile")
     cmd = [sys.executable, str(script), *args]
     cmd_line = f"Running: {' '.join(str(part) for part in cmd)} (cwd={checkout_dir})"
     print(cmd_line)
@@ -760,6 +767,8 @@ def _execute_frontend_script_with_wasm_opt_fallback(script: Path, checkout_dir: 
         for line in proc.stdout:
             print(line, end="")
             _append_log(line)
+            if progress:
+                progress.line(line)
             if any(hint in line.lower() for hint in WASM_OPT_FAILURE_HINTS):
                 wasm_opt_failed = True
         rc = proc.wait()
@@ -960,7 +969,12 @@ def _frontend_cache_lock(path: Path):
                 msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
         else:
             import fcntl
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                events.note("waiting for another build to finish")
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                events.note("")
             try:
                 yield
             finally:
@@ -1068,6 +1082,7 @@ def prepare_browser_asset_source(repo_root: Path, frontend_dev: bool = False, re
     source = source.resolve()
     _browser_asset_digest(source)
     os.environ[BROWSER_ASSET_SOURCE_ENV] = str(source)
+    station_view.report_version("app", source)
     return source
 
 
@@ -1090,6 +1105,7 @@ def _run_frontend_build(
         checkout_dir: Optional[Path] = None,
 ) -> None:
     if checkout_dir is None:
+        events.step("source")
         checkout_dir = prepare_browser_asset_source(repo_root, frontend_dev, refresh=True)
 
     script = _resolve_external_frontend_script(checkout_dir)
@@ -1108,13 +1124,17 @@ def _run_frontend_build(
 
     def selected_build(source: Path, selected_script: Path, target_override=None) -> None:
         def finish() -> None:
+            events.step("install")
             _sync_frontend_public_assets(repo_root, source)
+            events.installed("Web UI", _frontend_sync_public_dir(repo_root))
+            events.step("verify")
             _record_browser_asset_source(repo_root, source)
         kwargs = {"publication_destination": _frontend_sync_public_dir(repo_root)}
         if target_override is not None:
             kwargs["target_override"] = target_override
         _run_frontend_script_with_wasm_opt_fallback(selected_script, source, args, finish, **kwargs)
 
+    events.step("prepare")
     # Global order: destination, checkout output, then target lease. The callback takes
     # neither lock. Different targets cannot race while publishing one WebUI.
     with _frontend_cache_lock(repo_root / "frontend" / ".web-build.lock"):
@@ -1188,32 +1208,8 @@ def build_video_transcoder(repo_root: Path, debug_mode: bool) -> None:
 
 
 def print_usage(exit_code: int = 1) -> None:
-    print("Usage:")
-    print("  ./build.py                         # local: build frontend+backend (parallel)")
-    print("  ./build.py pi_build                # local: backend w/ raspberry_pi feature")
-    print("  ./build.py no_pi                   # local: backend w/o raspberry_pi feature")
-    print("  ./build.py testing|hitl-mode|test-fire-mode  # accepted; same binary (modes are chosen at run time)")
-    print("  ./build.py debug                   # local: build frontend+backend in debug mode")
-    print("  ./build.py max_size                # web wasm: add wasm-opt --converge (slower, smaller)")
-    print("  ./build.py --frontend-dev          # build frontend from dev instead of stable main")
-    print("  ./build.py plain                   # docker only: pass --progress plain")
-    print("  ./build.py log=build.log           # tee command output into a log file")
-    print("  ./build.py --remote HOST [...]     # compile backend and web UI on HOST (user:password@host, user@host or host)")
-    print("  ./build.py [--remote HOST] sim-bundle  # firmware-simulation bundle (docs/firmware-sim.md); add --sim to a build to include it")
-    print("                                     # in an Ubuntu 24.04 container, then copy the results back (needs ssh, rsync, docker)")
-    print("  ./build.py docker [pi_build|no_pi] [testing]")
-    print("  ./build.py rrls                   # headless recovery backend + web UI, no local launch GPIO")
-    print("  ./build.py --backend-only          # local: build backend only (backend_only also accepted)")
-    print("  ./build.py video_transcoder [debug] # separate native video helper only (Linux/macOS/Windows)")
-    print("  ./build.py frontend_web            # local: build frontend web only")
-    print("  ./build.py web                     # alias for frontend_web")
-    print("  ./backend/build.py ...             # backend-only entry point")
-    print("")
-    print("Frontend checkout:")
-    print(f"  default checkout path is {FRONTEND_CHECKOUT_ENV} or {_frontend_checkout_dir()}")
-    print("  the checkout is cloned only when absent and otherwise updated with `git pull --ff-only`")
-    print("  local changes in the external checkout abort the update instead of being modified")
-    print(f"  frontend source defaults to '{FRONTEND_STABLE_BRANCH}'; --frontend-dev selects '{FRONTEND_DEV_BRANCH}'")
+    print(USAGE.format(checkout_env=FRONTEND_CHECKOUT_ENV, checkout=_frontend_checkout_dir(),
+                       stable=FRONTEND_STABLE_BRANCH, dev=FRONTEND_DEV_BRANCH), end="")
     sys.exit(exit_code)
 
 
@@ -1229,6 +1225,7 @@ def main() -> None:
     plain_mode = False
     use_existing = False
     sim_bundle = False
+    plain_view = False
     frontend_dev = False
     backend_only = False
     rrls_mode = False
@@ -1264,6 +1261,8 @@ def main() -> None:
             docker_mode = True
         elif arg == "plain":
             plain_mode = True
+        elif arg == "--plain":
+            plain_view = True
         elif arg == "testing":
             testing_mode = True
         elif arg == "hitl-mode":
@@ -1306,7 +1305,7 @@ def main() -> None:
             subprocess.run([sys.executable, str(repo_root / "tools" / "firmware_sim.py"), "build"], check=True)
             subprocess.run([sys.executable, str(repo_root / "tools" / "firmware_sim.py"), "bundle", "--out",
                             str(repo_root / "target" / "firmware-sim-bundle.tar.gz")], check=True)
-        if all(a.lower() in {"sim-bundle", "sim_bundle", "--sim"} for a in raw_args):
+        if all(a.lower() in {"sim-bundle", "sim_bundle", "--sim", "--plain"} for a in raw_args):
             return
 
     if video_transcoder and any((
@@ -1336,42 +1335,50 @@ def main() -> None:
         build_video_transcoder(repo_root, debug_mode)
         return
 
+    def view(*names: str):
+        return station_view.open_view(repo_root, list(names), plain=plain_view, debug=debug_mode,
+                                      max_size=max_size_mode, existing=use_existing)
 
     if frontend_only_platform is not None:
         if docker_mode or force_pi or force_no_pi or testing_mode or hitl_mode or test_fire_mode:
             print("Error: Frontend-only builds cannot be combined with docker/pi_build/no_pi/testing/hitl-mode/test-fire-mode.",
                   file=sys.stderr)
             print_usage()
-        _run_frontend_build(
-            repo_root=repo_root,
-            debug_mode=debug_mode,
-            max_size_mode=max_size_mode,
-            use_existing=use_existing,
-            log_file_arg=log_file_arg,
-            frontend_dev=frontend_dev,
-        )
+        with view("frontend") as session, session.build("frontend"):
+            _run_frontend_build(
+                repo_root=repo_root,
+                debug_mode=debug_mode,
+                max_size_mode=max_size_mode,
+                use_existing=use_existing,
+                log_file_arg=log_file_arg,
+                frontend_dev=frontend_dev,
+            )
         return
 
     if backend_only:
         if docker_mode:
             print("Error: backend_only cannot be combined with docker mode.", file=sys.stderr)
             print_usage()
-        if frontend_dev:
-            _run_frontend_build(repo_root, debug_mode, max_size_mode, use_existing, log_file_arg, True)
-        prepare_browser_asset_source(repo_root, refresh=False)
-        _run_script(
-            repo_root,
-            _backend_script(repo_root),
-            _backend_args(
-                force_pi=force_pi,
-                force_no_pi=force_no_pi,
-                testing_mode=testing_mode,
-                hitl_mode=hitl_mode,
-                test_fire_mode=test_fire_mode,
-                debug_mode=debug_mode,
-                log_file_arg=log_file_arg,
-            ),
-        )
+        with view(*(["frontend"] if frontend_dev else []), "backend") as session:
+            if frontend_dev:
+                with session.build("frontend"):
+                    _run_frontend_build(repo_root, debug_mode, max_size_mode, use_existing, log_file_arg, True)
+            with session.build("backend"):
+                events.step("source")
+                prepare_browser_asset_source(repo_root, refresh=False)
+                _run_script(
+                    repo_root,
+                    _backend_script(repo_root),
+                    _backend_args(
+                        force_pi=force_pi,
+                        force_no_pi=force_no_pi,
+                        testing_mode=testing_mode,
+                        hitl_mode=hitl_mode,
+                        test_fire_mode=test_fire_mode,
+                        debug_mode=debug_mode,
+                        log_file_arg=log_file_arg,
+                    ),
+                )
         return
 
     if docker_mode:
@@ -1379,7 +1386,7 @@ def main() -> None:
             print("Error: docker images start in normal or testing mode only ('testing'); switch other modes from the UI.", file=sys.stderr)
             sys.exit(1)
         pi_build_flag = False if force_no_pi else (force_pi or is_raspberry_pi())
-        use_plain = plain_mode or (LOG_FILE is not None)
+        use_plain = plain_mode or plain_view or (LOG_FILE is not None)
         print(
             "Note: docker image builds cannot be post-processed with host wasm-opt; optimize in Dockerfile for image "
             "artifacts.")
@@ -1402,36 +1409,37 @@ def main() -> None:
         log_file_arg=log_file_arg,
     )
 
+    with view("frontend", "backend") as session:
+        _build_both(session, repo_root, (debug_mode, max_size_mode, use_existing, log_file_arg, frontend_dev),
+                    backend_args)
+
+
+def _build_both(session, repo_root: Path, frontend_args: tuple, backend_args: list[str]) -> None:
     # Resolve one checkout before starting either process. Both backend exports
     # and the WebUI build read this exact source; children do not fetch again.
-    selected_frontend = prepare_browser_asset_source(repo_root, frontend_dev, refresh=True)
+    with session.output("frontend"):
+        events.step("source")
+        selected_frontend = prepare_browser_asset_source(repo_root, frontend_args[-1], refresh=True)
     if in_docker_build():
         print("Sequential build")
-        _run_frontend_build(
-            repo_root=repo_root,
-            debug_mode=debug_mode,
-            max_size_mode=max_size_mode,
-            use_existing=use_existing,
-            log_file_arg=log_file_arg,
-            frontend_dev=frontend_dev,
-            checkout_dir=selected_frontend,
-        )
-        _run_script(repo_root, _backend_script(repo_root), backend_args)
+        with session.build("frontend"):
+            _run_frontend_build(repo_root, *frontend_args, selected_frontend)
+        with session.build("backend"):
+            _run_script(repo_root, _backend_script(repo_root), backend_args)
         return
 
     frontend_proc = mp.Process(
-        target=_run_frontend_build,
-        args=(repo_root, debug_mode, max_size_mode, use_existing, log_file_arg, frontend_dev, selected_frontend),
+        target=session.task("frontend", _run_frontend_build),
+        args=(repo_root, *frontend_args, selected_frontend),
     )
     backend_proc = mp.Process(
-        target=_run_script,
+        target=session.task("backend", _run_script),
         args=(repo_root, _backend_script(repo_root), backend_args),
     )
     frontend_proc.start()
     backend_proc.start()
     try:
-        frontend_proc.join()
-        backend_proc.join()
+        session.wait(frontend=frontend_proc, backend=backend_proc)
     except KeyboardInterrupt:
         for proc in (frontend_proc, backend_proc):
             if proc.is_alive():

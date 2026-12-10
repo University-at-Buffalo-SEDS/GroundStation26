@@ -35,6 +35,8 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
+from buildview import events, tools
+
 ENV = "GS_REMOTE_BUILD"
 PASSWORD_ENV = "GS_REMOTE_BUILD_PASSWORD"
 # One id per build.py run, shared by its backend and frontend processes.
@@ -199,8 +201,10 @@ class Remote:
         if not host or any(c.isspace() for c in host):
             raise SystemExit(f"Invalid --remote host: {host!r}")
         self.destination = f"{user}@{host}" if user else host
+        self.host = host
         self.password = password
         self._askpass: Optional[Path] = None
+        self._heartbeat: Optional[tools.Heartbeat] = None
         # One shared connection per user and host: the backend and frontend
         # builds run in parallel and must not each prompt for a password on
         # the same terminal. Unix sockets cap paths near 104 bytes, so /tmp.
@@ -227,7 +231,10 @@ class Remote:
         # One authenticated connection is reused for every step. ConnectTimeout
         # bounds the TCP connect and handshake, so an unreachable host fails in
         # seconds instead of after the OS timeout.
-        return ["-o", "ControlMaster=auto", "-o", f"ControlPath={self._control}",
+        # While the progress view owns the terminal, ssh must not ask for a
+        # password on it: a lost login then fails instead of waiting unseen.
+        quiet = ["-o", "BatchMode=yes"] if events.screen_owned() and self.password is None else []
+        return [*quiet, "-o", "ControlMaster=auto", "-o", f"ControlPath={self._control}",
                 "-o", "ControlPersist=900", "-o", "StrictHostKeyChecking=accept-new",
                 "-o", f"ConnectTimeout={connect_timeout_s()}", "-o", "ConnectionAttempts=1",
                 "-o", "ServerAliveInterval=30"]
@@ -257,25 +264,51 @@ class Remote:
             raise SystemExit(f"Remote build host {host}:{port} did not answer within {timeout} s ({error}); "
                              f"check the address and network (GS_REMOTE_CONNECT_TIMEOUT sets the wait).") from None
 
+    def start_heartbeat(self) -> None:
+        """Signs of life from HOST for the progress view, until close()."""
+        if events.active():
+            self._heartbeat = tools.Heartbeat(["ssh", *self.ssh_options(), self.destination], self.env(), self.host)
+
+    def check_link(self, code: int) -> None:
+        """Tell the progress view when a command failed because of the connection."""
+        if events.active() and (code == 255 or code in tools.RSYNC_LINK_CODES and not self.master_up()):
+            events.emit("link_lost", host=self.host)
+
     def ssh(self, command: str, capture: bool = False) -> str:
         cmd = ["ssh", *self.ssh_options(), self.destination, command]
         if capture:
-            return subprocess.run(cmd, env=self.env(), check=True, text=True,
-                                  stdout=subprocess.PIPE, stdin=subprocess.DEVNULL).stdout
-        _stream(cmd, self.env())
+            return self._checked(cmd, text=True, stdin=subprocess.DEVNULL).stdout
+        self._stream(cmd)
         return ""
 
-    def run(self, command: str, label: str, container: str = "") -> None:
-        """Run a long remote command that stops when this build stops."""
+    def _checked(self, cmd: list[str], **options) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(cmd, env=self.env(), check=True, stdout=subprocess.PIPE, **options)
+        except subprocess.CalledProcessError as error:
+            self.check_link(error.returncode)
+            raise
+
+    def _stream(self, cmd: list[str]) -> None:
+        try:
+            _stream(cmd, self.env())
+        except subprocess.CalledProcessError as error:
+            self.check_link(error.returncode)
+            raise
+
+    def run(self, command: str, label: str, container: str = "", progress=None) -> None:
+        """Run a long remote command that stops when this build stops.
+
+        `progress` reads the command's output for the progress view."""
         remote = "bash -c " + " ".join(shlex.quote(part) for part in (GUARD, "gs-remote-build", command, container))
         print(f"Running on {self.destination}: {label}", flush=True)
         _append_log(f"Running on {self.destination}: {command}\n")
         # The pipe is the guard's lifeline: held open, never written, closed
         # by any exit of this process (including a kill) or of ssh.
+        output = subprocess.PIPE if progress else None
         proc = subprocess.Popen(["ssh", *self.ssh_options(), self.destination, remote],
-                                env=self.env(), stdin=subprocess.PIPE)
+                                env=self.env(), stdin=subprocess.PIPE, stdout=output, stderr=output)
         try:
-            rc = proc.wait()
+            rc = tools.follow(proc, progress.stdout, progress.stderr) if progress else proc.wait()
         except BaseException:
             _stop(proc)
             raise
@@ -283,6 +316,7 @@ class Remote:
             if proc.stdin is not None:
                 proc.stdin.close()
         if rc != 0:
+            self.check_link(rc)
             raise subprocess.CalledProcessError(rc, ["ssh", self.destination, label])
 
     def rsync(self, source: str, destination: str, filters: list[str], delete: bool, lock: Optional[str] = None,
@@ -297,7 +331,7 @@ class Remote:
         cmd += [f"--filter={rule}" for rule in filters]
         cmd += extra or []
         cmd += [source, destination]
-        _stream(cmd, self.env())
+        self._stream(cmd)
 
     def push(self, local: Path, remote: str) -> None:
         self.ssh(f"mkdir -p {remote}")
@@ -321,8 +355,7 @@ class Remote:
         """Run a mirror script on HOST under the lock that the copies take."""
         command = " ".join(["flock", shlex.quote(f"{remote}.sync.lock"), "bash", "-c", shlex.quote(script),
                             "gs-remote-mirror", shlex.quote(remote), shlex.quote(key)])
-        return subprocess.run(["ssh", *self.ssh_options(), self.destination, command], env=self.env(), check=True,
-                              input=data, stdout=subprocess.PIPE).stdout
+        return self._checked(["ssh", *self.ssh_options(), self.destination, command], input=data).stdout
 
     def remove_old_files(self, local: Path, remote: str, files: list[str]) -> None:
         """Delete on HOST what is no longer in the checkout (see _old_files)."""
@@ -396,6 +429,8 @@ class Remote:
     def close(self) -> None:
         # The shared connection is left to ControlPersist: the other parallel
         # build may still be using it.
+        if self._heartbeat is not None:
+            self._heartbeat.stop()
         if self._askpass is not None:
             self._askpass.unlink(missing_ok=True)
 
@@ -490,12 +525,15 @@ def _remote_dir(path: str) -> str:
 def _stream(cmd: list[str], env: dict[str, str]) -> None:
     printable = " ".join(shlex.quote(str(part)) for part in cmd)
     print(f"Running: {printable[:300]}{'...' if len(printable) > 300 else ''}", flush=True)
-    proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL)
-    try:
-        rc = proc.wait()
-    except BaseException:
-        _stop(proc)
-        raise
+    if events.active() and cmd[0] == "rsync":
+        rc = tools.rsync(cmd, env, _stop)
+    else:
+        proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL)
+        try:
+            rc = proc.wait()
+        except BaseException:
+            _stop(proc)
+            raise
     if rc != 0:
         raise subprocess.CalledProcessError(rc, cmd)
 
@@ -534,6 +572,7 @@ def _image(remote: Remote) -> str:
     present = remote.ssh(f"docker image inspect {tag} >/dev/null 2>&1 && echo yes || true", capture=True)
     if present.strip() != "yes":
         print(f"Building the remote builder image {tag} (first use only; several minutes)...", flush=True)
+        events.note("building the builder image, first use only")
         build_args = " ".join(f"--build-arg {k}={shlex.quote(v)}" for k, v in args.items())
         dockerfile = shlex.quote(DOCKERFILE)
         remote.run(f"mkdir -p {REMOTE_ROOT} && flock {REMOTE_ROOT}/image.lock sh -c "
@@ -550,8 +589,11 @@ def _workspace(local: Path) -> str:
 
 
 def _container(remote: Remote, tag: str, mounts: dict[str, Path], workdir: Path, command: str,
-               env: dict[str, str]) -> None:
+               env: dict[str, str], progress=None, before: str = "") -> None:
     """Run `command` with each remote workspace mounted at its local path.
+
+    With a progress view, the shell code `before` runs first and `progress`
+    reads the output.
 
     The station resolves config, layout, users and calibration through
     env!("CARGO_MANIFEST_DIR"), so the binary must be compiled at the same
@@ -563,6 +605,8 @@ def _container(remote: Remote, tag: str, mounts: dict[str, Path], workdir: Path,
         **{name: os.environ[name] for name in PASSTHROUGH_ENV if name in os.environ},
         **env,
     }
+    if progress:
+        variables["PYTHONUNBUFFERED"] = "1"
     flags = " ".join(f"-e {shlex.quote(f'{k}={v}')}" for k, v in variables.items())
     volumes = " ".join(f"-v \"{REMOTE_ROOT_ABS}/{workspace}\":{shlex.quote(str(local))}"
                        for workspace, local in mounts.items())
@@ -570,8 +614,8 @@ def _container(remote: Remote, tag: str, mounts: dict[str, Path], workdir: Path,
     remote.run(f"mkdir -p {REMOTE_ROOT}/home {REMOTE_ROOT}/cargo-home && "
                f"docker run --rm --init --name {name} --user \"$(id -u):$(id -g)\" {flags} "
                f"-v \"{REMOTE_ROOT_ABS}\":/build {volumes} -w {shlex.quote(str(workdir))} {tag} "
-               f"bash -c {shlex.quote(command)}",
-               command, container=name)
+               f"bash -c {shlex.quote(before + command)}",
+               command, container=name, progress=progress)
 
 
 def _check_local_target() -> None:
@@ -600,8 +644,11 @@ def build_backend(repo_root: Path, features: list[str], debug: bool) -> None:
     _check_local_target()
     remote = Remote(requested() or "")
     try:
+        remote.start_heartbeat()
+        events.step("toolchain")
         tag = _image(remote)
         repo_root = repo_root.resolve()
+        events.step("sync")
         workspace = _workspace(repo_root)
         remote.push(repo_root, f"{REMOTE_ROOT}/{workspace}")
         env = dict(CROSS_ENV)
@@ -618,16 +665,27 @@ def build_backend(repo_root: Path, features: list[str], debug: bool) -> None:
             cargo.insert(2, "--release")
         for feature in features:
             cargo += ["--features", feature]
-        _container(remote, tag, mounts, repo_root / "backend", " ".join(shlex.quote(p) for p in cargo), env)
+        events.step("compile")
+        progress, before = None, ""
+        if events.active():
+            tree = ["cargo", "tree", *(part for part in cargo[2:] if part != "--release")]
+            before = tools.cargo_packages_script(tree) + "; "
+            progress = tools.CargoProgress("groundstation_backend")
+            cargo.append(tools.CARGO_JSON)
+        _container(remote, tag, mounts, repo_root / "backend", " ".join(shlex.quote(p) for p in cargo), env,
+                   progress, before)
         profile = "debug" if debug else "release"
         target_dir = Path(os.environ.get("CARGO_TARGET_DIR") or repo_root / "target")
         local = target_dir / profile / "groundstation_backend"
         local.parent.mkdir(parents=True, exist_ok=True)
         # Copy beside the running binary, then replace it in one rename.
         staged = local.with_name(".groundstation_backend.remote")
+        events.step("copy")
         remote.pull(f"{REMOTE_ROOT}/{workspace}/target/{TARGET}/{profile}/groundstation_backend", staged)
+        events.step("install")
         staged.chmod(0o755)
         staged.replace(local)
+        events.installed("Backend program", local)
         print(f"Remote backend build installed: {local}", flush=True)
     finally:
         remote.close()
@@ -685,20 +743,26 @@ def build_frontend(checkout: Path, script: Path, args: list[str]) -> None:
     """Run the frontend web build remotely and bring its dist/ back."""
     remote = Remote(requested() or "")
     try:
+        remote.start_heartbeat()
+        events.step("toolchain")
         tag = _image(remote)
         checkout = checkout.resolve()
+        events.step("sync")
         workspace = _workspace(checkout)
         remote.push(checkout, f"{REMOTE_ROOT}/{workspace}")
         relative = script.resolve().parent.relative_to(checkout)
         workdir = f"{workspace}/{relative}" if str(relative) != "." else workspace
         remote_args = [arg for arg in args if not arg.startswith("log=")]
         command = " ".join(shlex.quote(p) for p in ["python3", script.name, *remote_args])
-        _container(remote, tag, {workspace: checkout}, script.resolve().parent, command, {})
+        events.step("compile")
+        _container(remote, tag, {workspace: checkout}, script.resolve().parent, command, {},
+                   tools.DxProgress() if events.active() else None)
         # Only the published output: the local wrapper keeps its own state in
         # dist/ (the prior output it set aside), which a mirror of the remote
         # dist/ would delete.
         public = script.resolve().parent / "dist" / "public"
         public.mkdir(parents=True, exist_ok=True)
+        events.step("copy")
         remote.pull(f"{REMOTE_ROOT}/{workdir}/dist/public/", public, delete=True)
         print(f"Remote frontend build copied to {public}", flush=True)
     finally:

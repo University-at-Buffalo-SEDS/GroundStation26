@@ -5,6 +5,8 @@ independently.
 
 ## Structure
 
+- [Build progress](build-progress.md): the live view of `build.py`, plain output, logs and
+  time estimates.
 - [Private motor data files](motor-data.md): the folder the hybrid motor model
   reads, how to install it on a station, and what works without it.
 - [Dashboard and media API contract](frontend/api.md): primary model view,

@@ -17,6 +17,8 @@
 ## Build, Test, and Development Commands
 
 - `python3 build.py` builds the frontend web bundle and backend in parallel.
+- A live progress view runs on a terminal; `--plain` (and CI, pipes, `NO_COLOR`) gives plain lines. See
+  `docs/build-progress.md`; new build steps are named in `scripts/station_view.py`.
 - `python3 build.py debug|backend_only|frontend_web` selects common local builds. One backend binary holds every station
   mode; `testing|hitl-mode|test-fire-mode` are still accepted and build the same binary.
 - `python3 build.py docker` builds Docker images; add `pi_build` for Raspberry Pi (`python3 build.py docker pi_build`).

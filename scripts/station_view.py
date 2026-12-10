@@ -1,0 +1,82 @@
+"""The steps of a station build, for the generic view in buildview/."""
+from __future__ import annotations
+
+import os
+import platform
+import subprocess
+from pathlib import Path
+from typing import Optional
+
+import remote_build
+from buildview import Build, Session, Step, events, open_session
+
+CACHE_ENV = "GS26_BUILD_CACHE_DIR"
+RESTART = ("RESTART STILL NEEDED: the new backend program is installed, but a running station keeps the old one "
+           "until it is restarted.")
+
+
+def cache_dir() -> Path:
+    """Logs and times of earlier builds."""
+    chosen = os.environ.get(CACHE_ENV, "").strip()
+    if chosen:
+        return Path(chosen).expanduser().resolve()
+    if platform.system() == "Darwin":
+        return Path.home() / "Library/Caches/GroundStation26/builds"
+    return Path.home() / ".cache/groundstation26/builds"
+
+
+def frontend_steps(host: Optional[str], existing: bool) -> list[Step]:
+    there = host if host and not existing else None
+    steps = [Step("source", "Fetch source", "here"), Step("prepare", "Check caches", "here")]
+    if there:
+        steps += [Step("toolchain", "Container/toolchain", there), Step("sync", "Sync source", f"to {there}")]
+    if not existing:
+        steps += [Step("compile", "Compile", there or "here"), Step("bundle", "Bundle and assets", there or "here")]
+    if there:
+        steps.append(Step("copy", "Copy back", f"from {there}"))
+    return [*steps, Step("install", "Install in place", "here"), Step("verify", "Verify", "here")]
+
+
+def backend_steps(host: Optional[str]) -> list[Step]:
+    steps = [Step("source", "Fetch source", "here")]
+    if not host:
+        # cargo writes the program where the station starts it.
+        return [*steps, Step("compile", "Compile", "here")]
+    return [*steps, Step("toolchain", "Container/toolchain", host), Step("sync", "Sync source", f"to {host}"),
+            Step("compile", "Compile", host), Step("copy", "Copy back", f"from {host}"),
+            Step("install", "Install in place", "here")]
+
+
+def commit(checkout: Path) -> str:
+    """The short commit of a checkout, marked when tracked files differ from it."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(checkout), *args], capture_output=True, text=True).stdout.strip()
+    try:
+        short = git("rev-parse", "--short=8", "HEAD")
+        return short + ("+changes" if short and git("status", "--porcelain", "--untracked-files=no") else "")
+    except OSError:
+        return ""
+
+
+def report_version(name: str, checkout: Path) -> None:
+    if events.active() and (value := commit(checkout)):
+        events.version(name, value)
+
+
+def open_view(repo_root: Path, names: list[str], *, plain: bool, debug: bool, max_size: bool,
+              existing: bool) -> Session:
+    spec = remote_build.requested()
+    if spec and remote_build.RUN_ID_ENV not in os.environ and not plain:
+        # The host came from the environment, without a login so far. ssh
+        # cannot ask for a password once the view is open.
+        remote_build.connect()
+    # Without user and password: this is shown and saved.
+    host = spec.strip().rsplit("@", 1)[-1] if spec else None
+    kind = f"{host or 'here'}/{'debug' if debug else 'release'}"
+    builds = {"frontend": Build("frontend", "Frontend", frontend_steps(host, existing),
+                                f"{kind}/frontend" + "/max_size" * max_size + "/existing" * existing),
+              "backend": Build("backend", "Backend", backend_steps(host), f"{kind}/backend")}
+    session = open_session("GroundStation26 build", [builds[name] for name in names], cache=cache_dir(), plain=plain,
+                           secrets=[f"{remote_build.ENV}@", remote_build.PASSWORD_ENV], closing={"backend": RESTART})
+    report_version("station", repo_root)
+    return session

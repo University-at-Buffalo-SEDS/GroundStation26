@@ -17,22 +17,38 @@ while args:
         if arg == "-O":
             sys.exit(0)  # the shared connection is up
     elif not words and arg == "-G":
-        sys.exit(1)
+        print("proxyjump stand-in")  # so that no port is tried
+        sys.exit(0)
     else:
         words.append(arg)
 home = %(home)r
-with open(home + "/../ssh.log", "a") as log:
+root = os.path.dirname(home)
+command = " ".join(words[1:])
+with open(root + "/ssh.log", "a") as log:
     log.write(" ".join(words) + "\n")
-if os.path.exists(home + "/../link-down"):
-    sys.stderr.write("ssh: connect to host: No route to host\n")
-    sys.exit(255)
-keep = {k: os.environ[k] for k in ("PATH", "LANG", "STAND_IN") if k in os.environ}
-os.chdir(home)
-os.execvpe("bash", ["bash", "-c", " ".join(words[1:])], {**keep, "HOME": home})
+refused = root + "/refuse"
+if os.path.exists(refused) and open(refused).read() in command:
+    sys.stderr.write("stand-in host: refused\n")
+    sys.exit(1)
+keep = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
+def down():
+    if os.path.exists(root + "/link-down"):
+        sys.stderr.write("ssh: connection to host lost\n")
+        os._exit(255)
+down()
+child = subprocess.Popen(["bash", "-c", command], cwd=home, env={**keep, "HOME": home})
+while True:
+    try:
+        sys.exit(child.wait(timeout=0.1))
+    except subprocess.TimeoutExpired:
+        down()
 '''
 
 
 class StandIn:
+    """Files in `root` change how the host behaves: `refuse` holds a piece of
+    the commands that fail, `link-down` cuts every connection."""
+
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.home = self.root / "host-home"

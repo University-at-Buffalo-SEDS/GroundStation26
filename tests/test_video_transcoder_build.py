@@ -57,9 +57,11 @@ class VideoTranscoderBuildTests(unittest.TestCase):
             root = Path(directory)
             script = root / "build.py"
             shutil.copyfile(build.__file__, script)
-            # build.py loads its remote-build helper from scripts/ at start.
+            # build.py loads these helpers from scripts/ at start.
             (root / "scripts").mkdir()
-            shutil.copyfile(Path(build.__file__).resolve().parent / "scripts/remote_build.py", root / "scripts/remote_build.py")
+            for name in ("remote_build.py", "station_view.py", "build_usage.py"):
+                shutil.copyfile(Path(build.__file__).resolve().parent / "scripts" / name, root / "scripts" / name)
+            shutil.copytree(Path(build.__file__).resolve().parent / "scripts/buildview", root / "scripts/buildview")
             helper = root / "video_transcoder"
             helper.mkdir()
             # Real tracked manifest/lock, no fake package or target tree.
