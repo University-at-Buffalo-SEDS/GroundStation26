@@ -151,6 +151,14 @@ pub(crate) fn observe(state: &AppState, packet: &Packet) -> Result<(), &'static 
         if reads_aborted(&push) && crate::abort_progress::is_token(push.nonce) {
             return observe_abort_report(state, board, push);
         }
+        // The coordinator's inbox already has it (`retain_status`).
+        if state
+            .board_recovery
+            .coordinator
+            .is_own_progress(board, &push)
+        {
+            return Ok(());
+        }
         // A stamped push of another Abort (an earlier press, or a stamp this
         // station never wrote) answers no query: it still shows the latch,
         // as a plain push does, and confirms nothing.

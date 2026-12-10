@@ -332,6 +332,12 @@ pub(super) async fn exchange(
         .board_recovery
         .coordinator
         .expected(target.board, exchange.nonce);
+    state.board_recovery.coordinator.note_request(
+        target.board,
+        exchange.nonce,
+        row.value.boot,
+        row.value.epoch,
+    );
     authorize(state, headers, ticket).await?;
     send(
         state,

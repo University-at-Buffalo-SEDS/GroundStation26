@@ -6,6 +6,7 @@ include!("tests/targeted_recovery_tests.rs");
 include!("tests/resync_tests.rs");
 include!("tests/fc_reset_tests.rs");
 include!("tests/concurrent_exchange_tests.rs");
+include!("tests/latched_progress_tests.rs");
 include!("tests/final_clock_tests.rs");
 use super::*;
 include!("tests/postmission_stop_reset_native.rs");
@@ -111,6 +112,11 @@ struct Model {
     requests: Vec<Packet>,
     seen: HashMap<u64, Vec<u8>>,
     pending_only: bool,
+    /// AB/VB/FC firmware: hold the Abort latch and answer PENDING first.
+    latched_progress: bool,
+    /// The board aborts on its own between its terminal reply and the final
+    /// proof QUERY, and its Abort push is lost.
+    abort_after_apply: bool,
     fail_result: Option<u8>,
     output_override: Option<u32>,
     fail_first_readback: bool,

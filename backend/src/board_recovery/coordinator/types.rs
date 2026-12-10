@@ -15,6 +15,9 @@ pub(super) struct Control {
     /// concurrent per-board exchanges of one operation never see each other's
     /// replies. Indexed by `index(board)`.
     pub(super) expected: [Option<u64>; 7],
+    /// The (nonce, boot, abort epoch) of the running operation's recover
+    /// request to each board; cleared when the operation ends.
+    pub(super) requested: [Option<(u64, u64, u32)>; 7],
     /// The admitted boundary as a network stamp (epoch, timestamp).
     pub(super) boundary: Option<crate::network_stamp::Stamp>,
     pub(super) inbox: [VecDeque<Packet>; 7],

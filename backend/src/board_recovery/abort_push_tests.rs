@@ -366,3 +366,43 @@ async fn only_a_reply_to_a_query_asked_after_the_press_confirms() {
     assert_eq!(row.stage, "confirmed");
     assert_eq!(row.confirmed_by.as_deref(), Some("readback"));
 }
+
+/// Only the PENDING reply to the running recover request, at the request's
+/// boot and abort epoch, is progress. Any other latched status is an Abort.
+#[tokio::test]
+async fn only_the_running_requests_own_pending_is_not_an_abort() {
+    // (result, nonce, boot, epoch) against the request (77, 2, 9).
+    for (result, nonce, boot, epoch, aborts) in [
+        (1u8, 77u64, 2u64, 9u32, false),
+        (1, 78, 2, 9, true),
+        (1, 77, 3, 9, true),
+        (1, 77, 2, 10, true),
+        (7, 77, 2, 9, true),
+        (1, 0, 2, 9, true),
+    ] {
+        let state = verified_ab().await;
+        state
+            .board_recovery
+            .coordinator
+            .note_request(Board::ActuatorBoard, 77, 2, 9);
+        let mut wire = push(1 | 4, epoch, 1_000).payload().to_vec();
+        wire[1] = result;
+        wire[4..12].copy_from_slice(&nonce.to_le_bytes());
+        wire[12..20].copy_from_slice(&boot.to_le_bytes());
+        wire[32..40].copy_from_slice(&5u64.to_le_bytes());
+        let packet = Packet::new(
+            crate::telemetry_schema::data_type(STATUS_TYPE),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "AB",
+            125,
+            Arc::from(wire),
+        )
+        .unwrap();
+        observe(&state, &packet).unwrap();
+        assert_eq!(
+            state.board_abort.masks().0 & (1 << AB) != 0,
+            aborts,
+            "result {result} nonce {nonce} boot {boot} epoch {epoch}"
+        );
+    }
+}

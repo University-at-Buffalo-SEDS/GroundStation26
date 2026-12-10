@@ -72,6 +72,27 @@ impl Runtime {
         control.expected[at] = Some(nonce);
         control.inbox[at].clear();
     }
+    pub(in crate::board_recovery) fn note_request(
+        &self,
+        board: Board,
+        nonce: u64,
+        boot: u64,
+        epoch: u32,
+    ) {
+        if let Some(at) = index(board) {
+            self.0.lock().unwrap().requested[at] = Some((nonce, boot, epoch));
+        }
+    }
+    /// A PENDING reply to the running operation's own request: the board
+    /// holds its Abort latch while it applies it, which is no new Abort. An
+    /// Abort that interrupts the recovery advances the board's abort epoch,
+    /// so a reply with any other epoch, boot or nonce is not this one.
+    pub(in crate::board_recovery) fn is_own_progress(&self, board: Board, row: &Readback) -> bool {
+        row.result == 1
+            && index(board).is_some_and(|at| {
+                self.0.lock().unwrap().requested[at] == Some((row.nonce, row.boot, row.epoch))
+            })
+    }
     pub(super) fn pop(&self, board: Board) -> Option<Packet> {
         let at = index(board)?;
         self.0.lock().unwrap().inbox[at].pop_front()

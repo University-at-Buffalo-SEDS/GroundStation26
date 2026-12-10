@@ -63,6 +63,10 @@ stage is `confirmed` with its time.
   whether the station heard its own push, pushes again every 600 ms, six
   times. A stamped push of
   another Abort still shows the latch, like a plain push.
+  AB, VB and FC also hold their latch while they apply a recovery and say so
+  in their PENDING reply. The PENDING reply to the station's running recover
+  request (same nonce, boot and abort epoch) is progress, not an Abort; an
+  Abort that interrupts the recovery advances the epoch and is shown.
 * **RF repeats statuses while Aborted.** Every BOARD_STATE_STATUS RF puts on
   the radio while it holds Aborted (FC's and PB's pushes and replies, and its
   own) goes on air two more times, 200 ms apart, each in a later burst. A copy

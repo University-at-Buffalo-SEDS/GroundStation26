@@ -284,6 +284,7 @@ pub(super) fn admit_confirmation(
         let result = run(&owned, &headers, &ticket).await;
         let mut control = owned.board_recovery.coordinator.0.lock().unwrap();
         control.expected = Default::default();
+        control.requested = Default::default();
         control.inbox.iter_mut().for_each(VecDeque::clear);
         if let Some(operation) = control.operation.as_mut() {
             operation["phase"] = json!(match result {

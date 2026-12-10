@@ -416,6 +416,8 @@ impl Fixture {
                         requests: Vec::new(),
                         seen: HashMap::new(),
                         pending_only: false,
+                        latched_progress: false,
+                        abort_after_apply: false,
                         fail_result: None,
                         output_override: None,
                         fail_first_readback: false,
@@ -549,6 +551,31 @@ impl Fixture {
                             link.board,
                             Board::ActuatorBoard | Board::ValveBoard | Board::FlightComputer
                         );
+                        if wire[1] == 0 && m.applied > 0 && m.abort_after_apply {
+                            m.abort_after_apply = false;
+                            m.state = 15;
+                            m.epoch += 1;
+                        }
+                        if wire[1] == 1 && m.latched_progress && !m.seen.contains_key(&nonce) {
+                            let mut progress = response.clone();
+                            progress[1] = 1;
+                            progress[2] = m.state;
+                            progress[3] = 0x2d | if physical { 0x12 } else { 0 };
+                            progress[12..20].copy_from_slice(&m.boot.to_le_bytes());
+                            progress[20..24].copy_from_slice(&m.epoch.to_le_bytes());
+                            progress[28..32].copy_from_slice(
+                                &safe_output_mask(link.board).unwrap_or(0).to_le_bytes(),
+                            );
+                            let progress = Packet::new(
+                                crate::telemetry_schema::data_type(STATUS_TYPE),
+                                &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+                                &link.router.sender(),
+                                packet.timestamp(),
+                                Arc::from(progress),
+                            )
+                            .unwrap();
+                            link.router.tx_queue(progress).unwrap();
+                        }
                         let mut result = m.result;
                         let mut identity_rejected = false;
                         if wire[1] == 3
