@@ -684,6 +684,8 @@ def _run_frontend_script_with_source_lease(
                 identity["lock_before_build"] = locks_before
                 identity["dependency_locks"] = _frontend_dependency_locks(checkout, manifests)
                 temporary = None
+                # A remote build compiles on HOST: a fresh clone has no target folder here.
+                target.mkdir(parents=True, exist_ok=True)
                 try:
                     with tempfile.NamedTemporaryFile(mode="w", dir=target, prefix=".gs-source-", delete=False,
                                                      encoding="utf-8") as output:

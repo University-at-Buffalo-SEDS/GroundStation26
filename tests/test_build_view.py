@@ -235,6 +235,15 @@ class PlainOutputTests(FakeBuild):
         log = (self.station.last_run() / "backend.log").read_text()
         self.assertIn("   Compiling tokio v1.0.0", log)
 
+    def test_a_first_remote_build_needs_no_local_target_folder(self) -> None:
+        target = self.station.app.parent / "target"
+        target.rmdir()
+        for arguments in (("frontend_web",), ("frontend_web", "existing")):  # the receipt allows the reuse
+            with self.subTest(arguments):
+                result = self.station.run(*arguments)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertTrue((target / ".gs-frontend-source.json").is_file())
+
     def test_everything_unchanged(self) -> None:
         self.station.plan(cached=True)
         result = self.station.run("--backend-only")
