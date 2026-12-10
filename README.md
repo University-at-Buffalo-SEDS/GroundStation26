@@ -93,6 +93,22 @@ python3 backend/build.py
 python3 backend/build.py pi_build
 ```
 
+Compile on a faster computer and copy the result back (run on the Raspberry Pi
+station; HOST needs SSH, rsync and Docker):
+
+```bash
+python3 build.py --remote HOST --frontend-dev
+```
+
+HOST keeps one copy of each checkout under `~/.cache/gs-remote-build/ws`. Before
+a build, that copy is made equal to the checkout: new and changed files are sent,
+and files that are no longer in the checkout are deleted there, so a commit that
+does not build from a fresh clone does not build remotely either. Build output
+stays: everything under `target/`, `dist/`, `node_modules/` and `.git/`, and
+files that the checkout's `.gitignore` names and that it never sent. The build refuses to
+start, and deletes nothing, when the checkout's file list is empty or more than
+half of its tracked files are missing.
+
 Docker images:
 
 ```bash

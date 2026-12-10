@@ -11,6 +11,10 @@ The container matches the Raspberry Pi station image (Ubuntu 24.04, glibc
 binary runs on the Pi whatever distribution the remote host uses. The remote
 host needs SSH, rsync and Docker usable by the SSH user.
 
+The copy on HOST matches the checkout: files that left the checkout are
+deleted there too, so a build never finds an old file that a fresh clone would
+not have. Build output (target/, dist/ and whatever git ignores) stays.
+
 HOST is `user:password@host`, `user@host` or `host`. A password is handed to
 ssh through SSH_ASKPASS from the environment, never on a command line. Prefer
 an SSH key: the password stays in this process's environment while it runs.
@@ -33,6 +37,8 @@ from typing import Optional
 
 ENV = "GS_REMOTE_BUILD"
 PASSWORD_ENV = "GS_REMOTE_BUILD_PASSWORD"
+# One id per build.py run, shared by its backend and frontend processes.
+RUN_ID_ENV = "GS_REMOTE_BUILD_RUN"
 # Relative to the remote home directory, where ssh and rsync start; rsync no
 # longer expands $HOME in remote paths. Docker needs it absolute.
 REMOTE_ROOT = ".cache/gs-remote-build"
@@ -117,6 +123,49 @@ wait "$job"; rc=$?
 kill "$watch" 2>/dev/null
 exit "$rc"
 """
+
+# Directories of build output. Nothing inside one is ever deleted on HOST.
+OUTPUT_DIRS = ("target", "dist", "node_modules", ".git")
+
+# Both run on HOST under the workspace's sync lock, with the workspace ($1) and
+# this run's key ($2). `$1.sent` holds the file list of the last copy,
+# `$1.mirrored` the key of the run that last removed old files.
+#
+# Answers "same" when this run already did so: the other build may be compiling
+# there by now, and what appeared since then is its work.
+MIRROR_LIST = r"""
+root=$1; key=$2
+if [ -L "$root" ] || [ ! -d "$root" ]; then echo "$root is not a plain directory" >&2; exit 3; fi
+if [ "$(cat "$root.mirrored" 2>/dev/null)" = "$key" ]; then printf 'same\0'; exit 0; fi
+printf 'list\0'
+cat "$root.sent" 2>/dev/null
+printf '\0'
+cd -P -- "$root" && { find . -mindepth 1 -type d \( OUTPUT \) -prune -o ! -type d -print0 || true; }
+"""
+
+# Reads NUL-ended names to delete, an empty name, then the new file list. Every
+# name is checked again here: inside the workspace, after resolving links, and
+# in no output directory.
+MIRROR_DELETE = r"""
+root=$1; key=$2; complete=
+if [ -L "$root" ]; then echo "$root is a link" >&2; exit 3; fi
+top=$(cd -P -- "$root" && pwd -P) || exit 3
+while IFS= read -r -d '' name; do
+  if [ -z "$name" ]; then complete=1; break; fi
+  case "/$name/" in *//*|*/./*|*/../*|OUTPUT) echo "refusing to delete $name" >&2; exit 3;; esac
+  folder=.; case "$name" in */*) folder=${name%/*};; esac
+  here=$(cd -P -- "$top/$folder" 2>/dev/null && pwd -P) || continue
+  case "$here/" in "$top/"*) ;; *) echo "refusing to delete $name: outside the workspace" >&2; exit 3;; esac
+  file=$here/${name##*/}
+  if [ -d "$file" ] && [ ! -L "$file" ]; then continue; fi
+  rm -f -- "$file" || exit 4
+  while [ "$here" != "$top" ] && rmdir -- "$here" 2>/dev/null; do here=${here%/*}; done
+done
+if [ -z "$complete" ]; then echo "the list of old files was cut off" >&2; exit 4; fi
+cat > "$root.sent.new" && mv -f -- "$root.sent.new" "$root.sent" && printf %s "$key" > "$root.mirrored"
+"""
+MIRROR_LIST = MIRROR_LIST.replace("OUTPUT", " -o ".join(f"-name {name}" for name in OUTPUT_DIRS))
+MIRROR_DELETE = MIRROR_DELETE.replace("OUTPUT", "|".join(f"*/{name}/*" for name in OUTPUT_DIRS))
 
 
 # OpenSSH's default LoginGraceTime: the server drops a login still at the
@@ -257,6 +306,8 @@ class Remote:
         # and the ignored lockfiles, so the remote resolves the same
         # dependencies. Remote build output (target/, dist/) is never touched.
         files = _checkout_files(local)
+        _check_file_list(local, files)
+        self.remove_old_files(local, remote, files)
         with tempfile.NamedTemporaryFile("wb", prefix="gs-remote-files-", delete=False) as listing:
             listing.write(b"\0".join(path.encode() for path in files))
         try:
@@ -265,6 +316,39 @@ class Remote:
                        extra=["--from0", f"--files-from={listing.name}"])
         finally:
             os.unlink(listing.name)
+
+    def _locked(self, script: str, remote: str, key: str, data: bytes = b"") -> bytes:
+        """Run a mirror script on HOST under the lock that the copies take."""
+        command = " ".join(["flock", shlex.quote(f"{remote}.sync.lock"), "bash", "-c", shlex.quote(script),
+                            "gs-remote-mirror", shlex.quote(remote), shlex.quote(key)])
+        return subprocess.run(["ssh", *self.ssh_options(), self.destination, command], env=self.env(), check=True,
+                              input=data, stdout=subprocess.PIPE).stdout
+
+    def remove_old_files(self, local: Path, remote: str, files: list[str]) -> None:
+        """Delete on HOST what is no longer in the checkout (see _old_files)."""
+        if not re.fullmatch(re.escape(REMOTE_ROOT) + r"/ws/[A-Za-z0-9_-][A-Za-z0-9._-]*", remote):
+            raise SystemExit(f"Refusing to clean {remote!r} on {self.destination}: not a build workspace.")
+        wanted = b"".join(os.fsencode(name) + b"\0" for name in files)
+        run = os.environ.get(RUN_ID_ENV) or secrets.token_hex(8)
+        key = f"{run}-{hashlib.sha256(wanted).hexdigest()}"
+        answer, _, rest = self._locked(MIRROR_LIST, remote, key).partition(b"\0")
+        if answer == b"same":
+            return
+        if answer != b"list":
+            raise SystemExit(f"Unexpected answer from {self.destination} while comparing the copied files.")
+        sent: set[str] = set()
+        while rest and not rest.startswith(b"\0"):
+            name, _, rest = rest.partition(b"\0")
+            sent.add(os.fsdecode(name))
+        there = {os.fsdecode(name).removeprefix("./") for name in rest.split(b"\0") if name}
+        # Listed again: a file that appeared meanwhile may already have been
+        # copied by the parallel build.
+        old = _old_files(local, there - set(files) - set(_checkout_files(local)), sent)
+        self._locked(MIRROR_DELETE, remote, key,
+                     b"".join(os.fsencode(name) + b"\0" for name in old) + b"\0" + wanted)
+        if old:
+            shown = ", ".join(old[:5]) + (f" and {len(old) - 5} more" if len(old) > 5 else "")
+            print(f"Removed {len(old)} old file(s) on {self.destination} that are not in {local}: {shown}", flush=True)
 
     def pull(self, remote: str, local: Path, delete: bool = False) -> None:
         self.rsync(f"{self.destination}:{remote}", str(local), [], delete=delete)
@@ -326,6 +410,58 @@ def _checkout_files(local: Path) -> list[str]:
         if (local / lock).is_file() and lock not in present:
             present.append(lock)
     return present
+
+
+def _check_file_list(local: Path, files: list[str]) -> None:
+    """Stop before files are deleted on HOST for a list that cannot be right."""
+    problem = None
+    if not files:
+        problem = "it is empty"
+    elif any(name.startswith("/") or {"", ".", ".."} & set(name.split("/")) for name in files):
+        problem = "it names files outside the checkout"
+    else:
+        tracked = subprocess.run(["git", "-C", str(local), "ls-files", "-z", "--cached"],
+                                 check=True, stdout=subprocess.PIPE).stdout
+        names = {os.fsdecode(name) for name in tracked.split(b"\0") if name}
+        missing = len(names - set(files))
+        if missing * 2 > len(names):
+            problem = f"{missing} of {len(names)} tracked files are missing"
+    if problem:
+        raise SystemExit(f"Refusing the remote build: the file list of {local} looks wrong ({problem}). "
+                         f"Nothing was copied or deleted. Check it with: git -C {local} status")
+
+
+def _old_files(local: Path, extra: set[str], sent: set[str]) -> list[str]:
+    """Which of the files found only on HOST are old sources, not build output.
+
+    A file that the checkout's .gitignore files do not name is source. One they
+    name is output of the builds there (downloaded assets, lockfiles, logs),
+    unless an earlier copy sent it or, before there was a record of that, git
+    once tracked it. Personal excludes (.git/info/exclude, core.excludesFile)
+    do not count: they hide files that a fresh clone would not have."""
+    extra = {name for name in extra if not set(name.split("/")) & set(OUTPUT_DIRS)}
+    if not extra:
+        return []
+    # git refuses paths behind a link; a link in the checkout has none.
+    asked = sorted(name for name in extra
+                   if not any((local / parent).is_symlink() for parent in Path(name).parents if parent != Path(".")))
+    with tempfile.TemporaryDirectory(prefix="gs-remote-ignore-") as empty:
+        subprocess.run(["git", "init", "-q", "--bare", "--template=", empty], check=True)
+        check = ["git", "-c", f"core.excludesFile={os.devnull}", f"--git-dir={empty}", f"--work-tree={local}",
+                 "check-ignore", "-z", "--stdin", "--no-index"]
+        result = subprocess.run(check, cwd=local, stdout=subprocess.PIPE,
+                                input=b"".join(b"./" + os.fsencode(name) + b"\0" for name in asked))
+    if result.returncode not in (0, 1):  # 1: none is ignored
+        raise subprocess.CalledProcessError(result.returncode, check)
+    ignored = {os.fsdecode(name).removeprefix("./") for name in result.stdout.split(b"\0") if name}
+    old = (extra - ignored) | (ignored & sent)
+    unknown = sorted(name for name in ignored - sent if Path(name).name != "Cargo.lock") if not sent else []
+    for start in range(0, len(unknown), 500):
+        tracked = subprocess.run(["git", "--literal-pathspecs", "-C", str(local), "log", "--all", "--format=",
+                                  "--name-only", "--relative", "-z", "--", *unknown[start:start + 500]],
+                                 check=True, stdout=subprocess.PIPE).stdout
+        old |= {os.fsdecode(name) for name in tracked.split(b"\0") if name} & ignored
+    return sorted(old)
 
 
 def _stop(proc: subprocess.Popen) -> None:
@@ -451,6 +587,7 @@ def requested() -> Optional[str]:
 
 def connect() -> None:
     """Open the shared connection before the parallel builds start."""
+    os.environ[RUN_ID_ENV] = secrets.token_hex(8)
     remote = Remote(requested() or "")
     try:
         remote.connect()
