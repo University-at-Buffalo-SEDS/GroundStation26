@@ -50,7 +50,7 @@ COPY shared shared
 # Top-level workspace manifest and main build script
 COPY Cargo.toml ./
 COPY build.py ./
-COPY scripts/prepare_frontend_source.py scripts/
+COPY scripts/prepare_frontend_source.py scripts/remote_build.py scripts/
 COPY entrypoint.sh ./
 
 # Run all builds for the workspace
