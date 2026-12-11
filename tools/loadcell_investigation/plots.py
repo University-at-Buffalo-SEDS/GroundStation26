@@ -65,7 +65,17 @@ def spans(x, mask):
     sample interval after the run's last sample, so a gap is not shown as over range."""
     x = np.asarray(x, float)
     dt = float(np.median(np.diff(x))) if len(x) > 1 else 0.0
-    return [(x[a], x[b] if b < len(x) and x[b] - x[b - 1] <= 4 * dt else x[b - 1] + dt) for a, b in runs(mask)]
+    intervals = []
+    for start, stop in runs(mask):
+        for index in range(start + 1, stop):
+            if x[index] - x[index - 1] > 4 * dt:
+                intervals.append((x[start], x[index - 1] + dt))
+                start = index
+        end = x[stop - 1] + dt
+        if stop < len(x) and x[stop] - x[stop - 1] <= 4 * dt:
+            end = x[stop]
+        intervals.append((x[start], end))
+    return intervals
 
 def shade(ax, intervals, label=None, strong=True):
     """Hatched translucent band over each interval; only the first one carries the label."""
