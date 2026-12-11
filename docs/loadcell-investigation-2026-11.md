@@ -237,6 +237,8 @@ gateway ≈ 1 Hz), so a cell is blank where that series has no sample at that ti
 
 The figures now leave KG1000 over-range samples out instead of plotting them as values, and
 shade their intervals (hatched, "KG1000 over range (ADC)") in every panel.
+If two flagged samples are more than four median sample intervals apart, the hatching
+stops one interval after the earlier sample and resumes at the later sample.
 
 #### 2.3.1 The "3.375 V" plateau is an over-range code, not a reading
 

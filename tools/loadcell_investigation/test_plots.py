@@ -36,6 +36,11 @@ class OverRangeTests(unittest.TestCase):
         # The run before the 4 -> 100 gap stops one sample interval later; the last run likewise.
         self.assertEqual(plots.spans(x, m), [(0.0, 2.0), (4.0, 5.0), (101.0, 102.0)])
 
+    def test_flagged_samples_on_both_sides_of_gaps(self):
+        times = [0, 1, 2, 20, 21, 22, 50, 51, 52]
+        flagged = [False, True, True, True, True, True, True, True, False]
+        self.assertEqual(plots.spans(times, flagged), [(1, 3), (20, 23), (50, 52)])
+
     def test_mcp_vref_rescales_volts_only(self):
         self.assertEqual(plots.mcp_v(2.4).item(), 2.4)  # default: as recorded
         old = plots.MCP_VREF
