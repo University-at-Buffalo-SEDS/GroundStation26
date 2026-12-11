@@ -25,26 +25,33 @@ def cache_dir() -> Path:
     return Path.home() / ".cache/groundstation26/builds"
 
 
+LOCAL = "local"
+REMOTE = "remote"
+
+
 def frontend_steps(host: Optional[str], existing: bool) -> list[Step]:
-    there = host if host and not existing else None
-    steps = [Step("source", "Fetch source", "here"), Step("prepare", "Check caches", "here")]
-    if there:
-        steps += [Step("toolchain", "Container/toolchain", there), Step("sync", "Sync source", f"to {there}")]
+    # Where a step runs: this computer or the remote build machine. Its address
+    # stays off the screen.
+    remote = bool(host) and not existing
+    steps = [Step("source", "Fetch source", LOCAL), Step("prepare", "Check caches", LOCAL)]
+    if remote:
+        steps += [Step("toolchain", "Container/toolchain", REMOTE), Step("sync", "Sync source", f"{LOCAL} to {REMOTE}")]
     if not existing:
-        steps += [Step("compile", "Compile", there or "here"), Step("bundle", "Bundle and assets", there or "here")]
-    if there:
-        steps.append(Step("copy", "Copy back", f"from {there}"))
-    return [*steps, Step("install", "Install in place", "here"), Step("verify", "Verify", "here")]
+        steps += [Step("compile", "Compile", REMOTE if remote else LOCAL),
+                  Step("bundle", "Bundle and assets", REMOTE if remote else LOCAL)]
+    if remote:
+        steps.append(Step("copy", "Copy back", f"{REMOTE} to {LOCAL}"))
+    return [*steps, Step("install", "Install in place", LOCAL), Step("verify", "Verify", LOCAL)]
 
 
 def backend_steps(host: Optional[str]) -> list[Step]:
-    steps = [Step("source", "Fetch source", "here")]
+    steps = [Step("source", "Fetch source", LOCAL)]
     if not host:
         # cargo writes the program where the station starts it.
-        return [*steps, Step("compile", "Compile", "here")]
-    return [*steps, Step("toolchain", "Container/toolchain", host), Step("sync", "Sync source", f"to {host}"),
-            Step("compile", "Compile", host), Step("copy", "Copy back", f"from {host}"),
-            Step("install", "Install in place", "here")]
+        return [*steps, Step("compile", "Compile", LOCAL)]
+    return [*steps, Step("toolchain", "Container/toolchain", REMOTE), Step("sync", "Sync source", f"{LOCAL} to {REMOTE}"),
+            Step("compile", "Compile", REMOTE), Step("copy", "Copy back", f"{REMOTE} to {LOCAL}"),
+            Step("install", "Install in place", LOCAL)]
 
 
 def commit(checkout: Path) -> str:

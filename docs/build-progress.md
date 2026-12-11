@@ -1,7 +1,8 @@
 # Build progress
 
 `build.py` shows what each build is doing while it runs: one block for the
-frontend and one for the backend, with every step, where it runs, how long it
+frontend and one for the backend, with every step, where it runs (`local` on this
+computer, `remote` on the build machine; its address is not shown), how long it
 took, and what the running step has done so far. It works the same for a local
 build and with `--remote HOST`. Nothing has to be installed for it.
 
@@ -12,14 +13,14 @@ build and with `--remote HOST`. Nothing has to be installed for it.
 | `40 of about 500 crates` (frontend) | dx's own count, read from its log lines. dx guesses the total on a stable toolchain, hence "about" |
 | `compiling groundstation_backend, 4:12 (last time 6:30)` | cargo's "Compiling" line, and the saved time of the last build of that kind on that host |
 | Percent, size, speed and time left of a copy | rsync. A dry run first finds how much must really be copied |
-| `HOST answers, load 9.1` | a line that HOST itself sends every 3 s over the build's connection |
+| `Remote build machine answers, load 9.1` | a line that the build machine itself sends every 3 s over the build's connection |
 | `about 6 min left (estimate)` | the step times of the last successful build of the same kind on the same host. Not shown without one, or once a step takes longer than it did then |
 
-**A slow step or a dead connection?** While HOST answers, the mark beside the
+**A slow step or a dead connection?** While the build machine answers, the mark beside the
 running step moves. After 10 s without an answer the first line says `No answer
-from HOST`, the mark becomes a still `!`, and the build goes on waiting as
+from the remote build machine`, the mark becomes a still `!`, and the build goes on waiting as
 before: ssh gives up after about 90 s without an answer, and then the build
-fails with `The connection to HOST was lost`. Starting the same command again
+fails with `The connection to the remote build machine was lost`. Starting the same command again
 goes on from what HOST has already compiled.
 
 ## Keys
@@ -69,7 +70,7 @@ is; `scripts/station_view.py` is the part that names the station's steps.
 ```python
 from buildview import Build, Step, events, open_session, tools
 
-with open_session("App build", [Build("app", "App", [Step("compile", "Compile", "here")])],
+with open_session("App build", [Build("app", "App", [Step("compile", "Compile", "local")])],
                   cache=cache_folder) as session, session.build("app"):
     events.step("compile")
     tools.CargoProgress("app").run(["cargo", "build"], ["cargo", "tree"], folder)

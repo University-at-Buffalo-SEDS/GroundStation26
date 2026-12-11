@@ -182,9 +182,9 @@ class LayoutTests(unittest.TestCase):
         run.at(305, "beat", host="10.210.155.79", load="9.1")
         slow = run.text(307)
         self.assertIn("267/268 crates, compiling groundstation_backend, 4:12 (last time 6:30)", slow)
-        self.assertIn("✓ 10.210.155.79 answers, load 9.1", slow)
+        self.assertIn("✓ Remote build machine answers, load 9.1", slow)
         dead = run.text(330)
-        self.assertIn("! No answer from 10.210.155.79 for 0:25. The connection may be lost", dead)
+        self.assertIn("! No answer from the remote build machine for 0:25. The connection may be lost", dead)
         self.assertRegex(dead, "  ! Compile")
         self.assertRegex(run.text(330.2), "  ! Compile", "nothing moves")
         self.assertNotEqual(run.text(307), run.text(307.2), "something moves")
@@ -209,8 +209,8 @@ class LayoutTests(unittest.TestCase):
 
     def test_plain_status_line(self) -> None:
         self.assertEqual(layout.status_line(self.compiling().model.builds["backend"], 62),
-                         "[backend] Compile (10.210.155.79): running for 0:52, 267/268 crates, compiling "
-                         "groundstation_backend, 0:07, No answer from 10.210.155.79 for 0:52. "
+                         "[backend] Compile (remote): running for 0:52, 267/268 crates, compiling "
+                         "groundstation_backend, 0:07, No answer from the remote build machine for 0:52. "
                          "The connection may be lost")
 
     def test_errors_are_found_in_a_log(self) -> None:
@@ -260,8 +260,8 @@ class PlainDisplayTests(EventSource):
         with patch.object(display, "PLAIN_HEARTBEAT_S", 0.1), patch.object(model, "SILENT_S", 0.15), \
                 patch.object(display.time, "sleep", sleep), redirect_stdout(out):
             display.run_plain(self.folder)
-        self.assertIn("[backend] Compile (10.210.155.79): running for 0:00, pi answers, load 1", out.getvalue())
-        self.assertIn("[backend] No answer from pi for", out.getvalue())
+        self.assertIn("[backend] Compile (remote): running for 0:00, Remote build machine answers, load 1", out.getvalue())
+        self.assertIn("[backend] No answer from the remote build machine for", out.getvalue())
 
 
 class SessionTests(unittest.TestCase):

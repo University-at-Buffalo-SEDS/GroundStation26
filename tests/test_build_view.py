@@ -41,9 +41,9 @@ class LiveViewTests(FakeBuild):
         terminal = self.terminal()
         screen = terminal.until("5/6 crates, compiling groundstation_backend, 0:01")
         self.assertRegex(screen, r"GroundStation26 build   station [0-9a-f]{8} · app [0-9a-f]{8} +0:0\d")
-        self.assertIn("✓ buildhost answers", screen)
-        self.assertRegex(screen, r"✓ Sync source +0:\d\d  to buildhost")
-        self.assertRegex(screen, r"· Install in place +here")
+        self.assertIn("✓ Remote build machine answers", screen)
+        self.assertRegex(screen, r"✓ Sync source +0:\d\d  local to remote")
+        self.assertRegex(screen, r"· Install in place +local")
         self.assertTrue(any(len(line) == 80 for line in screen.splitlines()), "the last column is used")
         self.assertEqual(terminal.finish(), 0)
         printed = terminal.printed()
@@ -65,7 +65,7 @@ class LiveViewTests(FakeBuild):
     def test_a_copy_shows_share_size_speed_and_time_left(self) -> None:
         self.station.plan(size=3_000_000, copy_rate=800)
         terminal = self.terminal("--backend-only")
-        terminal.until(r"Copy back[^\n]+from buildhost\n +█+░+ +\d+%  [\d.]+ [kM]B of 3\.0 MB  \d+ kB/s  0:0\d left")
+        terminal.until(r"Copy back[^\n]+remote to local\n +█+░+ +\d+%  [\d.]+ [kM]B of 3\.0 MB  \d+ kB/s  0:0\d left")
         self.assertEqual(terminal.finish(), 0)
         self.check_clean_end(terminal)
 
@@ -141,7 +141,7 @@ class StoppingTests(FakeBuild):
                 self.assertEqual(terminal.finish(), 130)
                 printed = terminal.printed()
                 self.assertIn("GroundStation26 build stopped after", printed)
-                self.assertIn('Backend: stopped at step "Compile" (buildhost)', printed)
+                self.assertIn('Backend: stopped at step "Compile" (remote)', printed)
                 self.assertIn("Build interrupted.", printed)
                 self.check_clean_end(terminal)
         removed = (self.station.root / "removed.log").read_text().split()
@@ -162,8 +162,8 @@ class StoppingTests(FakeBuild):
         self.station.cut_link()
         self.assertNotEqual(terminal.finish(), 0)
         printed = terminal.printed()
-        self.assertIn('Backend: failed at step "Compile" (buildhost)', printed)
-        self.assertIn("The connection to buildhost was lost", printed)
+        self.assertIn('Backend: failed at step "Compile" (remote)', printed)
+        self.assertIn("The connection to the remote build machine was lost", printed)
         self.check_clean_end(terminal)
 
     def test_a_killed_build_process_fails_that_build(self) -> None:
@@ -219,7 +219,7 @@ class PlainOutputTests(FakeBuild):
                 terminal = self.terminal(*args, **extra)
                 self.assertEqual(terminal.finish(), 0)
                 self.assertNotIn(ESCAPE, terminal.raw.decode())
-                self.assertIn("[backend] Compile (buildhost): started", terminal.printed())
+                self.assertIn("[backend] Compile (remote): started", terminal.printed())
                 self.check_clean_end(terminal)
 
     def test_a_pipe_gets_the_tools_output_and_step_lines(self) -> None:
@@ -285,14 +285,14 @@ class PlainOutputTests(FakeBuild):
         manifest.write_text("{}")
         result = self.station.run()
         self.assertEqual(result.returncode, 1)
-        self.assertIn('Frontend: failed at step "Fetch source" (here)', result.stdout)
+        self.assertIn('Frontend: failed at step "Fetch source" (local)', result.stdout)
         self.assertIn("Backend: not started", result.stdout)
         manifest.write_text(good)
         blocked = self.station.station / "target/release/groundstation_backend"
         (blocked / "in the way").mkdir(parents=True)
         result = self.station.run("--backend-only")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Backend: failed at step "Install in place" (here)', result.stdout)
+        self.assertIn('Backend: failed at step "Install in place" (local)', result.stdout)
         self.assertIn("Is a directory", result.stdout)
 
     def test_one_failed_build_lets_the_other_finish(self) -> None:

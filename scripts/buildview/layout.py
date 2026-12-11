@@ -105,13 +105,13 @@ def result_text(step: StepState) -> str:
 def link_text(build: BuildState, now: float) -> tuple[str, str]:
     """The state of the connection to the build's host, with its style."""
     if build.lost:
-        return "bad", f"Connection to {build.lost} lost"
+        return "bad", "Connection to the remote build machine lost"
     if build.beat is None:
         return "", ""
     quiet = build.silent(now)
     if quiet is not None:
-        return "bad", f"No answer from {build.host} for {clock(quiet)}. The connection may be lost"
-    return "good", f"{build.host} answers" + (f", load {build.load}" if build.load else "")
+        return "bad", f"No answer from the remote build machine for {clock(quiet)}. The connection may be lost"
+    return "good", "Remote build machine answers" + (f", load {build.load}" if build.load else "")
 
 
 def left_text(build: BuildState, now: float) -> str:
@@ -347,7 +347,7 @@ def summary(model: Model) -> list[str]:
         lines.append(f"  {build.title}: {build.state}{at} after {clock(build.seconds(now))}{code}")
         if build.state == FAILED:
             if build.lost:
-                lines.append(f"    The connection to {build.lost} was lost. Run the same command again to go on from "
+                lines.append(f"    The connection to the remote build machine was lost. Run the same command again to go on from "
                              "what is already compiled there.")
             lines += [f"    | {line}" for line in relevant(tail(model.log(build)))]
     started = [b for b in builds if b.started is not None]
