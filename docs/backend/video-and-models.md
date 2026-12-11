@@ -1,7 +1,7 @@
 # Live video and stage models
 
 Camera streams are now saved for later review; see [video recordings](video-recordings.md).
-For browser push-to-talk and open-mic calls, see [crew voice](crew-voice.md).
+For browser push-to-talk and open-mic calls, see [voice chat](crew-voice.md).
 
 For test publishers, webcams, and instructions to find an existing receiver's
 secret, see the sender project's [macOS setup](../../video_sender/SETUP_MACOS.md)
@@ -17,7 +17,7 @@ The default **Dashboard** displays the single-stage model with aft fins only;
 Settings → General → Viewing mode offers **Ground Station view** (instruments and
 controls on this device) and **Streamer** (delayed program). Watching does not require
 a stream-manager role. See the [frontend contract](../frontend/api.md).
-Open **`https://GROUND_STATION_IP:3000/media`** for
+Open **`https://GROUND_STATION_IP/media`** for
 model upload/download, model selection, and a standalone multi-camera monitor.
 
 The initial sender settings are 720p, 30 fps, 2 Mbit/s per camera. Tune them for
@@ -53,12 +53,16 @@ docker compose -f docker-compose.yml -f docker-compose.video.yml up -d --no-buil
 ```
 
 The overlay adds MediaMTX 1.21.0 and publishes TCP 8554 (camera input), UDP 8189
-(WebRTC), and TCP 8189 (fallback). The existing UI stays on HTTPS port 3000. Use a
+(WebRTC), and TCP 8189 (fallback). The existing UI stays on HTTPS port 443. Use a
 LAN IP, not the container IP, for `GS_VIDEO_HOST`. MediaMTX's API (9997) and
 signaling (8889) and HLS (8888) stay inside Docker. Without the overlay, existing deployments
 continue to work and the media page reports the receiver as unavailable.
 
-The camera account can publish only; the groundstation account can read and list
+Cameras are opt-in: no camera sends video until an operator starts it (see
+[Starting cameras](#starting-cameras)). MediaMTX asks the station about every
+publish, read and API request (`authMethod: http`,
+`POST /api/video/relay-auth`); the `camera` account may publish only on a
+started camera's path, and the `groundstation` account can read and list
 streams. Browser requests use existing ground station authorization: `ViewData`
 for the delayed program/models and `SendCommands` for model uploads. Live camera
 previews additionally require stream-manager/admin access or hardware-operator
@@ -68,18 +72,22 @@ follows the existing backend configuration. Mission's iframe player and Dashboar
 GLB loader receive stable, expiring, resource-scoped capability URLs, so they work
 without bearer headers or cross-origin cookies. These tickets do not expose the
 login token, are reauthorized on access, and cannot grant upload/control access.
+Browser camera publishers renew a 45-second lease; expired publishers are removed every five seconds. Connecting another camera does not block existing camera lease renewals or stream-list reads while its relay offer is pending.
+
 Treat returned media URLs as private. RTSP is unencrypted: use the trusted camera
 network or a VPN.
 
 To manage MediaMTX separately from a native backend, set `GS_VIDEO_MANAGED=0`
-and run MediaMTX with `backend/config/mediamtx.yml`, setting the
-indexed `MTX_AUTHINTERNALUSERS_*` environment variables shown in the Compose
-overlay and `MTX_WEBRTCADDITIONALHOSTS` to the LAN IP. Bind API/signaling to loopback
+and run MediaMTX with `backend/config/mediamtx.yml`, setting
+`MTX_AUTHHTTPADDRESS` to the backend's `/api/video/relay-auth` URL (as in the
+Compose overlay) and `MTX_WEBRTCADDITIONALHOSTS` to the LAN IP. The managed
+receiver uses this backend's `GS_BIND_ADDRESS` over loopback; override it with
+`GS_VIDEO_AUTH_URL`. Bind API/signaling to loopback
 with `MTX_APIADDRESS=127.0.0.1:9997`, `MTX_WEBRTCADDRESS=127.0.0.1:8889`, and
 `MTX_HLSADDRESS=127.0.0.1:8888`. Set
 `GS_VIDEO_PASSWORD` on the backend. Its default relay URLs are those loopback
 addresses; override `GS_VIDEO_API_URL`, `GS_VIDEO_WEBRTC_URL`, and `GS_VIDEO_HLS_URL` if necessary.
-Native backend HTTP is port 3000; remote browser login needs the TLS reverse proxy.
+Native backend HTTP is port 3000 and HTTPS is port 443; remote browser login uses HTTPS.
 
 ## Build and install the sender on the Pi
 
@@ -150,9 +158,10 @@ streams without logging authenticated URLs. Camera and microphone access needs t
 ## USB cameras
 
 With the `usb_cameras` block in the config (included in the example), the daemon
-publishes **every connected USB/UVC camera** automatically, with no per-camera
+offers **every connected USB/UVC camera** to the station, with no per-camera
 configuration. It rescans `/dev/v4l` every second, so cameras present at boot and
-cameras plugged in later both start; an unplugged camera's stream stops.
+cameras plugged in later are both offered; an unplugged camera's stream stops.
+Like every stream, a USB camera stays closed until an operator starts it.
 
 ```json
 "usb_cameras": {
@@ -194,6 +203,21 @@ as a USB camera takes precedence. Set `"enabled": false` on the `front` stream
 for a Pi with no CSI camera, otherwise it retries and logs every few seconds.
 Existing installs need the `usb_cameras` block added to their config; without
 it, USB cameras are ignored.
+
+## Starting cameras
+
+No camera sends video by default, at boot, on discovery, or when someone opens
+a page. Before opening a camera, the sender asks the station with an
+authenticated RTSP `DESCRIBE`; until an operator starts that stream the relay
+answers `401`, the sender reports the stream as `off (start it from the Ground
+Station)` in `gs-video-sender status` and asks again every three seconds
+without opening the camera. The station lists the asking camera as off, and
+**Start** in **Cameras & Recordings** (or on a dashboard camera card) lets it
+through within a few seconds. **Stop** refuses it again and disconnects the
+running publisher. Started cameras are kept in memory only: after a station
+restart every camera is off until started again. Any other RTSP publisher
+(FFmpeg, a test pattern) is refused the same way and appears as off while it
+retries. See `docs/media/stream-manager.md` for the API.
 
 ## Runtime controls
 
@@ -273,8 +297,10 @@ buffers or displays an error rather than falling back to live video or live tele
 | `GET /api/vehicle_visualization` | Dashboard model/stage/binding contract |
 | `PUT /api/vehicle_visualization` | Save selected model and visualization settings |
 | `POST /api/vehicle_visualization` | Save the same configuration, JSON acknowledgement |
-| `GET /api/video/streams` | List camera IDs and live status |
-| `POST /api/video/streams/ID/whep` | SDP offer → answer and session Location |
+| `GET /api/video/streams` | List camera IDs, live status and `running` (started by an operator) |
+| `POST /api/video/streams/ID/start` / `stop` | Start or stop a camera (stream manager) |
+| `POST /api/video/relay-auth` | MediaMTX's authentication hook (relay only) |
+| `POST /api/video/streams/ID/whep` | SDP offer → answer and session Location (`409` while the camera is off) |
 | `DELETE /api/video/streams/ID/whep/SESSION` | Release viewer session |
 | `GET /api/stage-models` | List stage/name/size metadata |
 | `PUT /api/stage-models/STAGE/NAME` | Raw GLB upload |

@@ -1,0 +1,97 @@
+{
+  "data": {
+    "body": {
+      "authority": "local_primary",
+      "effective_mode": "normal",
+      "error": null,
+      "execution_mode": "compiled_mode",
+      "local_build_mode": "normal",
+      "local_capabilities_match": true,
+      "mode_profile": {
+        "action_sections": [
+          {
+            "label": "Launch",
+            "open": true,
+            "section": "sequences"
+          },
+          {
+            "label": "FC",
+            "open": true,
+            "section": "flight_computer"
+          },
+          {
+            "label": "Fill system",
+            "open": true,
+            "section": "fill_system"
+          },
+          {
+            "label": "AV bay",
+            "open": true,
+            "section": "av_bay"
+          },
+          {
+            "label": "Recovery",
+            "open": true,
+            "section": "recovery"
+          },
+          {
+            "label": "Testing",
+            "open": false,
+            "section": "testing"
+          }
+        ],
+        "ground_test": "never",
+        "ground_test_settings": [],
+        "label": "Normal",
+        "primary_interlocks": false,
+        "section_labels": [
+          {
+            "label": "Safety / Abort",
+            "section": "safety"
+          },
+          {
+            "label": "Ground test",
+            "section": "ground_test"
+          },
+          {
+            "label": "Fill system",
+            "section": "fill_system"
+          },
+          {
+            "label": "Launch",
+            "section": "sequences"
+          },
+          {
+            "label": "FC",
+            "section": "flight_computer"
+          },
+          {
+            "label": "AV bay",
+            "section": "av_bay"
+          },
+          {
+            "label": "Recovery",
+            "section": "recovery"
+          },
+          {
+            "label": "Testing",
+            "section": "testing"
+          },
+          {
+            "label": "Other",
+            "section": "other"
+          }
+        ],
+        "switch_note": null
+      },
+      "output_domain": "build_defined",
+      "persisted": false,
+      "primary_station": null,
+      "retained_configuration": null,
+      "synchronized": true
+    },
+    "path": "/api/station_mode",
+    "status": 200
+  },
+  "ty": "Resource"
+}

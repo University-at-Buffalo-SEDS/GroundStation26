@@ -1,0 +1,11 @@
+{
+  "expires_at_ms": 1,
+  "http_port": 3000,
+  "https_port": null,
+  "kind": "HTFP",
+  "station_id": "primary",
+  "station_name": "Ground Station",
+  "tls_cert_sha256": null,
+  "token": "gsu1.TOKEN",
+  "token_id": "fedcba9876543210"
+}

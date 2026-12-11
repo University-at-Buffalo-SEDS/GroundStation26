@@ -1,0 +1,59 @@
+{
+  "boards": [
+    "FC",
+    "DAQ",
+    "HTFP"
+  ],
+  "max_bytes": 268435456,
+  "max_waiting": 64,
+  "uploads": [
+    {
+      "board": "HTFP",
+      "bytes": 2529,
+      "candidates": [
+        {
+          "burn_report_id": "launch.2027-02-14_08-00-00_launch",
+          "covers_file": false,
+          "event_type": "launch",
+          "id": "event.launch.2027-02-14_08-00-00_launch.db",
+          "label": "Launch",
+          "open": false,
+          "overlap_ms": -86304000,
+          "window_end_ms": 1802592090000,
+          "window_start_ms": 1802591940000
+        },
+        {
+          "burn_report_id": "launch.2027-01-15_08-00-00_flight",
+          "covers_file": false,
+          "event_type": "launch",
+          "id": "event.launch.2027-01-15_08-00-00_flight.db",
+          "label": "Launch",
+          "open": false,
+          "overlap_ms": -2678304000,
+          "window_end_ms": 1800000090000,
+          "window_start_ms": 1799999940000
+        },
+        {
+          "burn_report_id": "launch.2027-01-15_09-00-00_fire",
+          "covers_file": false,
+          "event_type": "launch",
+          "id": "event.launch.2027-01-15_09-00-00_fire.db",
+          "label": "Launch",
+          "open": false,
+          "overlap_ms": -2678304000,
+          "window_end_ms": 1800000090000,
+          "window_start_ms": 1799999940000
+        }
+      ],
+      "data_from_ms": 1802678399000,
+      "data_to_ms": 1802678401001,
+      "file": "HTFP_LAUNCH_0002.CSV",
+      "message": "no launch, HITL or ground-test capture covers HTFP_LAUNCH_0002.CSV's network-UTC rows; choose a capture (or save a manual capture covering that time first)",
+      "rows": 20,
+      "status": "no_capture",
+      "upload_id": "3d6d63acd6de2960909a398890ddad9ca90bca48c823cb96cda1797f6f1d2088",
+      "uploaded_by": "administrator",
+      "uploaded_ms": 1
+    }
+  ]
+}

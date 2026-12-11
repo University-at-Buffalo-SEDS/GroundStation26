@@ -22,13 +22,14 @@ const STALL: Duration = Duration::from_millis(500);
 struct Shared {
     // One published epoch is the readiness snapshot; zero means disconnected.
     // Separate ready/epoch loads can accidentally tag a new-session send old.
-    ready_generation: AtomicU64,
+    ready_generation: Arc<AtomicU64>,
     generation: AtomicU64,
     tx: SyncSender<(u64, Vec<u8>)>,
 }
+type SessionReceiver = Arc<Mutex<Receiver<(u64, Vec<u8>)>>>;
 pub struct PicoFiTcp {
     shared: Arc<Shared>,
-    rx: Arc<Mutex<Receiver<(u64, Vec<u8>)>>>,
+    rx: SessionReceiver,
     side: Option<RouterSideId>,
     exhausted: bool,
 }
@@ -83,7 +84,7 @@ impl PicoFiTcp {
         let (tx, outgoing) = mpsc::sync_channel(DEPTH);
         let (incoming, rx) = mpsc::sync_channel(DEPTH);
         let shared = Arc::new(Shared {
-            ready_generation: AtomicU64::new(0),
+            ready_generation: Arc::new(AtomicU64::new(0)),
             generation: AtomicU64::new(0),
             tx,
         });
@@ -101,6 +102,10 @@ impl PicoFiTcp {
     }
 }
 impl CommsDevice for PicoFiTcp {
+    fn connection_generation(&self) -> Option<Arc<AtomicU64>> {
+        Some(self.shared.ready_generation.clone())
+    }
+
     fn try_clone_tx(&self) -> std::io::Result<Option<Box<dyn CommsDevice>>> {
         Ok(Some(Box::new(Self {
             shared: self.shared.clone(),
@@ -306,7 +311,13 @@ fn worker(
         }
         let Some(shared) = weak.upgrade() else { return };
         shared.ready_generation.store(0, Ordering::Release);
-        let generation = shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let Ok(previous) = shared
+            .generation
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
+        else {
+            return;
+        };
+        let generation = previous + 1;
         while tx.try_recv().is_ok() {}
         drop(shared);
         let socket = if let Some(socket) = replacement.take() {
@@ -350,24 +361,24 @@ fn worker(
             // A power-cycled or readdressed bridge need not send FIN/RST on
             // its old socket. Keep accepting while it is half-open. Only a
             // compatible new handshake replaces it; failed probes preserve it.
-            if let Some(l) = &listener {
-                if let Ok(mut candidate) = accept_peer(l, &config, discovery.as_ref()) {
-                    let mut accepted = false;
-                    let result = handshake_before_reply(&mut candidate, false, || {
-                        accepted = true;
-                        if let Some(shared) = weak.upgrade() {
-                            shared.ready_generation.store(0, Ordering::Release);
-                        }
-                    });
-                    if result.is_ok() {
-                        replacement = Some(candidate);
-                        break 'session;
+            if let Some(l) = &listener
+                && let Ok(mut candidate) = accept_peer(l, &config, discovery.as_ref())
+            {
+                let mut accepted = false;
+                let result = handshake_before_reply(&mut candidate, false, || {
+                    accepted = true;
+                    if let Some(shared) = weak.upgrade() {
+                        shared.ready_generation.store(0, Ordering::Release);
                     }
-                    if accepted {
-                        // A valid reboot retired the old connection, even if
-                        // its reply failed. Do not leave a live but unready loop.
-                        break 'session;
-                    }
+                });
+                if result.is_ok() {
+                    replacement = Some(candidate);
+                    break 'session;
+                }
+                if accepted {
+                    // A valid reboot retired the old connection, even if
+                    // its reply failed. Do not leave a live but unready loop.
+                    break 'session;
                 }
             }
             // Bounded work per direction prevents a busy reader starving writes.
@@ -443,7 +454,7 @@ mod tests {
         let (tx, outgoing) = mpsc::sync_channel(4);
         let (incoming, rx) = mpsc::sync_channel(8);
         let shared = Arc::new(Shared {
-            ready_generation: AtomicU64::new(2),
+            ready_generation: Arc::new(AtomicU64::new(2)),
             generation: AtomicU64::new(99),
             tx,
         });
@@ -682,7 +693,7 @@ mod tests {
         let (tx, outgoing) = mpsc::sync_channel(DEPTH);
         let (incoming, rx) = mpsc::sync_channel(DEPTH);
         let shared = Arc::new(Shared {
-            ready_generation: AtomicU64::new(0),
+            ready_generation: Arc::new(AtomicU64::new(0)),
             generation: AtomicU64::new(0),
             tx,
         });
@@ -782,7 +793,7 @@ mod tests {
         let (tx, _outgoing) = mpsc::sync_channel(1);
         let (_incoming, rx) = mpsc::sync_channel(1);
         let shared = Arc::new(Shared {
-            ready_generation: AtomicU64::new(0),
+            ready_generation: Arc::new(AtomicU64::new(0)),
             generation: AtomicU64::new(1),
             tx,
         });
@@ -807,25 +818,32 @@ mod tests {
         // Manual configuration needs a nonzero port. Another parallel socket
         // test can claim a released reservation before open binds it; retry
         // only that setup race, keeping all handshake assertions unchanged.
-        let (device, address) = (0..16).find_map(|_| {
-            let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
-            let address = reserved.local_addr().unwrap();
-            drop(reserved);
-            let config = PicoFiTcpConfig {
-                discovery: false,
-                discovery_port: discovery_wire::PORT,
-                discovery_interface: None,
-                mode: TcpMode::Server,
-                address: address.to_string(),
-                allowed_peer: None,
-            };
-            match PicoFiTcp::open(&config) {
-                Ok(device) => Some((device, address)),
-                Err(error) if error.downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::AddrInUse) => None,
-                Err(error) => panic!("{error:#}"),
-            }
-        }).expect("manual server could not acquire a port after sixteen reservations");
+        let (device, address) = (0..16)
+            .find_map(|_| {
+                let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+                let address = reserved.local_addr().unwrap();
+                drop(reserved);
+                let config = PicoFiTcpConfig {
+                    discovery: false,
+                    discovery_port: discovery_wire::PORT,
+                    discovery_interface: None,
+                    mode: TcpMode::Server,
+                    address: address.to_string(),
+                    allowed_peer: None,
+                };
+                match PicoFiTcp::open(&config) {
+                    Ok(device) => Some((device, address)),
+                    Err(error)
+                        if error
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|error| error.kind() == std::io::ErrorKind::AddrInUse) =>
+                    {
+                        None
+                    }
+                    Err(error) => panic!("{error:#}"),
+                }
+            })
+            .expect("manual server could not acquire a port after sixteen reservations");
         let mut peer = TcpStream::connect(address).unwrap();
         handshake(&mut peer, true).unwrap();
         peer.set_nonblocking(false).unwrap();
@@ -867,6 +885,18 @@ mod tests {
             allowed_peer: None,
         };
         let mut device = PicoFiTcp::open(&cfg).unwrap();
+        let fence = device.connection_generation().unwrap();
+        let writer = device.try_clone_tx().unwrap().unwrap();
+        assert!(Arc::ptr_eq(
+            &fence,
+            &writer.connection_generation().unwrap()
+        ));
+        drop(writer);
+        assert_eq!(
+            fence.load(Ordering::Acquire),
+            0,
+            "no ready generation before PICOFI1 handshake"
+        );
         let (mut peer, _) = listener.accept().unwrap();
         handshake(&mut peer, false).unwrap();
         peer.set_nonblocking(false).unwrap();
@@ -878,8 +908,15 @@ mod tests {
         let mut got = [0; 6];
         peer.read_exact(&mut got).unwrap();
         assert_eq!(got, [0xb5, 0x4e, 2, 0, 7, 8]);
+        let first_generation = fence.load(Ordering::Acquire);
+        assert!(first_generation > 0);
         drop(peer);
         let (mut peer, _) = listener.accept().unwrap();
+        assert_eq!(
+            fence.load(Ordering::Acquire),
+            0,
+            "new socket cannot reuse old ready ownership before handshake"
+        );
         handshake(&mut peer, false).unwrap();
         peer.set_nonblocking(false).unwrap();
         peer.write_all(&[0xb5, 0x4e, 2, 0, 4, 5]).unwrap();
@@ -892,6 +929,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(frames, vec![vec![4, 5]]);
+        assert!(
+            fence.load(Ordering::Acquire) > first_generation,
+            "a real new handshake publishes a new generation"
+        );
         let weak = Arc::downgrade(&device.shared);
         drop(device);
         while weak.strong_count() != 0 {

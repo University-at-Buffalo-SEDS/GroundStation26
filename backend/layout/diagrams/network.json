@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "id": "network",
+  "title": "System overview",
+  "description": "Network topology: the ground station, the RRLS, the fill link through Pico-Fi and the gateway to the fill CAN bus, and the radio to the AV-bay CAN bus. Each board shows how long ago the station last heard it; the fill system, AV bay and RRLS links show whether the station hears them (fresh, stale or lost) and whether the RRLS is relaying.",
+  "view_box": [0, 0, 1200, 644],
+  "stale_ms": 10000,
+  "sources": [
+    "GroundStation26 docs/data-pipeline.md section 1 (links, buses, rates)",
+    "GroundStation26 backend/comms/comms.json (av_bay serial radio, fill_box pico_fi_tcp)",
+    "GroundStation26 backend/src/rrls_topology.rs",
+    "GroundStation26 backend/src/link_health.rs (link health of the fill system, AV bay and RRLS)"
+  ],
+  "frames": [
+    { "id": "fill", "label": "Fill system", "x": 16, "y": 214, "w": 520, "h": 410 },
+    { "id": "av", "label": "Avionics (AV bay)", "x": 580, "y": 214, "w": 604, "h": 410 }
+  ],
+  "nodes": [
+    { "id": "gs", "kind": "station", "label": "Ground station", "sublabel": "SEDSnet router", "x": 460, "y": 84, "w": 220, "h": 64, "status": { "status": "topology:GS" } },
+    { "id": "rrls", "kind": "station", "label": "RRLS", "x": 900, "y": 84, "w": 220, "h": 64, "sublabel": "relay ground station", "status": { "status": "link:rrls" } },
+    { "id": "picofi", "kind": "board", "label": "Pico-Fi", "sublabel": "Ethernet bridge", "x": 110, "y": 244, "w": 160, "h": 48 },
+    { "id": "gw", "kind": "board", "label": "Gateway", "sublabel": "GW", "x": 110, "y": 344, "w": 160, "h": 48, "status": { "board": "GB" } },
+    { "id": "fill_can", "kind": "bus", "label": "Fill CAN-FD", "x": 40, "y": 444, "w": 470, "h": 10 },
+    { "id": "daq", "kind": "board", "label": "DAQ", "x": 40, "y": 514, "w": 130, "h": 50, "status": { "board": "DAQ" } },
+    { "id": "vb", "kind": "board", "label": "Valve board", "sublabel": "VB", "x": 200, "y": 514, "w": 130, "h": 50, "status": { "board": "VB" } },
+    { "id": "ab", "kind": "board", "label": "Actuator board", "sublabel": "AB", "x": 360, "y": 514, "w": 140, "h": 50, "status": { "board": "AB" } },
+    { "id": "av_can", "kind": "bus", "label": "AV-bay CAN-FD", "x": 600, "y": 444, "w": 560, "h": 10 },
+    { "id": "fc", "kind": "board", "label": "Flight computer", "sublabel": "FC", "x": 610, "y": 514, "w": 160, "h": 50, "status": { "board": "FC" } },
+    { "id": "pb", "kind": "board", "label": "Power board", "sublabel": "PB", "x": 800, "y": 514, "w": 150, "h": 50, "status": { "board": "PB" } },
+    { "id": "rf", "kind": "board", "label": "RF board", "sublabel": "RF", "x": 980, "y": 514, "w": 160, "h": 50, "status": { "board": "RF" } }
+  ],
+  "edges": [
+    { "id": "gs_picofi", "from": "gs", "to": "picofi", "kind": "ethernet", "label": "TCP (umbilical)", "points": [[460, 116], [190, 116], [190, 244]], "health": { "board": "GB" } },
+    { "id": "picofi_gw", "from": "picofi", "to": "gw", "kind": "uart", "label": "UART 1 Mbaud", "points": [[190, 292], [190, 344]], "health": { "board": "GB" } },
+    { "id": "gw_can", "from": "gw", "to": "fill_can", "kind": "can", "points": [[190, 392], [190, 444]], "health": { "board": "GB" } },
+    { "id": "daq_can", "from": "daq", "to": "fill_can", "kind": "can", "points": [[105, 514], [105, 454]], "health": { "board": "DAQ" } },
+    { "id": "vb_can", "from": "vb", "to": "fill_can", "kind": "can", "points": [[265, 514], [265, 454]], "health": { "board": "VB" } },
+    { "id": "ab_can", "from": "ab", "to": "fill_can", "kind": "can", "points": [[430, 514], [430, 454]], "health": { "board": "AB" } },
+    { "id": "fc_can", "from": "fc", "to": "av_can", "kind": "can", "points": [[690, 514], [690, 454]], "health": { "board": "FC" } },
+    { "id": "pb_can", "from": "pb", "to": "av_can", "kind": "can", "points": [[875, 514], [875, 454]], "health": { "board": "PB" } },
+    { "id": "rf_can", "from": "rf", "to": "av_can", "kind": "can", "points": [[1060, 514], [1060, 454]], "health": { "board": "RF" } },
+    { "id": "rf_gs", "from": "rf", "to": "gs", "kind": "radio", "label": "RFD900x 115200", "points": [[1100, 514], [1100, 344], [630, 344], [630, 148]], "health": { "board": "RF" } },
+    { "id": "rf_rrls", "from": "rf", "to": "rrls", "kind": "radio", "label": "relay", "points": [[1140, 514], [1160, 514], [1160, 116], [1120, 116]], "health": { "status": "link:rrls_relay" } },
+    { "id": "gs_rrls", "from": "gs", "to": "rrls", "kind": "ethernet", "label": "station link", "points": [[680, 116], [900, 116]], "health": { "status": "link:rrls" } }
+  ],
+  "readings": [
+    { "id": "flight_state", "label": "Flight state", "x": 24, "y": 6, "value": { "status": "flight_state" }, "format": "text", "priority": 1 },
+    { "id": "provenance", "label": "Data", "x": 260, "y": 6, "value": { "status": "provenance" }, "format": "text" },
+    { "id": "rssi", "label": "Radio signal", "x": 930, "y": 172, "value": { "status": "radio_rssi" }, "format": "text", "missing_text": "not reported", "priority": 2 },
+    { "id": "fill_link", "label": "Fill system link", "x": 210, "y": 172, "value": { "status": "link:fill" }, "format": "text", "missing_text": "not reported by the station" },
+    { "id": "av_bay_link", "label": "AV bay link", "x": 650, "y": 172, "value": { "status": "link:av_bay" }, "format": "text", "missing_text": "not reported by the station" },
+    { "id": "rrls_link", "label": "RRLS link", "x": 640, "y": 6, "value": { "status": "link:rrls" }, "format": "text", "missing_text": "not reported by the station" },
+    { "id": "rrls_relay", "label": "RRLS relay", "x": 930, "y": 6, "value": { "status": "link:rrls_relay" }, "format": "text", "missing_text": "not reported by the station" }
+  ]
+}

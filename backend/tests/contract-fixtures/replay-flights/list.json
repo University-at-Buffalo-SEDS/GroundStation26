@@ -1,0 +1,58 @@
+{
+  "can_broadcast": false,
+  "flights": [
+    {
+      "alternatives": [
+        {
+          "data_source": {
+            "boards": [],
+            "kind": "ground_station",
+            "label": "Ground station recording"
+          },
+          "replay_id": "event.launch.2027-01-15_09-00-00_fire.db"
+        },
+        {
+          "data_source": {
+            "boards": [
+              "DAQ"
+            ],
+            "kind": "board_sd",
+            "label": "DAQ SD card"
+          },
+          "replay_id": "sd-only.event.launch.2027-01-15_09-00-00_fire.db"
+        }
+      ],
+      "capture_id": "event.launch.2027-01-15_09-00-00_fire.db",
+      "data_source": {
+        "boards": [
+          "DAQ"
+        ],
+        "kind": "board_sd_merged",
+        "label": "DAQ SD card + ground station recording"
+      },
+      "event_type": "launch",
+      "label": "Launch",
+      "replay_id": "merge-sd.event.launch.2027-01-15_09-00-00_fire.db",
+      "simulated": false,
+      "station_mode": "test_fire",
+      "window_end_ms": 1800000090000,
+      "window_start_ms": 1799999940000
+    },
+    {
+      "alternatives": [],
+      "capture_id": "event.launch.2027-01-15_08-00-00_flight.db",
+      "data_source": {
+        "boards": [],
+        "kind": "ground_station",
+        "label": "Ground station recording"
+      },
+      "event_type": "launch",
+      "label": "Launch",
+      "replay_id": "event.launch.2027-01-15_08-00-00_flight.db",
+      "simulated": false,
+      "station_mode": "normal",
+      "window_end_ms": 1800000090000,
+      "window_start_ms": 1799999940000
+    }
+  ]
+}

@@ -1,0 +1,88 @@
+{
+  "created_ms": 1767225600000,
+  "entries": [
+    {
+      "bytes": 350428,
+      "media_type": "application/json",
+      "path": "replay.json",
+      "sha256": "0753a38986d02fc2e5df3b70e4e62d1e3c07a0f18f3234c2471690b7987569e1"
+    },
+    {
+      "bytes": 100198,
+      "media_type": "text/csv",
+      "path": "data/telemetry.csv",
+      "sha256": "53454c549dd857bd3944ddcef0c3f2858cecec31433d6569d868f8570647c7e6"
+    },
+    {
+      "bytes": 119860,
+      "media_type": "application/json",
+      "path": "config/layout.json",
+      "route": "/api/layout",
+      "sha256": "3bfc8b8c178379033cb353dd3994260578563ec950c0e1a006f3fa605b9668da"
+    },
+    {
+      "bytes": 1083,
+      "media_type": "application/json",
+      "path": "config/boards.json",
+      "route": "/api/boards",
+      "sha256": "9e23a9e6826fc78b06fbb36609283a3b3c05a6dfe1d81d5ea601103a48eef890"
+    },
+    {
+      "bytes": 10109,
+      "media_type": "application/json",
+      "path": "models/vehicle_geometry.json",
+      "route": "/api/vehicle/geometry",
+      "sha256": "895cf7b7a317d99f8578150007eff67bfcd5b1d384e619a254c11e17c8b46930"
+    },
+    {
+      "bytes": 49748,
+      "media_type": "application/json",
+      "path": "config/diagrams.json",
+      "route": "/api/diagrams",
+      "sha256": "04b342ecc9977721ae391bb1905edb35bf77c8f0af9c70ba2706d74525a96f63"
+    },
+    {
+      "bytes": 172,
+      "media_type": "application/json",
+      "path": "config/map_config.json",
+      "route": "/api/map_config",
+      "sha256": "71051be2ba3c2ccb620420a74af7132752f9d0b4c4bf6b559506fb2935928abb"
+    },
+    {
+      "bytes": 115245,
+      "media_type": "application/json",
+      "path": "derived/trajectory.json",
+      "sha256": "8e148ce21b90b5e2b139cd3d2cc7d4f63b44622fbc504f2843083d8e84e614d5"
+    },
+    {
+      "bytes": 445287,
+      "media_type": "application/json",
+      "path": "derived/flight_plan.json",
+      "sha256": "2f1b66593b191d920da03afa47dbf1d58e2c7eac402deea3831883c923a3b0eb"
+    }
+  ],
+  "format": "gsreplay",
+  "generator": "groundstation_backend 0.1.0",
+  "label": "Predicted: 8.5 kg nominal",
+  "missing": [],
+  "mode": "flight",
+  "predicted": true,
+  "recorded_mode": "normal",
+  "rows": 1364,
+  "source": {
+    "flight_plan": "fp-1767225600000-00d85796",
+    "recording": "Predicted: 8.5 kg nominal",
+    "station_name": "Ground Station"
+  },
+  "tiles": {
+    "budget_bytes": 8388608,
+    "bytes": 0,
+    "complete": true,
+    "included": 0
+  },
+  "time_range": {
+    "end_ms": 1767225824626,
+    "start_ms": 1767225600000
+  },
+  "version": 1
+}

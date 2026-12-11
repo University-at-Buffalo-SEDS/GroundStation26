@@ -1,0 +1,33 @@
+{
+  "can_manage_stream": true,
+  "default_stream_id": "pad-wide",
+  "streams": [
+    {
+      "id": "pad-wide",
+      "kind": "webrtc",
+      "label": "pad-wide",
+      "online": true,
+      "poster_url": "",
+      "running": true,
+      "url": "/api/media-assets/streams/pad-wide?ticket=TICKET"
+    },
+    {
+      "id": "infield",
+      "kind": "webrtc",
+      "label": "infield",
+      "online": false,
+      "poster_url": "",
+      "running": false,
+      "url": "/api/media-assets/streams/infield?ticket=TICKET"
+    },
+    {
+      "id": "tower",
+      "kind": "webrtc",
+      "label": "tower",
+      "online": false,
+      "poster_url": "",
+      "running": true,
+      "url": "/api/media-assets/streams/tower?ticket=TICKET"
+    }
+  ]
+}

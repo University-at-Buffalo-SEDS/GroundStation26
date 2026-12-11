@@ -1,0 +1,17 @@
+[
+  {
+    "created_ms": 1,
+    "expires_at_ms": 1,
+    "id": "fedcba9876543210",
+    "issuer": "administrator",
+    "label": "HTFP: HTFP test stand",
+    "paired": {
+      "device_id": "htfp-ui-6c1e0b",
+      "device_name": "HTFP test stand",
+      "kind": "HTFP"
+    },
+    "permissions": [
+      "upload_board_data"
+    ]
+  }
+]

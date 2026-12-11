@@ -1,0 +1,253 @@
+//! Merging the DAQ SD launch file (and an external board's, such as the
+//! HTFP's: docs/integration/external-board-sd-format.md) with the station's
+//! live telemetry.
+//!
+//! All are on network time (the DAQ's rows carry `time_source = network`,
+//! the station's rows their source timestamp). Per channel, the preferred
+//! source's samples are kept as they are and the other source fills only
+//! the stretches the preferred one does not cover. Every sample keeps its
+//! provenance.
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    DaqSd,
+    GsTelemetry,
+    /// An external board's SD launch file (`HTFP_LAUNCH_*.CSV`).
+    HtfpSd,
+    /// The HTFP's live stream (`HTFP_LIVE` rows): the lowest-priority load
+    /// cell source, replaced by its SD launch file once that is merged.
+    HtfpLive,
+}
+
+impl Source {
+    /// The provenance label of a trace: the source, and for the station's
+    /// telemetry the board that sent it (the DAQ for the load cells and the
+    /// chamber PT, the Valve Board for the tank PT).
+    pub(crate) fn label(self, channel: Channel) -> &'static str {
+        match (self, channel) {
+            (Self::DaqSd, _) => "daq_sd",
+            (Self::GsTelemetry, Channel::Tank) => "valve_board_telemetry",
+            (Self::GsTelemetry, _) => "daq_telemetry",
+            (Self::HtfpSd, _) => "htfp_sd",
+            (Self::HtfpLive, _) => "htfp_live",
+        }
+    }
+}
+
+/// The HTFP live ingest's recorded rows (`htfp_live::DATA_TYPE`,
+/// `htfp_live::SOURCE`) and the positions of their values:
+/// `[kg1000, kg50 or null, load_kg, tank_psi or null, chamber_psi or null]`.
+pub(crate) const HTFP_LIVE_TYPE: &str = "HTFP_LIVE";
+pub(crate) const HTFP_LIVE_SENDER: &str = "HTFP";
+pub(crate) const HTFP_LIVE_INDEX: [(Channel, usize); 4] = [
+    (Channel::Kg1000, 0),
+    (Channel::Kg50, 1),
+    (Channel::Tank, 3),
+    (Channel::Chamber, 4),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sample {
+    pub t_ms: i64,
+    pub value: f64,
+    pub source: Source,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Channel {
+    Kg1000,
+    Kg50,
+    Tank,
+    Chamber,
+}
+
+impl Channel {
+    pub(crate) const ALL: [Channel; 4] = [
+        Channel::Kg1000,
+        Channel::Kg50,
+        Channel::Tank,
+        Channel::Chamber,
+    ];
+    /// GS telemetry data type (and sender) of each channel.
+    pub(crate) fn gs_type(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Kg1000 => ("LOADCELL_WEIGHT_KG", "DAQ"),
+            Self::Kg50 => ("LOADCELL_50_WEIGHT_KG", "DAQ"),
+            Self::Tank => ("PRESSURE_TRANSDUCER_CALIBRATED", "VB"),
+            Self::Chamber => ("COMBUSTION_CHAMBER_PRESSURE", ""),
+        }
+    }
+    /// Every DAQ SD label of this channel (DAQ-Board `Core/Src/sd_card.c` scalar sensors): the per-sample volts records of the
+    /// current DAQ file (`kg1000_v`, `kg50_v`, `chamber_pressure_v`: ADC-pin
+    /// volts in `raw_value`, kg or psig in `calibrated_value`) and the older
+    /// calibrated network records. The burn report read only the older ones,
+    /// so a current DAQ launch file merged no rows and the report never went
+    /// final (firmware sim, 2026-11-24).
+    pub(crate) fn daq_sensors(self) -> &'static [&'static str] {
+        match self {
+            Self::Kg1000 => &["kg1000_network", "kg1000_v"],
+            Self::Kg50 => &["kg50_network", "kg50_v"],
+            Self::Tank => &["valve_pressure_psi"],
+            Self::Chamber => &["chamber_pressure_raw_volts_psi", "chamber_pressure_v"],
+        }
+    }
+    /// The external-board SD format's labels of this channel: the same
+    /// per-sample volts records as the DAQ's (`raw_value` ADC-pin volts,
+    /// `value` and `calibrated_value` kg or psig) and the board's own tank PT.
+    pub(crate) fn external_sensors(self) -> &'static [&'static str] {
+        match self {
+            Self::Kg1000 => &["kg1000_v"],
+            Self::Kg50 => &["kg50_v"],
+            Self::Tank => &["tank_pressure_v"],
+            Self::Chamber => &["chamber_pressure_v"],
+        }
+    }
+    /// The DAQ samples its load cells and the chamber PT itself; the tank PT
+    /// is the valve board's and only relayed in the DAQ file.
+    pub(crate) fn preferred(self) -> Source {
+        match self {
+            Self::Tank => Source::GsTelemetry,
+            _ => Source::DaqSd,
+        }
+    }
+    pub(crate) fn from_gs(data_type: &str, sender: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| {
+            let (kind, who) = c.gs_type();
+            kind == data_type && (who.is_empty() || who == sender)
+        })
+    }
+}
+
+/// Samples of the preferred source are covered within this distance of
+/// their neighbours; longer holes are filled from the other source.
+pub(crate) const COVER_GAP_MS: i64 = 250;
+
+pub(crate) fn merge(preferred: &[Sample], other: &[Sample]) -> Vec<Sample> {
+    let mut p: Vec<Sample> = preferred.to_vec();
+    p.sort_by_key(|s| s.t_ms);
+    let covered = |t: i64| -> bool {
+        let i = p.partition_point(|s| s.t_ms < t);
+        let next = p.get(i).map(|s| s.t_ms - t);
+        let prev = i.checked_sub(1).map(|j| t - p[j].t_ms);
+        match (prev, next) {
+            (Some(a), Some(b)) => a + b <= COVER_GAP_MS || a.min(b) <= COVER_GAP_MS / 5,
+            (Some(a), None) | (None, Some(a)) => a <= COVER_GAP_MS / 5,
+            (None, None) => false,
+        }
+    };
+    let mut out = p.clone();
+    out.extend(other.iter().copied().filter(|s| !covered(s.t_ms)));
+    out.sort_by_key(|s| s.t_ms);
+    out
+}
+
+/// Network-UTC rows of the four channels from a DAQ SD CSV (launch file or
+/// its lead-up). Rows on the local clock are skipped: they cannot be aligned.
+pub(crate) fn read_daq_csv(path: &Path) -> std::io::Result<Vec<(Channel, Sample)>> {
+    let reader = BufReader::new(std::fs::File::open(path)?);
+    let mut out = Vec::new();
+    for line in reader.lines() {
+        let line = line?;
+        if line.is_empty() || line.starts_with('#') || line.starts_with("timestamp_ms") {
+            continue;
+        }
+        if let Some(row) = parse_daq_line(&line) {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn parse_daq_line(line: &str) -> Option<(Channel, Sample)> {
+    parse_sd_line(line, Source::DaqSd)
+}
+
+/// Network-UTC rows of the four channels from an external board's SD file.
+pub(crate) fn read_external_csv(path: &Path) -> std::io::Result<Vec<(Channel, Sample)>> {
+    let reader = BufReader::new(std::fs::File::open(path)?);
+    let mut out = Vec::new();
+    for line in reader.lines() {
+        let line = line?;
+        if line.is_empty() || line.starts_with('#') || line.starts_with("timestamp_ms") {
+            continue;
+        }
+        if let Some(row) = parse_sd_line(&line, Source::HtfpSd) {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a board SD file's `# seds-sd-records` line (among its first
+/// lines) lists `sensor`.
+pub(crate) fn records_list(path: &Path, sensor: &str) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    BufReader::new(file)
+        .lines()
+        .take(17)
+        .map_while(Result::ok)
+        .filter_map(|l| {
+            l.trim_end()
+                .strip_prefix("# seds-sd-records,")
+                .map(str::to_owned)
+        })
+        .any(|records| {
+            records
+                .split(',')
+                .any(|entry| entry.split(':').next().map(str::trim) == Some(sensor))
+        })
+}
+
+/// One board SD row of a known sensor on network time.
+pub(crate) fn parse_sd_line(line: &str, source: Source) -> Option<(Channel, Sample)> {
+    let fields = csv_fields(line);
+    if fields.len() < 8 || fields[7].trim() != "network" {
+        return None;
+    }
+    let sensor = fields[2].trim();
+    let channel = Channel::ALL.into_iter().find(|c| match source {
+        Source::DaqSd => c.daq_sensors().contains(&sensor),
+        Source::HtfpSd => c.external_sensors().contains(&sensor),
+        Source::GsTelemetry | Source::HtfpLive => false,
+    })?;
+    let t_ms = fields[0].trim().parse::<i64>().ok()?;
+    // `inf` / `-inf` is an over-range bin (format v4): kept as the marker.
+    let value = [3usize, 6]
+        .iter()
+        .filter_map(|i| fields.get(*i).and_then(|f| f.trim().parse::<f64>().ok()))
+        .find(|v| !v.is_nan())?;
+    Some((
+        channel,
+        Sample {
+            t_ms,
+            value,
+            source,
+        },
+    ))
+}
+
+pub(crate) fn csv_fields(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                current.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => fields.push(std::mem::take(&mut current)),
+            _ => current.push(c),
+        }
+    }
+    fields.push(current);
+    fields
+}

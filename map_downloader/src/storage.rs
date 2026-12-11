@@ -163,16 +163,18 @@ async fn write_batch(
             .saturating_add(16 * 1024 * 1024),
     )?;
     // Acquire once per batch, release on commit BEFORE waiting for more work.
+    let fetched_at = crate::upgrade::now();
     let mut tx = pool.begin().await?;
     for tile in batch {
         let hash = blake3::hash(&tile.bytes);
         let blob_id: i64 = sqlx::query_scalar("INSERT INTO tile_blobs(hash,image) VALUES(?,?) ON CONFLICT(hash) DO UPDATE SET hash=excluded.hash RETURNING id")
             .bind(hash.as_bytes().as_slice()).bind(&tile.bytes).fetch_one(&mut *tx).await?;
-        sqlx::query("INSERT OR REPLACE INTO tiles(z,x,y,blob_id) VALUES(?,?,?,?)")
+        sqlx::query("INSERT OR REPLACE INTO tiles(z,x,y,blob_id,fetched_at) VALUES(?,?,?,?,?)")
             .bind(i64::from(tile.z))
             .bind(i64::from(tile.x))
             .bind(i64::from(tile.y))
             .bind(blob_id)
+            .bind(fetched_at)
             .execute(&mut *tx)
             .await?;
     }
@@ -183,7 +185,13 @@ async fn write_batch(
     Ok(())
 }
 
-pub(crate) fn ensure_space(directory: &Path, required: u64) -> Result<()> {
+/// Free bytes available to this user on the filesystem holding `directory`
+/// (None where it cannot be determined).
+pub(crate) fn free_bytes(directory: &Path) -> Option<u64> {
+    free_bytes_checked(directory).ok().flatten()
+}
+
+fn free_bytes_checked(directory: &Path) -> Result<Option<u64>> {
     #[cfg(unix)]
     {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
@@ -195,15 +203,25 @@ pub(crate) fn ensure_space(directory: &Path, required: u64) -> Result<()> {
         }
         // SAFETY: successful statvfs initialized stat.
         let stat = unsafe { stat.assume_init() };
+        // statvfs field widths vary across supported Unix targets, including
+        // 32-bit Raspberry Pi builds. Widen before multiplying on those targets.
+        #[allow(clippy::unnecessary_cast)]
         let free = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
+        Ok(Some(free))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+        Ok(None)
+    }
+}
+
+pub(crate) fn ensure_space(directory: &Path, required: u64) -> Result<()> {
+    if let Some(free) = free_bytes_checked(directory)? {
         anyhow::ensure!(
             free >= required,
             "map download paused: insufficient disk space to preserve the configured free-space reserve; saved tiles are retained"
         );
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (directory, required);
     }
     Ok(())
 }
@@ -223,7 +241,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "CREATE TABLE tiles(z INTEGER,x INTEGER,y INTEGER,blob_id INTEGER,PRIMARY KEY(z,x,y))",
+            "CREATE TABLE tiles(z INTEGER,x INTEGER,y INTEGER,blob_id INTEGER,fetched_at INTEGER,PRIMARY KEY(z,x,y))",
         )
         .execute(&pool)
         .await

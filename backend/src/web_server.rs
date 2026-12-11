@@ -1,14 +1,79 @@
 //! Shared native/Docker HTTP + HTTPS listeners for GroundStation and RRLS.
 use anyhow::{Context, Result, bail};
 use axum::Router;
-use axum_server::{Handle, tls_rustls::RustlsConfig};
+use axum_server::{
+    Handle,
+    accept::NoDelayAcceptor,
+    tls_rustls::{RustlsAcceptor, RustlsConfig},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     future::Future,
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
+
+/// How a device paired with this station reaches it
+/// (docs/integration/device-pairing.md): the listening ports and the
+/// SHA-256 of the HTTPS leaf certificate (DER), so a device can pin it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Published {
+    pub http_port: u16,
+    pub https_port: Option<u16>,
+    pub tls_cert_sha256: Option<String>,
+}
+// Set once by [`serve`]. Tests keep their own per thread (each test runs on
+// its own thread, and a `#[tokio::test]` runtime polls `serve` on it), so a
+// test that starts a server never changes what another test's pairing claim
+// or contract fixture reports.
+#[cfg(not(test))]
+static PUBLISHED: OnceLock<Published> = OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    static PUBLISHED: OnceLock<Published> = const { OnceLock::new() };
+}
+fn publish(published: Published) {
+    #[cfg(not(test))]
+    let _ = PUBLISHED.set(published);
+    #[cfg(test)]
+    PUBLISHED.with(|cell| {
+        let _ = cell.set(published);
+    });
+}
+/// What [`serve`] listens on; before it starts (tests), the configured HTTP
+/// port and no HTTPS.
+pub fn published() -> Published {
+    #[cfg(not(test))]
+    let started = PUBLISHED.get().cloned();
+    #[cfg(test)]
+    let started = PUBLISHED.with(|cell| cell.get().cloned());
+    started.unwrap_or_else(|| Published {
+        http_port: std::env::var("GS_BIND_ADDRESS")
+            .ok()
+            .and_then(|a| a.parse::<SocketAddr>().ok())
+            .map_or(3000, |a| a.port()),
+        https_port: None,
+        tls_cert_sha256: None,
+    })
+}
+/// SHA-256 (hex) of the first certificate in a PEM file: the leaf.
+pub(crate) fn leaf_der_sha256(pem: &str) -> Option<String> {
+    use base64::Engine;
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    let start = pem.find(BEGIN)? + BEGIN.len();
+    let end = start + pem[start..].find(END)?;
+    let body: String = pem[start..end]
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .ok()?;
+    (!der.is_empty()).then(|| hash(&der))
+}
 
 #[derive(Clone)]
 pub struct Config {
@@ -129,20 +194,19 @@ fn identity(config: &Config) -> Result<(PathBuf, PathBuf)> {
     let saved = std::fs::read(&manifest)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Identity>(&bytes).ok());
-    if let (Some(saved), Ok(bytes)) = (saved, std::fs::read(&cert)) {
-        if key.is_file()
-            && saved.names == config.names
-            && saved.renew_at > now.unix_timestamp()
-            && saved.certificate_hash == hash(&bytes)
-            && std::fs::read(&key).is_ok_and(|bytes| saved.key_hash == hash(&bytes))
+    if let (Some(saved), Ok(bytes)) = (saved, std::fs::read(&cert))
+        && key.is_file()
+        && saved.names == config.names
+        && saved.renew_at > now.unix_timestamp()
+        && saved.certificate_hash == hash(&bytes)
+        && std::fs::read(&key).is_ok_and(|bytes| saved.key_hash == hash(&bytes))
+    {
+        #[cfg(unix)]
         {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
-            }
-            return Ok((cert, key));
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
         }
+        return Ok((cert, key));
     }
     let mut params = rcgen::CertificateParams::new(config.names.clone())?;
     params.not_before = now - time::Duration::days(1);
@@ -189,11 +253,16 @@ fn identity(config: &Config) -> Result<(PathBuf, PathBuf)> {
 }
 
 pub async fn serve(app: Router, config: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
-    // Both crypto providers can exist through dependencies. Choose explicitly.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Choose the process-wide rustls provider explicitly: aws-lc-rs (also the
+    // one reqwest uses), with post-quantum hybrid key exchange preferred.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let mut tls_cert_sha256 = None;
     let tls = if config.https.is_some() {
         let config = config.clone();
         let (cert, key) = tokio::task::spawn_blocking(move || identity(&config)).await??;
+        tls_cert_sha256 = std::fs::read_to_string(&cert)
+            .ok()
+            .and_then(|pem| leaf_der_sha256(&pem));
         Some(
             RustlsConfig::from_pem_file(cert, key)
                 .await
@@ -216,29 +285,55 @@ pub async fn serve(app: Router, config: Config, shutdown: impl Future<Output = (
         None
     };
     log::info!("HTTP listening on {}", http.local_addr()?);
+    publish(Published {
+        http_port: http.local_addr()?.port(),
+        https_port: match &https {
+            Some(listener) => Some(listener.local_addr()?.port()),
+            None => None,
+        },
+        tls_cert_sha256,
+    });
     struct DiscoveryGuard(tokio::task::JoinHandle<()>);
     impl Drop for DiscoveryGuard {
         fn drop(&mut self) {
             self.0.abort();
         }
     }
-    let _discovery = crate::station_pairing::Pairing::load()?.map(|pairing| {
-        DiscoveryGuard(tokio::spawn(async move {
-            if let Err(error) = crate::station_pairing::serve_discovery(pairing).await {
-                log::warn!("paired station LAN discovery unavailable: {error}");
+    let pairing = crate::station_pairing::Pairing::load_or_unpaired("paired discovery");
+    let (scheme, address) = if let Some(listener) = &https {
+        ("https", listener.local_addr()?)
+    } else {
+        ("http", http.local_addr()?)
+    };
+    let _discovery = if crate::flight_sim_runtime::enabled() {
+        None
+    } else {
+        Some(DiscoveryGuard(tokio::spawn(async move {
+            if let Err(error) =
+                crate::station_pairing::serve_discovery(pairing, scheme, address).await
+            {
+                log::warn!("station LAN discovery unavailable: {error}");
             }
-        }))
-    });
+        })))
+    };
     let http_handle = Handle::new();
     let https_handle = Handle::new();
+    // TCP_NODELAY: voice chat sends a small frame every 20 ms per talker;
+    // Nagle's algorithm would hold each one until the previous is ACKed
+    // (up to a delayed-ACK period, 40 ms on Linux, 200 ms on Windows).
     let http_server = axum_server::from_tcp(http)?
+        .acceptor(NoDelayAcceptor::new())
         .handle(http_handle.clone())
-        .serve(app.clone().into_make_service());
+        .serve(
+            app.clone()
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        );
     let https_server = async {
         if let (Some(listener), Some(tls)) = (https, tls) {
-            axum_server::from_tcp_rustls(listener, tls)?
+            axum_server::from_tcp(listener)?
+                .acceptor(RustlsAcceptor::new(tls).acceptor(NoDelayAcceptor::new()))
                 .handle(https_handle.clone())
-                .serve(app.into_make_service())
+                .serve(app.into_make_service_with_connect_info::<SocketAddr>())
                 .await
         } else {
             std::future::pending::<std::io::Result<()>>().await
@@ -269,6 +364,30 @@ mod tests {
             names: vec!["localhost".into(), "127.0.0.1".into()],
             custom_pair: None,
         }
+    }
+    #[test]
+    fn the_published_fingerprint_is_the_sha256_of_the_leaf_der() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["localhost".into()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let pem = cert.pem();
+        let expected = hash(cert.der());
+        assert_eq!(leaf_der_sha256(&pem), Some(expected.clone()));
+        // The leaf is the first certificate of a chain.
+        let other = rcgen::CertificateParams::new(vec!["other".into()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        assert_eq!(
+            leaf_der_sha256(&format!("{pem}{}", other.pem())),
+            Some(expected)
+        );
+        assert_eq!(leaf_der_sha256("not a certificate"), None);
+        // Before the server starts: the configured HTTP port, no HTTPS.
+        assert_eq!(published().https_port, None);
+        assert_eq!(published().tls_cert_sha256, None);
     }
     #[test]
     fn identity_persists_and_rotates_for_new_names_and_expiry() {
@@ -349,7 +468,7 @@ mod tests {
         let client = reqwest::Client::builder()
             .http1_only()
             .add_root_certificate(
-                reqwest::Certificate::from_pem(&std::fs::read(cert).unwrap()).unwrap(),
+                reqwest::Certificate::from_pem(&std::fs::read(&cert).unwrap()).unwrap(),
             )
             .build()
             .unwrap();
@@ -380,6 +499,19 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        // What a pairing device is told; other tests (threads) still see the
+        // pre-start defaults.
+        let published = published();
+        assert_eq!(published.http_port, c.http.port());
+        assert_eq!(published.https_port, Some(c.https.unwrap().port()));
+        let pem = std::fs::read_to_string(&cert).unwrap();
+        assert_eq!(published.tls_cert_sha256, leaf_der_sha256(&pem));
+        assert!(published.tls_cert_sha256.is_some());
+        let elsewhere = std::thread::spawn(super::published).join().unwrap();
+        assert_eq!(
+            (elsewhere.https_port, elsewhere.tls_cert_sha256),
+            (None, None)
+        );
         // A peer which never starts TLS must not hold up other clients.
         let _stalled = tokio::net::TcpStream::connect(c.https.unwrap())
             .await

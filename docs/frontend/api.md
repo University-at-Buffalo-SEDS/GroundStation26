@@ -1,6 +1,14 @@
 # Frontend API Contract
 
-## Camera archives and crew voice
+The UI repository's `docs/backend-contract.md` and `docs/building-a-backend.md`
+are the authoritative description of what the frontend calls and expects:
+every route and WebSocket message, the minimum backend, degradation rules, the
+hard-coding audit, the offline replay file format and the on-device demo
+station. Its `tests/test_backend_contract_docs.py` fails when the UI requests an
+undocumented route. Where this page and those documents disagree, they win;
+this page only adds backend-side detail.
+
+## Camera archives and voice chat
 
 Mission links to `/media#recordings-heading` for original camera recordings and
 `/radio` for browser voice. Both pages are served by the backend and sign in
@@ -11,15 +19,25 @@ navigation. No radio hardware commands are involved.
 with scoped download/playback URLs; it requires live-preview access. See
 [recordings](../backend/video-recordings.md). `/api/voice/ws` authenticates a signed-in
 session with explicit `permissions.voice_transmit` and view access in its first
-message, relays bounded PCM frames, and provides
-a participant roster. See [voice protocol and controls](../backend/crew-voice.md).
+message, relays bounded PCM/Opus frames from the talkers on air (at most
+`GS_VOICE_MAX_TALKERS`, default 4, of up to `GS_VOICE_MAX_PARTICIPANTS`, default 32),
+and provides a participant roster and `floor` state. See [voice protocol and controls](../backend/crew-voice.md).
 
 Broadcast settings now include `comms_audio_enabled` (default false). Stream
-managers can include delayed crew audio in the audience program; viewers get only
+managers can include delayed voice chat audio in the audience program; viewers get only
 playback/mute/volume controls. `/api/media-assets/program/audio` accepts a program
 ticket and an `after` cursor and releases audio only after the server's broadcast
 delay. It cannot be used to transmit. `/api/voice/status` reports current transmit
-permission and whether the crew audio is included in the broadcast.
+permission and whether the voice chat audio is included in the broadcast.
+
+## Stream manager
+
+`/api/studio` and `/api/studio/{layouts,scenes,take}` hold the stream
+manager's layouts, scenes and Program scene, and list the sources (cameras,
+live diagrams, telemetry views, overlays, graphics). The programme page draws
+a studio scene in the browser; `scene=` and `source=` on its state route draw
+an unaired scene or one source for stream managers. See
+[stream manager](../media/stream-manager.md).
 
 ## Live dashboard cadence
 
@@ -145,7 +163,11 @@ Purpose:
 
 Expected response:
 
-- Default/fallback: JSON array of `TelemetryRow`.
+- UI bootstrap: `/api/recent?display=true&max_rows=12000` returns a JSON array
+  bounded to 12,000 rows (requested limits clamp to 512–20,000). Each sender/type
+  retains its first/latest samples and bucket extrema; sparse pressure streams
+  are not displaced by dense load-cell history. This is display sampling only.
+- Default/fallback without `display=true`: JSON array of `TelemetryRow`.
 - Preferred when the client sends `Accept: application/x-ndjson`: NDJSON stream with one `TelemetryRow` JSON object per line.
 
 Shape:
@@ -238,7 +260,7 @@ Shape:
 
 Frontend expectations:
 
-- `board` names must deserialize to the shared enum.
+- `board` is a board name string; the UI does not restrict it to a fixed set.
 - `age_ms` is already backend-computed freshness, not frontend-local RTT.
 
 ### `GET /api/layout`
@@ -250,22 +272,32 @@ Purpose:
 
 Expected response:
 
-- JSON matching `frontend/src/telemetry_dashboard/layout.rs`.
+- JSON matching the UI repository's `src/telemetry_dashboard/layout.rs`.
 
 Critical expectations:
 
-- `main_tabs` may only contain known IDs:
+- `main_tabs` may only contain IDs the UI knows (any other ID fails layout validation):
     - `state`
     - `connection-status`
     - `map`
     - `actions`
+    - `firmware-update`
     - `calibration`
+    - `mission`
+    - `crew-voice`
+    - `stream-manager`
+    - `my-dashboard`
+    - `media`
+    - `live-stream`
+    - `vehicle`
+    - `messages`
     - `notifications`
     - `warnings`
     - `errors`
     - `data`
-    - `network-topology`
     - `detailed`
+    - `network-topology`
+- Do not list `checklists` or `data-export`: the UI adds those tabs itself and rejects them in `main_tabs`.
 - Tab IDs must be unique.
 - `actions_tab.actions` order is authoritative and must be rendered in-order by the frontend.
 - Action layout entries may include:
@@ -277,6 +309,32 @@ Critical expectations:
 - Frontend-specific action highlighting should not be hardcoded for particular commands; it should follow backend layout plus live `ActionPolicyMsg` updates.
 - Data tab channel labels and boolean label sets must line up with actual telemetry value ordering.
 - State widgets must reference valid data types and valid per-value indexes.
+- Optional vehicle bindings (`backend/src/layout.rs`; each is omitted when empty and the UI then
+  keeps its built-in SEDS value, which the shipped layouts name exactly):
+  - `gps: {data_types[], lat_index, lon_index, alt_index}`: the rows that are GPS fixes.
+  - `watch_items: [{id, channels:[{data_type, sender_id?, index}]}]`: watch item channels by id;
+    `/api/watch/status` reads the same list.
+  - `channel_statuses: [{data_type, sender_id?, index, status:{data_type, sender_id?, index},
+    labels:{"<integer>": "<text>"}}]`: a status channel that stands in for a reading. Wherever the
+    UI shows the reading (dashboard cards, Data readouts, the watch), a status row received with
+    the reading (not more than 500 ms before it) whose value is a key of `labels` shows that label
+    (e.g. "No sensor") instead of the number. Shipped: `COMBUSTION_CHAMBER_SENSOR_STATUS` 1 = "No
+    sensor" for the DAQ chamber pressure (docs/data-pipeline.md "Chamber PT").
+  - `live_summary: [{label, unit, decimals, channels:[{data_type, sender_id?, index}]}]`: the
+    readings (at most 4, in order) the phone app shows on its lock-screen live status (iOS Live
+    Activity, Android ongoing notification) beside the flight state, T-clock and abort state. Each
+    shows the newest finite value of its channels as `label value unit` with `decimals` (default 1;
+    no unit conversion). The station chooses them; the UI has no built-in list, so a layout
+    without it shows no readings there. Loading trims labels and units, drops entries without a
+    label or a named channel, keeps the first 4 and caps `decimals` at 6.
+  - `stand_ins: [{channel:{data_type, sender_id?, index}, source:{data_type, sender_id?, index}, after_ms?}]`:
+    while `channel` has had no finite value for `after_ms` (default 2000), the UI shows `source`'s
+    value there, labelled with the source's sender (display only; e.g. the DAQ load cells and
+    chamber PT from `HTFP_LIVE`).
+  - `actions_tab.controls: [{cmd, label}]`: names of controls that are not layout buttons (the
+    HITL interlock toggles, named in `layout_hitl.json` only, since only HITL has those commands).
+  - `actions_tab.fill_target_fluids: [{id, label}]`: the `/api/fill_targets` fluids the UI edits,
+    in order, with their names.
 
 Failure impact:
 
@@ -296,7 +354,31 @@ Expected response:
 - The response includes `capture_target_samples`, top-level backend-supported `fit_modes`, and
   `sensors`.
 - Each sensor provides `id`, `label`, `data_type`, `channel`, `fit_color`, `raw_label`,
-  `expected_label`, optional `formatter`, and optional per-sensor `fit_modes`.
+  `expected_label`, optional `formatter`, optional per-sensor `fit_modes`, and optional
+  `sender_id`: the board the calibration tab reads the sensor from (only fresh rows from it).
+  The shipped config names `DAQ` for `KG1000` and `KG50` and none for the ox tank PT; without it
+  the UI reads a load cell from `DAQ` and any other sensor from any sender.
+- `raw_label` is the reading's unit (`V`, `mV`: volts on the wire, shown as V or mV; else raw).
+- Optional `store: {id, endpoint}`: the sensor's calibration is in another document than
+  `/api/calibration`, loaded with `GET endpoint` and saved with `POST endpoint` in the same shapes
+  (the HTFP's channels `htfp_kg1000`, `htfp_kg50`, `htfp_pt` use `/api/calibration/htfp`, its own
+  store and revision: docs/integration/htfp-live-ingest.md section 2.6).
+- `requires_paired` (a `device_pairing` kind, e.g. `HTFP`) and `pressure_role_labels` are applied
+  by the station: a sensor of hardware not paired now is left out of the reply (not disabled), and
+  `htfp_pt` is labelled for the HTFP PT's current `pressure_role` ("HTFP Tank PT",
+  "HTFP Chamber PT", "HTFP PT (off)").
+- `rezero: true` (omitted: false): the tab offers Re-zero for the sensor,
+  `POST {store endpoint}/rezero` (load-cell store: `/api/calibration/rezero`). The shipped config
+  marks every sensor (docs/backend/calibration-rezero.md).
+- `repeat_points: true` (omitted: false): every capture is kept, also several at the same known
+  value, each with `direction` (`up`/`down`) and `at_ms`. Omitted: a known value has one point.
+- `capture_limits: {rail_low, rail_high, max_spread, max_settle}` (stored units, volts; omitted:
+  the UI's own DAQ load-cell limits, none for other sensors): a sample at or beyond a rail refuses
+  the capture; a spread (median absolute deviation) or a first-to-last-third change over its limit
+  keeps the point and warns. The shipped config has both for the three HTFP channels.
+- The first of `fit_modes` is the default for a sensor without a saved fit. The HTFP load cells
+  offer only `linear` (default) and `linear_zero`: they are read far above their calibration
+  weights, where a curve fitted to the low end can be wrong by any amount.
 - The frontend must render calibration channels, labels, colors, and regression choices from this
   response. These values are intentionally not hard-coded in the frontend so future sensors can be
   added by backend config.
@@ -336,6 +418,56 @@ Expected response:
 Failure impact:
 
 - The map still renders, but zoom behavior may be wrong or conservative.
+
+### `GET /api/flight_phases`, `GET /api/terrain/heightmap`, `GET /api/terrain/status`
+
+Purpose:
+
+- The map tab's rocket track coloured by flight phase (2D and 3D), and the 3D
+  view's offline terrain and coverage line.
+
+Shapes, sources, attribution and fallbacks: `docs/backend/terrain.md` (and the
+UI's `docs/backend-contract.md` section 12).
+
+`GET /api/buildings?lat=&lon=&radius_m=&max_buildings=&encoding=gs26-bldg-v2` (view_data) returns the
+offline OpenStreetMap buildings around a point for the 3D view (high-detail
+regions only; `available: false` with no bundle), `GET /buildings/15/{x}/{y}.bin`
+one raw tile (204 when none; `?encoding=gs26-bldg-v2` too), and `GET /api/credits` (no permission) the
+station's credits list for the About page: `docs/backend/buildings.md`. With
+`encoding=gs26-bldg-v2` each tile saved with appearance (type, levels, materials,
+roof shape, colours) comes as `GSB2`, the rest as `GSB1`; without it the reply is
+v1 as before. The recorded equivalent of the
+phases is `GET /api/recordings/{id}/replay/trajectory` (`phases`, `events`,
+per-point `phase`).
+
+Both documents' `events` hold the phase edges (`liftoff`, `burnout`,
+`apogee`, `drogue`, `main`, `landing`, no `label`) and, each with a `label`
+for the timeline and the station's message as `detail`:
+
+| `kind` | `label` | From |
+| --- | --- | --- |
+| `abort` | Abort | a FLIGHT_STATE Aborted report (station or FC; one event per 5 s) |
+| `igniter_attempt` | Igniter fire sent | the station's "Igniter fire attempt: …" message |
+| `igniter_current` | Igniter current seen | "Igniter fired: current rose to …" |
+| `igniter_no_current` | Igniter: no current / Igniter: current not checked | "Igniter fire attempted, …" |
+| `fallback` | Thrust fallback: predicted curve | "Thrust stream fallback: …", sent when the FC's GT_THRUST_STATUS turns to Fallback (integrated ground test) |
+
+The live document reads the station's flight log since the latest launch
+capture; a recording's reads its `messages` table up to the snapshot. A
+client draws any kind that has a `label` (fixture
+`flight-phases/live-events`).
+
+`GET /api/recordings/flights` (view_data, stream managers included) lists saved
+flights with the replay id of the best data for each (the capture merged with
+the FC SD card once it was pulled, else the station's recording), its
+`data_source` label, the alternatives, and `can_broadcast` (stream-manager
+access). `…/replay/flight`, `…/replay/context` and the programme's recorded
+scene state carry the same `data_source`: `docs/saved-data-replay.md`.
+
+Failure impact:
+
+- No phase-coloured track; the 3D view falls back to flat ground with imagery,
+  then to the plain reference ground. 2D stays available.
 
 ### `GET /flightstate`
 
@@ -379,7 +511,7 @@ Expected response:
 
 Clock kinds:
 
-- `idle`: no backend-started countdown is active.
+- `idle`: no backend-started countdown is active; `anchor_timestamp_ms` is null and `duration_ms` is the countdown length the next Launch runs (the header shows it, `T- 00:10`). A display value only: the station's stored idle clock has no duration.
 - `t_minus`: `anchor_timestamp_ms` is the backend network time when countdown started and `duration_ms` is the countdown length.
 - `t_plus`: `anchor_timestamp_ms` is T0 in backend network time and `duration_ms` is null.
 
@@ -389,6 +521,12 @@ Frontend expectations:
 - Once `t_minus` starts, the backend preserves the first countdown anchor and ignores repeated launch commands or stale prelaunch state packets that would reset it.
 - Once `t_plus` starts, the backend preserves the first T0 anchor and ignores all later attempts to reset it to idle, restart `t_minus`, or re-anchor `t_plus`.
 - Clients should keep displaying `T- 00:00.00` at countdown completion until the backend sends `t_plus`.
+
+External clients (the HTFP) read T0 as `anchor_timestamp_ms + duration_ms` for `t_minus` and `anchor_timestamp_ms` for `t_plus`; `duration_ms` is the countdown length, not the time left. Under the simulator's model clock the anchor is null and `duration_ms` is the remaining/elapsed time at the reply. See `docs/integration/htfp-live-ingest.md` section 4.
+
+### `POST /api/ingest/live/HTFP`, `GET /api/ingest/live/HTFP`
+
+Live HTFP load-cell and PT batches (Bearer, `upload_board_data`, a board data upload token works; status needs `view_data` or `upload_board_data`). The PT's `pressure_role` is `ox_tank` (`tank_psi`), `chamber` (`chamber_psi`) or `off`; replies and the status carry `tank_pressure_source` and `chamber_pressure_source`, the status also `pressure_role`. Samples are recorded as `HTFP_LIVE` (sender `HTFP`), their raw volts (feature `raw_volts`) as single-value `HTFP_KG1000_V`, `HTFP_KG50_V`, `HTFP_PT_V`, and both are shown as 20 ms means; they never feed any automatic decision. Replies and the status carry `htfp_calibration_revision` (the station-owned HTFP calibration, `GET /api/ingest/live/HTFP/calibration`), the status also the last batch's `calibration_revision`, `calibration_current` and `value_sources`. The station calibrates the raw volts itself with that calibration (falling back per value to the HTFP's calibrated field) and records the sources as `HTFP_LIVE_SOURCE`; the HTFP uploads its own calibration results with `POST /api/ingest/live/HTFP/calibration` (feature `htfp_calibration_upload`). The status also carries `chamber_stand_in` (TEMPORARY: the HTFP chamber PT is shown as the DAQ chamber pressure now). The UI polls the status once a second for its HTFP stream status card, on the data subtab whose layout `live_ingest_status` is `HTFP` (Data › Loadcell › HTFP in the shipped layouts). Payload, replies and limits: `docs/integration/htfp-live-ingest.md`.
 
 ### `GET /api/gps`
 
@@ -409,7 +547,9 @@ Expected response:
 
 Frontend expectations:
 
-- `rocket` may be `null`.
+- `rocket` may be `null`: also when the newest rocket fix has no real position
+  (0, 0, not a number, or a `GPS_NAV` fix type 0/1) — never `{lat: 0, lon: 0}`
+  (`docs/backend/station-positions.md`).
 - Latitude/longitude are decimal degrees.
 
 ### `GET /api/network_time`
@@ -450,6 +590,7 @@ Frontend expectations:
 - Nodes and links come from SEDSnet discovery rather than a frontend or backend-assumed board topology.
 - Node `kind`, `status`, `group`, `sender_id`, and `detail` are rendered directly.
 - Node `stats` contains SEDSnet-reported `packets_sent`, `packets_received`, `bytes_sent`, and `bytes_received` counters.
+- `link_health[]`: the station's links to the fill system, the AV bay and the RRLS (`{id, label, state, age_ms, stale_after_ms, lost_after_ms, summary, detail}`; `state` is `fresh`, `stale`, `lost`, `idle` or `unknown`; ids `fill`, `av_bay`, `rrls`, `rrls_relay`). Judged from board ages and the recovery radio (`link_health.rs`); the live diagrams bind them as `{"status": "link:<id>"}` and age them between messages with `age_ms` and the limits. See [live-diagrams.md](../live-diagrams.md#link-health). Missing from older stations. Fixture: `backend/tests/contract-fixtures/network-topology/link-health.json`.
 
 ### Firmware OTA endpoints
 
@@ -491,7 +632,12 @@ reboot; boot confirmation happens on the board after restart.
 
 Purpose:
 
-- Seed the current operator-notification set.
+- Seed the latest 200 in-memory operator events into Notification Center. Never show these snapshot entries as popups.
+- Every notification is information. Only the live `Notification` WebSocket frame pops up; the popup auto-dismisses
+  (5 s, paused while the operator hovers, touches, focuses or presses it). Example: the igniter fire attempt notices
+  (`docs/igniter-sense.md`): "Igniter fire attempt: Launch command sent; watching the igniter current for 16 s", then
+  either "Igniter fired: current rose to X A (estimated)" or "Igniter fire attempted, no current seen: ..." (or
+  "..., current not checked: ..."). The station also records each as a message in the recording.
 
 Expected response:
 
@@ -549,10 +695,63 @@ Frontend expectations:
 
 - The frontend uses this to disable or allow action buttons, not merely to decorate the UI.
 
+### `GET /api/vehicle/geometry`
+
+ViewData. The station's vehicle generated from its OpenRocket design (apogee
+planner import, `GS_VEHICLE_ORK`, else the built-in `SWEET_V6.ork`):
+`{"schema":"gs26.vehicle_geometry","version":1,"source":{…},"length_m","diameter_m",
+"span_m","profile":[[x,r]…],"sections","nose","fins","internals","tanks","recovery",
+"separations","rail_guides","motor","nozzle","parts","svg","warnings"}`, metres from the
+nose tip. `ETag` is the source hash (304 on `If-None-Match`). Clients refuse other
+schema/version values and draw a generic rocket; they cache the last good reply per
+station. Full schema and the named parts: [vehicle geometry](../vehicle-geometry.md).
+Fixture: `backend/tests/contract-fixtures/vehicle/geometry.json`. The programme reads it
+from `/api/media-assets/program/vehicle-geometry?ticket=` when the state's
+`vehicle_geometry_hash` changes; the saved-replay state carries `vehicle_geometry`.
+
+### `GET /api/definitions/version`
+
+ViewData, `Cache-Control: no-store`. `{"layout":"<16 hex>","diagrams":"<16 hex>"}`: a
+content hash (FNV-1a 64) of what `GET /api/layout` (before the per-account action
+filter) and `GET /api/diagrams` would serve now. An edited layout or diagram file, a
+station mode switch or a Settings value the diagrams show (the regulator set
+pressures) changes it. The dashboard polls it every 10 s while the page shows and
+fetches only a definition whose version changed: the System overview rebuilds a view
+only when its topology's content changed (unchanged views keep their SVG and update
+values in place), and a changed layout is read again as after a mode switch. A
+station without the route (404) is not polled again until the app reloads.
+Fixture: `backend/tests/contract-fixtures/definitions/version.json` (hashes pinned to
+their format).
+
+### Web bundle caching
+
+The station serves the web dashboard from `frontend/dist/public` with a cache
+policy (`bundle_cache`): every HTML response (`/`, `/dashboard`, other SPA
+routes) is `Cache-Control: no-cache`, so the browser revalidates the document
+on each load and a new frontend build is used on the next load or Reload; files
+under `/assets/` whose name carries the build's content hash (`-dxh<hash>`)
+are `public, max-age=31536000, immutable`. Responses that set their own
+`Cache-Control` (the API, tiles, reports) keep it.
+
 ## Optional or Feature-Specific HTTP Endpoints
 
 Telemetry rates are compile-time board settings, not managed network variables.
 There is no telemetry-rate HTTP endpoint.
+
+### Simulator runs (`/api/sim/...`)
+
+The Simulator page's runs: `GET /api/sim/catalog` (engines, the station's
+motor models, radio-loss choices, defaults, presets, settings and whether
+this station may run one, with the reason), `GET/POST /api/sim/runs`,
+`GET/PATCH/DELETE /api/sim/runs/{id}`, `POST /api/sim/runs/{id}/stop`,
+`POST /api/sim/runs/delete`, `GET /api/sim/runs/{id}/json|csv|bundle`,
+`POST /api/sim/runs/import`, `GET/PUT /api/sim/settings`,
+`POST /api/sim/presets`, `DELETE /api/sim/presets/{id}`. View needs
+`view_data`; everything that starts or changes a run needs `send_commands`,
+and a run starts only on a station whose data is simulated (409 with the
+reason otherwise). Every document is labelled `SIMULATION`. Shapes, engines
+and retention: `docs/simulator-runs.md`; fixtures `sim/catalog`,
+`sim/catalog-refused`, `sim/runs`, `sim/run-flight`, `sim/run-ground-test`.
 
 ### Calibration mutation endpoints
 
@@ -572,20 +771,104 @@ Legacy aliases still exposed:
 
 These are required for the calibration tab to be interactive.
 
+`GET`/`POST /api/calibration/htfp`: the station-owned HTFP calibration in the editor's shape
+(`{version: 2, revision, extra_channels}`; a save `{channel, calibration, revision}` needs
+calibration edit access, 428 without `revision`, 409 stale or an unknown channel). Its revision
+is its own: saving it never changes the load-cell revision or publishes anything to the DAQ.
+
+`POST /api/calibration/rezero` and `POST /api/calibration/htfp/rezero`: re-zero one channel from
+the live stream (`action` `preview`, `apply`, `undo`); only `zero_raw` changes, one new revision of
+that store, one DAQ publish for the load-cell store. Calibration edit access; refused with a reason
+while the channel is absent, faulted or not live, during the countdown and fire window, while fill
+work runs or propellant is loaded, or while an automatic zero of that load cell runs. Each change is
+recorded in `calibration_history` (sender `GS_CALIBRATION`, `change.kind` `zero`). Request and
+reply shapes: docs/backend/calibration-rezero.md.
+
 Successful load-cell calibration changes also publish the four linear
 coefficients through the retained `DAQ_LOADCELL_CALIBRATION` network variable.
 DAQ persists the value and starts a new SD log before recording samples with
 the new calibration.
 
+The combustion chamber PT is channel `chamber` (sensor `CHAMBER_PT`): psi = f(the DAQ's chamber
+connector volts, `COMBUSTION_CHAMBER_VOLTAGE`, from `DAQ_LOADCELL_CHAMBER[2]`). Its volts come
+through the DAQ MCP3564R, so a save names `fitted_mcp_vref_v` like the load cells and a reference
+change converts it. The station publishes `COMBUSTION_CHAMBER_PRESSURE_CALIBRATED` (psi) beside the
+DAQ's `COMBUSTION_CHAMBER_PRESSURE`; no automatic decision reads it.
+
 Calibration documents keep legacy fields for `ch1` and `iadc`. Additional channels use
 `extra_channels[channel_id]` with generic `linear`, `zero_raw`, `points`, and `fit` fields. Generic
 points use `{ "expected": number, "raw": number }`.
+
+#### Calibration revisions and reference provenance
+
+The calibration file carries `revision` (u64). `GET /api/calibration` and every
+write's reply return it. Every write of the file adds one: an editor save,
+`capture_zero`, `capture_span`, `capture_thermal_zero`, `long_zero/apply`, a
+50 kg input change (`POST /api/calibration/kg50_input`) and its periodic
+re-stamp by the input sync, the MCP3564R reference (`/mcp_vref`), the chamber
+PT setting, the automatic zero and a calibration document applied from the
+paired station. A request that changes nothing (the same input or reference
+again) and `POST /api/calibration/refit` (a stub that returns the current file)
+write nothing and leave it. A file saved before the field existed loads as
+revision 0; loading or migrating it on start-up is not a write.
+
+`POST /api/calibration` names what it was edited from:
+
+```json
+{"channel": "ch1", "calibration": { ... }, "revision": 41, "fitted_mcp_vref_v": 2.2}
+```
+
+- `revision`: the revision the editor loaded. Missing: `428 Precondition
+  Required` (a client from before revisions; it must reload). Not the
+  station's: `409` "Calibration changed on the station since it was loaded
+  (loaded revision 41, station revision 42). Nothing was saved: reload the
+  calibration and re-apply your changes."
+- `fitted_mcp_vref_v`: the MCP3564R reference (V) the points, zero, fit and
+  thermal correction were captured and fitted at, i.e. the `mcp_vref_v` of the
+  document loaded. Required for `ch1` and `kg50` (`422` when missing), ignored
+  for `iadc`. Not the station's current reference: `409` naming both values.
+  The station stamps the saved channel and thermal entry with this value; it
+  never converts the save or substitutes the current setting. A per-channel
+  `fitted_mcp_vref_v` inside `calibration` is ignored.
+- A changed reference is itself a write, so an editor that loaded before the
+  change is refused by its revision first.
+- `kg50` saves are also refused (`409`) when the 50 kg input changed.
+
+`capture_zero` and `capture_span` take the same `revision` and `mcp_vref_v`
+(the reference of the document the reading was taken against; required for
+KG1000/KG50) with the same statuses, and are refused (`409`) when their
+samples, from `capture_started_ms` or the default look-back window, began
+before the reference last changed (`mcp_vref_changed_ms`, station ms).
+`capture_thermal_zero` is refused the same way when the reference changed
+inside its settling window, and `long_zero/apply` when the capture was taken
+under another reference than the current one.
+
+Not covered: the station cannot tell whether the DAQ has applied a new
+reference yet. Its health report raises a warning while the DAQ's applied
+reference differs from the setting; do not capture while it is shown.
+
+Load-cell units (calibration `version` 2): for KG1000 (`ch1`) and the AMP2 KG50
+input, KG1000/KG50 telemetry and every calibration input value (`zero_raw`,
+`points[].raw`, `temperature_captures[].raw`, thermal `raw_per_c` and points,
+noise `sigma_raw`) are ADC-pin volts, and fits are kg = f(volts): the linear
+slope `m` is kg/V. The P6 KG50 input was already in volts; `iadc` is
+unchanged. The field names are kept for compatibility. Capture requests accept
+`volts` as an alias of `raw`. Version-1 files (DAQ legacy raw scale) are
+migrated on load with the exact factor k = 16000/921 (volts = raw x k): inputs
+are multiplied by k, slopes divided by k (an x^n term by k^n), intercepts kept,
+so every ADC code gives the same kg. A save carrying `version` < 2 is refused
+with a request to reload. Recordings without a `loadcell_units` table (and rows
+before its `first_volts_id`) hold legacy raw values; replay, recent history and
+the test-fire CSV convert them to volts. An SD-resolved recording converts its
+legacy network rows and legacy-firmware SD load-cell rows when it is resolved
+(provenance `converted_from`) and marks the view with `sd_replay_loadcell_units`;
+the original `telemetry` table is never rewritten.
 
 ### `POST /api/notifications/{id}/dismiss`
 
 Purpose:
 
-- Dismiss a persistent notification for all connected clients.
+- Explicitly remove a Notification Center history entry on the server. Closing or auto-expiring a popup must not call this endpoint.
 
 Expected behavior:
 
@@ -674,9 +957,13 @@ The backend sends tagged JSON objects:
 { "ty": "BoardStatus", "data": { ... } }
 { "ty": "NetworkTopology", "data": { ... } }
 { "ty": "Notifications", "data": [ ... ] }
+{ "ty": "Notification", "data": { ... } }
 { "ty": "Messages", "data": [ ... ] }
 { "ty": "ActionPolicy", "data": { ... } }
 { "ty": "NetworkTime", "data": { ... } }
+{ "ty": "StationModeChanged", "data": { ... } }
+{ "ty": "ResourceSnapshot", "data": { "version": 1, "paths": [ ... ], "resources": [ ... ] } }
+{ "ty": "Resource", "data": { "path": "/api/gse/status", "status": 200, "body": { ... } } }
 ```
 
 Notes:
@@ -690,7 +977,13 @@ Notes:
 ### Live message semantics
 
 - `TelemetryBatch`
-  High-rate telemetry rows. This is the hot path for charts and latest-value caches.
+  High-rate live display rows. A slow client retains each `(sender_id, data_type)`
+  stream's newest unsent row in one bounded frame (up to 1024 streams), separate from
+  ordered warnings, confirmations and state changes. Of an unsent frame older than
+  250 ms only each stream's newest row is sent, and a frame older than two seconds is
+  skipped; socket writes stalled for two seconds close the session for reconnect.
+  This display coalescing does not change acquisition, database recording, exports or
+  `/api/recent` history. Use recorded/history data for complete analysis.
 - `Warning` and `Error`
   Append to the respective alert lists.
 - `FlightState`
@@ -702,8 +995,13 @@ Notes:
 - `NetworkTopology`
   Replaces the current topology snapshot.
 - `Notifications`
-  Replaces the current active operator-notification set. This is for backend/operator workflow
-  notifications such as fill completion or action-required notices.
+  Restores Notification Center history. Initial connection, reconnect, HTTP bootstrap and
+  lag recovery never create popups; this holds even for legacy `persistent: true` entries.
+- `Notification`
+  A single event received live after this connection began. Deduplicate by `(id, timestamp_ms)`
+  and show a popup for five seconds. Keep it in Notification Center afterward. Closing or
+  expiring the popup is client-local. A hidden/disconnected client sees missed notices only
+  in Notification Center when it returns. Warnings/errors keep their own persistent semantics.
 - `Messages`
   Replaces the current telemetry/backend message set. This is for telemetry-network text
   messages such as flight-computer or router status strings.
@@ -711,6 +1009,122 @@ Notes:
   Replaces current command enable/disable policy.
 - `NetworkTime`
   Updates backend clock reference.
+- `StationModeChanged`
+  `{"mode", "label", "policy_epoch", "layout_revision"}`: the backend switched station mode in
+  process. A fresh `ActionPolicy` follows. Refetch `/api/layout` (it follows the mode in force) and
+  the station mode status; keep the session and connection.
+
+### Pushed status routes (`ResourceSnapshot`, `Resource`)
+
+Status routes the UI used to poll are also pushed over `/ws`
+(`backend/src/resource_push.rs`, list in `resource_push/registry.rs`):
+`/api/gse/status`, `/api/station_mode`, `/api/station-modes`, `/api/rrls/control`,
+`/api/recovery`, `/api/radio/reject-test`, `/api/rrls/status`, `/api/igt`, `/api/proximity`,
+`/api/board-config/status`, `/api/radio/modem`, `/api/radio/link_stats`, `/api/antenna/status`, `/api/flight_phases`,
+`/api/firmware-sim`, `/api/los_prediction` and `/api/recovery_search/searched_area` (the recovery search's
+shared searched-area layer, `docs/backend/recovery-search.md`). The HTTP routes are unchanged.
+
+- `ResourceSnapshot` is the **first frame of every connection**. `paths` lists every route
+  this session will be pushed: it is the capability flag (an older station sends no snapshot,
+  and its UI keeps polling). `resources` holds the current reply of each, sampled at connect,
+  so a client is complete without HTTP. `version` is 1.
+- `Resource` follows whenever one of them changes: `path`, the HTTP `status` the route would
+  answer and its `body` (the route's JSON; a refusal's message text as a JSON string).
+- **Change-driven.** A publisher samples each route's own body function (GSE status every
+  200 ms, station mode and RRLS control 250 ms, the rest 0.5 to 1 s) only while a socket is
+  connected, and sends a frame only when the reply differs from the last one sent. A station
+  mode change samples every route at once. A frame is serialized once and shared by every
+  client allowed to read it.
+- **Permissions.** A route is listed and sent only to a session whose permissions pass that
+  route's own check, evaluated with the session the socket authenticated. Routes whose body
+  depends on the reader (`/api/station-modes`, `/api/radio/reject-test`) are sampled per
+  distinct reader and never shared. `/api/board-recovery/status` (its body binds the caller's
+  Authorization header) and query routes such as `/api/recovery_search?device_id=` are not
+  pushed.
+- A slow client that lags the broadcast receives the latest frame of every route it reads.
+
+### Station mode API
+
+`GET /api/station-modes`, `POST /api/station-modes/prepare` and `POST /api/station-modes/confirm`
+(wire V2). Every option has `transition_kind: "restart"` (server-fenced) and `in_process: true` when
+the switch keeps the Simulation flag and happens inside the running backend; Simulation changes
+restart the backend. The status carries `policy_epoch` (`<boot>:epoch-<n>`, grows on every switch)
+and `layout_revision`. Each `modes[]` entry carries `profile`, and `GET /api/station_mode` carries
+`mode_profile` for the effective mode: label, Actions section order and defaults, every section's operator label (`section_labels`), where the ground-test
+presentation applies, the ground-test settings offered, whether the primary enforces bench interlocks,
+and the switch note (each option carries `switch_note`). Clients present a mode from these properties,
+never from its id. See `docs/backend/station-modes.md` ("What each mode means to a client").
+
+### Live prediction API
+
+`GET /api/live_prediction` (ViewData, also pushed over `/ws`), `GET /api/live_prediction/history/{id}` and
+`GET /api/live_prediction/model`: the station's background predictor (fill and pressure targets, the apogee
+estimated from the loaded fill, the predicted path in flight, the landing area after landing), its run
+history and the model it flies. Read-only; everything is labelled a prediction. Map layer ids:
+`landing_area`, `predicted_path`. Fields and units: `docs/live-prediction.md` and `docs/flight-predictor.md`;
+contract fixtures `live-prediction/status` and `live-prediction/record`. Each run's `inputs.weather_detail`
+gives every weather value and winds-aloft layer with its source (`measured`, `estimated`, `forecast`,
+`manual`, `assumed`), label and age, and the sources' states (`disabled` when off); in flight `in_flight.altitude`
+gives the GPS, barometer and fused altitudes. `motor_prediction` is the motor prediction, always computed in every
+mode: the predicted motor's curves with the liquid→vapour transition, liquid and vapour burn times, the impulse
+needed for the target apogee with the margin and the fill that gives it, the motor and flight numbers, the
+sensitivities, the run kind (display only) with its reason, the test-fire overlays (channel ids from the station)
+and the measured thrust (`load_cell` / `trajectory_weather`, both when both exist, with the active one's label
+and predicted against measured); `docs/live-prediction.md` ("Motor prediction").
+
+`GET /api/simulator/settings` (ViewData), `PUT /api/simulator/settings` and `PUT /api/simulator/manual_weather`
+(`simulator_settings`, or `send_commands` which implies it): the Weather section's generic settings list (the
+station parameters' shape with `type` `bool`/`integer`/`select` and `options` with `disabled_reason`), the manual
+weather entry (stamped by the station with the time and user), the provider's refresh state and the precedence in
+words; the list also holds the Simulator's `run_kind` (`auto`/`flight`/`test_fire`, display only). Fields:
+`docs/live-prediction.md` ("Weather sources", "Run kind", "API"); contract fixtures `simulator/settings-viewer`
+and `simulator/settings-operator`. The session's `can_edit_simulator_settings` says whether the account may edit.
+
+### Station parameters API
+
+`GET /api/station/parameters` (ViewData) returns the generic list of equipment values set ahead of time
+(regulator set pressures, N2 bottle pressure): each with `id`, `label`, `section` (a Settings > Ground
+Station section key), `group` (one card per group), `unit`, `type` (`number`/`integer`), `min`/`max`/`step`,
+`default`, `value`, `configured`, `help`, `edit_permission` (`send_commands`; `admin` reserved), `editable`
+for this account, `updated_at_ms`/`updated_by`, plus the list's `revision` and `warnings` (each fill or GSE
+pressure set point above its regulator's set pressure: `id`, `target`, `target_psi`, `regulator`,
+`regulator_label`, `regulator_psi`, `sections`, `basis`, `message`; the nitrous tank target is checked
+against the N2 regulator when the tank is supercharged (GSE Turbocharge configured) or the state is not
+known, else against the N2O regulator, and `basis` names that rule (`supercharge`, `no_supercharge`,
+`supercharge_unknown`; `null` for nitrogen set points); a warning only, also posted on the warnings
+channel when it appears, changes or clears). `PUT /api/station/parameters`
+takes `{"expected_revision", "values": {id: number|null}}` (null = default), all or nothing: 400 malformed
+or unknown id, 403 without the parameter's permission, 409 stale revision (with `current`), 422 out of
+range; 200 returns the list. `GET /api/station/parameters/audit` lists the changes. The UI renders whatever
+the list holds; no fill, vent, dump, abort or Launch decision reads these values. See
+`docs/backend/station-parameters.md`.
+
+### Settings access API
+
+`GET /api/station/settings/access` (ViewData, `Cache-Control: no-store`) returns `{"version": 1, "settings":
+[...]}`: every Settings > Ground Station setting with `id`, `section` (a Settings section key), `label`,
+`requires` (any one inner list, all of its needs together: `signed_in`, `send_commands`, `command:<name>`,
+`calibration_view`, `calibration_edit`, `set_system_time`, `admin`) and `editable` for this account
+(administrators: always). Station parameters are listed as `parameter:<id>`. The UI shows only editable settings
+and hides a section with none; it is a description only, and every write handler keeps its own check. See
+`docs/backend/settings-access.md`.
+
+### Radio link statistics API
+
+`GET /api/radio/link_stats` (ViewData, also pushed) returns the AV-bay radio's link statistics:
+`available`, `read_allowed`, `blocked_reason`, `running`, `poll_period_s`, `host_period_ms`,
+`last_read`, `reads` (newest first), `host_recent` (10 s station intervals, newest first),
+`host_last_5_min` and `mesh` (the radio MAC's turn plan, whether an RRLS is heard, and RF's
+beacon delivery, ETX and airtime cost, the radio side's declared link estimate
+`link_estimate_bytes_per_s` / `link_estimate_latency_us`, and `fec`, the packet FEC counters or
+null; see docs/backend/radio-link-stats.md). Host counters (frames taken and rejected by CRC, SEDSnet radio-side packets and
+reliable retries) are always on and never touch the modem. A read (`outcome`, `summary`, `identity`,
+`counters`, `signal`, `modem_interval`, `host_interval`, `damaged_vs_lost`, `raw`, `radio_hold_ms`,
+`data_mode`) is the modem's own `ATI7` report. `POST /api/radio/link_stats/read` (signed in,
+`RadioModemCheck` command permission) starts one: 202 `{"accepted":true}` or 409
+`{"accepted":false,"reason"}`. It pauses the radio about 3 s, runs only in Startup or Idle with
+nothing running, no Abort and no RRLS relay, and any Abort cancels it at once. The UI shows what the
+backend serves. See `docs/backend/radio-link-stats.md`.
 
 ## Frontend Data Model Assumptions
 
@@ -750,6 +1164,11 @@ ordered pilot, vent, dump, nitrogen, nitrous. Poll every 500 ms while visible.
 `GET /api/gse/config` and authenticated `POST`/`PUT` expose `nitrogen_target_psi`,
 nullable `pressure_ceiling_psi`, nullable `maximum_zero_offset_psi`, `grouped_panel`,
 and runtime-only `dry_self_test_confirmed`. Edits are rejected during sequencing.
+`launch_mass_min_kg` / `launch_mass_max_kg` (default 4.0 / 9.0) are the inclusive nitrous
+mass window for Launch, retraction and the first Turbocharge, in the target's sign; a save
+that omits them keeps the station's values. When the mass blocks them, the `Launch`,
+`GroundStationLaunch` and `RetractPlumbing` controls carry a `disabled_reason` naming the
+window and the mass.
 New command names are `StartFill`, `PauseFill`, `CancelFill`, `ValveSelfTest`, and
 `NitrogenTest`; use existing action policy and command permissions, never direct
 browser valve sequencing. Action layout entries accept an optional `group` string.

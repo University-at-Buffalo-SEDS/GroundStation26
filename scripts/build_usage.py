@@ -1,0 +1,31 @@
+"""What `build.py --help` prints; build.py fills in the names in braces."""
+
+USAGE = """\
+Usage:
+  ./build.py                         # local: build frontend+backend (parallel)
+  ./build.py pi_build                # local: backend w/ raspberry_pi feature
+  ./build.py no_pi                   # local: backend w/o raspberry_pi feature
+  ./build.py testing|hitl-mode|test-fire-mode  # accepted; same binary (modes are chosen at run time)
+  ./build.py debug                   # local: build frontend+backend in debug mode
+  ./build.py max_size                # web wasm: add wasm-opt --converge (slower, smaller)
+  ./build.py --frontend-dev          # build frontend from dev instead of stable main
+  ./build.py --plain                 # plain lines instead of the live progress view (as without a terminal)
+  ./build.py plain                   # docker only: pass --progress plain
+  ./build.py log=build.log           # tee command output into a log file
+  ./build.py --remote HOST [...]     # compile backend and web UI on HOST (user:password@host, user@host or host)
+  ./build.py [--remote HOST] sim-bundle  # firmware-simulation bundle (docs/firmware-sim.md); add --sim to a build to include it
+                                     # in an Ubuntu 24.04 container, then copy the results back (needs ssh, rsync, docker)
+  ./build.py docker [pi_build|no_pi] [testing]
+  ./build.py rrls                   # headless recovery backend + web UI, no local launch GPIO
+  ./build.py --backend-only          # local: build backend only (backend_only also accepted)
+  ./build.py video_transcoder [debug] # separate native video helper only (Linux/macOS/Windows)
+  ./build.py frontend_web            # local: build frontend web only
+  ./build.py web                     # alias for frontend_web
+  ./backend/build.py ...             # backend-only entry point
+
+Frontend checkout:
+  default checkout path is {checkout_env} or {checkout}
+  the checkout is cloned only when absent and otherwise updated with `git pull --ff-only`
+  local changes in the external checkout abort the update instead of being modified
+  frontend source defaults to '{stable}'; --frontend-dev selects '{dev}'
+"""

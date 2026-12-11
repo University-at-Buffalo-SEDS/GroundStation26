@@ -1,102 +1,73 @@
-#[cfg(feature = "testing")]
 use crate::fill_targets;
-#[cfg(feature = "testing")]
 use crate::loadcell;
-#[cfg(feature = "testing")]
 use crate::rocket_commands::{ActuatorBoardCommands, ValveBoardCommands};
-#[cfg(feature = "testing")]
 use crate::telemetry_task::get_current_timestamp_ms;
 use crate::types::TelemetryCommand;
-#[cfg(feature = "testing")]
 use crate::types::{Board, FlightState};
-#[cfg(feature = "testing")]
 use rand::RngExt;
 use sedsnet::TelemetryResult;
-#[cfg(feature = "testing")]
 use sedsnet::config::{DataEndpoint, DataType};
 use sedsnet::packet::Packet;
-#[cfg(feature = "testing")]
 use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
-#[cfg(feature = "testing")]
 use std::sync::{Arc, Mutex};
 
-#[cfg(feature = "testing")]
-const BASE_LAT: f32 = 31.7619;
-#[cfg(feature = "testing")]
-const BASE_LON: f32 = -106.485;
+#[path = "flight_sim/effect_timer.rs"]
+mod effect_timer;
+#[path = "flight_sim/ground_plant.rs"]
+mod ground_plant;
 
-#[cfg(feature = "testing")]
+mod attitude;
+mod commands;
+mod origin;
+mod physics;
+mod position;
+mod runtime;
+mod sensors;
+pub(crate) use origin::{SimOrigin, current_origin, refresh_origin};
+pub(crate) use runtime::*;
+pub use sensors::*;
+
 const AV_BAY_SENSOR_PERIOD_MS: u64 = 140;
-#[cfg(feature = "testing")]
 const FILL_SYSTEM_SENSOR_PERIOD_MS: u64 = 40;
-#[cfg(feature = "testing")]
 const DAQ_FAST_SENSOR_PERIOD_MS: u64 = 20;
-#[cfg(feature = "testing")]
 const FLIGHT_STATE_PERIOD_MS: u64 = 1_000;
-#[cfg(feature = "testing")]
 const LAUNCH_COUNTDOWN_DURATION_MS: u64 = 10_000;
-#[cfg(feature = "testing")]
 const LAUNCH_IGNITER_START_DELAY_MS: u64 = 5_000;
-#[cfg(feature = "testing")]
 const LAUNCH_IGNITER_ON_DURATION_MS: u64 = 10_000;
-#[cfg(feature = "testing")]
 const LAUNCH_PILOT_OPEN_DURATION_MS: u64 = 1_500;
-#[cfg(feature = "testing")]
 const HOUSEKEEPING_PERIOD_MS: u64 = 900;
-#[cfg(feature = "testing")]
 const AV_BAY_BATTERY_CUTOFF_V: f32 = 7.3;
-#[cfg(feature = "testing")]
 const AV_BAY_BATTERY_MAX_V: f32 = 8.4;
-#[cfg(feature = "testing")]
 const VALVE_BOARD_BATTERY_CUTOFF_V: f32 = 13.6;
-#[cfg(feature = "testing")]
-const VALVE_BOARD_BATTERY_MAX_V: f32 = 15.2;
-#[cfg(feature = "testing")]
+const VALVE_BOARD_BATTERY_MAX_V: f32 = 16.8; // 4S at full charge (layout max 16.85)
 const FILL_BOX_POWER_CUTOFF_V: f32 = 13.6;
-#[cfg(feature = "testing")]
-const FILL_BOX_POWER_MAX_V: f32 = 15.2;
-#[cfg(feature = "testing")]
+const FILL_BOX_POWER_MAX_V: f32 = 16.8; // 4S at full charge (layout max 16.85)
 const LOADCELL_NOISE_KG: f32 = 0.01;
-#[cfg(feature = "testing")]
 const NITROGEN_PRESSURE_MAX_PSI: f32 = 125.0;
-#[cfg(feature = "testing")]
 const NITROUS_ROOM_TEMP_SATURATION_PSI: f32 = 745.0;
-#[cfg(feature = "testing")]
 const NITROUS_NEAR_EMPTY_PSI: f32 = 20.0;
-#[cfg(feature = "testing")]
 const NITROUS_LIQUID_HOLDUP_FRACTION: f32 = 0.12;
-#[cfg(feature = "testing")]
 const NITROUS_PRESSURE_RESPONSE_PER_S: f32 = 1.3;
-#[cfg(feature = "testing")]
 const NITROGEN_PRESSURE_RESPONSE_PER_S: f32 = 1.0;
-#[cfg(feature = "testing")]
 const NITROGEN_MASS_GAIN_KG_PER_S: f32 = 0.08;
-#[cfg(feature = "testing")]
 const DUMP_MASS_VENT_KG_PER_S: f32 = 0.55;
-#[cfg(feature = "testing")]
 const NORMALLY_OPEN_MASS_LEAK_KG_PER_S: f32 = 0.0002;
-#[cfg(feature = "testing")]
 const DUMP_PRESSURE_BLEED_PSI_PER_S: f32 = 80.0;
-#[cfg(feature = "testing")]
 const NORMALLY_OPEN_PRESSURE_BLEED_PSI_PER_S: f32 = 0.25;
-#[cfg(feature = "testing")]
 const GRAVITY_FPS2: f32 = 32.174;
-#[cfg(feature = "testing")]
 #[derive(Clone, Copy)]
 struct SimSensorSpec {
     dtype: DataType,
     sender: Board,
 }
 
-#[cfg(feature = "testing")]
 #[derive(Clone, Copy)]
 enum SimLink {
     AvBay,
     FillSystem,
 }
 
-#[cfg(feature = "testing")]
 const AV_BAY_GROUND_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
     SimSensorSpec {
         dtype: crate::telemetry_schema::types::IMU_DATA,
@@ -115,7 +86,7 @@ const AV_BAY_GROUND_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
         sender: Board::PowerBoard,
     },
     SimSensorSpec {
-        dtype: crate::telemetry_schema::types::GPS_DATA,
+        dtype: crate::telemetry_schema::types::GPS_NAV,
         sender: Board::RFBoard,
     },
     SimSensorSpec {
@@ -123,7 +94,6 @@ const AV_BAY_GROUND_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
         sender: Board::RFBoard,
     },
 ];
-#[cfg(feature = "testing")]
 const AV_BAY_ASCENT_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
     SimSensorSpec {
         dtype: crate::telemetry_schema::types::IMU_DATA,
@@ -146,7 +116,7 @@ const AV_BAY_ASCENT_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
         sender: Board::PowerBoard,
     },
     SimSensorSpec {
-        dtype: crate::telemetry_schema::types::GPS_DATA,
+        dtype: crate::telemetry_schema::types::GPS_NAV,
         sender: Board::RFBoard,
     },
     SimSensorSpec {
@@ -154,7 +124,6 @@ const AV_BAY_ASCENT_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
         sender: Board::RFBoard,
     },
 ];
-#[cfg(feature = "testing")]
 const AV_BAY_DESCENT_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
     SimSensorSpec {
         dtype: crate::telemetry_schema::types::IMU_DATA,
@@ -177,7 +146,7 @@ const AV_BAY_DESCENT_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
         sender: Board::PowerBoard,
     },
     SimSensorSpec {
-        dtype: crate::telemetry_schema::types::GPS_DATA,
+        dtype: crate::telemetry_schema::types::GPS_NAV,
         sender: Board::RFBoard,
     },
     SimSensorSpec {
@@ -185,15 +154,14 @@ const AV_BAY_DESCENT_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
         sender: Board::RFBoard,
     },
 ];
-#[cfg(feature = "testing")]
 const FILL_SYSTEM_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
     SimSensorSpec {
         dtype: crate::telemetry_schema::types::FUEL_FLOW,
         sender: Board::DaqBoard,
     },
     SimSensorSpec {
-        dtype: crate::telemetry_schema::types::FUEL_TANK_PRESSURE,
-        sender: Board::DaqBoard,
+        dtype: crate::telemetry_schema::types::OX_TANK_PRESSURE,
+        sender: Board::ValveBoard,
     },
     SimSensorSpec {
         dtype: crate::telemetry_schema::types::BATTERY_VOLTAGE,
@@ -213,7 +181,6 @@ const FILL_SYSTEM_SENSOR_SEQUENCE: &[SimSensorSpec] = &[
     },
 ];
 
-#[cfg(feature = "testing")]
 fn sim_full_mass_kg() -> f32 {
     sim_full_mass_kg_from(
         &fill_targets::load_or_default(),
@@ -221,7 +188,6 @@ fn sim_full_mass_kg() -> f32 {
     )
 }
 
-#[cfg(feature = "testing")]
 fn sim_full_mass_kg_from(
     fill_cfg: &fill_targets::FillTargetsConfig,
     loadcell_cfg: &loadcell::LoadcellCalibrationFile,
@@ -232,12 +198,10 @@ fn sim_full_mass_kg_from(
         .max(0.1)
 }
 
-#[cfg(feature = "testing")]
 fn sim_nitrogen_target_mass_kg() -> f32 {
     sim_nitrogen_target_mass_kg_from(&fill_targets::load_or_default())
 }
 
-#[cfg(feature = "testing")]
 fn sim_nitrogen_target_mass_kg_from(fill_cfg: &fill_targets::FillTargetsConfig) -> f32 {
     std::env::var("GS_SEQUENCE_NITROGEN_TARGET_MASS_KG")
         .ok()
@@ -246,12 +210,10 @@ fn sim_nitrogen_target_mass_kg_from(fill_cfg: &fill_targets::FillTargetsConfig) 
         .unwrap_or_else(|| fill_cfg.nitrogen.target_mass_kg.max(0.1))
 }
 
-#[cfg(feature = "testing")]
 fn sim_nitrogen_pressure_ceiling_psi() -> f32 {
     sim_nitrogen_pressure_ceiling_psi_from(&fill_targets::load_or_default())
 }
 
-#[cfg(feature = "testing")]
 fn sim_nitrogen_pressure_ceiling_psi_from(fill_cfg: &fill_targets::FillTargetsConfig) -> f32 {
     std::env::var("GS_SEQUENCE_NITROGEN_PRESSURE_TARGET_PSI")
         .ok()
@@ -262,7 +224,6 @@ fn sim_nitrogen_pressure_ceiling_psi_from(fill_cfg: &fill_targets::FillTargetsCo
         .max(NITROGEN_PRESSURE_MAX_PSI)
 }
 
-#[cfg(feature = "testing")]
 fn sim_nitrogen_pressure_setpoint_psi_from(fill_cfg: &fill_targets::FillTargetsConfig) -> f32 {
     std::env::var("GS_SEQUENCE_NITROGEN_PRESSURE_TARGET_PSI")
         .ok()
@@ -272,19 +233,19 @@ fn sim_nitrogen_pressure_setpoint_psi_from(fill_cfg: &fill_targets::FillTargetsC
         .max(0.0)
 }
 
-#[cfg(feature = "testing")]
 pub fn effective_fill_targets(
     mut cfg: fill_targets::FillTargetsConfig,
-    loadcell_cfg: &loadcell::LoadcellCalibrationFile,
     flight_state: FlightState,
 ) -> fill_targets::FillTargetsConfig {
-    if !sim_mode_enabled() {
+    if !crate::runtime_mode::is_testing() || !sim_mode_enabled() {
         return cfg;
     }
 
     cfg.nitrogen.target_mass_kg = sim_nitrogen_target_mass_kg_from(&cfg);
     cfg.nitrogen.target_pressure_psi = sim_nitrogen_pressure_setpoint_psi_from(&cfg);
-    cfg.nitrous.target_mass_kg = sim_full_mass_kg_from(&cfg, loadcell_cfg);
+    // The calibration's full mass bounds the modeled tank; it is not the fill
+    // target (its default, 10 kg, is outside the Launch mass window).
+    cfg.nitrous.target_mass_kg = cfg.nitrous.target_mass_kg.max(0.1);
     cfg.nitrous.target_pressure_psi = cfg
         .nitrous
         .target_pressure_psi
@@ -300,23 +261,12 @@ pub fn effective_fill_targets(
     cfg
 }
 
-#[cfg(not(feature = "testing"))]
-pub fn effective_fill_targets(
-    cfg: crate::fill_targets::FillTargetsConfig,
-    _loadcell_cfg: &crate::loadcell::LoadcellCalibrationFile,
-    _flight_state: crate::types::FlightState,
-) -> crate::fill_targets::FillTargetsConfig {
-    cfg
-}
-
-#[cfg(feature = "testing")]
 fn nitrogen_pressure_target_psi(loadcell_mass_kg: f32) -> f32 {
     let mass_target = sim_nitrogen_target_mass_kg().max(0.1);
     let fill_frac = (loadcell_mass_kg / mass_target).clamp(0.0, 1.0);
     5.0 + fill_frac * (sim_nitrogen_pressure_ceiling_psi() - 5.0)
 }
 
-#[cfg(feature = "testing")]
 fn nitrous_equilibrium_pressure_psi(loadcell_mass_kg: f32) -> f32 {
     let fill_target = sim_full_mass_kg();
     let fill_frac = (loadcell_mass_kg / fill_target).clamp(0.0, 1.0);
@@ -329,15 +279,40 @@ fn nitrous_equilibrium_pressure_psi(loadcell_mass_kg: f32) -> f32 {
     }
 }
 
-#[cfg(feature = "testing")]
 fn vented_pressure_target_psi(_loadcell_mass_kg: f32, _nitrous_loaded: bool) -> f32 {
     0.0
 }
 
-#[cfg(feature = "testing")]
+#[derive(Debug)]
+struct QueuedPacket {
+    packet: Packet,
+    origin: Option<crate::testing_board_lifecycle::ReportOrigin>,
+}
+impl std::ops::Deref for QueuedPacket {
+    type Target = Packet;
+    fn deref(&self) -> &Packet {
+        &self.packet
+    }
+}
+impl QueuedPacket {
+    fn into_packet(self) -> Packet {
+        if crate::runtime_mode::is_testing()
+            && let Some(origin) = self.origin
+        {
+            crate::testing_board_lifecycle::register_model_report(&self.packet, origin);
+        }
+        self.packet
+    }
+}
 #[derive(Debug)]
 struct FlightSimState {
+    recovery: crate::testing_board_lifecycle::Owner,
+    expanded_plant: Option<ground_plant::Plant>,
+    plant_observation_valid: bool,
+    accepted_igniter_source: Option<effect_timer::Owner>,
     flight_state: FlightState,
+    // Source provenance only: implicit GS readiness is not a new FC report.
+    automatic_idle_volatile: bool,
     launch_sequence_started_ms: Option<u64>,
     actuator_igniter_sequence_started_ms: Option<u64>,
     launch_time_ms: Option<u64>,
@@ -349,7 +324,7 @@ struct FlightSimState {
     last_housekeeping_emit_ms: u64,
     next_av_bay_sensor_idx: usize,
     next_fill_system_sensor_idx: usize,
-    fuel_tank_pressure_psi: f32,
+    ox_tank_pressure_psi: f32,
     fuel_flow_lpm: f32,
     battery_v: f32,
     battery_a: f32,
@@ -359,6 +334,8 @@ struct FlightSimState {
     roll_dps: f32,
     pitch_dps: f32,
     yaw_dps: f32,
+    /// Metres drifted downwind since Launch (`position.rs`).
+    drift_m: f32,
     last_physics_ms: u64,
     av_bay_battery_v: f32,
     valve_board_battery_v: f32,
@@ -370,10 +347,14 @@ struct FlightSimState {
     saw_dump_open_after_n2: bool,
     saw_dump_closed_after_n2: bool,
     nitrous_fill_started_ms: Option<u64>,
-    queued: VecDeque<Packet>,
+    /// When the modeled FC Kalman filter started (Launch), for its
+    /// BOARD_HEALTH estimator words (crate::fc_estimator).
+    estimator_started_ms: Option<u64>,
+    /// The pad position the simulated GPS reports from (`origin.rs`).
+    origin: SimOrigin,
+    queued: VecDeque<QueuedPacket>,
 }
 
-#[cfg(feature = "testing")]
 fn valve_board_disconnected_for_state(state: FlightState) -> bool {
     matches!(
         state,
@@ -381,1341 +362,60 @@ fn valve_board_disconnected_for_state(state: FlightState) -> bool {
             | FlightState::Ascent
             | FlightState::Coast
             | FlightState::Apogee
-            | FlightState::ParachuteDeploy
             | FlightState::Descent
+            | FlightState::Reefing
+            | FlightState::InFlight
             | FlightState::Landed
             | FlightState::Recovery
     )
 }
 
-#[cfg(feature = "testing")]
-impl FlightSimState {
-    fn new() -> Self {
-        let mut valves = HashMap::new();
-        // Start in idle with fill lines installed and both NO + dump open.
-        // Dump closes for fill; NO stays open until just before fill-line retract.
-        valves.insert(ValveBoardCommands::NormallyOpenOpen as u8, true);
-        valves.insert(ValveBoardCommands::DumpOpen as u8, true);
-        valves.insert(ActuatorBoardCommands::RetractPlumbing as u8, false);
-
-        Self {
-            flight_state: FlightState::Idle,
-            launch_sequence_started_ms: None,
-            actuator_igniter_sequence_started_ms: None,
-            launch_time_ms: None,
-            last_state_emit_ms: 0,
-            last_av_bay_sensor_emit_ms: 0,
-            last_fill_system_sensor_emit_ms: 0,
-            last_pressure_transducer_emit_ms: 0,
-            last_loadcell_emit_ms: 0,
-            last_housekeeping_emit_ms: 0,
-            next_av_bay_sensor_idx: 0,
-            next_fill_system_sensor_idx: 0,
-            fuel_tank_pressure_psi: 5.0,
-            fuel_flow_lpm: 0.0,
-            battery_v: AV_BAY_BATTERY_MAX_V,
-            battery_a: 1.2,
-            altitude_ft: 0.0,
-            velocity_fps: 0.0,
-            accel_g: 1.0,
-            roll_dps: 0.0,
-            pitch_dps: 0.0,
-            yaw_dps: 0.0,
-            last_physics_ms: 0,
-            av_bay_battery_v: AV_BAY_BATTERY_MAX_V,
-            valve_board_battery_v: VALVE_BOARD_BATTERY_MAX_V,
-            valve_board_battery_a: 0.55,
-            fill_box_power_v: FILL_BOX_POWER_MAX_V,
-            fill_box_power_a: 0.7,
-            loadcell_mass_kg: 0.0,
-            valves,
-            saw_dump_open_after_n2: false,
-            saw_dump_closed_after_n2: false,
-            nitrous_fill_started_ms: None,
-            queued: VecDeque::new(),
+#[cfg(test)]
+pub(crate) mod test_support {
+    //! A test models a testing station with or without the internal flight
+    //! model on its own thread, as `runtime_mode::test_support` does for modes.
+    use std::cell::Cell;
+    thread_local! {
+        static SIM: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+    pub(super) fn sim_override() -> Option<bool> {
+        SIM.with(Cell::get)
+    }
+    /// Restores the previous setting when dropped.
+    pub(crate) struct ThreadSim(Option<bool>);
+    impl Drop for ThreadSim {
+        fn drop(&mut self) {
+            SIM.with(|cell| cell.set(self.0));
         }
     }
-
-    fn reset(&mut self, now_ms: u64) {
-        *self = Self::new();
-        self.queue_flight_state(now_ms);
-        self.queue_housekeeping(now_ms);
+    /// Run this thread with the simulation flag fixed until the guard drops.
+    pub(crate) fn thread_sim(enabled: bool) -> ThreadSim {
+        ThreadSim(SIM.with(|cell| cell.replace(Some(enabled))))
     }
-
-    fn valve_on(&self, cmd_id: u8) -> bool {
-        self.valves.get(&cmd_id).copied().unwrap_or(false)
-    }
-
-    fn set_flight_state(&mut self, fs: FlightState, now_ms: u64) {
-        if self.flight_state == fs {
-            return;
-        }
-        self.flight_state = fs;
-        if !matches!(fs, FlightState::FillTest) {
-            self.saw_dump_open_after_n2 = false;
-            self.saw_dump_closed_after_n2 = false;
-        }
-        if !matches!(fs, FlightState::NitrousFill | FlightState::Armed) {
-            self.nitrous_fill_started_ms = None;
-        }
-        self.queue_flight_state(now_ms);
-    }
-
-    fn queue_flight_state(&mut self, now_ms: u64) {
-        if let Ok(pkt) = Packet::new(
-            crate::telemetry_schema::data_type("FLIGHT_STATE"),
-            &[
-                crate::telemetry_schema::endpoint("GROUND_STATION"),
-                crate::telemetry_schema::endpoint("FLIGHT_STATE"),
-            ],
-            Board::FlightComputer.sender_id(),
-            now_ms,
-            Arc::from([self.flight_state as u8]),
-        ) {
-            self.queued.push_back(pkt);
-        }
-    }
-
-    fn pop_next_queued(&mut self) -> Option<Packet> {
-        let flight_state_idx = self
-            .queued
-            .iter()
-            .position(|pkt| pkt.data_type() == crate::telemetry_schema::data_type("FLIGHT_STATE"));
-        flight_state_idx
-            .and_then(|idx| self.queued.remove(idx))
-            .or_else(|| self.queued.pop_front())
-    }
-
-    fn queue_abort(&mut self, board: Board, reason: &str, now_ms: u64) {
-        if let Ok(pkt) = Packet::new(
-            crate::telemetry_schema::data_type("ABORT"),
-            &[crate::telemetry_schema::endpoint("ABORT")],
-            board.sender_id(),
-            now_ms,
-            Arc::<[u8]>::from(reason.as_bytes().to_vec()),
-        ) {
-            self.queued.push_back(pkt);
-        }
-    }
-
-    fn queue_umbilical_status(&mut self, cmd_id: u8, on: bool, now_ms: u64) {
-        let sender = if is_valve_board_command(cmd_id) {
-            Board::ValveBoard.sender_id()
-        } else {
-            Board::ActuatorBoard.sender_id()
-        };
-        if let Ok(pkt) = Packet::new(
-            crate::telemetry_schema::data_type("UMBILICAL_STATUS"),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
-            sender,
-            now_ms,
-            Arc::from([cmd_id, if on { 1 } else { 0 }]),
-        ) {
-            self.queued.push_back(pkt);
-        }
-    }
-
-    fn queue_board_heartbeat(&mut self, board: Board, now_ms: u64) {
-        if let Ok(pkt) = Packet::new(
-            crate::telemetry_schema::data_type("HEARTBEAT"),
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
-            board.sender_id(),
-            now_ms,
-            Arc::from(Vec::<u8>::new()),
-        ) {
-            self.queued.push_back(pkt);
-        }
-    }
-
-    fn queue_scalar_f32(&mut self, dtype: DataType, sender: Board, value: f32, now_ms: u64) {
-        let bytes = value.to_le_bytes();
-        if let Ok(pkt) = Packet::new(
-            dtype,
-            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
-            sender.sender_id(),
-            now_ms,
-            Arc::from(bytes.as_slice()),
-        ) {
-            self.queued.push_back(pkt);
-        }
-    }
-
-    fn queue_housekeeping(&mut self, now_ms: u64) {
-        let valve_board_online = !valve_board_disconnected_for_state(self.flight_state);
-        for board in Board::ALL {
-            if *board == Board::ValveBoard && !valve_board_online {
-                continue;
-            }
-            self.queue_board_heartbeat(*board, now_ms);
-        }
-
-        let keys: &[u8] = if valve_board_online {
-            &[
-                ValveBoardCommands::PilotOpen as u8,
-                ValveBoardCommands::NormallyOpenOpen as u8,
-                ValveBoardCommands::DumpOpen as u8,
-                ActuatorBoardCommands::IgniterOn as u8,
-                ActuatorBoardCommands::NitrogenOpen as u8,
-                ActuatorBoardCommands::NitrousOpen as u8,
-                ActuatorBoardCommands::RetractPlumbing as u8,
-            ]
-        } else {
-            &[
-                ActuatorBoardCommands::IgniterOn as u8,
-                ActuatorBoardCommands::NitrogenOpen as u8,
-                ActuatorBoardCommands::NitrousOpen as u8,
-                ActuatorBoardCommands::RetractPlumbing as u8,
-            ]
-        };
-        for key in keys {
-            let on = self.valve_on(*key);
-            self.queue_umbilical_status(*key, on, now_ms);
-        }
-
-        // Keep battery telemetry present even when other sensor traffic is sparse.
-        self.queue_scalar_f32(
-            crate::telemetry_schema::data_type("BATTERY_VOLTAGE"),
-            Board::PowerBoard,
-            self.av_bay_battery_v,
-            now_ms,
-        );
-        self.queue_scalar_f32(
-            crate::telemetry_schema::data_type("BATTERY_CURRENT"),
-            Board::PowerBoard,
-            self.battery_a,
-            now_ms,
-        );
-        if valve_board_online {
-            self.queue_scalar_f32(
-                crate::telemetry_schema::data_type("BATTERY_VOLTAGE"),
-                Board::ValveBoard,
-                self.valve_board_battery_v,
-                now_ms,
-            );
-            self.queue_scalar_f32(
-                crate::telemetry_schema::data_type("BATTERY_CURRENT"),
-                Board::ValveBoard,
-                self.valve_board_battery_a,
-                now_ms,
-            );
-        }
-        self.queue_scalar_f32(
-            crate::telemetry_schema::data_type("BATTERY_VOLTAGE"),
-            Board::GatewayBoard,
-            self.fill_box_power_v,
-            now_ms,
-        );
-        self.queue_scalar_f32(
-            crate::telemetry_schema::data_type("BATTERY_CURRENT"),
-            Board::GatewayBoard,
-            self.fill_box_power_a,
-            now_ms,
-        );
-    }
-
-    fn apply_command(&mut self, cmd: &TelemetryCommand, now_ms: u64) -> bool {
-        match cmd {
-            // Only telemetry_task may authorize and normalize this internal
-            // intent; direct model calls must not bypass the dispatch check.
-            TelemetryCommand::AutomaticAbort => return false,
-            TelemetryCommand::Abort => {
-                self.launch_sequence_started_ms = None;
-                self.actuator_igniter_sequence_started_ms = None;
-                self.launch_time_ms = None;
-                self.valves
-                    .insert(ActuatorBoardCommands::IgniterOn as u8, false);
-                self.queue_umbilical_status(ActuatorBoardCommands::IgniterOn as u8, false, now_ms);
-                self.valves
-                    .insert(ValveBoardCommands::PilotOpen as u8, false);
-                self.queue_umbilical_status(ValveBoardCommands::PilotOpen as u8, false, now_ms);
-                self.queue_abort(Board::ValveBoard, "simulated valve board abort", now_ms);
-                self.queue_abort(
-                    Board::ActuatorBoard,
-                    "simulated actuator board abort",
-                    now_ms,
-                );
-                self.set_flight_state(FlightState::Aborted, now_ms);
-            }
-            TelemetryCommand::Launch => {
-                if self.flight_state == FlightState::Armed
-                    && self.launch_sequence_started_ms.is_none()
-                {
-                    self.launch_sequence_started_ms = Some(now_ms);
-                    self.set_flight_state(FlightState::Launch, now_ms);
-                }
-            }
-            TelemetryCommand::Dump => {
-                let key = ValveBoardCommands::DumpOpen as u8;
-                let next = !self.valve_on(key);
-                self.valves.insert(key, next);
-                self.queue_umbilical_status(key, next, now_ms);
-                if next && self.flight_state == FlightState::NitrogenFill {
-                    self.saw_dump_open_after_n2 = false;
-                    self.saw_dump_closed_after_n2 = false;
-                }
-                if next && self.flight_state == FlightState::NitrousFill {
-                    self.nitrous_fill_started_ms = None;
-                }
-                if self.flight_state == FlightState::FillTest && next {
-                    self.saw_dump_open_after_n2 = true;
-                }
-                if self.flight_state == FlightState::FillTest
-                    && !next
-                    && self.saw_dump_open_after_n2
-                {
-                    self.saw_dump_closed_after_n2 = true;
-                }
-            }
-            TelemetryCommand::NormallyOpen => {
-                let key = ValveBoardCommands::NormallyOpenOpen as u8;
-                let next = !self.valve_on(key);
-                self.valves.insert(key, next);
-                self.queue_umbilical_status(key, next, now_ms);
-            }
-            TelemetryCommand::Pilot => {
-                let key = ValveBoardCommands::PilotOpen as u8;
-                let next = !self.valve_on(key);
-                self.valves.insert(key, next);
-                self.queue_umbilical_status(key, next, now_ms);
-            }
-            TelemetryCommand::Igniter => {
-                let key = ActuatorBoardCommands::IgniterOn as u8;
-                let next = !self.valve_on(key);
-                self.valves.insert(key, next);
-                self.queue_umbilical_status(key, next, now_ms);
-            }
-            #[cfg(feature = "hitl_mode")]
-            TelemetryCommand::IgniterSequence => {
-                let key = ActuatorBoardCommands::IgniterOn as u8;
-                self.valves.insert(key, true);
-                self.queue_umbilical_status(key, true, now_ms);
-                self.actuator_igniter_sequence_started_ms = Some(now_ms);
-            }
-            TelemetryCommand::RetractPlumbing => {
-                let key = ActuatorBoardCommands::RetractPlumbing as u8;
-                self.valves.insert(key, true);
-                self.queue_umbilical_status(key, true, now_ms);
-            }
-            TelemetryCommand::Nitrogen => {
-                let key = ActuatorBoardCommands::NitrogenOpen as u8;
-                let next = !self.valve_on(key);
-                self.valves.insert(key, next);
-                self.queue_umbilical_status(key, next, now_ms);
-            }
-            TelemetryCommand::NitrogenClose => {
-                let key = ActuatorBoardCommands::NitrogenOpen as u8;
-                self.valves.insert(key, false);
-                self.queue_umbilical_status(key, false, now_ms);
-            }
-            TelemetryCommand::Nitrous => {
-                let key = ActuatorBoardCommands::NitrousOpen as u8;
-                let next = !self.valve_on(key);
-                self.valves.insert(key, next);
-                self.queue_umbilical_status(key, next, now_ms);
-                if next
-                    && matches!(
-                        self.flight_state,
-                        FlightState::FillTest | FlightState::NitrousFill
-                    )
-                {
-                    self.nitrous_fill_started_ms.get_or_insert(now_ms);
-                    self.set_flight_state(FlightState::NitrousFill, now_ms);
-                }
-            }
-            TelemetryCommand::NitrousClose => {
-                let key = ActuatorBoardCommands::NitrousOpen as u8;
-                self.valves.insert(key, false);
-                self.queue_umbilical_status(key, false, now_ms);
-            }
-            TelemetryCommand::ContinueFillSequence => {
-                if self.flight_state == FlightState::FillTest {
-                    self.nitrous_fill_started_ms.get_or_insert(now_ms);
-                    self.set_flight_state(FlightState::NitrousFill, now_ms);
-                }
-            }
-            TelemetryCommand::StartFill
-            | TelemetryCommand::PauseFill
-            | TelemetryCommand::CancelFill
-            | TelemetryCommand::ValveSelfTest
-            | TelemetryCommand::NitrogenTest
-            | TelemetryCommand::StartWritingNow
-            | TelemetryCommand::StartWritingLastTwoMinutes
-            | TelemetryCommand::PauseWritingDb
-            | TelemetryCommand::StopWritingDb
-            | TelemetryCommand::ResetSim => {
-                // Backend-local controls are handled outside the simulator command stream.
-            }
-            TelemetryCommand::MonitorAltitude
-            | TelemetryCommand::Postinit
-            | TelemetryCommand::RevokeMonitorAltitude
-            | TelemetryCommand::ConsecutiveSamples
-            | TelemetryCommand::RevokeConsecutiveSamples
-            | TelemetryCommand::ResetFailures
-            | TelemetryCommand::RevokeResetFailures
-            | TelemetryCommand::ValidateMeasms
-            | TelemetryCommand::RevokeValidateMeasms => {
-                // A combined testing+HITL build must forward FC controls too.
-                // Pure software simulation retains its existing no-op behavior.
-                #[cfg(feature = "hitl_mode")]
-                return false;
-            }
-            #[cfg(any(feature = "hitl_mode", feature = "test_fire_mode"))]
-            TelemetryCommand::GroundStationLaunch => {
-                // Valve-board-owned launch commands are forwarded by telemetry_task.
-            }
-            TelemetryCommand::ToggleAvBayUnderglow
-            | TelemetryCommand::ToggleFlightBuzzer
-            | TelemetryCommand::ResetTClock => return false,
-            #[cfg(feature = "hitl_mode")]
-            TelemetryCommand::ToggleButtonInterlock
-            | TelemetryCommand::ToggleGroundStationControl
-            | TelemetryCommand::ToggleLaunchInterlock
-            | TelemetryCommand::TogglePhysicalLaunchMode
-            | TelemetryCommand::ResetLaunchLatch
-            | TelemetryCommand::ResetFlightState
-            | TelemetryCommand::DeployParachute
-            | TelemetryCommand::ExpandParachute
-            | TelemetryCommand::ReinitSensors
-            | TelemetryCommand::EvaluationRelax
-            | TelemetryCommand::EvaluationFocus
-            | TelemetryCommand::EvaluationAbort
-            | TelemetryCommand::ReinitBarometer
-            | TelemetryCommand::EnableIMU
-            | TelemetryCommand::DisableIMU
-            | TelemetryCommand::AbortAfter100
-            | TelemetryCommand::AbortAfter40
-            | TelemetryCommand::AbortAfter250
-            | TelemetryCommand::ReinitAfter15
-            | TelemetryCommand::ReinitAfter30
-            | TelemetryCommand::ReinitAfter50
-            | TelemetryCommand::AdvanceFlightState
-            | TelemetryCommand::RewindFlightState => {
-                // Let telemetry_task forward HITL controls. Consuming a no-op
-                // here silently swallowed them when testing was also enabled.
-                return false;
-            }
-        }
-
-        self.update_launch_sequence(now_ms);
-        self.update_actuator_igniter_sequence(now_ms);
-        self.update_ground_sequence(now_ms);
-        true
-    }
-
-    fn update_actuator_igniter_sequence(&mut self, now_ms: u64) {
-        let Some(sequence_start_ms) = self.actuator_igniter_sequence_started_ms else {
-            return;
-        };
-
-        if now_ms.saturating_sub(sequence_start_ms) < LAUNCH_IGNITER_ON_DURATION_MS {
-            return;
-        }
-
-        let igniter_key = ActuatorBoardCommands::IgniterOn as u8;
-        if self.valve_on(igniter_key) {
-            self.valves.insert(igniter_key, false);
-            self.queue_umbilical_status(igniter_key, false, now_ms);
-        }
-        self.actuator_igniter_sequence_started_ms = None;
-    }
-
-    fn update_launch_sequence(&mut self, now_ms: u64) {
-        let Some(sequence_start_ms) = self.launch_sequence_started_ms else {
-            return;
-        };
-
-        if self.flight_state == FlightState::Aborted {
-            self.launch_sequence_started_ms = None;
-            self.launch_time_ms = None;
-            return;
-        }
-
-        if self.launch_time_ms.is_none()
-            && now_ms.saturating_sub(sequence_start_ms) >= LAUNCH_IGNITER_START_DELAY_MS
-        {
-            let igniter_key = ActuatorBoardCommands::IgniterOn as u8;
-            if !self.valve_on(igniter_key) {
-                self.valves.insert(igniter_key, true);
-                self.queue_umbilical_status(igniter_key, true, now_ms);
-            }
-        }
-
-        if self.launch_time_ms.is_none()
-            && now_ms.saturating_sub(sequence_start_ms) >= LAUNCH_COUNTDOWN_DURATION_MS
-        {
-            let pilot_key = ValveBoardCommands::PilotOpen as u8;
-            if !self.valve_on(pilot_key) {
-                self.valves.insert(pilot_key, true);
-                self.queue_umbilical_status(pilot_key, true, now_ms);
-            }
-            self.launch_time_ms = Some(now_ms);
-            self.set_flight_state(FlightState::Ascent, now_ms);
-        }
-
-        if now_ms.saturating_sub(sequence_start_ms)
-            >= LAUNCH_IGNITER_START_DELAY_MS + LAUNCH_IGNITER_ON_DURATION_MS
-        {
-            let igniter_key = ActuatorBoardCommands::IgniterOn as u8;
-            if self.valve_on(igniter_key) {
-                self.valves.insert(igniter_key, false);
-                self.queue_umbilical_status(igniter_key, false, now_ms);
-            }
-        }
-
-        if now_ms.saturating_sub(sequence_start_ms)
-            >= LAUNCH_COUNTDOWN_DURATION_MS + LAUNCH_PILOT_OPEN_DURATION_MS
-        {
-            let pilot_key = ValveBoardCommands::PilotOpen as u8;
-            if self.valve_on(pilot_key) {
-                self.valves.insert(pilot_key, false);
-                self.queue_umbilical_status(pilot_key, false, now_ms);
-            }
-            self.launch_sequence_started_ms = None;
-        }
-    }
-
-    fn update_ground_sequence(&mut self, now_ms: u64) {
-        if self.launch_sequence_started_ms.is_some() || self.launch_time_ms.is_some() {
-            return;
-        }
-
-        let no_open = self.valve_on(ValveBoardCommands::NormallyOpenOpen as u8);
-        let dump_closed = !self.valve_on(ValveBoardCommands::DumpOpen as u8);
-        let n2_open = self.valve_on(ActuatorBoardCommands::NitrogenOpen as u8);
-        let n2o_open = self.valve_on(ActuatorBoardCommands::NitrousOpen as u8);
-        let fill_lines_removed = self.valve_on(ActuatorBoardCommands::RetractPlumbing as u8);
-
-        match self.flight_state {
-            FlightState::Idle => {
-                if no_open && dump_closed {
-                    self.set_flight_state(FlightState::PreFill, now_ms);
-                }
-            }
-            FlightState::PreFill => {
-                if n2_open {
-                    self.set_flight_state(FlightState::NitrogenFill, now_ms);
-                }
-            }
-            FlightState::NitrogenFill => {
-                if !n2_open {
-                    self.set_flight_state(FlightState::FillTest, now_ms);
-                }
-            }
-            FlightState::FillTest => {
-                if n2_open {
-                    self.saw_dump_open_after_n2 = false;
-                    self.saw_dump_closed_after_n2 = false;
-                    self.set_flight_state(FlightState::NitrogenFill, now_ms);
-                } else if self.saw_dump_open_after_n2 && self.saw_dump_closed_after_n2 && n2o_open {
-                    self.set_flight_state(FlightState::NitrousFill, now_ms);
-                    self.nitrous_fill_started_ms.get_or_insert(now_ms);
-                }
-            }
-            FlightState::NitrousFill => {
-                if n2o_open {
-                    self.nitrous_fill_started_ms.get_or_insert(now_ms);
-                }
-                if !n2o_open
-                    && !no_open
-                    && fill_lines_removed
-                    && self
-                        .nitrous_fill_started_ms
-                        .is_some_and(|t0| now_ms.saturating_sub(t0) >= 30_000)
-                {
-                    self.set_flight_state(FlightState::Armed, now_ms);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn update_physics(&mut self, now_ms: u64) {
-        self.update_launch_sequence(now_ms);
-        self.update_actuator_igniter_sequence(now_ms);
-
-        let dt_s = if self.last_physics_ms == 0 {
-            FILL_SYSTEM_SENSOR_PERIOD_MS as f32 / 1000.0
-        } else {
-            (now_ms.saturating_sub(self.last_physics_ms) as f32 / 1000.0).clamp(0.0, 1.0)
-        };
-        self.last_physics_ms = now_ms;
-
-        let n2_open = self.valve_on(ActuatorBoardCommands::NitrogenOpen as u8);
-        let n2o_open = self.valve_on(ActuatorBoardCommands::NitrousOpen as u8);
-        let no_open = self.valve_on(ValveBoardCommands::NormallyOpenOpen as u8);
-        let dump_open = self.valve_on(ValveBoardCommands::DumpOpen as u8);
-        let nitrous_loaded = self.nitrous_fill_started_ms.is_some();
-        let fill_target = sim_full_mass_kg();
-        let nitrogen_target = sim_nitrogen_target_mass_kg();
-
-        if n2_open && !dump_open {
-            self.loadcell_mass_kg =
-                (self.loadcell_mass_kg + dt_s * NITROGEN_MASS_GAIN_KG_PER_S).min(nitrogen_target);
-        } else if n2o_open && !dump_open {
-            self.loadcell_mass_kg =
-                (self.loadcell_mass_kg + dt_s * (fill_target / 18.0)).min(fill_target);
-        }
-
-        if dump_open {
-            self.loadcell_mass_kg =
-                (self.loadcell_mass_kg - dt_s * DUMP_MASS_VENT_KG_PER_S).max(0.0);
-        } else if no_open {
-            self.loadcell_mass_kg =
-                (self.loadcell_mass_kg - dt_s * NORMALLY_OPEN_MASS_LEAK_KG_PER_S).max(0.0);
-        }
-
-        if n2_open && !dump_open {
-            let target_psi = nitrogen_pressure_target_psi(self.loadcell_mass_kg);
-            let delta = target_psi - self.fuel_tank_pressure_psi;
-            let max_step = NITROGEN_PRESSURE_RESPONSE_PER_S * dt_s.max(0.02) * 20.0;
-            self.fuel_tank_pressure_psi += delta.clamp(-max_step, max_step);
-        } else if n2o_open && !dump_open {
-            // Nitrous is self-pressurizing: pressure trends toward equilibrium
-            // while the actual quantity is determined by the loadcell mass.
-            let target_psi = nitrous_equilibrium_pressure_psi(self.loadcell_mass_kg);
-            let delta = target_psi - self.fuel_tank_pressure_psi;
-            let max_step = NITROUS_PRESSURE_RESPONSE_PER_S * dt_s.max(0.02) * 20.0;
-            self.fuel_tank_pressure_psi += delta.clamp(-max_step, max_step);
-        } else {
-            // Once nitrous is loaded, tank pressure should remain near vapor equilibrium
-            // even after the valve closes; otherwise hold the existing pressure.
-            if nitrous_loaded && self.loadcell_mass_kg > 0.05 {
-                let target_psi = nitrous_equilibrium_pressure_psi(self.loadcell_mass_kg);
-                let delta = target_psi - self.fuel_tank_pressure_psi;
-                let max_step = (NITROUS_PRESSURE_RESPONSE_PER_S * 0.35) * dt_s.max(0.02) * 20.0;
-                self.fuel_tank_pressure_psi += delta.clamp(-max_step, max_step);
-            }
-            self.fuel_tank_pressure_psi = self.fuel_tank_pressure_psi.max(0.0);
-        }
-
-        if dump_open {
-            let target_psi = vented_pressure_target_psi(self.loadcell_mass_kg, nitrous_loaded);
-            let delta = target_psi - self.fuel_tank_pressure_psi;
-            self.fuel_tank_pressure_psi += delta.clamp(
-                -DUMP_PRESSURE_BLEED_PSI_PER_S * dt_s,
-                DUMP_PRESSURE_BLEED_PSI_PER_S * dt_s,
-            );
-        } else if no_open {
-            let delta = -self.fuel_tank_pressure_psi;
-            self.fuel_tank_pressure_psi += delta.clamp(
-                -NORMALLY_OPEN_PRESSURE_BLEED_PSI_PER_S * dt_s,
-                NORMALLY_OPEN_PRESSURE_BLEED_PSI_PER_S * dt_s,
-            );
-        }
-        self.fuel_tank_pressure_psi = self.fuel_tank_pressure_psi.max(0.0);
-
-        if let Some(t0_ms) = self.launch_time_ms {
-            let t = (now_ms.saturating_sub(t0_ms) as f32) / 1000.0;
-            self.apply_flight_profile(t, dt_s, now_ms);
-        } else {
-            self.altitude_ft = (self.altitude_ft - 0.5).max(0.0);
-            self.velocity_fps = 0.0;
-            self.accel_g = 1.0;
-            self.roll_dps = 0.2;
-            self.pitch_dps = 0.2;
-            self.yaw_dps = 0.3;
-            self.fuel_flow_lpm = if n2_open {
-                6.0
-            } else if n2o_open {
-                3.2
-            } else {
-                0.0
-            };
-        }
-
-        self.battery_a = (1.0 + self.fuel_flow_lpm * 0.12).min(35.0);
-        let valve_board_online = !valve_board_disconnected_for_state(self.flight_state);
-        self.valve_board_battery_a = if valve_board_online {
-            if self.launch_time_ms.is_some() {
-                0.85
-            } else {
-                0.55
-            }
-        } else {
-            0.0
-        };
-        self.fill_box_power_a = if self.launch_time_ms.is_some() {
-            0.95
-        } else {
-            0.7
-        };
-
-        // Make simulated pack drain visible over test sessions instead of effectively flat.
-        let av_bay_drop_v_per_s = 0.00035 + self.battery_a * 0.00012;
-        let valve_board_drop_v_per_s = 0.00024 + self.valve_board_battery_a * 0.00010;
-        let fill_box_drop_v_per_s = 0.00020 + self.fill_box_power_a * 0.00008;
-
-        self.av_bay_battery_v =
-            (self.av_bay_battery_v - av_bay_drop_v_per_s * dt_s).max(AV_BAY_BATTERY_CUTOFF_V);
-        self.valve_board_battery_v = (self.valve_board_battery_v - valve_board_drop_v_per_s * dt_s)
-            .max(VALVE_BOARD_BATTERY_CUTOFF_V);
-        self.fill_box_power_v =
-            (self.fill_box_power_v - fill_box_drop_v_per_s * dt_s).max(FILL_BOX_POWER_CUTOFF_V);
-        self.battery_v = self.av_bay_battery_v;
-    }
-
-    fn apply_flight_profile(&mut self, t: f32, dt_s: f32, now_ms: u64) {
-        let dt_s = dt_s.clamp(0.0, 0.2);
-        let current_net_accel_fps2 = (self.accel_g - 1.0) * GRAVITY_FPS2;
-        let (state, target_accel_fps2, flow_lpm) = if t < 2.0 {
-            (FlightState::Launch, 52.0, 45.0)
-        } else if t < 10.0 {
-            let p = (t - 2.0) / 8.0;
-            (FlightState::Ascent, 32.0 - 10.0 * p, 58.0)
-        } else if t < 18.0 {
-            let p = (t - 10.0) / 8.0;
-            (FlightState::Ascent, 22.0 - 20.0 * p, 34.0 * (1.0 - p))
-        } else if t < 43.0 {
-            (
-                FlightState::Coast,
-                -24.0 - self.velocity_fps.max(0.0) * 0.035,
-                0.0,
-            )
-        } else if t < 46.0 {
-            (
-                FlightState::Apogee,
-                -16.0 - self.velocity_fps.abs() * 0.02,
-                0.0,
-            )
-        } else if t < 54.0 {
-            let chute_terminal_fps = -55.0;
-            (
-                FlightState::ParachuteDeploy,
-                (chute_terminal_fps - self.velocity_fps) * 1.4,
-                0.0,
-            )
-        } else if self.altitude_ft > 4.0 {
-            let terminal_fps = -52.0;
-            (
-                FlightState::Descent,
-                (terminal_fps - self.velocity_fps) * 0.65,
-                0.0,
-            )
-        } else if t < 182.0 {
-            (FlightState::Landed, 0.0, 0.0)
-        } else {
-            (FlightState::Recovery, 0.0, 0.0)
-        };
-
-        let accel_alpha = if dt_s <= 0.0 {
-            1.0
-        } else {
-            (1.0 - f32::exp(-dt_s * 3.5)).clamp(0.0, 1.0)
-        };
-        let net_accel_fps2 =
-            current_net_accel_fps2 + (target_accel_fps2 - current_net_accel_fps2) * accel_alpha;
-
-        self.velocity_fps += net_accel_fps2 * dt_s;
-        self.altitude_ft = (self.altitude_ft + self.velocity_fps * dt_s).max(0.0);
-
-        if matches!(state, FlightState::Landed | FlightState::Recovery) {
-            self.altitude_ft = 0.0;
-            self.velocity_fps = 0.0;
-        }
-
-        self.set_flight_state(state, now_ms);
-        self.accel_g = 1.0 + net_accel_fps2 / GRAVITY_FPS2;
-        self.fuel_flow_lpm = flow_lpm;
-
-        let mut rng = rand::rng();
-        self.roll_dps = rng.random_range(-2.0..2.0);
-        self.pitch_dps = rng.random_range(-2.0..2.0);
-        self.yaw_dps = rng.random_range(-6.0..6.0);
-    }
-
-    fn next_sensor_packet(
-        &mut self,
-        spec: SimSensorSpec,
-        now_ms: u64,
-    ) -> TelemetryResult<Option<Packet>> {
-        self.update_physics(now_ms);
-
-        let mut rng = rand::rng();
-        if spec.sender == Board::ValveBoard && valve_board_disconnected_for_state(self.flight_state)
-        {
-            return Ok(None);
-        }
-        let bytes: Vec<u8> = match spec.dtype {
-            ty if ty == crate::telemetry_schema::data_type("IMU_DATA") => {
-                let az = self.accel_g * 9.80665 + rng.random_range(-0.25..0.25);
-                vec![
-                    rng.random_range(-0.35..0.35),
-                    rng.random_range(-0.35..0.35),
-                    az,
-                    self.roll_dps + rng.random_range(-0.15..0.15),
-                    self.pitch_dps + rng.random_range(-0.15..0.15),
-                    self.yaw_dps + rng.random_range(-0.45..0.45),
-                ]
-                .into_iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect()
-            }
-            ty if ty == crate::telemetry_schema::data_type("ASCENT_STATE") => {
-                let roll_rad = self.roll_dps.to_radians() * 0.02;
-                let pitch_rad = self.pitch_dps.to_radians() * 0.02;
-                let yaw_rad = self.yaw_dps.to_radians() * 0.02;
-                vec![
-                    1.0_f32,
-                    roll_rad,
-                    pitch_rad,
-                    yaw_rad,
-                    self.altitude_ft * 0.3048,
-                    self.velocity_fps * 0.3048,
-                ]
-                .into_iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect()
-            }
-            ty if ty == crate::telemetry_schema::data_type("DESCENT_STATE") => {
-                let dlat_deg = (self.altitude_ft / 5_280.0) * 0.00001;
-                let dlon_deg = dlat_deg * 0.8;
-                vec![
-                    BASE_LAT + dlat_deg,
-                    BASE_LON + dlon_deg,
-                    self.altitude_ft * 0.3048,
-                    self.velocity_fps * 0.3048,
-                ]
-                .into_iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect()
-            }
-            ty if ty == crate::telemetry_schema::data_type("BAROMETER_DATA") => {
-                let altitude_m = self.altitude_ft * 0.3048;
-                let pressure_pa = 101_325.0_f32 * f32::powf(1.0 - altitude_m / 44_330.0, 5.255);
-                let temp_c = (24.0 - altitude_m * 0.0065).clamp(-20.0, 35.0);
-                vec![pressure_pa, temp_c, altitude_m]
-                    .into_iter()
-                    .flat_map(|v| v.to_le_bytes())
-                    .collect()
-            }
-            ty if ty == crate::telemetry_schema::data_type("FUEL_TANK_PRESSURE") => {
-                vec![self.fuel_tank_pressure_psi]
-                    .into_iter()
-                    .flat_map(|v| v.to_le_bytes())
-                    .collect()
-            }
-            ty if ty == crate::telemetry_schema::data_type("FUEL_FLOW") => vec![self.fuel_flow_lpm]
-                .into_iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect(),
-            ty if ty == crate::telemetry_schema::data_type("BATTERY_VOLTAGE") => {
-                let voltage = match spec.sender {
-                    Board::PowerBoard => self.av_bay_battery_v,
-                    Board::ValveBoard => self.valve_board_battery_v,
-                    Board::GatewayBoard => self.fill_box_power_v,
-                    _ => return Ok(None),
-                };
-                vec![voltage]
-            }
-            .into_iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect(),
-            ty if ty == crate::telemetry_schema::data_type("BATTERY_CURRENT") => {
-                let current = match spec.sender {
-                    Board::PowerBoard => self.battery_a,
-                    Board::ValveBoard => self.valve_board_battery_a,
-                    Board::GatewayBoard => self.fill_box_power_a,
-                    _ => return Ok(None),
-                };
-                vec![current]
-            }
-            .into_iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect(),
-            ty if ty == crate::telemetry_schema::data_type("GPS_DATA") => {
-                let dlat_deg = (self.altitude_ft / 5_280.0) * 0.00001;
-                let dlon_deg = dlat_deg * 0.8;
-                vec![
-                    BASE_LAT + dlat_deg + rng.random_range(-0.00002..0.00002),
-                    BASE_LON + dlon_deg + rng.random_range(-0.00002..0.00002),
-                    self.altitude_ft * 0.3048,
-                ]
-                .into_iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect()
-            }
-            ty if ty == crate::telemetry_schema::data_type("GPS_SATELLITE_NUMBER") => {
-                let satellites = 10 + ((now_ms / 5_000) % 6) as u8;
-                vec![satellites]
-            }
-            ty if ty == crate::telemetry_schema::data_type("KG1000") => {
-                let raw_kg = (self.loadcell_mass_kg
-                    + rng.random_range(-LOADCELL_NOISE_KG..LOADCELL_NOISE_KG))
-                .max(0.0)
-                .min(sim_full_mass_kg());
-                vec![raw_kg]
-                    .into_iter()
-                    .flat_map(|v| v.to_le_bytes())
-                    .collect()
-            }
-            _ => return Ok(None),
-        };
-
-        Packet::new(
-            spec.dtype,
-            &sim_endpoints_for_datatype(spec.dtype),
-            spec.sender.sender_id(),
-            now_ms,
-            Arc::from(bytes.as_slice()),
-        )
-        .map(Some)
-    }
-}
-
-#[cfg(feature = "testing")]
-fn sensor_sequence_for_state(state: FlightState, link: SimLink) -> &'static [SimSensorSpec] {
-    match link {
-        SimLink::FillSystem => FILL_SYSTEM_SENSOR_SEQUENCE,
-        SimLink::AvBay => match state {
-            FlightState::Launch
-            | FlightState::Ascent
-            | FlightState::Coast
-            | FlightState::Apogee => AV_BAY_ASCENT_SENSOR_SEQUENCE,
-            FlightState::ParachuteDeploy
-            | FlightState::Descent
-            | FlightState::Landed
-            | FlightState::Recovery => AV_BAY_DESCENT_SENSOR_SEQUENCE,
-            _ => AV_BAY_GROUND_SENSOR_SEQUENCE,
-        },
-    }
-}
-
-#[cfg(feature = "testing")]
-fn next_sensor_index(state: &mut FlightSimState, link: SimLink, len: usize) -> usize {
-    match link {
-        SimLink::AvBay => {
-            let idx = state.next_av_bay_sensor_idx % len;
-            state.next_av_bay_sensor_idx = (state.next_av_bay_sensor_idx + 1) % len;
-            idx
-        }
-        SimLink::FillSystem => {
-            let idx = state.next_fill_system_sensor_idx % len;
-            state.next_fill_system_sensor_idx = (state.next_fill_system_sensor_idx + 1) % len;
-            idx
-        }
-    }
-}
-
-#[cfg(feature = "testing")]
-fn next_scheduled_sensor_packet(
-    state: &mut FlightSimState,
-    link: SimLink,
-    now_ms: u64,
-) -> TelemetryResult<Option<Packet>> {
-    let seq = sensor_sequence_for_state(state.flight_state, link);
-    for _ in 0..seq.len() {
-        let idx = next_sensor_index(state, link, seq.len());
-        if let Some(pkt) = state.next_sensor_packet(seq[idx], now_ms)? {
-            return Ok(Some(pkt));
-        }
-    }
-    Ok(None)
-}
-
-#[cfg(feature = "testing")]
-fn next_scheduled_loadcell_packet(
-    state: &mut FlightSimState,
-    now_ms: u64,
-) -> TelemetryResult<Option<Packet>> {
-    state.next_sensor_packet(
-        SimSensorSpec {
-            dtype: crate::telemetry_schema::data_type("KG1000"),
-            sender: Board::DaqBoard,
-        },
-        now_ms,
-    )
-}
-
-#[cfg(feature = "testing")]
-fn next_scheduled_pressure_transducer_packet(
-    state: &mut FlightSimState,
-    now_ms: u64,
-) -> TelemetryResult<Option<Packet>> {
-    state.next_sensor_packet(
-        SimSensorSpec {
-            dtype: crate::telemetry_schema::data_type("FUEL_TANK_PRESSURE"),
-            sender: Board::DaqBoard,
-        },
-        now_ms,
-    )
-}
-
-#[cfg(feature = "testing")]
-fn sim_endpoints_for_datatype(dtype: DataType) -> Vec<DataEndpoint> {
-    match dtype {
-        ty if ty == crate::telemetry_schema::data_type("GPS_DATA") => vec![
-            crate::telemetry_schema::endpoint("GROUND_STATION"),
-            crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"),
-        ],
-        ty if ty == crate::telemetry_schema::data_type("GPS_SATELLITE_NUMBER") => {
-            vec![crate::telemetry_schema::endpoint("GROUND_STATION")]
-        }
-        _ => vec![crate::telemetry_schema::endpoint("GROUND_STATION")],
-    }
-}
-
-#[cfg(feature = "testing")]
-fn next_due_link(state: &FlightSimState, now_ms: u64) -> Option<SimLink> {
-    let fill_due = now_ms.saturating_sub(state.last_fill_system_sensor_emit_ms)
-        >= FILL_SYSTEM_SENSOR_PERIOD_MS;
-    let av_due = now_ms.saturating_sub(state.last_av_bay_sensor_emit_ms) >= AV_BAY_SENSOR_PERIOD_MS;
-
-    match (fill_due, av_due) {
-        (true, true) | (true, false) => Some(SimLink::FillSystem),
-        (false, true) => Some(SimLink::AvBay),
-        (false, false) => None,
-    }
-}
-
-#[cfg(feature = "testing")]
-fn mark_sensor_link_emitted(state: &mut FlightSimState, link: SimLink, now_ms: u64) {
-    match link {
-        SimLink::AvBay => state.last_av_bay_sensor_emit_ms = now_ms,
-        SimLink::FillSystem => state.last_fill_system_sensor_emit_ms = now_ms,
-    }
-}
-
-#[cfg(feature = "testing")]
-fn is_valve_board_command(cmd_id: u8) -> bool {
-    matches!(
-        cmd_id,
-        x if x == ValveBoardCommands::PilotOpen as u8
-            || x == ValveBoardCommands::NormallyOpenOpen as u8
-            || x == ValveBoardCommands::DumpOpen as u8
-            || x == ValveBoardCommands::PilotClose as u8
-            || x == ValveBoardCommands::NormallyOpenClose as u8
-            || x == ValveBoardCommands::DumpClose as u8
-    )
-}
-
-#[cfg(feature = "testing")]
-fn sim() -> &'static Mutex<FlightSimState> {
-    static SIM: OnceLock<Mutex<FlightSimState>> = OnceLock::new();
-    SIM.get_or_init(|| Mutex::new(FlightSimState::new()))
-}
-
-pub fn sim_mode_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        if !cfg!(feature = "testing") {
-            return false;
-        }
-        std::env::var("GS_SIM_MODE")
-            .ok()
-            .as_deref()
-            .map(|v| !matches!(v, "0" | "false" | "FALSE" | "off" | "OFF"))
-            .unwrap_or(true)
-    })
-}
-
-#[cfg(feature = "testing")]
-pub fn handle_command(cmd: &TelemetryCommand) -> bool {
-    if !sim_mode_enabled() {
-        return false;
-    }
-    if matches!(
-        cmd,
-        TelemetryCommand::ResetSim
-            | TelemetryCommand::StartFill
-            | TelemetryCommand::PauseFill
-            | TelemetryCommand::CancelFill
-            | TelemetryCommand::ValveSelfTest
-            | TelemetryCommand::NitrogenTest
-    ) {
-        // The shared backend sequence engine owns these controls. Never consume
-        // one here or manufacture completion independently of its interlocks.
-        return false;
-    }
-    let now_ms = get_current_timestamp_ms();
-    let mut s = sim().lock().expect("flight sim mutex poisoned");
-    s.apply_command(cmd, now_ms)
-}
-
-#[cfg(feature = "testing")]
-pub fn reset_simulation() {
-    if !sim_mode_enabled() {
-        return;
-    }
-    let now_ms = get_current_timestamp_ms();
-    let mut s = sim().lock().expect("flight sim mutex poisoned");
-    s.reset(now_ms);
-}
-
-#[cfg(not(feature = "testing"))]
-pub fn reset_simulation() {}
-
-#[cfg(feature = "testing")]
-pub fn sync_local_flight_state(next_state: FlightState) {
-    if !sim_mode_enabled() {
-        return;
-    }
-    let now_ms = get_current_timestamp_ms();
-    let mut s = sim().lock().expect("flight sim mutex poisoned");
-    s.set_flight_state(next_state, now_ms);
-}
-
-#[cfg(not(feature = "testing"))]
-pub fn sync_local_flight_state(_next_state: crate::types::FlightState) {}
-
-#[cfg(feature = "testing")]
-pub fn _next_state_aware_packet() -> TelemetryResult<Option<Packet>> {
-    let now_ms = get_current_timestamp_ms();
-    let mut s = sim().lock().expect("flight sim mutex poisoned");
-
-    if let Some(pkt) = s.pop_next_queued() {
-        return Ok(Some(pkt));
-    }
-
-    if now_ms.saturating_sub(s.last_housekeeping_emit_ms) >= HOUSEKEEPING_PERIOD_MS {
-        s.last_housekeeping_emit_ms = now_ms;
-        s.queue_housekeeping(now_ms);
-        if let Some(pkt) = s.pop_next_queued() {
-            return Ok(Some(pkt));
-        }
-    }
-
-    if now_ms.saturating_sub(s.last_state_emit_ms) >= FLIGHT_STATE_PERIOD_MS {
-        s.last_state_emit_ms = now_ms;
-        s.queue_flight_state(now_ms);
-        if let Some(pkt) = s.pop_next_queued() {
-            return Ok(Some(pkt));
-        }
-    }
-
-    if now_ms.saturating_sub(s.last_pressure_transducer_emit_ms) >= DAQ_FAST_SENSOR_PERIOD_MS {
-        s.last_pressure_transducer_emit_ms = now_ms;
-        if let Some(pkt) = next_scheduled_pressure_transducer_packet(&mut s, now_ms)? {
-            return Ok(Some(pkt));
-        }
-    }
-
-    if now_ms.saturating_sub(s.last_loadcell_emit_ms) >= DAQ_FAST_SENSOR_PERIOD_MS {
-        s.last_loadcell_emit_ms = now_ms;
-        if let Some(pkt) = next_scheduled_loadcell_packet(&mut s, now_ms)? {
-            return Ok(Some(pkt));
-        }
-    }
-
-    let Some(link) = next_due_link(&s, now_ms) else {
-        return Ok(None);
-    };
-    mark_sensor_link_emitted(&mut s, link, now_ms);
-    next_scheduled_sensor_packet(&mut s, link, now_ms)
-}
-
-#[cfg(not(feature = "testing"))]
-pub fn handle_command(_cmd: &TelemetryCommand) -> bool {
-    false
-}
-
-#[cfg(not(feature = "testing"))]
-pub fn _next_state_aware_packet() -> TelemetryResult<Option<Packet>> {
-    unreachable!("flight sim only available with testing feature")
 }
 
 #[cfg(test)]
-mod tests {
-    #[cfg(feature = "testing")]
-    #[test]
-    fn automatic_abort_intent_requires_the_normal_dispatch_guard() {
-        let mut sim = super::FlightSimState::new();
-        let valves = sim.valves.clone();
-        let flight_state = sim.flight_state;
-        assert!(!sim.apply_command(&crate::types::TelemetryCommand::AutomaticAbort, 1_000));
-        assert_eq!(sim.valves, valves);
-        assert_eq!(sim.flight_state, flight_state);
-    }
+mod tests;
 
-    #[cfg(all(feature = "testing", feature = "hitl_mode"))]
-    #[test]
-    fn hitl_controls_are_forwarded_without_simulating_output_effects() {
-        use crate::types::TelemetryCommand::*;
-        let mut sim = super::FlightSimState::new();
-        let valves = sim.valves.clone();
-        for command in [
-            ToggleGroundStationControl,
-            ToggleAvBayUnderglow,
-            ToggleFlightBuzzer,
-            AdvanceFlightState,
-            RewindFlightState,
-            DeployParachute,
-            ExpandParachute,
-            EvaluationRelax,
-            EvaluationFocus,
-            EvaluationAbort,
-            MonitorAltitude,
-            Postinit,
-            RevokeMonitorAltitude,
-            ConsecutiveSamples,
-            RevokeConsecutiveSamples,
-            ResetFailures,
-            RevokeResetFailures,
-            ValidateMeasms,
-            RevokeValidateMeasms,
-        ] {
-            assert!(
-                !sim.apply_command(&command, 1_000),
-                "absorbed HITL control {command:?}"
-            );
-            assert_eq!(sim.valves, valves);
-        }
-    }
+#[cfg(test)]
+#[path = "flight_sim/attitude_tests.rs"]
+mod attitude_tests;
 
-    #[cfg(feature = "testing")]
-    #[test]
-    fn backend_sequence_commands_are_not_consumed_by_the_flight_simulator() {
-        use crate::types::TelemetryCommand::*;
-        for command in [
-            StartFill,
-            PauseFill,
-            CancelFill,
-            ValveSelfTest,
-            NitrogenTest,
-        ] {
-            assert!(!super::handle_command(&command));
-        }
-    }
-    #[cfg(feature = "testing")]
-    #[test]
-    fn queued_flight_state_is_prioritized_for_launch_clock_sync() {
-        let mut sim = super::FlightSimState::new();
-        sim.queue_umbilical_status(super::ActuatorBoardCommands::IgniterOn as u8, true, 1_000);
-        sim.queue_flight_state(1_000);
+#[cfg(test)]
+mod automatic_phase_tests;
 
-        let pkt = sim
-            .pop_next_queued()
-            .expect("queued flight state packet should be returned");
+#[cfg(test)]
+#[path = "flight_sim/origin_tests.rs"]
+mod origin_tests;
 
-        assert_eq!(
-            pkt.data_type(),
-            crate::telemetry_schema::data_type("FLIGHT_STATE")
-        );
-    }
+#[cfg(test)]
+#[path = "flight_sim/position_tests.rs"]
+mod position_tests;
 
-    #[cfg(feature = "testing")]
-    #[test]
-    fn housekeeping_queues_actuator_valve_states() {
-        let mut sim = super::FlightSimState::new();
-        sim.queue_housekeeping(1_000);
+#[cfg(test)]
+#[path = "flight_sim/expanded_plant_tests.rs"]
+mod expanded_plant_tests;
 
-        let mut actuator_statuses = std::collections::HashSet::new();
-        while let Some(pkt) = sim.queued.pop_front() {
-            if pkt.data_type() != crate::telemetry_schema::data_type("UMBILICAL_STATUS") {
-                continue;
-            }
-            if pkt.sender() != crate::types::Board::ActuatorBoard.sender_id() {
-                continue;
-            }
-            let payload = pkt.payload();
-            if let Some(cmd_id) = payload.first().copied() {
-                actuator_statuses.insert(cmd_id);
-            }
-        }
-
-        assert!(actuator_statuses.contains(&(super::ActuatorBoardCommands::NitrogenOpen as u8)));
-        assert!(actuator_statuses.contains(&(super::ActuatorBoardCommands::NitrousOpen as u8)));
-        assert!(actuator_statuses.contains(&(super::ActuatorBoardCommands::RetractPlumbing as u8)));
-    }
-
-    #[cfg(feature = "testing")]
-    #[test]
-    fn kalman_filter_packets_are_scheduled_for_the_matching_flight_phase() {
-        use crate::types::FlightState;
-
-        for state in [
-            FlightState::Startup,
-            FlightState::Idle,
-            FlightState::PreFill,
-            FlightState::FillTest,
-            FlightState::NitrogenFill,
-            FlightState::NitrousFill,
-            FlightState::Armed,
-            FlightState::Aborted,
-        ] {
-            let sequence = super::sensor_sequence_for_state(state, super::SimLink::AvBay);
-            assert!(
-                !sequence
-                    .iter()
-                    .any(|spec| spec.dtype == crate::telemetry_schema::data_type("ASCENT_STATE"))
-            );
-            assert!(
-                !sequence
-                    .iter()
-                    .any(|spec| spec.dtype == crate::telemetry_schema::data_type("DESCENT_STATE"))
-            );
-        }
-
-        for state in [
-            FlightState::Launch,
-            FlightState::Ascent,
-            FlightState::Coast,
-            FlightState::Apogee,
-        ] {
-            let sequence = super::sensor_sequence_for_state(state, super::SimLink::AvBay);
-            assert!(
-                sequence
-                    .iter()
-                    .any(|spec| spec.dtype == crate::telemetry_schema::data_type("ASCENT_STATE"))
-            );
-            assert!(
-                !sequence
-                    .iter()
-                    .any(|spec| spec.dtype == crate::telemetry_schema::data_type("DESCENT_STATE"))
-            );
-        }
-
-        for state in [
-            FlightState::ParachuteDeploy,
-            FlightState::Descent,
-            FlightState::Landed,
-            FlightState::Recovery,
-        ] {
-            let sequence = super::sensor_sequence_for_state(state, super::SimLink::AvBay);
-            assert!(
-                sequence
-                    .iter()
-                    .any(|spec| spec.dtype == crate::telemetry_schema::data_type("DESCENT_STATE"))
-            );
-            assert!(
-                !sequence
-                    .iter()
-                    .any(|spec| spec.dtype == crate::telemetry_schema::data_type("ASCENT_STATE"))
-            );
-        }
-    }
-
-    #[cfg(feature = "testing")]
-    #[test]
-    fn fill_system_schedule_is_separate_from_av_bay_schedule() {
-        use crate::types::FlightState;
-
-        let av_bay = super::sensor_sequence_for_state(FlightState::Idle, super::SimLink::AvBay);
-        let fill = super::sensor_sequence_for_state(FlightState::Idle, super::SimLink::FillSystem);
-
-        assert!(av_bay.iter().all(|spec| {
-            matches!(
-                spec.sender,
-                crate::types::Board::FlightComputer
-                    | crate::types::Board::PowerBoard
-                    | crate::types::Board::RFBoard
-            )
-        }));
-        assert!(fill.iter().all(|spec| {
-            matches!(
-                spec.sender,
-                crate::types::Board::DaqBoard
-                    | crate::types::Board::GatewayBoard
-                    | crate::types::Board::ValveBoard
-            )
-        }));
-        assert!(
-            fill.iter()
-                .any(|spec| spec.dtype == crate::telemetry_schema::data_type("FUEL_TANK_PRESSURE"))
-        );
-        assert!(
-            av_bay
-                .iter()
-                .any(|spec| spec.dtype == crate::telemetry_schema::data_type("IMU_DATA"))
-        );
-    }
-}
+#[cfg(test)]
+#[path = "flight_sim/sdk_model_tests.rs"]
+mod sdk_model_tests;

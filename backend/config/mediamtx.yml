@@ -1,5 +1,5 @@
 # Used with docker-compose.video.yml. Native installations must supply
-# indexed MTX_AUTHINTERNALUSERS_* variables and MTX_WEBRTCADDITIONALHOSTS.
+# MTX_AUTHHTTPADDRESS and MTX_WEBRTCADDITIONALHOSTS.
 logLevel: info
 rtsp: true
 rtspAddress: :8554
@@ -22,8 +22,14 @@ webrtcAddress: :8889
 webrtcLocalUDPAddress: :8189
 webrtcLocalTCPAddress: :8189
 webrtcIPsFromInterfaces: false
-# Fail closed until credentials are configured by the deployment.
-authInternalUsers: []
+# The station decides every publish, read and API request
+# (POST /api/video/relay-auth with the video password as user camera or
+# groundstation). Cameras may publish only after an operator starts them.
+# Deployments point MTX_AUTHHTTPADDRESS at the station; nothing answering
+# there refuses everything.
+authMethod: http
+authHTTPAddress: http://127.0.0.1:3000/api/video/relay-auth
+authHTTPExclude: []
 pathDefaults:
   source: publisher
   overridePublisher: false

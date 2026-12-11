@@ -21,6 +21,15 @@ additional clock messages while the model is paused. That path never calls
 still use the normal publication path. Failed, partial and decreasing model
 clock-file reads retain the last accepted monotonic value.
 
+Background board queries are paced on the same model clock: the read-only
+status refresh's two-second budget (and its ten-second re-query of a board
+network health marks unhealthy, and the 250 ms gate after a core-busy refusal),
+and the actuator readback refresh's one-second budget
+(`board_recovery::Stamp`). A Renode bay runs many times slower than real time,
+so wall-clock budgets there sent each board several queries per simulated
+second. Without the explicit clock file they stay on the wall clock. The
+unanswered-query backoff keeps its wall-clock windows.
+
 The audience programme computes its clock text using purpose time but retains
 host-wall timestamps for media scheduling and replay retention. Dashboard T-plus
 recognizes an unanchored elapsed sample and does not extrapolate it using browser

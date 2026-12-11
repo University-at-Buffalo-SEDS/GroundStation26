@@ -1,6 +1,6 @@
 # Shared checklists
 
-Open the Checklists tab. Every signed-in crew member can check or uncheck items.
+Open the Checklists tab. Every signed-in team member can check or uncheck items.
 GroundStation saves each change atomically in `backend/data/checklists.json`
 (`GS_CHECKLISTS_FILE` overrides this), including the completing account and timestamp.
 Open tabs refresh from the backend every second. Different-item updates merge on the
@@ -11,7 +11,7 @@ Application admins can manage multiple checklists, names, individual items and t
 required-before-launch setting. Setup, Pre-launch, Launch and Recovery are initial
 editable templates, not a fixed workflow. Add up to 32 checklists and 1024 total items.
 Changed item wording or sequence binding clears its old completion. Saving a stale template is rejected,
-so concurrent crew progress cannot be overwritten by an administrator's older page.
+so concurrent team progress cannot be overwritten by an administrator's older page.
 Cancel and reopen management to reload after a conflict.
 
 Launch enforcement is off initially. When enabled, every item in each selected

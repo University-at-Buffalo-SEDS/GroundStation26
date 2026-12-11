@@ -2,56 +2,65 @@
 name = "groundstation_backend"
 version = "0.1.0"
 edition = "2024"
+authors.workspace = true
 description.workspace = true
 license-file.workspace = true
 repository.workspace = true
 
 [features]
 raspberry_pi = ["rppal"]
-testing = []
-hitl_mode = []
 # Explicit MCU simulator clocks without changing operational/HITL policy.
 firmware_sim = []
-test_fire_mode = []
 
 [dependencies]
 gs-browser-assets = { path = "../shared/browser_assets" }
 paired_settings = { path = "../shared/paired_settings", features = ["sqlite-journal"] }
 gs-camera-discovery = { path = "../shared/camera_discovery" }
 gse_sequence = { path = "../shared/gse_sequence" }
+flight_predictor = { path = "../shared/flight_predictor" }
 axum = { workspace = true, features = ["ws"] }
-axum-server = { version = "0.8.0", features = ["tls-rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+axum-server = { version = "0.9.2", features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rcgen = "0.14.10"
 tokio.workspace = true
 serde_json.workspace = true
 rppal = { git = "https://gitlab.rylanswebsite.com/rylan-meilutis/rppal.git", branch = "main", optional = true }
-SEDSnet = { version = "4" }
+SEDSnet = { version = "10.0.1" }
 
-sqlx = { version = "0.9.0", features = ["runtime-tokio", "tls-rustls-ring", "sqlite"] }
+# SQLite only: no network TLS, so no sqlx TLS backend.
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"] }
 
-anyhow = "1.0.104"
+anyhow = "1.0.105"
+tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["fs", "compression-full"] }
-rand = "0.10.3"
+rand = "0.10.4"
 serde = { version = "1.0.229", features = ["derive"] }
 serialport = "4.10.1"
 crc32fast = "1"
+flate2 = "1"
+# RRLS outbox only: zstd-compressed SD transfer blocks (sd_download/relay.rs).
+zstd = { version = "0.14", default-features = false }
 futures = "0.3.34"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 libc = "0.2"
 if-addrs = "0.15.0"
 base64 = "0.23.1"
 ring = "0.17.14"
+# Station pairing (station_pairing/exchange.rs): SPAKE2 authenticates the
+# one-time code exchange. RustCrypto, MIT OR Apache-2.0.
+spake2 = "0.4.0"
 reqwest = { version = "0.13.5", default-features = true, features = ["json", "rustls"] }
 whatlang = "0.18.0"
-flexi_logger = "0.31.10"
-log = "0.4.34"
+flexi_logger = "0.32.0"
+log = "0.4.35"
 time = { version = "0.3.55", features = ["formatting", "macros", "parsing"] }
 opus = "0.4.0"
+codec2 = "0.3.1"
 
 [dev-dependencies]
-tower = { version = "0.5.3", features = ["util"] }
+# Paused/advanced clocks for deterministic timing tests (test builds only).
+tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
 
 [build-dependencies]
-SEDSnet = { version = "4", default-features = false, features = ["std"] }
+SEDSnet = { version = "10.0.1", default-features = false, features = ["std"] }

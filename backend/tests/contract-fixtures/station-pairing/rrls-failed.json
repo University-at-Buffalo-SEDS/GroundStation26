@@ -1,0 +1,26 @@
+{
+  "can_manage": true,
+  "error": null,
+  "exchange": {
+    "attempts_left": null,
+    "code": null,
+    "expires_in_ms": 89998,
+    "message": "The primary's answer did not match this code: it was mistyped, has expired or was used up, or another station answered. Nothing was saved. Check the code on the primary and enter it again.",
+    "peer_url": null,
+    "phase": "failed"
+  },
+  "fingerprint": null,
+  "paired": false,
+  "peers": [],
+  "primary_link": {
+    "available": false,
+    "connected": true,
+    "reason": "station is not paired"
+  },
+  "radio_available": true,
+  "restart_required": false,
+  "role": "rrls",
+  "source": null,
+  "station_id": null,
+  "unpair_available": false
+}

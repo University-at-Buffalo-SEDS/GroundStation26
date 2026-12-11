@@ -33,7 +33,16 @@ impl DatasetBudget {
     pub(crate) fn open(database: &Path) -> Result<Arc<Self>> {
         Self::open_limits(database, MAX_DATASET_BYTES, MAX_DATABASE_BYTES)
     }
-    fn open_limits(database: &Path, limit: u64, max_database: u64) -> Result<Arc<Self>> {
+    /// A second database in the same dataset (e.g. the buildings bundle) with
+    /// its own, smaller main-file cap; every file still counts toward the cap.
+    pub(crate) fn open_with_database_cap(database: &Path, max_database: u64) -> Result<Arc<Self>> {
+        Self::open_limits(
+            database,
+            MAX_DATASET_BYTES,
+            max_database.min(MAX_DATABASE_BYTES),
+        )
+    }
+    pub(crate) fn open_limits(database: &Path, limit: u64, max_database: u64) -> Result<Arc<Self>> {
         let parent = database
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -146,6 +155,19 @@ impl DatasetBudget {
         );
         Ok(())
     }
+    /// Whether a temporary copy of `bytes` (a compacted bundle) fits beside
+    /// everything already in the dataset. The copy is built with both
+    /// databases out of WAL mode (prune::compact), so no WAL accompanies it.
+    pub(crate) fn admits_copy(&self, bytes: u64) -> Result<()> {
+        let (mut other, mut total) = (0u64, 0u64);
+        self.visit(&self.root, &mut other, &mut total)?;
+        ensure!(
+            bytes <= self.max_database
+                && total.saturating_add(bytes).saturating_add(AUXILIARY_BYTES) < self.limit,
+            "RRLS dataset cap leaves no room for a compacted copy ({bytes} bytes); nothing was changed"
+        );
+        Ok(())
+    }
     pub(crate) async fn checkpoint(&self, pool: &SqlitePool) -> Result<()> {
         self.check(512)?;
         let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -218,9 +240,15 @@ mod tests {
         let inherited = first._lock.try_clone().unwrap();
         let owner = first.clone();
         drop(first);
-        assert!(DatasetBudget::open(&path).is_err(), "live dataset owner still excludes another downloader");
+        assert!(
+            DatasetBudget::open(&path).is_err(),
+            "live dataset owner still excludes another downloader"
+        );
         drop(owner);
-        drop(DatasetBudget::open(&path).expect("last owner releases the lock without waiting for an unrelated child exec"));
+        drop(
+            DatasetBudget::open(&path)
+                .expect("last owner releases the lock without waiting for an unrelated child exec"),
+        );
         drop(inherited);
         fs::remove_dir_all(root).unwrap();
     }

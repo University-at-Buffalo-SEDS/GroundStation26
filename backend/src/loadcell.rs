@@ -1,3 +1,4 @@
+pub mod mcp_reference;
 pub mod mission;
 use crate::fill_targets::FillTargetsConfig;
 use crate::layout::ValueFormatter;
@@ -5,6 +6,15 @@ use crate::types::FlightState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+mod fit;
+mod migration;
+mod thermal;
+mod update;
+pub use fit::*;
+pub use migration::*;
+pub use thermal::*;
+pub use update::*;
 
 pub const DEFAULT_FULL_MASS_KG: f32 = 10.0;
 pub const CALIBRATION_CAPTURE_TARGET_SAMPLES: usize = 200;
@@ -15,12 +25,28 @@ pub const RAW_PRESSURE_TRANSDUCER_DATA_TYPE: &str = "IADC";
 pub const DERIVED_WEIGHT_DATA_TYPE: &str = "LOADCELL_WEIGHT_KG";
 pub const DERIVED_FILL_PERCENT_DATA_TYPE: &str = "LOADCELL_FILL_PERCENT";
 pub const DERIVED_PRESSURE_TRANSDUCER_CALIBRATED_DATA_TYPE: &str = "PRESSURE_TRANSDUCER_CALIBRATED";
-#[cfg(feature = "testing")]
-const DEFAULT_LOADCELL_CALIBRATION_FILENAME: &str = "loadcell_calibration_testing.json";
-#[cfg(all(not(feature = "testing"), feature = "test_fire_mode"))]
-const DEFAULT_LOADCELL_CALIBRATION_FILENAME: &str = "loadcell_calibration_test_fire.json";
-#[cfg(all(not(feature = "testing"), not(feature = "test_fire_mode")))]
-const DEFAULT_LOADCELL_CALIBRATION_FILENAME: &str = "loadcell_calibration.json";
+/// The combustion chamber PT's calibration channel (`extra_channels`) and
+/// tab sensor: psi = f(DAQ chamber connector volts,
+/// `COMBUSTION_CHAMBER_VOLTAGE`), published as
+/// `COMBUSTION_CHAMBER_PRESSURE_CALIBRATED`. Display and record only.
+pub const CHAMBER_CHANNEL: &str = "chamber";
+pub const CHAMBER_SENSOR: &str = "CHAMBER_PT";
+pub const CHAMBER_VOLTAGE_DATA_TYPE: &str = "COMBUSTION_CHAMBER_VOLTAGE";
+pub const DERIVED_CHAMBER_CALIBRATED_DATA_TYPE: &str = "COMBUSTION_CHAMBER_PRESSURE_CALIBRATED";
+fn default_loadcell_calibration_filename() -> &'static str {
+    calibration_filename_for(crate::runtime_mode::current())
+}
+
+/// The calibration file a station mode uses. The integrated ground test
+/// fires on the test stand's load cell, so it shares test fire's file.
+pub(crate) fn calibration_filename_for(mode: crate::station_mode::Mode) -> &'static str {
+    use crate::station_mode::Mode;
+    match mode {
+        Mode::Testing => "loadcell_calibration_testing.json",
+        Mode::TestFire | Mode::IntegratedGroundTest => "loadcell_calibration_test_fire.json",
+        Mode::Normal | Mode::Hitl => "loadcell_calibration.json",
+    }
+}
 
 const ALL_CALIBRATION_FIT_MODES: [&str; 9] = [
     "best",
@@ -97,6 +123,13 @@ pub struct PointIadc {
 pub struct CalibrationPoint {
     pub expected: f32,
     pub raw: f32,
+    /// Sensors with `repeat_points`: whether the load was going `up` or
+    /// `down` when the point was captured. Information only, never in a fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    /// When the point was captured (the capturing client's wall clock, ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -109,6 +142,15 @@ pub struct GenericCalibrationChannel {
     pub points: Vec<CalibrationPoint>,
     #[serde(default)]
     pub fit: Option<FitMeta>,
+    /// MCP3564R reference (V) this KG1000/KG50 calibration is expressed in
+    /// (`mcp_reference`). Missing in a file: fitted under the nominal 2.4 V.
+    /// `None` in memory: made under the station's current reference. Other
+    /// channels do not carry it.
+    #[serde(
+        default = "mcp_reference::legacy_fitted",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fitted_mcp_vref_v: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +185,9 @@ pub struct Kg50InputProfile {
 pub struct LoadcellCalibrationFile {
     #[serde(default)]
     pub kg50_input: Kg50Input,
+    /// Revision of `kg50_input`; never moves backwards. See `kg50_input_packet`.
+    #[serde(default)]
+    pub kg50_input_stamp_ms: u64,
     #[serde(default)]
     pub kg50_input_profiles: BTreeMap<String, Kg50InputProfile>,
     #[serde(default)]
@@ -176,17 +221,44 @@ pub struct LoadcellCalibrationFile {
     pub weights_kg: Vec<f32>,
     #[serde(default)]
     pub extra_channels: BTreeMap<String, GenericCalibrationChannel>,
+    /// A chamber pressure transducer is connected to the DAQ (P4). Off: the
+    /// chamber reads "not installed" instead of 0 psig and its no-signal
+    /// input fault is not raised. Station-side only; missing means installed.
+    #[serde(default = "default_chamber_pt_installed")]
+    pub chamber_pt_installed: bool,
+    /// The DAQ's MCP3564R reference in volts, sent as DAQ_MCP_REFERENCE. Every
+    /// MCP3564R volt the DAQ publishes is code x this / 2^23; changing it
+    /// converts the load-cell calibrations (`mcp_reference`). Nominal 2.4.
+    #[serde(default = "mcp_reference::nominal")]
+    pub mcp_vref_v: f32,
+    /// Operator note shown with the reference (e.g. how it was measured);
+    /// empty for none.
+    #[serde(default)]
+    pub mcp_vref_note: String,
+    /// Station wall-clock ms when `mcp_vref_v` last changed; 0 when it has not
+    /// changed since this field existed. A capture whose samples start before
+    /// it was read under the previous reference and is refused.
+    #[serde(default)]
+    pub mcp_vref_changed_ms: u64,
+    /// Revision of this document. Every write of the calibration file through
+    /// `save`/`save_guarded` adds one, so a writer that edits what it loaded
+    /// (the calibration editor, API captures) sends the revision it loaded and
+    /// is refused when the station's has moved on (`merge_channel_update`,
+    /// `check_base`). A file saved before revisions existed loads as 0.
+    #[serde(default)]
+    pub revision: u64,
 }
 
 impl Default for LoadcellCalibrationFile {
     fn default() -> Self {
         Self {
             kg50_input: Kg50Input::default(),
+            kg50_input_stamp_ms: 0,
             kg50_input_profiles: BTreeMap::new(),
             noise: BTreeMap::new(),
             temperature_captures: BTreeMap::new(),
             thermal: BTreeMap::new(),
-            version: default_calibration_version(),
+            version: CALIBRATION_VERSION,
             full_mass_kg: Some(DEFAULT_FULL_MASS_KG),
             ch1: ChannelLinear {
                 m: Some(1.0),
@@ -210,1491 +282,54 @@ impl Default for LoadcellCalibrationFile {
             }),
             weights_kg: Vec::new(),
             extra_channels: BTreeMap::new(),
+            chamber_pt_installed: true,
+            mcp_vref_v: mcp_reference::NOMINAL_MCP_VREF_V,
+            mcp_vref_note: String::new(),
+            mcp_vref_changed_ms: 0,
+            revision: 0,
         }
     }
 }
 
+/// Version 2: KG1000 (`ch1`) and AMP2 KG50 (`kg50`) values are ADC-pin volts
+/// and fits are kg = f(volts). Version 1 stored the DAQ's legacy raw scale.
+pub const CALIBRATION_VERSION: u32 = 2;
+
+/// A file without a version field predates versioning: legacy raw scale.
 fn default_calibration_version() -> u32 {
     1
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CalibrationSensorSpec {
-    pub id: String,
-    pub label: String,
-    pub data_type: String,
-    pub channel: String,
-    pub fit_color: String,
-    pub raw_label: String,
-    pub expected_label: String,
-    pub fit_modes: Vec<String>,
-    #[serde(default)]
-    pub formatter: Option<ValueFormatter>,
+fn default_chamber_pt_installed() -> bool {
+    true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CalibrationTabLayout {
-    pub capture_target_samples: usize,
-    pub fit_modes: Vec<String>,
-    pub sensors: Vec<CalibrationSensorSpec>,
+/// Exact legacy-raw to ADC-pin-volts factor for the DAQ amplified inputs.
+/// DAQ `mcp3564r_code_to_voltage(code) = code * 2.4 / 2^23` (internal 2.4 V
+/// reference, unity gain) and the historical `mcp3564r_code_to_raw_value(code)
+/// = code * 2.2104 / 2^24 * 2 / 16 = code * 2.2104 / 2^27`, so
+/// volts / raw = (2.4 / 2^23) / (2.2104 / 2^27) = 38.4 / 2.2104 = 16000 / 921.
+pub const LEGACY_RAW_TO_VOLTS: f64 = 16000.0 / 921.0;
+
+/// Volts for a value recorded on the legacy raw scale.
+pub fn legacy_raw_to_volts(raw: f32) -> f32 {
+    (raw as f64 * LEGACY_RAW_TO_VOLTS) as f32
 }
 
-pub fn calibration_tab_layout() -> CalibrationTabLayout {
-    let fit_modes: Vec<String> = ALL_CALIBRATION_FIT_MODES
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-    if let Some(config) = load_calibration_tab_layout_from_file() {
-        return config;
-    }
-    CalibrationTabLayout {
-        capture_target_samples: CALIBRATION_CAPTURE_TARGET_SAMPLES,
-        fit_modes: fit_modes.clone(),
-        sensors: vec![
-            CalibrationSensorSpec {
-                id: "KG1000".to_string(),
-                label: "1000kg".to_string(),
-                data_type: "KG1000".to_string(),
-                channel: "ch1".to_string(),
-                fit_color: "#22d3ee".to_string(),
-                raw_label: "Raw".to_string(),
-                expected_label: "kg".to_string(),
-                fit_modes: fit_modes.clone(),
-                formatter: Some(ValueFormatter {
-                    kind: None,
-                    precision: Some(7),
-                    prefix: None,
-                    suffix: None,
-                }),
-            },
-            CalibrationSensorSpec {
-                id: "KG50".to_string(),
-                label: "50kg".to_string(),
-                data_type: "KG50".to_string(),
-                channel: "kg50".to_string(),
-                fit_color: "#f59e0b".to_string(),
-                raw_label: "Raw".to_string(),
-                expected_label: "kg".to_string(),
-                fit_modes: fit_modes.clone(),
-                formatter: Some(ValueFormatter {
-                    kind: None,
-                    precision: Some(7),
-                    prefix: None,
-                    suffix: None,
-                }),
-            },
-            CalibrationSensorSpec {
-                id: "IADC".to_string(),
-                label: "Tank Pressure".to_string(),
-                data_type: "FUEL_TANK_PRESSURE".to_string(),
-                channel: "iadc".to_string(),
-                fit_color: "#a78bfa".to_string(),
-                raw_label: "Raw".to_string(),
-                expected_label: "psi".to_string(),
-                fit_modes,
-                formatter: Some(ValueFormatter {
-                    kind: None,
-                    precision: Some(7),
-                    prefix: None,
-                    suffix: None,
-                }),
-            },
-        ],
+fn scale_x(value: &mut Option<f32>, k: f64) {
+    if let Some(v) = value {
+        *v = (*v as f64 * k) as f32;
     }
 }
 
-fn calibration_config_path() -> PathBuf {
-    if let Ok(path) = std::env::var("GS_CALIBRATION_CONFIG_PATH") {
-        return PathBuf::from(path);
-    }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("config")
-        .join("calibration_config.json")
-}
-
-fn load_calibration_tab_layout_from_file() -> Option<CalibrationTabLayout> {
-    let path = calibration_config_path();
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<CalibrationTabLayout>(&raw).ok()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct OldSensorCalibration {
-    sensor_id: String,
-    slope: f32,
-    intercept: f32,
-    zero_raw: Option<f32>,
-    span_raw: Option<f32>,
-    span_known_kg: Option<f32>,
-    enabled: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct OldCalibrationFile {
-    version: u32,
-    full_mass_kg: f32,
-    sensors: Vec<OldSensorCalibration>,
-}
-
-fn calibration_path() -> PathBuf {
-    if let Ok(path) = std::env::var("GS_LOADCELL_CALIBRATION_PATH") {
-        return PathBuf::from(path);
-    }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    #[cfg(feature = "testing")]
-    {
-        manifest_dir
-            .join("calibration")
-            .join(DEFAULT_LOADCELL_CALIBRATION_FILENAME)
-    }
-    #[cfg(not(feature = "testing"))]
-    {
-        manifest_dir
-            .join("data")
-            .join(DEFAULT_LOADCELL_CALIBRATION_FILENAME)
-    }
-}
-
-fn from_old_format(old: OldCalibrationFile) -> LoadcellCalibrationFile {
-    let mut cfg = LoadcellCalibrationFile {
-        full_mass_kg: Some(old.full_mass_kg.max(0.001)),
-        ..LoadcellCalibrationFile::default()
-    };
-    for s in old.sensors {
-        if s.sensor_id.as_str() == "KG1000" {
-            cfg.ch1.m = Some(s.slope);
-            cfg.ch1.b = Some(s.intercept);
-            cfg.ch1_zero_raw = s.zero_raw;
-            if let (Some(raw), Some(kg)) = (s.span_raw, s.span_known_kg) {
-                cfg.points_ch1.push(PointCh1 { kg, ch1_raw: raw });
-            }
-        }
-    }
-    cfg
-}
-
-pub fn load_or_default() -> LoadcellCalibrationFile {
-    let path = calibration_path();
-    let mut cfg = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<LoadcellCalibrationFile>(&raw).ok())
-        .or_else(|| {
-            std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<OldCalibrationFile>(&raw).ok())
-                .map(from_old_format)
-        })
-        .unwrap_or_default();
-    normalize_calibration(&mut cfg);
-    let _ = save(&cfg);
-    cfg
-}
-
-fn sync_legacy_channels_into_extra(cfg: &mut LoadcellCalibrationFile) {
-    let ch1 = cfg.extra_channels.entry("ch1".to_string()).or_default();
-    if ch1.points.is_empty() && !cfg.points_ch1.is_empty() {
-        ch1.points = cfg
-            .points_ch1
-            .iter()
-            .map(|point| CalibrationPoint {
-                expected: point.kg,
-                raw: point.ch1_raw,
-            })
-            .collect();
-    }
-    if ch1.linear.m.is_none() && ch1.linear.b.is_none() {
-        ch1.linear = cfg.ch1.clone();
-    }
-    if ch1.zero_raw.is_none() {
-        ch1.zero_raw = cfg.ch1_zero_raw;
-    }
-    if ch1.fit.is_none() {
-        ch1.fit = cfg.ch1_fit.clone();
-    }
-
-    let iadc = cfg.extra_channels.entry("iadc".to_string()).or_default();
-    if iadc.points.is_empty() && !cfg.points_iadc.is_empty() {
-        iadc.points = cfg
-            .points_iadc
-            .iter()
-            .map(|point| CalibrationPoint {
-                expected: point.expected,
-                raw: point.iadc_raw,
-            })
-            .collect();
-    }
-    if iadc.linear.m.is_none() && iadc.linear.b.is_none() {
-        iadc.linear = cfg.iadc.clone();
-    }
-    if iadc.zero_raw.is_none() {
-        iadc.zero_raw = cfg.iadc_zero_raw;
-    }
-    if iadc.fit.is_none() {
-        iadc.fit = cfg.iadc_fit.clone();
-    }
-}
-
-fn sync_extra_channels_into_legacy(cfg: &mut LoadcellCalibrationFile) {
-    if let Some(ch1) = cfg.extra_channels.get("ch1") {
-        cfg.ch1 = ch1.linear.clone();
-        cfg.ch1_zero_raw = ch1.zero_raw;
-        cfg.ch1_fit = ch1.fit.clone();
-        cfg.points_ch1 = ch1
-            .points
-            .iter()
-            .map(|point| PointCh1 {
-                kg: point.expected,
-                ch1_raw: point.raw,
-            })
-            .collect();
-    }
-
-    if let Some(iadc) = cfg.extra_channels.get("iadc") {
-        cfg.iadc = iadc.linear.clone();
-        cfg.iadc_zero_raw = iadc.zero_raw;
-        cfg.iadc_fit = iadc.fit.clone();
-        cfg.points_iadc = iadc
-            .points
-            .iter()
-            .map(|point| PointIadc {
-                expected: point.expected,
-                iadc_raw: point.raw,
-            })
-            .collect();
-    }
-}
-
-pub fn normalize_calibration(cfg: &mut LoadcellCalibrationFile) {
-    if cfg.kg50_input == Kg50Input::Amp2 {
-        cfg.extra_channels
-            .entry("kg50".into())
-            .or_insert_with(|| GenericCalibrationChannel {
-                linear: ChannelLinear {
-                    m: Some(1.0),
-                    b: Some(0.0),
-                },
-                ..Default::default()
-            });
-    }
-    sync_legacy_channels_into_extra(cfg);
-    sync_extra_channels_into_legacy(cfg);
-    update_weights_kg(cfg);
-}
-
-/// Switch calibration coordinates with the physical input, retaining both profiles.
-pub fn switch_kg50_input(cfg: &mut LoadcellCalibrationFile, input: Kg50Input) {
-    if input == cfg.kg50_input {
-        return;
-    }
-    let previous = Kg50InputProfile {
-        channel: cfg.extra_channels.remove("kg50"),
-        thermal: cfg.thermal.remove("KG50"),
-        noise: cfg.noise.remove("KG50"),
-        captures: cfg.temperature_captures.remove("KG50").unwrap_or_default(),
-    };
-    cfg.kg50_input_profiles
-        .insert(cfg.kg50_input.key().into(), previous);
-    let next = cfg
-        .kg50_input_profiles
-        .remove(input.key())
-        .unwrap_or_default();
-    if let Some(v) = next.channel {
-        cfg.extra_channels.insert("kg50".into(), v);
-    }
-    if let Some(v) = next.thermal {
-        cfg.thermal.insert("KG50".into(), v);
-    }
-    if let Some(v) = next.noise {
-        cfg.noise.insert("KG50".into(), v);
-    }
-    cfg.temperature_captures
-        .insert("KG50".into(), next.captures);
-    cfg.kg50_input = input;
-    normalize_calibration(cfg);
-}
-
-/// DAQ's legacy calibration packets apply only to physical AMP2 SD records.
-/// P6 SD records keep differential volts; its mass calibration is backend-owned.
-pub fn amp2_calibration(cfg: &LoadcellCalibrationFile) -> LoadcellCalibrationFile {
-    let mut result = cfg.clone();
-    switch_kg50_input(&mut result, Kg50Input::Amp2);
-    result
-}
-
-pub fn selected_kg50_value(
-    input: Kg50Input,
-    data_type: &str,
-    values: &[Option<f32>],
-) -> Option<f32> {
-    match (input, data_type) {
-        (Kg50Input::Amp2, "KG50") => values.first().copied().flatten(),
-        (Kg50Input::P6Differential, "DAQ_KG50_SELECTED") if values.first() == Some(&Some(1.0)) => {
-            values.get(1).copied().flatten()
-        }
-        _ => None,
-    }
-    .filter(|v| v.is_finite())
-}
-
-/// A UI save is explicitly scoped to one calibration channel. Everything else
-/// comes from the authoritative current file, never the client's cached copy.
-#[derive(Debug, Deserialize)]
-pub struct CalibrationUpdate {
-    pub channel: String,
-    pub calibration: LoadcellCalibrationFile,
-}
-
-pub fn merge_channel_update(
-    current: &LoadcellCalibrationFile,
-    update: &CalibrationUpdate,
-) -> Result<LoadcellCalibrationFile, String> {
-    let channel = update.channel.as_str();
-    let sensor = match channel {
-        "ch1" => "KG1000",
-        "kg50" => "KG50",
-        "iadc" => "IADC",
-        _ => return Err("Unknown calibration channel".into()),
-    };
-    if channel == "kg50" && update.calibration.kg50_input != current.kg50_input {
-        return Err("50 kg input changed; reload calibration before saving".into());
-    }
-    let incoming = &update.calibration;
-    let mut result = current.clone();
-    // An omitted selected channel means an explicit reset. Keep an empty entry
-    // so normalization cannot resurrect its old legacy slope, zero or points.
-    result.extra_channels.insert(
-        channel.into(),
-        incoming
-            .extra_channels
-            .get(channel)
-            .cloned()
-            .unwrap_or_default(),
-    );
-    result.thermal.remove(sensor);
-    if let Some(value) = incoming.thermal.get(sensor) {
-        result.thermal.insert(sensor.into(), value.clone());
-    }
-    result.noise.remove(sensor);
-    if let Some(value) = incoming.noise.get(sensor) {
-        result.noise.insert(sensor.into(), value.clone());
-    }
-    result.temperature_captures.remove(sensor);
-    if let Some(value) = incoming.temperature_captures.get(sensor) {
-        result
-            .temperature_captures
-            .insert(sensor.into(), value.clone());
-    }
-    // Make the selected authoritative generic channel agree with legacy fields
-    // before migration normalization (including explicit zero/fit removal).
-    sync_extra_channels_into_legacy(&mut result);
-    normalize_calibration(&mut result);
-    validate_thermal(&result)?;
-    Ok(result)
-}
-
-pub fn save(cfg: &LoadcellCalibrationFile) -> Result<(), String> {
-    save_at(cfg, &calibration_path())
-}
-
-pub(crate) fn save_at(cfg: &LoadcellCalibrationFile, path: &std::path::Path) -> Result<(), String> {
-    use std::io::Write;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(std::path::Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all({parent:?}): {e}"))?;
-    let raw =
-        serde_json::to_string_pretty(cfg).map_err(|e| format!("serialize calibration: {e}"))?;
-    if let Ok(previous) = std::fs::read(&path) {
-        if previous == raw.as_bytes() {
-            return Ok(());
-        }
-        let backups = path
-            .parent()
-            .unwrap_or(std::path::Path::new("."))
-            .join("calibration_backups");
-        std::fs::create_dir_all(&backups)
-            .map_err(|e| format!("create calibration backups: {e}"))?;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
-        let backup = backups.join(format!(
-            "{}-{stamp}.json",
-            path.file_stem().unwrap_or_default().to_string_lossy()
-        ));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&backup)
-            .map_err(|e| format!("create calibration backup: {e}"))?;
-        file.write_all(&previous)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| format!("save calibration backup: {e}"))?;
-        #[cfg(unix)]
-        std::fs::File::open(&backups)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|e| format!("sync calibration backups: {e}"))?;
-    }
-    let temporary = path.with_extension("json.tmp");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&temporary)
-        .map_err(|e| format!("open calibration temporary file: {e}"))?;
-    file.write_all(raw.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|e| format!("write calibration {path:?}: {e}"))?;
-    std::fs::rename(&temporary, path).map_err(|e| format!("replace calibration {path:?}: {e}"))?;
-    #[cfg(unix)]
-    std::fs::File::open(parent)
-        .and_then(|dir| dir.sync_all())
-        .map_err(|e| format!("sync calibration directory: {e}"))?;
-    Ok(())
-}
-
-fn points_for_channel(
-    cfg: &LoadcellCalibrationFile,
-    channel: &CalibrationChannel,
-) -> Vec<(f64, f64)> {
-    match channel {
-        CalibrationChannel::Custom(key) => cfg
-            .extra_channels
-            .get(key)
-            .map(|channel| {
-                let mut points: Vec<(f64, f64)> = channel
-                    .points
-                    .iter()
-                    .map(|p| (p.raw as f64, p.expected as f64))
-                    .collect();
-                if let Some(zero_raw) = channel.zero_raw {
-                    points.push((zero_raw as f64, 0.0));
-                }
-                points
-            })
-            .unwrap_or_default(),
-    }
-}
-
-fn channel_linear_mut<'a>(
-    cfg: &'a mut LoadcellCalibrationFile,
-    channel: &CalibrationChannel,
-) -> &'a mut ChannelLinear {
-    match channel {
-        CalibrationChannel::Custom(key) => {
-            &mut cfg.extra_channels.entry(key.clone()).or_default().linear
-        }
-    }
-}
-
-fn zero_raw_mut<'a>(
-    cfg: &'a mut LoadcellCalibrationFile,
-    channel: &CalibrationChannel,
-) -> &'a mut Option<f32> {
-    match channel {
-        CalibrationChannel::Custom(key) => {
-            &mut cfg.extra_channels.entry(key.clone()).or_default().zero_raw
-        }
-    }
-}
-
-fn fit_meta_mut<'a>(
-    cfg: &'a mut LoadcellCalibrationFile,
-    channel: &CalibrationChannel,
-) -> &'a mut Option<FitMeta> {
-    match channel {
-        CalibrationChannel::Custom(key) => {
-            &mut cfg.extra_channels.entry(key.clone()).or_default().fit
-        }
-    }
-}
-
-fn update_weights_kg(cfg: &mut LoadcellCalibrationFile) {
-    let mut values: Vec<f32> = cfg
-        .points_ch1
-        .iter()
-        .map(|p| p.kg)
-        .chain(cfg.points_iadc.iter().map(|p| p.expected))
-        .chain(
-            cfg.extra_channels
-                .values()
-                .flat_map(|channel| channel.points.iter().map(|p| p.expected)),
-        )
-        .filter(|v| v.is_finite())
-        .collect();
-    values.sort_by(f32::total_cmp);
-    values.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
-    cfg.weights_kg = values;
-}
-
-pub fn upsert_point(
-    cfg: &mut LoadcellCalibrationFile,
-    channel: CalibrationChannel,
-    expected: f32,
-    raw: f32,
-) {
-    match &channel {
-        CalibrationChannel::Custom(key) => {
-            let channel = cfg.extra_channels.entry(key.clone()).or_default();
-            if let Some(p) = channel
-                .points
-                .iter_mut()
-                .find(|p| (p.expected - expected).abs() < 1e-6)
-            {
-                p.raw = raw;
-            } else {
-                channel.points.push(CalibrationPoint { expected, raw });
-            }
-        }
-    }
-    sync_extra_channels_into_legacy(cfg);
-    update_weights_kg(cfg);
-}
-
-pub fn capture_zero(cfg: &mut LoadcellCalibrationFile, sensor_id: &str, raw: f32) {
-    let channel = CalibrationChannel::from_str(sensor_id);
-    *zero_raw_mut(cfg, &channel) = Some(raw);
-    sync_extra_channels_into_legacy(cfg);
-}
-
-pub fn capture_span(cfg: &mut LoadcellCalibrationFile, sensor_id: &str, raw: f32, known_kg: f32) {
-    let channel = CalibrationChannel::from_str(sensor_id);
-    upsert_point(cfg, channel.clone(), known_kg, raw);
-    let mode = if zero_raw(&channel, cfg).is_some() {
-        FitMode::LinearZero
-    } else {
-        FitMode::Linear
-    };
-    let _ = refit_channel(cfg, channel, mode);
-}
-
-fn zero_raw(channel: &CalibrationChannel, cfg: &LoadcellCalibrationFile) -> Option<f32> {
-    match channel {
-        CalibrationChannel::Custom(key) => cfg.extra_channels.get(key).and_then(|c| c.zero_raw),
-    }
-}
-
-fn fit_line(xs: &[f64], ys: &[f64]) -> Result<(f64, f64), String> {
-    let n = xs.len() as f64;
-    let sx: f64 = xs.iter().sum();
-    let sy: f64 = ys.iter().sum();
-    let sxx: f64 = xs.iter().map(|x| x * x).sum();
-    let sxy: f64 = xs.iter().zip(ys).map(|(x, y)| x * y).sum();
-    let denom = n * sxx - sx * sx;
-    if denom.abs() < 1e-18 {
-        return Err("degenerate points for linear fit".to_string());
-    }
-    let m = (n * sxy - sx * sy) / denom;
-    let b = (sy - m * sx) / n;
-    Ok((m, b))
-}
-
-fn fit_line_through_zero(xs: &[f64], ys: &[f64]) -> Result<f64, String> {
-    let denom: f64 = xs.iter().map(|x| x * x).sum();
-    if denom.abs() < 1e-18 {
-        return Err("degenerate points for linear-zero fit".to_string());
-    }
-    Ok(xs.iter().zip(ys).map(|(x, y)| x * y).sum::<f64>() / denom)
-}
-
-fn fit_poly2(xs: &[f64], ys: &[f64]) -> Result<(f64, f64, f64), String> {
-    let n = xs.len() as f64;
-    let sx: f64 = xs.iter().sum();
-    let sx2: f64 = xs.iter().map(|x| x * x).sum();
-    let sx3: f64 = xs.iter().map(|x| x * x * x).sum();
-    let sx4: f64 = xs.iter().map(|x| x * x * x * x).sum();
-    let sy: f64 = ys.iter().sum();
-    let sxy: f64 = xs.iter().zip(ys).map(|(x, y)| x * y).sum();
-    let sx2y: f64 = xs.iter().zip(ys).map(|(x, y)| x * x * y).sum();
-
-    let a11 = sx4;
-    let a12 = sx3;
-    let a13 = sx2;
-    let a21 = sx3;
-    let mut a22 = sx2;
-    let mut a23 = sx;
-    let a31 = sx2;
-    let mut a32 = sx;
-    let mut a33 = n;
-    let b1 = sx2y;
-    let mut b2 = sxy;
-    let mut b3 = sy;
-
-    if a11.abs() < 1e-18 {
-        return Err("degenerate points for poly2 fit".to_string());
-    }
-    let f21 = a21 / a11;
-    let f31 = a31 / a11;
-    a22 -= f21 * a12;
-    a23 -= f21 * a13;
-    b2 -= f21 * b1;
-    a32 -= f31 * a12;
-    a33 -= f31 * a13;
-    b3 -= f31 * b1;
-
-    if a22.abs() < 1e-18 {
-        return Err("degenerate points for poly2 fit".to_string());
-    }
-    let f32 = a32 / a22;
-    a33 -= f32 * a23;
-    b3 -= f32 * b2;
-    if a33.abs() < 1e-18 {
-        return Err("degenerate points for poly2 fit".to_string());
-    }
-
-    let c = b3 / a33;
-    let b = (b2 - a23 * c) / a22;
-    let a = (b1 - a12 * b - a13 * c) / a11;
-    Ok((a, b, c))
-}
-
-fn fit_poly2_through_zero(xs: &[f64], ys: &[f64]) -> Result<(f64, f64), String> {
-    let sx2: f64 = xs.iter().map(|x| x * x).sum();
-    let sx3: f64 = xs.iter().map(|x| x * x * x).sum();
-    let sx4: f64 = xs.iter().map(|x| x * x * x * x).sum();
-    let sxy: f64 = xs.iter().zip(ys).map(|(x, y)| x * y).sum();
-    let sx2y: f64 = xs.iter().zip(ys).map(|(x, y)| x * x * y).sum();
-    let det = sx4 * sx2 - sx3 * sx3;
-    if det.abs() < 1e-18 {
-        return Err("degenerate points for poly2-zero fit".to_string());
-    }
-    let a = (sx2y * sx2 - sxy * sx3) / det;
-    let b = (sx4 * sxy - sx3 * sx2y) / det;
-    Ok((a, b))
-}
-
-fn solve_linear_system(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Result<Vec<f64>, String> {
-    let n = a.len();
-    if n == 0 || b.len() != n || a.iter().any(|row| row.len() != n) {
-        return Err("invalid linear system dimensions".to_string());
-    }
-    for i in 0..n {
-        let mut pivot = i;
-        let mut max_abs = a[i][i].abs();
-        for (r, row) in a.iter().enumerate().skip(i + 1) {
-            let v = row[i].abs();
-            if v > max_abs {
-                max_abs = v;
-                pivot = r;
-            }
-        }
-        if max_abs < 1e-18 {
-            return Err("degenerate system".to_string());
-        }
-        if pivot != i {
-            a.swap(i, pivot);
-            b.swap(i, pivot);
-        }
-        let pivot_val = a[i][i];
-        for item in a[i].iter_mut().skip(i) {
-            *item /= pivot_val;
-        }
-        b[i] /= pivot_val;
-        for r in 0..n {
-            if r == i {
-                continue;
-            }
-            let factor = a[r][i];
-            if factor.abs() < 1e-18 {
-                continue;
-            }
-            let pivot_tail = a[i][i..].to_vec();
-            for (dest, pivot_entry) in a[r].iter_mut().skip(i).zip(pivot_tail.iter()) {
-                *dest -= factor * *pivot_entry;
-            }
-            b[r] -= factor * b[i];
-        }
-    }
-    Ok(b)
-}
-
-fn fit_poly3(xs: &[f64], ys: &[f64]) -> Result<(f64, f64, f64, f64), String> {
-    let sx: f64 = xs.iter().sum();
-    let sx2: f64 = xs.iter().map(|x| x * x).sum();
-    let sx3: f64 = xs.iter().map(|x| x * x * x).sum();
-    let sx4: f64 = xs.iter().map(|x| x * x * x * x).sum();
-    let sx5: f64 = xs.iter().map(|x| x * x * x * x * x).sum();
-    let sx6: f64 = xs.iter().map(|x| x * x * x * x * x * x).sum();
-    let sy: f64 = ys.iter().sum();
-    let sxy: f64 = xs.iter().zip(ys).map(|(x, y)| x * y).sum();
-    let sx2y: f64 = xs.iter().zip(ys).map(|(x, y)| x * x * y).sum();
-    let sx3y: f64 = xs.iter().zip(ys).map(|(x, y)| x * x * x * y).sum();
-
-    let a = vec![
-        vec![sx6, sx5, sx4, sx3],
-        vec![sx5, sx4, sx3, sx2],
-        vec![sx4, sx3, sx2, sx],
-        vec![sx3, sx2, sx, xs.len() as f64],
-    ];
-    let b = vec![sx3y, sx2y, sxy, sy];
-    let sol = solve_linear_system(a, b)?;
-    Ok((sol[0], sol[1], sol[2], sol[3]))
-}
-
-fn fit_poly3_through_zero(xs: &[f64], ys: &[f64]) -> Result<(f64, f64, f64), String> {
-    let sx2: f64 = xs.iter().map(|x| x * x).sum();
-    let sx3: f64 = xs.iter().map(|x| x * x * x).sum();
-    let sx4: f64 = xs.iter().map(|x| x * x * x * x).sum();
-    let sx5: f64 = xs.iter().map(|x| x * x * x * x * x).sum();
-    let sx6: f64 = xs.iter().map(|x| x * x * x * x * x * x).sum();
-    let sxy: f64 = xs.iter().zip(ys).map(|(x, y)| x * y).sum();
-    let sx2y: f64 = xs.iter().zip(ys).map(|(x, y)| x * x * y).sum();
-    let sx3y: f64 = xs.iter().zip(ys).map(|(x, y)| x * x * x * y).sum();
-
-    let a = vec![
-        vec![sx6, sx5, sx4],
-        vec![sx5, sx4, sx3],
-        vec![sx4, sx3, sx2],
-    ];
-    let b = vec![sx3y, sx2y, sxy];
-    let sol = solve_linear_system(a, b)?;
-    Ok((sol[0], sol[1], sol[2]))
-}
-
-fn fit_poly_degree(xs: &[f64], ys: &[f64], degree: usize) -> Result<Vec<f64>, String> {
-    if xs.len() <= degree {
-        return Err(format!(
-            "need at least {} points for poly{degree} fit",
-            degree + 1
-        ));
-    }
-    let n = degree + 1;
-    let mut a = vec![vec![0.0; n]; n];
-    let mut b = vec![0.0; n];
-    for (row, row_values) in a.iter_mut().enumerate().take(n) {
-        for (col, slot) in row_values.iter_mut().enumerate().take(n) {
-            let power = (2 * degree).saturating_sub(row + col) as i32;
-            *slot = xs.iter().map(|x| x.powi(power)).sum();
-        }
-        let power = degree.saturating_sub(row) as i32;
-        b[row] = xs.iter().zip(ys).map(|(x, y)| x.powi(power) * y).sum();
-    }
-    solve_linear_system(a, b)
-}
-
-fn fit_poly4(xs: &[f64], ys: &[f64]) -> Result<(f64, f64, f64, f64, f64), String> {
-    let sol = fit_poly_degree(xs, ys, 4)?;
-    Ok((sol[0], sol[1], sol[2], sol[3], sol[4]))
-}
-
-fn fit_poly4_through_zero(xs: &[f64], ys: &[f64]) -> Result<(f64, f64, f64, f64), String> {
-    if xs.len() < 4 {
-        return Err("need at least 4 points for poly4-zero fit".to_string());
-    }
-    let a = vec![
-        vec![
-            xs.iter().map(|x| x.powi(8)).sum(),
-            xs.iter().map(|x| x.powi(7)).sum(),
-            xs.iter().map(|x| x.powi(6)).sum(),
-            xs.iter().map(|x| x.powi(5)).sum(),
-        ],
-        vec![
-            xs.iter().map(|x| x.powi(7)).sum(),
-            xs.iter().map(|x| x.powi(6)).sum(),
-            xs.iter().map(|x| x.powi(5)).sum(),
-            xs.iter().map(|x| x.powi(4)).sum(),
-        ],
-        vec![
-            xs.iter().map(|x| x.powi(6)).sum(),
-            xs.iter().map(|x| x.powi(5)).sum(),
-            xs.iter().map(|x| x.powi(4)).sum(),
-            xs.iter().map(|x| x.powi(3)).sum(),
-        ],
-        vec![
-            xs.iter().map(|x| x.powi(5)).sum(),
-            xs.iter().map(|x| x.powi(4)).sum(),
-            xs.iter().map(|x| x.powi(3)).sum(),
-            xs.iter().map(|x| x.powi(2)).sum(),
-        ],
-    ];
-    let b = vec![
-        xs.iter().zip(ys).map(|(x, y)| x.powi(4) * y).sum(),
-        xs.iter().zip(ys).map(|(x, y)| x.powi(3) * y).sum(),
-        xs.iter().zip(ys).map(|(x, y)| x.powi(2) * y).sum(),
-        xs.iter().zip(ys).map(|(x, y)| x * y).sum(),
-    ];
-    let sol = solve_linear_system(a, b)?;
-    Ok((sol[0], sol[1], sol[2], sol[3]))
-}
-
-fn sse_line(xs: &[f64], ys: &[f64], m: f64, b: f64) -> f64 {
-    xs.iter()
-        .zip(ys)
-        .map(|(x, y)| {
-            let e = y - (m * x + b);
-            e * e
-        })
-        .sum()
-}
-
-fn sse_poly2(xs: &[f64], ys: &[f64], a: f64, b: f64, c: f64) -> f64 {
-    xs.iter()
-        .zip(ys)
-        .map(|(x, y)| {
-            let e = y - (a * x * x + b * x + c);
-            e * e
-        })
-        .sum()
-}
-
-fn sse_poly3(xs: &[f64], ys: &[f64], a: f64, b: f64, c: f64, d: f64) -> f64 {
-    xs.iter()
-        .zip(ys)
-        .map(|(x, y)| {
-            let e = y - (a * x * x * x + b * x * x + c * x + d);
-            e * e
-        })
-        .sum()
-}
-
-fn sse_poly4(xs: &[f64], ys: &[f64], a: f64, b: f64, c: f64, d: f64, e0: f64) -> f64 {
-    xs.iter()
-        .zip(ys)
-        .map(|(x, y)| {
-            let e = y - (a * x.powi(4) + b * x.powi(3) + c * x * x + d * x + e0);
-            e * e
-        })
-        .sum()
-}
-
-fn aic(sse: f64, n: usize, k: usize) -> f64 {
-    if n == 0 {
-        return f64::INFINITY;
-    }
-    let s = sse.max(1e-18);
-    (n as f64) * (s / n as f64).ln() + 2.0 * (k as f64)
-}
-
-pub fn refit_channel(
-    cfg: &mut LoadcellCalibrationFile,
-    channel: CalibrationChannel,
-    mode: FitMode,
-) -> Result<(), String> {
-    let pts = points_for_channel(cfg, &channel);
-    if pts.len() < 2 {
-        return Err("need at least 2 points".to_string());
-    }
-
-    let xs: Vec<f64> = pts.iter().map(|(x, _)| *x).collect();
-    let ys: Vec<f64> = pts.iter().map(|(_, y)| *y).collect();
-    let zero_hint = zero_raw(&channel, cfg)
-        .map(|v| v as f64)
-        .or_else(|| pts.iter().find(|(_, y)| y.abs() < 1e-9).map(|(x, _)| *x));
-
-    let mut candidates: Vec<(FitMode, f64)> = Vec::new();
-
-    let (lin_m, lin_b) = fit_line(&xs, &ys)?;
-    candidates.push((
-        FitMode::Linear,
-        aic(sse_line(&xs, &ys, lin_m, lin_b), xs.len(), 2),
-    ));
-
-    let mut lin0_m = None;
-    if let Some(x0) = zero_hint {
-        let xs_shift: Vec<f64> = xs.iter().map(|x| x - x0).collect();
-        let m = fit_line_through_zero(&xs_shift, &ys)?;
-        lin0_m = Some((m, x0));
-        candidates.push((
-            FitMode::LinearZero,
-            aic(sse_line(&xs_shift, &ys, m, 0.0), xs_shift.len(), 1),
-        ));
-    }
-
-    let mut poly2 = None;
-    if xs.len() >= 3 {
-        let (a, b, c) = fit_poly2(&xs, &ys)?;
-        poly2 = Some((a, b, c));
-        candidates.push((
-            FitMode::Poly2,
-            aic(sse_poly2(&xs, &ys, a, b, c), xs.len(), 3),
-        ));
-    }
-
-    let mut poly2_zero = None;
-    if let Some(x0) = zero_hint
-        && xs.len() >= 2
-    {
-        let xs_shift: Vec<f64> = xs.iter().map(|x| x - x0).collect();
-        let (a, b) = fit_poly2_through_zero(&xs_shift, &ys)?;
-        poly2_zero = Some((a, b, x0));
-        candidates.push((
-            FitMode::Poly2Zero,
-            aic(sse_poly2(&xs_shift, &ys, a, b, 0.0), xs_shift.len(), 2),
-        ));
-    }
-
-    let mut poly3 = None;
-    if xs.len() >= 4 {
-        let (a, b, c, d) = fit_poly3(&xs, &ys)?;
-        poly3 = Some((a, b, c, d));
-        candidates.push((
-            FitMode::Poly3,
-            aic(sse_poly3(&xs, &ys, a, b, c, d), xs.len(), 4),
-        ));
-    }
-
-    let mut poly3_zero = None;
-    if let Some(x0) = zero_hint
-        && xs.len() >= 3
-    {
-        let xs_shift: Vec<f64> = xs.iter().map(|x| x - x0).collect();
-        let (a, b, c) = fit_poly3_through_zero(&xs_shift, &ys)?;
-        poly3_zero = Some((a, b, c, x0));
-        candidates.push((
-            FitMode::Poly3Zero,
-            aic(sse_poly3(&xs_shift, &ys, a, b, c, 0.0), xs_shift.len(), 3),
-        ));
-    }
-
-    let mut poly4 = None;
-    if xs.len() >= 5 {
-        let (a, b, c, d, e) = fit_poly4(&xs, &ys)?;
-        poly4 = Some((a, b, c, d, e));
-        candidates.push((
-            FitMode::Poly4,
-            aic(sse_poly4(&xs, &ys, a, b, c, d, e), xs.len(), 5),
-        ));
-    }
-
-    let mut poly4_zero = None;
-    if let Some(x0) = zero_hint
-        && xs.len() >= 4
-    {
-        let xs_shift: Vec<f64> = xs.iter().map(|x| x - x0).collect();
-        let (a, b, c, d) = fit_poly4_through_zero(&xs_shift, &ys)?;
-        poly4_zero = Some((a, b, c, d, x0));
-        candidates.push((
-            FitMode::Poly4Zero,
-            aic(
-                sse_poly4(&xs_shift, &ys, a, b, c, d, 0.0),
-                xs_shift.len(),
-                4,
-            ),
-        ));
-    }
-
-    let chosen = if mode == FitMode::Best {
-        candidates
-            .iter()
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(m, _)| *m)
-            .ok_or_else(|| "no fit candidates".to_string())?
-    } else {
-        mode
-    };
-
-    match chosen {
-        FitMode::Best => unreachable!(),
-        FitMode::Linear => {
-            let lin_slot = channel_linear_mut(cfg, &channel);
-            lin_slot.m = Some(lin_m as f32);
-            lin_slot.b = Some(lin_b as f32);
-            *fit_meta_mut(cfg, &channel) = Some(FitMeta {
-                fit_type: Some("linear".to_string()),
-                x0: None,
-                ..FitMeta::default()
-            });
-        }
-        FitMode::LinearZero => {
-            let (m, x0) = lin0_m.ok_or_else(|| "linear_zero fit unavailable".to_string())?;
-            let lin_slot = channel_linear_mut(cfg, &channel);
-            lin_slot.m = Some(m as f32);
-            lin_slot.b = Some((-m * x0) as f32);
-            *fit_meta_mut(cfg, &channel) = Some(FitMeta {
-                fit_type: Some("linear".to_string()),
-                x0: Some(x0 as f32),
-                ..FitMeta::default()
-            });
-        }
-        FitMode::Poly2 => {
-            let (a, b, c) = poly2.ok_or_else(|| "poly2 fit unavailable".to_string())?;
-            let lin_slot = channel_linear_mut(cfg, &channel);
-            lin_slot.m = Some(b as f32);
-            lin_slot.b = Some(c as f32);
-            *fit_meta_mut(cfg, &channel) = Some(FitMeta {
-                fit_type: Some("poly2".to_string()),
-                a: Some(a as f32),
-                b: Some(b as f32),
-                c: Some(c as f32),
-                d: None,
-                x0: None,
-                ..FitMeta::default()
-            });
-        }
-        FitMode::Poly2Zero => {
-            let (a, b, x0) = poly2_zero.ok_or_else(|| "poly2_zero fit unavailable".to_string())?;
-            let m_lin = a + b;
-            let lin_slot = channel_linear_mut(cfg, &channel);
-            lin_slot.m = Some(m_lin as f32);
-            lin_slot.b = Some((-m_lin * x0) as f32);
-            *fit_meta_mut(cfg, &channel) = Some(FitMeta {
-                fit_type: Some("poly2".to_string()),
-                a: Some(a as f32),
-                b: Some(b as f32),
-                c: Some(0.0),
-                d: Some(0.0),
-                x0: Some(x0 as f32),
-                ..FitMeta::default()
-            });
-        }
-        FitMode::Poly3 => {
-            let (a, b, c, d) = poly3.ok_or_else(|| "poly3 fit unavailable".to_string())?;
-            let lin_slot = channel_linear_mut(cfg, &channel);
-            lin_slot.m = Some(c as f32);
-            lin_slot.b = Some(d as f32);
-            *fit_meta_mut(cfg, &channel) = Some(FitMeta {
-                fit_type: Some("poly3".to_string()),
-                a: Some(a as f32),
-                b: Some(b as f32),
-                c: Some(c as f32),
-                d: Some(d as f32),
-                x0: None,
-                ..FitMeta::default()
-            });
-        }
-        FitMode::Poly3Zero => {
-            let (a, b, c, x0) =
-                poly3_zero.ok_or_else(|| "poly3_zero fit unavailable".to_string())?;
-            let lin_slot = channel_linear_mut(cfg, &channel);
-            lin_slot.m = Some(c as f32);
-            lin_slot.b = Some((-c * x0) as f32);
-            *fit_meta_mut(cfg, &channel) = Some(FitMeta {
-                fit_type: Some("poly3".to_string()),
-                a: Some(a as f32),
-                b: Some(b as f32),
-                c: Some(c as f32),
-                d: Some(0.0),
-                x0: Some(x0 as f32),
-                ..FitMeta::default()
-            });
-        }
-        FitMode::Poly4 => {
-            let (a, b, c, d, e) = poly4.ok_or_else(|| "poly4 fit unavailable".to_string())?;
-            let lin_slot = channel_linear_mut(cfg, &channel);
-            lin_slot.m = Some(d as f32);
-            lin_slot.b = Some(e as f32);
-            *fit_meta_mut(cfg, &channel) = Some(FitMeta {
-                fit_type: Some("poly4".to_string()),
-                a: Some(a as f32),
-                b: Some(b as f32),
-                c: Some(c as f32),
-                d: Some(d as f32),
-                e: Some(e as f32),
-                x0: None,
-            });
-        }
-        FitMode::Poly4Zero => {
-            let (a, b, c, d, x0) =
-                poly4_zero.ok_or_else(|| "poly4_zero fit unavailable".to_string())?;
-            let lin_slot = channel_linear_mut(cfg, &channel);
-            lin_slot.m = Some(d as f32);
-            lin_slot.b = Some((-d * x0) as f32);
-            *fit_meta_mut(cfg, &channel) = Some(FitMeta {
-                fit_type: Some("poly4".to_string()),
-                a: Some(a as f32),
-                b: Some(b as f32),
-                c: Some(c as f32),
-                d: Some(d as f32),
-                e: Some(0.0),
-                x0: Some(x0 as f32),
-            });
-        }
-    }
-    sync_extra_channels_into_legacy(cfg);
-    Ok(())
-}
-
-fn eval_channel_base(linear: &ChannelLinear, fit: Option<&FitMeta>, raw: f32) -> Option<f32> {
-    let fit_type = fit.and_then(|f| f.fit_type.as_deref());
-    if let Some(meta) = fit {
-        let x = raw - meta.x0.unwrap_or(0.0);
-        if fit_type == Some("poly4") {
-            let a = meta.a?;
-            let b = meta.b?;
-            let c = meta.c.unwrap_or(0.0);
-            let d = meta.d.unwrap_or(0.0);
-            let e = meta.e.unwrap_or(0.0);
-            return Some(a * x.powi(4) + b * x.powi(3) + c * x * x + d * x + e);
-        }
-        if fit_type == Some("poly3") {
-            let a = meta.a?;
-            let b = meta.b?;
-            let c = meta.c.unwrap_or(0.0);
-            let d = meta.d.unwrap_or(0.0);
-            return Some(a * x * x * x + b * x * x + c * x + d);
-        }
-        if fit_type == Some("poly2") {
-            let a = meta.a?;
-            let b = meta.b?;
-            let c = meta.c.unwrap_or(0.0);
-            return Some(a * x * x + b * x + c);
-        }
-    }
-    let m = linear.m?;
-    let b = linear.b.unwrap_or(0.0);
-    Some(m * raw + b)
-}
-
-fn eval_channel_with_zero(
-    linear: &ChannelLinear,
-    fit: Option<&FitMeta>,
-    zero_raw: Option<f32>,
-    raw: f32,
-) -> Option<f32> {
-    let base = eval_channel_base(linear, fit, raw)?;
-    let zero_offset = zero_raw
-        .and_then(|zero| eval_channel_base(linear, fit, zero))
-        .unwrap_or(0.0);
-    Some(base - zero_offset)
-}
-
-fn calibrated_channel_value(
-    cfg: &LoadcellCalibrationFile,
-    channel_key: &str,
-    raw: f32,
-) -> Option<f32> {
-    match channel_key {
-        "ch1" => eval_channel_with_zero(&cfg.ch1, cfg.ch1_fit.as_ref(), cfg.ch1_zero_raw, raw),
-        "iadc" => eval_channel_with_zero(&cfg.iadc, cfg.iadc_fit.as_ref(), cfg.iadc_zero_raw, raw),
-        _ => cfg.extra_channels.get(channel_key).and_then(|channel| {
-            eval_channel_with_zero(&channel.linear, channel.fit.as_ref(), channel.zero_raw, raw)
-        }),
-    }
-}
-
-pub fn calibrated_weight_kg(
-    cfg: &LoadcellCalibrationFile,
-    sensor_id: &str,
-    raw: f32,
-) -> Option<f32> {
-    match sensor_id {
-        "KG1000" => calibrated_channel_value(cfg, "ch1", raw),
-        "KG50" => calibrated_channel_value(cfg, "kg50", raw).or_else(|| {
-            (cfg.kg50_input == Kg50Input::Amp2 && !cfg.extra_channels.contains_key("kg50"))
-                .then_some(raw)
-        }),
-        _ => None,
-    }
-}
-
-pub fn calibrated_sensor_value(
-    cfg: &LoadcellCalibrationFile,
-    sensor_id: &str,
-    raw: f32,
-) -> Option<f32> {
-    match sensor_id {
-        RAW_LOADCELL_DATA_TYPE_1000KG | RAW_LOADCELL_DATA_TYPE_50KG => {
-            calibrated_weight_kg(cfg, sensor_id, raw)
-        }
-        RAW_PRESSURE_TRANSDUCER_DATA_TYPE => calibrated_channel_value(cfg, "iadc", raw),
-        _ => None,
-    }
-}
-
-/// Polynomial coefficients shared with DAQ SD logging: c0..c4, x0, tare.
-pub fn kg50_daq_coefficients(cfg: &LoadcellCalibrationFile) -> Result<[f32; 7], String> {
-    let Some(channel) = cfg.extra_channels.get("kg50") else {
-        return Ok([0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-    };
-    let mut c = [0.0; 7];
-    let fit = channel.fit.as_ref();
-    let degree = match fit.and_then(|f| f.fit_type.as_deref()) {
-        Some("poly4") => 4,
-        Some("poly3") => 3,
-        Some("poly2") => 2,
-        _ => 1,
-    };
-    if degree == 1 {
-        c[0] = channel.linear.b.unwrap_or(0.0);
-        c[1] = channel.linear.m.unwrap_or(1.0);
-    } else if let Some(fit) = fit {
-        let terms = [fit.a, fit.b, fit.c, fit.d, fit.e];
-        if terms[0].is_none() || terms[1].is_none() {
-            return Err("50 kg polynomial calibration is incomplete".into());
-        }
-        for i in 0..=degree {
-            c[degree - i] = terms[i].unwrap_or(0.0);
-        }
-        c[5] = fit.x0.unwrap_or(0.0);
-    }
-    if let Some(zero) = channel.zero_raw {
-        c[6] = eval_channel_base(&channel.linear, channel.fit.as_ref(), zero)
-            .ok_or("50 kg tare calibration is incomplete")?;
-    }
-    if !c.iter().all(|v| v.is_finite()) {
-        return Err("50 kg calibration contains a non-finite coefficient".into());
-    }
-    Ok(c)
-}
-
-pub fn active_fill_target_mass_kg(cfg: &FillTargetsConfig, flight_state: FlightState) -> f32 {
-    let target_mass_kg = if matches!(
-        flight_state,
-        FlightState::PreFill | FlightState::FillTest | FlightState::NitrogenFill
-    ) {
-        cfg.nitrogen.target_mass_kg
-    } else {
-        cfg.nitrous.target_mass_kg
-    };
-    normalized_mass_target(target_mass_kg)
-}
-
-pub fn fill_percent(target_mass_kg: f32, weight_kg: f32) -> f32 {
-    ((weight_kg / normalized_mass_target(target_mass_kg)) * 100.0).clamp(0.0, 100.0)
-}
-
-fn normalized_mass_target(target_mass_kg: f32) -> f32 {
-    if target_mass_kg.abs() < 0.0001 {
-        if target_mass_kg.is_sign_negative() {
-            -0.0001
-        } else {
-            0.0001
-        }
-    } else {
-        target_mass_kg
+fn divide(value: &mut Option<f32>, divisor: f64) {
+    if let Some(v) = value {
+        *v = (*v as f64 / divisor) as f32;
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kg50_calibration_is_independent_and_matches_daq_polynomial_with_tare() {
-        let mut cfg = LoadcellCalibrationFile::default();
-        assert_eq!(calibrated_weight_kg(&cfg, "KG50", 2.0), Some(2.0));
-        cfg.extra_channels.insert(
-            "kg50".into(),
-            GenericCalibrationChannel {
-                linear: ChannelLinear {
-                    m: Some(3.0),
-                    b: Some(4.0),
-                },
-                zero_raw: Some(2.0),
-                ..Default::default()
-            },
-        );
-        assert_eq!(calibrated_weight_kg(&cfg, "KG50", 5.0), Some(9.0));
-        assert_eq!(calibrated_weight_kg(&cfg, "KG1000", 5.0), Some(5.0));
-        for degree in 1..=4 {
-            cfg.extra_channels.get_mut("kg50").unwrap().fit = Some(FitMeta {
-                fit_type: Some(if degree == 1 {
-                    "linear".into()
-                } else {
-                    format!("poly{degree}")
-                }),
-                a: Some(0.5),
-                b: Some(-2.0),
-                c: Some(3.0),
-                d: Some(4.0),
-                e: Some(1.0),
-                x0: Some(1.0),
-            });
-            let c = kg50_daq_coefficients(&cfg).unwrap();
-            for raw in [-3.0, 0.0, 2.0, 5.0] {
-                let x = raw - c[5];
-                let sd = ((((c[4] * x + c[3]) * x + c[2]) * x + c[1]) * x + c[0]) - c[6];
-                assert_eq!(Some(sd), calibrated_weight_kg(&cfg, "KG50", raw));
-            }
-        }
-        let saved = serde_json::to_string(&cfg).unwrap();
-        let restored = serde_json::from_str(&saved).unwrap();
-        assert_eq!(
-            kg50_daq_coefficients(&cfg),
-            kg50_daq_coefficients(&restored)
-        );
-    }
-
-    #[test]
-    fn captured_zero_shifts_linear_output_without_refit() {
-        let mut cfg = LoadcellCalibrationFile::default();
-        cfg.extra_channels.insert(
-            "ch1".to_string(),
-            GenericCalibrationChannel {
-                linear: ChannelLinear {
-                    m: Some(2.0),
-                    b: Some(1.0),
-                },
-                ..GenericCalibrationChannel::default()
-            },
-        );
-        sync_extra_channels_into_legacy(&mut cfg);
-
-        assert_eq!(calibrated_weight_kg(&cfg, "KG1000", 10.0), Some(21.0));
-
-        capture_zero(&mut cfg, "ch1", 10.0);
-
-        assert_eq!(calibrated_weight_kg(&cfg, "KG1000", 10.0), Some(0.0));
-        assert_eq!(calibrated_weight_kg(&cfg, "KG1000", 9.0), Some(-2.0));
-        assert_eq!(calibrated_weight_kg(&cfg, "KG1000", 12.0), Some(4.0));
-    }
-
-    #[test]
-    fn reversed_load_readings_are_not_clipped_at_132_kg() {
-        let mut cfg = LoadcellCalibrationFile::default();
-        // Coefficients reconstructed from the recording; mass must remain
-        // linear outside its observed -132.95 kg minimum. Only fill percentage
-        // is intentionally restricted to 0..100, never the measured mass.
-        cfg.ch1 = ChannelLinear {
-            m: Some(9977.795),
-            b: Some(-147.32314),
-        };
-        let floor = calibrated_weight_kg(&cfg, "KG1000", 0.0014401439).unwrap();
-        assert!((floor + 132.95367).abs() < 0.001);
-        assert!(calibrated_weight_kg(&cfg, "KG1000", 0.0).unwrap() < -147.0);
-        assert!(calibrated_weight_kg(&cfg, "KG1000", -0.01).unwrap() < -247.0);
-        assert!(calibrated_weight_kg(&cfg, "KG1000", 0.04).unwrap() > 251.0);
-    }
-
-    #[test]
-    fn captured_zero_shifts_polynomial_output_without_refit() {
-        let mut cfg = LoadcellCalibrationFile::default();
-        cfg.extra_channels.insert(
-            "ch1".to_string(),
-            GenericCalibrationChannel {
-                fit: Some(FitMeta {
-                    fit_type: Some("poly2".to_string()),
-                    a: Some(1.0),
-                    b: Some(0.0),
-                    c: Some(5.0),
-                    ..FitMeta::default()
-                }),
-                ..GenericCalibrationChannel::default()
-            },
-        );
-        sync_extra_channels_into_legacy(&mut cfg);
-
-        assert_eq!(calibrated_weight_kg(&cfg, "KG1000", 3.0), Some(14.0));
-
-        capture_zero(&mut cfg, "ch1", 3.0);
-
-        assert_eq!(calibrated_weight_kg(&cfg, "KG1000", 3.0), Some(0.0));
-        assert_eq!(calibrated_weight_kg(&cfg, "KG1000", 2.0), Some(-5.0));
-        assert_eq!(calibrated_weight_kg(&cfg, "KG1000", 4.0), Some(7.0));
-    }
-}
-
-/// ADC die temperature is a proxy. Fit only unloaded, thermally settled samples.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ThermalCalibration {
-    pub reference_c: f32,
-    pub raw_per_c: f32,
-    #[serde(default)]
-    pub points: Vec<[f32; 2]>, // [temperature C, unloaded raw]
-}
-
-fn thermal_key(sensor: &str) -> &str {
-    match sensor {
-        "ch1" | "KG1000" => "KG1000",
-        "kg50" => "KG50",
-        _ => sensor,
-    }
-}
-
-pub fn temperature_corrected_raw(
-    cfg: &LoadcellCalibrationFile,
-    sensor: &str,
-    raw: f32,
-    temperature: Option<f32>,
-) -> Option<f32> {
-    if !raw.is_finite() {
-        return None;
-    }
-    let Some(t) = cfg.thermal.get(thermal_key(sensor)) else {
-        return Some(raw);
-    };
-    if t.raw_per_c == 0.0 {
-        return Some(raw);
-    }
-    let temperature = temperature.filter(|t| t.is_finite() && (-40.0..=125.0).contains(t))?;
-    let value = raw - t.raw_per_c * (temperature - t.reference_c);
-    value.is_finite().then_some(value)
-}
-
-pub fn validate_thermal(cfg: &LoadcellCalibrationFile) -> Result<(), String> {
-    for (sensor, n) in &cfg.noise {
-        if !matches!(sensor.as_str(), "KG1000" | "KG50")
-            || !n.tau_ms.is_finite()
-            || !(0.0..=2000.0).contains(&n.tau_ms)
-            || !n.sigma_raw.is_finite()
-            || n.sigma_raw < 0.
-            || !n.residual_sigma_raw.is_finite()
-            || n.residual_sigma_raw < 0.
-        {
-            return Err("Invalid load-cell noise/filter calibration".into());
-        }
-    }
-    for (sensor, t) in &cfg.thermal {
-        if !matches!(sensor.as_str(), "KG1000" | "KG50")
-            || !t.reference_c.is_finite()
-            || !(-40.0..=125.0).contains(&t.reference_c)
-            || !t.raw_per_c.is_finite()
-            || t.points.len() > 64
-            || t.points
-                .iter()
-                .any(|p| !p[0].is_finite() || !(-40.0..=125.0).contains(&p[0]) || !p[1].is_finite())
-        {
-            return Err("Invalid load-cell thermal calibration".into());
-        }
-    }
-    Ok(())
-}
-
-pub fn capture_thermal_zero(
-    cfg: &mut LoadcellCalibrationFile,
-    sensor: &str,
-    raw: f32,
-    temperature: f32,
-) -> Result<(), String> {
-    let sensor = thermal_key(sensor);
-    if !matches!(sensor, "KG1000" | "KG50")
-        || !raw.is_finite()
-        || !temperature.is_finite()
-        || !(-40.0..=125.0).contains(&temperature)
-    {
-        return Err("Invalid thermal zero sample".into());
-    }
-    let mut t = cfg.thermal.get(sensor).cloned().unwrap_or_default();
-    if t.points.len() >= 64 {
-        return Err("At most 64 thermal points are supported".into());
-    }
-    t.points.push([temperature, raw]);
-    // Keep the saved correction/reference while accumulating an inconclusive fit.
-    if !cfg.thermal.contains_key(sensor) {
-        t.reference_c = temperature;
-    }
-    let points: Vec<_> = t
-        .points
-        .iter()
-        .map(|p| [p[0] as f64, p[1] as f64])
-        .collect();
-    let quality = crate::thermal_fit::assess(&points);
-    if quality.ready {
-        t.raw_per_c = quality.slope as f32;
-        if !t.raw_per_c.is_finite() {
-            return Err("Thermal fit overflow".into());
-        }
-    }
-    cfg.thermal.insert(sensor.into(), t);
-    Ok(())
-}
-
-pub fn recent_adc_temperature<'a>(
-    rows: impl DoubleEndedIterator<Item = &'a crate::types::TelemetryRow>,
-    sender: &str,
-    now_ms: i64,
-) -> Option<f32> {
-    rows.rev()
-        .find(|row| {
-            row.data_type == "DAQ_ADC_TEMPERATURE"
-                && row.sender_id == sender
-                && row.timestamp_ms <= now_ms
-                && now_ms.saturating_sub(row.timestamp_ms) <= 2000
-        })
-        .and_then(|row| row.values.first().copied().flatten())
-        .filter(|v| v.is_finite() && (-40.0..=125.0).contains(v))
-}
+mod tests;
 
 #[cfg(test)]
 mod thermal_tests {
@@ -1708,6 +343,7 @@ mod thermal_tests {
                 reference_c: 20.,
                 raw_per_c: 0.02,
                 points: vec![],
+                fitted_mcp_vref_v: None,
             },
         );
         for i in 0..5 {
@@ -1763,11 +399,13 @@ mod thermal_tests {
     }
     #[test]
     fn freshness_and_sender_are_required() {
-        let rows = vec![crate::types::TelemetryRow {
+        let rows = [crate::types::TelemetryRow {
             timestamp_ms: 1000,
             data_type: "DAQ_ADC_TEMPERATURE".into(),
             sender_id: "SD_CARD".into(),
             values: vec![Some(25.0)],
+            over_range: 0,
+            over_range_low: 0,
         }];
         assert_eq!(
             recent_adc_temperature(rows.iter(), "SD_CARD", 2000),
@@ -1786,28 +424,25 @@ pub struct TemperatureCapture {
     pub temperature_c: Option<f32>,
 }
 
-pub fn record_capture_temperature(
-    cfg: &mut LoadcellCalibrationFile,
-    sensor: &str,
-    expected: f32,
-    raw: f32,
-    temperature_c: Option<f32>,
-) {
-    let points = cfg
-        .temperature_captures
-        .entry(thermal_key(sensor).into())
-        .or_default();
-    points.retain(|p| (p.expected - expected).abs() >= 1e-6);
-    points.push(TemperatureCapture {
-        expected,
-        raw,
-        temperature_c,
-    });
-}
-
 #[cfg(test)]
 mod temperature_capture_tests {
     use super::*;
+    #[test]
+    fn only_a_daq_report_stream_proves_the_scanned_input() {
+        assert_eq!(
+            reported_kg50_input("KG50", &[Some(0.1)]),
+            Some(Kg50Input::Amp2)
+        );
+        assert_eq!(
+            reported_kg50_input("DAQ_KG50_SELECTED", &[Some(1.0), Some(0.1)]),
+            Some(Kg50Input::P6Differential)
+        );
+        assert_eq!(
+            reported_kg50_input("DAQ_KG50_SELECTED", &[Some(2.0), Some(0.1)]),
+            None
+        );
+        assert_eq!(reported_kg50_input("KG1000", &[Some(0.1)]), None);
+    }
     #[test]
     fn calibration_keeps_temperature_and_legacy_json_loads() {
         let mut cfg = LoadcellCalibrationFile::default();
@@ -1905,136 +540,10 @@ mod kg50_input_tests {
 }
 
 #[cfg(test)]
-mod channel_save_tests {
-    use super::*;
-    fn json(cfg: &LoadcellCalibrationFile) -> serde_json::Value {
-        serde_json::to_value(cfg).unwrap()
-    }
-    #[test]
-    fn stale_save_and_reset_preserve_the_other_loadcell_in_both_directions() {
-        let mut current = LoadcellCalibrationFile::default();
-        normalize_calibration(&mut current);
-        current.extra_channels.get_mut("ch1").unwrap().linear.m = Some(1234.0);
-        current.extra_channels.get_mut("ch1").unwrap().zero_raw = Some(0.03);
-        current
-            .extra_channels
-            .get_mut("ch1")
-            .unwrap()
-            .points
-            .push(CalibrationPoint {
-                expected: 8.0,
-                raw: 0.04,
-            });
-        current
-            .thermal
-            .insert("KG1000".into(), ThermalCalibration::default());
-        sync_extra_channels_into_legacy(&mut current);
-        let original = json(&current);
-        let mut stale = LoadcellCalibrationFile::default();
-        normalize_calibration(&mut stale);
-        stale.extra_channels.get_mut("kg50").unwrap().linear.m = Some(5678.0);
-        let saved = merge_channel_update(
-            &current,
-            &CalibrationUpdate {
-                channel: "kg50".into(),
-                calibration: stale,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            json(&saved)["extra_channels"]["ch1"],
-            original["extra_channels"]["ch1"]
-        );
-        assert_eq!(
-            json(&saved)["thermal"]["KG1000"],
-            original["thermal"]["KG1000"]
-        );
-        assert_eq!(saved.ch1.m, Some(1234.0));
-        assert_eq!(saved.extra_channels["kg50"].linear.m, Some(5678.0));
-        let reset = merge_channel_update(
-            &saved,
-            &CalibrationUpdate {
-                channel: "ch1".into(),
-                calibration: LoadcellCalibrationFile::default(),
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            json(&reset)["extra_channels"]["kg50"],
-            json(&saved)["extra_channels"]["kg50"]
-        );
-        assert!(
-            reset.ch1.m.is_none() && reset.ch1_zero_raw.is_none() && reset.points_ch1.is_empty()
-        );
-    }
-    #[test]
-    fn saving_backs_up_the_previous_file_and_unchanged_saves_do_not_add_backups() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "gs-calibration-backup-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("calibration.json");
-        let mut cfg = LoadcellCalibrationFile::default();
-        save_at(&cfg, &path).unwrap();
-        let previous = std::fs::read(&path).unwrap();
-        cfg.ch1.m = Some(100.0);
-        save_at(&cfg, &path).unwrap();
-        let backups: Vec<_> = std::fs::read_dir(dir.join("calibration_backups"))
-            .unwrap()
-            .collect();
-        assert_eq!(backups.len(), 1);
-        assert_eq!(
-            std::fs::read(backups[0].as_ref().unwrap().path()).unwrap(),
-            previous
-        );
-        save_at(&cfg, &path).unwrap();
-        assert_eq!(
-            std::fs::read_dir(dir.join("calibration_backups"))
-                .unwrap()
-                .count(),
-            1
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-    #[test]
-    fn unscoped_save_is_rejected_and_source_guard_applies_only_to_kg50() {
-        assert!(
-            serde_json::from_value::<CalibrationUpdate>(json(&LoadcellCalibrationFile::default()))
-                .is_err()
-        );
-        let mut current = LoadcellCalibrationFile::default();
-        switch_kg50_input(&mut current, Kg50Input::P6Differential);
-        let stale = LoadcellCalibrationFile::default();
-        assert!(
-            merge_channel_update(
-                &current,
-                &CalibrationUpdate {
-                    channel: "kg50".into(),
-                    calibration: stale.clone()
-                }
-            )
-            .is_err()
-        );
-        let saved = merge_channel_update(
-            &current,
-            &CalibrationUpdate {
-                channel: "ch1".into(),
-                calibration: stale,
-            },
-        )
-        .unwrap();
-        assert_eq!(saved.kg50_input, Kg50Input::P6Differential);
-        assert_eq!(
-            json(&saved)["kg50_input_profiles"],
-            json(&current)["kg50_input_profiles"]
-        );
-    }
-}
+mod channel_save_tests;
+
+#[cfg(test)]
+mod revision_tests;
 
 // Display-only replay. Recorded calibrated values remain unchanged in SQLite.
 // Always start from raw samples: polynomial/thermal fits need not be invertible.
@@ -2045,100 +554,6 @@ pub struct HistoryCalibration {
     fill_source: crate::fill_targets::FillSource,
     target_kg: f32,
 }
-impl HistoryCalibration {
-    pub fn new(
-        cfg: LoadcellCalibrationFile,
-        targets: &FillTargetsConfig,
-        flight: FlightState,
-    ) -> Self {
-        Self {
-            cfg,
-            temperatures: BTreeMap::new(),
-            processing: Default::default(),
-            fill_source: targets.fill_source,
-            target_kg: active_fill_target_mass_kg(targets, flight),
-        }
-    }
-    pub fn project(&mut self, row: crate::types::TelemetryRow) -> Vec<crate::types::TelemetryRow> {
-        if matches!(
-            row.data_type.as_str(),
-            DERIVED_WEIGHT_DATA_TYPE
-                | DERIVED_WEIGHT_50_DATA_TYPE
-                | DERIVED_PRESSURE_TRANSDUCER_CALIBRATED_DATA_TYPE
-                | DERIVED_FILL_PERCENT_DATA_TYPE
-        ) {
-            return Vec::new();
-        }
-        if row.data_type == "DAQ_ADC_TEMPERATURE" {
-            if let Some(value) = row
-                .values
-                .first()
-                .copied()
-                .flatten()
-                .filter(|v| v.is_finite() && (-40.0..=125.0).contains(v))
-            {
-                self.temperatures
-                    .insert(row.sender_id.clone(), (row.timestamp_ms, value));
-            } else {
-                self.temperatures.remove(&row.sender_id);
-            }
-        }
-        let sensor = match row.data_type.as_str() {
-            "KG1000" => "KG1000",
-            "KG50" => "KG50",
-            "IADC" | "FUEL_TANK_PRESSURE" => "IADC",
-            _ => return vec![row],
-        };
-        let kind = match sensor {
-            "KG1000" => DERIVED_WEIGHT_DATA_TYPE,
-            "KG50" => DERIVED_WEIGHT_50_DATA_TYPE,
-            _ => DERIVED_PRESSURE_TRANSDUCER_CALIBRATED_DATA_TYPE,
-        };
-        let temp = self
-            .temperatures
-            .get(&row.sender_id)
-            .and_then(|(ts, value)| {
-                (row.timestamp_ms >= *ts && row.timestamp_ms - ts <= 2000).then_some(*value)
-            });
-        let value = row
-            .values
-            .first()
-            .copied()
-            .flatten()
-            .and_then(|raw| temperature_corrected_raw(&self.cfg, sensor, raw, temp))
-            .map(|raw| {
-                self.processing
-                    .filter(&self.cfg, &row.sender_id, sensor, row.timestamp_ms, raw)
-            })
-            .and_then(|raw| calibrated_sensor_value(&self.cfg, sensor, raw))
-            .filter(|v| v.is_finite());
-        if value.is_none() {
-            self.processing.filter(
-                &self.cfg,
-                &row.sender_id,
-                sensor,
-                row.timestamp_ms,
-                f32::NAN,
-            );
-        }
-        let mut derived = row.clone();
-        derived.data_type = kind.into();
-        derived.values = vec![value];
-        let mut result = vec![row, derived];
-        if sensor == self.fill_source.sensor() {
-            let mut fill = result[1].clone();
-            fill.data_type = DERIVED_FILL_PERCENT_DATA_TYPE.into();
-            let mass = if sensor == "KG50" && !self.cfg.extra_channels.contains_key("kg50") {
-                None
-            } else {
-                value.map(|v| self.fill_source.mass(v))
-            };
-            fill.values = vec![mass.map(|mass| fill_percent(self.target_kg, mass))];
-            result.push(fill);
-        }
-        result
-    }
-}
 
 #[cfg(test)]
 mod history_calibration_tests {
@@ -2146,17 +561,21 @@ mod history_calibration_tests {
     use crate::types::TelemetryRow;
     #[test]
     fn history_calibration_uses_current_thermal_fit_and_expires_stale_temperature() {
-        let mut cfg = LoadcellCalibrationFile::default();
-        cfg.ch1 = ChannelLinear {
-            m: Some(2.),
-            b: Some(1.),
+        let mut cfg = LoadcellCalibrationFile {
+            ch1: ChannelLinear {
+                m: Some(128.),
+                b: Some(2.),
+            },
+            ..LoadcellCalibrationFile::default()
         };
+        // Volts stay inside the DAQ ADC range (exact binary fractions).
         cfg.thermal.insert(
             "KG1000".into(),
             ThermalCalibration {
                 reference_c: 20.,
-                raw_per_c: 0.5,
+                raw_per_c: 0.00390625,
                 points: vec![],
+                fitted_mcp_vref_v: None,
             },
         );
         let mut replay =
@@ -2166,14 +585,16 @@ mod history_calibration_tests {
             data_type: kind.into(),
             sender_id: "DAQ".into(),
             values: vec![value],
+            over_range: 0,
+            over_range_low: 0,
         };
         replay.project(row(100, "DAQ_ADC_TEMPERATURE", Some(22.)));
         assert_eq!(
-            replay.project(row(101, "KG1000", Some(3.)))[1].values,
-            vec![Some(5.)]
+            replay.project(row(101, "KG1000", Some(0.25)))[1].values,
+            vec![Some(33.)]
         );
         assert_eq!(
-            replay.project(row(2101, "KG1000", Some(3.)))[1].values,
+            replay.project(row(2101, "KG1000", Some(0.25)))[1].values,
             vec![None]
         );
         assert_eq!(
@@ -2183,10 +604,12 @@ mod history_calibration_tests {
     }
     #[test]
     fn history_calibration_replaces_old_weights_from_raw_without_touching_raw() {
-        let mut cfg = LoadcellCalibrationFile::default();
-        cfg.ch1 = ChannelLinear {
-            m: Some(2.),
-            b: Some(1.),
+        let cfg = LoadcellCalibrationFile {
+            ch1: ChannelLinear {
+                m: Some(192.),
+                b: Some(1.),
+            },
+            ..LoadcellCalibrationFile::default()
         };
         let mut replay =
             HistoryCalibration::new(cfg, &FillTargetsConfig::default(), FlightState::Startup);
@@ -2194,14 +617,115 @@ mod history_calibration_tests {
             timestamp_ms: 100,
             data_type: "KG1000".into(),
             sender_id: "DAQ".into(),
-            values: vec![Some(3.)],
+            values: vec![Some(0.25)],
+            over_range: 0,
+            over_range_low: 0,
         };
         let output = replay.project(raw.clone());
         assert_eq!(output[0].values, raw.values);
-        assert_eq!(output[1].values, vec![Some(7.)]);
+        assert_eq!(output[1].values, vec![Some(49.)]);
         let mut old = raw;
         old.data_type = DERIVED_WEIGHT_DATA_TYPE.into();
         old.values = vec![Some(9000.)];
         assert!(replay.project(old).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod guarded_save_tests;
+
+#[cfg(test)]
+mod rail_tests;
+
+#[cfg(test)]
+mod volts_migration_tests;
+
+#[cfg(test)]
+mod calibration_sender_tests {
+    use super::*;
+
+    fn senders(layout: &CalibrationTabLayout) -> Vec<(String, Option<String>)> {
+        layout
+            .sensors
+            .iter()
+            .map(|s| (s.id.clone(), s.sender_id.clone()))
+            .collect()
+    }
+
+    /// The calibration tab reads each sensor from the board the station names:
+    /// the SEDS load cells from DAQ, the ox tank PT from any sender.
+    #[test]
+    fn shipped_calibration_config_names_the_load_cell_board() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/calibration_config.json");
+        let raw = std::fs::read_to_string(path).unwrap();
+        let shipped: CalibrationTabLayout = serde_json::from_str(&raw).unwrap();
+        let expected = vec![
+            ("KG1000".to_string(), Some("DAQ".to_string())),
+            ("KG50".to_string(), Some("DAQ".to_string())),
+            ("IADC".to_string(), None),
+            ("CHAMBER_PT".to_string(), Some("DAQ".to_string())),
+            ("htfp_kg1000".to_string(), Some("HTFP".to_string())),
+            ("htfp_kg50".to_string(), Some("HTFP".to_string())),
+            ("htfp_pt".to_string(), Some("HTFP".to_string())),
+        ];
+        assert_eq!(senders(&shipped), expected);
+        // The built-in fallback (no config file) says the same.
+        let built_in = built_in_calibration_tab_layout();
+        assert_eq!(senders(&built_in), expected);
+        let json = serde_json::to_value(&built_in).unwrap();
+        assert_eq!(json["sensors"][0]["sender_id"], "DAQ");
+        assert!(
+            json["sensors"][2].get("sender_id").is_none(),
+            "an unnamed sender is omitted"
+        );
+        // The load-cell store's sensors name no store; the HTFP's name theirs.
+        for layout in [&shipped, &built_in] {
+            for sensor in &layout.sensors {
+                let htfp = sensor.id.starts_with("htfp_");
+                assert_eq!(
+                    sensor.store.as_ref().map(|s| s.endpoint.as_str()),
+                    htfp.then_some(crate::htfp_live::calibration::EDITOR_ROUTE),
+                    "{}",
+                    sensor.id
+                );
+            }
+        }
+        let by_id = |id: &str| {
+            json["sensors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == id)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(by_id("htfp_kg1000")["store"]["id"], "htfp");
+        assert_eq!(by_id("htfp_pt")["requires_paired"], "HTFP");
+        assert!(by_id("KG1000").get("store").is_none());
+        assert!(by_id("KG1000").get("requires_paired").is_none());
+        // The HTFP load cells: straight lines only, the free line first (the
+        // tab's default); every capture kept and checked. DAQ: unchanged.
+        for layout in [&shipped, &built_in] {
+            for sensor in &layout.sensors {
+                let htfp = sensor.id.starts_with("htfp_");
+                assert_eq!(sensor.repeat_points, htfp, "{}", sensor.id);
+                assert_eq!(sensor.capture_limits.is_some(), htfp, "{}", sensor.id);
+                let cell = sensor.id.starts_with("htfp_kg");
+                assert_eq!(
+                    sensor.fit_modes == ["linear", "linear_zero"],
+                    cell,
+                    "{}",
+                    sensor.id
+                );
+            }
+        }
+        for (shipped, built_in) in shipped.sensors.iter().zip(&built_in.sensors) {
+            assert_eq!(
+                shipped.capture_limits, built_in.capture_limits,
+                "{}",
+                shipped.id
+            );
+        }
     }
 }

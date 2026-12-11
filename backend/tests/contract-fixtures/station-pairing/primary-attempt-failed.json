@@ -1,0 +1,22 @@
+{
+  "can_manage": true,
+  "error": null,
+  "exchange": {
+    "attempts_left": 2,
+    "code": "7K3M-9QXA",
+    "expires_in_ms": 269997,
+    "message": "The RRLS could not use the code (wrong code, or the attempt was interrupted). 2 tries left.",
+    "peer_url": null,
+    "phase": "show_code"
+  },
+  "fingerprint": null,
+  "paired": false,
+  "peers": [],
+  "primary_link": null,
+  "radio_available": true,
+  "restart_required": false,
+  "role": "primary",
+  "source": null,
+  "station_id": null,
+  "unpair_available": false
+}

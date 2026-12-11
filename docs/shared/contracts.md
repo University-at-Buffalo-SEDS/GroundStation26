@@ -130,7 +130,7 @@ Important fields:
 
 - `kind`: `idle`, `t_minus`, or `t_plus`
 - `anchor_timestamp_ms`: backend network timestamp for countdown start or T0
-- `duration_ms`: countdown duration for `t_minus`, otherwise null
+- `duration_ms`: countdown duration for `t_minus` and, on `idle`, the countdown length the next Launch runs (display only); otherwise null
 
 Implication:
 

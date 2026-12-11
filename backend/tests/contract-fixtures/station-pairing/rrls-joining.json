@@ -1,0 +1,26 @@
+{
+  "can_manage": true,
+  "error": null,
+  "exchange": {
+    "attempts_left": null,
+    "code": null,
+    "expires_in_ms": 86000,
+    "message": "Using the code with the primary over the radio.",
+    "peer_url": null,
+    "phase": "joining"
+  },
+  "fingerprint": null,
+  "paired": false,
+  "peers": [],
+  "primary_link": {
+    "available": false,
+    "connected": true,
+    "reason": "station is not paired"
+  },
+  "radio_available": true,
+  "restart_required": false,
+  "role": "rrls",
+  "source": null,
+  "station_id": null,
+  "unpair_available": false
+}

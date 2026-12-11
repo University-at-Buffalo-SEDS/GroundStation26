@@ -10,7 +10,10 @@ The live program does not load the 3D renderer or GLB assets. Audience phase and
 clock values still follow the server's delayed telemetry history.
 
 Configure bindings in the backend's stage-model directory `_presentation.json`
-(`vehicle.motions`, `vehicle.attitude`, `vehicle.stages`, and `stats`). Backend
+(`vehicle.motions`, `vehicle.attitude`, `vehicle.stages`, and `stats`).
+A stage's optional `position_sender` (the sender of its own `GPS_DATA` once it
+has separated) gives it its own track on Mission Live's trajectory view
+([program-trajectory.md](program-trajectory.md)). Backend
 administration tools may also use the authenticated vehicle configuration API;
 ordinary viewers never configure bindings. Hardware permissions are unchanged.
 

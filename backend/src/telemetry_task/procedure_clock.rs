@@ -44,8 +44,12 @@ impl Context {
     }
     /// Transport-only snapshot. Never feed it back into the canonical clock or
     /// DAQ publisher: a sampled duration deliberately has no UTC anchor.
+    /// An idle clock carries the countdown length the next Launch runs.
     pub(crate) fn presentation(self, clock: &LaunchClockMsg) -> LaunchClockMsg {
-        if self.model.is_none() || clock.kind == LaunchClockKind::Idle {
+        if clock.kind == LaunchClockKind::Idle {
+            return with_countdown_length(clock.clone());
+        }
+        if self.model.is_none() {
             return clock.clone();
         }
         let duration_ms = match (clock.kind, clock.anchor_timestamp_ms, clock.duration_ms) {
@@ -101,6 +105,15 @@ pub(crate) fn for_wall(wall_ms: u64) -> Context {
         });
     Context::from_samples(wall_ms, virtual_ms, configured_epoch, &EPOCH)
 }
+/// The clock as the UI and HTFP see it: an idle clock's `duration_ms` is the
+/// countdown length a Launch starts (the header's idle `T- 00:10`). Display
+/// only; the canonical idle clock keeps `duration_ms: null`.
+pub(crate) fn with_countdown_length(mut clock: LaunchClockMsg) -> LaunchClockMsg {
+    if clock.kind == LaunchClockKind::Idle && clock.duration_ms.is_none() {
+        clock.duration_ms = Some(crate::state::LAUNCH_COUNTDOWN_DURATION_MS);
+    }
+    clock
+}
 pub(crate) fn now() -> Context {
     for_wall(super::get_current_timestamp_ms())
 }
@@ -150,10 +163,30 @@ mod tests {
         assert_eq!(context.timestamp_ms(), 2000);
         assert_eq!(context.model_monotonic_ms(), None);
         assert_eq!(context.presentation(&clock), clock);
+        let idle = context.presentation(&LaunchClockMsg::idle());
+        assert_eq!(idle.kind, LaunchClockKind::Idle);
+        assert_eq!(idle.anchor_timestamp_ms, None);
         assert_eq!(
-            context.presentation(&LaunchClockMsg::idle()),
-            LaunchClockMsg::idle()
+            idle.duration_ms,
+            Some(crate::state::LAUNCH_COUNTDOWN_DURATION_MS)
         );
+    }
+    #[test]
+    fn an_idle_clock_shows_the_countdown_length_on_every_path() {
+        let expected = Some(crate::state::LAUNCH_COUNTDOWN_DURATION_MS);
+        let idle = LaunchClockMsg::idle();
+        assert_eq!(with_countdown_length(idle.clone()).duration_ms, expected);
+        assert_eq!(
+            model(1_792_000_000_000, 100_000)
+                .presentation(&idle)
+                .duration_ms,
+            expected
+        );
+        // Only idle: a countdown or T+ keeps its own fields.
+        let clock = crate::state::launch_countdown_clock(1000);
+        assert_eq!(with_countdown_length(clock.clone()), clock);
+        // The canonical idle clock is untouched.
+        assert_eq!(LaunchClockMsg::idle().duration_ms, None);
     }
     #[test]
     fn paused_ui_ticks_are_deduplicated_and_never_change_canonical_clock() {
@@ -183,5 +216,5 @@ mod tests {
     }
 }
 
-#[cfg(all(test, any(feature = "hitl_mode", feature = "firmware_sim")))]
+#[cfg(test)]
 mod file_tests;

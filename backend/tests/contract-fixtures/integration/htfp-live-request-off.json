@@ -1,0 +1,42 @@
+{
+  "kg1000_absent": false,
+  "kg50_absent": false,
+  "pressure_absent": false,
+  "samples": [
+    {
+      "kg1000": 0.42,
+      "kg50": 7.95,
+      "load_kg": 0.42,
+      "utc_ms": 1767225600005
+    },
+    {
+      "kg1000": 0.43,
+      "kg50": 7.95,
+      "load_kg": 0.43,
+      "utc_ms": 1767225600006
+    },
+    {
+      "kg1000": 0.44,
+      "kg50": 7.95,
+      "load_kg": 0.44,
+      "utc_ms": 1767225600007
+    },
+    {
+      "kg1000": 0.44999999999999996,
+      "kg50": 7.95,
+      "load_kg": 0.44999999999999996,
+      "utc_ms": 1767225600008
+    },
+    {
+      "kg1000": 0.45999999999999996,
+      "kg50": 7.95,
+      "load_kg": 0.45999999999999996,
+      "utc_ms": 1767225600009
+    }
+  ],
+  "schema": "gs26.htfp-live.v1",
+  "seq": 13,
+  "source": "HTFP",
+  "stream_id": "htfp-boot-3f2b",
+  "tank_pressure_disabled": true
+}

@@ -1,6 +1,11 @@
 use super::prelude::*;
 use super::{get_current_timestamp_ms, queue_db_write};
 
+mod loadcell_rows;
+mod packet_values;
+pub(super) use loadcell_rows::*;
+pub(crate) use packet_values::*;
+
 pub(super) const FILL_SYSTEM_LOW_VOLTAGE_WARN_THRESHOLD: f32 = 13.0;
 pub(super) const FILL_SYSTEM_LOW_VOLTAGE_RELATCH_THRESHOLD: f32 = 15.0;
 pub(super) const FILL_SYSTEM_LOW_VOLTAGE_WARNING: &str =
@@ -291,7 +296,10 @@ fn update_vehicle_speed_state(
             }
         }
         dt if dt == &*crate::telemetry_schema::data_type("BAROMETER_DATA").as_str() => {
-            if let Some(altitude_m) = values.get(2).copied().flatten()
+            if let Some(altitude_m) = values
+                .get(crate::telemetry_schema::baro::ALTITUDE_M)
+                .copied()
+                .flatten()
                 && altitude_m.is_finite()
             {
                 (
@@ -309,7 +317,7 @@ fn update_vehicle_speed_state(
                 );
             }
         }
-        dt if dt == &*crate::telemetry_schema::data_type("GPS_DATA").as_str() => {
+        dt if crate::gps_fix::is_rocket_gps_type(dt) => {
             if let Some(altitude_m) = values.get(2).copied().flatten()
                 && altitude_m.is_finite()
             {
@@ -495,559 +503,8 @@ pub(super) fn reset_parse_error_reports() {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn emit_derived_battery_rows(
-    state: &Arc<AppState>,
-    db_tx: &mpsc::Sender<DbQueueItem>,
-    db_overflow: &DbOverflow,
-    ts_ms: i64,
-    source_timestamp_ms: Option<i64>,
-    sender_id: &str,
-    input_data_type: &str,
-    voltage: f32,
-    payload_json: &str,
-) {
-    if !voltage.is_finite() {
-        return;
-    }
-    let cfg = battery_layout_cfg().clone();
-    if cfg.sources.is_empty() {
-        return;
-    }
-
-    let window_ms = (cfg.estimator.window_seconds.max(30) as i64) * 1000;
-    let min_drop_rate = cfg.estimator.min_drop_rate_v_per_min.max(0.000001);
-
-    for source in cfg.sources.iter() {
-        if source.sender_id != sender_id || source.input_data_type != input_data_type {
-            continue;
-        }
-
-        let (_smoothed_voltage, drop_rate_v_per_min) =
-            push_battery_sample_and_compute_drop_rate(&source.id, ts_ms, voltage, window_ms);
-
-        let (empty_v, full_v) = battery_bounds_for_source(source);
-        let pct = battery_percent(voltage, empty_v, full_v, source.curve_exponent);
-        let raw_remaining_min = drop_rate_v_per_min.and_then(|rate| {
-            if rate < min_drop_rate {
-                return None;
-            }
-            let remaining_voltage = (voltage - empty_v).max(0.0);
-            Some(remaining_voltage / rate)
-        });
-        let remaining_min = smooth_remaining_minutes(&source.id, ts_ms, raw_remaining_min);
-        let (remaining_days, remaining_hours, remaining_minutes_part) =
-            battery_runtime_parts(remaining_min);
-        let (remaining_days_data_type, remaining_hours_data_type, remaining_minutes_part_data_type) =
-            battery_runtime_parts_data_types(&source.remaining_minutes_data_type);
-
-        let rows: Vec<(String, Vec<Option<f32>>)> = vec![
-            (source.percent_data_type.clone(), vec![Some(pct)]),
-            (
-                source.drop_rate_data_type.clone(),
-                vec![drop_rate_v_per_min],
-            ),
-            (
-                source.remaining_minutes_data_type.clone(),
-                vec![remaining_min],
-            ),
-            (remaining_days_data_type, vec![remaining_days]),
-            (remaining_hours_data_type, vec![remaining_hours]),
-            (
-                remaining_minutes_part_data_type,
-                vec![remaining_minutes_part],
-            ),
-        ];
-
-        for (data_type, values) in rows {
-            if should_persist_telemetry_sample(&data_type, sender_id, ts_ms) {
-                queue_db_write(
-                    state,
-                    db_tx,
-                    db_overflow,
-                    DbWrite::Telemetry {
-                        timestamp_ms: ts_ms,
-                        source_timestamp_ms,
-                        data_type: data_type.clone(),
-                        sender_id: sender_id.to_string(),
-                        values_json: telemetry_values_json(&values),
-                        payload_json: payload_json.to_string(),
-                    },
-                )
-                .await;
-            }
-
-            let row = TelemetryRow {
-                timestamp_ms: ts_ms,
-                data_type,
-                sender_id: sender_id.to_string(),
-                values,
-            };
-            state.cache_recent_telemetry(row.clone());
-            let _ = state.ws_tx.send(row);
-        }
-    }
-}
-
-pub(super) struct DerivedLoadcellSample<'a> {
-    pub(super) ts_ms: i64,
-    pub(super) source_timestamp_ms: Option<i64>,
-    pub(super) sender_id: &'a str,
-    pub(super) sensor_id: &'a str,
-    pub(super) raw_value: f32,
-    pub(super) payload_json: &'a str,
-}
-
-pub(super) async fn emit_derived_loadcell_rows(
-    state: &Arc<AppState>,
-    db_tx: &mpsc::Sender<DbQueueItem>,
-    db_overflow: &DbOverflow,
-    sample: DerivedLoadcellSample<'_>,
-) {
-    state
-        .auto_zero
-        .lock()
-        .unwrap()
-        .observe(sample.sensor_id, sample.raw_value);
-    let calibration_sensor_id = if sample.sensor_id
-        == &*crate::telemetry_schema::data_type("FUEL_TANK_PRESSURE").as_str()
-    {
-        loadcell::RAW_PRESSURE_TRANSDUCER_DATA_TYPE
-    } else {
-        sample.sensor_id
-    };
-    let cfg = state.loadcell_calibration.lock().unwrap().clone();
-    let fill_targets = state.fill_targets_snapshot();
-    let fill_source = fill_targets.fill_source;
-    let temperature = loadcell::recent_adc_temperature(
-        state.recent_telemetry_cache.lock().unwrap().iter(),
-        sample.sender_id,
-        sample.ts_ms,
-    );
-    state.loadcell_processing.observe(
-        sample.sender_id,
-        calibration_sensor_id,
-        sample.ts_ms,
-        sample.raw_value,
-        temperature,
-    );
-    let Some(calibrated_value) = loadcell::temperature_corrected_raw(
-        &cfg,
-        calibration_sensor_id,
-        sample.raw_value,
-        temperature,
-    )
-    .map(|raw| {
-        state.loadcell_processing.filter(
-            &cfg,
-            sample.sender_id,
-            calibration_sensor_id,
-            sample.ts_ms,
-            raw,
-        )
-    })
-    .and_then(|raw| loadcell::calibrated_sensor_value(&cfg, calibration_sensor_id, raw)) else {
-        let _ = state.loadcell_processing.filter(
-            &cfg,
-            sample.sender_id,
-            calibration_sensor_id,
-            sample.ts_ms,
-            f32::NAN,
-        );
-        match calibration_sensor_id {
-            sensor if sensor == fill_source.sensor() => {
-                let mut latest = state.latest_fill_mass_kg.lock().unwrap();
-                *latest = None;
-                state.gse.lock().unwrap().observe_mass(None);
-            }
-            loadcell::RAW_PRESSURE_TRANSDUCER_DATA_TYPE => {
-                state.gse.lock().unwrap().observe_pressure(None);
-                let mut pressure = state.latest_fuel_tank_pressure.lock().unwrap();
-                *pressure = None;
-            }
-            _ => {}
-        }
-        return;
-    };
-    let mut rows: Vec<(&str, Vec<Option<f32>>)> = match calibration_sensor_id {
-        loadcell::RAW_LOADCELL_DATA_TYPE_1000KG => vec![(
-            loadcell::DERIVED_WEIGHT_DATA_TYPE,
-            vec![Some(calibrated_value)],
-        )],
-        loadcell::RAW_LOADCELL_DATA_TYPE_50KG => vec![(
-            loadcell::DERIVED_WEIGHT_50_DATA_TYPE,
-            vec![Some(calibrated_value)],
-        )],
-        loadcell::RAW_PRESSURE_TRANSDUCER_DATA_TYPE => {
-            state
-                .gse
-                .lock()
-                .unwrap()
-                .observe_pressure(Some(calibrated_value));
-            {
-                let mut pressure = state.latest_fuel_tank_pressure.lock().unwrap();
-                *pressure = Some(calibrated_value);
-            }
-            vec![(
-                loadcell::DERIVED_PRESSURE_TRANSDUCER_CALIBRATED_DATA_TYPE,
-                vec![Some(calibrated_value)],
-            )]
-        }
-        _ => Vec::new(),
-    };
-    if calibration_sensor_id == fill_source.sensor() {
-        // KG50 retains a raw display fallback for old layouts, but raw units
-        // without a saved calibration must never drive automatic mass cutoff.
-        let mass = if calibration_sensor_id == "KG50" && !cfg.extra_channels.contains_key("kg50") {
-            None
-        } else {
-            Some(fill_source.mass(calibrated_value))
-        };
-        let flight_state = *state.state.lock().unwrap();
-        let target = loadcell::active_fill_target_mass_kg(&fill_targets, flight_state);
-        *state.latest_fill_mass_kg.lock().unwrap() = mass;
-        state.gse.lock().unwrap().observe_mass(mass);
-        rows.push((
-            loadcell::DERIVED_FILL_PERCENT_DATA_TYPE,
-            vec![mass.map(|mass| loadcell::fill_percent(target, mass))],
-        ));
-    }
-
-    for (data_type, values) in rows {
-        if should_persist_telemetry_sample(data_type, sample.sender_id, sample.ts_ms) {
-            queue_db_write(
-                state,
-                db_tx,
-                db_overflow,
-                DbWrite::Telemetry {
-                    timestamp_ms: sample.ts_ms,
-                    source_timestamp_ms: sample.source_timestamp_ms,
-                    data_type: data_type.to_string(),
-                    sender_id: sample.sender_id.to_string(),
-                    values_json: telemetry_values_json(&values),
-                    payload_json: sample.payload_json.to_string(),
-                },
-            )
-            .await;
-        }
-
-        let row = TelemetryRow {
-            timestamp_ms: sample.ts_ms,
-            data_type: data_type.to_string(),
-            sender_id: sample.sender_id.to_string(),
-            values,
-        };
-        state.cache_recent_telemetry(row.clone());
-        let _ = state.ws_tx.send(row);
-    }
-    // Keep actual calibration provenance, never reconstruct it from today's
-    // settings at export time. Periodic snapshots also cover pre-roll recording.
-    static RECORDED: OnceLock<Mutex<HashMap<String, (String, i64)>>> = OnceLock::new();
-    let config_json = serde_json::json!({"calibration":cfg,
-        "fill_targets":state.fill_targets_snapshot(),
-        "flight_state":format!("{:?}", *state.state.lock().unwrap())})
-    .to_string();
-    let key = format!(
-        "{}:{:?}:{}:{}",
-        state.placeholder_db_path,
-        state.recording_status_snapshot().db_path,
-        sample.sender_id,
-        calibration_sensor_id
-    );
-    let changed = {
-        let mut last = RECORDED
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .unwrap();
-        let changed = last.get(&key).is_none_or(|(value, ts)| {
-            value != &config_json
-                || sample.ts_ms.saturating_sub(*ts) >= 10_000
-                || sample.ts_ms < *ts
-        });
-        if changed {
-            if last.len() >= 128 {
-                last.clear();
-            }
-            last.insert(key, (config_json.clone(), sample.ts_ms));
-        }
-        changed
-    };
-    if changed {
-        queue_db_write(
-            state,
-            db_tx,
-            db_overflow,
-            DbWrite::Calibration {
-                timestamp_ms: sample.ts_ms,
-                sender_id: sample.sender_id.into(),
-                sensor_id: calibration_sensor_id.into(),
-                config_json,
-            },
-        )
-        .await;
-    }
-}
-
-pub(super) async fn emit_derived_vehicle_speed_row(
-    state: &Arc<AppState>,
-    db_tx: &mpsc::Sender<DbQueueItem>,
-    db_overflow: &DbOverflow,
-    ts_ms: i64,
-    source_timestamp_ms: Option<i64>,
-    speed_mps: f32,
-    payload_json: &str,
-) {
-    let values = vec![Some(speed_mps)];
-    if should_persist_telemetry_sample(VEHICLE_SPEED_DATA_TYPE, "", ts_ms) {
-        queue_db_write(
-            state,
-            db_tx,
-            db_overflow,
-            DbWrite::Telemetry {
-                timestamp_ms: ts_ms,
-                source_timestamp_ms,
-                data_type: VEHICLE_SPEED_DATA_TYPE.to_string(),
-                sender_id: String::new(),
-                values_json: telemetry_values_json(&values),
-                payload_json: payload_json.to_string(),
-            },
-        )
-        .await;
-    }
-
-    let row = TelemetryRow {
-        timestamp_ms: ts_ms,
-        data_type: VEHICLE_SPEED_DATA_TYPE.to_string(),
-        sender_id: String::new(),
-        values,
-    };
-    state.cache_recent_telemetry(row.clone());
-    let _ = state.ws_tx.send(row);
-}
-
-pub(super) fn normalized_gps_values(
-    state: &Arc<AppState>,
-    sender_id: &str,
-    raw_values: &[Option<f32>],
-) -> Vec<Option<f32>> {
-    let lat = raw_values.first().copied().flatten();
-    let lon = raw_values.get(1).copied().flatten();
-    let alt = raw_values.get(2).copied().flatten();
-
-    {
-        let mut fixes = state.latest_gps_fix_by_sender.lock().unwrap();
-        fixes.insert(sender_id.to_string(), vec![lat, lon, alt]);
-    }
-
-    vec![lat, lon, alt]
-}
-
-pub(super) fn f32_values_from_payload_bytes(bytes: &[u8]) -> Option<Vec<Option<f32>>> {
-    if bytes.is_empty() || !bytes.len().is_multiple_of(size_of::<f32>()) {
-        return None;
-    }
-
-    Some(
-        bytes
-            .chunks_exact(size_of::<f32>())
-            .map(|chunk| {
-                let value = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                value.is_finite().then_some(value)
-            })
-            .collect(),
-    )
-}
-
-pub(super) fn telemetry_f32_values(pkt: &Packet) -> Option<Vec<Option<f32>>> {
-    match pkt.data_as_f32() {
-        Ok(values) => Some(
-            values
-                .into_iter()
-                .map(|v| v.is_finite().then_some(v))
-                .collect(),
-        ),
-        Err(_) if pkt.data_type() == crate::telemetry_schema::data_type("GPS_DATA") => {
-            f32_values_from_payload_bytes(pkt.payload())
-        }
-        Err(_) => None,
-    }
-}
-
-type TelemetryValues = Vec<Option<f32>>;
-
-pub(super) fn split_imu_values(
-    values: &[Option<f32>],
-) -> Option<(TelemetryValues, TelemetryValues)> {
-    if values.len() < 6 {
-        return None;
-    }
-
-    Some((values[..3].to_vec(), values[3..6].to_vec()))
-}
-
-pub(super) fn telemetry_rows_from_packet_values(
-    state: &Arc<AppState>,
-    pkt: &Packet,
-    sender_id: &str,
-    mut values: Vec<Option<f32>>,
-) -> Vec<(String, Vec<Option<f32>>)> {
-    if matches!(&*pkt.data_type().as_str(), "KG50" | "DAQ_KG50_SELECTED") {
-        if sender_id != "DAQ" {
-            return Vec::new();
-        }
-        let input = state.loadcell_calibration.lock().unwrap().kg50_input;
-        return loadcell::selected_kg50_value(input, &pkt.data_type().as_str(), &values)
-            .map(|value| vec![("KG50".into(), vec![Some(value)])])
-            .unwrap_or_default();
-    }
-    match pkt.data_type() {
-        ty if ty == crate::telemetry_schema::data_type("GPS_DATA") => {
-            values = normalized_gps_values(state, sender_id, &values);
-            vec![(
-                crate::telemetry_schema::data_type("GPS_DATA")
-                    .as_str()
-                    .to_string(),
-                values,
-            )]
-        }
-        ty if ty == crate::telemetry_schema::data_type("IMU_DATA") => split_imu_values(&values)
-            .map(|(accel, gyro)| {
-                vec![
-                    (
-                        crate::telemetry_schema::data_type("ACCEL_DATA")
-                            .as_str()
-                            .to_string(),
-                        accel,
-                    ),
-                    (
-                        crate::telemetry_schema::data_type("GYRO_DATA")
-                            .as_str()
-                            .to_string(),
-                        gyro,
-                    ),
-                ]
-            })
-            .unwrap_or_else(|| {
-                vec![(
-                    crate::telemetry_schema::data_type("IMU_DATA")
-                        .as_str()
-                        .to_string(),
-                    values,
-                )]
-            }),
-        _ => vec![(pkt.data_type().as_str().to_string(), values)],
-    }
-}
-
-pub(super) fn is_fill_system_battery_sender(sender_id: &str) -> bool {
-    matches!(
-        canonical_sender_id(sender_id),
-        sender if sender == Board::GatewayBoard.sender_id()
-    )
-}
-
-pub(super) fn update_fill_system_low_voltage_latch(voltage: f32) -> bool {
-    if !voltage.is_finite() {
-        return false;
-    }
-
-    let mut latched = FILL_SYSTEM_LOW_VOLTAGE_LATCHED
-        .get_or_init(|| Mutex::new(false))
-        .lock()
-        .unwrap();
-    if voltage > FILL_SYSTEM_LOW_VOLTAGE_RELATCH_THRESHOLD {
-        *latched = false;
-        return false;
-    }
-
-    if voltage <= FILL_SYSTEM_LOW_VOLTAGE_WARN_THRESHOLD && !*latched {
-        *latched = true;
-        return true;
-    }
-
-    false
-}
-
 #[cfg(test)]
-pub(super) fn reset_fill_system_low_voltage_latch_for_tests() {
-    if let Some(latched) = FILL_SYSTEM_LOW_VOLTAGE_LATCHED.get() {
-        *latched.lock().unwrap() = false;
-    }
-}
-
-pub(super) async fn handle_gps_satellite_count_packet(
-    state: &Arc<AppState>,
-    db_tx: &mpsc::Sender<DbQueueItem>,
-    db_overflow: &DbOverflow,
-    pkt: &Packet,
-    payload_json: &str,
-) -> Option<TelemetryRow> {
-    let count = pkt.data_as_u8().ok().and_then(|v| v.first().copied())?;
-    let ts_ms = get_current_timestamp_ms() as i64;
-    let sender_id = state.canonical_network_sender_id(pkt.sender());
-    crate::antenna::observe_source_satellites(&sender_id, count, pkt.timestamp());
-
-    {
-        let mut sats = state.latest_gps_satellites_by_sender.lock().unwrap();
-        sats.insert(sender_id.clone(), count);
-    }
-
-    let values = vec![Some(count as f32)];
-    if should_persist_telemetry_sample(GPS_SATELLITES_DATA_TYPE, &sender_id, ts_ms) {
-        queue_db_write(
-            state,
-            db_tx,
-            db_overflow,
-            DbWrite::Telemetry {
-                timestamp_ms: ts_ms,
-                source_timestamp_ms: Some(pkt.timestamp() as i64),
-                data_type: GPS_SATELLITES_DATA_TYPE.to_string(),
-                sender_id: sender_id.clone(),
-                values_json: telemetry_values_json(&values),
-                payload_json: payload_json.to_string(),
-            },
-        )
-        .await;
-    }
-
-    Some(TelemetryRow {
-        timestamp_ms: ts_ms,
-        data_type: GPS_SATELLITES_DATA_TYPE.to_string(),
-        sender_id,
-        values,
-    })
-}
-
-pub(super) fn smooth_remaining_minutes(
-    source_id: &str,
-    ts_ms: i64,
-    raw: Option<f32>,
-) -> Option<f32> {
-    const REMAINING_EMA_ALPHA: f32 = 0.05;
-    const REMAINING_MAX_STEP_MIN_PER_SEC: f32 = 0.08;
-
-    let by_source = BATTERY_ESTIMATOR_STATE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = by_source.lock().unwrap();
-    let state = map.entry(source_id.to_string()).or_default();
-    let Some(raw_val) = raw.filter(|v| v.is_finite()) else {
-        state.ema_remaining_min = None;
-        return None;
-    };
-
-    let dt_s = state
-        .last_ts_ms
-        .map(|t0| (ts_ms.saturating_sub(t0) as f32 / 1000.0).clamp(0.0, 10.0))
-        .unwrap_or(0.0);
-    let prev = state
-        .ema_remaining_min
-        .filter(|v| v.is_finite())
-        .unwrap_or(raw_val);
-    let max_step = REMAINING_MAX_STEP_MIN_PER_SEC * dt_s.max(0.02);
-    let slewed = raw_val.clamp(prev - max_step, prev + max_step);
-    let smoothed = prev + REMAINING_EMA_ALPHA * (slewed - prev);
-    state.ema_remaining_min = Some(smoothed.max(0.0));
-    state.ema_remaining_min
-}
+mod chamber_pressure_tests;
 
 #[cfg(test)]
 mod invalid_analog_tests {
@@ -1061,7 +518,7 @@ mod invalid_analog_tests {
                 &mut state,
                 &baro,
                 1000,
-                &[Some(100000.0), Some(20.0), Some(100.0)]
+                &[Some(100.0), Some(100000.0), Some(20.0)]
             )
             .is_none()
         );
@@ -1070,7 +527,7 @@ mod invalid_analog_tests {
                 &mut state,
                 &baro,
                 1200,
-                &[Some(100000.0), Some(20.0), Some(102.0)]
+                &[Some(102.0), Some(100000.0), Some(20.0)]
             )
             .is_some()
         );
@@ -1090,7 +547,7 @@ mod invalid_analog_tests {
                 &mut state,
                 &baro,
                 60200,
-                &[Some(100000.0), Some(20.0), Some(200.0)]
+                &[Some(200.0), Some(100000.0), Some(20.0)]
             )
             .is_none()
         );
@@ -1099,10 +556,31 @@ mod invalid_analog_tests {
                 &mut state,
                 &baro,
                 60400,
-                &[Some(100000.0), Some(20.0), Some(202.0)]
+                &[Some(202.0), Some(100000.0), Some(20.0)]
             )
             .is_some()
         );
+    }
+    /// BAROMETER_DATA arrives as (alt, prs, tmp): speed follows the altitude,
+    /// not the constant sensor temperature.
+    #[test]
+    fn vehicle_speed_reads_barometer_altitude_in_fc_order() {
+        let mut state = SpeedEstimatorState::default();
+        let baro = crate::telemetry_schema::data_type("BAROMETER_DATA").as_str();
+        update_vehicle_speed_state(
+            &mut state,
+            &baro,
+            1000,
+            &[Some(100.0), Some(100_000.0), Some(21.5)],
+        );
+        let speed = update_vehicle_speed_state(
+            &mut state,
+            &baro,
+            1200,
+            &[Some(104.0), Some(99_950.0), Some(21.5)],
+        )
+        .expect("two altitude samples give a speed");
+        assert!(speed > 1.0, "{speed}");
     }
     #[test]
     fn speed_expiry_preserves_existing_accelerometer_and_gps_bounds() {
@@ -1152,5 +630,71 @@ mod invalid_analog_tests {
             f32_values_from_payload_bytes(&bytes),
             Some(vec![None, Some(0.0000277), None, None])
         );
+    }
+}
+
+#[cfg(test)]
+mod loadcell_rail_tests {
+    use super::*;
+
+    #[test]
+    fn daq_rail_reports_and_live_rail_alerts_share_one_holdoff() {
+        let sender = "DAQRAILCLAIM";
+        // Live samples alerted first: the DAQ report is not repeated.
+        assert!(observe_loadcell_rail("KG1000", sender, true, 1_000, 3.375).is_some());
+        assert!(!claim_daq_rail_alert(sender, "KG1000", 2_000), "railed now");
+        assert!(observe_loadcell_rail("KG1000", sender, false, 3_000, 0.2).is_none());
+        assert!(
+            !claim_daq_rail_alert(sender, "KG1000", 20_000),
+            "within 30 s of the live alert"
+        );
+        // A brief rail the stream missed: the DAQ report alerts once, and
+        // holds off the next live-sample alert.
+        assert!(claim_daq_rail_alert(sender, "KG1000", 40_000));
+        assert!(!claim_daq_rail_alert(sender, "KG1000", 41_000));
+        assert!(observe_loadcell_rail("KG1000", sender, true, 45_000, 3.375).is_none());
+        assert!(
+            claim_daq_rail_alert(sender, "KG50", 45_000),
+            "each load cell separately"
+        );
+    }
+
+    #[test]
+    fn rail_alert_fires_once_per_episode_with_holdoff() {
+        let mut latch = LoadcellRailLatch::default();
+        assert!(latch.observe(true, 1_000));
+        assert!(
+            !latch.observe(true, 1_100),
+            "continuing episode is not re-alerted"
+        );
+        assert!(!latch.observe(false, 1_200));
+        assert!(
+            !latch.observe(true, 1_300),
+            "flapping inside the holdoff stays quiet"
+        );
+        assert!(!latch.observe(false, 40_000));
+        assert!(
+            latch.observe(true, 40_100),
+            "a new episode after the holdoff alerts"
+        );
+    }
+
+    #[test]
+    fn railed_rows_publish_invalid_weight_and_fill() {
+        assert_eq!(
+            railed_loadcell_rows("KG1000", false),
+            vec![
+                (loadcell::DERIVED_WEIGHT_DATA_TYPE, vec![None]),
+                (crate::thrust_load::DERIVED_DATA_TYPE, vec![None]),
+            ]
+        );
+        assert_eq!(
+            railed_loadcell_rows("KG50", true),
+            vec![
+                (loadcell::DERIVED_WEIGHT_50_DATA_TYPE, vec![None]),
+                (loadcell::DERIVED_FILL_PERCENT_DATA_TYPE, vec![None]),
+            ]
+        );
+        assert!(loadcell_rail_warning("KG1000", 0.19427338).contains("1000 kg"));
     }
 }

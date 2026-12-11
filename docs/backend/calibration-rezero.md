@@ -1,0 +1,160 @@
+# Calibration re-zero
+
+Re-zero sets a new zero for one calibration channel from the live stream
+without redoing the calibration routine. Only `zero_raw` changes: the fit,
+the points, the span and the MCP reference stamp are kept. A channel reads
+`base(raw) - base(zero_raw)`, so the curve shifts and keeps its shape: the
+new zero reads 0 and the slope is unchanged.
+
+Code: `backend/src/calibration_rezero.rs` (measurement, previews, history),
+`calibration_rezero/guards.rs` (owners), `calibration_rezero/routes.rs`
+(stores and HTTP). Tests: `calibration_rezero/tests.rs`.
+
+## Which channels
+
+Every sensor the calibration config (`/api/calibration_config`) marks
+`"rezero": true`; the shipped config marks all of them (KG1000, KG50, the ox
+tank PT `IADC`, the DAQ chamber PT `CHAMBER_PT`, `htfp_kg1000`, `htfp_kg50`,
+`htfp_pt`). The endpoint is the sensor's store endpoint plus `/rezero`:
+
+| Store | Endpoint |
+| --- | --- |
+| load-cell calibration (no `store`) | `POST /api/calibration/rezero` |
+| HTFP (`store.id` `htfp`) | `POST /api/calibration/htfp/rezero` |
+
+Permission: as every calibration save, `view_data` plus calibration edit
+access (`403` otherwise). Load-cell store writes also take the operator
+admission like its other saves (`409` while recovery admission is closed).
+
+## The measurement
+
+The station averages the sensor's own live stream (`data_type` from
+`sender_id`, the rows the calibration tab captures; KG50 follows the selected
+50 kg input) from the telemetry cache:
+
+- window: the last **2 s** (`WINDOW_MS`), about 100 KG1000 samples (50 Hz),
+  40 KG50 samples (20 Hz) or 100 HTFP 20 ms means;
+- at least **10** samples (`MIN_SAMPLES`), the newest at most **500 ms** old
+  (`FRESH_MS`);
+- load-cell store: the DAQ ADC temperature correction is applied exactly as
+  `capture_zero` applies it (a no-op while no thermal term is saved).
+
+## Requests
+
+All three are `POST` with `action`:
+
+```json
+{"action": "preview", "sensor_id": "KG1000"}
+```
+
+measures and saves nothing. Reply:
+
+```json
+{"preview_id": "19b2…-4", "sensor_id": "KG1000", "channel": "ch1", "store": "loadcell",
+ "revision": 40, "previous_zero_raw": 0.01, "zero_raw": 0.012,
+ "reading_before": 10.0, "previous_zero_reading_after": -10.0,
+ "raw_unit": "V", "unit": "kg", "samples": 100, "window_ms": 2000,
+ "first_sample_ms": 0, "last_sample_ms": 0, "expires_ms": 0, "mcp_vref_v": 2.2}
+```
+
+`reading_before` is what the channel reads at the new zero with the current
+calibration (the offset the re-zero removes); `previous_zero_reading_after`
+what the old zero reads afterwards.
+
+```json
+{"action": "apply", "sensor_id": "KG1000", "preview_id": "19b2…-4"}
+```
+
+saves exactly the previewed zero, once, within 60 s (`PREVIEW_TTL_MS`), and
+only while the store is still at the preview's revision (`409` otherwise:
+measure again).
+
+```json
+{"action": "undo", "sensor_id": "KG1000", "revision": 41,
+ "from_zero_raw": 0.012, "to_zero_raw": 0.01}
+```
+
+puts the previous zero back (`to_zero_raw` null: no zero). Refused unless the
+store is at `revision` and the channel's zero is still `from_zero_raw` (`428`
+without `revision`). An undo is a new save with a new revision, never the old
+revision number again.
+
+`apply` and `undo` answer the change:
+
+```json
+{"kind": "zero", "action": "rezero", "sensor_id": "KG1000", "channel": "ch1",
+ "store": "loadcell", "previous_zero_raw": 0.01, "zero_raw": 0.012,
+ "previous_revision": 40, "revision": 41, "at_ms": 1765000000000, "by": "op",
+ "samples": 100, "window_ms": 2000, "calibration": { ...the channel as saved... }}
+```
+
+`warning` is present when the save succeeded but the DAQ publish did not
+(board config sync sends it once the DAQ is reachable).
+
+## Guards
+
+Each refusal names the reason and says nothing was changed:
+
+| Guard | Status |
+| --- | --- |
+| sensor not listed now (not configured, or its hardware not paired) | 404 |
+| not re-zeroable here, or belongs to the other store | 409 |
+| channel without a calibration (no usable fit) | 409 |
+| DAQ chamber PT set as not installed | 409 |
+| faulted: an over-range sample, a sample without a value, a load cell at the ADC/amplifier rail | 409 |
+| no fresh live sample, or fewer than 10 in the window | 409 |
+| MCP3564R reference changed during or after the samples, or the channel is not at the current reference | 409 |
+| thermal correction saved but no fresh DAQ ADC temperature | 409 |
+| launch countdown (T-minus), or the fire window T0 - 3 s .. T0 + 20 s | 409 |
+| fill work running or propellant loaded (`gse::mission_fill_activity`: nitrogen test, fill, pause, turbocharge, cold flow, Fill/Armed stage); GSE busy | 409 |
+| an automatic zero (tare) capture of the same load cell is pending | 409 |
+
+The launch guard covers every channel; the message names why the channel
+matters, e.g. "Re-zero before the countdown: the 50 kg cell is the KG50
+reference for load_kg during the burn." The countdown and fire window use
+the launch clock's own time base (`procedure_clock`). The owner guards are
+checked again when the preview is applied or an undo is saved.
+
+## Revisions and followers
+
+One re-zero is one save of its store, so one new revision:
+
+- **Load-cell store**: `loadcell::save` (revision + 1), then one
+  `publish_daq_calibration` and one `broadcast_fill_targets_snapshot`. An
+  editor that loaded the previous revision is refused (`409`) on its next
+  save, the same as after any other save; the calibration tab reloads after a
+  re-zero. The KG50 DAQ coefficients carry the tare as `c[6] = base(zero_raw)`,
+  so the DAQ applies the new zero through the existing publish path.
+- **HTFP store**: the next HTFP revision (`htfp_calibration_revision` in
+  ingest replies and the status). The HTFP refetches
+  `GET /api/ingest/live/HTFP/calibration` on the changed revision and sees the
+  new `zero_raw` with the same fit, so the same usability. Nothing goes to the
+  DAQ and the load-cell revision does not move.
+
+## Tare, automatic zero and the mass signature
+
+There is one zero per channel. The automatic zero before fill or Launch
+(`auto_zero.rs`, `commit_tare_captured`) and `capture_zero` set the same
+`zero_raw` (`loadcell::capture_zero`); there is no separate tare offset
+layer, so a re-zero and a tare can never both apply. The last one saved is
+the zero:
+
+- a re-zero is refused while an automatic zero of that load cell is pending;
+- an automatic zero that began before a re-zero is refused by its own check
+  ("Calibration changed during automatic zero; retry") because the
+  calibration it captured against changed.
+
+`gse::mass_calibration_signature` is a hash of the whole load-cell document,
+so a re-zero changes it like any calibration save, and Turbocharge evidence
+bound to the old calibration is rebound. Because a re-zero is refused while
+fill work runs or propellant is loaded, it never changes the mass
+calibration under a running sequence.
+
+## calibration_history
+
+Each re-zero and undo writes one `calibration_history` row in the current
+recording with `sender_id` `GS_CALIBRATION`, the sensor id, and
+`config_json = {"change": <the change above>}` (`kind` `zero`, not a full
+calibration). Reports and replay look rows up by the sample's sender (`DAQ`,
+...), so these rows never replace a calibration snapshot; the periodic
+per-sender snapshot records the new calibration as usual.

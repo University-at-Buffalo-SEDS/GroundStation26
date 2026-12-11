@@ -1,0 +1,299 @@
+{
+  "created_ms": 1767225600000,
+  "entries": [
+    {
+      "bytes": 260248,
+      "media_type": "application/json",
+      "path": "replay.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/export",
+      "sha256": "e1cdd59128f2c851a9c67a8779c5117b511c93dc255bcc0d014e2afa823942f3"
+    },
+    {
+      "bytes": 39824,
+      "media_type": "text/csv",
+      "path": "data/telemetry.csv",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/csv",
+      "sha256": "64b7ea71ca96552a3df93b4a7572dd03c9764e2886c4b285608fd1352c4b8531"
+    },
+    {
+      "bytes": 2096,
+      "media_type": "application/json",
+      "path": "derived/context.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/context",
+      "sha256": "70ba58339d46a547c26ee8ae5e646d7bb84908f75ad4113a482198ccd78e5e78"
+    },
+    {
+      "bytes": 120083,
+      "media_type": "application/json",
+      "path": "config/layout.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/layout?view=normal",
+      "sha256": "a7712b44a8b883797ca3827584f8194083f1527951ef698af1f408df5296a6ff"
+    },
+    {
+      "bytes": 90026,
+      "media_type": "application/json",
+      "path": "config/layout/test_fire.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/layout?view=test_fire",
+      "sha256": "059831891be7fa6ae98240d16fbd0789d5ac05664f1c0e62fa3cbd6b27c9daa8"
+    },
+    {
+      "bytes": 120084,
+      "media_type": "application/json",
+      "path": "config/layout/testing.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/layout?view=testing",
+      "sha256": "00207e1dc2e10ff5b84539fc4867fa7d0dc038a95cefa4c8c2a4349cf8241209"
+    },
+    {
+      "bytes": 104046,
+      "media_type": "application/json",
+      "path": "config/layout/hitl.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/layout?view=hitl",
+      "sha256": "e57664a6e8e0816f2f3154f33291f0f3fecc3778770f3c56b4e6c9ac00a7358d"
+    },
+    {
+      "bytes": 120129,
+      "media_type": "application/json",
+      "path": "config/layout/integrated_ground_test.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/layout?view=integrated_ground_test",
+      "sha256": "f2b205bc72e51cdc865bda5016d2a8d600dcd4a59c53a540348fa9bee9e7c012"
+    },
+    {
+      "bytes": 119860,
+      "media_type": "application/json",
+      "path": "config/station_layout.json",
+      "route": "/api/layout",
+      "sha256": "3bfc8b8c178379033cb353dd3994260578563ec950c0e1a006f3fa605b9668da"
+    },
+    {
+      "bytes": 893,
+      "media_type": "application/json",
+      "path": "config/vehicle_visualization.json",
+      "route": "/api/vehicle_visualization",
+      "sha256": "6ce3a4fb2a73b5a252b811b6e94780d720fc018f561c1a3a5057fe4f245941e5"
+    },
+    {
+      "bytes": 64,
+      "media_type": "application/json",
+      "path": "derived/snapshot.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay",
+      "sha256": "4a7e436583b15fa388709325c220ee9f0fa6750ed7198b5501b5cb8fe474b084"
+    },
+    {
+      "bytes": 174,
+      "media_type": "application/json",
+      "path": "derived/flight_snapshot.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/flight",
+      "sha256": "c270f96eb0c8d6780d16b67e4dc9d7559f94de23d872fa87c68cb848ff6deb8b"
+    },
+    {
+      "bytes": 33,
+      "media_type": "application/json",
+      "path": "derived/overlays.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/overlays",
+      "sha256": "d375628e404796b46a88cf0b9755335a342d31be337d95aa643892a121f4800b"
+    },
+    {
+      "bytes": 31,
+      "media_type": "application/json",
+      "path": "derived/sd_sources.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/sd/sources",
+      "sha256": "23f7a5f86117ec95297eb57e5b8789050ce1007db8ee71031981502dc21d63fa"
+    },
+    {
+      "bytes": 796,
+      "media_type": "application/json",
+      "path": "derived/firmware.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/firmware",
+      "sha256": "9831d5d73b210499ff1011ac68ddf4a37671568198a6838e262d19462957ec32"
+    },
+    {
+      "bytes": 167,
+      "media_type": "application/json",
+      "path": "derived/recordings.json",
+      "route": "/api/recordings",
+      "sha256": "1f596b55a4eb4ddab8f68006008af6ee64be0d002af67813c88c9e46d3a1214b"
+    },
+    {
+      "bytes": 1083,
+      "media_type": "application/json",
+      "path": "config/boards.json",
+      "route": "/api/boards",
+      "sha256": "9e23a9e6826fc78b06fbb36609283a3b3c05a6dfe1d81d5ea601103a48eef890"
+    },
+    {
+      "bytes": 10109,
+      "media_type": "application/json",
+      "path": "models/vehicle_geometry.json",
+      "route": "/api/vehicle/geometry",
+      "sha256": "895cf7b7a317d99f8578150007eff67bfcd5b1d384e619a254c11e17c8b46930"
+    },
+    {
+      "bytes": 998,
+      "media_type": "application/json",
+      "path": "config/calibration.json",
+      "route": "/api/calibration",
+      "sha256": "47fa7b25520b51ce628eb63889347f199ce9dc6d8701e980f01e45b3667dc594"
+    },
+    {
+      "bytes": 1595,
+      "media_type": "application/json",
+      "path": "config/calibration_config.json",
+      "route": "/api/calibration_config",
+      "sha256": "105e25daa996fc88f49241dc3f5fa93ec03fe69098bbf670f96c1649480cc50a"
+    },
+    {
+      "bytes": 49748,
+      "media_type": "application/json",
+      "path": "config/diagrams.json",
+      "route": "/api/diagrams",
+      "sha256": "04b342ecc9977721ae391bb1905edb35bf77c8f0af9c70ba2706d74525a96f63"
+    },
+    {
+      "bytes": 172,
+      "media_type": "application/json",
+      "path": "config/map_config.json",
+      "route": "/api/map_config",
+      "sha256": "71051be2ba3c2ccb620420a74af7132752f9d0b4c4bf6b559506fb2935928abb"
+    },
+    {
+      "bytes": 31,
+      "media_type": "application/json",
+      "path": "derived/alerts.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/alerts",
+      "sha256": "b56a1d1610a0761dd6f82c38253c241b353faea5a20c2f6f6c3b10527015d577"
+    },
+    {
+      "bytes": 5848,
+      "media_type": "application/json",
+      "path": "derived/flight_review.json",
+      "route": "/api/flight_review/recording/groundstation_recording_2026-01-01_00-00-00_000.db",
+      "sha256": "49c7405d33906e1a6f68c2e673a84e1aa2188f25c43b41f26de5c4f650bb81c8"
+    },
+    {
+      "bytes": 6165,
+      "media_type": "application/json",
+      "path": "derived/apogee_planner.json",
+      "route": "/api/apogee_planner",
+      "sha256": "a16811e5b40ce8f265e833dcedfb1daff6afb69747ed75d0e929fb48e0c7bb49"
+    },
+    {
+      "bytes": 157,
+      "media_type": "application/json",
+      "path": "config/station/fill_targets.json",
+      "route": "/api/fill_targets",
+      "sha256": "f7a2656485c6dedb72695df1bf5c7c1ea79e72bebb9981bb9f294d02bbcfdf4d"
+    },
+    {
+      "bytes": 1457,
+      "media_type": "application/json",
+      "path": "config/station/flight_setup.json",
+      "route": "/api/flight_setup",
+      "sha256": "2ab81c764fc28f02ab236721c3a2098946b2622ac8abe3478d4ac62041c586b0"
+    },
+    {
+      "bytes": 16,
+      "media_type": "application/json",
+      "path": "config/station/auto_zero.json",
+      "route": "/api/auto_zero",
+      "sha256": "26b3426b2593763c96d0890b4a77a0bbf66d13fc512b0c6b138a23c290f30a2a"
+    },
+    {
+      "bytes": 80,
+      "media_type": "application/json",
+      "path": "config/station/kg50_input.json",
+      "route": "/api/calibration/kg50_input",
+      "sha256": "8ef1555c279c8b5a921d958163bd09578494781166469212646ac984df3d9844"
+    },
+    {
+      "bytes": 528,
+      "media_type": "application/json",
+      "path": "config/station/gse_config.json",
+      "route": "/api/gse/config",
+      "sha256": "404b26856a873a6ed7af1eaf4944241bae6eb7d7fd0b845ba7494e9967c06349"
+    },
+    {
+      "bytes": 149,
+      "media_type": "application/json",
+      "path": "config/station/launch_site.json",
+      "route": "/api/fc/launch-site",
+      "sha256": "b9e73929b676999e847b3b3b9ea2a8b246bc8d4a9f6d723e438d85012aa8455b"
+    },
+    {
+      "bytes": 94645,
+      "media_type": "application/json",
+      "path": "config/station/safety_about.json",
+      "route": "/api/safety/about",
+      "sha256": "06f26cea6a81192cd4600c5c5da9680247365948efbb551515bf96d52196b423"
+    },
+    {
+      "bytes": 2782,
+      "media_type": "application/json",
+      "path": "config/station/station_parameters.json",
+      "route": "/api/station/parameters",
+      "sha256": "adc3e6c6939f39135482711ecc92a687717d88bed0fbc3cb8aa2fe45e3bfad49"
+    },
+    {
+      "bytes": 2268,
+      "media_type": "application/json",
+      "path": "config/station/i18n_catalog_en.json",
+      "route": "/api/i18n/catalog?lang=en",
+      "sha256": "f86083555c0a16c5e33815a1a3f255013aa90c8065aeb1beb84182e4f756c00d"
+    },
+    {
+      "bytes": 17197,
+      "media_type": "application/json",
+      "path": "derived/trajectory.json",
+      "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/trajectory?upper_id=601",
+      "sha256": "cd556a3a30e49366b1328d93623191546779f6eab1918aba104568072ed2420e"
+    },
+    {
+      "bytes": 4045,
+      "media_type": "application/json",
+      "path": "config/report_context.json",
+      "sha256": "98dbbcd50684f45d44f56bc062c1b82e8b7534cd1aab2df9c8859f8dfac64c08"
+    },
+    {
+      "bytes": 13395,
+      "media_type": "application/zip",
+      "path": "exports/flight_export.zip",
+      "sha256": "2c6ec06e9300f081192e2d2821ed436ec1d2c34813feea95459d6c33445069f6"
+    },
+    {
+      "bytes": 263,
+      "media_type": "application/json",
+      "path": "exports/index.json",
+      "sha256": "a95dd70b2b879cd0cb80d56d515afd660b2d89d0e47081d7983099a5cff3c30e"
+    },
+    {
+      "bytes": 21337,
+      "media_type": "application/json",
+      "path": "derived/review_inputs.json",
+      "sha256": "4963e0f8b581553edb2d78007fd8cfa1ae6b691b08cc0bb7386d025198e04573"
+    }
+  ],
+  "format": "gsreplay",
+  "generator": "groundstation_backend 0.1.0",
+  "missing": [],
+  "mode": "flight",
+  "recorded_mode": "normal",
+  "rows": 601,
+  "source": {
+    "recording": "groundstation_recording_2026-01-01_00-00-00_000.db",
+    "station_name": "Ground Station"
+  },
+  "terrain": {
+    "included": false,
+    "reason": "no DEM tiles are cached on this station"
+  },
+  "tiles": {
+    "budget_bytes": 1048576,
+    "bytes": 0,
+    "complete": true,
+    "included": 0
+  },
+  "time_range": {
+    "end_ms": 1767225836000,
+    "start_ms": 1767225600000
+  },
+  "version": 1
+}

@@ -1,0 +1,52 @@
+{
+  "id": "event.launch.2027-01-15_09-00-00_fire.db",
+  "label": "Launch",
+  "mode": "test_fire",
+  "mode_label": "Test fire",
+  "prediction_accuracy": {
+    "actual": {
+      "apogee_m": null,
+      "apogee_source": "",
+      "landing_lat_deg": null,
+      "landing_lon_deg": null,
+      "landing_source": "",
+      "max_speed_mps": null,
+      "max_speed_source": ""
+    },
+    "apogee_chart": {
+      "actual": null,
+      "actual_label": "",
+      "points": [],
+      "title": "",
+      "unit": "",
+      "x_label": ""
+    },
+    "columns": [],
+    "flight_ids": [],
+    "kind": "motor",
+    "landing_plot": {
+      "actual": null,
+      "pad": null,
+      "predicted": [],
+      "reference": "",
+      "title": ""
+    },
+    "motor": {
+      "measured_label": "Measured: load cells (KG1000 and the KG50 unloading)",
+      "prediction_label": "Apogee planner motor for plan fixture-plan (fill 6.00 kg)",
+      "rows": []
+    },
+    "notes": [
+      "Error = measured − predicted."
+    ],
+    "records_matched": 0,
+    "refinements": [],
+    "stages": [],
+    "status": "no_prediction",
+    "status_label": "No motor prediction to compare with the measured burn.",
+    "time_zero_label": "",
+    "time_zero_ms": null,
+    "title": "Prediction accuracy: motor"
+  },
+  "source_kind": "capture"
+}

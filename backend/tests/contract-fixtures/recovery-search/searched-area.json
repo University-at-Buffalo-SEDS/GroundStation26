@@ -1,0 +1,166 @@
+{
+  "active": true,
+  "cleared_by": null,
+  "cleared_ms": null,
+  "format": "gs26.searched_area",
+  "overlay": {
+    "areas": [
+      {
+        "color": "#eab308",
+        "id": "searched_area:35cc85dbfc14:0",
+        "kind": "searched_area",
+        "label": "Searched by operator",
+        "last_ms": 1,
+        "polygon": [
+          [
+            31.7578202,
+            -102.0443606
+          ],
+          [
+            31.7578202,
+            -102.0442548
+          ],
+          [
+            31.7578427,
+            -102.0442548
+          ],
+          [
+            31.7578651,
+            -102.0442019
+          ],
+          [
+            31.7590343,
+            -102.0442019
+          ],
+          [
+            31.7590343,
+            -102.0442284
+          ],
+          [
+            31.7590792,
+            -102.0442548
+          ],
+          [
+            31.7590792,
+            -102.0443606
+          ],
+          [
+            31.7590567,
+            -102.0443606
+          ],
+          [
+            31.7590343,
+            -102.0444135
+          ],
+          [
+            31.7578651,
+            -102.0444135
+          ],
+          [
+            31.7578651,
+            -102.044387
+          ]
+        ],
+        "user": "35cc85dbfc14"
+      },
+      {
+        "color": "#0ea5e9",
+        "id": "searched_area:23327d0acc85:0",
+        "kind": "searched_area",
+        "label": "Searched by viewer",
+        "last_ms": 1,
+        "polygon": [
+          [
+            31.7577752,
+            -102.0450216
+          ],
+          [
+            31.7577752,
+            -102.044863
+          ],
+          [
+            31.7578089,
+            -102.044863
+          ],
+          [
+            31.7578427,
+            -102.0447836
+          ],
+          [
+            31.7590567,
+            -102.0447836
+          ],
+          [
+            31.7590567,
+            -102.0448233
+          ],
+          [
+            31.7591242,
+            -102.044863
+          ],
+          [
+            31.7591242,
+            -102.0450216
+          ],
+          [
+            31.7590905,
+            -102.0450216
+          ],
+          [
+            31.7590567,
+            -102.045101
+          ],
+          [
+            31.7578427,
+            -102.045101
+          ],
+          [
+            31.7578427,
+            -102.0450613
+          ]
+        ],
+        "user": "23327d0acc85"
+      }
+    ],
+    "id": "searched_area",
+    "kind": "searched_area",
+    "label": "Searched area",
+    "markers": [],
+    "predicted": false,
+    "tracks": []
+  },
+  "session_id": "rs-fixture-session",
+  "users": [
+    {
+      "area_m2": 2725.0,
+      "color": "#eab308",
+      "devices": 1,
+      "first_ms": 1,
+      "id": "35cc85dbfc14",
+      "label": "Searched by operator",
+      "last_ms": 1,
+      "points": 25,
+      "sharing": true,
+      "swath_width_m": [
+        20.0
+      ],
+      "username": "operator"
+    },
+    {
+      "area_m2": 4331.25,
+      "color": "#0ea5e9",
+      "devices": 1,
+      "first_ms": 1,
+      "id": "23327d0acc85",
+      "label": "Searched by viewer",
+      "last_ms": 1,
+      "points": 25,
+      "sharing": true,
+      "swath_width_m": [
+        30.0
+      ],
+      "username": "viewer"
+    }
+  ],
+  "version": 1
+}

@@ -1,0 +1,201 @@
+{
+  "available": true,
+  "blocked_reason": null,
+  "host_last_5_min": {
+    "crc_failure_percent": 0.7,
+    "crc_failures": 3,
+    "good_frames": 430,
+    "radio_rx_packets": 600,
+    "radio_tx_packets": 200,
+    "radio_tx_retries": 6,
+    "retry_percent": 3.0,
+    "span_ms": 10000
+  },
+  "host_period_ms": 10000,
+  "host_recent": [
+    {
+      "crc_failure_percent": 0.7,
+      "crc_failures": 3,
+      "end_unix_ms": 1700000060000,
+      "good_frames": 430,
+      "modem_hold": true,
+      "radio_rx_packets": 600,
+      "radio_tx_packets": 200,
+      "radio_tx_retries": 6,
+      "retry_percent": 3.0,
+      "span_ms": 10000
+    }
+  ],
+  "last_read": {
+    "counters": {
+      "corrected_errors": 0,
+      "corrected_packets": 0,
+      "crc_errors": null,
+      "duty_cycle_offset": 0,
+      "local_noise": 43,
+      "local_rssi": 176,
+      "other": {},
+      "packets_since_report": 412,
+      "remote_noise": 0,
+      "remote_rssi": 0,
+      "rx_errors": 9,
+      "serial_rx_overflow": 0,
+      "serial_tx_overflow": 0,
+      "temperature_c": 39,
+      "tx_errors": 0
+    },
+    "damaged_vs_lost": {
+      "air_corrected": 0,
+      "air_damaged_dropped": 5,
+      "air_received": 412,
+      "corrected_percent": 0.0,
+      "damaged_percent": 0.9,
+      "host_damaged": 3,
+      "host_frames_good": 430,
+      "reliable_retries": 6
+    },
+    "data_mode": "resumed",
+    "host_interval": {
+      "crc_failure_percent": 0.7,
+      "crc_failures": 3,
+      "good_frames": 430,
+      "radio_rx_packets": 600,
+      "radio_tx_packets": 200,
+      "radio_tx_retries": 6,
+      "retry_percent": 3.0,
+      "span_ms": 60000
+    },
+    "identity": "RFD ASYNC 4.03 on RFD900X2",
+    "modem_interval": {
+      "corrected_packets": 0,
+      "corrected_percent": 0.0,
+      "counters_reset": false,
+      "damaged_percent": 1.2,
+      "packets": 412,
+      "rx_errors": 5,
+      "serial_rx_overflow": 0,
+      "serial_tx_overflow": 0,
+      "span_ms": 60000,
+      "tx_errors": 0
+    },
+    "outcome": "read",
+    "radio_hold_ms": 2950,
+    "raw": [
+      "L/R RSSI: 176/0  L/R noise: 43/0 pkts: 412  txe=0 rxe=9 stx=0 srx=0 ecc=0/0 temp=39 dco=0"
+    ],
+    "signal": {
+      "margin": 133,
+      "margin_db_sik_scale": 70.0,
+      "remote_margin": 0,
+      "rssi_dbm_sik_scale": -34.4
+    },
+    "summary": "modem link statistics read",
+    "trigger": "operator",
+    "unix_ms": 1700000060000
+  },
+  "mesh": {
+    "airtime_cost_100b_us": 15450,
+    "fec": {
+      "active_repairs": 0,
+      "enabled": true,
+      "loss_permille": 4,
+      "protected_frames": 1840,
+      "recovered_frames": 3,
+      "repair_bytes_skipped": 180,
+      "repair_bytes_written": 2610,
+      "repairs_emitted": 31,
+      "repairs_received": 27,
+      "repairs_skipped": 2,
+      "repairs_written": 29,
+      "unrecoverable_blocks": 0
+    },
+    "grid_locked": true,
+    "link_estimate_bytes_per_s": 1039,
+    "link_estimate_latency_us": 126121,
+    "off_grid_frames": 0,
+    "phy": "RFD900x ASYNC",
+    "rf_beacon_delivery": 0.97,
+    "rf_link_etx": 1.03,
+    "rrls_absent": false,
+    "rrls_deadline_ms": 205,
+    "rrls_heard_age_ms": 350,
+    "rrls_open_ms": 164,
+    "slots_enabled": true,
+    "station_alone_deadline_ms": 209,
+    "station_deadline_ms": 173,
+    "station_open_ms": 106,
+    "turn_period_ms": 200
+  },
+  "poll_period_s": null,
+  "read_allowed": true,
+  "reads": [
+    {
+      "counters": {
+        "corrected_errors": 0,
+        "corrected_packets": 0,
+        "crc_errors": null,
+        "duty_cycle_offset": 0,
+        "local_noise": 43,
+        "local_rssi": 176,
+        "other": {},
+        "packets_since_report": 412,
+        "remote_noise": 0,
+        "remote_rssi": 0,
+        "rx_errors": 9,
+        "serial_rx_overflow": 0,
+        "serial_tx_overflow": 0,
+        "temperature_c": 39,
+        "tx_errors": 0
+      },
+      "damaged_vs_lost": {
+        "air_corrected": 0,
+        "air_damaged_dropped": 5,
+        "air_received": 412,
+        "corrected_percent": 0.0,
+        "damaged_percent": 0.9,
+        "host_damaged": 3,
+        "host_frames_good": 430,
+        "reliable_retries": 6
+      },
+      "data_mode": "resumed",
+      "host_interval": {
+        "crc_failure_percent": 0.7,
+        "crc_failures": 3,
+        "good_frames": 430,
+        "radio_rx_packets": 600,
+        "radio_tx_packets": 200,
+        "radio_tx_retries": 6,
+        "retry_percent": 3.0,
+        "span_ms": 60000
+      },
+      "identity": "RFD ASYNC 4.03 on RFD900X2",
+      "modem_interval": {
+        "corrected_packets": 0,
+        "corrected_percent": 0.0,
+        "counters_reset": false,
+        "damaged_percent": 1.2,
+        "packets": 412,
+        "rx_errors": 5,
+        "serial_rx_overflow": 0,
+        "serial_tx_overflow": 0,
+        "span_ms": 60000,
+        "tx_errors": 0
+      },
+      "outcome": "read",
+      "radio_hold_ms": 2950,
+      "raw": [
+        "L/R RSSI: 176/0  L/R noise: 43/0 pkts: 412  txe=0 rxe=9 stx=0 srx=0 ecc=0/0 temp=39 dco=0"
+      ],
+      "signal": {
+        "margin": 133,
+        "margin_db_sik_scale": 70.0,
+        "remote_margin": 0,
+        "rssi_dbm_sik_scale": -34.4
+      },
+      "summary": "modem link statistics read",
+      "trigger": "operator",
+      "unix_ms": 1700000060000
+    }
+  ],
+  "running": false
+}

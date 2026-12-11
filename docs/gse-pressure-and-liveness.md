@@ -34,7 +34,9 @@ separate deployment checks.
 ## Nitrogen and Auto Fill regression tests
 
 Run `cargo test -p gse_sequence` and
-`cargo test -p groundstation_backend --features hitl_mode`.
+`GS_TEST_STATION_MODE=hitl cargo test -p groundstation_backend` (tests read the
+station mode from `GS_TEST_STATION_MODE`; each mode's suite runs the tests that
+mode's old build ran).
 The nitrogen PT trace exercises 50, 100 and 120 psi steps: each overshoots by
 4 psi, settles to target +2 psi during the two-second settling window, then
 holds with small noise for five seconds. It cannot advance during that hold.
@@ -95,3 +97,23 @@ storage, prerequisite order, wrong/cached QD acknowledgements, target versus
 stabilization cutoff, topology loss, cross-flow faults, steady valve correction
 and the Launch boundary. It does not qualify physical valve timing, sensors,
 wiring or the pressure system.
+
+## Steady sequence availability
+
+What the Actions view shows as available is projected from the station's
+status, and a projection must not flash locked or unlocked while nothing
+changes:
+
+- Auto Cold Flow's "Start" checks that no Stop is still queued in the SEDSnet
+  router. That check only tries the router core; the router worker holds the
+  core for a moment on every routing pass, so a single try reported "The
+  network router is busy" for one status sample many times a minute. The
+  status projection (`manual_stop_state_for_status`) now asks again, yielding,
+  for up to 5 ms and reports busy only if the core is still held. It never
+  reports a Stop as clear without a definite answer, and a requested Stop
+  locks at once. The command itself is still admitted on its own check.
+- Every published action policy and the Auto Cold Flow status go through a
+  rate-limited log (`policy_change_log`): `Command availability: <command>
+  locked -> unlocked (reason: <old> -> <new>)`, at most one line per command
+  per 10 s with a count of the changes in between. The reason names the input
+  that changed (proximity, the router check, a gate).

@@ -6,7 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root: discovery from any cwd
 import build
+from buildview import Session
 
 
 class BrowserAssetSourceTests(unittest.TestCase):
@@ -20,7 +22,7 @@ class BrowserAssetSourceTests(unittest.TestCase):
 
     def test_backend_only_honors_explicit_dev_before_building_backend(self):
         order = []
-        with patch.dict(os.environ, {}, clear=True), patch.object(build.sys, 'argv', ['build.py', 'backend_only', '--frontend-dev']), patch.object(build, '_run_frontend_build', side_effect=lambda *args: order.append(('web', args[-1]))), patch.object(build, 'prepare_browser_asset_source', side_effect=lambda *args, **kwargs: order.append(('reuse', kwargs['refresh']))), patch.object(build, '_run_script', side_effect=lambda *args: order.append(('backend', True))):
+        with patch.dict(os.environ, {}, clear=True), patch.object(build.station_view, 'open_view', return_value=Session()), patch.object(build.sys, 'argv', ['build.py', 'backend_only', '--frontend-dev']), patch.object(build, '_run_frontend_build', side_effect=lambda *args: order.append(('web', args[-1]))), patch.object(build, 'prepare_browser_asset_source', side_effect=lambda *args, **kwargs: order.append(('reuse', kwargs['refresh']))), patch.object(build, '_run_script', side_effect=lambda *args: order.append(('backend', True))):
             build.main()
         self.assertEqual(order, [('web', True), ('reuse', False), ('backend', True)])
 
@@ -34,7 +36,7 @@ class BrowserAssetSourceTests(unittest.TestCase):
                     self.source=os.environ.get(build.BROWSER_ASSET_SOURCE_ENV)
                 def start(self): pass
                 def join(self): pass
-            with patch.object(build.sys,'argv',['build.py','--frontend-dev']),patch.object(build,'_frontend_checkout_dir',return_value=source),patch.object(build,'_immutable_frontend_checkout',return_value=source) as ensure,patch.object(build,'in_docker_build',return_value=False),patch.object(build.mp,'Process',Process):
+            with patch.object(build.station_view,'open_view',return_value=Session()),patch.object(build.sys,'argv',['build.py','--frontend-dev']),patch.object(build,'_frontend_checkout_dir',return_value=source),patch.object(build,'_immutable_frontend_checkout',return_value=source) as ensure,patch.object(build,'in_docker_build',return_value=False),patch.object(build.mp,'Process',Process):
                 build.main()
             ensure.assert_called_once_with(source,'dev')
             self.assertEqual(len(processes),2)
@@ -44,7 +46,7 @@ class BrowserAssetSourceTests(unittest.TestCase):
     def test_reusing_preselected_source_never_fetches_again(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
             root=Path(tmp);source=self.source(root)
-            with patch.object(build,'_ensure_frontend_checkout') as ensure,patch.object(build,'_resolve_external_frontend_script',return_value=source/'build.py'),patch.object(build,'_run_frontend_script_with_wasm_opt_fallback'),patch.object(build,'_sync_frontend_public_assets'):
+            with patch.object(build,'_ensure_frontend_checkout') as ensure,patch.object(build,'_resolve_external_frontend_script',return_value=source/'build.py'),patch.object(build,'_run_frontend_script_with_wasm_opt_fallback',side_effect=lambda script, checkout, args, finish, **kwargs: finish()),patch.object(build,'_sync_frontend_public_assets'):
                 build._run_frontend_build(root,False,False,False,None,True,source)
             ensure.assert_not_called()
             receipt=json.loads(build._browser_source_receipt(root).read_text())

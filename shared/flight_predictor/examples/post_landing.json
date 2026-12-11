@@ -1,0 +1,14 @@
+{
+  "stage": "post_landing",
+  "now_ms": 1767232800000,
+  "site": {"lat_deg": 31.758, "lon_deg": -102.046, "alt_msl_m": 890.0},
+  "weather": {
+    "provider": "manual", "fetched_ms": 1767225600000, "valid_time_ms": 1767225600000,
+    "surface_temp_c": 22.0, "wind_mps": 11.0, "wind_from_deg": 270.0, "gust_mps": 3.0,
+    "site": {"lat_deg": 31.758, "lon_deg": -102.046, "alt_msl_m": 890.0}
+  },
+  "recovery": {
+    "last_fix": {"t_ms": 1767232560000, "lat_deg": 31.79, "lon_deg": -102.02, "alt_msl_m": 891.0, "source": "RF GPS"},
+    "stale_after_ms": 5000
+  }
+}

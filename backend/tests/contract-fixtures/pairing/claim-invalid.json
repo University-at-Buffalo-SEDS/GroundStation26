@@ -1,0 +1,5 @@
+{
+  "code": "pairing_code_invalid",
+  "message": "This pairing code is not valid. Ask the station's administrator to show a new code.",
+  "status": "error"
+}
