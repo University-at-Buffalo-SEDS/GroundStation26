@@ -149,15 +149,33 @@ fn row_value(
     if spec.id == loadcell::RAW_LOADCELL_DATA_TYPE_50KG
         && matches!(row.data_type.as_str(), "KG50" | "DAQ_KG50_SELECTED")
     {
-        // The selected 50 kg input only (a late row of the other input is
-        // not this calibration's).
-        let value = loadcell::selected_kg50_value(kg50_input, &row.data_type, &row.values)?;
+        // The station already records the selected 50 kg input as `KG50`
+        // (one value; `telemetry_task::derived::packet_values`), for P6 as
+        // well as AMP2. A raw DAQ report is checked against the selection (a
+        // late row of the other input is not this calibration's).
+        let value = if row.data_type == "KG50" {
+            station_kg50_value(&row.values)?
+        } else {
+            loadcell::selected_kg50_value(kg50_input, &row.data_type, &row.values)?
+        };
         return Some(Some(value));
     }
     if row.data_type != spec.data_type {
         return None;
     }
     Some(row.values.first().copied().flatten())
+}
+
+/// The value of a station `KG50` row: its single value, or the volts of an
+/// older recorded tagged P6 form `[1.0, volts]`. NaN is no data; ±Inf (the
+/// DAQ's over-range marker) is kept for the over-range guard.
+fn station_kg50_value(values: &[Option<f32>]) -> Option<f32> {
+    match values {
+        [Some(v)] => Some(*v),
+        [Some(tag), Some(v)] if *tag == 1.0 => Some(*v),
+        _ => None,
+    }
+    .filter(|v| !v.is_nan())
 }
 
 /// Averages the live stream of `spec` in `[now - WINDOW_MS, now]`. Refuses

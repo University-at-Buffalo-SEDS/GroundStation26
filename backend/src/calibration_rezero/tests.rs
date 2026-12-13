@@ -571,3 +571,29 @@ async fn the_htfp_sees_the_new_zero_under_a_new_revision_and_undo_under_another(
     assert_eq!(zero_changes(&mut rx).len(), 2);
     htfp::reset_for_test();
 }
+
+/// The Pi on 13 Dec: P6 selected, the station's recorded `KG50` rows carry the
+/// P6 volts; the re-zero must read them (it refused "No fresh live 50kg").
+#[test]
+fn a_p6_selection_reads_the_station_kg50_rows() {
+    let rows: Vec<TelemetryRow> = (0..50)
+        .map(|i| row(NOW - 10 - 20 * (49 - i), "KG50", "DAQ", Some(0.00189)))
+        .collect();
+    for input in [
+        loadcell::Kg50Input::P6Differential,
+        loadcell::Kg50Input::Amp2,
+    ] {
+        let window = average(&spec("KG50"), input, rows.iter(), NOW)
+            .unwrap_or_else(|r| panic!("{input:?}: {}", r.1));
+        assert_eq!(window.samples, 50);
+        assert!((window.mean - 0.00189).abs() < 1e-7);
+    }
+    // A raw P6 report while AMP2 is selected is still not this calibration's.
+    let raw: Vec<TelemetryRow> = (0..50)
+        .map(|i| TelemetryRow {
+            values: vec![Some(1.0), Some(0.00189)],
+            ..row(NOW - 10 - 20 * (49 - i), "DAQ_KG50_SELECTED", "DAQ", None)
+        })
+        .collect();
+    assert!(average(&spec("KG50"), loadcell::Kg50Input::Amp2, raw.iter(), NOW).is_err());
+}
