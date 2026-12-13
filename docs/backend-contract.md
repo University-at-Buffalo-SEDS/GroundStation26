@@ -69,6 +69,50 @@ setting from the station's description, with no input names of its own:
   `note` (optional) is one line shown while that choice is selected.
 - Order: `kg50_input`, then `kg1000_input`.
 
+## Calibration capture limits of the selected input
+
+`GET /api/calibration_config` describes each DAQ load cell (`KG1000`,
+`KG50`, the station store) for the input selected now, so the app's
+calibration tab keeps no per-sensor constants. Each such sensor carries:
+
+- `raw_label`: the unit the readings are shown in (`V`, or `mV` for the
+  differential inputs P5 and P6; the wire always carries volts).
+- `input: {id, label, connector, needs_calibration}`: the selected input
+  (`amp1`, `p5_differential`, `amp2`, `p6_differential`), its name and
+  connector, and true when that input has no calibration yet. Served only,
+  never read from `calibration_config.json`.
+- `capture_limits: {rail_low, rail_high, max_spread, max_settle,
+  outlier_floor, refuse_unsteady}` in volts. A sample at or beyond a rail
+  refuses the capture; `rail_low`/`rail_high` are omitted when the readings
+  are not volts (the station's own flight model publishes kg). `outlier_floor`
+  is the smallest band around the median that is never an outlier (omitted:
+  1e-6). `refuse_unsteady: true` refuses a capture that is noisy (median
+  absolute deviation over `max_spread`), still moving (first to last third
+  over `max_settle`) or jumping (over 10 % outliers); omitted or false only
+  warns. Limits a `calibration_config.json` sets for the sensor are kept.
+
+| Input | Rails (V) | max_spread | max_settle | outlier_floor |
+|---|---|---|---|---|
+| AMP1 (P7) | 0.043431 (amplifier floor) to VREF | 4.3431 mV | 1 mV | 17.37 uV |
+| P5 differential x4 (P5 pins 3/4) | +/-0.98 * VREF/4 (no floor) | 10 uV | 5 uV | 1 uV |
+| AMP2 (P8) | +/-VREF | 2.4 mV | 2.4 mV | 17.37 uV |
+| P6 differential x16 (P6 pins 3/4) | +/-VREF/16 | 20 uV | 10 uV | 1 uV |
+
+VREF is the station's MCP3564R reference setting (`mcp_vref_v`, nominal
+2.4 V). P5 reads about 4.56 uV per kg; its 10 uV spread limit is about
+2.2 kg, four times the converter's 2-3 uV noise. Example (P5 selected, not
+calibrated yet):
+
+```json
+{"id": "KG1000", "label": "1000kg", "data_type": "KG1000", "channel": "ch1",
+ "raw_label": "mV", "expected_label": "kg", "sender_id": "DAQ",
+ "input": {"id": "p5_differential", "label": "P5 differential (x4)",
+           "connector": "P5 pins 3/4", "needs_calibration": true},
+ "capture_limits": {"rail_low": -0.588, "rail_high": 0.588,
+                    "max_spread": 1e-5, "max_settle": 5e-6,
+                    "outlier_floor": 1e-6, "refuse_unsteady": true}}
+```
+
 For local file compatibility, an optional `kg1000_input_profiles` member
 preserves source-keyed JSON during startup migration, restart and ordinary
 channel edits. A file predating the archive retains its established

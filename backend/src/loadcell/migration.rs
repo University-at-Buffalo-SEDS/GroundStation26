@@ -152,38 +152,59 @@ pub struct CalibrationSensorSpec {
     /// capturing it again replaces it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub repeat_points: bool,
-    /// What the tab checks a capture against. Omitted: the UI's own limits
-    /// for the DAQ load cells, none for other sensors.
+    /// What the tab checks a capture against. The station fills it for the
+    /// DAQ load cells from their selected input (`selected_input`). Omitted:
+    /// no limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_limits: Option<CaptureLimits>,
+    /// The DAQ load cell's selected input, served by the station from the
+    /// current calibration file; never read from a config file.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub input: Option<SensorInputSpec>,
 }
 /// Limits of one capture, in the sensor's stored units (volts). A sample at
-/// a rail refuses the capture; spread and settling only warn, so a jack that
-/// creeps or a swinging weight cannot stop a calibration.
+/// a rail refuses the capture. Spread, settling and outliers warn, or refuse
+/// with `refuse_unsteady` (the DAQ load cells).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct CaptureLimits {
-    pub rail_low: f64,
-    pub rail_high: f64,
+    /// At or below this value a sample is clipped. Omitted: no lower rail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rail_low: Option<f64>,
+    /// At or above this value a sample is clipped. Omitted: no upper rail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rail_high: Option<f64>,
     /// Largest median absolute deviation of the samples.
     pub max_spread: f64,
     /// Largest change from the first to the last third of the capture.
     pub max_settle: f64,
+    /// Smallest band around the median inside which a sample is never an
+    /// outlier. Omitted: 1e-6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outlier_floor: Option<f64>,
+    /// A noisy, moving or jumping capture is refused instead of kept with a
+    /// warning. Omitted: false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refuse_unsteady: bool,
 }
 /// HTFP AD7193 pins: 98 % of +/-3.3 V / 128. Spread and settling are the HTFP
 /// app's own capture limits (about 2.4 kg and 0.6 kg on the 1000 kg cell).
 const HTFP_CELL_LIMITS: CaptureLimits = CaptureLimits {
-    rail_low: -0.025266,
-    rail_high: 0.025266,
+    rail_low: Some(-0.025266),
+    rail_high: Some(0.025266),
     max_spread: 0.000016,
     max_settle: 0.000004,
+    outlier_floor: None,
+    refuse_unsteady: false,
 };
 /// HTFP PT connector volts (12-bit, full scale 5.376 V; 0 V is a valid 0 psi
 /// of a 0-5 V sensor). Spread 8 counts, settling 4 counts.
 const HTFP_PT_LIMITS: CaptureLimits = CaptureLimits {
-    rail_low: -0.1,
-    rail_high: 5.37,
+    rail_low: Some(-0.1),
+    rail_high: Some(5.37),
     max_spread: 0.0105,
     max_settle: 0.00525,
+    outlier_floor: None,
+    refuse_unsteady: false,
 };
 /// Fits offered for the HTFP load cells: straight lines only, the free line
 /// first (the tab's default). They are read far above their calibration
@@ -277,6 +298,7 @@ pub(super) fn built_in_calibration_tab_layout() -> CalibrationTabLayout {
             "HTFP_PT_V" => Some(HTFP_PT_LIMITS),
             _ => None,
         },
+        input: None,
     };
     let volts_kg = ("V", "kg");
     // The HTFP's AD7193 pins swing tens of mV: shown in mV, stored in V.

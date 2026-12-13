@@ -10,11 +10,13 @@ use std::path::PathBuf;
 mod fit;
 mod input_settings;
 mod migration;
+mod selected_input;
 mod thermal;
 mod update;
 pub use fit::*;
 pub use input_settings::*;
 pub use migration::*;
+pub use selected_input::*;
 pub use thermal::*;
 pub use update::*;
 

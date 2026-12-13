@@ -152,19 +152,22 @@ pub(super) async fn post_translate_texts(
 }
 /// Returns the UI layout metadata for the loadcell calibration tab.
 /// The calibration tab's sensors: those of paired hardware only while it is
-/// paired, the HTFP PT labelled for its current `pressure_role`.
+/// paired, the HTFP PT labelled for its current `pressure_role`, each DAQ
+/// load cell with its selected input's unit and capture limits.
 pub(super) async fn get_calibration_config(
     State(state): State<Arc<AppState>>,
     _headers: HeaderMap,
 ) -> impl IntoResponse {
     let paired = crate::device_pairing::paired_kinds(&state).await;
     let role = crate::htfp_live::pressure_role();
-    Json(loadcell::calibration_tab_layout_for(
+    let mut layout = loadcell::calibration_tab_layout_for(
         loadcell::calibration_tab_layout(),
         &paired,
         role.as_str(),
-    ))
-    .into_response()
+    );
+    let calibration = state.loadcell_calibration.lock().unwrap().clone();
+    loadcell::apply_selected_inputs(&mut layout, &calibration);
+    Json(layout).into_response()
 }
 #[derive(Serialize)]
 pub(super) struct MapConfigDto {

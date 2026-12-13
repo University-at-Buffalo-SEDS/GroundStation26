@@ -372,10 +372,17 @@ Expected response:
   marks every sensor (docs/backend/calibration-rezero.md).
 - `repeat_points: true` (omitted: false): every capture is kept, also several at the same known
   value, each with `direction` (`up`/`down`) and `at_ms`. Omitted: a known value has one point.
-- `capture_limits: {rail_low, rail_high, max_spread, max_settle}` (stored units, volts; omitted:
-  the UI's own DAQ load-cell limits, none for other sensors): a sample at or beyond a rail refuses
-  the capture; a spread (median absolute deviation) or a first-to-last-third change over its limit
-  keeps the point and warns. The shipped config has both for the three HTFP channels.
+- `capture_limits: {rail_low, rail_high, max_spread, max_settle, outlier_floor, refuse_unsteady}`
+  (stored units, volts; omitted: no limits): a sample at or beyond a rail refuses the capture
+  (an omitted rail is not checked); a spread (median absolute deviation) or a first-to-last-third
+  change over its limit, or more than 10 % outliers (outside `outlier_floor` or 3.5 MAD around the
+  median; omitted floor: 1e-6), keeps the point and warns, or refuses it with
+  `refuse_unsteady: true`. The shipped config has warning limits for the three HTFP channels; the
+  station fills the DAQ load cells' limits (refusing) for their selected input.
+- `input: {id, label, connector, needs_calibration}` (DAQ load cells only, served, never read from
+  the file): the input selected now and whether it still needs a zero and span. The station also
+  sets `raw_label` for it (`mV` on P5 and P6). Values per input: docs/backend-contract.md,
+  "Calibration capture limits of the selected input".
 - The first of `fit_modes` is the default for a sensor without a saved fit. The HTFP load cells
   offer only `linear` (default) and `linear_zero`: they are read far above their calibration
   weights, where a curve fitted to the low end can be wrong by any amount.
