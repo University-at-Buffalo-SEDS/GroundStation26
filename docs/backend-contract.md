@@ -16,7 +16,7 @@ MCP3564R differential CH4-CH5 at gain 4).
   means P5.
 - `POST /api/calibration/kg1000_input` with `{"input": "amp1" |
   "p5_differential"}` needs `calibration_edit` and is refused with 409
-  while a zero capture runs or while recording, like the 50 kg input.
+  while a zero capture runs, an event capture is running or an operator recording runs, like the 50 kg input and the DAQ reference; the always-on rolling store alone never refuses it (it has no stop).
   It saves the selection with a new revision stamp
   (`kg1000_input_stamp_ms`) and sends `DAQ_KG1000_INPUT` the way
   `DAQ_KG50_INPUT` is sent (managed variable, seeded at start, re-sent

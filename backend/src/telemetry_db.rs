@@ -125,6 +125,13 @@ impl RecordingStatusMsg {
             captures: Vec::new(),
         }
     }
+    /// A physical input or reference change would split a recording an
+    /// operator started, or an event capture, into two scales. The always-on
+    /// rolling store alone has no stop and notes the change by its stamp, so it
+    /// never blocks one.
+    pub fn blocks_physical_input_change(&self) -> bool {
+        self.mode != RecordingModeWire::Idle && !(self.always_on && self.captures.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -627,6 +634,9 @@ pub async fn recover_sqlite_sidecars_in_dir(dir: &Path) -> Result<()> {
 #[cfg(test)]
 #[path = "telemetry_db/durability_tests.rs"]
 mod durability_tests;
+#[cfg(test)]
+#[path = "telemetry_db/input_change_tests.rs"]
+mod input_change_tests;
 
 /// DAQ load-cell inputs (KG1000, AMP2 KG50) are ADC-pin volts from telemetry
 /// row `first_volts_id` on. Rows before it, and every recording without this

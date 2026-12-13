@@ -337,7 +337,10 @@ pub(super) async fn set_mcp_reference(
             )
                 .into_response();
         }
-        if state.recording_status_snapshot().mode != crate::telemetry_db::RecordingModeWire::Idle {
+        if state
+            .recording_status_snapshot()
+            .blocks_physical_input_change()
+        {
             return (
                 StatusCode::CONFLICT,
                 "Stop recording before changing the DAQ reference",
@@ -419,7 +422,10 @@ pub(super) async fn set_kg50_input(
         )
             .into_response();
     }
-    if state.recording_status_snapshot().mode != crate::telemetry_db::RecordingModeWire::Idle {
+    if state
+        .recording_status_snapshot()
+        .blocks_physical_input_change()
+    {
         return (
             StatusCode::CONFLICT,
             "Stop recording before changing the physical load-cell input",
@@ -487,7 +493,10 @@ pub(super) async fn set_kg1000_input(
         )
             .into_response();
     }
-    if state.recording_status_snapshot().mode != crate::telemetry_db::RecordingModeWire::Idle {
+    if state
+        .recording_status_snapshot()
+        .blocks_physical_input_change()
+    {
         return (
             StatusCode::CONFLICT,
             "Stop recording before changing the physical load-cell input",
