@@ -181,6 +181,24 @@ pub struct Kg50InputProfile {
     captures: Vec<TemperatureCapture>,
 }
 
+// Routine snapshots clone the calibration file. Share the immutable private
+// archive so a large note cannot turn each snapshot into a large allocation.
+#[derive(Clone, Deserialize)]
+#[serde(from = "Box<serde_json::value::RawValue>")]
+pub(crate) struct LocalSourceArchive(std::sync::Arc<serde_json::value::RawValue>);
+
+impl From<Box<serde_json::value::RawValue>> for LocalSourceArchive {
+    fn from(raw: Box<serde_json::value::RawValue>) -> Self {
+        Self(raw.into())
+    }
+}
+
+impl std::fmt::Debug for LocalSourceArchive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LocalSourceArchive")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadcellCalibrationFile {
     #[serde(default)]
@@ -190,6 +208,13 @@ pub struct LoadcellCalibrationFile {
     pub kg50_input_stamp_ms: u64,
     #[serde(default)]
     pub kg50_input_profiles: BTreeMap<String, Kg50InputProfile>,
+    /// Inactive, source-tagged records saved with this file. Preserve unfamiliar
+    /// profiles verbatim when rewriting the file without interpreting a fit or
+    /// letting a client replace it during a channel-scoped edit.
+    // HTTP, WebSocket and recording serializers all use this shared type.
+    // Only the local calibration writer may serialize the original archive.
+    #[serde(default, skip_serializing)]
+    pub(crate) kg1000_input_profiles: Option<LocalSourceArchive>,
     #[serde(default)]
     pub noise: BTreeMap<String, NoiseCalibration>,
     /// Captured ADC temperature and original raw value, retained with each cal point.
@@ -249,12 +274,19 @@ pub struct LoadcellCalibrationFile {
     pub revision: u64,
 }
 
+impl LoadcellCalibrationFile {
+    pub(crate) fn has_local_kg1000_archive(&self) -> bool {
+        self.kg1000_input_profiles.is_some()
+    }
+}
+
 impl Default for LoadcellCalibrationFile {
     fn default() -> Self {
         Self {
             kg50_input: Kg50Input::default(),
             kg50_input_stamp_ms: 0,
             kg50_input_profiles: BTreeMap::new(),
+            kg1000_input_profiles: None,
             noise: BTreeMap::new(),
             temperature_captures: BTreeMap::new(),
             thermal: BTreeMap::new(),

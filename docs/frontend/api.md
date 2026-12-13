@@ -753,6 +753,25 @@ reason otherwise). Every document is labelled `SIMULATION`. Shapes, engines
 and retention: `docs/simulator-runs.md`; fixtures `sim/catalog`,
 `sim/catalog-refused`, `sim/runs`, `sim/run-flight`, `sim/run-ground-test`.
 
+### Read-only calibration source information
+
+`GET /api/calibration` includes `kg1000_profile_status`. The current station
+uses the legacy `ch1` calibration slot for AMP1. A stored calibration or
+profile name does not identify the input connected to a DAQ today. This
+station revision receives no confirmed KG1000 selector from the board.
+
+```json
+{"kg1000_profile_status":{"legacy_channel":"ch1","legacy_input":"amp1","selector_supported":false,"confirmed_input":null,"has_local_archive":false}}
+```
+
+The `has_local_archive` boolean indicates that this station's calibration
+file contains a non-null source archive. Archive contents stay in the
+local file and its backups. The calibration HTTP response, WebSocket
+updates and recording metadata carry no archive field. A profile's
+presence does not confirm a fit, establish a physical input or enable a
+selector. The [calibration storage contract](../backend-contract.md)
+describes compatibility with older files and clients.
+
 ### Calibration mutation endpoints
 
 - `GET /api/calibration`

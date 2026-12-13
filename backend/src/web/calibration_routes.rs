@@ -98,12 +98,39 @@ pub(super) struct CaptureLoadcellSpanReq {
 }
 #[derive(Deserialize)]
 pub(super) struct RefitLoadcellReq {}
-/// Returns the in-memory loadcell calibration file.
+#[derive(Serialize)]
+struct CalibrationReadback {
+    #[serde(flatten)]
+    calibration: loadcell::LoadcellCalibrationFile,
+    kg1000_profile_status: StoredInputStatus,
+}
+
+#[derive(Serialize)]
+struct StoredInputStatus {
+    legacy_channel: &'static str,
+    legacy_input: &'static str,
+    selector_supported: bool,
+    confirmed_input: Option<&'static str>,
+    has_local_archive: bool,
+}
+
+/// Returns the saved calibration and the source identity this station can attest to.
 pub(super) async fn get_loadcell_calibration(
     State(state): State<Arc<AppState>>,
     _headers: HeaderMap,
 ) -> impl IntoResponse {
-    Json(state.loadcell_calibration.lock().unwrap().clone()).into_response()
+    let calibration = state.loadcell_calibration.lock().unwrap().clone();
+    Json(CalibrationReadback {
+        kg1000_profile_status: StoredInputStatus {
+            legacy_channel: "ch1",
+            legacy_input: "amp1",
+            selector_supported: false,
+            confirmed_input: None,
+            has_local_archive: calibration.has_local_kg1000_archive(),
+        },
+        calibration,
+    })
+    .into_response()
 }
 pub(crate) fn publish_daq_calibration(
     state: &AppState,
@@ -767,4 +794,52 @@ pub(super) async fn long_zero_apply(
     }
     state.broadcast_fill_targets_snapshot();
     Json(updated).into_response()
+}
+
+#[cfg(test)]
+mod archived_input_readback_tests {
+    use super::*;
+
+    async fn readback(state: &Arc<AppState>, headers: &HeaderMap) -> serde_json::Value {
+        let response = get_loadcell_calibration(State(state.clone()), headers.clone())
+            .await
+            .into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn kg1000_archive_readback_distinguishes_saved_profiles_from_a_confirmed_input() {
+        let (directory, state, _unused_commands, headers) =
+            command_dispatch_tests::preauth_fixture().await;
+        let marker = "synthetic-private-operator-note";
+        let cfg: loadcell::LoadcellCalibrationFile = serde_json::from_value(serde_json::json!({
+            "kg1000_input_profiles": {"p5_differential":{"private_note":marker},"future":{"extra":marker}}
+        })).unwrap();
+        let path = directory.0.join("synthetic-input-profiles.json");
+        loadcell::save_at(&cfg, &path).unwrap();
+        let persisted = std::fs::read_to_string(path).unwrap();
+        assert!(persisted.contains(marker));
+        *state.loadcell_calibration.lock().unwrap() = serde_json::from_str(&persisted).unwrap();
+        let body = readback(&state, &headers).await;
+        assert!(!body.to_string().contains(marker));
+        let status = &body["kg1000_profile_status"];
+        assert_eq!(status["has_local_archive"], true);
+        assert_eq!(status["legacy_channel"], "ch1");
+        assert_eq!(status["legacy_input"], "amp1");
+        assert_eq!(status["selector_supported"], false);
+        assert_eq!(
+            status.get("confirmed_input"),
+            Some(&serde_json::Value::Null)
+        );
+        assert!(body.get("kg1000_input_profiles").is_none());
+        assert!(body.get("kg1000_input").is_none());
+        *state.loadcell_calibration.lock().unwrap() = loadcell::LoadcellCalibrationFile::default();
+        let legacy = readback(&state, &headers).await;
+        assert_eq!(legacy["kg1000_profile_status"]["has_local_archive"], false);
+        assert!(legacy.get("kg1000_input_profiles").is_none());
+    }
 }

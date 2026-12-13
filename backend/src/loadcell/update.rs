@@ -381,6 +381,16 @@ impl Drop for OwnedCalibrationTemporary {
         }
     }
 }
+/// The local calibration file alone retains private source annotations. All
+/// network and recording outputs use the ordinary public serialization.
+#[derive(Serialize)]
+struct CalibrationOnDisk<'a> {
+    #[serde(flatten)]
+    calibration: &'a LoadcellCalibrationFile,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kg1000_input_profiles: Option<&'a serde_json::value::RawValue>,
+}
+
 pub(super) fn save_at_checked(
     cfg: &LoadcellCalibrationFile,
     path: &std::path::Path,
@@ -394,8 +404,15 @@ pub(super) fn save_at_checked(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(std::path::Path::new("."));
     std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all({parent:?}): {e}"))?;
+    let disk = CalibrationOnDisk {
+        calibration: cfg,
+        kg1000_input_profiles: cfg
+            .kg1000_input_profiles
+            .as_ref()
+            .map(|archive| archive.0.as_ref()),
+    };
     let raw =
-        serde_json::to_string_pretty(cfg).map_err(|e| format!("serialize calibration: {e}"))?;
+        serde_json::to_string_pretty(&disk).map_err(|e| format!("serialize calibration: {e}"))?;
     if let Ok(previous) = std::fs::read(path) {
         if previous == raw.as_bytes() {
             guard(SaveBoundary::Unchanged)?;
