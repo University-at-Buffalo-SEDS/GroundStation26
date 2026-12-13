@@ -6,7 +6,8 @@ The DAQ's 1000 kg (thrust) input is a station setting, `kg1000_input`, in
 the generic settings catalog next to `kg50_input` (label "1000 kg input",
 section `loadcells`, permission `calibration_edit`). Values: `amp1` (CH0
 through AMP1, the default) and `p5_differential` (connector P5 pins 3/4,
-MCP3564R differential CH4-CH5 at gain 4).
+MCP3564R differential CH4-CH5 at gain 4). The app's control comes from
+`GET /api/calibration/inputs` ("Load-cell input settings").
 
 - `GET /api/calibration/kg1000_input` returns
   `{selected, board_input, board_age_ms, state}` exactly as
@@ -36,6 +37,37 @@ MCP3564R differential CH4-CH5 at gain 4).
   `has_local_archive` (below). The legacy slot is still `ch1`
   (`legacy_channel`, `legacy_input: "amp1"`).
   [Calibration response example](frontend/api.md#calibration-source-information)
+
+## Load-cell input settings
+
+`GET /api/calibration/inputs` (view access, like the per-input `GET`s)
+lists every DAQ load-cell input setting so the app renders one control per
+setting from the station's description, with no input names of its own:
+
+```json
+{"inputs": [
+  {"id": "kg1000_input", "label": "1000 kg input",
+   "endpoint": "/api/calibration/kg1000_input",
+   "choices": [
+     {"value": "amp1", "label": "AMP1 · CH0 amplifier / P7", "short_label": "AMP1 / P7"},
+     {"value": "p5_differential", "label": "P5 · pin 3 (+) − pin 4 (−)",
+      "short_label": "P5 differential",
+      "note": "P5 raw readings are differential volts. Calibrate this input on the Calibration page before using kilograms. SD records retain differential ADC samples in volts."}],
+   "note": "Selected input uses the fast load-cell scan with a 250 Hz reporting target. Each input keeps its own calibration.",
+   "status": {"selected": "p5_differential", "board_input": "p5_differential",
+              "board_age_ms": 40, "state": "synced"}}
+]}
+```
+
+- `id` is the settings catalog id: the app shows the control only when
+  `/api/station/settings/access` lists it for the account, and reads the
+  saved value under `id` in the `POST endpoint` reply (the calibration file).
+- `GET endpoint` returns `status` alone; `POST endpoint` with
+  `{"input": value}` selects, needs `calibration_edit`, and is refused with
+  409 during a zero capture or a recording (above). `choices[].value` are
+  the only values it takes; `short_label` names the input in status lines;
+  `note` (optional) is one line shown while that choice is selected.
+- Order: `kg50_input`, then `kg1000_input`.
 
 For local file compatibility, an optional `kg1000_input_profiles` member
 preserves source-keyed JSON during startup migration, restart and ordinary

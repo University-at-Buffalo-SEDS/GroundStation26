@@ -386,6 +386,17 @@ pub(super) async fn set_mcp_reference(
     }
     Json(mcp_reference_reply(&cfg, send_error)).into_response()
 }
+/// Every DAQ load-cell input setting with its choices and current status,
+/// so the app renders one control per setting (`loadcell::input_settings`).
+pub(super) async fn get_loadcell_inputs(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let (kg50, kg1000) = {
+        let cfg = state.loadcell_calibration.lock().unwrap();
+        (cfg.kg50_input, cfg.kg1000_input)
+    };
+    let kg50 = serde_json::to_value(state.kg50_input_sync.status(kg50)).unwrap_or_default();
+    let kg1000 = serde_json::to_value(state.kg1000_input_sync.status(kg1000)).unwrap_or_default();
+    Json(serde_json::json!({ "inputs": loadcell::input_settings(kg50, kg1000) })).into_response()
+}
 /// The operator's selection against what the DAQ is reporting right now.
 pub(super) async fn get_kg50_input_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let selected = state.loadcell_calibration.lock().unwrap().kg50_input;

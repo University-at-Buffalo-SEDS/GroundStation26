@@ -763,6 +763,12 @@ file. Each input keeps its own KG1000 calibration: the active one is
 `ch1`, the other is in `kg1000_profiles`. After a switch to an input never
 calibrated, `ch1` is empty and KG1000 needs calibration.
 
+`GET /api/calibration/inputs` lists both input settings (`kg50_input`,
+`kg1000_input`) with their endpoint, label, choices (`value`, `label`,
+`short_label`, optional `note`), a note and the current `status`, so the app
+draws one control per setting from it (docs/backend-contract.md, "Load-cell
+input settings").
+
 `GET /api/calibration` includes `kg1000_input` and `kg1000_profile_status`.
 `confirmed_input` is the selected input once the DAQ's reports agree with
 it, else null; `needs_calibration` says the selected input has no

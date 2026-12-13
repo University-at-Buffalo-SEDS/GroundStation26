@@ -8,10 +8,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 mod fit;
+mod input_settings;
 mod migration;
 mod thermal;
 mod update;
 pub use fit::*;
+pub use input_settings::*;
 pub use migration::*;
 pub use thermal::*;
 pub use update::*;

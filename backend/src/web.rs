@@ -202,6 +202,7 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
             "/api/calibration",
             get(get_loadcell_calibration).post(set_loadcell_calibration),
         )
+        .route("/api/calibration/inputs", get(get_loadcell_inputs))
         .route(
             "/api/calibration/kg50_input",
             get(get_kg50_input_status).post(set_kg50_input),
