@@ -1225,3 +1225,7 @@ Ground scenes remain upright and do not receive rocket-only node transforms.
 Vehicle configuration writes currently accept the bundled ground URL or an empty
 value; custom stored rocket models continue to use the existing model URL contract.
 Empty stage component cards are not displayed; bindings remain backend-owned.
+
+### Board disconnection acknowledgements
+
+An administrator can record seeing a particular disconnection. The note identifies the administrator and when they acknowledged that occurrence. The active alert and the board's disconnected status persist until reconnection. A later disconnection has its own acknowledgement. [Route and examples](../backend-contract.md#disconnected-boards)

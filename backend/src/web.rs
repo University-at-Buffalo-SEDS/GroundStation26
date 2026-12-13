@@ -44,6 +44,7 @@ mod auth_routes;
 mod calibration_routes;
 mod commands;
 mod config_routes;
+pub(crate) mod disconnections;
 mod firmware_routes;
 mod messages;
 mod recent;
@@ -99,6 +100,8 @@ fn software_command_clock_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
+#[cfg(test)]
+mod disconnection_contract_tests;
 #[cfg(test)]
 mod display_history_tests;
 #[cfg(test)]
@@ -172,6 +175,10 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         .route("/api/auto_zero/launch/cancel", post(cancel_launch_zero))
         .route("/api/alerts", get(get_alerts))
         .route("/api/alert_conditions", get(get_alert_conditions))
+        .route(
+            "/api/alerts/disconnections",
+            get(disconnections::list).post(disconnections::acknowledge),
+        )
         .route("/api/boards", get(get_boards))
         .merge(crate::board_recovery::routes())
         .merge(crate::actuator_plumbing::routes())

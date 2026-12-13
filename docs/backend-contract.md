@@ -190,3 +190,9 @@ including operator notes and unknown future metadata, stay in the local
 calibration file and its backups. They are excluded from calibration HTTP
 responses, WebSocket updates, mission documents and recording metadata.
 An unrelated editor write cannot replace the station's saved archive.
+
+## Disconnected boards
+
+`GET /api/alerts/disconnections` requires viewing permission. It returns `can_acknowledge` for the caller and one row per currently observed board disconnection. A row contains `source`, the station's display `label`, the condition's `authority` and `occurrence_id`, `raised_at_ms`, `message`, `connected: false` and `acknowledgement`. For example, a successful acknowledgement is `{"acknowledged_by":"example-admin","acknowledged_at_ms":12000}`. The acknowledgement is null until an administrator records it.
+
+After confirmation, an administrator can post `{"authority":"example","occurrence_id":"example-outage","confirm":true}` to the same route. A repeated request returns the original user and time. The station retains a durable audit row for each acknowledged occurrence. Reconnection removes the active row from this view. A later disconnection has its own occurrence. The alert registry, safety conditions and board health are independent of this note. A stale occurrence returns HTTP 409 with `disconnection_changed`. Missing confirmation returns 400 with `confirmation_required`. A signed-in viewer without administrator rights receives 403 with `admin_required`. Each of these replies includes a displayable `reason`.
