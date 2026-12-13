@@ -297,6 +297,10 @@
           "value": "DAQ_POWER_MONITOR"
         },
         {
+          "label": "DAQ_KG1000_SELECTED",
+          "value": "DAQ_KG1000_SELECTED"
+        },
+        {
           "label": "DAQ_KG50_SELECTED",
           "value": "DAQ_KG50_SELECTED"
         },
@@ -487,6 +491,10 @@
         {
           "label": "DAQ_POWER_MONITOR",
           "value": "DAQ_POWER_MONITOR"
+        },
+        {
+          "label": "DAQ_KG1000_SELECTED",
+          "value": "DAQ_KG1000_SELECTED"
         },
         {
           "label": "DAQ_KG50_SELECTED",

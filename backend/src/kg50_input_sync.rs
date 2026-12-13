@@ -9,7 +9,7 @@
 //! the DAQ only reads this variable. The DAQ's flash copy keeps the same input
 //! through a reboot while the GroundStation is unreachable, and is overridden
 //! as soon as this value arrives.
-use crate::loadcell::Kg50Input;
+use crate::loadcell::{Kg50Input, Kg1000Input};
 use crate::state::AppState;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -41,11 +41,37 @@ pub enum SyncState {
     NoReadback,
 }
 
+/// A DAQ load-cell input selection compared with the board's report stream:
+/// the 50 kg input (`Kg50Input`) or the 1000 kg input (`Kg1000Input`).
+pub trait Input: Copy + Eq + std::fmt::Debug + Serialize {
+    /// "50 kg" or "1000 kg", for operator messages.
+    const WHAT: &'static str;
+    fn label(self) -> &'static str;
+}
+impl Input for Kg50Input {
+    const WHAT: &'static str = "50 kg";
+    fn label(self) -> &'static str {
+        match self {
+            Kg50Input::Amp2 => "AMP2",
+            Kg50Input::P6Differential => "P6 differential",
+        }
+    }
+}
+impl Input for Kg1000Input {
+    const WHAT: &'static str = "1000 kg";
+    fn label(self) -> &'static str {
+        match self {
+            Kg1000Input::Amp1 => "AMP1",
+            Kg1000Input::P5Differential => "P5 differential",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct Status {
-    pub selected: Kg50Input,
+pub struct Status<I = Kg50Input> {
+    pub selected: I,
     /// Last input the board reported; check `state` before calling it current.
-    pub board_input: Option<Kg50Input>,
+    pub board_input: Option<I>,
     pub board_age_ms: Option<u64>,
     pub state: SyncState,
 }
@@ -57,9 +83,8 @@ pub struct Resend {
     pub warning: Option<String>,
 }
 
-#[derive(Default)]
-struct Inner {
-    board: Option<(Kg50Input, Instant)>,
+struct Inner<I> {
+    board: Option<(I, Instant)>,
     disagreeing_since: Option<Instant>,
     last_publish: Option<Instant>,
     /// Re-sends since the board last agreed, reported nothing, or the
@@ -68,35 +93,44 @@ struct Inner {
     /// The operator was warned about this refusal; cleared once synced.
     warned: bool,
 }
-
-fn label(input: Kg50Input) -> &'static str {
-    match input {
-        Kg50Input::Amp2 => "AMP2",
-        Kg50Input::P6Differential => "P6 differential",
+impl<I> Default for Inner<I> {
+    fn default() -> Self {
+        Self {
+            board: None,
+            disagreeing_since: None,
+            last_publish: None,
+            attempts: 0,
+            warned: false,
+        }
     }
 }
 
-fn refusal_warning(selected: Kg50Input, board: Kg50Input, attempts: u32) -> String {
+fn refusal_warning<I: Input>(selected: I, board: I, attempts: u32) -> String {
     format!(
-        "DAQ still reports 50 kg input {} after {attempts} re-sends; the station selected {}. \
+        "DAQ still reports {} input {} after {attempts} re-sends; the station selected {}. \
          The DAQ acknowledges the selection without applying it, most likely because it holds a \
          newer revision of this setting from the station (another station mode's calibration \
          file, a station run that lost the calibration file, or a station clock that stepped \
          back) and drops older ones. The station re-stamps the selection and now retries at \
          most once a minute. If the DAQ still disagrees, reboot the DAQ or update its firmware.",
-        label(board),
-        label(selected),
+        I::WHAT,
+        board.label(),
+        selected.label(),
     )
 }
 
-#[derive(Default)]
-pub struct Tracker(Mutex<Inner>);
+pub struct Tracker<I = Kg50Input>(Mutex<Inner<I>>);
+impl<I> Default for Tracker<I> {
+    fn default() -> Self {
+        Self(Mutex::new(Inner::default()))
+    }
+}
 
-impl Tracker {
-    pub fn observe(&self, input: Kg50Input) {
+impl<I: Input> Tracker<I> {
+    pub fn observe(&self, input: I) {
         self.observe_at(input, Instant::now());
     }
-    fn observe_at(&self, input: Kg50Input, now: Instant) {
+    fn observe_at(&self, input: I, now: Instant) {
         self.0.lock().unwrap().board = Some((input, now));
     }
     /// The operator chose an input and it was sent: a fresh start.
@@ -118,10 +152,10 @@ impl Tracker {
         inner.last_publish = Some(now);
         inner.attempts = inner.attempts.saturating_add(1);
     }
-    pub fn status(&self, selected: Kg50Input) -> Status {
+    pub fn status(&self, selected: I) -> Status<I> {
         self.status_at(selected, Instant::now())
     }
-    fn status_at(&self, selected: Kg50Input, now: Instant) -> Status {
+    fn status_at(&self, selected: I, now: Instant) -> Status<I> {
         let mut inner = self.0.lock().unwrap();
         let board = inner.board;
         let age = board.map(|(_, at)| now.saturating_duration_since(at));
@@ -157,14 +191,20 @@ impl Tracker {
     }
     /// A sustained mismatch means the board holds a newer write than this
     /// station's stamp; re-stamp at most once per MISMATCH_AFTER.
-    fn restamp_due(&self, selected: Kg50Input, stamp_ms: u64, wall_ms: u64, now: Instant) -> bool {
+    pub(crate) fn restamp_due(
+        &self,
+        selected: I,
+        stamp_ms: u64,
+        wall_ms: u64,
+        now: Instant,
+    ) -> bool {
         self.status_at(selected, now).state == SyncState::Mismatch
             && wall_ms.saturating_sub(stamp_ms) >= MISMATCH_AFTER.as_millis() as u64
     }
     /// The re-send due now, if the board still disagrees on a report taken
     /// after the last send settled. A few quick re-sends, then doubling
     /// intervals up to `BACKOFF_MAX`, with one warning when backing off.
-    fn resend_plan(&self, selected: Kg50Input, now: Instant) -> Option<Resend> {
+    pub(crate) fn resend_plan(&self, selected: I, now: Instant) -> Option<Resend> {
         let status = self.status_at(selected, now);
         if !matches!(status.state, SyncState::Syncing | SyncState::Mismatch) {
             return None;

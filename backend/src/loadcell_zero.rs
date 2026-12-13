@@ -265,11 +265,15 @@ pub struct Service {
 }
 impl Service {
     pub fn reset_kg50_input(&self) {
-        self.filters.lock().unwrap().remove("KG50");
+        self.reset_input("KG50");
+    }
+    /// A physical input change for `sensor` (KG50 or KG1000).
+    pub fn reset_input(&self, sensor: &str) {
+        self.filters.lock().unwrap().remove(sensor);
         let mut slot = self.session.lock().unwrap();
         if slot
             .as_ref()
-            .is_some_and(|s| s.status.lock().unwrap().sensor_id == "KG50")
+            .is_some_and(|s| s.status.lock().unwrap().sensor_id == sensor)
         {
             // Source switching is rejected while capture is running. Retain the
             // CSV on disk but prevent applying an old-source completed report.

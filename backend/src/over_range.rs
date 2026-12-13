@@ -10,9 +10,10 @@
 //! `values_json` plus the packed masks in the `over_range` column.
 
 /// Data types whose DAQ floats may carry an over-range marker.
-pub const DAQ_OVER_RANGE_TYPES: [&str; 5] = [
+pub const DAQ_OVER_RANGE_TYPES: [&str; 6] = [
     "KG1000",
     "DAQ_LOADCELL_CHAMBER",
+    "DAQ_KG1000_SELECTED",
     "KG50",
     "DAQ_KG50_SELECTED",
     "DAQ_SDADC_VOLTAGES",

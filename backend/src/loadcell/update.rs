@@ -34,8 +34,13 @@ pub fn loadcell_rail_limits_at(
         _ => None,
     }
 }
-/// Rail limits under `cfg`'s reference and selected 50 kg input.
+/// Rail limits under `cfg`'s reference and selected inputs. P5 (1000 kg) is
+/// the x4 differential scan: ±VREF/4, no amplifier floor.
 pub fn loadcell_rail_limits_for(cfg: &LoadcellCalibrationFile, sensor: &str) -> Option<(f32, f32)> {
+    if cfg.kg1000_input == Kg1000Input::P5Differential && matches!(sensor, "KG1000" | "ch1") {
+        let p5 = mcp_reference::p5_full_scale_v(cfg.mcp_vref_v);
+        return Some((-p5, p5));
+    }
     loadcell_rail_limits_at(cfg.mcp_vref_v, cfg.kg50_input, sensor)
 }
 /// Rail limits at the nominal 2.4 V reference. Prefer `loadcell_rail_limits_for`.
@@ -251,6 +256,11 @@ pub fn merge_channel_update(
     if channel == "kg50" && update.calibration.kg50_input != current.kg50_input {
         return Err(UpdateRefusal::Stale(
             "50 kg input changed; reload calibration before saving".into(),
+        ));
+    }
+    if channel == "ch1" && update.calibration.kg1000_input != current.kg1000_input {
+        return Err(UpdateRefusal::Stale(
+            "1000 kg input changed; reload calibration before saving".into(),
         ));
     }
     // Provenance: the reference the client says it fitted at (checked equal

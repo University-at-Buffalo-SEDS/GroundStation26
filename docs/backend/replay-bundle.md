@@ -24,7 +24,8 @@ resource:
 - the station settings a replay's Settings page shows, read-only, under
   `config/station/` (`backend/src/recording_bundle_settings.rs`):
   `GET /api/fill_targets`, `/api/flight_setup`, `/api/auto_zero`,
-  `/api/calibration/kg50_input`, `/api/gse/config`, `/api/fc/launch-site`,
+  `/api/calibration/kg50_input`, `/api/calibration/kg1000_input`,
+  `/api/gse/config`, `/api/fc/launch-site`,
   `/api/safety/about` and `/api/i18n/catalog?lang=en`. Live state (sequence
   status, shared-settings sync, board and radio status) is not snapshot;
   those panels need a station;

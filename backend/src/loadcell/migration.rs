@@ -673,12 +673,77 @@ pub fn switch_kg50_input(cfg: &mut LoadcellCalibrationFile, input: Kg50Input) {
     cfg.kg50_input = input;
     normalize_calibration(cfg);
 }
-/// DAQ's legacy calibration packets apply only to physical AMP2 SD records.
-/// P6 SD records keep differential volts; its mass calibration is backend-owned.
-pub fn amp2_calibration(cfg: &LoadcellCalibrationFile) -> LoadcellCalibrationFile {
+/// Switch the KG1000 calibration with the physical input, retaining both
+/// profiles. An input with no saved profile starts uncalibrated: an AMP1
+/// calibration never applies to P5 or the other way round.
+pub fn switch_kg1000_input(cfg: &mut LoadcellCalibrationFile, input: Kg1000Input) {
+    if input == cfg.kg1000_input {
+        return;
+    }
+    sync_legacy_channels_into_extra(cfg);
+    let previous = Kg50InputProfile {
+        channel: cfg.extra_channels.remove("ch1"),
+        thermal: cfg.thermal.remove("KG1000"),
+        noise: cfg.noise.remove("KG1000"),
+        captures: cfg
+            .temperature_captures
+            .remove("KG1000")
+            .unwrap_or_default(),
+    };
+    cfg.kg1000_profiles
+        .insert(cfg.kg1000_input.key().into(), previous);
+    let next = cfg.kg1000_profiles.remove(input.key()).unwrap_or_default();
+    // Clear the legacy copy so it cannot refill the new input's channel.
+    cfg.ch1 = ChannelLinear::default();
+    cfg.ch1_zero_raw = None;
+    cfg.ch1_fit = None;
+    cfg.points_ch1.clear();
+    let channel = next.channel.unwrap_or_else(|| GenericCalibrationChannel {
+        fit: Some(FitMeta {
+            fit_type: Some("linear".to_string()),
+            ..FitMeta::default()
+        }),
+        ..Default::default()
+    });
+    cfg.extra_channels.insert("ch1".into(), channel);
+    if let Some(v) = next.thermal {
+        cfg.thermal.insert("KG1000".into(), v);
+    }
+    if let Some(v) = next.noise {
+        cfg.noise.insert("KG1000".into(), v);
+    }
+    cfg.temperature_captures
+        .insert("KG1000".into(), next.captures);
+    cfg.kg1000_input = input;
+    sync_extra_channels_into_legacy(cfg);
+    normalize_calibration(cfg);
+}
+/// The selected KG1000 input has no calibration yet (just switched to it).
+pub fn kg1000_needs_calibration(cfg: &LoadcellCalibrationFile) -> bool {
+    match cfg.extra_channels.get("ch1") {
+        Some(ch1) => ch1.linear.m.is_none() && ch1.points.is_empty(),
+        None => cfg.ch1.m.is_none() && cfg.points_ch1.is_empty(),
+    }
+}
+/// The DAQ's on-board calibration packets apply only to the amplified inputs'
+/// SD records (AMP1 KG1000, AMP2 KG50). P5 and P6 SD records keep
+/// differential volts; their mass calibration is station-owned.
+pub fn daq_board_calibration(cfg: &LoadcellCalibrationFile) -> LoadcellCalibrationFile {
     let mut result = cfg.clone();
     switch_kg50_input(&mut result, Kg50Input::Amp2);
+    switch_kg1000_input(&mut result, Kg1000Input::Amp1);
     result
+}
+/// The KG1000 input a DAQ report proves the board was scanning:
+/// `DAQ_LOADCELL_CHAMBER` for AMP1, tagged `DAQ_KG1000_SELECTED` for P5.
+pub fn reported_kg1000_input(data_type: &str, values: &[Option<f32>]) -> Option<Kg1000Input> {
+    match data_type {
+        "DAQ_LOADCELL_CHAMBER" => Some(Kg1000Input::Amp1),
+        "DAQ_KG1000_SELECTED" if values.first() == Some(&Some(1.0)) => {
+            Some(Kg1000Input::P5Differential)
+        }
+        _ => None,
+    }
 }
 /// The input a DAQ loadcell report proves the board was scanning.
 pub fn reported_kg50_input(data_type: &str, values: &[Option<f32>]) -> Option<Kg50Input> {

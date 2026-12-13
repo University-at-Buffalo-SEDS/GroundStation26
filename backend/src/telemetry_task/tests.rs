@@ -196,6 +196,7 @@ async fn test_app_state_with_cmd_rx(
         fill_comms_connected: Arc::new(AtomicBool::new(false)),
         topology_router: Arc::new(OnceLock::new()),
         kg50_input_sync: Default::default(),
+        kg1000_input_sync: Default::default(),
         board_config_sync: Default::default(),
         daq_dac: Default::default(),
         auth: Arc::new(AuthManager::new(PathBuf::from(

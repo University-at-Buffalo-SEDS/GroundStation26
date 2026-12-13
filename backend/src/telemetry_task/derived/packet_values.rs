@@ -211,6 +211,42 @@ pub(super) fn chamber_pressure_rows(
     }
     rows
 }
+/// `DAQ_LOADCELL_CHAMBER` [AMP1 volts, chamber psig, chamber V]: the KG1000
+/// row only while the station selects AMP1, so a stale AMP1 report never
+/// takes the P5 calibration. The chamber rows are kept either way.
+pub(crate) fn amp1_chamber_rows(
+    sender: &str,
+    selected: loadcell::Kg1000Input,
+    values: &[Option<f32>],
+    chamber_pt_installed: bool,
+) -> Vec<(String, Vec<Option<f32>>)> {
+    let mut rows = chamber_pressure_rows(sender, values, chamber_pt_installed);
+    if selected != loadcell::Kg1000Input::Amp1 {
+        rows.retain(|(kind, _)| kind != loadcell::RAW_LOADCELL_DATA_TYPE_1000KG);
+    }
+    rows
+}
+/// `DAQ_KG1000_SELECTED` [source 1 = P5, P5 volts, chamber psig, chamber V]:
+/// the same rows as `DAQ_LOADCELL_CHAMBER`, the raw vector under its own
+/// name, and the KG1000 row only while the station selects P5.
+pub(crate) fn kg1000_selected_rows(
+    sender: &str,
+    selected: loadcell::Kg1000Input,
+    values: &[Option<f32>],
+    chamber_pt_installed: bool,
+) -> Vec<(String, Vec<Option<f32>>)> {
+    if values.len() != 4 || values[0] != Some(1.0) {
+        return Vec::new();
+    }
+    let mut rows = chamber_pressure_rows(sender, &values[1..], chamber_pt_installed);
+    if let Some(first) = rows.first_mut() {
+        *first = ("DAQ_KG1000_SELECTED".into(), values.to_vec());
+    }
+    if selected != loadcell::Kg1000Input::P5Differential {
+        rows.retain(|(kind, _)| kind != loadcell::RAW_LOADCELL_DATA_TYPE_1000KG);
+    }
+    rows
+}
 /// The station's chamber PT calibration applied to the DAQ's chamber
 /// connector volts (`COMBUSTION_CHAMBER_VOLTAGE`): a
 /// `COMBUSTION_CHAMBER_PRESSURE_CALIBRATED` row (psi) beside the DAQ's own
@@ -245,15 +281,26 @@ pub(in crate::telemetry_task) fn telemetry_rows_from_packet_values(
     sender_id: &str,
     mut values: Vec<Option<f32>>,
 ) -> Vec<(String, Vec<Option<f32>>)> {
-    if &*pkt.data_type().as_str() == "DAQ_LOADCELL_CHAMBER" {
-        let (installed, chamber_channel) = {
+    let kind = pkt.data_type().as_str();
+    if matches!(&*kind, "DAQ_LOADCELL_CHAMBER" | "DAQ_KG1000_SELECTED") {
+        if sender_id == "DAQ" {
+            if let Some(reported) = loadcell::reported_kg1000_input(&kind, &values) {
+                state.kg1000_input_sync.observe(reported);
+            }
+        }
+        let (installed, chamber_channel, selected) = {
             let cfg = state.loadcell_calibration.lock().unwrap();
             (
                 cfg.chamber_pt_installed,
                 cfg.extra_channels.get(loadcell::CHAMBER_CHANNEL).cloned(),
+                cfg.kg1000_input,
             )
         };
-        let mut rows = chamber_pressure_rows(sender_id, &values, installed);
+        let mut rows = if &*kind == "DAQ_KG1000_SELECTED" {
+            kg1000_selected_rows(sender_id, selected, &values, installed)
+        } else {
+            amp1_chamber_rows(sender_id, selected, &values, installed)
+        };
         rows.extend(calibrated_chamber_row(&rows, chamber_channel.as_ref()));
         // Display-only "no sensor" status beside the unchanged rows.
         let t_ms = i64::try_from(pkt.timestamp()).unwrap_or(i64::MAX);

@@ -145,6 +145,9 @@ pub struct Report {
     /// Wire version (1, 2 or 3).
     pub version: u8,
     pub kg50_p6: bool,
+    /// Word 0 bit 10: the DAQ scans P5 (CH4-CH5 x4) as the 1000 kg input.
+    /// Its over-range shares bit 0 with AMP1.
+    pub kg1000_p5: bool,
     pub chamber_seen: bool,
     pub active: u16,
     pub latched: u16,
@@ -287,7 +290,7 @@ impl Report {
             VERSION => WORDS,
             _ => return None,
         };
-        if words.len() != shape || words[0] & !0x3FF != 0 {
+        if words.len() != shape || words[0] & !0x7FF != 0 {
             return None;
         }
         let v2 = (version >= 2).then(|| ReportV2 {
@@ -342,6 +345,7 @@ impl Report {
         Some(Self {
             version: version as u8,
             kg50_p6: words[0] & 0x100 != 0,
+            kg1000_p5: words[0] & 0x400 != 0,
             chamber_seen: words[0] & 0x200 != 0,
             active: words[1] as u16 & fault_mask,
             latched: (words[1] >> 16) as u16 & fault_mask,
@@ -387,6 +391,7 @@ impl Report {
                 })
                 .collect(),
             kg50_p6: self.kg50_p6,
+            kg1000_p5: self.kg1000_p5,
             chamber_pt_installed,
             vmain_mv: self.vmain_mv,
             vmain_min_mv: self.vmain_min_mv,
@@ -450,6 +455,14 @@ impl Report {
         }
     }
 
+    fn kg1000_input(&self) -> &'static str {
+        if self.kg1000_p5 {
+            "P5 differential"
+        } else {
+            "P7"
+        }
+    }
+
     fn kg50_input(&self) -> &'static str {
         if self.kg50_p6 {
             "P6 differential"
@@ -484,12 +497,22 @@ impl Report {
             | Fault::Kg50HighRail
             | Fault::Kg50LowRail => {
                 let (cell, rail) = match fault {
-                    Fault::Kg1000HighRail => {
-                        ("1000 kg load cell (P7)".to_string(), "ADC full-scale rail")
-                    }
-                    Fault::Kg1000LowRail => {
-                        ("1000 kg load cell (P7)".to_string(), "amplifier low rail")
-                    }
+                    Fault::Kg1000HighRail => (
+                        format!("1000 kg load cell ({})", self.kg1000_input()),
+                        if self.kg1000_p5 {
+                            "high rail"
+                        } else {
+                            "ADC full-scale rail"
+                        },
+                    ),
+                    Fault::Kg1000LowRail => (
+                        format!("1000 kg load cell ({})", self.kg1000_input()),
+                        if self.kg1000_p5 {
+                            "low rail"
+                        } else {
+                            "amplifier low rail"
+                        },
+                    ),
                     Fault::Kg50HighRail => (
                         format!("50 kg load cell ({})", self.kg50_input()),
                         "high rail",

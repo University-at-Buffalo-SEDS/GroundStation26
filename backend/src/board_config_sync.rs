@@ -107,12 +107,13 @@ const KNOWN_LIMIT: usize = 64;
 pub(crate) enum Item {
     DaqCalibration,
     DaqKg50Input,
+    DaqKg1000Input,
     AbFillDrive,
 }
 impl Item {
     fn board(self) -> &'static str {
         match self {
-            Self::DaqCalibration | Self::DaqKg50Input => "DAQ",
+            Self::DaqCalibration | Self::DaqKg50Input | Self::DaqKg1000Input => "DAQ",
             Self::AbFillDrive => "AB",
         }
     }
@@ -120,6 +121,7 @@ impl Item {
         match self {
             Self::DaqCalibration => "Load-cell calibration, thermal terms and filters",
             Self::DaqKg50Input => "50 kg load-cell input",
+            Self::DaqKg1000Input => "1000 kg load-cell input",
             Self::AbFillDrive => "Fill-line drive selection",
         }
     }
@@ -130,14 +132,14 @@ impl Item {
     fn quick_attempts(self) -> u32 {
         match self {
             Self::AbFillDrive => 1,
-            Self::DaqCalibration | Self::DaqKg50Input => MAX_QUICK_ATTEMPTS,
+            Self::DaqCalibration | Self::DaqKg50Input | Self::DaqKg1000Input => MAX_QUICK_ATTEMPTS,
         }
     }
     /// Time to wait for the board's readback after a push.
     fn settle(self) -> Duration {
         match self {
             Self::DaqCalibration => Duration::from_secs(12),
-            Self::DaqKg50Input => Duration::from_secs(2),
+            Self::DaqKg50Input | Self::DaqKg1000Input => Duration::from_secs(2),
             Self::AbFillDrive => Duration::from_secs(4),
         }
     }
@@ -741,7 +743,7 @@ pub(crate) fn tick(state: &Arc<AppState>, now: Instant) {
             let pushed = match item {
                 Item::DaqCalibration => push_daq(state),
                 Item::AbFillDrive => crate::actuator_plumbing::resync_drive(state),
-                Item::DaqKg50Input => Ok(()),
+                Item::DaqKg50Input | Item::DaqKg1000Input => Ok(()),
             };
             match pushed {
                 Ok(()) => log::info!(
@@ -793,16 +795,28 @@ pub async fn service(state: Arc<AppState>, mut shutdown: tokio::sync::broadcast:
 // ---- Operator view and conflict resolution ----
 
 fn kg50_view(state: &AppState) -> (Phase, String) {
-    use crate::kg50_input_sync::SyncState;
     let selected = state.loadcell_calibration.lock().unwrap().kg50_input;
     let status = state.kg50_input_sync.status(selected);
+    input_view(state, status.state, "50 kg")
+}
+fn kg1000_view(state: &AppState) -> (Phase, String) {
+    let selected = state.loadcell_calibration.lock().unwrap().kg1000_input;
+    let status = state.kg1000_input_sync.status(selected);
+    input_view(state, status.state, "1000 kg")
+}
+fn input_view(
+    state: &AppState,
+    sync: crate::kg50_input_sync::SyncState,
+    what: &str,
+) -> (Phase, String) {
+    use crate::kg50_input_sync::SyncState;
     let deferred = configuration_allowed(state).err();
-    match (status.state, deferred) {
+    match (sync, deferred) {
         (SyncState::Synced, _) => (Phase::Synced, "The DAQ reports the station's input.".into()),
         (SyncState::NoReadback, _) => (Phase::Unknown, "No current DAQ input report.".into()),
         (_, Some(reason)) => (
             Phase::OutOfSync,
-            format!("Config out of sync: the DAQ scans another 50 kg input. {reason}"),
+            format!("Config out of sync: the DAQ scans another {what} input. {reason}"),
         ),
         (SyncState::Syncing, None) => (
             Phase::Resyncing,
@@ -810,18 +824,21 @@ fn kg50_view(state: &AppState) -> (Phase, String) {
         ),
         (SyncState::Mismatch, None) => (
             Phase::OutOfSync,
-            "Config out of sync: the DAQ keeps reporting another 50 kg input after re-sends."
-                .into(),
+            format!(
+                "Config out of sync: the DAQ keeps reporting another {what} input after re-sends."
+            ),
         ),
     }
 }
 
 pub(crate) fn view(state: &AppState) -> Value {
     let (kg50_phase, kg50_message) = kg50_view(state);
+    let (kg1000_phase, kg1000_message) = kg1000_view(state);
     let inner = state.board_config_sync.inner.lock().unwrap();
     let row = |item: Item| -> (Phase, Value) {
         let (phase, message, board, conflict) = match item {
             Item::DaqKg50Input => (kg50_phase, kg50_message.clone(), None, None),
+            Item::DaqKg1000Input => (kg1000_phase, kg1000_message.clone(), None, None),
             _ => {
                 let sync = inner.items.get(&item).cloned().unwrap_or_default();
                 (
@@ -842,7 +859,14 @@ pub(crate) fn view(state: &AppState) -> Value {
         )
     };
     let boards: Vec<Value> = [
-        ("DAQ", vec![Item::DaqCalibration, Item::DaqKg50Input]),
+        (
+            "DAQ",
+            vec![
+                Item::DaqCalibration,
+                Item::DaqKg50Input,
+                Item::DaqKg1000Input,
+            ],
+        ),
         ("AB", vec![Item::AbFillDrive]),
     ]
     .into_iter()

@@ -320,6 +320,15 @@ pub(crate) fn schema(data_type: &str) -> (&'static [&'static str], &'static [&'s
             &["kg1000_pin", "chamber_pressure", "chamber_connector"],
             &["V", "psig", "V"],
         ),
+        "DAQ_KG1000_SELECTED" => (
+            &[
+                "source",
+                "kg1000_pin",
+                "chamber_pressure",
+                "chamber_connector",
+            ],
+            &["", "V", "psig", "V"],
+        ),
         "LOADCELL_WEIGHT_KG" => (&["kg1000_mass"], &["kg"]),
         "LOADCELL_50_WEIGHT_KG" => (&["kg50_mass"], &["kg"]),
         "LOADCELL_FILL_PERCENT" => (&["fill"], &["%"]),

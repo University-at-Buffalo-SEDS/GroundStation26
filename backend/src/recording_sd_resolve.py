@@ -124,7 +124,7 @@ SD_FORMATS={
 
 
 # DAQ v4 MCP3564R raw records: each declares value=ovr.
-DAQ_OVER_RANGE_LABELS=('kg1000_v','kg50_v','kg50_p6_v','chamber_pressure_v','excitation_v',
+DAQ_OVER_RANGE_LABELS=('kg1000_v','kg50_v','kg50_p6_v','kg1000_p5_v','chamber_pressure_v','excitation_v',
                        *(f'mcp3564r_ch{n}_v' for n in range(2,8)))
 
 
@@ -142,6 +142,21 @@ def _with_over_range_flag(mappings):
 
 
 SD_FORMATS[('daq',4)]['mappings']=_with_over_range_flag(SD_FORMATS[('daq',3)]['mappings'])
+
+
+def _daq_v5_mappings():
+    """v5 adds kg1000_p5_v: the 1000 kg cell on P5 (MCP3564R CH4-CH5 x4), written
+    instead of kg1000_v while P5 is the DAQ's KG1000 input. KG1000 is rebuilt from
+    whichever input was selected, the bins restarting at a switch as for KG50.
+    Its calibrated_value is input volts, so the DAQ's kg (kg1000_kg) stays AMP1's."""
+    mappings=dict(SD_FORMATS[('daq',3)]['mappings'])
+    kind,columns,data_type,units,options=mappings['kg1000_v']
+    options=dict(options,sensors=('kg1000_v','kg1000_p5_v'),optional=_declare('raw_value',['V'],('kg1000_p5_v',)))
+    mappings['kg1000_v']=(kind,columns,data_type,units,options)
+    return _with_over_range_flag(mappings)
+
+
+SD_FORMATS[('daq',5)]={'name':'daq-v5','board':'DAQ','mappings':_daq_v5_mappings()}
 
 
 def _supported_formats_text():

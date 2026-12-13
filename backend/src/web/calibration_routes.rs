@@ -110,7 +110,11 @@ struct StoredInputStatus {
     legacy_channel: &'static str,
     legacy_input: &'static str,
     selector_supported: bool,
-    confirmed_input: Option<&'static str>,
+    /// The input the DAQ's current reports prove it scans, when they agree
+    /// with the selection (`kg1000_input`); null otherwise.
+    confirmed_input: Option<loadcell::Kg1000Input>,
+    /// The selected input has no calibration yet (after a switch).
+    needs_calibration: bool,
     has_local_archive: bool,
 }
 
@@ -124,8 +128,13 @@ pub(super) async fn get_loadcell_calibration(
         kg1000_profile_status: StoredInputStatus {
             legacy_channel: "ch1",
             legacy_input: "amp1",
-            selector_supported: false,
-            confirmed_input: None,
+            selector_supported: true,
+            confirmed_input: {
+                let status = state.kg1000_input_sync.status(calibration.kg1000_input);
+                (status.state == crate::kg50_input_sync::SyncState::Synced)
+                    .then_some(calibration.kg1000_input)
+            },
+            needs_calibration: loadcell::kg1000_needs_calibration(&calibration),
             has_local_archive: calibration.has_local_kg1000_archive(),
         },
         calibration,
@@ -191,6 +200,10 @@ pub(super) async fn set_loadcell_calibration(
 #[derive(serde::Deserialize)]
 pub(super) struct Kg50InputRequest {
     pub(super) input: loadcell::Kg50Input,
+}
+#[derive(serde::Deserialize)]
+pub(super) struct Kg1000InputRequest {
+    pub(super) input: loadcell::Kg1000Input,
 }
 #[derive(serde::Deserialize, serde::Serialize)]
 pub(super) struct ChamberPtRequest {
@@ -433,6 +446,74 @@ pub(super) async fn set_kg50_input(
     state.clear_kg50_samples();
     state.gse.lock().unwrap().observe_mass(None);
     publish_kg50_input(&state, &cfg);
+    Json(cfg).into_response()
+}
+/// The 1000 kg input selection against what the DAQ is reporting right now.
+pub(super) async fn get_kg1000_input_status(
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let selected = state.loadcell_calibration.lock().unwrap().kg1000_input;
+    Json(state.kg1000_input_sync.status(selected)).into_response()
+}
+pub(super) fn publish_kg1000_input(state: &AppState, cfg: &loadcell::LoadcellCalibrationFile) {
+    state.kg1000_input_sync.note_selected();
+    if let Err(error) = publish_daq_calibration(state, cfg) {
+        log::warn!("sending DAQ 1000 kg input: {error}");
+    }
+}
+/// Selects the DAQ's 1000 kg input (AMP1 or P5 differential), as
+/// `set_kg50_input` does for the 50 kg input. Switching swaps in that input's
+/// own KG1000 calibration; an input never calibrated needs calibration.
+pub(super) async fn set_kg1000_input(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<Kg1000InputRequest>,
+) -> axum::response::Response {
+    let admission_generation = crate::gse::capture_operator_origin(&state).unwrap_or(0);
+    let principal = match authorize_headers(&state, &headers, Permission::ViewData).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if !principal_can_edit_calibration(&principal) {
+        return calibration_edit_forbidden_response();
+    }
+    let Some(_claim) = crate::gse::claim_operator_dispatch(&state, admission_generation) else {
+        return admission_refused(&state, "Changing the 1000 kg input");
+    };
+    if state.loadcell_processing.status().running {
+        return (
+            StatusCode::CONFLICT,
+            "Stop the zero capture before changing input",
+        )
+            .into_response();
+    }
+    if state.recording_status_snapshot().mode != crate::telemetry_db::RecordingModeWire::Idle {
+        return (
+            StatusCode::CONFLICT,
+            "Stop recording before changing the physical load-cell input",
+        )
+            .into_response();
+    }
+    let cfg = {
+        let mut current = state.loadcell_calibration.lock().unwrap();
+        let mut cfg = current.clone();
+        if cfg.kg1000_input == req.input {
+            drop(current);
+            publish_kg1000_input(&state, &cfg);
+            return Json(cfg).into_response();
+        }
+        loadcell::switch_kg1000_input(&mut cfg, req.input);
+        cfg.kg1000_input_stamp_ms = crate::telemetry_task::get_current_timestamp_ms()
+            .max(cfg.kg1000_input_stamp_ms.saturating_add(1));
+        if let Err(err) = loadcell::save(&mut cfg) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
+        }
+        *current = cfg.clone();
+        cfg
+    };
+    state.clear_kg1000_samples();
+    state.gse.lock().unwrap().observe_mass(None);
+    publish_kg1000_input(&state, &cfg);
     Json(cfg).into_response()
 }
 /// Captures a zero point for the selected loadcell sensor.
@@ -830,13 +911,14 @@ mod archived_input_readback_tests {
         assert_eq!(status["has_local_archive"], true);
         assert_eq!(status["legacy_channel"], "ch1");
         assert_eq!(status["legacy_input"], "amp1");
-        assert_eq!(status["selector_supported"], false);
+        assert_eq!(status["selector_supported"], true);
         assert_eq!(
             status.get("confirmed_input"),
             Some(&serde_json::Value::Null)
         );
         assert!(body.get("kg1000_input_profiles").is_none());
-        assert!(body.get("kg1000_input").is_none());
+        // An archive never selects an input: the selection stays AMP1.
+        assert_eq!(body["kg1000_input"], "amp1");
         *state.loadcell_calibration.lock().unwrap() = loadcell::LoadcellCalibrationFile::default();
         let legacy = readback(&state, &headers).await;
         assert_eq!(legacy["kg1000_profile_status"]["has_local_archive"], false);

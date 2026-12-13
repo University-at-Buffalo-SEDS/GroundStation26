@@ -47,6 +47,29 @@ impl AppState {
             let _ = self.ws_tx.send(row);
         }
     }
+    /// Reset derived samples after a physical KG1000 input change, as
+    /// `clear_kg50_samples` does for KG50.
+    pub fn clear_kg1000_samples(&self) {
+        self.loadcell_processing.reset_input("KG1000");
+        self.auto_zero.lock().unwrap().reset_kg1000_input();
+        let kinds = ["KG1000", "LOADCELL_WEIGHT_KG"];
+        self.recent_telemetry_cache
+            .lock()
+            .unwrap()
+            .retain(|r| !kinds.contains(&r.data_type.as_str()));
+        for data_type in kinds {
+            let row = crate::types::TelemetryRow {
+                timestamp_ms: crate::telemetry_task::get_current_timestamp_ms() as i64,
+                data_type: data_type.into(),
+                sender_id: "DAQ".into(),
+                values: vec![None],
+                over_range: 0,
+                over_range_low: 0,
+            };
+            self.cache_recent_telemetry(row.clone());
+            let _ = self.ws_tx.send(row);
+        }
+    }
     pub(crate) fn board_from_network_sender(&self, sender: &str) -> Option<Board> {
         if let Some(board) = Board::from_sender_id(canonical_sender_id(sender)) {
             return Some(board);

@@ -126,6 +126,7 @@ Health types bypass the cap.
 | --- | --- | --- | --- | --- | --- |
 | `KG1000` | f32[1]: 20 ms bin of the 3-sample median of the 1000 kg cell | 50/s, shared with `DAQ_LOADCELL_CHAMBER` | generic f32 path (`telemetry_task/derived/packet_values.rs` `telemetry_rows_from_packet_values`) | `KG1000`; derived `LOADCELL_WEIGHT_KG`; `LOADCELL_THRUST_LOAD_KG` (the 1000 kg load with the KG50 unloading, `thrust_load.rs`, docs/integration/htfp-live-ingest.md section 1; display and record only); `LOADCELL_FILL_PERCENT` when the fill source is KG1000 | ADC-pin V; kg; % |
 | `DAQ_LOADCELL_CHAMBER` | f32[3]: [KG1000, chamber psig, chamber connector V], both 20 ms bins of the same centre. Sent in the KG1000 slot when the chamber bin matches | 50/s, shared | `telemetry_task/derived/packet_values.rs` `chamber_pressure_rows` | raw `DAQ_LOADCELL_CHAMBER`, `KG1000`, `COMBUSTION_CHAMBER_PRESSURE`, `COMBUSTION_CHAMBER_VOLTAGE`, `COMBUSTION_CHAMBER_RANGE_STATUS`, `COMBUSTION_CHAMBER_PT_INSTALLED`, plus the KG1000 derived rows, and with a station chamber PT calibration (calibration tab sensor `CHAMBER_PT`, channel `chamber`: psi = f(connector V), MCP3564R reference-converted like the load cells) `COMBUSTION_CHAMBER_PRESSURE_CALIBRATED` (display and record only; the DAQ's own psig is unchanged). Recordings from an earlier station version may hold HTFP chamber PT rows under `COMBUSTION_CHAMBER_PRESSURE` from `DAQ` (`payload_json` `{"fed_from":"HTFP"}`), left out of the DAQ's chamber reading; live, the UI shows the HTFP value for a silent DAQ channel by the layout's `stand_ins` | V; psig; V; 0/1 |
+| `DAQ_KG1000_SELECTED` | f32[4]: [source, KG1000 V, chamber psig, chamber connector V]; source 1 = P5 differential (CH4-CH5, x4) | 50/s, sent instead of `DAQ_LOADCELL_CHAMBER` while P5 is the DAQ's 1000 kg input | `telemetry_task/derived/packet_values.rs` `kg1000_selected_rows` | raw `DAQ_KG1000_SELECTED` and the same chamber rows; `KG1000` and its derived rows only while the station's `kg1000_input` is `p5_differential` (a `DAQ_LOADCELL_CHAMBER` gives `KG1000` only while it is `amp1`). Each input has its own KG1000 calibration (`kg1000_profiles`) | V; psig; V |
 | `KG50` | f32[1]: AMP2 (CH1), 50 ms bin of the 5-sample median | 20/s, shared with `DAQ_KG50_SELECTED` | `loadcell::selected_kg50_value` | `KG50`; derived `LOADCELL_50_WEIGHT_KG`; `LOADCELL_FILL_PERCENT` (default fill source) | V; kg; % |
 | `DAQ_KG50_SELECTED` | f32[2]: [source, value]; source 1 = P6 differential | 20/s, shared. Sent instead of `KG50` when the DAQ input is not AMP2 (`Core/Src/daq_thread.c` `daq_offer_live_report`) | `loadcell::selected_kg50_value` | recorded as `KG50` (8-byte payload); same derived rows | V |
 | `DAQ_ADC_TEMPERATURE` | f32[1] | ≈ 4/s (interleave weight 1) | generic | `DAQ_ADC_TEMPERATURE`; also read by `loadcell::recent_adc_temperature` (2 s freshness) | °C |
@@ -187,7 +188,7 @@ only to about ±1.05 × VREF and codes clip at ±2 × VREF, DS20006391C §5.6).
 - **Wire.** A published value whose whole bin was over range is +Inf (above
   +full scale) or −Inf (below −full scale). A bin with some in-range samples
   carries the mean of those only. NaN still means no data. This applies to
-  `KG1000`, `DAQ_LOADCELL_CHAMBER` [0..2], `KG50`, `DAQ_KG50_SELECTED` [1] and
+  `KG1000`, `DAQ_LOADCELL_CHAMBER` [0..2], `DAQ_KG1000_SELECTED` [1..3], `KG50`, `DAQ_KG50_SELECTED` [1] and
   `DAQ_SDADC_VOLTAGES` [0..5]. `DAQ_ADC_TEMPERATURE` goes NaN instead.
 - **Station pipeline.** For those DAQ types the ±Inf markers are kept
   (`telemetry_f32_values_marked`). A derived row from an over-range input is
@@ -699,7 +700,7 @@ The CSV rates use the C encoder's measured ratios on synthetic launch files buil
 
 | File | Result |
 | --- | --- |
-| Block with a registered (format, version): `daq` v3 (`daq-v3`), `daq` v4 (`daq-v4`), `fc` v2 (`fc-v2`) | Accepted whatever the `firmware` revision. `mapping_profile` and `firmware_head` are optional. A `mapping_profile` other than the format's own (`daq-v3`, `daq-v4`, `fc-v2`) is refused as a conflict. The block's `board` must match the format, and the columns line must be the 13-column layout above. |
+| Block with a registered (format, version): `daq` v3 (`daq-v3`), `daq` v4 (`daq-v4`), `daq` v5 (`daq-v5`: adds `kg1000_p5_v`, the 1000 kg cell on P5, an optional source of `kg1000_v`; its `calibrated_value` is volts, so `kg1000_kg` stays AMP1's), `fc` v2 (`fc-v2`) | Accepted whatever the `firmware` revision. `mapping_profile` and `firmware_head` are optional. A `mapping_profile` other than the format's own (`daq-v3`, `daq-v4`, `daq-v5`, `fc-v2`) is refused as a conflict. The block's `board` must match the format, and the columns line must be the 13-column layout above. |
 | Block with another format or version | Refused: `SD file declares format daq v5; this ground station reads daq v3, daq v4, fc v2 (and legacy headerless daq v1/v2, fc v1). Update the ground station.` |
 | Block whose schema does not match its lines, or a misplaced or malformed block | Refused: `SD format header damaged: schema hash mismatch (declared …, computed …)` (or the malformation). `import_csv` refuses it too. |
 | No block | Legacy: exactly the pinned `mapping_profile` + `firmware_head` rules below. Labelled legacy `daq` v1 (`daq-20261101`), `daq` v2 (`daq-20261117`, `daq-20261123`) and `fc` v1 (`fc-20261101`). |
@@ -726,7 +727,7 @@ An over-range value is stored as JSON null in `values_json`, with the packed `ov
 
 | Mapping | SD sensor(s) | GS type |
 | --- | --- | --- |
-| `kg1000_v` | `kg1000_v` | `KG1000` (rebuilt with `MedianBin`: 3-sample median, 20000 µs bins, dated at the bin centre; bit-identical to the DAQ's packets) |
+| `kg1000_v` | `kg1000_v`, `kg1000_p5_v` (v5, while P5 is the 1000 kg input) | `KG1000` (rebuilt with `MedianBin`: 3-sample median, 20000 µs bins, dated at the bin centre; bit-identical to the DAQ's packets; restarts on an input switch) |
 | `kg50_v` | `kg50_v`, `kg50_p6_v` | `KG50` (5-sample median, 50000 µs bins; restarts on an input switch) |
 | `kg1000_kg`, `kg50_kg` | `calibrated_value` | `LOADCELL_WEIGHT_KG`, `LOADCELL_50_WEIGHT_KG` (every conversion) |
 | `input_supply` | `input_voltage_v` + `input_current_a` | `DAQ_POWER_MONITOR` |

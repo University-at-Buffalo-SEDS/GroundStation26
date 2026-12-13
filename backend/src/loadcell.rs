@@ -173,6 +173,30 @@ impl Kg50Input {
     }
 }
 
+/// The DAQ's 1000 kg (thrust) input, sent as DAQ_KG1000_INPUT. AMP1 reads
+/// CH0 through the amplifier; P5 reads connector P5 pins 3/4 as the MCP3564R
+/// differential channel CH4-CH5 at gain 4. Each input keeps its own
+/// calibration (`kg1000_profiles`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kg1000Input {
+    #[default]
+    Amp1,
+    P5Differential,
+}
+impl Kg1000Input {
+    pub fn wire(self) -> u8 {
+        if self == Self::P5Differential { 1 } else { 0 }
+    }
+    pub(crate) fn key(self) -> &'static str {
+        if self == Self::P5Differential {
+            "p5_differential"
+        } else {
+            "amp1"
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Kg50InputProfile {
     channel: Option<GenericCalibrationChannel>,
@@ -208,6 +232,17 @@ pub struct LoadcellCalibrationFile {
     pub kg50_input_stamp_ms: u64,
     #[serde(default)]
     pub kg50_input_profiles: BTreeMap<String, Kg50InputProfile>,
+    /// The 1000 kg input the DAQ scans. The active KG1000 calibration (`ch1`)
+    /// belongs to it; the other input's calibration waits in `kg1000_profiles`.
+    #[serde(default)]
+    pub kg1000_input: Kg1000Input,
+    /// Revision of `kg1000_input`; never moves backwards (as `kg50_input_stamp_ms`).
+    #[serde(default)]
+    pub kg1000_input_stamp_ms: u64,
+    /// Saved KG1000 calibration of the input not selected, keyed `amp1` or
+    /// `p5_differential`. Same shape as `kg50_input_profiles`.
+    #[serde(default)]
+    pub kg1000_profiles: BTreeMap<String, Kg50InputProfile>,
     /// Inactive, source-tagged records saved with this file. Preserve unfamiliar
     /// profiles verbatim when rewriting the file without interpreting a fit or
     /// letting a client replace it during a channel-scoped edit.
@@ -286,6 +321,9 @@ impl Default for LoadcellCalibrationFile {
             kg50_input: Kg50Input::default(),
             kg50_input_stamp_ms: 0,
             kg50_input_profiles: BTreeMap::new(),
+            kg1000_input: Kg1000Input::default(),
+            kg1000_input_stamp_ms: 0,
+            kg1000_profiles: BTreeMap::new(),
             kg1000_input_profiles: None,
             noise: BTreeMap::new(),
             temperature_captures: BTreeMap::new(),
@@ -513,7 +551,7 @@ mod kg50_input_tests {
         normalize_calibration(&mut cfg);
         assert_eq!(calibrated_weight_kg(&cfg, "KG50", 0.01), None);
         assert_eq!(
-            amp2_calibration(&cfg).extra_channels["kg50"].linear.m,
+            daq_board_calibration(&cfg).extra_channels["kg50"].linear.m,
             Some(123.0)
         );
         cfg.extra_channels.insert(
@@ -573,6 +611,8 @@ mod kg50_input_tests {
 
 #[cfg(test)]
 mod channel_save_tests;
+#[cfg(test)]
+mod kg1000_input_tests;
 
 #[cfg(test)]
 mod revision_tests;

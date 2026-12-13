@@ -753,15 +753,23 @@ reason otherwise). Every document is labelled `SIMULATION`. Shapes, engines
 and retention: `docs/simulator-runs.md`; fixtures `sim/catalog`,
 `sim/catalog-refused`, `sim/runs`, `sim/run-flight`, `sim/run-ground-test`.
 
-### Read-only calibration source information
+### Calibration source information
 
-`GET /api/calibration` includes `kg1000_profile_status`. The current station
-uses the legacy `ch1` calibration slot for AMP1. A stored calibration or
-profile name does not identify the input connected to a DAQ today. This
-station revision receives no confirmed KG1000 selector from the board.
+The 1000 kg input is selected like the 50 kg input: settings catalog id
+`kg1000_input` ("1000 kg input", `calibration_edit`), `GET` and `POST
+/api/calibration/kg1000_input` with `{"input":"amp1"|"p5_differential"}`
+(409 during a zero capture or a recording). The reply is the calibration
+file. Each input keeps its own KG1000 calibration: the active one is
+`ch1`, the other is in `kg1000_profiles`. After a switch to an input never
+calibrated, `ch1` is empty and KG1000 needs calibration.
+
+`GET /api/calibration` includes `kg1000_input` and `kg1000_profile_status`.
+`confirmed_input` is the selected input once the DAQ's reports agree with
+it, else null; `needs_calibration` says the selected input has no
+calibration yet.
 
 ```json
-{"kg1000_profile_status":{"legacy_channel":"ch1","legacy_input":"amp1","selector_supported":false,"confirmed_input":null,"has_local_archive":false}}
+{"kg1000_input":"p5_differential","kg1000_profile_status":{"legacy_channel":"ch1","legacy_input":"amp1","selector_supported":true,"confirmed_input":"p5_differential","needs_calibration":true,"has_local_archive":false}}
 ```
 
 The `has_local_archive` boolean indicates that this station's calibration
@@ -823,8 +831,8 @@ points use `{ "expected": number, "raw": number }`.
 The calibration file carries `revision` (u64). `GET /api/calibration` and every
 write's reply return it. Every write of the file adds one: an editor save,
 `capture_zero`, `capture_span`, `capture_thermal_zero`, `long_zero/apply`, a
-50 kg input change (`POST /api/calibration/kg50_input`) and its periodic
-re-stamp by the input sync, the MCP3564R reference (`/mcp_vref`), the chamber
+50 kg or 1000 kg input change (`POST /api/calibration/kg50_input`,
+`/kg1000_input`) and its periodic re-stamp by the input sync, the MCP3564R reference (`/mcp_vref`), the chamber
 PT setting, the automatic zero and a calibration document applied from the
 paired station. A request that changes nothing (the same input or reference
 again) and `POST /api/calibration/refit` (a stub that returns the current file)

@@ -162,7 +162,8 @@ fn kg1000_archive_survives_startup_rewrite_without_applying_stored_profiles() {
             current["extra_channels"]["ch1"],
             established["extra_channels"]["ch1"]
         );
-        assert!(current.get("kg1000_input").is_none());
+        // An archive never selects an input.
+        assert_eq!(current["kg1000_input"], "amp1");
     }
     assert!(established.get("kg1000_input_profiles").is_none());
     assert!(

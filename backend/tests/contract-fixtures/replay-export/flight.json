@@ -17355,6 +17355,36 @@
       },
       {
         "class": "Data",
+        "doc": "Managed source: 0 AMP1/CH0, 1 P5 pins 3/4 as the MCP3564R differential channel CH4-CH5 (SCAN channel 10) at PGA x4. The selected input is converted in fast scan A with the chamber PT every 1 ms frame; the other input is not scanned.",
+        "element": {
+          "count": 1,
+          "data_type": "UInt8",
+          "kind": "Static"
+        },
+        "endpoints": [
+          "SD_CARD"
+        ],
+        "name": "DAQ_KG1000_INPUT",
+        "priority": 16,
+        "reliable": "Ordered"
+      },
+      {
+        "class": "Data",
+        "doc": "While P5 is the KG1000 input, 50 Hz: [source 1 = P5 CH4-CH5, uncalibrated KG1000 input volts (code x VREF / 2^23 / 4), chamber psig, chamber connector volts]; chamber NaN when its bin is missing. Same 20 ms median bins as DAQ_LOADCELL_CHAMBER. The source tag keeps an AMP1 calibration off P5 readings.",
+        "element": {
+          "count": 4,
+          "data_type": "Float32",
+          "kind": "Static"
+        },
+        "endpoints": [
+          "GROUND_STATION"
+        ],
+        "name": "DAQ_KG1000_SELECTED",
+        "priority": 16,
+        "reliable": "Off"
+      },
+      {
+        "class": "Data",
         "doc": "Managed source: 0 AMP2/CH1, 1 P6 differential CH2-CH3. Selected input uses the fast scan.",
         "element": {
           "count": 1,

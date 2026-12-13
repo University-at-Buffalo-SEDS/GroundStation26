@@ -306,6 +306,7 @@ pub(crate) async fn motor_bundle(
                     "KG50",
                     "DAQ_KG50_SELECTED",
                     "DAQ_LOADCELL_CHAMBER",
+                    "DAQ_KG1000_SELECTED",
                 ]),
             "KG1000/KG50 raw pin volts",
         ),

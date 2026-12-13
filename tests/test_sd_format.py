@@ -221,10 +221,10 @@ class FormatSelectionTests(FormatBase):
 
     def test_unknown_version_and_format_are_refused_with_the_supported_list(self):
         manifest=self.make_manifest(['kg1000_v'],DAQ_KINDS)
-        expected=('SD file declares format daq v5; this ground station reads daq v3, daq v4, fc v2 '
+        expected=('SD file declares format daq v6; this ground station reads daq v3, daq v4, daq v5, fc v2 '
                   '(and legacy headerless daq v1/v2, fc v1). Update the ground station.')
         with self.assertRaises(ValueError) as caught:
-            sd._resolution_manifest(manifest,sd.parse_format_block(daq_block(version=5).splitlines()))
+            sd._resolution_manifest(manifest,sd.parse_format_block(daq_block(version=6).splitlines()))
         self.assertEqual(str(caught.exception),expected)
         with self.assertRaisesRegex(ValueError,'declares format rf v1'):
             sd._resolution_manifest(manifest,sd.parse_format_block(format_block('rf',1,'RF','x',1000,DAQ_RECORDS).splitlines()))
@@ -295,6 +295,7 @@ class DaqV4Tests(FormatBase):
         self.assertEqual(block['records']['vdda_v']['columns'],{'raw_adc_code':['code'],'raw_value':['V'],'calibrated_value':['V']})
         self.assertEqual(block['records']['vdda_v']['tick_hz'],1000)
         for label in sd.DAQ_OVER_RANGE_LABELS:
+            if label=='kg1000_p5_v':continue   # v5 record (test_sd_format_v5.py)
             self.assertEqual(block['records'][label]['columns']['value'],['ovr'],label)
         _,profile,_=sd._resolution_manifest(self.make_manifest(['kg1000_v','kg50_v','kg1000_kg','kg50_kg','input_supply'],DAQ_KINDS),block)
         self.assertEqual(profile['sd_format']['profile'],'daq-v4')
@@ -434,7 +435,7 @@ class LegacySelectionTests(FormatBase):
         self.assertEqual((p['mapping']['profile'],p['mapping']['source_evidence']),('daq-20261123',sd.DAQ_SD_HEAD_US))
 
     def test_legacy_labels(self):
-        self.assertEqual(sd._supported_formats_text(),'daq v3, daq v4, fc v2 (and legacy headerless daq v1/v2, fc v1)')
+        self.assertEqual(sd._supported_formats_text(),'daq v3, daq v4, daq v5, fc v2 (and legacy headerless daq v1/v2, fc v1)')
         for profile,(fmt,version) in sd.LEGACY_SD_FORMATS.items():
             self.assertIn(profile,sd.PROFILES)
             self.assertEqual(sd.sd_format_summary(None,{'mapping_profile':profile,'firmware_head':'h'})['version'],version)

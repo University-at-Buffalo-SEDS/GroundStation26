@@ -2,11 +2,11 @@
   "created_ms": 1767225600000,
   "entries": [
     {
-      "bytes": 260248,
+      "bytes": 261127,
       "media_type": "application/json",
       "path": "replay.json",
       "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/export",
-      "sha256": "e1cdd59128f2c851a9c67a8779c5117b511c93dc255bcc0d014e2afa823942f3"
+      "sha256": "a54ac77de690c36b2469c4c430d7209417e0e2e39a679c37e50dceb76c12cdec"
     },
     {
       "bytes": 39824,
@@ -128,11 +128,11 @@
       "sha256": "895cf7b7a317d99f8578150007eff67bfcd5b1d384e619a254c11e17c8b46930"
     },
     {
-      "bytes": 998,
+      "bytes": 1239,
       "media_type": "application/json",
       "path": "config/calibration.json",
       "route": "/api/calibration",
-      "sha256": "47fa7b25520b51ce628eb63889347f199ce9dc6d8701e980f01e45b3667dc594"
+      "sha256": "258f4ec00bf819adcea12fe5f940c6c00c84f1b9e167478274c686471463dc2b"
     },
     {
       "bytes": 1595,
@@ -203,6 +203,13 @@
       "path": "config/station/kg50_input.json",
       "route": "/api/calibration/kg50_input",
       "sha256": "8ef1555c279c8b5a921d958163bd09578494781166469212646ac984df3d9844"
+    },
+    {
+      "bytes": 80,
+      "media_type": "application/json",
+      "path": "config/station/kg1000_input.json",
+      "route": "/api/calibration/kg1000_input",
+      "sha256": "442c36da2bb65cf4ba3647dd6290c8da016b562281c256ebeccf4970bbf07890"
     },
     {
       "bytes": 528,

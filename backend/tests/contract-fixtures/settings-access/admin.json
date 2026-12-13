@@ -47,6 +47,17 @@
     },
     {
       "editable": true,
+      "id": "kg1000_input",
+      "label": "1000 kg input",
+      "requires": [
+        [
+          "calibration_edit"
+        ]
+      ],
+      "section": "loadcells"
+    },
+    {
+      "editable": true,
       "id": "fill_source",
       "label": "Fill cutoff loadcell",
       "requires": [

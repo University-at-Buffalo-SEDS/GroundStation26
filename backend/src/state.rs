@@ -285,6 +285,7 @@ pub struct AppState {
     /// Loadcell calibration data loaded from JSON and editable at runtime.
     pub loadcell_processing: Arc<crate::loadcell_zero::Service>,
     pub kg50_input_sync: Arc<crate::kg50_input_sync::Tracker>,
+    pub kg1000_input_sync: Arc<crate::kg1000_input_sync::Kg1000Tracker>,
     /// Board config identity readback and resync (board_config_sync).
     pub(crate) board_config_sync: Arc<crate::board_config_sync::Runtime>,
     /// DAQ DAC signal generator lease, validation and sweep state.

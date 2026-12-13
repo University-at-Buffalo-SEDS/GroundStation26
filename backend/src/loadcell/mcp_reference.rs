@@ -53,6 +53,11 @@ pub fn unity_full_scale_v(vref: f32) -> f32 {
     vref
 }
 
+/// Full scale of the P5 differential x4 scan (1000 kg input) in volts.
+pub fn p5_full_scale_v(vref: f32) -> f32 {
+    vref / 4.0
+}
+
 /// Full scale of the P6 differential x16 scan in volts.
 pub fn p6_full_scale_v(vref: f32) -> f32 {
     vref / 16.0
@@ -139,6 +144,17 @@ pub(super) fn rereference(cfg: &mut LoadcellCalibrationFile) {
     }
     for (input, profile) in cfg.kg50_input_profiles.iter_mut() {
         let label = format!("KG50 {input}");
+        convert_channel(
+            &label,
+            profile.channel.as_mut(),
+            profile.noise.as_mut(),
+            &mut profile.captures,
+            current,
+        );
+        convert_thermal(&label, profile.thermal.as_mut(), current);
+    }
+    for (input, profile) in cfg.kg1000_profiles.iter_mut() {
+        let label = format!("KG1000 {input}");
         convert_channel(
             &label,
             profile.channel.as_mut(),

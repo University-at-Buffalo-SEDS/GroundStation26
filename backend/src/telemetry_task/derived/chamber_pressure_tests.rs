@@ -266,3 +266,47 @@ fn the_chamber_channel_saves_like_the_load_cells() {
     let same_code_volts = 2.0 * 2.2 / mcp_reference::NOMINAL_MCP_VREF_V;
     assert!((eval_generic_channel(converted, same_code_volts).unwrap() - 400.0).abs() < 0.01);
 }
+
+#[test]
+fn p5_reports_carry_the_1000_kg_volts_and_the_chamber_only_when_p5_is_selected() {
+    use super::kg1000_selected_rows;
+    use crate::loadcell::Kg1000Input;
+    let values = [Some(1.0), Some(0.004), Some(500.0), Some(2.5)];
+    let rows = kg1000_selected_rows("DAQ", Kg1000Input::P5Differential, &values, true);
+    let get = |rows: &[(String, Vec<Option<f32>>)], k: &str| {
+        rows.iter()
+            .find(|(kind, _)| kind == k)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(get(&rows, "DAQ_KG1000_SELECTED"), Some(values.to_vec()));
+    assert_eq!(get(&rows, "KG1000"), Some(vec![Some(0.004)]));
+    assert_eq!(
+        get(&rows, "COMBUSTION_CHAMBER_PRESSURE"),
+        Some(vec![Some(500.0)])
+    );
+    assert_eq!(get(&rows, "DAQ_LOADCELL_CHAMBER"), None);
+    // The station still wants AMP1: the chamber stays, the P5 volts never
+    // become KG1000 under the AMP1 calibration.
+    let rows = kg1000_selected_rows("DAQ", Kg1000Input::Amp1, &values, true);
+    assert_eq!(get(&rows, "KG1000"), None);
+    assert_eq!(
+        get(&rows, "COMBUSTION_CHAMBER_PRESSURE"),
+        Some(vec![Some(500.0)])
+    );
+    // Another source tag or sender is not a P5 report.
+    let other = [Some(2.0), Some(0.004), Some(500.0), Some(2.5)];
+    assert!(kg1000_selected_rows("DAQ", Kg1000Input::P5Differential, &other, true).is_empty());
+    assert!(kg1000_selected_rows("FC", Kg1000Input::P5Differential, &values, true).is_empty());
+}
+
+#[test]
+fn an_amp1_report_does_not_feed_kg1000_while_p5_is_selected() {
+    use super::amp1_chamber_rows;
+    use crate::loadcell::Kg1000Input;
+    let values = [Some(0.2), Some(500.0), Some(2.5)];
+    let has = |rows: &[(String, Vec<Option<f32>>)], k: &str| rows.iter().any(|(kind, _)| kind == k);
+    let rows = amp1_chamber_rows("DAQ", Kg1000Input::Amp1, &values, true);
+    assert!(has(&rows, "KG1000") && has(&rows, "COMBUSTION_CHAMBER_PRESSURE"));
+    let rows = amp1_chamber_rows("DAQ", Kg1000Input::P5Differential, &values, true);
+    assert!(!has(&rows, "KG1000") && has(&rows, "COMBUSTION_CHAMBER_PRESSURE"));
+}

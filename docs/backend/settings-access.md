@@ -39,7 +39,7 @@ The station decides. `GET /api/station/settings/access` (ViewData,
 | --- | --- | --- |
 | `flight_profile`, `fill_targets` | mission | `send_commands` |
 | `auto_zero` | loadcells | `send_commands` + `calibration_edit` |
-| `kg50_input`, `mcp_vref` | loadcells | `calibration_edit` |
+| `kg50_input`, `kg1000_input`, `mcp_vref` | loadcells | `calibration_edit` |
 | `fill_source` | loadcells | `send_commands` |
 | `sensor_calibration` | loadcells | `calibration_view` (opens the Calibration page) |
 | `gse_config` | sequences | `send_commands` |

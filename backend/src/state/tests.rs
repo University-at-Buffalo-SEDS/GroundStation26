@@ -108,6 +108,7 @@ pub(crate) async fn test_app_state() -> Arc<AppState> {
         latest_fill_mass_kg: Arc::new(Mutex::new(None)),
         loadcell_processing: Arc::new(crate::loadcell_zero::Service::default()),
         kg50_input_sync: Default::default(),
+        kg1000_input_sync: Default::default(),
         board_config_sync: Default::default(),
         daq_dac: Default::default(),
         network_traffic: Arc::new(Mutex::new(crate::network_traffic::Sampler::default())),

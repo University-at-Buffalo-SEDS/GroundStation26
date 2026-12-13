@@ -125,6 +125,13 @@ pub const ENTRIES: &[Entry] = &[
         label: "50 kg input",
         requires: &[&[CalibrationEdit]],
     },
+    // POST /api/calibration/kg1000_input.
+    Entry {
+        id: "kg1000_input",
+        section: "loadcells",
+        label: "1000 kg input",
+        requires: &[&[CalibrationEdit]],
+    },
     // POST /api/fill_targets (`fill_source`).
     Entry {
         id: "fill_source",

@@ -95,6 +95,10 @@ impl Runtime {
         self.cancel();
         self.kg50.clear();
     }
+    pub fn reset_kg1000_input(&mut self) {
+        self.cancel();
+        self.kg1000.clear();
+    }
 
     pub fn pending(&self) -> bool {
         self.pending

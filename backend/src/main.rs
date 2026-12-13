@@ -110,6 +110,7 @@ mod igniter_fire_confirm;
 mod igniter_sense;
 mod ignition_pair;
 mod igt;
+mod kg1000_input_sync;
 mod kg50_input_sync;
 mod launch_analytics;
 mod launch_clock_sync;
@@ -615,6 +616,7 @@ async fn main() -> anyhow::Result<()> {
         fill_comms_connected: Arc::new(AtomicBool::new(false)),
         topology_router: Arc::new(std::sync::OnceLock::new()),
         kg50_input_sync: Default::default(),
+        kg1000_input_sync: Default::default(),
         board_config_sync: Default::default(),
         daq_dac: Default::default(),
         auth,
@@ -774,6 +776,7 @@ async fn main() -> anyhow::Result<()> {
                 let channel = if board == Some(Board::DaqBoard) {
                     if ty == telemetry_schema::data_type("KG1000")
                         || ty == telemetry_schema::data_type("DAQ_LOADCELL_CHAMBER")
+                        || ty == telemetry_schema::data_type("DAQ_KG1000_SELECTED")
                     {
                         Some(0)
                     } else {
@@ -1493,6 +1496,10 @@ async fn main() -> anyhow::Result<()> {
         state.shutdown_subscribe(),
     ));
     let _kg50_input_sync = tokio::spawn(crate::kg50_input_sync::service(
+        state.clone(),
+        state.shutdown_subscribe(),
+    ));
+    let _kg1000_input_sync = tokio::spawn(crate::kg1000_input_sync::service(
         state.clone(),
         state.shutdown_subscribe(),
     ));

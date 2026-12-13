@@ -71,7 +71,7 @@ pub(super) fn mcp_reference_packet(
 pub(super) fn daq_calibration_floats(
     cfg: &crate::loadcell::LoadcellCalibrationFile,
 ) -> Result<Vec<f32>> {
-    let amp2 = crate::loadcell::amp2_calibration(cfg);
+    let amp2 = crate::loadcell::daq_board_calibration(cfg);
     let mut floats = Vec::with_capacity(17);
     for packet in [
         calibration_packet(&amp2)?,
@@ -161,7 +161,7 @@ pub fn set_daq_calibration(
     // The input stands alone: unusable AMP2 coefficients must not hold back a
     // physical input selection, so it is sent even when they fail.
     let calibration = (|| -> Result<()> {
-        let amp2 = crate::loadcell::amp2_calibration(cfg);
+        let amp2 = crate::loadcell::daq_board_calibration(cfg);
         let thermal = thermal_packet(&amp2)?;
         let filter = filter_packet(&amp2)?;
         let kg50 = kg50_calibration_packet(&amp2)?;
@@ -171,7 +171,29 @@ pub fn set_daq_calibration(
         request.submit(router, filter)
     })();
     let input = request.submit(router, kg50_input_packet(cfg)?);
-    reference.and(calibration).and(input)
+    let kg1000_input = request.submit(router, kg1000_input_packet(cfg)?);
+    reference.and(calibration).and(input).and(kg1000_input)
+}
+/// DAQ_KG1000_INPUT, stamped with the selection's revision like DAQ_KG50_INPUT.
+pub(super) fn kg1000_input_packet(
+    cfg: &crate::loadcell::LoadcellCalibrationFile,
+) -> Result<Packet> {
+    packet_bytes_at(
+        "DAQ_KG1000_INPUT",
+        "SD_CARD",
+        Arc::from([cfg.kg1000_input.wire()]),
+        match cfg.kg1000_input_stamp_ms {
+            0 => get_current_timestamp_ms(),
+            stamp => stamp,
+        },
+    )
+}
+pub fn set_daq_kg1000_input(
+    router: &Router,
+    cfg: &crate::loadcell::LoadcellCalibrationFile,
+) -> Result<()> {
+    crate::qualification_requests::Request::begin("set_daq_kg1000_input")
+        .submit(router, kg1000_input_packet(cfg)?)
 }
 /// Stamped with the selection's revision rather than the time of sending. The
 /// SDK drops a value older than the one a board has cached from this sender, so

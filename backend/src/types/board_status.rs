@@ -289,6 +289,9 @@ pub struct DaqInputHealthStatus {
     pub faults: Vec<DaqInputFaultStatus>,
     /// The selected KG50 input is the P6 differential (leg checks apply).
     pub kg50_p6: bool,
+    /// The DAQ scans P5 as the 1000 kg input (word 0 bit 10).
+    #[serde(default)]
+    pub kg1000_p5: bool,
     /// Station setting: a chamber pressure transducer is connected. When false
     /// the chamber check is not listed and the chamber reads "not installed".
     pub chamber_pt_installed: bool,

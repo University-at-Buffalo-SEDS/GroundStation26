@@ -209,6 +209,13 @@ pub static TARGETS: &[Target] = &[
                 tag: None,
                 fallback: true,
             },
+            Source {
+                data_type: "DAQ_KG1000_SELECTED",
+                index: 3,
+                len: Some(4),
+                tag: Some(1.0),
+                fallback: true,
+            },
         ],
         valid_vin: (0.0, 26.4),
         stream_hz: AUX_HZ,
@@ -235,6 +242,21 @@ pub static TARGETS: &[Target] = &[
             fallback: false,
         }],
         valid_vin: (0.0, 0.15),
+        stream_hz: LOADCELL_HZ,
+        tolerances: P6_TOL,
+    },
+    Target {
+        id: "p5_diff",
+        label: "P5 differential (pin 3 - pin 4, PGA x4, KG1000 input = P5)",
+        path: Path::Direct,
+        sources: &[Source {
+            data_type: "DAQ_KG1000_SELECTED",
+            index: 1,
+            len: Some(4),
+            tag: Some(1.0),
+            fallback: false,
+        }],
+        valid_vin: (0.0, 0.6),
         stream_hz: LOADCELL_HZ,
         tolerances: P6_TOL,
     },
@@ -406,12 +428,13 @@ mod tests {
             "hvain1",
             "hvain2",
             "p6_diff",
+            "p5_diff",
             "loadcell_kg1000",
             "loadcell_kg50",
         ] {
             assert_eq!(ids.iter().filter(|i| **i == id).count(), 1, "{id}");
         }
-        assert_eq!(TARGETS.len(), 1 + 8 + 4 + 2 + 1 + 2);
+        assert_eq!(TARGETS.len(), 1 + 8 + 4 + 2 + 2 + 2);
     }
 
     #[test]

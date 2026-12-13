@@ -30,7 +30,7 @@ pub(super) fn initialize_for_role(router: &Router, observer: bool) -> Result<()>
 }
 /// The managed variables a primary station owns (READ_WRITE) and answers
 /// requests for itself. Every other node holds read-only replicas.
-pub(super) const STATION_VARIABLES: [&str; 10] = [
+pub(super) const STATION_VARIABLES: [&str; 11] = [
     UNDERGLOW_TYPE,
     FLIGHT_BUZZER_TYPE,
     FLIGHT_STATE_TYPE,
@@ -40,6 +40,7 @@ pub(super) const STATION_VARIABLES: [&str; 10] = [
     "DAQ_THERMAL_CALIBRATION",
     "DAQ_FILTER_CALIBRATION",
     "DAQ_KG50_INPUT",
+    "DAQ_KG1000_INPUT",
     DAQ_MCP_REFERENCE_TYPE,
 ];
 /// Whether this station owns and serves `ty`, so a request for it needs no
@@ -281,7 +282,8 @@ pub(super) fn initialize_for_role_seed(router: &Router, observer: bool, seed: bo
     crate::board_config_sync::note_daq_reference(selected.mcp_vref_v);
     router.seed_managed_variable(mcp_reference_packet(&selected)?)?;
     router.seed_managed_variable(kg50_input_packet(&selected)?)?;
-    let calibration = crate::loadcell::amp2_calibration(&selected);
+    router.seed_managed_variable(kg1000_input_packet(&selected)?)?;
+    let calibration = crate::loadcell::daq_board_calibration(&selected);
     if let Ok(identity) = daq_calibration_identity(&selected) {
         crate::board_config_sync::note_daq_published(router, identity);
     }

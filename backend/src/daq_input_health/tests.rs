@@ -129,7 +129,7 @@ fn decode_reads_every_field_and_rejects_other_shapes() {
     assert!(Report::decode(&bad).is_none(), "version 3 needs 28 words");
     bad[0] = 2;
     assert!(Report::decode(&bad).is_none(), "version 2 needs 18 words");
-    bad[0] = 1 | 0x400;
+    bad[0] = 1 | 0x800;
     assert!(Report::decode(&bad).is_none(), "unknown flag");
 }
 
@@ -847,4 +847,25 @@ fn supply_low_text_notes_the_vdda_corrected_vmain_when_vdda_is_high() {
             .alert_text(Fault::SupplyLow, false, 1)
             .contains("VDDA")
     );
+}
+
+#[test]
+fn flag_bit_10_names_p5_as_the_1000_kg_input() {
+    let w = words(0x0001, 0, [0; 8], HEALTHY, HEALTHY, NONE, 0x200 | 0x400);
+    let report = decode(&w);
+    assert!(report.kg1000_p5);
+    assert!(report.status(0, true).kg1000_p5);
+    let text = report.alert_text(Fault::Kg1000HighRail, false, 0);
+    assert!(
+        text.contains("1000 kg load cell (P5 differential)"),
+        "{text}"
+    );
+    let amp1 = decode(&words(0x0001, 0, [0; 8], HEALTHY, HEALTHY, NONE, 0x200));
+    assert!(!amp1.kg1000_p5);
+    assert!(
+        amp1.alert_text(Fault::Kg1000HighRail, false, 0)
+            .contains("1000 kg load cell (P7)")
+    );
+    // Bits above 10 are still not this wire format.
+    assert!(Report::decode(&words(0, 0, [0; 8], HEALTHY, HEALTHY, NONE, 0x800)).is_none());
 }
