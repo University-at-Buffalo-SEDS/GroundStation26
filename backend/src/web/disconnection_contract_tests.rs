@@ -138,13 +138,15 @@ async fn ordinary_station_operator_cannot_acknowledge_a_disconnection() {
 async fn a_linked_admin_note_reviews_only_the_board_outage_and_drops_off_an_independent_error() {
     use crate::alert_condition_runtime::{observe, observe_status_readout};
     use crate::alert_conditions::{BoardKey, ConditionState, Key, Severity};
-    let (dir, state, mut queued, headers) = command_dispatch_tests::preauth_fixture().await;
+    let (dir, mut state, mut queued, headers) = command_dispatch_tests::preauth_fixture().await;
     let fixture_auth = dir.0.join("auth.json");
     let mut config: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&fixture_auth).unwrap()).unwrap();
     config["users"][0]["roles"] = serde_json::json!(["admin"]);
     std::fs::write(fixture_auth, serde_json::to_vec(&config).unwrap()).unwrap();
-    crate::alert_condition_runtime::restore_empty_for_test(&state);
+    let mut journal =
+        crate::alert_condition_runtime::fixture_journal::FixtureJournal::attach(&mut state, &dir.0)
+            .await;
     let board = Key::BoardOffline(BoardKey::Vb);
     let error = Key::TankOverpressureProtectionDegraded;
     observe(
@@ -165,6 +167,7 @@ async fn a_linked_admin_note_reviews_only_the_board_outage_and_drops_off_an_inde
         )
     };
     report(Some(BoardKey::Vb));
+    journal.flush(&state).await;
     let initial = state.alert_conditions.snapshot();
     let link = initial
         .outage_ack_targets
@@ -190,7 +193,10 @@ async fn a_linked_admin_note_reviews_only_the_board_outage_and_drops_off_an_inde
         StatusCode::OK
     );
     let reviewed = state.alert_conditions.snapshot();
-    assert!(reviewed.complete, "paired HTTP fixture needs confirmed journal evidence");
+    assert!(
+        reviewed.complete,
+        "paired HTTP fixture needs confirmed journal evidence"
+    );
     assert!(reviewed.persistence_error.is_none());
     assert_eq!(
         reviewed.active_display_occurrence_ids,
@@ -228,6 +234,7 @@ async fn a_linked_admin_note_reviews_only_the_board_outage_and_drops_off_an_inde
         .unwrap();
     }
     report(None);
+    journal.flush(&state).await;
     let independent = state.alert_conditions.snapshot();
     assert!(
         independent

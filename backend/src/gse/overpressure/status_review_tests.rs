@@ -5,8 +5,10 @@ use crate::web::command_dispatch_tests::preauth_fixture;
 
 #[tokio::test]
 async fn published_old_reading_and_verified_outage_group_once_across_identical_ticks() {
-    let (_dir, state, mut queued, _) = preauth_fixture().await;
-    crate::alert_condition_runtime::restore_empty_for_test(&state);
+    let (dir, mut state, mut queued, _) = preauth_fixture().await;
+    let mut journal =
+        crate::alert_condition_runtime::fixture_journal::FixtureJournal::attach(&mut state, &dir.0)
+            .await;
     {
         let mut runtime = state.gse.lock().unwrap();
         runtime.test_now_ms = Some(1_000_000);
@@ -19,8 +21,12 @@ async fn published_old_reading_and_verified_outage_group_once_across_identical_t
     }
     board(&state, BoardKey::Vb, ConditionState::Active, 20);
     publish_degraded(&state);
+    journal.flush(&state).await;
     let first = state.alert_conditions.snapshot();
-    assert!(first.complete, "the real journal fixture must confirm published transitions");
+    assert!(
+        first.complete,
+        "the real journal fixture must confirm published transitions"
+    );
     assert!(first.persistence_error.is_none());
     assert!(first.awaiting_evidence.is_empty());
     let error_id = active_id(&first, Key::TankOverpressureProtectionDegraded);
@@ -41,6 +47,7 @@ async fn published_old_reading_and_verified_outage_group_once_across_identical_t
     assert!(first.active_display_occurrence_ids.contains(&error_id));
     assert!(!first.active_display_occurrence_ids.contains(&outage_id));
     publish_degraded(&state);
+    journal.flush(&state).await;
     assert_eq!(
         state.alert_conditions.snapshot(),
         first,

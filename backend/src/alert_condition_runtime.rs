@@ -237,6 +237,8 @@ pub(crate) fn restore_empty_for_test(state: &AppState) {
         .restore(Vec::new())
         .unwrap();
 }
+#[cfg(test)]
+pub(crate) mod fixture_journal;
 /// Called from the existing heartbeat cadence. Coalesced and monotonic backoff;
 /// no extra task, SDK traffic, or recursive alert is created by journal failure.
 pub fn request_repair(state: &AppState) {
