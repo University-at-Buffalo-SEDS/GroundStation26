@@ -132,10 +132,31 @@ pub(crate) fn receipt_ms_for(stamp: Stamp, fallback: i64) -> i64 {
     receipt_ms_on(station_router(), stamp, fallback)
 }
 
-/// [`receipt_ms_for`] for a received packet.
+/// [`receipt_ms_for`] for a received packet, less the sender's measured
+/// clock lag ([`board_lag`]): a board whose clock runs behind network time
+/// does not make its live stream look stale.
 pub(crate) fn receipt_ms_for_packet(packet: &Packet, fallback: i64) -> i64 {
+    let stamp = Stamp::of(packet);
+    let receipt = receipt_ms_for(stamp, fallback);
+    without_board_lag(packet.sender(), stamp, receipt)
+}
+
+/// [`receipt_ms_for`] for a received packet, with the board's clock lag left
+/// in: the sync display shows that lag.
+pub(crate) fn receipt_ms_for_packet_with_lag(packet: &Packet, fallback: i64) -> i64 {
     receipt_ms_for(Stamp::of(packet), fallback)
 }
+
+/// `receipt` less the lag learned for `sender` (UTC stamps only).
+pub(crate) fn without_board_lag(sender: &str, stamp: Stamp, receipt: i64) -> i64 {
+    if stamp.ms < UTC_2020_MS || receipt < UTC_2020_MS {
+        return receipt;
+    }
+    let age = receipt.saturating_sub(stamp.ms);
+    receipt - board_lag::lag_ms(sender, stamp.epoch, age)
+}
+
+pub(crate) mod board_lag;
 
 #[cfg(test)]
 mod tests {

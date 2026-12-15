@@ -546,3 +546,69 @@ mod actuator_board_abort;
 mod board_reports;
 mod sensor_faults;
 mod trust;
+
+/// A Valve Board clock 2.5 s behind network time (time sync not converged
+/// after the station's clock was stepped): every tank reading looks 2.5 s
+/// old, past the 2 s freshness window. With the board's measured lag taken
+/// out (network_stamp::board_lag) the live stream stays fresh and trusted;
+/// without it protection reads as degraded. Either way, a stream that stops
+/// still degrades protection.
+#[test]
+fn a_lagging_valve_board_clock_keeps_live_tank_pressure_fresh_and_a_stop_still_degrades() {
+    use crate::network_stamp::{Stamp, board_lag::Lags};
+    let t = overpressure::Thresholds {
+        relief_psi: 850.0,
+        abort_psi: 950.0,
+        pilot_ms: 1_000,
+    };
+    for corrected in [false, true] {
+        let mut lags = Lags::default();
+        let mut monitor = overpressure::Monitor::default();
+        let mut now = 10_000u64;
+        // In step before the station's clock step (epoch 0).
+        for _ in 0..50 {
+            now += 20;
+            let source = Stamp::new(0, 1_800_000_000_000 + now as i64);
+            let mut receipt = source.ms + 10;
+            if corrected {
+                receipt -= lags.observe("VB", 0, 10, now);
+            }
+            let sample = crate::gse::source_age_for_test(source, receipt).map(|age| Sample {
+                value: 300.0,
+                at_ms: now - age,
+            });
+            monitor.observe(sample, now, &t);
+        }
+        // After it (epoch 1) the board runs 2.5 s behind.
+        for _ in 0..(12_000 / 20) {
+            now += 20;
+            let source = Stamp::new(1, 1_800_000_000_000 + now as i64);
+            let age = 2_500 + (now / 20 % 4) as i64 * 5;
+            let mut receipt = source.ms + age;
+            if corrected {
+                receipt -= lags.observe("VB", 1, age, now);
+            }
+            let sample = crate::gse::source_age_for_test(source, receipt).map(|age| Sample {
+                value: 300.0,
+                at_ms: now - age,
+            });
+            monitor.observe(sample, now, &t);
+        }
+        if corrected {
+            assert_eq!(monitor.degraded(now), None, "live data is fresh");
+        } else {
+            let why = monitor.degraded(now).unwrap_or_default();
+            assert!(
+                why.contains("no fresh tank pressure reading"),
+                "the uncorrected lag reads as stale: {why}"
+            );
+        }
+        now += 2_100;
+        monitor.observe(None, now, &t);
+        let why = monitor.degraded(now).unwrap_or_default();
+        assert!(
+            why.contains("no fresh tank pressure reading"),
+            "corrected={corrected}: a stopped stream still degrades: {why}"
+        );
+    }
+}

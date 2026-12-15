@@ -27,7 +27,15 @@ A correction made while steps are inhibited keeps slewing and steps as soon as
 the policy allows it again (the next one-second host refresh or operator set).
 Packets carry their epoch, so a command or report stamped just before a step is
 judged by its true age and ordered correctly on both sides of it; nothing has to
-be re-sent after a step. Network time labels use the router's synchronized UTC
+be re-sent after a step. A board whose clock still runs behind network time
+(its sync has not converged) makes its stamps look old by that lag. The
+station measures it per board as the smallest apparent age over continuous
+traffic (the network health clock column shows the same lag) and, after 10 s
+without a gap of more than 1 s in that board's packets, takes it out of the
+receive-path freshness checks (tank overpressure, load-cell captures and
+auto-tare, valve reports), at most 5 s. It is relearned from zero after a gap
+or a new epoch, so a backlog delivered after an outage still counts as old,
+and a stream that stops is never freshened. Network time labels use the router's synchronized UTC
 when available. RRLS must receive its time from
 the primary; direct network-clock writes on RRLS return a conflict response.
 

@@ -342,8 +342,8 @@ pub(crate) mod queued_phase_probe;
 /// the network clock does not read as a board clock offset.
 fn observe_board_clock(state: &AppState, pkt: &Packet) {
     let station_ms =
-        crate::network_stamp::receipt_ms_for_packet(pkt, procedure_clock::timestamp_ms()).max(0)
-            as u64;
+        crate::network_stamp::receipt_ms_for_packet_with_lag(pkt, procedure_clock::timestamp_ms())
+            .max(0) as u64;
     observe_board_clock_at(state, pkt.sender(), pkt.timestamp(), station_ms);
 }
 
