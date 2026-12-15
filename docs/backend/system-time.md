@@ -33,9 +33,12 @@ station measures it per board as the smallest apparent age over continuous
 traffic (the network health clock column shows the same lag) and, after 10 s
 without a gap of more than 1 s in that board's packets, takes it out of the
 receive-path freshness checks (tank overpressure, load-cell captures and
-auto-tare, valve reports), at most 5 s. It is relearned from zero after a gap
-or a new epoch, so a backlog delivered after an outage still counts as old,
-and a stream that stops is never freshened. Network time labels use the router's synchronized UTC
+auto-tare, valve reports, umbilical status, igniter sense, launch-log status),
+at most 5 s. It is relearned from zero after a gap of more than 1 s or a new
+epoch, so the first 10 s of a backlog delivered after an outage still count as
+old; a backlog that keeps draining longer, or a queue that grows without a gap,
+can be forgiven up to the 5 s cap like a lagging clock. A stream that stops is
+never freshened. Network time labels use the router's synchronized UTC
 when available. RRLS must receive its time from
 the primary; direct network-clock writes on RRLS return a conflict response.
 

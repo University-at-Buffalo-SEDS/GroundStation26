@@ -9,9 +9,10 @@
 //! so the floor is the clock's lag (as `network_health::observe_clock` shows
 //! it). It is subtracted only once it has held over `LEARN_MS` of continuous
 //! traffic, at most `MAX_LAG_MS`, and it is relearned from zero after a gap or
-//! a new time-base epoch, so a backlog delivered after an outage still looks
-//! as old as it is. A stream that stops is never freshened: no packet, no
-//! sample.
+//! a new time-base epoch, so the first `LEARN_MS` of a backlog delivered after
+//! an outage still look as old as they are; a drain or a growing queue that
+//! lasts longer can be forgiven up to `MAX_LAG_MS` (accepted trade-off). A
+//! stream that stops is never freshened: no packet, no sample.
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
