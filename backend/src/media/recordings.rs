@@ -3,9 +3,13 @@ use axum::extract::Request;
 use serde::Deserialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "recordings/replay.rs"]
+mod replay;
+
 pub(super) fn routes() -> Router<Arc<MediaState>> {
     Router::new()
         .route("/api/video/recordings", get(list))
+        .route("/api/recordings/{id}/replay/video", get(replay::list))
         .route("/api/media-assets/recordings/{stream}/{file}", get(asset))
 }
 
