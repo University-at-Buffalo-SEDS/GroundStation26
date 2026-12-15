@@ -34,6 +34,8 @@ class CadenceTest(unittest.TestCase):
         rows += [[9, 999, 999, 'Other', 'Weight', '[]'], [10, 999, 999, 'Desk', 'Other', '[]']]
         result = self.invoke(STATION, rows, '--station', 'Desk', 'Weight', '--gap-ms', '25')
         self.assertEqual(result['selected_rows'], 4)
+        self.assertEqual(result['paired_clocks'], {'comparable_adjacent_pairs': 3,
+                         'source_advanced_receipt_equal': 1, 'receipt_advanced_source_equal': 0})
         self.assertEqual(result['axes']['packet_source_ms']['window_row_rate_hz'], 50)
         self.assertEqual(result['axes']['station_receipt_ms']['duplicate_timestamps'], 1)
         self.assertEqual(result['axes']['station_receipt_ms']['intervals_above_gap'], 1)
@@ -91,3 +93,42 @@ class CadenceTest(unittest.TestCase):
         for threshold in ['0','-1','NaN']:
             with self.subTest(threshold=threshold):
                 self.assertIn('gap', self.invoke(SD, [], '--sd','desk','--gap-ms', threshold, expect=2))
+
+    def test_resolved_export_filters_explicit_origins_before_counting_rows(self):
+        columns = STATION + ['canonical_utc_ms', 'provenance_json']
+
+        def row(n, received, source, origin):
+            provenance = {'origin': origin, 'fields': {'time_source': 'local'},
+                          'board_id': 'desk', 'boot_id': 'one', 'stream_id': 'readings'}
+            return [n, received, source, 'Desk', 'Weight', '[]', n, json.dumps(provenance)]
+
+        rows = [row(1, 110, 10, 'network'), row(2, '', 11, 'sd'), row(3, 150, 30, 'network'),
+                row(4, '', 21, 'sd')]
+        args = ['--station', 'Desk', 'Weight']
+        network = self.invoke(columns, rows, *args, '--origin', 'network')
+        self.assertEqual(network['matching_rows_by_origin'], {'sd': 2, 'network': 2})
+        self.assertEqual(network['selected_rows'], 2)
+        self.assertEqual(network['axes']['station_receipt_ms']['window_row_rate_hz'], 25)
+        sd = self.invoke(columns, rows, *args, '--origin', 'sd')
+        self.assertEqual(set(sd['axes']), {'resolved_sd_source_ms'})
+        self.assertEqual(sd['axes']['resolved_sd_source_ms']['min_positive_interval_ms'], 10)
+        self.assertIn('origin', self.invoke(columns, rows, *args, expect=2))
+        self.assertIn('origin', self.invoke(columns, rows + [row(5, 0, 0, 'unknown')], *args,
+                                            '--origin', 'network', expect=2))
+        self.assertIn('origin', self.invoke(STATION, [], *args, '--origin', 'sd', expect=2))
+
+    def test_resolved_sd_separate_boots_ambiguous_or_missing_clock_never_share_a_rate(self):
+        columns = STATION + ['canonical_utc_ms', 'provenance_json']
+        rows = []
+        for n, (boot, clock, ambiguous) in enumerate([('one', 'local', False), ('two', 'local', False),
+                                                       ('two', 'network', False), ('two', 'local', True),
+                                                       ('two', '', False)]):
+            meta = {'origin': 'sd', 'board_id':'desk', 'boot_id':boot, 'stream_id':'readings',
+                    'fields':{'time_source':clock}, 'ambiguous':ambiguous}
+            rows.append([n, '', n * 20, 'Desk', 'Weight', '[]', n, json.dumps(meta)])
+        data = self.invoke(columns, rows, '--station', 'Desk', 'Weight', '--origin', 'sd')
+        axis = data['axes']['resolved_sd_source_ms']
+        self.assertEqual((data['ambiguous_selected_rows'], data['unverified_source_clock_rows']), (1, 2))
+        self.assertEqual((axis['valid'], axis['missing'], axis['positive_intervals'], axis['clock_domain_changes']),
+                         (3, 2, 0, 2))
+        self.assertIsNone(axis['window_row_rate_hz'])
