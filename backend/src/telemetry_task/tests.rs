@@ -88,6 +88,7 @@ async fn test_app_state_with_cmd_rx(
         )),
         alert_conditions: condition_runtime.clone(),
         alert_ack_tx: broadcast::channel(4).0,
+        disconnection_notes_tx: broadcast::channel(4).0,
         dashboard_reset_tx: broadcast::channel(4).0,
         db: Arc::new(crate::unpin::Mutex::new(db)),
         db_path: Arc::new(crate::unpin::Mutex::new("sqlite::memory:".to_string())),

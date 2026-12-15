@@ -26,6 +26,7 @@ pub enum WsOutMsg {
     Error(ErrorMsg),
     AlertAckState(AlertAckStateMsg),
     AlertConditions(crate::alert_conditions::Snapshot),
+    DisconnectionNotesChanged,
     BoardAbort(crate::board_abort::Snapshot),
     BoardStatus(BoardStatusMsg),
     NetworkTopology(NetworkTopologyMsg),

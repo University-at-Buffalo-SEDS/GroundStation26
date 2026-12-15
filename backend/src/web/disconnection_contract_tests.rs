@@ -66,15 +66,24 @@ async fn an_admin_note_belongs_only_to_one_outage_and_preserves_the_condition() 
         request(&app, &headers, Some(body.clone())).await.0,
         StatusCode::BAD_REQUEST
     );
+    let mut notices = state.disconnection_notes_tx.subscribe();
     body["confirm"] = true.into();
     let (status, ack) = request(&app, &headers, Some(body.clone())).await;
     assert_eq!(status, StatusCode::OK, "{ack}");
     assert_eq!(ack["acknowledgement"]["acknowledged_by"], "operator");
     assert_eq!(ack["connected"], false);
+    assert!(
+        notices.try_recv().is_ok(),
+        "a fresh acknowledgement notifies other viewers"
+    );
     assert_eq!(
         request(&app, &headers, Some(body.clone())).await.1["acknowledgement"],
         ack["acknowledgement"]
     );
+    assert!(matches!(
+        notices.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     let (_, still_away) = request(&app, &headers, None).await;
     assert_eq!(
         still_away["boards"][0]["acknowledgement"],

@@ -24,6 +24,7 @@ pub(super) async fn handle_ws(
     let mut recording_status_rx = state.recording_status_tx.subscribe();
     let mut dashboard_reset_rx = state.dashboard_reset_tx.subscribe();
     let mut alert_ack_rx = state.alert_ack_tx.subscribe();
+    let mut disconnection_notes_rx = state.disconnection_notes_tx.subscribe();
     let mut alert_conditions_rx = state.alert_conditions.tx.subscribe();
     let mut mission_phase_rx = crate::mission_phase::subscribe();
     let mut flight_maxima_rx = crate::flight_maxima::subscribe();
@@ -383,6 +384,11 @@ pub(super) async fn handle_ws(
                 recv=alert_conditions_rx.recv()=>{
                     let snapshot=match recv {Ok(snapshot)=>snapshot,Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>state_for_send.alert_conditions.snapshot(),Err(tokio::sync::broadcast::error::RecvError::Closed)=>break};
                     if ws_out_tx.send(serde_json::to_string(&WsOutMsg::AlertConditions(snapshot)).unwrap()).await.is_err(){break;}
+                }
+                notification = disconnection_notes_rx.recv() => {
+                    if matches!(notification, Err(tokio::sync::broadcast::error::RecvError::Closed)) { break; }
+                    let message = serde_json::to_string(&WsOutMsg::DisconnectionNotesChanged).unwrap_or_default();
+                    if ws_out_tx.send(message).await.is_err() { break; }
                 }
                 recv = alert_ack_rx.recv() => {
                     match recv {

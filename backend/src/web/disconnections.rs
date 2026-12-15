@@ -144,8 +144,12 @@ pub(super) async fn acknowledge(
     .bind(name)
     .execute(&state.auth_db)
     .await;
-    if let Err(error) = update {
-        return storage_failure(error);
+    match update {
+        Ok(result) if result.rows_affected() > 0 => {
+            let _ = state.disconnection_notes_tx.send(());
+        }
+        Ok(_) => {}
+        Err(error) => return storage_failure(error),
     }
     let note = match existing(&state.auth_db, &row).await {
         Ok(Some(note)) => note,
