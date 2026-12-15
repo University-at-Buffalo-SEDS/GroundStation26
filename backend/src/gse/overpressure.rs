@@ -573,6 +573,7 @@ fn raises_tank_pressure(cmd: &TelemetryCommand) -> bool {
         cmd,
         TelemetryCommand::StartFill
             | TelemetryCommand::FillWithRecording { .. }
+            | TelemetryCommand::StartFillDumpTest
             | TelemetryCommand::NitrogenTest
             | TelemetryCommand::Turbocharge
     )
@@ -1136,6 +1137,9 @@ pub(crate) fn command_allowed(rt: &Runtime, cmd: &TelemetryCommand) -> Option<bo
         TelemetryCommand::Nitrous => open(4),
         _ if valve_command(cmd) => false,
         TelemetryCommand::Turbocharge | TelemetryCommand::Launch => false,
+        // Its Start closes Dump and Vent; its dump press is relief.
+        TelemetryCommand::StartFillDumpTest => false,
+        TelemetryCommand::OpenDumpForTest | TelemetryCommand::EndFillDumpTest => true,
         _ if action(cmd).is_some() => false,
         _ => {
             return matches!(

@@ -66,6 +66,9 @@ pub fn excluded_reason(cmd: &str) -> Option<&'static str> {
             return Some("Ground-test entry (its pyros live) needs the full app.");
         }
         "RadioRejectTest" => return Some("The radio test needs the full app."),
+        "StartFillDumpTest" | "OpenDumpForTest" | "EndFillDumpTest" => {
+            return Some("The fill and dump test runs from the full app's Sequences tab.");
+        }
         _ => {}
     }
     match control_section(cmd) {

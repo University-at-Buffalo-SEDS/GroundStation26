@@ -1,6 +1,7 @@
 use crate::rocket_commands::{ActuatorBoardCommands, ValveBoardCommands};
 pub(crate) mod auto_vent;
 pub(crate) mod cold_flow;
+pub(crate) mod fill_dump;
 pub(crate) mod mode_switch;
 pub(crate) mod overpressure;
 #[cfg(test)]
@@ -342,12 +343,21 @@ fn tick_inner(state: &Arc<AppState>, interlock: bool) {
                     "Fill mass settled within tolerance; all valves confirmed closed",
                 );
                 rt.engine.status.valves = completion_valve_snapshot(input);
+                // A fill and dump test never arms: its fill records no fill
+                // target, so the Armed milestone is not reached.
+                let test_owns_fill = rt.fill_dump.owns_fill();
+                if test_owns_fill {
+                    fill_dump::fill_completed(&mut rt, input.now_ms, target);
+                }
                 if !hitl {
-                    if let Some(mass) = mass {
+                    if let Some(mass) = mass
+                        && !test_owns_fill
+                    {
                         remember_automatic_cutoff_target(&mut rt, mass.value, target);
                     }
                     complete_operational_milestones(&mut rt, Phase::PauseSetup, input);
-                } else {
+                }
+                if hitl || test_owns_fill {
                     rt.progress.complete(
                         crate::sequence_progress_projection::TerminalProof::VerifiedFillTrim {
                             trim: reporting_trim,
@@ -533,6 +543,9 @@ pub fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool>
     if overpressure::degraded_refusal(&state.gse.lock().unwrap(), cmd).is_some() {
         return Some(false);
     }
+    if let Some(allowed) = fill_dump::command_allowed(state, cmd) {
+        return Some(allowed);
+    }
     if matches!(
         crate::sequences::command_name(cmd),
         "Launch" | "GroundStationLaunch" | "IgniterSequence"
@@ -610,6 +623,16 @@ pub fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool>
     // supply interlock forbids. Explicit/toggle closes remain available.
     if supply_refusal(state, &rt, cmd).is_some() {
         return Some(false);
+    }
+    // The fill and dump test's optional fill-line disconnect at its hold.
+    if matches!(cmd, TelemetryCommand::RetractPlumbing)
+        && fill_dump::retract_offered(
+            state,
+            &rt,
+            rt.input(is_prelaunch, interlock(state, &policy)),
+        )
+    {
+        return Some(true);
     }
     if !crate::runtime_mode::is_hitl()
         && matches!(
@@ -740,6 +763,9 @@ fn handle_command_inner(
             "{} blocked: {reason}",
             crate::sequences::command_name(cmd)
         ));
+        return true;
+    }
+    if fill_dump::handle_under_dispatch(state, cmd) {
         return true;
     }
     if matches!(cmd, TelemetryCommand::Abort) {

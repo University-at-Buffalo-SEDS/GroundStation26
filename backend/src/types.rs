@@ -71,6 +71,13 @@ pub enum TelemetryCommand {
     ValveSelfTest,
     NitrogenTest,
     Turbocharge,
+    /// Full fill and dump test (docs/backend/fill-dump-test.md): test fire,
+    /// testing and HITL only. The confirmed Start closes Dump and Vent, then
+    /// begins the existing fill; Open Dump and Vent runs Cancel fill; End
+    /// sends nothing.
+    StartFillDumpTest,
+    OpenDumpForTest,
+    EndFillDumpTest,
     /// Integrated ground test only (docs/integrated-ground-test.md). Enter
     /// is deserializable so the refusal names it, but only the ticketed
     /// `/api/igt/confirm` flow sends it. (IgtLivePyro and IgtDryRun are
@@ -174,6 +181,42 @@ const NORMAL_CLIENT_COMMANDS: &[&str] = &[
     "Turbocharge",
     "FcSdRetry",
 ];
+/// The normal list plus the fill and dump test.
+const TESTING_CLIENT_COMMANDS: &[&str] = &[
+    "Postinit",
+    "Launch",
+    "Dump",
+    "Abort",
+    "NormallyOpen",
+    "Pilot",
+    "Igniter",
+    "RetractPlumbing",
+    "Nitrogen",
+    "NitrogenClose",
+    "Nitrous",
+    "NitrousClose",
+    "ResetSim",
+    "ContinueFillSequence",
+    "ToggleAvBayUnderglow",
+    "ToggleFlightBuzzer",
+    "ResetTClock",
+    "ReinitSensors",
+    "ReinitBarometer",
+    "ReinitIMU",
+    "DisableIMU",
+    "KalmanStop",
+    "KalmanReset",
+    "StartFill",
+    "PauseFill",
+    "CancelFill",
+    "ValveSelfTest",
+    "NitrogenTest",
+    "Turbocharge",
+    "StartFillDumpTest",
+    "OpenDumpForTest",
+    "EndFillDumpTest",
+    "FcSdRetry",
+];
 const IGT_CLIENT_COMMANDS: &[&str] = &[
     "Postinit",
     "Launch",
@@ -236,6 +279,9 @@ const TEST_FIRE_CLIENT_COMMANDS: &[&str] = &[
     "ValveSelfTest",
     "NitrogenTest",
     "Turbocharge",
+    "StartFillDumpTest",
+    "OpenDumpForTest",
+    "EndFillDumpTest",
 ];
 const HITL_CLIENT_COMMANDS: &[&str] = &[
     "Postinit",
@@ -284,6 +330,9 @@ const HITL_CLIENT_COMMANDS: &[&str] = &[
     "ValveSelfTest",
     "NitrogenTest",
     "Turbocharge",
+    "StartFillDumpTest",
+    "OpenDumpForTest",
+    "EndFillDumpTest",
     "IgtEnter",
     "IgtExit",
     "FcSdRetry",
@@ -293,7 +342,8 @@ pub(crate) fn client_command_names(mode: crate::station_mode::Mode) -> &'static 
     match mode {
         Mode::Hitl => HITL_CLIENT_COMMANDS,
         Mode::TestFire => TEST_FIRE_CLIENT_COMMANDS,
-        Mode::Normal | Mode::Testing => NORMAL_CLIENT_COMMANDS,
+        Mode::Normal => NORMAL_CLIENT_COMMANDS,
+        Mode::Testing => TESTING_CLIENT_COMMANDS,
         Mode::IntegratedGroundTest => IGT_CLIENT_COMMANDS,
     }
 }
@@ -310,6 +360,9 @@ impl TelemetryCommand {
                 matches!(mode, Mode::IntegratedGroundTest | Mode::Hitl)
             }
             TelemetryCommand::IgtThrust => matches!(mode, Mode::IntegratedGroundTest),
+            TelemetryCommand::StartFillDumpTest
+            | TelemetryCommand::OpenDumpForTest
+            | TelemetryCommand::EndFillDumpTest => crate::gse::fill_dump::mode_allows(mode),
             // The FC is present in every mode but test fire.
             TelemetryCommand::FcSdRetry
             | TelemetryCommand::ReinitSensors

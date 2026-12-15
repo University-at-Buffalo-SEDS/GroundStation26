@@ -73,6 +73,9 @@ targets (it does not mirror the primary's GSE settings), with the supercharge st
 | `n2o_regulator_set_psi` | N2O regulator set pressure | psi | 0-1500 | 750 | Live diagrams (regulator `n2o_reg`, never above the drawn 745 psi bottle vapour pressure); the software simulator lets liquid in only below it and below the bottle's vapour pressure |
 | `n2_bottle_psi` | N2 bottle pressure | psi | 0-6000 | 2200 | Live diagrams (bottle `n2_bottle` label; caps the drawn N2 regulator pressure) |
 | `recalibrate_offset_kg` | Suggest recalibration above (section `loadcells`, card Calibration; edit: calibration edit access) | kg | 0.1-100 | 2 | The Calibration page suggests recalibrating a load cell whose drift (how far its current zero is from the zeros its points were captured against, on its fit) is larger. It is served as `sensors[].recalibrate_offset` on the kg sensors of `/api/calibration_config` ([calibration-rezero.md](calibration-rezero.md)). A suggestion only: no reading or decision uses it |
+| `fill_dump_empty_mass_kg` | Empty: mass at or below (card Fill and dump test) | kg | 0-1 | 0.10 | The fill and dump test's empty rule ([fill-dump-test.md](fill-dump-test.md)); ends its recording only, never moves a valve |
+| `fill_dump_empty_pressure_psi` | Empty: tank pressure at or below | psi | 0-50 | 5 | As above |
+| `fill_dump_empty_hold_s` | Empty: held for (integer) | s | 5-120 | 10 | As above |
 | `fc_heading_reference_deg` | FC heading reference (section `flight`, card Vehicle attitude) | ° | 0-360 | 0 | The vehicle attitude's compass heading: the bearing the FC's +X faces when it calibrates on the pad (the FC has no magnetometer); the maps and watches point the rocket by it ([vehicle-attitude.md](../vehicle-attitude.md)) |
 
 The defaults reproduce what the diagrams drew before the parameters existed (N2 regulator 1000 psi, N2 bottle

@@ -116,7 +116,12 @@ pub const N2O_REGULATOR_SET_PSI: &str = "n2o_regulator_set_psi";
 pub const N2_BOTTLE_PSI: &str = "n2_bottle_psi";
 pub const FC_HEADING_REFERENCE_DEG: &str = "fc_heading_reference_deg";
 pub const RECALIBRATE_OFFSET_KG: &str = "recalibrate_offset_kg";
+pub const FILL_DUMP_EMPTY_MASS_KG: &str = "fill_dump_empty_mass_kg";
+pub const FILL_DUMP_EMPTY_PRESSURE_PSI: &str = "fill_dump_empty_pressure_psi";
+pub const FILL_DUMP_EMPTY_HOLD_S: &str = "fill_dump_empty_hold_s";
 const SUPPLY_GROUP: &str = "Fill system supply";
+const FILL_DUMP_GROUP: &str = "Fill and dump test";
+const FILL_DUMP_HELP: &str = "The full fill and dump test counts the tank as empty when the fill mass (against the fill's own tare) and the tank pressure stay at or below these values, with fresh readings, for the hold time. Stale or missing readings never count.\n\nOnly the test's result and the end of its recording use it: no valve is opened or closed by it, and Dump and Vent stay open when the test ends.";
 
 /// Every parameter, in display order.
 pub const DEFINITIONS: &[Definition] = &[
@@ -167,6 +172,54 @@ pub const DEFINITIONS: &[Definition] = &[
         edit: EditPermission::SendCommands,
         confirm: crate::settings_access::Confirm::Required,
         affects: "The N2 bottle pressure every user's live diagram shows.",
+    },
+    Definition {
+        id: FILL_DUMP_EMPTY_MASS_KG,
+        label: "Empty: mass at or below",
+        section: "mission",
+        group: FILL_DUMP_GROUP,
+        unit: "kg",
+        kind: Kind::Number,
+        min: 0.0,
+        max: 1.0,
+        step: 0.01,
+        default: 0.10,
+        help: FILL_DUMP_HELP,
+        edit: EditPermission::SendCommands,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "When every user's fill and dump test counts the tank as empty.",
+    },
+    Definition {
+        id: FILL_DUMP_EMPTY_PRESSURE_PSI,
+        label: "Empty: tank pressure at or below",
+        section: "mission",
+        group: FILL_DUMP_GROUP,
+        unit: "psi",
+        kind: Kind::Number,
+        min: 0.0,
+        max: 50.0,
+        step: 0.5,
+        default: 5.0,
+        help: FILL_DUMP_HELP,
+        edit: EditPermission::SendCommands,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "When every user's fill and dump test counts the tank as empty.",
+    },
+    Definition {
+        id: FILL_DUMP_EMPTY_HOLD_S,
+        label: "Empty: held for",
+        section: "mission",
+        group: FILL_DUMP_GROUP,
+        unit: "s",
+        kind: Kind::Integer,
+        min: 5.0,
+        max: 120.0,
+        step: 1.0,
+        default: 10.0,
+        help: FILL_DUMP_HELP,
+        edit: EditPermission::SendCommands,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "When every user's fill and dump test counts the tank as empty.",
     },
     Definition {
         id: FC_HEADING_REFERENCE_DEG,

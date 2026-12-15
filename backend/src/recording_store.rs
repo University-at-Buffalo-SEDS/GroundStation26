@@ -79,13 +79,15 @@ pub enum EventKind {
     GroundTest,
     DaqDac,
     Manual,
+    /// The full fill and dump test (gse::fill_dump).
+    FillDumpTest,
     /// A recording imported from a replay bundle (`recording_import`); never captured here.
     Imported,
 }
 
 impl EventKind {
     /// Every kind a capture folder can have.
-    pub const ALL: [EventKind; 13] = [
+    pub const ALL: [EventKind; 14] = [
         Self::Launch,
         Self::Hitl,
         Self::Abort,
@@ -98,10 +100,11 @@ impl EventKind {
         Self::GroundTest,
         Self::DaqDac,
         Self::Manual,
+        Self::FillDumpTest,
         Self::Imported,
     ];
     /// The kinds this station captures, each with a capture policy in [`Settings`].
-    pub const CAPTURED: [EventKind; 12] = [
+    pub const CAPTURED: [EventKind; 13] = [
         Self::Launch,
         Self::Hitl,
         Self::Abort,
@@ -114,6 +117,7 @@ impl EventKind {
         Self::GroundTest,
         Self::DaqDac,
         Self::Manual,
+        Self::FillDumpTest,
     ];
     pub fn id(self) -> &'static str {
         match self {
@@ -129,6 +133,7 @@ impl EventKind {
             Self::GroundTest => "ground_test",
             Self::DaqDac => "daq_dac",
             Self::Manual => "manual",
+            Self::FillDumpTest => "fill_dump_test",
             Self::Imported => "imported",
         }
     }
@@ -149,6 +154,7 @@ impl EventKind {
             Self::GroundTest => "Integrated ground test",
             Self::DaqDac => "DAQ DAC validation",
             Self::Manual => "Manual snapshot",
+            Self::FillDumpTest => "Fill and dump test",
             Self::Imported => "Imported replay bundle",
         }
     }
@@ -167,6 +173,7 @@ impl EventKind {
             Self::GroundTest => (120, 120, 8 * 3600),
             Self::DaqDac => (30, 30, 2 * 3600),
             Self::Manual => (120, 0, 3600),
+            Self::FillDumpTest => (120, 120, 6 * 3600),
             Self::Imported => (0, 0, 24 * 3600),
         };
         EventPolicy {

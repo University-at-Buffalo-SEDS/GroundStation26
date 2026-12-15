@@ -1283,7 +1283,11 @@ that omits them keeps the station's values. When the mass blocks them, the `Laun
 `GroundStationLaunch` and `RetractPlumbing` controls carry a `disabled_reason` naming the
 window and the mass.
 New command names are `StartFill`, `PauseFill`, `CancelFill`, `ValveSelfTest`, and
-`NitrogenTest`; use existing action policy and command permissions, never direct
+`NitrogenTest` (and, in test fire, testing and HITL, `StartFillDumpTest`,
+`OpenDumpForTest` and `EndFillDumpTest`: the
+[fill and dump test](../backend/fill-dump-test.md), whose live state is
+`fill_dump_test` in `/api/gse/status` and whose results are served at
+`GET /api/gse/fill-dump-tests[/{id}]`); use existing action policy and command permissions, never direct
 browser valve sequencing. Action layout entries accept an optional `group` string.
 See [sequence behavior and limits](../backend/gse-sequences.md).
 # Prelaunch model selection

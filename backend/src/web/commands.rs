@@ -204,6 +204,18 @@ pub(super) async fn send_command_inner(
     if let Some(intent) = safe_manual {
         return crate::operator_queue::safe_manual::dispatch(state, &principal, intent, None).await;
     }
+    if matches!(cmd, TelemetryCommand::StartFillDumpTest) {
+        // The test begins the existing fill with this operator's authority, so
+        // Start also needs the StartFill permission.
+        if !principal.allows_command_name("StartFill") {
+            return (StatusCode::FORBIDDEN, "permission denied".into());
+        }
+        crate::gse::fill_dump::stage_authority(
+            &state,
+            bearer_token_from_headers(&headers).map(str::to_owned),
+            &principal,
+        );
+    }
     let cmd = if let Some(captured) = fill_origin {
         let weak = Arc::downgrade(&state);
         let authority = crate::fill_recording::Authority::Session {
@@ -257,7 +269,7 @@ pub(crate) async fn command_allowed_waiting_out_core(
 }
 /// A recorded Fill's live admission. A held SDK core is busy, never stale, so
 /// the Fill owner retries instead of dropping the operator's Fill.
-pub(super) fn fill_admission_state(state: &AppState) -> crate::gse::CurrentState {
+pub(crate) fn fill_admission_state(state: &AppState) -> crate::gse::CurrentState {
     if state.is_command_allowed(&TelemetryCommand::StartFill) {
         crate::gse::CurrentState::Current
     } else if crate::gse::command_gate_core_busy(state, &TelemetryCommand::StartFill) {

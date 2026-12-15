@@ -70,6 +70,7 @@ without a manifest; it is removed at start-up and the capture is retried.
 | abort | FLIGHT_STATE Aborted | leaving Aborted | 5 min | 5 min | 1 h |
 | fill, nitrogen_test, valve_self_test, turbocharge, cold_flow, igniter | a sequence run is accepted | its terminal result (passed, failed, cancelled, interrupted) | 2 min (valve self-test 1 min) | 2 min (cold flow 3 min) | 6 h fill, 2 h, 1 h |
 | ground_test | integrated ground test active | IGT exited | 2 min | 2 min | 8 h |
+| fill_dump_test | a fill and dump test Start is accepted | its final state (empty, ended, cancelled, failed, timed out, interrupted) | 2 min | 2 min | 6 h |
 | daq_dac | DAQ DAC validation sweep starts | sweep result | 30 s | 30 s | 2 h |
 | manual | **Save protected capture** on the Recordings page | immediately | chosen (default 2 min) | 0 | 1 h |
 
@@ -200,7 +201,9 @@ without a launch capture, the integrated ground test capture):
   [external board SD format](../integration/external-board-sd-format.md).
 * **Matching.** A file's network-UTC rows (`time_source=network`) must
   overlap a capture window (±5 s); a launch or HITL capture wins over an
-  overlapping ground-test capture. Files with only local time cannot be
+  overlapping ground-test or fill-and-dump-test capture (HTFP files of a
+  fill and dump test attach to its capture this way; its DAQ part is cut from
+  the DAQ session file, see [fill-dump-test.md](fill-dump-test.md)). Files with only local time cannot be
   dated and stay where they are. The order does not matter: files downloaded
   before the capture was saved are attached when it is.
 * **Stored** unchanged in `<capture>/board_sd/<BOARD>/<file>`, listed in

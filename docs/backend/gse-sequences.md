@@ -187,6 +187,14 @@ and `nitrogen_overridden` alongside actual `nitrogen_passed`. Reset operation
 checks from Idle to begin a new cycle. Older version-1 qualification files migrate
 without inventing an override or dropping valid evidence.
 
+### Full fill and dump test
+
+Test fire, testing and HITL offer **Fill and dump test**: the confirmed Start
+closes Dump and Vent and begins the normal fill; the run holds full until the
+operator presses **Open Dump and Vent** (the Cancel fill path), then records to
+empty. It never arms and sends nothing else. See
+[fill-dump-test.md](fill-dump-test.md).
+
 ### Tank overpressure protection degraded
 
 While the station does not trust the Valve Board tank pressure (safety catalog

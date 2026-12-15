@@ -175,6 +175,35 @@ pub(crate) async fn run_due(state: &AppState, root: &Path) -> Vec<Result<Capture
                     crate::sd_download::schedule_launch_fetch();
                     crate::burn_report::capture_saved(&capture, &saved.folder);
                 }
+                if capture.kind == EventKind::FillDumpTest {
+                    // The DAQ part is cut from the DAQ's ordinary session file
+                    // (no launch file exists) once SD downloads are allowed.
+                    // HTFP and other uploads match the capture window.
+                    let root_owned = root.to_path_buf();
+                    let folder = saved.folder.clone();
+                    let open = crate::board_upload::open_captures(state);
+                    let started = capture.details["fill_dump_test_id"]
+                        .as_str()
+                        .and_then(|id| id.strip_prefix("fill_dump_"))
+                        .and_then(|ms| ms.parse::<i64>().ok())
+                        .unwrap_or(capture.event_start_ms);
+                    let (from, to) = (
+                        capture.window_start_ms,
+                        capture.ready_at().unwrap_or(capture.max_end_ms),
+                    );
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::board_upload::process_waiting(&root_owned, &open);
+                        crate::sd_download::leadup::enqueue_window(
+                            &root_owned,
+                            "DAQ",
+                            &folder,
+                            &crate::gse::fill_dump::daq_file_name(started),
+                            from,
+                            to,
+                        );
+                    })
+                    .await;
+                }
                 let message = format!(
                     "Saved {} capture \"{}\" ({} telemetry rows) to {}",
                     capture.kind.title(),

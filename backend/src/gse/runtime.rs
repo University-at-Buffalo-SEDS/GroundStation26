@@ -97,6 +97,8 @@ pub struct Runtime {
     pub(super) progress_admission: Option<LaunchAdmission>,
     pub(super) progress_fill_target_kg: Option<f32>,
     pub(super) cold_flow: Option<cold_flow::Session>,
+    /// The full fill and dump test (observes and records; see fill_dump).
+    pub(super) fill_dump: fill_dump::Session,
     /// Operational qualification runtime; untouched (default) in HITL.
     pub(super) operational: operational::Operational,
     pub(super) clock: Instant,
@@ -142,6 +144,7 @@ impl Default for Runtime {
             progress_admission: None,
             progress_fill_target_kg: None,
             cold_flow: None,
+            fill_dump: Default::default(),
             operational: Default::default(),
             clock: Instant::now(),
             #[cfg(test)]

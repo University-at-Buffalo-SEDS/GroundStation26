@@ -24,6 +24,7 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .merge(progress::routes())
         .merge(cold_flow::routes())
+        .merge(fill_dump::routes())
         .route(
             "/api/gse/config",
             get(get_config).put(save_config).post(save_config),
@@ -363,5 +364,6 @@ pub(crate) fn status_value(state: &Arc<AppState>) -> Option<serde_json::Value> {
     response["sequence_progress"] = progress::envelope(&state);
     response["cold_flow"] =
         serde_json::to_value(cold_flow::status(&state)).expect("Cold-flow status serializable");
+    response["fill_dump_test"] = fill_dump::status(&state);
     Some(response)
 }

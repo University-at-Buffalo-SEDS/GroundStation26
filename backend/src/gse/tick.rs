@@ -345,6 +345,9 @@ pub fn tick(state: &Arc<AppState>, interlock: bool) {
     // Overpressure precedes cold flow, sequences, pause and hold logic.
     overpressure::evaluate(state);
     overpressure::publish_degraded(state);
+    // The fill and dump test observes and records only; it runs first so an
+    // ABORT, a held overpressure or a cold flow never stops its recording.
+    fill_dump::observe(state);
     if state.gse.lock().unwrap().overpressure.owns_valves() {
         flush_effects(state);
         return;

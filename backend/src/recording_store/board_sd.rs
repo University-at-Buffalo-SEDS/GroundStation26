@@ -375,6 +375,7 @@ pub(crate) fn matching_capture(root: &Path, from: i64, to: i64) -> Option<PathBu
         (2u8, EventKind::Launch),
         (2, EventKind::Hitl),
         (1, EventKind::GroundTest),
+        (1, EventKind::FillDumpTest),
     ] {
         for entry in std::fs::read_dir(events_dir(root).join(kind.id()))
             .into_iter()
@@ -635,17 +636,22 @@ pub(crate) fn folders_with(root: &Path, board: &str, file: &str) -> Vec<PathBuf>
 }
 
 fn launch_folders(root: &Path) -> Vec<PathBuf> {
-    [EventKind::Launch, EventKind::Hitl, EventKind::GroundTest]
-        .into_iter()
-        .flat_map(|kind| {
-            std::fs::read_dir(events_dir(root).join(kind.id()))
-                .into_iter()
-                .flatten()
-                .flatten()
-        })
-        .map(|e| e.path())
-        .filter(|p| p.join(MANIFEST_FILE).exists())
-        .collect()
+    [
+        EventKind::Launch,
+        EventKind::Hitl,
+        EventKind::GroundTest,
+        EventKind::FillDumpTest,
+    ]
+    .into_iter()
+    .flat_map(|kind| {
+        std::fs::read_dir(events_dir(root).join(kind.id()))
+            .into_iter()
+            .flatten()
+            .flatten()
+    })
+    .map(|e| e.path())
+    .filter(|p| p.join(MANIFEST_FILE).exists())
+    .collect()
 }
 
 /// Ordinary board files already on the station (network downloads).
@@ -767,6 +773,78 @@ pub(crate) fn cut_lead_up(
         true
     })?;
     Ok(rows)
+}
+
+/// Cuts the rows of `source` with network UTC in `[from, to)` into
+/// `<capture>/board_sd/<board>/<name>` and lists it in the manifest (the
+/// fill and dump test's DAQ part, from the ordinary session file). Returns
+/// the rows saved; an existing cut-out is kept and its count returned.
+pub(crate) fn cut_window(
+    folder: &Path,
+    board: &str,
+    name: &str,
+    source: &Path,
+    from: i64,
+    to: i64,
+) -> std::io::Result<u64> {
+    if !known_board(board) || !safe_name(name) {
+        return Err(std::io::Error::other("unsafe board file name"));
+    }
+    if let Some(existing) = read_manifest(folder).and_then(|m| {
+        m.board_sd
+            .into_iter()
+            .find(|e| e.board == board && e.file == name)
+    }) {
+        return Ok(existing.rows);
+    }
+    let out = folder.join(BOARD_SD_DIR).join(board).join(name);
+    std::fs::create_dir_all(out.parent().unwrap_or(folder))?;
+    let rows = write_lead_up(source, &out, from, to)?;
+    if rows == 0 {
+        let _ = std::fs::remove_file(&out);
+        return Ok(0);
+    }
+    let (first, last) = window_bounds(&out)?;
+    let entry = BoardSdEntry {
+        board: board.into(),
+        file: name.into(),
+        bytes: file_len(&out),
+        sha256: sha256_hex(&out)?,
+        data_from_ms: first,
+        data_to_ms: last,
+        rows,
+        matched_by: "utc_window".into(),
+        source: "network_download".into(),
+        lead_up_file: None,
+        lead_up_from_ms: None,
+        lead_up_rows: 0,
+        link: None,
+        sd_format: read_sd_format(&out),
+        relay: None,
+        igt_dataset: None,
+    };
+    update_manifest(folder, |m| {
+        if m.board_sd
+            .iter()
+            .any(|e| e.board == board && e.file == name)
+        {
+            return false;
+        }
+        m.board_sd.push(entry);
+        true
+    })?;
+    Ok(rows)
+}
+fn window_bounds(path: &Path) -> std::io::Result<(i64, i64)> {
+    let mut first = None;
+    let mut last = 0;
+    for line in BufReader::new(std::fs::File::open(path)?).lines() {
+        if let Some((ts, _, true)) = row_fields(&line?) {
+            first.get_or_insert(ts);
+            last = ts;
+        }
+    }
+    Ok((first.unwrap_or(last), last))
 }
 
 /// After a launch capture is saved: attach board launch files already on the

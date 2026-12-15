@@ -90,6 +90,11 @@ pub struct Job {
     pub message: String,
     #[serde(default)]
     pub done: bool,
+    /// A window job (the fill and dump test): `launch_file` is the name the
+    /// cut-out gets in the capture, and the source is the session file that
+    /// covers `[from_ms, to_ms]` (it may run on after it). No launch file.
+    #[serde(default)]
+    pub window: bool,
 }
 
 fn daq_board() -> String {
@@ -170,6 +175,63 @@ pub(crate) fn enqueue_board(
         ..Job::default()
     });
     save(root, board, &jobs);
+}
+
+/// Queue a window cut-out: the rows of `board`'s ordinary session file in
+/// `[from_ms, to_ms)`, saved as `<capture>/board_sd/<board>/<name>`.
+pub(crate) fn enqueue_window(
+    root: &FsPath,
+    board: &str,
+    folder: &FsPath,
+    name: &str,
+    from_ms: i64,
+    to_ms: i64,
+) {
+    let Ok(capture) = folder.strip_prefix(root) else {
+        return;
+    };
+    let _guard = JOBS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut jobs = load_board(root, board);
+    if jobs.iter().any(|j| j.launch_file == name) {
+        return;
+    }
+    jobs.push(Job {
+        board: board.into(),
+        capture: capture.to_string_lossy().into_owned(),
+        launch_file: name.into(),
+        from_ms,
+        to_ms,
+        phase: "waiting".into(),
+        message: "waiting until SD downloads are allowed".into(),
+        window: true,
+        ..Job::default()
+    });
+    save(root, board, &jobs);
+}
+
+/// Whether `last` (a session file's last row) can hold the job's rows: a
+/// launch lead-up ends at the launch, a window job's file reaches its window.
+fn source_fits(job: &Job, last: i64) -> bool {
+    if job.window {
+        last >= job.from_ms
+    } else {
+        last >= job.from_ms && last <= job.to_ms + 5_000
+    }
+}
+
+/// Whether candidate `last` beats the best so far. A launch lead-up takes the
+/// newest fitting file; a window job the earliest file that runs past its
+/// window end, else the newest one.
+fn better_source(job: &Job, last: i64, best: i64) -> bool {
+    if !job.window {
+        return last > best;
+    }
+    match (last >= job.to_ms, best >= job.to_ms) {
+        (true, true) => last < best,
+        (true, false) => true,
+        (false, true) => false,
+        (false, false) => last > best,
+    }
 }
 
 pub(crate) fn pending(root: &FsPath) -> bool {
@@ -447,9 +509,10 @@ pub(crate) async fn step_with(
             let bytes = source.range(tail, 0, gate).await?;
             let (_, last) = block_times(&bytes, tail == 0);
             if let Some(last) = last
-                && last >= job.from_ms
-                && last <= job.to_ms + 5_000
-                && best.as_ref().is_none_or(|(b, _)| last > *b)
+                && source_fits(&job, last)
+                && best
+                    .as_ref()
+                    .is_none_or(|(b, _)| better_source(&job, last, *b))
             {
                 best = Some((last, file.clone()));
             }
@@ -688,6 +751,15 @@ fn finish(
     scratch: Option<(&FsPath, &FsPath)>,
 ) -> Result<(), StreamError> {
     let rows = match source {
+        Some(path) if job.window => board_sd::cut_window(
+            folder,
+            &job.board,
+            &job.launch_file,
+            path,
+            job.from_ms,
+            job.to_ms,
+        )
+        .map_err(|e| StreamError::Other(e.to_string()))?,
         Some(path) => board_sd::cut_lead_up(
             folder,
             &job.board,
@@ -706,7 +778,11 @@ fn finish(
     update(root, &job.board, &job.launch_file, |j| {
         j.done = true;
         j.phase = if rows > 0 { "complete" } else { "unavailable" }.into();
-        j.message = if rows > 0 {
+        j.message = if rows > 0 && j.window {
+            format!("saved: {rows} rows")
+        } else if j.window {
+            "the session file holds no rows in the test's window".into()
+        } else if rows > 0 {
             format!("lead-up saved: {rows} rows")
         } else {
             "the session file holds no rows in the minute before launch".into()

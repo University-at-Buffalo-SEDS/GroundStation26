@@ -52,7 +52,7 @@ struct Sequence {
     /// Its result is a launch precondition outside HITL, so it stays enabled there.
     launch_qualification: bool,
 }
-const SEQUENCES: [Sequence; 6] = [
+const SEQUENCES: [Sequence; 7] = [
     Sequence {
         command: "ValveSelfTest",
         label: "Valve self-test",
@@ -76,6 +76,11 @@ const SEQUENCES: [Sequence; 6] = [
     Sequence {
         command: "AutoColdFlow",
         label: "Auto Cold Flow",
+        launch_qualification: false,
+    },
+    Sequence {
+        command: "StartFillDumpTest",
+        label: "Full fill and dump test",
         launch_qualification: false,
     },
     Sequence {

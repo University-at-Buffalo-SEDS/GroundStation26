@@ -1,6 +1,7 @@
 //! Deterministic ground-fill sequencing. This crate performs no hardware I/O.
 use serde::{Deserialize, Serialize};
 pub mod cold_flow;
+pub mod fill_dump;
 pub mod fill_resume;
 pub mod fill_trim;
 pub mod qd_wait;

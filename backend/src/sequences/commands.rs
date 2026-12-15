@@ -114,6 +114,9 @@ pub fn command_name(cmd: &TelemetryCommand) -> &'static str {
         TelemetryCommand::ValveSelfTest => "ValveSelfTest",
         TelemetryCommand::NitrogenTest => "NitrogenTest",
         TelemetryCommand::Turbocharge => "Turbocharge",
+        TelemetryCommand::StartFillDumpTest => "StartFillDumpTest",
+        TelemetryCommand::OpenDumpForTest => "OpenDumpForTest",
+        TelemetryCommand::EndFillDumpTest => "EndFillDumpTest",
         TelemetryCommand::GroundStationLaunch => "GroundStationLaunch",
         TelemetryCommand::ToggleButtonInterlock => "ToggleButtonInterlock",
         TelemetryCommand::ToggleGroundStationControl => "ToggleGroundStationControl",
@@ -286,6 +289,8 @@ pub(crate) fn is_fill_system_control(name: &str) -> bool {
             | "NitrogenTest"
             | "ValveSelfTest"
             | "Turbocharge"
+            | "StartFillDumpTest"
+            | "OpenDumpForTest"
     )
 }
 /// The Actions-tab section an operator control is listed under. Presentation
@@ -373,6 +378,9 @@ pub(crate) fn control_section(cmd: &str) -> Option<ControlSection> {
         | "NitrogenTest"
         | "Turbocharge"
         | "AutoColdFlow"
+        | "StartFillDumpTest"
+        | "OpenDumpForTest"
+        | "EndFillDumpTest"
         | "ContinueFillSequence"
         | "ColdFlowPanelRelease"
         | "Igniter"
@@ -423,6 +431,8 @@ pub(crate) fn control_role(cmd: &str) -> Option<&'static str> {
         }
         "Igniter" | "IgniterSequence" | "Launch" | "GroundStationLaunch" => "ignition",
         "ValveSelfTest" | "NitrogenTest" | "AutoColdFlow" | "ColdFlowPanelRelease" => "testing",
+        "StartFillDumpTest" | "EndFillDumpTest" => "testing",
+        "OpenDumpForTest" => "valve_dump",
         "DeployParachute" | "ExpandParachute" => "recovery",
         "ResetTClock" => "neutral",
         _ => match control_section(cmd)? {

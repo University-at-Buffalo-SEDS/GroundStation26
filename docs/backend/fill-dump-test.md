@@ -1,0 +1,124 @@
+# Full fill and dump test
+
+A ground test of the whole nitrous inventory: fill to the nitrous target, hold
+full until the operator decides, open Dump and Vent, and record until the tank
+is empty. The run is saved on the station (an event capture plus a result with
+plots) and the DAQ part is cut from the DAQ's ordinary SD session file.
+
+Offered in the **Test Fire**, **Testing** and **HITL** modes only (the three
+commands do not exist in the other modes and are refused there with the usual
+"unknown command" answer). Not on the physical panel.
+
+## What sends a valve command
+
+Only two operator presses:
+
+1. **Fill and dump test** (`StartFillDumpTest`, with a confirmation that says
+   Dump and Vent will close and the fill will begin). The station closes Vent
+   and Dump, waits until both report closed (at most 10 s), then begins the
+   existing station-run fill (`StartFill`, recorded, with its automatic zero,
+   trim and Pause/Cancel) with the same operator's authority. If Dump and Vent
+   do not both report closed in time, or the fill is refused, the test ends
+   **Failed** with the reason and nothing else is sent.
+2. **Open Dump and Vent** (`OpenDumpForTest`, with a confirmation), offered at
+   the hold. It runs the existing **Cancel fill** path: supplies closed, Dump
+   and Vent open, with Cancel's acknowledgement checks and fault relief.
+
+Everything else (states, timers, thresholds, warnings, empty detection) only
+observes and records. Nothing closes Dump or Vent at the end. The fill's own
+valve control (Nitrous, trim pulses) is the existing fill, unchanged.
+
+Unchanged, at every step: ABORT and every abort path, the overpressure relief
+and the "protection degraded" refusal and pause (Start is refused while
+protection is degraded or the overpressure latch owns the valves), the
+link-loss rules, the 4-9 kg Launch window, and the HITL warnings. Launch is
+not changed. The test **never arms**: while it owns the fill, the fill's
+completion records no fill target, so the Armed milestone is never reached and
+the existing launch gate keeps refusing Launch (in HITL, Launch is refused
+during the hold by the existing "a GSE sequence is running" rule).
+
+## States
+
+| State | Leaves by | Notes |
+| --- | --- | --- |
+| Closing | Vent and Dump both report closed (fresh) -> Starting fill; 10 s -> Failed | The Start's close was sent |
+| Starting fill | the fill setup begins -> Filling; refused or 60 s -> Failed | The fill is begun once |
+| Filling | fill trim complete, all closed -> Holding full; Cancel -> Dumping; fill fault relief -> Dumping | Pause keeps Filling; warning at 20 min |
+| Holding full | Open Dump and Vent, Cancel fill, or a manual Dump press -> Dumping; a top-up Start fill -> Filling | No timeout; never dumps by itself. Optional **fill-line disconnect**: `RetractPlumbing` is offered here (explicit press, mass in the Launch window, interlocks) |
+| Dumping | empty rule -> **Empty**; End test -> Ended | Warning at 20 min; manual valve presses allowed |
+| Aborted: recording | empty rule -> Empty; End test -> Ended | Any ABORT (operator, automatic, link loss) from any state; the test sends nothing |
+| Empty, Ended, Cancelled, Failed, Timed out, Interrupted | final | Dump and Vent stay as they are |
+
+End test (`EndFillDumpTest`, sends nothing) is refused while the fill runs
+(pause or cancel it first). Before any dump it ends **Cancelled**. The
+six-hour capture limit ends a run **Timed out**; a station restart ends it
+**Interrupted** (never resumed).
+
+## Empty
+
+Empty needs, for the hold time with fresh samples (each no older than 500 ms
+and no gap above 500 ms between samples):
+
+- fill mass at or below the empty mass, in the target's sign, against the
+  fill's own tare;
+- tank pressure at or below the empty pressure.
+
+Defaults 0.10 kg, 5 psi, 10 s: station parameters `fill_dump_empty_mass_kg`,
+`fill_dump_empty_pressure_psi`, `fill_dump_empty_hold_s`
+([station parameters](station-parameters.md)). Stale, missing or invalid
+readings show "unavailable" and never count. A mass value that does not change
+at all over the whole hold is treated as a dead input and never counts.
+Pressure at zero for 2 minutes while the mass stays above the threshold shows
+"Pressure zero, mass X kg: End test?" and the operator decides.
+
+## Recording
+
+- **GS capture** `fill_dump_test`: 2 min before and after, 6 h maximum, from
+  the accepted Start to the final state. Manifest `details.fill_dump_test_id`
+  names the result. The inner `fill` capture stays.
+- **DAQ**: when the capture is saved, a background job (the lead-up worker,
+  `sd-downloads/DAQ/leadup/jobs.json`, `window: true`) reads the capture window
+  from the DAQ's ordinary session file once SD downloads are allowed and saves
+  it as `board_sd/DAQ/DAQ_FILLDUMP_<YYYYMMDD_HHMMSS>Z.CSV` in the capture. No
+  DAQ firmware change; the launch clock and launch file are not used.
+- **HTFP** (and other external boards): files uploaded or downloaded with
+  network-UTC rows that overlap the capture window are attached to it like a
+  ground-test capture (a launch or HITL capture wins an overlap).
+- **Result**: `<data>/fill_dump_tests/<id>.json`, written on every state change.
+
+## Routes
+
+`GET /api/gse/status` adds `fill_dump_test` (`version`, `available`, `active`;
+while a run exists: `id`, `state`, `state_label`, `prompt`, `warning`,
+`target_kg`, `mass_now_kg`, `pressure_now_psi`, `mass_available`,
+`pressure_available`, `drift_prompt`, `empty_hold_s`, `state_elapsed_s`,
+`dump_open`, `vent_open`, `times_utc_ms`, `durations_s`, `mass_kg`,
+`pressure_psi`, `fill_rate_kg_s`, `dump_rate_kg_s`, `reason`, `dump_by`).
+
+`GET /api/gse/fill-dump-tests` (ViewData): `{version, tests:[...]}`, newest
+first, each a result without its series but with `preview`
+(`[[t_s, mass_kg]]`, at most 60 points spread over the run, for the app's
+result cards).
+
+`GET /api/gse/fill-dump-tests/{id}` (ViewData): one result with `series`
+(`[{t_s, mass_kg, pressure_psi}]`, one point per second) and `links`
+(`recording_id`, `recording_url`, `capture_status`, `board_files`
+`[{board, file, rows, bytes, url}]`, `daq` job status).
+
+Result fields: `id`, `started_utc_ms`, `operator`, `station_mode`,
+`target_kg`, `empty_rule`, `state`, `state_label`, `terminal`, `reason`,
+`dump_by` (`operator`, `cancel`, `manual_dump`, `fill_fault`),
+`aborted_from`, `times_utc_ms` (`closed`, `fill_started`, `full`, `dump`,
+`abort`, `ended`), `durations_s` (`fill`: start of fill to full, `hold`, `dump`:
+Dump open to the end, `total`), `mass_kg` (`at_fill_start`, `at_full`,
+`at_dump`, `peak`, `final`), `pressure_psi` (`at_full`, `peak`, `final`),
+`fill_rate_kg_s` (average, start of fill to full; `fill_rate_source`
+`fill_dump_test_average`, to be replaced when the station computes a fill rate
+for every capture), `dump_rate_kg_s`, `warnings`, `capture`, `daq_file`.
+
+## Permissions
+
+`SendCommands` plus the command names in the account's allow list. Start also
+needs `StartFill` (it begins the fill with the operator's authority).
+"Launch sequence only" disables Start; the proximity lock gates Start like
+Start fill (Open Dump and Vent and End test are never gated).

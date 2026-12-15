@@ -96,7 +96,8 @@ pub(super) fn assign_control_sections(layout: &mut LayoutConfig) {
         action.section = crate::sequences::control_section(&action.cmd);
         action.section_label = action.section.map(|s| s.label().to_string());
         action.role = crate::sequences::control_role(&action.cmd).map(str::to_string);
-        action.confirm = crate::fc_kalman::confirmation(&action.cmd);
+        action.confirm = crate::fc_kalman::confirmation(&action.cmd)
+            .or_else(|| crate::gse::fill_dump::confirmation(&action.cmd));
     }
 }
 pub(super) fn normalize_flight_phases(layout: &mut LayoutConfig) -> Result<(), String> {
@@ -124,6 +125,9 @@ pub(super) fn apply_runtime_layout_overrides(
         layout.branding.dashboard_title = Some("RRLS".into());
     }
     ensure_gse_sequence_actions(layout);
+    if crate::gse::fill_dump::mode_allows(mode) && !crate::rrls::is_rrls() {
+        ensure_fill_dump_actions(layout);
+    }
     for (cmd, label) in [
         ("ToggleAvBayUnderglow", "AV Bay Underglow"),
         ("ToggleFlightBuzzer", "Flight Buzzer"),
@@ -365,6 +369,34 @@ pub(super) const GSE_SEQUENCE_ACTIONS: [(&str, &str); 6] = [
 /// current label. A label a person typed is kept. Turbocharge is Supercharge
 /// in the SOP (REV A); the command id stays `Turbocharge`.
 pub(super) const RETIRED_GSE_ACTION_LABELS: [(&str, &str); 1] = [("Turbocharge", "Turbocharge")];
+pub(super) const FILL_DUMP_ACTIONS: [(&str, &str); 3] = [
+    ("StartFillDumpTest", "Fill and dump test"),
+    ("OpenDumpForTest", "Open Dump and Vent"),
+    ("EndFillDumpTest", "End fill and dump test"),
+];
+/// The full fill and dump test's controls, after the GSE sequence actions
+/// (test fire, testing and HITL only).
+pub(super) fn ensure_fill_dump_actions(layout: &mut LayoutConfig) {
+    let actions = &mut layout.actions_tab.actions;
+    let mut index = actions
+        .iter()
+        .rposition(|a| a.group == "GSE sequence actions")
+        .map_or(0, |i| i + 1);
+    for (cmd, label) in FILL_DUMP_ACTIONS {
+        if actions.iter().any(|a| a.cmd == cmd) {
+            continue;
+        }
+        actions.insert(
+            index,
+            serde_json::from_value::<ActionSpec>(serde_json::json!({
+                "cmd": cmd, "label": label, "group": "GSE sequence actions",
+                "border": "#38bdf8", "bg": "#082f49", "fg": "#e0f2fe"
+            }))
+            .expect("valid fill and dump test action"),
+        );
+        index += 1;
+    }
+}
 pub(super) fn is_ground_action_state(state: &str) -> bool {
     matches!(
         state,

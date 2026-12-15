@@ -168,7 +168,10 @@ pub(crate) fn open_captures(state: &AppState) -> Vec<OpenCapture> {
         .filter(|c| {
             matches!(
                 c.kind,
-                EventKind::Launch | EventKind::Hitl | EventKind::GroundTest
+                EventKind::Launch
+                    | EventKind::Hitl
+                    | EventKind::GroundTest
+                    | EventKind::FillDumpTest
             )
         })
         .map(|c| OpenCapture {
@@ -187,7 +190,7 @@ pub(crate) fn open_captures(state: &AppState) -> Vec<OpenCapture> {
 fn rank(kind: EventKind) -> u8 {
     match kind {
         EventKind::Launch | EventKind::Hitl => 2,
-        EventKind::GroundTest => 1,
+        EventKind::GroundTest | EventKind::FillDumpTest => 1,
         _ => 0,
     }
 }

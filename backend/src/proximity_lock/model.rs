@@ -56,6 +56,7 @@ pub const CLASSIFIED: &[&str] = &[
     "IgtThrust",
     "KalmanStart",
     "StartFill",
+    "StartFillDumpTest",
     "ContinueFillSequence",
     "NitrogenTest",
     "ValveSelfTest",

@@ -242,6 +242,8 @@ pub(super) fn complete_operational_milestones(
     } else if previous == Phase::PauseSetup
         && phase == Phase::Paused
         && rt.engine.failure().is_none()
+        // A fill and dump test never records the Armed milestone.
+        && !rt.fill_dump.owns_fill()
         && rt.operational.target_reached.is_some_and(|target| {
             rt.fresh_mass(rt.now())
                 .is_some_and(|mass| fill_mass_in_band(&rt.engine.config, mass.value, target))
@@ -510,6 +512,10 @@ fn qd_dispatch_stamp(router: Option<&sedsnet::router::Router>) -> crate::network
             )
         })
 }
+fn rt_input_for_retract(state: &AppState) -> (bool, bool) {
+    let policy = state.action_policy_snapshot();
+    (prelaunch(state), interlock(state, &policy))
+}
 pub(super) fn handle_operational_command(
     state: &Arc<AppState>,
     cmd: &TelemetryCommand,
@@ -525,8 +531,11 @@ pub(super) fn handle_operational_command(
         let Some(router) = state.topology_router.get() else {
             return true;
         };
+        let input = rt_input_for_retract(state);
         let mut rt = state.gse.lock().unwrap();
-        if !operational_launch_allowed(state, &rt) {
+        let input = rt.input(input.0, input.1);
+        if !operational_launch_allowed(state, &rt) && !fill_dump::retract_offered(state, &rt, input)
+        {
             return true;
         }
         if matches!(

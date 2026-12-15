@@ -131,6 +131,8 @@ pub const NEVER_GATED: &[&str] = &[
     "PauseFill",
     "Dump",
     "NormallyOpen",
+    "OpenDumpForTest",
+    "EndFillDumpTest",
     "NitrogenClose",
     "NitrousClose",
     "Nitrogen",
@@ -331,9 +333,12 @@ pub fn classify(name: &str, opens: impl Fn(&str) -> bool) -> Option<ActionClass>
         "Postinit" | "AdvanceFlightState" | "IgtEnter" | "IgtThrust" | "KalmanStart" => {
             Some(ActionClass::Arming)
         }
-        "StartFill" | "ContinueFillSequence" | "NitrogenTest" | "Turbocharge" | "ValveSelfTest" => {
-            Some(ActionClass::Fill)
-        }
+        "StartFill"
+        | "ContinueFillSequence"
+        | "NitrogenTest"
+        | "Turbocharge"
+        | "ValveSelfTest"
+        | "StartFillDumpTest" => Some(ActionClass::Fill),
         "Launch" | "GroundStationLaunch" | "IgniterSequence" => Some(ActionClass::Launch),
         "Igniter" => opens(name).then_some(ActionClass::Launch),
         _ => None,
