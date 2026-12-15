@@ -1,5 +1,24 @@
 use super::*;
 #[test]
+fn only_verified_current_outages_offer_an_explicit_acknowledgement_target() {
+    let board = Key::BoardOffline(BoardKey::Daq);
+    let mut registry = Registry::new("bench".into(), [board]);
+    registry.restore(Vec::new()).unwrap();
+    registry.observe(board, ConditionState::Active, "Bench link offline".into(), 10);
+    let view = serde_json::to_value(registry.snapshot()).unwrap();
+    let target = &view["outage_ack_targets"][0];
+    assert_eq!(target["source"], "DAQ", "missing confirmed board outage target");
+    assert_eq!(target["condition_authority"], "bench");
+    assert_eq!(target["condition_occurrence_id"], view["records"][0]["occurrence_id"]);
+    assert_eq!(target["outage_occurrence_id"], target["condition_occurrence_id"]);
+    assert_eq!(target["outage_authority"], target["condition_authority"]);
+    assert_eq!(view["records"][0]["severity"], "warning");
+    registry.observe(board, ConditionState::Unknown, "Awaiting data".into(), 20);
+    let view = serde_json::to_value(registry.snapshot()).unwrap();
+    assert_eq!(view["outage_ack_targets"], serde_json::json!([]));
+    assert_eq!(view["records"][0]["state"], "unknown");
+}
+#[test]
 fn test_fire_view_drops_av_bay_conditions_and_keeps_the_rest() {
     let record = |key: Key| Record {
         cause_id: Some(key.wire()),
