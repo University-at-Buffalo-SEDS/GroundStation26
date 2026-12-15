@@ -4,13 +4,27 @@ fn only_verified_current_outages_offer_an_explicit_acknowledgement_target() {
     let board = Key::BoardOffline(BoardKey::Daq);
     let mut registry = Registry::new("bench".into(), [board]);
     registry.restore(Vec::new()).unwrap();
-    registry.observe(board, ConditionState::Active, "Bench link offline".into(), 10);
+    registry.observe(
+        board,
+        ConditionState::Active,
+        "Bench link offline".into(),
+        10,
+    );
     let view = serde_json::to_value(registry.snapshot()).unwrap();
     let target = &view["outage_ack_targets"][0];
-    assert_eq!(target["source"], "DAQ", "missing confirmed board outage target");
+    assert_eq!(
+        target["source"], "DAQ",
+        "missing confirmed board outage target"
+    );
     assert_eq!(target["condition_authority"], "bench");
-    assert_eq!(target["condition_occurrence_id"], view["records"][0]["occurrence_id"]);
-    assert_eq!(target["outage_occurrence_id"], target["condition_occurrence_id"]);
+    assert_eq!(
+        target["condition_occurrence_id"],
+        view["records"][0]["occurrence_id"]
+    );
+    assert_eq!(
+        target["outage_occurrence_id"],
+        target["condition_occurrence_id"]
+    );
     assert_eq!(target["outage_authority"], target["condition_authority"]);
     assert_eq!(view["records"][0]["severity"], "warning");
     registry.observe(board, ConditionState::Unknown, "Awaiting data".into(), 20);
@@ -43,6 +57,7 @@ fn test_fire_view_drops_av_bay_conditions_and_keeps_the_rest() {
     ];
     let snapshot = Snapshot {
         active_display_occurrence_ids: vec![],
+        outage_ack_targets: vec![],
         version: 1,
         authority: "a".into(),
         revision: 1,

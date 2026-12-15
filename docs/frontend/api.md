@@ -1235,3 +1235,9 @@ Empty stage component cards are not displayed; bindings remain backend-owned.
 ### Board disconnection acknowledgements
 
 An administrator can record seeing a particular disconnection. The note identifies the administrator and when they acknowledged that occurrence. The active alert and the board's disconnected status persist until reconnection. A later disconnection has its own acknowledgement. [Route and examples](../backend-contract.md#disconnected-boards)
+
+### Reviewing a related board outage
+
+A current overlap can join a stale-input error to its independently reported board outage. `outage_ack_targets[]` supplies both authority/occurrence pairs and the board source. Use the existing disconnections GET for the named note and administrator grant. The existing POST accepts the exact board-outage pair. A journal can report one active error and one active warning while prioritizing the error alone. Saving the outage note leaves both raw totals, the prioritized error and its attention unchanged. The number of unreviewed board outages falls by one after a successful note. If the error clears, the still-active standalone board warning becomes visible again.
+
+Older snapshots omit this list. An uncorrelated row, missing evidence, or a legacy event has no proven outage target. Independent PT notices and ordinary load-cell or clock events have no typed source association on this journal. The one supported stale-input readout links only under its own typed reason from the publisher and a current matching board warning. Identical wording, a shared source name, and a nearby timestamp do not establish a link.

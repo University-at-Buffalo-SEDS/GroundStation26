@@ -43,14 +43,18 @@ pub(crate) async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 }
 
 fn active_disconnections(state: &AppState) -> Vec<Record> {
-    state
-        .alert_conditions
-        .snapshot()
+    let snapshot = state.alert_conditions.snapshot();
+    snapshot
         .records
         .into_iter()
         .filter(|r| {
             r.state == ConditionState::Active
                 && matches!(Key::from_wire(&r.key), Some(Key::BoardOffline(_)))
+                && snapshot.outage_ack_targets.iter().any(|target| {
+                    target.condition_occurrence_id == r.occurrence_id
+                        && target.outage_occurrence_id == r.occurrence_id
+                        && target.outage_authority == r.authority
+                })
         })
         .collect()
 }

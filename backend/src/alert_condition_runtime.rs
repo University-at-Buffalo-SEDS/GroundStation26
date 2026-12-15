@@ -122,6 +122,24 @@ pub fn observe(
     publish_change(state, change);
     link
 }
+/// Record a status publisher's explicit, current source evidence. It only affects
+/// presentation links to a separately verified board outage.
+pub(crate) fn observe_status_readout(
+    state: &AppState,
+    key: Key,
+    condition: ConditionState,
+    message: String,
+    at_ms: i64,
+    stale_source: Option<crate::alert_conditions::BoardKey>,
+) {
+    let change = state
+        .alert_conditions
+        .registry
+        .lock()
+        .unwrap()
+        .observe_with_readout_source(key, condition, message, at_ms, stale_source);
+    publish_change(state, change);
+}
 /// Drain one atomically collected producer batch. Registry mutation is one
 /// memory-only critical section; all serialization/journal publication follows.
 pub(crate) fn observe_board_abort_edges(

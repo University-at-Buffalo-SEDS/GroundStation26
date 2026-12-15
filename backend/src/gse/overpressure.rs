@@ -445,6 +445,10 @@ impl Monitor {
     /// is not degraded protection; the fill prerequisites refuse that.
     // Safety catalog (About safety): overpressure-degraded. Keep backend/src/safety_catalog_rules.rs in step.
     pub(crate) fn degraded(&self, now: u64) -> Option<String> {
+        self.degraded_readout(now).map(|readout| readout.message)
+    }
+    fn degraded_readout(&self, now: u64) -> Option<status::DegradedReadout> {
+        let mut missing_fresh_reading = false;
         if self.trusted || (self.last_sample_at.is_none() && self.board_sensor.is_none()) {
             return None;
         }
@@ -462,6 +466,7 @@ impl Monitor {
             .last_valid
             .is_none_or(|last| now.saturating_sub(last.at_ms) > FRESH_MS)
         {
+            missing_fresh_reading = true;
             "no fresh tank pressure reading".to_string()
         } else if let Some(b) = board {
             format!(
@@ -484,9 +489,13 @@ impl Monitor {
                 TRUST_STABLE_MS as f64 / 1000.0
             )
         };
-        Some(format!(
+        let message = format!(
             "{DEGRADED_PREFIX}: {why}. Nitrous fill, N2 pressurisation and Turbocharge are refused until it is trusted again; Abort, vent and dump stay available."
-        ))
+        );
+        Some(status::DegradedReadout {
+            message,
+            missing_fresh_reading,
+        })
     }
     /// Trust already earned (a fill climbed through the floor), for tests
     /// that start mid-session.

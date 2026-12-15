@@ -261,12 +261,13 @@ impl Store {
         // keys/source bindings and history bounds on this exact snapshot data.
         let mut validation =
             crate::alert_conditions::Registry::new("checkpoint-validator".into(), []);
-        validation.restore(snapshot.records.clone())?;
+        let records = snapshot.journal_records();
+        validation.restore(records.clone())?;
         sqlx::query("DELETE FROM condition_latest")
             .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
-        for (order, record) in snapshot.records.iter().enumerate() {
+        for (order, record) in records.iter().enumerate() {
             let state = match record.state {
                 ConditionState::Active => "active",
                 ConditionState::Unknown => "unknown",

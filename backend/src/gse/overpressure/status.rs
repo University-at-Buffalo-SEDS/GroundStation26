@@ -5,24 +5,39 @@ use super::*;
 /// Raise or clear the persistent "protection degraded" status row. Called on
 /// every GSE tick, after the monitor has judged the latest readings.
 pub(crate) fn publish_degraded(state: &AppState) {
-    use crate::alert_conditions::{ConditionState, Key};
     let reason = {
         let rt = state.gse.lock().unwrap();
         let now = rt.now();
-        rt.overpressure.lock().degraded(now)
+        rt.overpressure.lock().degraded_readout(now)
     };
+    publish_readout(state, reason);
+}
+
+pub(super) struct DegradedReadout {
+    pub(super) message: String,
+    pub(super) missing_fresh_reading: bool,
+}
+#[cfg(test)]
+#[path = "status_review_tests.rs"]
+mod review_tests;
+
+fn publish_readout(state: &AppState, reason: Option<DegradedReadout>) {
+    use crate::alert_conditions::{BoardKey, ConditionState, Key};
     let key = Key::TankOverpressureProtectionDegraded;
     let active = state.alert_conditions.current_state(key) == Some(ConditionState::Active);
     let at_ms = crate::telemetry_task::get_current_timestamp_ms() as i64;
     match reason {
-        Some(message) if !active => {
-            log::warn!("{message}");
-            let _ = crate::alert_condition_runtime::observe(
+        Some(readout) => {
+            if !active {
+                log::warn!("{}", readout.message);
+            }
+            crate::alert_condition_runtime::observe_status_readout(
                 state,
                 key,
                 ConditionState::Active,
-                message,
+                readout.message,
                 at_ms,
+                readout.missing_fresh_reading.then_some(BoardKey::Vb),
             );
         }
         None if active => {

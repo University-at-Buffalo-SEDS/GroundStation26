@@ -223,11 +223,31 @@ pub struct Snapshot {
     /// retains all severities and all occurrence IDs for history and review.
     #[serde(default)]
     pub active_display_occurrence_ids: Vec<String>,
+    /// An administrator may review the named outage while both observations are current.
+    #[serde(default)]
+    pub outage_ack_targets: Vec<OutageAckTarget>,
 }
+mod outages;
+pub use outages::OutageAckTarget;
 /// AV-bay boards: a test fire runs without them.
 pub const AV_BAY: [BoardKey; 3] = [BoardKey::Rf, BoardKey::Fc, BoardKey::Pb];
 
 impl Snapshot {
+    /// Checkpoints keep each condition's underlying identity. Outage links
+    /// describe the live view and must be re-established from current evidence.
+    pub(crate) fn journal_records(&self) -> Vec<Record> {
+        let mut records = self.records.clone();
+        for row in &mut records {
+            if self.outage_ack_targets.iter().any(|link| {
+                link.condition_occurrence_id != link.outage_occurrence_id
+                    && link.condition_occurrence_id == row.occurrence_id
+                    && link.condition_authority == row.authority
+            }) {
+                row.cause_id = Some(row.key.clone());
+            }
+        }
+        records
+    }
     /// The same snapshot without conditions about `boards`, for a mode in which
     /// those boards take no part (a test fire has no AV bay to report on).
     pub fn without_boards(mut self, boards: &[BoardKey]) -> Self {
@@ -238,7 +258,17 @@ impl Snapshot {
             })
         };
         self.records.retain(|record| !excluded(&record.key));
-        self.active_display_occurrence_ids = active_display_occurrences(&self.records);
+        self.outage_ack_targets.retain(|target| {
+            self.records.iter().any(|r| {
+                r.authority == target.outage_authority
+                    && r.occurrence_id == target.outage_occurrence_id
+            }) && self.records.iter().any(|r| {
+                r.authority == target.condition_authority
+                    && r.occurrence_id == target.condition_occurrence_id
+            })
+        });
+        self.active_display_occurrence_ids =
+            outages::project(&mut self.records, &self.outage_ack_targets);
         self.evaluated.retain(|known| !excluded(&known.key));
         self.awaiting_evidence.retain(|key| !excluded(key));
         self
@@ -286,6 +316,8 @@ pub struct Change {
 
 pub struct Registry {
     authority: String,
+    /// Supplier-authored current display evidence; never restored from a previous station session.
+    reported_stale_source: Option<BoardKey>,
     revision: u64,
     occurrence: u64,
     restored: bool,
@@ -313,6 +345,7 @@ impl Registry {
         let invalid = authority.is_empty() || authority.len() > 128;
         Self {
             authority,
+            reported_stale_source: None,
             revision: 0,
             occurrence: 0,
             restored: false,
@@ -438,6 +471,38 @@ impl Registry {
         self.advance();
     }
     pub fn observe(
+        &mut self,
+        key: Key,
+        state: ConditionState,
+        message: String,
+        at_ms: i64,
+    ) -> Change {
+        self.observe_with_readout_source(key, state, message, at_ms, None)
+    }
+    pub(crate) fn observe_with_readout_source(
+        &mut self,
+        key: Key,
+        state: ConditionState,
+        message: String,
+        at_ms: i64,
+        stale_source: Option<BoardKey>,
+    ) -> Change {
+        let source_changed = if self.restored && key == Key::TankOverpressureProtectionDegraded {
+            let source = stale_source.filter(|_| state == ConditionState::Active);
+            let changed = self.reported_stale_source != source;
+            self.reported_stale_source = source;
+            changed
+        } else {
+            false
+        };
+        let mut change = self.record_observation(key, state, message, at_ms);
+        if source_changed && !change.changed {
+            self.advance();
+            change.changed = true;
+        }
+        change
+    }
+    fn record_observation(
         &mut self,
         key: Key,
         state: ConditionState,
@@ -904,13 +969,14 @@ impl Registry {
             .then(|| self.warnings.len() + self.errors.len())
     }
     pub fn snapshot(&self) -> Snapshot {
-        let records: Vec<_> = self
+        let mut records: Vec<_> = self
             .current
             .values()
             .chain(self.warnings.iter())
             .chain(self.errors.iter())
             .cloned()
             .collect();
+        let outage_ack_targets = outages::targets(self);
         Snapshot {
             version: 1,
             authority: self.authority.clone(),
@@ -937,7 +1003,8 @@ impl Registry {
                     .map(|marker| marker.reason.clone())
             }),
             history_integrity: self.bootstrap_incomplete.clone(),
-            active_display_occurrence_ids: active_display_occurrences(&records),
+            active_display_occurrence_ids: outages::project(&mut records, &outage_ack_targets),
+            outage_ack_targets,
             records,
         }
     }
