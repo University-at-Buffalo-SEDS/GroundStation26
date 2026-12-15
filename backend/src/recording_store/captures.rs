@@ -15,8 +15,13 @@ pub(super) fn publish(state: &AppState) {
 // Trigger hooks (RAM only; safe from any thread, no await, no file IO)
 // ---------------------------------------------------------------------------
 
-pub(crate) fn begin(state: &AppState, request: BeginRequest<'_>) {
+pub(crate) fn begin(state: &AppState, mut request: BeginRequest<'_>) {
     let kind = request.kind;
+    // The motor setup a burn report of this capture is compared with (RAM only:
+    // the last provider check and the saved choices; docs/motor-provider.md).
+    if let Some(details) = request.details.as_object_mut() {
+        details.insert("motor_setup".into(), crate::motor_provider::capture_stamp());
+    }
     if state
         .recording_store
         .begin(request, now_ms(), &station_mode_id())

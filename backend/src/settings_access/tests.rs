@@ -136,6 +136,8 @@ fn an_operator_gets_what_its_permissions_allow() {
         "proximity_participation",
         "station_mode",
         "parameter:n2_regulator_set_psi",
+        "motor_grain",
+        "flightforge_motor",
     ] {
         assert!(ids.contains(&id.to_string()), "{id} missing from {ids:?}");
     }

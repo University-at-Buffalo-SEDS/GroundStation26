@@ -102,7 +102,7 @@ fn burn_reports_and_the_archive_work_without_a_prediction() {
     if !without_data() {
         return;
     }
-    assert!(crate::burn_report::predict(6.0, 600.0, 99_000.0).is_none());
+    assert!(crate::burn_report::predict(6.0, 600.0, 99_000.0).is_err());
     let root = crate::recording_export::tests::TestDirectory::new();
     crate::fire_archive::ensure_seeded(&root.0).unwrap();
     let id = "2026-10-31_static_fire";

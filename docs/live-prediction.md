@@ -37,6 +37,16 @@ during a computation leaves one wake-up, so the next run starts from the
 newest fix and nothing queues. A new flight (back to a pre-fill state) clears
 the last path and landing area.
 
+## Provider burn
+
+The motor prediction block also carries `provider_burn`: the motor provider's burn
+(FlightForge when installed, else the built-in model; [motor-provider.md](motor-provider.md))
+for the same basis fill, tank temperature, supercharge and pad pressure, with its
+provider, motor file and grain, or `reason` when there is none. It is computed in
+its own thread; newer conditions cancel a run still going (a FlightForge run is
+killed), so the predictor never waits for FlightForge. `motor_setup` is the setup a
+prediction uses now (`setup` in `GET /api/station/motor-prediction`).
+
 ## Weather sources
 
 The weather every stage flies comes from the station's sources by the flight

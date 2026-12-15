@@ -9,6 +9,8 @@ independently.
   time estimates.
 - [Private motor data files](motor-data.md): the folder the hybrid motor model
   reads, how to install it on a station, and what works without it.
+- [Motor provider and grain](motor-provider.md): FlightForge as a separate program or the
+  built-in model, the explicit grain setting, and the setup stamped into captures and reports.
 - [Dashboard and media API contract](frontend/api.md): primary model view,
   backend-owned statistics, permissions and live/delayed data boundaries.
 - [Broadcast studio](backend/broadcast-studio.md): stream roles, viewing modes,

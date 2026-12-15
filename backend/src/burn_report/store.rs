@@ -150,7 +150,10 @@ fn live_tick(state: &Arc<AppState>, now: i64) {
             created_ms: now,
         };
         match compute(&inputs, meta) {
-            Ok(report) => {
+            Ok(mut report) => {
+                if let Some(setup) = crate::motor_provider::stamped(&capture.details) {
+                    report = report.with_motor_setup(setup);
+                }
                 announce(state, &report);
                 RUNTIME.lock().unwrap().live.insert(capture.serial, report);
             }
@@ -278,6 +281,9 @@ pub(crate) async fn recompute_folder_in(
             return Ok(None);
         }
     };
+    if let Some(setup) = crate::motor_provider::stamped(&manifest.details) {
+        report = report.with_motor_setup(setup);
+    }
     let previous = read_report(folder);
     if previous.as_ref().is_some_and(|p| p.status == Status::Final)
         && report.status == Status::Provisional

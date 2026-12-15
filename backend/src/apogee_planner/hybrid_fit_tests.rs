@@ -49,7 +49,7 @@ fn the_residual_is_off_below_three_fires_and_learns_a_bias_above() {
     let one = fire_data(model, &inputs);
     assert!(residual(model, &fit, &one, ResidualHyper::default()).is_none());
     // Synthetic: three more fires at other fills that all came in 10 % above the physics.
-    let p = fit.with_values(model.calibrated(Some(model.fire_grain())).unwrap());
+    let p = fit.with_values(model.calibrated(model.fire_grain()).unwrap());
     let mut fires = one.clone();
     for (i, fill) in [4.5, 6.5, 7.5].iter().enumerate() {
         let b = hybrid::simulate(&p, &model.data, *fill, 0.0, 0.0, p.test_ambient_pa, 0.01);

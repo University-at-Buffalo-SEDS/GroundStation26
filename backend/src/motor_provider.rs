@@ -1,0 +1,519 @@
+//! The motor provider: who predicts a burn for the burn report's Predicted
+//! column, the live motor prediction and the reruns of saved fires
+//! (docs/motor-provider.md).
+//!
+//! - **FlightForge**, when its program is installed: the station runs it as a
+//!   separate program through its versioned station API (`flightforge
+//!   station --data DIR`, one JSON request and answer per run) and never links
+//!   it (`flightforge.rs`).
+//! - **The built-in model** (the hybrid model with the private motor data
+//!   files, docs/motor-data.md) otherwise, labelled so with the reason
+//!   FlightForge is not used.
+//!
+//! The grain is explicit (`settings.rs`): the Motor grain setting lists the
+//! grains the motor file defines. A prediction uses the grain an archived
+//! record names, else the setting, else the motor file's own default; with
+//! none of them it refuses with the reason. Every prediction carries its
+//! provider, motor file identity and grain, and captures are stamped with
+//! the setup at their start ([`capture_stamp`]).
+//!
+//! Advisory only: nothing here sends a command or changes station state.
+use crate::burn_report::Predicted;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub(crate) mod builtin;
+pub(crate) mod flightforge;
+pub(crate) mod live;
+pub(crate) mod settings;
+#[cfg(test)]
+mod tests;
+
+/// The FlightForge program; unset or empty: [`DEFAULT_PROGRAM`].
+pub const PROGRAM_ENV: &str = "SEDS_FLIGHTFORGE";
+/// FlightForge's data folder (`motors/NAME/`, `cea/`); unset or empty: [`DEFAULT_DATA_DIR`].
+pub const DATA_DIR_ENV: &str = "SEDS_FLIGHTFORGE_DATA_DIR";
+/// The longest one FlightForge run may take, s; unset: [`DEFAULT_TIMEOUT_S`].
+pub const TIMEOUT_ENV: &str = "SEDS_FLIGHTFORGE_TIMEOUT_S";
+/// Under the working directory, as the motor data (`./data` is mounted at `/app/data` in Docker).
+pub const DEFAULT_PROGRAM: &str = "data/flightforge/flightforge";
+pub const DEFAULT_DATA_DIR: &str = "data/flightforge";
+pub const DEFAULT_TIMEOUT_S: u64 = 30;
+/// How long a provider check is reused before it is made again.
+const STATUS_TTL: Duration = Duration::from_secs(30);
+
+pub const FLIGHTFORGE: &str = "flightforge";
+pub const BUILT_IN: &str = "built_in";
+
+/// Where FlightForge is and how long it may take.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub program: PathBuf,
+    pub data_dir: PathBuf,
+    pub timeout: Duration,
+}
+
+impl Config {
+    pub fn from_env() -> Self {
+        let path = |env: &str, default: &str| {
+            let p: PathBuf = std::env::var_os(env)
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| default.into())
+                .into();
+            std::path::absolute(&p).unwrap_or(p)
+        };
+        let timeout = std::env::var(TIMEOUT_ENV)
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|s| *s > 0)
+            .unwrap_or(DEFAULT_TIMEOUT_S);
+        Self {
+            program: path(PROGRAM_ENV, DEFAULT_PROGRAM),
+            data_dir: path(DATA_DIR_ENV, DEFAULT_DATA_DIR),
+            timeout: Duration::from_secs(timeout),
+        }
+    }
+}
+
+/// A motor file and the hash that identifies its version.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MotorFile {
+    pub name: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+/// One motor a provider offers, with the grains its file defines.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OfferedMotor {
+    pub file: MotorFile,
+    #[serde(default)]
+    pub purpose: String,
+    pub grains: Vec<String>,
+    /// The motor file's own grain default, if it names one.
+    pub grain_default: Option<String>,
+    /// Why this motor cannot be used (its file is unreadable), else None.
+    #[serde(default)]
+    pub problem: Option<String>,
+}
+
+/// Which provider the station offers now, and why.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Offer {
+    /// [`FLIGHTFORGE`] or [`BUILT_IN`].
+    pub provider: &'static str,
+    pub label: String,
+    /// Why the other provider is not used.
+    pub inactive_reason: String,
+    /// FlightForge's version, when it answered.
+    pub program_version: Option<String>,
+    /// The station API version FlightForge speaks.
+    pub api_version: Option<u64>,
+    pub motors: Vec<OfferedMotor>,
+    /// Why the provider's model cannot run at all (the built-in model without its data files).
+    pub unavailable: Option<String>,
+}
+
+/// The offer for this configuration: FlightForge when its program answers,
+/// else the built-in model with the reason.
+pub fn check(cfg: &Config) -> Offer {
+    if !cfg.program.is_file() {
+        let why = format!(
+            "FlightForge is not installed (no program at {}).",
+            cfg.program.display()
+        );
+        return builtin::offer(why);
+    }
+    match flightforge::describe(cfg, None) {
+        Ok(d) => Offer {
+            provider: FLIGHTFORGE,
+            label: format!("FlightForge {}", d.program_version),
+            inactive_reason: "FlightForge predicts the burns; the built-in model is not used."
+                .into(),
+            program_version: Some(d.program_version),
+            api_version: Some(flightforge::API_VERSION),
+            unavailable: d.problem.clone(),
+            motors: d.motors,
+        },
+        Err(why) => builtin::offer(format!("FlightForge is installed but not usable: {why}")),
+    }
+}
+
+static STATUS: Mutex<Option<(Instant, Config, Offer)>> = Mutex::new(None);
+
+/// The offer for the station's configuration, checked again after 30 s.
+/// May run FlightForge (`describe`): call it off the async executor.
+pub fn status() -> Offer {
+    let cfg = Config::from_env();
+    if let Some((at, c, offer)) = STATUS.lock().unwrap().as_ref()
+        && at.elapsed() < STATUS_TTL
+        && *c == cfg
+    {
+        return offer.clone();
+    }
+    let offer = run_blocking(|| check(&cfg));
+    *STATUS.lock().unwrap() = Some((Instant::now(), cfg, offer.clone()));
+    offer
+}
+
+/// The last offer checked, without running anything (None before the first check).
+pub fn last_status() -> Option<Offer> {
+    STATUS.lock().unwrap().as_ref().map(|s| s.2.clone())
+}
+
+/// Runs a blocking call; on a multi-thread runtime's worker it tells the
+/// runtime first, so a FlightForge run never stalls other requests.
+pub(crate) fn run_blocking<T>(f: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(f)
+        }
+        _ => f(),
+    }
+}
+
+/// Where the grain of a prediction came from.
+pub const GRAIN_FROM_RECORD: &str = "record";
+pub const GRAIN_FROM_SETTING: &str = "setting";
+pub const GRAIN_FROM_MOTOR_FILE: &str = "motor_file_default";
+
+/// The grain to burn: the record's (an archived fire names what it burned),
+/// else the setting, else the motor file's default. Each must be one the
+/// motor file defines; with none of them the prediction is refused.
+pub fn resolve_grain(
+    motor: &OfferedMotor,
+    record: Option<&str>,
+    setting: Option<&str>,
+) -> Result<(String, &'static str), String> {
+    let defined = |g: &str| motor.grains.iter().any(|x| x == g);
+    let list = || motor.grains.join(", ");
+    let name = &motor.file.name;
+    if let Some(g) = record.filter(|g| !g.is_empty()) {
+        return if defined(g) {
+            Ok((g.to_owned(), GRAIN_FROM_RECORD))
+        } else {
+            Err(format!(
+                "The record's grain {g} is not defined by the motor file {name} (it defines {}).",
+                list()
+            ))
+        };
+    }
+    if let Some(g) = setting {
+        return if defined(g) {
+            Ok((g.to_owned(), GRAIN_FROM_SETTING))
+        } else {
+            Err(format!(
+                "The Motor grain setting {g} is not defined by the motor file {name} (it defines {}). Choose a grain in Settings > Ground Station > Motor prediction.",
+                list()
+            ))
+        };
+    }
+    match motor.grain_default.as_deref() {
+        Some(g) if defined(g) => Ok((g.to_owned(), GRAIN_FROM_MOTOR_FILE)),
+        _ => Err(format!(
+            "No grain: the motor file {name} has no grain default and the Motor grain setting is not set. Choose one of {} in Settings > Ground Station > Motor prediction.",
+            list()
+        )),
+    }
+}
+
+/// The motor a prediction uses: the FlightForge motor setting, or the only
+/// motor offered. The built-in provider has one motor file.
+pub fn resolve_motor<'a>(
+    offer: &'a Offer,
+    setting: Option<&str>,
+) -> Result<&'a OfferedMotor, String> {
+    let usable: Vec<&OfferedMotor> = offer
+        .motors
+        .iter()
+        .filter(|m| m.problem.is_none())
+        .collect();
+    let chosen = match setting.filter(|_| offer.provider == FLIGHTFORGE) {
+        Some(name) => offer
+            .motors
+            .iter()
+            .find(|m| m.file.name == name)
+            .ok_or_else(|| {
+                format!(
+                    "The FlightForge motor setting {name} is not in FlightForge's data folder (it has {}).",
+                    names(&offer.motors)
+                )
+            })?,
+        None if usable.len() == 1 => usable[0],
+        None if usable.is_empty() => {
+            return Err(offer.unavailable.clone().unwrap_or_else(|| {
+                format!("{} offers no usable motor file.", offer.label)
+            }));
+        }
+        None => {
+            return Err(format!(
+                "Choose the FlightForge motor in Settings > Ground Station > Motor prediction (FlightForge has {}).",
+                names(&offer.motors)
+            ));
+        }
+    };
+    match &chosen.problem {
+        Some(why) => Err(why.clone()),
+        None => Ok(chosen),
+    }
+}
+
+fn names(motors: &[OfferedMotor]) -> String {
+    let v: Vec<&str> = motors.iter().map(|m| m.file.name.as_str()).collect();
+    if v.is_empty() {
+        "none".into()
+    } else {
+        v.join(", ")
+    }
+}
+
+/// The conditions of one burn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BurnQuery {
+    pub fill_kg: f64,
+    pub tank_c: f64,
+    pub supercharge_psig: f64,
+    pub ambient_pa: f64,
+    /// The grain an archived record names (None: the setting or the file's default).
+    pub record_grain: Option<String>,
+}
+
+impl BurnQuery {
+    fn key(&self) -> String {
+        format!(
+            "{:.3}|{:.2}|{:.1}|{:.0}|{}",
+            self.fill_kg,
+            self.tank_c,
+            self.supercharge_psig,
+            self.ambient_pa,
+            self.record_grain.as_deref().unwrap_or("")
+        )
+    }
+}
+
+/// The motor setup a prediction would use now: provider, motor file and
+/// grain, or why there is none. Stamped into captures and burn reports.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Setup {
+    pub provider: String,
+    pub provider_label: String,
+    pub motor: Option<MotorFile>,
+    pub grain: Option<String>,
+    pub grain_source: Option<String>,
+    /// Why no prediction can be made with this setup.
+    pub refusal: Option<String>,
+}
+
+/// The setup for an offer and the saved settings.
+pub fn setup_for(offer: &Offer, chosen: &settings::Chosen, record_grain: Option<&str>) -> Setup {
+    let mut s = Setup {
+        provider: offer.provider.into(),
+        provider_label: offer.label.clone(),
+        ..Setup::default()
+    };
+    let resolved = resolve_motor(offer, chosen.flightforge_motor.as_deref()).and_then(|m| {
+        s.motor = Some(m.file.clone());
+        resolve_grain(m, record_grain, chosen.grain.as_deref())
+    });
+    match resolved {
+        Ok((g, from)) => {
+            s.grain = Some(g);
+            s.grain_source = Some(from.into());
+        }
+        Err(why) => s.refusal = Some(why),
+    }
+    s
+}
+
+/// The setup a prediction would use now (may run FlightForge's describe once
+/// every 30 s).
+pub fn current_setup() -> Setup {
+    setup_for(&status(), &settings::chosen(), None)
+}
+
+/// The setup stamped into a capture's details (`motor_setup`), if any.
+pub fn stamped(details: &Value) -> Option<Setup> {
+    serde_json::from_value(details.get("motor_setup")?.clone()).ok()
+}
+
+/// The setup to stamp into a capture at its start. Never runs FlightForge:
+/// it uses the last provider check.
+pub fn capture_stamp() -> Value {
+    match last_status() {
+        Some(offer) => serde_json::to_value(setup_for(&offer, &settings::chosen(), None))
+            .unwrap_or(Value::Null),
+        None => json!({"refusal": "The motor provider was not checked yet."}),
+    }
+}
+
+static CACHE: Mutex<Vec<(String, Predicted)>> = Mutex::new(Vec::new());
+const CACHE_SIZE: usize = 64;
+
+/// The burn for these conditions with the station's provider, motor and
+/// grain, or why there is none. May run FlightForge (bounded by its timeout).
+pub fn predict(q: &BurnQuery) -> Result<Predicted, String> {
+    predict_with(&Config::from_env(), &status(), &settings::chosen(), q, None)
+}
+
+/// [`predict`] that stops (and kills a FlightForge run) when `cancel` is set.
+pub fn predict_cancellable(
+    q: &BurnQuery,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Predicted, String> {
+    predict_with(
+        &Config::from_env(),
+        &status(),
+        &settings::chosen(),
+        q,
+        Some(cancel),
+    )
+}
+
+/// [`predict`] with an explicit configuration, offer and settings; `cancel`
+/// stops a FlightForge run (its process is killed).
+pub fn predict_with(
+    cfg: &Config,
+    offer: &Offer,
+    chosen: &settings::Chosen,
+    q: &BurnQuery,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Predicted, String> {
+    if !(q.fill_kg > 0.1 && q.tank_c.is_finite() && q.ambient_pa > 0.0) {
+        return Err("No fill reading or tank state for a prediction.".into());
+    }
+    if let Some(why) = offer
+        .unavailable
+        .as_ref()
+        .filter(|_| offer.motors.is_empty())
+    {
+        return Err(why.clone());
+    }
+    let motor = resolve_motor(offer, chosen.flightforge_motor.as_deref())?;
+    let (grain, from) = resolve_grain(motor, q.record_grain.as_deref(), chosen.grain.as_deref())?;
+    let key = format!(
+        "{}|{}|{}|{grain}|{}",
+        offer.provider,
+        motor.file.name,
+        motor.file.sha256.as_deref().unwrap_or(""),
+        q.key()
+    );
+    if let Some(hit) = CACHE.lock().unwrap().iter().find(|e| e.0 == key) {
+        let mut p = hit.1.clone();
+        p.grain_source = Some(from.into());
+        return Ok(p);
+    }
+    let mut p = if offer.provider == FLIGHTFORGE {
+        run_blocking(|| flightforge::predict_burn(cfg, &motor.file.name, &grain, q, cancel))?
+    } else {
+        builtin::predict(&grain, q)?
+    };
+    p.provider = Some(offer.provider.into());
+    p.provider_label = Some(offer.label.clone());
+    // FlightForge names the version it burned; the built-in model's is its pinned file.
+    p.motor_file.get_or_insert_with(|| motor.file.clone());
+    p.grain_source = Some(from.into());
+    let mut cache = CACHE.lock().unwrap();
+    if cache.len() >= CACHE_SIZE {
+        cache.remove(0);
+    }
+    cache.push((key, p.clone()));
+    Ok(p)
+}
+
+/// A report's mismatch between the prediction's motor setup and the setup
+/// stamped into its capture (or configured now), as a message; None when
+/// they agree or either is unknown.
+pub fn mismatch(stamped: &Setup, p: &Predicted) -> Option<String> {
+    let mut diffs = Vec::new();
+    if let Some(provider) = p.provider.as_deref()
+        && !stamped.provider.is_empty()
+        && stamped.provider != provider
+    {
+        diffs.push(format!(
+            "provider {} at the capture, {} for the prediction",
+            stamped.provider_label,
+            p.provider_label.as_deref().unwrap_or(provider)
+        ));
+    }
+    if let (Some(a), Some(b)) = (&stamped.motor, &p.motor_file) {
+        if a.name != b.name {
+            diffs.push(format!(
+                "motor file {} at the capture, {} for the prediction",
+                a.name, b.name
+            ));
+        } else if a.sha256.is_some() && b.sha256.is_some() && a.sha256 != b.sha256 {
+            diffs.push(format!(
+                "motor file {} changed since the capture (version {} then, {} now)",
+                a.name,
+                short(a.sha256.as_deref()),
+                short(b.sha256.as_deref())
+            ));
+        }
+    }
+    if let Some(g) = &stamped.grain
+        && g != &p.grain
+    {
+        diffs.push(format!(
+            "grain {g} at the capture, {} for the prediction",
+            p.grain
+        ));
+    }
+    (!diffs.is_empty()).then(|| {
+        format!(
+            "The prediction does not use the motor setup of the capture: {}.",
+            diffs.join("; ")
+        )
+    })
+}
+
+fn short(sha: Option<&str>) -> &str {
+    sha.and_then(|s| s.get(..12)).unwrap_or("unknown")
+}
+
+/// `GET /api/station/simulator` (public, read-only): the one provider the
+/// app shows in its sidebar, with the reason the other is not used.
+async fn get_simulator() -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let offer = tokio::task::spawn_blocking(status).await.ok();
+    let body = match offer {
+        Some(o) => json!({
+            "provider": if o.provider == FLIGHTFORGE { "flightforge" } else { "station" },
+            "inactive_reason": o.inactive_reason,
+            "label": o.label,
+            "program_version": o.program_version,
+            "api_version": o.api_version,
+            "capabilities": if o.provider == FLIGHTFORGE { vec!["predict_burn"] } else { Vec::new() },
+        }),
+        None => json!({"provider": "station", "inactive_reason": "The provider check failed."}),
+    };
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        axum::Json(body),
+    )
+        .into_response()
+}
+
+pub const SIMULATOR_PATH: &str = "/api/station/simulator";
+
+pub fn routes() -> axum::Router<std::sync::Arc<crate::state::AppState>> {
+    axum::Router::new()
+        .route(SIMULATOR_PATH, axum::routing::get(get_simulator))
+        .merge(settings::routes())
+}
+
+/// Checks the provider once at start, off the executor, so captures have a
+/// stamp and the first prediction does not wait for it.
+pub fn spawn_initial_check() {
+    tokio::task::spawn_blocking(|| {
+        let offer = status();
+        log::info!(
+            "Motor provider: {} ({})",
+            offer.label,
+            offer.inactive_reason
+        );
+    });
+}

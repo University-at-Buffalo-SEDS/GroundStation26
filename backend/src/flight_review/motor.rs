@@ -201,13 +201,17 @@ pub(crate) fn hybrid_model_prediction(report: &BurnReport) -> Option<Predicted> 
             report.tank_psi_at_ignition?,
             99_000.0,
         )
+        .ok()
     })?;
     let sigma = crate::apogee_planner::hybrid_fit::SPEC_IMPULSE_SIGMA_REL;
     Some(Predicted {
         model: "hybrid_model".into(),
         label: format!(
-            "Hybrid motor model ({} grain, fill {:.2} kg, tank {:.1} °C)",
-            p.grain, p.fill_kg, p.tank_c
+            "{} ({} grain, fill {:.2} kg, tank {:.1} °C)",
+            p.provider_label.as_deref().unwrap_or("Hybrid motor model"),
+            p.grain,
+            p.fill_kg,
+            p.tank_c
         ),
         total_impulse_ns: Some((p.impulse_ns * 10.0).round() / 10.0),
         impulse_sigma_ns: Some((p.impulse_ns * sigma * 10.0).round() / 10.0),

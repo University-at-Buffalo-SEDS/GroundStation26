@@ -1590,7 +1590,8 @@ pub struct Loaded {
     pub spec: Value,
     pub data: ModelData,
     flight: Params,
-    fire_grain: String,
+    /// The spec's `fire_grain_default`, when it names a grain of `grains`; no fallback.
+    fire_grain: Option<String>,
 }
 
 impl Loaded {
@@ -1604,11 +1605,12 @@ impl Loaded {
         let profile = AbsProfile::from_json(&read_data_file(dir, GRAIN_FILE)?)
             .map_err(|_| bad(GRAIN_FILE, "not a grain profile".into()))?;
         let flight = Params::from_spec(&spec, None, true).map_err(|e| bad(SPEC_FILE, e))?;
-        let fire_grain = spec["fire_grain_default"]
-            .as_str()
-            .unwrap_or("cylindrical_preset")
-            .to_string();
-        Params::from_spec(&spec, Some(&fire_grain), true).map_err(|e| bad(SPEC_FILE, e))?;
+        // No silent default grain: a spec without `fire_grain_default` has none, and the station asks for one
+        // (docs/motor-provider.md).
+        let fire_grain = spec["fire_grain_default"].as_str().map(str::to_string);
+        if let Some(grain) = &fire_grain {
+            Params::from_spec(&spec, Some(grain), true).map_err(|e| bad(SPEC_FILE, e))?;
+        }
         Ok(Self {
             spec,
             data: ModelData::new(cea, profile),
@@ -1638,9 +1640,10 @@ impl Loaded {
         self.spec["flight_grain"].as_str().unwrap_or_default()
     }
 
-    /// The grain the archive's fires burned unless their record says otherwise.
-    pub fn fire_grain(&self) -> &str {
-        &self.fire_grain
+    /// The grain the archive's fires burned unless their record says otherwise: the spec's `fire_grain_default`,
+    /// None when it names none.
+    pub fn fire_grain(&self) -> Option<&str> {
+        self.fire_grain.as_deref()
     }
 }
 

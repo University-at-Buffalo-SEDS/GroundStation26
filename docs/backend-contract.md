@@ -1,5 +1,35 @@
 # Backend contract
 
+## Motor provider and grain
+
+Full description: [motor-provider.md](motor-provider.md).
+
+- `GET /api/station/simulator` (public, read-only, `no-store`):
+  `{provider, inactive_reason, label, program_version, api_version, capabilities}`.
+  `provider` is `flightforge` (FlightForge is installed and answers) or
+  `station` (the built-in model); the app shows one sidebar entry for it.
+  `inactive_reason` says why the other is not used. Older stations omit the
+  route (404 or the web shell): treat as `station`.
+- `GET /api/station/motor-prediction` (ViewData) and `PUT` (SendCommands,
+  `{expected_revision, values: {id: string|null}}`): the provider and a
+  generic list of `select` settings (`motor_grain`, and `flightforge_motor`
+  with FlightForge), each `{id, label, section, group, type, options: [{value,
+  label, disabled, reason}], value, default, configured, help,
+  edit_permission, editable, updated_at_ms, updated_by}`, plus `setup`
+  `{provider, provider_label, motor: {name, sha256}, grain, grain_source,
+  refusal}`: what a prediction uses now. The pre-fire checklist shows
+  `setup.grain` read-only; it is set only on this card. Both ids are in
+  `/api/station/settings/access`.
+- Burn reports: `predicted` adds `provider`, `provider_label`, `motor_file:
+  {name, sha256}` and `grain_source` (`record`, `setting`,
+  `motor_file_default`); the report adds `predicted_unavailable` (why there is
+  no prediction) and `motor_setup` (the capture's stamp); a prediction made
+  with another provider, motor file version or grain than the stamp has the
+  warning flag `motor_setup_mismatch`.
+- Live prediction: the motor prediction block adds `provider_burn`
+  `{key, predicted, reason, computed_ms, computing}` and `motor_setup`.
+- Captures: `details.motor_setup` holds the setup at the capture's start.
+
 ## 1000 kg input selection
 
 The DAQ's 1000 kg (thrust) input is a station setting, `kg1000_input`, in

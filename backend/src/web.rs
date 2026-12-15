@@ -350,6 +350,7 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         .merge(crate::fire_archive::routes())
         .merge(crate::proximity_lock::routes())
         .merge(crate::station_parameters::routes())
+        .merge(crate::motor_provider::routes())
         .merge(crate::settings_access::routes())
         .merge(crate::recovery_search::routes())
         .merge(crate::radio_reject_test::routes())

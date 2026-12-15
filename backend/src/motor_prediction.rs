@@ -627,6 +627,23 @@ pub(crate) fn refresh(
     p.created_ms = now;
     p.compute_ms = started.elapsed().as_millis() as u64;
     let env = compute::environment(&input);
+    // The provider's burn for the same conditions (FlightForge or the built-in model, with the motor file and
+    // grain; docs/motor-provider.md), computed in its own thread so this never waits for FlightForge.
+    crate::motor_provider::live::request(
+        crate::motor_provider::BurnQuery {
+            fill_kg: b.fill_kg,
+            tank_c: b.tank_temp_c,
+            supercharge_psig: b.supercharge_psi,
+            ambient_pa: crate::apogee_planner::flight::atmosphere(
+                env.site_msl_m,
+                env.temp_offset_k,
+                env.p_sl_pa,
+            )
+            .1,
+            record_grain: None,
+        },
+        now,
+    );
     let liftoff_s =
         crate::apogee_planner::flight::fly(&input.cfg, &env, &motor, input.dt).liftoff_s;
     let ignition_s = p
@@ -980,6 +997,11 @@ fn block(inner: &Inner, setting: &str, mode: crate::station_mode::Mode, now: i64
             "comparison": comparison,
         },
         "overlays": p.map(|p| overlays(p, &inner.buf, act, cell_index)).unwrap_or(Value::Array(Vec::new())),
+        // The motor provider's burn for the basis conditions and the setup it uses (docs/motor-provider.md).
+        "provider_burn": crate::motor_provider::live::latest(),
+        "motor_setup": crate::motor_provider::last_status().map(|o| {
+            crate::motor_provider::setup_for(&o, &crate::motor_provider::settings::chosen(), None)
+        }),
     })
 }
 

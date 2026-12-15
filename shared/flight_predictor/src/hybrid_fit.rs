@@ -91,14 +91,16 @@ pub fn fire_data(model: &Loaded, inputs: &[FitInput]) -> Vec<FireData> {
     inputs
         .iter()
         .filter(|f| f.thrust.len() >= 5 && f.fill_kg > 0.1 && f.impulse_ns > 0.0)
-        .map(|f| {
+        .filter_map(|f| {
             let (tank_c, sc) = conditions(f.tank_psi_at_ignition, f.supercharge_psi, f.ambient_c);
+            // The fire's own grain, else the spec's default; a fire with neither is left out of the fit rather
+            // than fitted with a guessed grain.
             let grain = f
                 .grain
                 .clone()
                 .filter(|g| model.has_grain(g))
-                .unwrap_or_else(|| model.fire_grain().to_string());
-            FireData {
+                .or_else(|| model.fire_grain().map(str::to_string))?;
+            Some(FireData {
                 id: f.id.clone(),
                 fill_kg: f.fill_kg,
                 tank_c,
@@ -113,7 +115,7 @@ pub fn fire_data(model: &Loaded, inputs: &[FitInput]) -> Vec<FireData> {
                 thrust: f.thrust.clone(),
                 tank: f.tank.clone(),
                 fuel_used_kg: f.fuel_used_kg,
-            }
+            })
         })
         .collect()
 }

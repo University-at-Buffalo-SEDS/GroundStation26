@@ -305,6 +305,19 @@ pub const ENTRIES: &[Entry] = &[
         label: "Physical panel",
         requires: &[&[Admin]],
     },
+    // PUT /api/station/motor-prediction (motor_provider/settings.rs).
+    Entry {
+        id: "motor_grain",
+        section: "mission",
+        label: "Motor grain",
+        requires: &[&[SendCommands]],
+    },
+    Entry {
+        id: "flightforge_motor",
+        section: "mission",
+        label: "FlightForge motor",
+        requires: &[&[SendCommands]],
+    },
     // POST /api/system/power: reboot, power off.
     Entry {
         id: "station_power",

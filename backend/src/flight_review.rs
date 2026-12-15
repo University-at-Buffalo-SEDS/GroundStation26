@@ -179,6 +179,17 @@ fn archive_report(
     curve: Vec<[f64; 2]>,
     t0: i64,
 ) -> BurnReport {
+    let rerun = match record.fill_kg {
+        Some(fill) => {
+            let (tank_c, sc) = crate::apogee_planner::hybrid_fit::conditions(
+                record.tank_psi_at_ignition,
+                record.supercharge_psi,
+                record.ambient_c,
+            );
+            burn_report::predict_for(fill, tank_c, sc, record.grain.as_deref(), 99_000.0)
+        }
+        None => Err("The record has no fill reading for a prediction.".to_owned()),
+    };
     let peak = curve.iter().map(|p| p[1]).fold(0.0, f64::max);
     let above: Vec<f64> = curve
         .iter()
@@ -244,15 +255,10 @@ fn archive_report(
         tank_secondary_curve: Vec::new(),
         chamber_pressure_source: None,
         chamber_secondary_curve: Vec::new(),
-        // the hybrid motor model for the archived conditions (fill, tank, supercharge, ambient, grain)
-        predicted: record.fill_kg.and_then(|fill| {
-            let (tank_c, sc) = crate::apogee_planner::hybrid_fit::conditions(
-                record.tank_psi_at_ignition,
-                record.supercharge_psi,
-                record.ambient_c,
-            );
-            burn_report::predict_for(fill, tank_c, sc, record.grain.as_deref(), 99_000.0)
-        }),
+        // the motor provider for the archived conditions (fill, tank, supercharge, ambient, the record's grain)
+        predicted: rerun.as_ref().ok().cloned(),
+        predicted_unavailable: rerun.err(),
+        motor_setup: None,
         tank_psi_max: record.tank_psi_max,
         phases: record.phases.clone(),
         environment: record.conditions(),

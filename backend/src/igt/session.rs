@@ -202,6 +202,7 @@ pub(crate) fn load_persisted(state: &AppState) {
     crate::sim_weather::load(state, dir.clone());
     crate::proximity_lock::load(state, dir.clone());
     crate::station_parameters::load(state, &dir);
+    crate::motor_provider::settings::load(dir.clone());
     crate::recovery_search::load(state, dir);
 }
 pub(super) async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {

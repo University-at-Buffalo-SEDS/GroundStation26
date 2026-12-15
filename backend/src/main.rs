@@ -136,6 +136,7 @@ mod mission_phase;
 mod mission_sync;
 mod model_learning;
 mod motor_prediction;
+mod motor_provider;
 mod network_health;
 mod network_stamp;
 mod network_traffic;
@@ -654,6 +655,7 @@ async fn main() -> anyhow::Result<()> {
 
     // A fill or GSE set point above its regulator's set pressure: warn only.
     station_parameters::supply_warnings::spawn_monitor(state.clone());
+    motor_provider::spawn_initial_check();
 
     // The modeled testing boards exist only in a Testing+simulation boot
     // (testing_board_lifecycle::eligible), which never switches mode in

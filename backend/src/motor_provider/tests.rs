@@ -1,0 +1,523 @@
+//! The motor provider with a fake FlightForge program (a shell script with
+//! invented answers: no motor data, CEA table or fire result is in them).
+use super::settings::{self, Chosen};
+use super::*;
+use crate::auth::{AuthPrincipal, CalibrationAccess, CommandAccess, Permissions};
+use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::AtomicBool;
+
+const DESCRIBE: &str = r#"{"api":"flightforge.station","version":1,"minor":0,"ok":true,"op":"describe","program":{"name":"flightforge","version":"9.9.9"},"motors":[{"name":"MOTOR","use":"static fire","identity":{"sha256":"SHA"},"grains":[{"name":"star"},{"name":"round"}],"grain_default":null,"problem":null},{"name":"Broken","use":null,"identity":null,"grains":[],"grain_default":null,"problem":"motors/Broken/motor.json is not JSON."}],"problem":null}"#;
+const PREDICT: &str = r#"{"api":"flightforge.station","version":1,"minor":0,"ok":true,"op":"predict_burn","program":{"name":"flightforge","version":"9.9.9"},"motor":{"name":"MOTOR","use":"static fire","identity":{"sha256":"SHA"}},"grain":"GRAIN","inputs":{},"summary":{"impulse_ns":1234.5,"burn_time_s":2.5,"peak_thrust_n":900.0,"termination":"fuel_burnout"},"liquid_burn_s":1.5,"vapor_burn_s":1.0,"transition_s":1.5,"curve":[[0.0,0.0],[0.05,500.0],[0.1,900.0]],"tank_curve":[[0.0,700.0]],"chamber_curve":[[0.0,300.0]]}"#;
+
+/// A folder with a fake FlightForge whose answers are `describe` and `predict`
+/// (the grain the station asked for replaces GRAIN); it logs each request.
+fn fake(name: &str, motor: &str, body: &str) -> Config {
+    let dir =
+        std::env::temp_dir().join(format!("gs-fake-flightforge-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    let program = dir.join("flightforge");
+    std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.join("describe.json"), DESCRIBE.replace("MOTOR", motor)).unwrap();
+    std::fs::write(dir.join("predict.json"), PREDICT.replace("MOTOR", motor)).unwrap();
+    Config {
+        program,
+        data_dir: dir.join("data"),
+        timeout: Duration::from_secs(5),
+    }
+}
+
+/// The usual fake: reads the request, answers by its op.
+fn answering(name: &str, motor: &str) -> Config {
+    fake(
+        name,
+        motor,
+        r#"d=$(dirname "$0"); req=$(cat); printf '%s\n' "$req" >> "$d/requests.log"
+[ "$1 $2" = "station --data" ] || exit 9
+case "$req" in
+  *'"describe"'*) cat "$d/describe.json" ;;
+  *'"predict_burn"'*) g=$(printf '%s' "$req" | sed 's/.*"grain":"\([^"]*\)".*/\1/'); sed "s/GRAIN/$g/" "$d/predict.json" ;;
+esac"#,
+    )
+}
+
+fn requests(cfg: &Config) -> String {
+    std::fs::read_to_string(cfg.program.parent().unwrap().join("requests.log")).unwrap_or_default()
+}
+
+fn query() -> BurnQuery {
+    BurnQuery {
+        fill_kg: 6.5,
+        tank_c: 18.0,
+        supercharge_psig: 0.0,
+        ambient_pa: 99_000.0,
+        record_grain: None,
+    }
+}
+
+fn chosen(grain: Option<&str>, motor: Option<&str>) -> Chosen {
+    Chosen {
+        grain: grain.map(str::to_owned),
+        flightforge_motor: motor.map(str::to_owned),
+    }
+}
+
+#[test]
+fn without_the_program_the_built_in_model_is_offered_with_the_reason() {
+    let cfg = Config {
+        program: "/nonexistent/flightforge".into(),
+        data_dir: "/nonexistent".into(),
+        timeout: Duration::from_secs(1),
+    };
+    let offer = check(&cfg);
+    assert_eq!(offer.provider, BUILT_IN);
+    assert_eq!(offer.label, "Built-in model");
+    assert!(
+        offer
+            .inactive_reason
+            .contains("no program at /nonexistent/flightforge"),
+        "{}",
+        offer.inactive_reason
+    );
+}
+
+#[test]
+fn flightforge_is_offered_with_its_motors_and_grains() {
+    let cfg = answering("describe", "DescribeMotor");
+    let offer = check(&cfg);
+    assert_eq!(offer.provider, FLIGHTFORGE, "{offer:?}");
+    assert_eq!(offer.label, "FlightForge 9.9.9");
+    assert_eq!(offer.api_version, Some(1));
+    assert_eq!(offer.motors.len(), 2);
+    let m = &offer.motors[0];
+    assert_eq!(m.file.name, "DescribeMotor");
+    assert_eq!(m.file.sha256.as_deref(), Some("SHA"));
+    assert_eq!(m.grains, ["star", "round"]);
+    assert_eq!(m.grain_default, None);
+    assert!(offer.motors[1].problem.is_some());
+    assert!(requests(&cfg).contains(r#""api":"flightforge.station""#));
+}
+
+#[test]
+fn a_prediction_carries_provider_motor_file_and_grain() {
+    let cfg = answering("predict", "PredictMotor");
+    let offer = check(&cfg);
+    let p = predict_with(
+        &cfg,
+        &offer,
+        &chosen(Some("star"), Some("PredictMotor")),
+        &query(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(p.provider.as_deref(), Some(FLIGHTFORGE));
+    assert_eq!(p.provider_label.as_deref(), Some("FlightForge 9.9.9"));
+    assert_eq!(p.grain, "star");
+    assert_eq!(p.grain_source.as_deref(), Some(GRAIN_FROM_SETTING));
+    let file = p.motor_file.as_ref().unwrap();
+    assert_eq!(
+        (file.name.as_str(), file.sha256.as_deref()),
+        ("PredictMotor", Some("SHA"))
+    );
+    assert_eq!(p.impulse_ns, 1234.5);
+    assert_eq!(p.curve.len(), 3);
+    assert_eq!(p.liquid_burn_s, Some(1.5));
+    let log = requests(&cfg);
+    assert!(log.contains(r#""grain":"star""#) && log.contains(r#""motor":"PredictMotor""#));
+    assert!(log.contains(r#""fill_kg":6.5"#), "{log}");
+
+    // A saved fire's own grain beats the setting.
+    let mut q = query();
+    q.record_grain = Some("round".into());
+    let p = predict_with(
+        &cfg,
+        &offer,
+        &chosen(Some("star"), Some("PredictMotor")),
+        &q,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        (p.grain.as_str(), p.grain_source.as_deref()),
+        ("round", Some(GRAIN_FROM_RECORD))
+    );
+}
+
+#[test]
+fn no_grain_and_no_default_refuses_instead_of_guessing() {
+    let cfg = answering("nograin", "NoGrainMotor");
+    let offer = check(&cfg);
+    let why = predict_with(
+        &cfg,
+        &offer,
+        &chosen(None, Some("NoGrainMotor")),
+        &query(),
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        why.starts_with("No grain: the motor file NoGrainMotor has no grain default"),
+        "{why}"
+    );
+    assert!(why.contains("star, round"), "{why}");
+    let why = predict_with(
+        &cfg,
+        &offer,
+        &chosen(Some("cylinder"), Some("NoGrainMotor")),
+        &query(),
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        why.contains("Motor grain setting cylinder is not defined"),
+        "{why}"
+    );
+    // Nothing was run for a refused prediction.
+    assert!(!requests(&cfg).contains("predict_burn"));
+}
+
+#[test]
+fn several_motors_need_the_motor_setting_and_a_broken_one_says_why() {
+    let cfg = answering("motors", "MotorsMotor");
+    let mut offer = check(&cfg);
+    // Broken is not usable, so the one usable motor is chosen without the setting.
+    assert_eq!(
+        resolve_motor(&offer, None).unwrap().file.name,
+        "MotorsMotor"
+    );
+    let why = resolve_motor(&offer, Some("Broken")).unwrap_err();
+    assert!(why.contains("is not JSON"), "{why}");
+    offer.motors[1].problem = None;
+    let why = resolve_motor(&offer, None).unwrap_err();
+    assert!(why.contains("Choose the FlightForge motor"), "{why}");
+    let why = resolve_motor(&offer, Some("Other")).unwrap_err();
+    assert!(why.contains("not in FlightForge's data folder"), "{why}");
+}
+
+#[test]
+fn grain_resolution_order_is_record_setting_file_default() {
+    let m = OfferedMotor {
+        file: MotorFile {
+            name: "m.json".into(),
+            sha256: None,
+        },
+        grains: vec!["a".into(), "b".into()],
+        grain_default: Some("a".into()),
+        ..OfferedMotor::default()
+    };
+    assert_eq!(
+        resolve_grain(&m, None, None).unwrap(),
+        ("a".into(), GRAIN_FROM_MOTOR_FILE)
+    );
+    assert_eq!(
+        resolve_grain(&m, None, Some("b")).unwrap(),
+        ("b".into(), GRAIN_FROM_SETTING)
+    );
+    assert_eq!(
+        resolve_grain(&m, Some("b"), Some("a")).unwrap(),
+        ("b".into(), GRAIN_FROM_RECORD)
+    );
+    assert!(
+        resolve_grain(&m, Some("z"), None)
+            .unwrap_err()
+            .contains("record's grain z")
+    );
+    let no_default = OfferedMotor {
+        grain_default: None,
+        ..m
+    };
+    assert!(
+        resolve_grain(&no_default, None, None)
+            .unwrap_err()
+            .starts_with("No grain")
+    );
+}
+
+#[test]
+fn refusals_and_broken_answers_are_errors_that_name_the_program() {
+    let cases = [
+        (
+            "refused",
+            r#"cat >/dev/null; echo '{"api":"flightforge.station","version":1,"ok":false,"error":{"code":"input","message":"oxidizer_mass_kg must be from 1 to 50, not 0.5."}}'"#,
+            "FlightForge refused (input): oxidizer_mass_kg must be",
+        ),
+        (
+            "notjson",
+            "cat >/dev/null; echo hello",
+            "gave an answer that is not JSON",
+        ),
+        (
+            "version",
+            r#"cat >/dev/null; echo '{"api":"flightforge.station","version":2,"ok":true}'"#,
+            "speaks station API version 2; this station needs 1",
+        ),
+        (
+            "status",
+            "cat >/dev/null; exit 3",
+            "ended with exit status: 3 without an answer",
+        ),
+        (
+            "otherapi",
+            r#"cat >/dev/null; echo '{"api":"other","version":1,"ok":true}'"#,
+            "does not speak the station API",
+        ),
+    ];
+    for (name, body, want) in cases {
+        let cfg = fake(name, "X", body);
+        let why = flightforge::call(&cfg, &json!({}), cfg.timeout, None).unwrap_err();
+        assert!(why.contains(want), "{name}: {why}");
+        if name != "refused" {
+            assert!(
+                why.contains(&cfg.program.display().to_string()),
+                "{name}: {why}"
+            );
+        }
+    }
+    // FlightForge installed but not answering: the built-in model, with the reason.
+    let offer = check(&fake("broken-offer", "X", "cat >/dev/null; echo hello"));
+    assert_eq!(offer.provider, BUILT_IN);
+    assert!(
+        offer
+            .inactive_reason
+            .starts_with("FlightForge is installed but not usable")
+    );
+}
+
+#[test]
+fn a_late_run_is_killed_at_the_timeout() {
+    let mut cfg = fake("slow", "X", "cat >/dev/null; sleep 30; echo late");
+    cfg.timeout = Duration::from_millis(500);
+    let started = Instant::now();
+    let why = flightforge::call(&cfg, &json!({}), cfg.timeout, None).unwrap_err();
+    assert!(why.contains("did not answer within"), "{why}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_cancelled_run_is_killed_at_once() {
+    let cfg = fake("cancel", "X", "cat >/dev/null; sleep 30; echo late");
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let started = Instant::now();
+    let why = flightforge::call(&cfg, &json!({}), cfg.timeout, Some(&cancel)).unwrap_err();
+    assert_eq!(why, "the run was cancelled");
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn an_answer_over_the_limit_is_refused() {
+    let cfg = fake(
+        "huge",
+        "X",
+        "cat >/dev/null; head -c 9000000 /dev/zero | tr '\\0' 'x'",
+    );
+    let why = flightforge::call(&cfg, &json!({}), cfg.timeout, None).unwrap_err();
+    assert!(why.contains("more than 8 MiB"), "{why}");
+}
+
+#[test]
+fn a_mismatch_with_the_stamped_setup_is_named() {
+    let stamped = Setup {
+        provider: FLIGHTFORGE.into(),
+        provider_label: "FlightForge 9.9.9".into(),
+        motor: Some(MotorFile {
+            name: "M".into(),
+            sha256: Some("aaaaaaaaaaaaaaaa".into()),
+        }),
+        grain: Some("star".into()),
+        ..Setup::default()
+    };
+    let mut p = Predicted {
+        grain: "star".into(),
+        provider: Some(FLIGHTFORGE.into()),
+        motor_file: stamped.motor.clone(),
+        ..Predicted::default()
+    };
+    assert_eq!(mismatch(&stamped, &p), None);
+    p.grain = "round".into();
+    p.motor_file.as_mut().unwrap().sha256 = Some("bbbbbbbbbbbbbbbb".into());
+    let why = mismatch(&stamped, &p).unwrap();
+    assert!(
+        why.contains("grain star at the capture, round for the prediction"),
+        "{why}"
+    );
+    assert!(why.contains("changed since the capture"), "{why}");
+    p.provider = Some(BUILT_IN.into());
+    assert!(
+        mismatch(&stamped, &p)
+            .unwrap()
+            .contains("provider FlightForge 9.9.9 at the capture")
+    );
+}
+
+#[test]
+fn the_stamp_reads_back_from_capture_details() {
+    let setup = Setup {
+        provider: BUILT_IN.into(),
+        grain: Some("star".into()),
+        ..Setup::default()
+    };
+    let details = json!({"sequence": 1, "motor_setup": setup});
+    assert_eq!(stamped(&details), Some(setup));
+    assert_eq!(stamped(&json!({"sequence": 1})), None);
+}
+
+#[test]
+fn newer_live_conditions_cancel_the_run_going() {
+    let live = live::Live::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let first_tx = tx.clone();
+    live.request_with(query(), 1, move |_, cancel| {
+        while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        first_tx.send("first cancelled").unwrap();
+        Err("cancelled".into())
+    });
+    let mut q = query();
+    q.fill_kg = 7.0;
+    live.request_with(q, 2, move |_, _| {
+        tx.send("second ran").unwrap();
+        Ok(Predicted {
+            grain: "star".into(),
+            ..Predicted::default()
+        })
+    });
+    let mut seen = vec![
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+    ];
+    seen.sort_unstable();
+    assert_eq!(seen, ["first cancelled", "second ran"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while live.latest().computing && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let burn = live.latest();
+    assert_eq!(burn.predicted.unwrap().grain, "star");
+    assert_eq!(burn.computed_ms, Some(2));
+    assert!(burn.key.unwrap().starts_with("7.000|"));
+}
+
+fn principal(send_commands: bool) -> AuthPrincipal {
+    AuthPrincipal {
+        roles: vec![],
+        username: Some("operator".into()),
+        permissions: Permissions {
+            view_data: true,
+            send_commands,
+            ..Permissions::default()
+        },
+        expires_at_ms: None,
+        anonymous: false,
+        session_type: Some("session".into()),
+        command_access: CommandAccess::default(),
+        calibration_access: CalibrationAccess::default(),
+    }
+}
+
+fn ff_offer() -> Offer {
+    let mut offer = builtin::offer(String::new());
+    offer.provider = FLIGHTFORGE;
+    offer.label = "FlightForge 9.9.9".into();
+    offer.unavailable = None;
+    offer.motors = vec![
+        OfferedMotor {
+            file: MotorFile {
+                name: "A".into(),
+                sha256: Some("s".into()),
+            },
+            grains: vec!["star".into(), "round".into()],
+            grain_default: Some("round".into()),
+            ..OfferedMotor::default()
+        },
+        OfferedMotor {
+            file: MotorFile {
+                name: "B".into(),
+                sha256: None,
+            },
+            problem: Some("motors/B/case.yaml cannot be read".into()),
+            ..OfferedMotor::default()
+        },
+    ];
+    offer
+}
+
+#[test]
+fn the_settings_list_offers_the_motor_files_grains_as_selects() {
+    let dir = std::env::temp_dir().join(format!("gs-motor-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    settings::load(dir.clone());
+    let offer = ff_offer();
+    let view = settings::view(&offer, Some(&principal(true)));
+    assert_eq!(view["provider"]["id"], FLIGHTFORGE);
+    let list = view["settings"].as_array().unwrap();
+    assert_eq!(list[0]["id"], settings::FLIGHTFORGE_MOTOR);
+    assert_eq!(list[0]["type"], "select");
+    assert_eq!(list[0]["options"][1]["disabled"], true);
+    assert_eq!(
+        list[0]["options"][1]["reason"],
+        "motors/B/case.yaml cannot be read"
+    );
+    // B is broken, so A is the motor and its grains are offered.
+    assert_eq!(list[1]["id"], settings::GRAIN);
+    assert_eq!(list[1]["options"][0]["value"], "star");
+    assert_eq!(
+        list[1]["options"][1]["label"],
+        "round (the motor file's default)"
+    );
+    assert_eq!(view["setup"]["grain"], "round");
+    assert_eq!(view["setup"]["grain_source"], GRAIN_FROM_MOTOR_FILE);
+
+    let body = |rev: u64, v: Value| json!({"expected_revision": rev, "values": v}).to_string();
+    let put = |p: &AuthPrincipal, b: String| settings::update(&offer, p, b.as_bytes(), 5);
+    let err = put(&principal(false), body(0, json!({"motor_grain": "star"}))).unwrap_err();
+    assert_eq!(err.0, StatusCode::FORBIDDEN);
+    let err = put(
+        &principal(true),
+        body(0, json!({"motor_grain": "cylinder"})),
+    )
+    .unwrap_err();
+    assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(err.1.contains("choose one of: star, round"), "{}", err.1);
+    let err = put(&principal(true), body(0, json!({"flightforge_motor": "B"}))).unwrap_err();
+    assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let err = put(&principal(true), body(0, json!({"other": "x"}))).unwrap_err();
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    let entries = put(
+        &principal(true),
+        body(0, json!({"motor_grain": "star", "flightforge_motor": "A"})),
+    )
+    .unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(settings::chosen(), chosen(Some("star"), Some("A")));
+    let err = put(&principal(true), body(0, json!({"motor_grain": null}))).unwrap_err();
+    assert_eq!(err.0, StatusCode::CONFLICT);
+    // Saved beside the station database, and read again at start.
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("motor_prediction_settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["chosen"]["grain"], "star");
+    assert_eq!(saved["audit"][0]["by"], "operator");
+    settings::load(dir.clone());
+    assert_eq!(settings::chosen().grain.as_deref(), Some("star"));
+    let view = settings::view(&offer, Some(&principal(false)));
+    assert_eq!(view["settings"][1]["editable"], false);
+    assert_eq!(view["setup"]["grain_source"], GRAIN_FROM_SETTING);
+    // The built-in provider lists the grain only.
+    let builtin = builtin::offer("FlightForge is not installed.".into());
+    let ids: Vec<&str> = settings::ids(&builtin);
+    assert_eq!(ids, [settings::GRAIN]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+use axum::http::StatusCode;

@@ -6,6 +6,11 @@ repository, release, container image, replay bundle or export. The ground
 station, the firmware simulator and the tools read them from one local folder
 when they run. Everything builds and starts without them.
 
+When the FlightForge program is installed the station predicts burns with it instead
+of the built-in model, and the grain is an explicit setting; see
+[motor-provider.md](motor-provider.md). FlightForge keeps its own private data folder
+(`data/flightforge`).
+
 ## The folder
 
 | File | Needed for |
@@ -93,7 +98,7 @@ recovery and replay do not use the model. The rest:
 | Live prediction before launch | No targets and no estimate with "physics"; the motor section shows the reason. |
 | Live prediction in flight and after landing | Works: the path and the landing area need no motor. |
 | Motor prediction and the watch | No prediction, with the reason. The measured burn is still shown. |
-| Burn reports and flight review | The measured burn is complete; there is no predicted curve or comparison with the model. |
+| Burn reports and flight review | The measured burn is complete; there is no predicted curve or comparison with the model (`predicted_unavailable` says why), unless FlightForge is installed ([motor-provider.md](motor-provider.md)). |
 | Fire archive | Works; a fire's grain cannot be changed (409 with the reason). |
 | Integrated ground test | Streams the measured 2026-11-16 curve, and names it and the reason as its source, when there is no live prediction. |
 | Simulated GSE plant | The pilot valve's liquid flow is the fixed `pilot_liquid_kg_s`. |
