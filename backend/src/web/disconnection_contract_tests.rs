@@ -190,6 +190,8 @@ async fn a_linked_admin_note_reviews_only_the_board_outage_and_drops_off_an_inde
         StatusCode::OK
     );
     let reviewed = state.alert_conditions.snapshot();
+    assert!(reviewed.complete, "paired HTTP fixture needs confirmed journal evidence");
+    assert!(reviewed.persistence_error.is_none());
     assert_eq!(
         reviewed.active_display_occurrence_ids,
         initial.active_display_occurrence_ids

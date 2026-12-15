@@ -20,6 +20,9 @@ async fn published_old_reading_and_verified_outage_group_once_across_identical_t
     board(&state, BoardKey::Vb, ConditionState::Active, 20);
     publish_degraded(&state);
     let first = state.alert_conditions.snapshot();
+    assert!(first.complete, "the real journal fixture must confirm published transitions");
+    assert!(first.persistence_error.is_none());
+    assert!(first.awaiting_evidence.is_empty());
     let error_id = active_id(&first, Key::TankOverpressureProtectionDegraded);
     let outage_id = active_id(&first, Key::BoardOffline(BoardKey::Vb));
     let serialized = serde_json::to_value(&first).unwrap();
