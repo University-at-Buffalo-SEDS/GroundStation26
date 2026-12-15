@@ -220,3 +220,7 @@ mod tests {
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "recordings/replay_tests.rs"]
+mod replay_tests;
