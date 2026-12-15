@@ -1,0 +1,24 @@
+# Checking timestamps in an offline recording
+
+Use `tools/recording_cadence.py` on one known recording/boot and one exact stream at a time. The examples use invented desk-scale labels. The tool opens the supplied CSV read-only and prints JSON to standard output. It needs Python 3.10+ and the checkout’s existing bounded SD CSV reader.
+
+```sh
+python3 tools/recording_cadence.py full.csv --station Desk Weight --gap-ms 25
+python3 tools/recording_cadence.py board.csv --sd desk --gap-ms 0.25
+python3 tools/recording_cadence.py resolved.csv --station Desk Weight --origin network --gap-ms 25
+python3 tools/recording_cadence.py resolved.csv --station Desk Weight --origin sd --gap-ms 25
+```
+
+The original station receipt CSV supplies a receiver timestamp and, on current exports, the optional packet source timestamp. They are separate millisecond axes. A shared receiver stamp with advancing packet stamps can reflect batching or timestamp resolution. The paired-clock counters compare neighboring rows without subtracting timestamps from different clocks. One CSV row can contain multiple values, a repeated published value or an unavailable value. A recording row ID identifies a stored row. The ordinary network CSV has no conversion identifier that can be joined to board SD record sequence.
+
+The resolved export can combine network and SD rows. It requires an explicit `--origin` selection and recognizes the source from each matching row’s `provenance_json.origin`. A missing or unrecognized origin stops the audit. The report includes both source counts for the specified sender and data type. Network selection describes the included packet and receiver timestamps in resolved file order. The resolver can omit network rows covered by SD and orders the result by resolved UTC. Use the original station receipt CSV to examine arrival order and all originally retained station rows.
+
+SD selection reports the published SD source stamp in milliseconds, separately from the original raw SD tick clock. Derived or aggregated rows can occur in this projection. Rows with ambiguous provenance or without a board, boot, stream or clock type have no verified source interval. A change of any of those identifiers or of local/network time starts a separate interval series. The audit intentionally leaves the overall rate empty when clocks change. No receipt or link rate is assigned to SD rows.
+
+On a board SD CSV the report shows coarse uptime and each row's ticks converted using **that row's** frequency. Conversion-time precision is meaningful only on a raw record whose format declares it. The tool compares the floor of normalized ticks with the same row's millisecond uptime, counts repeated or decreasing sequences, and preserves missing clocks as unknown. Record sequences can be shared by multiple sensor types or rolled over, so it never counts a skipped sequence as a missed conversion. Headerless inputs or files lacking the required format and stream columns are rejected. Legacy files with a valid column header and only coarse uptime can still be inspected.
+
+For each axis, `duplicate_timestamps` includes repeats found anywhere in the selected rows. `equal_adjacent` counts neighboring equal readings; `backward_steps` counts reversals without sorting. Missing or invalid stamps break adjacency. `min_positive_interval_ms`, `mean_positive_interval_ms` and `max_positive_interval_ms` describe forward steps only. A supplied `--gap-ms` counts forward intervals strictly greater than that threshold. No threshold yields a null gap count. The tool never estimates how many samples a gap contained.
+
+`window_row_rate_hz` is (number of selected rows minus one) divided by the elapsed seconds between the first and last timestamps. It is null for missing, invalid or backward stamps, insufficient rows, or zero duration. Equal stamps may be caused by quantization. Gaps, timestamp matches, or similar observed rates cannot prove that two channels correspond to the same acquisition, or that unrecorded conversions were present. Never compare packet time against board uptime without independent clock and session provenance. The implementation retains a set of unique timestamps and sequence numbers for exact duplicate detection; memory grows with the number of distinct values in the selected stream.
+
+Both input modes use the station SD reader’s physical-line limit and a CSV field limit of 8,192 characters. An oversized field stops the audit without printing partial counts. The older `tools/loadcell_investigation/analyze.py::gaps` counts differences in decoded millisecond arrays above both a relative threshold and 200 ms. This inspector also handles sub-millisecond intervals, multiple clock axes and exact duplicate detection directly from CSV. Neither tool measures card write/flush duration or link capacity.
