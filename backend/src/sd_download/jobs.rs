@@ -83,18 +83,12 @@ pub(super) async fn refresh_listing(
     board: Board,
     gate: Gate,
 ) -> Result<Listing, String> {
-    let files = read_listing(manager, router, board, directories(board), gate).await?;
-    let listing = Listing {
-        board: board.sender_id().into(),
-        listed_at_ms: now_ms(),
-        files,
-    };
-    manager
-        .listings
-        .lock()
-        .expect("sd listings")
-        .insert(listing.board.clone(), listing.clone());
-    Ok(listing)
+    read_listing(manager, router, ListingScope::Full(board), gate).await
+}
+
+enum ListingScope {
+    Full(Board),
+    DaqAttempts,
 }
 
 /// A background scan needs only directory zero. A partial scan cannot replace
@@ -104,17 +98,24 @@ pub(super) async fn daq_attempt_files(
     router: Arc<Router>,
     gate: Gate,
 ) -> Result<Vec<RemoteFile>, String> {
-    let files = read_listing(manager, router, Board::DaqBoard, &DIRECTORIES[..1], gate).await?;
-    Ok(files.into_iter().filter(|file| !file.open).collect())
+    let listing = read_listing(manager, router, ListingScope::DaqAttempts, gate).await?;
+    Ok(listing
+        .files
+        .into_iter()
+        .filter(|file| !file.open)
+        .collect())
 }
 
 async fn read_listing(
     manager: &'static Manager,
     router: Arc<Router>,
-    board: Board,
-    dirs: &[&str],
+    scope: ListingScope,
     gate: Gate,
-) -> Result<Vec<RemoteFile>, String> {
+) -> Result<Listing, String> {
+    let (board, dirs) = match scope {
+        ListingScope::Full(board) => (board, directories(board)),
+        ListingScope::DaqAttempts => (Board::DaqBoard, &DIRECTORIES[..1]),
+    };
     if !supports_sd_download(board) {
         return Err(format!("{} does not serve SD downloads", board.as_str()));
     }
@@ -139,7 +140,7 @@ async fn read_listing(
     }
     let _busy = Busy(manager);
     let never = AtomicBool::new(false);
-    async {
+    let files = async {
         let mut stream = BoardStream::open(manager, router, board, &gate, &never).await?;
         let files = list_dirs(
             &mut stream,
@@ -157,7 +158,20 @@ async fn read_listing(
         StreamError::Gate(reason) => reason,
         StreamError::Cancelled => "cancelled".into(),
         StreamError::Other(e) => e,
-    })
+    })?;
+    let listing = Listing {
+        board: board.sender_id().into(),
+        listed_at_ms: now_ms(),
+        files,
+    };
+    if matches!(scope, ListingScope::Full(_)) {
+        manager
+            .listings
+            .lock()
+            .expect("sd listings")
+            .insert(listing.board.clone(), listing.clone());
+    }
+    Ok(listing)
 }
 // ------------------------------------------------------------------- HTTP
 
