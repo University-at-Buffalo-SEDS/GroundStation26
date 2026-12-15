@@ -498,3 +498,23 @@ fn list_preview_keeps_at_most_sixty_mass_points_with_the_last() {
     );
     assert_eq!(records::preview(None), serde_json::json!([]));
 }
+
+#[tokio::test]
+async fn a_running_test_blocks_the_mode_switch_and_end_while_the_fill_starts() {
+    let _mode = crate::runtime_mode::test_support::thread_mode(Mode::Hitl);
+    let state = crate::state::tests::test_app_state().await;
+    state.gse.lock().unwrap().test_now_ms = Some(1_000);
+    assert_eq!(crate::gse::mode_switch_block_reason(&state), None);
+    begin(&state);
+    assert!(crate::gse::mode_switch_block_reason(&state).is_some());
+    advance(&state, 200, false, 0.0, 0.0);
+    observe(&state);
+    assert_eq!(test_state(&state), Some(State::StartingFill));
+    // A fill preparation may already be accepted: End waits for the fill.
+    assert_eq!(
+        command_allowed(&state, &TelemetryCommand::EndFillDumpTest),
+        Some(false)
+    );
+    handle_under_dispatch(&state, &TelemetryCommand::EndFillDumpTest);
+    assert_eq!(test_state(&state), Some(State::StartingFill));
+}

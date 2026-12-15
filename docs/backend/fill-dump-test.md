@@ -50,9 +50,12 @@ during the hold by the existing "a GSE sequence is running" rule).
 | Empty, Ended, Cancelled, Failed, Timed out, Interrupted | final | Dump and Vent stay as they are |
 
 End test (`EndFillDumpTest`, sends nothing) is refused while the fill runs
-(pause or cancel it first). Before any dump it ends **Cancelled**. The
+(pause or cancel it first) and during Starting fill (an accepted fill
+preparation would still open the supply after an End, so End waits until the
+fill begins or the start fails). Before any dump it ends **Cancelled**. The
 six-hour capture limit ends a run **Timed out**; a station restart ends it
-**Interrupted** (never resumed).
+**Interrupted** (never resumed). A station mode switch (which restarts the
+station) is refused while a test runs.
 
 ## Empty
 

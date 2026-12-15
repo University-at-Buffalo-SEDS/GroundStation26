@@ -455,9 +455,15 @@ impl Controller {
     /// Why End test is refused now, if it is.
     pub fn end_refusal(&self, engine: EngineView) -> Option<&'static str> {
         match self.state {
-            State::Filling if engine != EngineView::FillPaused => {
+            // Only a fill that is actually running blocks End; an engine that
+            // stopped by itself (reset, refused) never leaves End stuck.
+            State::Filling if engine == EngineView::Filling => {
                 Some("Pause or cancel the fill before ending the test")
             }
+            // The fill's preparation may already be accepted and would still
+            // open the supply after an End: wait until it begins (then Pause
+            // or Cancel) or fails (at most 60 s).
+            State::StartingFill => Some("The fill is starting; End is offered once it begins"),
             s if s.terminal() => Some("The test has ended"),
             _ => None,
         }

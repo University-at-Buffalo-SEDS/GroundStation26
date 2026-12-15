@@ -363,6 +363,10 @@ pub(crate) fn mode_switch_block_reason(state: &AppState) -> Option<&'static str>
     if cold_flow::runtime_active(&rt) {
         return Some("cold flow is running");
     }
+    // A switch restarts the station, which would end the test as Interrupted.
+    if rt.fill_dump.active() {
+        return Some("a fill and dump test is running; end it first");
+    }
     drop(rt);
     // The switch replaces the qualification the abort is latched in.
     state

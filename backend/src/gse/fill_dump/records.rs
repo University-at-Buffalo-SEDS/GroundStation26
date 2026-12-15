@@ -142,12 +142,30 @@ pub(super) fn live(run: &Run, now: u64) -> serde_json::Value {
     value
 }
 
-pub(super) fn save_async(state: &AppState, record: serde_json::Value) {
+/// Newest save number written per test: a slower earlier write never
+/// replaces a later one (else a finished run could stay non-terminal on disk
+/// and be marked Interrupted at the next start).
+static WRITTEN: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> =
+    std::sync::Mutex::new(None);
+static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The next save number; taken under the GSE lock with the record it numbers.
+pub(super) fn next_save() -> u64 {
+    SAVES.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+}
+
+pub(super) fn save_async(state: &AppState, (number, record): (u64, serde_json::Value)) {
     let root = dir(&crate::recording_export::directory(state));
     let Some(id) = record["id"].as_str().map(str::to_owned) else {
         return;
     };
     let write = move || {
+        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        let newest = written.get_or_insert_with(Default::default);
+        if newest.get(&id).is_some_and(|&n| n > number) {
+            return;
+        }
+        newest.insert(id.clone(), number);
         let path = root.join(format!("{id}.json"));
         let bytes = serde_json::to_vec_pretty(&record).unwrap_or_default();
         if let Err(error) = crate::recording_store::write_atomic(&path, &bytes) {

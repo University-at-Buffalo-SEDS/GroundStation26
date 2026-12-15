@@ -549,7 +549,11 @@ fn after_change(state: &Arc<AppState>) {
         let end_capture = current
             .terminal()
             .then(|| (run.id.clone(), run.controller.state().label().to_owned()));
-        (records::record(run), begin_fill, end_capture)
+        (
+            (records::next_save(), records::record(run)),
+            begin_fill,
+            end_capture,
+        )
     };
     records::save_async(state, record);
     if let Some((key, result)) = end_capture {
@@ -584,8 +588,13 @@ fn spawn_fill(state: &Arc<AppState>, authority: StartAuthority) {
             crate::fill_recording::Authority::Session {
                 token: authority.token.clone(),
                 actor: authority.principal.username.clone(),
+                // Current only while this test still waits for its fill.
                 admission_current: Arc::new(move || {
                     weak.upgrade().map_or(CurrentState::Invalid, |state| {
+                        if state.gse.lock().unwrap().fill_dump.state() != Some(State::StartingFill)
+                        {
+                            return CurrentState::Invalid;
+                        }
                         crate::web::fill_admission_state(&state)
                     })
                 }),

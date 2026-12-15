@@ -516,13 +516,25 @@ fn end_test_rules_in_every_state() {
                 c.end(200_000, EngineView::FillPaused).unwrap();
                 assert_eq!(c.state(), State::Cancelled);
             }
-            State::Closing | State::StartingFill | State::HoldFull => {
+            State::StartingFill => {
+                assert!(result.is_err());
+                assert_eq!(c.state(), State::StartingFill);
+            }
+            State::Closing | State::HoldFull => {
                 assert_eq!(c.state(), State::Cancelled, "{state:?}");
             }
             State::Dumping | State::AbortedRecording => assert_eq!(c.state(), State::Ended),
             _ => unreachable!(),
         }
     }
+}
+
+#[test]
+fn end_is_not_stuck_when_the_fill_stopped_by_itself() {
+    let mut c = filling();
+    assert!(c.end(70_000, EngineView::Filling).is_err());
+    c.end(70_000, EngineView::Idle).unwrap();
+    assert_eq!(c.state(), State::Cancelled);
 }
 
 #[test]

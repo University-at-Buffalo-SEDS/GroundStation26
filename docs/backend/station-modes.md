@@ -163,7 +163,8 @@ before.
   commands whose command list allows `StationMode` (an empty list allows every
   command, as for other commands). Anonymous sessions never may.
 - The station must be idle:
-  - no GSE sequence, supercharge, or claimed or manual valve control;
+  - no GSE sequence, fill and dump test, supercharge, or claimed or manual valve
+    control;
   - no pending Launch;
   - flight state Startup or Idle, and the T clock idle;
   - outputs settled: no pending abort, no cold flow, and no queued abort, valve,
