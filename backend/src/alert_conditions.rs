@@ -168,6 +168,9 @@ pub enum ConditionState {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Record {
     pub key: String,
+    /// Identity of the underlying condition, scoped by the issuing authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
     pub occurrence_id: String,
     pub authority: String,
     pub severity: Severity,
@@ -216,6 +219,10 @@ pub struct Snapshot {
     #[serde(default)]
     pub history_integrity: Option<IntegrityMarker>,
     pub records: Vec<Record>,
+    /// Active rows for display, in the same order as records. The full journal
+    /// retains all severities and all occurrence IDs for history and review.
+    #[serde(default)]
+    pub active_display_occurrence_ids: Vec<String>,
 }
 /// AV-bay boards: a test fire runs without them.
 pub const AV_BAY: [BoardKey; 3] = [BoardKey::Rf, BoardKey::Fc, BoardKey::Pb];
@@ -231,10 +238,36 @@ impl Snapshot {
             })
         };
         self.records.retain(|record| !excluded(&record.key));
+        self.active_display_occurrence_ids = active_display_occurrences(&self.records);
         self.evaluated.retain(|known| !excluded(&known.key));
         self.awaiting_evidence.retain(|key| !excluded(key));
         self
     }
+}
+
+fn active_display_occurrences(records: &[Record]) -> Vec<String> {
+    let active = || {
+        records
+            .iter()
+            .filter(|record| record.state == ConditionState::Active)
+    };
+    let cause = |record: &Record| {
+        record
+            .cause_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty() && id.len() <= 160)
+    };
+    let errors: BTreeSet<_> = active()
+        .filter(|record| record.severity == Severity::Error && cause(record))
+        .map(|record| (&record.authority, &record.cause_id))
+        .collect();
+    active()
+        .filter(|record| {
+            record.severity == Severity::Error
+                || !errors.contains(&(&record.authority, &record.cause_id))
+        })
+        .map(|record| record.occurrence_id.clone())
+        .collect()
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -456,6 +489,7 @@ impl Registry {
             self.occurrence = next;
             Record {
                 key: key.wire(),
+                cause_id: Some(key.wire()),
                 occurrence_id: format!("{}:{next}", self.authority),
                 authority: self.authority.clone(),
                 severity: key.severity(),
@@ -870,6 +904,13 @@ impl Registry {
             .then(|| self.warnings.len() + self.errors.len())
     }
     pub fn snapshot(&self) -> Snapshot {
+        let records: Vec<_> = self
+            .current
+            .values()
+            .chain(self.warnings.iter())
+            .chain(self.errors.iter())
+            .cloned()
+            .collect();
         Snapshot {
             version: 1,
             authority: self.authority.clone(),
@@ -896,13 +937,8 @@ impl Registry {
                     .map(|marker| marker.reason.clone())
             }),
             history_integrity: self.bootstrap_incomplete.clone(),
-            records: self
-                .current
-                .values()
-                .chain(self.warnings.iter())
-                .chain(self.errors.iter())
-                .cloned()
-                .collect(),
+            active_display_occurrence_ids: active_display_occurrences(&records),
+            records,
         }
     }
 }

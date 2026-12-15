@@ -359,6 +359,7 @@ mod tests {
             authority: "first".into(),
             revision,
             record: Record {
+                cause_id: None,
                 key: Key::GatewayLowVoltage.wire(),
                 occurrence_id: format!("first:{occurrence}"),
                 authority: "first".into(),

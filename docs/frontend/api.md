@@ -8,6 +8,12 @@ station. Its `tests/test_backend_contract_docs.py` fails when the UI requests an
 undocumented route. Where this page and those documents disagree, they win;
 this page only adds backend-side detail.
 
+## Active alert causes
+
+The condition journal keeps every occurrence in `records`. A producer can attach a stable `cause_id` to identify the condition that raised it. The pair of issuing `authority` and `cause_id` identifies a cause. Board absence, a board-reported abort and degraded pressure protection have independent IDs even on the same board.
+
+GET /api/alerts/conditions and its WebSocket snapshot include `active_display_occurrence_ids` in record order. A warning whose exact cause also has an active error stays in the journal while the active display uses the higher severity. If the error clears and the warning still exists, the same warning occurrence returns. Acknowledgments, resolved history and unconfirmed conditions retain their own records. A missing cause cannot suppress another alert. Legacy clients and archives can omit both new fields.
+
 ## Camera archives and voice chat
 
 Mission links to `/media#recordings-heading` for original camera recordings and

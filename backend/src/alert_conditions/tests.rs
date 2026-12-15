@@ -2,6 +2,7 @@ use super::*;
 #[test]
 fn test_fire_view_drops_av_bay_conditions_and_keeps_the_rest() {
     let record = |key: Key| Record {
+        cause_id: Some(key.wire()),
         key: key.wire(),
         occurrence_id: key.wire(),
         authority: "a".into(),
@@ -22,6 +23,7 @@ fn test_fire_view_drops_av_bay_conditions_and_keeps_the_rest() {
         Key::GatewayLowVoltage,
     ];
     let snapshot = Snapshot {
+        active_display_occurrence_ids: vec![],
         version: 1,
         authority: "a".into(),
         revision: 1,
@@ -493,4 +495,67 @@ fn unknown_evidence_never_opens_an_occurrence_but_keeps_an_active_one() {
     let c = r.observe(key, ConditionState::Resolved, "Recovered".into(), 40);
     commit(&mut r, c);
     assert_eq!(r.snapshot().records[0].resolved_at_ms, Some(40));
+}
+
+#[test]
+fn display_priority_follows_the_remaining_active_cause() {
+    fn record(id: &str, cause: Option<&str>, severity: Severity) -> Record {
+        Record {
+            key: id.into(),
+            occurrence_id: id.into(),
+            cause_id: cause.map(str::to_owned),
+            authority: "desk".into(),
+            source: "fixture".into(),
+            severity,
+            message: "Synthetic observation".into(),
+            state: ConditionState::Active,
+            raised_at_ms: 1000,
+            updated_at_ms: 1000,
+            resolved_at_ms: None,
+        }
+    }
+    for pair in [
+        "board_offline:VB",
+        "pressure:desk:inlet",
+        "mass:desk:left",
+        "clock:desk:reference",
+    ] {
+        let mut rows = vec![
+            record("warning", Some(pair), Severity::Warning),
+            record("error", Some(pair), Severity::Error),
+            record("other sensor", Some("other-input"), Severity::Warning),
+            record("legacy", None, Severity::Warning),
+            record("second error", Some(pair), Severity::Error),
+            record("another authority", Some(pair), Severity::Warning),
+        ];
+        rows[5].authority = "other station".into();
+        assert_eq!(
+            active_display_occurrences(&rows),
+            [
+                "error",
+                "other sensor",
+                "legacy",
+                "second error",
+                "another authority"
+            ]
+        );
+        rows[1].state = ConditionState::Resolved;
+        assert!(
+            !active_display_occurrences(&rows)
+                .iter()
+                .any(|id| id == "warning")
+        );
+        rows[4].state = ConditionState::Unknown;
+        assert_eq!(
+            active_display_occurrences(&rows),
+            ["warning", "other sensor", "legacy", "another authority"]
+        );
+        assert_eq!(rows[4].state, ConditionState::Unknown);
+        rows[0].state = ConditionState::Resolved;
+        assert_eq!(
+            active_display_occurrences(&rows),
+            ["other sensor", "legacy", "another authority"]
+        );
+        assert_eq!(rows.len(), 6);
+    }
 }
