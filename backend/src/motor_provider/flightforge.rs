@@ -3,15 +3,19 @@
 //! FlightForge's versioned station API (FlightForge docs/station-api.md).
 //!
 //! Each run has a timeout, is killed when cancelled or late, and its output
-//! is read only up to a limit. Errors name the program and the data folder,
-//! never what is in them; FlightForge's own refusals are passed on, cut to a
-//! line.
-use super::{BurnQuery, Config, MotorFile, OfferedMotor};
+//! is read only up to a limit. Errors name the program by its file name and
+//! never quote a motor file: FlightForge's refusals about the request (input,
+//! grain, motor name, version) are passed on, cut to a line and without the
+//! data folder's path; any other refusal (a motor that does not open or
+//! burn, whose reason may quote the motor's option values) is named by its
+//! code only.
+use super::{BurnQuery, Config, MotorFile, OfferedMotor, program_name};
 use crate::burn_report::Predicted;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub const API: &str = "flightforge.station";
@@ -23,6 +27,21 @@ pub const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
 const MESSAGE_CHARS: usize = 300;
+/// How long the answer may take to close after the program exited (a
+/// process it started may still hold the output open).
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Every refusal message starts with this.
+pub const REFUSED: &str = "FlightForge refused (";
+/// Refusals about the request itself, whose message quotes only what the
+/// station sent and the motor's grain names: passed on.
+const REQUEST_CODES: &[&str] = &[
+    "bad_request",
+    "unsupported_version",
+    "unknown_motor",
+    "unknown_grain",
+    "no_grain",
+    "input",
+];
 
 /// FlightForge's description of itself and its motors.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +53,13 @@ pub struct Description {
 
 fn request(op: &str) -> Value {
     json!({"api": API, "version": API_VERSION, "op": op})
+}
+
+/// `text` without the data folder's path (a message names `motors/NAME/...`).
+fn local(cfg: &Config, text: &str) -> String {
+    let dir = cfg.data_dir.display().to_string();
+    text.replace(&format!("{dir}/"), "")
+        .replace(&dir, "the FlightForge data folder")
 }
 
 fn cut(text: &str) -> String {
@@ -55,27 +81,39 @@ pub fn call(
     timeout: Duration,
     cancel: Option<&AtomicBool>,
 ) -> Result<Value, String> {
-    let program = cfg.program.display();
+    let program = program_name(cfg);
     let mut command = Command::new(&cfg.program);
     // Its own process group, so a kill also stops anything it started.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command
+    command
         .arg("station")
         .arg("--data")
         .arg(&cfg.data_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("FlightForge ({program}) could not be started: {e}"))?;
+        .stderr(Stdio::null());
+    // "Text file busy": a process forked elsewhere in the station while the
+    // program file was being written still holds it open for a moment.
+    let mut tries = 0;
+    let mut child = loop {
+        match command.spawn() {
+            Ok(child) => break child,
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(format!("FlightForge ({program}) could not be started: {e}")),
+        }
+    };
     let mut stdout = child.stdout.take().expect("piped");
-    let reader = std::thread::spawn(move || {
+    let (answer_tx, answer_rx) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut out = Vec::new();
         let read = (&mut stdout)
             .take(MAX_OUTPUT_BYTES as u64 + 1)
             .read_to_end(&mut out);
-        (read.is_ok(), out)
+        let _ = answer_tx.send((read.is_ok(), out));
     });
     if let Some(mut stdin) = child.stdin.take() {
         // A program that exits without reading its input is judged by its answer.
@@ -83,8 +121,13 @@ pub fn call(
     }
     let started = Instant::now();
     let status = loop {
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            break status;
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(e) => {
+                kill(&mut child);
+                return Err(format!("FlightForge ({program}) could not be watched: {e}"));
+            }
         }
         let stop = if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             Some("the run was cancelled".to_owned())
@@ -98,12 +141,22 @@ pub fn call(
         if let Some(why) = stop {
             kill(&mut child);
             // The reader ends when the last writer of the pipe is gone; it is not waited for.
-            drop(reader);
             return Err(why);
         }
         std::thread::sleep(POLL);
     };
-    let (read_ok, out) = reader.join().unwrap_or((false, Vec::new()));
+    // A process the program started may hold its output open after it exited:
+    // the answer is waited for a bounded time, then the process group is killed.
+    let wait = timeout.saturating_sub(started.elapsed()).max(CLOSE_TIMEOUT);
+    let (read_ok, out) = match answer_rx.recv_timeout(wait) {
+        Ok(answer) => answer,
+        Err(_) => {
+            kill_group(child.id());
+            return Err(format!(
+                "FlightForge ({program}) exited but its output stayed open (a process it started holds it); that process group was killed"
+            ));
+        }
+    };
     if out.len() > MAX_OUTPUT_BYTES {
         return Err(format!(
             "FlightForge ({program}) answered with more than {} MiB; the answer was discarded",
@@ -137,26 +190,43 @@ pub fn call(
         }
     }
     if answer["ok"] != true {
-        let message = answer["error"]["message"]
-            .as_str()
-            .unwrap_or("no reason given");
         let code = answer["error"]["code"].as_str().unwrap_or("error");
-        return Err(format!("FlightForge refused ({code}): {}", cut(message)));
+        let code = cut(code);
+        let message = if REQUEST_CODES.contains(&code.as_str()) {
+            cut(&local(
+                cfg,
+                answer["error"]["message"]
+                    .as_str()
+                    .unwrap_or("no reason given"),
+            ))
+        } else {
+            // The reason may quote the motor's option values: it stays in FlightForge.
+            "the motor did not open or burn; run FlightForge's run-motor on it for the reason"
+                .to_owned()
+        };
+        return Err(format!("{REFUSED}{code}): {message}"));
     }
     Ok(answer)
 }
 
 /// Kills the program and its process group, and reaps it.
 fn kill(child: &mut std::process::Child) {
+    kill_group(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Kills the process group the program led (`process_group(0)`).
+fn kill_group(id: u32) {
+    #[cfg(not(unix))]
+    let _ = id;
     #[cfg(unix)]
-    if let Ok(pid) = i32::try_from(child.id()) {
+    if let Ok(pid) = i32::try_from(id) {
         // SAFETY: kill(2) with a negative pid signals the process group the child leads (process_group(0)).
         unsafe {
             libc::kill(-pid, libc::SIGKILL);
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 /// FlightForge's program version and motors.
@@ -180,7 +250,7 @@ pub fn describe(cfg: &Config, cancel: Option<&AtomicBool>) -> Result<Description
                             .map(|g| g.iter().filter_map(|g| text(&g["name"])).collect())
                             .unwrap_or_default(),
                         grain_default: text(&m["grain_default"]),
-                        problem: m["problem"].as_str().map(cut),
+                        problem: m["problem"].as_str().map(|p| cut(&local(cfg, p))),
                     })
                 })
                 .collect()
@@ -189,7 +259,7 @@ pub fn describe(cfg: &Config, cancel: Option<&AtomicBool>) -> Result<Description
     Ok(Description {
         program_version: text(&a["program"]["version"]).unwrap_or_else(|| "unknown".into()),
         motors,
-        problem: a["problem"].as_str().map(cut),
+        problem: a["problem"].as_str().map(|p| cut(&local(cfg, p))),
     })
 }
 

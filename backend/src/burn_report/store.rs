@@ -8,6 +8,8 @@ pub(super) struct Runtime {
     live: BTreeMap<u64, BurnReport>,
     /// Capture serials already looked at live.
     seen: HashSet<u64>,
+    /// Capture serials saved: a live report computed after the save is dropped.
+    saved: HashSet<u64>,
     /// Capture folders waiting for a (re)compute.
     pub(super) queue: Vec<PathBuf>,
     scanned: bool,
@@ -30,7 +32,11 @@ pub(crate) fn capture_saved(capture: &crate::recording_store::Capture, folder: &
     if !matches!(capture.kind, EventKind::Launch | EventKind::Hitl) {
         return;
     }
-    RUNTIME.lock().unwrap().live.remove(&capture.serial);
+    {
+        let mut rt = RUNTIME.lock().unwrap();
+        rt.live.remove(&capture.serial);
+        rt.saved.insert(capture.serial);
+    }
     request_recompute(folder);
 }
 
@@ -49,10 +55,12 @@ fn flight_folders(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Once per second from the capture task: the live provisional report and
-/// the queued folder recomputes.
+/// the queued folder recomputes. Both run off the capture task (a report may
+/// run FlightForge for up to its timeout), so they never hold up its
+/// `run_due` and `persist_pending`.
 pub(crate) fn tick(state: &Arc<AppState>, root: &Path) {
     let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
-    live_tick(state, now);
+    live_tick(state, now, compute);
     let folders = {
         let mut rt = RUNTIME.lock().unwrap();
         if !rt.scanned {
@@ -114,7 +122,12 @@ fn announce(state: &AppState, report: &BurnReport) {
     state.add_temporary_notification(message);
 }
 
-fn live_tick(state: &Arc<AppState>, now: i64) {
+/// A report computation: [`compute`], or a stand-in in tests.
+pub(super) type Compute = fn(&Inputs, Meta) -> Result<BurnReport, String>;
+
+/// Starts the live provisional report of each capture that is due, on the
+/// blocking pool, and returns at once.
+pub(super) fn live_tick(state: &Arc<AppState>, now: i64, compute: Compute) {
     let captures = state.recording_store.captures();
     for capture in captures
         .iter()
@@ -149,16 +162,25 @@ fn live_tick(state: &Arc<AppState>, now: i64) {
             simulated: provenance_is_simulated(capture.provenance.as_deref()),
             created_ms: now,
         };
-        match compute(&inputs, meta) {
+        let state = state.clone();
+        let serial = capture.serial;
+        let label = capture.label.clone();
+        let setup = crate::motor_provider::stamped(&capture.details);
+        tokio::task::spawn_blocking(move || match compute(&inputs, meta) {
             Ok(mut report) => {
-                if let Some(setup) = crate::motor_provider::stamped(&capture.details) {
+                if let Some(setup) = setup {
                     report = report.with_motor_setup(setup);
                 }
-                announce(state, &report);
-                RUNTIME.lock().unwrap().live.insert(capture.serial, report);
+                let mut rt = RUNTIME.lock().unwrap();
+                if rt.saved.contains(&serial) {
+                    return; // the saved capture's report replaces it
+                }
+                rt.live.insert(serial, report.clone());
+                drop(rt);
+                announce(&state, &report);
             }
-            Err(error) => log::info!("no live burn report for {}: {error}", capture.label),
-        }
+            Err(error) => log::info!("no live burn report for {label}: {error}"),
+        });
     }
 }
 
@@ -274,7 +296,9 @@ pub(crate) async fn recompute_folder_in(
         &folder_name,
         crate::telemetry_task::get_current_timestamp_ms() as i64,
     );
-    let mut report = match compute(&inputs, meta) {
+    // Off the async workers: the prediction may run FlightForge for up to its timeout.
+    let computed = tokio::task::spawn_blocking(move || compute(&inputs, meta)).await?;
+    let mut report = match computed {
         Ok(report) => report,
         Err(error) => {
             log::info!("no burn report for {}: {error}", folder.display());

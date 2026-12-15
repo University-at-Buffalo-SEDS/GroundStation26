@@ -104,10 +104,20 @@ fn without_the_program_the_built_in_model_is_offered_with_the_reason() {
     assert!(
         offer
             .inactive_reason
-            .contains("no program at /nonexistent/flightforge"),
+            .contains("no program file flightforge where SEDS_FLIGHTFORGE points"),
         "{}",
         offer.inactive_reason
     );
+    // The public reason names the file, never its absolute path.
+    assert!(
+        !offer.inactive_reason.contains("/nonexistent"),
+        "{}",
+        offer.inactive_reason
+    );
+    let body = simulator_body(&offer);
+    assert_eq!(body["provider"], "station");
+    assert_eq!(body["motor_provider"]["provider"], "built-in");
+    assert!(!body.to_string().contains("/nonexistent"), "{body}");
 }
 
 #[test]
@@ -296,11 +306,13 @@ fn refusals_and_broken_answers_are_errors_that_name_the_program() {
         let why = flightforge::call(&cfg, &json!({}), cfg.timeout, None).unwrap_err();
         assert!(why.contains(want), "{name}: {why}");
         if name != "refused" {
-            assert!(
-                why.contains(&cfg.program.display().to_string()),
-                "{name}: {why}"
-            );
+            assert!(why.contains("FlightForge (flightforge)"), "{name}: {why}");
         }
+        // Errors name the program by its file name, never its absolute path.
+        assert!(
+            !why.contains(&cfg.dir.display().to_string()),
+            "{name}: {why}"
+        );
     }
     // FlightForge installed but not answering: the built-in model, with the reason.
     let offer = check(&fake("broken-offer", "X", "cat >/dev/null; echo hello"));
@@ -588,3 +600,115 @@ fn the_settings_list_offers_the_motor_files_grains_as_selects() {
 }
 
 use axum::http::StatusCode;
+
+#[test]
+fn the_sidebar_shows_the_simulator_until_the_station_serves_flightforge_pages() {
+    let offer = check(&answering("sidebar", "SidebarMotor"));
+    assert_eq!(offer.provider, FLIGHTFORGE, "{offer:?}");
+    let body = simulator_body(&offer);
+    // FlightForge predicts the burns, but its own pages need the worker API.
+    assert_eq!(body["provider"], "station", "{body}");
+    assert_eq!(body["label"], "Simulator");
+    assert!(
+        body["inactive_reason"]
+            .as_str()
+            .unwrap()
+            .contains("does not serve FlightForge's own pages"),
+        "{body}"
+    );
+    assert_eq!(body["capabilities"], json!(["predict_burn"]));
+    assert!(!capabilities(&offer).contains(&PAGES_CAPABILITY));
+    let motor = &body["motor_provider"];
+    assert_eq!(motor["provider"], "flightforge");
+    assert_eq!(motor["label"], "FlightForge 9.9.9");
+    let reason = motor["reason"].as_str().unwrap();
+    assert!(reason.contains("still runs the Simulator page"), "{reason}");
+    assert!(!reason.contains("is not used"), "{reason}");
+}
+
+#[test]
+fn a_failed_run_is_not_retried_at_every_recompute() {
+    let cfg = fake(
+        "backoff",
+        "BackoffMotor",
+        r#"d=$(dirname "$0"); req=$(cat); printf '%s\n' "$req" >> "$d/requests.log"
+case "$req" in
+  *'"describe"'*) cat "$d/describe.json" ;;
+  *) exit 3 ;;
+esac"#,
+    );
+    let offer = check(&cfg);
+    let runs = || requests(&cfg).matches("predict_burn").count();
+    let choice = chosen(Some("star"), Some("BackoffMotor"));
+    let first = predict_with(&cfg, &offer, &choice, &query(), None).unwrap_err();
+    assert!(first.contains("without an answer"), "{first}");
+    assert_eq!(runs(), 1);
+    // The same conditions, and other conditions too: a crash is the program's.
+    let again = predict_with(&cfg, &offer, &choice, &query(), None).unwrap_err();
+    assert_eq!(again, first);
+    let mut other = query();
+    other.fill_kg = 7.25;
+    predict_with(&cfg, &offer, &choice, &other, None).unwrap_err();
+    assert_eq!(runs(), 1, "{}", requests(&cfg));
+    assert_eq!(backoff(1), FAILURE_BACKOFF);
+    assert_eq!(backoff(2), FAILURE_BACKOFF * 2);
+    assert_eq!(backoff(40), FAILURE_BACKOFF_MAX);
+}
+
+#[test]
+fn refusals_never_quote_the_motor_or_the_data_folder() {
+    let body = |code: &str, message: &str| {
+        format!(
+            r#"cat >/dev/null; echo '{{"api":"flightforge.station","version":1,"ok":false,"error":{{"code":"{code}","message":"{message}"}}}}'"#
+        )
+    };
+    let cfg = fake(
+        "opaque",
+        "X",
+        &body(
+            "motor_unreadable",
+            "--matrix-model: not SECRET_OPTION_VALUE",
+        ),
+    );
+    let why = flightforge::call(&cfg, &json!({}), cfg.timeout, None).unwrap_err();
+    assert!(
+        why.starts_with("FlightForge refused (motor_unreadable)"),
+        "{why}"
+    );
+    assert!(!why.contains("SECRET_OPTION_VALUE"), "{why}");
+    let cfg = fake("model", "X", &body("model", "SECRET_OPTION_VALUE broke"));
+    let why = flightforge::call(&cfg, &json!({}), cfg.timeout, None).unwrap_err();
+    assert!(!why.contains("SECRET_OPTION_VALUE"), "{why}");
+    // A refusal of the request is passed on, without the data folder's path.
+    let mut cfg = fake("unknown", "X", "");
+    let data = cfg.data_dir.display().to_string();
+    let program = body(
+        "unknown_motor",
+        &format!("There is no motor Y in {data}/motors."),
+    );
+    std::fs::write(&cfg.program, format!("#!/bin/sh\n{program}\n")).unwrap();
+    cfg.timeout = Duration::from_secs(5);
+    let why = flightforge::call(&cfg, &json!({}), cfg.timeout, None).unwrap_err();
+    assert_eq!(
+        why,
+        "FlightForge refused (unknown_motor): There is no motor Y in motors."
+    );
+}
+
+#[test]
+fn an_output_held_open_after_exit_is_bounded_and_killed() {
+    let mut cfg = fake(
+        "held",
+        "X",
+        r#"cat >/dev/null; sleep 30 & echo '{"api":"flightforge.station","version":1,"ok":true}'"#,
+    );
+    cfg.timeout = Duration::from_millis(500);
+    let started = Instant::now();
+    let why = flightforge::call(&cfg, &json!({}), cfg.timeout, None).unwrap_err();
+    assert!(why.contains("output stayed open"), "{why}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}

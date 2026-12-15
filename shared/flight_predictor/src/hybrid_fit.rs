@@ -87,19 +87,61 @@ pub fn conditions(
     }
 }
 
+/// The grain a fire record is fitted with, as the station's `resolve_grain` picks it: the record's own grain,
+/// which must be one the motor file defines, else the motor file's default; with neither it is refused. `defined`
+/// is the motor file's grains, `default` its `fire_grain_default`.
+pub fn record_grain(
+    defined: &[String],
+    default: Option<&str>,
+    record: Option<&str>,
+) -> Result<String, String> {
+    let list = || defined.join(", ");
+    match record.filter(|g| !g.is_empty()) {
+        Some(g) if defined.iter().any(|d| d == g) => Ok(g.to_owned()),
+        Some(g) => Err(format!(
+            "The record's grain {g} is not defined by the motor file {} (it defines {}).",
+            hybrid::SPEC_FILE,
+            list()
+        )),
+        None => match default {
+            Some(g) if defined.iter().any(|d| d == g) => Ok(g.to_owned()),
+            _ => Err(format!(
+                "No grain: the record names none and the motor file {} has no grain default (it defines {}).",
+                hybrid::SPEC_FILE,
+                list()
+            )),
+        },
+    }
+}
+
+/// The accepted fires ready for the fit; see [`fire_data_excluded`] for the fires left out by their grain.
 pub fn fire_data(model: &Loaded, inputs: &[FitInput]) -> Vec<FireData> {
-    inputs
+    fire_data_excluded(model, inputs).0
+}
+
+/// [`fire_data`] and the fires left out because their grain is undefined or missing, each with the reason
+/// ([`record_grain`]): a fire is never fitted with a grain it did not name.
+pub fn fire_data_excluded(
+    model: &Loaded,
+    inputs: &[FitInput],
+) -> (Vec<FireData>, Vec<(String, String)>) {
+    let defined: Vec<String> = model.spec["grains"]
+        .as_object()
+        .map(|g| g.keys().cloned().collect())
+        .unwrap_or_default();
+    let mut excluded = Vec::new();
+    let fires = inputs
         .iter()
         .filter(|f| f.thrust.len() >= 5 && f.fill_kg > 0.1 && f.impulse_ns > 0.0)
         .filter_map(|f| {
             let (tank_c, sc) = conditions(f.tank_psi_at_ignition, f.supercharge_psi, f.ambient_c);
-            // The fire's own grain, else the spec's default; a fire with neither is left out of the fit rather
-            // than fitted with a guessed grain.
-            let grain = f
-                .grain
-                .clone()
-                .filter(|g| model.has_grain(g))
-                .or_else(|| model.fire_grain().map(str::to_string))?;
+            let grain = match record_grain(&defined, model.fire_grain(), f.grain.as_deref()) {
+                Ok(grain) => grain,
+                Err(why) => {
+                    excluded.push((f.id.clone(), why));
+                    return None;
+                }
+            };
             Some(FireData {
                 id: f.id.clone(),
                 fill_kg: f.fill_kg,
@@ -117,7 +159,8 @@ pub fn fire_data(model: &Loaded, inputs: &[FitInput]) -> Vec<FireData> {
                 fuel_used_kg: f.fuel_used_kg,
             })
         })
-        .collect()
+        .collect();
+    (fires, excluded)
 }
 
 fn subsample(curve: &[[f64; 2]], from: f64, step: f64) -> Vec<[f64; 2]> {
@@ -697,4 +740,41 @@ pub fn residual(
         })
         .collect();
     Gp::fit(hyper, &points)
+}
+
+#[cfg(test)]
+mod grain_tests {
+    use super::record_grain;
+
+    #[test]
+    fn a_record_grain_the_motor_file_does_not_define_is_refused_not_replaced() {
+        let defined = vec!["example_star".to_owned(), "example_round".to_owned()];
+        assert_eq!(
+            record_grain(&defined, Some("example_round"), Some("example_star")),
+            Ok("example_star".into())
+        );
+        // Undefined: refused with the reason, never swapped for the default.
+        let why =
+            record_grain(&defined, Some("example_round"), Some("example_gyroid")).unwrap_err();
+        assert!(
+            why.contains("The record's grain example_gyroid is not defined by the motor file"),
+            "{why}"
+        );
+        assert!(why.contains("example_star, example_round"), "{why}");
+        // No record grain: the motor file's default, else refused.
+        assert_eq!(
+            record_grain(&defined, Some("example_round"), None),
+            Ok("example_round".into())
+        );
+        assert_eq!(
+            record_grain(&defined, Some("example_round"), Some("")),
+            Ok("example_round".into())
+        );
+        assert!(
+            record_grain(&defined, None, None)
+                .unwrap_err()
+                .starts_with("No grain")
+        );
+        assert!(record_grain(&defined, Some("undefined_default"), None).is_err());
+    }
 }

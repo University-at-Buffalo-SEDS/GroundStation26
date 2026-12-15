@@ -1421,3 +1421,45 @@ async fn an_htfp_chamber_pt_is_the_chamber_source_when_the_daq_has_none() {
             .any(|[_, p]| *p == 350.0)
     );
 }
+
+static SLOW_COMPUTE_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A report computation as slow as a FlightForge run near its timeout.
+fn slow_compute(_: &Inputs, _: Meta) -> Result<BurnReport, String> {
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    SLOW_COMPUTE_DONE.store(true, std::sync::atomic::Ordering::SeqCst);
+    Err("synthetic slow computation".into())
+}
+
+#[tokio::test]
+async fn the_live_report_is_computed_off_the_capture_task() {
+    let state = crate::state::tests::test_app_state().await;
+    state.recording_store.enable_rolling();
+    crate::recording_store::begin(
+        &state,
+        crate::recording_store::BeginRequest {
+            kind: EventKind::Hitl,
+            key: "off-task",
+            label: "Off-task test",
+            operator: None,
+            details: json!({}),
+        },
+    );
+    assert!(!state.recording_store.captures().is_empty());
+    let started = std::time::Instant::now();
+    store::live_tick(&state, i64::MAX / 4, slow_compute);
+    // The capture task goes on to run_due and persist_pending at once.
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(500),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(!SLOW_COMPUTE_DONE.load(std::sync::atomic::Ordering::SeqCst));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !SLOW_COMPUTE_DONE.load(std::sync::atomic::Ordering::SeqCst)
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(SLOW_COMPUTE_DONE.load(std::sync::atomic::Ordering::SeqCst));
+}

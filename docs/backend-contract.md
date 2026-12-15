@@ -5,11 +5,18 @@
 Full description: [motor-provider.md](motor-provider.md).
 
 - `GET /api/station/simulator` (public, read-only, `no-store`):
-  `{provider, inactive_reason, label, program_version, api_version, capabilities}`.
-  `provider` is `flightforge` (FlightForge is installed and answers) or
-  `station` (the built-in model); the app shows one sidebar entry for it.
-  `inactive_reason` says why the other is not used. Older stations omit the
-  route (404 or the web shell): treat as `station`.
+  `{provider, inactive_reason, label, program_version, api_version,
+  capabilities, motor_provider: {provider, label, reason, program_version,
+  api_version}}`. `provider` is the app's one sidebar entry: `flightforge`
+  only when the station serves FlightForge's own pages (`capabilities`
+  lists `worker_rpc`, the worker protocol the FlightForge page uses), else
+  `station` (the built-in Simulator); the app never shows both.
+  `inactive_reason` says why the other entry is not shown. This station
+  does not serve `worker_rpc` yet, so it answers `station` even with
+  FlightForge installed. `motor_provider.provider` (`flightforge` or
+  `built-in`) is who predicts the burns, with the `reason`. Older stations
+  omit the route (404 or the web shell): treat as `station`. Reasons never
+  hold absolute paths.
 - `GET /api/station/motor-prediction` (ViewData) and `PUT` (SendCommands,
   `{expected_revision, values: {id: string|null}}`): the provider and a
   generic list of `select` settings (`motor_grain`, and `flightforge_motor`

@@ -404,7 +404,7 @@ pub struct Predicted {
     pub vapor_burn_s: Option<f64>,
     #[serde(default)]
     pub transition_s: Option<f64>,
-    /// `flightforge` or `built_in`, and its label ("FlightForge 0.1.0", "Built-in model"). Absent in reports saved
+    /// `flightforge` or `built-in`, and its label ("FlightForge 0.1.0", "Built-in model"). Absent in reports saved
     /// before providers existed (the built-in model).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,

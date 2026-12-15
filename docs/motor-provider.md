@@ -18,17 +18,24 @@ grain is set on its settings card.
 | Provider | When | Label |
 |---|---|---|
 | `flightforge` | The FlightForge program is installed and answers its station API | `FlightForge <version>` |
-| `built_in` | Otherwise: the station's hybrid model with the private motor data files ([motor-data.md](motor-data.md)) | `Built-in model` |
+| `built-in` | Otherwise: the station's hybrid model with the private motor data files ([motor-data.md](motor-data.md)) | `Built-in model` |
 
 The station runs FlightForge as a **separate program** and never links it. FlightForge, its motors and
 its CEA tables are private and are never in this repository, its images or its tests (the tests use a
 fake program with invented answers).
 
 When FlightForge is absent or does not answer, the station uses the built-in model **and says so**:
-`inactive_reason` names the program path or the problem, e.g. "FlightForge is not installed (no
-program at /app/data/flightforge/flightforge)." When FlightForge is installed but a run fails
-(timeout, refusal), that prediction is refused with the reason; the station does not switch models
-for one run.
+`inactive_reason` names the program by its file name (never its absolute path) or the problem, e.g.
+"FlightForge is not installed (no program file flightforge where SEDS_FLIGHTFORGE points)." When
+FlightForge is the provider, the reason says what it predicts and that the built-in model still runs
+the Simulator page. When FlightForge is installed but a run fails (timeout, refusal), that prediction
+is refused with the reason; the station does not switch models for one run.
+
+A failed run is not repeated at every recompute: the same prediction waits 30 s after a failure,
+doubling with each failure in a row up to 10 min, and is then tried again. A refusal belongs to its
+conditions; a crash, timeout or broken answer belongs to the program and motor, so other conditions
+wait too. A cancelled run is not counted. Burn reports (live and saved) are computed on the blocking
+pool, off the 1 s capture task, so a FlightForge run never holds up saving or persisting captures.
 
 ### Configuration
 
@@ -51,15 +58,23 @@ installing or removing FlightForge needs no restart.
 which version it needs.
 
 - `describe`: the program version and each motor of the data folder with its file identity (SHA-256
-  of `motor.json` and `case.yaml`), its grains and its `grain_default` (null when it names none).
+  over every file a run reads: `motor.json`, `case.yaml`, and the print file and CEA table the motor
+  names), its grains (a motor's own grain is its `motor.json` `grain` name) and its `grain_default`
+  (null when it names none). A changed print file or CEA table changes the identity, so the report
+  flags `motor_setup_mismatch` and cached predictions are not reused.
 - `predict_burn`: `{motor, grain, fill_kg, tank_c, supercharge_psig, ambient_pa}` gives the summary
   (impulse, burn time, peak thrust), the thrust, tank and chamber curves every 0.05 s, the liquid and
   vapour burn times, and the identity of the motor file it burned.
 
 Each run has the timeout above, is killed when cancelled (the live prediction cancels a run when newer
-conditions arrive), and its answer is read up to 8 MiB. Errors name the program and data folder, never
-what is in them; FlightForge's own refusal is passed on as one line ("FlightForge refused (input):
-oxidizer_mass_kg must be from 1 to 50, not 0.5.").
+conditions arrive), and its answer is read up to 8 MiB. When the program exits but a process it started
+keeps its output open, the answer is waited for at most the rest of the timeout (at least 2 s) and then
+that process group is killed. Errors name the program by its file name and never quote a motor file:
+FlightForge's refusals of the request (`bad_request`, `unsupported_version`, `unknown_motor`,
+`unknown_grain`, `no_grain`, `input`) are passed on as one line without the data folder's path
+("FlightForge refused (input): oxidizer_mass_kg must be from 1 to 50, not 0.5."); any other refusal
+(`motor_unreadable`, `model`, `unfinished`), whose reason may quote the motor's option values, is
+named by its code only.
 
 ## Grain
 
@@ -78,8 +93,9 @@ A prediction uses, in order:
 Each must be a grain the motor file defines. With none of them the prediction is **refused**: "No
 grain: the motor file hybrid_motor.json has no grain default and the Motor grain setting is not set.
 Choose one of ... in Settings > Ground Station > Motor prediction." There is no built-in default grain
-any more (the earlier fallback to `cylindrical_preset` is gone; the model fit leaves out a fire with
-no grain and no default instead of guessing one).
+any more (the earlier fallback to `cylindrical_preset` is gone). The model fit picks a fire's grain the
+same way (`hybrid_fit::record_grain`): a record grain the motor file does not define, or no grain and
+no default, leaves the fire out with the reason instead of fitting it with another grain.
 
 ## Stamps and the mismatch flag
 
@@ -98,22 +114,33 @@ no grain and no default instead of guessing one).
 
 ### `GET /api/station/simulator` (public, read-only)
 
-The one provider the app shows in its sidebar (FlightForge when offered, else Simulator):
+Two answers in one: the app's **one sidebar entry**, and who predicts the burns.
 
 ```json
-{"provider": "flightforge", "inactive_reason": "FlightForge predicts the burns; the built-in model is not used.",
- "label": "FlightForge 0.1.0", "program_version": "0.1.0", "api_version": 1, "capabilities": ["predict_burn"]}
+{"provider": "station", "label": "Simulator",
+ "inactive_reason": "This station does not serve FlightForge's own pages (its worker API) yet, so the app shows the built-in Simulator. FlightForge predicts the burns (motor_provider).",
+ "program_version": "0.1.0", "api_version": 1, "capabilities": ["predict_burn"],
+ "motor_provider": {"provider": "flightforge", "label": "FlightForge 0.1.0",
+                    "reason": "FlightForge predicts the burns of the burn report, the live motor prediction and the saved-fire reruns; the built-in model still runs the Simulator page.",
+                    "program_version": "0.1.0", "api_version": 1}}
 ```
 
-`provider` is `flightforge` or `station`. `capabilities` lists what the station does with FlightForge
-(burn predictions only so far; FlightForge's own run pages need its worker API, not served here).
+- `provider` is the sidebar entry: `flightforge` only when the station serves FlightForge's own pages,
+  i.e. `capabilities` lists `worker_rpc` (the FlightForge worker protocol the app's FlightForge page
+  uses: `system.describe`, `runs.*`, `settings.*`). This station does not serve it yet, so `provider`
+  is `station` (the built-in Simulator) even with FlightForge installed. The app never shows both.
+  `inactive_reason` says why the other entry is not shown; `label` is the entry's name.
+- `capabilities` lists what the station does with FlightForge (`predict_burn` when it predicts the
+  burns).
+- `motor_provider` is who predicts the burns: `provider` `flightforge` or `built-in`, its `label`, and
+  `reason` (with FlightForge: what it predicts; with the built-in model: why FlightForge is not used).
 
 ### `GET /api/station/motor-prediction` (ViewData)
 
 ```json
 {"version": 1, "revision": 2,
- "provider": {"id": "built_in", "label": "Built-in model",
-              "inactive_reason": "FlightForge is not installed (no program at /app/data/flightforge/flightforge).",
+ "provider": {"id": "built-in", "label": "Built-in model",
+              "inactive_reason": "FlightForge is not installed (no program file flightforge where SEDS_FLIGHTFORGE points).",
               "program_version": null, "api_version": null, "unavailable": null},
  "settings": [
    {"id": "motor_grain", "label": "Motor grain", "section": "mission", "group": "Motor prediction",
@@ -124,7 +151,7 @@ The one provider the app shows in its sidebar (FlightForge when offered, else Si
     "value": "example_star", "default": null, "configured": true, "help": "...",
     "edit_permission": "send_commands", "editable": true,
     "updated_at_ms": 1767225600000, "updated_by": "operator"}],
- "setup": {"provider": "built_in", "provider_label": "Built-in model",
+ "setup": {"provider": "built-in", "provider_label": "Built-in model",
            "motor": {"name": "hybrid_motor.json", "sha256": "..."},
            "grain": "example_star", "grain_source": "setting", "refusal": null}}
 ```

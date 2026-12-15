@@ -46,7 +46,7 @@ pub const DEFAULT_TIMEOUT_S: u64 = 30;
 const STATUS_TTL: Duration = Duration::from_secs(30);
 
 pub const FLIGHTFORGE: &str = "flightforge";
-pub const BUILT_IN: &str = "built_in";
+pub const BUILT_IN: &str = "built-in";
 
 /// Where FlightForge is and how long it may take.
 #[derive(Clone, Debug, PartialEq)]
@@ -117,13 +117,26 @@ pub struct Offer {
     pub unavailable: Option<String>,
 }
 
+/// The configured program's file name: public messages name it, never its
+/// absolute path.
+pub(crate) fn program_name(cfg: &Config) -> String {
+    cfg.program
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "flightforge".into())
+}
+
+/// Why the built-in model predicts nothing but the Simulator page when
+/// FlightForge is the motor provider.
+pub const FLIGHTFORGE_REASON: &str = "FlightForge predicts the burns of the burn report, the live motor prediction and the saved-fire reruns; the built-in model still runs the Simulator page.";
+
 /// The offer for this configuration: FlightForge when its program answers,
 /// else the built-in model with the reason.
 pub fn check(cfg: &Config) -> Offer {
     if !cfg.program.is_file() {
         let why = format!(
-            "FlightForge is not installed (no program at {}).",
-            cfg.program.display()
+            "FlightForge is not installed (no program file {} where {PROGRAM_ENV} points).",
+            program_name(cfg)
         );
         return builtin::offer(why);
     }
@@ -131,8 +144,7 @@ pub fn check(cfg: &Config) -> Offer {
         Ok(d) => Offer {
             provider: FLIGHTFORGE,
             label: format!("FlightForge {}", d.program_version),
-            inactive_reason: "FlightForge predicts the burns; the built-in model is not used."
-                .into(),
+            inactive_reason: FLIGHTFORGE_REASON.into(),
             program_version: Some(d.program_version),
             api_version: Some(flightforge::API_VERSION),
             unavailable: d.problem.clone(),
@@ -353,6 +365,59 @@ pub fn capture_stamp() -> Value {
 static CACHE: Mutex<Vec<(String, Predicted)>> = Mutex::new(Vec::new());
 const CACHE_SIZE: usize = 64;
 
+/// A failed FlightForge run for a key: its reason, when, and how many times
+/// in a row it failed. The same prediction is not run again before
+/// [`backoff`] has passed, so a broken install or a refused input does not
+/// start FlightForge at every recompute.
+struct Failure {
+    key: String,
+    why: String,
+    at: Instant,
+    count: u32,
+}
+static FAILURES: Mutex<Vec<Failure>> = Mutex::new(Vec::new());
+/// The first wait after a failure; it doubles with each failure in a row.
+pub const FAILURE_BACKOFF: Duration = Duration::from_secs(30);
+pub const FAILURE_BACKOFF_MAX: Duration = Duration::from_secs(600);
+
+/// How long a key that failed `count` times in a row is not run again.
+pub fn backoff(count: u32) -> Duration {
+    FAILURE_BACKOFF
+        .saturating_mul(1 << count.saturating_sub(1).min(5))
+        .min(FAILURE_BACKOFF_MAX)
+}
+
+fn recent_failure(key: &str) -> Option<String> {
+    FAILURES
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|f| f.key == key && f.at.elapsed() < backoff(f.count))
+        .map(|f| f.why.clone())
+}
+
+fn record_failure(key: &str, why: &str) {
+    let mut failures = FAILURES.lock().unwrap();
+    match failures.iter_mut().find(|f| f.key == key) {
+        Some(f) => {
+            f.count = f.count.saturating_add(1);
+            f.at = Instant::now();
+            f.why = why.to_owned();
+        }
+        None => {
+            if failures.len() >= CACHE_SIZE {
+                failures.remove(0);
+            }
+            failures.push(Failure {
+                key: key.to_owned(),
+                why: why.to_owned(),
+                at: Instant::now(),
+                count: 1,
+            });
+        }
+    }
+}
+
 /// The burn for these conditions with the station's provider, motor and
 /// grain, or why there is none. May run FlightForge (bounded by its timeout).
 pub fn predict(q: &BurnQuery) -> Result<Predicted, String> {
@@ -407,7 +472,36 @@ pub fn predict_with(
         return Ok(p);
     }
     let mut p = if offer.provider == FLIGHTFORGE {
-        run_blocking(|| flightforge::predict_burn(cfg, &motor.file.name, &grain, q, cancel))?
+        // A refusal belongs to these conditions; any other failure (a crash, a
+        // timeout, a broken answer) to the program and motor, whatever the conditions.
+        let program_key = format!(
+            "program|{}|{}|{}",
+            cfg.program.display(),
+            motor.file.name,
+            motor.file.sha256.as_deref().unwrap_or("")
+        );
+        if let Some(why) = recent_failure(&key).or_else(|| recent_failure(&program_key)) {
+            return Err(why);
+        }
+        let run =
+            run_blocking(|| flightforge::predict_burn(cfg, &motor.file.name, &grain, q, cancel));
+        match run {
+            Ok(p) => {
+                FAILURES
+                    .lock()
+                    .unwrap()
+                    .retain(|f| f.key != key && f.key != program_key);
+                p
+            }
+            Err(why) => {
+                // A cancelled run says nothing about the next one.
+                if !cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+                    let refused = why.starts_with(flightforge::REFUSED);
+                    record_failure(if refused { &key } else { &program_key }, &why);
+                }
+                return Err(why);
+            }
+        }
     } else {
         builtin::predict(&grain, q)?
     };
@@ -474,21 +568,76 @@ fn short(sha: Option<&str>) -> &str {
     sha.and_then(|s| s.get(..12)).unwrap_or("unknown")
 }
 
-/// `GET /api/station/simulator` (public, read-only): the one provider the
-/// app shows in its sidebar, with the reason the other is not used.
+/// What the app's FlightForge pages need from a station: FlightForge's worker
+/// protocol (`system.describe`, `runs.*`, `settings.*` over JSON-RPC) through
+/// a station bridge. This station does not serve it yet, so it never lists it.
+pub const PAGES_CAPABILITY: &str = "worker_rpc";
+
+/// What this station does with FlightForge for an offer.
+pub fn capabilities(offer: &Offer) -> Vec<&'static str> {
+    if offer.provider == FLIGHTFORGE {
+        vec!["predict_burn"]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The body of `GET /api/station/simulator` for an offer.
+///
+/// `provider` is the app's one sidebar entry: `flightforge` only when the
+/// station serves FlightForge's pages ([`PAGES_CAPABILITY`]), else `station`
+/// (the built-in Simulator), with `inactive_reason` saying why the other is
+/// not shown. `motor_provider` is separate: who predicts the burns.
+pub fn simulator_body(offer: &Offer) -> Value {
+    let caps = capabilities(offer);
+    let pages = caps.contains(&PAGES_CAPABILITY);
+    let (provider, label, reason) = if pages {
+        (
+            "flightforge",
+            "FlightForge".to_owned(),
+            "This station serves FlightForge's pages; the built-in Simulator is not shown."
+                .to_owned(),
+        )
+    } else if offer.provider == FLIGHTFORGE {
+        (
+            "station",
+            "Simulator".to_owned(),
+            "This station does not serve FlightForge's own pages (its worker API) yet, so the app shows the built-in Simulator. FlightForge predicts the burns (motor_provider).".to_owned(),
+        )
+    } else {
+        (
+            "station",
+            "Simulator".to_owned(),
+            format!(
+                "This station uses the built-in Simulator. {}",
+                offer.inactive_reason
+            ),
+        )
+    };
+    json!({
+        "provider": provider,
+        "inactive_reason": reason,
+        "label": label,
+        "program_version": offer.program_version,
+        "api_version": offer.api_version,
+        "capabilities": caps,
+        "motor_provider": {
+            "provider": offer.provider,
+            "label": offer.label,
+            "reason": offer.inactive_reason,
+            "program_version": offer.program_version,
+            "api_version": offer.api_version,
+        },
+    })
+}
+
+/// `GET /api/station/simulator` (public, read-only): the app's one sidebar
+/// entry and the motor provider ([`simulator_body`]).
 async fn get_simulator() -> axum::response::Response {
     use axum::response::IntoResponse;
-    let offer = tokio::task::spawn_blocking(status).await.ok();
-    let body = match offer {
-        Some(o) => json!({
-            "provider": if o.provider == FLIGHTFORGE { "flightforge" } else { "station" },
-            "inactive_reason": o.inactive_reason,
-            "label": o.label,
-            "program_version": o.program_version,
-            "api_version": o.api_version,
-            "capabilities": if o.provider == FLIGHTFORGE { vec!["predict_burn"] } else { Vec::new() },
-        }),
-        None => json!({"provider": "station", "inactive_reason": "The provider check failed."}),
+    let body = match tokio::task::spawn_blocking(status).await {
+        Ok(offer) => simulator_body(&offer),
+        Err(_) => json!({"provider": "station", "inactive_reason": "The provider check failed."}),
     };
     (
         [(axum::http::header::CACHE_CONTROL, "no-store")],
