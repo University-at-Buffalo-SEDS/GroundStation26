@@ -1,7 +1,48 @@
 //! Intersect already closed archive segments with one saved capture's own window.
 use super::*;
 use crate::recording_store::{EventKind, Manifest, RecordingId};
-use serde_json::json;
+use serde_json::{Value, json};
+
+fn archive_error(e: std::io::Error) -> Response {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        error(StatusCode::NOT_FOUND, "Capture metadata unavailable")
+    } else {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Recorded video storage unavailable",
+        )
+    }
+}
+
+fn describe(clip: Recording, manifest: &Manifest) -> Option<Value> {
+    // Only timestamped MediaMTX filenames can locate footage on a UTC timeline.
+    let (date, _) = clip.file.split_once('_')?;
+    if date.len() != 10
+        || date.as_bytes().get(4) != Some(&b'-')
+        || clip.recently_updated
+        || clip.size_bytes == 0
+    {
+        return None;
+    }
+    let named = crate::recording_bundle_media::segment_name_ms(&clip.file)?;
+    let (start, end, timing) =
+        crate::recording_bundle_media::segment_span(named, i64::try_from(clip.modified_ms).ok()?);
+    if end <= start || start > manifest.window_end_ms || end <= manifest.window_start_ms {
+        return None;
+    }
+    let is_program = manifest.details["recorded_program_files"]
+        .as_array()
+        .is_some_and(|files| {
+            files
+                .iter()
+                .any(|entry| entry["stream"] == clip.stream && entry["file"] == clip.file)
+        });
+    let role = if is_program { "program" } else { "camera" };
+    Some(
+        json!({"stream":clip.stream, "file":clip.file, "role":role, "start_ms":start, "end_ms":end,
+        "timing":timing, "bytes":clip.size_bytes}),
+    )
+}
 
 pub(super) async fn list(
     State(state): State<Arc<MediaState>>,
@@ -25,12 +66,14 @@ pub(super) async fn list(
     let manifest_path = db.with_file_name(crate::recording_store::MANIFEST_FILE);
     let meta = tokio::fs::symlink_metadata(&manifest_path)
         .await
-        .map_err(io_error)?;
+        .map_err(archive_error)?;
     if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
         return Err(error(StatusCode::NOT_FOUND, "Capture metadata unavailable"));
     }
     let manifest: Manifest = serde_json::from_slice(
-        &tokio::fs::read(&manifest_path).await.map_err(io_error)?,
+        &tokio::fs::read(&manifest_path)
+            .await
+            .map_err(archive_error)?,
     )
     .map_err(|_| {
         error(
@@ -49,21 +92,17 @@ pub(super) async fn list(
             "Local capture times unavailable",
         ));
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64;
-    let candidates = crate::recording_bundle_media::scan(&state.recordings, "video", now).await;
-    let clips:Vec<_> = candidates.iter().filter(|c| c.bytes > 0 && c.end_ms > c.start_ms &&
-        c.start_ms <= manifest.window_end_ms && c.end_ms > manifest.window_start_ms).map(|c|{
-        let role = if manifest.details.get("recorded_program_files").and_then(|v|v.as_array())
-            .is_some_and(|files|files.iter().any(|entry|entry["stream"]==c.stream && entry["file"]==c.file)) {
-            "program"
-        } else {"camera"};
-        json!({"stream":c.stream, "file":c.file, "role":role, "start_ms":c.start_ms,"end_ms":c.end_ms,
-               "timing":c.timing,"bytes":c.bytes})
-    }).collect();
-    Ok(([(header::CACHE_CONTROL,"private, no-store")], axum::Json(json!({
-           "recording":id,"start_ms":manifest.window_start_ms,"end_ms":manifest.window_end_ms,"clips":clips
-    }))).into_response())
+    let candidates = super::scan(&state.recordings)
+        .await
+        .map_err(archive_error)?;
+    let clips: Vec<_> = candidates
+        .into_iter()
+        .filter_map(|clip| describe(clip, &manifest))
+        .collect();
+    let result = json!({"recording":id,"start_ms":manifest.window_start_ms,"end_ms":manifest.window_end_ms,"clips":clips});
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        axum::Json(result),
+    )
+        .into_response())
 }
