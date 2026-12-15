@@ -245,10 +245,10 @@ pub(crate) async fn fetch_launch_files(state: Arc<AppState>) {
     // burn report's final version depends on it. Not indefinitely: the FC SD collection waits behind this fetch,
     // and a DAQ that refuses its SD stream (its flight state not Idle, Landed or Recovery) never answers.
     let mut attempts = 0;
-    let listing = loop {
+    let files = loop {
         attempts += 1;
-        match refresh_listing(&MANAGER, router.clone(), Board::DaqBoard, app_gate(&state)).await {
-            Ok(listing) => break listing,
+        match daq_attempt_files(&MANAGER, router.clone(), app_gate(&state)).await {
+            Ok(files) => break files,
             Err(error)
                 if attempts < LAUNCH_LIST_ATTEMPTS
                     && Instant::now() + LAUNCH_LIST_RETRY < deadline =>
@@ -278,16 +278,8 @@ pub(crate) async fn fetch_launch_files(state: Arc<AppState>) {
     if std::fs::create_dir_all(&root).is_err() {
         return;
     }
-    for file in listing
-        .files
-        .iter()
-        .filter(|f| f.dir == "LAUNCH" && !f.open)
-    {
-        let local = completed_file(&root, "DAQ", "LAUNCH", &file.name);
-        if local
-            .as_ref()
-            .is_some_and(|p| std::fs::metadata(p).is_ok_and(|m| m.len() >= file.size))
-        {
+    for file in files {
+        if has_completed_copy(&root, "DAQ", &file) {
             continue;
         }
         if disk_ok(&root, file.size.saturating_add(64 * 1024 * 1024)).is_err() {

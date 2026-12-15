@@ -1,4 +1,6 @@
 use super::*;
+
+mod closed_files;
 use crate::recording_export::tests::{TestDirectory, export_state};
 use sedsnet::router::RouterConfig;
 use std::sync::atomic::AtomicUsize;
@@ -151,6 +153,7 @@ pub(super) struct MockCard {
     /// (dir, name, bytes, still open)
     pub files: Mutex<Vec<(u8, String, Vec<u8>, bool)>>,
     pub opens: AtomicUsize,
+    list_requests: Mutex<Vec<(u8, u16)>>,
     /// Raw bytes cut into blocks (what the board read for the GS).
     pub served: AtomicU64,
     /// Corrupt the CRC-32 of this many blocks.
@@ -178,6 +181,7 @@ impl MockCard {
                     .collect(),
             ),
             opens: AtomicUsize::new(0),
+            list_requests: Mutex::new(Vec::new()),
             served: AtomicU64::new(0),
             corrupt: AtomicUsize::new(0),
             trigger_at: AtomicU64::new(u64::MAX),
@@ -197,6 +201,7 @@ impl MockCard {
 
 impl xfer::Catalog for MockCard {
     fn list(&self, dir: u8, index: u16) -> Option<(String, u64, bool)> {
+        self.list_requests.lock().unwrap().push((dir, index));
         let files = self.files.lock().unwrap();
         files
             .iter()

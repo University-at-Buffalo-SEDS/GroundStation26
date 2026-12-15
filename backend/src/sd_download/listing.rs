@@ -175,6 +175,23 @@ pub(super) fn local_paths(
 }
 /// A completed local copy; `None` if missing, partial or unsafe.
 pub(crate) fn completed_file(root: &FsPath, board: &str, dir: &str, name: &str) -> Option<PathBuf> {
+    completed_file_info(root, board, dir, name).map(|(path, _)| path)
+}
+
+/// A closed remote entry and a published regular local file have the same byte count.
+pub(super) fn has_completed_copy(root: &FsPath, board: &str, entry: &RemoteFile) -> bool {
+    !entry.open
+        && completed_file_info(root, board, &entry.dir, &entry.name)
+            .is_some_and(|(_, bytes)| bytes == entry.size)
+}
+
+/// Read the size and file type in the same metadata lookup.
+fn completed_file_info(
+    root: &FsPath,
+    board: &str,
+    dir: &str,
+    name: &str,
+) -> Option<(PathBuf, u64)> {
     let board = Board::from_sender_id(board).filter(|b| supports_sd_download(*b))?;
     let dir = directories(board)[dir_index(board, dir)? as usize];
     if !valid_name(name) {
@@ -182,7 +199,7 @@ pub(crate) fn completed_file(root: &FsPath, board: &str, dir: &str, name: &str) 
     }
     let (path, _) = local_paths(root, board, dir, name);
     let meta = std::fs::symlink_metadata(&path).ok()?;
-    (meta.is_file() && !meta.file_type().is_symlink()).then_some(path)
+    meta.is_file().then_some((path, meta.len()))
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct LocalFile {

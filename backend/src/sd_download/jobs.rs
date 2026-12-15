@@ -83,6 +83,38 @@ pub(super) async fn refresh_listing(
     board: Board,
     gate: Gate,
 ) -> Result<Listing, String> {
+    let files = read_listing(manager, router, board, directories(board), gate).await?;
+    let listing = Listing {
+        board: board.sender_id().into(),
+        listed_at_ms: now_ms(),
+        files,
+    };
+    manager
+        .listings
+        .lock()
+        .expect("sd listings")
+        .insert(listing.board.clone(), listing.clone());
+    Ok(listing)
+}
+
+/// A background scan needs only directory zero. A partial scan cannot replace
+/// the caller-visible full directory listing or advance its timestamp.
+pub(super) async fn daq_attempt_files(
+    manager: &'static Manager,
+    router: Arc<Router>,
+    gate: Gate,
+) -> Result<Vec<RemoteFile>, String> {
+    let files = read_listing(manager, router, Board::DaqBoard, &DIRECTORIES[..1], gate).await?;
+    Ok(files.into_iter().filter(|file| !file.open).collect())
+}
+
+async fn read_listing(
+    manager: &'static Manager,
+    router: Arc<Router>,
+    board: Board,
+    dirs: &[&str],
+    gate: Gate,
+) -> Result<Vec<RemoteFile>, String> {
     if !supports_sd_download(board) {
         return Err(format!("{} does not serve SD downloads", board.as_str()));
     }
@@ -107,9 +139,16 @@ pub(super) async fn refresh_listing(
     }
     let _busy = Busy(manager);
     let never = AtomicBool::new(false);
-    let result = async {
+    async {
         let mut stream = BoardStream::open(manager, router, board, &gate, &never).await?;
-        let files = list_on_stream(&mut stream, board, &gate, &never).await;
+        let files = list_dirs(
+            &mut stream,
+            dirs,
+            board == Board::FlightComputer,
+            &gate,
+            &never,
+        )
+        .await;
         stream.finish(files.is_err());
         files
     }
@@ -118,18 +157,7 @@ pub(super) async fn refresh_listing(
         StreamError::Gate(reason) => reason,
         StreamError::Cancelled => "cancelled".into(),
         StreamError::Other(e) => e,
-    })?;
-    let listing = Listing {
-        board: board.sender_id().into(),
-        listed_at_ms: now_ms(),
-        files: result,
-    };
-    manager
-        .listings
-        .lock()
-        .expect("sd listings")
-        .insert(listing.board.clone(), listing.clone());
-    Ok(listing)
+    })
 }
 // ------------------------------------------------------------------- HTTP
 

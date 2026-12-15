@@ -29,6 +29,8 @@ same as for a card read by hand.
   mismatch discards it and fetches the file once more.
 - Each 4 MiB the free disk is checked against the SD import reserve.
 
+The automatic DAQ file check reads only the launch directory and skips open files. It considers every closed entry, including earlier attempts. An ordinary DAQ file requires an explicit request. An operator refresh still lists all supported directories. A background directory read does not replace or redate that full listing. The published local leaf is checked once for type and byte count. Listing entries contain no digest; the transfer separately verifies SHA-256 before publishing a completed local copy.
+
 ## API
 
 | Method | Path | Notes |

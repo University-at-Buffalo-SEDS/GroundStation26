@@ -258,21 +258,6 @@ impl Drop for BoardStream {
         }
     }
 }
-pub(super) async fn list_on_stream(
-    stream: &mut BoardStream,
-    board: Board,
-    gate: &Gate,
-    cancel: &AtomicBool,
-) -> Result<Vec<RemoteFile>, StreamError> {
-    list_dirs(
-        stream,
-        directories(board),
-        board == Board::FlightComputer,
-        gate,
-        cancel,
-    )
-    .await
-}
 pub(super) async fn list_dirs(
     stream: &mut BoardStream,
     dirs: &[&str],
