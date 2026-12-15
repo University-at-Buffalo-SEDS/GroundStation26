@@ -9,9 +9,34 @@ use std::sync::atomic::AtomicBool;
 const DESCRIBE: &str = r#"{"api":"flightforge.station","version":1,"minor":0,"ok":true,"op":"describe","program":{"name":"flightforge","version":"9.9.9"},"motors":[{"name":"MOTOR","use":"static fire","identity":{"sha256":"SHA"},"grains":[{"name":"star"},{"name":"round"}],"grain_default":null,"problem":null},{"name":"Broken","use":null,"identity":null,"grains":[],"grain_default":null,"problem":"motors/Broken/motor.json is not JSON."}],"problem":null}"#;
 const PREDICT: &str = r#"{"api":"flightforge.station","version":1,"minor":0,"ok":true,"op":"predict_burn","program":{"name":"flightforge","version":"9.9.9"},"motor":{"name":"MOTOR","use":"static fire","identity":{"sha256":"SHA"}},"grain":"GRAIN","inputs":{},"summary":{"impulse_ns":1234.5,"burn_time_s":2.5,"peak_thrust_n":900.0,"termination":"fuel_burnout"},"liquid_burn_s":1.5,"vapor_burn_s":1.0,"transition_s":1.5,"curve":[[0.0,0.0],[0.05,500.0],[0.1,900.0]],"tank_curve":[[0.0,700.0]],"chamber_curve":[[0.0,300.0]]}"#;
 
+/// A fake FlightForge's folder, removed when the test ends.
+struct Fake {
+    cfg: Config,
+    dir: std::path::PathBuf,
+}
+
+impl std::ops::Deref for Fake {
+    type Target = Config;
+    fn deref(&self) -> &Config {
+        &self.cfg
+    }
+}
+
+impl std::ops::DerefMut for Fake {
+    fn deref_mut(&mut self) -> &mut Config {
+        &mut self.cfg
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 /// A folder with a fake FlightForge whose answers are `describe` and `predict`
 /// (the grain the station asked for replaces GRAIN); it logs each request.
-fn fake(name: &str, motor: &str, body: &str) -> Config {
+fn fake(name: &str, motor: &str, body: &str) -> Fake {
     let dir =
         std::env::temp_dir().join(format!("gs-fake-flightforge-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -21,15 +46,18 @@ fn fake(name: &str, motor: &str, body: &str) -> Config {
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(dir.join("describe.json"), DESCRIBE.replace("MOTOR", motor)).unwrap();
     std::fs::write(dir.join("predict.json"), PREDICT.replace("MOTOR", motor)).unwrap();
-    Config {
-        program,
-        data_dir: dir.join("data"),
-        timeout: Duration::from_secs(5),
+    Fake {
+        cfg: Config {
+            program,
+            data_dir: dir.join("data"),
+            timeout: Duration::from_secs(5),
+        },
+        dir,
     }
 }
 
 /// The usual fake: reads the request, answers by its op.
-fn answering(name: &str, motor: &str) -> Config {
+fn answering(name: &str, motor: &str) -> Fake {
     fake(
         name,
         motor,
@@ -408,6 +436,46 @@ fn newer_live_conditions_cancel_the_run_going() {
     assert!(burn.key.unwrap().starts_with("7.000|"));
 }
 
+#[test]
+fn the_same_conditions_with_another_setup_are_computed_again() {
+    let live = live::Live::default();
+    let wait = |live: &live::Live| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (live.latest().computing || live.latest().computed_ms.is_none())
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let burn = |grain: &'static str| {
+        move |_: &BurnQuery, _: &AtomicBool| {
+            Ok(Predicted {
+                grain: grain.into(),
+                ..Predicted::default()
+            })
+        }
+    };
+    live.request_for(query(), "grain star", 1, burn("star"));
+    wait(&live);
+    assert_eq!(live.latest().predicted.unwrap().grain, "star");
+    // The same conditions and setup: nothing runs.
+    let ran = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = ran.clone();
+    live.request_for(query(), "grain star", 2, move |_, _| {
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        Err("ran again".into())
+    });
+    assert!(!live.latest().computing);
+    // Another grain chosen: computed again.
+    live.request_for(query(), "grain round", 3, burn("round"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while live.latest().computed_ms != Some(3) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(live.latest().predicted.unwrap().grain, "round");
+    assert!(!ran.load(std::sync::atomic::Ordering::Relaxed));
+}
+
 fn principal(send_commands: bool) -> AuthPrincipal {
     AuthPrincipal {
         roles: vec![],
@@ -454,8 +522,8 @@ fn ff_offer() -> Offer {
 
 #[test]
 fn the_settings_list_offers_the_motor_files_grains_as_selects() {
-    let dir = std::env::temp_dir().join(format!("gs-motor-settings-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = crate::recording_export::tests::TestDirectory::new();
+    let dir = tmp.0.clone();
     settings::load(dir.clone());
     let offer = ff_offer();
     let view = settings::view(&offer, Some(&principal(true)));
@@ -517,7 +585,6 @@ fn the_settings_list_offers_the_motor_files_grains_as_selects() {
     let builtin = builtin::offer("FlightForge is not installed.".into());
     let ids: Vec<&str> = settings::ids(&builtin);
     assert_eq!(ids, [settings::GRAIN]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 use axum::http::StatusCode;

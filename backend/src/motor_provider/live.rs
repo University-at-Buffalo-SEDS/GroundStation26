@@ -24,6 +24,8 @@ pub struct LiveBurn {
 #[derive(Default)]
 struct Runner {
     burn: LiveBurn,
+    /// The conditions and motor setup `burn` was computed for.
+    burn_for: Option<String>,
     running: Option<(String, Arc<AtomicBool>)>,
 }
 
@@ -42,15 +44,28 @@ impl Live {
         now_ms: i64,
         run: impl FnOnce(&BurnQuery, &AtomicBool) -> Result<Predicted, String> + Send + 'static,
     ) {
+        self.request_for(q, "", now_ms, run);
+    }
+
+    /// [`Live::request_with`] for a motor setup (provider, motor file, grain):
+    /// the same conditions with another setup are computed again.
+    pub fn request_for(
+        &self,
+        q: BurnQuery,
+        setup: &str,
+        now_ms: i64,
+        run: impl FnOnce(&BurnQuery, &AtomicBool) -> Result<Predicted, String> + Send + 'static,
+    ) {
         let key = q.key();
+        let full = format!("{key}#{setup}");
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut r = self.inner.lock().unwrap();
             let running = r.running.as_ref().map(|x| x.0.as_str());
-            if r.burn.key.as_deref() == Some(&key) || running == Some(&key) {
+            if r.burn_for.as_deref() == Some(&full) || running == Some(&full) {
                 return;
             }
-            if let Some((_, old)) = r.running.replace((key.clone(), cancel.clone())) {
+            if let Some((_, old)) = r.running.replace((full.clone(), cancel.clone())) {
                 old.store(true, Ordering::Relaxed);
             }
             r.burn.computing = true;
@@ -63,6 +78,7 @@ impl Live {
                 return; // newer conditions replaced this run
             }
             r.running = None;
+            r.burn_for = Some(full);
             r.burn = LiveBurn {
                 key: Some(key),
                 computed_ms: Some(now_ms),
@@ -82,7 +98,15 @@ static LIVE: LazyLock<Live> = LazyLock::new(Live::default);
 
 /// The station's live burn for these conditions (see [`Live::request_with`]).
 pub fn request(q: BurnQuery, now_ms: i64) {
-    LIVE.request_with(q, now_ms, |q, cancel| super::predict_cancellable(q, cancel));
+    // The setup is part of the request: a new grain, motor file (version) or
+    // provider computes the same conditions again.
+    let setup = super::last_status()
+        .map(|o| super::setup_for(&o, &super::settings::chosen(), None))
+        .and_then(|s| serde_json::to_string(&s).ok())
+        .unwrap_or_default();
+    LIVE.request_for(q, &setup, now_ms, |q, cancel| {
+        super::predict_cancellable(q, cancel)
+    });
 }
 
 /// The station's newest live burn.
