@@ -3,6 +3,59 @@ use crate::alert_conditions::{BoardKey, ConditionState, Key, Severity, Snapshot}
 use crate::state::AppState;
 use crate::web::command_dispatch_tests::preauth_fixture;
 
+#[tokio::test]
+async fn published_old_reading_and_verified_outage_group_once_across_identical_ticks() {
+    let (_dir, state, mut queued, _) = preauth_fixture().await;
+    crate::alert_condition_runtime::restore_empty_for_test(&state);
+    {
+        let mut runtime = state.gse.lock().unwrap();
+        runtime.test_now_ms = Some(1_000_000);
+        let mut monitor = runtime.overpressure.lock();
+        monitor.last_sample_at = Some(1);
+        monitor.last_valid = Some(crate::gse::Sample {
+            at_ms: 1,
+            value: 0.0,
+        });
+    }
+    board(&state, BoardKey::Vb, ConditionState::Active, 20);
+    publish_degraded(&state);
+    let first = state.alert_conditions.snapshot();
+    let error_id = active_id(&first, Key::TankOverpressureProtectionDegraded);
+    let outage_id = active_id(&first, Key::BoardOffline(BoardKey::Vb));
+    let serialized = serde_json::to_value(&first).unwrap();
+    let records = serialized["records"].as_array().unwrap();
+    let row = records
+        .iter()
+        .find(|row| row["occurrence_id"] == error_id)
+        .unwrap();
+    assert_eq!(row["state"], "active");
+    assert_eq!(row["severity"], "error");
+    assert_eq!(row["cause_id"], "board_offline:VB");
+    assert_eq!(
+        target(&first, &error_id).unwrap().outage_occurrence_id,
+        outage_id
+    );
+    assert!(first.active_display_occurrence_ids.contains(&error_id));
+    assert!(!first.active_display_occurrence_ids.contains(&outage_id));
+    publish_degraded(&state);
+    assert_eq!(
+        state.alert_conditions.snapshot(),
+        first,
+        "unchanged observations must not journal another transition"
+    );
+    assert!(matches!(
+        queued.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    if let Some(path) = std::env::var_os("GS_BENCH_OUTAGE_SNAPSHOT") {
+        std::fs::write(
+            std::path::Path::new(&path).with_extension("publisher.json"),
+            serde_json::to_vec_pretty(&first).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
 fn board(state: &AppState, board: BoardKey, status: ConditionState, at: i64) {
     crate::alert_condition_runtime::observe(
         state,

@@ -213,6 +213,12 @@ async fn a_linked_admin_note_reviews_only_the_board_outage_and_drops_off_an_inde
         "operator"
     );
     if let Some(path) = std::env::var_os("GS_BENCH_OUTAGE_SNAPSHOT") {
+        let pair = serde_json::json!({"conditions":reviewed, "disconnections":notes});
+        std::fs::write(
+            std::path::Path::new(&path).with_extension("paired.json"),
+            serde_json::to_vec_pretty(&pair).unwrap(),
+        )
+        .unwrap();
         std::fs::write(
             std::path::Path::new(&path).with_extension("admin.json"),
             serde_json::to_vec_pretty(&notes).unwrap(),
