@@ -110,11 +110,24 @@ pub(crate) fn delete(data: &Path, plan: &RecordPlan) -> std::io::Result<()> {
         deleted.burn_reports.push(b.clone());
     }
     std::fs::create_dir_all(archive_dir(data))?;
+    let path = archive_dir(data).join(DELETED_FILE);
+    let before = std::fs::read(&path).ok();
     write_atomic(
-        &archive_dir(data).join(DELETED_FILE),
+        &path,
         &serde_json::to_vec_pretty(&deleted).unwrap_or_default(),
     )?;
-    std::fs::remove_dir_all(&plan.folder)
+    if let Err(error) = std::fs::remove_dir_all(&plan.folder) {
+        // Not removed: the deletion is not remembered either.
+        let restored = match &before {
+            Some(bytes) => write_atomic(&path, bytes),
+            None => std::fs::remove_file(&path),
+        };
+        if let Err(e) = restored {
+            log::warn!("fire archive: {DELETED_FILE} not rolled back: {e}");
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// The records made from the capture `capture_id` (a recording id) or its

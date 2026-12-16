@@ -166,8 +166,11 @@ snapshots) are protected: the delete needs `protected: true`. The capture of
 the fire the motor fit uses also needs `accepted_fire: true`. Never deleted:
 rolling segments (the ring budget), the recording being written, a capture
 still being saved or written (partial or journal files, its burn report being
-computed, a board SD lead-up download into it). Every delete is audited
-(user, device, item, size) in `<data>/data_delete_audit.jsonl`.
+computed, a board SD lead-up download into it); the folder is held against a
+burn report recompute from the check to the removal. Every delete request is
+audited (user, device, item, size, result; refused requests too) in
+`<data>/data_delete_audit.jsonl`, and a removal only after its `deleting`
+line is written.
 
 `/api/recording_status` and the `recording_status` WebSocket message carry
 `always_on` and `captures` (in progress) for the status indicator shown in the

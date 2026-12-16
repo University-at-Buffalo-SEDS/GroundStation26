@@ -771,9 +771,13 @@ fire replaces it) and the 2026-12-13 test fire (`2026-12-13_212233_hitl`) is acc
 An administrator can change either afterwards with the review route. A migrated review
 is served with the reason as the station ships it now.
 
-**The list.** `GET /api/fire_archive` leaves out records without a burn (a measured
-impulse under 100 N·s or peak under 50 N; a record whose impulse was never measured,
-such as the 10-31 seed, is listed); `?include_no_burn=1` lists them too. Accepted
+**The list.** `GET /api/fire_archive` leaves out records that are surely no fire: a
+measured impulse under 100 N·s or peak under 50 N, no other burn evidence (a valid
+chamber peak of 30 psig or more, a burn time or burn phases of 0.5 s or more, 1 kg or
+more of fill lost through the burn) and not accepted by an administrator;
+`?include_no_burn=1` lists them too. Anything ambiguous stays listed: dead or clamped
+load cells read about 0 N·s at a real fire, and a record whose impulse was never
+measured (the 10-31 seed) is listed. Accepted
 records come first (newest at the top), then pending, then rejected, each group newest
 first. Each record carries `status_label` ("Accepted", "Rejected", "Pending review")
 and `reason`, the station's plain-language sentence for the status (no board or
@@ -783,12 +787,12 @@ the impulse is known."). `review.reason` keeps the stored text.
 **Deleting a record.** `POST /api/data/delete` with `{kind: "fire_archive", id}`
 (administrators, `delete_saved_data`; preview first with `/api/data/delete/preview`;
 [backend contract](backend-contract.md#deleting-saved-data)) removes the record's
-folder. A test fire record (real, not a no-burn record) needs `protected: true`; the
+folder. Every record that is not simulated needs `protected: true`; the
 record the motor fit uses also needs `accepted_fire: true`, and the preview's
 `consequence` says what the fit falls back to. The deletion is remembered in
 `<data>/fire_archive/deleted.json`: a seed is not written back at the next start and
-a recompute of the capture's burn report does not add the record again. The capture
-and its burn report stay.
+a recompute of the capture's burn report does not add the record again (no undo route:
+remove the ids from that file and restart). The capture and its burn report stay.
 
 Record ids are `<YYYY-MM-DD>_<HHMMSS>_<kind>` (UTC of the ignition reference) for burn
 reports and `<date>_<label>` for imports; a recomputed report updates the same record

@@ -14,12 +14,46 @@ pub(crate) fn status_label(status: &str) -> &'static str {
     }
 }
 
+/// A chamber pressure peak at or above this, psig, is a burn whatever the
+/// load cells read.
+pub(crate) const CHAMBER_BURN_PSI: f64 = 30.0;
+/// A burn time or detected burn phase at least this long, s, is a burn.
+pub(crate) const MIN_BURN_TIME_S: f64 = 0.5;
+/// This much fill lost between ignition and after, kg, is oxidiser flow.
+pub(crate) const MIN_FILL_LOST_KG: f64 = 1.0;
+
 impl FireRecord {
-    /// A measured burn record that shows no burn (total impulse or peak
-    /// thrust under the burn limits). A record whose impulse was never
-    /// measured (a seed or import without it) is not "no burn".
+    /// Evidence of a burn other than the measured thrust: a valid chamber
+    /// peak, a burn time or burn phases found from the traces (tank or
+    /// chamber pressure), or the fill going down through the burn. Dead,
+    /// flat or clamped load cells read about 0 N·s at a real fire.
+    pub(crate) fn other_burn_evidence(&self) -> bool {
+        let chamber = self.chamber_valid
+            && self
+                .chamber_peak_psi
+                .is_some_and(|p| p.is_finite() && p >= CHAMBER_BURN_PSI);
+        let timing = self.burn_time_s.is_some_and(|t| t >= MIN_BURN_TIME_S)
+            || self.phases.as_ref().is_some_and(|p| {
+                p.total_burn_s.is_some_and(|t| t >= MIN_BURN_TIME_S)
+                    || p.transition_s.is_some()
+                    || p.burnout_s.is_some()
+                    || p.tank_empty_s.is_some()
+            });
+        let flow = matches!(
+            (self.fill_kg, self.fill_after_kg),
+            (Some(before), Some(after)) if before - after >= MIN_FILL_LOST_KG
+        );
+        chamber || timing || flow
+    }
+    /// A record that is surely no fire: the thrust was measured and shows no
+    /// burn, nothing else shows one, and no administrator accepted it. A
+    /// record whose impulse was never measured (a seed or import without it)
+    /// or with any other burn evidence is not "no burn": it stays listed.
     pub(crate) fn no_burn(&self) -> bool {
-        self.impulse_ns.is_some() && !self.burn_detected()
+        self.impulse_ns.is_some()
+            && !self.burn_detected()
+            && !self.other_burn_evidence()
+            && self.review.status != "accepted"
     }
 }
 
@@ -58,6 +92,9 @@ pub(crate) fn reason(r: &FireRecord) -> String {
         return format!(
             "No burn was detected: the total impulse stayed under {MIN_BURN_IMPULSE_NS:.0} N·s."
         );
+    }
+    if !r.simulated && r.impulse_ns.is_some() && !r.burn_detected() {
+        return "The load cells measured no thrust, but other data shows a burn (chamber pressure, burn timing or fill flow): check the load cells before accepting it.".into();
     }
     if r.simulated {
         return "Simulated data (simulated firmware or the flight sim) is never used as a fire."

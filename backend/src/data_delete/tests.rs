@@ -37,6 +37,20 @@ fn item(kind: &str, id: &str) -> ItemRef {
     }
 }
 
+/// The engine's delete with a test administrator for the audit.
+fn execute(c: &Ctx, items: &[ItemRef], flags: Flags) -> Vec<Plan> {
+    super::execute(
+        c,
+        items,
+        flags,
+        &Who {
+            user: "administrator".into(),
+            device: "test".into(),
+            at_ms: 1,
+        },
+    )
+}
+
 const ALL: Flags = Flags {
     protected: true,
     accepted_fire: true,
@@ -369,9 +383,10 @@ fn fire_records_no_burn_freely_the_fit_fire_with_its_consequence_and_never_back(
     for r in [&none, &older, &newest] {
         fire_record(&t.0, r);
     }
+    // Every real record is protected, a no-burn record too.
     let p = plan_item(&ctx(&t.0), &item(FIRE, &none.id), Flags::default());
-    assert_eq!(p.status, "would_delete", "{p:?}");
-    assert!(!p.protected && !p.accepted_fire);
+    assert_eq!(p.needs, ["protected"], "{p:?}");
+    assert!(p.protected && !p.accepted_fire);
     let p = plan_item(&ctx(&t.0), &item(FIRE, &newest.id), Flags::default());
     assert_eq!(p.needs, ["protected", "accepted_fire"]);
     let consequence = p.consequence.unwrap();
@@ -560,7 +575,23 @@ async fn routes_need_the_delete_permission_and_audit_each_delete() {
         )
     );
     assert!(top["bytes"].as_u64().unwrap() >= 4096);
-    assert_eq!(audit["entries"].as_array().unwrap().len(), 3);
+    let entries = audit["entries"].as_array().unwrap();
+    let count = |result: &str| entries.iter().filter(|e| e["result"] == result).count();
+    // Refused requests are audited too: 3 tokens x 2 routes x 2 items.
+    assert_eq!(
+        count("forbidden") + count("unauthorized"),
+        12,
+        "{entries:?}"
+    );
+    assert_eq!(
+        (
+            count("deleting"),
+            count("deleted"),
+            count("needs_confirmation")
+        ),
+        (2, 2, 1)
+    );
+    assert_eq!(count("bad_request"), 1);
     let (status, _) = call(&state, "GET", routes::AUDIT_PATH, Some("op-token"), "").await;
     assert_eq!(status.as_u16(), 403);
     // The settings access list names the permission.
@@ -580,4 +611,100 @@ async fn routes_need_the_delete_permission_and_audit_each_delete() {
         .cloned()
         .unwrap();
     assert_eq!(entry["requires"], json!([["admin"]]));
+}
+
+#[test]
+fn a_dead_load_cell_fire_with_a_chamber_peak_is_listed_and_protected() {
+    let t = temp("deadcell");
+    let mut dead = fire("2031-07-01_010101_hitl", 0.0, "pending");
+    dead.chamber_valid = true;
+    dead.chamber_peak_psi = Some(310.0);
+    let mut flow = fire("2031-07-02_010101_hitl", 3.0, "pending");
+    flow.fill_after_kg = Some(0.2);
+    let none = fire("2031-07-03_010101_hitl", 0.0, "pending");
+    for r in [&dead, &flow, &none] {
+        fire_record(&t.0, r);
+    }
+    crate::fire_archive::upgrade::run_with(&t.0, &[], 1).unwrap();
+    let listed: Vec<String> = crate::fire_archive::listing::list(&t.0, false)
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert!(
+        listed.contains(&dead.id) && listed.contains(&flow.id),
+        "{listed:?}"
+    );
+    assert!(!listed.contains(&none.id));
+    let served = crate::fire_archive::get(&t.0, &dead.id).unwrap();
+    assert!(
+        !served.no_burn() && served.reason.contains("check the load cells"),
+        "{}",
+        served.reason
+    );
+    for id in [&dead.id, &flow.id, &none.id] {
+        let p = plan_item(&ctx(&t.0), &item(FIRE, id), Flags::default());
+        assert_eq!(p.needs, ["protected"], "{id}");
+    }
+}
+
+#[test]
+fn every_item_is_audited_and_the_deleting_line_comes_first() {
+    let t = temp("auditorder");
+    let (fill, dir) = capture(&t.0, "fill", "2031-08-01_fill", "hardware");
+    let (manual, _) = capture(&t.0, "manual", "2031-08-01_snap", "hardware");
+    execute(
+        &ctx(&t.0),
+        &[item(RECORDING, &fill), item(RECORDING, &manual)],
+        Flags::default(),
+    );
+    assert!(!dir.exists());
+    let results: Vec<(String, String)> = read_audit(&t.0, 10)
+        .into_iter()
+        .rev()
+        .map(|e| (e.id, e.result))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            (fill.clone(), "deleting".to_string()),
+            (fill, "deleted".to_string()),
+            (manual, "needs_confirmation".to_string()),
+        ]
+    );
+    // No audit, no delete: an audit file that cannot be written stops it.
+    let t2 = temp("noaudit");
+    let (id, dir) = capture(&t2.0, "fill", "2031-08-02_fill", "hardware");
+    std::fs::create_dir_all(t2.0.join(AUDIT_FILE)).unwrap();
+    let out = execute(&ctx(&t2.0), &[item(RECORDING, &id)], Flags::default());
+    assert_eq!(out[0].status, "failed");
+    assert!(out[0].refusal.as_deref().unwrap().contains("audit"));
+    assert!(dir.exists());
+}
+
+#[test]
+fn a_capture_held_by_a_recompute_is_refused_and_the_hold_ends() {
+    let t = temp("hold");
+    let (id, dir) = capture(&t.0, "fill", "2031-09-01_fill", "hardware");
+    let held = crate::burn_report::hold_folders(&[dir.clone()]).unwrap();
+    let out = execute(&ctx(&t.0), &[item(RECORDING, &id)], ALL);
+    assert_eq!(out[0].status, "refused");
+    assert!(dir.exists());
+    drop(held);
+    let out = execute(&ctx(&t.0), &[item(RECORDING, &id)], ALL);
+    assert_eq!(out[0].status, "deleted");
+    assert!(
+        !crate::burn_report::recompute_running(&dir),
+        "the delete's own hold ended"
+    );
+}
+
+#[test]
+fn a_fire_record_not_removed_is_not_remembered_as_deleted() {
+    let t = temp("rollback");
+    let r = fire("2031-10-01_010101_hitl", 3000.0, "pending");
+    fire_record(&t.0, &r);
+    let plan = crate::fire_archive::delete::plan(&t.0, &r.id).unwrap();
+    std::fs::remove_dir_all(&plan.folder).unwrap();
+    assert!(crate::fire_archive::delete::delete(&t.0, &plan).is_err());
+    assert!(!crate::fire_archive::delete::id_deleted(&t.0, &r.id));
 }

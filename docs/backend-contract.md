@@ -48,10 +48,15 @@ Full description: [apogee-planner.md](apogee-planner.md) sections 2 and 9.
 
 - `GET /api/fire_archive` (ViewData): `{fires: [...]}`, accepted records
   first (newest at the top), then pending, then rejected, each group newest
-  first. A record without a burn (a measured total impulse under 100 N·s or
-  a peak under 50 N, `burn_detected: false`) is left out; `?include_no_burn=1`
-  lists it too (audit, delete). A record whose impulse was never measured
-  (a seed or import without it) is listed. Each record: `id`, `label`
+  first. A record that is surely no fire is left out: its measured total
+  impulse is under 100 N·s (or peak under 50 N, `burn_detected: false`),
+  nothing else shows a burn (no valid chamber peak of 30 psig or more, no
+  burn time or burn phases of 0.5 s or more from the traces, no fill loss
+  of 1 kg or more through the burn) and no administrator accepted it.
+  `?include_no_burn=1` lists it too (audit, delete). Anything ambiguous
+  stays listed: dead, flat or clamped load cells read about 0 N·s at a
+  real fire (its `reason` then says to check the load cells), and a record
+  whose impulse was never measured (a seed or import) is listed. Each record: `id`, `label`
   (plain: "Test fire" or "Simulated burn", or an operator's own; never a
   date or a mode name), `ignition_ms` (epoch ms in network time, the clock
   of `GET /api/network_time`; null when unknown: show `date`), `date` (UTC
@@ -123,8 +128,9 @@ reason. Code: `backend/src/data_delete.rs`.
 - **Protected** (needs `protected: true`): a fire capture (it holds a burn
   report, or the fire archive has a record of it), a launch capture, an
   operator's saved capture (Manual kind: "Save last 5 minutes" and
-  snapshots), a pinned simulator run, a test fire record (a real record that
-  is not a no-burn record). An attachment inherits its capture's protection.
+  snapshots), a pinned simulator run, every fire archive record that is not
+  simulated (whatever `burn_detected` says). An attachment inherits its
+  capture's protection.
 - **The motor fit's fire** (needs `accepted_fire: true`): a fire archive
   record the motor fit uses (`in_fit`), or the capture such a record was made
   from. `consequence` says what changes: for a record, the fit falls back to
@@ -140,22 +146,32 @@ reason. Code: `backend/src/data_delete.rs`.
   them), the recording being written now, a capture still being saved (no
   manifest yet) or written (partial or journal files in its folder, its burn
   report being computed, a board SD lead-up download into it), a running
-  simulator run.
-- A deleted fire record is remembered (`<data>/fire_archive/deleted.json`):
-  a shipped seed is not written back at the next start, and a later
-  recompute of its capture's burn report does not add it again.
-- **Audit:** every delete call appends one line per item to
+  simulator run. A capture folder is held against a burn report recompute
+  from the check to the removal.
+- A deleted fire record is remembered (`<data>/fire_archive/deleted.json`,
+  `{ids, burn_reports}`, written before the folder is removed and rolled
+  back when the removal fails): a shipped seed is not written back at the
+  next start, and a later recompute of its capture's burn report does not
+  add it again. There is no route to undo that: to let a seed or a
+  recompute bring a record back, an administrator removes its id (and its
+  burn report id) from that file on the station and restarts.
+- **Audit:** every delete request appends one line per item to
   `<data>/data_delete_audit.jsonl` (`at_ms, user, device, kind, id, label,
   bytes, files, result, protected_confirmed, accepted_fire_confirmed,
-  detail`); each removal is also logged, written to the station messages and
-  shown as a notification. `GET /api/data/delete/audit` (administrators):
+  detail`), refused requests too (`result` `unauthorized`, `forbidden`,
+  `bad_request`, with the items as far as the body could be read). A removal
+  writes a `deleting` line first and then `deleted` or `failed`; if the
+  `deleting` line cannot be written nothing is removed (`failed`, "the audit
+  could not be written"). Each removal is also logged, written to the
+  station messages and shown as a notification. `GET /api/data/delete/audit` (administrators):
   `{entries}`, newest first, at most 500.
 - `DELETE /api/recordings/{id}` and `POST /api/recordings/{id}/delete` run
   the same checks for one recording (`?protected=1&accepted_fire=1` give the
   confirmations): 200 `{deleted, bytes}`, 404 not found, 400 bad id, 409
   refused or needing a confirmation (`{error, result: plan}`).
-  `DELETE /api/sim/runs/{id}` and `POST /api/sim/runs/delete` (send commands)
-  are unchanged.
+  `DELETE /api/sim/runs/{id}` (`?protected=1`) and `POST /api/sim/runs/delete`
+  (`{ids, protected}`) run the same checks for simulator runs
+  (administrators; they used to need send commands).
 
 ## 1000 kg input selection
 

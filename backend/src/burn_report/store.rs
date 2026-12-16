@@ -33,6 +33,34 @@ pub(crate) fn recompute_running(folder: &Path) -> bool {
     RUNTIME.lock().unwrap().running.contains(folder)
 }
 
+/// Holds capture folders against a report recompute while they are deleted:
+/// the recompute tick skips a folder marked running. Released on drop.
+pub(crate) struct FolderHold(Vec<PathBuf>);
+
+impl Drop for FolderHold {
+    fn drop(&mut self) {
+        let mut rt = RUNTIME.lock().unwrap();
+        for f in &self.0 {
+            rt.running.remove(f);
+        }
+    }
+}
+
+/// Marks `folders` busy for a delete. None while a recompute of any of them runs.
+pub(crate) fn hold_folders(folders: &[PathBuf]) -> Option<FolderHold> {
+    let mut rt = RUNTIME.lock().unwrap();
+    if folders.iter().any(|f| rt.running.contains(f)) {
+        return None;
+    }
+    let mut held = Vec::new();
+    for f in folders {
+        if rt.running.insert(f.clone()) {
+            held.push(f.clone());
+        }
+    }
+    Some(FolderHold(held))
+}
+
 /// A deleted capture folder leaves the recompute queue.
 pub(crate) fn forget_folder(folder: &Path) {
     RUNTIME.lock().unwrap().queue.retain(|f| f != folder);

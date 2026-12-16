@@ -68,10 +68,97 @@ pub(crate) fn require_delete(principal: &AuthPrincipal) -> Result<(), Response> 
     }
 }
 
-async fn principal(state: &Arc<AppState>, headers: &HeaderMap) -> Result<AuthPrincipal, Response> {
-    let principal = crate::web::authorize_headers(state, headers, Permission::ViewData).await?;
-    require_delete(&principal)?;
+/// Audits a refused request: one line per named item (one without an id
+/// when none could be read).
+pub(crate) fn audit_refused(
+    state: &AppState,
+    user: &str,
+    device: &str,
+    items: &[ItemRef],
+    result: &str,
+    detail: &str,
+) {
+    let at_ms = crate::telemetry_task::get_current_timestamp_ms() as i64;
+    let line = |kind: &str, id: &str| AuditEntry {
+        at_ms,
+        user: user.into(),
+        device: device.into(),
+        kind: kind.into(),
+        id: id.into(),
+        label: String::new(),
+        bytes: 0,
+        files: 0,
+        result: result.into(),
+        protected_confirmed: false,
+        accepted_fire_confirmed: false,
+        detail: Some(detail.chars().take(300).collect()),
+    };
+    let entries: Vec<AuditEntry> = if items.is_empty() {
+        vec![line("", "")]
+    } else {
+        items
+            .iter()
+            .take(MAX_ITEMS)
+            .map(|i| line(&i.kind, &i.id))
+            .collect()
+    };
+    let root = crate::recording_export::directory(state);
+    if let Err(error) = append_audit(&root, &entries) {
+        log::warn!("data delete: audit not written: {error}");
+    }
+}
+
+/// The delete permission, with a refusal audited (`items` as far as known).
+async fn principal(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    items: &[ItemRef],
+    device: &str,
+) -> Result<AuthPrincipal, Response> {
+    let principal = match crate::web::authorize_headers(state, headers, Permission::ViewData).await
+    {
+        Ok(p) => p,
+        Err(response) => {
+            audit_refused(
+                state,
+                "not signed in",
+                device,
+                items,
+                "unauthorized",
+                "not signed in",
+            );
+            return Err(response);
+        }
+    };
+    if let Err(response) = require_delete(&principal) {
+        let user = principal.username.as_deref().unwrap_or("anonymous");
+        audit_refused(
+            state,
+            user,
+            device,
+            items,
+            "forbidden",
+            "no delete permission",
+        );
+        return Err(response);
+    }
     Ok(principal)
+}
+
+/// The items of a body that did not parse, as far as they can be read.
+fn loose_items(body: &[u8]) -> Vec<ItemRef> {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("items").cloned())
+        .and_then(|v| serde_json::from_value::<Vec<serde_json::Value>>(v).ok())
+        .unwrap_or_default()
+        .iter()
+        .take(MAX_ITEMS)
+        .map(|i| ItemRef {
+            kind: i["kind"].as_str().unwrap_or("").chars().take(40).collect(),
+            id: i["id"].as_str().unwrap_or("").chars().take(200).collect(),
+        })
+        .collect()
 }
 
 #[expect(
@@ -113,12 +200,28 @@ fn device(body: &Body, headers: &HeaderMap) -> String {
         .unwrap_or_else(|| "unknown device".into())
 }
 
-async fn preview(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
-    if let Err(response) = principal(&state, &headers).await {
-        return response;
+/// The permission and the body, each refusal audited.
+async fn gate(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    raw: &[u8],
+) -> Result<(AuthPrincipal, Body), Response> {
+    let items = loose_items(raw);
+    let dev = device(&Body::default(), headers);
+    let principal = principal(state, headers, &items, &dev).await?;
+    match parse(raw) {
+        Ok(body) => Ok((principal, body)),
+        Err(response) => {
+            let user = principal.username.as_deref().unwrap_or("anonymous");
+            audit_refused(state, user, &dev, &items, "bad_request", "bad request body");
+            Err(response)
+        }
     }
-    let body = match parse(&body) {
-        Ok(b) => b,
+}
+
+async fn preview(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+    let body = match gate(&state, &headers, &body).await {
+        Ok((_, b)) => b,
         Err(response) => return response,
     };
     let flags = Flags {
@@ -181,34 +284,14 @@ pub(crate) async fn run(
         .username
         .clone()
         .unwrap_or_else(|| "unknown user".into());
-    let at_ms = crate::telemetry_task::get_current_timestamp_ms() as i64;
-    let (who, root) = (user.clone(), ctx.root.clone());
-    let results = tokio::task::spawn_blocking(move || {
-        let results = execute(&ctx, &items, flags);
-        let entries: Vec<AuditEntry> = results
-            .iter()
-            .map(|p| AuditEntry {
-                at_ms,
-                user: who.clone(),
-                device: device.clone(),
-                kind: p.kind.clone(),
-                id: p.id.clone(),
-                label: p.label.clone(),
-                bytes: p.bytes,
-                files: p.files.len(),
-                result: p.status.into(),
-                protected_confirmed: flags.protected,
-                accepted_fire_confirmed: flags.accepted_fire,
-                detail: p.refusal.clone(),
-            })
-            .collect();
-        if let Err(error) = append_audit(&root, &entries) {
-            log::warn!("data delete: audit not written: {error}");
-        }
-        results
-    })
-    .await
-    .unwrap_or_default();
+    let who = Who {
+        user: user.clone(),
+        device,
+        at_ms: crate::telemetry_task::get_current_timestamp_ms() as i64,
+    };
+    let results = tokio::task::spawn_blocking(move || execute(&ctx, &items, flags, &who))
+        .await
+        .unwrap_or_default();
     for p in results.iter().filter(|p| p.status == "deleted") {
         let text = format!(
             "{} {} ({}, {} bytes) was deleted by {user}.",
@@ -229,12 +312,8 @@ pub(crate) async fn run(
 }
 
 async fn delete(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
-    let principal = match principal(&state, &headers).await {
-        Ok(p) => p,
-        Err(response) => return response,
-    };
-    let body = match parse(&body) {
-        Ok(b) => b,
+    let (principal, body) = match gate(&state, &headers, &body).await {
+        Ok(v) => v,
         Err(response) => return response,
     };
     let flags = Flags {
@@ -253,7 +332,8 @@ async fn delete(State(state): State<Arc<AppState>>, headers: HeaderMap, body: By
 }
 
 async fn audit(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = principal(&state, &headers).await {
+    let dev = device(&Body::default(), &headers);
+    if let Err(response) = principal(&state, &headers, &[], &dev).await {
         return response;
     }
     let root = crate::recording_export::directory(&state);
@@ -263,38 +343,49 @@ async fn audit(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
     no_store(json!({ "entries": entries }))
 }
 
-/// The older single-recording routes (`DELETE /api/recordings/{id}`,
-/// `POST /api/recordings/{id}/delete`, query `protected=1`,
-/// `accepted_fire=1`): the same checks, one item.
-pub(crate) async fn delete_one_recording(
+/// One item through the delete checks for the older single-item routes
+/// (`DELETE /api/recordings/{id}`, `POST /api/recordings/{id}/delete`,
+/// `DELETE /api/sim/runs/{id}`): Ok is the item's result, Err a refusal of
+/// the request (401/403).
+pub(crate) async fn delete_one(
     state: &Arc<AppState>,
     headers: &HeaderMap,
+    kind: &str,
     id: String,
     flags: Flags,
-) -> Response {
-    let principal = match principal(state, headers).await {
-        Ok(p) => p,
-        Err(response) => return response,
-    };
-    let device = device(&Body::default(), headers);
+) -> Result<Plan, Response> {
     let item = ItemRef {
-        kind: RECORDING.into(),
-        id: id.clone(),
+        kind: kind.into(),
+        id,
     };
-    let Some(result) = run(state, &principal, device, vec![item], flags)
+    let dev = device(&Body::default(), headers);
+    let principal = principal(state, headers, std::slice::from_ref(&item), &dev).await?;
+    run(state, &principal, dev, vec![item], flags)
         .await
         .into_iter()
         .next()
-    else {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "Not deleted.");
-    };
+        .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "Not deleted."))
+}
+
+/// Several items for an older multi-item route (`POST /api/sim/runs/delete`).
+pub(crate) async fn delete_many(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    items: Vec<ItemRef>,
+    flags: Flags,
+) -> Result<Vec<Plan>, Response> {
+    let dev = device(&Body::default(), headers);
+    let principal = principal(state, headers, &items, &dev).await?;
+    Ok(run(state, &principal, dev, items, flags).await)
+}
+
+/// An item's result as the older single-item routes answer it: 404 not
+/// found, 400 not an id, 500 failed, 409 refused or needing a confirmation
+/// (`{error, result}`).
+pub(crate) fn refusal_response(result: Plan, valid_id: bool) -> Response {
     match result.status {
-        "deleted" => Json(json!({"deleted": id, "bytes": result.bytes})).into_response(),
-        "not_found" => error(
-            StatusCode::NOT_FOUND,
-            "Recording not found. Refresh the list.",
-        ),
-        "refused" if crate::recording_store::RecordingId::parse(&id).is_none() => {
+        "not_found" => error(StatusCode::NOT_FOUND, "Not found. Refresh the list."),
+        "refused" if !valid_id => {
             error(StatusCode::BAD_REQUEST, result.refusal.unwrap_or_default())
         }
         "failed" => error(
@@ -314,4 +405,22 @@ pub(crate) async fn delete_one_recording(
         )
             .into_response(),
     }
+}
+
+/// The older single-recording routes (query `protected=1`, `accepted_fire=1`).
+pub(crate) async fn delete_one_recording(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    id: String,
+    flags: Flags,
+) -> Response {
+    let result = match delete_one(state, headers, RECORDING, id.clone(), flags).await {
+        Ok(r) => r,
+        Err(response) => return response,
+    };
+    if result.status == "deleted" {
+        return Json(json!({"deleted": id, "bytes": result.bytes})).into_response();
+    }
+    let valid = crate::recording_store::RecordingId::parse(&id).is_some();
+    refusal_response(result, valid)
 }

@@ -12,16 +12,18 @@
 //!   names.
 //! - **Confirmations.** A protected item (a fire capture, a launch capture, an
 //!   operator's saved capture such as "Save last 5 minutes", a pinned run, a
-//!   test fire record) needs `protected: true`; one the motor fit uses needs
+//!   fire archive record that is not simulated) needs `protected: true`; one the motor fit uses needs
 //!   `accepted_fire: true`, and the plan names the consequence.
 //! - **Never.** Anything outside the data folders (ids are parsed, never
 //!   joined as paths; every folder must be the real one under the data
 //!   folder, no links), a rolling segment, the recording being written, a
 //!   capture still being saved or written (partial or journal files, a burn
 //!   report recompute, a board SD lead-up download), a running simulator run.
-//! - **Audit.** Every delete attempt is appended to
-//!   `<data>/data_delete_audit.jsonl` (user, device, item, size, result) and
-//!   each removal is logged and written to the station messages.
+//! - **Audit.** Every delete request is appended to
+//!   `<data>/data_delete_audit.jsonl` (user, device, item, size, result),
+//!   refused ones (401/403/400) too. A removal is preceded by its `deleting`
+//!   line: if that cannot be written, nothing is removed. Each removal is
+//!   logged and written to the station messages.
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -335,7 +337,9 @@ fn plan_fire(ctx: &Ctx, plan: &mut Plan) {
             },
         });
     }
-    if !r.simulated && !r.no_burn() {
+    // Every real record is protected, a no-burn record too: a dead load cell
+    // can make a real fire read 0 N·s.
+    if !r.simulated {
         plan.protect("A test fire record (the fire archive keeps one record per motor burn).");
     }
     plan.accepted_fire = record.in_fit;
@@ -362,9 +366,39 @@ fn plan_fire(ctx: &Ctx, plan: &mut Plan) {
     plan.target = Some(Target::Folder(record.folder));
 }
 
+/// Who deletes, for the audit.
+#[derive(Clone, Debug)]
+pub(crate) struct Who {
+    pub user: String,
+    pub device: String,
+    pub at_ms: i64,
+}
+
+impl Who {
+    pub(crate) fn entry(&self, p: &Plan, result: &str, flags: Flags) -> AuditEntry {
+        AuditEntry {
+            at_ms: self.at_ms,
+            user: self.user.clone(),
+            device: self.device.clone(),
+            kind: p.kind.clone(),
+            id: p.id.clone(),
+            label: p.label.clone(),
+            bytes: p.bytes,
+            files: p.files.len(),
+            result: result.into(),
+            protected_confirmed: flags.protected,
+            accepted_fire_confirmed: flags.accepted_fire,
+            detail: p.refusal.clone(),
+        }
+    }
+}
+
 /// Plans each item again and removes the ones whose confirmations were
-/// given. Items repeated in `items` are handled once.
-pub(crate) fn execute(ctx: &Ctx, items: &[ItemRef], flags: Flags) -> Vec<Plan> {
+/// given. Items repeated in `items` are handled once. Every item is audited;
+/// an item is removed only after its `deleting` line is written (no audit,
+/// no delete). A capture folder is held against a burn report recompute
+/// from the check to the removal.
+pub(crate) fn execute(ctx: &Ctx, items: &[ItemRef], flags: Flags, who: &Who) -> Vec<Plan> {
     let mut seen: Vec<&ItemRef> = Vec::new();
     let mut out = Vec::new();
     for item in items {
@@ -373,17 +407,36 @@ pub(crate) fn execute(ctx: &Ctx, items: &[ItemRef], flags: Flags) -> Vec<Plan> {
         }
         seen.push(item);
         let mut plan = plan_item(ctx, item, flags);
-        if plan.status != "would_delete" {
-            out.push(plan);
-            continue;
-        }
-        let result = remove(ctx, &plan);
-        match result {
-            Ok(()) => plan.status = "deleted",
-            Err(error) => {
-                plan.status = "failed";
-                plan.refusal = Some(format!("Not deleted: {error}"));
+        let hold = if plan.status == "would_delete" && !plan.report_folders.is_empty() {
+            let hold = crate::burn_report::hold_folders(&plan.report_folders);
+            if hold.is_none() {
+                plan.status = "refused";
+                plan.refusal =
+                    Some("Its burn report is being computed now. Try again in a minute.".into());
             }
+            hold
+        } else {
+            None
+        };
+        if plan.status == "would_delete" {
+            if let Err(error) = append_audit(&ctx.root, &[who.entry(&plan, "deleting", flags)]) {
+                plan.status = "failed";
+                plan.refusal = Some(format!(
+                    "Not deleted: the audit could not be written ({error})."
+                ));
+            } else {
+                match remove(ctx, &plan) {
+                    Ok(()) => plan.status = "deleted",
+                    Err(error) => {
+                        plan.status = "failed";
+                        plan.refusal = Some(format!("Not deleted: {error}"));
+                    }
+                }
+            }
+        }
+        drop(hold);
+        if let Err(error) = append_audit(&ctx.root, &[who.entry(&plan, plan.status, flags)]) {
+            log::warn!("data delete: audit not written for {}: {error}", plan.id);
         }
         out.push(plan);
     }
@@ -443,7 +496,9 @@ pub(crate) struct AuditEntry {
     pub label: String,
     pub bytes: u64,
     pub files: usize,
-    /// `deleted`, `failed`, `refused`, `needs_confirmation`, `not_found`.
+    /// `deleting` (written before the removal), then `deleted` or `failed`;
+    /// `refused`, `needs_confirmation`, `not_found`; for a refused request
+    /// `unauthorized`, `forbidden` or `bad_request`.
     pub result: String,
     pub protected_confirmed: bool,
     pub accepted_fire_confirmed: bool,

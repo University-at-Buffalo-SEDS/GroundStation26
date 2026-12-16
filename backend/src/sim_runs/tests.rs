@@ -466,22 +466,46 @@ async fn runs_are_renamed_pinned_deleted_and_retained_and_recordings_are_never_t
         c["created_ms"].as_i64().unwrap() + 3 * 86_400_000,
     );
     assert_eq!(old, vec![id(&c)]);
-    // Delete: one, then many; a path outside the runs is refused.
+    // Delete (the station's delete checks: an administrator, a pinned run
+    // needs `protected`): one, then many; a path outside the runs is refused.
     let (status, _) = call(
         app.clone(),
         "DELETE",
         "/api/sim/runs/..%2Frecordings%2Fflight-2026-12-01",
-        Some("operator"),
+        Some("administrator"),
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, deleted) = call(
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let many = |protected: bool| json!({"ids": [id(&a), "flight-2026-12-01", "../recordings/flight-2026-12-01.db"], "protected": protected});
+    let (status, _) = call(
         app.clone(),
         "POST",
         "/api/sim/runs/delete",
         Some("operator"),
-        Some(json!({"ids": [id(&a), "flight-2026-12-01", "../recordings/flight-2026-12-01.db"]})),
+        Some(many(true)),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "operators no longer delete runs"
+    );
+    let (status, _) = call(
+        app.clone(),
+        "DELETE",
+        &format!("/api/sim/runs/{}", id(&a)),
+        Some("administrator"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "a pinned run needs protected");
+    let (status, deleted) = call(
+        app.clone(),
+        "POST",
+        "/api/sim/runs/delete",
+        Some("administrator"),
+        Some(many(true)),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

@@ -1,7 +1,9 @@
 //! `/api/sim/...`: the catalog, the runs (start, progress, stop, edit,
 //! delete, export, import), the presets and the settings. Viewing needs
 //! view_data; everything that changes a run or starts one needs
-//! send_commands, and starting one also needs a simulated station.
+//! send_commands, and starting one also needs a simulated station. Deleting
+//! runs goes through the station's delete checks (`data_delete`: an
+//! administrator, `protected` for a pinned run, audited).
 use super::*;
 use crate::auth::Permission;
 use axum::{
@@ -289,30 +291,52 @@ async fn patch_run(
     }
 }
 
+/// `?protected=1`: the confirmation of `POST /api/data/delete`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct DeleteQuery {
+    protected: Option<String>,
+}
+
+fn yes(v: &Option<String>) -> bool {
+    v.as_deref().is_some_and(|v| matches!(v, "1" | "true"))
+}
+
+/// One run through the station's delete checks (`data_delete`): the delete
+/// permission, a pinned run needs `?protected=1`, a running run is refused,
+/// audited.
 async fn delete_run(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
+    axum::extract::Query(query): axum::extract::Query<DeleteQuery>,
 ) -> Response {
-    if let Err(r) = editor(&state, &headers, "Deleting a run").await {
-        return r;
-    }
-    if store::running_id().as_deref() == Some(id.as_str()) {
-        return error((
-            StatusCode::CONFLICT,
-            "The run is in progress: stop it first.".into(),
-        ));
-    }
-    if store::delete(&store::directory(&state), &id) {
-        Json(json!({"deleted": [id]})).into_response()
-    } else {
-        error((StatusCode::NOT_FOUND, "No such run.".into()))
+    let flags = crate::data_delete::Flags {
+        protected: yes(&query.protected),
+        accepted_fire: false,
+    };
+    let valid = store::valid_id(&id);
+    match crate::data_delete::routes::delete_one(
+        &state,
+        &headers,
+        crate::data_delete::SIM_RUN,
+        id.clone(),
+        flags,
+    )
+    .await
+    {
+        Ok(r) if r.status == "deleted" => Json(json!({"deleted": [id]})).into_response(),
+        Ok(r) => crate::data_delete::routes::refusal_response(r, valid),
+        Err(response) => response,
     }
 }
 
 #[derive(Deserialize)]
 struct Ids {
     ids: Vec<String>,
+    /// The caller confirmed deleting pinned runs.
+    #[serde(default)]
+    protected: bool,
 }
 
 async fn delete_many(
@@ -320,23 +344,36 @@ async fn delete_many(
     headers: HeaderMap,
     Json(ids): Json<Ids>,
 ) -> Response {
-    if let Err(r) = editor(&state, &headers, "Deleting runs").await {
-        return r;
+    if ids.ids.len() > crate::data_delete::MAX_ITEMS {
+        return error(bad(format!(
+            "At most {} runs at a time.",
+            crate::data_delete::MAX_ITEMS
+        )));
     }
-    if ids.ids.len() > 500 {
-        return error(bad("At most 500 runs at a time."));
-    }
-    let dir = store::directory(&state);
-    let running = store::running_id();
-    let (mut deleted, mut kept) = (Vec::new(), Vec::new());
-    for id in ids.ids {
-        if running.as_deref() != Some(id.as_str()) && store::delete(&dir, &id) {
-            deleted.push(id);
-        } else {
-            kept.push(id);
+    let items = ids
+        .ids
+        .iter()
+        .map(|id| crate::data_delete::ItemRef {
+            kind: crate::data_delete::SIM_RUN.into(),
+            id: id.clone(),
+        })
+        .collect();
+    let flags = crate::data_delete::Flags {
+        protected: ids.protected,
+        accepted_fire: false,
+    };
+    match crate::data_delete::routes::delete_many(&state, &headers, items, flags).await {
+        Ok(results) => {
+            let (deleted, kept): (Vec<_>, Vec<_>) =
+                results.iter().partition(|p| p.status == "deleted");
+            let ids = |v: Vec<&crate::data_delete::Plan>| -> Vec<String> {
+                v.into_iter().map(|p| p.id.clone()).collect()
+            };
+            Json(json!({"deleted": ids(deleted), "not_deleted": ids(kept), "results": results}))
+                .into_response()
         }
+        Err(response) => response,
     }
-    Json(json!({"deleted": deleted, "not_deleted": kept})).into_response()
 }
 
 async fn post_stop(

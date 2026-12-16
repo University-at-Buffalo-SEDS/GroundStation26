@@ -73,8 +73,8 @@ pub(crate) use routes::routes;
 #[cfg(test)]
 use store::RUNTIME;
 pub(crate) use store::{
-    capture_saved, curve_csv, find, forget_folder, list, read_report, recompute_running,
-    report_capture_is_real, request_recompute, tick,
+    capture_saved, curve_csv, find, forget_folder, hold_folders, list, read_report,
+    recompute_running, report_capture_is_real, request_recompute, tick,
 };
 #[cfg(test)]
 pub(crate) use store::{meta_for, recompute_folder_in};

@@ -22,8 +22,9 @@
 //! Safety: a run is computation only. It sends no command, writes no setting
 //! and touches no recording; it is refused unless the station's data is
 //! simulated (firmware simulation, the internal flight sim or the FlightSim
-//! runtime), and starting, stopping, editing and deleting runs need the same
-//! permission as other operator data (send commands). Everything it serves is
+//! runtime), and starting, stopping and editing runs need the same
+//! permission as other operator data (send commands); deleting one needs the
+//! station's delete permission (an administrator, `data_delete`). Everything it serves is
 //! labelled `SIMULATION` (`label`, `simulated: true`). Retention removes only
 //! unpinned runs in its own directory, never a recording.
 use crate::auth::AuthPrincipal;
