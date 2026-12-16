@@ -259,3 +259,111 @@ async fn a_linked_admin_note_reviews_only_the_board_outage_and_drops_off_an_inde
         Err(tokio::sync::mpsc::error::TryRecvError::Empty)
     ));
 }
+
+#[tokio::test]
+async fn an_outage_note_from_an_earlier_station_run_is_history_and_quiets_nothing() {
+    // The Pi case: the Valve Board is absent and the tank pressure readout error
+    // stands for the outage; after a restart that error is restored Unknown.
+    use crate::alert_condition_runtime::{observe_status_readout, report_readout_source};
+    use crate::alert_conditions::{BoardKey, ConditionState, Key, ReadoutSource};
+    let absent = Some(ReadoutSource {
+        board: BoardKey::Vb,
+        absent: true,
+    });
+    let (dir, first, _c1, headers) = command_dispatch_tests::preauth_fixture().await;
+    let promote = |dir: &std::path::Path| {
+        let path = dir.join("auth.json");
+        let mut config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        config["users"][0]["roles"] = serde_json::json!(["admin"]);
+        std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
+    };
+    promote(&dir.0);
+    crate::alert_condition_runtime::restore_empty_for_test(&first);
+    let key = Key::TankOverpressureProtectionDegraded;
+    observe_status_readout(
+        &first,
+        key,
+        ConditionState::Active,
+        "Tank pressure not trusted".into(),
+        10,
+        absent,
+    );
+    let app = super::router(first.clone(), String::new());
+    let (_, listed) = request(&app, &headers, None).await;
+    let event = listed["boards"][0].clone();
+    assert!(event["occurrence_id"].is_string(), "{listed}");
+    let body = serde_json::json!({"authority":event["authority"],"occurrence_id":event["occurrence_id"],"confirm":true});
+    let (status, earlier) = request(&app, &headers, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{earlier}");
+
+    // Restart over the same audit store: the error is restored Unknown under
+    // its earlier authority, and the board is still reported absent.
+    let (second_dir, mut second, _c2, _) = command_dispatch_tests::preauth_fixture().await;
+    promote(&second_dir.0);
+    std::sync::Arc::get_mut(&mut second).unwrap().auth_db = first.auth_db.clone();
+    crate::alert_condition_runtime::restore_for_test(
+        &second,
+        first.alert_conditions.snapshot().records,
+    );
+    report_readout_source(&second, absent);
+    assert_ne!(
+        second.alert_conditions.snapshot().authority,
+        event["authority"]
+    );
+    let app = super::router(second.clone(), String::new());
+    let (_, restored) = request(&app, &headers, None).await;
+    let row = &restored["boards"][0];
+    assert_eq!(row["occurrence_id"], event["occurrence_id"], "{restored}");
+    assert!(
+        row["acknowledgement"].is_null(),
+        "the restored outage alerts until a note in this run"
+    );
+    assert_eq!(
+        row["earlier_acknowledgement"], earlier["acknowledgement"],
+        "the earlier note stays visible as history"
+    );
+    let (status, fresh) = request(&app, &headers, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{fresh}");
+    let (_, noted) = request(&app, &headers, None).await;
+    assert_eq!(
+        noted["boards"][0]["acknowledgement"],
+        fresh["acknowledgement"]
+    );
+    let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM board_disconnection_notes")
+        .fetch_one(&second.auth_db)
+        .await
+        .unwrap();
+    assert_eq!(history, 2);
+}
+
+#[tokio::test]
+async fn notes_saved_before_runs_were_kept_count_only_for_the_run_that_raised_them() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TABLE board_disconnection_notes (
+        authority TEXT NOT NULL, occurrence_id TEXT NOT NULL, source TEXT NOT NULL,
+        acknowledged_at_ms INTEGER NOT NULL, acknowledged_by TEXT NOT NULL,
+        PRIMARY KEY (authority, occurrence_id))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO board_disconnection_notes VALUES ('old', 'old:3', 'VB', 5, 'Avery')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    super::disconnections::initialize(&pool).await.unwrap();
+    super::disconnections::initialize(&pool).await.unwrap();
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT run_authority, occurrence_id, acknowledged_by FROM board_disconnection_notes",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, vec![("old".into(), "old:3".into(), "Avery".into())]);
+}

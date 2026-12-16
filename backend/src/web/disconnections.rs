@@ -1,4 +1,7 @@
 //! Administrator notes about one observed disconnection. The alert registry is read-only here.
+//! A note quiets its outage only in the station run (snapshot authority) it was
+//! made in: after a restart the restored row alerts until a fresh note, and the
+//! earlier note is listed as history only.
 use super::*;
 use crate::alert_conditions::{ConditionState, Key, Record};
 use serde_json::json;
@@ -31,15 +34,40 @@ fn storage_failure(_: sqlx::Error) -> Response {
 }
 
 pub(crate) async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('board_disconnection_notes')")
+            .fetch_all(pool)
+            .await?;
+    let mut tx = pool.begin().await?;
+    if !columns.is_empty() && !columns.iter().any(|c| c == "run_authority") {
+        // Notes saved before runs were kept: each counts for the run that raised
+        // its occurrence, so a restored row still needs a fresh note.
+        sqlx::query("ALTER TABLE board_disconnection_notes RENAME TO board_disconnection_notes_v1")
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS board_disconnection_notes (
-        authority TEXT NOT NULL, occurrence_id TEXT NOT NULL, source TEXT NOT NULL,
-        acknowledged_at_ms INTEGER NOT NULL, acknowledged_by TEXT NOT NULL,
-        PRIMARY KEY (authority, occurrence_id))",
+        run_authority TEXT NOT NULL, authority TEXT NOT NULL, occurrence_id TEXT NOT NULL,
+        source TEXT NOT NULL, acknowledged_at_ms INTEGER NOT NULL, acknowledged_by TEXT NOT NULL,
+        PRIMARY KEY (run_authority, authority, occurrence_id))",
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    if !columns.is_empty() && !columns.iter().any(|c| c == "run_authority") {
+        sqlx::query(
+            "INSERT INTO board_disconnection_notes
+            (run_authority, authority, occurrence_id, source, acknowledged_at_ms, acknowledged_by)
+            SELECT authority, authority, occurrence_id, source, acknowledged_at_ms, acknowledged_by
+            FROM board_disconnection_notes_v1",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DROP TABLE board_disconnection_notes_v1")
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
 }
 
 /// Each board outage an administrator may review now: an active board_offline
@@ -68,16 +96,29 @@ fn active_disconnections(state: &AppState) -> Vec<Record> {
         .collect()
 }
 
-async fn existing(pool: &SqlitePool, row: &Record) -> Result<Option<Acknowledgement>, sqlx::Error> {
-    sqlx::query_as(
+/// The note made in station run `run`; `earlier` instead gives the latest note
+/// from an earlier run (history only).
+async fn existing(
+    pool: &SqlitePool,
+    run: &str,
+    row: &Record,
+    earlier: bool,
+) -> Result<Option<Acknowledgement>, sqlx::Error> {
+    let query = if earlier {
         "SELECT acknowledged_at_ms, acknowledged_by FROM board_disconnection_notes
-        WHERE authority = ? AND occurrence_id = ? AND source = ?",
-    )
-    .bind(&row.authority)
-    .bind(&row.occurrence_id)
-    .bind(&row.source)
-    .fetch_optional(pool)
-    .await
+        WHERE run_authority <> ? AND authority = ? AND occurrence_id = ? AND source = ?
+        ORDER BY acknowledged_at_ms DESC LIMIT 1"
+    } else {
+        "SELECT acknowledged_at_ms, acknowledged_by FROM board_disconnection_notes
+        WHERE run_authority = ? AND authority = ? AND occurrence_id = ? AND source = ?"
+    };
+    sqlx::query_as(query)
+        .bind(run)
+        .bind(&row.authority)
+        .bind(&row.occurrence_id)
+        .bind(&row.source)
+        .fetch_optional(pool)
+        .await
 }
 
 pub(super) async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -86,8 +127,13 @@ pub(super) async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap)
         Err(response) => return response,
     };
     let mut boards = Vec::new();
+    let run = state.alert_conditions.snapshot().authority;
     for row in active_disconnections(&state) {
-        let note = match existing(&state.auth_db, &row).await {
+        let note = match existing(&state.auth_db, &run, &row, false).await {
+            Ok(note) => note,
+            Err(err) => return storage_failure(err),
+        };
+        let earlier = match existing(&state.auth_db, &run, &row, true).await {
             Ok(note) => note,
             Err(err) => return storage_failure(err),
         };
@@ -97,7 +143,8 @@ pub(super) async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap)
         boards.push(
             json!({"source":row.source,"label":label,"authority":row.authority,
             "occurrence_id":row.occurrence_id,"raised_at_ms":row.raised_at_ms,
-            "connected":false,"message":row.message,"acknowledgement":note}),
+            "connected":false,"message":row.message,"acknowledgement":note,
+            "earlier_acknowledgement":earlier}),
         );
     }
     (
@@ -145,11 +192,13 @@ pub(super) async fn acknowledge(
         );
     };
     // Idempotent requests preserve the original administrator and station time.
+    let run = state.alert_conditions.snapshot().authority;
     let update = sqlx::query(
         "INSERT INTO board_disconnection_notes
-        (authority, occurrence_id, source, acknowledged_at_ms, acknowledged_by)
-        VALUES (?, ?, ?, ?, ?) ON CONFLICT(authority, occurrence_id) DO NOTHING",
+        (run_authority, authority, occurrence_id, source, acknowledged_at_ms, acknowledged_by)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(run_authority, authority, occurrence_id) DO NOTHING",
     )
+    .bind(&run)
     .bind(&row.authority)
     .bind(&row.occurrence_id)
     .bind(&row.source)
@@ -164,7 +213,7 @@ pub(super) async fn acknowledge(
         Ok(_) => {}
         Err(error) => return storage_failure(error),
     }
-    let note = match existing(&state.auth_db, &row).await {
+    let note = match existing(&state.auth_db, &run, &row, false).await {
         Ok(Some(note)) => note,
         Ok(None) => {
             return refuse(
