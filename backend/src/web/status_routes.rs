@@ -279,7 +279,7 @@ pub(super) async fn set_fill_targets(
             None => return admission_refused(&state, "Saving the fill targets"),
         }
     };
-    match save_fill_targets_checked(&state, cfg, source_only, actions_unlocked) {
+    match save_fill_targets_checked(&state, cfg, source_only, Some(actions_unlocked)) {
         Ok(saved) => Json(saved).into_response(),
         Err((status, err)) => (status, err).into_response(),
     }

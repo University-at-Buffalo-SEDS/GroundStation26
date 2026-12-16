@@ -70,14 +70,22 @@ unlock, enforced by the station and by the app:
   and `POST /api/gse/config`): from its own local flight state and the real
   GSE work, never the published mission phase. Quiet means the phase is
   Startup, Idle or Landed, the vehicle is not aborted, and no GSE work runs
-  (no sequence phase, turbocharge or Cold Flow, no loaded propellant). A HITL
-  fill counts as running here although HITL publishes `fill_activity: false`.
-  Outside a quiet phase the request must carry `"actions_unlocked": true`,
-  else 409 with a plain reason ("A sequence is running: …", "The vehicle is
-  aborted: …", "Launch or flight is under way: …"). A `fill_targets` request
-  that changes only `fill_source` is exempt (it keeps its own refusal during a
-  fill or zero capture), and so is "Set as fill targets", which keeps
-  `apogee_planner::apply_refusal`.
+  (no sequence phase, turbocharge or Cold Flow, no loaded propellant: the
+  qualification stage is not Fill, Armed or Fire, so a misfire with the tank
+  loaded stays closed). A HITL fill counts as running here although HITL
+  publishes `fill_activity: false`. Outside a quiet phase the request must
+  carry `"actions_unlocked": true`, else 409 with a plain reason ("A sequence
+  is running: …", "The vehicle is aborted: …", "Launch or flight is under
+  way: …"). The header's Actions Disabled toggle is client-side: the station
+  cannot see it and trusts the flag for it. What it can see it checks: for a
+  fill-target change claiming the unlock outside a quiet phase, when the
+  layout's `fill_targets_require_actions_enabled` is true (or the layout is
+  unreadable), the station's software buttons
+  (`action_policy.software_buttons_enabled`) must be on, else 409 "The
+  station's software buttons are off: …". The GSE configuration has no such
+  layout setting. A `fill_targets` request that changes only `fill_source` is
+  exempt (it keeps its own refusal during a fill or zero capture), and so is
+  "Set as fill targets", which keeps `apogee_planner::apply_refusal`.
 - App: sends `actions_unlocked: true` only while the Actions unlock is on
   (Actions Disabled off and, when the layout asks, the station's software
   buttons enabled). Outside a quiet phase, or before the station has reported

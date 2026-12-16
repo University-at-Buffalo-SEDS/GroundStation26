@@ -19,14 +19,20 @@ pub const SEQUENCE_RUNNING_REFUSAL: &str =
 pub const FLIGHT_REFUSAL: &str =
     "Launch or flight is under way: unlock Actions (header toggle) to change this setting.";
 
+/// Refusal text when the request claims the Actions unlock but the layout
+/// asks for the station's software buttons and they are off.
+pub const SOFTWARE_BUTTONS_REFUSAL: &str = "The station's software buttons are off: enable them to change the fill targets while a sequence runs.";
+
 /// GSE work for this gate: any sequence phase, a running engine, turbocharge,
-/// cold flow, or loaded propellant (qualification Fill or Armed). Unlike the
-/// mission-phase probe this ignores HITL, so a HITL fill counts.
+/// cold flow, or loaded propellant (qualification Fill, Armed or Fire, so a
+/// misfire with the tank still loaded stays closed). Unlike the mission-phase
+/// probe this ignores HITL, so a HITL fill counts.
 pub(crate) fn settings_gate_activity(rt: &Runtime) -> bool {
     let loaded = matches!(
         rt.operational.saved.qualification.stage(),
         gse_sequence::qualification::MissionStage::Fill
             | gse_sequence::qualification::MissionStage::Armed
+            | gse_sequence::qualification::MissionStage::Fire
     );
     rt.engine.active() || runtime_fill_activity(rt) || loaded
 }
@@ -62,4 +68,12 @@ pub(crate) fn take_actions_unlocked(body: &mut serde_json::Value) -> bool {
     body.as_object_mut()
         .and_then(|object| object.remove("actions_unlocked"))
         .is_some_and(|flag| flag == serde_json::Value::Bool(true))
+}
+
+/// The saved qualification, for tests outside the GSE module.
+#[cfg(test)]
+pub(crate) fn qualification_for_test(
+    rt: &mut Runtime,
+) -> &mut gse_sequence::qualification::Qualification {
+    &mut rt.operational.saved.qualification
 }

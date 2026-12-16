@@ -1218,7 +1218,9 @@ and runtime-only `dry_self_test_confirmed`. Edits are rejected during sequencing
 A save outside a quiet ground phase (Startup, Idle or Landed, not aborted, no GSE work)
 must carry `"actions_unlocked": true` (sent only while the app's Actions unlock is on),
 else 409 with a plain reason; `POST /api/fill_targets` takes the same field for a target
-change (docs/backend/settings-access.md).
+change and then also needs the station's software buttons on when the layout's
+`fill_targets_require_actions_enabled` asks (the Actions toggle itself is client-side, so
+the station trusts the flag for it; docs/backend/settings-access.md).
 `launch_mass_min_kg` / `launch_mass_max_kg` (default 4.0 / 9.0) are the inclusive nitrous
 mass window for Launch, retraction and the first Turbocharge, in the target's sign; a save
 that omits them keeps the station's values. When the mass blocks them, the `Launch`,

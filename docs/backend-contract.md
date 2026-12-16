@@ -266,7 +266,10 @@ setting from the station's description, with no input names of its own:
   need no Actions unlock either (docs/backend/settings-access.md). A target
   change, and `POST /api/gse/config`, outside a quiet ground phase need
   `"actions_unlocked": true` in the body (409 without it; the station checks
-  its own phase and GSE work, HITL fills included).
+  its own phase and GSE work, HITL fills and a loaded misfire included). The
+  Actions toggle is client-side and the station trusts the flag for it; for
+  fill targets it also requires its software buttons on when the layout's
+  `fill_targets_require_actions_enabled` asks.
   `choices[].value` are
   the only values it takes; `short_label` names the input in status lines;
   `note` (optional) is one line shown while that choice is selected.

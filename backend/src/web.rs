@@ -436,25 +436,44 @@ pub(crate) fn save_fill_targets(
 ) -> Result<FillTargetsConfig, (StatusCode, String)> {
     // The planner's own gate (apogee_planner::apply_refusal) admits an
     // apply only before the fill; the quiet-ground gate is for manual saves.
-    save_fill_targets_checked(state, cfg, false, true)
+    save_fill_targets_checked(state, cfg, false, None)
 }
 /// `source_only`: the caller admitted this request as a fill-source change
 /// alone (no operator admission); a target that changed meanwhile refuses it.
-/// `actions_unlocked`: the request said the app's Actions toggle is unlocked.
-/// Without it a target change is refused outside a quiet ground phase
-/// (gse::quiet_ground_refusal); a source-only change keeps its own refusal.
+/// `actions_unlocked`: None for the planner (gated by its apply_refusal);
+/// otherwise whether the request said the app's Actions toggle is unlocked.
+/// Outside a quiet ground phase (gse::quiet_ground_refusal) a target change
+/// needs it, and, when the layout's `fill_targets_require_actions_enabled`
+/// asks, the station's software buttons on too. The toggle itself is
+/// client-side, so the station trusts the flag for it. A source-only change
+/// keeps its own refusal.
 pub(crate) fn save_fill_targets_checked(
     state: &AppState,
     cfg: FillTargetsConfig,
     source_only: bool,
-    actions_unlocked: bool,
+    actions_unlocked: Option<bool>,
 ) -> Result<FillTargetsConfig, (StatusCode, String)> {
     let flight = state.local_flight_state_snapshot();
+    // Read before any lock (a file read); an unreadable layout asks for them.
+    let buttons_required = actions_unlocked == Some(true)
+        && !source_only
+        && crate::layout::load_layout()
+            .map(|layout| layout.actions_tab.fill_targets_require_actions_enabled)
+            .unwrap_or(true);
+    let buttons_on = state.action_policy_snapshot().software_buttons_enabled;
     let result = (|| -> Result<FillTargetsConfig, (StatusCode, String)> {
         let mut gse = state.gse.lock().unwrap();
-        if !source_only && !actions_unlocked {
+        if let (false, Some(unlocked)) = (source_only, actions_unlocked) {
             if let Some(reason) = crate::gse::quiet_ground_refusal(flight, &gse) {
-                return Err((StatusCode::CONFLICT, reason.into()));
+                if !unlocked {
+                    return Err((StatusCode::CONFLICT, reason.into()));
+                }
+                if buttons_required && !buttons_on {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        crate::gse::SOFTWARE_BUTTONS_REFUSAL.into(),
+                    ));
+                }
             }
         }
         let zero = state.auto_zero.lock().unwrap();

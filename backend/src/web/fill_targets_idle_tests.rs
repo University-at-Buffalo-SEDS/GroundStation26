@@ -277,3 +277,83 @@ fn gse_configuration_needs_the_actions_unlock_outside_a_quiet_ground_phase() {
         ));
     });
 }
+
+#[tokio::test]
+async fn the_unlock_claim_still_needs_the_software_buttons_when_the_layout_asks() {
+    let (dir, state, mut commands, headers) = command_dispatch_tests::preauth_fixture().await;
+    crate::fill_targets::TEST_CONFIG_PATH
+        .with(|p| *p.borrow_mut() = Some(dir.0.join("fill_targets.json")));
+    assert!(
+        crate::layout::load_layout()
+            .unwrap()
+            .actions_tab
+            .fill_targets_require_actions_enabled,
+        "the shipped layout asks for the software buttons"
+    );
+    let mut policy = state.action_policy_snapshot();
+    policy.software_buttons_enabled = false;
+    state.set_action_policy(policy);
+    let app = super::router(state.clone(), String::new());
+    let mut targets = serde_json::to_value(state.fill_targets_snapshot()).unwrap();
+
+    *state.state.lock().unwrap() = crate::types::FlightState::NitrousFill;
+    targets["nitrous"]["target_mass_kg"] = serde_json::json!(6.25);
+    let (status, body) = post(&app, &headers, with_unlock(targets.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body, crate::gse::SOFTWARE_BUTTONS_REFUSAL);
+    assert_ne!(state.fill_targets_snapshot().nitrous.target_mass_kg, 6.25);
+
+    // In a quiet phase the claim is not needed, so the buttons do not matter.
+    *state.state.lock().unwrap() = crate::types::FlightState::Idle;
+    let (status, body) = post(&app, &headers, with_unlock(targets.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let mut policy = state.action_policy_snapshot();
+    policy.software_buttons_enabled = true;
+    state.set_action_policy(policy);
+    *state.state.lock().unwrap() = crate::types::FlightState::NitrousFill;
+    targets["nitrous"]["target_mass_kg"] = serde_json::json!(6.75);
+    let (status, body) = post(&app, &headers, with_unlock(targets)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(matches!(
+        commands.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
+async fn a_misfire_with_the_tank_loaded_keeps_the_gate_closed() {
+    use crate::types::FlightState;
+    let (dir, state, _commands, headers) = command_dispatch_tests::preauth_fixture().await;
+    crate::fill_targets::TEST_CONFIG_PATH
+        .with(|p| *p.borrow_mut() = Some(dir.0.join("fill_targets.json")));
+    *state.state.lock().unwrap() = FlightState::Idle;
+    {
+        let mut rt = state.gse.lock().unwrap();
+        let q = crate::gse::qualification_for_test(&mut rt);
+        let generation = q.generation();
+        q.complete(gse_sequence::qualification::Milestone::SelfTest, generation)
+            .unwrap();
+        q.complete(
+            gse_sequence::qualification::Milestone::NitrogenTest,
+            generation,
+        )
+        .unwrap();
+        q.complete(
+            gse_sequence::qualification::Milestone::FillTarget,
+            generation,
+        )
+        .unwrap();
+        q.commit_fire().unwrap();
+        assert_eq!(q.stage(), gse_sequence::qualification::MissionStage::Fire);
+        assert_eq!(
+            crate::gse::quiet_ground_refusal(FlightState::Idle, &rt),
+            Some(crate::gse::SEQUENCE_RUNNING_REFUSAL)
+        );
+    }
+    let app = super::router(state.clone(), String::new());
+    let mut targets = serde_json::to_value(state.fill_targets_snapshot()).unwrap();
+    targets["nitrous"]["target_mass_kg"] = serde_json::json!(6.5);
+    let (status, body) = post(&app, &headers, targets).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
