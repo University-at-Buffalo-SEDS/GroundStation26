@@ -55,7 +55,7 @@ from typing import Callable, Optional
 
 REPO_URL = "git@github.com:University-at-Buffalo-SEDS/SEDS-FlightForge.git"
 # FlightForge dev: station API 1 (minor 1) and the computed CEA table.
-PIN = "0535db05797d8888def49ff7d1d2d368e16a0fe9"
+PIN = "bc0ad58470af5ea5695779c7c9b0e3990fe59de8"
 REPO_ENV = "GS26_FLIGHTFORGE_REPO"
 REF_ENV = "GS26_FLIGHTFORGE_REF"
 CHECKOUT_ENV = "GS26_FLIGHTFORGE_CHECKOUT_DIR"
@@ -532,8 +532,13 @@ class BuildProgress:
     def _show(line: str) -> None:
         print(line, flush=True)
 
+    def close(self) -> None:
+        """Sends a held crate count now: none may arrive later, in another step."""
+        self.cargo.flush()
+
     def _go(self, key: str, note: Optional[str] = None) -> None:
         if key != self.current or note:
+            self.cargo.flush()
             self.current = key
             _step_with_note(self.step, key, note)
 
@@ -620,7 +625,10 @@ def build_program(checkout: Path, pi: bool, remote: Optional[str], commit: str,
             env["CARGO_BUILD_JOBS"] = str(build_jobs())
     say(f"FlightForge: building ./build.py {' '.join(args) or '(release)'}"
         + (f" at low priority (nice {NICE})" if low_priority else ""))
-    code = _run_following(command, checkout, env, follow.line)
+    try:
+        code = _run_following(command, checkout, env, follow.line)
+    finally:
+        follow.close()
     if code != 0 or not program.is_file():
         raise Skip(f"FlightForge was not installed: its build failed (exit {code}); see the output above. "
                    "The station uses its built-in model.", f"its build failed (exit {code})", FIX_RUN_ALONE,
@@ -791,6 +799,24 @@ def installed_parts(data_dir: Path, counts: dict) -> list[tuple[str, Path]]:
     return [(what, path) for what, path in parts if path.exists()]
 
 
+def _size(path: Path) -> int:
+    files = [path] if path.is_file() else [p for p in path.rglob("*") if p.is_file()]
+    return sum(p.stat().st_size for p in files)
+
+
+def install_note(parts: list[tuple[str, Path]], data_dir: Path, repo_root: Path) -> str:
+    """The Install row's note: what went in, its size and the folder (the summary gives each full path)."""
+    from buildview import model
+    short = {"FlightForge program": "program", "FlightForge CEA data": "CEA data"}
+    what = " · ".join(f"{short.get(name, name.removeprefix('FlightForge '))} {model.size(_size(path))}"
+                      for name, path in parts)
+    try:
+        where = data_dir.resolve().relative_to(repo_root.resolve())
+    except ValueError:
+        where = data_dir
+    return f"{what} in {where}"
+
+
 def _emit_installed(what: str, path: Path) -> None:
     from buildview import events
     events.installed(what, path)
@@ -820,7 +846,7 @@ def verify(data_dir: Path, commit: str, target: str, say: Callable[[str], None] 
                    f"the installed program does not name commit {commit[:12]}", FIX_RUN_ALONE)
     if not runs_here(target):
         say(f"FlightForge: verified commit {commit[:12]}; the program is built for {target} and not run here.")
-        _note("commit matches; built for the station, not run here")
+        _note("commit ok · built for the station, not run here")
         return ""
     try:
         r = subprocess.run([str(program), "station", "--data", str(data_dir)], input=json.dumps(DESCRIBE),
@@ -840,8 +866,8 @@ def verify(data_dir: Path, commit: str, target: str, say: Callable[[str], None] 
     version = str(program_info.get("version") or "unknown")[:40]
     api = f"{answer.get('version')}" + (f".{answer['minor']}" if isinstance(answer.get("minor"), int) else "")
     say(f"FlightForge: verified: FlightForge {version}, station API {api}, commit {commit[:12]}")
-    _note(f"FlightForge {version}, station API {api}, commit matches")
-    return f", FlightForge {version}, station API {api}"
+    _note(f"FlightForge {version} · API {api} · commit ok")
+    return f" · FlightForge {version} · API {api}"
 
 
 def _note(text: str) -> None:
@@ -856,8 +882,8 @@ def install(repo_root: Path, pi: bool = False, remote: Optional[str] = None,
 
 
 def _counted(counts: dict) -> str:
-    text = f"{counts.get('motors', 0)} motors, {counts.get('files', 0)} data files"
-    problems = counts.get("problems", 0)
+    motors, files, problems = counts.get("motors", 0), counts.get("files", 0), counts.get("problems", 0)
+    text = f"{motors} motor{'s' * (motors != 1)}, {files} data file{'s' * (files != 1)}"
     return text + (f", {problems} problem{'s' * (problems != 1)} (see log)" if problems else "")
 
 
@@ -956,16 +982,17 @@ def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], s
         step(INSTALL)
         counts: dict = {}
         install_data(checkout, program, data_dir, commit, target, say, counts)
-        for what, path in installed_parts(data_dir, counts):
+        parts = installed_parts(data_dir, counts)
+        for what, path in parts:
             _emit_installed(what, path)
+        _note(install_note(parts, data_dir, repo_root))
         if not given:
             prune_old_cache(checkout, say)
         step(VERIFY)
         answered = verify(data_dir, commit, target, say)
         if current:
-            return Outcome(CURRENT, f"up to date (commit {commit[:12]}{answered}), data refreshed "
-                                    f"({_counted(counts)})", commit)
-        return Outcome(INSTALLED, f"installed commit {commit[:12]}{answered} ({_counted(counts)})", commit)
+            return Outcome(CURRENT, f"up to date {commit[:12]}{answered} · data refreshed: {_counted(counts)}", commit)
+        return Outcome(INSTALLED, f"installed {commit[:12]}{answered} · {_counted(counts)}", commit)
     except Skip as why:
         say(str(why))
         reason, fix, detail = why.short, why.fix, why.detail

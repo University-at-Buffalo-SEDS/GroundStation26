@@ -138,12 +138,15 @@ which `scripts/flightforge_install.py` (`BuildProgress`) feeds into the same eve
 builds. An older FlightForge without these lines still installs: its build shows as one Compile row
 (the log and the row's note say so), with Preparing compiler from its "Preparing the compiler on the
 remote computer" line. Its heading and the summary at the end say what it came to, with the commit,
-version and counts only (never a motor value or table content): `installed commit <12 hex>,
-FlightForge V, station API N (N motors, M data files)`, `up to date (commit <12 hex>, ...), data
-refreshed (...)` (the build rows show as skipped), `skipped: GS26_FLIGHTFORGE=off`, or `not installed: <reason>`. A section that failed says
+version, sizes and counts only (never a motor value or table content): `installed <12 hex> ·
+FlightForge V · API N · N motors, M data files`, `up to date <12 hex> · ... · data refreshed: ...` (the
+build rows show as skipped), `skipped: GS26_FLIGHTFORGE=off`, or `not installed: <reason>`. A section that failed says
 "optional: the rest of the build is not affected"; the build still finishes and exits 0, and the
 full reason is in the FlightForge log; a failed build adds its first error line to the summary and
-to the block at the end (not to `INSTALL_STATUS.json`). Without the view (`./build.py docker`, no terminal) the same
+to the block at the end (not to `INSTALL_STATUS.json`). The Install row says what went in and its size
+and folder (`program 9.4 MB · motors (2) 18 kB · CEA data 41 MB in data/flightforge`), and the
+summary gives each one's full path. Crate counts show on Compile only. Text too long for its row or heading goes on the lines below, wrapped
+between words, never cut off (tested at 80 columns). Without the view (`./build.py docker`, no terminal) the same
 result is printed as one `FlightForge: ...` line when it is done. With `--remote`, FlightForge's own
 `ssh` reuses the login `build.py` made at the start, so it never asks for a password on the view's
 screen. That login is shared with the station's remote builds running at the same time: ssh's

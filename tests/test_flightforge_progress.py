@@ -111,7 +111,7 @@ class PanelTests(unittest.TestCase):
         run.at(300, "step", step="source")
         run.at(304, "result", text="not installed: the private repository could not be fetched (no SSH access?)")
         run.at(304, "build_end", code=1)
-        self.assertRegex(run.screen(305), r"FlightForge +failed in 0:04, not installed: the private repository")
+        self.assertRegex(run.screen(305), r"FlightForge +failed in 0:04 ─+\n  not installed: the private repository")
         summary = run.summary()
         self.assertIn("GroundStation26 build finished", summary)
         self.assertIn('  FlightForge: failed at step "Fetch source" (local) after 0:04, exit code 1 '
@@ -153,12 +153,12 @@ class InstallerOutcomeTests(unittest.TestCase):
             outcome, steps, _, _ = self.run_it(root, side_effect=build_program)
             self.assertEqual(steps, [ff.FETCH, ff.BUILD, ff.CHECK, ff.INSTALL, ff.VERIFY])
             self.assertEqual((outcome.state, outcome.commit), (ff.INSTALLED, COMMIT))
-            self.assertEqual(outcome.text, "installed commit 0123456789ab (2 motors, 3 data files, 2 problems (see log))")
+            self.assertEqual(outcome.text, "installed 0123456789ab · 2 motors, 3 data files, 2 problems (see log)")
             outcome, steps, _, built = self.run_it(root)
             built.assert_not_called()
             self.assertEqual(steps, [ff.FETCH, ff.INSTALL, ff.VERIFY])
             self.assertEqual(outcome.state, ff.CURRENT)
-            self.assertTrue(outcome.text.startswith("up to date (commit 0123456789ab), data refreshed (2 motors"))
+            self.assertTrue(outcome.text.startswith("up to date 0123456789ab · data refreshed: 2 motors"))
             # Counts and the commit only: no motor, table or file names, nothing from a file.
             for private in ("Motor", "table_", "grain", ".npz", "secret"):
                 self.assertNotIn(private, outcome.text)

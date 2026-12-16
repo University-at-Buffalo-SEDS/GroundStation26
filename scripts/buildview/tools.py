@@ -63,6 +63,10 @@ class _Throttled:
             self._held = event, fields
 
     def _late(self) -> None:
+        self.flush()
+
+    def flush(self) -> None:
+        """Sends a held state now, so none is sent later (into another step)."""
         with self._lock:
             if self._held is not None:
                 self._emit(*self._held)
@@ -170,6 +174,10 @@ class CargoProgress:
             self._out.send(force or last or self._finished, "crates", done=len(done), total=total,
                            compiled=len(self.compiled), crate=crate.partition("@")[0] if crate else None,
                            since=started.get(crate or ""), last=last, warnings=self.warnings)
+
+    def flush(self) -> None:
+        """Sends a held count now: none may arrive later, in another step."""
+        self._out.flush()
 
     def run(self, cmd: list[str], tree: list[str], cwd) -> int:
         """Run `cmd`, a cargo build, here; `tree` as in cargo_packages_script."""

@@ -44,6 +44,31 @@ def text_of(line: Line) -> str:
     return "".join(text for _, text in line)
 
 
+def text_width(text: str) -> int:
+    return sum(char_width(c) for c in text)
+
+
+def wrap(text: str, width: int, indent: str) -> list[str]:
+    """`text` in lines of at most `width` columns, each after `indent`, broken between words."""
+    room = max(10, width - text_width(indent))
+    lines, line = [], ""
+    for word in text.split():
+        while text_width(word) > room:  # a single word wider than the room: broken where it must be
+            if line:
+                lines.append(line)
+                line = ""
+            lines.append(word[:room])
+            word = word[room:]
+        if line and text_width(line) + 1 + text_width(word) > room:
+            lines.append(line)
+            line = word
+        else:
+            line = f"{line} {word}" if line else word
+    if line:
+        lines.append(line)
+    return [indent + piece for piece in lines]
+
+
 # Words for what a step is doing, shared by the screen and plain output ------
 
 def crates_text(step: StepState) -> str:
@@ -208,10 +233,14 @@ class Screen:
         if build.warnings:
             facts.append(f"{build.warnings} warning{'s' * (build.warnings != 1)}")
         facts = [fact for fact in facts if fact]
+        below: list[Line] = []
+        while facts and text_width(text_of(head)) + 3 + text_width(", ".join(facts)) > width:
+            # Too long for the heading: the last facts go below it, wrapped, never cut off.
+            below = [[("", piece)] for piece in wrap(facts.pop(), width, "  ")] + below
         if facts:
             head.append(("", "  " + ", ".join(facts) + " "))
         head.append(("dim", rule * max(0, width - len(text_of(head)))))
-        lines = [head]
+        lines = [head, *below]
         # Finished builds and builds that have not started yet fold first.
         if fold >= 1 and (build.ended and not build.failed or build.started is None):
             return lines
@@ -247,12 +276,16 @@ class Screen:
                       ("", took.rjust(7))]
         result = result_text(step) if step.state in (DONE, FAILED, STOPPED) else \
             step.state if step.state == SKIPPED else ""
+        extra: list[Line] = []
         if wide:
             place = max(len(s.where) for b in self.model.builds.values() for s in b.steps)
-            line.append(("dim", f"  {step.where.ljust(place)}  {result}"))
-        elif result:
-            line.append(("dim", f"  {result}"))
-        lines = [line]
+            line.append(("dim", f"  {step.where.ljust(place)}  "))
+        if result:
+            if text_width(text_of(line)) + 2 + text_width(result) <= width:
+                line.append(("dim", ("" if wide else "  ") + result))
+            else:  # too long beside the step: below it, wrapped, never cut off
+                extra = [[("dim", piece)] for piece in wrap(result, width, " " * 6)]
+        lines = [line, *extra]
         if step.state != RUNNING:
             return lines
         pad = " " * 6

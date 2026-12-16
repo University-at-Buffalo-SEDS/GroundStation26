@@ -62,6 +62,7 @@ class FollowTests(unittest.TestCase):
             progress = ff.BuildProgress(seen.step, remote, markers, ready)
             for line in lines:
                 progress.line(line)
+            progress.close()
         return seen
 
     def test_markers_drive_sync_toolchain_compile_and_copy_with_sizes_and_crates(self) -> None:
@@ -136,7 +137,7 @@ class VerifyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(ff, "runs_here", return_value=True), \
                 patch.object(ff, "_note"):
             data = self.program(Path(tmp), program_script())
-            self.assertEqual(ff.verify(data, COMMIT, "x", lambda _: None), ", FlightForge 1.4.0, station API 1.1")
+            self.assertEqual(ff.verify(data, COMMIT, "x", lambda _: None), " · FlightForge 1.4.0 · API 1.1")
             self.program(data, program_script(api=2))
             with self.assertRaises(ff.Skip) as why:
                 ff.verify(data, COMMIT, "x", lambda _: None)
@@ -156,7 +157,8 @@ class VerifyTests(unittest.TestCase):
             self.assertIn("not run here", note.call_args.args[0])
 
 
-def capture(tmp: Path, output: list, ready: str = "GS26-IMAGE-PRESENT", code: int = 0, waits: bool = True):
+def capture(tmp: Path, output: list, ready: str = "GS26-IMAGE-PRESENT", code: int = 0, waits: bool = True,
+            width: int = 100):
     """A whole FlightForge install through the real installer and event file, rendered by the view.
 
     Returns (screens while it ran, final screen, summary); the station's own builds are stand-ins."""
@@ -199,19 +201,19 @@ def capture(tmp: Path, output: list, ready: str = "GS26-IMAGE-PRESENT", code: in
     for event in recorded:
         state.apply(event)
         if event["event"] == "step":
-            screens[event["step"]] = render(state, event["t"])
+            screens[event["step"]] = render(state, event["t"], width)
         if event["event"] == "crates" and event.get("done") == 3:
-            screens["crates"] = render(state, event["t"])
+            screens["crates"] = render(state, event["t"], width)
     end = recorded[-1]["t"]
     for name in ("frontend", "backend"):
         state.apply({"t": end, "event": "build_end", "build": name, "code": 0})
-    final = render(state, end)
+    final = render(state, end, width)
     state.apply({"t": end, "event": "end", "build": "", "code": 0})
     return screens, final, "\n".join(layout.summary(state)), outcome
 
 
-def render(state, now: float) -> str:
-    return "\n".join(map(layout.text_of, layout.Screen(state).render(now, 100, 40)))
+def render(state, now: float, width: int = 100) -> str:
+    return "\n".join(map(layout.text_of, layout.Screen(state).render(now, width, 40)))
 
 
 class WholeViewTests(unittest.TestCase):
@@ -235,8 +237,13 @@ class WholeViewTests(unittest.TestCase):
         self.assertRegex(final, r"Sync source .*3\.1 MB")
         self.assertRegex(final, r"Copy back .*9\.4 MB")
         self.assertRegex(final, r"✓ Wait for station build")
-        self.assertRegex(final, r"FlightForge +done in .*installed commit 0123456789ab, FlightForge 1\.4\.0, "
-                                r"station API 1\.1")
+        self.assertRegex(final, r"FlightForge +done in [0-9:]+ ─*\n +installed 0123456789ab · FlightForge 1\.4\.0 · API 1\.1 · "
+                                r"1 motor, 1 data file")
+        self.assertRegex(final, r"✓ Fetch source +[0-9:]+ +local *\n", "crate counts belong to Compile alone")
+        self.assertRegex(final, r"Install motors and CEA data [^\n]*\s+program \d.* B · motors \(1\) \d.* B · "
+                                r"CEA data 120 kB in\s+\S*/data\n")
+        self.assertRegex(final, r"Verify .*FlightForge 1\.4\.0 · API 1\.1 · commit ok")
+        self.assertNotIn("…", final)
         self.assertRegex(summary, r"FlightForge program, \d+ B: .*/data/flightforge\n")
         self.assertRegex(summary, r"FlightForge motors \(1\), .*/data/motors\n")
         self.assertRegex(summary, r"FlightForge CEA data, 120 kB: .*/data/cea\n")
@@ -245,6 +252,19 @@ class WholeViewTests(unittest.TestCase):
             self.keep(f"success-during-{key}.txt", screens[key])
         self.keep("success-final.txt", final)
         self.keep("success-summary.txt", summary)
+
+    def test_nothing_is_cut_off_at_80_columns(self) -> None:
+        screens, final, summary, outcome = capture(self.tmp, remote_output(prepare=True), ready="GS26-IMAGE-MISSING",
+                                                   width=80)
+        self.assertTrue(outcome.installed, outcome.text)
+        for screen in [final, *screens.values()]:
+            self.assertNotIn("…", screen)
+            self.assertTrue(all(len(line) <= 80 for line in screen.splitlines()))
+        joined = " ".join(final.split())
+        self.assertIn("installed 0123456789ab · FlightForge 1.4.0 · API 1.1 · 1 motor, 1 data file", joined)
+        self.assertIn("FlightForge 1.4.0 · API 1.1 · commit ok", joined)
+        self.assertIn("CEA data 120 kB", joined)
+        self.keep("success-final-80.txt", final)
 
     def test_a_failed_compile_is_named_with_its_step(self) -> None:
         screens, final, summary, outcome = capture(self.tmp, remote_output(fail="compile"), code=1)
