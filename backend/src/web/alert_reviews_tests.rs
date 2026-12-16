@@ -35,6 +35,15 @@ fn make_admin(dir: &std::path::Path) {
     std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
 }
 
+/// The fixture account keeps viewing data but loses the Actions permission.
+fn make_viewer(dir: &std::path::Path) {
+    let path = dir.join("auth.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["users"][0]["permissions"] = serde_json::json!({"view_data":true,"send_commands":false});
+    std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
+}
+
 fn occurrence(state: &AppState, key: Key) -> (String, String, ConditionState) {
     let records = state.alert_conditions.snapshot().records;
     let row = records
@@ -242,4 +251,58 @@ async fn a_review_from_an_earlier_station_run_does_not_silence_the_restored_row(
         .await
         .unwrap();
     assert_eq!(history, 2, "the earlier run's review stays as history");
+}
+
+#[tokio::test]
+async fn only_an_actions_account_may_acknowledge_or_dismiss_and_a_viewer_still_reads() {
+    let (dir, state, mut commands, headers) = command_dispatch_tests::preauth_fixture().await;
+    crate::alert_condition_runtime::restore_empty_for_test(&state);
+    let key = Key::StationHeartbeatEnqueue;
+    crate::alert_condition_runtime::observe(
+        &state,
+        key,
+        ConditionState::Active,
+        "Synthetic queue".into(),
+        10,
+    );
+    let app = super::router(state.clone(), String::new());
+    let id = occurrence(&state, key);
+    make_viewer(&dir.0);
+    let (status, listed) = call(&app, &headers, None).await;
+    assert_eq!(status, StatusCode::OK, "reading stays at viewing data");
+    assert_eq!(listed["can_review"], false);
+    assert_eq!(listed["can_review_outages"], false);
+    let (status, refused) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(refused["code"], "actions_required");
+    assert!(
+        refused["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("Actions permission")),
+        "{refused}"
+    );
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alert_occurrence_reviews")
+        .fetch_one(&state.auth_db)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0, "a refused review records nothing");
+    crate::alert_condition_runtime::observe(&state, key, ConditionState::Resolved, "".into(), 20);
+    let (status, refused) = call(&app, &headers, Some(select(&id, "dismiss"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(refused["code"], "actions_required");
+
+    // The same account with the Actions permission back may dismiss it.
+    let path = dir.0.join("auth.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["users"][0]["permissions"] = serde_json::json!({"view_data":true,"send_commands":true});
+    std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
+    assert_eq!(call(&app, &headers, None).await.1["can_review"], true);
+    let (status, saved) = call(&app, &headers, Some(select(&id, "dismiss"))).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["review"]["action"], "dismiss");
+    assert!(matches!(
+        commands.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
 }

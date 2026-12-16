@@ -30,10 +30,15 @@ impl Action {
     }
 }
 
-/// The permission a signed-in viewer needs to share a review. It is the alert
-/// acknowledgement permission of `POST /api/alerts/ack` (viewing data); board
-/// outages also need an administrator. Change it here only.
-const REVIEW_PERMISSION: Permission = Permission::ViewData;
+/// The permission a signed-in account needs to acknowledge or dismiss: the
+/// Actions permission (`send_commands`), as for `POST /api/alerts/ack`. Board
+/// outages also need an administrator. Reading the reviews needs only
+/// [`READ_PERMISSION`]. Change it here only.
+pub(super) const REVIEW_PERMISSION: Permission = Permission::SendCommands;
+/// Reading the shared reviews: any viewer.
+const READ_PERMISSION: Permission = Permission::ViewData;
+const ACTIONS_REQUIRED: &str =
+    "Only accounts with the Actions permission can acknowledge or dismiss alerts for every viewer.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,12 +95,16 @@ fn board_outage(record: &Record) -> bool {
             .is_some_and(|cause| cause.starts_with("board_offline:"))
 }
 
-/// Who may share a review: a signed-in viewer under [`REVIEW_PERMISSION`].
+/// Who may share a review: a signed-in account under [`REVIEW_PERMISSION`].
 /// Anonymous access has no name to record.
 fn reviewer(user: &crate::auth::AuthPrincipal) -> Option<&str> {
     user.username
         .as_deref()
         .filter(|name| !name.is_empty() && !user.anonymous)
+}
+
+fn may_review(user: &crate::auth::AuthPrincipal) -> bool {
+    reviewer(user).is_some() && (user.is_admin() || user.permissions.allows(REVIEW_PERMISSION))
 }
 
 async fn reviews_for(
@@ -124,7 +133,7 @@ async fn reviews_for(
 /// current condition snapshot made in the current station run, and whether this
 /// caller may add one.
 pub(super) async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let user = match authorize_headers(&state, &headers, REVIEW_PERMISSION).await {
+    let user = match authorize_headers(&state, &headers, READ_PERMISSION).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -137,8 +146,8 @@ pub(super) async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap)
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({
             "version":1,
-            "can_review":reviewer(&user).is_some(),
-            "can_review_outages":reviewer(&user).is_some() && user.is_admin(),
+            "can_review":may_review(&user),
+            "can_review_outages":may_review(&user) && user.is_admin(),
             "reviews":reviews,
         })),
     )
@@ -152,7 +161,7 @@ pub(super) async fn review(
     headers: HeaderMap,
     Json(body): Json<Selection>,
 ) -> Response {
-    let user = match authorize_headers(&state, &headers, REVIEW_PERMISSION).await {
+    let user = match authorize_headers(&state, &headers, READ_PERMISSION).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -163,6 +172,9 @@ pub(super) async fn review(
             "Sign in to acknowledge or dismiss for every viewer.",
         );
     };
+    if !may_review(&user) {
+        return refuse(StatusCode::FORBIDDEN, "actions_required", ACTIONS_REQUIRED);
+    }
     let snapshot = state.alert_conditions.snapshot();
     let run = snapshot.authority;
     let Some(record) = snapshot

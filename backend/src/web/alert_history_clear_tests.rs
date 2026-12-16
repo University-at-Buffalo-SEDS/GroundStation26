@@ -192,3 +192,41 @@ async fn clearing_history_keeps_active_conditions_requires_a_signed_in_confirmat
         "a restart keeps cleared events hidden"
     );
 }
+
+#[tokio::test]
+async fn acknowledging_for_every_viewer_needs_the_actions_permission() {
+    let (root, state, _commands, headers) = command_dispatch_tests::preauth_fixture().await;
+    let path = root.0.join("auth.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["users"][0]["permissions"] = serde_json::json!({"view_data":true,"send_commands":false});
+    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    let before = state.alert_ack_state_snapshot();
+    let response = post_alert_ack(
+        State(state.clone()),
+        headers.clone(),
+        Json(AlertAckRequest {
+            warning_timestamp_ms: 5_000,
+            error_timestamp_ms: 5_000,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("Actions permission"));
+    let after = state.alert_ack_state_snapshot();
+    assert_eq!(
+        (after.warning_ack_timestamp_ms, after.error_ack_timestamp_ms),
+        (
+            before.warning_ack_timestamp_ms,
+            before.error_ack_timestamp_ms
+        ),
+        "a refused acknowledgement changes nothing"
+    );
+    config["users"][0]["permissions"] = serde_json::json!({"view_data":true,"send_commands":true});
+    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    acknowledge(&state, &headers, 5_000, 5_000).await;
+}

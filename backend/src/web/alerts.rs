@@ -103,8 +103,22 @@ pub(super) async fn post_alert_ack(
     headers: HeaderMap,
     Json(body): Json<AlertAckRequest>,
 ) -> impl IntoResponse {
-    if let Err(response) = authorize_headers(&state, &headers, Permission::ViewData).await {
-        return response;
+    // Acknowledging for every viewer needs the Actions permission, as a
+    // shared review does (alert_reviews::REVIEW_PERMISSION).
+    let principal = match authorize_headers(&state, &headers, Permission::ViewData).await {
+        Ok(principal) => principal,
+        Err(response) => return response,
+    };
+    if !principal.is_admin()
+        && !principal
+            .permissions
+            .allows(super::alert_reviews::REVIEW_PERMISSION)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            "Only accounts with the Actions permission can acknowledge alerts for every viewer.",
+        )
+            .into_response();
     }
     let ack = state.acknowledge_alerts_through(body.warning_timestamp_ms, body.error_timestamp_ms);
     crate::alert_history::save_acks(&state).await;
