@@ -16,10 +16,15 @@ What it does:
    machine's own SSH setup (key, agent, ~/.ssh/config): no credential is in
    this repository or this script. The checkout lives outside the repository
    (`~/.cache/gs26-flightforge`), or `GS26_FLIGHTFORGE_CHECKOUT_DIR` names an
-   existing checkout, used as it is. When that fetch fails, a clone of
-   FlightForge already on the machine (`local_clones`) fetches the pin with its
-   own remote and credentials, and the cache takes the commit from it; the
-   clone's working tree is never touched.
+   existing checkout, used as it is. A clone of FlightForge already on the
+   machine (`local_clones`) comes first: the program is built from a detached
+   `git worktree` of it (`~/.cache/gs26-flightforge/worktree`, no copy of its
+   objects); the clone fetches the pin with its own remote and settings (its
+   core.sshCommand, e.g. a deploy key) only when it lacks it, and nothing is
+   fetched or checked out when the worktree is at the pin already. The clone's
+   branches and working tree are never touched. Without a clone, the pin is
+   fetched into the installer's own cache (`~/.cache/gs26-flightforge/
+   SEDS-FlightForge`), which a later build from a worktree removes.
 2. Builds `flightforge` for the station: with `--remote HOST` on HOST through
    FlightForge's own `build.py --remote` (Ubuntu 24.04 glibc, which the
    station's Debian container runs), for the Pi on an x86-64 computer with
@@ -152,8 +157,25 @@ def _no_step(_key: str) -> None:
 
 
 def default_cache() -> Path:
+    """The installer's own full checkout, used only when no local clone gives the commit."""
     base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
     return Path(base) / "gs26-flightforge" / "SEDS-FlightForge"
+
+
+def worktree_dir() -> Path:
+    """The detached `git worktree` of a local clone that the program is built from."""
+    return default_cache().parent / "worktree"
+
+
+def _git_out(repo: Path, *args: str) -> str:
+    r = _run(["git", "-C", repo, *args])
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _at(repo: Path, sha: str) -> bool:
+    """Whether the checkout is at this full commit with no tracked file changed."""
+    return (bool(re.fullmatch(r"[0-9a-f]{40}", sha)) and _git_out(repo, "rev-parse", "HEAD") == sha
+            and _run(["git", "-C", repo, "status", "--porcelain", "--untracked-files=no"]).stdout.strip() == "")
 
 
 def _git_env(repo: Optional[Path] = None) -> dict:
@@ -219,6 +241,9 @@ def check_source(url: str, ref: str) -> None:
 def fetch(checkout: Path, url: str, ref: str, say: Callable[[str], None] = print) -> str:
     """The checkout at `ref`; returns its commit. Raises Skip when it cannot be fetched."""
     check_source(url, ref)
+    if (checkout / ".git").exists() and _at(checkout, ref):
+        say(f"FlightForge: {ref[:12]} is already checked out in {checkout}; nothing fetched")
+        return ref
     env = _git_env()
     if not (checkout / ".git").exists():
         checkout.parent.mkdir(parents=True, exist_ok=True)
@@ -265,66 +290,95 @@ def local_clones(repo_root: Path) -> list[Path]:
             real = place.resolve()
         except OSError:
             continue
-        if real != default_cache().resolve() and real not in found:
+        if real not in (default_cache().resolve(), worktree_dir().resolve()) and real not in found:
             found.append(real)
     return found
 
 
-def fetch_from_clone(checkout: Path, clone: Path, url: str, ref: str, say: Callable[[str], None] = print) -> str:
-    """The cache checkout at `ref`, taken from a local FlightForge clone; returns its commit.
+def _common_dir(repo: Path) -> Optional[Path]:
+    found = _git_out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(found).resolve() if found else None
 
-    The clone fetches `ref` from its own origin with its own credentials (its ssh command, an
-    https credential helper) unless it has it already; that changes only its FETCH_HEAD and
-    objects, never its branches or working tree. Raises Skip when it cannot give the commit."""
+
+def _our_worktree(worktree: Path, clone: Path) -> bool:
+    """Whether `worktree` is a worktree of `clone` (and not some other checkout)."""
+    if not (worktree / ".git").is_file():
+        return False
+    mine = _common_dir(worktree)
+    return mine is not None and mine == _common_dir(clone)
+
+
+def worktree_from_clone(clone: Path, url: str, ref: str, say: Callable[[str], None] = print) -> tuple[Path, str]:
+    """A detached worktree of a local FlightForge clone at `ref` (worktree_dir()); returns it and the commit.
+
+    The clone shares its objects, so nothing is copied. Nothing is fetched when the clone has the
+    full commit already, and nothing is checked out when the worktree is at it. Otherwise the clone
+    fetches `ref` from its own origin with its own settings (its core.sshCommand, e.g. a deploy key;
+    an https credential helper) and normal negotiation; that changes only its FETCH_HEAD and objects.
+    The clone's branches and working tree are never touched. Raises Skip when it cannot give the commit."""
     check_source(url, ref)
     origin = _run(["git", "-C", clone, "remote", "get-url", "origin"])
     if origin.returncode != 0 or not CLONE_ORIGIN.search(origin.stdout.strip()):
         raise Skip(f"FlightForge: {clone} is no clone of {CLONE_NAME}.", "no FlightForge clone")
+    worktree = worktree_dir()
+    ours = _our_worktree(worktree, clone)
+    if ours and _at(worktree, ref):
+        say(f"FlightForge: {ref[:12]} is already checked out in {worktree} (a worktree of {clone}); nothing fetched")
+        return worktree, ref
     target = ref
-    # A full commit the clone has is used as it is; a ref name is fetched, to be current.
     present = _run(["git", "-C", clone, "cat-file", "-e", f"{ref}^{{commit}}"]).returncode == 0
     if not (present and re.fullmatch(r"[0-9a-f]{40}", ref)):
         say(f"FlightForge: fetching {ref} into the local clone {clone} with its own remote")
         r = _run(["git", "-C", clone, "fetch", "--no-tags", "--", "origin", ref], env=_git_env(clone))
         if r.returncode != 0:
             last = (r.stderr or "").strip().splitlines()[-1:] or [""]
-            raise Skip(f"FlightForge: the local clone {clone} could not fetch {ref} either ({last[0][:200]}).",
-                       "the local clone could not fetch it either", FIX_ACCESS)
+            raise Skip(f"FlightForge: the local clone {clone} could not fetch {ref} ({last[0][:200]}).",
+                       "the local clone could not fetch it", FIX_ACCESS)
         target = "FETCH_HEAD"
     found = _run(["git", "-C", clone, "rev-parse", "--verify", "--end-of-options", f"{target}^{{commit}}"])
     if found.returncode != 0:
         raise Skip(f"FlightForge: {ref} is not a commit of the local clone {clone}.", "the commit is not in the clone")
     sha = found.stdout.strip()
-    env = _git_env()
-    if not (checkout / ".git").exists():
-        checkout.mkdir(parents=True, exist_ok=True)
-        _run(["git", "init", "-q", checkout], env=env)
-        _run(["git", "-C", checkout, "remote", "add", "--", "origin", url], env=env)
-    # No "have"s: a partial cache lacks blobs of commits it has, and the clone must send them all.
-    r = _run(["git", "-C", checkout, "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--no-tags", "--",
-              clone, sha], env=env)
+    env = _git_env(clone)
+    if not ours:
+        if worktree.is_symlink() or worktree.is_file():
+            worktree.unlink()
+        elif worktree.exists():
+            shutil.rmtree(worktree)  # the installer's own folder: a broken or foreign worktree
+        worktree.parent.mkdir(parents=True, exist_ok=True)
+        _run(["git", "-C", clone, "worktree", "prune"], env=env)
+        r = _run(["git", "-C", clone, "worktree", "add", "--detach", "--force", "--", worktree, sha], env=env)
+    elif not _at(worktree, sha):
+        r = _run(["git", "-C", worktree, "checkout", "--force", "--detach", sha, "--"], env=env)
+    else:
+        r = subprocess.CompletedProcess([], 0, "", "")
     if r.returncode != 0:
-        raise Skip(f"FlightForge: taking {sha[:12]} from {clone} failed: {r.stderr.strip()[-300:]}",
-                   "taking the commit from the local clone failed")
-    r = _run(["git", "-C", checkout, "checkout", "--force", "--detach", sha, "--"], env=env)
-    if r.returncode != 0:
-        raise Skip(f"FlightForge: checking out {sha[:12]} failed: {r.stderr.strip()[-300:]}",
-                   "checking out the commit failed")
-    say(f"FlightForge: took commit {sha[:12]} from the local clone {clone}")
-    return sha
+        raise Skip(f"FlightForge: checking out {sha[:12]} from {clone} failed: {r.stderr.strip()[-300:]}",
+                   "checking out the commit from the local clone failed")
+    say(f"FlightForge: commit {sha[:12]} checked out in {worktree}, a worktree of {clone}")
+    return worktree, sha
 
 
-def fetch_any(repo_root: Path, checkout: Path, url: str, ref: str, say: Callable[[str], None] = print) -> str:
-    """fetch(), else each local clone in turn; the first failure's reason when none gives it."""
-    try:
-        return fetch(checkout, url, ref, say)
-    except Skip as first:
-        for clone in local_clones(repo_root):
-            try:
-                return fetch_from_clone(checkout, clone, url, ref, say)
-            except Skip as why:
-                say(str(why))
-        raise first
+def fetch_any(repo_root: Path, url: str, ref: str, say: Callable[[str], None] = print) -> tuple[Path, str]:
+    """The checkout to build and its commit: a worktree of a local clone (its own credentials, no
+    copy), else the installer's own cache fetched from `url`. The cache's failure is raised."""
+    for clone in local_clones(repo_root):
+        try:
+            return worktree_from_clone(clone, url, ref, say)
+        except Skip as why:
+            say(str(why))
+    return default_cache(), fetch(default_cache(), url, ref, say)
+
+
+def prune_old_cache(checkout: Path, say: Callable[[str], None] = print) -> None:
+    """After a build from a clone's worktree: removes the installer's old full cache, only that folder."""
+    old = default_cache()
+    if checkout == old or not (old / ".git").is_dir() or old.is_symlink():
+        return
+    if old.name != CLONE_NAME or old.parent.name != "gs26-flightforge":
+        return
+    shutil.rmtree(old, ignore_errors=True)
+    say(f"FlightForge: removed the old full cache {old}; the worktree of the local clone replaces it.")
 
 
 def _on_arm() -> bool:
@@ -624,9 +678,8 @@ def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], s
                            f"{CHECKOUT_ENV} is not a FlightForge checkout")
             commit = _run(["git", "-C", checkout, "rev-parse", "HEAD"]).stdout.strip() or "unknown"
         else:
-            checkout = default_cache()
-            commit = fetch_any(repo_root, checkout, os.environ.get(REPO_ENV) or REPO_URL,
-                               os.environ.get(REF_ENV) or PIN, say)
+            checkout, commit = fetch_any(repo_root, os.environ.get(REPO_ENV) or REPO_URL,
+                                         os.environ.get(REF_ENV) or PIN, say)
         target = PI_TARGET if (pi or remote) else platform.machine()
         previous = read_manifest(data_dir)
         program = None
@@ -641,6 +694,8 @@ def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], s
         before_install()
         counts: dict = {}
         install_data(checkout, program, data_dir, commit, target, say, counts)
+        if not given:
+            prune_old_cache(checkout, say)
         if current:
             return Outcome(CURRENT, f"up to date (commit {commit[:12]}), data refreshed ({_counted(counts)})", commit)
         return Outcome(INSTALLED, f"installed commit {commit[:12]} ({_counted(counts)})", commit)

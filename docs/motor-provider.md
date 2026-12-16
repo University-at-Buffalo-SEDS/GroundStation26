@@ -59,15 +59,20 @@ The station build installs FlightForge itself (`scripts/flightforge_install.py`)
 build (`./build.py`, `./build.py --backend-only`, `./build.py docker`, each with or without
 `--remote HOST`), in a process of its own, it:
 
-1. fetches the private repository `University-at-Buffalo-SEDS/SEDS-FlightForge` at the commit pinned
-   in the script (`PIN`) over SSH with the machine's own SSH key or agent (its `~/.ssh/config` and
-   `core.sshCommand`, never a prompt), into `~/.cache/gs26-flightforge` (outside this repository).
-   When that fails, a clone of FlightForge already on the machine gives the commit: beside the
+1. gets the private repository `University-at-Buffalo-SEDS/SEDS-FlightForge` at the commit pinned
+   in the script (`PIN`). A clone of FlightForge already on the machine comes first: beside the
    station checkout (`../SEDS-FlightForge`), `~/Documents/Git/SEDS-FlightForge` or
-   `~/SEDS-FlightForge`, if its `origin` is University-at-Buffalo-SEDS/SEDS-FlightForge. Unless it has
-   the pinned commit already, the clone runs `git fetch origin <pin>` with its own remote and
-   credentials (an HTTPS credential helper works too); that changes only its `FETCH_HEAD` and
-   objects, never its branches or working tree. The cache then takes the commit from the clone;
+   `~/SEDS-FlightForge`, if its `origin` is University-at-Buffalo-SEDS/SEDS-FlightForge. The program is
+   built from a detached `git worktree` of that clone in `~/.cache/gs26-flightforge/worktree`, which
+   shares the clone's objects (nothing is copied). Only when the clone lacks the pinned commit does it
+   run `git fetch origin <pin>`, with its own remote and settings: its `core.sshCommand` (on the Pi the
+   deploy key `~/.ssh/flightforge_deploy`), an HTTPS credential helper, normal negotiation. That changes
+   only its `FETCH_HEAD` and objects, never its branches or working tree. When the worktree is at the
+   pin already (no tracked file changed), nothing is fetched or checked out: the fetch step takes well
+   under 5 s. Without a usable clone the pin is fetched over SSH with the machine's own key or agent
+   (`~/.ssh/config`, `core.sshCommand`, never a prompt; `GS26_FLIGHTFORGE_REPO` may name a host alias)
+   into the installer's own cache `~/.cache/gs26-flightforge/SEDS-FlightForge`. After a successful
+   install from a worktree, that old full cache is removed (only that folder; the build says so);
 2. builds `flightforge` for the station: with `--remote HOST` on HOST through FlightForge's own
    `build.py --remote` (Ubuntu 24.04 glibc, which the station's Debian container runs); for the Pi on
    an x86-64 computer with its `build.py pi`; otherwise natively. It builds into its own target folder

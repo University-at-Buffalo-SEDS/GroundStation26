@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -64,34 +65,69 @@ class LocalCloneTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def test_a_failed_fetch_takes_the_pin_from_the_local_clone_and_leaves_it_as_it_was(self) -> None:
+    def test_the_pin_is_built_from_a_worktree_of_the_local_clone_which_stays_as_it_was(self) -> None:
         said = []
-        cache = ff.default_cache()
         self.assertEqual(ff.local_clones(self.station), [self.clone.resolve()])
-        commit = ff.fetch_any(self.station, cache, str(self.tmp / "unreachable.git"), self.pin, said.append)
-        self.assertEqual(commit, self.pin)
-        self.assertEqual((cache / "build.py").read_text(), "pinned")
+        branches = git("for-each-ref", "refs/heads", cwd=self.clone)
+        checkout, commit = ff.fetch_any(self.station, str(self.tmp / "unreachable.git"), self.pin, said.append)
+        self.assertEqual((checkout, commit), (ff.worktree_dir(), self.pin))
+        self.assertEqual((checkout / "build.py").read_text(), "pinned")
         self.assertEqual(git("rev-parse", "HEAD", cwd=self.clone), self.old, "the clone's checkout is unchanged")
+        self.assertEqual(git("for-each-ref", "refs/heads", cwd=self.clone), branches, "and its branches")
         self.assertEqual((self.clone / "build.py").read_text(), "old")
         self.assertEqual(git("status", "--porcelain", cwd=self.clone), "")
-        self.assertTrue(any("local clone" in line for line in said))
-        # Again, with the cache there and the clone already holding the pin: no fetch into the clone.
+        self.assertTrue(any("fetching" in line and "into the local clone" in line for line in said))
+        self.assertFalse((ff.default_cache() / ".git").exists(), "no second full copy")
+        # Again: the worktree is at the pin, so nothing is fetched or checked out, quickly.
         said.clear()
-        self.assertEqual(ff.fetch_any(self.station, cache, str(self.tmp / "unreachable.git"), self.pin,
-                                      said.append), self.pin)
-        self.assertFalse(any("fetching" in line and "into the local clone" in line for line in said))
+        started = time.monotonic()
+        self.assertEqual(ff.fetch_any(self.station, str(self.tmp / "unreachable.git"), self.pin, said.append),
+                         (ff.worktree_dir(), self.pin))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(len(said), 1)
+        self.assertIn("nothing fetched", said[0])
+        # A changed file in the worktree is put back; the clone already has the pin: no fetch.
+        write(checkout / "build.py", "changed")
+        said.clear()
+        ff.fetch_any(self.station, str(self.tmp / "unreachable.git"), self.pin, said.append)
+        self.assertEqual((checkout / "build.py").read_text(), "pinned")
+        self.assertFalse(any("fetching" in line for line in said), said)
+
+    def test_a_foreign_folder_in_the_worktree_place_is_replaced(self) -> None:
+        write(ff.worktree_dir() / ".git", "gitdir: /somewhere/else")
+        write(ff.worktree_dir() / "junk", "x")
+        checkout, _ = ff.fetch_any(self.station, str(self.tmp / "unreachable.git"), self.pin, lambda _: None)
+        self.assertFalse((checkout / "junk").exists())
+        self.assertEqual((checkout / "build.py").read_text(), "pinned")
+
+    def test_the_clone_fetches_with_its_own_ssh_command(self) -> None:
+        git("config", "core.sshCommand", "ssh -i ~/.ssh/flightforge_deploy", cwd=self.clone)
+        with patch.dict(os.environ):
+            os.environ.pop("GIT_SSH_COMMAND", None)
+            self.assertTrue(ff._git_env(self.clone)["GIT_SSH_COMMAND"].startswith("ssh -i ~/.ssh/flightforge_deploy "))
+        self.assertNotIn("negotiationAlgorithm", Path(ff.__file__).read_text(), "normal negotiation")
+
+    def test_the_old_full_cache_is_pruned_after_a_worktree_build_only(self) -> None:
+        old = ff.default_cache()
+        write(old / ".git" / "HEAD", "x")
+        said = []
+        ff.prune_old_cache(old, said.append)
+        self.assertTrue(old.exists(), "not the checkout just built from")
+        ff.prune_old_cache(ff.worktree_dir(), said.append)
+        self.assertFalse(old.exists())
+        self.assertIn("removed the old full cache", said[0])
+        self.assertTrue(old.parent.exists(), "only that folder")
 
     def test_a_clone_of_another_repository_is_not_used(self) -> None:
         git("remote", "set-url", "origin", "git@github.com:someone/other.git", cwd=self.clone)
         with self.assertRaises(ff.Skip) as why:
-            ff.fetch_any(self.station, ff.default_cache(), str(self.tmp / "unreachable.git"), self.pin,
-                         lambda _: None)
-        self.assertEqual(why.exception.fix, ff.FIX_ACCESS, "the first failure's reason and fix")
-        self.assertFalse((ff.default_cache() / "build.py").exists())
+            ff.fetch_any(self.station, str(self.tmp / "unreachable.git"), self.pin, lambda _: None)
+        self.assertEqual(why.exception.fix, ff.FIX_ACCESS, "the cache's failure and fix")
+        self.assertFalse((ff.worktree_dir() / "build.py").exists())
 
     def test_options_are_still_refused(self) -> None:
         with self.assertRaises(ff.Skip):
-            ff.fetch_from_clone(ff.default_cache(), self.clone, str(self.origin), "--upload-pack=x", lambda _: None)
+            ff.worktree_from_clone(self.clone, str(self.origin), "--upload-pack=x", lambda _: None)
 
 
 class StatusTests(unittest.TestCase):
