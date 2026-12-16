@@ -418,9 +418,12 @@ until the rocket lands.
   old → new for both nitrous targets, every plan warning, the station supply warning the
   new nitrous pressure target would raise (`supply_warnings`), and the plan it came from
   (`basis`: id, time, who computed it, target, weather source, vehicle, motor fit). The
-  button follows the same gate as editing the fill targets by hand: permission to send
-  commands and, only while a sequence runs (mission phase Fill, Launch or In flight),
-  Actions enabled when the layout requires it (`fill_targets_require_actions_enabled`).
+  button follows the same app gate as editing the fill targets by hand: permission to
+  send commands and, outside a quiet ground phase (a sequence running, the vehicle
+  aborted, Launch or flight, or no phase reported yet), the Actions unlock; the reason
+  names which ("A sequence is running: enable Actions to change the fill targets, as
+  for a manual edit."). The station side of an apply is `apply_refusal` below, not the
+  manual save's quiet-ground check (docs/backend/settings-access.md).
   On confirm,
   `POST /api/apogee_planner/apply {plan_id}` writes the two targets through
   `crate::web::save_fill_targets` — the same function the manual

@@ -15,9 +15,13 @@ async fn request(
         Desired::Automatic(value) => set_auto_zero(State(state), headers, Json(value.into()))
             .await
             .into_response(),
-        Desired::Fill(value) => set_fill_targets(State(state), headers, Json(value))
-            .await
-            .into_response(),
+        Desired::Fill(value) => set_fill_targets(
+            State(state),
+            headers,
+            Json(serde_json::to_value(value).unwrap()),
+        )
+        .await
+        .into_response(),
     }
 }
 fn snapshot(state: &AppState, kind: usize) -> serde_json::Value {

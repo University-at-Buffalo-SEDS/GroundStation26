@@ -263,7 +263,10 @@ setting from the station's description, with no input names of its own:
   countdown) and a `POST /api/fill_targets` that changes only `fill_source`
   (refused during a fill or zero capture; a target change keeps the
   operator admission and is refused with 409 if a target changed meanwhile)
-  need no Actions unlock either (docs/backend/settings-access.md).
+  need no Actions unlock either (docs/backend/settings-access.md). A target
+  change, and `POST /api/gse/config`, outside a quiet ground phase need
+  `"actions_unlocked": true` in the body (409 without it; the station checks
+  its own phase and GSE work, HITL fills included).
   `choices[].value` are
   the only values it takes; `short_label` names the input in status lines;
   `note` (optional) is one line shown while that choice is selected.

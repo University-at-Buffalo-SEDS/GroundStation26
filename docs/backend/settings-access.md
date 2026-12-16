@@ -63,14 +63,33 @@ running, automatic zero also during a GSE fill or the countdown, the fill
 source during a fill or zero).
 
 Fill targets (`fill_targets`) and the GSE sequences and limits (`gse_config`)
-need `send_commands`. The app asks for the Actions unlock on them only while
-a sequence runs (mission phase Fill, which covers GSE work and an armed
-vehicle, Launch or In flight); with no sequence running the permission is
-enough. The station's refusals are unchanged: `POST /api/gse/config` is
-refused (409) while a GSE sequence or Cold Flow runs, both saves need the
-operator admission (closed by an unfinished board recovery), and a fill
-source change is refused during a fill or zero capture. A save only stores
-the value and tells every viewer; it sends no command and starts nothing.
+need `send_commands`. Outside a quiet ground phase they also need the Actions
+unlock, enforced by the station and by the app:
+
+- Station (`gse::quiet_ground_refusal`, called by `save_fill_targets_checked`
+  and `POST /api/gse/config`): from its own local flight state and the real
+  GSE work, never the published mission phase. Quiet means the phase is
+  Startup, Idle or Landed, the vehicle is not aborted, and no GSE work runs
+  (no sequence phase, turbocharge or Cold Flow, no loaded propellant). A HITL
+  fill counts as running here although HITL publishes `fill_activity: false`.
+  Outside a quiet phase the request must carry `"actions_unlocked": true`,
+  else 409 with a plain reason ("A sequence is running: …", "The vehicle is
+  aborted: …", "Launch or flight is under way: …"). A `fill_targets` request
+  that changes only `fill_source` is exempt (it keeps its own refusal during a
+  fill or zero capture), and so is "Set as fill targets", which keeps
+  `apogee_planner::apply_refusal`.
+- App: sends `actions_unlocked: true` only while the Actions unlock is on
+  (Actions Disabled off and, when the layout asks, the station's software
+  buttons enabled). Outside a quiet phase, or before the station has reported
+  a phase (after a websocket drop, a new epoch or a station change), Save
+  needs the unlock and names the reason. It checks again after the
+  confirmation, and an open confirmation closes when the phase changes.
+
+The other station refusals are unchanged: `POST /api/gse/config` is refused
+(409) while a GSE sequence or Cold Flow runs, and both saves need the
+operator admission (closed by an unfinished board recovery). A save only
+stores the value and tells every viewer; it sends no command and starts
+nothing.
 
 "Its state unknown" follows the approved load-cell rule: when the last Valve
 Board report is no longer current, the change is refused only if that report

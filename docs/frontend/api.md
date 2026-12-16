@@ -1215,6 +1215,10 @@ ordered pilot, vent, dump, nitrogen, nitrous. Poll every 500 ms while visible.
 `GET /api/gse/config` and authenticated `POST`/`PUT` expose `nitrogen_target_psi`,
 nullable `pressure_ceiling_psi`, nullable `maximum_zero_offset_psi`, `grouped_panel`,
 and runtime-only `dry_self_test_confirmed`. Edits are rejected during sequencing.
+A save outside a quiet ground phase (Startup, Idle or Landed, not aborted, no GSE work)
+must carry `"actions_unlocked": true` (sent only while the app's Actions unlock is on),
+else 409 with a plain reason; `POST /api/fill_targets` takes the same field for a target
+change (docs/backend/settings-access.md).
 `launch_mass_min_kg` / `launch_mass_max_kg` (default 4.0 / 9.0) are the inclusive nitrous
 mass window for Launch, retraction and the first Turbocharge, in the target's sign; a save
 that omits them keeps the station's values. When the mass blocks them, the `Launch`,

@@ -246,9 +246,16 @@ pub(super) async fn get_fill_targets(
 pub(super) async fn set_fill_targets(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(cfg): Json<FillTargetsConfig>,
+    Json(mut body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let admission_generation = crate::gse::capture_operator_origin(&state).unwrap_or(0);
+    // `actions_unlocked: true` only while the app's Actions toggle is
+    // unlocked; without it a target change needs a quiet ground phase.
+    let actions_unlocked = crate::gse::take_actions_unlocked(&mut body);
+    let cfg: FillTargetsConfig = match serde_json::from_value(body) {
+        Ok(cfg) => cfg,
+        Err(error) => return (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response(),
+    };
     let principal = match authorize_headers(&state, &headers, Permission::SendCommands).await {
         Ok(principal) => principal,
         Err(response) => return response,
@@ -272,7 +279,7 @@ pub(super) async fn set_fill_targets(
             None => return admission_refused(&state, "Saving the fill targets"),
         }
     };
-    match save_fill_targets_checked(&state, cfg, source_only) {
+    match save_fill_targets_checked(&state, cfg, source_only, actions_unlocked) {
         Ok(saved) => Json(saved).into_response(),
         Err((status, err)) => (status, err).into_response(),
     }

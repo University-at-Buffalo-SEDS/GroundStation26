@@ -22,7 +22,8 @@ pressure regulation, relief protection and a hardware emergency stop are require
 ## Configuration
 
 `GET /api/gse/config` reads settings; `POST` or `PUT` saves them (SendCommands
-permission required). `GET /api/gse/status` returns the runtime state (ViewData).
+permission required; outside a quiet ground phase the body must also carry
+`"actions_unlocked": true`, else 409, see docs/backend/settings-access.md). `GET /api/gse/status` returns the runtime state (ViewData).
 Commands use the existing authenticated WebSocket command channel and action policy.
 Configuration persists in `backend/config/gse_sequence.json`, overridable with
 `GS_GSE_CONFIG`. Non-HITL operation checks, pressure baseline, cold-flow evidence

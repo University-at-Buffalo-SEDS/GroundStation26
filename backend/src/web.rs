@@ -434,17 +434,29 @@ pub(crate) fn save_fill_targets(
     state: &AppState,
     cfg: FillTargetsConfig,
 ) -> Result<FillTargetsConfig, (StatusCode, String)> {
-    save_fill_targets_checked(state, cfg, false)
+    // The planner's own gate (apogee_planner::apply_refusal) admits an
+    // apply only before the fill; the quiet-ground gate is for manual saves.
+    save_fill_targets_checked(state, cfg, false, true)
 }
 /// `source_only`: the caller admitted this request as a fill-source change
 /// alone (no operator admission); a target that changed meanwhile refuses it.
+/// `actions_unlocked`: the request said the app's Actions toggle is unlocked.
+/// Without it a target change is refused outside a quiet ground phase
+/// (gse::quiet_ground_refusal); a source-only change keeps its own refusal.
 pub(crate) fn save_fill_targets_checked(
     state: &AppState,
     cfg: FillTargetsConfig,
     source_only: bool,
+    actions_unlocked: bool,
 ) -> Result<FillTargetsConfig, (StatusCode, String)> {
+    let flight = state.local_flight_state_snapshot();
     let result = (|| -> Result<FillTargetsConfig, (StatusCode, String)> {
         let mut gse = state.gse.lock().unwrap();
+        if !source_only && !actions_unlocked {
+            if let Some(reason) = crate::gse::quiet_ground_refusal(flight, &gse) {
+                return Err((StatusCode::CONFLICT, reason.into()));
+            }
+        }
         let zero = state.auto_zero.lock().unwrap();
         let mut current = state.fill_targets.lock().unwrap();
         if source_only && !fill_targets::only_source_changed(&current, &cfg) {

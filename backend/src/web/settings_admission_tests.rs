@@ -45,9 +45,13 @@ async fn change(state: &Arc<AppState>, headers: &HeaderMap, which: usize) -> (St
                 fill_targets::FillSource::Kg50 => fill_targets::FillSource::Kg1000Absolute,
                 fill_targets::FillSource::Kg1000Absolute => fill_targets::FillSource::Kg50,
             };
-            set_fill_targets(State(state.clone()), headers.clone(), Json(value))
-                .await
-                .into_response()
+            set_fill_targets(
+                State(state.clone()),
+                headers.clone(),
+                Json(serde_json::to_value(value).unwrap()),
+            )
+            .await
+            .into_response()
         }
         MCP_VREF => {
             let vref = state.loadcell_calibration.lock().unwrap().mcp_vref_v;
@@ -157,9 +161,13 @@ async fn fill_targets_stay_behind_the_actions_lock() {
             if source_too {
                 value.fill_source = fill_targets::FillSource::Kg1000Absolute;
             }
-            let response = set_fill_targets(State(state.clone()), headers.clone(), Json(value))
-                .await
-                .into_response();
+            let response = set_fill_targets(
+                State(state.clone()),
+                headers.clone(),
+                Json(serde_json::to_value(value).unwrap()),
+            )
+            .await
+            .into_response();
             assert_eq!(response.status(), StatusCode::CONFLICT);
             let body = axum::body::to_bytes(response.into_body(), 1 << 16)
                 .await

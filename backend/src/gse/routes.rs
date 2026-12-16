@@ -205,13 +205,16 @@ pub(crate) fn config_from_request(
 pub(super) async fn save_config(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    Json(mut body): Json<serde_json::Value>,
 ) -> Response {
     let admission_generation = capture_operator_origin(&state).unwrap_or(0);
     if let Err(e) = crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await
     {
         return e;
     }
+    // `actions_unlocked: true` only while the app's Actions toggle is
+    // unlocked; without it a save needs a quiet ground phase.
+    let actions_unlocked = take_actions_unlocked(&mut body);
     let current = state.gse.lock().unwrap().engine.config.clone();
     let config = match config_from_request(&current, body) {
         Ok(config) => config,
@@ -223,6 +226,7 @@ pub(super) async fn save_config(
     if let Err(err) = config.validate_settings() {
         return (StatusCode::BAD_REQUEST, err).into_response();
     }
+    let flight = state.local_flight_state_snapshot();
     let result = (|| -> Result<(), (StatusCode, String)> {
         let mut rt = state.gse.lock().unwrap();
         if rt.engine.active() || cold_flow::runtime_active(&rt) {
@@ -230,6 +234,11 @@ pub(super) async fn save_config(
                 StatusCode::CONFLICT,
                 "Stop the active sequence before editing GSE configuration".into(),
             ));
+        }
+        if !actions_unlocked {
+            if let Some(reason) = quiet_ground_refusal(flight, &rt) {
+                return Err((StatusCode::CONFLICT, reason.into()));
+            }
         }
         // Bulk settings may preserve or revoke consent, but never grant it.
         // Compare and assign under this same lock so an intervening nitrogen
