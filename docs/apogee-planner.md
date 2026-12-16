@@ -419,8 +419,9 @@ until the rocket lands.
   new nitrous pressure target would raise (`supply_warnings`), and the plan it came from
   (`basis`: id, time, who computed it, target, weather source, vehicle, motor fit). The
   button follows the same gate as editing the fill targets by hand: permission to send
-  commands, and Actions enabled when the layout requires it
-  (`fill_targets_require_actions_enabled`). On confirm,
+  commands and, only while a sequence runs (mission phase Fill, Launch or In flight),
+  Actions enabled when the layout requires it (`fill_targets_require_actions_enabled`).
+  On confirm,
   `POST /api/apogee_planner/apply {plan_id}` writes the two targets through
   `crate::web::save_fill_targets` — the same function the manual
   `POST /api/fill_targets` uses (operator admission claim, permission, canonicalisation,

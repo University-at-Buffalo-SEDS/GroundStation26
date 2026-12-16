@@ -62,6 +62,16 @@ reference, calibration and automatic zero, zero capture or recording
 running, automatic zero also during a GSE fill or the countdown, the fill
 source during a fill or zero).
 
+Fill targets (`fill_targets`) and the GSE sequences and limits (`gse_config`)
+need `send_commands`. The app asks for the Actions unlock on them only while
+a sequence runs (mission phase Fill, which covers GSE work and an armed
+vehicle, Launch or In flight); with no sequence running the permission is
+enough. The station's refusals are unchanged: `POST /api/gse/config` is
+refused (409) while a GSE sequence or Cold Flow runs, both saves need the
+operator admission (closed by an unfinished board recovery), and a fill
+source change is refused during a fill or zero capture. A save only stores
+the value and tells every viewer; it sends no command and starts nothing.
+
 "Its state unknown" follows the approved load-cell rule: when the last Valve
 Board report is no longer current, the change is refused only if that report
 named an active fill/launch sequence. If the last report said no sequence

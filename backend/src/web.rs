@@ -107,6 +107,8 @@ mod disconnection_contract_tests;
 #[cfg(test)]
 mod display_history_tests;
 #[cfg(test)]
+mod fill_targets_idle_tests;
+#[cfg(test)]
 mod recent_reader_tests;
 
 fn wants_ndjson(headers: &HeaderMap) -> bool {
