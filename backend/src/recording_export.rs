@@ -132,6 +132,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             get(crate::recording_replay::context::overlays),
         )
         .route(
+            "/api/recordings/{id}/replay/events",
+            get(crate::recording_replay::saved_events::list),
+        )
+        .route(
             "/api/recordings/{id}/replay/alerts",
             get(crate::recording_replay::context::alerts),
         )

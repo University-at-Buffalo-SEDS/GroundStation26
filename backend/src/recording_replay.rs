@@ -11,6 +11,7 @@ use sqlx::{Row, SqlitePool};
 use std::sync::Arc;
 pub(crate) mod context;
 pub(crate) mod data_source;
+pub(crate) mod saved_events;
 #[cfg(test)]
 mod replay_modes_tests;
 #[cfg(test)]

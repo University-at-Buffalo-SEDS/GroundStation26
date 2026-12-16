@@ -14,7 +14,13 @@ fn archive_error(e: std::io::Error) -> Response {
     }
 }
 
-fn describe(clip: Recording, manifest: &Manifest) -> Option<Value> {
+#[derive(Deserialize)]
+pub(super) struct Interval {
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+}
+
+fn describe(clip: Recording, manifest: &Manifest, lower: i64, upper: i64) -> Option<Value> {
     // Only timestamped MediaMTX filenames can locate footage on a UTC timeline.
     let (date, _) = clip.file.split_once('_')?;
     if date.len() != 10
@@ -27,7 +33,7 @@ fn describe(clip: Recording, manifest: &Manifest) -> Option<Value> {
     let named = crate::recording_bundle_media::segment_name_ms(&clip.file)?;
     let (start, end, timing) =
         crate::recording_bundle_media::segment_span(named, i64::try_from(clip.modified_ms).ok()?);
-    if end <= start || start > manifest.window_end_ms || end <= manifest.window_start_ms {
+    if timing == "name_as_utc" || end <= start || start > upper || end <= lower {
         return None;
     }
     let is_program = manifest.details["recorded_program_files"]
@@ -48,8 +54,17 @@ pub(super) async fn list(
     State(state): State<Arc<MediaState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(interval): Query<Interval>,
 ) -> ApiResult<Response> {
     contract::authorize_preview(&state, &headers).await?;
+    let from = interval.start_ms.unwrap_or(0);
+    let to = interval.end_ms.unwrap_or(i64::MAX);
+    if from < 0 || from > to {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Invalid recorded video interval",
+        ));
+    }
     let root = crate::recording_export::directory(&state.app);
     let Some(RecordingId::Event {
         kind, file: None, ..
@@ -92,13 +107,18 @@ pub(super) async fn list(
             "Local capture times unavailable",
         ));
     }
-    let candidates = super::scan(&state.recordings)
-        .await
-        .map_err(archive_error)?;
-    let clips: Vec<_> = candidates
-        .into_iter()
-        .filter_map(|clip| describe(clip, &manifest))
-        .collect();
+    let lower = from.max(manifest.window_start_ms);
+    let upper = to.min(manifest.window_end_ms);
+    let clips: Vec<_> = if lower <= upper {
+        super::scan(&state.recordings)
+            .await
+            .map_err(archive_error)?
+            .into_iter()
+            .filter_map(|clip| describe(clip, &manifest, lower, upper))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let result = json!({"recording":id,"start_ms":manifest.window_start_ms,"end_ms":manifest.window_end_ms,"clips":clips});
     Ok((
         [(header::CACHE_CONTROL, "private, no-store")],

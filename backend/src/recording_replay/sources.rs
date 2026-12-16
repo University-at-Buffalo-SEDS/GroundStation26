@@ -135,9 +135,9 @@ pub(crate) async fn open(state: &AppState, id: &str) -> Result<SqlitePool, Statu
     }
 }
 
-async fn open_file(root: &Path, id: &str) -> Result<SqlitePool, StatusCode> {
+pub(super) async fn open_recorded_file(root: &Path, id: &str) -> Result<SqlitePool, StatusCode> {
     let path = crate::recording_export::recording_path(root, id).await?;
-    let db = SqlitePoolOptions::new()
+    SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(
             SqliteConnectOptions::new()
@@ -146,7 +146,11 @@ async fn open_file(root: &Path, id: &str) -> Result<SqlitePool, StatusCode> {
                 .create_if_missing(false),
         )
         .await
-        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+}
+
+async fn open_file(root: &Path, id: &str) -> Result<SqlitePool, StatusCode> {
+    let db = open_recorded_file(root, id).await?;
     crate::recording_sd::activate_resolved(&db)
         .await
         .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;

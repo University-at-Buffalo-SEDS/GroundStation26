@@ -75,14 +75,16 @@ async fn only_a_stream_manager_can_list_the_selected_captures_closed_camera_segm
     assert!(clips.iter().all(|c| c.get("url").is_none()));
     let at_boundary = format!("?start_ms={}&end_ms={}", start + 15000, start + 15000);
     let response = get(true, id, &at_boundary).await.unwrap();
-    let narrowed: Value = serde_json::from_slice(&to_bytes(response.into_body(), 64000).await.unwrap()).unwrap();
+    let narrowed: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 64000).await.unwrap()).unwrap();
     assert_eq!(narrowed["clips"].as_array().unwrap().len(), 1);
     assert_eq!(narrowed["clips"][0]["stream"], "program");
     assert_eq!(narrowed["clips"][0]["start_ms"], start);
     let response = get(true, id, "?start_ms=10&end_ms=9").await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let empty = get(true, id, "?start_ms=1&end_ms=2").await.unwrap();
-    let empty: Value = serde_json::from_slice(&to_bytes(empty.into_body(), 64000).await.unwrap()).unwrap();
+    let empty: Value =
+        serde_json::from_slice(&to_bytes(empty.into_body(), 64000).await.unwrap()).unwrap();
     assert_eq!(empty["clips"], json!([]));
     let mut declared = manifest.clone();
     declared["details"] = json!({"recorded_program_files":[{"stream":"program","file":file},{"stream":"missing","file":file}]});
@@ -94,7 +96,10 @@ async fn only_a_stream_manager_can_list_the_selected_captures_closed_camera_segm
     assert_eq!(marked["clips"][0]["role"], "camera");
     assert_eq!(marked["clips"][1]["role"], "program");
     assert_eq!(
-        get(true, "event.manual.missing.db", "").await.unwrap().status(),
+        get(true, "event.manual.missing.db", "")
+            .await
+            .unwrap()
+            .status(),
         StatusCode::NOT_FOUND
     );
 }

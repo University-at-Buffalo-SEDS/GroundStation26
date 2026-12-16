@@ -31,3 +31,20 @@ Allow about 90 seconds, with at least 6 GiB free. The runner samples a 512 MiB e
 `GET /api/recordings/{id}/replay/video` checks the same data-view and stream-manager grants as camera recordings. For a primary station capture it returns its `recording`, window `start_ms`, `end_ms`, and `clips`. Each closed clip has `stream`, `file`, `role`, `bytes`, its original UTC `start_ms` and exclusive `end_ms`, and the archive’s `timing` method. Only a regular file overlapping this capture is eligible. Imported captures have no inferred association with this station’s cameras. Consumers use the existing authenticated recording asset route and keep the original segment start when seeking.
 
 A source is labeled `program` only when this capture’s saved `details.recorded_program_files` explicitly lists the same `stream` and `file` as an existing closed archive segment. Ordinary archives contain cameras. The camera recorder does not create or identify a composited Program. An absent entry leaves the composite unavailable.
+
+The selected recording's video index accepts optional inclusive network-time
+`start_ms` and `end_ms` bounds. It intersects those bounds with the capture
+window. The top-level bounds still identify the capture; each clip retains
+its original start and exclusive end. For example, if a saved clip spans
+1000–2000 ms, a request for 1500 ms returns the original endpoints and the
+player seeks to 500 ms. At 2000 ms that clip has ended.
+
+Under the current archive convention the index accepts
+`name_local_time_and_last_write` timing. A nominal `name_as_utc` fallback,
+a file without a usable start, an unsettled file, or an empty interval
+contributes no coverage. For the synthetic capture above, a request entirely
+inside a gap returns the same capture bounds and `"clips":[]`. A player
+treats overlapping spans for the same source as ambiguous at the shared
+instant; it cannot pick one by filename or list order. Access is checked
+again on the existing media asset route. A capture without an explicitly
+identified saved program clip has no program coverage.

@@ -402,3 +402,17 @@ A newly saved review sends the WebSocket hint `AlertReviewsChanged`; viewers rer
 ## Saved recording video
 
 `GET /api/recordings/{id}/replay/video` reads finalized video segments for one local capture. It requires data-view and stream-management permission. An empty result for a synthetic capture can look like `{"recording":"event.manual.desk.db","start_ms":1000,"end_ms":4000,"clips":[]}`. Each clip describes its source, file, role, size and UTC interval. See [Archived video on the selected replay](media/recording-acceptance.md#archived-video-on-the-selected-replay).
+
+### Recorded event timeline
+
+`GET /api/recordings/{id}/replay/events` requires data-view access on each read. A primary saved capture, including an imported bundle's primary capture, supplies its own recorded alert and message rows. Rolling segments, attachments and composed ranges are outside this index. Events require an actual integer network timestamp and nonblank recorded display text. The response includes no action fields. Missing tables mean the recording has no rows of that kind. An unreadable existing event table returns 422.
+
+The optional inclusive `start_ms` and `end_ms` bounds use network epoch milliseconds. The default page size is 128 and the maximum is 512. A request can set `limit` from 1 to 512. Rows sort by timestamp, then kind (alert before message), then numeric source row ID. IDs are stable within the selected recording and include their source kind. Distinct rows sharing a label and timestamp stay distinct. Labels contain up to 512 characters of recorded text.
+
+For example, an invented saved catalogue might return:
+
+```json
+{"recording":"event.manual.gallery.db","events":[{"id":"alert:2","timestamp_ms":100,"kind":"alert","label":"Gallery opened","provenance":"alerts"}],"next":{"after_ms":100,"after_id":"alert:2"}}
+```
+
+Request the next page with the same recording and bounds, and the two values from `next`. A saved message has `kind:"message"` and `provenance:"messages"`. A recording with no matching rows, including one whose rows lack network time, returns `{"recording":"event.manual.gallery.db","events":[],"next":null}`. The final page also has `next:null`. Invalid bounds or an incomplete cursor return 400. The endpoint reads archived text and does not infer transitions from telemetry.
