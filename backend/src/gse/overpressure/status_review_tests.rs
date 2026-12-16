@@ -86,6 +86,18 @@ fn hear_vb(state: &AppState) {
     );
 }
 
+/// A changed reason replaces the published one only after it held: report,
+/// wait out the hold on the GSE clock, report again.
+fn settled_report(state: &AppState, message: &str, stale: bool) {
+    received_report(state, message, stale);
+    {
+        let mut rt = state.gse.lock().unwrap();
+        let now = rt.test_now_ms.unwrap_or(1_000_000);
+        rt.test_now_ms = Some(now + super::REASON_HOLD_MS + 1);
+    }
+    received_report(state, message, stale);
+}
+
 fn received_report(state: &AppState, message: &str, stale: bool) {
     publish_readout(
         state,
@@ -188,7 +200,7 @@ async fn reason_or_connection_changes_drop_the_review_link_without_clearing_the_
     let original_outage = active_id(&initial, vb);
     assert!(target(&initial, &error_id).is_some());
     // Identical wording with different typed evidence cannot inherit the board note.
-    received_report(&state, "Bench reading unavailable.", false);
+    settled_report(&state, "Bench reading unavailable.", false);
     let independent = state.alert_conditions.snapshot();
     assert_eq!(active_id(&independent, input), error_id);
     assert!(target(&independent, &error_id).is_none());
@@ -212,7 +224,7 @@ async fn reason_or_connection_changes_drop_the_review_link_without_clearing_the_
             .active_display_occurrence_ids
             .contains(&error_id)
     );
-    received_report(&state, "Independent bench quality report.", false);
+    settled_report(&state, "Independent bench quality report.", false);
     let revised = state.alert_conditions.snapshot();
     assert!(
         revised.records.iter().any(
@@ -221,7 +233,7 @@ async fn reason_or_connection_changes_drop_the_review_link_without_clearing_the_
     );
     board(&state, BoardKey::Vb, ConditionState::Resolved, 20);
     hear_vb(&state);
-    received_report(&state, "Bench reading unavailable.", true);
+    settled_report(&state, "Bench reading unavailable.", true);
     let online = state.alert_conditions.snapshot();
     assert!(target(&online, &error_id).is_none());
     assert_eq!(
@@ -399,4 +411,42 @@ async fn a_restored_stale_reading_error_with_the_vb_absent_is_an_acknowledgeable
             .iter()
             .any(|r| r.occurrence_id == "earlier:8" && r.state == ConditionState::Resolved)
     );
+}
+
+/// F4: a reason flipping with a flaky link neither rewrites the active error's
+/// message nor republishes the snapshot; a reason that holds does, once.
+#[tokio::test]
+async fn a_flapping_degraded_reason_is_debounced_while_the_error_is_active() {
+    let (_dir, state, _unused, _headers) = preauth_fixture().await;
+    crate::alert_condition_runtime::restore_empty_for_test(&state);
+    state.gse.lock().unwrap().test_now_ms = Some(1_000_000);
+    hear_vb(&state);
+    let key = Key::TankOverpressureProtectionDegraded;
+    received_report(&state, "First reason.", true);
+    let first = state.alert_conditions.snapshot();
+    let id = active_id(&first, key);
+    let message = |s: &Snapshot| {
+        s.records
+            .iter()
+            .find(|r| r.occurrence_id == id)
+            .unwrap()
+            .message
+            .clone()
+    };
+    for step in 0..20u64 {
+        state.gse.lock().unwrap().test_now_ms = Some(1_000_000 + step * 100);
+        let (msg, stale) = if step % 2 == 0 {
+            ("Second reason.", false)
+        } else {
+            ("First reason.", true)
+        };
+        received_report(&state, msg, stale);
+    }
+    let flapped = state.alert_conditions.snapshot();
+    assert_eq!(message(&flapped), "First reason.");
+    assert_eq!(flapped.revision, first.revision, "no republish per flip");
+    settled_report(&state, "Second reason.", false);
+    let held = state.alert_conditions.snapshot();
+    assert_eq!(message(&held), "Second reason.");
+    assert_eq!(active_id(&held, key), id, "same occurrence");
 }

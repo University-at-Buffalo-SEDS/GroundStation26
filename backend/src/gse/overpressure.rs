@@ -117,6 +117,9 @@ const FLOATING_REPEAT_MS: u64 = 5_000;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Monitor {
+    /// The degraded reason published while the error is active, and a new one
+    /// waiting out its hold (status.rs: a flaky link does not rewrite it).
+    pub(crate) reason_debounce: status::ReasonDebounce,
     last_sample_at: Option<u64>,
     /// Last fresh reading, the reference for the plausible-rate check.
     last_valid: Option<Sample>,

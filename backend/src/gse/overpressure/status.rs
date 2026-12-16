@@ -13,9 +13,68 @@ pub(crate) fn publish_degraded(state: &AppState) {
     publish_readout(state, reason);
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct DegradedReadout {
     pub(super) message: String,
     pub(super) missing_fresh_reading: bool,
+}
+
+/// How long a new degraded reason must hold, while the error is already
+/// active, before its message (and its outage link) replaces the published one.
+pub(crate) const REASON_HOLD_MS: u64 = 5_000;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReasonDebounce {
+    published: Option<DegradedReadout>,
+    pending: Option<(DegradedReadout, u64)>,
+}
+
+impl ReasonDebounce {
+    /// The readout to publish now: a first reason at once; a changed reason
+    /// only after it held for [`REASON_HOLD_MS`], so a reason flipping with a
+    /// flaky link neither rewrites the journal row nor broadcasts each flip.
+    fn admit(&mut self, readout: DegradedReadout, active: bool, now: u64) -> DegradedReadout {
+        let Some(published) = self.published.clone().filter(|_| active) else {
+            self.published = Some(readout.clone());
+            self.pending = None;
+            return readout;
+        };
+        if published == readout {
+            self.pending = None;
+            return readout;
+        }
+        match &self.pending {
+            Some((waiting, since)) if *waiting == readout => {
+                if now.saturating_sub(*since) >= REASON_HOLD_MS {
+                    self.published = Some(readout.clone());
+                    self.pending = None;
+                    return readout;
+                }
+            }
+            _ => self.pending = Some((readout, now)),
+        }
+        published
+    }
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+fn debounce(
+    state: &AppState,
+    reason: Option<DegradedReadout>,
+    active: bool,
+) -> Option<DegradedReadout> {
+    let rt = state.gse.lock().unwrap();
+    let now = rt.now();
+    let mut monitor = rt.overpressure.lock();
+    match reason {
+        Some(readout) => Some(monitor.reason_debounce.admit(readout, active, now)),
+        None => {
+            monitor.reason_debounce.clear();
+            None
+        }
+    }
 }
 #[cfg(test)]
 #[path = "status_review_tests.rs"]
@@ -43,6 +102,7 @@ fn publish_readout(state: &AppState, reason: Option<DegradedReadout>) {
     let at_ms = crate::telemetry_task::get_current_timestamp_ms() as i64;
     let restored_message =
         "Tank overpressure protection restored: the tank pressure is trusted again";
+    let reason = debounce(state, reason, active);
     match reason {
         Some(readout) => {
             if !active {
