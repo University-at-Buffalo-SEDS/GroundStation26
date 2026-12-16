@@ -19,6 +19,7 @@ pub fn offer(inactive_reason: Option<String>) -> Offer {
         label: "Built-in model".into(),
         inactive_reason,
         program_version: None,
+        program_commit: None,
         api_version: None,
         motors,
         unavailable,

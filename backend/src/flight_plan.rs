@@ -26,8 +26,10 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod provider_motor;
 mod simulation;
 mod storage_routes;
+pub(crate) use provider_motor::{BurnSource, FLIGHTFORGE_MODEL, Station};
 pub(crate) use simulation::*;
 pub(crate) use storage_routes::*;
 
@@ -97,11 +99,13 @@ pub(crate) struct Request {
 /// `needs_curve` (the request carries `thrust_curve_csv`) and `default`
 /// (the apogee planner's setting). A new `flight_predictor::motor::MotorModel`
 /// is listed here and built in `simulation::build_motor`; clients list what
-/// is served and hard-code none.
-pub(crate) fn motor_models(state: &AppState) -> Vec<Value> {
+/// is served and hard-code none. With FlightForge as the station's motor
+/// provider (`offer`), its model (`flightforge`, provider_motor.rs) is
+/// listed after them.
+pub(crate) fn motor_models(state: &AppState, offer: &crate::motor_provider::Offer) -> Vec<Value> {
     let setting = planner::settings_snapshot(state).motor_model;
     let missing = planner::hybrid::loaded().err();
-    MOTOR_MODELS
+    let mut models: Vec<Value> = MOTOR_MODELS
         .iter()
         .map(|(id, label, description, needs_curve)| {
             let mut entry = json!({"id": id, "label": label, "description": description, "needs_curve": needs_curve, "default": *id == setting});
@@ -112,7 +116,9 @@ pub(crate) fn motor_models(state: &AppState) -> Vec<Value> {
             }
             entry
         })
-        .collect()
+        .collect();
+    models.extend(provider_motor::model_entry(offer));
+    models
 }
 
 /// `(id, label, description, needs_curve)`.
@@ -205,9 +211,11 @@ impl Request {
         in_range("Supercharge", self.supercharge_psi, 0.0, 2000.0, "psi")?;
         in_range("Tank temperature", self.tank_temp_c, -40.0, 35.0, "°C")?;
         if let Some(m) = self.motor_model.as_deref()
+            && m != FLIGHTFORGE_MODEL
             && !MOTOR_MODELS.iter().any(|(id, ..)| *id == m)
         {
-            let ids: Vec<&str> = MOTOR_MODELS.iter().map(|m| m.0).collect();
+            let mut ids: Vec<&str> = MOTOR_MODELS.iter().map(|m| m.0).collect();
+            ids.push(FLIGHTFORGE_MODEL);
             return Err(bad(format!(
                 "motor_model must be one of {}.",
                 ids.join(", ")
@@ -353,12 +361,19 @@ pub(crate) fn resolve(
         settings.tank_temp_c = Some(t);
     }
     if let Some(m) = &request.motor_model {
-        // A supplied curve flies the scaling model's vehicle and tank.
-        settings.motor_model = if m == "curve" {
-            "scaling".into()
-        } else {
-            m.clone()
-        };
+        // A supplied curve flies the scaling model's vehicle and tank; the
+        // provider's burn keeps the planner's model for the fill it solves,
+        // the scaling model when the physics model's data files are absent
+        // (FlightForge needs none of them).
+        match m.as_str() {
+            "curve" => settings.motor_model = "scaling".into(),
+            FLIGHTFORGE_MODEL => {
+                if settings.motor_model == "physics" && hybrid::loaded().is_err() {
+                    settings.motor_model = "scaling".into();
+                }
+            }
+            _ => settings.motor_model = m.clone(),
+        }
     }
     if let Some(p) = request.supercharge_psi {
         settings.nominal_supercharge_psi = Some(p);

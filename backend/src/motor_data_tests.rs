@@ -56,7 +56,8 @@ async fn the_planner_refuses_the_physics_motor_and_plans_on_the_measured_one() {
     // The stages that fly no motor have their inputs.
     assert!(planner::prepare_without_motor(&r.state).is_ok());
     // A flight plan or Simulator run of it is refused alike, and the list says so.
-    let models = crate::flight_plan::motor_models(&r.state);
+    let models =
+        crate::flight_plan::motor_models(&r.state, &crate::motor_provider::builtin::offer(None));
     assert_eq!(models[0]["id"], "physics");
     names_the_folder(models[0]["description"].as_str().unwrap());
     let request = crate::flight_plan::Request {

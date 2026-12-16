@@ -394,7 +394,7 @@
     }
   ],
   "format": "gs26.flight_plan",
-  "id": "fp-1767225600000-00d85796",
+  "id": "fp-1767225600000-211bad2b",
   "inputs": {
     "cd_scale": 1.0,
     "fill_kg": 8.5,
@@ -479,6 +479,12 @@
     "t_s": 224.626
   },
   "motor_model": "scaling",
+  "motor_provider": {
+    "label": "Built-in model",
+    "model": "scaling",
+    "provider": "built-in",
+    "reason": null
+  },
   "overlay": {
     "areas": [
       {
@@ -681,7 +687,7 @@
         ]
       }
     ],
-    "id": "flight_plan:fp-1767225600000-00d85796",
+    "id": "flight_plan:fp-1767225600000-211bad2b",
     "kind": "flight_plan",
     "label": "Predicted: 8.5 kg nominal",
     "markers": [

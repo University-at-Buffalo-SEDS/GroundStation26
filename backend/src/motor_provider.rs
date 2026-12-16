@@ -113,6 +113,9 @@ pub struct Offer {
     pub inactive_reason: Option<String>,
     /// FlightForge's version, when it answered.
     pub program_version: Option<String>,
+    /// The FlightForge commit installed (its answer's `program.commit`, else
+    /// the installer's manifest), when known.
+    pub program_commit: Option<String>,
     /// The station API version FlightForge speaks.
     pub api_version: Option<u64>,
     pub motors: Vec<OfferedMotor>,
@@ -129,9 +132,8 @@ pub(crate) fn program_name(cfg: &Config) -> String {
         .unwrap_or_else(|| "flightforge".into())
 }
 
-/// Why the built-in model predicts nothing but the Simulator page when
-/// FlightForge is the motor provider.
-pub const FLIGHTFORGE_REASON: &str = "FlightForge predicts the burns of the burn report, the live motor prediction and the saved-fire reruns; the built-in model still runs the Simulator page.";
+/// What FlightForge predicts when it is the motor provider.
+pub const FLIGHTFORGE_REASON: &str = "FlightForge predicts the burns of the burn report, the live motor prediction, the saved-fire reruns and the Simulator page's runs.";
 
 /// The offer for this configuration: FlightForge when its program answers,
 /// else the built-in model with the reason.
@@ -146,6 +148,7 @@ pub fn check(cfg: &Config) -> Offer {
             label: format!("FlightForge {}", d.program_version),
             inactive_reason: Some(FLIGHTFORGE_REASON.into()),
             program_version: Some(d.program_version),
+            program_commit: d.program_commit.or_else(|| installed_commit(cfg)),
             api_version: Some(flightforge::API_VERSION),
             unavailable: d.problem.clone(),
             motors: d.motors,
@@ -154,6 +157,23 @@ pub fn check(cfg: &Config) -> Offer {
             "FlightForge is installed but not usable: {why}"
         ))),
     }
+}
+
+/// The commit the station's FlightForge installer recorded beside the program
+/// (`INSTALLED.json` in the data folder, written by scripts/flightforge_install.py).
+pub(crate) fn installed_commit(cfg: &Config) -> Option<String> {
+    let text = std::fs::read_to_string(cfg.data_dir.join(INSTALLED_MANIFEST)).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    short_commit(v["commit"].as_str()?)
+}
+
+/// The installer's manifest in FlightForge's data folder.
+pub const INSTALLED_MANIFEST: &str = "INSTALLED.json";
+
+/// A commit as results name it: its first 12 hex characters, None if it is not one.
+pub(crate) fn short_commit(text: &str) -> Option<String> {
+    let t = text.trim();
+    (t.len() >= 7 && t.chars().all(|c| c.is_ascii_hexdigit())).then(|| t.chars().take(12).collect())
 }
 
 static STATUS: Mutex<Option<(Instant, Config, Offer)>> = Mutex::new(None);
@@ -575,27 +595,56 @@ fn short(sha: Option<&str>) -> &str {
 /// a station bridge. This station does not serve it yet, so it never lists it.
 pub const PAGES_CAPABILITY: &str = "worker_rpc";
 
-/// What this station does with FlightForge for an offer.
+/// What this station does with FlightForge for an offer: `predict_burn`
+/// (burn predictions) and `simulator_runs` (the Simulator page's runs fly
+/// FlightForge's burn).
 pub fn capabilities(offer: &Offer) -> Vec<&'static str> {
     if offer.provider == FLIGHTFORGE {
-        vec!["predict_burn"]
+        vec!["predict_burn", "simulator_runs"]
     } else {
         Vec::new()
     }
+}
+
+/// The model the Simulator page's runs fly, for an offer: FlightForge when
+/// it is the motor provider, else the built-in model. `reason` says once,
+/// plainly, why an installed FlightForge is not used; null with FlightForge
+/// and when FlightForge is not installed (nothing asked for it, so nothing
+/// mentions it).
+pub fn simulator_model(offer: &Offer) -> Value {
+    let reason = match &offer.inactive_reason {
+        Some(why) if offer.provider != FLIGHTFORGE => Some(format!(
+            "{}. The Simulator runs the built-in model.",
+            why.trim_end().trim_end_matches('.')
+        )),
+        _ => None,
+    };
+    json!({
+        "provider": offer.provider,
+        "label": offer.label,
+        "program_version": offer.program_version,
+        "program_commit": offer.program_commit,
+        "api_version": offer.api_version,
+        "reason": reason,
+    })
 }
 
 /// The body of `GET /api/station/simulator` for an offer.
 ///
 /// `provider` is the app's one sidebar entry: `flightforge` only when the
 /// station serves FlightForge's pages ([`PAGES_CAPABILITY`]), else `station`
-/// (the built-in Simulator), with `inactive_reason` saying why the other is
-/// not shown. `motor_provider` is separate: who predicts the burns.
+/// (the Simulator page), with `inactive_reason` saying why the other is not
+/// shown. `label` names the one entry: "FlightForge" when FlightForge's burn
+/// runs the page, else "Simulator"; `title` is the page's title ("Simulator ·
+/// FlightForge"); `model` is the model its runs fly ([`simulator_model`]).
+/// `motor_provider` is who predicts the burns.
 pub fn simulator_body(offer: &Offer) -> Value {
     let caps = capabilities(offer);
     let pages = caps.contains(&PAGES_CAPABILITY);
-    let (provider, label, reason) = if pages {
+    let (provider, label, title, reason) = if pages {
         (
             "flightforge",
+            "FlightForge".to_owned(),
             "FlightForge".to_owned(),
             "This station serves FlightForge's pages; the built-in Simulator is not shown."
                 .to_owned(),
@@ -603,27 +652,35 @@ pub fn simulator_body(offer: &Offer) -> Value {
     } else if offer.provider == FLIGHTFORGE {
         (
             "station",
-            "Simulator".to_owned(),
-            "This station does not serve FlightForge's own pages (its worker API) yet, so the app shows the built-in Simulator. FlightForge predicts the burns (motor_provider).".to_owned(),
+            "FlightForge".to_owned(),
+            "Simulator · FlightForge".to_owned(),
+            "The Simulator page's runs fly FlightForge's motor model. This station does not serve FlightForge's own pages (its worker API) yet.".to_owned(),
         )
     } else {
-        // The built-in Simulator needs no reason; why an installed FlightForge
-        // is not used belongs to `motor_provider.reason` alone.
-        ("station", "Simulator".to_owned(), String::new())
+        // The Simulator on the built-in model: why (installed but unusable) is `model.reason`.
+        (
+            "station",
+            "Simulator".to_owned(),
+            "Simulator".to_owned(),
+            String::new(),
+        )
     };
     let reason = (!reason.is_empty()).then_some(reason);
     json!({
         "provider": provider,
         "inactive_reason": reason,
         "label": label,
+        "title": title,
         "program_version": offer.program_version,
         "api_version": offer.api_version,
         "capabilities": caps,
+        "model": simulator_model(offer),
         "motor_provider": {
             "provider": offer.provider,
             "label": offer.label,
             "reason": offer.inactive_reason,
             "program_version": offer.program_version,
+            "program_commit": offer.program_commit,
             "api_version": offer.api_version,
         },
     })
@@ -635,7 +692,7 @@ async fn get_simulator() -> axum::response::Response {
     use axum::response::IntoResponse;
     let body = match tokio::task::spawn_blocking(status).await {
         Ok(offer) => simulator_body(&offer),
-        Err(_) => json!({"provider": "station", "inactive_reason": null}),
+        Err(_) => json!({"provider": "station", "inactive_reason": null, "label": "Simulator"}),
     };
     (
         [(axum::http::header::CACHE_CONTROL, "no-store")],

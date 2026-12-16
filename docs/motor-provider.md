@@ -30,8 +30,10 @@ log warning or burn report note mentions it; the burn report's provider label is
 When FlightForge is installed but does not answer, the station uses the built-in model and its one
 status is the reason, in the provider's own place (`motor_provider.reason`, the motor prediction
 card), never an alert: "FlightForge is installed but not usable: ...", naming the program by its file
-name, never its absolute path. When FlightForge is the provider, the reason says what it predicts and
-that the built-in model still runs the Simulator page. When FlightForge is installed but a run fails (timeout, refusal), that prediction
+name, never its absolute path. When FlightForge is the provider, the reason says what it predicts,
+the Simulator page's runs included (docs/simulator-runs.md). The Simulator page is the one place that
+says, once and plainly, why it runs the built-in model when FlightForge is installed but cannot be
+used (`model.reason` below); with FlightForge not installed it says nothing about it either. When FlightForge is installed but a run fails (timeout, refusal), that prediction
 is refused with the reason; the station does not switch models for one run.
 
 A failed run is not repeated at every recompute: the same prediction waits 30 s after a failure,
@@ -288,21 +290,30 @@ no default, leaves the fire out with the reason instead of fitting it with anoth
 Two answers in one: the app's **one sidebar entry**, and who predicts the burns.
 
 ```json
-{"provider": "station", "label": "Simulator",
- "inactive_reason": "This station does not serve FlightForge's own pages (its worker API) yet, so the app shows the built-in Simulator. FlightForge predicts the burns (motor_provider).",
- "program_version": "0.1.0", "api_version": 1, "capabilities": ["predict_burn"],
+{"provider": "station", "label": "FlightForge", "title": "Simulator · FlightForge",
+ "inactive_reason": "The Simulator page's runs fly FlightForge's motor model. This station does not serve FlightForge's own pages (its worker API) yet.",
+ "program_version": "0.1.0", "api_version": 1, "capabilities": ["predict_burn", "simulator_runs"],
+ "model": {"provider": "flightforge", "label": "FlightForge 0.1.0", "program_version": "0.1.0",
+           "program_commit": "0123456789ab", "api_version": 1, "reason": null},
  "motor_provider": {"provider": "flightforge", "label": "FlightForge 0.1.0",
-                    "reason": "FlightForge predicts the burns of the burn report, the live motor prediction and the saved-fire reruns; the built-in model still runs the Simulator page.",
-                    "program_version": "0.1.0", "api_version": 1}}
+                    "reason": "FlightForge predicts the burns of the burn report, the live motor prediction, the saved-fire reruns and the Simulator page's runs.",
+                    "program_version": "0.1.0", "program_commit": "0123456789ab", "api_version": 1}}
 ```
 
 - `provider` is the sidebar entry: `flightforge` only when the station serves FlightForge's own pages,
   i.e. `capabilities` lists `worker_rpc` (the FlightForge worker protocol the app's FlightForge page
   uses: `system.describe`, `runs.*`, `settings.*`). This station does not serve it yet, so `provider`
   is `station` (the built-in Simulator) even with FlightForge installed. The app never shows both.
-  `inactive_reason` says why the other entry is not shown; `label` is the entry's name.
+  `inactive_reason` says why the other entry is not shown; `label` is the entry's name: "FlightForge"
+  when FlightForge's burn runs the Simulator page, "Simulator" otherwise (one entry, never both);
+  `title` is the page's title ("Simulator · FlightForge", else "Simulator").
+- `model` is that model: `provider`, `label`, `program_version`, `program_commit` (FlightForge's
+  `program.commit`, else the installer's `INSTALLED.json` commit, else null), `api_version`, and
+  `reason`: null with FlightForge and when FlightForge is not installed; with an installed FlightForge
+  that cannot be used, why, said once ("FlightForge is installed but not usable: .... The Simulator
+  runs the built-in model."). The app shows it on the Simulator page only, never as an alert.
 - `capabilities` lists what the station does with FlightForge (`predict_burn` when it predicts the
-  burns).
+  burns, `simulator_runs` when the Simulator page's runs fly its burn).
 - `motor_provider` is who predicts the burns: `provider` `flightforge` or `built-in`, its `label`, and
   `reason` (with FlightForge: what it predicts; with the built-in model: why an installed FlightForge
   is not used, or null when FlightForge is not installed). The top-level `inactive_reason` is null for

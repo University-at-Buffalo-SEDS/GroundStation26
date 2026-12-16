@@ -111,6 +111,8 @@ fn without_the_program_the_built_in_model_is_offered_and_nothing_mentions_flight
     assert!(body["motor_provider"]["reason"].is_null(), "{body}");
     let view = settings::view(&offer, None);
     assert!(view["provider"]["inactive_reason"].is_null(), "{view}");
+    assert_eq!(body["label"], "Simulator");
+    assert!(body["model"]["reason"].is_null(), "{body}");
     for text in [body.to_string(), view.to_string()] {
         assert!(!text.contains("FlightForge"), "{text}");
         assert!(!text.contains("/nonexistent"), "{text}");
@@ -618,7 +620,9 @@ fn the_sidebar_shows_the_simulator_until_the_station_serves_flightforge_pages() 
     let body = simulator_body(&offer);
     // FlightForge predicts the burns, but its own pages need the worker API.
     assert_eq!(body["provider"], "station", "{body}");
-    assert_eq!(body["label"], "Simulator");
+    // One entry, FlightForge when its burn runs the page; the page's title names both.
+    assert_eq!(body["label"], "FlightForge");
+    assert_eq!(body["title"], "Simulator · FlightForge");
     assert!(
         body["inactive_reason"]
             .as_str()
@@ -626,14 +630,54 @@ fn the_sidebar_shows_the_simulator_until_the_station_serves_flightforge_pages() 
             .contains("does not serve FlightForge's own pages"),
         "{body}"
     );
-    assert_eq!(body["capabilities"], json!(["predict_burn"]));
+    assert_eq!(
+        body["capabilities"],
+        json!(["predict_burn", "simulator_runs"])
+    );
+    assert_eq!(body["model"]["provider"], "flightforge");
+    assert_eq!(body["model"]["label"], "FlightForge 9.9.9");
+    assert!(body["model"]["reason"].is_null(), "{body}");
     assert!(!capabilities(&offer).contains(&PAGES_CAPABILITY));
     let motor = &body["motor_provider"];
     assert_eq!(motor["provider"], "flightforge");
     assert_eq!(motor["label"], "FlightForge 9.9.9");
     let reason = motor["reason"].as_str().unwrap();
-    assert!(reason.contains("still runs the Simulator page"), "{reason}");
+    assert!(reason.contains("the Simulator page's runs"), "{reason}");
     assert!(!reason.contains("is not used"), "{reason}");
+}
+
+#[test]
+fn the_offer_names_the_installed_flightforge_commit() {
+    let fake = answering("commit", "CommitMotor");
+    // Without a commit anywhere: unknown.
+    assert_eq!(check(&fake).program_commit, None);
+    // The installer's manifest beside the program.
+    std::fs::write(
+        fake.data_dir.join(INSTALLED_MANIFEST),
+        r#"{"commit": "0123456789abcdef0123", "target": "x"}"#,
+    )
+    .unwrap();
+    assert_eq!(check(&fake).program_commit.as_deref(), Some("0123456789ab"));
+    // FlightForge's own answer wins when it names one.
+    let dir = fake.program.parent().unwrap().to_path_buf();
+    let describe = std::fs::read_to_string(dir.join("describe.json")).unwrap();
+    std::fs::write(
+        dir.join("describe.json"),
+        describe.replace(
+            r#""version":"9.9.9"}"#,
+            r#""version":"9.9.9","commit":"fedcba987654"}"#,
+        ),
+    )
+    .unwrap();
+    let offer = check(&fake);
+    assert_eq!(offer.program_commit.as_deref(), Some("fedcba987654"));
+    assert_eq!(
+        simulator_body(&offer)["model"]["program_commit"],
+        "fedcba987654"
+    );
+    // Anything else is no commit.
+    assert_eq!(short_commit("not a commit"), None);
+    assert_eq!(short_commit("abc"), None);
 }
 
 #[test]

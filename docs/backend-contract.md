@@ -6,15 +6,23 @@ Full description: [motor-provider.md](motor-provider.md).
 
 - `GET /api/station/simulator` (public, read-only, `no-store`):
   `{provider, inactive_reason, label, program_version, api_version,
-  capabilities, motor_provider: {provider, label, reason, program_version,
-  api_version}}`. `provider` is the app's one sidebar entry: `flightforge`
+  capabilities, model: {provider, label, program_version, program_commit,
+  api_version, reason}, motor_provider: {provider, label, reason,
+  program_version, program_commit, api_version}}`. `provider` is the app's one sidebar entry: `flightforge`
   only when the station serves FlightForge's own pages (`capabilities`
   lists `worker_rpc`, the worker protocol the FlightForge page uses), else
   `station` (the built-in Simulator); the app never shows both.
   `inactive_reason` says why the other entry is not shown, or is null when
   there is nothing to say (the built-in Simulator). This station
   does not serve `worker_rpc` yet, so it answers `station` even with
-  FlightForge installed. `motor_provider.provider` (`flightforge` or
+  FlightForge installed; its `label` (the one entry's name) is then
+  "FlightForge" and `title` (the page's) "Simulator · FlightForge", as the
+  Simulator page's runs fly FlightForge's burn (`model`; `capabilities`
+  adds `simulator_runs`); otherwise both are "Simulator". `model.reason` is
+  null, except with an installed FlightForge that cannot be used: then it
+  says why once, for the Simulator page only. With FlightForge not
+  installed nothing mentions it.
+  `motor_provider.provider` (`flightforge` or
   `built-in`) is who predicts the burns, with the `reason`. With FlightForge
   not installed, `motor_provider.reason` is null: nothing asked for it, so
   the app shows no warning, alert or status about FlightForge. Installed but

@@ -199,10 +199,27 @@ impl SimRequest {
         } else {
             "Flight".to_string()
         }];
-        parts.push(format!(
-            "{} motor",
-            plan["motor_model"].as_str().unwrap_or("planner")
-        ));
+        let made = &plan["motor_provider"];
+        parts.push(if made["provider"] == crate::motor_provider::FLIGHTFORGE {
+            let what: Vec<&str> = [made["motor_file"]["name"].as_str(), made["grain"].as_str()]
+                .into_iter()
+                .flatten()
+                .collect();
+            format!(
+                "{} motor{}",
+                made["label"].as_str().unwrap_or("FlightForge"),
+                if what.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", what.join(", "))
+                }
+            )
+        } else {
+            format!(
+                "{} motor",
+                plan["motor_model"].as_str().unwrap_or("planner")
+            )
+        });
         if let Some(f) = plan["inputs"]["fill_kg"].as_f64() {
             parts.push(format!(
                 "{f:.2} kg at {:.0} psi",
@@ -248,10 +265,56 @@ pub(crate) fn catalog(
     state: &AppState,
     gate: (Option<String>, &'static str, &'static str),
 ) -> Value {
+    catalog_with(state, gate, &crate::motor_provider::status())
+}
+
+/// The motor models a run can fly for the station's motor provider
+/// (`offer`), with the page's default: FlightForge's model when it is the
+/// provider and can burn (its motor file and grain resolve), else the
+/// planner's model. Also the model the page runs (`model`, with the reason
+/// once when it is the built-in model).
+pub(crate) fn motor_choice(
+    state: &AppState,
+    offer: &crate::motor_provider::Offer,
+) -> (Vec<Value>, Option<String>, Value) {
+    let mut models = fp::motor_models(state, offer);
+    let mut model = crate::motor_provider::simulator_model(offer);
+    let provider = models
+        .iter()
+        .find(|m| m["id"] == fp::FLIGHTFORGE_MODEL)
+        .cloned();
+    let default = match provider {
+        Some(m) if m["unavailable"] != true => {
+            for x in &mut models {
+                x["default"] = json!(x["id"] == fp::FLIGHTFORGE_MODEL);
+            }
+            Some(fp::FLIGHTFORGE_MODEL.to_owned())
+        }
+        Some(m) => {
+            model["reason"] = json!(format!(
+                "{} The Simulator runs the built-in model until it can.",
+                m["description"]
+                    .as_str()
+                    .unwrap_or("FlightForge cannot burn the motor.")
+            ));
+            None
+        }
+        None => None,
+    };
+    (models, default, model)
+}
+
+/// [`catalog`] for the motor provider `offer`.
+pub(crate) fn catalog_with(
+    state: &AppState,
+    gate: (Option<String>, &'static str, &'static str),
+    offer: &crate::motor_provider::Offer,
+) -> Value {
     let (refusal, mode, provenance) = gate;
     let settings = store::settings(&store::directory(state));
     let defaults = fp::defaults(state);
     let firmware = firmware_engine();
+    let (motor_models, provider_default, model) = motor_choice(state, offer);
     json!({
         "format": "gs26.sim_catalog",
         "label": LABEL,
@@ -269,11 +332,12 @@ pub(crate) fn catalog(
              "description": "The motor model's burn on the stand, streamed to the FC as the integrated ground test does, over the modelled radio: which thrust batches the FC fills from the predicted curve and whether it falls back to it."},
             firmware,
         ],
-        "motor_models": fp::motor_models(state),
+        "motor_models": motor_models,
+        "model": model,
         "radio_loss_pct": RADIO_LOSS_CHOICES,
         "defaults": {
             "kind": "flight",
-            "motor_model": defaults.motor_model,
+            "motor_model": provider_default.or(defaults.motor_model),
             "target_apogee_m": defaults.target_apogee_m,
             "supercharge_psi": defaults.supercharge_psi,
             "tank_temp_c": defaults.tank_temp_c,
@@ -308,6 +372,9 @@ fn firmware_engine() -> Value {
            "description": "The boards' own firmware with a simulated plant and radio, end to end."})
 }
 
+#[cfg(test)]
+#[path = "sim_runs/provider_tests.rs"]
+mod provider_tests;
 #[cfg(test)]
 #[path = "sim_runs/tests.rs"]
 mod tests;

@@ -82,6 +82,14 @@
       40.0
     ]
   },
+  "model": {
+    "api_version": null,
+    "label": "Built-in model",
+    "program_commit": null,
+    "program_version": null,
+    "provider": "built-in",
+    "reason": null
+  },
   "motor_models": [
     {
       "default": true,

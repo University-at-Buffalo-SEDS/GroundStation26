@@ -361,13 +361,13 @@ async fn a_plan_flies_the_planners_models_and_stores() {
 #[tokio::test]
 async fn a_supplied_thrust_curve_flies_as_given_and_the_models_are_listed() {
     let (_root, state) = station().await;
-    let listed: Vec<String> = motor_models(&state)
+    let listed: Vec<String> = motor_models(&state, &crate::motor_provider::builtin::offer(None))
         .iter()
         .map(|m| m["id"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(listed, vec!["physics", "scaling", "curve"]);
     assert_eq!(
-        motor_models(&state)
+        motor_models(&state, &crate::motor_provider::builtin::offer(None))
             .iter()
             .filter(|m| m["default"] == true)
             .count(),

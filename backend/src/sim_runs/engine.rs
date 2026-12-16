@@ -90,9 +90,28 @@ pub(super) fn run(
     settings: &store::Settings,
     progress: &dyn Fn(f64, &str),
 ) -> Result<(Value, Value), Refusal> {
+    run_with(state, req, by, now_ms, settings, progress, &fp::Station)
+}
+
+/// [`run`] with the motor provider `source`. A run that names no motor
+/// model flies the page's default: FlightForge's burn when it is the
+/// provider and can burn, else the planner's model.
+pub(super) fn run_with(
+    state: &AppState,
+    req: &SimRequest,
+    by: Option<String>,
+    now_ms: i64,
+    settings: &store::Settings,
+    progress: &dyn Fn(f64, &str),
+    source: &dyn fp::BurnSource,
+) -> Result<(Value, Value), Refusal> {
     progress(0.1, "Flying the model");
     let manual = planner::settings_snapshot(state).manual_weather;
-    let plan = fp::compute(state, &req.plan_request(&manual), by, now_ms)?;
+    let mut request = req.plan_request(&manual);
+    if request.motor_model.is_none() {
+        request.motor_model = super::motor_choice(state, &source.offer()).1;
+    }
+    let plan = fp::compute_with(state, &request, by, now_ms, source)?;
     progress(0.6, "Modelling the radio link");
     let result = if req.kind() == "ground_test" {
         ground_test(&plan, req, settings)
@@ -185,12 +204,12 @@ fn flight_series(plan: &Value) -> (Value, f64, f64) {
             json!(r(accel, 2))
         });
         cols[5].push(json!(r(interp(&bt, &bf, t), 1)));
-        cols[6].push(if tank_t.is_empty() {
+        cols[6].push(if tank_t.is_empty() || tank_p.len() != tank_t.len() {
             Value::Null
         } else {
             json!(r(interp(&tank_t, &tank_p, t), 1))
         });
-        cols[7].push(if tank_t.is_empty() {
+        cols[7].push(if tank_t.is_empty() || n2o.len() != tank_t.len() {
             Value::Null
         } else {
             json!(r(interp(&tank_t, &n2o, t), 3))

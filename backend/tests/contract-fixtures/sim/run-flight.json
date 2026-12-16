@@ -23,6 +23,12 @@
   "inputs_summary": "Flight · scaling motor · 8.20 kg at 750 psi · wind 4.0 m/s from 300° · rail 5.0° to 60° · 10 % radio loss · radio cut at 60 s",
   "kind": "flight",
   "label": "SIMULATION",
+  "motor_provider": {
+    "label": "Built-in model",
+    "model": "scaling",
+    "provider": "built-in",
+    "reason": null
+  },
   "name": "Nominal, radio cut in the descent",
   "note": "",
   "pinned": false,

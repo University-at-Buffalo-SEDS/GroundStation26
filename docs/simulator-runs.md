@@ -47,10 +47,44 @@ re-implemented.
 hybrid model calibrated to the static fires, the predicted curve), `scaling`
 (the measured curve scaled to the fitted impulse) and `curve` (a thrust curve
 the request supplies as `thrust_curve_csv`, `t_s,thrust_n` lines, flown as
-given). The apogee planner's setting is `default: true`. A new
+given). The apogee planner's setting is `default: true`, except as below. A new
 `flight_predictor::motor::MotorModel` (for example the new motor simulation)
 is one more entry there and one more arm in `flight_plan::simulation::build_motor`;
 the page lists whatever is served.
+
+**FlightForge.** When FlightForge is the station's motor provider
+(docs/motor-provider.md), the catalog adds `flightforge`: FlightForge's
+`predict_burn` through the station's adapter, with the motor file and grain
+of Settings › Ground Station › Motor prediction, labelled with its version,
+motor and grain. It is the page's default (`default: true`,
+`defaults.motor_model`), and a run that names no `motor_model` flies it.
+The flight flies its thrust curve as given (no learned correction, which
+belongs to the built-in model); the burn curves are its thrust, tank and
+chamber pressure (no mass flows or N2O mass). A fill solved for a target
+apogee is chosen with the planner's model, and the run says so in its
+warnings. A failed FlightForge burn fails the run with the reason; the station
+never flies another model instead. When FlightForge cannot burn (its motor or
+grain does not resolve), the model is listed as unavailable with the reason
+and the planner's model stays the default.
+
+`catalog.model` is the model the page runs: `{provider, label,
+program_version, program_commit, api_version, reason}`. With FlightForge,
+`reason` is null, and also when FlightForge is not installed (nothing
+mentions it then); with an installed FlightForge that cannot be used it says
+why, once and plainly. The sidebar entry gets the same from `GET
+/api/station/simulator` (`label` "FlightForge" when its burn runs the page,
+else "Simulator"; `title` "Simulator · FlightForge"; `model`).
+
+Every plan and run records what made its motor (`motor_provider`, also at the
+top of the run document): for FlightForge `{provider: "flightforge", label,
+model, program_version, program_commit, api_version, motor_file: {name,
+sha256}, grain, grain_source}`; otherwise `{provider: "built-in", label,
+model, reason}` (`reason`: why an installed FlightForge's model was not
+flown; null when FlightForge is not installed or another model was chosen
+while it was offered).
+`program_commit` is FlightForge's `program.commit` when its answer names
+one, else the commit the installer recorded in `INSTALLED.json`, else null.
+`inputs_summary` names the FlightForge version, motor file and grain.
 
 ### The radio
 
@@ -79,7 +113,7 @@ station's launch site and vehicle (`catalog.defaults`).
 | --- | --- |
 | `name` | up to 80 characters (default "Flight 8.20 kg" / "Ground test 8.00 kg") |
 | `kind` | `flight` (default) or `ground_test` |
-| `motor_model`, `thrust_curve_csv` | a catalog motor model; `curve` needs the CSV |
+| `motor_model`, `thrust_curve_csv` | a catalog motor model; `curve` needs the CSV; absent: the page's default (`flightforge` when offered) |
 | `fill_kg` or `target_apogee_m` | the fill, or the target the planner's solver fills for |
 | `supercharge_psi`, `tank_temp_c` | the tank |
 | `wind` | `{speed_mps, from_deg, gust_mps}`: manual weather (else the planner's source) |

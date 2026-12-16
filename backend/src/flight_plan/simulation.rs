@@ -317,16 +317,53 @@ pub(crate) fn compute(
     created_by: Option<String>,
     now_ms: i64,
 ) -> Result<Value, (StatusCode, String)> {
+    compute_with(state, request, created_by, now_ms, &Station)
+}
+
+/// [`compute`] with the motor provider `source` (FlightForge's burn for
+/// `motor_model: "flightforge"`, and the provider recorded with the plan).
+pub(crate) fn compute_with(
+    state: &AppState,
+    request: &Request,
+    created_by: Option<String>,
+    now_ms: i64,
+    source: &dyn BurnSource,
+) -> Result<Value, (StatusCode, String)> {
     let started = std::time::Instant::now();
     let r = resolve(state, request, now_ms)?;
-    let (fm, burn) = build_motor(&r);
     let i = &r.prepared.input;
     let env = i.weather.environment(
         i.cfg.environment.wind_shear_exponent,
         i.cfg.environment.wind_profile_cap,
     );
+    let offer = source.offer();
+    let provided = if r.request.motor_model.as_deref() == Some(FLIGHTFORGE_MODEL) {
+        Some(provider_motor::burn_for(source, &offer, &r, &env)?)
+    } else {
+        None
+    };
+    let (fm, burn) = match &provided {
+        Some(p) => (provider_motor::fill_motor(&r, p), None),
+        None => build_motor(&r),
+    };
+    let motor_model = if provided.is_some() {
+        FLIGHTFORGE_MODEL
+    } else if r.request.motor_model.as_deref() == Some("curve") {
+        "curve"
+    } else if i.physics.is_some() {
+        "physics"
+    } else {
+        "scaling"
+    };
     let o = r.origin;
     let mut warnings = r.warnings.clone();
+    if provided.is_some() && r.request.fill_kg.is_none() {
+        warnings.push(format!(
+            "The fill for the target apogee was chosen with the planner's {} motor model; the flight flies {}'s burn of it.",
+            if i.physics.is_some() { "physics" } else { "scaling" },
+            offer.label
+        ));
+    }
     let mut doc = json!({
         "format": FORMAT, "version": VERSION, "predicted": true,
         "kind": r.kind, "label": r.label, "created_ms": now_ms, "created_by": created_by,
@@ -338,16 +375,20 @@ pub(crate) fn compute(
             "weather": i.weather, "cd_scale": i.cfg.aero.cd_scale,
         },
         "vehicle_source": r.prepared.vehicle_source,
-        "motor_model": if r.request.motor_model.as_deref() == Some("curve") { "curve" } else if i.physics.is_some() { "physics" } else { "scaling" },
+        "motor_model": motor_model,
+        "motor_provider": provider_motor::record(&offer, motor_model, provided.as_ref()),
         "site": o,
         "thrust_curve": thrust_curve_json(&fm.motor),
-        "burn": burn.as_ref().map(|(b, k)| burn_json(
-            b,
-            *k,
-            i.phase_correction
-                .is_some()
-                .then(|| i.phase_factors(r.fill_kg, i.tank_c, r.supercharge_psi)),
-        )),
+        "burn": match &provided {
+            Some(p) => provider_motor::burn_json(p),
+            None => json!(burn.as_ref().map(|(b, k)| burn_json(
+                b,
+                *k,
+                i.phase_correction
+                    .is_some()
+                    .then(|| i.phase_factors(r.fill_kg, i.tank_c, r.supercharge_psi)),
+            ))),
+        },
     });
     let mut summary = json!({
         "fill_kg": r.fill_kg, "supercharge_psi": r.supercharge_psi, "tank_temp_c": round(i.tank_c, 2),

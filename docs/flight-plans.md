@@ -28,7 +28,10 @@ station mode. Their JSON shapes are in the UI's `docs/backend-contract.md`
   motor models (`flight_plan::motor_models`, served in the Simulator catalog):
   `physics`, `scaling`, or `curve` with `thrust_curve_csv` (`t_s,thrust_n`
   lines, 0-60 s, flown as given; thrust only, the propellant is the fill and
-  its fuel).
+  its fuel), and `flightforge` when FlightForge is the station's motor
+  provider (its burn with the station's motor file and grain;
+  docs/simulator-runs.md). A plan records what made its motor in
+  `motor_provider`.
 - `weather`: `planner` (the planner's source), `manual` (with fields), or
   `cached`. Manual weather works offline.
 - The rail: `rail_length_m`, `tilt_deg` and `azimuth_deg`.

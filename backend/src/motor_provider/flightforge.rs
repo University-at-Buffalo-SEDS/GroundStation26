@@ -47,6 +47,8 @@ const REQUEST_CODES: &[&str] = &[
 #[derive(Clone, Debug, PartialEq)]
 pub struct Description {
     pub program_version: String,
+    /// `program.commit`, when this FlightForge names it.
+    pub program_commit: Option<String>,
     pub motors: Vec<OfferedMotor>,
     pub problem: Option<String>,
 }
@@ -258,6 +260,9 @@ pub fn describe(cfg: &Config, cancel: Option<&AtomicBool>) -> Result<Description
         .unwrap_or_default();
     Ok(Description {
         program_version: text(&a["program"]["version"]).unwrap_or_else(|| "unknown".into()),
+        program_commit: a["program"]["commit"]
+            .as_str()
+            .and_then(super::short_commit),
         motors,
         problem: a["problem"].as_str().map(|p| cut(&local(cfg, p))),
     })
