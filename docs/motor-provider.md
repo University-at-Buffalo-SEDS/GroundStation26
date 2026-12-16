@@ -53,6 +53,67 @@ Relative paths are under the station's working directory, as for the motor data:
 host. The provider is checked at start and again at most every 30 s when it is asked for, so
 installing or removing FlightForge needs no restart.
 
+### Installing FlightForge
+
+The station build installs FlightForge itself (`scripts/flightforge_install.py`). After a station
+build (`./build.py`, `./build.py --backend-only`, `./build.py docker`, each with or without
+`--remote HOST`) it:
+
+1. fetches the private repository `University-at-Buffalo-SEDS/SEDS-FlightForge` at the commit pinned
+   in the script (`PIN`) over SSH with the machine's own SSH key or agent, into
+   `~/.cache/gs26-flightforge` (outside this repository);
+2. builds `flightforge` for the station: with `--remote HOST` on HOST through FlightForge's own
+   `build.py --remote` (Ubuntu 24.04 glibc, which the station's Debian container runs); for the Pi on
+   an x86-64 computer with its `build.py pi`; otherwise natively. The same commit for the same target
+   is not built again;
+3. installs the program as `data/flightforge/flightforge`, each motor folder as
+   `data/flightforge/motors/NAME`, every CEA table a motor names (`surface`, also in its grains) into
+   `data/flightforge/cea/`, and each print file at the relative path the motor names it by. It writes
+   `data/flightforge/INSTALLED.json` (commit, target, motors).
+
+It is optional: when the repository cannot be fetched (no key), or the build fails, the build prints
+why and finishes; the station uses its built-in model and shows nothing about FlightForge. The
+station picks up an installed FlightForge within 30 s, without a restart.
+
+CEA tables, motors and print files go only from the private checkout into the local `data/` folder,
+which git and the Docker build ignore. They are never committed here, baked into an image or uploaded.
+
+**On the Pi** (station checkout `~/GroundStation26`), the usual rebuild installs it too:
+
+```sh
+cd ~/GroundStation26 && git pull && ./build.py --remote USER@BUILD_HOST
+```
+
+Only FlightForge, without rebuilding the station: `./build.py flightforge --remote USER@BUILD_HOST`
+(`./build.py flightforge` builds it on the Pi itself, slowly). Skip it with `no_flightforge` or
+`GS26_FLIGHTFORGE=off`.
+
+| Variable | Meaning |
+|---|---|
+| `GS26_FLIGHTFORGE_REPO` | Another SSH URL, e.g. a `~/.ssh/config` host alias for a deploy key |
+| `GS26_FLIGHTFORGE_REF` | Another commit than the pin |
+| `GS26_FLIGHTFORGE_CHECKOUT_DIR` | Use this FlightForge checkout as it is (no fetch) |
+| `GS26_FLIGHTFORGE_INSTALL_DIR` | Install somewhere else than `data/flightforge` |
+
+**Access.** The machine that runs `build.py` needs SSH read access to SEDS-FlightForge. Check with
+`ssh -T git@github.com` and `git ls-remote git@github.com:University-at-Buffalo-SEDS/SEDS-FlightForge.git`.
+Without a team member's key on the Pi, use a read-only deploy key for that repository only:
+
+```sh
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/flightforge_deploy -C "station pi flightforge read-only"
+cat >> ~/.ssh/config <<'CFG'
+Host github-flightforge
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/flightforge_deploy
+  IdentitiesOnly yes
+CFG
+export GS26_FLIGHTFORGE_REPO=git@github-flightforge:University-at-Buffalo-SEDS/SEDS-FlightForge.git
+```
+
+and have a repository admin add `~/.ssh/flightforge_deploy.pub` under SEDS-FlightForge > Settings >
+Deploy keys, **without** write access. Put the `export` line in `~/.profile` so later builds use it.
+
 ### The FlightForge station API
 
 `PROGRAM station --data DIR`, one JSON request on its input and one JSON answer line on its output

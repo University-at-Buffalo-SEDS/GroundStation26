@@ -1232,6 +1232,8 @@ def main() -> None:
     backend_only = False
     rrls_mode = False
     video_transcoder = False
+    flightforge_only = False
+    flightforge_wanted = True
     log_file_arg: Optional[str] = None
     frontend_only_platform: Optional[str] = None
 
@@ -1252,6 +1254,10 @@ def main() -> None:
         arg = raw_arg.lower()
         if arg == "video_transcoder":
             video_transcoder = True
+        elif arg == "flightforge":
+            flightforge_only = True
+        elif arg in {"no_flightforge", "no-flightforge", "--no-flightforge"}:
+            flightforge_wanted = False
         elif arg == "rrls":
             rrls_mode = True
             force_no_pi = True
@@ -1333,6 +1339,17 @@ def main() -> None:
 
     repo_root = Path(__file__).resolve().parent
     _configure_log_file(repo_root, log_file_arg)
+
+    def flightforge() -> None:
+        # Optional and after the station is built: never fails the build.
+        if not flightforge_wanted or in_docker_build() or rrls_mode:
+            return
+        pi_target = not force_no_pi and (force_pi or is_raspberry_pi())
+        _flightforge_install().install(repo_root, pi=pi_target, remote=remote)
+
+    if flightforge_only:
+        flightforge()
+        return
     if video_transcoder:
         build_video_transcoder(repo_root, debug_mode)
         return
@@ -1381,6 +1398,7 @@ def main() -> None:
                         log_file_arg=log_file_arg,
                     ),
                 )
+        flightforge()
         return
 
     if docker_mode:
@@ -1399,6 +1417,7 @@ def main() -> None:
             plain_progress=use_plain,
             frontend_dev=frontend_dev,
         )
+        flightforge()
         return
 
     backend_args = _backend_args(
@@ -1414,6 +1433,13 @@ def main() -> None:
     with view("frontend", "backend") as session:
         _build_both(session, repo_root, (debug_mode, max_size_mode, use_existing, log_file_arg, frontend_dev),
                     backend_args)
+    flightforge()
+
+
+def _flightforge_install():
+    import flightforge_install  # scripts/, on sys.path above
+
+    return flightforge_install
 
 
 def _build_both(session, repo_root: Path, frontend_args: tuple, backend_args: list[str]) -> None:
