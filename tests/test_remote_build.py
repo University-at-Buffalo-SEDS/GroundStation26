@@ -219,8 +219,39 @@ class ConnectTimeoutTests(unittest.TestCase):
         probe.assert_not_called()
 
 
+class NoPromptAfterLoginTests(unittest.TestCase):
+    """After the one login every ssh reuses it or fails at once: no password prompt mid-build."""
+
+    def test_after_the_login_every_ssh_runs_in_batch_mode(self) -> None:
+        with patch.dict(os.environ):
+            os.environ.pop(remote_build.LOGGED_IN_ENV, None)
+            os.environ.pop("BUILDVIEW_SCREEN", None)
+            remote = remote_build.Remote("rylan@builder")
+            remote.check_reachable = lambda: None  # type: ignore[method-assign]
+            self.assertNotIn("BatchMode=yes", remote.ssh_options(), "the login itself may ask")
+            seen = []
+
+            def run(cmd, **_):
+                seen.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0)
+            with patch.object(remote, "master_up", return_value=True), \
+                    patch.object(remote_build.subprocess, "run", side_effect=run), patch("builtins.print"):
+                remote.connect()
+            self.assertNotIn("BatchMode=yes", seen[-1], "the login ran without it")
+            self.assertEqual(os.environ[remote_build.LOGGED_IN_ENV], "1")
+            # Later calls, also in processes started now (the environment), never ask.
+            self.assertIn("BatchMode=yes", remote_build.Remote("rylan@builder").ssh_options())
+            # A password given in --remote goes through SSH_ASKPASS, which BatchMode would refuse.
+            self.assertNotIn("BatchMode=yes", remote_build.Remote("rylan:pw@builder").ssh_options())
+
+
 class LoginTimeoutTests(unittest.TestCase):
     """The server drops a login left at the password prompt (LoginGraceTime)."""
+
+    def setUp(self) -> None:
+        saved = patch.dict(os.environ)
+        saved.start()
+        self.addCleanup(saved.stop)
 
     def _remote(self, spec: str = "rylan@builder") -> "remote_build.Remote":
         remote = remote_build.Remote(spec)

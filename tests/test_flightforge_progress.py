@@ -62,16 +62,21 @@ class PanelTests(unittest.TestCase):
     def test_the_section_is_shown_from_the_start_with_its_steps(self) -> None:
         screen = Run().at(1, "step", "backend", step="compile").screen(2)
         self.assertRegex(screen, r"─ FlightForge +waiting \(optional\)")
-        self.assertRegex(screen, r"· Fetch private repo +local")
-        self.assertRegex(screen, r"· Build \(remote\) +remote")
+        self.assertRegex(screen, r"· Fetch source +local")
+        self.assertRegex(screen, r"· Container/toolchain +remote")
+        self.assertRegex(screen, r"· Sync source +local to remote")
+        self.assertRegex(screen, r"· Compile +remote")
+        self.assertRegex(screen, r"· Copy back +remote to local")
+        self.assertRegex(screen, r"· Wait for station build +local")
+        self.assertRegex(screen, r"· Verify +local")
         self.assertRegex(screen, r"· Check commit +local")
         self.assertRegex(screen, r"· Install motors and CEA data +local")
-        self.assertIn("Build (pi)", "\n".join(s.label for s in station_view.flightforge_steps("pi")))
+        self.assertIn("Compile (pi)", "\n".join(s.label for s in station_view.flightforge_steps("pi")))
 
     def test_an_install_shows_each_step_and_the_result(self) -> None:
         run = Run().station_done()
-        run.at(300, "build").at(300, "step", step="fetch").at(303, "step", step="build")
-        self.assertRegex(run.screen(310), r"Build \(remote\) +0:07  remote")
+        run.at(300, "build").at(300, "step", step="source").at(303, "step", step="compile")
+        self.assertRegex(run.screen(310), r"Compile +0:07  remote")
         run.at(400, "step", step="check").at(401, "step", step="install")
         run.at(402, "result", text="installed commit 0123456789ab (2 motors, 3 data files)")
         run.at(402, "build_end", code=0)
@@ -79,37 +84,37 @@ class PanelTests(unittest.TestCase):
                                           r"\(2 motors, 3 data files\)")
         summary = run.summary()
         self.assertIn("GroundStation26 build finished", summary)
-        self.assertIn("  FlightForge: done in 1:42 (fetch private repo 0:03, build (remote) 1:37, check commit 0:01, install motors and CEA data 0:01)\n"
+        self.assertIn("  FlightForge: done in 1:42 (fetch source 0:03, compile 1:37, check commit 0:01, install motors and CEA data 0:01)\n"
                       "    installed commit 0123456789ab (2 motors, 3 data files)", summary)
         self.assertIn("RESTART STILL NEEDED", summary)
 
     def test_up_to_date_skips_the_build_and_keeps_its_earlier_time(self) -> None:
         run = Run().station_done()
-        run.at(300, "step", step="fetch").at(302, "step", step="install")
+        run.at(300, "step", step="source").at(302, "step", step="install")
         run.at(303, "result", text="up to date (commit 0123456789ab), data refreshed (2 motors, 3 data files)")
         run.at(303, "build_end", code=0)
         screen = run.screen(304)
-        self.assertRegex(screen, r"– Build \(remote\) +remote +skipped")
+        self.assertRegex(screen, r"– Compile +remote +skipped")
         self.assertIn("up to date (commit 0123456789ab)", screen)
         with tempfile.TemporaryDirectory() as tmp:
             times = Path(tmp) / "times.json"
             keys = {"frontend": "f", "backend": "b", "flightforge": "ff"}
             first = Run().station_done()
-            first.at(0, "step", step="fetch").at(3, "step", step="build").at(200, "step", step="check")
+            first.at(0, "step", step="source").at(3, "step", step="compile").at(200, "step", step="check")
             first.at(201, "build_end", code=0)
             model.remember(times, keys, first.model)
             model.remember(times, keys, run.model)
-            self.assertEqual(model.earlier(times, "ff")["steps"]["build"], 197, "a skipped build is no 0 s build")
+            self.assertEqual(model.earlier(times, "ff")["steps"]["compile"], 197, "a skipped build is no 0 s build")
 
     def test_a_failure_is_named_and_does_not_fail_the_station_build(self) -> None:
         run = Run().station_done()
-        run.at(300, "step", step="fetch")
+        run.at(300, "step", step="source")
         run.at(304, "result", text="not installed: the private repository could not be fetched (no SSH access?)")
         run.at(304, "build_end", code=1)
         self.assertRegex(run.screen(305), r"FlightForge +failed in 0:04, not installed: the private repository")
         summary = run.summary()
         self.assertIn("GroundStation26 build finished", summary)
-        self.assertIn('  FlightForge: failed at step "Fetch private repo" (local) after 0:04, exit code 1 '
+        self.assertIn('  FlightForge: failed at step "Fetch source" (local) after 0:04, exit code 1 '
                       "(optional: the rest of the build is not affected)\n"
                       "    not installed: the private repository could not be fetched (no SSH access?)", summary)
         self.assertNotIn("    | ", summary, "no FlightForge output in the summary")
@@ -146,12 +151,12 @@ class InstallerOutcomeTests(unittest.TestCase):
                 step(ff.CHECK)
                 return program
             outcome, steps, _, _ = self.run_it(root, side_effect=build_program)
-            self.assertEqual(steps, [ff.FETCH, ff.BUILD, ff.CHECK, ff.INSTALL])
+            self.assertEqual(steps, [ff.FETCH, ff.BUILD, ff.CHECK, ff.INSTALL, ff.VERIFY])
             self.assertEqual((outcome.state, outcome.commit), (ff.INSTALLED, COMMIT))
             self.assertEqual(outcome.text, "installed commit 0123456789ab (2 motors, 3 data files, 2 problems (see log))")
             outcome, steps, _, built = self.run_it(root)
             built.assert_not_called()
-            self.assertEqual(steps, [ff.FETCH, ff.INSTALL])
+            self.assertEqual(steps, [ff.FETCH, ff.INSTALL, ff.VERIFY])
             self.assertEqual(outcome.state, ff.CURRENT)
             self.assertTrue(outcome.text.startswith("up to date (commit 0123456789ab), data refreshed (2 motors"))
             # Counts and the commit only: no motor, table or file names, nothing from a file.

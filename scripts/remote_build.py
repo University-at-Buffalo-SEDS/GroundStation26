@@ -41,6 +41,10 @@ ENV = "GS_REMOTE_BUILD"
 PASSWORD_ENV = "GS_REMOTE_BUILD_PASSWORD"
 # One id per build.py run, shared by its backend and frontend processes.
 RUN_ID_ENV = "GS_REMOTE_BUILD_RUN"
+# Set once the build's one login is made (connect()): every later ssh, in this process and every
+# process it starts (the parallel builds, FlightForge's own build), reuses that connection or fails
+# at once (BatchMode) instead of asking for a password in the middle of the build.
+LOGGED_IN_ENV = "GS_REMOTE_BUILD_LOGGED_IN"
 # Relative to the remote home directory, where ssh and rsync start; rsync no
 # longer expands $HOME in remote paths. Docker needs it absolute.
 REMOTE_ROOT = ".cache/gs-remote-build"
@@ -233,7 +237,9 @@ class Remote:
         # seconds instead of after the OS timeout.
         # While the progress view owns the terminal, ssh must not ask for a
         # password on it: a lost login then fails instead of waiting unseen.
-        quiet = ["-o", "BatchMode=yes"] if events.screen_owned() and self.password is None else []
+        # After the one login (LOGGED_IN_ENV) a lost shared connection fails the same way.
+        logged_in = os.environ.get(LOGGED_IN_ENV) == "1"
+        quiet = ["-o", "BatchMode=yes"] if (events.screen_owned() or logged_in) and self.password is None else []
         return [*quiet, "-o", "ControlMaster=auto", "-o", f"ControlPath={self._control}",
                 "-o", "ControlPersist=900", "-o", "StrictHostKeyChecking=accept-new",
                 "-o", f"ConnectTimeout={connect_timeout_s()}", "-o", "ConnectionAttempts=1",
@@ -404,6 +410,7 @@ class Remote:
         up) is offered again, up to LOGIN_ATTEMPTS in all, when ssh prompts on
         the terminal. Ctrl-C stops at once."""
         print(f"Connecting to {self.destination} for the remote build...", flush=True)
+        os.environ.pop(LOGGED_IN_ENV, None)  # this is the login: it may ask
         self.check_reachable()
         interactive = self.password is None
         attempts = LOGIN_ATTEMPTS if interactive else 1
@@ -414,6 +421,7 @@ class Remote:
                       flush=True)
             result = subprocess.run(["ssh", *self.ssh_options(), self.destination, "true"], env=self.env())
             if result.returncode == 0:
+                os.environ[LOGGED_IN_ENV] = "1"
                 return
             if result.returncode != 255 or self.master_up():
                 raise SystemExit(f"Remote build login to {self.destination} failed (ssh exit {result.returncode}).")

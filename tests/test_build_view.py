@@ -1,4 +1,5 @@
 """build.py's progress view with stand-in builds: on a pseudo-terminal, and without one."""
+import json
 import os
 import re
 import shlex
@@ -287,7 +288,8 @@ class PlainOutputTests(FakeBuild):
         result = self.station.run("--backend-only")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertRegex(result.stdout, r"\[backend\] Compile: done in \d:\d\d, 6 crates, all unchanged")
-        self.assertNotIn('"compile"', (self.station.cache / "times.json").read_text())
+        times = json.loads((self.station.cache / "times.json").read_text())
+        self.assertNotIn("compile", times["builds"]["buildhost/release/backend"]["steps"])
 
     def test_without_cargo_tree_there_is_no_total(self) -> None:
         self.station.plan(no_tree=True, last=1)

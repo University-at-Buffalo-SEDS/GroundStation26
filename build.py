@@ -1505,7 +1505,8 @@ def _run_flightforge(session, repo_root: Path, pi: bool, remote: Optional[str], 
         with session.build("flightforge"), _flightforge_ssh_env(remote, low_priority) as env:
             outcome = ff.run(repo_root, pi=pi, remote=remote, docker=docker, step=events.step, env=env,
                              low_priority=low_priority, before_install=before_install)
-            events.result(outcome.text)
+            # The first error line goes to the view only, never into INSTALL_STATUS.json.
+            events.result(outcome.text + (f"; first error: {outcome.detail}" if outcome.detail else ""))
             if outcome.state == ff.FAILED:
                 raise _FlightForgeNotInstalled(outcome.text)
     except _FlightForgeNotInstalled:
@@ -1551,11 +1552,11 @@ def _flightforge_process(repo_root: Path, pi: bool, remote: Optional[str], docke
     os.environ.update(view)
 
     def wait_for_station() -> None:
+        # Its own step: the time until the station's install is done is no install time.
         if not station_installed.is_set():
-            events.note("waits for the station build to finish")
+            events.step("wait", "waits for the station build to finish")
             print("FlightForge: ready; waiting for the station build to finish before installing.", flush=True)
             station_installed.wait()
-            events.note("")
 
     outcome = _run_flightforge(_OwnBuildEnd(), repo_root, pi, remote, docker, low_priority=True,
                                before_install=wait_for_station)

@@ -55,10 +55,19 @@ def backend_steps(host: Optional[str]) -> list[Step]:
 
 
 def flightforge_steps(kind: str) -> list[Step]:
-    """The optional FlightForge install (flightforge_install.run); `kind` is its build_kind()."""
-    where = REMOTE if kind == "remote" else LOCAL
-    return [Step("fetch", "Fetch private repo", LOCAL), Step("build", f"Build ({kind})", where),
-            Step("check", "Check commit", LOCAL), Step("install", "Install motors and CEA data", LOCAL)]
+    """The optional FlightForge install (flightforge_install.run); `kind` is its build_kind().
+
+    The same rows as the station's own builds: a remote build has Container/toolchain (with
+    FlightForge's one-time compiler image), Sync source and Copy back; Wait for station build is the
+    time its install waits for the station's own install."""
+    steps = [Step("source", "Fetch source", LOCAL)]
+    if kind == "remote":
+        steps += [Step("toolchain", "Container/toolchain", REMOTE), Step("sync", "Sync source", f"{LOCAL} to {REMOTE}"),
+                  Step("compile", "Compile", REMOTE), Step("copy", "Copy back", f"{REMOTE} to {LOCAL}")]
+    else:
+        steps.append(Step("compile", f"Compile ({kind})", LOCAL))
+    return [*steps, Step("check", "Check commit", LOCAL), Step("wait", "Wait for station build", LOCAL),
+            Step("install", "Install motors and CEA data", LOCAL), Step("verify", "Verify", LOCAL)]
 
 
 def commit(checkout: Path) -> str:

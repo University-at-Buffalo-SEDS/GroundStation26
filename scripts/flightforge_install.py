@@ -39,6 +39,7 @@ they never go into this repository, an image or anything public.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -106,12 +107,14 @@ exec nice -n {NICE} $ff_io """
 class Skip(Exception):
     """FlightForge is not installed this time; the message says why and what to do.
 
-    `short` is the reason in a few words, for the build's progress view; `fix` what to do, in a line."""
+    `short` is the reason in a few words, for the build's progress view; `fix` what to do, in a line;
+    `detail` the build's first error line, for the view and the end of the build only (never recorded)."""
 
-    def __init__(self, message: str, short: str = "", fix: str = ""):
+    def __init__(self, message: str, short: str = "", fix: str = "", detail: str = ""):
         super().__init__(message)
         self.short = short or _short_reason(message)
         self.fix = fix
+        self.detail = detail
 
 
 def _short_reason(message: str) -> str:
@@ -119,8 +122,29 @@ def _short_reason(message: str) -> str:
     return text.split(". ")[0].rstrip(".")[:120]
 
 
-# Steps of the build's progress view (station_view.flightforge_steps).
-FETCH, BUILD, CHECK, INSTALL = "fetch", "build", "check", "install"
+# Steps of the build's progress view (station_view.flightforge_steps): the same keys and rows as the
+# station's own remote builds. TOOLCHAIN, SYNC and COPY are remote builds only; WAIT is the time the
+# install waits for the station's own install (build.py), VERIFY runs the installed program.
+FETCH, TOOLCHAIN, SYNC, COMPILE, COPY = "source", "toolchain", "sync", "compile", "copy"
+CHECK, WAIT, INSTALL, VERIFY = "check", "wait", "install", "verify"
+BUILD = COMPILE
+
+# FlightForge's remote build (scripts/remote_build.py) names its compiler image on HOST after its
+# Dockerfile, and prints this line (on stderr) only when it has to make the image.
+REMOTE_IMAGE_PREFIX = "flightforge-builder:"
+PREPARING_MARK = "Preparing the compiler on the remote computer"
+# cargo's first lines in the container: the compiler is ready and the build itself runs.
+CARGO_LINE = re.compile(r"^\s*(Updating|Locking|Downloading|Downloaded|Compiling|Fresh|Finished|Blocking)\b"
+                        r"|^\s*(warning|error)(\[\w+\])?:")
+# A FlightForge whose build prints progress lines (FFSTEP and cargo's JSON) when this is set.
+PROGRESS_ENV = "FLIGHTFORGE_PROGRESS"
+STEP_MARK = "FFSTEP "
+PREPARING_NOTE = "preparing compiler (once), some minutes"
+# The first line of the build's output worth naming when it fails (as buildview.model.ERROR).
+ERROR_LINE = re.compile(r"^\s*(error(\[\w+\])?:|fatal:|Error:|\S+: error:|thread '.*' panicked|ssh: )"
+                        r"|^error on the remote computer:|No space left on device|Permission denied")
+NO_MARKERS_NOTE = ("this FlightForge prints no progress (an older version): sources, compile and copy "
+                   "show as one step")
 INSTALLED, CURRENT, SKIPPED, FAILED = "installed", "current", "skipped", "failed"
 
 # What to do, in one line, after each kind of failure (shown at the end of the build).
@@ -139,6 +163,8 @@ class Outcome:
     text: str
     commit: str = ""
     fix: str = ""
+    # The build's first error line: shown by the view and the not-installed block, never recorded.
+    detail: str = ""
 
     @property
     def installed(self) -> bool:
@@ -408,6 +434,157 @@ def built_commit_matches(program: Path, commit: str) -> bool:
     return commit[:12].encode() in data
 
 
+def remote_image(checkout: Path) -> Optional[str]:
+    """The compiler image FlightForge's `build.py --remote` uses on HOST; None when it is not known.
+
+    Its name is the Dockerfile's hash (scripts/remote_build.py); the checkout's file is read, never
+    run, so that a FlightForge that names it otherwise only means "not known"."""
+    try:
+        text = (checkout / "scripts" / "remote_build.py").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = re.search(r'^DOCKERFILE = f"""(.*?)"""$', text, re.S | re.M)
+    version = re.search(r'^RUST_VERSION = "([0-9.]+)"$', text, re.M)
+    target = re.search(r'^TARGET = "([\w-]+)"$', text, re.M)
+    if not (found and version and target) or "hashlib.sha256(dockerfile.encode()).hexdigest()[:16]" not in text:
+        return None
+    body = found.group(1)
+    if re.search(r"\{(?!RUST_VERSION\}|TARGET\})[^{}]*\}", body):
+        return None  # more than the two known values: not known
+    # The f-string as Python reads it: {NAME} filled in, a doubled backslash one backslash.
+    dockerfile = (body.replace("{RUST_VERSION}", version.group(1)).replace("{TARGET}", target.group(1))
+                  .replace("\\\\", "\\"))
+    return REMOTE_IMAGE_PREFIX + hashlib.sha256(dockerfile.encode()).hexdigest()[:16]
+
+
+def remote_image_ready(host: str, image: str, env: Optional[dict] = None, timeout: float = 30) -> Optional[bool]:
+    """Whether HOST already has the compiler image; None when that could not be found out.
+
+    One short `ssh HOST docker image inspect` over the build's shared login (`env`), never a prompt."""
+    env = dict(os.environ if env is None else env)
+    ssh = shutil.which("ssh", path=env.get("PATH"))
+    if not ssh or not re.fullmatch(r"[\w.-]+:[0-9a-f]{16}", image) or host.startswith("-"):
+        return None
+    probe = (f"docker image inspect --format . {shlex.quote(image)} >/dev/null 2>&1 "
+             "&& echo GS26-IMAGE-PRESENT || echo GS26-IMAGE-MISSING")
+    try:
+        # No `--` before HOST: the low priority wrapper (exec_ssh) leaves this call as it is.
+        r = subprocess.run([ssh, "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, probe],
+                           env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    words = r.stdout.split()
+    if "GS26-IMAGE-PRESENT" in words:
+        return True
+    if "GS26-IMAGE-MISSING" in words:
+        return False
+    return None
+
+
+def prints_progress(checkout: Path) -> bool:
+    """Whether this FlightForge's build prints progress lines (FFSTEP) when PROGRESS_ENV is 1."""
+    for name in ("scripts/remote_build.py", "build.py"):
+        try:
+            if "FFSTEP" in (checkout / name).read_text(encoding="utf-8"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _step_with_note(step: Callable[..., None], key: str, note: Optional[str] = None) -> None:
+    try:
+        step(key, note)
+    except TypeError:  # a step function that takes the key only
+        step(key)
+
+
+def _emit(event: str, **fields) -> None:
+    from buildview import events  # build.py's progress view; nothing without one
+    events.emit(event, **fields)
+
+
+class BuildProgress:
+    """FlightForge's build output, followed line by line into the progress view's steps.
+
+    With a FlightForge that prints progress (`markers`): its FFSTEP lines start Sync source, Container/
+    toolchain (the compiler image, once), Compile and Copy back, with sizes and copy progress, and
+    cargo's JSON messages give the crate count (buildview.tools.CargoProgress, as for the backend).
+    Without: Preparing compiler from FlightForge's own line about it, else Compile from cargo's first
+    line; sources and copy are part of Compile, and its note says so. `ready` is what
+    remote_image_ready found for a remote build (True: the compiler is there)."""
+
+    def __init__(self, step: Callable[..., None], remote: bool, markers: bool, ready: Optional[bool] = None):
+        from buildview import tools
+        self.step, self.remote, self.markers = step, remote, markers
+        self.cargo = tools.CargoProgress("flightforge", show=self._show)
+        self.current = ""
+        self.first_error = ""
+        if not remote:
+            self._go(COMPILE)
+            return
+        self._go(TOOLCHAIN, "compiler image ready" if ready else PREPARING_NOTE if ready is False else
+                 "checks the compiler on the remote computer")
+        if ready and not markers:
+            self._go(COMPILE, NO_MARKERS_NOTE)
+
+    @staticmethod
+    def _show(line: str) -> None:
+        print(line, flush=True)
+
+    def _go(self, key: str, note: Optional[str] = None) -> None:
+        if key != self.current or note:
+            self.current = key
+            _step_with_note(self.step, key, note)
+
+    def line(self, text: str) -> None:
+        text = text.rstrip("\r\n")
+        if text.startswith(STEP_MARK):
+            self._marker(text[len(STEP_MARK):])
+            return
+        if text.lstrip().startswith("{") and self.markers:
+            self.cargo.stdout(text)  # cargo's JSON (and its "packages" line)
+            return
+        if PREPARING_MARK in text:
+            self._show(text)
+            if not self.markers:
+                self._go(TOOLCHAIN, PREPARING_NOTE)
+            return
+        if not self.markers and self.current in ("", TOOLCHAIN) and CARGO_LINE.search(text):
+            self._go(COMPILE, NO_MARKERS_NOTE)
+        if not self.first_error and ERROR_LINE.search(text):
+            self.first_error = text.strip()[:200]
+        self.cargo.stderr(text)  # shown; "Compiling" lines name the running crate
+
+    def _marker(self, text: str) -> None:
+        try:
+            event = json.loads(text)
+        except ValueError:
+            return
+        if not isinstance(event, dict):
+            return
+        key = {"sync": SYNC, "toolchain": TOOLCHAIN, "compile": COMPILE, "copy": COPY}.get(event.get("step"))
+        if key:
+            note = event.get("note") if isinstance(event.get("note"), str) else None
+            self._go(key, note and note[:120])
+        copy = event.get("copy")
+        if isinstance(copy, dict) and isinstance(copy.get("done"), int):
+            total = copy.get("total") if isinstance(copy.get("total"), int) else None
+            _emit("copy", done=copy["done"], total=total, ended=True if copy.get("ended") else None)
+
+
+def _run_following(command: list, cwd: Path, env: dict, follow: Callable[[str], None]) -> int:
+    """Runs `command` with its output (both streams, in order) read line by line by `follow`."""
+    process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+    try:
+        for raw in process.stdout:
+            follow(raw.decode("utf-8", "replace"))
+    finally:
+        process.stdout.close()
+    return process.wait()
+
+
 def build_program(checkout: Path, pi: bool, remote: Optional[str], commit: str,
                   say: Callable[[str], None] = print, step: Callable[[str], None] = _no_step,
                   env: Optional[dict] = None, low_priority: bool = False) -> Path:
@@ -416,11 +593,23 @@ def build_program(checkout: Path, pi: bool, remote: Optional[str], commit: str,
     `env` is the build's environment (build.py lets ssh reuse the remote build's login).
     `low_priority`: beside the station build, under nice/ionice and, built here, with
     CARGO_BUILD_JOBS of half the cores unless it is set (a remote build gets HOST's
-    half through REMOTE_LOW_PRIORITY)."""
+    half through REMOTE_LOW_PRIORITY). The steps follow the build's output (BuildProgress)."""
     target_dir = checkout.parent / "target"
     args, program = build_plan(checkout, pi, remote, target_dir)
-    step(BUILD)
     env = dict(os.environ if env is None else env)
+    markers = prints_progress(checkout)
+    if markers:
+        env[PROGRESS_ENV] = "1"
+    else:
+        say(f"FlightForge: {NO_MARKERS_NOTE}.")
+    ready = None
+    if remote:
+        image = remote_image(checkout)
+        ready = remote_image_ready(args[1], image, env) if image else None
+        say("FlightForge: " + {True: "the compiler image is ready on the remote computer",
+                               False: "the remote computer makes the compiler image first (once, some minutes)",
+                               None: "could not check the compiler image on the remote computer"}[ready])
+    follow = BuildProgress(step, bool(remote), markers, ready)
     # Our own target folder: a shared CARGO_TARGET_DIR or an old checkout/target
     # binary can never be taken for this build.
     env["CARGO_TARGET_DIR"] = str(target_dir)
@@ -431,10 +620,11 @@ def build_program(checkout: Path, pi: bool, remote: Optional[str], commit: str,
             env["CARGO_BUILD_JOBS"] = str(build_jobs())
     say(f"FlightForge: building ./build.py {' '.join(args) or '(release)'}"
         + (f" at low priority (nice {NICE})" if low_priority else ""))
-    r = subprocess.run(command, cwd=checkout, env=env)
-    if r.returncode != 0 or not program.is_file():
-        raise Skip(f"FlightForge was not installed: its build failed (exit {r.returncode}); see the output above. "
-                   "The station uses its built-in model.", f"its build failed (exit {r.returncode})", FIX_RUN_ALONE)
+    code = _run_following(command, checkout, env, follow.line)
+    if code != 0 or not program.is_file():
+        raise Skip(f"FlightForge was not installed: its build failed (exit {code}); see the output above. "
+                   "The station uses its built-in model.", f"its build failed (exit {code})", FIX_RUN_ALONE,
+                   detail=follow.first_error)
     # Only a program built from this very commit is installed and recorded.
     step(CHECK)
     if not built_commit_matches(program, commit):
@@ -591,6 +781,74 @@ def install_data(checkout: Path, program: Optional[Path], data_dir: Path, commit
     return problems
 
 
+def installed_parts(data_dir: Path, counts: dict) -> list[tuple[str, Path]]:
+    """What the install put where, for the progress view's summary (names and sizes, never contents)."""
+    parts = [("FlightForge program", data_dir / "flightforge")]
+    if (data_dir / "motors").is_dir():
+        parts.append((f"FlightForge motors ({counts.get('motors', 0)})", data_dir / "motors"))
+    if (data_dir / "cea").is_dir():
+        parts.append(("FlightForge CEA data", data_dir / "cea"))
+    return [(what, path) for what, path in parts if path.exists()]
+
+
+def _emit_installed(what: str, path: Path) -> None:
+    from buildview import events
+    events.installed(what, path)
+
+
+# The station API request the backend sends first (backend/src/motor_provider/flightforge.rs).
+DESCRIBE = {"api": "flightforge.station", "version": 1, "op": "describe"}
+VERIFY_TIMEOUT_S = 20
+
+
+def runs_here(target: str) -> bool:
+    """Whether a program built for `target` runs on this computer."""
+    machine = platform.machine()
+    if target == PI_TARGET:
+        return platform.system() == "Linux" and machine in ("aarch64", "arm64")
+    return target == machine
+
+
+def verify(data_dir: Path, commit: str, target: str, say: Callable[[str], None] = print) -> str:
+    """Runs the installed program as the station does (describe) and checks it names the commit.
+
+    Returns what it answered for the result line (", FlightForge V, station API N"), "" when it cannot
+    run on this computer. Raises Skip when it does not answer as the station needs."""
+    program = data_dir / "flightforge"
+    if not built_commit_matches(program, commit):
+        raise Skip(f"FlightForge was not installed: the installed program does not name commit {commit[:12]}.",
+                   f"the installed program does not name commit {commit[:12]}", FIX_RUN_ALONE)
+    if not runs_here(target):
+        say(f"FlightForge: verified commit {commit[:12]}; the program is built for {target} and not run here.")
+        _note("commit matches; built for the station, not run here")
+        return ""
+    try:
+        r = subprocess.run([str(program), "station", "--data", str(data_dir)], input=json.dumps(DESCRIBE),
+                           capture_output=True, text=True, timeout=VERIFY_TIMEOUT_S)
+        answer = json.loads(r.stdout or "null")
+    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        raise Skip(f"FlightForge was not installed: the installed program does not answer the station ({e}).",
+                   "the installed program does not answer the station", FIX_RUN_ALONE) from None
+    if not isinstance(answer, dict) or answer.get("api") != DESCRIBE["api"] or answer.get("ok") is not True:
+        raise Skip("FlightForge was not installed: the installed program does not answer the station's describe.",
+                   "the installed program does not answer the station", FIX_RUN_ALONE)
+    major = str(answer.get("version", "")).split(".")[0]
+    if major != str(DESCRIBE["version"]):
+        raise Skip(f"FlightForge was not installed: it speaks station API {answer.get('version')}, this station "
+                   f"needs {DESCRIBE['version']}.", f"it speaks station API {answer.get('version')}", FIX_RUN_ALONE)
+    program_info = answer.get("program") if isinstance(answer.get("program"), dict) else {}
+    version = str(program_info.get("version") or "unknown")[:40]
+    api = f"{answer.get('version')}" + (f".{answer['minor']}" if isinstance(answer.get("minor"), int) else "")
+    say(f"FlightForge: verified: FlightForge {version}, station API {api}, commit {commit[:12]}")
+    _note(f"FlightForge {version}, station API {api}, commit matches")
+    return f", FlightForge {version}, station API {api}"
+
+
+def _note(text: str) -> None:
+    from buildview import events
+    events.note(text)
+
+
 def install(repo_root: Path, pi: bool = False, remote: Optional[str] = None,
             say: Callable[[str], None] = print, docker: bool = False) -> bool:
     """The whole step. Never raises for a missing repository, key or build: returns False with the reason."""
@@ -652,6 +910,7 @@ def not_installed_block(outcome: Optional[Outcome], log: Optional[Path] = None, 
         outcome = Outcome(FAILED, "not installed: it ended without a result", fix=FIX_RUN_ALONE)
     reason = outcome.text.removeprefix("not installed: ")
     lines = [f"FlightForge NOT installed: {reason}.",
+             *([f"  First error: {outcome.detail}"] if outcome.detail else []),
              f"  Fix: {outcome.fix or FIX_RUN_ALONE}.",
              "  The station uses its built-in model until FlightForge is installed."]
     if log is not None:
@@ -668,6 +927,7 @@ def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], s
              before_install: Callable[[], None]) -> Outcome:
     given = os.environ.get(CHECKOUT_ENV)
     commit = ""
+    detail = ""
     try:
         check_container_glibc(docker, pi, remote)
         step(FETCH)
@@ -680,6 +940,8 @@ def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], s
         else:
             checkout, commit = fetch_any(repo_root, os.environ.get(REPO_ENV) or REPO_URL,
                                          os.environ.get(REF_ENV) or PIN, say)
+        say(f"FlightForge: fetched commit {commit[:12]}")
+        _emit("version", name="flightforge", value=commit[:8])
         target = PI_TARGET if (pi or remote) else platform.machine()
         previous = read_manifest(data_dir)
         program = None
@@ -690,18 +952,23 @@ def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], s
             program = build_program(checkout, pi, remote, commit, say, step, env, low_priority=low_priority)
         else:
             say(f"FlightForge {commit[:12]} for {target} is already installed; refreshing its data.")
+        before_install()  # build.py shows the time it waits as the Wait for station build step
         step(INSTALL)
-        before_install()
         counts: dict = {}
         install_data(checkout, program, data_dir, commit, target, say, counts)
+        for what, path in installed_parts(data_dir, counts):
+            _emit_installed(what, path)
         if not given:
             prune_old_cache(checkout, say)
+        step(VERIFY)
+        answered = verify(data_dir, commit, target, say)
         if current:
-            return Outcome(CURRENT, f"up to date (commit {commit[:12]}), data refreshed ({_counted(counts)})", commit)
-        return Outcome(INSTALLED, f"installed commit {commit[:12]} ({_counted(counts)})", commit)
+            return Outcome(CURRENT, f"up to date (commit {commit[:12]}{answered}), data refreshed "
+                                    f"({_counted(counts)})", commit)
+        return Outcome(INSTALLED, f"installed commit {commit[:12]}{answered} ({_counted(counts)})", commit)
     except Skip as why:
         say(str(why))
-        reason, fix = why.short, why.fix
+        reason, fix, detail = why.short, why.fix, why.detail
     except PermissionError as e:
         say(f"FlightForge was not installed: no permission to write {e.filename} "
             f"(the data folder may belong to root after Docker created it: sudo chown -R $USER {data_dir}).")
@@ -709,4 +976,4 @@ def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], s
     except (OSError, ValueError, TypeError, AttributeError) as e:
         say(f"FlightForge was not installed: {e}. The station uses its built-in model.")
         reason, fix = str(e)[:100] or e.__class__.__name__, FIX_RUN_ALONE
-    return Outcome(FAILED, f"not installed: {reason}", commit, fix or FIX_RUN_ALONE)
+    return Outcome(FAILED, f"not installed: {reason}", commit, fix or FIX_RUN_ALONE, detail=detail)

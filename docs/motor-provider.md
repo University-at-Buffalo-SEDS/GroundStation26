@@ -117,14 +117,33 @@ station picks up an installed FlightForge within 30 s, without a restart.
 **In the build's progress view** FlightForge is a third section below Frontend and Backend, shown
 from the start ("waiting (optional)") whenever the step will run (not with `no_flightforge` or `rrls`,
 not inside a container). It runs beside the station build, at the lower priority above, and its
-steps update live while the station builds; it ends in the view as soon as it is done. Its steps are Fetch private repo, Build (remote, pi or native),
-Check commit and Install motors and CEA data, with times and estimates like the other sections. Its
-heading and the summary at the end say what it came to, with the commit and counts only (never a
-motor value or table content): `installed commit <12 hex> (N motors, M data files)`,
-`up to date (commit <12 hex>), data refreshed (...)` (build and check show as skipped),
-`skipped: GS26_FLIGHTFORGE=off`, or `not installed: <reason>`. A section that failed says
+steps update live while the station builds; it ends in the view as soon as it is done. It has the
+same rows, times, sizes and estimates ("about N min left", "last time") as the Backend section:
+
+| Row | `--remote HOST` | pi / native |
+| --- | --- | --- |
+| Fetch source | the worktree or cache at the pin; the header shows `flightforge <8 hex>` | same |
+| Container/toolchain | one `ssh HOST docker image inspect` (shared login, never a prompt) for FlightForge's compiler image, named after its Dockerfile hash: "compiler image ready", or "preparing compiler (once)" while HOST makes it (Ubuntu 24.04, apt, rustup; some minutes, first use only) | (none) |
+| Sync source | the sources sent to HOST, with their size (about 3 MB; no CEA tables, motors or print files) | (none) |
+| Compile | "N/M crates, compiling CRATE, last time X" from cargo's JSON messages | same, labelled Compile (pi) or (native) |
+| Copy back | the program coming back, with its size | (none) |
+| Check commit | the program names the pinned commit | same |
+| Wait for station build | the time its install waits for the station's own install (skipped when there is nothing to wait for) | same |
+| Install motors and CEA data | the summary lists the program, the motors folder and the CEA data with path and size | same |
+| Verify | the installed program answers the station's `describe` (FlightForge version and station API, as the station starts it) and names the commit; a program built for another computer is only checked for the commit | same |
+
+The rows come from FlightForge's own build: with `FLIGHTFORGE_PROGRESS=1` it prints `FFSTEP {json}` lines
+(sync with its size, copy progress, the compiler image, compile, copy back) and cargo's JSON messages,
+which `scripts/flightforge_install.py` (`BuildProgress`) feeds into the same events as the station's
+builds. An older FlightForge without these lines still installs: its build shows as one Compile row
+(the log and the row's note say so), with Preparing compiler from its "Preparing the compiler on the
+remote computer" line. Its heading and the summary at the end say what it came to, with the commit,
+version and counts only (never a motor value or table content): `installed commit <12 hex>,
+FlightForge V, station API N (N motors, M data files)`, `up to date (commit <12 hex>, ...), data
+refreshed (...)` (the build rows show as skipped), `skipped: GS26_FLIGHTFORGE=off`, or `not installed: <reason>`. A section that failed says
 "optional: the rest of the build is not affected"; the build still finishes and exits 0, and the
-full reason is in the FlightForge log. Without the view (`./build.py docker`, no terminal) the same
+full reason is in the FlightForge log; a failed build adds its first error line to the summary and
+to the block at the end (not to `INSTALL_STATUS.json`). Without the view (`./build.py docker`, no terminal) the same
 result is printed as one `FlightForge: ...` line when it is done. With `--remote`, FlightForge's own
 `ssh` reuses the login `build.py` made at the start, so it never asks for a password on the view's
 screen. That login is shared with the station's remote builds running at the same time: ssh's

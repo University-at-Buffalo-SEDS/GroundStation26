@@ -56,7 +56,16 @@ streams of the builds go to standard output. Ctrl+C stops at once.
 
 While the live view is open, git and ssh cannot ask for a password on the
 terminal and fail instead. The login to HOST happens before the view opens. If
-something else must ask, use `--plain`.
+something else must ask, use `--plain`. After that one login, every ssh of the
+build, also with `--plain` and in the processes it starts (the frontend, backend
+and FlightForge builds, FlightForge's own `build.py --remote`), reuses its shared
+connection or fails at once with `BatchMode=yes` (`GS_REMOTE_BUILD_LOGGED_IN`):
+never a password prompt in the middle of a build. A password given in
+`--remote user:password@host` is still passed through `SSH_ASKPASS`. No step of
+the build runs `sudo`.
+
+FlightForge is a third section with the same rows as the backend's (see
+[motor-provider.md](motor-provider.md), "Installing FlightForge").
 
 ## Logs
 

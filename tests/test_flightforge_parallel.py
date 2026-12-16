@@ -199,11 +199,13 @@ class LocalPriorityTests(unittest.TestCase):
         def which(name):
             return f"/usr/bin/{name}" if name in ("nice", "ionice") else None
 
-        def run(command, cwd, env):
+        def run(command, cwd, env, follow=None):
             calls.append((command, env))
             raise ff.Skip("stop here")
         env = {k: v for k, v in os.environ.items() if k != "CARGO_BUILD_JOBS"}
+        # A remote build's output goes through _run_following (its compiler step).
         with patch.object(ff.shutil, "which", side_effect=which), patch.object(ff.subprocess, "run", side_effect=run), \
+                patch.object(ff, "_run_following", side_effect=run), \
                 patch.dict(os.environ, env, clear=True), patch.object(ff.os, "cpu_count", return_value=24):
             for remote in (None, "buildhost"):
                 with self.assertRaises(ff.Skip):
