@@ -624,16 +624,6 @@ pub fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool>
     if supply_refusal(state, &rt, cmd).is_some() {
         return Some(false);
     }
-    // The fill and dump test's optional fill-line disconnect at its hold.
-    if matches!(cmd, TelemetryCommand::RetractPlumbing)
-        && fill_dump::retract_offered(
-            state,
-            &rt,
-            rt.input(is_prelaunch, interlock(state, &policy)),
-        )
-    {
-        return Some(true);
-    }
     if !crate::runtime_mode::is_hitl()
         && matches!(
             crate::sequences::command_name(cmd),
@@ -765,7 +755,7 @@ fn handle_command_inner(
         ));
         return true;
     }
-    if fill_dump::handle_under_dispatch(state, cmd) {
+    if fill_dump::handle_command(state, cmd, plumbing_origin) {
         return true;
     }
     if matches!(cmd, TelemetryCommand::Abort) {

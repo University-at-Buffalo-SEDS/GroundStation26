@@ -60,6 +60,8 @@ pub(super) fn begin(state: &AppState) {
         mode: "testing".into(),
         authority: None,
         fill_spawned: false,
+        held_full: false,
+        relief_opened: false,
         recorded_state: None,
         warnings: Vec::new(),
     });
@@ -133,7 +135,7 @@ fn every_control_has_a_confirmation_and_the_empty_rule_defaults() {
         confirmation(END)
             .unwrap()
             .message
-            .contains("Nothing is sent")
+            .contains("opens Dump and Vent once")
     );
     crate::station_parameters::reset_for_test();
     assert_eq!(empty_rule(), EmptyRule::default());
@@ -145,26 +147,30 @@ async fn start_is_refused_outside_its_modes_and_while_busy() {
         let _mode = crate::runtime_mode::test_support::thread_mode(mode);
         let state = crate::state::tests::test_app_state().await;
         let rt = state.gse.lock().unwrap();
-        let refusal = start_refusal(&rt, true, false);
+        let refusal = start_refusal(&rt, true, false, None);
         assert_eq!(refusal.is_none(), mode_allows(mode), "{mode:?} {refusal:?}");
     }
     let _mode = crate::runtime_mode::test_support::thread_mode(Mode::Hitl);
     let state = crate::state::tests::test_app_state().await;
     {
         let rt = state.gse.lock().unwrap();
-        assert!(start_refusal(&rt, true, true).unwrap().contains("ABORT"));
         assert!(
-            start_refusal(&rt, false, false)
+            start_refusal(&rt, true, true, None)
+                .unwrap()
+                .contains("ABORT")
+        );
+        assert!(
+            start_refusal(&rt, false, false, None)
                 .unwrap()
                 .contains("fill cannot start")
         );
     }
     state.gse.lock().unwrap().engine.status.phase = Phase::Filling;
-    assert!(start_refusal(&state.gse.lock().unwrap(), true, false).is_some());
+    assert!(start_refusal(&state.gse.lock().unwrap(), true, false, None).is_some());
     state.gse.lock().unwrap().engine.status.phase = Phase::Idle;
     begin(&state);
     assert!(
-        start_refusal(&state.gse.lock().unwrap(), true, false)
+        start_refusal(&state.gse.lock().unwrap(), true, false, None)
             .unwrap()
             .contains("already running")
     );
@@ -201,7 +207,7 @@ async fn confirmed_start_requests_only_the_vent_and_dump_close() {
         });
     }
     advance(&state, 10, true, 0.0, 0.0);
-    start_under_dispatch(&state, Some(authority(None, principal())));
+    start_under_dispatch(&state, Some(authority(Some("token-op"), principal())));
     assert_eq!(
         test_state(&state),
         Some(State::Closing),
@@ -526,5 +532,7 @@ async fn a_running_test_blocks_the_mode_switch_and_end_while_the_fill_starts() {
     assert_eq!(test_state(&state), Some(State::StartingFill));
 }
 
+#[path = "end_state_tests.rs"]
+mod end_state_tests;
 #[path = "guard_tests.rs"]
 mod guard_tests;

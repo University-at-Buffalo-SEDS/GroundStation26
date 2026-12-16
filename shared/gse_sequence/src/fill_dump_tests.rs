@@ -236,7 +236,7 @@ fn closing_fails_after_ten_seconds_with_a_clear_reason() {
     let notices = c.tick(o);
     assert_eq!(c.state(), State::Failed);
     assert!(c.reason().unwrap().contains("did not both report closed"));
-    assert!(matches!(&notices[0], Notice::Warning(w) if w.contains("nothing else was sent")));
+    assert!(matches!(&notices[0], Notice::Warning(w) if w.contains("the fill was not begun")));
 }
 
 #[test]

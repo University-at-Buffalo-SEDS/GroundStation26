@@ -512,10 +512,6 @@ fn qd_dispatch_stamp(router: Option<&sedsnet::router::Router>) -> crate::network
             )
         })
 }
-fn rt_input_for_retract(state: &AppState) -> (bool, bool) {
-    let policy = state.action_policy_snapshot();
-    (prelaunch(state), interlock(state, &policy))
-}
 pub(super) fn handle_operational_command(
     state: &Arc<AppState>,
     cmd: &TelemetryCommand,
@@ -531,11 +527,8 @@ pub(super) fn handle_operational_command(
         let Some(router) = state.topology_router.get() else {
             return true;
         };
-        let input = rt_input_for_retract(state);
         let mut rt = state.gse.lock().unwrap();
-        let input = rt.input(input.0, input.1);
-        if !operational_launch_allowed(state, &rt) && !fill_dump::retract_offered(state, &rt, input)
-        {
+        if !operational_launch_allowed(state, &rt) {
             return true;
         }
         if matches!(

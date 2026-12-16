@@ -247,15 +247,6 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
             }
         }
     }
-    // The fill and dump test's optional fill-line disconnect at its hold.
-    if fill_dump::retract_offered(state, &rt, input) {
-        for control in &mut policy.controls {
-            if control.cmd == "RetractPlumbing" {
-                control.enabled = true;
-                control.disabled_reason = None;
-            }
-        }
-    }
     drop(rt);
     fill_dump::decorate_policy(state, policy);
 }

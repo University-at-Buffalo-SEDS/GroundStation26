@@ -411,6 +411,15 @@ pub(super) async fn dispatch_command_inner(
         );
         return (StatusCode::FORBIDDEN, "command not allowed".into());
     }
+    // The test's fill re-authorizes the Start's own session token: a Start
+    // without one (a proxied path) is refused here, before any valve moves.
+    if let Some(reason) = crate::gse::fill_dump::token_refusal(&cmd, bearer_token.as_deref()) {
+        emit_warning(
+            &state,
+            format!("Rejected software command {cmd_name}: {reason}"),
+        );
+        return (StatusCode::FORBIDDEN, reason.into());
+    }
     // Entering a ground test (its pyros live) goes only through the ticketed
     // review (POST /api/igt/prepare, then /api/igt/confirm).
     if crate::igt::requires_ticket(&cmd) {

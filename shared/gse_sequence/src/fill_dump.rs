@@ -98,7 +98,7 @@ pub enum State {
     Ended,
     /// Terminal: the operator ended the test before any dump.
     Cancelled,
-    /// Terminal: the Start could not complete (nothing else was sent).
+    /// Terminal: the Start could not complete (the station then opens Dump and Vent once).
     Failed,
     /// Terminal: the six-hour capture limit.
     TimedOut,
@@ -622,7 +622,7 @@ impl Controller {
                 } else if now - self.state_since >= CLOSE_CONFIRM_MS {
                     notices.extend(self.fail(
                         now,
-                        "Dump and Vent did not both report closed within 10 s; nothing else was sent",
+                        "Dump and Vent did not both report closed within 10 s; the fill was not begun",
                     ));
                 }
             }

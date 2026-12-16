@@ -54,3 +54,38 @@ async fn start_and_open_dump_check_the_fill_controls_allow_list() {
     assert_ne!(result.1, "command not allowed");
     assert!(commands.try_recv().is_err(), "refused by admission");
 }
+
+#[tokio::test]
+async fn a_proxied_start_without_a_token_is_refused_before_anything_is_queued() {
+    crate::mode_suite!(Testing, TestFire, Hitl);
+    let (_directory, state, mut commands, _headers) = preauth_fixture().await;
+    let principal = crate::auth::AuthPrincipal {
+        roles: Vec::new(),
+        username: Some("operator".into()),
+        permissions: crate::auth::Permissions {
+            view_data: true,
+            send_commands: true,
+            ..Default::default()
+        },
+        expires_at_ms: None,
+        anonymous: false,
+        session_type: Some("session".into()),
+        command_access: Default::default(),
+        calibration_access: Default::default(),
+    };
+    let result = dispatch_proxied_command(
+        state.clone(),
+        principal,
+        TelemetryCommand::StartFillDumpTest,
+        None,
+    )
+    .await;
+    assert_eq!(
+        result,
+        (
+            StatusCode::FORBIDDEN,
+            crate::gse::fill_dump::TOKEN_REFUSAL.to_string()
+        )
+    );
+    assert!(commands.try_recv().is_err(), "nothing was queued");
+}

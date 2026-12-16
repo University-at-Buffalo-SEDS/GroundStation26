@@ -11,7 +11,8 @@ commands do not exist in the other modes and are refused there with the usual
 
 ## What sends a valve command
 
-Only two operator presses:
+Two operator presses, and one automatic opening when a run fails or is
+cancelled part way:
 
 1. **Fill and dump test** (`StartFillDumpTest`, with a confirmation that says
    Dump and Vent will close and the fill will begin). The station closes Vent
@@ -19,10 +20,28 @@ Only two operator presses:
    existing station-run fill (`StartFill`, recorded, with its automatic zero,
    trim and Pause/Cancel) with the same operator's authority. If Dump and Vent
    do not both report closed in time, or the fill is refused, the test ends
-   **Failed** with the reason and nothing else is sent.
+   **Failed** with the reason (and Dump and Vent are opened once, below).
+   Everything that can refuse the Start is checked before Dump and Vent close:
+   the mode, an ABORT, a launch state (a launch countdown or flight, the
+   launch journal, a vehicle armed or beyond; outside HITL also an armed
+   station, i.e. the fill target milestone reached or launch qualified),
+   another sequence, the fill's own admission, the `StartFill` permission and
+   the operator's own session token (a Start through a proxied path has none
+   and is refused with 403 before anything is sent).
 2. **Open Dump and Vent** (`OpenDumpForTest`, with a confirmation), offered at
    the hold. It runs the existing **Cancel fill** path: supplies closed, Dump
    and Vent open, with Cancel's acknowledgement checks and fault relief.
+
+3. **Failed or Cancelled** (automatic): on entering Failed, or Cancelled (End
+   before any dump), the station sends Open Dump and Open Vent once through
+   the normal valve path, logged with the reason (a warning in the station log
+   and a notification). No repeats beyond the normal SEDSnet delivery; the
+   test's own refusals never block it; while an ABORT is latched nothing is
+   sent (ABORT owns the valves). A run that reached Empty already has them
+   open (nothing extra); Ended (while dumping or after an ABORT) sends
+   nothing. After a station restart the run is **Interrupted**: its record
+   says so with the prompt "open Dump and Vent by hand", and nothing is sent
+   by itself.
 
 Everything else (states, timers, thresholds, warnings, empty detection) only
 observes and records. Nothing closes Dump or Vent at the end. The fill's own
@@ -62,10 +81,11 @@ choice, logged).
 | Closing | Vent and Dump both report closed (fresh) -> Starting fill; 10 s -> Failed | The Start's close was sent |
 | Starting fill | the fill setup begins -> Filling; refused or 60 s -> Failed | The fill is begun once |
 | Filling | fill trim complete, all closed -> Holding full; Cancel -> Dumping; fill fault relief -> Dumping | Pause keeps Filling; warning at 20 min |
-| Holding full | Open Dump and Vent, Cancel fill, or a manual Dump press -> Dumping; a top-up Start fill -> Filling | No timeout; never dumps by itself. Optional **fill-line disconnect**: `RetractPlumbing` is offered here (explicit press, mass in the Launch window, interlocks) |
+| Holding full | Open Dump and Vent, Cancel fill, or a manual Dump press -> Dumping; a top-up Start fill -> Filling | No timeout; never dumps by itself. Optional **fill-line disconnect**: `RetractPlumbing` is offered here (explicit press, mass in the Launch window, interlocks). It is handled by the test's own code and never touches the launch QD wait; when the test leaves the hold (any way) or ends, the station's QD state is reset, so a later Launch needs its own retract and 5 s settle exactly as before |
 | Dumping | empty rule -> **Empty**; End test -> Ended | Warning at 20 min; manual valve presses allowed |
 | Aborted: recording | empty rule -> Empty; End test -> Ended | Any ABORT (operator, automatic, link loss) from any state; the test sends nothing |
-| Empty, Ended, Cancelled, Failed, Timed out, Interrupted | final | Dump and Vent stay as they are |
+| Failed, Cancelled | final | Dump and Vent opened once by the station (not while ABORT is latched) |
+| Empty, Ended, Timed out, Interrupted | final | Dump and Vent stay as they are (Interrupted: the record prompts to open them by hand) |
 
 End test (`EndFillDumpTest`, sends nothing) is refused while the fill runs
 (pause or cancel it first) and during Starting fill (an accepted fill
@@ -73,7 +93,11 @@ preparation would still open the supply after an End, so End waits until the
 fill begins or the start fails). Before any dump it ends **Cancelled**. The
 six-hour capture limit ends a run **Timed out**; a station restart ends it
 **Interrupted** (never resumed). A station mode switch (which restarts the
-station) is refused while a test runs.
+station) is refused while a test runs. After a run fails with its fill
+already begun, Start fill stays refused for 120 s ("The fill and dump test
+failed while its fill was starting"), so a fill accepted before the failure
+never starts late. The saved record is built outside the GSE lock (ABORT never
+waits behind it).
 
 ## Empty
 
@@ -134,7 +158,8 @@ result cards).
 `[{board, file, rows, bytes, url}]`, `daq` job status).
 
 Result fields: `id`, `started_utc_ms`, `operator`, `dump_operator` (who
-pressed Open Dump and Vent), `station_mode`,
+pressed Open Dump and Vent), `relief_opened` (the station opened Dump and Vent
+at Failed or Cancelled), `station_mode`,
 `target_kg`, `empty_rule`, `state`, `state_label`, `terminal`, `reason`,
 `dump_by` (`operator`, `cancel`, `manual_dump`, `fill_fault`),
 `aborted_from`, `times_utc_ms` (`closed`, `fill_started`, `full`, `dump`,
@@ -153,6 +178,7 @@ Dump and Vent also needs `CancelFill` (it runs Cancel fill), each with the same
 allow-list as that control. Each admitted Start or Open Dump and Vent carries
 its own request's operator and token to the command worker; nothing is staged
 before admission, so a refused request leaves nothing behind and two
-operators never mix.
+operators never mix. Start also needs the request's own bearer token (refused
+with 403 without one).
 "Launch sequence only" disables Start; the proximity lock gates Start like
 Start fill (Open Dump and Vent and End test are never gated).

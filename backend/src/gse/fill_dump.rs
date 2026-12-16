@@ -73,6 +73,14 @@ pub(crate) fn required_permission(cmd: &TelemetryCommand) -> Option<&'static str
         _ => None,
     }
 }
+/// A Start needs the operator's own session token (its fill re-authorizes
+/// it); None for every other command.
+pub(crate) fn token_refusal(cmd: &TelemetryCommand, token: Option<&str>) -> Option<&'static str> {
+    (matches!(cmd, TelemetryCommand::StartFillDumpTest) && token.is_none_or(str::is_empty))
+        .then_some(TOKEN_REFUSAL)
+}
+pub(crate) const TOKEN_REFUSAL: &str =
+    "the fill and dump test's Start needs the operator's own signed-in session";
 /// Binds an admitted Start or Open Dump and Vent to its own request's
 /// operator, just before it is queued. Every other command is unchanged.
 pub(crate) fn bind_request(
@@ -106,6 +114,10 @@ pub(crate) struct Run {
     pub(super) mode: String,
     pub(super) authority: Option<StartAuthority>,
     pub(super) fill_spawned: bool,
+    /// The run reached its hold (where the optional disconnect is offered).
+    pub(super) held_full: bool,
+    /// Dump and Vent were opened once at Failed or Cancelled.
+    pub(super) relief_opened: bool,
     pub(super) recorded_state: Option<State>,
     pub(super) warnings: Vec<String>,
 }
@@ -118,6 +130,10 @@ impl Run {
 #[derive(Default)]
 pub(crate) struct Session {
     pub(super) run: Option<Run>,
+    /// After a run Failed with its fill already begun, Start fill stays
+    /// refused until this time (station clock), so a fill accepted before the
+    /// failure can never start late.
+    pub(super) late_fill_guard_until: Option<u64>,
 }
 impl Session {
     /// A test owns the fill: its completion must not record Armed.
@@ -141,6 +157,14 @@ impl Session {
     }
 }
 
+/// Start fill just after a run Failed with its fill already begun.
+pub(crate) const LATE_FILL_REFUSAL: &str = "The fill and dump test failed while its fill was starting; Start fill is offered again shortly";
+/// How long [`LATE_FILL_REFUSAL`] holds after the failure (longer than any
+/// fill preparation and automatic zero).
+pub(crate) const LATE_FILL_GUARD_MS: u64 = 120_000;
+/// Dump (2) and Vent (1) opened once when a run ends Failed or Cancelled.
+pub(crate) const OPEN_RELIEF: [(usize, bool); 2] = [(1, true), (2, true)];
+
 /// The refusal reason of every GSE sequence the running test does not own.
 pub(crate) const RUNNING_REFUSAL: &str =
     "Fill and dump test running: other GSE sequences are refused until the test ends";
@@ -150,6 +174,9 @@ pub(crate) const RUNNING_REFUSAL: &str =
 /// Dump and Vent, ABORT and manual valve controls are never refused here;
 /// every sequence that would move valves or record Armed is.
 pub(crate) fn sequence_refusal(session: &Session, name: &str) -> Option<&'static str> {
+    if name == "StartFill" && session.late_fill_guard_until.is_some() {
+        return Some(LATE_FILL_REFUSAL);
+    }
     let state = session.state().filter(|state| !state.terminal())?;
     let refused = match name {
         "ValveSelfTest"
@@ -191,10 +218,11 @@ pub(crate) fn confirmation(cmd: &str) -> Option<crate::layout::ActionConfirm> {
         START => (
             "Start the fill and dump test?",
             "The station closes Dump and Vent now and waits until both report closed (at most 10 s; \
-             if they do not, the test stops with the reason and nothing else is sent). It then begins \
-             the normal nitrous fill to the current fill target, which holds when full. The test never \
-             arms: Launch stays refused. Dump and Vent open only when you press Open Dump and Vent. \
-             Pause, Cancel and ABORT work at every step.",
+             if they do not, the test fails with the reason). It then begins the normal nitrous fill \
+             to the current fill target, which holds when full. The test never arms: Launch stays \
+             refused. Dump and Vent open when you press Open Dump and Vent, and the station opens \
+             them once by itself if the test fails or is cancelled part way. Pause, Cancel and ABORT \
+             work at every step.",
             "Close Dump and Vent, start fill",
         ),
         OPEN_DUMP => (
@@ -205,7 +233,8 @@ pub(crate) fn confirmation(cmd: &str) -> Option<crate::layout::ActionConfirm> {
         ),
         END => (
             "End the fill and dump test?",
-            "Ends the test now and saves its result. Nothing is sent: every valve stays as it is.",
+            "Ends the test now and saves its result. Before a dump it ends Cancelled and the station \
+             opens Dump and Vent once; while dumping or after an ABORT nothing is sent.",
             "End test",
         ),
         _ => return None,
@@ -274,9 +303,45 @@ fn signed_mass(rt: &Runtime, now: u64, target: f32) -> Option<Sample> {
     })
 }
 
+/// A launch state that refuses the Start (read without the GSE lock): a
+/// launch countdown or flight, the launch journal, or a vehicle that is
+/// armed or beyond.
+pub(super) fn launch_block(state: &AppState) -> Option<String> {
+    if matches!(
+        state.launch_clock_snapshot().kind,
+        crate::telemetry_db::LaunchClockKind::TMinus | crate::telemetry_db::LaunchClockKind::TPlus
+    ) {
+        return Some("A launch countdown or flight is active".into());
+    }
+    if let Some(reason) = launch_journal_block(&state.launch_history.lock().unwrap()) {
+        return Some(reason.into());
+    }
+    use crate::types::FlightState;
+    if matches!(
+        state.local_flight_state_snapshot(),
+        FlightState::Armed
+            | FlightState::Launch
+            | FlightState::Ascent
+            | FlightState::Coast
+            | FlightState::Apogee
+            | FlightState::Descent
+            | FlightState::Reefing
+            | FlightState::InFlight
+    ) {
+        return Some("The vehicle is armed or in flight".into());
+    }
+    None
+}
+
 /// Why the confirmed Start is refused now. `start_fill` is whether the
-/// station would admit `StartFill` itself (checked by the caller first).
-pub(super) fn start_refusal(rt: &Runtime, start_fill: bool, abort: bool) -> Option<String> {
+/// station would admit `StartFill` itself (checked by the caller first);
+/// `launch` is [`launch_block`].
+pub(super) fn start_refusal(
+    rt: &Runtime,
+    start_fill: bool,
+    abort: bool,
+    launch: Option<String>,
+) -> Option<String> {
     if !mode_allows(crate::runtime_mode::current()) {
         return Some(
             "The fill and dump test runs only in the Test Fire, Testing and HITL modes".into(),
@@ -287,6 +352,27 @@ pub(super) fn start_refusal(rt: &Runtime, start_fill: bool, abort: bool) -> Opti
     }
     if abort {
         return Some("Clear the ABORT before starting the fill and dump test".into());
+    }
+    if let Some(reason) = launch {
+        return Some(format!("{reason}: the fill and dump test is refused"));
+    }
+    // An armed station (fill target reached, or launch qualified) keeps
+    // Launch allowed; the test never starts from there.
+    if !crate::runtime_mode::is_hitl()
+        && (rt
+            .operational
+            .saved
+            .qualification
+            .completed(Milestone::FillTarget)
+            || rt.operational.saved.qualification.launch_qualified())
+    {
+        return Some(
+            "The station is armed (fill target reached): reset the operation checks before the fill and dump test"
+                .into(),
+        );
+    }
+    if rt.fill_dump.late_fill_guard_until.is_some() {
+        return Some(LATE_FILL_REFUSAL.into());
     }
     if rt.cold_flow.is_some() || rt.turbocharge.is_some() {
         return Some("Another GSE sequence is running".into());
@@ -323,7 +409,8 @@ pub(super) fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Optio
                 .unwrap_or(true)
                 && !fill_resume_awaits_retirement(state);
             let abort = state.abort_indicator_latched();
-            start_refusal(&state.gse.lock().unwrap(), start_fill, abort).is_none()
+            let launch = launch_block(state);
+            start_refusal(&state.gse.lock().unwrap(), start_fill, abort, launch).is_none()
         }
         TelemetryCommand::OpenDumpForTest => {
             let cancel =
@@ -338,6 +425,18 @@ pub(super) fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Optio
                 .as_ref()
                 .is_some_and(|run| run.controller.end_refusal(engine_view(&rt)).is_none())
         }
+        // The test's optional fill-line disconnect at its hold (its own
+        // grant; the launch path's RetractPlumbing rules are unchanged).
+        TelemetryCommand::RetractPlumbing => {
+            let input = retract_input(state);
+            let rt = state.gse.lock().unwrap();
+            if rt.fill_dump.state() != Some(State::HoldFull) {
+                return None;
+            }
+            let input = rt.input(input.0, input.1);
+            // Offered: granted. Otherwise the usual rules decide.
+            return retract_offered(state, &rt, input).then_some(true);
+        }
         other => {
             let rt = state.gse.lock().unwrap();
             return sequence_refusal(&rt.fill_dump, crate::sequences::command_name(other))
@@ -345,13 +444,22 @@ pub(super) fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Optio
         }
     })
 }
+fn retract_input(state: &AppState) -> (bool, bool) {
+    let policy = state.action_policy_snapshot();
+    (prelaunch(state), interlock(state, &policy))
+}
 
 /// The disabled reason of each test control (None when enabled).
-fn control_reasons(state: &AppState) -> [(&'static str, Option<String>); 3] {
+/// `retract_input` is (prelaunch, interlock) of the policy being decorated.
+fn control_reasons(
+    state: &AppState,
+    retract_input: (bool, bool),
+) -> ([(&'static str, Option<String>); 3], bool) {
     let start_fill = super::command_allowed(state, &TelemetryCommand::StartFill).unwrap_or(true)
         && !fill_resume_awaits_retirement(state);
     let cancel = super::command_allowed(state, &TelemetryCommand::CancelFill) != Some(false);
     let abort = state.abort_indicator_latched();
+    let launch = launch_block(state);
     let degraded = {
         let rt = state.gse.lock().unwrap();
         overpressure::degraded_refusal(&rt, &TelemetryCommand::StartFillDumpTest)
@@ -363,7 +471,8 @@ fn control_reasons(state: &AppState) -> [(&'static str, Option<String>); 3] {
                 .filter(|allowed| !allowed)
                 .map(|_| "The tank overpressure latch owns the valves".to_string())
         })
-        .or_else(|| start_refusal(&rt, start_fill, abort));
+        .or_else(|| start_refusal(&rt, start_fill, abort, launch));
+    let retract = retract_offered(state, &rt, rt.input(retract_input.0, retract_input.1));
     let run = rt
         .fill_dump
         .run
@@ -384,7 +493,7 @@ fn control_reasons(state: &AppState) -> [(&'static str, Option<String>); 3] {
             .end_refusal(engine_view(&rt))
             .map(str::to_owned),
     };
-    [(START, start), (OPEN_DUMP, open), (END, end)]
+    ([(START, start), (OPEN_DUMP, open), (END, end)], retract)
 }
 
 /// Adds the three test controls (only in the modes that run the test).
@@ -406,7 +515,18 @@ pub(super) fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
         return;
     }
     let active = state.gse.lock().unwrap().fill_dump.state();
-    for (cmd, reason) in control_reasons(state) {
+    let retract_input = (prelaunch(state), interlock(state, policy));
+    let (reasons, retract) = control_reasons(state, retract_input);
+    // The test's optional fill-line disconnect at its hold.
+    if retract {
+        for control in &mut policy.controls {
+            if control.cmd == "RetractPlumbing" {
+                control.enabled = true;
+                control.disabled_reason = None;
+            }
+        }
+    }
+    for (cmd, reason) in reasons {
         let reason = reason.or_else(|| {
             crate::sequence_access::disabled_command(state, cmd)
                 .then(|| crate::sequence_access::DISABLED_REASON.to_string())
@@ -446,6 +566,66 @@ pub(super) fn retract_offered(state: &AppState, rt: &Runtime, input: Inputs) -> 
         && rt
             .fresh_mass(input.now_ms)
             .is_some_and(|m| rt.engine.config.launch_mass_ready(m.value, target))
+}
+
+/// The command worker's hook (DISPATCH held): the hold's optional
+/// fill-line disconnect, then the three test commands and the running test's
+/// sequence refusals. True when `cmd` was consumed here.
+pub(super) fn handle_command(
+    state: &Arc<AppState>,
+    cmd: &TelemetryCommand,
+    origin: Option<crate::actuator_plumbing::MotionOrigin>,
+) -> bool {
+    if matches!(cmd, TelemetryCommand::RetractPlumbing)
+        && !crate::runtime_mode::is_hitl()
+        && !crate::runtime_mode::is_test_fire_or_igt()
+        && state.gse.lock().unwrap().fill_dump.state() == Some(State::HoldFull)
+    {
+        disconnect_under_dispatch(state, origin);
+        return true;
+    }
+    handle_under_dispatch(state, cmd)
+}
+
+/// The test's optional fill-line disconnect: one plumbing retract, sent only
+/// while the hold still offers it. It never touches the launch QD state.
+fn disconnect_under_dispatch(
+    state: &Arc<AppState>,
+    origin: Option<crate::actuator_plumbing::MotionOrigin>,
+) {
+    if let Err(message) = crate::actuator_plumbing::motion_ready(state) {
+        state.add_notification(message);
+        return;
+    }
+    let Some(router) = state.topology_router.get() else {
+        state.add_temporary_notification("Fill-line disconnect refused: no hardware router");
+        return;
+    };
+    let input = retract_input(state);
+    let mut rt = state.gse.lock().unwrap();
+    let input = rt.input(input.0, input.1);
+    if !retract_offered(state, &rt, input) {
+        drop(rt);
+        state.add_temporary_notification(
+            "Fill-line disconnect refused: the hold no longer offers it (mass window or interlocks)",
+        );
+        return;
+    }
+    match crate::gse::queue_plumbing_under_dispatch_with_stop_fence(state, router, origin, true) {
+        Ok(()) => {
+            rt.effects_queued = true;
+            drop(rt);
+            state.set_pending_umbilical_valve_state(
+                crate::rocket_commands::ActuatorBoardCommands::RetractPlumbing as u8,
+                true,
+            );
+            state.add_notification("Fill and dump test: fill-line disconnect sent");
+        }
+        Err(error) => {
+            drop(rt);
+            state.add_notification(format!("Fill-line disconnect was not sent: {error}"));
+        }
+    }
 }
 
 /// Handles the three test commands inside the command worker (DISPATCH held).
@@ -514,14 +694,20 @@ fn start_under_dispatch(state: &Arc<AppState>, authority: Option<StartAuthority>
     let start_fill = super::command_allowed(state, &TelemetryCommand::StartFill).unwrap_or(true)
         && !fill_resume_awaits_retirement(state);
     let abort = state.abort_indicator_latched();
+    let launch = launch_block(state);
     let target = state.fill_targets_snapshot().nitrous.target_mass_kg;
     let utc = crate::telemetry_task::get_current_timestamp_ms() as i64;
     let started = {
         let mut rt = state.gse.lock().unwrap();
-        if let Some(reason) = start_refusal(&rt, start_fill, abort) {
+        if let Some(reason) = start_refusal(&rt, start_fill, abort, launch) {
             Err(reason)
         } else if authority.is_none() {
             Err("the operator's Start was not current; press Start again".into())
+        } else if authority
+            .as_ref()
+            .is_some_and(|a| a.token.as_deref().is_none_or(str::is_empty))
+        {
+            Err(TOKEN_REFUSAL.into())
         } else {
             let now = rt.now();
             match Controller::start(now, target, empty_rule()) {
@@ -539,6 +725,8 @@ fn start_under_dispatch(state: &Arc<AppState>, authority: Option<StartAuthority>
                             .to_owned(),
                         authority,
                         fill_spawned: false,
+                        held_full: false,
+                        relief_opened: false,
                         recorded_state: None,
                         warnings: Vec::new(),
                     });
@@ -631,6 +819,17 @@ pub(super) fn fill_completed(rt: &mut Runtime, now: u64, target: f32) {
 /// Every station tick, before any sequence logic. Observes only.
 pub(super) fn observe(state: &Arc<AppState>) {
     records::mark_interrupted_once(state);
+    {
+        let mut rt = state.gse.lock().unwrap();
+        let now = rt.now();
+        if rt
+            .fill_dump
+            .late_fill_guard_until
+            .is_some_and(|until| now >= until)
+        {
+            rt.fill_dump.late_fill_guard_until = None;
+        }
+    }
     let abort = state.abort_indicator_latched();
     let target = state.fill_targets_snapshot().nitrous.target_mass_kg;
     let notices = {
@@ -673,10 +872,15 @@ pub(super) fn observe(state: &Arc<AppState>) {
 }
 
 /// Saves the record on every state change, begins the fill once Dump and
-/// Vent report closed, and ends the capture at a terminal state.
+/// Vent report closed, resets the QD state once the test leaves its hold,
+/// opens Dump and Vent once on Failed or Cancelled, and ends the capture at a
+/// terminal state.
 fn after_change(state: &Arc<AppState>) {
-    let (record, begin_fill, end_capture) = {
-        let mut rt = state.gse.lock().unwrap();
+    let abort = state.abort_indicator_latched();
+    let (snapshot, number, begin_fill, end_capture, open_relief) = {
+        let mut guard = state.gse.lock().unwrap();
+        let rt = &mut *guard;
+        let now = rt.now();
         let Some(run) = rt.fill_dump.run.as_mut() else {
             return;
         };
@@ -690,17 +894,71 @@ fn after_change(state: &Arc<AppState>) {
         if run.recorded_state == Some(current) && begin_fill.is_none() {
             return;
         }
+        let entered = run.recorded_state != Some(current);
         run.recorded_state = Some(current);
+        // The hold's optional disconnect may have left the QD Ready: once the
+        // test leaves the hold (or ends) nothing of it stays for a later
+        // Launch, which then needs its own retract and settle as before.
+        if current != State::HoldFull && (run.held_full || current.terminal()) {
+            run.held_full = false;
+            rt.operational.qd = QdWait::default();
+            rt.operational.qd_launch_admission = None;
+            rt.operational.qd_dispatch_stamp = None;
+        }
+        if current == State::HoldFull {
+            run.held_full = true;
+        }
+        // A failure after the fill was begun: a fill accepted before it
+        // must never start late.
+        if entered && current == State::Failed && run.fill_spawned {
+            rt.fill_dump.late_fill_guard_until = Some(now.saturating_add(LATE_FILL_GUARD_MS));
+        }
+        let Some(run) = rt.fill_dump.run.as_mut() else {
+            return;
+        };
+        // Failed or Cancelled part way: Dump and Vent open once (ABORT wins:
+        // its own valve handling stays untouched).
+        let open_relief = (entered
+            && matches!(current, State::Failed | State::Cancelled)
+            && !run.relief_opened
+            && !abort)
+            .then(|| {
+                run.relief_opened = true;
+                run.controller
+                    .reason()
+                    .unwrap_or(current.label())
+                    .to_owned()
+            });
         let end_capture = current
             .terminal()
             .then(|| (run.id.clone(), run.controller.state().label().to_owned()));
         (
-            (records::next_save(), records::record(run)),
+            records::snapshot(run),
+            records::next_save(),
             begin_fill,
             end_capture,
+            open_relief.map(|reason| (current, reason)),
         )
     };
-    records::save_async(state, record);
+    if let Some((end, reason)) = open_relief {
+        log::warn!(
+            "Fill and dump test {}: opening Dump and Vent once ({reason})",
+            end.label()
+        );
+        apply(
+            state,
+            Effects {
+                valves: OPEN_RELIEF.to_vec(),
+                notification: None,
+            },
+        );
+        state.add_notification(format!(
+            "Fill and dump test {}: opening Dump and Vent ({reason})",
+            end.label().to_lowercase()
+        ));
+    }
+    // Built outside the GSE lock: ABORT never waits behind the series.
+    records::save_async(state, (number, snapshot.into_record()));
     if let Some((key, result)) = end_capture {
         crate::recording_store::end(
             state,

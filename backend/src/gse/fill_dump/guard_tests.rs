@@ -36,7 +36,7 @@ const KEPT: [TelemetryCommand; 12] = [
 
 /// A station with a running test in `target`, reached through its real
 /// transitions.
-async fn in_state(target: State) -> Arc<AppState> {
+pub(super) async fn in_state(target: State) -> Arc<AppState> {
     let state = crate::gse::operational_policy::tests::fixture().await;
     state.gse.lock().unwrap().test_now_ms = Some(1_000);
     begin(&state);
@@ -64,11 +64,11 @@ fn filling(state: &Arc<AppState>) {
     advance(state, 200, false, 0.0, 0.0);
     observe(state);
 }
-fn manual_dump(state: &Arc<AppState>) {
+pub(super) fn manual_dump(state: &Arc<AppState>) {
     advance(state, 200, true, 5.0, 700.0);
     observe(state);
 }
-fn abort(state: &Arc<AppState>) {
+pub(super) fn abort(state: &Arc<AppState>) {
     state.set_abort_indicator_latched(true);
     observe(state);
 }
@@ -213,7 +213,7 @@ async fn nothing_records_armed_in_any_active_state() {
     }
 }
 
-fn named(username: &str) -> crate::auth::AuthPrincipal {
+pub(super) fn named(username: &str) -> crate::auth::AuthPrincipal {
     let mut principal = principal();
     principal.username = Some(username.into());
     principal
@@ -287,30 +287,7 @@ async fn each_start_carries_its_own_requests_operator() {
 async fn open_dump_records_its_own_requests_operator_and_needs_one() {
     let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
     let state = hitl_state().await;
-    // A command router with a Valve Board side that accepts every packet.
-    let router = Arc::new(sedsnet::router::Router::new(
-        sedsnet::router::RouterConfig::new([]).with_sender("GS"),
-    ));
-    let valve_side = router.add_side_packed_with_options(
-        "umbilical_comms",
-        |_| Ok(()),
-        sedsnet::router::RouterSideOptions {
-            reliable_enabled: true,
-            link_local_enabled: true,
-            ..Default::default()
-        },
-    );
-    let discovery = sedsnet::discovery::build_discovery_announce(
-        crate::types::Board::ValveBoard.sender_id(),
-        123,
-        &[crate::telemetry_schema::endpoint("VALVE_BOARD")],
-    )
-    .unwrap();
-    router
-        .rx_packed_from_side(&sedsnet::wire_format::pack_packet(&discovery), valve_side)
-        .unwrap();
-    router.process_all_queues_with_timeout(0).unwrap();
-    let _ = state.topology_router.set(router);
+    install_router(&state);
     to_hold(&state);
     // Unbound: refused, nothing sent.
     assert!(handle_under_dispatch(
@@ -362,4 +339,33 @@ fn the_testing_command_list_is_the_normal_list_plus_the_test() {
     let testing = crate::types::client_command_names(Mode::Testing);
     assert_eq!(&testing[..normal.len()], normal);
     assert_eq!(&testing[normal.len()..], COMMANDS);
+}
+
+/// A command router with a Valve Board side that accepts every packet, so
+/// valve commands are queued (and their pending states set).
+pub(super) fn install_router(state: &AppState) {
+    // A command router with a Valve Board side that accepts every packet.
+    let router = Arc::new(sedsnet::router::Router::new(
+        sedsnet::router::RouterConfig::new([]).with_sender("GS"),
+    ));
+    let valve_side = router.add_side_packed_with_options(
+        "umbilical_comms",
+        |_| Ok(()),
+        sedsnet::router::RouterSideOptions {
+            reliable_enabled: true,
+            link_local_enabled: true,
+            ..Default::default()
+        },
+    );
+    let discovery = sedsnet::discovery::build_discovery_announce(
+        crate::types::Board::ValveBoard.sender_id(),
+        123,
+        &[crate::telemetry_schema::endpoint("VALVE_BOARD")],
+    )
+    .unwrap();
+    router
+        .rx_packed_from_side(&sedsnet::wire_format::pack_packet(&discovery), valve_side)
+        .unwrap();
+    router.process_all_queues_with_timeout(0).unwrap();
+    let _ = state.topology_router.set(router);
 }

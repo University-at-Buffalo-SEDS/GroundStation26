@@ -35,13 +35,14 @@ fn summary(run: &Run) -> serde_json::Value {
         "started_utc_ms": run.started_utc_ms,
         "operator": run.operator,
         "dump_operator": run.dump_operator,
+        "relief_opened": run.relief_opened,
         "station_mode": run.mode,
         "target_kg": c.target_kg(),
         "empty_rule": c.rule(),
         "state": c.state(),
         "state_label": c.state().label(),
         "terminal": c.state().terminal(),
-        "reason": c.reason(),
+        "reason": reason(run),
         "dump_by": c.dump_by(),
         "aborted_from": c.aborted_from(),
         "times_utc_ms": {
@@ -83,9 +84,40 @@ fn summary(run: &Run) -> serde_json::Value {
 
 /// The saved record: the summary plus the plot series.
 pub(super) fn record(run: &Run) -> serde_json::Value {
-    let mut value = summary(run);
-    value["series"] = serde_json::to_value(run.controller.series()).unwrap_or_default();
-    value
+    snapshot(run).into_record()
+}
+/// What a record needs, copied under the GSE lock; serialized outside it.
+pub(super) struct Snapshot {
+    summary: serde_json::Value,
+    series: Vec<gse_sequence::fill_dump::Point>,
+}
+pub(super) fn snapshot(run: &Run) -> Snapshot {
+    Snapshot {
+        summary: summary(run),
+        series: run.controller.series().to_vec(),
+    }
+}
+impl Snapshot {
+    pub(super) fn into_record(self) -> serde_json::Value {
+        let mut value = self.summary;
+        value["series"] = serde_json::to_value(&self.series).unwrap_or_default();
+        value
+    }
+}
+/// The prompt of a run the station restart interrupted: nothing is sent.
+pub(crate) const INTERRUPTED_PROMPT: &str = "The station restarted during the test. Dump and Vent were not opened automatically: open Dump and Vent by hand if the tank may hold nitrous.";
+
+/// The run's reason, saying when the station opened Dump and Vent at the end.
+fn reason(run: &Run) -> Option<String> {
+    let c = &run.controller;
+    if run.relief_opened {
+        let reason = c
+            .reason()
+            .unwrap_or(c.state().label())
+            .trim_end_matches('.');
+        return Some(format!("{reason}. The station opened Dump and Vent once."));
+    }
+    c.reason().map(str::to_owned)
 }
 
 /// Operator prompt for the live card.
@@ -124,7 +156,7 @@ fn prompt(run: &Run, now: u64) -> Option<String> {
             }
         }
         State::Empty => "Tank empty. Dump and Vent stay open; results saved.".into(),
-        _ => return c.reason().map(str::to_owned),
+        _ => return reason(run),
     })
 }
 
@@ -203,7 +235,8 @@ pub(super) fn mark_interrupted(dir: &Path, keep: Option<&str>) {
         value["state"] = serde_json::json!(State::Interrupted);
         value["state_label"] = serde_json::json!(State::Interrupted.label());
         value["terminal"] = serde_json::json!(true);
-        value["reason"] = serde_json::json!("The station restarted during the test");
+        value["reason"] = serde_json::json!(INTERRUPTED_PROMPT);
+        value["prompt"] = serde_json::json!(INTERRUPTED_PROMPT);
         let bytes = serde_json::to_vec_pretty(&value).unwrap_or_default();
         let _ = crate::recording_store::write_atomic(&path, &bytes);
     }
