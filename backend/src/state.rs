@@ -203,6 +203,8 @@ pub struct AppState {
     pub alert_ack_tx: broadcast::Sender<AlertAckStateMsg>,
     /// A recorded disconnection acknowledgement changed. Viewers reload their authorized list.
     pub disconnection_notes_tx: broadcast::Sender<()>,
+    /// A shared alert occurrence review was recorded. Viewers reload `GET /api/alerts/reviews`.
+    pub alert_reviews_tx: broadcast::Sender<()>,
 
     /// Dashboard reset events → frontend
     pub dashboard_reset_tx: broadcast::Sender<()>,

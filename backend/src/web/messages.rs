@@ -27,6 +27,8 @@ pub enum WsOutMsg {
     AlertAckState(AlertAckStateMsg),
     AlertConditions(crate::alert_conditions::Snapshot),
     DisconnectionNotesChanged,
+    /// A shared alert occurrence review was recorded: reread `GET /api/alerts/reviews`.
+    AlertReviewsChanged,
     BoardAbort(crate::board_abort::Snapshot),
     BoardStatus(BoardStatusMsg),
     NetworkTopology(NetworkTopologyMsg),

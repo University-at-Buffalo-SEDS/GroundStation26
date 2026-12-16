@@ -37,6 +37,7 @@ pub(super) async fn ensure_auth_sessions_table(db: &sqlx::SqlitePool) -> anyhow:
     }
 
     crate::web::disconnections::initialize(db).await?;
+    crate::web::alert_reviews::initialize(db).await?;
     Ok(())
 }
 /// Waits for process termination signals and then fan-outs the app-wide shutdown request.

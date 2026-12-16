@@ -1,0 +1,193 @@
+//! Shared occurrence reviews: synthetic conditions, no boards, no commands.
+use super::*;
+use crate::alert_conditions::{BoardKey, ConditionState, Key};
+use axum::http::Request;
+use tower::ServiceExt;
+
+async fn call(
+    app: &axum::Router,
+    headers: &HeaderMap,
+    data: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let payload = data
+        .as_ref()
+        .map(serde_json::Value::to_string)
+        .unwrap_or_default();
+    let mut req = Request::builder()
+        .method(if data.is_some() { "POST" } else { "GET" })
+        .uri("/api/alerts/reviews")
+        .body(Body::from(payload))
+        .unwrap();
+    *req.headers_mut() = headers.clone();
+    req.headers_mut()
+        .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    let response = app.clone().oneshot(req).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    (status, serde_json::from_slice(&body).unwrap_or_default())
+}
+
+fn make_admin(dir: &std::path::Path) {
+    let path = dir.join("auth.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["users"][0]["roles"] = serde_json::json!(["admin"]);
+    std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
+}
+
+fn occurrence(state: &AppState, key: Key) -> (String, String, ConditionState) {
+    let records = state.alert_conditions.snapshot().records;
+    let row = records
+        .iter()
+        .find(|r| r.key == key.wire() && r.state != ConditionState::Resolved)
+        .or_else(|| records.iter().find(|r| r.key == key.wire()))
+        .expect("synthetic condition")
+        .clone();
+    (row.authority, row.occurrence_id, row.state)
+}
+
+fn select(id: &(String, String, ConditionState), action: &str) -> serde_json::Value {
+    serde_json::json!({"authority":id.0,"occurrence_id":id.1,"action":action})
+}
+
+#[tokio::test]
+async fn an_acknowledgement_is_shared_once_kept_with_its_reviewer_and_changes_no_condition() {
+    let (_dir, state, mut commands, headers) = command_dispatch_tests::preauth_fixture().await;
+    crate::alert_condition_runtime::restore_empty_for_test(&state);
+    let key = Key::StationHeartbeatEnqueue;
+    crate::alert_condition_runtime::observe(
+        &state,
+        key,
+        ConditionState::Active,
+        "Synthetic queue".into(),
+        10,
+    );
+    let app = super::router(state.clone(), String::new());
+    let (status, empty) = call(&app, &headers, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty["can_review"], true);
+    assert_eq!(empty["can_review_outages"], false);
+    assert_eq!(empty["reviews"], serde_json::json!([]));
+
+    let id = occurrence(&state, key);
+    let before = state.alert_conditions.snapshot();
+    let mut hints = state.alert_reviews_tx.subscribe();
+    let (status, first) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["review"]["reviewed_by"], "operator");
+    assert_eq!(first["review"]["action"], "acknowledge");
+    assert_eq!(first["review"]["occurrence_id"], id.1);
+    assert!(hints.try_recv().is_ok(), "other viewers are told at once");
+    let (_, again) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    assert_eq!(again["review"], first["review"], "the first reviewer stays");
+    assert!(hints.try_recv().is_err(), "a repeat is not news");
+    let (_, listed) = call(&app, &headers, None).await;
+    assert_eq!(listed["reviews"][0], first["review"]);
+
+    let after = state.alert_conditions.snapshot();
+    assert_eq!(
+        after.records, before.records,
+        "an acknowledgement is audit only"
+    );
+    assert!(matches!(
+        commands.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+
+    // An active condition cannot be dismissed; once resolved it can, and a
+    // recurrence is a new occurrence with no review.
+    assert_eq!(
+        call(&app, &headers, Some(select(&id, "dismiss"))).await.1["code"],
+        "still_active"
+    );
+    crate::alert_condition_runtime::observe(&state, key, ConditionState::Resolved, "".into(), 20);
+    assert_eq!(
+        call(&app, &headers, Some(select(&id, "acknowledge")))
+            .await
+            .1["code"],
+        "already_resolved"
+    );
+    let (status, dismissed) = call(&app, &headers, Some(select(&id, "dismiss"))).await;
+    assert_eq!(status, StatusCode::OK, "{dismissed}");
+    assert_eq!(dismissed["review"]["action"], "dismiss");
+    crate::alert_condition_runtime::observe(
+        &state,
+        key,
+        ConditionState::Active,
+        "Again".into(),
+        30,
+    );
+    let recurrence = occurrence(&state, key);
+    assert_ne!(recurrence.1, id.1);
+    let (_, listed) = call(&app, &headers, None).await;
+    assert!(
+        listed["reviews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["occurrence_id"] != recurrence.1),
+        "a recurrence alerts again"
+    );
+    assert!(matches!(
+        commands.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
+async fn board_outages_need_an_administrator_and_unknown_occurrences_are_refused() {
+    let (dir, state, _commands, headers) = command_dispatch_tests::preauth_fixture().await;
+    crate::alert_condition_runtime::restore_empty_for_test(&state);
+    let key = Key::BoardOffline(BoardKey::Vb);
+    crate::alert_condition_runtime::observe(
+        &state,
+        key,
+        ConditionState::Active,
+        "Synthetic outage".into(),
+        10,
+    );
+    let app = super::router(state.clone(), String::new());
+    let id = occurrence(&state, key);
+    let (status, refused) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(refused["code"], "admin_required");
+    let unknown = (id.0.clone(), format!("{}:999", id.0), id.2);
+    assert_eq!(
+        call(&app, &headers, Some(select(&unknown, "acknowledge")))
+            .await
+            .1["code"],
+        "occurrence_changed"
+    );
+    make_admin(&dir.0);
+    assert_eq!(
+        call(&app, &headers, None).await.1["can_review_outages"],
+        true
+    );
+    let (status, saved) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert!(
+        state
+            .alert_conditions
+            .snapshot()
+            .records
+            .iter()
+            .any(|r| r.key == key.wire() && r.state == ConditionState::Active),
+        "the outage stays active and visible"
+    );
+}
+
+#[tokio::test]
+async fn anonymous_viewers_have_no_name_to_record() {
+    let (_dir, state, _commands, _headers) = command_dispatch_tests::preauth_fixture().await;
+    let app = super::router(state, String::new());
+    let (status, _) = call(
+        &app,
+        &HeaderMap::new(),
+        Some(serde_json::json!({"authority":"a","occurrence_id":"a:1","action":"acknowledge"})),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED),
+        "{status}"
+    );
+}

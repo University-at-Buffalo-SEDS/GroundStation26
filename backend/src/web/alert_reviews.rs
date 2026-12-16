@@ -1,0 +1,233 @@
+//! Shared reviews of individual alert occurrences: who acknowledged or
+//! dismissed which occurrence, and when. A review is an audit row and a hint to
+//! every viewer. It sends no command and changes no condition, protection or
+//! board state: an acknowledged active condition stays active and visible.
+use super::*;
+use crate::alert_conditions::{ConditionState, Record};
+use serde_json::json;
+use sqlx::SqlitePool;
+
+/// The two reviews a viewer can share. Acknowledge applies to a condition that
+/// is active or not confirmed since a restart (Unknown); Dismiss removes a
+/// resolved condition from every viewer's list.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Action {
+    Acknowledge,
+    Dismiss,
+}
+
+impl Action {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Acknowledge => "acknowledge",
+            Self::Dismiss => "dismiss",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Selection {
+    authority: String,
+    occurrence_id: String,
+    action: Action,
+}
+
+#[derive(Serialize, sqlx::FromRow, PartialEq, Debug)]
+struct Review {
+    authority: String,
+    occurrence_id: String,
+    source: String,
+    action: String,
+    reviewed_by: String,
+    reviewed_at_ms: i64,
+}
+
+fn refuse(status: StatusCode, code: &str, reason: &str) -> Response {
+    (status, Json(json!({"code":code, "reason":reason}))).into_response()
+}
+
+fn storage_failure(_: sqlx::Error) -> Response {
+    refuse(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "audit_unavailable",
+        "The review record is unavailable.",
+    )
+}
+
+pub(crate) async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS alert_occurrence_reviews (
+        authority TEXT NOT NULL, occurrence_id TEXT NOT NULL, action TEXT NOT NULL,
+        source TEXT NOT NULL, condition_key TEXT NOT NULL,
+        reviewed_at_ms INTEGER NOT NULL, reviewed_by TEXT NOT NULL,
+        PRIMARY KEY (authority, occurrence_id, action))",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A board outage row (its own `board_offline:` key, or an error the station
+/// names as that outage) keeps the administrator rule of the disconnection note.
+fn board_outage(record: &Record) -> bool {
+    record.key.starts_with("board_offline:")
+        || record
+            .cause_id
+            .as_deref()
+            .is_some_and(|cause| cause.starts_with("board_offline:"))
+}
+
+/// Who may share a review: a signed-in viewer under the alert acknowledgement
+/// permission (viewing data, as for `POST /api/alerts/ack`). Anonymous access
+/// has no name to record.
+fn reviewer(user: &crate::auth::AuthPrincipal) -> Option<&str> {
+    user.username
+        .as_deref()
+        .filter(|name| !name.is_empty() && !user.anonymous)
+}
+
+async fn reviews_for(pool: &SqlitePool, records: &[Record]) -> Result<Vec<Review>, sqlx::Error> {
+    let mut found = Vec::new();
+    for record in records {
+        let rows: Vec<Review> = sqlx::query_as(
+            "SELECT authority, occurrence_id, source, action, reviewed_by, reviewed_at_ms
+            FROM alert_occurrence_reviews WHERE authority = ? AND occurrence_id = ?
+            ORDER BY action",
+        )
+        .bind(&record.authority)
+        .bind(&record.occurrence_id)
+        .fetch_all(pool)
+        .await?;
+        found.extend(rows);
+    }
+    Ok(found)
+}
+
+/// `GET /api/alerts/reviews`: the shared reviews of the occurrences in the
+/// current condition snapshot, and whether this caller may add one.
+pub(super) async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let user = match authorize_headers(&state, &headers, Permission::ViewData).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let records = state.alert_conditions.snapshot().records;
+    let reviews = match reviews_for(&state.auth_db, &records).await {
+        Ok(reviews) => reviews,
+        Err(error) => return storage_failure(error),
+    };
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "version":1,
+            "can_review":reviewer(&user).is_some(),
+            "can_review_outages":reviewer(&user).is_some() && user.is_admin(),
+            "reviews":reviews,
+        })),
+    )
+        .into_response()
+}
+
+/// `POST /api/alerts/reviews`: record one review of one current occurrence.
+/// Repeating it keeps the first reviewer and station time.
+pub(super) async fn review(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Selection>,
+) -> Response {
+    let user = match authorize_headers(&state, &headers, Permission::ViewData).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(name) = reviewer(&user) else {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "sign_in_required",
+            "Sign in to acknowledge or dismiss for every viewer.",
+        );
+    };
+    let Some(record) = state
+        .alert_conditions
+        .snapshot()
+        .records
+        .into_iter()
+        .find(|r| r.authority == body.authority && r.occurrence_id == body.occurrence_id)
+    else {
+        return refuse(
+            StatusCode::CONFLICT,
+            "occurrence_changed",
+            "This alert is no longer listed by the station.",
+        );
+    };
+    match (body.action, record.state) {
+        (Action::Acknowledge, ConditionState::Resolved) => {
+            return refuse(
+                StatusCode::CONFLICT,
+                "already_resolved",
+                "This condition has resolved. Dismiss it instead.",
+            );
+        }
+        (Action::Dismiss, ConditionState::Active | ConditionState::Unknown) => {
+            return refuse(
+                StatusCode::CONFLICT,
+                "still_active",
+                "Only a resolved condition can be dismissed. Acknowledge it instead.",
+            );
+        }
+        _ => {}
+    }
+    if body.action == Action::Acknowledge && board_outage(&record) && !user.is_admin() {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "admin_required",
+            "Administrator access is required to acknowledge a board outage.",
+        );
+    }
+    let insert = sqlx::query(
+        "INSERT INTO alert_occurrence_reviews
+        (authority, occurrence_id, action, source, condition_key, reviewed_at_ms, reviewed_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(authority, occurrence_id, action) DO NOTHING",
+    )
+    .bind(&record.authority)
+    .bind(&record.occurrence_id)
+    .bind(body.action.wire())
+    .bind(&record.source)
+    .bind(&record.key)
+    .bind(super::alerts::now_ms_i64())
+    .bind(name)
+    .execute(&state.auth_db)
+    .await;
+    match insert {
+        Ok(result) if result.rows_affected() > 0 => {
+            let _ = state.alert_reviews_tx.send(());
+        }
+        Ok(_) => {}
+        Err(error) => return storage_failure(error),
+    }
+    let saved: Option<Review> = match sqlx::query_as(
+        "SELECT authority, occurrence_id, source, action, reviewed_by, reviewed_at_ms
+        FROM alert_occurrence_reviews WHERE authority = ? AND occurrence_id = ? AND action = ?",
+    )
+    .bind(&record.authority)
+    .bind(&record.occurrence_id)
+    .bind(body.action.wire())
+    .fetch_optional(&state.auth_db)
+    .await
+    {
+        Ok(saved) => saved,
+        Err(error) => return storage_failure(error),
+    };
+    match saved {
+        Some(review) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({"review":review})),
+        )
+            .into_response(),
+        None => refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "audit_unavailable",
+            "The review record is unavailable.",
+        ),
+    }
+}

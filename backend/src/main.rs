@@ -507,6 +507,7 @@ async fn main() -> anyhow::Result<()> {
         alert_conditions: Arc::new(crate::alert_condition_runtime::Runtime::new()),
         alert_ack_tx: broadcast::channel(16).0,
         disconnection_notes_tx: broadcast::channel(16).0,
+        alert_reviews_tx: broadcast::channel(16).0,
         dashboard_reset_tx,
         db: Arc::new(crate::unpin::Mutex::new(db)),
         db_path: Arc::new(crate::unpin::Mutex::new("sqlite::memory:".to_string())),

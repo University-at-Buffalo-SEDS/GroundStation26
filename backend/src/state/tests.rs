@@ -67,6 +67,7 @@ pub(crate) async fn test_app_state() -> Arc<AppState> {
         alert_conditions: condition_runtime.clone(),
         alert_ack_tx: broadcast::channel(4).0,
         disconnection_notes_tx: broadcast::channel(4).0,
+        alert_reviews_tx: broadcast::channel(4).0,
         dashboard_reset_tx: broadcast::channel(4).0,
         db: Arc::new(Mutex::new(db)),
         db_path: Arc::new(Mutex::new("sqlite::memory:".to_string())),

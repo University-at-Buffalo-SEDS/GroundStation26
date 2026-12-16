@@ -25,6 +25,7 @@ pub(super) async fn handle_ws(
     let mut dashboard_reset_rx = state.dashboard_reset_tx.subscribe();
     let mut alert_ack_rx = state.alert_ack_tx.subscribe();
     let mut disconnection_notes_rx = state.disconnection_notes_tx.subscribe();
+    let mut alert_reviews_rx = state.alert_reviews_tx.subscribe();
     let mut alert_conditions_rx = state.alert_conditions.tx.subscribe();
     let mut mission_phase_rx = crate::mission_phase::subscribe();
     let mut flight_maxima_rx = crate::flight_maxima::subscribe();
@@ -388,6 +389,11 @@ pub(super) async fn handle_ws(
                 notification = disconnection_notes_rx.recv() => {
                     if matches!(notification, Err(tokio::sync::broadcast::error::RecvError::Closed)) { break; }
                     let message = serde_json::to_string(&WsOutMsg::DisconnectionNotesChanged).unwrap_or_default();
+                    if ws_out_tx.send(message).await.is_err() { break; }
+                }
+                notification = alert_reviews_rx.recv() => {
+                    if matches!(notification, Err(tokio::sync::broadcast::error::RecvError::Closed)) { break; }
+                    let message = serde_json::to_string(&WsOutMsg::AlertReviewsChanged).unwrap_or_default();
                     if ws_out_tx.send(message).await.is_err() { break; }
                 }
                 recv = alert_ack_rx.recv() => {

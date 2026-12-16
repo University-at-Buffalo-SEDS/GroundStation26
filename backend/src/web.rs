@@ -38,6 +38,7 @@ use tokio::sync::{OnceCell, mpsc};
 use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
+pub(crate) mod alert_reviews;
 mod alerts;
 mod auth_routes;
 mod calibration_routes;
@@ -99,6 +100,8 @@ fn software_command_clock_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
+#[cfg(test)]
+mod alert_reviews_tests;
 #[cfg(test)]
 mod disconnection_contract_tests;
 #[cfg(test)]
@@ -177,6 +180,10 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         .route(
             "/api/alerts/disconnections",
             get(disconnections::list).post(disconnections::acknowledge),
+        )
+        .route(
+            "/api/alerts/reviews",
+            get(alert_reviews::list).post(alert_reviews::review),
         )
         .route("/api/boards", get(get_boards))
         .merge(crate::board_recovery::routes())
