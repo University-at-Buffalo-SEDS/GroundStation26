@@ -683,6 +683,10 @@ fn the_offer_names_the_installed_flightforge_commit() {
     let body = simulator_body(&offer);
     assert_eq!(body["model"]["program_release"], "v1.4.0");
     assert_eq!(body["motor_provider"]["program_release"], "v1.4.0");
+    // The motor-prediction card names the same release and commit.
+    let card = settings::view(&offer, None);
+    assert_eq!(card["provider"]["program_release"], "v1.4.0", "{card}");
+    assert_eq!(card["provider"]["program_commit"], "0123456789ab", "{card}");
     for (tag, want) in [
         ("v1.10.0-rc.1", Some("v1.10.0-rc.1")),
         ("dev", None),

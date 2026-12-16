@@ -249,6 +249,8 @@ pub fn view(offer: &Offer, principal: Option<&AuthPrincipal>) -> Value {
                 "label": offer.label,
                 "inactive_reason": offer.inactive_reason,
                 "program_version": offer.program_version,
+                "program_commit": offer.program_commit,
+                "program_release": offer.program_release,
                 "api_version": offer.api_version,
                 "unavailable": offer.unavailable,
             },

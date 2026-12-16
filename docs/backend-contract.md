@@ -33,8 +33,10 @@ Full description: [motor-provider.md](motor-provider.md).
   Older stations omit the route (404 or the web shell): treat as `station`.
   Reasons never hold absolute paths.
 - `GET /api/station/motor-prediction` (ViewData) and `PUT` (SendCommands,
-  `{expected_revision, values: {id: string|null}}`): the provider and a
-  generic list of `select` settings (`motor_grain`, and `flightforge_motor`
+  `{expected_revision, values: {id: string|null}}`): the provider (`{id,
+  label, inactive_reason, program_version, program_commit, program_release,
+  api_version, unavailable}`; commit and release are the installed
+  FlightForge's, null when unknown) and a generic list of `select` settings (`motor_grain`, and `flightforge_motor`
   with FlightForge), each `{id, label, section, group, type, options: [{value,
   label, disabled, reason}], value, default, configured, help,
   edit_permission, editable, updated_at_ms, updated_by}`, plus `setup`
