@@ -642,7 +642,9 @@ async fn closed_admission_refuses_calibration_with_its_reason_and_next_step() {
     ) {
         return;
     }
-    for kind in 0..2 {
+    // Kind 1 (the 50 kg input) is a station input setting that closed admission
+    // does not refuse (input_setting_admission_tests); a calibration save is refused.
+    for kind in [0] {
         let (_root, state, headers, _router, _) = fixture().await;
         state
             .operator_admission_barrier
@@ -679,7 +681,9 @@ async fn real_calibration_ingress_keeps_preauth_origin_before_file_ram_and_sdk_e
         return;
     }
     let mut observations = Vec::new();
-    for kind in 0..6 {
+    // Kind 1 (the 50 kg input) needs no operator admission, so a reset does not
+    // fence it (input_setting_admission_tests).
+    for kind in [0, 2, 3, 4, 5] {
         let (_root, state, headers, router, _) = fixture().await;
         if kind >= 4 {
             let mut cfg = state.loadcell_calibration.lock().unwrap();

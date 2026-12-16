@@ -197,6 +197,22 @@ pub(super) async fn set_loadcell_calibration(
     state.broadcast_fill_targets_snapshot();
     Json(cfg).into_response()
 }
+/// The safety refusal for a station input setting (load-cell inputs, chamber
+/// PT): never while a fill/launch sequence is active. Recording and zero
+/// capture refusals stay with each handler. Operator admission (the Actions
+/// lock of an unfinished board recovery) does not apply.
+pub(super) fn input_change_refusal(
+    state: &AppState,
+    action: &str,
+) -> Option<axum::response::Response> {
+    state.operator_queue.fill_launch_active().then(|| {
+        (
+            StatusCode::CONFLICT,
+            format!("{action} is refused while a fill/launch sequence is active."),
+        )
+            .into_response()
+    })
+}
 #[derive(serde::Deserialize)]
 pub(super) struct Kg50InputRequest {
     pub(super) input: loadcell::Kg50Input,
@@ -227,7 +243,6 @@ pub(super) async fn set_chamber_pt(
     headers: HeaderMap,
     Json(req): Json<ChamberPtRequest>,
 ) -> axum::response::Response {
-    let admission_generation = crate::gse::capture_operator_origin(&state).unwrap_or(0);
     let principal = match authorize_headers(&state, &headers, Permission::ViewData).await {
         Ok(p) => p,
         Err(r) => return r,
@@ -235,9 +250,11 @@ pub(super) async fn set_chamber_pt(
     if !principal_can_edit_calibration(&principal) {
         return calibration_edit_forbidden_response();
     }
-    let Some(_claim) = crate::gse::claim_operator_dispatch(&state, admission_generation) else {
-        return admission_refused(&state, "Changing the chamber PT setting");
-    };
+    // A station input setting, not an operator action: it needs only the
+    // calibration permission, also while board recovery keeps Actions closed.
+    if let Some(refusal) = input_change_refusal(&state, "Changing the chamber PT setting") {
+        return refusal;
+    }
     {
         let mut current = state.loadcell_calibration.lock().unwrap();
         if current.chamber_pt_installed != req.installed {
@@ -415,7 +432,6 @@ pub(super) async fn set_kg50_input(
     headers: HeaderMap,
     Json(req): Json<Kg50InputRequest>,
 ) -> axum::response::Response {
-    let admission_generation = crate::gse::capture_operator_origin(&state).unwrap_or(0);
     let principal = match authorize_headers(&state, &headers, Permission::ViewData).await {
         Ok(p) => p,
         Err(r) => return r,
@@ -423,9 +439,11 @@ pub(super) async fn set_kg50_input(
     if !principal_can_edit_calibration(&principal) {
         return calibration_edit_forbidden_response();
     }
-    let Some(_claim) = crate::gse::claim_operator_dispatch(&state, admission_generation) else {
-        return admission_refused(&state, "Changing the 50 kg input");
-    };
+    // A station input setting, not an operator action: it needs only the
+    // calibration permission, also while board recovery keeps Actions closed.
+    if let Some(refusal) = input_change_refusal(&state, "Changing the 50 kg input") {
+        return refusal;
+    }
     if state.loadcell_processing.status().running {
         return (
             StatusCode::CONFLICT,
@@ -486,7 +504,6 @@ pub(super) async fn set_kg1000_input(
     headers: HeaderMap,
     Json(req): Json<Kg1000InputRequest>,
 ) -> axum::response::Response {
-    let admission_generation = crate::gse::capture_operator_origin(&state).unwrap_or(0);
     let principal = match authorize_headers(&state, &headers, Permission::ViewData).await {
         Ok(p) => p,
         Err(r) => return r,
@@ -494,9 +511,11 @@ pub(super) async fn set_kg1000_input(
     if !principal_can_edit_calibration(&principal) {
         return calibration_edit_forbidden_response();
     }
-    let Some(_claim) = crate::gse::claim_operator_dispatch(&state, admission_generation) else {
-        return admission_refused(&state, "Changing the 1000 kg input");
-    };
+    // A station input setting, not an operator action: it needs only the
+    // calibration permission, also while board recovery keeps Actions closed.
+    if let Some(refusal) = input_change_refusal(&state, "Changing the 1000 kg input") {
+        return refusal;
+    }
     if state.loadcell_processing.status().running {
         return (
             StatusCode::CONFLICT,
