@@ -207,7 +207,7 @@ pub(super) async fn handle_ws(
         if ws_out_tx
             .send(
                 serde_json::to_string(&WsOutMsg::AlertConditions(
-                    state_for_send.alert_conditions.snapshot(),
+                    state_for_send.alert_conditions.display_snapshot(),
                 ))
                 .unwrap(),
             )
@@ -383,7 +383,7 @@ pub(super) async fn handle_ws(
                     }
                 }
                 recv=alert_conditions_rx.recv()=>{
-                    let snapshot=match recv {Ok(snapshot)=>snapshot,Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>state_for_send.alert_conditions.snapshot(),Err(tokio::sync::broadcast::error::RecvError::Closed)=>break};
+                    let snapshot=match recv {Ok(snapshot)=>snapshot,Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>state_for_send.alert_conditions.display_snapshot(),Err(tokio::sync::broadcast::error::RecvError::Closed)=>break};
                     if ws_out_tx.send(serde_json::to_string(&WsOutMsg::AlertConditions(snapshot)).unwrap()).await.is_err(){break;}
                 }
                 notification = disconnection_notes_rx.recv() => {

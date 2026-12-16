@@ -16,7 +16,7 @@ pub(super) async fn get_alert_conditions(
     if let Err(response) = authorize_headers(&state, &headers, Permission::ViewData).await {
         return response;
     }
-    Json(state.alert_conditions.snapshot()).into_response()
+    Json(state.alert_conditions.display_snapshot()).into_response()
 }
 pub(super) async fn get_alerts(
     State(state): State<Arc<AppState>>,

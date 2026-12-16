@@ -83,6 +83,18 @@ impl Runtime {
             snapshot
         }
     }
+    /// What viewers are served (HTTP, WebSocket): [`Self::snapshot`] without
+    /// rows that only say a board is not connected while nothing needs it
+    /// (`alert_conditions::presence`). Display only: checkpoints, producers and
+    /// refusals never read it.
+    pub fn display_snapshot(&self) -> Snapshot {
+        let snapshot = self.registry.lock().unwrap().display_snapshot();
+        if crate::station_mode::local_mode() == crate::station_mode::Mode::TestFire {
+            snapshot.without_boards(&crate::alert_conditions::AV_BAY)
+        } else {
+            snapshot
+        }
+    }
     pub fn current_link(&self, key: Key) -> Option<ConditionLink> {
         self.registry.lock().unwrap().current_link(key)
     }
@@ -90,7 +102,7 @@ impl Runtime {
         self.registry.lock().unwrap().current_state(key)
     }
     fn broadcast(&self) {
-        let _ = self.tx.send(self.snapshot());
+        let _ = self.tx.send(self.display_snapshot());
     }
     fn failed(&self, entry: &JournalEntry, reason: String) {
         let changed = {
@@ -152,6 +164,16 @@ pub(crate) fn report_readout_source(
         .lock()
         .unwrap()
         .report_readout_source(source);
+    publish_change(state, change);
+}
+/// The station's current board presence, for the display classification only.
+pub(crate) fn report_presence(state: &AppState, presence: crate::alert_conditions::Presence) {
+    let change = state
+        .alert_conditions
+        .registry
+        .lock()
+        .unwrap()
+        .set_presence(presence);
     publish_change(state, change);
 }
 /// Drain one atomically collected producer batch. Registry mutation is one

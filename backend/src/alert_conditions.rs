@@ -228,7 +228,9 @@ pub struct Snapshot {
     pub outage_ack_targets: Vec<OutageAckTarget>,
 }
 mod outages;
+mod presence;
 pub use outages::{OutageAckTarget, ReadoutSource};
+pub use presence::Presence;
 /// AV-bay boards: a test fire runs without them.
 pub const AV_BAY: [BoardKey; 3] = [BoardKey::Rf, BoardKey::Fc, BoardKey::Pb];
 
@@ -337,6 +339,8 @@ pub struct Registry {
     board_abort_bindings: BTreeMap<BoardKey, BoardAbortBinding>,
     restored_board_occurrences: BTreeMap<BoardKey, String>,
     history_checkpoint_due: bool,
+    /// Board presence for the display only ([`presence`]); never journaled.
+    presence: Presence,
 }
 impl Registry {
     /// Expected keys must reflect the actually configured/running producers.
@@ -365,6 +369,7 @@ impl Registry {
             board_abort_bindings: BTreeMap::new(),
             restored_board_occurrences: BTreeMap::new(),
             history_checkpoint_due: false,
+            presence: Presence::default(),
         }
     }
     fn advance(&mut self) {
@@ -993,6 +998,16 @@ impl Registry {
         self.restored
             .then(|| self.warnings.len() + self.errors.len())
     }
+    /// Complete, counting as evaluated the awaited keys (wire form) in `ignored`.
+    fn complete_awaiting_only(&self, ignored: &BTreeSet<String>) -> bool {
+        self.restored
+            && !self.authority.is_empty()
+            && self.authority.len() <= 128
+            && self.awaiting.iter().all(|key| ignored.contains(&key.wire()))
+            && self.pending.is_empty()
+            && self.persistence_error.is_none()
+            && self.bootstrap_incomplete.is_none()
+    }
     pub fn snapshot(&self) -> Snapshot {
         let mut records: Vec<_> = self
             .current
@@ -1006,13 +1021,7 @@ impl Registry {
             version: 1,
             authority: self.authority.clone(),
             revision: self.revision,
-            complete: self.restored
-                && !self.authority.is_empty()
-                && self.authority.len() <= 128
-                && self.awaiting.is_empty()
-                && self.pending.is_empty()
-                && self.persistence_error.is_none()
-                && self.bootstrap_incomplete.is_none(),
+            complete: self.complete_awaiting_only(&BTreeSet::new()),
             evaluated: self
                 .evaluated
                 .iter()

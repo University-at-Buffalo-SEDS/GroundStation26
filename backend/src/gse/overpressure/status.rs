@@ -11,6 +11,63 @@ pub(crate) fn publish_degraded(state: &AppState) {
         rt.overpressure.lock().degraded_readout(now)
     };
     publish_readout(state, reason);
+    crate::alert_condition_runtime::report_presence(state, presence(state));
+}
+
+/// Board presence for the condition display (`alert_conditions::presence`):
+/// heard since this start, heard now, and needed. Every board is needed outside
+/// Startup and Idle; the Valve Board also while a GSE sequence runs or while
+/// its last reading this run showed a pressurised tank (above about 0 psi).
+/// Read only; it decides no protection, refusal or command.
+fn presence(state: &AppState) -> crate::alert_conditions::Presence {
+    use crate::alert_conditions::{BoardKey, Presence};
+    const BOARDS: [BoardKey; 8] = [
+        BoardKey::Gs,
+        BoardKey::Rf,
+        BoardKey::Fc,
+        BoardKey::Pb,
+        BoardKey::Gb,
+        BoardKey::Ab,
+        BoardKey::Vb,
+        BoardKey::Daq,
+    ];
+    let mut presence = Presence::default();
+    {
+        let health = state.network_health.lock().unwrap();
+        let now = std::time::Instant::now();
+        for board in BOARDS {
+            if health.sides(board.sender()).is_some() {
+                presence.heard.insert(board);
+            }
+            if health.connected_for(board.sender(), now).is_some() {
+                presence.connected.insert(board);
+            }
+        }
+    }
+    let flight = state.local_flight_state_snapshot();
+    if !matches!(
+        flight,
+        crate::types::FlightState::Startup | crate::types::FlightState::Idle
+    ) {
+        presence.needed.extend(BOARDS);
+    }
+    let vb_needed = {
+        let rt = state.gse.lock().unwrap();
+        let sequence = rt.engine.status.phase != Phase::Idle
+            || rt.turbocharge.is_some()
+            || rt.cold_flow.is_some()
+            || rt.fill_trim.is_some();
+        let pressurised = rt
+            .overpressure
+            .lock()
+            .last_valid
+            .is_some_and(|sample| sample.value > TRUST_ZERO_PSI);
+        sequence || pressurised
+    };
+    if vb_needed {
+        presence.needed.insert(BoardKey::Vb);
+    }
+    presence
 }
 
 #[derive(Clone, Debug, PartialEq)]

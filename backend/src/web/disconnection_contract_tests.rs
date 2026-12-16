@@ -264,8 +264,16 @@ async fn a_linked_admin_note_reviews_only_the_board_outage_and_drops_off_an_inde
 async fn an_outage_note_from_an_earlier_station_run_is_history_and_quiets_nothing() {
     // The Pi case: the Valve Board is absent and the tank pressure readout error
     // stands for the outage; after a restart that error is restored Unknown.
-    use crate::alert_condition_runtime::{observe_status_readout, report_readout_source};
-    use crate::alert_conditions::{BoardKey, ConditionState, Key, ReadoutSource};
+    // A sequence needs the VB here, so the absence is an error to review (with
+    // nothing needing it the VB is only not connected: alert_conditions::presence).
+    use crate::alert_condition_runtime::{
+        observe_status_readout, report_presence, report_readout_source,
+    };
+    use crate::alert_conditions::{BoardKey, ConditionState, Key, Presence, ReadoutSource};
+    let needed = || Presence {
+        needed: [BoardKey::Vb].into(),
+        ..Default::default()
+    };
     let absent = Some(ReadoutSource {
         board: BoardKey::Vb,
         absent: true,
@@ -280,6 +288,7 @@ async fn an_outage_note_from_an_earlier_station_run_is_history_and_quiets_nothin
     };
     promote(&dir.0);
     crate::alert_condition_runtime::restore_empty_for_test(&first);
+    report_presence(&first, needed());
     let key = Key::TankOverpressureProtectionDegraded;
     observe_status_readout(
         &first,
@@ -307,6 +316,7 @@ async fn an_outage_note_from_an_earlier_station_run_is_history_and_quiets_nothin
         first.alert_conditions.snapshot().records,
     );
     report_readout_source(&second, absent);
+    report_presence(&second, needed());
     assert_ne!(
         second.alert_conditions.snapshot().authority,
         event["authority"]

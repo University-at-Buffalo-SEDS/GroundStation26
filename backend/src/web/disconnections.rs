@@ -74,7 +74,9 @@ pub(crate) async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 /// row, or (with no such row) the tank pressure readout error that the station
 /// links to its absent Valve Board. Both are self-linked targets in the snapshot.
 fn active_disconnections(state: &AppState) -> Vec<Record> {
-    let snapshot = state.alert_conditions.snapshot();
+    // The served view: a row that only says a board is not connected while
+    // nothing needs it is no outage to review (alert_conditions::presence).
+    let snapshot = state.alert_conditions.display_snapshot();
     snapshot
         .records
         .into_iter()

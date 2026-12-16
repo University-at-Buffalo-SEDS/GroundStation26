@@ -268,13 +268,13 @@ async fn reason_or_connection_changes_drop_the_review_link_without_clearing_the_
     assert!(cleared.active_display_occurrence_ids.contains(&next_outage));
 }
 
-/// The live Pi case (msg302/308): a restored "no fresh tank pressure reading"
-/// error stays Unknown while the Valve Board is never heard, and no
-/// board_offline row exists (Startup raises none). The error itself is the
-/// Valve Board outage to review: cause board_offline:VB, acknowledgeable by an
-/// administrator, which only writes an audit row; the error stays visible.
+/// The live Pi case (msg302/308, msg358/359): a restored "no fresh tank
+/// pressure reading" error stays Unknown in the registry while the Valve Board
+/// is never heard, and no board_offline row exists (Startup raises none). The
+/// registry links it to the VB outage, but the served view does not list it:
+/// the VB is only not connected. Heard again, it is the normal error.
 #[tokio::test]
-async fn a_restored_stale_reading_error_with_the_vb_absent_is_an_acknowledgeable_vb_outage() {
+async fn a_restored_stale_reading_error_with_the_vb_absent_is_only_not_connected() {
     use axum::http::{Request, StatusCode, header};
     use tower::ServiceExt;
     let (dir, state, mut queued, headers) = preauth_fixture().await;
@@ -356,27 +356,28 @@ async fn a_restored_stale_reading_error_with_the_vb_absent_is_an_acknowledgeable
             )
         }
     };
+    // Served view (msg358/359): the VB is only not connected and nothing
+    // needs it, so the restored row is neither listed nor an outage to review.
+    let served = state.alert_conditions.display_snapshot();
+    assert!(served.records.iter().all(|r| r.occurrence_id != "earlier:8"));
+    assert!(!served.awaiting_evidence.contains(&key.wire()));
     let (status, list) = call(None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(list["boards"][0]["occurrence_id"], "earlier:8");
-    assert_eq!(list["boards"][0]["source"], "VB");
-    assert!(list["boards"][0]["acknowledgement"].is_null());
-    let (status, ack) = call(Some(
+    assert_eq!(list["boards"], serde_json::json!([]), "{list}");
+    let (status, _) = call(Some(
         serde_json::json!({"authority":"earlier","occurrence_id":"earlier:8","confirm":true}),
     ))
     .await;
-    assert_eq!(status, StatusCode::OK, "{ack}");
-    assert_eq!(ack["acknowledgement"]["acknowledged_by"], "operator");
-    let (_, list) = call(None).await;
-    assert_eq!(
-        list["boards"][0]["acknowledgement"]["acknowledged_by"],
-        "operator"
-    );
-    // Acknowledged is still shown: same row, same state, nothing sent.
+    assert_ne!(status, StatusCode::OK);
+    // The registry keeps it unchanged and nothing was sent.
     let after = state.alert_conditions.snapshot();
     assert!(after.records.iter().any(|r| r.occurrence_id == "earlier:8"
         && r.state == ConditionState::Unknown
         && r.severity == Severity::Error));
+    assert_eq!(
+        state.alert_conditions.current_state(key),
+        Some(ConditionState::Unknown)
+    );
     assert!(matches!(
         queued.try_recv(),
         Err(tokio::sync::mpsc::error::TryRecvError::Empty)
@@ -449,4 +450,73 @@ async fn a_flapping_degraded_reason_is_debounced_while_the_error_is_active() {
     let held = state.alert_conditions.snapshot();
     assert_eq!(message(&held), "Second reason.");
     assert_eq!(active_id(&held, key), id, "same occurrence");
+}
+
+/// msg358/359: the station tick decides from its own state when the Valve Board
+/// is needed. A restored error about the absent VB is not served while the
+/// station is idle; a fill state, a running GSE sequence or a pressurised tank
+/// makes it the error again. The protection's own state never changes.
+#[tokio::test]
+async fn the_tick_serves_the_absent_vb_error_only_while_the_vb_is_needed() {
+    let (_dir, state, mut queued, _headers) = preauth_fixture().await;
+    let key = Key::TankOverpressureProtectionDegraded;
+    crate::alert_condition_runtime::restore_for_test(
+        &state,
+        vec![crate::alert_conditions::Record {
+            key: key.wire(),
+            cause_id: None,
+            occurrence_id: "earlier:9".into(),
+            authority: "earlier".into(),
+            severity: Severity::Error,
+            source: "VB".into(),
+            message: "Tank overpressure protection degraded: no fresh tank pressure reading."
+                .into(),
+            state: ConditionState::Active,
+            raised_at_ms: 10,
+            updated_at_ms: 10,
+            resolved_at_ms: None,
+        }],
+    );
+    let served = |state: &AppState| {
+        state
+            .alert_conditions
+            .display_snapshot()
+            .records
+            .iter()
+            .any(|r| r.occurrence_id == "earlier:9")
+    };
+    *state.state.lock().unwrap() = crate::types::FlightState::Idle;
+    publish_degraded(&state);
+    assert!(!served(&state), "idle, VB absent: not connected");
+    assert!(
+        !state
+            .alert_conditions
+            .display_snapshot()
+            .awaiting_evidence
+            .contains(&key.wire()),
+        "not awaited in the served view"
+    );
+
+    *state.state.lock().unwrap() = crate::types::FlightState::NitrousFill;
+    publish_degraded(&state);
+    assert!(served(&state), "a fill needs the VB");
+
+    *state.state.lock().unwrap() = crate::types::FlightState::Idle;
+    publish_degraded(&state);
+    assert!(!served(&state));
+    state.gse.lock().unwrap().overpressure.lock().last_valid = Some(crate::gse::Sample {
+        at_ms: 1,
+        value: 400.0,
+    });
+    publish_degraded(&state);
+    assert!(served(&state), "last reading this run: pressurised");
+    assert_eq!(
+        state.alert_conditions.current_state(key),
+        Some(ConditionState::Unknown),
+        "the registry state stays what refusals and producers read"
+    );
+    assert!(matches!(
+        queued.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
 }

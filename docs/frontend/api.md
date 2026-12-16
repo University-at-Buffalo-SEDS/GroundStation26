@@ -1247,6 +1247,10 @@ Empty stage component cards are not displayed; bindings remain backend-owned.
 
 An administrator can record seeing a particular disconnection. The note identifies the administrator and when they acknowledged that occurrence. The active alert and the board's disconnected status persist until reconnection. A later disconnection has its own acknowledgement. [Route and examples](../backend-contract.md#disconnected-boards)
 
+### Boards not connected and acknowledged counts
+
+The served condition view leaves out rows that only say a board is not connected while nothing needs it (a board not heard since the station started, or a Valve Board gone while idle and unpressurised); the board views show such a board as not connected (grey). Needed again (a fill or other non-idle flight state, a running GSE sequence, a pressurised tank), the row is the normal error. The status card counts only unacknowledged errors and warnings and hides each block at 0; acknowledged items stay listed as acknowledged until their cause clears and do not hold "Attention". [Details](../backend-contract.md#boards-not-connected)
+
 ### Reviewing a related board outage
 
 A current overlap can join a stale-input error to its independently reported board outage. `outage_ack_targets[]` supplies both authority/occurrence pairs and the board source. Use the existing disconnections GET for the named note and administrator grant. The existing POST accepts the exact board-outage pair. A journal can report one active error and one active warning while prioritizing the error alone. Saving the outage note leaves both raw totals, the prioritized error and its attention unchanged. The number of unreviewed board outages falls by one after a successful note. If the error clears, the still-active standalone board warning becomes visible again.
