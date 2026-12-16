@@ -30,6 +30,8 @@ FlightForge (private, optional; docs/motor-provider.md "Installing FlightForge")
   tables into data/flightforge; without access it says why and the build goes on
   ./build.py flightforge [--remote HOST] [pi_build]  # only this step
   ./build.py no_flightforge [...]    # skip it (or GS26_FLIGHTFORGE=off)
+  GS26_FLIGHTFORGE=required ./build.py [...]  # exit 1 when FlightForge is not installed
+  not installed: a block at the end says why and how to fix it; data/flightforge/INSTALL_STATUS.json
 
 Frontend checkout:
   default checkout path is {checkout_env} or {checkout}

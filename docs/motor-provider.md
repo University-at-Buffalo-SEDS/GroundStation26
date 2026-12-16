@@ -60,8 +60,14 @@ build (`./build.py`, `./build.py --backend-only`, `./build.py docker`, each with
 `--remote HOST`), in a process of its own, it:
 
 1. fetches the private repository `University-at-Buffalo-SEDS/SEDS-FlightForge` at the commit pinned
-   in the script (`PIN`) over SSH with the machine's own SSH key or agent, into
-   `~/.cache/gs26-flightforge` (outside this repository);
+   in the script (`PIN`) over SSH with the machine's own SSH key or agent (its `~/.ssh/config` and
+   `core.sshCommand`, never a prompt), into `~/.cache/gs26-flightforge` (outside this repository).
+   When that fails, a clone of FlightForge already on the machine gives the commit: beside the
+   station checkout (`../SEDS-FlightForge`), `~/Documents/Git/SEDS-FlightForge` or
+   `~/SEDS-FlightForge`, if its `origin` is University-at-Buffalo-SEDS/SEDS-FlightForge. Unless it has
+   the pinned commit already, the clone runs `git fetch origin <pin>` with its own remote and
+   credentials (an HTTPS credential helper works too); that changes only its `FETCH_HEAD` and
+   objects, never its branches or working tree. The cache then takes the commit from the clone;
 2. builds `flightforge` for the station: with `--remote HOST` on HOST through FlightForge's own
    `build.py --remote` (Ubuntu 24.04 glibc, which the station's Debian container runs); for the Pi on
    an x86-64 computer with its `build.py pi`; otherwise natively. It builds into its own target folder
@@ -133,12 +139,41 @@ Only FlightForge, without rebuilding the station: `./build.py flightforge --remo
 (`./build.py flightforge` builds it on the Pi itself, slowly). Alone, it runs at normal priority. Skip it with `no_flightforge` or
 `GS26_FLIGHTFORGE=off`.
 
+**When it is not installed.** At the very end of the build, after the view's summary, a block says
+so (red on a terminal) with the reason and a one-line fix, for example:
+
+```text
+FlightForge NOT installed: the private repository could not be fetched (no SSH access?).
+  Fix: give this machine read access to University-at-Buffalo-SEDS/SEDS-FlightForge: ...
+  The station uses its built-in model until FlightForge is installed.
+  Log: ~/.cache/groundstation26/builds/runs/<run>/flightforge.log
+```
+
+A skip that was asked for (`no_flightforge`, `GS26_FLIGHTFORGE=off`) is one line. Every attempt
+writes `data/flightforge/INSTALL_STATUS.json` (`state`: installed, current or failed; `installed`;
+`reason`; `commit`; `fix`; `time`), with no motor or table data, so it can be checked later:
+`cat data/flightforge/INSTALL_STATUS.json`. With `GS26_FLIGHTFORGE=required` the build exits 1 when
+FlightForge is not installed (after the station build, which is kept). The view's runs keep the full
+FlightForge output: `~/.cache/groundstation26/builds/runs/*/flightforge.log` (the last 10 runs).
+
+Why it may not be installed, and what to do:
+
+| What the block says | What to do |
+|---|---|
+| the private repository could not be fetched | `ssh -T git@github.com` as the user who runs `build.py` (not root: `sudo ./build.py` has no keys) must greet you without a prompt; a key with a passphrase needs `ssh-add` first; or use the deploy key below; or keep a clone that can `git fetch` at `~/Documents/Git/SEDS-FlightForge` |
+| the local clone could not fetch it either | `git -C ~/Documents/Git/SEDS-FlightForge fetch origin` must work |
+| its build failed | `./build.py flightforge --remote USER@BUILD_HOST` shows FlightForge's own output; HOST needs Docker and the user in its `docker` group |
+| the built program does not name commit ... | build again; a remote build sends only committed files |
+| no permission to write its data folder | `sudo chown -R $USER data/flightforge` |
+| this looks like a container or image build | `build.py` on the station host itself; unset `GROUNDSTATION_NO_PARALLEL` there |
+
 | Variable | Meaning |
 |---|---|
 | `GS26_FLIGHTFORGE_REPO` | Another SSH URL, e.g. a `~/.ssh/config` host alias for a deploy key |
 | `GS26_FLIGHTFORGE_REF` | Another commit (hex) or plain ref name than the pin; anything else is refused |
 | `GS26_FLIGHTFORGE_CHECKOUT_DIR` | Use this FlightForge checkout as it is (no fetch) |
 | `GS26_FLIGHTFORGE_INSTALL_DIR` | Install somewhere else than `data/flightforge` |
+| `GS26_FLIGHTFORGE` | `off`: skip it; `required`: the build exits 1 when FlightForge is not installed |
 
 **Access.** The machine that runs `build.py` needs SSH read access to SEDS-FlightForge. Check with
 `ssh -T git@github.com` and `git ls-remote git@github.com:University-at-Buffalo-SEDS/SEDS-FlightForge.git`.

@@ -1346,24 +1346,41 @@ def main() -> None:
     flightforge_pi = flightforge_shown and not force_no_pi and (force_pi or is_raspberry_pi())
     flightforge_view = ("flightforge",) if flightforge_shown else ()
 
+    ff_result: dict = {}
+
     def flightforge(session=None) -> None:
-        # Optional: never fails the build. Alone (`./build.py flightforge`) or when it is not run.
+        # Optional: never fails the build (unless GS26_FLIGHTFORGE=required). Alone
+        # (`./build.py flightforge`) or when it is not run. Its result is in ff_result.
+        ff = _flightforge_install()
         if not flightforge_wanted or rrls_mode:
             if flightforge_only:
                 print("FlightForge: nothing to do (no_flightforge or rrls given).")
+            if not rrls_mode:  # an RRLS station has no use for FlightForge: nothing to report
+                ff_result["outcome"] = ff.Outcome(ff.SKIPPED, "skipped: no_flightforge given", fix=ff.FIX_SWITCH)
             return
         if in_docker_build():
             # Never into an image: FlightForge and its data are private.
-            print("FlightForge: not installed inside a container or image build (GROUNDSTATION_NO_PARALLEL "
-                  "or /.dockerenv); run ./build.py flightforge on the station host instead.")
+            why = ("GROUNDSTATION_NO_PARALLEL is set" if no_parallel_requested()
+                   else "/.dockerenv or a container cgroup")
+            print(f"FlightForge: not installed inside a container or image build ({why}); "
+                  "run ./build.py flightforge on the station host instead.")
+            ff_result["outcome"] = ff.Outcome(
+                ff.FAILED, f"not installed: this looks like a container or image build ({why})",
+                fix="run `./build.py flightforge` on the station host itself (unset GROUNDSTATION_NO_PARALLEL "
+                    "there if it is set)")
             return
-        _run_flightforge(session or station_view.Session(), repo_root, flightforge_pi, remote, docker_mode)
+        ff_result["outcome"] = _run_flightforge(session or station_view.Session(), repo_root, flightforge_pi,
+                                                remote, docker_mode)
+        ff_result["log"] = _flightforge_log(session)
 
     def beside(session):
         """FlightForge beside the station build (see _flightforge_beside); the not-run cases after it."""
         if flightforge_shown:
-            return _flightforge_beside(session, repo_root, flightforge_pi, remote, docker_mode)
+            return _flightforge_beside(session, repo_root, flightforge_pi, remote, docker_mode, ff_result)
         return _after(flightforge)
+
+    def report():
+        return _flightforge_report(ff_result)
 
     def view(*names: str):
         kind = _flightforge_install().build_kind(flightforge_pi, remote) if flightforge_shown else "native"
@@ -1371,11 +1388,12 @@ def main() -> None:
                                       max_size=max_size_mode, existing=use_existing, flightforge=kind)
 
     if flightforge_only:
-        if not flightforge_shown:
-            flightforge()
-            return
-        with view("flightforge") as session:
-            flightforge(session)
+        with report():
+            if not flightforge_shown:
+                flightforge()
+                return
+            with view("flightforge") as session:
+                flightforge(session)
         return
     if video_transcoder:
         build_video_transcoder(repo_root, debug_mode)
@@ -1401,7 +1419,7 @@ def main() -> None:
         if docker_mode:
             print("Error: backend_only cannot be combined with docker mode.", file=sys.stderr)
             print_usage()
-        with view(*(["frontend"] if frontend_dev else []), "backend", *flightforge_view) as session, \
+        with report(), view(*(["frontend"] if frontend_dev else []), "backend", *flightforge_view) as session, \
                 beside(session):
             if frontend_dev:
                 with session.build("frontend"):
@@ -1433,7 +1451,7 @@ def main() -> None:
         print(
             "Note: docker image builds cannot be post-processed with host wasm-opt; optimize in Dockerfile for image "
             "artifacts.")
-        with beside(station_view.Session()):
+        with report(), beside(station_view.Session()):
             build_docker(
                 repo_root=repo_root,
                 pi_build=pi_build_flag,
@@ -1453,7 +1471,7 @@ def main() -> None:
         log_file_arg=log_file_arg,
     )
 
-    with view("frontend", "backend", *flightforge_view) as session, beside(session):
+    with report(), view("frontend", "backend", *flightforge_view) as session, beside(session):
         _build_both(session, repo_root, (debug_mode, max_size_mode, use_existing, log_file_arg, frontend_dev),
                     backend_args)
 
@@ -1513,7 +1531,7 @@ class _OwnBuildEnd(station_view.Session):
 
 
 def _flightforge_process(repo_root: Path, pi: bool, remote: Optional[str], docker: bool, station_installed,
-                         environment: dict) -> None:
+                         environment: dict, result) -> None:
     """FlightForge's process beside the station build. Its install waits for `station_installed`.
 
     `environment` is build.py's own: a process started by a forkserver would otherwise have the
@@ -1530,12 +1548,50 @@ def _flightforge_process(repo_root: Path, pi: bool, remote: Optional[str], docke
             station_installed.wait()
             events.note("")
 
-    _run_flightforge(_OwnBuildEnd(), repo_root, pi, remote, docker, low_priority=True,
-                     before_install=wait_for_station)
+    outcome = _run_flightforge(_OwnBuildEnd(), repo_root, pi, remote, docker, low_priority=True,
+                               before_install=wait_for_station)
+    result.send(outcome)
+    result.close()
+
+
+def _flightforge_log(session) -> Optional[Path]:
+    """The FlightForge section's log file of a progress view; None without one."""
+    folder = getattr(session, "folder", None)
+    return Path(folder) / "flightforge.log" if folder else None
 
 
 @contextmanager
-def _flightforge_beside(session, repo_root: Path, pi: bool, remote: Optional[str], docker: bool):
+def _flightforge_report(result: dict):
+    """At the very end of the build, after the view's summary: a block that cannot be missed when
+    FlightForge is not installed. GS26_FLIGHTFORGE=required then fails the build."""
+    ff = _flightforge_install()
+
+    def say() -> None:
+        if "outcome" not in result and "started" not in result:
+            return
+        color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+        block = ff.not_installed_block(result.get("outcome"), result.get("log"), color=color)
+        if block:
+            print("\n" + block, flush=True)
+
+    try:
+        yield
+    except KeyboardInterrupt:
+        raise
+    except BaseException:
+        say()
+        raise
+    say()
+    outcome = result.get("outcome")
+    if ff.required() and not (outcome is not None and outcome.installed):
+        print(f"FlightForge is required ({ff.SWITCH_ENV}=required) and not installed: the build fails.",
+              file=sys.stderr, flush=True)
+        sys.exit(1)
+
+
+@contextmanager
+def _flightforge_beside(session, repo_root: Path, pi: bool, remote: Optional[str], docker: bool,
+                        result: Optional[dict] = None):
     """Runs FlightForge in a process of its own beside the station build in the block.
 
     Its fetch (network and disk only) starts at once; its build runs at a lower priority than the
@@ -1543,11 +1599,30 @@ def _flightforge_beside(session, repo_root: Path, pi: bool, remote: Optional[str
     half the cores), so the station build is not slowed much. Its install into data/flightforge
     waits until the block is over, so it never runs while the station installs into data/. It never
     changes the station build's result: after a failed station build it still finishes, then the
-    failure goes on; Ctrl-C stops it with the rest."""
+    failure goes on; Ctrl-C stops it with the rest. Its Outcome goes into `result["outcome"]`."""
+    result = {} if result is None else result
+    result["started"] = True
+    result["log"] = _flightforge_log(session)
     station_installed = mp.Event()
+    reader, writer = mp.Pipe(duplex=False)
     proc = mp.Process(target=session.task("flightforge", _flightforge_process),
-                      args=(repo_root, pi, remote, docker, station_installed, dict(os.environ)))
+                      args=(repo_root, pi, remote, docker, station_installed, dict(os.environ), writer))
     proc.start()
+
+    def collect() -> None:
+        session.wait(flightforge=proc)
+        try:
+            if reader.poll():
+                result["outcome"] = reader.recv()
+        except (EOFError, OSError):
+            pass
+        reader.close()
+        writer.close()
+        if "outcome" not in result:
+            ff = _flightforge_install()
+            result["outcome"] = ff.Outcome(ff.FAILED, f"not installed: its process ended without a result "
+                                                      f"(exit {proc.exitcode})", fix=ff.FIX_RUN_ALONE)
+
     try:
         try:
             yield
@@ -1556,10 +1631,10 @@ def _flightforge_beside(session, repo_root: Path, pi: bool, remote: Optional[str
         except BaseException:
             # The station build failed: FlightForge still finishes; the failure stands.
             station_installed.set()
-            session.wait(flightforge=proc)
+            collect()
             raise
         station_installed.set()
-        session.wait(flightforge=proc)
+        collect()
     except KeyboardInterrupt:
         station_installed.set()
         if proc.is_alive():

@@ -16,7 +16,10 @@ What it does:
    machine's own SSH setup (key, agent, ~/.ssh/config): no credential is in
    this repository or this script. The checkout lives outside the repository
    (`~/.cache/gs26-flightforge`), or `GS26_FLIGHTFORGE_CHECKOUT_DIR` names an
-   existing checkout, used as it is.
+   existing checkout, used as it is. When that fetch fails, a clone of
+   FlightForge already on the machine (`local_clones`) fetches the pin with its
+   own remote and credentials, and the cache takes the commit from it; the
+   clone's working tree is never touched.
 2. Builds `flightforge` for the station: with `--remote HOST` on HOST through
    FlightForge's own `build.py --remote` (Ubuntu 24.04 glibc, which the
    station's Debian container runs), for the Pi on an x86-64 computer with
@@ -51,9 +54,14 @@ REPO_ENV = "GS26_FLIGHTFORGE_REPO"
 REF_ENV = "GS26_FLIGHTFORGE_REF"
 CHECKOUT_ENV = "GS26_FLIGHTFORGE_CHECKOUT_DIR"
 INSTALL_DIR_ENV = "GS26_FLIGHTFORGE_INSTALL_DIR"
-SWITCH_ENV = "GS26_FLIGHTFORGE"  # "off": skip
+SWITCH_ENV = "GS26_FLIGHTFORGE"  # "off": skip; "required": the build fails when it is not installed
 PI_TARGET = "aarch64-unknown-linux-gnu"
 MANIFEST = "INSTALLED.json"
+# The last attempt's result, installed or not (state, reason, commit, time): no private data.
+STATUS = "INSTALL_STATUS.json"
+CLONE_NAME = "SEDS-FlightForge"
+# The origin of a clone that may give the pinned commit.
+CLONE_ORIGIN = re.compile(r"[/:]University-at-Buffalo-SEDS/SEDS-FlightForge(?:\.git)?/?$", re.IGNORECASE)
 # Where a motor's bare CEA table name is looked for in the checkout.
 CEA_DIRS = ("data/cea-private", "data/cea", "original/cache/cea")
 # The station image's base (Dockerfile: debian:stable-slim, trixie) has glibc 2.41.
@@ -93,11 +101,12 @@ exec nice -n {NICE} $ff_io """
 class Skip(Exception):
     """FlightForge is not installed this time; the message says why and what to do.
 
-    `short` is the reason in a few words, for the build's progress view."""
+    `short` is the reason in a few words, for the build's progress view; `fix` what to do, in a line."""
 
-    def __init__(self, message: str, short: str = ""):
+    def __init__(self, message: str, short: str = "", fix: str = ""):
         super().__init__(message)
         self.short = short or _short_reason(message)
+        self.fix = fix
 
 
 def _short_reason(message: str) -> str:
@@ -109,6 +118,14 @@ def _short_reason(message: str) -> str:
 FETCH, BUILD, CHECK, INSTALL = "fetch", "build", "check", "install"
 INSTALLED, CURRENT, SKIPPED, FAILED = "installed", "current", "skipped", "failed"
 
+# What to do, in one line, after each kind of failure (shown at the end of the build).
+FIX_ACCESS = ("give this machine read access to University-at-Buffalo-SEDS/SEDS-FlightForge: `ssh -T git@github.com` "
+              "must greet you without a prompt (add its key on GitHub or a deploy key; `ssh-add` a key with a "
+              f"passphrase), or keep a clone at ~/Documents/Git/{CLONE_NAME} that can `git fetch`")
+FIX_RUN_ALONE = ("run `./build.py flightforge` (with the same --remote HOST) and read the FlightForge output; "
+                 "`ls ~/.cache/groundstation26/builds/runs/*/flightforge.log` keeps the last runs")
+FIX_PERMISSION = "sudo chown -R $USER data/flightforge, then `./build.py flightforge`"
+FIX_SWITCH = f"unset {SWITCH_ENV} (or drop no_flightforge) and run `./build.py flightforge`"
 
 @dataclass
 class Outcome:
@@ -116,6 +133,7 @@ class Outcome:
     state: str
     text: str
     commit: str = ""
+    fix: str = ""
 
     @property
     def installed(self) -> bool:
@@ -138,11 +156,15 @@ def default_cache() -> Path:
     return Path(base) / "gs26-flightforge" / "SEDS-FlightForge"
 
 
-def _git_env() -> dict:
+def _git_env(repo: Optional[Path] = None) -> dict:
+    """git's environment: the user's ssh (core.sshCommand, ~/.ssh/config, agent), never a prompt."""
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
-    # Never wait for a password prompt in a build; the machine's key or agent decides.
-    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=20")
+    if "GIT_SSH_COMMAND" not in env:
+        where = ["-C", repo] if repo is not None else []
+        configured = _run(["git", *where, "config", "--get", "core.sshCommand"]).stdout.strip()
+        # Never wait for a password prompt in a build; the machine's key or agent decides.
+        env["GIT_SSH_COMMAND"] = f"{configured or 'ssh'} -o BatchMode=yes -o ConnectTimeout=20"
     return env
 
 
@@ -228,7 +250,81 @@ def _fetch_hint(url: str, stderr: str) -> Skip:
         f"({last[0][:200]}). The station uses its built-in model. This machine needs SSH read "
         f"access to {url} (a read-only deploy key or a team member's key, see docs/motor-provider.md); "
         f"another URL can be given in {REPO_ENV}, an existing checkout in {CHECKOUT_ENV}.",
-        "the private repository could not be fetched (no SSH access?)")
+        "the private repository could not be fetched (no SSH access?)", FIX_ACCESS)
+
+
+def local_clones(repo_root: Path) -> list[Path]:
+    """Clones of FlightForge that may already be on this machine: beside the station checkout,
+    ~/Documents/Git/SEDS-FlightForge and ~/SEDS-FlightForge (the cache itself excluded)."""
+    found: list[Path] = []
+    for place in (Path(repo_root).resolve().parent / CLONE_NAME, Path.home() / "Documents" / "Git" / CLONE_NAME,
+                  Path.home() / CLONE_NAME):
+        try:
+            if not (place / ".git").exists():
+                continue
+            real = place.resolve()
+        except OSError:
+            continue
+        if real != default_cache().resolve() and real not in found:
+            found.append(real)
+    return found
+
+
+def fetch_from_clone(checkout: Path, clone: Path, url: str, ref: str, say: Callable[[str], None] = print) -> str:
+    """The cache checkout at `ref`, taken from a local FlightForge clone; returns its commit.
+
+    The clone fetches `ref` from its own origin with its own credentials (its ssh command, an
+    https credential helper) unless it has it already; that changes only its FETCH_HEAD and
+    objects, never its branches or working tree. Raises Skip when it cannot give the commit."""
+    check_source(url, ref)
+    origin = _run(["git", "-C", clone, "remote", "get-url", "origin"])
+    if origin.returncode != 0 or not CLONE_ORIGIN.search(origin.stdout.strip()):
+        raise Skip(f"FlightForge: {clone} is no clone of {CLONE_NAME}.", "no FlightForge clone")
+    target = ref
+    # A full commit the clone has is used as it is; a ref name is fetched, to be current.
+    present = _run(["git", "-C", clone, "cat-file", "-e", f"{ref}^{{commit}}"]).returncode == 0
+    if not (present and re.fullmatch(r"[0-9a-f]{40}", ref)):
+        say(f"FlightForge: fetching {ref} into the local clone {clone} with its own remote")
+        r = _run(["git", "-C", clone, "fetch", "--no-tags", "--", "origin", ref], env=_git_env(clone))
+        if r.returncode != 0:
+            last = (r.stderr or "").strip().splitlines()[-1:] or [""]
+            raise Skip(f"FlightForge: the local clone {clone} could not fetch {ref} either ({last[0][:200]}).",
+                       "the local clone could not fetch it either", FIX_ACCESS)
+        target = "FETCH_HEAD"
+    found = _run(["git", "-C", clone, "rev-parse", "--verify", "--end-of-options", f"{target}^{{commit}}"])
+    if found.returncode != 0:
+        raise Skip(f"FlightForge: {ref} is not a commit of the local clone {clone}.", "the commit is not in the clone")
+    sha = found.stdout.strip()
+    env = _git_env()
+    if not (checkout / ".git").exists():
+        checkout.mkdir(parents=True, exist_ok=True)
+        _run(["git", "init", "-q", checkout], env=env)
+        _run(["git", "-C", checkout, "remote", "add", "--", "origin", url], env=env)
+    # No "have"s: a partial cache lacks blobs of commits it has, and the clone must send them all.
+    r = _run(["git", "-C", checkout, "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--no-tags", "--",
+              clone, sha], env=env)
+    if r.returncode != 0:
+        raise Skip(f"FlightForge: taking {sha[:12]} from {clone} failed: {r.stderr.strip()[-300:]}",
+                   "taking the commit from the local clone failed")
+    r = _run(["git", "-C", checkout, "checkout", "--force", "--detach", sha, "--"], env=env)
+    if r.returncode != 0:
+        raise Skip(f"FlightForge: checking out {sha[:12]} failed: {r.stderr.strip()[-300:]}",
+                   "checking out the commit failed")
+    say(f"FlightForge: took commit {sha[:12]} from the local clone {clone}")
+    return sha
+
+
+def fetch_any(repo_root: Path, checkout: Path, url: str, ref: str, say: Callable[[str], None] = print) -> str:
+    """fetch(), else each local clone in turn; the first failure's reason when none gives it."""
+    try:
+        return fetch(checkout, url, ref, say)
+    except Skip as first:
+        for clone in local_clones(repo_root):
+            try:
+                return fetch_from_clone(checkout, clone, url, ref, say)
+            except Skip as why:
+                say(str(why))
+        raise first
 
 
 def _on_arm() -> bool:
@@ -284,12 +380,12 @@ def build_program(checkout: Path, pi: bool, remote: Optional[str], commit: str,
     r = subprocess.run(command, cwd=checkout, env=env)
     if r.returncode != 0 or not program.is_file():
         raise Skip(f"FlightForge was not installed: its build failed (exit {r.returncode}); see the output above. "
-                   "The station uses its built-in model.", f"its build failed (exit {r.returncode})")
+                   "The station uses its built-in model.", f"its build failed (exit {r.returncode})", FIX_RUN_ALONE)
     # Only a program built from this very commit is installed and recorded.
     step(CHECK)
     if not built_commit_matches(program, commit):
         raise Skip(f"FlightForge was not installed: the built program does not name commit {commit[:12]}.",
-                   f"the built program does not name commit {commit[:12]}")
+                   f"the built program does not name commit {commit[:12]}", FIX_RUN_ALONE)
     return program
 
 
@@ -460,10 +556,62 @@ def run(repo_root: Path, pi: bool = False, remote: Optional[str] = None, say: Ca
 
     `before_install` returns once the install may write the data folder (build.py: once the
     station's own install is done); `low_priority` goes to build_program."""
-    if os.environ.get(SWITCH_ENV, "").strip().lower() in {"off", "0", "false", "no"}:
-        say(f"FlightForge: skipped ({SWITCH_ENV}={os.environ[SWITCH_ENV]}).")
-        return Outcome(SKIPPED, f"skipped: {SWITCH_ENV}={os.environ[SWITCH_ENV].strip()}")
     data_dir = Path(os.environ.get(INSTALL_DIR_ENV) or repo_root / "data" / "flightforge")
+    if switched_off():
+        # Asked for: no status written (an earlier install's record stays true).
+        say(f"FlightForge: skipped ({SWITCH_ENV}={os.environ[SWITCH_ENV]}).")
+        return Outcome(SKIPPED, f"skipped: {SWITCH_ENV}={os.environ[SWITCH_ENV].strip()}", fix=FIX_SWITCH)
+    return write_status(data_dir, _attempt(repo_root, data_dir, pi, remote, say, docker, step, env, low_priority,
+                                           before_install))
+
+
+def switched_off() -> bool:
+    return os.environ.get(SWITCH_ENV, "").strip().lower() in {"off", "0", "false", "no"}
+
+
+def required() -> bool:
+    """GS26_FLIGHTFORGE=required: the build fails when FlightForge is not installed."""
+    return os.environ.get(SWITCH_ENV, "").strip().lower() == "required"
+
+
+def write_status(data_dir: Path, outcome: Outcome) -> Outcome:
+    """Records the outcome in data_dir/INSTALL_STATUS.json, for a later check; never raises."""
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        staged = data_dir / (STATUS + ".new")
+        staged.write_text(json.dumps({
+            "state": outcome.state, "installed": outcome.installed, "reason": outcome.text,
+            "commit": outcome.commit, "fix": outcome.fix, "time": int(time.time()),
+            "time_text": time.strftime("%Y-%m-%d %H:%M:%S %z"),
+        }, indent=1) + "\n", encoding="utf-8")
+        os.replace(staged, data_dir / STATUS)
+    except OSError:
+        pass
+    return outcome
+
+
+def not_installed_block(outcome: Optional[Outcome], log: Optional[Path] = None, color: bool = False) -> str:
+    """The lines printed at the very end of a build when FlightForge is not installed; "" when it is."""
+    if outcome is not None and outcome.installed:
+        return ""
+    if outcome is None:
+        outcome = Outcome(FAILED, "not installed: it ended without a result", fix=FIX_RUN_ALONE)
+    reason = outcome.text.removeprefix("not installed: ")
+    lines = [f"FlightForge NOT installed: {reason}.",
+             f"  Fix: {outcome.fix or FIX_RUN_ALONE}.",
+             "  The station uses its built-in model until FlightForge is installed."]
+    if log is not None:
+        lines.append(f"  Log: {log}")
+    if outcome.state == SKIPPED:
+        return lines[0]  # asked for (no_flightforge, GS26_FLIGHTFORGE=off): one line
+    if color:
+        lines = [f"\033[1;31m{lines[0]}\033[0m", *lines[1:]]
+    return "\n".join(lines)
+
+
+def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], say: Callable[[str], None],
+             docker: bool, step: Callable[[str], None], env: Optional[dict], low_priority: bool,
+             before_install: Callable[[], None]) -> Outcome:
     given = os.environ.get(CHECKOUT_ENV)
     commit = ""
     try:
@@ -477,8 +625,8 @@ def run(repo_root: Path, pi: bool = False, remote: Optional[str] = None, say: Ca
             commit = _run(["git", "-C", checkout, "rev-parse", "HEAD"]).stdout.strip() or "unknown"
         else:
             checkout = default_cache()
-            commit = fetch(checkout, os.environ.get(REPO_ENV) or REPO_URL,
-                           os.environ.get(REF_ENV) or PIN, say)
+            commit = fetch_any(repo_root, checkout, os.environ.get(REPO_ENV) or REPO_URL,
+                               os.environ.get(REF_ENV) or PIN, say)
         target = PI_TARGET if (pi or remote) else platform.machine()
         previous = read_manifest(data_dir)
         program = None
@@ -498,12 +646,12 @@ def run(repo_root: Path, pi: bool = False, remote: Optional[str] = None, say: Ca
         return Outcome(INSTALLED, f"installed commit {commit[:12]} ({_counted(counts)})", commit)
     except Skip as why:
         say(str(why))
-        reason = why.short
+        reason, fix = why.short, why.fix
     except PermissionError as e:
         say(f"FlightForge was not installed: no permission to write {e.filename} "
             f"(the data folder may belong to root after Docker created it: sudo chown -R $USER {data_dir}).")
-        reason = "no permission to write its data folder"
+        reason, fix = "no permission to write its data folder", FIX_PERMISSION
     except (OSError, ValueError, TypeError, AttributeError) as e:
         say(f"FlightForge was not installed: {e}. The station uses its built-in model.")
-        reason = str(e)[:100] or e.__class__.__name__
-    return Outcome(FAILED, f"not installed: {reason}", commit)
+        reason, fix = str(e)[:100] or e.__class__.__name__, FIX_RUN_ALONE
+    return Outcome(FAILED, f"not installed: {reason}", commit, fix or FIX_RUN_ALONE)
