@@ -101,9 +101,35 @@ impl PicoFiTcp {
         })
     }
 }
+#[cfg(test)]
+impl PicoFiTcp {
+    /// A device with no socket worker: the test owns the ready epoch (zero is
+    /// "peer away") and receives what a connected session would write.
+    pub(crate) fn detached_for_test(
+        ready_generation: Arc<AtomicU64>,
+    ) -> (Self, Receiver<(u64, Vec<u8>)>) {
+        let (tx, outgoing) = mpsc::sync_channel(DEPTH);
+        let (_incoming, rx) = mpsc::sync_channel(DEPTH);
+        let shared = Arc::new(Shared {
+            ready_generation,
+            generation: AtomicU64::new(0),
+            tx,
+        });
+        let device = Self {
+            shared,
+            rx: Arc::new(Mutex::new(rx)),
+            side: None,
+            exhausted: false,
+        };
+        (device, outgoing)
+    }
+}
 impl CommsDevice for PicoFiTcp {
     fn connection_generation(&self) -> Option<Arc<AtomicU64>> {
         Some(self.shared.ready_generation.clone())
+    }
+    fn peer_connected(&self) -> Option<bool> {
+        Some(self.shared.ready_generation.load(Ordering::Acquire) != 0)
     }
 
     fn try_clone_tx(&self) -> std::io::Result<Option<Box<dyn CommsDevice>>> {
@@ -487,6 +513,25 @@ mod tests {
         assert_eq!(received, vec![vec![8], vec![11]]);
         device.send_data(&[12]).unwrap();
         assert_eq!(outgoing.recv().unwrap(), (3, vec![0xb5, 0x4e, 1, 0, 12]));
+    }
+    #[test]
+    fn peer_presence_follows_the_ready_epoch_and_matches_the_write_refusal() {
+        let ready = Arc::new(AtomicU64::new(0));
+        let (mut device, outgoing) = PicoFiTcp::detached_for_test(ready.clone());
+        assert_eq!(device.peer_connected(), Some(false));
+        let refused = device.send_data(&[1]).unwrap_err();
+        assert_eq!(
+            refused.downcast_ref::<std::io::Error>().map(|e| e.kind()),
+            Some(std::io::ErrorKind::NotConnected)
+        );
+        ready.store(5, Ordering::Release);
+        assert_eq!(device.peer_connected(), Some(true));
+        device.send_data(&[2]).unwrap();
+        assert_eq!(outgoing.recv().unwrap(), (5, vec![0xb5, 0x4e, 1, 0, 2]));
+        ready.store(0, Ordering::Release);
+        assert_eq!(device.peer_connected(), Some(false));
+        let clone = device.try_clone_tx().unwrap().unwrap();
+        assert_eq!(clone.peer_connected(), Some(false));
     }
     #[test]
     fn replacement_retires_old_epoch_before_peer_can_observe_handshake_reply() {

@@ -26,6 +26,7 @@ pub(super) fn spawn_rx_priority_comms_worker_thread(
             let mut next_tx_allowed_at = std::time::Instant::now();
 
             let mut pending_tx = None;
+            let mut peer_watch = PeerLinkWatch::default();
             loop {
                 match comms_shutdown_rx.try_recv() {
                     Ok(_)
@@ -51,7 +52,9 @@ pub(super) fn spawn_rx_priority_comms_worker_thread(
                 match recv_result {
                     Ok(()) => {
                         let now = std::time::Instant::now();
+                        // Absent peer: no write attempts; queued frames wait in order.
                         if now >= next_tx_allowed_at
+                            && peer_watch.allows_write(worker_name, &**comms, &transport_observation)
                             && let Some((priority, payload)) = pending_tx.take().or_else(|| comms_handle.tx_rx.try_recv().ok())
                         {
                             if discard_retired_write(comms_handle.tx_budget.as_deref(), comms_handle.transport_activity.as_deref(), priority, &payload) { continue; }
@@ -73,12 +76,14 @@ pub(super) fn spawn_rx_priority_comms_worker_thread(
                                 Err(e) => {
                                     transport_observation.send_error(e.as_ref());
                                     pending_tx = Some((priority, payload));
-                                    log_repeated_worker_error(
-                                        &format!("{worker_name} comms worker send_data failed"),
-                                        &e.to_string(),
-                                        &mut last_send_error_log_ms,
-                                        &mut suppressed_send_errors,
-                                    );
+                                    if !peer_watch.absorbs_send_error(worker_name, &**comms, e.as_ref()) {
+                                        log_repeated_worker_error(
+                                            &format!("{worker_name} comms worker send_data failed"),
+                                            &e.to_string(),
+                                            &mut last_send_error_log_ms,
+                                            &mut suppressed_send_errors,
+                                        );
+                                    }
                                 }
                             }
                         }

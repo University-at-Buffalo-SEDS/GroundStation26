@@ -59,6 +59,7 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
             // Station clock (simulation_clock_ms in a sim), as the backlog's own deadlines.
             let mut last_owed_settings_turn: Option<TxDeadline> = None;
             let mut failed_writes=retained_write_retries::Retained::default();
+            let mut peer_watch = PeerLinkWatch::default();
             loop {
                 match comms_shutdown_rx.try_recv() {
                     Ok(_)
@@ -69,6 +70,18 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
 
                 if !next_tx_allowed_at.ready() {
                     thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+
+                // Absent peer (Pico-Fi umbilical unplugged): no write attempts.
+                // Queued frames stay queued in order; the first is written as
+                // soon as the peer is back (checked every millisecond).
+                if !peer_watch.allows_write(
+                    worker_name,
+                    &**tx_worker_comms.lock().expect("failed to get lock"),
+                    &transport_observation,
+                ) {
+                    thread::sleep(Duration::from_millis(COMMS_IDLE_SLEEP_MS));
                     continue;
                 }
 
@@ -429,12 +442,14 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
                             // On the radio slot grid: retry by the next slot opening.
                             let retry_ms = comms.radio_retry_gap_ms().unwrap_or(COMMS_TX_GAP_MS);
                             next_tx_allowed_at = TxDeadline::now().after(Duration::from_millis(retry_ms));
-                            log_repeated_worker_error(
-                                &format!("{worker_name} comms worker send_data failed"),
-                                &e.to_string(),
-                                &mut last_send_error_log_ms,
-                                &mut suppressed_send_errors,
-                            );
+                            if !peer_watch.absorbs_send_error(worker_name, &**comms, e.as_ref()) {
+                                log_repeated_worker_error(
+                                    &format!("{worker_name} comms worker send_data failed"),
+                                    &e.to_string(),
+                                    &mut last_send_error_log_ms,
+                                    &mut suppressed_send_errors,
+                                );
+                            }
                             break;
                         }
                     }
@@ -534,6 +549,7 @@ pub(super) fn spawn_legacy_comms_worker_thread(
             let mut last_recv_error_log_ms = 0;
             let mut suppressed_recv_errors = 0;
             let mut pending_tx = None;
+            let mut peer_watch = PeerLinkWatch::default();
             loop {
                 match comms_shutdown_rx.try_recv() {
                     Ok(_)
@@ -554,7 +570,12 @@ pub(super) fn spawn_legacy_comms_worker_thread(
                     rb.push(crate::ring_buffer::ReceivedPacket::Telemetry { packet: pkt.clone(), ingress_generation });
                 };
                 let mut comms = comms.lock().expect("failed to get lock");
+                // Absent peer: no write attempts; queued frames wait in order.
+                let tx_allowed = peer_watch.allows_write(worker_name, &**comms, &transport_observation);
                 for _ in 0..COMMS_TX_BURST {
+                    if !tx_allowed {
+                        break;
+                    }
                     let selected = pending_tx.take().map(Ok).unwrap_or_else(|| comms_handle.tx_rx.try_recv());
                     match selected {
                         Ok((priority, payload)) => {
@@ -577,6 +598,9 @@ pub(super) fn spawn_legacy_comms_worker_thread(
                                 Err(e) => {
                                     transport_observation.send_error(e.as_ref());
                                     pending_tx = Some((priority, payload));
+                                    if peer_watch.absorbs_send_error(worker_name, &**comms, e.as_ref()) {
+                                        break;
+                                    }
                                     log_repeated_worker_error(
                                         &format!("{worker_name} comms worker send_data failed"),
                                         &e.to_string(),

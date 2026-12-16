@@ -6,6 +6,8 @@ pub(crate) mod ingress_hold;
 pub(crate) mod link_quality;
 #[path = "picofi_tcp.rs"]
 mod picofi_tcp;
+#[cfg(test)]
+pub(crate) use picofi_tcp::PicoFiTcp;
 #[path = "comms/radio_link_stats.rs"]
 pub(crate) mod radio_link_stats;
 #[cfg(test)]
@@ -397,6 +399,14 @@ pub trait CommsDevice: Send {
     /// Shared local connection ownership; zero means disconnected. Reading this
     /// atomic never opens, configures, schedules or probes a transport.
     fn connection_generation(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicU64>> {
+        None
+    }
+
+    /// Whether the peer is connected, for transports that know it (Pico-Fi
+    /// TCP). While it reports `Some(false)` the TX workers make no write
+    /// attempts and keep every queued frame, in order, for the peer's return.
+    /// `None` (the default): no presence signal; writes are attempted as usual.
+    fn peer_connected(&self) -> Option<bool> {
         None
     }
 

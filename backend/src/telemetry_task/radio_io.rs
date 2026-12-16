@@ -17,6 +17,7 @@ use super::{
 
 mod backlog;
 mod dedicated_radio;
+mod peer_link;
 mod rx_and_router;
 mod transport;
 mod tunables_and_log;
@@ -25,6 +26,7 @@ mod tx_budget;
 mod workers;
 use backlog::*;
 pub(super) use dedicated_radio::*;
+use peer_link::PeerLinkWatch;
 #[cfg(test)]
 pub(crate) use rx_and_router::RouterServiceForTest;
 pub(super) use rx_and_router::*;
@@ -334,6 +336,9 @@ mod rfd_worker_tests;
 
 #[cfg(test)]
 mod transport_pending_tests;
+
+#[cfg(test)]
+mod peer_link_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "root_ordinary_turn_tests.rs"]
