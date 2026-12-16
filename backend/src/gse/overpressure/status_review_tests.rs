@@ -76,6 +76,16 @@ fn board(state: &AppState, board: BoardKey, status: ConditionState, at: i64) {
     );
 }
 
+/// The station hears the Valve Board (its link view), so only a board_offline
+/// row can link the readout to an outage.
+fn hear_vb(state: &AppState) {
+    state.network_health.lock().unwrap().observe(
+        "VB",
+        std::time::Instant::now(),
+        crate::telemetry_task::get_current_timestamp_ms(),
+    );
+}
+
 fn received_report(state: &AppState, message: &str, stale: bool) {
     publish_readout(
         state,
@@ -111,6 +121,7 @@ async fn readout_publisher_links_only_the_matching_observed_board_and_keeps_the_
     let (_dir, state, _unused, _headers) = preauth_fixture().await;
     crate::alert_condition_runtime::restore_empty_for_test(&state);
     let input = Key::TankOverpressureProtectionDegraded;
+    hear_vb(&state);
     board(&state, BoardKey::Daq, ConditionState::Active, 20);
     received_report(&state, "Bench input has no recent reading.", true);
     let view = state.alert_conditions.snapshot();
@@ -209,6 +220,7 @@ async fn reason_or_connection_changes_drop_the_review_link_without_clearing_the_
         )
     );
     board(&state, BoardKey::Vb, ConditionState::Resolved, 20);
+    hear_vb(&state);
     received_report(&state, "Bench reading unavailable.", true);
     let online = state.alert_conditions.snapshot();
     assert!(target(&online, &error_id).is_none());
@@ -242,4 +254,149 @@ async fn reason_or_connection_changes_drop_the_review_link_without_clearing_the_
     );
     assert!(target(&cleared, &error_id).is_none());
     assert!(cleared.active_display_occurrence_ids.contains(&next_outage));
+}
+
+/// The live Pi case (msg302/308): a restored "no fresh tank pressure reading"
+/// error stays Unknown while the Valve Board is never heard, and no
+/// board_offline row exists (Startup raises none). The error itself is the
+/// Valve Board outage to review: cause board_offline:VB, acknowledgeable by an
+/// administrator, which only writes an audit row; the error stays visible.
+#[tokio::test]
+async fn a_restored_stale_reading_error_with_the_vb_absent_is_an_acknowledgeable_vb_outage() {
+    use axum::http::{Request, StatusCode, header};
+    use tower::ServiceExt;
+    let (dir, state, mut queued, headers) = preauth_fixture().await;
+    let fixture_auth = dir.0.join("auth.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&fixture_auth).unwrap()).unwrap();
+    config["users"][0]["roles"] = serde_json::json!(["admin"]);
+    std::fs::write(fixture_auth, serde_json::to_vec(&config).unwrap()).unwrap();
+    let key = Key::TankOverpressureProtectionDegraded;
+    crate::alert_condition_runtime::restore_for_test(
+        &state,
+        vec![crate::alert_conditions::Record {
+            key: key.wire(),
+            cause_id: None,
+            occurrence_id: "earlier:8".into(),
+            authority: "earlier".into(),
+            severity: Severity::Error,
+            source: "VB".into(),
+            message: "Tank overpressure protection degraded: no fresh tank pressure reading."
+                .into(),
+            state: ConditionState::Active,
+            raised_at_ms: 10,
+            updated_at_ms: 10,
+            resolved_at_ms: None,
+        }],
+    );
+    let before = state.alert_conditions.snapshot();
+    assert!(before.outage_ack_targets.is_empty());
+    // No reading this session and the VB never heard: linked to the VB outage.
+    publish_degraded(&state);
+    let view = state.alert_conditions.snapshot();
+    let row = view
+        .records
+        .iter()
+        .find(|r| r.occurrence_id == "earlier:8")
+        .unwrap();
+    assert_eq!(
+        row.state,
+        ConditionState::Unknown,
+        "never resolved without evidence"
+    );
+    assert_eq!(row.cause_id.as_deref(), Some("board_offline:VB"));
+    let link = target(&view, "earlier:8").unwrap();
+    assert_eq!(link.outage_occurrence_id, "earlier:8");
+    assert_eq!(link.source, "VB");
+    assert_eq!(
+        view.journal_records()
+            .iter()
+            .find(|r| r.occurrence_id == "earlier:8")
+            .unwrap()
+            .cause_id
+            .as_deref(),
+        Some(key.wire().as_str()),
+        "the borrowed cause is not checkpointed"
+    );
+    let app = crate::web::router(state.clone(), String::new());
+    let call = |body: Option<serde_json::Value>| {
+        let app = app.clone();
+        let headers = headers.clone();
+        async move {
+            let mut req = Request::builder()
+                .method(if body.is_some() { "POST" } else { "GET" })
+                .uri("/api/alerts/disconnections")
+                .body(axum::body::Body::from(
+                    body.map(|b| b.to_string()).unwrap_or_default(),
+                ))
+                .unwrap();
+            *req.headers_mut() = headers;
+            req.headers_mut()
+                .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+            let response = app.oneshot(req).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            )
+        }
+    };
+    let (status, list) = call(None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["boards"][0]["occurrence_id"], "earlier:8");
+    assert_eq!(list["boards"][0]["source"], "VB");
+    assert!(list["boards"][0]["acknowledgement"].is_null());
+    let (status, ack) = call(Some(
+        serde_json::json!({"authority":"earlier","occurrence_id":"earlier:8","confirm":true}),
+    ))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ack}");
+    assert_eq!(ack["acknowledgement"]["acknowledged_by"], "operator");
+    let (_, list) = call(None).await;
+    assert_eq!(
+        list["boards"][0]["acknowledgement"]["acknowledged_by"],
+        "operator"
+    );
+    // Acknowledged is still shown: same row, same state, nothing sent.
+    let after = state.alert_conditions.snapshot();
+    assert!(after.records.iter().any(|r| r.occurrence_id == "earlier:8"
+        && r.state == ConditionState::Unknown
+        && r.severity == Severity::Error));
+    assert!(matches!(
+        queued.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    // The VB is heard again: no outage link, its own cause.
+    state.network_health.lock().unwrap().observe(
+        "VB",
+        std::time::Instant::now(),
+        crate::telemetry_task::get_current_timestamp_ms(),
+    );
+    publish_degraded(&state);
+    let heard = state.alert_conditions.snapshot();
+    assert!(target(&heard, "earlier:8").is_none());
+    assert_eq!(
+        heard
+            .records
+            .iter()
+            .find(|r| r.occurrence_id == "earlier:8")
+            .unwrap()
+            .cause_id
+            .as_deref(),
+        None,
+        "back to the restored row's own (absent) cause"
+    );
+    // Trust earned this session clears the restored error.
+    state.gse.lock().unwrap().overpressure.lock().trusted = true;
+    publish_degraded(&state);
+    let cleared = state.alert_conditions.snapshot();
+    assert!(
+        cleared
+            .records
+            .iter()
+            .any(|r| r.occurrence_id == "earlier:8" && r.state == ConditionState::Resolved)
+    );
 }

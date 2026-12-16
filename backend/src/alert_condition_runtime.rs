@@ -130,7 +130,7 @@ pub(crate) fn observe_status_readout(
     condition: ConditionState,
     message: String,
     at_ms: i64,
-    stale_source: Option<crate::alert_conditions::BoardKey>,
+    stale_source: Option<crate::alert_conditions::ReadoutSource>,
 ) {
     let change = state
         .alert_conditions
@@ -138,6 +138,20 @@ pub(crate) fn observe_status_readout(
         .lock()
         .unwrap()
         .observe_with_readout_source(key, condition, message, at_ms, stale_source);
+    publish_change(state, change);
+}
+/// The readout publisher's source evidence for an unconfirmed (restored)
+/// degraded row, without an observation; see `Registry::report_readout_source`.
+pub(crate) fn report_readout_source(
+    state: &AppState,
+    source: Option<crate::alert_conditions::ReadoutSource>,
+) {
+    let change = state
+        .alert_conditions
+        .registry
+        .lock()
+        .unwrap()
+        .report_readout_source(source);
     publish_change(state, change);
 }
 /// Drain one atomically collected producer batch. Registry mutation is one
@@ -226,6 +240,16 @@ pub fn clear_resolved_history(state: &AppState) -> Result<usize, String> {
         request_repair(state);
     }
     Ok(removed)
+}
+#[cfg(test)]
+pub(crate) fn restore_for_test(state: &AppState, rows: Vec<crate::alert_conditions::Record>) {
+    state
+        .alert_conditions
+        .registry
+        .lock()
+        .unwrap()
+        .restore(rows)
+        .unwrap();
 }
 #[cfg(test)]
 pub(crate) fn restore_empty_for_test(state: &AppState) {

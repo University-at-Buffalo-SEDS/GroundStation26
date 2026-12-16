@@ -166,7 +166,10 @@ async fn a_linked_admin_note_reviews_only_the_board_outage_and_drops_off_an_inde
             source,
         )
     };
-    report(Some(BoardKey::Vb));
+    report(Some(crate::alert_conditions::ReadoutSource {
+        board: BoardKey::Vb,
+        absent: true,
+    }));
     journal.flush(&state).await;
     let initial = state.alert_conditions.snapshot();
     let link = initial

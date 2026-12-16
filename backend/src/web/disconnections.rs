@@ -42,14 +42,23 @@ pub(crate) async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// Each board outage an administrator may review now: an active board_offline
+/// row, or (with no such row) the tank pressure readout error that the station
+/// links to its absent Valve Board. Both are self-linked targets in the snapshot.
 fn active_disconnections(state: &AppState) -> Vec<Record> {
     let snapshot = state.alert_conditions.snapshot();
     snapshot
         .records
         .into_iter()
         .filter(|r| {
-            r.state == ConditionState::Active
-                && matches!(Key::from_wire(&r.key), Some(Key::BoardOffline(_)))
+            let reviewable = match Key::from_wire(&r.key) {
+                Some(Key::BoardOffline(_)) => r.state == ConditionState::Active,
+                Some(Key::TankOverpressureProtectionDegraded) => {
+                    matches!(r.state, ConditionState::Active | ConditionState::Unknown)
+                }
+                _ => false,
+            };
+            reviewable
                 && snapshot.outage_ack_targets.iter().any(|target| {
                     target.condition_occurrence_id == r.occurrence_id
                         && target.outage_occurrence_id == r.occurrence_id

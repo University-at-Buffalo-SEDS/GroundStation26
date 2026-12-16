@@ -228,7 +228,7 @@ pub struct Snapshot {
     pub outage_ack_targets: Vec<OutageAckTarget>,
 }
 mod outages;
-pub use outages::OutageAckTarget;
+pub use outages::{OutageAckTarget, ReadoutSource};
 /// AV-bay boards: a test fire runs without them.
 pub const AV_BAY: [BoardKey; 3] = [BoardKey::Rf, BoardKey::Fc, BoardKey::Pb];
 
@@ -238,11 +238,11 @@ impl Snapshot {
     pub(crate) fn journal_records(&self) -> Vec<Record> {
         let mut records = self.records.clone();
         for row in &mut records {
-            if self.outage_ack_targets.iter().any(|link| {
-                link.condition_occurrence_id != link.outage_occurrence_id
-                    && link.condition_occurrence_id == row.occurrence_id
-                    && link.condition_authority == row.authority
-            }) {
+            let borrowed = row
+                .cause_id
+                .as_deref()
+                .is_some_and(|cause| cause.starts_with("board_offline:") && *cause != row.key);
+            if borrowed {
                 row.cause_id = Some(row.key.clone());
             }
         }
@@ -317,7 +317,7 @@ pub struct Change {
 pub struct Registry {
     authority: String,
     /// Supplier-authored current display evidence; never restored from a previous station session.
-    reported_stale_source: Option<BoardKey>,
+    reported_stale_source: Option<ReadoutSource>,
     revision: u64,
     occurrence: u64,
     restored: bool,
@@ -485,7 +485,7 @@ impl Registry {
         state: ConditionState,
         message: String,
         at_ms: i64,
-        stale_source: Option<BoardKey>,
+        stale_source: Option<ReadoutSource>,
     ) -> Change {
         let source_changed = if self.restored && key == Key::TankOverpressureProtectionDegraded {
             let source = stale_source.filter(|_| state == ConditionState::Active);
@@ -501,6 +501,31 @@ impl Registry {
             change.changed = true;
         }
         change
+    }
+    /// The readout publisher's current source evidence without a new
+    /// observation: an unconfirmed (restored) degraded row whose board has not
+    /// delivered a reading this session. It never changes a condition's state.
+    pub(crate) fn report_readout_source(&mut self, source: Option<ReadoutSource>) -> Change {
+        let key = Key::TankOverpressureProtectionDegraded;
+        let source = source.filter(|_| {
+            self.restored
+                && self
+                    .current
+                    .get(&key)
+                    .is_some_and(|row| row.state == ConditionState::Unknown)
+        });
+        if self.reported_stale_source == source {
+            return Change {
+                changed: false,
+                journal: None,
+            };
+        }
+        self.reported_stale_source = source;
+        self.advance();
+        Change {
+            changed: true,
+            journal: None,
+        }
     }
     fn record_observation(
         &mut self,

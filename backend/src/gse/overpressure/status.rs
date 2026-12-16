@@ -21,23 +21,44 @@ pub(super) struct DegradedReadout {
 #[path = "status_review_tests.rs"]
 mod review_tests;
 
+/// Whether the station hears the Valve Board now (the same link view as the
+/// GSE status's `vb_connected`; never heard this session counts as absent).
+fn vb_connected(state: &AppState) -> bool {
+    state
+        .network_health
+        .lock()
+        .unwrap()
+        .connected_for(
+            crate::types::Board::ValveBoard.sender_id(),
+            std::time::Instant::now(),
+        )
+        .is_some()
+}
+
 fn publish_readout(state: &AppState, reason: Option<DegradedReadout>) {
-    use crate::alert_conditions::{BoardKey, ConditionState, Key};
+    use crate::alert_conditions::{BoardKey, ConditionState, Key, ReadoutSource};
     let key = Key::TankOverpressureProtectionDegraded;
-    let active = state.alert_conditions.current_state(key) == Some(ConditionState::Active);
+    let current = state.alert_conditions.current_state(key);
+    let active = current == Some(ConditionState::Active);
     let at_ms = crate::telemetry_task::get_current_timestamp_ms() as i64;
+    let restored_message =
+        "Tank overpressure protection restored: the tank pressure is trusted again";
     match reason {
         Some(readout) => {
             if !active {
                 log::warn!("{}", readout.message);
             }
+            let source = readout.missing_fresh_reading.then(|| ReadoutSource {
+                board: BoardKey::Vb,
+                absent: !vb_connected(state),
+            });
             crate::alert_condition_runtime::observe_status_readout(
                 state,
                 key,
                 ConditionState::Active,
                 readout.message,
                 at_ms,
-                readout.missing_fresh_reading.then_some(BoardKey::Vb),
+                source,
             );
         }
         None if active => {
@@ -45,9 +66,37 @@ fn publish_readout(state: &AppState, reason: Option<DegradedReadout>) {
                 state,
                 key,
                 ConditionState::Resolved,
-                "Tank overpressure protection restored: the tank pressure is trusted again".into(),
+                restored_message.into(),
                 at_ms,
             );
+        }
+        // A row restored from an earlier session (Unknown) with no reading this
+        // session: trust earned now clears it; otherwise it stays unconfirmed,
+        // linked to the Valve Board outage while the station does not hear the VB.
+        None if current == Some(ConditionState::Unknown) => {
+            let (trusted, no_reading) = {
+                let rt = state.gse.lock().unwrap();
+                let monitor = rt.overpressure.lock();
+                (
+                    monitor.trusted,
+                    monitor.last_sample_at.is_none() && monitor.board_sensor.is_none(),
+                )
+            };
+            if trusted {
+                let _ = crate::alert_condition_runtime::observe(
+                    state,
+                    key,
+                    ConditionState::Resolved,
+                    restored_message.into(),
+                    at_ms,
+                );
+            } else {
+                let source = (no_reading && !vb_connected(state)).then_some(ReadoutSource {
+                    board: BoardKey::Vb,
+                    absent: true,
+                });
+                crate::alert_condition_runtime::report_readout_source(state, source);
+            }
         }
         _ => {}
     }
