@@ -33,6 +33,7 @@ async fn only_a_stream_manager_can_list_the_selected_captures_closed_camera_segm
         ("program", file, start + 20000),
         ("other", "2024-01-01_08-00-00-000000.mp4", start - 3590000),
         ("unfinished", file, 0),
+        ("unknown-time", file, start + 7 * 86400000),
     ] {
         let dir = media.recordings.join(camera);
         std::fs::create_dir_all(&dir).unwrap();
@@ -46,19 +47,19 @@ async fn only_a_stream_manager_can_list_the_selected_captures_closed_camera_segm
         }
     }
     let router = routes().with_state(media);
-    let get = |user: bool, recording: &str| {
+    let get = |user: bool, recording: &str, query: &str| {
         let mut request =
-            HttpRequest::builder().uri(format!("/api/recordings/{recording}/replay/video"));
+            HttpRequest::builder().uri(format!("/api/recordings/{recording}/replay/video{query}"));
         if user {
             request = request.header("authorization", format!("Bearer {session}"));
         }
         router.clone().oneshot(request.body(Body::empty()).unwrap())
     };
     assert_eq!(
-        get(false, id).await.unwrap().status(),
+        get(false, id, "").await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
-    let reply = get(true, id).await.unwrap();
+    let reply = get(true, id, "").await.unwrap();
     assert_eq!(reply.status(), StatusCode::OK);
     let index: Value =
         serde_json::from_slice(&to_bytes(reply.into_body(), 64000).await.unwrap()).unwrap();
@@ -72,17 +73,28 @@ async fn only_a_stream_manager_can_list_the_selected_captures_closed_camera_segm
     );
     assert_eq!(clips[0]["end_ms"], start + 15000);
     assert!(clips.iter().all(|c| c.get("url").is_none()));
+    let at_boundary = format!("?start_ms={}&end_ms={}", start + 15000, start + 15000);
+    let response = get(true, id, &at_boundary).await.unwrap();
+    let narrowed: Value = serde_json::from_slice(&to_bytes(response.into_body(), 64000).await.unwrap()).unwrap();
+    assert_eq!(narrowed["clips"].as_array().unwrap().len(), 1);
+    assert_eq!(narrowed["clips"][0]["stream"], "program");
+    assert_eq!(narrowed["clips"][0]["start_ms"], start);
+    let response = get(true, id, "?start_ms=10&end_ms=9").await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let empty = get(true, id, "?start_ms=1&end_ms=2").await.unwrap();
+    let empty: Value = serde_json::from_slice(&to_bytes(empty.into_body(), 64000).await.unwrap()).unwrap();
+    assert_eq!(empty["clips"], json!([]));
     let mut declared = manifest.clone();
     declared["details"] = json!({"recorded_program_files":[{"stream":"program","file":file},{"stream":"missing","file":file}]});
     std::fs::write(folder.join("manifest.json"), declared.to_string()).unwrap();
-    let reply = get(true, id).await.unwrap();
+    let reply = get(true, id, "").await.unwrap();
     let marked: Value =
         serde_json::from_slice(&to_bytes(reply.into_body(), 64000).await.unwrap()).unwrap();
     assert_eq!(marked["clips"].as_array().unwrap().len(), 2);
     assert_eq!(marked["clips"][0]["role"], "camera");
     assert_eq!(marked["clips"][1]["role"], "program");
     assert_eq!(
-        get(true, "event.manual.missing.db").await.unwrap().status(),
+        get(true, "event.manual.missing.db", "").await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
 }

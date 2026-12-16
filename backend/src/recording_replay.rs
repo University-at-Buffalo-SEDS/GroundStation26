@@ -13,6 +13,8 @@ pub(crate) mod context;
 pub(crate) mod data_source;
 #[cfg(test)]
 mod replay_modes_tests;
+#[cfg(test)]
+mod saved_events_tests;
 pub(crate) mod sources;
 const PAGE: i64 = 512;
 const MAX_WINDOW_MS: i64 = 30_000;
