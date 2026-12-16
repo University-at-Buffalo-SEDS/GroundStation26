@@ -106,8 +106,11 @@ pub struct Offer {
     /// [`FLIGHTFORGE`] or [`BUILT_IN`].
     pub provider: &'static str,
     pub label: String,
-    /// Why the other provider is not used.
-    pub inactive_reason: String,
+    /// Why the other provider is not used: with FlightForge, what it predicts;
+    /// with the built-in model, why an installed FlightForge cannot be used.
+    /// None when FlightForge is simply not installed: nothing asked for it, so
+    /// the station shows no reason, warning or alert about it.
+    pub inactive_reason: Option<String>,
     /// FlightForge's version, when it answered.
     pub program_version: Option<String>,
     /// The station API version FlightForge speaks.
@@ -134,23 +137,22 @@ pub const FLIGHTFORGE_REASON: &str = "FlightForge predicts the burns of the burn
 /// else the built-in model with the reason.
 pub fn check(cfg: &Config) -> Offer {
     if !cfg.program.is_file() {
-        let why = format!(
-            "FlightForge is not installed (no program file {} where {PROGRAM_ENV} points).",
-            program_name(cfg)
-        );
-        return builtin::offer(why);
+        // Not installed is not a fault: the built-in model, and nothing to say.
+        return builtin::offer(None);
     }
     match flightforge::describe(cfg, None) {
         Ok(d) => Offer {
             provider: FLIGHTFORGE,
             label: format!("FlightForge {}", d.program_version),
-            inactive_reason: FLIGHTFORGE_REASON.into(),
+            inactive_reason: Some(FLIGHTFORGE_REASON.into()),
             program_version: Some(d.program_version),
             api_version: Some(flightforge::API_VERSION),
             unavailable: d.problem.clone(),
             motors: d.motors,
         },
-        Err(why) => builtin::offer(format!("FlightForge is installed but not usable: {why}")),
+        Err(why) => builtin::offer(Some(format!(
+            "FlightForge is installed but not usable: {why}"
+        ))),
     }
 }
 
@@ -605,15 +607,11 @@ pub fn simulator_body(offer: &Offer) -> Value {
             "This station does not serve FlightForge's own pages (its worker API) yet, so the app shows the built-in Simulator. FlightForge predicts the burns (motor_provider).".to_owned(),
         )
     } else {
-        (
-            "station",
-            "Simulator".to_owned(),
-            format!(
-                "This station uses the built-in Simulator. {}",
-                offer.inactive_reason
-            ),
-        )
+        // The built-in Simulator needs no reason; why an installed FlightForge
+        // is not used belongs to `motor_provider.reason` alone.
+        ("station", "Simulator".to_owned(), String::new())
     };
+    let reason = (!reason.is_empty()).then_some(reason);
     json!({
         "provider": provider,
         "inactive_reason": reason,
@@ -637,7 +635,7 @@ async fn get_simulator() -> axum::response::Response {
     use axum::response::IntoResponse;
     let body = match tokio::task::spawn_blocking(status).await {
         Ok(offer) => simulator_body(&offer),
-        Err(_) => json!({"provider": "station", "inactive_reason": "The provider check failed."}),
+        Err(_) => json!({"provider": "station", "inactive_reason": null}),
     };
     (
         [(axum::http::header::CACHE_CONTROL, "no-store")],
@@ -659,10 +657,9 @@ pub fn routes() -> axum::Router<std::sync::Arc<crate::state::AppState>> {
 pub fn spawn_initial_check() {
     tokio::task::spawn_blocking(|| {
         let offer = status();
-        log::info!(
-            "Motor provider: {} ({})",
-            offer.label,
-            offer.inactive_reason
-        );
+        match &offer.inactive_reason {
+            Some(reason) => log::info!("Motor provider: {} ({reason})", offer.label),
+            None => log::info!("Motor provider: {}", offer.label),
+        }
     });
 }

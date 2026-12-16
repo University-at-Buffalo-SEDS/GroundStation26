@@ -396,7 +396,7 @@ fn no_store(v: Value) -> Response {
 async fn offer_now() -> Offer {
     tokio::task::spawn_blocking(super::status)
         .await
-        .unwrap_or_else(|_| super::builtin::offer("The provider check failed.".into()))
+        .unwrap_or_else(|_| super::builtin::offer(Some("The provider check failed.".into())))
 }
 
 async fn get_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {

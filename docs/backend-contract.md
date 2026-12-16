@@ -11,12 +11,17 @@ Full description: [motor-provider.md](motor-provider.md).
   only when the station serves FlightForge's own pages (`capabilities`
   lists `worker_rpc`, the worker protocol the FlightForge page uses), else
   `station` (the built-in Simulator); the app never shows both.
-  `inactive_reason` says why the other entry is not shown. This station
+  `inactive_reason` says why the other entry is not shown, or is null when
+  there is nothing to say (the built-in Simulator). This station
   does not serve `worker_rpc` yet, so it answers `station` even with
   FlightForge installed. `motor_provider.provider` (`flightforge` or
-  `built-in`) is who predicts the burns, with the `reason`. Older stations
-  omit the route (404 or the web shell): treat as `station`. Reasons never
-  hold absolute paths.
+  `built-in`) is who predicts the burns, with the `reason`. With FlightForge
+  not installed, `motor_provider.reason` is null: nothing asked for it, so
+  the app shows no warning, alert or status about FlightForge. Installed but
+  unusable, `reason` is its one status ("FlightForge is installed but not
+  usable: ..."), shown on the motor prediction card, never as an alert.
+  Older stations omit the route (404 or the web shell): treat as `station`.
+  Reasons never hold absolute paths.
 - `GET /api/station/motor-prediction` (ViewData) and `PUT` (SendCommands,
   `{expected_revision, values: {id: string|null}}`): the provider and a
   generic list of `select` settings (`motor_grain`, and `flightforge_motor`

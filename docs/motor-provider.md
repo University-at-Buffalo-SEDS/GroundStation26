@@ -24,11 +24,14 @@ The station runs FlightForge as a **separate program** and never links it. Fligh
 its CEA tables are private and are never in this repository, its images or its tests (the tests use a
 fake program with invented answers).
 
-When FlightForge is absent or does not answer, the station uses the built-in model **and says so**:
-`inactive_reason` names the program by its file name (never its absolute path) or the problem, e.g.
-"FlightForge is not installed (no program file flightforge where SEDS_FLIGHTFORGE points)." When
-FlightForge is the provider, the reason says what it predicts and that the built-in model still runs
-the Simulator page. When FlightForge is installed but a run fails (timeout, refusal), that prediction
+When FlightForge is **not installed** (no program file), the station uses the built-in model and says
+nothing about FlightForge: `inactive_reason` (`motor_provider.reason`) is null, and no warning, alert,
+log warning or burn report note mentions it; the burn report's provider label is "Built-in model".
+When FlightForge is installed but does not answer, the station uses the built-in model and its one
+status is the reason, in the provider's own place (`motor_provider.reason`, the motor prediction
+card), never an alert: "FlightForge is installed but not usable: ...", naming the program by its file
+name, never its absolute path. When FlightForge is the provider, the reason says what it predicts and
+that the built-in model still runs the Simulator page. When FlightForge is installed but a run fails (timeout, refusal), that prediction
 is refused with the reason; the station does not switch models for one run.
 
 A failed run is not repeated at every recompute: the same prediction waits 30 s after a failure,
@@ -133,14 +136,16 @@ Two answers in one: the app's **one sidebar entry**, and who predicts the burns.
 - `capabilities` lists what the station does with FlightForge (`predict_burn` when it predicts the
   burns).
 - `motor_provider` is who predicts the burns: `provider` `flightforge` or `built-in`, its `label`, and
-  `reason` (with FlightForge: what it predicts; with the built-in model: why FlightForge is not used).
+  `reason` (with FlightForge: what it predicts; with the built-in model: why an installed FlightForge
+  is not used, or null when FlightForge is not installed). The top-level `inactive_reason` is null for
+  the built-in Simulator.
 
 ### `GET /api/station/motor-prediction` (ViewData)
 
 ```json
 {"version": 1, "revision": 2,
  "provider": {"id": "built-in", "label": "Built-in model",
-              "inactive_reason": "FlightForge is not installed (no program file flightforge where SEDS_FLIGHTFORGE points).",
+              "inactive_reason": null,
               "program_version": null, "api_version": null, "unavailable": null},
  "settings": [
    {"id": "motor_grain", "label": "Motor grain", "section": "mission", "group": "Motor prediction",

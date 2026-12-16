@@ -92,7 +92,7 @@ fn chosen(grain: Option<&str>, motor: Option<&str>) -> Chosen {
 }
 
 #[test]
-fn without_the_program_the_built_in_model_is_offered_with_the_reason() {
+fn without_the_program_the_built_in_model_is_offered_and_nothing_mentions_flightforge() {
     let cfg = Config {
         program: "/nonexistent/flightforge".into(),
         data_dir: "/nonexistent".into(),
@@ -101,23 +101,29 @@ fn without_the_program_the_built_in_model_is_offered_with_the_reason() {
     let offer = check(&cfg);
     assert_eq!(offer.provider, BUILT_IN);
     assert_eq!(offer.label, "Built-in model");
-    assert!(
-        offer
-            .inactive_reason
-            .contains("no program file flightforge where SEDS_FLIGHTFORGE points"),
-        "{}",
-        offer.inactive_reason
-    );
-    // The public reason names the file, never its absolute path.
-    assert!(
-        !offer.inactive_reason.contains("/nonexistent"),
-        "{}",
-        offer.inactive_reason
-    );
+    // Not installed is not a fault: no reason, warning or status to show.
+    assert_eq!(offer.inactive_reason, None);
     let body = simulator_body(&offer);
     assert_eq!(body["provider"], "station");
     assert_eq!(body["motor_provider"]["provider"], "built-in");
-    assert!(!body.to_string().contains("/nonexistent"), "{body}");
+    assert_eq!(body["motor_provider"]["label"], "Built-in model");
+    assert!(body["inactive_reason"].is_null(), "{body}");
+    assert!(body["motor_provider"]["reason"].is_null(), "{body}");
+    let view = settings::view(&offer, None);
+    assert!(view["provider"]["inactive_reason"].is_null(), "{view}");
+    for text in [body.to_string(), view.to_string()] {
+        assert!(!text.contains("FlightForge"), "{text}");
+        assert!(!text.contains("/nonexistent"), "{text}");
+    }
+    // A prediction's provider label names the built-in model, nothing else.
+    let setup = setup_for(&offer, &settings::Chosen::default(), None);
+    assert_eq!(setup.provider_label, "Built-in model");
+    assert!(
+        !serde_json::to_string(&setup)
+            .unwrap()
+            .contains("FlightForge"),
+        "{setup:?}"
+    );
 }
 
 #[test]
@@ -317,11 +323,15 @@ fn refusals_and_broken_answers_are_errors_that_name_the_program() {
     // FlightForge installed but not answering: the built-in model, with the reason.
     let offer = check(&fake("broken-offer", "X", "cat >/dev/null; echo hello"));
     assert_eq!(offer.provider, BUILT_IN);
+    // Its one status is the provider's own reason, never an alert.
+    let reason = offer.inactive_reason.clone().unwrap();
     assert!(
-        offer
-            .inactive_reason
-            .starts_with("FlightForge is installed but not usable")
+        reason.starts_with("FlightForge is installed but not usable"),
+        "{reason}"
     );
+    let body = simulator_body(&offer);
+    assert_eq!(body["motor_provider"]["reason"], reason.as_str());
+    assert!(body["inactive_reason"].is_null(), "{body}");
 }
 
 #[test]
@@ -506,7 +516,7 @@ fn principal(send_commands: bool) -> AuthPrincipal {
 }
 
 fn ff_offer() -> Offer {
-    let mut offer = builtin::offer(String::new());
+    let mut offer = builtin::offer(None);
     offer.provider = FLIGHTFORGE;
     offer.label = "FlightForge 9.9.9".into();
     offer.unavailable = None;
@@ -594,7 +604,7 @@ fn the_settings_list_offers_the_motor_files_grains_as_selects() {
     assert_eq!(view["settings"][1]["editable"], false);
     assert_eq!(view["setup"]["grain_source"], GRAIN_FROM_SETTING);
     // The built-in provider lists the grain only.
-    let builtin = builtin::offer("FlightForge is not installed.".into());
+    let builtin = builtin::offer(None);
     let ids: Vec<&str> = settings::ids(&builtin);
     assert_eq!(ids, [settings::GRAIN]);
 }

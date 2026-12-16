@@ -7,8 +7,9 @@ use crate::burn_report::Predicted;
 /// The motor file of the built-in model, as its data folder names it.
 pub const MOTOR_FILE: &str = hybrid::SPEC_FILE;
 
-/// The built-in offer, with the reason FlightForge is not used.
-pub fn offer(inactive_reason: String) -> Offer {
+/// The built-in offer, with the reason an installed FlightForge is not used
+/// (None: FlightForge is not installed, which needs no reason).
+pub fn offer(inactive_reason: Option<String>) -> Offer {
     let (motors, unavailable) = match hybrid::loaded() {
         Ok(model) => (vec![offered(model)], None),
         Err(why) => (Vec::new(), Some(why)),
