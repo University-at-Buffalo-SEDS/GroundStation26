@@ -46,17 +46,25 @@ Full description: [motor-provider.md](motor-provider.md).
 
 Full description: [apogee-planner.md](apogee-planner.md) sections 2 and 9.
 
-- `GET /api/fire_archive` (ViewData): `{fires: [...]}` newest first. Each
-  record: `id`, `label` (plain: "Test fire" or "Simulated burn", or an
-  operator's own; never a date or a mode name), `ignition_ms` (epoch ms in
-  network time, the clock of `GET /api/network_time`; null when unknown:
-  show `date`), `date` (UTC day, for older clients), `source`,
-  `burn_detected`, `simulated`, `in_fit`, `review: {status:
-  pending|accepted|rejected, reason, reviewed_by, reviewed_ms,
-  exclude_from_fit, notes}`, the measured values and `quality_flags`. A
-  record with `burn_detected: false` is rejected by the station
-  (`reviewed_by: "station"`, `reason: "no burn detected"`). Fires recorded
-  in HITL mode on real hardware are test fires (`simulated: false`); only
+- `GET /api/fire_archive` (ViewData): `{fires: [...]}`, accepted records
+  first (newest at the top), then pending, then rejected, each group newest
+  first. A record without a burn (a measured total impulse under 100 N·s or
+  a peak under 50 N, `burn_detected: false`) is left out; `?include_no_burn=1`
+  lists it too (audit, delete). A record whose impulse was never measured
+  (a seed or import without it) is listed. Each record: `id`, `label`
+  (plain: "Test fire" or "Simulated burn", or an operator's own; never a
+  date or a mode name), `ignition_ms` (epoch ms in network time, the clock
+  of `GET /api/network_time`; null when unknown: show `date`), `date` (UTC
+  day, for older clients), `source`, `burn_detected`, `simulated`, `in_fit`,
+  `status_label` ("Accepted", "Rejected" or "Pending review": the short
+  status to show), `reason` (the station's plain-language sentence for the
+  status, sentence case, e.g. "The large load cell did not take the load,
+  so only a lower bound of the impulse is known."; show it as given),
+  `review: {status: pending|accepted|rejected, reason, reviewed_by,
+  reviewed_ms, exclude_from_fit, notes}` (`review.reason` is the stored
+  text), the measured values and `quality_flags`. A record without a burn
+  is rejected by the station (`reviewed_by: "station"`). Fires recorded in
+  HITL mode on real hardware are test fires (`simulated: false`); only
   simulated firmware or the flight sim make a record simulated.
 - `POST /api/fire_archive/{id}/review` `{status: "accepted"|"rejected"|
   "pending", reason}`: the accept/reject action. Settings permission (an
@@ -67,12 +75,87 @@ Full description: [apogee-planner.md](apogee-planner.md) sections 2 and 9.
 - `GET /api/apogee_planner`: `available_fires[]` add `fire_ms` and
   `most_recent`; `selected` is true for the most recent fire when
   `settings.fit_fire_ids` is null (the default: only the most recent valid
-  fire is used). `excluded_fires[]`: `{id, label, fire_ms, status, why,
-  reason, reviewed_by, reviewed_ms, burn_detected, simulated}` for records
+  fire is used). `excluded_fires[]`: `{id, label, fire_ms, status,
+  status_label, why, reason (the record's plain sentence), reviewed_by,
+  reviewed_ms, burn_detected, simulated}` for records
   the fit never uses. `motor_fit.fires[]` add `fire_ms`. Show every
   `fire_ms` / `ignition_ms` in local network time; the station sends no
   time text (`apply_preview.basis` no longer holds the plan's time; use
   `apply_preview.computed_ms`).
+
+## Deleting saved data
+
+Event captures and legacy recordings (with everything stored beside them),
+saved simulator runs and fire archive records can be deleted from the app.
+The station stores no FlightForge runs (FlightForge is a separate program
+that keeps its own files): `flightforge_run` items are refused with that
+reason. Code: `backend/src/data_delete.rs`.
+
+- **Permission.** An administrator: `delete_saved_data` (section `flight`,
+  `requires: [["admin"]]`) in `/api/station/settings/access`. Not the
+  Actions unlock; nothing is sent to a board. Others get 403.
+- `POST /api/data/delete/preview` and `POST /api/data/delete`, body
+  `{items: [{kind, id}], protected: false, accepted_fire: false, device}`
+  (1 to 200 items; a repeated item is handled once). `kind`: `recording`
+  (a `/api/recordings` id: `event.<type>.<folder>.db`, an attachment
+  `event.<type>.<folder>.<file>.db`, or `groundstation_recording_<stamp>.db`),
+  `sim_run` (`sim-<ms>-<hex>`) or `fire_archive` (a record id). `device`:
+  the device's name for the audit (else its User-Agent).
+- **Preview** (removes nothing): `{items: [plan], would_delete, total_bytes,
+  needs}`. Each plan: `{kind, id, label, status, found, protected,
+  protected_reason, accepted_fire, consequence, needs, refusal, bytes,
+  files: [{path, bytes, what}], linked: [{kind, id, label, action, note}]}`.
+  `status`: `would_delete`, `needs_confirmation` (`needs` names the missing
+  flags: `protected`, `accepted_fire`), `refused` (`refusal` says why; no
+  flag overrides it) or `not_found`. `files` is every file that would be
+  removed, relative to the data folder (`what`: `recording`, `manifest`,
+  `burn_report`, `csv`, `board_sd`, `attachment`, `fire_record`, `trace`,
+  `sim_run`, `file`); `linked` lists what goes with it (`action:
+  "deleted"`: its burn report, board SD launch files, CSV exports,
+  attachments) and what stays (`"kept"`: the fire archive record made from
+  a capture, the capture of a fire record). Show `protected_reason`,
+  `consequence` and the files in the confirmation dialog, then send the
+  same items with the flags the user confirmed.
+- **Delete:** `{deleted, bytes_freed, not_deleted, results: [plan]}` with
+  per-item `status` `deleted`, `needs_confirmation`, `refused`,
+  `not_found` or `failed` (`refusal` holds the error). The station plans
+  each item again and removes only what that plan names.
+- **Protected** (needs `protected: true`): a fire capture (it holds a burn
+  report, or the fire archive has a record of it), a launch capture, an
+  operator's saved capture (Manual kind: "Save last 5 minutes" and
+  snapshots), a pinned simulator run, a test fire record (a real record that
+  is not a no-burn record). An attachment inherits its capture's protection.
+- **The motor fit's fire** (needs `accepted_fire: true`): a fire archive
+  record the motor fit uses (`in_fit`), or the capture such a record was made
+  from. `consequence` says what changes: for a record, the fit falls back to
+  the next accepted fire (named) or, with none left, the planner uses the
+  motor file without a fit; for a capture, the record stays and the fit keeps
+  using it, but its burn report can no longer be recomputed. Before a
+  capture is deleted, a fire record made from it that was saved simulated by
+  an older station but whose capture says hardware is stored real, so the
+  record no longer needs the capture.
+- **Always refused:** an id that is not one of the forms above (ids are
+  parsed, never used as paths), anything whose folder is not the real one
+  under the data folder (a link), a rolling segment (the ring budget manages
+  them), the recording being written now, a capture still being saved (no
+  manifest yet) or written (partial or journal files in its folder, its burn
+  report being computed, a board SD lead-up download into it), a running
+  simulator run.
+- A deleted fire record is remembered (`<data>/fire_archive/deleted.json`):
+  a shipped seed is not written back at the next start, and a later
+  recompute of its capture's burn report does not add it again.
+- **Audit:** every delete call appends one line per item to
+  `<data>/data_delete_audit.jsonl` (`at_ms, user, device, kind, id, label,
+  bytes, files, result, protected_confirmed, accepted_fire_confirmed,
+  detail`); each removal is also logged, written to the station messages and
+  shown as a notification. `GET /api/data/delete/audit` (administrators):
+  `{entries}`, newest first, at most 500.
+- `DELETE /api/recordings/{id}` and `POST /api/recordings/{id}/delete` run
+  the same checks for one recording (`?protected=1&accepted_fire=1` give the
+  confirmations): 200 `{deleted, bytes}`, 404 not found, 400 bad id, 409
+  refused or needing a confirmation (`{error, result: plan}`).
+  `DELETE /api/sim/runs/{id}` and `POST /api/sim/runs/delete` (send commands)
+  are unchanged.
 
 ## 1000 kg input selection
 

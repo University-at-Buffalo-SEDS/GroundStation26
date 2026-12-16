@@ -133,7 +133,8 @@ state still holds.
 | `GET /api/recordings/store` | ring status, captures in progress, captures grouped by type, legacy files, settings |
 | `POST /api/recordings/snapshot` | `{label, before_s, after_s}` manual capture (SendCommands) |
 | `PUT/POST /api/recordings/settings` | administrators |
-| `DELETE /api/recordings/{id}`, `POST /api/recordings/{id}/delete` | administrators; captures and legacy files only, audited |
+| `DELETE /api/recordings/{id}`, `POST /api/recordings/{id}/delete` | administrators; captures, attachments and legacy files only, with the checks of `POST /api/data/delete` (`?protected=1&accepted_fire=1`; see below) |
+| `POST /api/data/delete/preview`, `POST /api/data/delete`, `GET /api/data/delete/audit` | administrators (`delete_saved_data`): preview, multi-item delete and audit of captures, recordings, simulator runs and fire archive records ([backend contract](../backend-contract.md#deleting-saved-data)) |
 | `GET /api/recordings/{id}/file` | the SQLite file (not the segment being written) |
 | `GET /api/recordings/{id}/manifest` | a capture's manifest |
 
@@ -144,6 +145,29 @@ import into a capture is saved in that capture's folder and listed as its
 attachment (`event.<type>.<folder>.groundstation_recording_<token>.db`). The
 date-range CSV and the "all recordings" report read the ring and the legacy
 files (captures are copies of ring data).
+
+## Deleting captures and recordings
+
+Captures are never deleted automatically; an administrator deletes them from
+the app (`POST /api/data/delete`, preview first:
+[backend contract](../backend-contract.md#deleting-saved-data)). Deleting a
+capture removes its whole folder: `recording.db`, `manifest.json`, the burn
+report (`burn_report.json`, `burn_thrust.csv`), CSV exports, board SD launch
+files (`board_sd/`), attachments (SD imports) and anything else stored there;
+an imported replay bundle is such a capture (`imported`). The preview lists
+each file with its size. The fire archive record made from a fire capture
+stays (it holds its own copy of the thrust curve and traces) and is deleted
+separately. Deleting an attachment removes only that file (and its CSV).
+Deleting a legacy file removes it and the CSV beside it.
+
+A fire capture (with a burn report or a fire archive record), a launch
+capture and an operator's saved capture (Manual: "Save last 5 minutes",
+snapshots) are protected: the delete needs `protected: true`. The capture of
+the fire the motor fit uses also needs `accepted_fire: true`. Never deleted:
+rolling segments (the ring budget), the recording being written, a capture
+still being saved or written (partial or journal files, its burn report being
+computed, a board SD lead-up download into it). Every delete is audited
+(user, device, item, size) in `<data>/data_delete_audit.jsonl`.
 
 `/api/recording_status` and the `recording_status` WebSocket message carry
 `always_on` and `captures` (in progress) for the status indicator shown in the

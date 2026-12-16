@@ -272,56 +272,29 @@ async fn snapshot(
     }
 }
 
+/// `?protected=1&accepted_fire=1`: the confirmations of `POST /api/data/delete`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct DeleteQuery {
+    protected: Option<String>,
+    accepted_fire: Option<String>,
+}
+
+/// One recording through the station's delete checks (`data_delete`):
+/// administrators, protected captures and the motor fit's fire need their
+/// confirmations, never a rolling segment or anything still being written.
 async fn delete_recording(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
+    axum::extract::Query(query): axum::extract::Query<DeleteQuery>,
 ) -> Response {
-    let principal =
-        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-            Ok(p) => p,
-            Err(response) => return response,
-        };
-    if let Err(response) = require_admin(&principal, "delete recordings") {
-        return response;
-    }
-    let Some(parsed) = RecordingId::parse(&id) else {
-        return (StatusCode::BAD_REQUEST, "Invalid recording id").into_response();
+    let yes = |v: &Option<String>| v.as_deref().is_some_and(|v| matches!(v, "1" | "true"));
+    let flags = crate::data_delete::Flags {
+        protected: yes(&query.protected),
+        accepted_fire: yes(&query.accepted_fire),
     };
-    if matches!(parsed, RecordingId::Segment(_)) {
-        return (
-            StatusCode::CONFLICT,
-            "Rolling segments are managed by the ring budget. Save a manual capture to keep this data.",
-        )
-            .into_response();
-    }
-    let path = match crate::recording_export::recording_path(&root(&state), &id).await {
-        Ok(path) => path,
-        Err(status) => return (status, "Recording not found. Refresh the list.").into_response(),
-    };
-    let who = principal.username.clone().unwrap_or_else(|| "?".into());
-    let removed = match &parsed {
-        RecordingId::Event { file: None, .. } => match path.parent() {
-            Some(folder) => tokio::fs::remove_dir_all(folder).await,
-            None => Err(std::io::Error::other("no capture folder")),
-        },
-        _ => {
-            remove_sqlite_files(&path);
-            Ok(())
-        }
-    };
-    match removed {
-        Ok(()) => {
-            log::warn!("recording {id} deleted by administrator {who}");
-            state.add_notification(format!("Recording {id} was deleted by {who}."));
-            Json(serde_json::json!({"deleted": id})).into_response()
-        }
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Could not delete: {error}"),
-        )
-            .into_response(),
-    }
+    crate::data_delete::routes::delete_one_recording(&state, &headers, id, flags).await
 }
 
 async fn download_file(

@@ -7,7 +7,7 @@ use super::*;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-const DIR: &str = "sim_runs";
+pub(crate) const DIR: &str = "sim_runs";
 const SETTINGS: &str = "settings.json";
 const PRESETS: &str = "presets.json";
 const MAX_PRESETS: usize = 50;
@@ -154,11 +154,11 @@ pub(crate) fn delete_preset(dir: &Path, id: &str) -> bool {
 
 // ------------------------------------------------------------------ runs
 
-fn doc_path(dir: &Path, id: &str) -> PathBuf {
+pub(crate) fn doc_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.json"))
 }
 
-fn meta_path(dir: &Path, id: &str) -> PathBuf {
+pub(crate) fn meta_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.meta.json"))
 }
 

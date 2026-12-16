@@ -218,7 +218,8 @@ fn excluded_fires(state: &AppState) -> Vec<Value> {
             };
             json!({
                 "id": r.id, "label": r.label, "fire_ms": r.ignition_ms,
-                "status": r.review.status, "why": why, "reason": r.review.reason,
+                "status": r.review.status, "status_label": r.status_label, "why": why,
+                "reason": r.reason,
                 "reviewed_by": r.review.reviewed_by, "reviewed_ms": r.review.reviewed_ms,
                 "burn_detected": r.burn_detected, "simulated": r.simulated,
             })

@@ -111,6 +111,13 @@ pub struct FireRecord {
     /// Served only: the conditions at the fire, from the record's fields.
     #[serde(skip_deserializing)]
     pub environment: Environment,
+    /// Served only: "Accepted", "Rejected" or "Pending review".
+    #[serde(skip_deserializing)]
+    pub status_label: String,
+    /// Served only: the station's plain-language reason for the status, in
+    /// sentence case (`review.reason` is the stored text).
+    #[serde(skip_deserializing)]
+    pub reason: String,
 }
 
 impl FireRecord {
@@ -199,13 +206,16 @@ impl FireRecord {
             self.label = kind_label(self.simulated).into();
         }
     }
-    /// The served fields: label, in_fit, burn_detected, environment, ignition time.
+    /// The served fields: label, in_fit, burn_detected, environment, ignition
+    /// time, status label and reason.
     fn serve(&mut self) {
         self.plain_label();
         self.ignition_ms = self.fire_ms();
         self.burn_detected = self.burn_detected();
         self.in_fit = self.usable();
         self.environment = self.conditions();
+        self.status_label = listing::status_label(&self.review.status).into();
+        self.reason = listing::reason(self);
     }
 }
 
@@ -322,6 +332,8 @@ fn save_record_with_traces(
     let mut stored = record.clone();
     stored.in_fit = false;
     stored.environment = Environment::default();
+    stored.status_label.clear();
+    stored.reason.clear();
     write_atomic(
         &folder.join(RECORD_FILE),
         &serde_json::to_vec_pretty(&stored).unwrap_or_default(),
@@ -574,6 +586,10 @@ pub(crate) fn ensure_seeded(data: &Path) -> std::io::Result<usize> {
     let _guard = LOCK.lock().unwrap();
     let mut written = 0;
     for seed in SEEDS {
+        // A seed an administrator deleted is not written back.
+        if delete::id_deleted(data, seed.id) {
+            continue;
+        }
         if archive_dir(data).join(seed.id).join(RECORD_FILE).exists() {
             // A seed archived before its traces were shipped gets them (the record is left alone).
             for (trace, file) in [(seed.tank, TANK_FILE), (seed.chamber, CHAMBER_FILE)] {
@@ -650,6 +666,12 @@ pub(crate) fn ingest(
     supercharge_psi: Option<f64>,
 ) -> Result<String, String> {
     let _guard = LOCK.lock().unwrap();
+    if delete::burn_report_deleted(data, &report.id) {
+        return Err(format!(
+            "the record of burn report {} was deleted by an administrator; not added again",
+            report.id
+        ));
+    }
     let existing = load_all(data)
         .into_iter()
         .find(|r| r.burn_report_id.as_deref() == Some(report.id.as_str()));
@@ -1078,14 +1100,30 @@ fn error(status: StatusCode, text: impl Into<String>) -> Response {
     (status, Json(json!({"error": text.into()}))).into_response()
 }
 
-async fn get_list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+/// `GET /api/fire_archive` query: `include_no_burn=1` lists the records
+/// without a burn too (audit).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ListQuery {
+    include_no_burn: Option<String>,
+}
+
+async fn get_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<ListQuery>,
+) -> Response {
     if let Err(response) =
         crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
     {
         return response;
     }
+    let include_no_burn = query
+        .include_no_burn
+        .as_deref()
+        .is_some_and(|v| matches!(v, "1" | "true" | "yes"));
     let data = data_dir(&state);
-    let fires = tokio::task::spawn_blocking(move || load_all(&data))
+    let fires = tokio::task::spawn_blocking(move || listing::list(&data, include_no_burn))
         .await
         .unwrap_or_default();
     (
@@ -1242,8 +1280,12 @@ pub(crate) fn routes() -> axum::Router<Arc<AppState>> {
         )
 }
 
+pub(crate) mod delete;
+pub(crate) mod listing;
 pub(crate) mod upgrade;
 
+#[cfg(test)]
+mod listing_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]

@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 
 mod engine;
 mod routes;
-mod store;
+pub(crate) mod store;
 #[cfg(test)]
 pub(crate) use routes::fixture_run;
 pub(crate) use routes::routes;

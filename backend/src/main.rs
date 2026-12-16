@@ -65,6 +65,7 @@ mod comms_config;
 mod control_ingress;
 mod core_busy;
 mod credits;
+mod data_delete;
 mod deferred_abort;
 mod definitions;
 mod device_pairing;

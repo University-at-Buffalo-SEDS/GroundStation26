@@ -45,6 +45,7 @@ The station decides. `GET /api/station/settings/access` (ViewData,
 | `gse_config` | sequences | `send_commands` |
 | `plumbing_drive` | sequences | `command:RetractPlumbing` |
 | `apogee_planner_settings`, `fire_review` | flight | `admin` (fire review: accept/reject, no command) |
+| `delete_saved_data` | flight | `admin` (`POST /api/data/delete` and its preview: captures, recordings, simulator runs, fire archive records; no Actions unlock, no command) |
 | `apogee_planner_run`, `flight_sim` | flight | `signed_in` + `send_commands` |
 | `los_prediction` | flight | `admin` |
 | `simulator_weather_sources`, `simulator_manual_weather` | weather | `simulator_settings` (the Weather section: source toggles, provider refresh, fill-system barometer channel, the Simulator run kind, manual entry; [live-prediction.md](../live-prediction.md)) |

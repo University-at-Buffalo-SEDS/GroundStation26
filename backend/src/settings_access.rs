@@ -195,6 +195,14 @@ pub const ENTRIES: &[Entry] = &[
         label: "Fire archive review",
         requires: &[&[Admin]],
     },
+    // POST /api/data/delete (and its preview): captures, recordings,
+    // simulator runs, fire archive records. No Actions unlock, no command.
+    Entry {
+        id: "delete_saved_data",
+        section: "flight",
+        label: "Delete saved data",
+        requires: &[&[Admin]],
+    },
     // POST /api/mission-settings/resolve: per key, positions need an
     // administrator, calibration keys calibration edit, the rest commands.
     Entry {

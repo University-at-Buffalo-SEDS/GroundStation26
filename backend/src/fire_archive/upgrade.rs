@@ -34,7 +34,7 @@ pub(crate) struct Migration {
     pub reason: String,
 }
 
-fn shipped() -> Vec<Migration> {
+pub(super) fn shipped() -> Vec<Migration> {
     serde_json::from_str::<Migrations>(MIGRATIONS)
         .map(|m| m.migrations)
         .unwrap_or_default()

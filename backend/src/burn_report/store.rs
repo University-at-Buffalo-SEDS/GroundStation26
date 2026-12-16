@@ -27,6 +27,17 @@ pub(crate) fn request_recompute(folder: &Path) {
     }
 }
 
+/// Whether a report recompute of this capture folder runs now (a capture
+/// is not deleted while its report is being written).
+pub(crate) fn recompute_running(folder: &Path) -> bool {
+    RUNTIME.lock().unwrap().running.contains(folder)
+}
+
+/// A deleted capture folder leaves the recompute queue.
+pub(crate) fn forget_folder(folder: &Path) {
+    RUNTIME.lock().unwrap().queue.retain(|f| f != folder);
+}
+
 /// The capture task saved a launch/HITL capture.
 pub(crate) fn capture_saved(capture: &crate::recording_store::Capture, folder: &Path) {
     if !matches!(capture.kind, EventKind::Launch | EventKind::Hitl) {

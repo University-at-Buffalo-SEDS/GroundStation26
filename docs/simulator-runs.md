@@ -132,6 +132,7 @@ export):
 | `GET /api/sim/runs/{id}` | view |
 | `PATCH /api/sim/runs/{id}` | send commands: `{name?, note?, pinned?}` |
 | `DELETE /api/sim/runs/{id}`, `POST /api/sim/runs/delete` `{ids}` | send commands |
+| `POST /api/data/delete` `{items: [{kind: "sim_run", id}]}` (preview: `/api/data/delete/preview`) | administrators (`delete_saved_data`): a pinned run needs `protected: true`, a running run is refused; audited ([backend contract](backend-contract.md#deleting-saved-data)) |
 | `POST /api/sim/runs/{id}/stop` | send commands: a stopped run keeps no results |
 | `GET /api/sim/runs/{id}/json`, `/csv`, `/bundle` | view: the whole document, the series as CSV (headed `# SIMULATION: …`), a predicted `.gsreplay` (flight runs) that the replay view opens |
 | `POST /api/sim/runs/import` | send commands: a `/json` export (up to 16 MB) under a new id, `imported: true` |

@@ -395,9 +395,19 @@ async fn capture_round_trips_through_csv_replay_report_listing_and_admin_delete(
             .status(),
         StatusCode::FORBIDDEN
     );
+    // A launch capture is protected: refused until the caller confirms it.
     assert_eq!(
         app.clone()
             .oneshot(del(format!("/api/recordings/{}", saved.id), true))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert!(saved.folder.exists());
+    assert_eq!(
+        app.clone()
+            .oneshot(del(format!("/api/recordings/{}?protected=1", saved.id), true))
             .await
             .unwrap()
             .status(),
