@@ -55,9 +55,9 @@ installing or removing FlightForge needs no restart.
 
 ### Installing FlightForge
 
-The station build installs FlightForge itself (`scripts/flightforge_install.py`). After a station
+The station build installs FlightForge itself (`scripts/flightforge_install.py`). Beside a station
 build (`./build.py`, `./build.py --backend-only`, `./build.py docker`, each with or without
-`--remote HOST`) it:
+`--remote HOST`), in a process of its own, it:
 
 1. fetches the private repository `University-at-Buffalo-SEDS/SEDS-FlightForge` at the commit pinned
    in the script (`PIN`) over SSH with the machine's own SSH key or agent, into
@@ -67,12 +67,30 @@ build (`./build.py`, `./build.py --backend-only`, `./build.py docker`, each with
    an x86-64 computer with its `build.py pi`; otherwise natively. It builds into its own target folder
    (`~/.cache/gs26-flightforge/target`, whatever `CARGO_TARGET_DIR` says) and installs the program only
    if it names the pinned commit. The same commit for the same target is not built again;
-3. installs the program as `data/flightforge/flightforge`, each motor folder as
+3. once the station's own build and install are done, installs the program as `data/flightforge/flightforge`, each motor folder as
    `data/flightforge/motors/NAME`, every CEA table a motor names (`surface`, also in its grains) into
    `data/flightforge/cea/`, and each print file at the relative path the motor names it by. It writes
    `data/flightforge/INSTALLED.json` (commit, target, motors, files). Motors and files that an earlier
    install recorded and the pinned FlightForge no longer ships are removed; nothing else in the folder
    is touched.
+
+**What runs when.** The fetch starts with the build (it uses only the network and the disk). The
+FlightForge build starts as soon as the fetch is done and runs beside the station's frontend and
+backend builds, at a lower priority so that the station build is not slowed much:
+
+- built here (native or `pi`): FlightForge's `build.py` runs under `nice -n 10` and, where there is
+  one, `ionice -c3` (idle I/O class), with `CARGO_BUILD_JOBS` of half this computer's cores (at least
+  2) unless `CARGO_BUILD_JOBS` is set;
+- with `--remote HOST`: its remote command runs on HOST under `nice -n 10` and `ionice -c3` (if HOST
+  has it). The compiler runs in a container, which dockerd starts outside that process tree, so its
+  `docker run` also gets `--cpu-shares=256` (the station build's container has Docker's default 1024)
+  and `CARGO_BUILD_JOBS` of half HOST's cores (at least 2), unless `CARGO_BUILD_JOBS` is set here (it
+  is passed on as it is). `build.py`'s remote build has no other concurrency or memory guard on HOST.
+
+The install waits until the station's build and install are over, so it never writes `data/` while
+the station installs into it; its section shows "waits for the station build to finish" meanwhile.
+After a failed station build FlightForge still finishes (and installs), and the build then fails for
+the station's reason; Ctrl-C stops both.
 
 Which program it builds: on the Pi, and with `pi_build` or `--remote`, a 64-bit ARM program with
 Ubuntu 24.04's glibc 2.39, which the station's Debian container (glibc 2.41) runs. `./build.py docker`
@@ -87,8 +105,8 @@ station picks up an installed FlightForge within 30 s, without a restart.
 
 **In the build's progress view** FlightForge is a third section below Frontend and Backend, shown
 from the start ("waiting (optional)") whenever the step will run (not with `no_flightforge` or `rrls`,
-not inside a container). It runs after the station build, not beside it, so the two never share the
-build machine's cores and memory. Its steps are Fetch private repo, Build (remote, pi or native),
+not inside a container). It runs beside the station build, at the lower priority above, and its
+steps update live while the station builds; it ends in the view as soon as it is done. Its steps are Fetch private repo, Build (remote, pi or native),
 Check commit and Install motors and CEA data, with times and estimates like the other sections. Its
 heading and the summary at the end say what it came to, with the commit and counts only (never a
 motor value or table content): `installed commit <12 hex> (N motors, M data files)`,
@@ -96,8 +114,11 @@ motor value or table content): `installed commit <12 hex> (N motors, M data file
 `skipped: GS26_FLIGHTFORGE=off`, or `not installed: <reason>`. A section that failed says
 "optional: the rest of the build is not affected"; the build still finishes and exits 0, and the
 full reason is in the FlightForge log. Without the view (`./build.py docker`, no terminal) the same
-result is printed as one `FlightForge: ...` line at the end. With `--remote`, FlightForge's own `ssh`
-reuses the login `build.py` made at the start, so it never asks for a password on the view's screen.
+result is printed as one `FlightForge: ...` line when it is done. With `--remote`, FlightForge's own
+`ssh` reuses the login `build.py` made at the start, so it never asks for a password on the view's
+screen. That login is shared with the station's remote builds running at the same time: ssh's
+ControlMaster multiplexes each as a session of its own (a few at once, well below OpenSSH's default
+`MaxSessions 10`).
 
 CEA tables, motors and print files go only from the private checkout into the local `data/` folder,
 which git and the Docker build ignore. They are never committed here, baked into an image or uploaded.
@@ -109,7 +130,7 @@ cd ~/GroundStation26 && git pull && ./build.py --remote USER@BUILD_HOST
 ```
 
 Only FlightForge, without rebuilding the station: `./build.py flightforge --remote USER@BUILD_HOST`
-(`./build.py flightforge` builds it on the Pi itself, slowly). Skip it with `no_flightforge` or
+(`./build.py flightforge` builds it on the Pi itself, slowly). Alone, it runs at normal priority. Skip it with `no_flightforge` or
 `GS26_FLIGHTFORGE=off`.
 
 | Variable | Meaning |

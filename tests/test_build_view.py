@@ -44,8 +44,8 @@ class LiveViewTests(FakeBuild):
         self.assertIn("✓ Remote build machine answers", screen)
         self.assertRegex(screen, r"✓ Sync source +0:\d\d  local to remote")
         self.assertRegex(screen, r"· Install in place +local")
-        # FlightForge is a section from the start, before it runs.
-        self.assertRegex(screen, r"FlightForge +waiting \(optional\)")
+        # FlightForge runs beside the station build: (with GS26_FLIGHTFORGE=off) done while it compiles.
+        self.assertRegex(screen, r"FlightForge +done in 0:00, skipped: GS26_FLIGHTFORGE=off")
         self.assertTrue(any(len(line) == 80 for line in screen.splitlines()), "the last column is used")
         self.assertEqual(terminal.finish(), 0)
         printed = terminal.printed()

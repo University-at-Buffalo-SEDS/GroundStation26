@@ -24,8 +24,9 @@ Usage:
   ./backend/build.py ...             # backend-only entry point
 
 FlightForge (private, optional; docs/motor-provider.md "Installing FlightForge"):
-  station builds (default, --backend-only, docker) then fetch FlightForge at its pinned commit over SSH,
-  build it for the station (--remote HOST builds it there too) and install it with its motors and CEA
+  beside the station builds (default, --backend-only, docker), fetch FlightForge at its pinned commit
+  over SSH, build it for the station at lower priority (nice 10, ionice idle, half the cores; --remote
+  HOST builds it there too) and, after the station's install, install it with its motors and CEA
   tables into data/flightforge; without access it says why and the build goes on
   ./build.py flightforge [--remote HOST] [pi_build]  # only this step
   ./build.py no_flightforge [...]    # skip it (or GS26_FLIGHTFORGE=off)

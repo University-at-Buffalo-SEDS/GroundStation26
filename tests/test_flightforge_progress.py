@@ -141,7 +141,7 @@ class InstallerOutcomeTests(unittest.TestCase):
             fake_checkout(root)
             program = write(root / "built/flightforge", f"ELF {COMMIT[:12]}")
 
-            def build_program(checkout, pi, remote, commit, say, step, env):
+            def build_program(checkout, pi, remote, commit, say, step, env, low_priority=False):
                 step(ff.BUILD)
                 step(ff.CHECK)
                 return program

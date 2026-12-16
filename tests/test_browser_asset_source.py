@@ -36,7 +36,7 @@ class BrowserAssetSourceTests(unittest.TestCase):
                     self.source=os.environ.get(build.BROWSER_ASSET_SOURCE_ENV)
                 def start(self): pass
                 def join(self): pass
-            with patch.object(build.station_view,'open_view',return_value=Session()),patch.object(build.sys,'argv',['build.py','--frontend-dev']),patch.object(build,'_frontend_checkout_dir',return_value=source),patch.object(build,'_immutable_frontend_checkout',return_value=source) as ensure,patch.object(build,'in_docker_build',return_value=False),patch.object(build.mp,'Process',Process):
+            with patch.object(build.station_view,'open_view',return_value=Session()),patch.object(build.sys,'argv',['build.py','--frontend-dev','--no-flightforge']),patch.object(build,'_frontend_checkout_dir',return_value=source),patch.object(build,'_immutable_frontend_checkout',return_value=source) as ensure,patch.object(build,'in_docker_build',return_value=False),patch.object(build.mp,'Process',Process):
                 build.main()
             ensure.assert_called_once_with(source,'dev')
             self.assertEqual(len(processes),2)

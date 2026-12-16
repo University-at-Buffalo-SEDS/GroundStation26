@@ -1,8 +1,11 @@
 """Fetch, build and install the private FlightForge program for this station.
 
-`build.py` calls `run()` after a station build, as the "FlightForge" section of
-its progress view (docs/motor-provider.md, "Installing FlightForge");
-`./build.py flightforge` runs it alone. It is
+`build.py` calls `run()` beside a station build, as the "FlightForge" section of
+its progress view (docs/motor-provider.md, "Installing FlightForge"): the fetch
+starts at once, the build runs at a lower priority than the station's (nice,
+ionice, half the cores; see `priority_command` and `REMOTE_LOW_PRIORITY`) and
+the install waits for the station's own install. `./build.py flightforge` runs
+it alone. It is
 optional: when the private repository cannot be fetched or built, the build
 says why and goes on, and the station uses its built-in model.
 
@@ -32,6 +35,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -56,6 +60,34 @@ CEA_DIRS = ("data/cea-private", "data/cea", "original/cache/cea")
 CONTAINER_GLIBC = (2, 41)
 # A commit (7-40 hex digits) or a plain ref name; never an option.
 SAFE_REF = re.compile(r"^(?:[0-9a-f]{7,40}|[A-Za-z0-9][A-Za-z0-9._/-]{0,199})$")
+
+# Beside the station build, FlightForge's build gets less of the machine than the station's.
+NICE = 10
+# Docker's default is 1024: a busy station build container gets about four times the CPU.
+CPU_SHARES = 256
+
+# Put in front of FlightForge's remote build command (`ssh HOST COMMAND`, from its
+# build.py --remote) and run by bash on HOST. The command and its `docker run` client
+# run under nice and, where there is one, ionice's idle class. The compiler runs in
+# the container, which dockerd starts outside that process tree, so `docker run`
+# itself gets --cpu-shares and, unless the command gives one, CARGO_BUILD_JOBS of
+# half of HOST's cores (at least 2). Every other docker command is unchanged.
+REMOTE_LOW_PRIORITY = rf"""
+docker() {{
+  if [ "$1" = run ]; then
+    shift
+    ff_jobs=$(( $(nproc 2>/dev/null || echo 4) / 2 ))
+    [ "$ff_jobs" -ge 2 ] || ff_jobs=2
+    for ff_word in "$@"; do case $ff_word in CARGO_BUILD_JOBS=*) ff_jobs= ;; esac; done
+    command docker run --cpu-shares={CPU_SHARES} ${{ff_jobs:+-e}} ${{ff_jobs:+CARGO_BUILD_JOBS=$ff_jobs}} "$@"
+  else
+    command docker "$@"
+  fi
+}}
+export -f docker
+ff_io=
+if command -v ionice >/dev/null 2>&1; then ff_io="ionice -c3"; fi
+exec nice -n {NICE} $ff_io """
 
 
 class Skip(Exception):
@@ -116,6 +148,40 @@ def _git_env() -> dict:
 
 def _run(cmd: list, cwd: Optional[Path] = None, env: Optional[dict] = None) -> subprocess.CompletedProcess:
     return subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, capture_output=True, text=True)
+
+
+def build_jobs() -> int:
+    """CARGO_BUILD_JOBS for a build beside the station's: half of this computer's cores, at least 2."""
+    return max(2, (os.cpu_count() or 4) // 2)
+
+
+def priority_command(command: list) -> list:
+    """`command` under nice and, where there is one, ionice's idle class."""
+    prefix = []
+    if shutil.which("nice"):
+        prefix += ["nice", "-n", str(NICE)]
+    if shutil.which("ionice"):
+        prefix += ["ionice", "-c3"]
+    return [*prefix, *command]
+
+
+def low_priority_ssh_args(args: list) -> list:
+    """ssh's arguments with the remote command of `ssh [OPTIONS] -- HOST COMMAND` run at low priority.
+
+    That is the form FlightForge's build.py --remote uses; any other call is left as it is."""
+    args = list(args)
+    if "--" in args and len(args) == args.index("--") + 3:
+        args[-1] = "bash -c " + shlex.quote(REMOTE_LOW_PRIORITY + args[-1])
+    return args
+
+
+def exec_ssh(argv: list) -> None:
+    """The `ssh` build.py puts first on FlightForge's PATH: REAL LOW COUNT OPTION... ARG...
+
+    Adds the remote build's OPTIONs (its shared login) and, when LOW is 1, the low priority."""
+    real, low, count = argv[0], argv[1] == "1", int(argv[2])
+    options, args = argv[3:3 + count], argv[3 + count:]
+    os.execv(real, [real, *options, *(low_priority_ssh_args(args) if low else args)])
 
 
 def check_source(url: str, ref: str) -> None:
@@ -194,10 +260,13 @@ def built_commit_matches(program: Path, commit: str) -> bool:
 
 def build_program(checkout: Path, pi: bool, remote: Optional[str], commit: str,
                   say: Callable[[str], None] = print, step: Callable[[str], None] = _no_step,
-                  env: Optional[dict] = None) -> Path:
+                  env: Optional[dict] = None, low_priority: bool = False) -> Path:
     """Builds flightforge for the station into a target folder of its own and returns the program.
 
-    `env` is the build's environment (build.py lets ssh reuse the remote build's login)."""
+    `env` is the build's environment (build.py lets ssh reuse the remote build's login).
+    `low_priority`: beside the station build, under nice/ionice and, built here, with
+    CARGO_BUILD_JOBS of half the cores unless it is set (a remote build gets HOST's
+    half through REMOTE_LOW_PRIORITY)."""
     target_dir = checkout.parent / "target"
     args, program = build_plan(checkout, pi, remote, target_dir)
     step(BUILD)
@@ -205,8 +274,14 @@ def build_program(checkout: Path, pi: bool, remote: Optional[str], commit: str,
     # Our own target folder: a shared CARGO_TARGET_DIR or an old checkout/target
     # binary can never be taken for this build.
     env["CARGO_TARGET_DIR"] = str(target_dir)
-    say(f"FlightForge: building ./build.py {' '.join(args) or '(release)'}")
-    r = subprocess.run([sys.executable, "build.py", *args], cwd=checkout, env=env)
+    command = [sys.executable, "build.py", *args]
+    if low_priority:
+        command = priority_command(command)
+        if not remote and not env.get("CARGO_BUILD_JOBS", "").strip():
+            env["CARGO_BUILD_JOBS"] = str(build_jobs())
+    say(f"FlightForge: building ./build.py {' '.join(args) or '(release)'}"
+        + (f" at low priority (nice {NICE})" if low_priority else ""))
+    r = subprocess.run(command, cwd=checkout, env=env)
     if r.returncode != 0 or not program.is_file():
         raise Skip(f"FlightForge was not installed: its build failed (exit {r.returncode}); see the output above. "
                    "The station uses its built-in model.", f"its build failed (exit {r.returncode})")
@@ -379,8 +454,12 @@ def _counted(counts: dict) -> str:
 
 
 def run(repo_root: Path, pi: bool = False, remote: Optional[str] = None, say: Callable[[str], None] = print,
-        docker: bool = False, step: Callable[[str], None] = _no_step, env: Optional[dict] = None) -> Outcome:
-    """The whole step, reporting each step to `step`. Never raises for a missing repository, key or build."""
+        docker: bool = False, step: Callable[[str], None] = _no_step, env: Optional[dict] = None,
+        low_priority: bool = False, before_install: Callable[[], None] = lambda: None) -> Outcome:
+    """The whole step, reporting each step to `step`. Never raises for a missing repository, key or build.
+
+    `before_install` returns once the install may write the data folder (build.py: once the
+    station's own install is done); `low_priority` goes to build_program."""
     if os.environ.get(SWITCH_ENV, "").strip().lower() in {"off", "0", "false", "no"}:
         say(f"FlightForge: skipped ({SWITCH_ENV}={os.environ[SWITCH_ENV]}).")
         return Outcome(SKIPPED, f"skipped: {SWITCH_ENV}={os.environ[SWITCH_ENV].strip()}")
@@ -407,10 +486,11 @@ def run(repo_root: Path, pi: bool = False, remote: Optional[str] = None, say: Ca
         current = (previous.get("commit") == commit and previous.get("target") == target
                    and installed.is_file() and built_commit_matches(installed, commit))
         if not current:
-            program = build_program(checkout, pi, remote, commit, say, step, env)
+            program = build_program(checkout, pi, remote, commit, say, step, env, low_priority=low_priority)
         else:
             say(f"FlightForge {commit[:12]} for {target} is already installed; refreshing its data.")
         step(INSTALL)
+        before_install()
         counts: dict = {}
         install_data(checkout, program, data_dir, commit, target, say, counts)
         if current:
