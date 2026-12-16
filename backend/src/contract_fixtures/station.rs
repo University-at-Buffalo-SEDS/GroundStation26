@@ -709,6 +709,33 @@ pub(super) async fn settings_access(app: &axum::Router, out: &mut Fixtures) {
             get_ok(app, PATH, Some(user)).await,
         );
     }
+    // A confirmed change as the app reports it (audit row only): accepted
+    // with 204 and no body; a viewer's report of a setting it may not
+    // change is refused.
+    let path = crate::settings_access::CONFIRMATIONS_PATH;
+    let body = json!({
+        "setting": "parameter:n2_regulator_set_psi",
+        "from": "1000 psi",
+        "to": "950 psi",
+        "device": "Operator iPad"
+    });
+    let status = |user: &'static str| {
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("Authorization", format!("Bearer {user}-token"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let app = app.clone();
+        async move { app.oneshot(request).await.unwrap().status().as_u16() }
+    };
+    let (accepted, refused) = (status("operator").await, status("viewer").await);
+    assert_eq!((accepted, refused), (204, 403));
+    out.add(
+        "settings-access/confirmation",
+        json!({"method": "POST", "path": path, "body": body, "status": accepted, "viewer_status": refused}),
+    );
 }
 /// Station parameters (the generic Settings list): as an operator (may
 /// edit) and a viewer (read only), a saved change, a value out of range, a

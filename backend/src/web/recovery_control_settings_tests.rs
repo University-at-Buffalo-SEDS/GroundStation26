@@ -27,10 +27,10 @@ fn snapshot(state: &AppState, kind: usize) -> serde_json::Value {
     }
 }
 #[tokio::test]
-async fn real_control_settings_keep_preauth_origin_across_new_run() {
+async fn real_control_settings_keep_preauth_origin_across_new_run_only_for_fill_targets() {
     if crate::operator_queue::isolated_case(
         module_path!(),
-        "real_control_settings_keep_preauth_origin_across_new_run",
+        "real_control_settings_keep_preauth_origin_across_new_run_only_for_fill_targets",
     ) {
         return;
     }
@@ -78,12 +78,23 @@ async fn real_control_settings_keep_preauth_origin_across_new_run() {
     }
     eprintln!("actual control-settings observations: {observations:?}");
     for (kind, stale, fresh, same_ram, same_file, changed) in observations {
-        assert!(
-            same_ram && same_file,
-            "old settings request changed new run kind={kind}"
-        );
-        assert_eq!(stale, StatusCode::CONFLICT);
+        if kind == 1 {
+            // A fill-target change keeps the operator admission: a request
+            // that crossed a reset is refused and changes nothing.
+            assert!(
+                same_ram && same_file,
+                "old settings request changed new run kind={kind}"
+            );
+            assert_eq!(stale, StatusCode::CONFLICT);
+            assert!(changed);
+        } else {
+            // Automatic zero is a station setting with
+            // no operator admission (settings_admission_tests): the reset does
+            // not fence them, so the first request saves and the second
+            // (the same value) leaves it as saved.
+            assert_eq!(stale, StatusCode::OK, "kind={kind}");
+            assert!(!same_ram, "kind={kind}");
+        }
         assert_eq!(fresh, StatusCode::OK);
-        assert!(changed);
     }
 }

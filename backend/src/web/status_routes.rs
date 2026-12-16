@@ -183,7 +183,6 @@ pub(super) async fn set_auto_zero(
     headers: HeaderMap,
     Json(update): Json<crate::auto_zero::SettingsUpdate>,
 ) -> impl IntoResponse {
-    let admission_generation = crate::gse::capture_operator_origin(&state).unwrap_or(0);
     let principal = match authorize_headers(&state, &headers, Permission::SendCommands).await {
         Ok(p) => p,
         Err(response) => return response,
@@ -191,9 +190,15 @@ pub(super) async fn set_auto_zero(
     if !principal_can_edit_calibration(&principal) {
         return calibration_edit_forbidden_response();
     }
-    let Some(_claim) = crate::gse::claim_operator_dispatch(&state, admission_generation) else {
-        return admission_refused(&state, "Changing auto zero");
-    };
+    // A station setting: no Actions unlock or board-recovery admission. The
+    // input settings' refusal (flight state outside Startup/Idle/Landed/
+    // Recovery, or a fill/launch sequence the Valve Board reports active or
+    // unknown) applies, and so does the refusal during fill or launch below.
+    if let Some(refused) =
+        super::calibration_routes::input_change_refusal(&state, "Changing automatic zero")
+    {
+        return refused;
+    }
     if crate::gse::active(&state)
         || matches!(
             state.launch_clock_snapshot().kind,
@@ -251,10 +256,23 @@ pub(super) async fn set_fill_targets(
     if !principal.permissions.send_commands {
         return (StatusCode::FORBIDDEN, "permission denied").into_response();
     }
-    let Some(_claim) = crate::gse::claim_operator_dispatch(&state, admission_generation) else {
-        return admission_refused(&state, "Saving the fill targets");
+    // The fill cutoff loadcell (`fill_source`) is a station setting: a
+    // request that changes nothing else needs no Actions admission
+    // (save_fill_targets still refuses it during a fill or zero capture).
+    // A target change stays behind the operator admission.
+    let source_only = {
+        let current = state.fill_targets.lock().unwrap().clone();
+        fill_targets::only_source_changed(&current, &cfg)
     };
-    match save_fill_targets(&state, cfg) {
+    let _claim = if source_only {
+        None
+    } else {
+        match crate::gse::claim_operator_dispatch(&state, admission_generation) {
+            Some(claim) => Some(claim),
+            None => return admission_refused(&state, "Saving the fill targets"),
+        }
+    };
+    match save_fill_targets_checked(&state, cfg, source_only) {
         Ok(saved) => Json(saved).into_response(),
         Err((status, err)) => (status, err).into_response(),
     }

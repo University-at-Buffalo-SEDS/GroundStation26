@@ -246,6 +246,14 @@ setting from the station's description, with no input names of its own:
   commands does not refuse it. Without `calibration_edit` it is 403.
   `POST /api/calibration/chamber_pt` (`{"installed": bool}`) follows the same
   rules (`calibration_edit`, the same fill/launch and flight-state refusals).
+  So do `POST /api/calibration/mcp_vref` (also refused during a zero capture
+  or a recording when the value changes) and the calibration save
+  `POST /api/calibration` / `/api/loadcell_calibration`. `POST /api/auto_zero`
+  (`send_commands` + `calibration_edit`; refused during fill or the
+  countdown) and a `POST /api/fill_targets` that changes only `fill_source`
+  (refused during a fill or zero capture; a target change keeps the
+  operator admission and is refused with 409 if a target changed meanwhile)
+  need no Actions unlock either (docs/backend/settings-access.md).
   `choices[].value` are
   the only values it takes; `short_label` names the input in status lines;
   `note` (optional) is one line shown while that choice is selected.

@@ -134,6 +134,9 @@ All replies are JSON with `Cache-Control: no-store`. Refusals are `{"error": "..
 - `edit_permission` is who may change it, in the station's permission terms: `send_commands` (every parameter so
   far) or `admin` (reserved for administrator-only parameters, the launch site's rule). `editable` says whether the
   requesting account may.
+- Each parameter's definition also declares whether the UI confirms a change first and what the dialog says it
+  affects; they are served with the parameter's `parameter:<id>` row of the settings access list
+  ([settings-access.md](settings-access.md)), not in this list.
 - `updated_at_ms`/`updated_by` are null for a parameter at its default.
 - `warnings` lists each set point above its regulator ([above](#set-point-above-a-regulator-warning)), empty when
   none: `{id, target, target_psi, regulator, regulator_label, regulator_psi, sections, basis, message}`. `regulator`

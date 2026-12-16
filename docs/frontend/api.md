@@ -1147,13 +1147,18 @@ the list holds; no fill, vent, dump, abort or Launch decision reads these values
 
 ### Settings access API
 
-`GET /api/station/settings/access` (ViewData, `Cache-Control: no-store`) returns `{"version": 1, "settings":
+`GET /api/station/settings/access` (ViewData, `Cache-Control: no-store`) returns `{"version": 2, "settings":
 [...]}`: every Settings > Ground Station setting with `id`, `section` (a Settings section key), `label`,
 `requires` (any one inner list, all of its needs together: `signed_in`, `send_commands`, `command:<name>`,
-`calibration_view`, `calibration_edit`, `set_system_time`, `admin`) and `editable` for this account
-(administrators: always). Station parameters are listed as `parameter:<id>`. The UI shows only editable settings
-and hides a section with none; it is a description only, and every write handler keeps its own check. See
-`docs/backend/settings-access.md`.
+`calibration_view`, `calibration_edit`, `set_system_time`, `admin`), `editable` for this account
+(administrators: always), `confirm` (`required` or `none`: whether the UI asks for confirmation before saving a
+change) and `affects` (what a change affects, the dialog's text). Station parameters are listed as
+`parameter:<id>`. `app_settings` lists the app-local ids (`app:<section>.<name>`) the confirmations endpoint
+accepts. The UI shows only editable settings and hides a section with none; it is a description only,
+and every write handler keeps its own check. After a confirmed change the UI posts
+`POST /api/station/settings/confirmations` `{"setting", "from", "to", "device"}` (204; an audit row in the
+station messages, one line; 400 for an unknown id, 429 after 10 a minute per user, 503 when the database queue
+is busy and the row was only logged). See `docs/backend/settings-access.md`.
 
 ### Radio link statistics API
 

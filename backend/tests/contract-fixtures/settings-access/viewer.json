@@ -1,6 +1,12 @@
 {
+  "app_settings": [
+    "app:account.device_name",
+    "app:alerts.shared_dismiss_opt_out"
+  ],
   "settings": [
     {
+      "affects": "The mass and pressure targets the station's fill sequence stops at, for every operator.",
+      "confirm": "required",
       "editable": false,
       "id": "fill_targets",
       "label": "Fill targets",
@@ -12,6 +18,8 @@
       "section": "mission"
     },
     {
+      "affects": "Whether the station zeroes the loadcells before fill and Launch, for every operator.",
+      "confirm": "required",
       "editable": false,
       "id": "auto_zero",
       "label": "Loadcell zero",
@@ -24,6 +32,8 @@
       "section": "loadcells"
     },
     {
+      "affects": "Which DAQ input the 50 kg loadcell reads; every user's mass readings and the recordings change.",
+      "confirm": "required",
       "editable": false,
       "id": "kg50_input",
       "label": "50 kg input",
@@ -35,6 +45,8 @@
       "section": "loadcells"
     },
     {
+      "affects": "Which DAQ input the 1000 kg loadcell reads; every user's thrust and mass readings and the recordings change.",
+      "confirm": "required",
       "editable": false,
       "id": "kg1000_input",
       "label": "1000 kg input",
@@ -46,6 +58,8 @@
       "section": "loadcells"
     },
     {
+      "affects": "Which loadcell the station's fill cutoff reads, for every operator.",
+      "confirm": "required",
       "editable": false,
       "id": "fill_source",
       "label": "Fill cutoff loadcell",
@@ -57,6 +71,8 @@
       "section": "loadcells"
     },
     {
+      "affects": "The DAQ ADC reference; every load-cell reading is rescaled and the stored calibrations are converted.",
+      "confirm": "required",
       "editable": false,
       "id": "mcp_vref",
       "label": "DAQ ADC reference",
@@ -68,6 +84,8 @@
       "section": "loadcells"
     },
     {
+      "affects": "Sensor calibrations; every user's readings, the fill cutoff and the recordings use them.",
+      "confirm": "required",
       "editable": false,
       "id": "sensor_calibration",
       "label": "Sensor calibration",
@@ -79,6 +97,8 @@
       "section": "loadcells"
     },
     {
+      "affects": "The GSE sequence steps and limits the station uses for the next fill, for every operator.",
+      "confirm": "required",
       "editable": false,
       "id": "gse_config",
       "label": "GSE sequences and limits",
@@ -90,6 +110,8 @@
       "section": "sequences"
     },
     {
+      "affects": "How the Actuator Board drives the plumbing retraction, for every operator.",
+      "confirm": "required",
       "editable": false,
       "id": "plumbing_drive",
       "label": "Plumbing drive",
@@ -101,6 +123,8 @@
       "section": "sequences"
     },
     {
+      "affects": "The apogee planner's inputs; every user's predictions change.",
+      "confirm": "required",
       "editable": false,
       "id": "apogee_planner_settings",
       "label": "Apogee planner settings",
@@ -112,6 +136,8 @@
       "section": "flight"
     },
     {
+      "affects": "The planner's forecast and plan, shared with every user.",
+      "confirm": "required",
       "editable": false,
       "id": "apogee_planner_run",
       "label": "Apogee planner",
@@ -124,6 +150,8 @@
       "section": "flight"
     },
     {
+      "affects": "The station's stored flight simulations, shared with every user.",
+      "confirm": "required",
       "editable": false,
       "id": "flight_sim",
       "label": "Flight simulations",
@@ -136,6 +164,8 @@
       "section": "flight"
     },
     {
+      "affects": "The signal loss prediction every user sees.",
+      "confirm": "required",
       "editable": false,
       "id": "los_prediction",
       "label": "Signal loss prediction",
@@ -147,6 +177,8 @@
       "section": "flight"
     },
     {
+      "affects": "Whether a fire is accepted into the archive that predictions and every user read.",
+      "confirm": "required",
       "editable": false,
       "id": "fire_review",
       "label": "Fire archive review",
@@ -158,6 +190,21 @@
       "section": "flight"
     },
     {
+      "affects": "Deletes saved captures, recordings, simulator runs or fire archive records for every user; they cannot be restored.",
+      "confirm": "required",
+      "editable": false,
+      "id": "delete_saved_data",
+      "label": "Delete saved data",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "flight"
+    },
+    {
+      "affects": "Which value the paired stations keep; both stations and their users change.",
+      "confirm": "required",
       "editable": false,
       "id": "paired_settings",
       "label": "Paired settings",
@@ -175,6 +222,8 @@
       "section": "network"
     },
     {
+      "affects": "Where the station's simulator takes its weather; every user's predictions change.",
+      "confirm": "required",
       "editable": false,
       "id": "simulator_weather_sources",
       "label": "Simulator weather sources",
@@ -186,6 +235,8 @@
       "section": "weather"
     },
     {
+      "affects": "The manual weather the station's simulator uses; every user's predictions change.",
+      "confirm": "required",
       "editable": false,
       "id": "simulator_manual_weather",
       "label": "Manual weather entry",
@@ -197,6 +248,8 @@
       "section": "weather"
     },
     {
+      "affects": "The station's clocks; every timestamp, recording and countdown follows them.",
+      "confirm": "required",
       "editable": false,
       "id": "station_clocks",
       "label": "Station clocks",
@@ -208,6 +261,8 @@
       "section": "network"
     },
     {
+      "affects": "Whether this device takes part in the station's proximity safety lock.",
+      "confirm": "required",
       "editable": true,
       "id": "proximity_participation",
       "label": "Proximity lock on this device",
@@ -219,6 +274,8 @@
       "section": "safety"
     },
     {
+      "affects": "The station's proximity safety lock for every device.",
+      "confirm": "required",
       "editable": false,
       "id": "proximity_settings",
       "label": "Proximity lock settings",
@@ -230,6 +287,8 @@
       "section": "safety"
     },
     {
+      "affects": "The station's operating mode for every user; the station may restart.",
+      "confirm": "required",
       "editable": false,
       "id": "station_mode",
       "label": "Operating mode",
@@ -242,6 +301,8 @@
       "section": "mode"
     },
     {
+      "affects": "Whether the station runs against simulated boards, for every user.",
+      "confirm": "required",
       "editable": false,
       "id": "firmware_sim",
       "label": "Firmware simulation",
@@ -253,6 +314,8 @@
       "section": "mode"
     },
     {
+      "affects": "Accounts and what each user may see and change.",
+      "confirm": "required",
       "editable": false,
       "id": "users_and_permissions",
       "label": "Users and permissions",
@@ -264,6 +327,8 @@
       "section": "users"
     },
     {
+      "affects": "Which stations are paired and share settings.",
+      "confirm": "required",
       "editable": false,
       "id": "station_pairing",
       "label": "Station pairing",
@@ -275,6 +340,8 @@
       "section": "pairing"
     },
     {
+      "affects": "Which extra hardware may send data to the station.",
+      "confirm": "required",
       "editable": false,
       "id": "device_pairing",
       "label": "Pair extra hardware",
@@ -286,6 +353,8 @@
       "section": "pairing"
     },
     {
+      "affects": "Station, pad and rocket positions every user's map, antenna and predictions use.",
+      "confirm": "required",
       "editable": false,
       "id": "station_locations",
       "label": "Station locations",
@@ -297,6 +366,8 @@
       "section": "locations"
     },
     {
+      "affects": "Who may run each sequence.",
+      "confirm": "required",
       "editable": false,
       "id": "sequence_access",
       "label": "Sequence access",
@@ -308,6 +379,8 @@
       "section": "sequence_access"
     },
     {
+      "affects": "The physical panel's buttons and what they do.",
+      "confirm": "required",
       "editable": false,
       "id": "physical_panel",
       "label": "Physical panel",
@@ -319,6 +392,8 @@
       "section": "physical_panel"
     },
     {
+      "affects": "The motor grain the station's predictions use, for every user.",
+      "confirm": "required",
       "editable": false,
       "id": "motor_grain",
       "label": "Motor grain",
@@ -330,6 +405,8 @@
       "section": "mission"
     },
     {
+      "affects": "The FlightForge motor the station's predictions use, for every user.",
+      "confirm": "required",
       "editable": false,
       "id": "flightforge_motor",
       "label": "FlightForge motor",
@@ -341,6 +418,8 @@
       "section": "mission"
     },
     {
+      "affects": "Reboots or powers off the station for every user.",
+      "confirm": "required",
       "editable": false,
       "id": "station_power",
       "label": "Station power",
@@ -352,6 +431,8 @@
       "section": "power"
     },
     {
+      "affects": "The N2 regulator pressure every user's live diagram and the station's simulator use.",
+      "confirm": "required",
       "editable": false,
       "id": "parameter:n2_regulator_set_psi",
       "label": "N2 regulator set pressure",
@@ -363,6 +444,8 @@
       "section": "mission"
     },
     {
+      "affects": "The N2O regulator pressure every user's live diagram, warnings and the station's simulator use.",
+      "confirm": "required",
       "editable": false,
       "id": "parameter:n2o_regulator_set_psi",
       "label": "N2O regulator set pressure",
@@ -374,6 +457,8 @@
       "section": "mission"
     },
     {
+      "affects": "The N2 bottle pressure every user's live diagram shows.",
+      "confirm": "required",
       "editable": false,
       "id": "parameter:n2_bottle_psi",
       "label": "N2 bottle pressure",
@@ -385,6 +470,8 @@
       "section": "mission"
     },
     {
+      "affects": "The rocket heading every user's maps and watches show.",
+      "confirm": "required",
       "editable": false,
       "id": "parameter:fc_heading_reference_deg",
       "label": "FC heading reference",
@@ -396,5 +483,5 @@
       "section": "flight"
     }
   ],
-  "version": 1
+  "version": 2
 }

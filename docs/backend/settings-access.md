@@ -9,14 +9,17 @@ The station decides. `GET /api/station/settings/access` (ViewData,
 `backend/src/settings_access.rs`) returns:
 
 ```json
-{"version": 1, "settings": [
+{"version": 2, "settings": [
   {"id": "fill_targets", "section": "mission", "label": "Fill targets",
-   "requires": [["send_commands"]], "editable": true},
+   "requires": [["send_commands"]], "editable": true, "confirm": "required",
+   "affects": "The mass and pressure targets the station's fill sequence stops at, for every operator."},
   {"id": "paired_settings", "section": "network", "label": "Paired settings",
-   "requires": [["admin"], ["calibration_edit"], ["send_commands"]], "editable": true},
+   "requires": [["admin"], ["calibration_edit"], ["send_commands"]], "editable": true,
+   "confirm": "required", "affects": "Which value the paired stations keep; both stations and their users change."},
   {"id": "parameter:n2o_regulator_set_psi", "section": "mission", "label": "N2O regulator set pressure",
-   "requires": [["send_commands"]], "editable": true}
-]}
+   "requires": [["send_commands"]], "editable": true, "confirm": "required",
+   "affects": "The N2O regulator pressure every user's live diagram, warnings and the station's simulator use."}
+], "app_settings": ["app:account.device_name", "app:alerts.shared_dismiss_opt_out"]}
 ```
 
 - `id` names the control in the UI; `parameter:<id>` is a station parameter
@@ -34,34 +37,92 @@ The station decides. `GET /api/station/settings/access` (ViewData,
   permission or `send_commands`).
 - `editable` is the station's answer for the calling account
   (administrators: always `true`).
+- `confirm` (version 2) is `required` or `none`. `required`: the change
+  alters data, calibration, recordings, predictions or anything other users
+  or devices see, so the UI shows a confirmation dialog first (the setting,
+  old value -> new value, `affects`; Cancel is the default and Enter/Space
+  never confirm). `none`: a harmless preference applied at once. Every
+  setting declares one in its definition (`Entry::confirm`,
+  `station_parameters::Definition::confirm`; a missing level does not
+  compile, and a test checks every served row). Every station setting is
+  `required` today.
+- `app_settings` lists the app-local settings (kept on the device) whose
+  confirmed change the station audits; the UI's own table marks each one
+  `required`, and the confirmations endpoint refuses any other `app:` id.
+- `affects` is one sentence: what a change affects and who sees it.
 
-| id | section | requires |
-| --- | --- | --- |
-| `fill_targets` | mission | `send_commands` |
-| `auto_zero` | loadcells | `send_commands` + `calibration_edit` |
-| `kg50_input`, `kg1000_input`, `mcp_vref` | loadcells | `calibration_edit` |
-| `fill_source` | loadcells | `send_commands` |
-| `sensor_calibration` | loadcells | `calibration_view` (opens the Calibration page) |
-| `gse_config` | sequences | `send_commands` |
-| `plumbing_drive` | sequences | `command:RetractPlumbing` |
-| `apogee_planner_settings`, `fire_review` | flight | `admin` (fire review: accept/reject, no command) |
-| `delete_saved_data` | flight | `admin` (`POST /api/data/delete` and its preview: captures, recordings, simulator runs, fire archive records; no Actions unlock, no command) |
-| `apogee_planner_run`, `flight_sim` | flight | `signed_in` + `send_commands` |
-| `los_prediction` | flight | `admin` |
-| `simulator_weather_sources`, `simulator_manual_weather` | weather | `simulator_settings` (the Weather section: source toggles, provider refresh, fill-system barometer channel, the Simulator run kind, manual entry; [live-prediction.md](../live-prediction.md)) |
-| `paired_settings` | network | `admin`, or `calibration_edit`, or `send_commands` |
-| `station_clocks` | network | `set_system_time` |
-| `proximity_participation` | safety | `signed_in` (this device's own choice) |
-| `proximity_settings` | safety | `admin` |
-| `station_mode` | mode | `signed_in` + `command:StationMode` |
-| `firmware_sim` | mode | `admin` |
-| `users_and_permissions` | users | `admin` (accounts, roles, permissions, command lists, calibration access, sign-in, passwords) |
-| `station_pairing` | pairing | `admin` (show or enter the one-time pairing code, cancel, unpair) |
-| `device_pairing` | pairing | `admin` (pair extra hardware such as the HTFP UI: show a code, cancel, paired devices; [device-pairing.md](../integration/device-pairing.md)) |
-| `station_locations` | locations | `admin` (stations, pad, FC launch site, manual rocket position) |
-| `sequence_access` | sequence_access | `admin` |
-| `physical_panel` | physical_panel | `admin` (panel assignments, press test) |
-| `station_power` | power | `admin` (reboot, power off) |
+Settings need no Actions unlock. Only actions (commands to hardware) sit
+behind the Actions interlock; a setting needs only the permission in
+`requires`, and the unfinished board recovery that closes operator commands
+does not refuse automatic zero, the fill cutoff
+loadcell, the DAQ ADC reference, a calibration save or the load-cell inputs.
+The station's safety refusals stay (fill/launch active or its state unknown,
+outside Startup/Idle/Landed/Recovery for the load-cell inputs, the DAQ
+reference, calibration and automatic zero, zero capture or recording
+running, automatic zero also during a GSE fill or the countdown, the fill
+source during a fill or zero).
+
+"Its state unknown" follows the approved load-cell rule: when the last Valve
+Board report is no longer current, the change is refused only if that report
+named an active fill/launch sequence. If the last report said no sequence
+was active (or none has arrived), an unknown state does not refuse the
+change; the flight-state check above still applies. Fill targets (a target
+value changed) still need the operator admission; so do captures, re-zero,
+paired-settings resolution, GSE configuration, plumbing drive settings and
+"Set as fill targets".
+
+## Confirmed changes (audit)
+
+After the user confirms a `required` change and the save succeeds, the UI
+posts `POST /api/station/settings/confirmations` (signed in):
+
+```json
+{"setting": "parameter:n2_regulator_set_psi", "from": "1000 psi",
+ "to": "950 psi", "device": "Operator iPad"}
+```
+
+`setting` is a served id (the account must be allowed to change it, else
+403) or one of the app-local ids the access list serves in `app_settings`
+(settings kept on the device that the UI's own table marks `required`; any
+signed-in account). Any other id, including an `app:` id not in
+`app_settings`, is 400. Control characters (newlines included) become
+spaces and the strings are trimmed, so a row is always one line; `setting`
+at most 100 characters, the others 200 (400 otherwise); anonymous 401. Each
+user may log 10 confirmations a minute; more get 429. 204 with no body. The
+station writes one row to its messages (and the log): "Setting change
+confirmed: <label> <from> -> <to> by <user> on <device>." Audit rows share
+the database queue with flight state, calibration and the other writes but
+use at most half of it: when the queue is fuller the row is only logged and
+the answer is 503, so an audit row never crowds out another write. It is an
+audit row only: it grants and refuses nothing.
+
+| id | section | requires | confirm: affects |
+| --- | --- | --- | --- |
+| `fill_targets` | mission | `send_commands` | required: The mass and pressure targets the station's fill sequence stops at, for every operator. |
+| `auto_zero` | loadcells | `send_commands` + `calibration_edit` | required: Whether the station zeroes the loadcells before fill and Launch, for every operator. |
+| `kg50_input`, `kg1000_input`, `mcp_vref` | loadcells | `calibration_edit` | required: Which DAQ input the 50 kg loadcell reads; every user's mass readings and the recordings change. / Which DAQ input the 1000 kg loadcell reads; every user's thrust and mass readings and the recordings change. / The DAQ ADC reference; every load-cell reading is rescaled and the stored calibrations are converted. |
+| `fill_source` | loadcells | `send_commands` | required: Which loadcell the station's fill cutoff reads, for every operator. |
+| `sensor_calibration` | loadcells | `calibration_view` (opens the Calibration page) | required: Sensor calibrations; every user's readings, the fill cutoff and the recordings use them. |
+| `gse_config` | sequences | `send_commands` | required: The GSE sequence steps and limits the station uses for the next fill, for every operator. |
+| `plumbing_drive` | sequences | `command:RetractPlumbing` | required: How the Actuator Board drives the plumbing retraction, for every operator. |
+| `apogee_planner_settings`, `fire_review` | flight | `admin` (fire review: accept/reject, no command) | required: The apogee planner's inputs; every user's predictions change. / Whether a fire is accepted into the archive that predictions and every user read. |
+| `delete_saved_data` | flight | `admin` (`POST /api/data/delete` and its preview: captures, recordings, simulator runs, fire archive records; no Actions unlock, no command) | required: Deletes saved captures, recordings, simulator runs or fire archive records for every user; they cannot be restored. |
+| `apogee_planner_run`, `flight_sim` | flight | `signed_in` + `send_commands` | required: The planner's forecast and plan, shared with every user. / The station's stored flight simulations, shared with every user. |
+| `los_prediction` | flight | `admin` | required: The signal loss prediction every user sees. |
+| `simulator_weather_sources`, `simulator_manual_weather` | weather | `simulator_settings` (the Weather section: source toggles, provider refresh, fill-system barometer channel, the Simulator run kind, manual entry; [live-prediction.md](../live-prediction.md)) | required: Where the station's simulator takes its weather; every user's predictions change. / The manual weather the station's simulator uses; every user's predictions change. |
+| `paired_settings` | network | `admin`, or `calibration_edit`, or `send_commands` | required: Which value the paired stations keep; both stations and their users change. |
+| `station_clocks` | network | `set_system_time` | required: The station's clocks; every timestamp, recording and countdown follows them. |
+| `proximity_participation` | safety | `signed_in` (this device's own choice) | required: Whether this device takes part in the station's proximity safety lock. |
+| `proximity_settings` | safety | `admin` | required: The station's proximity safety lock for every device. |
+| `station_mode` | mode | `signed_in` + `command:StationMode` | required: The station's operating mode for every user; the station may restart. |
+| `firmware_sim` | mode | `admin` | required: Whether the station runs against simulated boards, for every user. |
+| `users_and_permissions` | users | `admin` (accounts, roles, permissions, command lists, calibration access, sign-in, passwords) | required: Accounts and what each user may see and change. |
+| `station_pairing` | pairing | `admin` (show or enter the one-time pairing code, cancel, unpair) | required: Which stations are paired and share settings. |
+| `device_pairing` | pairing | `admin` (pair extra hardware such as the HTFP UI: show a code, cancel, paired devices; [device-pairing.md](../integration/device-pairing.md)) | required: Which extra hardware may send data to the station. |
+| `station_locations` | locations | `admin` (stations, pad, FC launch site, manual rocket position) | required: Station, pad and rocket positions every user's map, antenna and predictions use. |
+| `sequence_access` | sequence_access | `admin` | required: Who may run each sequence. |
+| `physical_panel` | physical_panel | `admin` (panel assignments, press test) | required: The physical panel's buttons and what they do. |
+| `station_power` | power | `admin` (reboot, power off) | required: Reboots or powers off the station for every user. |
 
 The list describes; it grants nothing. Every write handler keeps its own
 check and still refuses an unauthorised write (403). Status and explanation
@@ -70,5 +131,6 @@ shown with it; a selectable option the account may not pick inside a setting
 it may change is still shown disabled with its reason.
 
 Contract fixtures: `settings-access/viewer`, `settings-access/operator`
-(command permission, `Abort` and `StationMode` allowed) and
-`settings-access/admin`.
+(command permission, `Abort` and `StationMode` allowed),
+`settings-access/admin`, and `settings-access/confirmation` (the request
+the UI posts after a confirmed change, 204, and a viewer's 403).

@@ -642,9 +642,10 @@ async fn closed_admission_refuses_calibration_with_its_reason_and_next_step() {
     ) {
         return;
     }
-    // Kind 1 (the 50 kg input) is a station input setting that closed admission
-    // does not refuse (input_setting_admission_tests); a calibration save is refused.
-    for kind in [0] {
+    // Kinds 0 and 1 (calibration save, 50 kg input) are station settings that
+    // closed admission does not refuse (settings_admission_tests); a zero
+    // capture is an operation and is refused.
+    for kind in [2] {
         let (_root, state, headers, _router, _) = fixture().await;
         state
             .operator_admission_barrier
@@ -665,11 +666,11 @@ async fn closed_admission_refuses_calibration_with_its_reason_and_next_step() {
         state
             .automatic_generation
             .store(generation + 1, Ordering::Release);
-        let stale = admission_refused(&state, "Saving the calibration");
+        let stale = admission_refused(&state, "Capturing the zero");
         let body = axum::body::to_bytes(stale.into_body(), 1 << 16)
             .await
             .unwrap();
-        assert!(String::from_utf8_lossy(&body).contains("Retry Saving the calibration"));
+        assert!(String::from_utf8_lossy(&body).contains("Retry Capturing the zero"));
     }
 }
 #[tokio::test]
@@ -681,9 +682,9 @@ async fn real_calibration_ingress_keeps_preauth_origin_before_file_ram_and_sdk_e
         return;
     }
     let mut observations = Vec::new();
-    // Kind 1 (the 50 kg input) needs no operator admission, so a reset does not
-    // fence it (input_setting_admission_tests).
-    for kind in [0, 2, 3, 4, 5] {
+    // Kinds 0 and 1 (calibration save, 50 kg input) need no operator
+    // admission, so a reset does not fence them (settings_admission_tests).
+    for kind in [2, 3, 4, 5] {
         let (_root, state, headers, router, _) = fixture().await;
         if kind >= 4 {
             let mut cfg = state.loadcell_calibration.lock().unwrap();

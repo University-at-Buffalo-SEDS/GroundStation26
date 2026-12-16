@@ -120,6 +120,14 @@ pub(crate) fn canonical_settings(cfg: FillTargetsConfig) -> FillTargetsConfig {
     normalize(cfg)
 }
 
+/// Whether `next` differs from `current` in nothing but the fill cutoff
+/// loadcell (`fill_source`), compared in the canonical saved form.
+pub(crate) fn only_source_changed(current: &FillTargetsConfig, next: &FillTargetsConfig) -> bool {
+    let mut next = normalize(next.clone());
+    next.fill_source = current.fill_source;
+    next == normalize(current.clone())
+}
+
 pub fn load_or_default() -> FillTargetsConfig {
     let path = config_path();
     match load_from_path(&path) {

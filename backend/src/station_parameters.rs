@@ -100,6 +100,10 @@ pub struct Definition {
     pub default: f64,
     pub help: &'static str,
     pub edit: EditPermission,
+    /// Whether the UI confirms a change first (crate::settings_access).
+    pub confirm: crate::settings_access::Confirm,
+    /// What a change affects (the confirmation dialog's text).
+    pub affects: &'static str,
 }
 
 pub const N2_REGULATOR_SET_PSI: &str = "n2_regulator_set_psi";
@@ -123,6 +127,8 @@ pub const DEFINITIONS: &[Definition] = &[
         default: 1000.0,
         help: "The outlet pressure the nitrogen bottle's regulator is set to. Set it to the regulator's dial before the operation.\n\nThe live diagram draws the regulator at this pressure (never above the N2 bottle pressure) and the station's software simulator pressurises the tank up to it. No fill, vent, dump or abort decision uses it.",
         edit: EditPermission::SendCommands,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "The N2 regulator pressure every user's live diagram and the station's simulator use.",
     },
     Definition {
         id: N2O_REGULATOR_SET_PSI,
@@ -137,6 +143,8 @@ pub const DEFINITIONS: &[Definition] = &[
         default: 750.0,
         help: "The outlet pressure the nitrous bottle's regulator is set to. Set it to the regulator's dial before the operation.\n\nThe regulator cannot deliver more than the bottle's vapour pressure (about 745 psi at 20 °C), so a set pressure above that leaves the bottle pressure in charge. The live diagram draws the regulator at the lower of the two and the station's software simulator stops a nitrous fill at it. No fill, vent, dump or abort decision uses it.",
         edit: EditPermission::SendCommands,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "The N2O regulator pressure every user's live diagram, warnings and the station's simulator use.",
     },
     Definition {
         id: N2_BOTTLE_PSI,
@@ -151,6 +159,8 @@ pub const DEFINITIONS: &[Definition] = &[
         default: 2200.0,
         help: "The nitrogen bottle's pressure as read on its gauge when it is connected. The station does not measure it.\n\nThe live diagram shows it on the bottle and never draws the N2 regulator above it. No fill, vent, dump or abort decision uses it.",
         edit: EditPermission::SendCommands,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "The N2 bottle pressure every user's live diagram shows.",
     },
     Definition {
         id: FC_HEADING_REFERENCE_DEG,
@@ -165,6 +175,8 @@ pub const DEFINITIONS: &[Definition] = &[
         default: 0.0,
         help: "The compass bearing (true, clockwise from north) the Flight Computer's +X axis faces when it calibrates on the pad. The FC has no magnetometer: it measures its attitude from that direction, so the station needs it to turn the FC's attitude into a compass heading.\n\nThe maps and the watches point the rocket by this heading (docs/vehicle-attitude.md). Display only: no fill, vent, dump, abort or Launch decision uses it.",
         edit: EditPermission::SendCommands,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "The rocket heading every user's maps and watches show.",
     },
 ];
 

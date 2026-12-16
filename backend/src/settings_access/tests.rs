@@ -190,3 +190,173 @@ fn an_administrator_may_change_everything() {
     let list = view(&admin());
     assert!(list.settings.iter().all(|s| s.editable));
 }
+
+#[test]
+fn every_served_setting_declares_its_confirm_level_and_what_it_affects() {
+    let list = view(&admin());
+    assert_eq!(list.version, 2);
+    assert!(list.settings.iter().any(|s| s.id.starts_with("parameter:")));
+    for row in &list.settings {
+        let served = serde_json::to_value(row).unwrap();
+        assert!(
+            matches!(served["confirm"].as_str(), Some("required" | "none")),
+            "{} has no confirm level: {served}",
+            row.id
+        );
+        if row.confirm == Confirm::Required {
+            assert!(
+                !row.affects.trim().is_empty(),
+                "{} needs an affects text",
+                row.id
+            );
+        }
+    }
+    // Every station setting is shared: each one asks for confirmation.
+    assert!(list.settings.iter().all(|s| s.confirm == Confirm::Required));
+}
+
+fn request(setting: &str) -> ConfirmationRequest {
+    ConfirmationRequest {
+        setting: setting.into(),
+        from: " AMP2 / P8 ".into(),
+        to: "P6 differential".into(),
+        device: "Rylan's iPad".into(),
+    }
+}
+
+#[test]
+fn a_confirmation_is_recorded_only_for_a_setting_the_account_may_change() {
+    use axum::http::StatusCode;
+    let calibrator = AuthPrincipal {
+        calibration_access: CalibrationAccess {
+            view: true,
+            edit: true,
+        },
+        ..viewer()
+    };
+    assert_eq!(
+        confirmation_text(&calibrator, &request("kg50_input")).unwrap(),
+        "Setting change confirmed: 50 kg input AMP2 / P8 -> P6 differential by someone on Rylan's iPad."
+    );
+    assert_eq!(
+        confirmation_text(&viewer(), &request("kg50_input"))
+            .unwrap_err()
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert!(confirmation_text(&operator(&[]), &request("parameter:n2_regulator_set_psi")).is_ok());
+    // An app-local setting the station knows: any signed-in account.
+    assert!(confirmation_text(&viewer(), &request("app:account.device_name")).is_ok());
+    // Not any `app:` id: only the declared ones.
+    for bad in ["", "app:", "app:units", "no_such_setting", &"x".repeat(101)] {
+        assert_eq!(
+            confirmation_text(&admin(), &request(bad)).unwrap_err().0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    let mut long = request("app:account.device_name");
+    long.to = "v".repeat(201);
+    assert_eq!(
+        confirmation_text(&admin(), &long).unwrap_err().0,
+        StatusCode::BAD_REQUEST
+    );
+    let anonymous = AuthPrincipal {
+        anonymous: true,
+        ..admin()
+    };
+    assert_eq!(
+        confirmation_text(&anonymous, &request("app:account.device_name"))
+            .unwrap_err()
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn a_confirmed_change_writes_one_station_message_row() {
+    use crate::telemetry_db::{DbQueueItem, DbWrite};
+    use axum::http::StatusCode;
+    let mut state = crate::state::tests::test_app_state().await;
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<DbQueueItem>(8);
+    Arc::get_mut(&mut state).unwrap().db_queue_tx = tx;
+    let response = record_confirmation(&state, &admin(), &request("mcp_vref"));
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let mut rows = Vec::new();
+    while let Ok(item) = rx.try_recv() {
+        if let DbQueueItem::Write(DbWrite::Message { message, .. }) = item {
+            rows.push(message);
+        }
+    }
+    assert_eq!(
+        rows,
+        [
+            "Setting change confirmed: DAQ ADC reference AMP2 / P8 -> P6 differential by someone on Rylan's iPad."
+        ]
+    );
+    let refused = record_confirmation(&state, &viewer(), &request("mcp_vref"));
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(
+        rx.try_recv().is_err(),
+        "a refused confirmation writes nothing"
+    );
+}
+
+#[test]
+fn a_confirmation_is_one_line_whatever_the_request_holds() {
+    let calibrator = AuthPrincipal {
+        calibration_access: CalibrationAccess {
+            view: true,
+            edit: true,
+        },
+        ..viewer()
+    };
+    let request = ConfirmationRequest {
+        setting: "kg50_input\n".into(),
+        from: "AMP2\nSetting change confirmed: forged".into(),
+        to: "P6\r\t\u{1b}[2J".into(),
+        device: "iPad\u{0}".into(),
+    };
+    let text = confirmation_text(&calibrator, &request).unwrap();
+    assert!(!text.chars().any(char::is_control), "{text:?}");
+    assert_eq!(
+        text,
+        "Setting change confirmed: 50 kg input AMP2 Setting change confirmed: forged -> P6   [2J by someone on iPad."
+    );
+}
+
+#[test]
+fn confirmations_are_limited_per_user_per_minute() {
+    let start = std::time::Instant::now();
+    let mut recent = std::collections::HashMap::new();
+    for _ in 0..10 {
+        assert!(throttle_allows(&mut recent, "ana", start));
+    }
+    assert!(
+        !throttle_allows(&mut recent, "ana", start),
+        "the 11th in a minute"
+    );
+    // Another user is not affected.
+    assert!(throttle_allows(&mut recent, "ben", start));
+    // A minute later the window has moved on.
+    let later = start + std::time::Duration::from_secs(60);
+    assert!(throttle_allows(&mut recent, "ana", later));
+}
+
+#[test]
+fn audit_rows_give_way_when_the_database_queue_is_half_full() {
+    let (tx, _rx) = tokio::sync::mpsc::channel::<u8>(8);
+    assert!(audit_queue_has_room(&tx));
+    for _ in 0..4 {
+        tx.try_send(0).unwrap();
+    }
+    // Half of the queue stays for flight state, calibration and the rest.
+    assert!(!audit_queue_has_room(&tx));
+}
+
+#[test]
+fn the_access_list_names_the_audited_app_settings() {
+    let list = view(&viewer());
+    assert_eq!(list.app_settings, APP_SETTINGS);
+    assert!(APP_SETTINGS.iter().all(|id| id.starts_with("app:")));
+}

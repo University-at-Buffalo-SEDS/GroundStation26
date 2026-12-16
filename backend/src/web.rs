@@ -405,6 +405,8 @@ mod ws_freshness_tests;
 mod input_setting_admission_tests;
 #[cfg(test)]
 mod recovery_direct_ingress_tests;
+#[cfg(test)]
+mod settings_admission_tests;
 
 #[cfg(test)]
 mod recovery_control_settings_tests;
@@ -430,10 +432,26 @@ pub(crate) fn save_fill_targets(
     state: &AppState,
     cfg: FillTargetsConfig,
 ) -> Result<FillTargetsConfig, (StatusCode, String)> {
+    save_fill_targets_checked(state, cfg, false)
+}
+/// `source_only`: the caller admitted this request as a fill-source change
+/// alone (no operator admission); a target that changed meanwhile refuses it.
+pub(crate) fn save_fill_targets_checked(
+    state: &AppState,
+    cfg: FillTargetsConfig,
+    source_only: bool,
+) -> Result<FillTargetsConfig, (StatusCode, String)> {
     let result = (|| -> Result<FillTargetsConfig, (StatusCode, String)> {
         let mut gse = state.gse.lock().unwrap();
         let zero = state.auto_zero.lock().unwrap();
         let mut current = state.fill_targets.lock().unwrap();
+        if source_only && !fill_targets::only_source_changed(&current, &cfg) {
+            return Err((
+                StatusCode::CONFLICT,
+                "The fill targets changed meanwhile; reload them and choose the fill source again"
+                    .into(),
+            ));
+        }
         let source_changed = cfg.fill_source != current.fill_source;
         if source_changed && (gse.engine.active() || zero.pending()) {
             return Err((

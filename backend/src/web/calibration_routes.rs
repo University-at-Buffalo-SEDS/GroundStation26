@@ -168,7 +168,6 @@ pub(super) async fn set_loadcell_calibration(
     headers: HeaderMap,
     Json(update): Json<loadcell::CalibrationUpdate>,
 ) -> axum::response::Response {
-    let admission_generation = crate::gse::capture_operator_origin(&state).unwrap_or(0);
     let principal = match authorize_headers(&state, &headers, Permission::ViewData).await {
         Ok(principal) => principal,
         Err(response) => return response,
@@ -176,9 +175,11 @@ pub(super) async fn set_loadcell_calibration(
     if !principal_can_edit_calibration(&principal) {
         return calibration_edit_forbidden_response();
     }
-    let Some(_claim) = crate::gse::claim_operator_dispatch(&state, admission_generation) else {
-        return admission_refused(&state, "Saving the calibration");
-    };
+    // A station setting, as the input selections: no Actions admission, but
+    // refused during a fill/launch sequence or outside the ground states.
+    if let Some(refusal) = input_change_refusal(&state, "Saving the calibration") {
+        return refusal;
+    }
     let cfg = {
         let mut current = state.loadcell_calibration.lock().unwrap();
         let mut cfg = match loadcell::merge_channel_update(&current, &update) {
@@ -348,7 +349,6 @@ pub(super) async fn set_mcp_reference(
     headers: HeaderMap,
     Json(req): Json<McpReferenceRequest>,
 ) -> axum::response::Response {
-    let admission_generation = crate::gse::capture_operator_origin(&state).unwrap_or(0);
     let principal = match authorize_headers(&state, &headers, Permission::ViewData).await {
         Ok(p) => p,
         Err(r) => return r,
@@ -366,9 +366,12 @@ pub(super) async fn set_mcp_reference(
     {
         return (StatusCode::BAD_REQUEST, "Reference note is too long").into_response();
     }
-    let Some(_claim) = crate::gse::claim_operator_dispatch(&state, admission_generation) else {
-        return admission_refused(&state, "Changing the DAQ reference");
-    };
+    // A station setting, not an operator action: calibration edit permission
+    // only, also while board recovery keeps Actions closed. Refused during a
+    // fill/launch sequence, a zero capture or a recording (below).
+    if let Some(refusal) = input_change_refusal(&state, "Changing the DAQ reference") {
+        return refusal;
+    }
     if state.loadcell_calibration.lock().unwrap().mcp_vref_v != req.mcp_vref_v {
         if state.loadcell_processing.status().running {
             return (

@@ -1,0 +1,12 @@
+{
+  "body": {
+    "device": "Operator iPad",
+    "from": "1000 psi",
+    "setting": "parameter:n2_regulator_set_psi",
+    "to": "950 psi"
+  },
+  "method": "POST",
+  "path": "/api/station/settings/confirmations",
+  "status": 204,
+  "viewer_status": 403
+}
