@@ -38,6 +38,8 @@ class Build:
     steps: list[Step]
     # Builds with the same key are alike: same host, same kind of build.
     history_key: str = ""
+    # An optional build that fails does not fail the run.
+    optional: bool = False
 
 
 class Session:
@@ -115,7 +117,8 @@ class LiveSession(Session):
         (self.folder / model.PLAN).write_text(json.dumps({
             "title": title, "t": time.monotonic(), "folder": str(self.folder), "closing": closing,
             "builds": [{"name": b.name, "title": b.title, "steps": [asdict(s) for s in b.steps],
-                        "earlier": model.earlier(self.history, self.keys[b.name])} for b in builds]}))
+                        "earlier": model.earlier(self.history, self.keys[b.name]), "optional": b.optional}
+                       for b in builds]}))
         (self.folder / events.FILE).touch(mode=0o600)
         self.before = {name: os.environ.get(name) for name in ENVIRONMENT}
         self.writers: list[int] = []

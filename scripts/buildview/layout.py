@@ -160,7 +160,7 @@ class Screen:
         head = self._head(now, width)
         room = height - 1 - len(head)
         wanted = 8 if self.verbose else 0
-        # Until everything fits: finished builds fold, then finished steps,
+        # Until everything fits: finished and waiting builds fold, then finished steps,
         # waiting steps, all but the running step, and its details.
         body: list[Line] = []
         for fold in range(6):
@@ -200,8 +200,9 @@ class Screen:
         facts = []
         if build.ended:
             facts.append(f"{build.state} in {clock(build.seconds(now))}")
+            facts.append(build.result)
         elif build.started is None:
-            facts.append(WAITING)
+            facts.append(WAITING + " (optional)" * build.optional)
         else:
             facts.append(left_text(build, now))
         if build.warnings:
@@ -211,7 +212,8 @@ class Screen:
             head.append(("", "  " + ", ".join(facts) + " "))
         head.append(("dim", rule * max(0, width - len(text_of(head)))))
         lines = [head]
-        if build.ended and fold >= 1 and not build.failed:
+        # Finished builds and builds that have not started yet fold first.
+        if fold >= 1 and (build.ended and not build.failed or build.started is None):
             return lines
         # One line stands for all finished steps, and one for all waiting ones.
         for step in build.steps:
@@ -326,26 +328,29 @@ def step_line(build: BuildState, step: StepState) -> str:
 def summary(model: Model) -> list[str]:
     now = model.ended or model.started
     builds = list(model.builds.values())
-    good = all(b.state == DONE for b in builds)
+    good = all(b.state == DONE for b in builds if not b.optional)
     versions = ", ".join(f"{name} {value}" for name, value in model.versions.items())
     word = "finished" if good else "stopped" if model.cancelled else "failed"
     lines = ["", f"{model.title} {word} after {clock(now - model.started)}" + (f": {versions}" if versions else "")]
     for build in builds:
         if build.state in (FAILED, STOPPED):
             continue
-        times = ", ".join(f"{s.label.lower()} {clock(s.spent)}" for s in build.steps if s.state == DONE and s.spent >= 1)
+        times = ", ".join(f"{s.label[:1].lower()}{s.label[1:]} {clock(s.spent)}" for s in build.steps if s.state == DONE and s.spent >= 1)
         state = f"{build.state} in {clock(build.seconds(now))}" if build.started is not None else "not started"
         warned = f", {build.warnings} warning{'s' * (build.warnings != 1)}" if build.warnings else ""
         lines.append(f"  {build.title}: {state}{warned}" + (f" ({times})" if times else ""))
         lines += [f"    {item['what']}, {size(item['size'])}: {item['path']}" for item in build.installed]
+        lines += [f"    {build.result}"] if build.result else []
     for build in builds:
         if build.state not in (FAILED, STOPPED):
             continue
         step = build.failed
         at = f" at step \"{step.label}\"" + (f" ({step.where})" if step.where else "") if step else ""
         code = "" if build.state == STOPPED else f", exit code {build.code}"
-        lines.append(f"  {build.title}: {build.state}{at} after {clock(build.seconds(now))}{code}")
-        if build.state == FAILED:
+        lines.append(f"  {build.title}: {build.state}{at} after {clock(build.seconds(now))}{code}"
+                     + " (optional: the rest of the build is not affected)" * build.optional)
+        lines += [f"    {build.result}"] if build.result else []
+        if build.state == FAILED and not build.optional:
             if build.lost:
                 lines.append(f"    The connection to the remote build machine was lost. Run the same command again to go on from "
                              "what is already compiled there.")

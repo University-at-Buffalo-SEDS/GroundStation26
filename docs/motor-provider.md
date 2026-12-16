@@ -85,6 +85,20 @@ It is optional: when the repository cannot be fetched (no key), or the build fai
 why and finishes; the station uses its built-in model and shows nothing about FlightForge. The
 station picks up an installed FlightForge within 30 s, without a restart.
 
+**In the build's progress view** FlightForge is a third section below Frontend and Backend, shown
+from the start ("waiting (optional)") whenever the step will run (not with `no_flightforge` or `rrls`,
+not inside a container). It runs after the station build, not beside it, so the two never share the
+build machine's cores and memory. Its steps are Fetch private repo, Build (remote, pi or native),
+Check commit and Install motors and CEA data, with times and estimates like the other sections. Its
+heading and the summary at the end say what it came to, with the commit and counts only (never a
+motor value or table content): `installed commit <12 hex> (N motors, M data files)`,
+`up to date (commit <12 hex>), data refreshed (...)` (build and check show as skipped),
+`skipped: GS26_FLIGHTFORGE=off`, or `not installed: <reason>`. A section that failed says
+"optional: the rest of the build is not affected"; the build still finishes and exits 0, and the
+full reason is in the FlightForge log. Without the view (`./build.py docker`, no terminal) the same
+result is printed as one `FlightForge: ...` line at the end. With `--remote`, FlightForge's own `ssh`
+reuses the login `build.py` made at the start, so it never asks for a password on the view's screen.
+
 CEA tables, motors and print files go only from the private checkout into the local `data/` folder,
 which git and the Docker build ignore. They are never committed here, baked into an image or uploaded.
 

@@ -54,6 +54,13 @@ def backend_steps(host: Optional[str]) -> list[Step]:
             Step("install", "Install in place", LOCAL)]
 
 
+def flightforge_steps(kind: str) -> list[Step]:
+    """The optional FlightForge install (flightforge_install.run); `kind` is its build_kind()."""
+    where = REMOTE if kind == "remote" else LOCAL
+    return [Step("fetch", "Fetch private repo", LOCAL), Step("build", f"Build ({kind})", where),
+            Step("check", "Check commit", LOCAL), Step("install", "Install motors and CEA data", LOCAL)]
+
+
 def commit(checkout: Path) -> str:
     """The short commit of a checkout, marked when tracked files differ from it."""
     def git(*args: str) -> str:
@@ -71,7 +78,8 @@ def report_version(name: str, checkout: Path) -> None:
 
 
 def open_view(repo_root: Path, names: list[str], *, plain: bool, debug: bool, max_size: bool,
-              existing: bool) -> Session:
+              existing: bool, flightforge: str = "native") -> Session:
+    """`flightforge` is where FlightForge is built, for its section's steps."""
     spec = remote_build.requested()
     if spec and remote_build.RUN_ID_ENV not in os.environ and not plain:
         # The host came from the environment, without a login so far. ssh
@@ -82,7 +90,10 @@ def open_view(repo_root: Path, names: list[str], *, plain: bool, debug: bool, ma
     kind = f"{host or 'here'}/{'debug' if debug else 'release'}"
     builds = {"frontend": Build("frontend", "Frontend", frontend_steps(host, existing),
                                 f"{kind}/frontend" + "/max_size" * max_size + "/existing" * existing),
-              "backend": Build("backend", "Backend", backend_steps(host), f"{kind}/backend")}
+              "backend": Build("backend", "Backend", backend_steps(host), f"{kind}/backend"),
+              # Optional: a FlightForge that is not installed never fails the station build.
+              "flightforge": Build("flightforge", "FlightForge", flightforge_steps(flightforge),
+                                   f"{host or 'here'}/flightforge/{flightforge}", optional=True)}
     session = open_session("GroundStation26 build", [builds[name] for name in names], cache=cache_dir(), plain=plain,
                            secrets=[f"{remote_build.ENV}@", remote_build.PASSWORD_ENV], closing={"backend": RESTART})
     report_version("station", repo_root)

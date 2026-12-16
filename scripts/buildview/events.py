@@ -96,6 +96,11 @@ def note(text: str) -> None:
     emit("note", text=text)
 
 
+def result(text: str) -> None:
+    """What the build came to, in a few words, for its heading and the summary."""
+    emit("result", text=text)
+
+
 def version(name: str, value: str) -> None:
     emit("version", name=name, value=value)
 

@@ -66,6 +66,8 @@ class BuildState:
     lost: str = ""
     installed: list[dict] = field(default_factory=list)
     crate_times: dict[str, float] = field(default_factory=dict)
+    optional: bool = False
+    result: str = ""
 
     @property
     def running(self) -> Optional[StepState]:
@@ -110,7 +112,8 @@ class Model:
         self.folder = Path(plan["folder"])
         self.closing: dict[str, str] = plan.get("closing", {})
         self.builds = {b["name"]: BuildState(b["name"], b["title"], [StepState(**s) for s in b["steps"]],
-                                             b.get("earlier") or {}) for b in plan["builds"]}
+                                             b.get("earlier") or {}, optional=bool(b.get("optional")))
+                       for b in plan["builds"]}
         self.versions: dict[str, str] = {}
         self.ended: Optional[float] = None
         self.cancelled = False
@@ -161,6 +164,8 @@ class Model:
             build.beat, build.lost = None, event["host"]
         elif kind == "installed":
             build.installed.append(event)
+        elif kind == "result":
+            build.result = event["text"]
         elif step is not None:
             if kind == "finish":
                 step.note = event.get("note", step.note)
@@ -266,7 +271,12 @@ def remember(path: Path, keys: dict[str, str], model: Model) -> None:
             if step.state == DONE and not (step.crates and not step.crates.get("compiled")):
                 steps[step.key] = round(step.spent, 1)
             elif step.state == SKIPPED:
-                steps[step.key] = 0
+                # An optional build skips a step when it has nothing to do
+                # this time, which says nothing about how long the step takes.
+                if build.optional:
+                    steps.setdefault(step.key, 0)
+                else:
+                    steps[step.key] = 0
         crates.update({name: round(took, 1) for name, took in build.crate_times.items()})
         history["builds"][keys[build.name]] = {"steps": steps, "crates": crates}
     temporary = path.with_name(f".{path.name}.{os.getpid()}")

@@ -22,12 +22,12 @@ class BrowserAssetSourceTests(unittest.TestCase):
 
     def test_backend_only_honors_explicit_dev_before_building_backend(self):
         order = []
-        with patch.dict(os.environ, {}, clear=True), patch.object(build.station_view, 'open_view', return_value=Session()), patch.object(build.sys, 'argv', ['build.py', 'backend_only', '--frontend-dev']), patch.object(build, '_run_frontend_build', side_effect=lambda *args: order.append(('web', args[-1]))), patch.object(build, 'prepare_browser_asset_source', side_effect=lambda *args, **kwargs: order.append(('reuse', kwargs['refresh']))), patch.object(build, '_run_script', side_effect=lambda *args: order.append(('backend', True))):
+        with patch.dict(os.environ, {'GS26_FLIGHTFORGE': 'off'}, clear=True), patch.object(build.station_view, 'open_view', return_value=Session()), patch.object(build.sys, 'argv', ['build.py', 'backend_only', '--frontend-dev']), patch.object(build, '_run_frontend_build', side_effect=lambda *args: order.append(('web', args[-1]))), patch.object(build, 'prepare_browser_asset_source', side_effect=lambda *args, **kwargs: order.append(('reuse', kwargs['refresh']))), patch.object(build, '_run_script', side_effect=lambda *args: order.append(('backend', True))):
             build.main()
         self.assertEqual(order, [('web', True), ('reuse', False), ('backend', True)])
 
     def test_parallel_build_selects_dev_once_before_children(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'GS26_FLIGHTFORGE': 'off'}, clear=True):
             root=Path(tmp);source=self.source(root);processes=[]
             class Process:
                 exitcode=0

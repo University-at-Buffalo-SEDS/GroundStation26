@@ -44,10 +44,13 @@ class LiveViewTests(FakeBuild):
         self.assertIn("✓ Remote build machine answers", screen)
         self.assertRegex(screen, r"✓ Sync source +0:\d\d  local to remote")
         self.assertRegex(screen, r"· Install in place +local")
+        # FlightForge is a section from the start, before it runs.
+        self.assertRegex(screen, r"FlightForge +waiting \(optional\)")
         self.assertTrue(any(len(line) == 80 for line in screen.splitlines()), "the last column is used")
         self.assertEqual(terminal.finish(), 0)
         printed = terminal.printed()
         self.assertIn("GroundStation26 build finished after", printed)
+        self.assertIn("FlightForge: done in 0:00\n    skipped: GS26_FLIGHTFORGE=off", printed)
         self.assertRegex(printed, r"Backend: done in 0:\d\d, 1 warning")
         self.assertIn(f"Backend program, 300 kB: {self.station.station}/target/release/groundstation_backend", printed)
         self.assertIn(f"Web UI, 200 kB: {self.station.station}/frontend/dist/public", printed)
@@ -94,6 +97,8 @@ class LiveViewTests(FakeBuild):
         terminal.keys("l")
         terminal.until("Backend log[^Z]*Compiling tokio")
         terminal.keys("\x1b[A")  # an arrow key means nothing
+        terminal.keys("l")
+        terminal.until("FlightForge log")
         terminal.keys("l")
         terminal.until("✓ Fetch source|steps done")
         self.assertEqual(terminal.finish(), 0)

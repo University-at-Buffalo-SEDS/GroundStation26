@@ -3,6 +3,7 @@ import hashlib
 import errno
 from contextlib import contextmanager
 import re
+import shlex
 import tempfile
 import time
 import json
@@ -1340,7 +1341,12 @@ def main() -> None:
     repo_root = Path(__file__).resolve().parent
     _configure_log_file(repo_root, log_file_arg)
 
-    def flightforge() -> None:
+    # FlightForge is a section of the progress view from the start whenever it will run.
+    flightforge_shown = flightforge_wanted and not rrls_mode and not in_docker_build()
+    flightforge_pi = flightforge_shown and not force_no_pi and (force_pi or is_raspberry_pi())
+    flightforge_view = ("flightforge",) if flightforge_shown else ()
+
+    def flightforge(session=None) -> None:
         # Optional and after the station is built: never fails the build.
         if not flightforge_wanted or rrls_mode:
             if flightforge_only:
@@ -1351,19 +1357,23 @@ def main() -> None:
             print("FlightForge: not installed inside a container or image build (GROUNDSTATION_NO_PARALLEL "
                   "or /.dockerenv); run ./build.py flightforge on the station host instead.")
             return
-        pi_target = not force_no_pi and (force_pi or is_raspberry_pi())
-        _flightforge_install().install(repo_root, pi=pi_target, remote=remote, docker=docker_mode)
+        _run_flightforge(session or station_view.Session(), repo_root, flightforge_pi, remote, docker_mode)
+
+    def view(*names: str):
+        kind = _flightforge_install().build_kind(flightforge_pi, remote) if flightforge_shown else "native"
+        return station_view.open_view(repo_root, list(names), plain=plain_view, debug=debug_mode,
+                                      max_size=max_size_mode, existing=use_existing, flightforge=kind)
 
     if flightforge_only:
-        flightforge()
+        if not flightforge_shown:
+            flightforge()
+            return
+        with view("flightforge") as session:
+            flightforge(session)
         return
     if video_transcoder:
         build_video_transcoder(repo_root, debug_mode)
         return
-
-    def view(*names: str):
-        return station_view.open_view(repo_root, list(names), plain=plain_view, debug=debug_mode,
-                                      max_size=max_size_mode, existing=use_existing)
 
     if frontend_only_platform is not None:
         if docker_mode or force_pi or force_no_pi or testing_mode or hitl_mode or test_fire_mode:
@@ -1385,7 +1395,7 @@ def main() -> None:
         if docker_mode:
             print("Error: backend_only cannot be combined with docker mode.", file=sys.stderr)
             print_usage()
-        with view(*(["frontend"] if frontend_dev else []), "backend") as session:
+        with view(*(["frontend"] if frontend_dev else []), "backend", *flightforge_view) as session:
             if frontend_dev:
                 with session.build("frontend"):
                     _run_frontend_build(repo_root, debug_mode, max_size_mode, use_existing, log_file_arg, True)
@@ -1405,7 +1415,7 @@ def main() -> None:
                         log_file_arg=log_file_arg,
                     ),
                 )
-        flightforge()
+            flightforge(session)
         return
 
     if docker_mode:
@@ -1437,16 +1447,65 @@ def main() -> None:
         log_file_arg=log_file_arg,
     )
 
-    with view("frontend", "backend") as session:
+    with view("frontend", "backend", *flightforge_view) as session:
         _build_both(session, repo_root, (debug_mode, max_size_mode, use_existing, log_file_arg, frontend_dev),
                     backend_args)
-    flightforge()
+        # After the station build, not beside it: both would share the remote
+        # build machine's (or the Pi's) cores and memory.
+        flightforge(session)
 
 
 def _flightforge_install():
     import flightforge_install  # scripts/, on sys.path above
 
     return flightforge_install
+
+
+class _FlightForgeNotInstalled(Exception):
+    """Ends the optional FlightForge section as failed; the station build goes on."""
+    returncode = 1
+
+
+def _run_flightforge(session, repo_root: Path, pi: bool, remote: Optional[str], docker: bool):
+    """The FlightForge section: its steps and result in the progress view, or one line without it."""
+    ff = _flightforge_install()
+    outcome = None
+    try:
+        with session.build("flightforge"), _flightforge_ssh_env(remote) as env:
+            outcome = ff.run(repo_root, pi=pi, remote=remote, docker=docker, step=events.step, env=env)
+            events.result(outcome.text)
+            if outcome.state == ff.FAILED:
+                raise _FlightForgeNotInstalled(outcome.text)
+    except _FlightForgeNotInstalled:
+        pass  # the view shows it; never a failed station build
+    if outcome is not None and not events.active():
+        print(f"FlightForge: {outcome.text}")
+    return outcome
+
+
+@contextmanager
+def _flightforge_ssh_env(remote: Optional[str]):
+    """FlightForge's own `build.py --remote` runs plain `ssh HOST`. An `ssh` first on its PATH adds
+    the remote build's options, so it reuses the login made at the start (or the password given in
+    --remote) and never asks for a password on the progress view's screen."""
+    real = shutil.which("ssh") if remote else None
+    if not real:
+        yield None
+        return
+    target = _remote_build().Remote(remote)
+    folder = Path(tempfile.mkdtemp(prefix="gs-ff-ssh-"))
+    wrapper = folder / "ssh"
+    try:
+        words = " ".join(shlex.quote(word) for word in [real, *target.ssh_options()])
+        wrapper.write_text(f'#!/bin/sh\nexec {words} "$@"\n')
+        wrapper.chmod(0o700)
+        env = target.env()
+        env["PATH"] = f"{folder}{os.pathsep}{env.get('PATH', '')}"
+        yield env
+    finally:
+        target.close()
+        wrapper.unlink(missing_ok=True)
+        folder.rmdir()
 
 
 def _build_both(session, repo_root: Path, frontend_args: tuple, backend_args: list[str]) -> None:
