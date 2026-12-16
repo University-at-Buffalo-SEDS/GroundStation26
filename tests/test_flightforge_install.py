@@ -140,5 +140,96 @@ class NothingPrivateIsPublishedTests(unittest.TestCase):
             self.assertFalse(ff.install(Path(tmp), say=lambda _: None))
 
 
+class ReviewFixTests(unittest.TestCase):
+    def test_options_in_the_ref_or_url_are_refused_before_git_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "ran"
+            for url, ref in [
+                ("git@example.invalid:x.git", f"--upload-pack=touch {marker};git-upload-pack"),
+                ("--upload-pack=touch x", "main"),
+                ("git@example.invalid:x.git", "a..b"),
+                ("git@example.invalid:x.git", "ref with space"),
+            ]:
+                with self.subTest(url=url, ref=ref), self.assertRaises(ff.Skip):
+                    ff.fetch(Path(tmp) / "co", url, ref, lambda _: None)
+            self.assertFalse(marker.exists())
+            self.assertFalse((Path(tmp) / "co").exists())
+        for ok in [ff.PIN, "05c17e6", "dev", "release/v1.2"]:
+            ff.check_source("git@example.invalid:x.git", ok)
+
+    def _fake_build(self, root: Path, embed: str) -> Path:
+        co = root / "co"
+        write(co / "build.py", (
+            "import os, pathlib\n"
+            "p = pathlib.Path(os.environ['CARGO_TARGET_DIR']) / 'release' / 'flightforge'\n"
+            "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            f"p.write_text('binary commit {embed}')\n"
+        ))
+        # A stale program where a build without our target folder would leave it.
+        write(co / "target/release/flightforge", "stale binary commit 000000000000")
+        return co
+
+    def test_the_program_comes_from_our_own_target_folder_and_names_the_commit(self) -> None:
+        commit = "abcdef123456" + "0" * 28
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"CARGO_TARGET_DIR": "/shared/elsewhere"}):
+            co = self._fake_build(Path(tmp), commit[:12])
+            with patch.object(ff, "_on_arm", return_value=False):
+                program = ff.build_program(co, False, None, commit, lambda _: None)
+            self.assertEqual(program, co.parent / "target" / "release" / "flightforge")
+            self.assertIn(commit[:12], program.read_text())
+
+    def test_a_program_naming_another_commit_is_not_installed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            co = self._fake_build(Path(tmp), "999999999999")
+            with patch.object(ff, "_on_arm", return_value=False), self.assertRaises(ff.Skip):
+                ff.build_program(co, False, None, "abcdef123456" + "0" * 28, lambda _: None)
+
+    def test_a_manifest_that_is_not_an_object_counts_as_none(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            for text in ["[1, 2]", "\"x\"", "7", "null", "{bad"]:
+                write(data / ff.MANIFEST, text)
+                self.assertEqual(ff.read_manifest(data), {})
+            write(data / ff.MANIFEST, "[]")
+            with patch.object(ff, "fetch", return_value="a" * 40), \
+                    patch.object(ff, "build_program", side_effect=ff.Skip("built nothing")):
+                os.environ.pop(ff.CHECKOUT_ENV, None)
+                os.environ.pop(ff.SWITCH_ENV, None)
+                with patch.dict(os.environ, {ff.INSTALL_DIR_ENV: str(data)}):
+                    self.assertFalse(ff.install(Path(tmp), say=lambda _: None))
+
+    def test_motors_and_files_the_pin_no_longer_ships_are_removed_only_if_recorded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            co = fake_checkout(root)
+            data = root / "data/flightforge"
+            ff.install_data(co, write(root / "p/flightforge", "v1"), data, "a" * 40, "x", lambda _: None)
+            write(data / "motors/OwnMotor/motor.json", "{}")  # not ours: never recorded
+            write(data / "cea/own.npz", "mine")
+            import shutil
+            shutil.rmtree(co / "motors/NameMotor")
+            ff.install_data(co, None, data, "b" * 40, "x", lambda _: None)
+            self.assertFalse((data / "motors/NameMotor").exists())
+            self.assertFalse((data / "cea/table_b.npz").exists())
+            self.assertTrue((data / "cea/table_a.npz").exists())
+            self.assertTrue((data / "motors/OwnMotor/motor.json").exists())
+            self.assertTrue((data / "cea/own.npz").exists())
+            # A recorded path that leaves the folder is never touched.
+            outside = write(root / "keep.txt", "k")
+            write(data / ff.MANIFEST, json.dumps({"motors": ["../.."], "files": ["../../keep.txt"]}))
+            ff.install_data(co, None, data, "b" * 40, "x", lambda _: None)
+            self.assertTrue(outside.exists())
+
+    def test_a_docker_station_refuses_a_native_build_needing_a_newer_glibc(self) -> None:
+        with patch.object(ff.platform, "libc_ver", return_value=("glibc", "2.44")):
+            with self.assertRaises(ff.Skip):
+                ff.check_container_glibc(True, False, None)
+            ff.check_container_glibc(True, False, "user@host")
+            ff.check_container_glibc(True, True, None)
+            ff.check_container_glibc(False, False, None)
+        with patch.object(ff.platform, "libc_ver", return_value=("glibc", "2.39")):
+            ff.check_container_glibc(True, False, None)
+
+
 if __name__ == "__main__":
     unittest.main()

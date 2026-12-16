@@ -1342,10 +1342,17 @@ def main() -> None:
 
     def flightforge() -> None:
         # Optional and after the station is built: never fails the build.
-        if not flightforge_wanted or in_docker_build() or rrls_mode:
+        if not flightforge_wanted or rrls_mode:
+            if flightforge_only:
+                print("FlightForge: nothing to do (no_flightforge or rrls given).")
+            return
+        if in_docker_build():
+            # Never into an image: FlightForge and its data are private.
+            print("FlightForge: not installed inside a container or image build (GROUNDSTATION_NO_PARALLEL "
+                  "or /.dockerenv); run ./build.py flightforge on the station host instead.")
             return
         pi_target = not force_no_pi and (force_pi or is_raspberry_pi())
-        _flightforge_install().install(repo_root, pi=pi_target, remote=remote)
+        _flightforge_install().install(repo_root, pi=pi_target, remote=remote, docker=docker_mode)
 
     if flightforge_only:
         flightforge()

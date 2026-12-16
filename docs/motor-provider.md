@@ -64,12 +64,22 @@ build (`./build.py`, `./build.py --backend-only`, `./build.py docker`, each with
    `~/.cache/gs26-flightforge` (outside this repository);
 2. builds `flightforge` for the station: with `--remote HOST` on HOST through FlightForge's own
    `build.py --remote` (Ubuntu 24.04 glibc, which the station's Debian container runs); for the Pi on
-   an x86-64 computer with its `build.py pi`; otherwise natively. The same commit for the same target
-   is not built again;
+   an x86-64 computer with its `build.py pi`; otherwise natively. It builds into its own target folder
+   (`~/.cache/gs26-flightforge/target`, whatever `CARGO_TARGET_DIR` says) and installs the program only
+   if it names the pinned commit. The same commit for the same target is not built again;
 3. installs the program as `data/flightforge/flightforge`, each motor folder as
    `data/flightforge/motors/NAME`, every CEA table a motor names (`surface`, also in its grains) into
    `data/flightforge/cea/`, and each print file at the relative path the motor names it by. It writes
-   `data/flightforge/INSTALLED.json` (commit, target, motors).
+   `data/flightforge/INSTALLED.json` (commit, target, motors, files). Motors and files that an earlier
+   install recorded and the pinned FlightForge no longer ships are removed; nothing else in the folder
+   is touched.
+
+Which program it builds: on the Pi, and with `pi_build` or `--remote`, a 64-bit ARM program with
+Ubuntu 24.04's glibc 2.39, which the station's Debian container (glibc 2.41) runs. `./build.py docker`
+on an x86-64 computer without `--remote` builds natively for that computer; when its glibc is newer
+than the container's 2.41 the step refuses with that reason instead of installing a program the
+container cannot start. Inside a container or image build the step does nothing and says so: the
+program and its data go only into the host's `data/` folder.
 
 It is optional: when the repository cannot be fetched (no key), or the build fails, the build prints
 why and finishes; the station uses its built-in model and shows nothing about FlightForge. The
@@ -91,7 +101,7 @@ Only FlightForge, without rebuilding the station: `./build.py flightforge --remo
 | Variable | Meaning |
 |---|---|
 | `GS26_FLIGHTFORGE_REPO` | Another SSH URL, e.g. a `~/.ssh/config` host alias for a deploy key |
-| `GS26_FLIGHTFORGE_REF` | Another commit than the pin |
+| `GS26_FLIGHTFORGE_REF` | Another commit (hex) or plain ref name than the pin; anything else is refused |
 | `GS26_FLIGHTFORGE_CHECKOUT_DIR` | Use this FlightForge checkout as it is (no fetch) |
 | `GS26_FLIGHTFORGE_INSTALL_DIR` | Install somewhere else than `data/flightforge` |
 

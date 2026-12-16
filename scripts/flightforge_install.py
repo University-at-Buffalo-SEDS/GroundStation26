@@ -39,8 +39,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 REPO_URL = "git@github.com:University-at-Buffalo-SEDS/SEDS-FlightForge.git"
-# FlightForge dev with the station API and the computed CEA table.
-PIN = "66a9a823ab8893c0202641d7aca8c3339139d5e7"
+# FlightForge dev: station API 1 (minor 1) and the computed CEA table.
+PIN = "05c17e635bd83d2a4afac4934f7132105f65a80e"
 REPO_ENV = "GS26_FLIGHTFORGE_REPO"
 REF_ENV = "GS26_FLIGHTFORGE_REF"
 CHECKOUT_ENV = "GS26_FLIGHTFORGE_CHECKOUT_DIR"
@@ -50,6 +50,10 @@ PI_TARGET = "aarch64-unknown-linux-gnu"
 MANIFEST = "INSTALLED.json"
 # Where a motor's bare CEA table name is looked for in the checkout.
 CEA_DIRS = ("data/cea-private", "data/cea", "original/cache/cea")
+# The station image's base (Dockerfile: debian:stable-slim, trixie) has glibc 2.41.
+CONTAINER_GLIBC = (2, 41)
+# A commit (7-40 hex digits) or a plain ref name; never an option.
+SAFE_REF = re.compile(r"^(?:[0-9a-f]{7,40}|[A-Za-z0-9][A-Za-z0-9._/-]{0,199})$")
 
 
 class Skip(Exception):
@@ -73,26 +77,39 @@ def _run(cmd: list, cwd: Optional[Path] = None, env: Optional[dict] = None) -> s
     return subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, capture_output=True, text=True)
 
 
+def check_source(url: str, ref: str) -> None:
+    """Refuses a URL or ref that git could read as an option, and a ref that is no plain name."""
+    if not url or url.startswith("-") or any(c in url for c in "\n\r\0"):
+        raise Skip(f"FlightForge was not installed: {REPO_ENV} is not a repository URL.")
+    if ref.startswith("-") or ".." in ref or ref.endswith((".lock", "/")) or not SAFE_REF.fullmatch(ref):
+        raise Skip(f"FlightForge was not installed: {REF_ENV} must be a commit (hex) or a plain ref name.")
+
+
 def fetch(checkout: Path, url: str, ref: str, say: Callable[[str], None] = print) -> str:
     """The checkout at `ref`; returns its commit. Raises Skip when it cannot be fetched."""
+    check_source(url, ref)
     env = _git_env()
     if not (checkout / ".git").exists():
         checkout.parent.mkdir(parents=True, exist_ok=True)
         say(f"FlightForge: fetching the private repository ({url}) at {ref}")
-        r = _run(["git", "clone", "--filter=blob:none", "--no-checkout", url, checkout], env=env)
+        r = _run(["git", "clone", "--filter=blob:none", "--no-checkout", "--", url, checkout], env=env)
         if r.returncode != 0:
             shutil.rmtree(checkout, ignore_errors=True)
             raise Skip(_fetch_hint(url, r.stderr))
     else:
-        r = _run(["git", "-C", checkout, "remote", "set-url", "origin", url], env=env)
-    r = _run(["git", "-C", checkout, "fetch", "--filter=blob:none", "origin", ref], env=env)
+        _run(["git", "-C", checkout, "remote", "set-url", "--", "origin", url], env=env)
+    r = _run(["git", "-C", checkout, "fetch", "--filter=blob:none", "--", "origin", ref], env=env)
     if r.returncode != 0 and _run(["git", "-C", checkout, "cat-file", "-e", f"{ref}^{{commit}}"]).returncode != 0:
         raise Skip(_fetch_hint(url, r.stderr))
     target = ref if r.returncode != 0 else "FETCH_HEAD"
-    r = _run(["git", "-C", checkout, "checkout", "--force", "--detach", target], env=env)
+    commit = _run(["git", "-C", checkout, "rev-parse", "--verify", "--end-of-options", f"{target}^{{commit}}"])
+    if commit.returncode != 0:
+        raise Skip(f"FlightForge: {ref} is not a commit of the repository.")
+    sha = commit.stdout.strip()
+    r = _run(["git", "-C", checkout, "checkout", "--force", "--detach", sha, "--"], env=env)
     if r.returncode != 0:
         raise Skip(f"FlightForge: checking out {ref} failed: {r.stderr.strip()[-300:]}")
-    return _run(["git", "-C", checkout, "rev-parse", "HEAD"]).stdout.strip()
+    return sha
 
 
 def _fetch_hint(url: str, stderr: str) -> str:
@@ -105,28 +122,67 @@ def _fetch_hint(url: str, stderr: str) -> str:
     )
 
 
-def build_program(checkout: Path, pi: bool, remote: Optional[str], say: Callable[[str], None] = print) -> Path:
-    """Builds flightforge for the station and returns the program file."""
-    on_arm = platform.system() == "Linux" and platform.machine() in ("aarch64", "arm64")
-    args: list
+def _on_arm() -> bool:
+    return platform.system() == "Linux" and platform.machine() in ("aarch64", "arm64")
+
+
+def build_plan(checkout: Path, pi: bool, remote: Optional[str], target_dir: Path) -> tuple[list, Path]:
+    """FlightForge's build.py arguments and the program it makes under target_dir."""
     if remote:
         # FlightForge refuses a password in the host; ssh asks for it instead.
         host = re.sub(r"^([^@:]*):[^@]*@", r"\1@", remote)
-        args = ["--remote", host]
-        out = "target/release" if on_arm else f"target/{PI_TARGET}/release"
-    elif pi and not on_arm:
-        args = ["pi"]
-        out = f"target/{PI_TARGET}/release"
-    else:
-        args = []
-        out = "target/release"
+        if host.startswith("-"):
+            raise Skip("FlightForge was not installed: the --remote host is not a host name.")
+        return ["--remote", host], target_dir / ("release" if _on_arm() else f"{PI_TARGET}/release") / "flightforge"
+    if pi and not _on_arm():
+        return ["pi"], target_dir / PI_TARGET / "release" / "flightforge"
+    return [], target_dir / "release" / "flightforge"
+
+
+def built_commit_matches(program: Path, commit: str) -> bool:
+    """Whether the program names this commit (FlightForge embeds its 12-character commit)."""
+    try:
+        data = program.read_bytes()
+    except OSError:
+        return False
+    return commit[:12].encode() in data
+
+
+def build_program(checkout: Path, pi: bool, remote: Optional[str], commit: str,
+                  say: Callable[[str], None] = print) -> Path:
+    """Builds flightforge for the station into a target folder of its own and returns the program."""
+    target_dir = checkout.parent / "target"
+    args, program = build_plan(checkout, pi, remote, target_dir)
+    env = dict(os.environ)
+    # Our own target folder: a shared CARGO_TARGET_DIR or an old checkout/target
+    # binary can never be taken for this build.
+    env["CARGO_TARGET_DIR"] = str(target_dir)
     say(f"FlightForge: building ./build.py {' '.join(args) or '(release)'}")
-    r = subprocess.run([sys.executable, "build.py", *args], cwd=checkout)
-    program = checkout / out / "flightforge"
+    r = subprocess.run([sys.executable, "build.py", *args], cwd=checkout, env=env)
     if r.returncode != 0 or not program.is_file():
         raise Skip(f"FlightForge was not installed: its build failed (exit {r.returncode}); see the output above. "
                    "The station uses its built-in model.")
+    # Only a program built from this very commit is installed and recorded.
+    if not built_commit_matches(program, commit):
+        raise Skip(f"FlightForge was not installed: the built program does not name commit {commit[:12]}.")
     return program
+
+
+def check_container_glibc(docker: bool, pi: bool, remote: Optional[str]) -> None:
+    """A Docker station runs FlightForge in debian:stable-slim; a native build must not need a newer glibc."""
+    if not docker or remote or pi:
+        return  # --remote and pi builds use Ubuntu 24.04's glibc 2.39
+    name, version = platform.libc_ver()
+    try:
+        have = tuple(int(x) for x in version.split(".")[:2])
+    except ValueError:
+        return
+    if name == "glibc" and have > CONTAINER_GLIBC:
+        raise Skip(
+            f"FlightForge was not installed: built here it would need glibc {version}, newer than the station "
+            f"container's {CONTAINER_GLIBC[0]}.{CONTAINER_GLIBC[1]}. Build on an older system, or run the station "
+            "without Docker. The station uses its built-in model."
+        )
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -193,11 +249,40 @@ def plan(checkout: Path) -> tuple[list[Path], dict[Path, Path], list[str]]:
     return motors, files, problems
 
 
+def read_manifest(data_dir: Path) -> dict:
+    """The last install's record; anything but a JSON object counts as none."""
+    try:
+        value = json.loads((data_dir / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _prune(data_dir: Path, previous: dict, motors: list, files: dict, say: Callable[[str], None]) -> None:
+    """Removes what the last install recorded and this one no longer ships, only inside data_dir."""
+    keep_motors = {m.name for m in motors}
+    keep_files = {str(r) for r in files.values()}
+    old_motors = previous.get("motors") if isinstance(previous.get("motors"), list) else []
+    old_files = previous.get("files") if isinstance(previous.get("files"), list) else []
+    for name in old_motors:
+        if isinstance(name, str) and name not in keep_motors and name and "/" not in name and name not in (".", ".."):
+            path = data_dir / "motors" / name
+            if path.is_dir() and not path.is_symlink() and _inside(path, data_dir / "motors"):
+                shutil.rmtree(path)
+                say(f"FlightForge: removed motor {name}, no longer shipped.")
+    for rel in old_files:
+        if isinstance(rel, str) and rel not in keep_files and not Path(rel).is_absolute():
+            path = data_dir / rel
+            if path.is_file() and not path.is_symlink() and _inside(path, data_dir):
+                path.unlink()
+
+
 def install_data(checkout: Path, program: Optional[Path], data_dir: Path, commit: str,
                  target: str, say: Callable[[str], None] = print) -> list[str]:
     """Copies the program, the motors and the files they name into data_dir."""
     motors, files, problems = plan(checkout)
     data_dir.mkdir(parents=True, exist_ok=True)
+    _prune(data_dir, read_manifest(data_dir), motors, files, say)
     if program is not None:
         staged = data_dir / "flightforge.new"
         shutil.copyfile(program, staged)
@@ -228,7 +313,7 @@ def install_data(checkout: Path, program: Optional[Path], data_dir: Path, commit
 
 
 def install(repo_root: Path, pi: bool = False, remote: Optional[str] = None,
-            say: Callable[[str], None] = print) -> bool:
+            say: Callable[[str], None] = print, docker: bool = False) -> bool:
     """The whole step. Never raises for a missing repository, key or build: returns False with the reason."""
     if os.environ.get(SWITCH_ENV, "").strip().lower() in {"off", "0", "false", "no"}:
         say(f"FlightForge: skipped ({SWITCH_ENV}={os.environ[SWITCH_ENV]}).")
@@ -236,6 +321,7 @@ def install(repo_root: Path, pi: bool = False, remote: Optional[str] = None,
     data_dir = Path(os.environ.get(INSTALL_DIR_ENV) or repo_root / "data" / "flightforge")
     given = os.environ.get(CHECKOUT_ENV)
     try:
+        check_container_glibc(docker, pi, remote)
         if given:
             checkout = Path(given).expanduser()
             if not (checkout / "build.py").is_file():
@@ -246,15 +332,12 @@ def install(repo_root: Path, pi: bool = False, remote: Optional[str] = None,
             commit = fetch(checkout, os.environ.get(REPO_ENV) or REPO_URL,
                            os.environ.get(REF_ENV) or PIN, say)
         target = PI_TARGET if (pi or remote) else platform.machine()
-        previous = {}
-        try:
-            previous = json.loads((data_dir / MANIFEST).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            pass
+        previous = read_manifest(data_dir)
         program = None
+        installed = data_dir / "flightforge"
         if not (previous.get("commit") == commit and previous.get("target") == target
-                and (data_dir / "flightforge").is_file()):
-            program = build_program(checkout, pi, remote, say)
+                and installed.is_file() and built_commit_matches(installed, commit)):
+            program = build_program(checkout, pi, remote, commit, say)
         else:
             say(f"FlightForge {commit[:12]} for {target} is already installed; refreshing its data.")
         install_data(checkout, program, data_dir, commit, target, say)
@@ -264,6 +347,6 @@ def install(repo_root: Path, pi: bool = False, remote: Optional[str] = None,
     except PermissionError as e:
         say(f"FlightForge was not installed: no permission to write {e.filename} "
             f"(the data folder may belong to root after Docker created it: sudo chown -R $USER {data_dir}).")
-    except OSError as e:
+    except (OSError, ValueError, TypeError, AttributeError) as e:
         say(f"FlightForge was not installed: {e}. The station uses its built-in model.")
     return False
