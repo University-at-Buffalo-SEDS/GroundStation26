@@ -138,13 +138,15 @@ setting from the station's description, with no input names of its own:
   saved value under `id` in the `POST endpoint` reply (the calibration file).
 - `GET endpoint` returns `status` alone; `POST endpoint` with
   `{"input": value}` selects, needs `calibration_edit`, and is refused with
-  409 during a zero capture or a recording (above) and while a fill/launch
-  sequence is active ("... is refused while a fill/launch sequence is
-  active."). It is a station setting, not an operator action: it needs no
+  409 during a zero capture or a recording (above), and fails closed around
+  fill/launch: refused while a fill/launch sequence is active, while the last
+  Valve Board report named an active sequence but is no longer current (state
+  unknown), and outside the flight states Startup, Idle, Landed and Recovery
+  ("... is refused: <reason>"). It is a station setting, not an operator action: it needs no
   Actions unlock, and an unfinished board recovery that closes operator
   commands does not refuse it. Without `calibration_edit` it is 403.
   `POST /api/calibration/chamber_pt` (`{"installed": bool}`) follows the same
-  rules (`calibration_edit`, refused only during a fill/launch sequence).
+  rules (`calibration_edit`, the same fill/launch and flight-state refusals).
   `choices[].value` are
   the only values it takes; `short_label` names the input in status lines;
   `note` (optional) is one line shown while that choice is selected.

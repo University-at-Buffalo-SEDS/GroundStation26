@@ -142,6 +142,50 @@ async fn input_settings_are_refused_while_a_fill_or_launch_sequence_is_active() 
 }
 
 #[tokio::test]
+async fn input_settings_fail_closed_when_the_last_active_sequence_report_went_stale() {
+    if crate::operator_queue::isolated_case(
+        module_path!(),
+        "input_settings_fail_closed_when_the_last_active_sequence_report_went_stale",
+    ) {
+        return;
+    }
+    for which in 0..3 {
+        let (_root, state, headers, _router, _) = fixture().await;
+        state
+            .operator_queue
+            .expire_active_fill_launch_report_for_test();
+        assert_eq!(state.operator_queue.fill_launch_activity(), None);
+        let (status, body) = change(&state, &headers, which).await;
+        assert_eq!(status, StatusCode::CONFLICT, "input {which}");
+        assert!(body.contains("state is unknown"), "input {which}: {body}");
+        assert!(!changed(&state, which));
+    }
+}
+
+#[tokio::test]
+async fn input_settings_are_refused_outside_startup_idle_landed_and_recovery() {
+    if crate::operator_queue::isolated_case(
+        module_path!(),
+        "input_settings_are_refused_outside_startup_idle_landed_and_recovery",
+    ) {
+        return;
+    }
+    use crate::types::FlightState;
+    for flight in [
+        FlightState::NitrousFill,
+        FlightState::Armed,
+        FlightState::Aborted,
+    ] {
+        let (_root, state, headers, _router, _) = fixture().await;
+        *state.state.lock().unwrap() = flight;
+        let (status, body) = change(&state, &headers, 0).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{flight:?}");
+        assert!(body.contains(&format!("{flight:?}")), "{flight:?}: {body}");
+        assert!(!changed(&state, 0));
+    }
+}
+
+#[tokio::test]
 async fn input_settings_without_calibration_permission_are_refused() {
     if crate::operator_queue::isolated_case(
         module_path!(),

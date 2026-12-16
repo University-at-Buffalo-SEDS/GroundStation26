@@ -198,20 +198,43 @@ pub(super) async fn set_loadcell_calibration(
     Json(cfg).into_response()
 }
 /// The safety refusal for a station input setting (load-cell inputs, chamber
-/// PT): never while a fill/launch sequence is active. Recording and zero
-/// capture refusals stay with each handler. Operator admission (the Actions
-/// lock of an unfinished board recovery) does not apply.
+/// PT). Fails closed: refused while a fill/launch sequence is active, while the
+/// last Valve Board report named an active sequence but has gone stale (its
+/// state is unknown), and outside Startup, Idle, Landed and Recovery (fill
+/// phases, armed, flight, abort). Recording and zero capture refusals stay
+/// with each handler. Operator admission (the Actions lock of an unfinished
+/// board recovery) does not apply.
 pub(super) fn input_change_refusal(
     state: &AppState,
     action: &str,
 ) -> Option<axum::response::Response> {
-    state.operator_queue.fill_launch_active().then(|| {
-        (
-            StatusCode::CONFLICT,
-            format!("{action} is refused while a fill/launch sequence is active."),
+    use crate::types::FlightState;
+    let refuse = |reason: String| {
+        Some(
+            (
+                StatusCode::CONFLICT,
+                format!("{action} is refused: {reason}"),
+            )
+                .into_response(),
         )
-            .into_response()
-    })
+    };
+    let flight = state.local_flight_state_snapshot();
+    if !matches!(
+        flight,
+        FlightState::Startup | FlightState::Idle | FlightState::Landed | FlightState::Recovery
+    ) {
+        return refuse(format!(
+            "the station is in {flight:?}; input settings change only in Startup, Idle, Landed or Recovery."
+        ));
+    }
+    match state.operator_queue.fill_launch_activity() {
+        Some(true) => refuse("a fill/launch sequence is active.".into()),
+        None if state.operator_queue.fill_launch_last_reported_active() => refuse(
+            "the fill/launch sequence state is unknown (the last Valve Board report said a sequence was active and is no longer current)."
+                .into(),
+        ),
+        _ => None,
+    }
 }
 #[derive(serde::Deserialize)]
 pub(super) struct Kg50InputRequest {
