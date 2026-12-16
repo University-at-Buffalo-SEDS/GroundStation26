@@ -514,9 +514,15 @@ fn fire(id: &str, fill: f64, impulse: f64) -> crate::fire_archive::FitInput {
 
 #[test]
 fn the_fire_selection_narrows_the_fit_and_names_what_it_cannot_use() {
-    let all = vec![fire("a", 6.0, 9_000.0), fire("b", 6.0, 12_000.0)];
+    let mut all = vec![fire("a", 6.0, 9_000.0), fire("b", 6.0, 12_000.0)];
+    all[0].fire_ms = Some(2_000);
+    all[1].fire_ms = Some(1_000);
+    // No selection: the most recent valid fire only.
     let (chosen, warnings) = selected_fires(all.clone(), None);
-    assert_eq!(chosen.len(), 2);
+    assert_eq!(
+        chosen.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+        ["a"]
+    );
     assert!(warnings.is_empty());
     let (chosen, warnings) = selected_fires(all.clone(), Some(&["b".into(), "gone".into()]));
     assert_eq!(

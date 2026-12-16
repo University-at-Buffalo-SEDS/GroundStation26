@@ -180,18 +180,63 @@ fn openrocket_check(state: &AppState) -> Arc<Vec<ork_sims::Comparison>> {
     rows
 }
 
-/// The archive fires the fit may use, with whether the selection uses each.
+/// The archive fires the fit may use, with whether the selection uses each
+/// (no selection: the most recent one).
 fn available_fires(state: &AppState, selection: Option<&[String]>) -> Vec<Value> {
-    crate::fire_archive::fit_inputs(state)
+    let eligible = crate::fire_archive::fit_inputs(state);
+    let default_id = most_recent(eligible.clone()).map(|f| f.id);
+    eligible
         .into_iter()
         .map(|f| {
+            let latest = default_id.as_deref() == Some(f.id.as_str());
             json!({
-                "id": f.id, "label": f.label, "fill_kg": f.fill_kg,
+                "id": f.id, "label": f.label, "fire_ms": f.fire_ms, "fill_kg": f.fill_kg,
                 "impulse_ns": f.impulse_ns, "impulse_sigma_ns": f.impulse_sigma_ns,
                 "tank_psi_at_ignition": f.tank_psi_at_ignition, "ambient_c": f.ambient_c,
                 "has_thrust_curve": f.thrust.len() >= 5,
-                "selected": selection.is_none_or(|ids| ids.contains(&f.id)),
+                "most_recent": latest,
+                "selected": selection.map_or(latest, |ids| ids.contains(&f.id)),
             })
+        })
+        .collect()
+}
+
+/// The archive records the fit never uses, with why (shown as excluded).
+fn excluded_fires(state: &AppState) -> Vec<Value> {
+    crate::fire_archive::load_all(&crate::fire_archive::data_dir(state))
+        .into_iter()
+        .filter(|r| !r.in_fit)
+        .map(|r| {
+            let why = if r.simulated {
+                "simulated".to_string()
+            } else if !r.burn_detected {
+                crate::fire_archive::NO_BURN_REASON.to_string()
+            } else if r.review.status != "accepted" {
+                r.review.status.clone()
+            } else {
+                "excluded".to_string()
+            };
+            json!({
+                "id": r.id, "label": r.label, "fire_ms": r.ignition_ms,
+                "status": r.review.status, "why": why, "reason": r.review.reason,
+                "reviewed_by": r.review.reviewed_by, "reviewed_ms": r.review.reviewed_ms,
+                "burn_detected": r.burn_detected, "simulated": r.simulated,
+            })
+        })
+        .collect()
+}
+
+/// The fit's fires with their ignition times.
+fn fit_fires(fit: &motor::MotorFit, fires: &[Value]) -> Vec<Value> {
+    fit.fires
+        .iter()
+        .map(|f| {
+            let mut v = serde_json::to_value(f).unwrap_or_default();
+            v["fire_ms"] = fires
+                .iter()
+                .find(|a| a["id"] == f.id.as_str())
+                .map_or(Value::Null, |a| a["fire_ms"].clone());
+            v
         })
         .collect()
 }
@@ -213,6 +258,8 @@ pub(crate) fn view(state: &AppState) -> Value {
         .fit_fire_ids
         .clone();
     let fires = available_fires(state, selection.as_deref());
+    let excluded = excluded_fires(state);
+    let fit_fires = fit_fires(&fit, &fires);
     let inner = rt(state).inner.lock().unwrap();
     let recovery = inner
         .vehicle
@@ -247,7 +294,7 @@ pub(crate) fn view(state: &AppState) -> Value {
         "vehicle": vehicle,
         "motor_fit": {
             "c_ref_ns_per_kg": fit.c_ref_ns_per_kg, "n": fit.n, "sigma_c_rel": fit.sigma_c_rel,
-            "sigma_n": fit.sigma_n, "p_ref_psi": fit.p_ref_psi, "fires": fit.fires,
+            "sigma_n": fit.sigma_n, "p_ref_psi": fit.p_ref_psi, "fires": fit_fires,
             "history": inner.fit_history,
         },
         "apply_gate": {"allowed": gate.is_none(), "reason": gate},
@@ -257,6 +304,7 @@ pub(crate) fn view(state: &AppState) -> Value {
         "recovery": recovery,
         "openrocket_check": *ork_check,
         "available_fires": fires,
+        "excluded_fires": excluded,
         "station_limits": {
             "regulators": regs,
             "launch_mass_window_kg": window,

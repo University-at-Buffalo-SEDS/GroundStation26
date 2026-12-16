@@ -195,12 +195,12 @@ pub const ENTRIES: &[Entry] = &[
         label: "Signal loss prediction",
         requires: &[&[Admin]],
     },
-    // PATCH /api/fire_archive/{id}.
+    // POST /api/fire_archive/{id}/review, PATCH /api/fire_archive/{id}.
     Entry {
         id: "fire_review",
         section: "flight",
         label: "Fire archive review",
-        requires: &[&[SignedIn, SendCommands]],
+        requires: &[&[Admin]],
     },
     // POST /api/mission-settings/resolve: per key, positions need an
     // administrator, calibration keys calibration edit, the rest commands.

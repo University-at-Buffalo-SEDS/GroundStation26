@@ -1,7 +1,8 @@
 {
   "id": "2026-11-16_static_fire",
-  "label": "Static fire 2026-11-16 (GS recording 2026-11-17 00:59:46 UTC)",
+  "label": "Test fire",
   "date": "2026-11-17",
+  "ignition_ms": 1794877195353,
   "source": "seed",
   "burn_report_id": null,
   "capture_id": "groundstation_recording_2026-11-17_00-59-46_065.db",

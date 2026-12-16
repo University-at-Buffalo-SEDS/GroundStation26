@@ -44,8 +44,8 @@ The station decides. `GET /api/station/settings/access` (ViewData,
 | `sensor_calibration` | loadcells | `calibration_view` (opens the Calibration page) |
 | `gse_config` | sequences | `send_commands` |
 | `plumbing_drive` | sequences | `command:RetractPlumbing` |
-| `apogee_planner_settings` | flight | `admin` |
-| `apogee_planner_run`, `flight_sim`, `fire_review` | flight | `signed_in` + `send_commands` |
+| `apogee_planner_settings`, `fire_review` | flight | `admin` (fire review: accept/reject, no command) |
+| `apogee_planner_run`, `flight_sim` | flight | `signed_in` + `send_commands` |
 | `los_prediction` | flight | `admin` |
 | `simulator_weather_sources`, `simulator_manual_weather` | weather | `simulator_settings` (the Weather section: source toggles, provider refresh, fill-system barometer channel, the Simulator run kind, manual entry; [live-prediction.md](../live-prediction.md)) |
 | `paired_settings` | network | `admin`, or `calibration_edit`, or `send_commands` |

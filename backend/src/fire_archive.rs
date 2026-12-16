@@ -4,9 +4,25 @@
 //! `<data>/fire_archive/<id>/fire.json` + `thrust.csv`, outside the rolling
 //! store and the event captures, never deleted automatically. Records come
 //! from burn reports (pending review), from the seeds shipped with the
-//! station (the 2026-11-16 and 2026-10-31 fires) or from an administrator's
-//! import. Only records an operator accepted, that are not excluded and not
-//! simulated, enter the fit ([`fit_inputs`]).
+//! station or from an administrator's import. Only records an administrator
+//! accepted, that are not excluded, not simulated and show a burn, enter the
+//! fit ([`fit_inputs`]).
+//!
+//! **Which captures are fires.** A record is simulated only when its data
+//! came from a simulated source (the capture's provenance: simulated firmware
+//! or the flight sim). The station mode never decides it: a fire run with the
+//! station in HITL mode on the real boards and sensors (provenance
+//! `hardware`) is a real test fire, labelled "Test fire" like one run in test
+//! fire mode. A record without a burn (total impulse under
+//! [`MIN_BURN_IMPULSE_NS`] or peak thrust under [`MIN_BURN_PEAK_N`]) is no
+//! fire: it is rejected by the station with the reason "no burn detected"
+//! (`burn_detected` false).
+//!
+//! **Times.** `ignition_ms` is the burn's ignition in epoch ms on the
+//! capture's timeline, which is network time (the clock behind
+//! `GET /api/network_time` and the header's NETWORK TIME). The station builds
+//! no date or time text for a fire: clients format `ignition_ms` in local
+//! network time.
 use crate::auth::Permission;
 use crate::burn_report::{BurnReport, Environment, phases::BurnPhases, thrust::Flag};
 use crate::state::AppState;
@@ -35,6 +51,9 @@ pub struct Review {
     /// `pending`, `accepted` or `rejected`.
     pub status: String,
     pub exclude_from_fit: bool,
+    /// Why the record was accepted or rejected (the review route's reason,
+    /// "no burn detected", an upgrade's note).
+    pub reason: String,
     pub notes: String,
     pub reviewed_by: Option<String>,
     pub reviewed_ms: Option<i64>,
@@ -45,8 +64,10 @@ pub struct Review {
 pub struct FireRecord {
     pub id: String,
     pub label: String,
-    /// `YYYY-MM-DD` (UTC).
+    /// `YYYY-MM-DD` (UTC), kept for older clients; `ignition_ms` is the time.
     pub date: String,
+    /// The ignition, epoch ms in network time (None: not known, e.g. an import).
+    pub ignition_ms: Option<i64>,
     /// `seed`, `burn_report` or `import`.
     pub source: String,
     pub burn_report_id: Option<String>,
@@ -84,6 +105,9 @@ pub struct FireRecord {
     /// Served only: whether the fit uses this record now.
     #[serde(skip_deserializing)]
     pub in_fit: bool,
+    /// Served only: whether the record shows a burn ([`MIN_BURN_IMPULSE_NS`]).
+    #[serde(skip_deserializing)]
+    pub burn_detected: bool,
     /// Served only: the conditions at the fire, from the record's fields.
     #[serde(skip_deserializing)]
     pub environment: Environment,
@@ -127,8 +151,76 @@ impl FireRecord {
         self.review.status == "accepted"
             && !self.review.exclude_from_fit
             && !self.simulated
+            && self.burn_detected()
             && self.fill_kg.is_some_and(|m| m > 0.0)
-            && self.impulse_ns.is_some_and(|i| i > 0.0)
+    }
+    /// Whether the record shows a burn: a total impulse of at least
+    /// [`MIN_BURN_IMPULSE_NS`] and, when the peak is known, a peak thrust of
+    /// at least [`MIN_BURN_PEAK_N`].
+    pub(crate) fn burn_detected(&self) -> bool {
+        self.impulse_ns.is_some_and(|i| i >= MIN_BURN_IMPULSE_NS)
+            && self.peak_thrust_n.is_none_or(|p| p >= MIN_BURN_PEAK_N)
+    }
+    /// The ignition time: the stored one, else the one in a burn-report
+    /// record's id (`YYYY-MM-DD_HHMMSS_kind`, UTC, whole seconds).
+    pub(crate) fn fire_ms(&self) -> Option<i64> {
+        self.ignition_ms.or_else(|| {
+            if self.source != "burn_report" {
+                return None;
+            }
+            let b = self.id.as_bytes();
+            let num = |r: std::ops::Range<usize>| -> Option<i64> {
+                std::str::from_utf8(b.get(r)?).ok()?.parse().ok()
+            };
+            if b.get(10) != Some(&b'_') {
+                return None;
+            }
+            let date = time::Date::from_calendar_date(
+                i32::try_from(num(0..4)?).ok()?,
+                time::Month::try_from(u8::try_from(num(5..7)?).ok()?).ok()?,
+                u8::try_from(num(8..10)?).ok()?,
+            )
+            .ok()?;
+            let t = time::Time::from_hms(
+                u8::try_from(num(11..13)?).ok()?,
+                u8::try_from(num(13..15)?).ok()?,
+                u8::try_from(num(15..17)?).ok()?,
+            )
+            .ok()?;
+            Some((date.with_time(t).assume_utc().unix_timestamp_nanos() / 1_000_000) as i64)
+        })
+    }
+    /// A label the station generated (with a date or time in it) is served
+    /// as the plain kind of record; an operator's own label is kept.
+    fn plain_label(&mut self) {
+        let generated = matches!(self.source.as_str(), "burn_report" | "seed")
+            && (self.label.contains(" UTC") || self.label.starts_with("HITL run"));
+        if generated || self.label.is_empty() {
+            self.label = kind_label(self.simulated).into();
+        }
+    }
+    /// The served fields: label, in_fit, burn_detected, environment, ignition time.
+    fn serve(&mut self) {
+        self.plain_label();
+        self.ignition_ms = self.fire_ms();
+        self.burn_detected = self.burn_detected();
+        self.in_fit = self.usable();
+        self.environment = self.conditions();
+    }
+}
+
+/// The least total impulse, N s, and peak thrust, N, that count as a burn.
+pub(crate) const MIN_BURN_IMPULSE_NS: f64 = 100.0;
+pub(crate) const MIN_BURN_PEAK_N: f64 = 50.0;
+/// The reason the station gives when it rejects a record without a burn.
+pub(crate) const NO_BURN_REASON: &str = "no burn detected";
+
+/// The label of a fire record: never a mode name or a date (`ignition_ms` is the time).
+pub(crate) fn kind_label(simulated: bool) -> &'static str {
+    if simulated {
+        "Simulated burn"
+    } else {
+        "Test fire"
     }
 }
 
@@ -137,6 +229,8 @@ impl FireRecord {
 pub(crate) struct FitInput {
     pub id: String,
     pub label: String,
+    /// The ignition, epoch ms in network time.
+    pub fire_ms: Option<i64>,
     pub fill_kg: f64,
     pub tank_psi_at_ignition: Option<f64>,
     pub supercharge_psi: Option<f64>,
@@ -275,10 +369,16 @@ pub(crate) fn load_all(data: &Path) -> Vec<FireRecord> {
         .collect();
     for r in &mut out {
         real_source(data, r);
-        r.in_fit = r.usable();
-        r.environment = r.conditions();
+        r.serve();
     }
-    out.sort_by(|a, b| b.date.cmp(&a.date).then(b.id.cmp(&a.id)));
+    // Newest first: by ignition time where known, else by date.
+    out.sort_by(|a, b| {
+        b.date
+            .get(..10)
+            .cmp(&a.date.get(..10))
+            .then(b.ignition_ms.cmp(&a.ignition_ms))
+            .then(b.id.cmp(&a.id))
+    });
     out
 }
 
@@ -288,8 +388,7 @@ pub(crate) fn get(data: &Path, id: &str) -> Option<FireRecord> {
     }
     let mut r = read_record(&archive_dir(data).join(id))?;
     real_source(data, &mut r);
-    r.in_fit = r.usable();
-    r.environment = r.conditions();
+    r.serve();
     Some(r)
 }
 
@@ -406,6 +505,7 @@ pub(crate) fn fit_inputs_in(data: &Path) -> Vec<FitInput> {
                 grain: r.grain.clone(),
                 fuel_used_kg: r.fuel_used_kg,
                 phases: r.phases.clone().filter(|p| p.transition_s.is_some()),
+                fire_ms: r.ignition_ms,
                 id: r.id,
                 label: r.label,
                 fill_kg: r.fill_kg.unwrap_or(0.0),
@@ -484,6 +584,17 @@ pub(crate) fn ensure_seeded(data: &Path) -> std::io::Result<usize> {
                     write_atomic(&path, trace.as_bytes())?;
                 }
             }
+            // A seed archived before the seeds carried their ignition time gets it.
+            let folder = archive_dir(data).join(seed.id);
+            if let (Some(mut stored), Ok(shipped)) = (
+                read_record(&folder),
+                serde_json::from_str::<FireRecord>(seed.record),
+            ) && stored.ignition_ms.is_none()
+                && shipped.ignition_ms.is_some()
+            {
+                stored.ignition_ms = shipped.ignition_ms;
+                save_record(data, &stored, None)?;
+            }
             continue;
         }
         let record: FireRecord =
@@ -505,6 +616,16 @@ pub(crate) fn load_persisted(state: &AppState) {
         Ok(0) => {}
         Ok(n) => log::info!("fire archive: burn phases recomputed for {n} fire(s)"),
         Err(error) => log::warn!("fire archive: derived data not refreshed: {error}"),
+    }
+    let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
+    match upgrade::run(&data_dir(state), now) {
+        Ok(changed) => {
+            for text in changed {
+                log::info!("{text}");
+                crate::web::persist_message_db_only(state, text);
+            }
+        }
+        Err(error) => log::warn!("fire archive: reviews not upgraded: {error}"),
     }
 }
 
@@ -535,7 +656,7 @@ pub(crate) fn ingest(
     let (date, hms) = utc_date(report.ignition_ms);
     let mut record = existing.unwrap_or_else(|| FireRecord {
         id: format!("{date}_{hms}_{}", manifest.event_type.id()),
-        label: format!("{} {date} {hms} UTC", manifest.event_type.title()),
+        label: kind_label(report.simulated).into(),
         date: date.clone(),
         source: "burn_report".into(),
         burn_report_id: Some(report.id.clone()),
@@ -552,6 +673,7 @@ pub(crate) fn ingest(
         ..Default::default()
     });
     record.capture_id = report.capture_id.clone();
+    record.ignition_ms = Some(report.ignition_ms);
     record.fill_kg = report.fill_at_ignition_kg;
     record.fill_after_kg = report.fill_after_kg;
     record.tank_psi_at_ignition = report.tank_psi_at_ignition;
@@ -570,6 +692,7 @@ pub(crate) fn ingest(
     record.result = manifest.result.clone();
     record.quality_flags = report.quality_flags.clone();
     record.simulated = report.simulated;
+    auto_review_burn(&mut record, report.created_ms);
     if let Some(plan) = applied_plan {
         if record.ambient_c.is_none() {
             record.ambient_c = plan
@@ -614,6 +737,94 @@ pub(crate) fn ingest(
 }
 
 // ------------------------------------------------------------------ review
+
+/// A pending record without a burn is rejected by the station ("no burn
+/// detected"); one the station rejected so that shows a burn after a
+/// recompute is pending again. An administrator's review is never changed.
+/// Returns whether the record changed.
+pub(crate) fn auto_review_burn(record: &mut FireRecord, now_ms: i64) -> bool {
+    let by_station = record.review.reviewed_by.as_deref() == Some(STATION_REVIEWER);
+    if record.review.status == "pending" && !record.burn_detected() {
+        record.review.status = "rejected".into();
+        record.review.reason = NO_BURN_REASON.into();
+        record.review.reviewed_by = Some(STATION_REVIEWER.into());
+        record.review.reviewed_ms = Some(now_ms);
+        return true;
+    }
+    if by_station
+        && record.review.status == "rejected"
+        && record.review.reason == NO_BURN_REASON
+        && record.burn_detected()
+    {
+        record.review.status = "pending".into();
+        record.review.reason.clear();
+        record.review.reviewed_by = None;
+        record.review.reviewed_ms = None;
+        return true;
+    }
+    false
+}
+
+/// Who a review the station made itself names.
+pub(crate) const STATION_REVIEWER: &str = "station";
+
+/// An administrator's accept or reject, with its reason.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReviewBody {
+    /// `accepted`, `rejected` or `pending`.
+    pub status: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// Sets a record's review state and reason (the review route). Accepting a
+/// record also clears its exclusion; rejecting sets it. A simulated record or
+/// one without a burn cannot be accepted.
+pub(crate) fn review(
+    data: &Path,
+    id: &str,
+    body: ReviewBody,
+    actor: &str,
+    now_ms: i64,
+) -> Result<(FireRecord, String), (StatusCode, String)> {
+    let _guard = LOCK.lock().unwrap();
+    let mut record = get(data, id).ok_or((StatusCode::NOT_FOUND, "No such fire.".to_string()))?;
+    let bad = |e: &str| (StatusCode::BAD_REQUEST, e.to_string());
+    if !matches!(body.status.as_str(), "pending" | "accepted" | "rejected") {
+        return Err(bad("status must be accepted, rejected or pending"));
+    }
+    if body.status == "accepted" && record.simulated {
+        return Err(bad(
+            "A simulated burn cannot be accepted as a fire (its data came from simulated firmware or the flight sim).",
+        ));
+    }
+    if body.status == "accepted" && !record.burn_detected() {
+        return Err(bad(
+            "This record shows no burn and cannot be accepted as a fire.",
+        ));
+    }
+    let before = record.review.status.clone();
+    record.review.status = body.status.clone();
+    record.review.exclude_from_fit = body.status == "rejected";
+    record.review.reason = body.reason.chars().take(1000).collect();
+    record.review.reviewed_by = Some(actor.to_owned());
+    record.review.reviewed_ms = Some(now_ms);
+    save_record(data, &record, None)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    record.serve();
+    let text = format!(
+        "Fire archive {} reviewed by {actor}: {before}→{}{}.",
+        record.id,
+        record.review.status,
+        if record.review.reason.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", record.review.reason)
+        }
+    );
+    Ok((record, text))
+}
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -721,7 +932,7 @@ pub(crate) fn apply_patch(
     record.review.reviewed_ms = Some(now_ms);
     save_record(data, &record, None)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    record.in_fit = record.usable();
+    record.serve();
     let text = format!(
         "Fire archive {} reviewed by {actor}: {}.",
         record.id,
@@ -907,23 +1118,60 @@ async fn get_thrust(
     }
 }
 
+/// Reviewing a fire is a settings change: an administrator's, with no
+/// Actions unlock and no command sent.
+async fn reviewer(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+) -> Result<crate::auth::AuthPrincipal, Response> {
+    let principal = crate::web::authorize_headers(state, headers, Permission::ViewData).await?;
+    if principal.anonymous || !principal.is_admin() {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "Reviewing fires needs settings permission (an administrator).",
+        ));
+    }
+    Ok(principal)
+}
+
+async fn post_review(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+    body: Bytes,
+) -> Response {
+    let principal = match reviewer(&state, &headers).await {
+        Ok(p) => p,
+        Err(response) => return response,
+    };
+    let parsed: ReviewBody = match serde_json::from_slice(&body) {
+        Ok(p) => p,
+        Err(e) => return error(StatusCode::BAD_REQUEST, format!("Bad review: {e}")),
+    };
+    let actor = principal.username.clone().unwrap_or_default();
+    let data = data_dir(&state);
+    let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
+    match tokio::task::spawn_blocking(move || review(&data, &id, parsed, &actor, now)).await {
+        Ok(Ok((record, text))) => {
+            log::info!("{text}");
+            crate::web::persist_message_db_only(&state, text);
+            Json(record).into_response()
+        }
+        Ok(Err((status, text))) => error(status, text),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Review failed."),
+    }
+}
+
 async fn patch_fire(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxPath(id): AxPath<String>,
     body: Bytes,
 ) -> Response {
-    let principal =
-        match crate::web::authorize_headers(&state, &headers, Permission::SendCommands).await {
-            Ok(p) => p,
-            Err(response) => return response,
-        };
-    if principal.anonymous || !principal.permissions.send_commands {
-        return error(
-            StatusCode::FORBIDDEN,
-            "Reviewing fires needs command permission.",
-        );
-    }
+    let principal = match reviewer(&state, &headers).await {
+        Ok(p) => p,
+        Err(response) => return response,
+    };
     let patch: Patch = match serde_json::from_slice(&body) {
         Ok(p) => p,
         Err(e) => return error(StatusCode::BAD_REQUEST, format!("Bad review: {e}")),
@@ -985,10 +1233,18 @@ pub(crate) fn routes() -> axum::Router<Arc<AppState>> {
         .route("/api/fire_archive/import", axum::routing::post(post_import))
         .route("/api/fire_archive/{id}", axum::routing::patch(patch_fire))
         .route(
+            "/api/fire_archive/{id}/review",
+            axum::routing::post(post_review),
+        )
+        .route(
             "/api/fire_archive/{id}/thrust",
             axum::routing::get(get_thrust),
         )
 }
 
+pub(crate) mod upgrade;
+
+#[cfg(test)]
+mod review_tests;
 #[cfg(test)]
 pub(crate) mod tests;

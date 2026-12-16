@@ -34,10 +34,12 @@ nitrous targets. Manual Abort is never affected.
    pulls winds and temperatures aloft by pressure level, surface pressure, temperature
    and humidity. With the FC on the pad its barometer sets the surface pressure
    (`use_station_pressure`). Every plan says which weather it flew and how old it is.
-2. **Test fires.** The motor is fitted from the fire archive's accepted fires
-   (Settings → Flight → Fire archive). To fit from some of them only, tick them under
-   *Motor fit* (`fit_fire_ids`); the fit quality per fire (impulse error, thrust and
-   tank RMS) is listed with the plan.
+2. **Test fires.** The motor is fitted from the fire archive's most recent valid fire
+   (accepted by an administrator, not excluded, not simulated, a burn detected). To fit
+   from other or more fires, tick them under *Motor fit* (`fit_fire_ids`); the fit
+   quality per fire (impulse error, thrust and tank RMS) is listed with the plan.
+   Records the fit never uses are listed as excluded with the reason
+   (`excluded_fires`).
 3. **Vehicle.** The default is the team's SWEET_V6 `.ork`. **Import .ork** loads
    another design: masses, CG, geometry, fins, boattail and the recovery devices
    (Cd, size, deploy event and altitude). The planner flies the file's own stored
@@ -201,12 +203,24 @@ was measured gave 8.3 kg at 20 °C and 1.8 L.)
 The supercharge target must be at or above `P_vap(T)` (lower means no nitrogen is
 added) and below the hardware limits in section 4.
 
-**Which fires.** `fit_inputs` gives every accepted, not excluded, not simulated archive
-fire with a fill and an impulse. The setting `fit_fire_ids` (null: all of them) narrows
-that list; a selected id that is not usable (pending, rejected, excluded, simulated or
-gone) is left out and the plan says so. The view lists the usable fires
-(`available_fires`: id, label, fill, impulse ± σ, tank pressure and ambient at ignition,
-whether it has a thrust curve, and whether the selection uses it). The physics fit
+**Which fires.** `fit_inputs` gives every valid archive fire: accepted, not excluded,
+not simulated, a burn detected, with a fill. The setting `fit_fire_ids` chooses from
+that list: null (the default) uses the **most recent valid fire only** (newest
+`ignition_ms`; later fires change the motor setup, e.g. supercharging, so older fires
+are not mixed in by default); a list uses those ids, and a selected id that is not
+usable (pending, rejected, excluded, simulated, no burn or gone) is left out and the
+plan says so. The impulse of a fire is the burn report's total thrust: the 1000 kg
+thrust cell plus the 50 kg fill cell's unloading (section 7), never one cell alone.
+The view lists the usable fires (`available_fires`: id, label, `fire_ms`, fill,
+impulse ± σ, tank pressure and ambient at ignition, whether it has a thrust curve,
+`most_recent`, and whether the selection uses it) and the records the fit never uses
+(`excluded_fires`: id, label, `fire_ms`, `status`, `why` (`simulated`, `no burn
+detected`, `pending`, `rejected` or `excluded`), the review `reason`, `reviewed_by`,
+`reviewed_ms`, `burn_detected`, `simulated`). `motor_fit.fires[]` carry `fire_ms` too.
+Labels are plain ("Test fire"); the time is `fire_ms`, epoch ms in network time (the
+clock of `GET /api/network_time`, the header's NETWORK TIME), for the client to show
+in local time. The station builds no date or time text for a fire, and the
+`apply_preview.basis` text no longer holds the plan's time (`computed_ms` is). The physics fit
 reports each fire's quality (`physics_fit.quality`: predicted vs measured impulse, burn
 time, thrust and tank-pressure RMS) and the fit's reduced χ².
 
@@ -718,8 +732,42 @@ temperature at ignition, the supercharge target, ambient temperature and weather
 the plan's snapshot or manual entry), the thrust curve, burn time and impulse, chamber
 pressure if valid, the result, the applied plan and its predictions, the data-quality
 flags and the review state (`pending` / `accepted` / `rejected`, `exclude_from_fit`,
-notes). The archive is seeded with 2026-11-16 (accepted) and 2026-10-31 (lower bound,
-excluded). An operator reviews each new record before it enters the fit.
+`reason`, notes, `reviewed_by`, `reviewed_ms`). An administrator reviews each new
+record before it enters the fit.
+
+**Which captures are fires.** A record is simulated only when its data came from a
+simulated source: the capture's provenance (simulated firmware or the flight sim). The
+station mode does not decide it: a burn recorded with the station in HITL mode on the
+real boards and sensors (provenance `hardware`) is a real test fire like one recorded
+in test fire mode; records saved simulated by older stations in HITL mode are served
+real when their capture's provenance is `hardware`. Every record is labelled "Test
+fire" (real) or "Simulated burn", never with a mode name or a date; labels an older
+station generated (with "UTC" or "HITL run") are served so, an operator's own label is
+kept. A record without a burn (total impulse under 100 N·s, or peak thrust under 50 N)
+is no fire: `burn_detected` is false, and a pending one is rejected by the station
+(`reviewed_by: "station"`, reason `no burn detected`); it cannot be accepted. If a
+recompute later finds a burn, the station's rejection goes back to pending.
+
+**Times.** `ignition_ms` is the ignition in epoch ms on the capture's timeline, which
+is network time. Records from older stations get it from their id (whole seconds);
+the 2026-11-16 seed ships it.
+
+**Review.** `POST /api/fire_archive/{id}/review` `{status: accepted|rejected|pending,
+reason}` is the accept/reject action. It needs settings permission (an administrator),
+no Actions unlock, sends no command, and is audited (a message in the station log with
+who, the change and the reason). Accepting clears `exclude_from_fit`, rejecting sets
+it; a simulated record or one without a burn cannot be accepted. `PATCH` (metadata,
+notes) needs the same permission.
+
+**Review migrations.** `backend/config/fire_archive_seed/review_migrations.json` lists
+one-time review changes keyed by archive id (`{id, status, reason}`), applied at start
+(`fire_archive/upgrade.rs`) only to a record that exists and that no administrator has
+reviewed (`reviewed_by` empty, `seed`, `station` or `upgrade`), then remembered in
+`<data>/fire_archive/review_migrations.json` so a later review is never overwritten. A
+station without the record is not changed; no fire id is written in code. Shipped: the
+2026-11-16 seed is rejected (not a valid fire for the motor model, as in FlightForge's
+fire registry) and the 2026-12-13 test fire (`2026-12-13_212233_hitl`) is accepted.
+An administrator can change either afterwards with the review route.
 
 Record ids are `<YYYY-MM-DD>_<HHMMSS>_<kind>` (UTC of the ignition reference) for burn
 reports and `<date>_<label>` for imports; a recomputed report updates the same record
@@ -727,7 +775,7 @@ reports and `<date>_<label>` for imports; a recomputed report updates the same r
 `backend/config/fire_archive_seed/` and written only when missing, so a review of a
 seed survives restarts. The 2026-10-31 seed is `rejected` and excluded (lower bound
 only). The motor fit reads `fire_archive::fit_inputs(state)`: accepted, not excluded,
-not simulated records with a fill and an impulse (σ defaults to 10 % when missing).
+not simulated records with a burn and a fill (σ defaults to 10 % when missing).
 The supercharge recorded for a burn is the station's nitrous pressure target when the
 report was saved; ambient temperature and weather come from the launch capture's
 `details.apogee_plan` (`plan.weather`) when present.
@@ -748,7 +796,7 @@ the weather's surface pressure). The motor learning reads the phases of accepted
 
 | Route | Who | |
 |---|---|---|
-| `GET /api/apogee_planner` | view | settings, last plan, applied plan, weather cache, motor fit, apply gate, post-flight comparison; `apply_preview`, `available_fires`, `station_limits` (regulators, Launch mass window, fill tolerance), `station_pressure`, `weather_fetch`, `recovery`, `openrocket_check` |
+| `GET /api/apogee_planner` | view | settings, last plan, applied plan, weather cache, motor fit (`fires[].fire_ms`), apply gate, post-flight comparison; `apply_preview`, `available_fires`, `excluded_fires`, `station_limits` (regulators, Launch mass window, fill tolerance), `station_pressure`, `weather_fetch`, `recovery`, `openrocket_check` |
 | `PUT /api/apogee_planner/settings` | admin | planner settings, merged into the stored ones (fields left out are kept); a body naming another settings `version` is refused with 409 |
 | `POST /api/apogee_planner/weather/fetch` | send commands | fetch the forecast (refused unless enabled; 429 while one runs; within 60 s of the last request returns the cache) |
 | `POST /api/apogee_planner/compute` | send commands | compute a plan from the current settings and weather |
@@ -760,8 +808,9 @@ the weather's surface pressure). The motor learning reads the phases of accepted
 | `POST /api/apogee_planner/sim_environment/apply` | admin | write the plan's weather into the firmware sim's `conditions` |
 | `GET /api/burn_reports`, `GET /api/burn_reports/{id}` | view | burn reports (provisional/final); a report carries `tank_psi_max`, `environment`, `phases` (section 8.1), `tank_pressure_source` and `tank_secondary_curve` (section 8, 3a), `chamber_pressure_source` and `chamber_secondary_curve` (3b) |
 | `POST /api/board_sd/uploads?filename=` (and `GET`, `/{upload_id}`, `/{upload_id}/attach`) | upload board data | any board's SD file, matched to its fire with no recording id; docs/integration/external-board-sd-format.md |
-| `GET /api/fire_archive` | view | archived fires, each with `phases`, `tank_psi_max`, `chamber_peak_psi` and the served `environment` |
-| `PATCH /api/fire_archive/{id}` | send commands | review: status, exclude_from_fit, notes, metadata |
+| `GET /api/fire_archive` | view | archived fires, each with `ignition_ms`, `review` (`status`, `reason`, `reviewed_by`, `reviewed_ms`, `exclude_from_fit`, `notes`), `in_fit`, `burn_detected`, `simulated`, `phases`, `tank_psi_max`, `chamber_peak_psi` and the served `environment` |
+| `POST /api/fire_archive/{id}/review` | admin | `{status, reason}`: accept or reject a fire (audited, no command) |
+| `PATCH /api/fire_archive/{id}` | admin | review fields, notes, metadata |
 | `POST /api/fire_archive/import` | admin | import a past fire record |
 | `GET /api/flight_review/live` | view | the dashboard's Motor & flight tab: the open launch capture's motor values and flight summary from the live cache, and the newest saved launch capture |
 | `GET /api/flight_review/recording/{id}` | view | the same for any replay source (capture, rolling segment or range, `merge-sd.*`, `sd-only.*`, `fire.*`), `?from_ms&to_ms` optional; without a range also `prediction_accuracy` (below) |

@@ -1,0 +1,15 @@
+{
+  "about": "One-time review changes applied at start to archive records with these ids (backend/src/fire_archive/upgrade.rs, docs/apogee-planner.md section 9). Each runs once per station, only when the record exists and no administrator has reviewed it; later reviews are never overwritten. A station without these records is not changed.",
+  "migrations": [
+    {
+      "id": "2026-11-16_static_fire",
+      "status": "rejected",
+      "reason": "Not a valid fire for the motor model (excluded as in FlightForge's fire registry); the 2026-12-13 test fire replaces it."
+    },
+    {
+      "id": "2026-12-13_212233_hitl",
+      "status": "accepted",
+      "reason": "The valid test fire: real boards and sensors with the station in HITL mode."
+    }
+  ]
+}

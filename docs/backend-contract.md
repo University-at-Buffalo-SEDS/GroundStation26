@@ -37,6 +37,38 @@ Full description: [motor-provider.md](motor-provider.md).
   `{key, predicted, reason, computed_ms, computing}` and `motor_setup`.
 - Captures: `details.motor_setup` holds the setup at the capture's start.
 
+## Fire archive and the planner's fires
+
+Full description: [apogee-planner.md](apogee-planner.md) sections 2 and 9.
+
+- `GET /api/fire_archive` (ViewData): `{fires: [...]}` newest first. Each
+  record: `id`, `label` (plain: "Test fire" or "Simulated burn", or an
+  operator's own; never a date or a mode name), `ignition_ms` (epoch ms in
+  network time, the clock of `GET /api/network_time`; null when unknown:
+  show `date`), `date` (UTC day, for older clients), `source`,
+  `burn_detected`, `simulated`, `in_fit`, `review: {status:
+  pending|accepted|rejected, reason, reviewed_by, reviewed_ms,
+  exclude_from_fit, notes}`, the measured values and `quality_flags`. A
+  record with `burn_detected: false` is rejected by the station
+  (`reviewed_by: "station"`, `reason: "no burn detected"`). Fires recorded
+  in HITL mode on real hardware are test fires (`simulated: false`); only
+  simulated firmware or the flight sim make a record simulated.
+- `POST /api/fire_archive/{id}/review` `{status: "accepted"|"rejected"|
+  "pending", reason}`: the accept/reject action. Settings permission (an
+  administrator; `fire_review` in `/api/station/settings/access`), no
+  Actions unlock, no command, audited. Answers the updated record; 400
+  when accepting a simulated record or one without a burn. `PATCH
+  /api/fire_archive/{id}` needs the same permission.
+- `GET /api/apogee_planner`: `available_fires[]` add `fire_ms` and
+  `most_recent`; `selected` is true for the most recent fire when
+  `settings.fit_fire_ids` is null (the default: only the most recent valid
+  fire is used). `excluded_fires[]`: `{id, label, fire_ms, status, why,
+  reason, reviewed_by, reviewed_ms, burn_detected, simulated}` for records
+  the fit never uses. `motor_fit.fires[]` add `fire_ms`. Show every
+  `fire_ms` / `ignition_ms` in local network time; the station sends no
+  time text (`apply_preview.basis` no longer holds the plan's time; use
+  `apply_preview.computed_ms`).
+
 ## 1000 kg input selection
 
 The DAQ's 1000 kg (thrust) input is a station setting, `kg1000_input`, in

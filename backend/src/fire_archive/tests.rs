@@ -276,10 +276,12 @@ pub(crate) async fn http_state() -> Arc<AppState> {
         serde_json::json!({"username": name, "password": {"salt_b64": "", "hash_b64": ""}, "roles": [],
             "permissions": {"view_data": true, "send_commands": send}, "command_access": {"allowed_commands": []}})
     };
+    let mut admin = user("administrator", true);
+    admin["roles"] = serde_json::json!(["admin"]);
     std::fs::write(
         &users,
         serde_json::to_vec(
-            &serde_json::json!({"version": 1, "users": [user("op", true), user("viewer", false)]}),
+            &serde_json::json!({"version": 1, "users": [user("op", true), user("viewer", false), admin]}),
         )
         .unwrap(),
     )
@@ -288,7 +290,11 @@ pub(crate) async fn http_state() -> Arc<AppState> {
     crate::ensure_auth_sessions_table(&state.auth_db)
         .await
         .unwrap();
-    for (token, name, send) in [("op-token", "op", 1), ("viewer-token", "viewer", 0)] {
+    for (token, name, send) in [
+        ("op-token", "op", 1),
+        ("viewer-token", "viewer", 0),
+        ("admin-token", "administrator", 1),
+    ] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,?,0,9999999999999)")
             .bind(token)
             .bind(name)
@@ -363,11 +369,21 @@ async fn routes_serve_review_and_guard_the_archive() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, body) = call(
+    // Reviewing is a settings change: command permission alone is not enough.
+    let (status, _) = call(
         &state,
         "PATCH",
         "/api/fire_archive/2026-11-16_static_fire",
         Some("op-token"),
+        patch,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = call(
+        &state,
+        "PATCH",
+        "/api/fire_archive/2026-11-16_static_fire",
+        Some("admin-token"),
         patch,
     )
     .await;
@@ -376,12 +392,12 @@ async fn routes_serve_review_and_guard_the_archive() {
         (body["review"]["status"].as_str(), body["in_fit"].as_bool()),
         (Some("rejected"), Some(false))
     );
-    assert_eq!(body["review"]["reviewed_by"], "op");
+    assert_eq!(body["review"]["reviewed_by"], "administrator");
     let (status, body) = call(
         &state,
         "PATCH",
         "/api/fire_archive/2026-11-16_static_fire",
-        Some("op-token"),
+        Some("admin-token"),
         r#"{"bogus":1}"#,
     )
     .await;
@@ -391,7 +407,7 @@ async fn routes_serve_review_and_guard_the_archive() {
         &state,
         "PATCH",
         "/api/fire_archive/nope",
-        Some("op-token"),
+        Some("admin-token"),
         "{}",
     )
     .await;

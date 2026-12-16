@@ -104,8 +104,10 @@ pub struct Settings {
     /// scaled by the fitted impulse per kg, the fallback).
     #[serde(default = "physics_model")]
     pub motor_model: String,
-    /// The archive fires the motor is fitted from: None uses every accepted,
-    /// not excluded, not simulated fire; a list narrows that to these ids.
+    /// The archive fires the motor is fitted from: None uses the most recent
+    /// valid fire only (accepted, not excluded, not simulated, a burn
+    /// detected; newest by ignition time); a list uses these ids (each still
+    /// has to be valid).
     #[serde(default)]
     pub fit_fire_ids: Option<Vec<String>>,
     /// Use the flight computer's barometer on the pad (a fresh reading) as the
@@ -583,8 +585,8 @@ fn site(state: &AppState) -> weather::Site {
     }
 }
 
-/// Accepted archive fires as fit points (the 2026-11-16 fire when the archive
-/// has none).
+/// The selected valid archive fires as fit points (the predictor's reference
+/// point when there is none).
 fn fit_points(state: &AppState) -> Vec<motor::FitPoint> {
     let selection = rt(state)
         .inner
@@ -596,26 +598,40 @@ fn fit_points(state: &AppState) -> Vec<motor::FitPoint> {
     fit_points_from(selected_fires(crate::fire_archive::fit_inputs(state), selection.as_deref()).0)
 }
 
-/// The eligible fires narrowed to the selection (None: all of them), and a
-/// warning for each selected id that is not eligible (not accepted, excluded,
-/// simulated or deleted).
+/// The eligible fires narrowed to the selection (None: the most recent one
+/// only), and a warning for each selected id that is not eligible (not
+/// accepted, excluded, simulated, no burn or deleted).
 pub(crate) fn selected_fires(
     eligible: Vec<crate::fire_archive::FitInput>,
     selection: Option<&[String]>,
 ) -> (Vec<crate::fire_archive::FitInput>, Vec<String>) {
     let Some(ids) = selection else {
-        return (eligible, Vec::new());
+        return (most_recent(eligible).into_iter().collect(), Vec::new());
     };
     let warnings = ids
         .iter()
         .filter(|id| !eligible.iter().any(|f| &f.id == *id))
-        .map(|id| format!("Selected fire {id} is not usable for the fit (not accepted, excluded, simulated or missing): left out."))
+        .map(|id| format!("Selected fire {id} is not usable for the fit (not accepted, excluded, simulated, no burn or missing): left out."))
         .collect();
     let chosen: Vec<_> = eligible
         .into_iter()
         .filter(|f| ids.contains(&f.id))
         .collect();
     (chosen, warnings)
+}
+
+/// The newest fire by ignition time (a fire without one counts as oldest;
+/// ties keep the archive's newest-first order).
+pub(crate) fn most_recent(
+    eligible: Vec<crate::fire_archive::FitInput>,
+) -> Option<crate::fire_archive::FitInput> {
+    let mut best: Option<crate::fire_archive::FitInput> = None;
+    for f in eligible {
+        if best.as_ref().is_none_or(|b| f.fire_ms > b.fire_ms) {
+            best = Some(f);
+        }
+    }
+    best
 }
 
 pub(crate) fn fit_points_from(inputs: Vec<crate::fire_archive::FitInput>) -> Vec<motor::FitPoint> {
@@ -961,9 +977,8 @@ pub(crate) fn apply_preview(state: &AppState) -> Value {
             crate::station_parameters::supply_warnings::supercharge(state),
         ),
         "basis": format!(
-            "Plan {} computed {} by {}: target {:.0} m AGL, {} weather, {}, motor {} from {} fire(s).",
+            "Plan {} computed by {}: target {:.0} m AGL, {} weather, {}, motor {} from {} fire(s).",
             plan.id,
-            utc_text(plan.computed_ms),
             plan.computed_by.clone().unwrap_or_else(|| "unknown".into()),
             plan.solution.target_apogee_m,
             plan.weather.provider,
